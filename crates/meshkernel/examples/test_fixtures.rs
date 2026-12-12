@@ -372,10 +372,20 @@ fn mannequin(args: &Args, rifle: &(String, String), pistol: &(String, String)) -
     // Torso, neck and head.
     let none = [0.0; 3];
     piece(&mut doc, &cuboid([0.3, 0.2, 0.19]), [0.0, 0.95, 0.0], none, "pelvis")?;
-    piece(&mut doc, &cuboid([0.27, 0.2, 0.17]), [0.0, 1.145, 0.0], none, "spine")?;
+    // A skeleton with the neck and the spine split in two (the soldier's) gets a piece on each.
+    if bone("spine_1").is_ok() {
+        piece(&mut doc, &cuboid([0.27, 0.1, 0.17]), [0.0, 1.12, 0.0], none, "spine_1")?;
+        piece(&mut doc, &cuboid([0.27, 0.12, 0.17]), [0.0, 1.22, 0.0], none, "spine_2")?;
+    } else {
+        piece(&mut doc, &cuboid([0.27, 0.2, 0.17]), [0.0, 1.145, 0.0], none, "spine")?;
+    }
     piece(&mut doc, &cuboid([0.36, 0.25, 0.21]), [0.0, 1.365, 0.0], none, "chest")?;
-    let (neck, head) = (bone("neck")?, bone("head")?);
-    limb(&mut doc, neck.head, neck.tail, 0.05, 16, "neck")?;
+    let head = bone("head")?;
+    for name in ["neck", "neck_1", "neck_2"] {
+        if let Ok(neck) = bone(name) {
+            limb(&mut doc, neck.head, neck.tail, 0.05, 16, name)?;
+        }
+    }
     piece(&mut doc, &sphere(0.105, 20, 12), [0.0, 1.67, 0.02], none, "head")?;
     // The nose shows which way the mannequin faces (+Z).
     piece(&mut doc, &cuboid([0.03, 0.04, 0.04]), [0.0, 1.665, head.head[2] + 0.115], none, "head")?;

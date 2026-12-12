@@ -6,7 +6,11 @@
 //! `action` object in its clip set: named markers (`grab`, `pull`,
 //! `release`, `seat`, `press`), the reach windows in which the hand's IK
 //! holds a grip of the weapon, and the window in which the hand carries the
-//! magazine. A grip is a purpose (`handle`, `magazine`, `release`); the
+//! magazine. A clip in which the right hand leaves the pistol grip (the AK's
+//! right-hand charge: the left hand holds the weapon by its handguard and the
+//! clip keys the `weapon` bone so the weapon stays still) lists the right
+//! hand's windows in `reach_right`: the clip's own keys put that hand on the
+//! grip (no IK), and the gates measure it there. A grip is a purpose (`handle`, `magazine`, `release`); the
 //! weapon's `.weapon` file maps each purpose to its own socket, and each
 //! action kind to its clip. So the same clip fits a top charging handle and
 //! a side one: the hand's IK target is the weapon's moving grab socket, the
@@ -107,6 +111,10 @@ pub struct HandClip {
     pub duration: f64,
     pub markers: Vec<(String, f64)>,
     pub reach: Vec<Reach>,
+    /// The right hand's windows (`reach_right`): where the clip's own keys
+    /// put the right wrist on a grip of the reference weapon. The IK does not
+    /// move the right hand; the gates read these.
+    pub reach_right: Vec<Reach>,
     /// Seconds in the clip between which the hand carries the magazine.
     pub carry: Option<(f64, f64)>,
     /// The pouch the magazines come from and go to (a magazine change).
@@ -145,26 +153,31 @@ impl HandClip {
             }
         }
         markers.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let mut reach = Vec::new();
-        for r in action.get("reach").and_then(Value::as_array).map_or(&[][..], |l| l) {
-            let grip = r.get("grip").and_then(Value::as_str).ok_or_else(|| at("a reach names its grip".into()))?.to_owned();
-            let one = |k: &str| seconds(r, k, &markers).map_err(|e| at(format!("reach {grip}: {e}")));
-            let (start, on, off, end) = (one("start")?, one("on")?, one("off")?, one("end")?);
-            if !(start <= on && on <= off && off <= end) {
-                return Err(at(format!("reach {grip}: start, on, off, end must rise ({start}, {on}, {off}, {end})")));
+        let windows = |key: &str| -> Result<Vec<Reach>, String> {
+            let mut reach = Vec::new();
+            for r in action.get(key).and_then(Value::as_array).map_or(&[][..], |l| l) {
+                let grip = r.get("grip").and_then(Value::as_str).ok_or_else(|| at("a reach names its grip".into()))?.to_owned();
+                let one = |k: &str| seconds(r, k, &markers).map_err(|e| at(format!("reach {grip}: {e}")));
+                let (start, on, off, end) = (one("start")?, one("on")?, one("off")?, one("end")?);
+                if !(start <= on && on <= off && off <= end) {
+                    return Err(at(format!("reach {grip}: start, on, off, end must rise ({start}, {on}, {off}, {end})")));
+                }
+                let wrist = match r.get("wrist").and_then(Value::as_array) {
+                    None => [0.0; 3],
+                    Some([x, y, z]) => [x.as_f64().unwrap_or(0.0), y.as_f64().unwrap_or(0.0), z.as_f64().unwrap_or(0.0)],
+                    Some(_) => return Err(at(format!("reach {grip}: wrist is [x, y, z]"))),
+                };
+                let hand = match r.get("hand").and_then(Value::as_array) {
+                    None => None,
+                    Some([x, y, z, w]) => Some([x.as_f64().unwrap_or(0.0), y.as_f64().unwrap_or(0.0), z.as_f64().unwrap_or(0.0), w.as_f64().unwrap_or(1.0)]),
+                    Some(_) => return Err(at(format!("reach {grip}: hand is [x, y, z, w]"))),
+                };
+                reach.push(Reach { grip, start, on, off, end, wrist, hand });
             }
-            let wrist = match r.get("wrist").and_then(Value::as_array) {
-                None => [0.0; 3],
-                Some([x, y, z]) => [x.as_f64().unwrap_or(0.0), y.as_f64().unwrap_or(0.0), z.as_f64().unwrap_or(0.0)],
-                Some(_) => return Err(at(format!("reach {grip}: wrist is [x, y, z]"))),
-            };
-            let hand = match r.get("hand").and_then(Value::as_array) {
-                None => None,
-                Some([x, y, z, w]) => Some([x.as_f64().unwrap_or(0.0), y.as_f64().unwrap_or(0.0), z.as_f64().unwrap_or(0.0), w.as_f64().unwrap_or(1.0)]),
-                Some(_) => return Err(at(format!("reach {grip}: hand is [x, y, z, w]"))),
-            };
-            reach.push(Reach { grip, start, on, off, end, wrist, hand });
-        }
+            Ok(reach)
+        };
+        let reach = windows("reach")?;
+        let reach_right = windows("reach_right")?;
         let carry = match action.get("carry") {
             None | Some(Value::Null) => None,
             Some(c) => Some((seconds(c, "from", &markers).map_err(|e| at(format!("carry: {e}")))?, seconds(c, "to", &markers).map_err(|e| at(format!("carry: {e}")))?)),
@@ -181,7 +194,7 @@ impl HandClip {
                 Some(Stow { bone, trans: [t[0], t[1], t[2]], rot: [r[0], r[1], r[2], r[3]] })
             }
         };
-        Ok(HandClip { name: name.to_owned(), duration, markers, reach, carry, stow })
+        Ok(HandClip { name: name.to_owned(), duration, markers, reach, reach_right, carry, stow })
     }
 
     /// The time of marker `name`.

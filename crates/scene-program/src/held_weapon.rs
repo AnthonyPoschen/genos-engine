@@ -505,7 +505,8 @@ impl HeldWeapon {
                 }
                 if let Some(q) = r.hand {
                     // The socket's rest turn: a lever the hand presses (a turn role) does not turn the hand.
-                    let rest = self.sockets.iter().find(|s| s.name == socket).map_or(frame.rot, |s| s.frame.rot);
+                    // A magazine the hand holds turns with it (an AK's rocks in about its front lug).
+                    let rest = if r.grip == "magazine" { frame.rot } else { self.sockets.iter().find(|s| s.name == socket).map_or(frame.rot, |s| s.frame.rot) };
                     let q = qmul(quat(rest), quat(q));
                     let w = genos_math::f32_from_f64(w);
                     turn = Some(match turn {
@@ -626,7 +627,7 @@ impl HeldWeapon {
             if !clip.carries(t) {
                 return None;
             }
-            let new = self.carry_new.filter(|c| c.0 == h.start && clip.marker("stow").is_some_and(|at| t >= at));
+            let new = self.carry_new.filter(|c| c.0 == h.start && clip.marker("stow").is_some_and(|at| t >= at)).map(|(k, f)| (k, self.toward_grip(&clip, t, f)));
             let dropped = h.kind == HandKind::MagEmpty && clip.marker("drop").is_some_and(|at| t >= at);
             let old = self.carry_old.filter(|c| c.0 == h.start && !dropped);
             let f = hand?.then(new.or(old)?.1);
@@ -641,6 +642,22 @@ impl HeldWeapon {
         });
         let rest = if self.state.mag.is_none() { self.pouch(frames).unwrap_or(seated) } else { seated };
         Some((falling.or(held).unwrap_or(rest), held.unwrap_or(rest)))
+    }
+
+    /// The new magazine's frame in the hand: as the hand took it from the
+    /// pouch (`at_pouch`), eased from the pouch to the magazine window that
+    /// seats it onto the frame the hand holds the magazine grip by (its
+    /// socket, the window's wrist and the hand's turn). So the hand and the
+    /// magazine meet the well as one, on a magazine that slides in and on
+    /// one that rocks in.
+    fn toward_grip(&self, clip: &HandClip, t: f64, at_pouch: Frame) -> Frame {
+        let Some(stow) = clip.marker("stow") else { return at_pouch };
+        let Some(r) = clip.reach.iter().find(|r| r.grip == "magazine" && r.start >= stow) else { return at_pouch };
+        let (Some(q), Some(socket)) = (r.hand, self.mech.hands.socket("magazine").and_then(|n| self.sockets.iter().find(|s| s.name == n))) else { return at_pouch };
+        // The hand's frame in the magazine bone's: the socket, then the wrist and the turn in it.
+        let grip = frame_of(socket.frame).then(Frame::new(quat(q), v3(r.wrist))).inverse();
+        let x = genos_math::f32_from_f64(smoothstep((t - stow) / (r.on - stow).max(1e-6)));
+        Frame::new(at_pouch.rotation.slerp(grip.rotation, x), at_pouch.translation + (grip.translation - at_pouch.translation) * x)
     }
 
     /// Each role bone's frame in model space (the weapon's frame, moved by

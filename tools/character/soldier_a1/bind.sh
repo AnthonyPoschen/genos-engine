@@ -21,13 +21,19 @@ S3A=tools/character/soldier_s3a
 MESH_DO=target/release/examples/mesh_do
 SKEL=assets/rigs/humanoid.skeleton
 mkdir -p "$OUT"
-python3 -I $S3A/commands.py bones "$SKEL" "$OUT/bones.json" > /dev/null
+# The weight rules know one spine and one neck bone: bind on those, then
+# split them (skeleton round 2, tools/character/soldier_skel2/reweight.py).
+python3 -I tools/character/soldier_skel2/skeleton.py --in "$SKEL" --merged "$OUT/merged.skeleton" > /dev/null
+python3 -I $S3A/commands.py bones "$OUT/merged.skeleton" "$OUT/bones.json" > /dev/null
 cp assets/source/soldier/body_cage.gmesh "$OUT/bound.gmesh"
 $MESH_DO "$OUT/bound.gmesh" "$OUT/bones.json" > /dev/null
 $MESH_DO "$OUT/bound.gmesh" "[{\"command\":\"auto_weights\",\"count\":4},{\"command\":\"save\",\"path\":\"$OUT/bound.json\"}]" > /dev/null
 rm -f "$OUT"/rules_*.json
-python3 -I $S3A/weight_rules.py "$OUT/bound.json" "$SKEL" "$OUT/rules.json"
+python3 -I $S3A/weight_rules.py "$OUT/bound.json" "$OUT/merged.skeleton" "$OUT/rules.json"
 for f in "$OUT"/rules_*.json; do $MESH_DO "$OUT/bound.gmesh" "$f" > /dev/null; done
+$MESH_DO "$OUT/bound.gmesh" "{\"command\":\"save\",\"path\":\"$PWD/$OUT/bound.json\"}" --no-save > /dev/null
+python3 -I tools/character/soldier_skel2/reweight.py "$OUT/bound.json" --skeleton "$SKEL" > /dev/null
+$MESH_DO "$OUT/bound.json" "{\"command\":\"save\",\"path\":\"$PWD/$OUT/bound.gmesh\"}" --no-save > /dev/null
 # The JSON copy holds the body's document key; genos-assets check reports duplicated keys.
 rm -f "$OUT/bound.json"
 echo "bound: $OUT/bound.gmesh"

@@ -29,7 +29,7 @@ TRAVEL = 0.098               # bolt carrier stroke, m
 SEAT = (146.7, -27.7)        # magazine socket: the back of the magazine body at the receiver's bottom line
 MAG_PIVOT = (205.0, -25.0)   # the front lug the magazine rocks about
 GRIP_R = (12.0, -100.0)
-FOREGRIP_L = (42.0, -93.0, 330.0)  # x, y, z of the off hand's socket on the lower handguard
+FOREGRIP_L = (42.0, -93.0, 300.0)  # x, y, z of the off hand's socket on the lower handguard (skel4: 3 cm back from 330, where the soldier's aim reaches it)
 NOTCH = (227.6, 46.5)        # rear sight notch bottom (the iron sight line)
 POST = (601.5, 46.0)         # front sight post tip
 

@@ -468,9 +468,10 @@ pub struct ClipInfo {
     pub bones: Vec<String>,
     /// Each rotation key: the bone, the time, and the Euler degrees (X, Y, Z).
     pub turns: Vec<(String, f64, [f64; 3])>,
-    /// Bones keyed in model space, not on their parent (`model_space`: an
-    /// anchored layer's anchor bone); their keys are not joint turns, so the
-    /// limit check skips them.
+    /// The anchor bones of an anchored layer (`model_space`). The animator
+    /// holds an anchor's model-space turn from the clip's own pose, and that
+    /// pose keys the anchor on its parent like any bone (the generators key
+    /// the parents too), so the limit check reads its keys as joint turns.
     pub model_space: Vec<String>,
 }
 
@@ -498,7 +499,6 @@ impl ClipInfo {
             }
         }
         let model_space = value.get("model_space").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
-        turns.retain(|(bone, _, _)| !model_space.contains(bone));
         Ok(ClipInfo { name, duration, bones, turns, model_space })
     }
 }

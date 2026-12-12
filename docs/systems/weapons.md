@@ -77,7 +77,8 @@ Tunables are the `.weapon` fields: travel, rest, axis, pivot, follow maps, `lock
 - A weapon with no cover (the AK) has no `port_casings` gate; `port_view` sees the carrier at rest and, with no hold-open, holds the carrier at its full travel for the empty-chamber view.
 - The capacity is one value per weapon: the AK's 40-round magazine option holds 30 in the state model.
 - The finish recomposes the maps on the CPU when it changes (a 2048 map set in some tens of ms); there is no per-draw GPU parameter. Edge wear from the layers is not antialiased.
-- The AK's rack uses the AR clip (`rack_handle`): the left hand reaches over to the handle on the right; there is no right-hand AK clip yet.
+- The AK's rack is `charge_handle_r` (skel4): the right hand leaves the pistol grip, pulls the handle on the right of the carrier and comes back; the left hand keeps the handguard. The clip keys the `weapon` bone (turn and offset) under the moving right hand, so the weapon stays where the left hand holds it, and lists the right hand's window in `reach_right` (no IK; the gates measure it). The AK's `foregrip_l` is at z 0.30 on the lower handguard (0.33 was out of the soldier's reach by 1 to 2 cm in the aim). Gate: `the_ak_on_the_soldier_keeps_the_hands_on_its_grips` (both hands within 1 cm in carry, aim, the magazine changes and at the pull).
+- A magazine grip turns the hand with the magazine, and the new magazine eases from its pouch frame to the frame of the hand's magazine grip before the seat (`HeldWeapon::toward_grip`): a rock-in magazine (the AK's, about its front lug) meets the well with the hand.
 
 ## Records
 

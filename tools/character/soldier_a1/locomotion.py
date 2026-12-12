@@ -76,10 +76,11 @@ EXTRA = {
 # sample on one normalized phase, so clips of different lengths blend in step.
 # A run has flights: the fifth value (pair) keeps
 # the airborne foot level with the planted one across the hips, so the side run
-# can be faster. The diagonals turn the hips part of the way.
+# can be faster. The diagonals turn the hips part of the way (the run 26, skel3:
+# 30 with the swing asked 2.6 degrees more waist twist than the torso chain's 40).
 PLAN = {
     "walk": {0: (1.4, 0, 0, 0.5), 45: (1.1, 25, 0, 0.5), 67.5: (0.95, 15, 0, 0.3, 0.0, 0.9), 112.5: (0.95, -12, 0, 0.0, 0.0, 0.7), 90: (0.8, 0, 0, 0.15, 0.0, 0.55), 135: (1.1, -25, 0, 0.5), 180: (1.4, 0, 0, 0.5)},
-    "run": {0: (3.8, 0, 0, 0.5), 45: (3.0, 30, 0, 0.5), 67.5: (2.7, 25, 0, 0.3, 0.4), 112.5: (2.6, -12, 0, 0.0, 0.6), 90: (2.4, 0, 0, 0.15, 0.85), 135: (3.0, -30, 0, 0.5), 180: (3.8, 0, 0, 0.5)},
+    "run": {0: (3.8, 0, 0, 0.5), 45: (3.0, 26, 0, 0.5), 67.5: (2.7, 25, 0, 0.3, 0.4), 112.5: (2.6, -12, 0, 0.0, 0.6), 90: (2.4, 0, 0, 0.15, 0.85), 135: (3.0, -26, 0, 0.5), 180: (3.8, 0, 0, 0.5)},
     "crouch_walk": {0: (1.0, 0, 0, 0.5), 45: (0.8, 20, 0, 0.5), 67.5: (0.62, 10, 0, 0.0, 0.0, 0.8), 112.5: (0.6, -12, 0, 0.0, 0.0, 1.0), 90: (0.45, 0, 0, 0.0), 135: (0.8, -25, 0, 0.0), 180: (1.0, 0, 0, 0.5)},
 }
 

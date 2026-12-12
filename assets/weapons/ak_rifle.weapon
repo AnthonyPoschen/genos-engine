@@ -217,7 +217,7 @@
  "hands": {
   "carry": "two_hands",
   "clips": {
-   "rack": "rack_handle",
+   "rack": "charge_handle_r",
    "mag_tactical": "mag_change_tactical",
    "mag_empty": "mag_change_empty"
   },

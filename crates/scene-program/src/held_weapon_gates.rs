@@ -150,6 +150,12 @@ struct Trace {
     hang: Option<f32>,
     /// A live round: its first point's distance from the port, and how far it went in 0.3 s (m).
     round: Option<(f32, f32)>,
+    /// The right hand's windows (`reach_right`, the clip's own keys): the
+    /// worst wrist miss from the drawn grip while a window is full, the
+    /// ticks measured, and the miss on the tick nearest the `pull` marker.
+    right_miss: f32,
+    right_ticks: u32,
+    right_pull: Option<(f32, f64)>,
 }
 
 fn rotvec_deg(q: Quat) -> Vec3 {
@@ -193,6 +199,7 @@ const ON: Opts<'static> = Opts { ik: true, turn: true, truth: &[] };
 fn act(b: &Bound, weapon: &mut HeldWeapon, start: &dyn Fn(&mut HeldWeapon) -> Result<String, String>, o: Opts<'_>) -> Trace {
     let mut animator = b.animator();
     let hand = b.slot("hand_l");
+    let hand_r = b.slot("hand_r");
     let mut frames = Vec::new();
     let mut trace = Trace::default();
     let mut last: Option<Vec<Quat>> = None;
@@ -250,6 +257,24 @@ fn act(b: &Bound, weapon: &mut HeldWeapon, start: &dyn Fn(&mut HeldWeapon) -> Re
                 if off > trace.turn {
                     trace.turn = off;
                     trace.turn_at = when;
+                }
+            }
+        }
+        // The right hand on its grip while a `reach_right` window is full.
+        if let Some((name, t_clip)) = weapon.action().map(|(_, c, t)| (c.to_owned(), t)) {
+            let clip = weapon.clips().get(&name).cloned();
+            for r in clip.iter().flat_map(|c| c.reach_right.iter()).filter(|r| (r.on..=r.off).contains(&t_clip)) {
+                let socket_name = weapon.mech.hands.socket(&r.grip).expect("grip socket").to_owned();
+                let (bone, rest) = weapon.socket(&socket_name).expect("socket");
+                let drawn = parts.iter().find(|(b2, _)| Some(b2.as_str()) == bone).map(|(_, f)| *f).or_else(|| weapon.world(&frames)).expect("frame");
+                let miss = (frames[hand_r].1 - drawn.then(frame_of(rest)).point(v3(r.wrist))).length();
+                trace.right_miss = trace.right_miss.max(miss);
+                trace.right_ticks += 1;
+                if let Some(pull) = clip.as_ref().and_then(|c| c.marker("pull")) {
+                    let gap = (t_clip - pull).abs();
+                    if trace.right_pull.is_none_or(|(_, g)| gap < g) {
+                        trace.right_pull = Some((miss, gap));
+                    }
                 }
             }
         }
@@ -339,6 +364,36 @@ fn carry(b: &Bound) -> Vec<(&'static str, f32)> {
         let mut animator = b.animator.clone();
         animator.def.ik.clear();
         for (k, x) in [("move_angle", a), ("speed", v), ("crouch", c)] {
+            animator.set(k, x).expect(k);
+        }
+        let (mut most, mut frames) = (0.0_f32, Vec::new());
+        for tick in 0..180 {
+            let pose = animator.tick(&b.source(), AnimFrame { tick, distance_m: 1.0 }).to_vec();
+            if tick < 60 {
+                continue;
+            }
+            genos_scene::ik::world(&b.skeleton, &pose, &mut frames);
+            let (q, t) = frames[bone];
+            most = most.max((t + q.rotate(offset) - frames[hand].1).length());
+        }
+        out.push((label, most));
+    }
+    out
+}
+
+/// The worst left-wrist distance (m) from the held weapon's `foregrip_l`
+/// with the animator's IK on, per carry state and per aim (pitch, yaw).
+fn hands_on(b: &Bound) -> Vec<(String, f32)> {
+    let (bone, offset) = b.animator.socket("foregrip_l").expect("the held weapon's foregrip_l socket");
+    let hand = b.slot("hand_l");
+    let mut out = Vec::new();
+    let carry = [("idle", 0.0, 0.0, 0.0), ("walk f", 0.0, 1.4, 0.0), ("run f", 0.0, 3.8, 0.0), ("sprint", 0.0, 6.0, 0.0), ("crouch walk", 0.0, 1.0, 1.0)];
+    let aims = [("aim c", 0.0, 0.0), ("aim ul", 40.0, 40.0), ("aim ur", 40.0, -40.0), ("aim dl", -40.0, 40.0), ("aim dr", -40.0, -40.0)];
+    let states = carry.iter().map(|(l, a, v, c)| ((*l).to_owned(), vec![("move_angle", *a), ("speed", *v), ("crouch", *c)]))
+        .chain(aims.iter().map(|(l, p, y)| ((*l).to_owned(), vec![("aiming", 1.0), ("aim_pitch", *p), ("aim_yaw", *y)])));
+    for (label, params) in states {
+        let mut animator = b.animator.clone();
+        for (k, x) in params {
             animator.set(k, x).expect(k);
         }
         let (mut most, mut frames) = (0.0_f32, Vec::new());
@@ -627,4 +682,39 @@ fn the_held_weapons_hand_actions_keep_the_hand_on_the_moving_grip_and_follow_the
     gate(&mut fails, ok(&t) && t.kinds == ["mag_empty"] && w.state.bolt == Bolt::Forward && w.state.chamber == Chamber::Loaded && t.drop_low.is_some_and(|l| l < 0.1) && t.mag_step <= MAG_STEP,
         format!("pistol reload, slide locked: plays {:?}, after chamber {:?}, bolt {:?}; {}; {}", t.kinds, w.state.chamber, w.state.bolt, mags(&t), line(&t)));
     assert!(fails.is_empty(), "held weapon gates fail: {fails:?}");
+}
+
+
+/// The AK on the soldier (`weapon` slot option `ak_rifle`): both hands on
+/// its grips in the carry and the aim (with the IK), in the magazine
+/// changes (the rock-in magazine) and in the right-hand charge
+/// (`charge_handle_r`, the AK's `rack`), and the right wrist on the charging
+/// handle at the pull.
+#[test]
+fn the_ak_on_the_soldier_keeps_the_hands_on_its_grips() {
+    let Some((b, ak)) = soldier_as("held-weapon-gates-ak", "ak_rifle") else { return };
+    let ak = ak.with_slots(b.slots());
+    let mut fails = Vec::new();
+    for (label, most) in hands_on(&b) {
+        gate(&mut fails, most <= HAND_MISS, format!("ak {label}: left wrist {:.2} cm from the AK's foregrip_l with the IK (at most 1)", most * 100.0));
+    }
+    let line = |t: &Trace| format!("left wrist {:.2} cm from the grip over {} full-reach ticks (at most 1; worst {}), joint speed change {:.2} deg/tick (at most 2; {}), travel over by {:.4}", t.miss * 100.0, t.ticks_full, t.at, t.jump, t.jump_at, t.travel);
+    let rack = |w: &mut HeldWeapon| w.start(HandKind::Rack);
+    let t = act(&b, &mut ak.clone(), &rack, ON);
+    let at_pull = t.right_pull.map_or(f32::INFINITY, |(m, _)| m);
+    gate(&mut fails, ak.mech.hands.clip(HandKind::Rack) == Some("charge_handle_r") && t.right_ticks > 0 && at_pull <= HAND_MISS && t.right_miss <= HAND_MISS && t.jump <= JUMP && t.travel <= 1e-9,
+        format!("ak charge_handle_r: right wrist {:.2} cm from the charging handle at the pull (at most 1), worst {:.2} cm over {} full ticks; joint speed change {:.2} deg/tick ({}); travel over by {:.4}", at_pull * 100.0, t.right_miss * 100.0, t.right_ticks, t.jump, t.jump_at, t.travel));
+    let mut partial = ak.clone();
+    partial.state.mag = Some(10);
+    let mut w = partial.clone();
+    let t = act(&b, &mut w, &|w: &mut HeldWeapon| w.reload(), ON);
+    gate(&mut fails, t.miss <= HAND_MISS && t.ticks_full > 0 && t.kinds == ["mag_tactical"] && w.state.mag == Some(w.mech.capacity) && t.mag_step <= MAG_STEP,
+        format!("ak reload, 10 left: plays {:?}, after mag {:?}; magazine step {:.1} cm/tick; {}", t.kinds, w.state.mag, t.mag_step * 100.0, line(&t)));
+    let mut w = ak.clone();
+    w.state.mag = None;
+    w.state.chamber = Chamber::Empty;
+    let t = act(&b, &mut w, &|w: &mut HeldWeapon| w.reload(), ON);
+    gate(&mut fails, t.miss <= HAND_MISS && t.kinds == ["mag_tactical", "rack"] && w.state.chamber == Chamber::Loaded && t.right_pull.is_some_and(|(m, _)| m <= HAND_MISS),
+        format!("ak reload, no magazine and an empty chamber: plays {:?} (the magazine, then the right-hand charge), after chamber {:?}; right wrist {} cm from the handle at the pull; {}", t.kinds, w.state.chamber, t.right_pull.map_or("-".into(), |(m, _)| format!("{:.2}", m * 100.0)), line(&t)));
+    assert!(fails.is_empty(), "AK gates fail: {fails:?}");
 }

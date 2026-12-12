@@ -130,7 +130,19 @@ def production_commands(path):
 
 
 def clip_commands(table):
-    return [{"command": "set_clip", "name": name, "duration": 0, "tracks": tracks(rot)} for name, rot in table.items()]
+    """The poses as static clips; on the split skeleton (skeleton round 2) a
+    `spine` or `neck` turn is split into its two bones by the share rule."""
+    sys.path.insert(0, os.path.join(HERE, "..", "soldier_a1"))
+    from rig import Skeleton  # noqa: PLC0415
+    sk = Skeleton(os.path.join(HERE, "..", "..", "..", "assets", "rigs", "humanoid.skeleton"))
+    out = []
+    for name, rot in table.items():
+        rot = dict(rot)
+        for one in [b for b in rot if b in sk.virtual]:
+            r1, r2 = sk.split(one, rot.pop(one))
+            rot[sk.virtual[one]["bones"][0]], rot[sk.virtual[one]["bones"][1]] = r1, r2
+        out.append({"command": "set_clip", "name": name, "duration": 0, "tracks": tracks(rot)})
+    return out
 
 
 def registry_ref(path):

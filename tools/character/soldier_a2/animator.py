@@ -50,7 +50,7 @@ DIRS = (("f", 0), ("fl", 45), ("l", 90), ("bl", 135), ("b", 180), ("br", -135), 
 EXTRA = (("l67", 67.5), ("l78", 78.75), ("l112", 112.5), ("r112", -112.5), ("r78", -78.75), ("r67", -67.5),
          ("l22", 22.5), ("r22", -22.5), ("l157", 157.5), ("r157", -157.5))
 # The hand-action clips (actions.py), in the action layer.
-ACTIONS = ("rack_handle", "rack_slide", "bolt_catch_press", "slide_release", "mag_change_tactical", "mag_change_empty")
+ACTIONS = ("rack_handle", "charge_handle_r", "rack_slide", "bolt_catch_press", "slide_release", "mag_change_tactical", "mag_change_empty")
 # The carry and the crouched carry cross-fade over this time (s) when `crouch` crosses 0.5.
 CROUCH_FADE = 0.6
 # The carry and carry_aim (the carry with its spine square, under the aim) cross-fade over the aim's blend.
@@ -129,7 +129,8 @@ def main():
                {"name": "action_hand", "chain": ["upper_arm_l", "forearm_l", "hand_l"], "target": "action_grip", "weight": "reach", "blend_in": 0, "blend_out": 0}],
         "feet": {"pelvis": "pelvis", "legs": [["thigh_l", "shin_l", "foot_l"], ["thigh_r", "shin_r", "foot_r"]], "weight": "feet",
                  "plant": ["foot_l_plant", "foot_r_plant"], "ease": 0.12, "align": True},
-        "look": {"bones": [{"bone": "neck", "share": 0.4, "limit": 30}, {"bone": "head", "share": 1.0, "limit": 50}], "yaw": "aim_yaw", "pitch": "aim_pitch", "weight": "look", "yield_to": ["aim"]},
+        # The look spreads its turn over the neck and the head by the skeleton's head_turn share rule, each bone inside its limit.
+        "look": {"chain": "head_turn", "yaw": "aim_yaw", "pitch": "aim_pitch", "weight": "look", "yield_to": ["aim"]},
     }
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     with open(args.out, "w") as fh:

@@ -5,7 +5,8 @@ action type, shared by every weapon of that type.
 Usage (from the repository root):
   python3 -I tools/character/soldier_a3/actions.py [--write] [--out DIR]
       [--wear body|coat|carrier|all] [--rifle PATH] [--pistol PATH]
-      [--rifle-weapon PATH] [--pistol-weapon PATH] [--skeleton PATH] [--check]
+      [--rifle-weapon PATH] [--pistol-weapon PATH] [--ak PATH] [--ak-weapon PATH]
+      [--skeleton PATH] [--check]
 
 --write          merge the clips into the clip sets under assets/anims
                  (default: write the sets under DIR)
@@ -29,7 +30,9 @@ Run it after upper.py --write (upper.py writes the sets whole). It reads each
 set's `aim_idle` as the start and end pose (the rifle aim on that worn
 layer; the pistol's square aim).
 
-The clips: `rack_handle` and `rack_slide` (pull the charging handle or the
+The clips: `charge_handle_r` (the AK: the right hand pulls the charging
+handle on the right of the carrier, the left keeps the handguard; built on
+--ak and --ak-weapon), `rack_handle` and `rack_slide` (pull the charging handle or the
 slide back and let go), `bolt_catch_press` and `slide_release` (press the
 held-open part's release), `mag_change_tactical` (a magazine change with a
 round chambered) and `mag_change_empty` (the same, then the bolt catch or
@@ -85,19 +88,21 @@ PISTOL_GRIP = dict(GRIP, handle=((-1.0, -0.45, -0.1), (0.0, -1.0, 0.1)))
 PISTOL_POLE_OVER = (1.0, -0.45, 0.1)
 
 
-def hand_turn(sk, fingers, palm):
-    """The left hand's turn in the weapon's frame (`build` takes it) that lays its
-    fingers along `fingers` and its palm's normal along `palm`, from the rest hand."""
-    f0 = sk.bones["hand_l"]["tail"] - sk.head("hand_l")
-    s0 = sk.head("index_1_l") - sk.head("pinky_1_l")
+def hand_turn(sk, fingers, palm, side="l"):
+    """The hand's turn in the weapon's frame (`build` takes it) that lays its
+    fingers along `fingers` and its palm's normal along `palm`, from the rest
+    hand (the left hand, or the right with `side` "r": its palm is on the
+    other side of the index-to-pinky line)."""
+    f0 = sk.bones[f"hand_{side}"]["tail"] - sk.head(f"hand_{side}")
+    s0 = sk.head(f"index_1_{side}") - sk.head(f"pinky_1_{side}")
     f0 = f0 / np.linalg.norm(f0)
     s0 = s0 - f0 * (s0 @ f0)
     s0 = s0 / np.linalg.norm(s0)
-    n0 = np.cross(f0, s0)
+    n0 = np.cross(f0, s0) if side == "l" else np.cross(s0, f0)
     f1 = np.asarray(fingers, float) / np.linalg.norm(fingers)
     p1 = np.asarray(palm, float) - f1 * (np.asarray(palm, float) @ f1)
     p1 = p1 / np.linalg.norm(p1)
-    s1 = np.cross(p1, f1)
+    s1 = np.cross(p1, f1) if side == "l" else np.cross(f1, p1)
     return np.stack([f1, s1, p1], axis=1) @ np.stack([f0, s0, n0], axis=1).T
 
 
@@ -220,7 +225,7 @@ def build(sk, aim, weapon, mech, kind, plan, duration, action, ws_turn, ws_off, 
         hand = quat_slerp(rr @ at_t(a[3]), rr @ at_t(b[3]), s)
         pa = np.asarray(at_t(a[4]) if len(a) > 4 else pole_l, float)
         pb = np.asarray(at_t(b[4]) if len(b) > 4 else pole_l, float)
-        ml, _ = solve_arm(sk, p, "l", target, hand, pa + (pb - pa) * s, twists=twists)
+        ml, _ = solve_arm(sk, p, "l", target, hand, pa + (pb - pa) * s, twists=twists, clamp_hand=True)
         misses.append(max(mr, ml))
         frames.append((float(t), p))
         if stow is not None:
@@ -407,6 +412,111 @@ def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0, mag_ws=None
     return out
 
 
+# The AK's right-hand charge (skel4): the right hand leaves the pistol grip,
+# goes over to the charging handle on the right of the carrier, pulls it to
+# full travel and lets it go, and comes back to the grip; the left hand keeps
+# the handguard. The weapon stays where the left hand holds it: the clip keys
+# the `weapon` bone (turn and offset) under the moving right hand.
+# The right hand on the handle, in the weapon's frame (+x its left): the
+# fingers forward along the bore and curled round the knob, the palm against
+# the receiver's right side.
+CHARGE_GRIP = ((0.0, -0.35, 1.0), (1.0, -0.25, 0.0))
+# The wrist from the handle knob, in the weapon's frame: behind it and out to the right.
+CHARGE_WRIST = (-0.025, -0.01, -0.085)
+# The workspace: the weapon rolls its right side up and dips a little while the right hand is off the grip.
+CHARGE_WS = (-6.0, 0.0, -18.0)   # Euler degrees in the weapon's frame
+CHARGE_OFF = (0.0, -0.03, -0.02)  # metres in the weapon's frame
+# Seconds: grab, pull (full travel), release, end.
+CHARGE_T = (0.62, 0.86, 0.94, 1.70)
+
+
+def charge_clip(sk, aim, weapon, mech, pole_r, pole_l, name="charge_handle_r"):
+    """The right-hand charge on `weapon` (its `.weapon` mechanism `mech`).
+    Returns the clip and the largest wrist miss (m) of either hand."""
+    from scipy.spatial.transform import Rotation
+    w = aim.world()
+    r0, at0 = weapon_frame(sk, w, weapon)
+    origin0 = at0(np.zeros(3))
+    r_ws = r0 @ rot(CHARGE_WS)
+    origin_ws = origin0 + r0 @ np.asarray(CHARGE_OFF)
+    turn_h = hand_turn(sk, *CHARGE_GRIP, side="r")
+    support = rot(SUPPORT_L)
+    s_handle = mech.sockets[mech.grips["handle"]]
+    r_sock = rot(s_handle.get("rotation", [0, 0, 0]))
+    wrist_sock = r_sock.T @ np.asarray(CHARGE_WRIST)
+    g, pl, rl, end = CHARGE_T
+    fg = weapon.sockets["foregrip_l"]
+
+    def handle(share):
+        return mech.target("handle", wrist_sock, share)
+    approach = handle(0.0) + np.array([-0.06, 0.05, -0.03])
+    let_go = handle(1.0) + np.array([-0.05, 0.02, 0.0])
+
+    def pull(t):
+        return handle(smooth((t - g) / (pl - g)))
+    # (time, workspace share, the right wrist in the weapon's frame or "grip", the right hand's turn or "grip")
+    plan = [
+        (0.0, 0.0, "grip", "grip"),
+        (0.14, 0.15, "grip", "grip"),
+        (0.46, 1.0, approach, turn_h),
+        (g, 1.0, pull, turn_h),
+        (pl, 1.0, pull, turn_h),
+        (rl, 1.0, pull, turn_h),
+        (1.08, 1.0, let_go, turn_h),
+        (1.52, 0.1, "grip", "grip"),
+        (end, 0.0, "grip", "grip"),
+    ]
+    times = np.round(np.arange(0.0, end + 1e-6, STEP), 4)
+    frames, misses, offsets, twists = [], [], [], {}
+    hw = sk.head("weapon")
+    for t in times:
+        i = max(j for j in range(len(plan)) if plan[j][0] <= t + 1e-9)
+        a, b = plan[i], plan[min(i + 1, len(plan) - 1)]
+        u = smooth((t - a[0]) / (b[0] - a[0])) if b[0] > a[0] else 0.0
+        share = a[1] + (b[1] - a[1]) * u
+        p = aim.copy()
+        r_frame = quat_slerp(r0, r_ws, share)
+        org = origin0 + (origin_ws - origin0) * share
+        r_g, wrist_g = hold(sk, p, p.world(), weapon, r_frame, org, np.zeros(3))
+
+        def at(q):
+            return r_frame @ np.asarray(q, float) + org
+
+        def wrist_of(spec):
+            if isinstance(spec, str):
+                return wrist_g
+            return at(spec(t) if callable(spec) else spec)
+
+        def turn_of(spec):
+            return r_g if isinstance(spec, str) else r_frame @ spec
+        wrist = wrist_of(a[2]) + (wrist_of(b[2]) - wrist_of(a[2])) * u
+        r_h = quat_slerp(turn_of(a[3]), turn_of(b[3]), u)
+        mr, _ = solve_arm(sk, p, "r", wrist, r_h, pole_r, twists=twists, clamp_hand=True)
+        ml, _ = solve_arm(sk, p, "l", at(fg), r_frame @ support, pole_l, twists=twists, clamp_hand=True)
+        # The weapon bone under the moving right hand, so the weapon's frame stays (r_frame, org).
+        wp = p.world()
+        r_wb = r_frame @ weapon.rs.T
+        t_wb = org - r_wb @ (weapon.pos - weapon.rs @ weapon.grip)
+        rh, th = wp["hand_r"]
+        r_loc = rh.T @ r_wb
+        off = rh.T @ (t_wb - th) - (hw - r_loc @ hw)
+        p.layer["weapon"] = r_loc
+        offsets.append(off)
+        misses.append(max(mr, ml))
+        frames.append((float(t), p))
+    fix_gimbal(sk, frames)
+    LAST[name] = frames
+    clip = clip_from(name, [(t, p.keys()) for t, p in frames], end, spine=[(t, aim.layer["spine"]) for t, _ in frames], pelvis=aim.world()["pelvis"][0])
+    for tr in clip["tracks"]:
+        if tr["bone"] == "weapon":
+            for k, off in zip(tr["keys"], offsets):
+                k["offset"] = [round(float(x), 5) for x in off]
+    hq = Rotation.from_matrix(r_sock.T @ turn_h).as_quat()
+    clip["action"] = {"markers": {"grab": g, "pull": pl, "release": rl},
+                      "reach_right": [reach("handle", 0.46, g, rl, 1.08, wrist_sock, hq)]}
+    return clip, max(misses)
+
+
 def merge(path, folder, clips, skel):
     """Replace the clips of these names in the set at `path` (or add them), keep the rest."""
     doc = json.load(open(path)) if os.path.exists(path) else {"format": "genos-clip-set", "version": 1, "key": existing_key(path), "skeleton": skel, "clips": []}
@@ -427,6 +537,8 @@ def main():
     ap.add_argument("--pistol", default="assets/meshes/pistol.json")
     ap.add_argument("--rifle-weapon", default="assets/weapons/m4_rifle.weapon")
     ap.add_argument("--pistol-weapon", default="assets/weapons/pistol.weapon")
+    ap.add_argument("--ak", default="assets/meshes/ak_rifle.json")
+    ap.add_argument("--ak-weapon", default="assets/weapons/ak_rifle.weapon")
     ap.add_argument("--skeleton", default="assets/rigs/humanoid.skeleton")
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
@@ -436,6 +548,7 @@ def main():
     if fitted is not None:
         rifle.sockets["foregrip_l"] = fitted[1]
     rmech, pmech = Mech(args.rifle_weapon, args.rifle), Mech(args.pistol_weapon, args.pistol)
+    ak, akmech = Weapon(args.ak), Mech(args.ak_weapon, args.ak)
     load = lambda p: {c["name"]: c for c in json.load(open(p))["clips"]}  # noqa: E731
     pole_l = (0.4, -1.0, 0.6)
     if args.check:
@@ -463,7 +576,11 @@ def main():
             ok = miss < 0.01
             fails += not ok
             print(f"{'PASS' if ok else 'FAIL'} {wear} {name}: {clip['duration']:.2f} s, hands on their targets within {miss * 100:.2f} cm; markers {clip['action']['markers']}")
+        charge, miss = charge_clip(sk, aim, ak, akmech, POLE_R, pole_l)
+        fails += not miss < 0.01
+        print(f"{'PASS' if miss < 0.01 else 'FAIL'} {wear} charge_handle_r (AK): {charge['duration']:.2f} s, hands on their targets within {miss * 100:.2f} cm; markers {charge['action']['markers']}")
         clips = {n: c for n, (c, _) in made.items()}
+        clips["charge_handle_r"] = charge
         if wear == "body":
             paim = aim_from(sk, load("assets/anims/humanoid_pistol.clips")["aim_idle"])
             pmade = clips_for(sk, paim, pistol, pmech, "pistol", (-0.6, -1.0, 0.0), (0.6, -1.0, 0.0))

@@ -41,11 +41,13 @@
 //! bend), aimed 45 up at most 10 back.
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
+use std::collections::BTreeMap;
+
 use genos_mcp::json::{array, float, object, string, Value};
 use genos_scene::attach::Frame;
 use genos_scene::{AnimFrame, JointTransform, Quat, Vec3};
 
-use super::body_rom::{clavicle, clavicles_line, neck, worse_pair, Neck, Probe};
+use super::body_rom::{clavicle, clavicles_line, limits_line, neck, note_limits, stretch_line, worse_pair, Neck, Probe};
 use super::held_weapon_gates::{soldier_as, Bound};
 
 /// The aim grid (yaw left, pitch up, degrees) and each pose's clip name.
@@ -65,8 +67,10 @@ const PLANTED_TICKS: u32 = 120;
 const LATERAL_MAX: f32 = 3.0;
 const HEAD_ROLL_MAX: f32 = 10.0;
 const LEAN_MAX: f32 = 10.0;
-/// The steep rows' torso lean: aimed down at most this far forward, aimed up at most `LEAN_BACK_MAX` back.
-const LEAN_DOWN_MAX: f32 = 25.0;
+/// The steep rows' torso lean: aimed down at most this far forward (skel4: the
+/// knees bend into a crouch, the pelvis 20 cm lower, and the straight back
+/// leans from the hips; 25 standing), aimed up at most `LEAN_BACK_MAX` back.
+const LEAN_DOWN_MAX: f32 = 35.0;
 const LEAN_BACK_MAX: f32 = 10.0;
 const WAIST_MAX: f32 = 20.0;
 const SHOULDER_LINE: (f32, f32) = (20.0, 35.0);
@@ -140,11 +144,11 @@ fn stance(b: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)], yaw: f32) -
         let d = conj(turn(parent)).rotate(turn(child).rotate(axis));
         (d.x.atan2(d.y) - axis.x.atan2(axis.y)).to_degrees()
     };
-    let spine_axis = at_rest("chest") - at_rest("spine");
-    let chest_axis = at_rest("neck") - at_rest("chest");
-    let lateral = side("pelvis", "spine", spine_axis) + side("spine", "chest", chest_axis);
+    let spine_axis = at_rest("chest") - at_rest("spine_1");
+    let chest_axis = at_rest("neck_1") - at_rest("chest");
+    let lateral = side("pelvis", "spine_2", spine_axis) + side("spine_2", "chest", chest_axis);
     let ear = turn("head").rotate(Vec3::new(1.0, 0.0, 0.0));
-    let (torso, torso_rest) = (at("neck") - at("pelvis"), at_rest("neck") - at_rest("pelvis"));
+    let (torso, torso_rest) = (at("neck_1") - at("pelvis"), at_rest("neck_1") - at_rest("pelvis"));
     let lean = (torso.dot(forward).atan2(torso.y) - torso_rest.z.atan2(torso_rest.y)).to_degrees();
     // The waist: the chest's twist on the pelvis about the chest bone (`body.py` `twists`).
     let rel = qmul(conj(turn("pelvis")), turn("chest"));
@@ -264,7 +268,12 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
         gate(&mut fails, ok, format!("{p}: {line}"));
         let posed = probe.posed(&pose);
         let stretch = probe.neck_stretch(&posed);
-        super::body_rom::report_stretch(&p, stretch);
+        let (ok, line) = stretch_line(&p, stretch);
+        gate(&mut fails, ok, line);
+        let mut past = BTreeMap::new();
+        note_limits(&animator, &names, &mut past);
+        let (ok, line) = limits_line(&past);
+        gate(&mut fails, ok, format!("{p}: {line}"));
         gate(&mut fails, s.waist.abs() <= WAIST_MAX, format!("{p}: waist twist {:+.1} deg (at most {WAIST_MAX})", s.waist));
         gate(&mut fails, butt <= BUTT_MISS && eye <= EYE_MISS && off <= BORE_MAX, format!("{p}: butt {:.2} cm from the worn shoulder pocket, eye {:.2} cm from the sight line (at most 1 each), bore {off:.2} deg off the aim", butt * 100.0, eye * 100.0));
         if name == "aim_c" {
@@ -287,11 +296,13 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
         let mut frames = Vec::new();
         let (mut side, mut roll, mut lean, mut waist) = (0.0_f32, 0.0_f32, f32::NEG_INFINITY, 0.0_f32);
         let (mut worst_neck, mut clav, mut stretch) = (Neck::default(), [(0.0_f32, f32::NEG_INFINITY); 2], (0.0_f64, 0.0_f64));
+        let mut past = BTreeMap::new();
         for tick in 0..SETTLE + ticks + 40 {
             animator.set(param, if (SETTLE..SETTLE + ticks).contains(&tick) { 1.0 } else { 0.0 }).expect(param);
             animator.set_frame_dt(1.0 / 60.0);
             let pose = animator.tick(&b.source(), AnimFrame { tick, distance_m: 1.0 }).to_vec();
             if tick >= SETTLE {
+                note_limits(&animator, &names, &mut past);
                 genos_scene::ik::world(&b.skeleton, &pose, &mut frames);
                 let s = stance(&b, &frames, &rest, 0.0);
                 (side, roll, lean, waist) = (side.max(s.lateral.abs()), roll.max(s.head_roll.abs()), lean.max(s.lean), waist.max(s.waist.abs()));
@@ -308,7 +319,10 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
         gate(&mut fails, worst_neck.ok(), format!("m4 {label}: worst {}", worst_neck.line()));
         let (ok, line) = clavicles_line(clav);
         gate(&mut fails, ok, format!("m4 {label}: worst {line}"));
-        super::body_rom::report_stretch(&format!("m4 {label}, worst"), stretch);
+        let (ok, line) = stretch_line(&format!("m4 {label}, worst"), stretch);
+        gate(&mut fails, ok, line);
+        let (ok, line) = limits_line(&past);
+        gate(&mut fails, ok, format!("m4 {label}: {line}"));
     }
     let doc = object([("format", string("genos-clip-set")), ("version", genos_mcp::json::int(1)), ("clips", array(clips))]);
     let dir = genos_scene_lib::repo_root().join("genos-debug/soldier/a7");
