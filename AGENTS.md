@@ -12,7 +12,11 @@ Before you add a feature, an editor surface, an MCP command, an asset path, a sc
 
 ## Agent skills
 
-Every agent session that uses the engine's MCP tools or asset tools (live, scripted test, or cloud agent) loads `skills/genos-engine/SKILL.md` first. It is the entry point and routes to the other skills: `mesh-editing` before any mesh edit, `humanoid` for a humanoid, `hard-surface-weapons` for a weapon, `pbr-materials` for materials. Before an agent reports any art stage as done (a body, clothing, kit, rig, weapon, material or bake), it runs every step in `skills/mesh-critique/GATES.md`. It ends with `skills/session-retro/SKILL.md`. The skills are written for anyone who installs the plugin in a game project; rules that apply only to engine work stay in this file. The folder installs as a Claude Code or Cursor plugin (`skills/README.md`). When a session teaches something, update the skill in the same PR as the tool change, or in the next one.
+Every agent session that uses the engine's MCP tools or asset tools (live, scripted test, or cloud agent) loads `skills/genos-engine/SKILL.md` first. It is the entry point and routes to the other skills: `mesh-editing` before any mesh edit, `humanoid` for a humanoid, `hard-surface-weapons` for a weapon, `pbr-materials` for materials. Before an agent reports any art stage as done (a body, clothing, kit, rig, weapon, material or bake), it runs every step in `skills/mesh-critique/GATES.md`. It ends with `skills/session-retro/SKILL.md`. The skills are written for anyone who installs the plugin in a game project; rules that apply only to engine work stay in this file. The folder installs as a Claude Code or Cursor plugin (`skills/README.md`).
+
+## Improve the next run
+
+As you work, look for steps that waste calls, miss visible faults or rely on stale instructions. When you verify a better approach, update the owning skill or system record in the same change. Prefer a regression test or a probe for a repeatable failure. Include the failing example, the command that now catches it and what the result can establish. Keep one source of truth and link to it. Put a lesson here only when it applies across the repository.
 
 ## Domain
 
