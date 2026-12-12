@@ -138,6 +138,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [HYBRID](experiments/HYBRID-distant-lamps.md) | 2026-12-12 | Transfer distant lamps to probe rays or cone emitters | Rejected for visible shadow and brightness errors. Moving lights got cheaper, parked lights did not reliably improve. | `bc02aff1`, `11a64c87` |
 | [ROOM](experiments/ROOM-lamp-drag.md) | 2026-12-12 | Replay a paused lamp drag and cross the world layer boundary | Two picture gates. Close-wall glow remains. | `cone_map_trace.comp`, `cone_light.comp`, `cone_world.comp` |
 | [E01](experiments/E01-splotch-diagnosis.md) | 2026-10-10 | Splotch diagnosis: which cause makes v2 blotchy (cache resolution, per-texel albedo, probe rays, still-scene a | finding | none (throwaway worktree; report /workspace/shots/gi2diag/SUMMARY.md on the box) |
 | [E02](experiments/E02-stored-probe-hits.md) | 2026-10-10 | Probes keep 512 hits (8 rotating strata of 64) and re-light them every frame; no reset on lamp/sun/sky change | pushed | ae829f41 |
