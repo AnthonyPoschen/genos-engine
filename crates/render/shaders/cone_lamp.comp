@@ -96,7 +96,7 @@ void main() {
     // turn of the camera away and back (gate D).
     for (uint k = 0u; k < scene.lamp_count && pc.dims.w == 0u; k++) {
         Lamp each = scene_lamp(k);
-        if (each.color.w > 0.0 && lamp_reaches(each, start)) {
+        if (each.color.w > 0.0 && lamp_reaches(each, start) && cone_emitter_weight(k, each) < 1.0) {
             cone_target_add(list, k + 1u);
         }
     }
@@ -139,7 +139,7 @@ void main() {
             continue;
         }
         int level = cone_map_level(far, start);
-        float probe = cone_lamp_probe_weight(lamp);
+        float probe = CONE_EMITTER_TRIAL ? 0.0 : cone_lamp_probe_weight(lamp);
         bool has_map = id - 1u < mapped;
         if (has_map && probe < 1.0) {
             float margin = max(CONE_HALVES * cone_spacing(lod, 0) + CONE_OCCLUDED_PAD, CONE_OCCLUDED_MIN);
@@ -250,7 +250,9 @@ void main() {
             write_k++;
             if (direct_on && share > 0.0) {
                 vec3 target;
-                lamp_irr += lamp_light(scene_lamp(id - 1u), from_face, n_face, false, target) * share;
+                Lamp source = scene_lamp(id - 1u);
+                float direct = 1.0 - cone_emitter_weight(id - 1u, source);
+                lamp_irr += lamp_light(source, from_face, n_face, false, target) * (direct * share);
             }
         }
         if (write_k < CONE_TARGETS) {

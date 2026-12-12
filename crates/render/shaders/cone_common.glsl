@@ -1469,6 +1469,50 @@ float cone_back_crossed(int level, vec3 a, vec3 b, vec3 dir) {
 }
 int cone_most_level = CONE_COARSEST;
 int cone_refine_depth = CONE_REFINE_DEPTH;
+// Prototype only. Estimate each lamp's importance to the eye
+// from peak colour / distance squared. Use one decision for all its readers.
+const float CONE_LAMP_MAP_NEAR = 4.0;
+const float CONE_LAMP_MAP_FAR = 6.0;
+float cone_lamp_probe_weight(Lamp lamp) {
+    if (lamp.pos.w > CONE_SUN_MARK || !cone_direct_lamps_on() || !cone_bounce_on() || cone_view() != CONE_VIEW_LIGHT) {
+        return 0.0;
+    }
+    float peak = max(lamp.color.r, max(lamp.color.g, lamp.color.b));
+    float distance_scaled = distance(scene.eye.xyz, lamp.pos.xyz) * inversesqrt(max(peak, CONE_TINY));
+    return smoothstep(CONE_LAMP_MAP_NEAR, CONE_LAMP_MAP_FAR, distance_scaled);
+}
+
+// Prototype B. Set false for the single-ray probe control. A set bit
+// means this interval and direction contain that point emitter. Larger
+// lists stay on the normal path rather than dropping any lamp.
+const bool CONE_EMITTER_TRIAL = true;
+const uint CONE_EMITTER_BITS = 32u;
+uint cone_emitters = 0u;
+float cone_emitter_weight(uint index, Lamp lamp) {
+    return CONE_EMITTER_TRIAL && index < CONE_EMITTER_BITS ? cone_lamp_probe_weight(lamp) : 0.0;
+}
+
+// Deposit the energy once when the existing march reaches the lamp.
+// A skipped empty stretch still crosses the emitters inside it. Use
+// the covered fraction at the end of a step that meets a surface.
+void cone_take_emitters(vec3 start, float reached, float visible, inout vec3 light) {
+    uint remaining = cone_emitters;
+    while (remaining != 0u) {
+        uint index = uint(findLSB(remaining));
+        uint bit = 1u << index;
+        remaining &= ~bit;
+        Lamp lamp = scene_lamp(index);
+        vec3 v = lamp.pos.xyz - start;
+        float d2 = dot(v, v);
+        if (d2 <= reached * reached) {
+            cone_emitters &= ~bit;
+            float inv_solid_angle = float(cone_dirs(int(pc.params.x))) / CONE_SPHERE;
+            float scale = LAMP_UNIT * inv_solid_angle / max(d2, LAMP_RADIUS * LAMP_RADIUS);
+            light += lamp.color.rgb * (cone_emitter_weight(index, lamp) * visible * scale);
+        }
+    }
+}
+
 void cone_march_least(vec3 start, vec3 dir, float width, float least, float done, float end, inout float covered, inout vec3 light);
 void cone_march(vec3 start, vec3 dir, float width, float done, float end, inout float covered, inout vec3 light) {
     cone_march_least(start, dir, width, cone_size(CONE_FINEST), done, end, covered, light);
@@ -1494,6 +1538,9 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
     int least_level = clamp(int(ceil(log2(least / CONE_BASE))), CONE_FINEST, cone_most_level);
     end = min(end, cone_field_exit_all(start, dir));
     while (done < end && covered < CONE_FULL) {
+        if (cone_emitters != 0u) {
+            cone_take_emitters(start, done, 1.0 - covered, light);
+        }
         float wide = max(width * done, finest);
         int level = clamp(int(ceil(log2(wide / CONE_BASE))), CONE_FINEST, cone_most_level);
         if (level < CONE_WHOLE_FINEST) {
@@ -1591,6 +1638,9 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
             }
         }
         done = to;
+    }
+    if (cone_emitters != 0u && covered < CONE_FULL) {
+        cone_take_emitters(start, done, 1.0 - covered, light);
     }
 }
 
@@ -2062,19 +2112,6 @@ const float CONE_MAP_SOFT = 0.0625;
 const float CONE_MAP_SLACK = 0.03;
 const float CONE_MAP_DONE = 0.004;
 
-// Prototype only. The solid angle of a lamp's influence falls roughly
-// with peak colour / distance squared. Use one decision for all its readers.
-const float CONE_LAMP_MAP_NEAR = 4.0;
-const float CONE_LAMP_MAP_FAR = 6.0;
-float cone_lamp_probe_weight(Lamp lamp) {
-    if (lamp.pos.w > CONE_SUN_MARK || !cone_direct_lamps_on() || !cone_bounce_on() || cone_view() != CONE_VIEW_LIGHT) {
-        return 0.0;
-    }
-    float peak = max(lamp.color.r, max(lamp.color.g, lamp.color.b));
-    float distance_scaled = distance(scene.eye.xyz, lamp.pos.xyz) * inversesqrt(max(peak, CONE_TINY));
-    return smoothstep(CONE_LAMP_MAP_NEAR, CONE_LAMP_MAP_FAR, distance_scaled);
-}
-
 uint cone_map_lamps() {
     return cwork.w[CONE_MAP_HEAD] == 0u ? 0u : cwork.w[CONE_MAP_HEAD + 1u];
 }
@@ -2339,7 +2376,9 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, bool two_sided, float blended) {
     if (arrives.r + arrives.g + arrives.b <= 0.0) {
         return vec3(0.0);
     }
-    float probe = cone_lamp_probe_weight(light);
+    float emitter = cone_emitter_weight(lamp, light);
+    arrives *= 1.0 - emitter;
+    float probe = CONE_EMITTER_TRIAL ? 0.0 : cone_lamp_probe_weight(light);
     if (lamp >= cone_map_lamps() || probe >= 1.0) {
         return arrives * blended;
     }
