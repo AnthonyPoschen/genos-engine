@@ -39,6 +39,19 @@ Sponza's distant lamp took 6.52 ms in tile tracing, 4.47 ms tracing cones and 4.
 
 **Limits.** Desktop GPU load varied. The later 240-frame run A recorded 24.96 → 19.70 ms across the atrium and 32.67 → 20.74 ms at distance. It overlapped development work and severe host memory pressure. The repeat was stopped partway through B. Those windows are labelled a and b and excluded from the headline calculation. During a live capture the last log line could be incomplete. In three windows the stage records were matched back to the completed logs, checking the entire sequence against the matching GPU frame times. The initial still measurement can include the end of field loading. Prefer the parked measurement for settled costs. No conclusion about older GPUs, editor FPS or moving geometry follows from these timings.
 
+### Where the parked Room time went
+
+A second look at the same 120 parked frames separates the cone timestamps from the remainder of the lighting interval. Each column gives a mean in GPU milliseconds. Trace is included in the cone interval. Display work is included in the interval after cones.
+
+| Trial | Whole frame | First to last cone timestamp | Trace | After cones to end of lighting |
+|---|---:|---:|---:|---:|
+| base | 2.852 | 1.788 | 0.486 | 0.635 |
+| pack | 3.010 | 1.796 | 0.502 | 0.784 |
+| plain | 3.145 | 1.886 | 0.578 | 0.828 |
+| together | 3.152 | 1.905 | 0.593 | 0.816 |
+
+Of the 0.300 ms increase, 0.181 ms came after the last cone timestamp and 0.117 ms fell inside the cone interval. The median cone interval went from 1.724 to 1.768 ms. The timestamps locate the change but cannot distinguish a shader regression from competing GPU work. Recheck the two binaries in both orders before attributing an idle slowdown to brick packing.
+
 ## What the images showed
 
 We captured a separate pass from start to end and held the lamp there. Compare steps 13–72 by lamp position. The far loop was timed separately. For the combined changes in both scenes, the moving mean absolute luma difference was below 0.001 on an 8-bit scale. In each moving frame, the percentage of pixels differing by more than eight levels rounded to 0.0000%. Check small regions as well. After stopping, new stationary shadow tiles can fade in over 150 ms of wall time. At step 85 the Sponza difference above eight levels reached 0.095% of the frame. The two controls also differed after stopping, up to 0.049%. In Room, the peak after stopping was 0.178% at step 84. The left wall differed in brightness. The patchy floor near the back wall and jagged edge near the camera were visible in both builds. Comparing by step alone cannot isolate the cause of every post-stop difference.
