@@ -47,6 +47,16 @@ Assets are organised by thing, not by file type. A **family** folder holds what 
 2. Run `genos-assets check` (0 findings).
 3. Run `session-retro`.
 
+## Reproduce a viewer stall
+
+For a slow launch, time the first visible panels and the first rendered scene separately. Capture the initial surface from the compositor. A final screenshot can hide a blank startup. Use the [editor startup probes](../../docs/systems/editor/README.md#startup) on the same GPU with a fresh working directory and a second launch there. Preserve the user's existing cache.
+
+Test the same click that caused the stall. In the engine repository use the [interactive browser probe](../../docs/systems/editor/README.md#probes) in a private editor. Record the largest gap between frames from the click through the first visible mesh, separately from total load time. A scripted file open or a dock test alone can miss a host panel waiting on the document store.
+
+For a native mesh, measure first open, repeat open and resident game spawn separately. Start each first-load probe in a new process so a warm texture cache cannot hide work. Use the [release probes](../../docs/systems/asset-loading.md#native-mesh-loading-in-the-scene-runner) in the engine repository. Report CPU preparation separately from presentation. In a scene runner capture verify that the scene finished loading before the shot. A fixed frame count includes the loading screen.
+
+For a quality review in the GPU viewer, request `editor.viewer` with `{"do":"viewer_view","checks":true}`. Poll until `checks_status` is `ready` and inspect each row. An empty list during `deferred` or `pending` gives no verdict. On `error`, read `checks_error`.
+
 ## Work efficiently
 
 A long art session costs about (model requests) x (context size). One soldier stage took 2,214 requests at a median context of 490k tokens. Cut both:

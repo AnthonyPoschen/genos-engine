@@ -131,3 +131,54 @@ fn the_dressed_soldiers_clips_drawer_lists_the_production_animator_and_plays_it(
     assert_eq!(state.get("playing").and_then(Value::as_bool), Some(true), "the animator plays on with the pistol");
     assert_eq!(state.get("error"), Some(&Value::Null));
 }
+
+#[test]
+fn a_saved_mesh_opens_from_the_drawer_on_a_background_frame() {
+    const PATH: &str = "crates/meshkernel/tests/fixtures/base_head_2026-12-08.json";
+    let mut editor = Editor::new();
+    // Isolate the drawer list from other tests sharing the document store.
+    editor.set_mesh_source(MeshSource {
+        names: Vec::new,
+        files: || vec![PATH.to_owned()],
+        revision: genos_scene_program::mesh_gpu_revision,
+        snapshot: genos_scene_program::mesh_gpu_snapshot,
+        ..SOURCE
+    });
+    editor.prepare_mesh_on_open(|state| (std::thread::current().id(), state.snapshot.faces.len()));
+    editor.set_mesh_checks(genos_scene_program::mesh_gpu_checks);
+    editor.set_viewer_gpu(true);
+    editor.open_browser().expect("drawer");
+    let at = editor.viewer_row_pixel(PATH).expect("saved fixture");
+    click(&mut editor, at);
+    assert_eq!(viewer(&editor).get("loading").and_then(Value::as_str), Some(PATH));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while viewer(&editor).get("loading").and_then(Value::as_str).is_some() {
+        assert!(std::time::Instant::now() < deadline, "saved mesh did not open");
+        let _ = editor.paint();
+        std::thread::yield_now();
+    }
+    let state = viewer(&editor);
+    assert_eq!(state.get("load_error"), Some(&Value::Null));
+    let (worker, faces) = editor.take_prepared_mesh::<(std::thread::ThreadId, usize)>().expect("prepared draw");
+    assert_ne!(worker, std::thread::current().id());
+    assert_eq!(Some(faces), editor.viewer_state().map(|s| s.snapshot.faces.len()));
+    assert!(editor.take_prepared_mesh::<(std::thread::ThreadId, usize)>().is_none());
+    assert_eq!(editor.viewer_document(), Some("base_head_2026-12-08"));
+    assert!(state.get("shown_faces").and_then(Value::as_i64).is_some_and(|n| n > 0));
+    assert_eq!(state.get("checks_status").and_then(Value::as_str), Some("deferred"));
+    assert_eq!(state.get("checks").and_then(Value::as_array).expect("checks"), []);
+    let request = genos_json::parse(r#"{"do":"viewer_view","checks":true}"#).expect("checks request");
+    let mut reply = editor.viewer_call(&request).expect("begin checks");
+    assert_eq!(reply.get("checks_status").and_then(Value::as_str), Some("pending"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while reply.get("checks_status").and_then(Value::as_str) == Some("pending") {
+        assert!(std::time::Instant::now() < deadline, "checker did not finish");
+        let _ = editor.paint();
+        reply = editor.viewer_call(&Value::Null).expect("read checks");
+    }
+    assert_eq!(reply.get("checks_error"), Some(&Value::Null));
+    assert_eq!(reply.get("checks_status").and_then(Value::as_str), Some("ready"));
+    let rows = reply.get("checks").and_then(Value::as_array).expect("results");
+    let names: Vec<_> = rows.iter().filter_map(|row| row.get("name")?.as_str()).collect();
+    assert_eq!(names, ["topology", "uv", "skin", "pose", "budget"]);
+}

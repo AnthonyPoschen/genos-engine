@@ -275,7 +275,7 @@ fn gizmo_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "editor_viewer",
-            "The person's mesh viewer in genos-editor. With do, run one viewer action first: open_viewer (doc, wait), close_viewer, viewer_view (fit, target [x, y, z], yaw, pitch, distance, wire, bones, weights, seams, solid, channel (lit, albedo, normal, ao, roughness), names, checks, drawer, hide_slots, show_slots, wear, clip, time, play, checkpoint, weapon {action: fire | empty | mag_out | mag_in | rack | bolt_catch | selector | clear_parts | reset, count, rounds, detent} or {part: ROLE, value: V | null}), open_browser, open_file (path), viewer_step (back). Passing channel directly switches the inspection channel. Replies with what the viewer shows: the document, its revision, channel, maps, overlays, slots, the weapon state (a document a .weapon mechanism drives), clip and time, and the drawer rows.",
+            "The person's mesh viewer in genos-editor. With do, run one viewer action first: open_viewer (doc, wait), close_viewer, viewer_view (fit, target [x, y, z], yaw, pitch, distance, wire, bones, weights, seams, solid, channel (lit, albedo, normal, ao, roughness), names, checks, drawer, hide_slots, show_slots, wear, clip, time, play, checkpoint, weapon {action: fire | empty | mag_out | mag_in | rack | bolt_catch | selector | clear_parts | reset, count, rounds, detent} or {part: ROLE, value: V | null}), open_browser, open_file (path), viewer_step (back). Direct channel selects inspection. checks:true starts validation. Poll checks_status (deferred, pending, ready, error) and checks_error. Returns document, revision, maps, overlays, slots, weapon state, clip, time and drawer.",
         ),
         spec(
             "editor_gizmo_undo",

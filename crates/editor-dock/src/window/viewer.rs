@@ -74,40 +74,7 @@ fn fit_distance(radius: f32) -> f32 {
 }
 
 
-/// Which shading or diagnostic channel the mesh viewer displays.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ViewChannel {
-    #[default]
-    Lit,
-    Albedo,
-    Normal,
-    Ao,
-    Roughness,
-}
-
-impl ViewChannel {
-    pub const ALL: [Self; 5] = [Self::Lit, Self::Albedo, Self::Normal, Self::Ao, Self::Roughness];
-
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Lit => "lit",
-            Self::Albedo => "albedo",
-            Self::Normal => "normal",
-            Self::Ao => "ao",
-            Self::Roughness => "roughness",
-        }
-    }
-
-    /// # Errors
-    /// `text` is not a viewer channel name.
-    pub fn parse(text: &str) -> Result<Self, String> {
-        Self::ALL
-            .into_iter()
-            .find(|c| c.name() == text)
-            .ok_or_else(|| format!("{text} is not a viewer channel; use lit, albedo, normal, ao or roughness"))
-    }
-}
+pub use genos_scene::ViewChannel;
 
 /// What the GPU mesh viewer needs for one frame.
 #[derive(Clone, Copy, Debug)]
@@ -205,6 +172,7 @@ pub(super) struct Viewer {
     pub(super) last_tick: Option<std::time::Instant>,
     /// The drawer open on the left, if any.
     pub drawer: Option<super::viewer_panels::Drawer>,
+    pub(super) slider: Option<super::viewer_panels::SliderDrag>,
     /// The first drawer row shown.
     pub scroll: usize,
     /// The saved documents, read when the Meshes drawer opens.
@@ -247,6 +215,7 @@ pub(super) struct Viewer {
     pub more: bool,
     /// The check list drawer is open.
     pub checks_open: bool,
+    pub checks: super::viewer_checks::Status,
     pub selected: Option<u32>,
     /// A `selected_bone` name kept until that bone exists in the snapshot.
     pending_selected: Option<String>,
@@ -282,11 +251,27 @@ struct Shaded {
 }
 
 impl Viewer {
+    pub(super) fn state(&self) -> ViewerState<'_> {
+        ViewerState {
+            doc: &self.doc,
+            look: self.look,
+            topology: self.topology,
+            rest_positions: &self.worn_rest,
+            snapshot: &self.shown,
+            camera: self.camera,
+            solid: self.solid,
+            material: self.material,
+            channel: self.channel,
+            ads: self.ads.as_ref(),
+        }
+    }
+
     pub(super) fn new(snapshot: MeshSnapshot) -> Self {
         let mut viewer = Self {
             doc: snapshot.name.clone(),
-            edges: snapshot.edges(),
-            shown: snapshot.clone(),
+            // reshow builds the visible mesh and its edges after resolving slots.
+            edges: Vec::new(),
+            shown: MeshSnapshot::default(),
             snapshot,
             hidden_slots: BTreeSet::new(),
             wearing: BTreeMap::new(),
@@ -297,6 +282,7 @@ impl Viewer {
             pose: None,
             last_tick: None,
             drawer: None,
+            slider: None,
             scroll: 0,
             files: Vec::new(),
             look: 0,
@@ -319,6 +305,7 @@ impl Viewer {
             names: false,
             more: false,
             checks_open: false,
+            checks: super::viewer_checks::Status::Ready,
             selected: None,
             pending_selected: None,
             hovered: None,
@@ -544,6 +531,7 @@ impl Editor {
     /// Tell the editor where open mesh documents are. The mesh viewer opens
     /// only once this is set.
     pub fn set_mesh_source(&mut self, source: MeshSource) {
+        self.mesh_load.cancel();
         self.mesh_source = Some(source);
     }
 
@@ -554,7 +542,13 @@ impl Editor {
     /// The editor has no mesh source, or no document is open by that name.
     pub fn open_viewer(&mut self, doc: &str) -> Result<(), String> {
         let source = self.mesh_source.ok_or("this program has no mesh documents to open")?;
-        let snapshot = (source.snapshot)(doc)?;
+        self.mesh_load.cancel();
+        self.show_mesh(Viewer::new((source.snapshot)(doc)?));
+        Ok(())
+    }
+
+    pub(super) fn show_mesh(&mut self, mut viewer: Viewer) {
+        self.mesh_checks.reset(&mut viewer);
         if self.viewer.is_none() {
             self.viewer_restore = Some(ViewerRestore {
                 camera: self.live.camera,
@@ -563,7 +557,6 @@ impl Editor {
             });
         }
         let overlays = self.viewer.as_ref().map(|viewer| (viewer.overlays, viewer.solid, viewer.material, viewer.channel, viewer.names, viewer.drawer, viewer.files.clone()));
-        let mut viewer = Viewer::new(snapshot);
         if let Some((overlays, solid, material, channel, names, drawer, files)) = overlays {
             viewer.overlays = overlays;
             viewer.solid = solid;
@@ -574,11 +567,11 @@ impl Editor {
             viewer.files = files;
         }
         self.viewer = Some(viewer);
-        Ok(())
     }
 
     /// Close the viewer and put the scene camera and the selection back.
     pub fn close_viewer(&mut self) {
+        self.mesh_load.cancel();
         self.viewer_waits = None;
         self.viewer_wait_view = None;
         self.viewer = None;
@@ -598,19 +591,7 @@ impl Editor {
     /// The open mesh viewer's current geometry, camera, and preview material.
     #[must_use]
     pub fn viewer_state(&self) -> Option<ViewerState<'_>> {
-        let viewer = self.viewer.as_ref()?;
-        Some(ViewerState {
-            doc: &viewer.doc,
-            look: viewer.look,
-            topology: viewer.topology,
-            rest_positions: &viewer.worn_rest,
-            snapshot: &viewer.shown,
-            camera: viewer.camera,
-            solid: viewer.solid,
-            material: viewer.material,
-            channel: viewer.channel,
-            ads: viewer.ads.as_ref(),
-        })
+        self.viewer.as_ref().map(Viewer::state)
     }
 
     /// The document the viewer shows, when it is open.
@@ -621,6 +602,10 @@ impl Editor {
 
     /// Follow the document: a newer revision is drawn the frame it appears.
     pub(super) fn refresh_viewer(&mut self) {
+        self.poll_mesh();
+        if self.mesh_load.busy() {
+            return;
+        }
         let Some(source) = self.mesh_source else { return };
         if let Some(doc) = self.viewer_waits.clone().filter(|doc| (source.revision)(doc).is_some()) {
             self.viewer_waits = None;
@@ -637,12 +622,16 @@ impl Editor {
             None => viewer.error = Some(format!("{} is no longer open", viewer.doc)),
             Some(revision) if revision != viewer.snapshot.revision || viewer.error.is_some() => {
                 match (source.snapshot)(&viewer.doc) {
-                    Ok(snapshot) => viewer.replace(snapshot),
+                    Ok(snapshot) => {
+                        viewer.replace(snapshot);
+                        self.mesh_checks.reset(viewer);
+                    }
                     Err(err) => viewer.error = Some(err),
                 }
             }
             Some(_) => {}
         }
+        self.mesh_checks.poll(viewer);
     }
 
     /// The viewer's picture box `[x, y, w, h]` in window pixels, when it is open.
@@ -655,13 +644,16 @@ impl Editor {
 
     pub(super) fn viewer_layout(&self, content: Rect) -> Option<Layout> {
         let viewer = self.viewer.as_ref()?;
-        let documents = self.mesh_source.map_or(0, |source| (source.names)().len());
+        let documents = self.mesh_names().len();
         let rows = self.drawer_rows().len();
         Some(Layout::new(content, documents, viewer.more, viewer.checks_open, rows))
     }
 
     /// A pointer frame while the full-screen view is open. It always takes the event.
     pub(super) fn viewer_input(&mut self, content: Rect, input: &super::live::EditorInput, dx: f32, dy: f32, pressed: bool) -> Result<bool, String> {
+        if self.drag_slider(input.x, input.buttons[0]) {
+            return Ok(true);
+        }
         let Some(layout) = self.viewer_layout(content) else { return Ok(false) };
         let (x, y) = (input.x, input.y);
         if let Some(viewer) = self.viewer.as_mut() {
@@ -704,14 +696,6 @@ impl Editor {
             }
             return Ok(true);
         }
-        // A held press on a slider row drags its value.
-        if input.buttons[0] && !pressed {
-            if let Some((row, rect)) = layout.rows.iter().enumerate().find(|(_, rect)| inside(**rect, x, y)).map(|(i, r)| (i, *r)) {
-                if self.drawer_slide(row, rect, x) {
-                    return Ok(true);
-                }
-            }
-        }
         if !pressed {
             return Ok(true);
         }
@@ -752,36 +736,36 @@ impl Editor {
             "seams" => viewer.overlays.seams = !viewer.overlays.seams,
             "names" => viewer.names = !viewer.names,
             "view" => viewer.more = !viewer.more,
-            "checks" => viewer.checks_open = !viewer.checks_open,
+            "checks" => viewer.set_checks_open(!viewer.checks_open),
             "fit" => viewer.fit(),
             "meshes" | "slots" | "clips" | "weapon" | "versions" => return self.toggle_drawer(id),
             "close" => {
                 self.close_viewer();
                 return Ok(());
             }
-            "prev" | "next" => return self.viewer_step(id == "next"),
+            "prev" | "next" => return self.request_mesh(super::viewer_load::Target::Document(self.step_name(id == "next")?)),
             other => return Err(format!("the viewer has no button {other}")),
         }
         Ok(())
     }
 
     /// Show the next or the previous open document.
-    fn viewer_step(&mut self, forward: bool) -> Result<(), String> {
-        let source = self.mesh_source.ok_or("no mesh documents")?;
+    fn step_name(&self, forward: bool) -> Result<String, String> {
         let current = self.viewer.as_ref().map(|viewer| viewer.doc.clone()).ok_or("the viewer is not open")?;
-        let names = (source.names)();
+        let names = self.mesh_names();
         let at = names.iter().position(|name| *name == current).unwrap_or(0);
         let count = names.len().max(1);
         let next = if forward { (at + 1) % count } else { (at + count - 1) % count };
-        let name = names.get(next).ok_or("no mesh documents")?.clone();
-        self.open_viewer(&name)
+        names.get(next).cloned().ok_or_else(|| "no mesh documents".into())
     }
 
     /// The viewer's state as the agent reads it.
     pub(super) fn viewer_json(&self) -> genos_json::Value {
         use genos_json::{array, bool as flag, float as number, int, object, string, Value};
+        let loading = self.mesh_load.pending().map_or(Value::Null, |s| string(s.to_owned()));
+        let load_error = self.mesh_load.error.clone().map_or(Value::Null, string);
         let Some(viewer) = &self.viewer else {
-            return object([("open", flag(false)), ("waiting_for", self.viewer_waits.clone().map_or(Value::Null, string))]);
+            return object([("open", flag(false)), ("loading", loading), ("load_error", load_error), ("waiting_for", self.viewer_waits.clone().map_or(Value::Null, string))]);
         };
         let snapshot = &viewer.snapshot;
         let count = |n: usize| int(i64::try_from(n).unwrap_or(i64::MAX));
@@ -792,6 +776,8 @@ impl Editor {
             .collect();
         object([
             ("open", flag(true)),
+            ("loading", loading),
+            ("load_error", load_error),
             ("doc", string(viewer.doc.clone())),
             ("kind", string(snapshot.kind.clone())),
             ("revision", int(i64::try_from(snapshot.revision).unwrap_or(i64::MAX))),
@@ -814,6 +800,8 @@ impl Editor {
             ("show_seams", flag(viewer.overlays.seams)),
             ("names", flag(viewer.names)),
             ("checks_open", flag(viewer.checks_open)),
+            ("checks_status", string(viewer.checks_status())),
+            ("checks_error", viewer.checks_error().map_or(Value::Null, |reason| string(reason.to_owned()))),
             ("selected_bone", viewer.selected.and_then(|i| viewer.snapshot.bones.get(usize::try_from(i).ok()?)).map_or(Value::Null, |b| string(b.name.clone()))),
             ("hovered_bone", viewer.hovered.and_then(|i| viewer.snapshot.bones.get(usize::try_from(i).ok()?)).map_or(Value::Null, |b| string(b.name.clone()))),
             ("yaw", number(f64::from(viewer.camera.yaw))),
@@ -840,7 +828,7 @@ impl Editor {
             ("shown_faces", count(viewer.shown.faces.len())),
             ("shown_centre", array(viewer.shown.bounds().0.iter().map(|c| number(f64::from(*c))).collect())),
             ("drawer", viewer.drawer.map_or(Value::Null, |d| string(d.name()))),
-            ("weapon", self.mesh_source.and_then(|source| (source.weapon)(&viewer.doc, &Value::Object(Vec::new())).ok()).unwrap_or(Value::Null)),
+            ("weapon", self.mesh_source.filter(|_| !self.mesh_load.busy()).and_then(|source| (source.weapon)(&viewer.doc, &Value::Object(Vec::new())).ok()).unwrap_or(Value::Null)),
             ("slots", self.slots_json()),
             ("clips", array(snapshot.clips.iter().map(|c| object([("name", string(c.name.clone())), ("duration", number(f64::from(c.duration)))])).collect())),
             ("checkpoints", array(snapshot.checkpoints.iter().map(|c| object([("name", string(c.name.clone())), ("note", string(c.note.clone())), ("current", flag(c.current)), ("kept", flag(c.kept))])).collect())),
@@ -863,8 +851,11 @@ impl Editor {
             let action = action.as_str().ok_or("do is a viewer action name")?;
             self.drive_viewer(action, request)
                 .ok_or_else(|| format!("{action} is not a viewer action: open_viewer, close_viewer, viewer_view, open_browser, open_file or viewer_step"))??;
-        } else if request.get("channel").is_some() {
+        } else if request.get("channel").is_some() || request.get("checks").is_some() {
             self.viewer_view(request)?;
+        }
+        if let Some(viewer) = self.viewer.as_mut().filter(|_| !self.mesh_load.busy()) {
+            self.mesh_checks.poll(viewer);
         }
         Ok(self.viewer_json())
     }
@@ -897,7 +888,7 @@ impl Editor {
                 Some(path) => self.open_file(path),
                 None => Err("open_file needs path".into()),
             },
-            "viewer_step" => self.viewer_step(flag("back") != Some(true)),
+            "viewer_step" => self.step_name(flag("back") != Some(true)).and_then(|name| self.open_viewer(&name)),
             _ => return None,
         })
     }
@@ -914,6 +905,9 @@ impl Editor {
             Some(genos_json::Value::Null) => viewer.ads = None,
             Some(ads) => viewer.ads = Some(AdsView::from_json(ads)?),
         }
+        if let Some(open) = flag("checks") {
+            viewer.set_checks_open(open);
+        }
         let switches = [
             (&mut viewer.overlays.wire, "wire"),
             (&mut viewer.overlays.bones, "bones"),
@@ -921,7 +915,6 @@ impl Editor {
             (&mut viewer.overlays.seams, "seams"),
             (&mut viewer.solid, "solid"),
             (&mut viewer.names, "names"),
-            (&mut viewer.checks_open, "checks"),
         ];
         for (field, name) in switches {
             if let Some(on) = flag(name) {

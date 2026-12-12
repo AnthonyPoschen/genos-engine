@@ -79,6 +79,13 @@ pub(super) struct DrawerRow {
     pub slider: Option<u32>,
 }
 
+/// Keep the original slider when the pointer leaves the row during a drag.
+pub(super) struct SliderDrag {
+    action: RowAction,
+    track: genos_ui::Rect,
+    last: Option<f64>,
+}
+
 fn row(label: String, on: bool, action: Option<RowAction>) -> DrawerRow {
     DrawerRow { label, on, action, slider: None }
 }
@@ -165,15 +172,8 @@ impl Viewer {
     /// options not shown, hide the regions the shown options hide, put their
     /// slot shapes on the rest pose, and pose by the clip.
     pub(super) fn reshow(&mut self) {
-        let (hidden, weights) = self.snapshot.worn(&self.wearing, &self.hidden_slots);
-        self.worn_rest = self.snapshot.worn_positions(&weights);
-        let keep = |at: usize| u32::try_from(at).is_ok_and(|at| !hidden.contains(&at));
         let pose = self.clip.as_ref().and(self.pose.as_ref());
-        self.shown = self.snapshot.shown(keep, pose);
-        // A CPU pose from the program already has the worn shapes on; otherwise draw the worn rest.
-        if pose.is_none_or(|p| p.positions.len() != self.snapshot.positions.len()) {
-            self.shown.positions.clone_from(&self.worn_rest);
-        }
+        (self.shown, self.worn_rest) = self.snapshot.outfit(&self.wearing, &self.hidden_slots, pose);
         self.edges = self.shown.edges();
         self.topology += 1;
         self.look += 1;
@@ -238,10 +238,13 @@ impl Editor {
     pub(super) fn drawer_rows(&self) -> Vec<DrawerRow> {
         let Some(viewer) = &self.viewer else { return Vec::new() };
         let mut rows = Vec::new();
+        if self.mesh_load.busy() && viewer.drawer != Some(Drawer::Meshes) {
+            return rows;
+        }
         match viewer.drawer {
             None => return rows,
             Some(Drawer::Meshes) => {
-                let names = self.mesh_source.map_or_else(Vec::new, |source| (source.names)());
+                let names = self.mesh_names();
                 if !names.is_empty() {
                     rows.push(row("Open".into(), false, None));
                 }
@@ -355,13 +358,27 @@ impl Editor {
         viewer.scroll = if wheel > 0.0 { viewer.scroll.saturating_sub(3) } else { (viewer.scroll + 3).min(most) };
     }
 
-    /// A press or drag at `x` on drawer row `index`: when it is an animator
-    /// parameter's row, set the value from where along its slider the pointer is.
+    /// A press on a slider starts a drag and sets its first value immediately.
     pub(super) fn drawer_slide(&mut self, index: usize, rect: genos_ui::Rect, x: f32) -> bool {
-        let action = self.drawer_rows().into_iter().nth(index).and_then(|row| row.action);
-        let (Some(source), Some(viewer)) = (self.mesh_source, self.viewer.as_ref()) else { return false };
+        let Some(action) = self.drawer_rows().into_iter().nth(index).filter(|row| row.slider.is_some()).and_then(|row| row.action) else { return false };
+        let Some(viewer) = self.viewer.as_mut() else { return false };
+        viewer.slider = Some(SliderDrag { action, track: slider_track(rect), last: None });
+        self.drag_slider(x, true)
+    }
+
+    /// Apply the final pointer position on release. A stationary pointer sends no edits.
+    pub(super) fn drag_slider(&mut self, x: f32, held: bool) -> bool {
+        let (Some(source), Some(viewer)) = (self.mesh_source, self.viewer.as_mut()) else { return false };
+        let Some(mut drag) = viewer.slider.take() else { return false };
+        let share = crate::widgets::share_at(drag.track, x);
+        // Finish values are stored as bytes. Subpixel movement can map to the same step.
+        let value = if matches!(drag.action, RowAction::Finish(_)) { (f64::from(share) * 255.0).round() } else { f64::from(share) };
+        let changed = drag.last.replace(value) != Some(value);
+        let action = changed.then(|| drag.action.clone());
+        if held {
+            viewer.slider = Some(drag);
+        }
         let float = |bits: u32| f32::from_ne_bytes(bits.to_ne_bytes());
-        let share = crate::widgets::share_at(slider_track(rect), x);
         match action {
             Some(RowAction::Param(name, lo, hi)) => {
                 let _ = (source.anim)(&viewer.doc, Some((&name, float(lo) + share * (float(hi) - float(lo)))));
@@ -376,7 +393,7 @@ impl Editor {
                 let doc = viewer.doc.clone();
                 let _ = (source.weapon)(&doc, &genos_json::Value::Object(vec![(key, genos_json::float(f64::from(share)))]));
             }
-            _ => return false,
+            _ => {}
         }
         true
     }
@@ -385,8 +402,8 @@ impl Editor {
     pub(super) fn drawer_click(&mut self, index: usize) -> Result<(), String> {
         let Some(action) = self.drawer_rows().into_iter().nth(index).and_then(|row| row.action) else { return Ok(()) };
         match action {
-            RowAction::OpenDoc(name) => self.open_viewer(&name),
-            RowAction::OpenFile(path) => self.open_file(&path),
+            RowAction::OpenDoc(name) => self.request_mesh(super::viewer_load::Target::Document(name)),
+            RowAction::OpenFile(path) => self.request_mesh(super::viewer_load::Target::File(path)),
             RowAction::ToggleSlot(name) => {
                 let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
                 if !viewer.hidden_slots.remove(&name) {
@@ -541,11 +558,24 @@ impl Editor {
     /// # Errors
     /// The program has no mesh documents.
     pub fn open_browser(&mut self) -> Result<(), String> {
+        self.open_mesh_drawer(false)
+    }
+
+    pub(super) fn open_mesh_drawer(&mut self, interactive: bool) -> Result<(), String> {
         let source = self.mesh_source.ok_or("this program has no mesh documents to open")?;
         if self.viewer.is_none() {
-            if let Some(first) = (source.names)().first().cloned() {
-                self.open_viewer(&first)?;
-            } else {
+            // A toolbar click can reopen the most recent large document.
+            // Show the drawer immediately, even during an existing request.
+            if self.mesh_load.pending().is_none() {
+                if let Some(first) = self.mesh_names().into_iter().next() {
+                    if interactive {
+                        self.request_mesh(super::viewer_load::Target::Document(first))?;
+                    } else {
+                        self.open_viewer(&first)?;
+                    }
+                }
+            }
+            if self.viewer.is_none() {
                 self.viewer_restore = Some(ViewerRestore { camera: self.live.camera, selection: self.selection, extra: self.extra.clone() });
                 self.viewer = Some(Viewer::new(MeshSnapshot::default()));
             }

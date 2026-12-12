@@ -390,7 +390,17 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let renderer = &mut *owner.device;
     let viewer_gpu = opts.viewer_gpu || renderer.gpu_kind() == GpuKind::Hardware;
     editor.set_viewer_gpu(viewer_gpu);
-    editor.set_mesh_source(MESH_SOURCE);
+    if viewer_gpu {
+        editor.prepare_mesh_on_open(viewer_world::ViewerWorld::prepare);
+        editor.set_mesh_checks(genos_scene_program::mesh_gpu_checks);
+        editor.set_mesh_source(genos_editor_dock::MeshSource {
+            revision: genos_scene_program::mesh_gpu_revision,
+            snapshot: genos_scene_program::mesh_gpu_snapshot,
+            ..MESH_SOURCE
+        });
+    } else {
+        editor.set_mesh_source(MESH_SOURCE);
+    }
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
     follow(&mut editor, &camera);
     place(&mut camera, &editor);
@@ -598,6 +608,9 @@ fn draw_frame(
     *clock = now;
     renderer.set_frame_dt(1.0 / 60.0);
     let draw_at = Instant::now();
+    if let Some(prepared) = rig.editor.take_prepared_mesh() {
+        rig.viewer_world = prepared;
+    }
     let pixels = if let Some(state) = rig.editor.viewer_state() {
         if rig.viewer_gpu {
             rig.viewer_world.sync(&state);

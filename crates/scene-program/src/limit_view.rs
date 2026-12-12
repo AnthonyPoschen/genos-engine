@@ -318,7 +318,17 @@ pub const DROPS: [&str; 2] = ["limit_bone", "limit_shape"];
 /// The target document's skeleton path and skeleton, and the edited bone.
 fn menu_target() -> Option<(String, Skeleton, Option<String>)> {
     let doc = target()?;
-    let (path, _) = document(&doc).ok()?;
+    // Every panel refresh asks for these controls, even with Limits hidden.
+    // While a snapshot owns the store, show only the scene's clamp switch
+    // and try again on the next frame. Never apply an edit to stale data.
+    let path = {
+        let native = match NATIVE.try_lock() {
+            Ok(store) => store,
+            Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        skeleton_path(native.as_ref()?.value(&doc).ok()?).ok()?
+    };
     let skeleton = skeleton_at(&path).ok()?;
     Some((path, skeleton, lock(&VIEW).edit.clone()))
 }
@@ -431,6 +441,25 @@ mod tests {
     fn mcp(args: &str) -> Result<genos_mcp::json::Value, String> {
         let args = genos_mcp::json::parse(args).expect("args");
         crate::asset_tools::run("editor_anim_limit_edit", &args, "").expect("an asset tool")
+    }
+
+    #[test]
+    fn the_limits_panel_keeps_drawing_while_a_mesh_opens() {
+        // A snapshot has named the next document and still owns the store.
+        // The panel runs on every frame, even when another tab is selected.
+        let loading = super::lock(&super::NATIVE);
+        let previous = super::lock(&super::LAST_DOC).replace("loading".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let frame = std::thread::spawn(move || {
+            let _ = tx.send(super::knobs(true));
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(2));
+        *super::lock(&super::LAST_DOC) = previous;
+        drop(loading);
+        frame.join().expect("panel");
+        let controls = result.expect("drawing the panel waited for the mesh worker");
+        assert_eq!(controls.len(), 1);
+        assert_eq!(controls[0].name, "limit_clamp");
     }
 
     #[test]

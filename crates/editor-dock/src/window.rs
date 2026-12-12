@@ -47,6 +47,8 @@ mod camera;
 mod lamps;
 mod live;
 mod viewer;
+mod viewer_checks;
+mod viewer_load;
 mod viewer_draw;
 mod viewer_shade;
 mod viewer_bones;
@@ -122,6 +124,8 @@ pub struct Editor {
     mesh_source: Option<viewer::MeshSource>,
     /// The mesh viewer, when open.
     viewer: Option<viewer::Viewer>,
+    mesh_load: viewer_load::MeshLoad,
+    mesh_checks: viewer_checks::Checks,
     /// A document the viewer opens on as soon as it exists.
     viewer_waits: Option<String>,
     /// The view settings that came with a waiting `open_viewer`, applied when it opens.
@@ -179,6 +183,8 @@ impl Editor {
             opens: Vec::new(),
             mesh_source: None,
             viewer: None,
+            mesh_load: viewer_load::MeshLoad::default(),
+            mesh_checks: viewer_checks::Checks::default(),
             viewer_waits: None,
             viewer_wait_view: None,
             viewer_restore: None,
