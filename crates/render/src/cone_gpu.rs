@@ -89,7 +89,7 @@ const CONE_WORLD_CAP: u64 = 16_384;
 /// Header words cleared each frame; the layout follows them.
 const CONE_CLEARED: u64 = 64;
 const CONE_LAYOUT_AT: u64 = 64;
-const CONE_PIPES: usize = 19;
+const CONE_PIPES: usize = 20;
 const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
     "cone-insert",
     "cone-compact",
@@ -110,6 +110,7 @@ const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
     "cone-map-list",
     "cone-map-trace",
     "cone-specular",
+    "cone-startup-direct",
 ];
 /// GPU timestamps a frame's cone passes write: one before the first pass and
 /// one after each stage in [`CONE_STAGE_NAMES`].
@@ -408,6 +409,10 @@ struct ConeGpu {
 }
 
 impl ConeGpu {
+    fn has_probe_data(&self) -> bool {
+        self.prev_eye.is_some() && !self.work.buffer.is_null()
+    }
+
     fn new() -> Self {
         Self {
             pipes: [std::ptr::null_mut(); CONE_PIPES],
@@ -967,7 +972,7 @@ impl Gpu {
             self.cone.time_pool = self.make_query_pool_n(2 * CONE_STAMPS)?;
         }
         if self.cone.pipes[0].is_null() && self.lighting.ready {
-            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMPS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV];
+            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMPS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV];
             let mut batch = compute_batch::Batch::new(self);
             for ((target, name), code) in self.cone.pipes.iter_mut().zip(CONE_PIPE_NAMES).zip(codes) {
                 batch.add(target, name, code, None);
@@ -1143,12 +1148,17 @@ impl Gpu {
         }
         self.idle_device();
         let mut raw = [0u64; CONE_STAGES + 1];
+        let (names, stamps): (&[&str], u32) = if self.cone.ready {
+            (&CONE_STAGE_NAMES, CONE_STAMPS)
+        } else {
+            (&["startup_direct"], 2)
+        };
         let got = unsafe {
             (self.fns.get_query_results)(
                 self.device,
                 self.cone.time_pool,
                 u32::try_from(flight).unwrap_or(0) * CONE_STAMPS,
-                CONE_STAMPS,
+                stamps,
                 std::mem::size_of_val(&raw),
                 raw.as_mut_ptr().cast::<c_void>(),
                 8,
@@ -1158,7 +1168,7 @@ impl Gpu {
         if got != 0 {
             return Vec::new();
         }
-        CONE_STAGE_NAMES
+        names
             .iter()
             .enumerate()
             .map(|(k, name)| {
@@ -1170,10 +1180,11 @@ impl Gpu {
     }
 
     /// The cascades for this frame, before compose: probes, chains, cones,
-    /// merge and shade. Does nothing until the field is resident.
+    /// merge and shade. Until the first upload finishes, trace direct light
+    /// from the scene without reading the field or the probe buffers.
     fn record_cone(&mut self) {
         let cone = self.lighting.settings.cone;
-        if !cone.enabled || !self.cone.ready || self.cone.pipes[0].is_null() || self.cone.work.buffer.is_null() || self.cone.work_shape.0 != cone.theta || self.cone.work_shape.1 != cone.count || self.cone.work_shape.3 != cone.probe_px {
+        if !cone.enabled || self.cone.pipes[0].is_null() || self.cone.work.buffer.is_null() || self.cone.work_shape.0 != cone.theta || self.cone.work_shape.1 != cone.count || self.cone.work_shape.3 != cone.probe_px {
             self.cone.prev_eye = None;
             self.cone.time_flight = None;
             return;
@@ -1224,6 +1235,17 @@ impl Gpu {
             | if cone.world_layer { CONE_WORLD_LAYER_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::CONE_CLIP_STABLE) { CONE_CLIP_STABLE_FLAG } else { 0 };
         let push = |c: u32| [w, h, finest, 0, c, theta, count, cone.probe_px, flags, CONE_T0.to_bits(), radius, 0];
+        if !self.cone.ready {
+            self.cone.prev_eye = None;
+            if matches!(view, 0 | 4) && crate::gate::guard(crate::gate::CONE_FIRST_FRAME) {
+                self.cone_dispatch(19, push(0), (w.div_ceil(8), h.div_ceil(8)));
+                self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+                self.cone_stamp(1);
+            } else {
+                self.cone.time_flight = None;
+            }
+            return;
+        }
         // Knockout only: the lamps written once and kept, as when the field held them.
         let write_lamps = crate::gate::guard(crate::gate::CONE_LAMP_FOLLOW) || !self.cone.lamps_frozen;
         // This frame's half of the work buffer, and last frame's.
@@ -1524,7 +1546,7 @@ impl Gpu {
     pub(crate) fn cone_stats(&mut self) -> Result<Vec<crate::ConeCascadeStats>, String> {
         let layout = self.cone.layout;
         let count = layout.count;
-        if self.cone.work.buffer.is_null() || count == 0 {
+        if !self.cone.has_probe_data() || count == 0 {
             return Ok(Vec::new());
         }
         self.idle_device();
@@ -1555,7 +1577,7 @@ impl Gpu {
     /// sets it; the record is there after the next frame (`None` until then).
     pub(crate) fn cone_pick(&mut self, x: u32, y: u32) -> Result<Option<crate::ConePick>, String> {
         self.cone.pick = Some([x, y]);
-        if self.cone.work.buffer.is_null() {
+        if !self.cone.has_probe_data() {
             return Ok(None);
         }
         self.idle_device();
@@ -1631,7 +1653,7 @@ impl Gpu {
 
     /// Lamp points that found no lamp-hash slot last frame. Waits for that frame.
     pub(crate) fn cone_lamp_drops(&mut self) -> Result<u32, String> {
-        if self.cone.work.buffer.is_null() {
+        if !self.cone.has_probe_data() {
             return Ok(0);
         }
         self.idle_device();
@@ -1644,7 +1666,7 @@ impl Gpu {
     /// for that frame.
     pub(crate) fn cone_map_tiles(&mut self) -> Result<[[u32; CONE_MAP_LEVELS]; 2], String> {
         let mut out = [[0u32; CONE_MAP_LEVELS]; 2];
-        if self.cone.work.buffer.is_null() {
+        if !self.cone.has_probe_data() {
             return Ok(out);
         }
         self.idle_device();
@@ -1658,7 +1680,7 @@ impl Gpu {
     /// Pixels the resolve listed for the specular pass last frame (pixels
     /// with metal under the rough band). Waits for that frame.
     pub(crate) fn cone_specular_pixels(&mut self) -> Result<u32, String> {
-        if self.cone.work.buffer.is_null() {
+        if !self.cone.has_probe_data() {
             return Ok(0);
         }
         self.idle_device();
@@ -1669,7 +1691,7 @@ impl Gpu {
     /// Cascade `c`'s probes as last frame wrote them. Waits for that frame.
     pub(crate) fn cone_probes(&mut self, c: u32) -> Result<Vec<crate::ConeProbe>, String> {
         let layout = self.cone.layout;
-        if self.cone.work.buffer.is_null() || c >= layout.count {
+        if !self.cone.has_probe_data() || c >= layout.count {
             return Ok(Vec::new());
         }
         self.idle_device();

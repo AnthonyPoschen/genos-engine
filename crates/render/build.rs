@@ -149,6 +149,7 @@ fn compile_lighting_modules(out: &std::path::Path) -> Vec<(&'static str, PathBuf
         ("CONE_MAP_LIST_SPV", "cone_map_list.comp"),
         ("CONE_MAP_TRACE_SPV", "cone_map_trace.comp"),
         ("CONE_SPECULAR_SPV", "cone_specular.comp"),
+        ("CONE_STARTUP_DIRECT_SPV", "cone_startup_direct.comp"),
     ]
     .iter()
     .map(|(name, file)| {
