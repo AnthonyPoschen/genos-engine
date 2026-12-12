@@ -108,7 +108,61 @@ pub struct FieldLevel {
     pub origin: [i32; 3],
     pub dims: [u32; 3],
     pub offset: u32,
+    /// Directory width in pages. Zero means the table indexes bricks directly.
+    pub pages_x: u32,
     pub clip: [i32; 4],
+}
+
+// Each occupied page indexes 8³ bricks. Keep in sync with cone_entry in cone_common.glsl.
+const PAGE_SIDE: u32 = 8;
+const PAGE_WORDS: usize = 512;
+
+impl FieldLevel {
+    /// Allocate the direct table or the directory alone, before placing any
+    /// bricks. A level's bounding box can exceed 2^32 bricks even when the
+    /// directory and all its pages fit comfortably in one upload.
+    fn allocate(&mut self, table: &mut Vec<u32>, bricks: usize) {
+        let volume = |dims: [u32; 3]| dims.into_iter().map(u64::from).fold(1, u64::saturating_mul);
+        let direct = volume(self.dims);
+        let pages = self.dims.map(|n| n.div_ceil(PAGE_SIDE));
+        let directory = volume(pages);
+        // Leave small tables alone. Even if every brick needs its own page,
+        // a paged level must save space.
+        let worst = directory.saturating_add(u64::try_from(bricks * PAGE_WORDS).unwrap_or(u64::MAX));
+        let words = if direct > 65_536 && worst < direct {
+            self.pages_x = pages[0];
+            directory
+        } else {
+            direct
+        };
+        table.resize(table.len() + usize::try_from(words).unwrap_or(0), NO_BRICK);
+    }
+
+    /// Direct entry or directory word and the brick's index within the page.
+    fn address(&self, [x, y, z]: [u32; 3]) -> (usize, Option<usize>) {
+        let (index, local) = if self.pages_x == 0 {
+            ((z * self.dims[1] + y) * self.dims[0] + x, None)
+        } else {
+            let row = (z / PAGE_SIDE) * self.dims[1].div_ceil(PAGE_SIDE) + y / PAGE_SIDE;
+            let inside = (z % PAGE_SIDE * PAGE_SIDE + y % PAGE_SIDE) * PAGE_SIDE + x % PAGE_SIDE;
+            (row * self.pages_x + x / PAGE_SIDE, usize::try_from(inside).ok())
+        };
+        (usize::try_from(self.offset + index).unwrap_or(usize::MAX), local)
+    }
+
+    fn place(&self, table: &mut Vec<u32>, rel: [u32; 3], slot: u32) {
+        let (index, local) = self.address(rel);
+        if let Some(inside) = local {
+            if table[index] == NO_BRICK {
+                table[index] = u32::try_from(table.len()).unwrap_or(NO_BRICK);
+                table.resize(table.len() + PAGE_WORDS, NO_BRICK);
+            }
+            let page = usize::try_from(table[index]).unwrap_or(usize::MAX);
+            table[page + inside] = slot;
+        } else {
+            table[index] = slot;
+        }
+    }
 }
 
 /// Voxels across each clip level's volume around the eye (8 m at 6.25 cm,
@@ -152,9 +206,9 @@ pub const FINE_SEAT: usize = 32;
 /// are dense bricks with an apron in an atlas.
 pub struct ConeField {
     pub levels: [FieldLevel; FIELD_LEVELS],
-    /// For every brick of every level: at a fine level the brick's index in
-    /// [`ConeField::fine_bricks`], at a coarse level its slot in the atlas;
-    /// [`NO_BRICK`] where there is none.
+    /// Brick indices into [`ConeField::fine_bricks`] or slots in the coarse
+    /// atlas. Paged levels start with absolute offsets into this same table.
+    /// [`NO_BRICK`] marks an absent page or brick.
     pub table: Vec<u32>,
     pub fine_bricks: Vec<u32>,
     pub fine_voxels: Vec<u32>,
@@ -206,8 +260,14 @@ impl ConeField {
                 return None;
             }
         }
-        let index = at.offset + (rel[2] * at.dims[1] + rel[1]) * at.dims[0] + rel[0];
-        let slot = *self.table.get(usize::try_from(index).ok()?)?;
+        let (index, local) = at.address(rel);
+        let mut slot = *self.table.get(index)?;
+        if let Some(inside) = local {
+            if slot == NO_BRICK {
+                return None;
+            }
+            slot = *self.table.get(usize::try_from(slot).ok()? + inside)?;
+        }
         (slot != NO_BRICK).then_some(slot)
     }
 
@@ -1007,23 +1067,20 @@ impl FieldVoxels {
             let level = FIELD_FINEST + u8::try_from(k).unwrap_or(0);
             let offset = u32::try_from(table.len()).unwrap_or(u32::MAX);
             if set.is_empty() {
-                levels[k] = FieldLevel { origin: [0; 3], dims: [0; 3], offset, clip: self.clips[k] };
+                levels[k] = FieldLevel { offset, clip: self.clips[k], ..FieldLevel::default() };
                 continue;
             }
             let lo = set.iter().fold([i32::MAX; 3], |m, b| [m[0].min(b[0]), m[1].min(b[1]), m[2].min(b[2])]);
             let hi = set.iter().fold([i32::MIN; 3], |m, b| [m[0].max(b[0]), m[1].max(b[1]), m[2].max(b[2])]);
             let dims = [0, 1, 2].map(|a| u32::try_from(hi[a] - lo[a] + 1).unwrap_or(0));
-            levels[k] = FieldLevel { origin: lo, dims, offset, clip: self.clips[k] };
-            table.resize(table.len() + usize::try_from(dims[0] * dims[1] * dims[2]).unwrap_or(0), NO_BRICK);
+            levels[k] = FieldLevel { origin: lo, dims, offset, pages_x: 0, clip: self.clips[k] };
+            levels[k].allocate(&mut table, set.len());
             let mut sorted: Vec<[i32; 3]> = set.iter().copied().collect();
             sorted.sort_unstable();
             for b in sorted {
                 let rel = [0, 1, 2].map(|a| u32::try_from(b[a] - lo[a]).unwrap_or(0));
-                let index = offset + (rel[2] * dims[1] + rel[1]) * dims[0] + rel[0];
                 let slot = if level <= PLANE_COARSEST { &mut fine } else { &mut coarse };
-                if let Some(entry) = table.get_mut(usize::try_from(index).unwrap_or(usize::MAX)) {
-                    *entry = *slot;
-                }
+                levels[k].place(&mut table, rel, *slot);
                 placed.push((level, b, *slot));
                 *slot += 1;
             }
@@ -1408,6 +1465,31 @@ mod tests {
             sample_triangle(tri, step, |at, each| v.add_surface(at, [1.0, 0.0, 0.0], each, [0.5, 0.25, 0.125]));
         }
         v
+    }
+
+    #[test]
+    fn brick_lookup_preserves_slots_and_holes_across_page_boundaries() {
+        // Use asymmetric bounds and consecutive bricks on both sides of 8
+        // in each axis. The middle page is empty, the first has holes.
+        let mut voxels = FieldVoxels::default();
+        let level = WHOLE_FINEST;
+        let lo = [-53, -4, -79];
+        let occupied = [[0, 0, 0], [7, 7, 7], [8, 7, 7], [7, 8, 7], [7, 7, 8], [98, 8, 100]];
+        let cell = |rel: [i32; 3]| [0, 1, 2].map(|i| (lo[i] + rel[i]) * BRICK + 2);
+        for rel in occupied {
+            voxels.cells.entry((level, cell(rel))).or_default().area[0] = 1.0;
+        }
+        let field = voxels.brick();
+        assert_eq!(field.coarse_origins.len(), occupied.len());
+        assert!(field.table.len() < 4096);
+        for rel in occupied {
+            let slot = field.entry(level, cell(rel)).expect("populated brick");
+            let origin = field.coarse_origins[usize::try_from(slot).expect("slot fits")];
+            assert_eq!(origin[..3], cell(rel).map(|c| c.div_euclid(BRICK)));
+        }
+        for missing in [[-1, 0, 0], [0, 1, 0], [8, 8, 8], [48, 3, 48], [99, 8, 100], [98, 9, 100], [98, 8, 101]] {
+            assert_eq!(field.entry(level, cell(missing)), None, "{missing:?}");
+        }
     }
 
     #[test]

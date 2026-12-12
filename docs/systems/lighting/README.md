@@ -138,6 +138,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [BRICK](experiments/BRICK-lookup.md) | 2026-12-12 | Page the voxel field’s brick table on large sparse levels and preserve fine cells at the corners of the map | Prototype. Compare storage, GPU timings and presented images against FRAME. | `lighting/sparse-lookup` |
 | [FRAME](experiments/FRAME-cost.md) | 2026-12-12 | Pack coarse bricks, skip unused distance reads and narrow the shadow edge search | Moving lamps improved. Five-sample shortcuts and alternating upper cones failed image checks. Includes a sparse 16 km extent test. | `29cf0692`, `6b835717`, `3c8b2ca8` |
 | [ROOM](experiments/ROOM-lamp-drag.md) | 2026-12-12 | Replay a paused lamp drag and cross the world layer boundary | Two picture gates. Close-wall glow remains. | `cone_map_trace.comp`, `cone_light.comp`, `cone_world.comp` |
 | [E01](experiments/E01-splotch-diagnosis.md) | 2026-10-10 | Splotch diagnosis: which cause makes v2 blotchy (cache resolution, per-texel albedo, probe rays, still-scene a | finding | none (throwaway worktree; report /workspace/shots/gi2diag/SUMMARY.md on the box) |

@@ -11,13 +11,10 @@
 // lamps' sphere radius in metres, as float bits; lamp.w, in the light pass
 // only, the share of the way a voxel's light moves this frame (float bits).
 
-// head: atlas voxels xyz, coarse bricks. lv[2k]: brick origin xyz and the
-// table offset of level k + 2; lv[2k + 1]: the table's dims in bricks.
-// clip[k]: level k + 2's clip volume, corner xyz and side in its voxels
-// (side 0: the whole scene, below 0: nothing; cone_field.rs FieldLevel::clip).
-// info: where the fine bricks' origins start in table[] (the coarse bricks'
-// follow at y), and the fine and coarse brick counts; an origin is the
-// brick's coordinates and level (4 words).
+// head holds atlas dimensions and coarse count. Level k + 2 uses lv[2k]
+// for brick origin and offset, lv[2k + 1] for brick counts and pages_x.
+// clip[k] is FieldLevel::clip. info holds fine and coarse origin offsets
+// in table[], then their counts. Each origin is xyz and level.
 layout(std430, set = 0, binding = 1) readonly buffer ConeTable {
     uvec4 head;
     ivec4 lv[16];
@@ -818,16 +815,20 @@ int cone_held_level(int level, vec3 at) {
 uint cone_entry(int level, ivec3 cell) {
     int k = level - CONE_FINEST;
     ivec4 o = ctab.lv[2 * k];
-    ivec3 dims = ctab.lv[2 * k + 1].xyz;
+    ivec4 dims = ctab.lv[2 * k + 1];
     ivec3 rel = (cell >> 3) - o.xyz;
-    if (any(lessThan(rel, ivec3(0))) || any(greaterThanEqual(rel, dims))) {
+    if (any(greaterThanEqual(uvec3(rel), uvec3(dims.xyz)))) {
         return CONE_NO_BRICK;
+    }
+    if (dims.w != 0) {
+        ivec3 p = rel >> 3;
+        uint base = ctab.table[uint(o.w) + uint((p.z * ((dims.y + 7) >> 3) + p.y) * dims.w + p.x)];
+        ivec3 b = rel & 7;
+        return base == CONE_NO_BRICK ? base : ctab.table[base + uint(b.z * 64 + b.y * 8 + b.x)];
     }
     return ctab.table[uint(o.w) + uint((rel.z * dims.y + rel.y) * dims.x + rel.x)];
 }
-// The last fine brick looked up (cone_record) and its table entry: a march's
-// crossing test reads sixteen voxels a step, nearly all in one or two bricks,
-// and each lookup read the level's box and the table again.
+// Cache the last fine brick. Most of a crossing test's 16 reads share it.
 ivec4 cone_brick_last = ivec4(0x7fffffff);
 uint cone_brick_last_entry = CONE_NO_BRICK;
 uint cone_fine_brick(int level, ivec3 cell) {
