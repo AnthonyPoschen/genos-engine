@@ -3,6 +3,9 @@
 //! and the `new` scaffold (docs/systems/asset-organization.md).
 #![expect(clippy::expect_used, reason = "tests fail by panicking")]
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -25,9 +28,8 @@ fn manifest(fields: &str) -> String {
 
 /// A carbine with two slots in its mesh document, its maps, material legend
 /// and rig; an optic and a long laser; a rock texture set; and four bad manifests.
-fn project(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("genos-catalogue-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn project() -> PathBuf {
+    let root = scratch::unique_temp_dir();
     let option = |n: &str, p: &str| format!(r#"{{"name":"{n}","mesh":"{p}"}}"#);
     let acog = "assets/meshes/carbine/optic_acog.json";
     let laser = "assets/meshes/carbine/laser_box.json";
@@ -84,7 +86,7 @@ fn built(root: &Path) -> (Index, Catalogue) {
 
 #[test]
 fn companion_files_fold_under_their_main_file() {
-    let root = project("fold");
+    let root = project();
     let (_, cat) = built(&root);
     let carbine = cat.owner_of("assets/meshes/carbine_normal.png").expect("owner");
     assert_eq!(carbine.id, "assets/meshes/carbine.json");
@@ -109,7 +111,7 @@ fn companion_files_fold_under_their_main_file() {
 
 #[test]
 fn the_check_names_undescribed_items_missing_mounts_and_misfit_options() {
-    let root = project("check");
+    let root = project();
     let (index, _) = built(&root);
     let found: Vec<(&str, Severity, String, Option<String>)> = index.check(None).expect("check").into_iter().filter(|f| !matches!(f.code, "asset_unused" | "ref_no_key")).map(|f| (f.code, f.severity, f.asset, f.field)).collect();
     let has = |code: &str, severity: Severity, asset: &str, field: Option<&str>| found.iter().any(|f| f.0 == code && f.1 == severity && f.2 == asset && f.3.as_deref() == field);
@@ -128,7 +130,7 @@ fn the_check_names_undescribed_items_missing_mounts_and_misfit_options() {
 
 #[test]
 fn one_search_reads_synonyms_and_filters_and_suggests_on_a_miss() {
-    let root = project("search");
+    let root = project();
     let (_, cat) = built(&root);
     let names = |query: &str, filter: &Filter| cat.search(query, filter).into_iter().map(|h| cat.assets()[h.at].name.clone()).collect::<Vec<_>>();
     // "scope" is not written anywhere: it stands for the optic category.
@@ -144,7 +146,7 @@ fn one_search_reads_synonyms_and_filters_and_suggests_on_a_miss() {
 
 #[test]
 fn mounts_match_by_standard_room_category_and_the_weapons_own_exclusions() {
-    let root = project("fits");
+    let root = project();
     let (_, cat) = built(&root);
     let carbine = cat.find("carbine").expect("carbine");
     let line = |slot: &str| cat.fits_slot(carbine, slot).expect("slot").iter().map(|f| cat.fit_line(f, false)).collect::<Vec<_>>();
@@ -161,7 +163,7 @@ fn mounts_match_by_standard_room_category_and_the_weapons_own_exclusions() {
 
 #[test]
 fn related_maps_the_reference_graph_onto_logical_assets() {
-    let root = project("related");
+    let root = project();
     let (index, cat) = built(&root);
     let carbine = cat.find("carbine").expect("carbine");
     let acog = cat.find("acog").expect("acog");
@@ -179,7 +181,7 @@ fn cli(root: &Path, args: &[&str]) -> (i32, String) {
 
 #[test]
 fn new_scaffolds_an_item_and_refuses_a_duplicate_without_force() {
-    let root = project("new");
+    let root = project();
     let (code, text) = cli(&root, &["new", "attachment", "elcan", "--category", "optic", "--mount", "picatinny,rail_slots=5", "--tags", "scope,1x4", "--description", "A 1x/4x combat optic."]);
     assert_eq!(code, 0, "{text}");
     let manifest = "assets/attachments/optics/elcan/elcan.manifest";

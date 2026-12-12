@@ -7,7 +7,10 @@
 
 //! Omarchy theme colors through the shipped load path and `lighting_frame`.
 
-use std::path::{Path, PathBuf};
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
+use std::path::Path;
 
 use genos_scene::Camera;
 use genos_ui::id;
@@ -18,7 +21,7 @@ const VIEW: [f32; 2] = [1280.0, 720.0];
 
 #[test]
 fn an_absent_current_directory_keeps_the_built_in_looks() {
-    let current = fixture("absent").join("missing-current");
+    let current = scratch::unique_temp_dir().join("missing-current");
     assert!(
         !on_omarchy(&current),
         "a missing directory counted as Omarchy"
@@ -59,7 +62,7 @@ fn an_absent_current_directory_keeps_the_built_in_looks() {
 
 #[test]
 fn theme_colors_paint_the_panel_and_a_legacy_alias_does_not_win() {
-    let root = fixture("colors");
+    let root = scratch::unique_temp_dir();
     let current = root.join("current");
     std::fs::create_dir_all(&current).unwrap();
     install_theme(&current, "fixture", FIXTURE);
@@ -145,7 +148,7 @@ fn theme_colors_paint_the_panel_and_a_legacy_alias_does_not_win() {
 
 #[test]
 fn mode_is_light_from_the_key_or_from_light_mode_and_dark_otherwise() {
-    let root = fixture("mode");
+    let root = scratch::unique_temp_dir();
     let current = root.join("current");
     std::fs::create_dir_all(&current).unwrap();
 
@@ -181,7 +184,7 @@ fn mode_is_light_from_the_key_or_from_light_mode_and_dark_otherwise() {
 
 #[test]
 fn a_theme_swap_updates_the_next_frame_after_a_missing_file() {
-    let root = fixture("swap");
+    let root = scratch::unique_temp_dir();
     let current = root.join("current");
     std::fs::create_dir_all(&current).unwrap();
     install_theme(&current, "a", &colors("100000", "200000", "300000"));
@@ -312,13 +315,6 @@ fn install_theme(current: &Path, name: &str, body: &str) {
     let _ = std::fs::remove_dir_all(&theme);
     std::fs::rename(&next, &theme).unwrap();
     std::fs::write(current.join("theme.name"), name).unwrap();
-}
-
-fn fixture(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("genos-ui-omarchy-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn pointer(x: f32, y: f32, down: bool) -> Pointer {

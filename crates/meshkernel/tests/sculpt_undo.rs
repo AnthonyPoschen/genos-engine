@@ -6,6 +6,8 @@
 //! changed, and undo puts it back with the edit before it, as a whole copy
 //! does.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::{starting_mesh, Documents};
 use genos_meshkernel::Mesh;
@@ -132,8 +134,7 @@ fn a_refused_list_of_strokes_changes_nothing() {
 /// undoes them exactly.
 #[test]
 fn saved_stroke_history_undoes_after_a_load() {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("genos-sculpt-undo-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok();
+    let dir = common::unique_temp_dir();
     let path = dir.join("s.gmesh");
     let mut docs = opened();
     let start = bits(&docs);
@@ -151,7 +152,6 @@ fn saved_stroke_history_undoes_after_a_load() {
     assert_eq!(bits(&again), bits(&docs));
     again.step("s", "agent", 3, false).ok();
     assert_eq!(bits(&again), start);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A list with a command that is not light runs the whole-copy path.
@@ -208,14 +208,10 @@ fn light_matches_whole(docs: &mut Documents, commands: &[String], same: &dyn Fn(
 /// The newest undo steps the saved history keeps, oldest first: a light
 /// edit's delta text, or `copy` for a whole copy of the document.
 fn saved_steps(docs: &mut Documents) -> Vec<String> {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("genos-light-{}-{at}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok();
+    let dir = common::unique_temp_dir();
     let path = dir.join("s.gmesh").display().to_string();
     run(docs, &format!(r#"{{"command":"save","path":"{path}"}}"#)).ok();
     let history = std::fs::read_to_string(genos_meshkernel::document::history_path(&path)).unwrap_or_default();
-    std::fs::remove_dir_all(&dir).ok();
     let file = json(&history);
     let undo = file.get("undo").and_then(Value::as_array).map_or_default(<[Value]>::to_vec);
     undo.iter().map(|step| step.get("delta").and_then(Value::as_str).unwrap_or("copy").to_owned()).collect()
@@ -340,8 +336,7 @@ fn a_live_mirrored_stroke_across_the_plane_is_clipped_and_undoes_exactly() {
 /// derived half, and undoes exactly.
 #[test]
 fn a_kept_vertex_with_no_image_rebuilds_and_undoes_exactly() {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("genos-no-image-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok();
+    let dir = common::unique_temp_dir();
     let path = dir.join("s.gmesh").display().to_string();
     let mut docs = Documents::new();
     docs.open("s", starting_mesh(&json(r#"{"primitive":{"kind":"uv_sphere","radius":1,"segments":16,"rings":8}}"#)).unwrap_or_default()).ok();
@@ -351,7 +346,6 @@ fn a_kept_vertex_with_no_image_rebuilds_and_undoes_exactly() {
     let mut loaded = Documents::new();
     loaded.open("s", Mesh::new()).ok();
     run(&mut loaded, &format!(r#"{{"command":"load","path":"{path}"}}"#)).ok();
-    std::fs::remove_dir_all(&dir).ok();
     let before = bits(&loaded);
     let stroke = r#"{"command":"brush_stroke","kind":"draw","path":[[0.75,0,0]],"radius":0.3,"strength":0.01,"on_surface":false}"#;
     let reply = run(&mut loaded, stroke).unwrap_or(Value::Null);
@@ -416,8 +410,7 @@ fn selects_undo_with_the_edit_before_them_as_a_whole_copy_does() {
 /// The saved history keeps a select's delta, and a load undoes it.
 #[test]
 fn saved_select_history_undoes_after_a_load() {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("genos-select-undo-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok();
+    let dir = common::unique_temp_dir();
     let path = dir.join("s.gmesh");
     let mut docs = opened();
     run(&mut docs, &strokes()[0]).ok();
@@ -432,5 +425,4 @@ fn saved_select_history_undoes_after_a_load() {
     let mesh = again.value("s").cloned().unwrap_or_default();
     assert!(mesh.saved_selections.is_empty() && mesh.selection.vertices.is_empty(), "{:?}", mesh.selection);
     assert_eq!(bits(&again), bits(&docs));
-    std::fs::remove_dir_all(&dir).ok();
 }

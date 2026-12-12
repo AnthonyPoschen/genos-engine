@@ -6,6 +6,9 @@
 //! A cook on one thread and on many writes the same bytes: same `.gcook` and
 //! `.gtex` hashes, whatever order the work is picked up in.
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
@@ -86,8 +89,7 @@ fn textures_hash_the_same_on_one_thread_and_many() {
 
 #[test]
 fn meshes_hash_the_same_on_one_thread_and_many() {
-    let dir = std::env::temp_dir().join(format!("genos-cook-parallel-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch::unique_temp_dir();
     let settings = BakeSettings {
         mode: BakeMode::OnLoad,
         cache_dir: dir.join("bake"),

@@ -5,18 +5,14 @@
 
 //! `.gskin` cook, the `skin=` manifest token, and a trailer that fails verify.
 
-use std::path::{Path, PathBuf};
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
+use std::path::Path;
 
 use genos_bake::{BakeMode, BakeSettings};
 use genos_cook::{cook_asset, load_cooked, package_files, Manifest, PackageFile, Threads};
 use genos_load::{decode_skin, sample_channel, sha256, ChannelPath, Interpolation};
-
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("genos-gskin-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn settings(dir: &Path) -> BakeSettings {
     BakeSettings {
@@ -174,7 +170,7 @@ fn skinned_glb() -> Vec<u8> {
 
 #[test]
 fn a_skinned_source_writes_gskin_and_a_bad_trailer_fails_verify() {
-    let dir = temp("skin");
+    let dir = scratch::unique_temp_dir();
     let src = dir.join("src");
     let out = dir.join("out");
     std::fs::create_dir_all(&src).unwrap();
@@ -251,12 +247,11 @@ fn a_skinned_source_writes_gskin_and_a_bad_trailer_fails_verify() {
     std::fs::write(&skin_path, &broken).unwrap();
     assert!(decode_skin(&broken).is_err());
     assert!(Manifest::parse(&text).unwrap().verify(&out).is_err());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_rigid_source_has_no_gskin() {
-    let dir = temp("rigid");
+    let dir = scratch::unique_temp_dir();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../load/fixtures/cube.gltf");
     let out = dir.join("out");
     let cooked = cook_asset(&fixture, &out, &settings(&dir), false, Threads::ONE).unwrap();
@@ -268,5 +263,4 @@ fn a_rigid_source_has_no_gskin() {
     assert!(!any_skin);
     let again = cook_asset(&fixture, &out, &settings(&dir), false, Threads::ONE).unwrap();
     assert!(again.skin.is_none());
-    let _ = std::fs::remove_dir_all(&dir);
 }

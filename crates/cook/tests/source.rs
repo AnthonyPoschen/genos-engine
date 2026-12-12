@@ -5,6 +5,9 @@
     expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
 )]
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use genos_bake::{BakeMode, BakeSettings};
@@ -19,13 +22,6 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../load/fixtures")
         .join(name)
-}
-
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("genos-cook-source-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn settings(dir: &Path) -> BakeSettings {
@@ -52,7 +48,7 @@ fn texture_payload(bytes: &[u8]) -> Vec<u8> {
 
 #[test]
 fn gsrc_cook_matches_gltf_payload() {
-    let dir = temp("cube");
+    let dir = scratch::unique_temp_dir();
     let s = settings(&dir);
     let gltf = fixture("cube.gltf");
     let bytes = std::fs::read(&gltf).unwrap();
@@ -81,12 +77,11 @@ fn gsrc_cook_matches_gltf_payload() {
     assert_eq!(again.record.0, Outcome::UpToDate);
     let loaded = load_cooked(&again.record.1).unwrap();
     assert_eq!(loaded.asset_id, src_id);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn gsrc_skin_matches_gltf_skin() {
-    let dir = temp("skin");
+    let dir = scratch::unique_temp_dir();
     let s = settings(&dir);
     let glb = skinned_glb();
     let gltf_file = dir.join("hand.glb");
@@ -119,7 +114,6 @@ fn gsrc_skin_matches_gltf_skin() {
     );
     let restored = decode_skin(&std::fs::read(&skin_file).unwrap()).unwrap();
     assert_eq!(restored.skins.len(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn skinned_glb() -> Vec<u8> {

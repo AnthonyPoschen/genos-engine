@@ -5,6 +5,9 @@
 
 //! Cook round trip, incremental rebuild, the load-time check and the manifest.
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use genos_bake::{BakeMesh, BakeMode, BakeSettings};
@@ -20,13 +23,6 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("genos-cook-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn settings(dir: &Path) -> BakeSettings {
     BakeSettings {
         mode: BakeMode::OnLoad,
@@ -37,7 +33,7 @@ fn settings(dir: &Path) -> BakeSettings {
 
 #[test]
 fn cooked_record_matches_direct_import() {
-    let dir = temp("roundtrip");
+    let dir = scratch::unique_temp_dir();
     let s = settings(&dir);
     for name in ["cube.gltf", "tri.gltf", "quad.glb", "materials.gltf"] {
         let direct = load_gltf_file(fixture(name)).unwrap();
@@ -61,12 +57,11 @@ fn cooked_record_matches_direct_import() {
         encode(&cube),
         encode(&cook(&import_file(fixture("cube.gltf")).unwrap(), &s).unwrap())
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn unchanged_input_is_not_rebuilt() {
-    let dir = temp("incremental");
+    let dir = scratch::unique_temp_dir();
     let src = dir.join("src");
     std::fs::create_dir_all(&src).unwrap();
     for name in ["tri.gltf", "tri.bin", "quad.png"] {
@@ -101,12 +96,11 @@ fn unchanged_input_is_not_rebuilt() {
         cook_file(&src.join("tri.gltf"), &out, &coarser).unwrap().0,
         Outcome::Cooked
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn load_refuses_a_damaged_record() {
-    let dir = temp("damaged");
+    let dir = scratch::unique_temp_dir();
     let (_, path) = cook_file(&fixture("cube.gltf"), &dir.join("out"), &settings(&dir)).unwrap();
     assert!(load_cooked(&path).is_ok());
     let mut bytes = std::fs::read(&path).unwrap();
@@ -123,12 +117,11 @@ fn load_refuses_a_damaged_record() {
             .0,
         Outcome::Cooked
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn package_manifest_is_deterministic_and_checked() {
-    let dir = temp("package");
+    let dir = scratch::unique_temp_dir();
     let src = dir.join("src");
     std::fs::create_dir_all(&src).unwrap();
     for name in ["tri.gltf", "tri.bin", "quad.png", "cube.gltf"] {
@@ -164,12 +157,11 @@ fn package_manifest_is_deterministic_and_checked() {
     let object = genos_load::object_path(&out, &genos_load::sha256(&png));
     std::fs::write(&object, b"tampered").unwrap();
     assert!(second.verify(&out).is_err());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn asset_cook_writes_both_records_once_and_then_skips_them() {
-    let dir = temp("asset");
+    let dir = scratch::unique_temp_dir();
     let (s, out) = (settings(&dir), dir.join("out"));
     let src = fixture("quad.glb");
     let first = cook_asset(&src, &out, &s, true, Threads::all()).unwrap();
@@ -193,7 +185,7 @@ fn asset_cook_writes_both_records_once_and_then_skips_them() {
 
 #[test]
 fn manifest_lists_and_checks_texture_records() {
-    let dir = temp("package-gtex");
+    let dir = scratch::unique_temp_dir();
     let (s, out) = (settings(&dir), dir.join("out"));
     let cooked = cook_asset(&fixture("quad.glb"), &out, &s, true, Threads::all()).unwrap();
     let record = load_cooked(&cooked.record.1).unwrap();
@@ -214,5 +206,4 @@ fn manifest_lists_and_checks_texture_records() {
     assert!(matches!(m.verify(&out), Err(CookError::Corrupt(_))));
     std::fs::remove_file(&gtex_path).unwrap();
     assert!(matches!(m.verify(&out), Err(CookError::Io(_))));
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,5 +1,7 @@
 //! `render_view` with `limits`: the joint-limit debug draw over the offline render.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::{primitives, Mesh};
@@ -36,7 +38,7 @@ fn count(png: &std::path::Path, colour: impl Fn([u8; 3]) -> bool) -> usize {
 
 #[test]
 fn render_view_draws_the_limit_cone_and_marks_a_pose_past_it() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let dir = common::unique_temp_dir();
     let skeleton = dir.join("limit_draw_box.skeleton");
     assert!(std::fs::write(&skeleton, SKELETON).is_ok(), "write the skeleton");
     let mut docs = Documents::new();

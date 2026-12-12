@@ -76,6 +76,9 @@
 
 //! Profiler window, held graph, and the flushed profile file.
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use std::time::{Duration, Instant};
 
 use genos_render::{Renderer, ScreenRect, World};
@@ -540,8 +543,7 @@ fn pause_holds_the_graph_until_reset() {
 
 #[test]
 fn the_stream_flushes_each_frame_and_keeps_a_slow_stage() {
-    let path = std::env::temp_dir().join(format!("genos-profile-{}.txt", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    let path = scratch::unique_temp_dir().join("profile.txt");
     let mut stream = ProfileStream::create(&path).expect("create");
     let fast = FrameSample::at(
         Duration::from_millis(10),
@@ -587,7 +589,6 @@ fn the_stream_flushes_each_frame_and_keeps_a_slow_stage() {
         .find(|stage| stage.label == "gpu draw/present")
         .expect("draw stage");
     assert_eq!(spiked.gpu, slow.stages[5].gpu.as_nanos());
-    let _ = std::fs::remove_file(&path);
 }
 
 struct ParsedStage {

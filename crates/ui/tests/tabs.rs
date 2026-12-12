@@ -3,6 +3,9 @@
 
 //! Tabs and folds are separate. A tab can hold a fold, and a fold can sit outside the tabs.
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use genos_scene::Camera;
 use genos_ui::{
     button_panel_blocks, Action, PanelBlock, PanelCheck, PanelRow, PanelSection, PanelTab,
@@ -264,7 +267,7 @@ fn a_tab_word_stays_one_line_and_the_bar_does_not_move() {
 
 #[test]
 fn the_selected_tab_uses_the_theme_accent() {
-    let root = std::env::temp_dir().join(format!("genos-tab-theme-{}", std::process::id()));
+    let root = scratch::unique_temp_dir();
     let current = root.join("current");
     let theme = current.join("theme");
     std::fs::create_dir_all(&theme).unwrap();
@@ -301,7 +304,6 @@ fn the_selected_tab_uses_the_theme_accent() {
             f32::from(0x11_u8) / 255.0
         ]
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

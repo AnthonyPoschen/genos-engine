@@ -200,3 +200,18 @@ A stroke's `strength` is per dab, and dabs overlap: at the default spacing (a qu
 ## Smoothing to a scale
 
 Per-step Taubin smoothing (λ 0.5, μ from it) has a fixed pass band of 0.1: any wave whose per-step pull is under it survives, and on a quad grid that is any wave longer than about nine edges. The h2 head's bands were ten to twenty edges long, so a hundred Taubin passes left them as they were (a unit-sphere test with bands 0.15 apart keeps over 80% of the ripple). `select_smooth` with `scale` takes a wavelength in world units instead of factor and repeat. It runs Laplacian steps until a wave that long is cut to a twentieth. With `mode: taubin` it then smooths what was taken away and gives it back (2S − S²): broad forms return almost whole and the bands come back at a tenth. On the test sphere the ripple drops by 82% and the radius stays within 0.0001; plain Laplacian at the same steps shrinks it by 0.0055.
+
+## Test scratch files
+
+Repeated runs of the old helper left 9,626 directories (2,211 MiB) on a
+RAM-backed `/tmp`. Integration tests use [the shared helper](../../tests/scratch.rs)
+through `common::unique_temp_dir()`. Each call creates an empty directory
+under Cargo’s test output (`target/tmp` by default). Keep the thread that
+created it alive until all readers finish. The thread removes its own tree
+on exit, including panic unwinding. A forced kill can leave files in the
+build directory. A later run skips existing roots even if a PID is reused.
+
+Run `cargo test -p genos-meshkernel --test temp_paths` to check isolation,
+nested file cleanup and panic cleanup. Both cleanup checks fail with the old
+helper. Asset, cook, source, UI and editor integration tests share the same
+implementation.

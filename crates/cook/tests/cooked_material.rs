@@ -6,6 +6,9 @@
 //! A cooked `.gmat` round-trips through `load_covered` after the source file
 //! and the object cache are gone. A bad record fails at the file boundary.
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use genos_bake::{BakeMode, BakeSettings};
@@ -19,13 +22,6 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../load/fixtures")
         .join(name)
-}
-
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("genos-gmat-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn settings(dir: &Path) -> BakeSettings {
@@ -74,7 +70,7 @@ fn manifest_for(dir: &Path, cooked: &genos_cook::AssetCook) -> genos_cook::Manif
 
 #[test]
 fn cook_emits_the_material_record_and_the_manifest_names_it() {
-    let dir = temp("emit");
+    let dir = scratch::unique_temp_dir();
     let source = fixture("cube.gltf");
     let scene = load_gltf_file(&source).unwrap();
     let id = sha256(&std::fs::read(&source).unwrap());
@@ -98,7 +94,7 @@ fn cook_emits_the_material_record_and_the_manifest_names_it() {
         scene.materials[0].alpha_mode
     );
 
-    let other = temp("emit-again");
+    let other = scratch::unique_temp_dir();
     let again = cook_asset(&source, &other, &settings(&other), false, Threads::ONE).unwrap();
     assert_eq!(std::fs::read(&again.materials.1).unwrap(), bytes);
 
@@ -129,13 +125,11 @@ fn cook_emits_the_material_record_and_the_manifest_names_it() {
     let rewritten = cook_asset(&source, &dir, &settings(&dir), false, Threads::ONE).unwrap();
     assert_eq!(rewritten.materials.0, Outcome::Cooked);
     assert_eq!(std::fs::read(&rewritten.materials.1).unwrap(), bytes);
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&other);
 }
 
 #[test]
 fn covered_package_matches_the_import_with_the_source_removed() {
-    let dir = temp("tri");
+    let dir = scratch::unique_temp_dir();
     let src = copy_fixture(&dir, &["tri.gltf", "tri.bin", "quad.png"]);
     let source = src.join("tri.gltf");
     let oracle = load_gltf_file(&source).unwrap();
@@ -168,12 +162,11 @@ fn covered_package_matches_the_import_with_the_source_removed() {
         let index = usize::try_from(image.image).unwrap();
         assert_eq!([image.width, image.height], loaded.image_size[index]);
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn token_order_is_gtex_then_mat_then_skin() {
-    let dir = temp("order");
+    let dir = scratch::unique_temp_dir();
     let cooked = cook_asset(
         &fixture("cube.gltf"),
         &dir,
@@ -195,12 +188,11 @@ fn token_order_is_gtex_then_mat_then_skin() {
     let mat_at = line.find(" mat=").unwrap();
     let skin_at = line.find(" skin=").unwrap();
     assert!(gtex_at < mat_at && mat_at < skin_at, "{line}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_cooked_image_size_that_differs_is_corrupt() {
-    let dir = temp("size");
+    let dir = scratch::unique_temp_dir();
     let src = copy_fixture(&dir, &["tri.gltf", "tri.bin", "quad.png"]);
     let source = src.join("tri.gltf");
     let cooked = cook_asset(&source, &dir, &settings(&dir), true, Threads::ONE).unwrap();
@@ -224,12 +216,11 @@ fn a_cooked_image_size_that_differs_is_corrupt() {
             .contains("image size differs from the cooked texture"),
         "{err}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_short_shade_list_is_corrupt_and_verify_still_hashes() {
-    let dir = temp("shades");
+    let dir = scratch::unique_temp_dir();
     let source = fixture("cube.gltf");
     let cooked = cook_asset(&source, &dir, &settings(&dir), false, Threads::ONE).unwrap();
     let id = sha256(&std::fs::read(&source).unwrap());
@@ -248,12 +239,11 @@ fn a_short_shade_list_is_corrupt_and_verify_still_hashes() {
     assert!(Package::open(&dir).unwrap().verify(&dir).is_ok());
     let err = load_covered(&dir, &id).unwrap_err();
     assert!(err.to_string().contains("primitive shade count"), "{err}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_material_asset_id_that_differs_fails_verify() {
-    let dir = temp("id");
+    let dir = scratch::unique_temp_dir();
     let source = fixture("cube.gltf");
     let cooked = cook_asset(&source, &dir, &settings(&dir), false, Threads::ONE).unwrap();
     let id = sha256(&std::fs::read(&source).unwrap());
@@ -273,12 +263,11 @@ fn a_material_asset_id_that_differs_fails_verify() {
     assert!(err.to_string().contains("gmat asset id"), "{err}");
     let err = load_covered(&dir, &id).unwrap_err();
     assert!(err.to_string().contains("gmat asset id"), "{err}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_duplicate_or_unknown_token_is_a_bad_line() {
-    let dir = temp("token");
+    let dir = scratch::unique_temp_dir();
     let source = fixture("cube.gltf");
     let cooked = cook_asset(&source, &dir, &settings(&dir), false, Threads::ONE).unwrap();
     let manifest = manifest_for(&dir, &cooked);
@@ -295,12 +284,11 @@ fn a_duplicate_or_unknown_token_is_a_bad_line() {
     unknown.lines[0] = format!("{line} extra=1");
     let err = unknown.verify(&dir).unwrap_err();
     assert!(err.to_string().contains("manifest line"), "{err}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_line_without_mat_still_verifies_and_does_not_load_covered() {
-    let dir = temp("legacy");
+    let dir = scratch::unique_temp_dir();
     let source = fixture("cube.gltf");
     let cooked = cook_asset(&source, &dir, &settings(&dir), false, Threads::ONE).unwrap();
     let id = sha256(&std::fs::read(&source).unwrap());
@@ -311,12 +299,11 @@ fn a_line_without_mat_still_verifies_and_does_not_load_covered() {
     assert_eq!(manifest.verify(&dir).unwrap(), 1);
     let err = load_covered(&dir, &id).unwrap_err();
     assert!(err.to_string().contains("no material record"), "{err}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn corrupt_material_record_falls_back_to_the_source() {
-    let dir = temp("fallback");
+    let dir = scratch::unique_temp_dir();
     let src = copy_fixture(&dir, &["cube.gltf"]);
     let source = src.join("cube.gltf");
     let oracle = load_gltf_file(&source).unwrap();
@@ -357,5 +344,4 @@ fn corrupt_material_record_falls_back_to_the_source() {
     assert_eq!(missing.asset.meshes, Vec::new());
     assert_eq!(missing.asset.materials, Vec::new());
     assert_eq!(missing.fallback.len(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
 }
