@@ -2062,6 +2062,19 @@ const float CONE_MAP_SOFT = 0.0625;
 const float CONE_MAP_SLACK = 0.03;
 const float CONE_MAP_DONE = 0.004;
 
+// Prototype only. The solid angle of a lamp's influence falls roughly
+// with peak colour / distance squared. Use one decision for all its readers.
+const float CONE_LAMP_MAP_NEAR = 4.0;
+const float CONE_LAMP_MAP_FAR = 6.0;
+float cone_lamp_probe_weight(Lamp lamp) {
+    if (lamp.pos.w > CONE_SUN_MARK || !cone_direct_lamps_on() || !cone_bounce_on() || cone_view() != CONE_VIEW_LIGHT) {
+        return 0.0;
+    }
+    float peak = max(lamp.color.r, max(lamp.color.g, lamp.color.b));
+    float distance_scaled = distance(scene.eye.xyz, lamp.pos.xyz) * inversesqrt(max(peak, CONE_TINY));
+    return smoothstep(CONE_LAMP_MAP_NEAR, CONE_LAMP_MAP_FAR, distance_scaled);
+}
+
 uint cone_map_lamps() {
     return cwork.w[CONE_MAP_HEAD] == 0u ? 0u : cwork.w[CONE_MAP_HEAD + 1u];
 }
@@ -2326,13 +2339,15 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, bool two_sided, float blended) {
     if (arrives.r + arrives.g + arrives.b <= 0.0) {
         return vec3(0.0);
     }
-    if (lamp >= cone_map_lamps()) {
+    float probe = cone_lamp_probe_weight(light);
+    if (lamp >= cone_map_lamps() || probe >= 1.0) {
         return arrives * blended;
     }
     vec3 toward = light.pos.xyz - from;
     bool back = dot(n, toward) < 0.0;
     cone_map_lean = 1.0 / max(dot(n, normalize(toward)), CONE_MAP_LEAN_LEAST);
-    return arrives * cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(length(toward), from), blended);
+    float mapped = cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(length(toward), from), blended);
+    return arrives * mix(mapped, blended, probe);
 }
 // The share of the sun the field holds for the pixel's side at `pos`:
 // the sun shares the light pass marched for the voxel faces around it
