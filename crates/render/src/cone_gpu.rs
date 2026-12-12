@@ -588,7 +588,7 @@ fn cone_field_bytes(field: &crate::cone_field::ConeField) -> [Vec<u8>; 4] {
         table.extend(level.origin.map(|v| u32::from_ne_bytes(v.to_ne_bytes())));
         table.push(level.offset);
         table.extend(level.dims);
-        table.push(0);
+        table.push(level.pages_x);
     }
     for level in &field.levels {
         table.extend(level.clip.map(|v| u32::from_ne_bytes(v.to_ne_bytes())));
@@ -649,13 +649,15 @@ fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::Glt
     let field = crate::cone_field::FieldVoxels::around_eye(scene, gltf, eye, fine).brick();
     let bytes = cone_field_bytes(&field);
     let report = format!(
-        "{} points, {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} MiB, built in {:.2} s",
+        "{} points, {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} MiB, {} brick table bytes, {} paged levels, built in {:.2} s",
         field.points,
         field.voxels,
         field.fine_bricks.len() / crate::cone_field::FINE_HEADER,
         field.fine_voxels.len() / crate::cone_field::FINE_RECORD,
         field.coarse_bricks,
         bytes.iter().map(Vec::len).sum::<usize>() >> 20,
+        field.table.len() * 4,
+        field.levels.iter().filter(|level| level.pages_x != 0).count(),
         started.elapsed().as_secs_f64()
     );
     let bricks = (u64::try_from(field.fine_origins.len()).unwrap_or(u64::MAX), u64::try_from(field.coarse_origins.len()).unwrap_or(u64::MAX));
@@ -1730,8 +1732,50 @@ impl Gpu {
 }
 
 #[cfg(test)]
-mod cone_clip_lead {
-    use super::{cone_clip_stale, cone_eye_ahead};
+mod cone_field_tests {
+    use super::{cone_build, cone_clip_stale, cone_eye_ahead, CONE_UPLOAD_STEP};
+    use crate::cone_field::{FIELD_FINEST, FIELD_LEVELS, WHOLE_FINEST};
+
+    // Read the shader's lv[2*k + 1].w from the uploaded layout, after head.
+    fn directory_widths(table: &[u8]) -> [u32; FIELD_LEVELS] {
+        std::array::from_fn(|k| {
+            let start = (4 + 8 * k + 7) * 4;
+            u32::from_le_bytes(std::array::from_fn(|i| table[start + i]))
+        })
+    }
+
+    #[test]
+    fn room_field_fits_in_one_upload() -> Result<(), String> {
+        let room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai"))?;
+        let field = cone_build(&room, None, [0.0, 6.0, -10.0], true);
+        let bytes = field.bytes.iter().map(Vec::len).sum::<usize>();
+        assert!(field.bricks.0 > 0 && field.bricks.1 > 0);
+        assert_eq!(directory_widths(&field.bytes[0]), [0; FIELD_LEVELS]);
+        assert!(bytes <= CONE_UPLOAD_STEP, "Room field takes {bytes} bytes for a {CONE_UPLOAD_STEP} byte upload");
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_16km_field_fits_in_one_upload() -> Result<(), String> {
+        use std::fmt::Write;
+        let mut script = include_str!("../../../examples/stress/scenes/room.rhai").to_owned();
+        for x in [-8000, 8000] {
+            for z in [-8000, 8000] {
+                write!(script, "\nsolid(\"square\", {x}.0, {z}.0, 1.0, 0.4, 0.4, 0.4, 0.8, 1.0);").map_err(|e| e.to_string())?;
+            }
+        }
+        let scene = genos_scene::load_str(&script)?;
+        let field = cone_build(&scene, None, [0.0, 6.0, -10.0], true);
+        let bytes = field.bytes.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(field.bricks.1, 484, "{}", field.report);
+        let widths = directory_widths(&field.bytes[0]);
+        let first = usize::from(WHOLE_FINEST - FIELD_FINEST);
+        assert!(widths[..first].iter().all(|w| *w == 0));
+        assert_eq!(widths[first], 501, "4,000 bricks and their borders");
+        assert!(field.bytes[0].len() < 2 * 1024 * 1024, "{}", field.report);
+        assert!(bytes <= CONE_UPLOAD_STEP, "16 km field takes {bytes} bytes for a {CONE_UPLOAD_STEP} byte upload");
+        Ok(())
+    }
 
     #[test]
     fn velocity_lead_keeps_stopped_eye_inside_clip_move_radius() {

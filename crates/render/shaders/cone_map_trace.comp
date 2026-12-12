@@ -282,9 +282,13 @@ void main() {
         map_split = CONE_HALF * (before + after);
         bool nears[CONE_MAP_RAYS];
         float stopped = 0.0;
+        uint near_mask = 0u;
         for (int k = 0; k < rays; k++) {
             nears[k] = depths[k] < map_split;
             stopped += nears[k] ? 1.0 : 0.0;
+            if (nears[k]) {
+                near_mask |= 1u << uint(k);
+            }
         }
         map_near_most = before;
         map_far_least = after;
@@ -321,11 +325,17 @@ void main() {
             float near_depth = before;
             float far_depth = after;
             float least = CONE_FAR;
-            for (int k = 0; k < rays; k++) {
-                for (int m = 0; m < rays; m++) {
+            uint far_mask = ((1u << uint(rays)) - 1u) ^ near_mask;
+            while (near_mask != 0u) {
+                int k = findLSB(near_mask);
+                near_mask &= near_mask - 1u;
+                uint remaining = far_mask;
+                while (remaining != 0u) {
+                    int m = findLSB(remaining);
+                    remaining &= remaining - 1u;
                     vec2 between = places[k] - places[m];
                     float apart = dot(between, between);
-                    if (nears[k] && !nears[m] && apart < least) {
+                    if (apart < least) {
                         least = apart;
                         last_near = places[k];
                         first_far = places[m];

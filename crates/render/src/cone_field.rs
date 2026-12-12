@@ -36,8 +36,8 @@ pub const PLANE_COARSEST: u8 = 3;
 /// Voxels along a brick's side, and with its apron.
 pub const BRICK: i32 = 8;
 pub const PADDED: i32 = BRICK + 2;
-/// Bricks along the atlas's x and y; z grows with the count.
-pub const ATLAS_BRICKS: u32 = 32;
+/// Each padded brick occupies one contiguous range in the storage buffer.
+pub const ATLAS_BRICKS: u32 = 1;
 /// A brick table entry with no brick.
 pub const NO_BRICK: u32 = u32::MAX;
 /// A lamp's sphere is shared over this many points.
@@ -108,7 +108,61 @@ pub struct FieldLevel {
     pub origin: [i32; 3],
     pub dims: [u32; 3],
     pub offset: u32,
+    /// Directory width in pages. Zero means the table indexes bricks directly.
+    pub pages_x: u32,
     pub clip: [i32; 4],
+}
+
+// Each occupied page indexes 8³ bricks. Keep in sync with cone_entry in cone_common.glsl.
+const PAGE_SIDE: u32 = 8;
+const PAGE_WORDS: usize = 512;
+
+impl FieldLevel {
+    /// Allocate the direct table or the directory alone, before placing any
+    /// bricks. A level's bounding box can exceed 2^32 bricks even when the
+    /// directory and all its pages fit comfortably in one upload.
+    fn allocate(&mut self, table: &mut Vec<u32>, bricks: usize) {
+        let volume = |dims: [u32; 3]| dims.into_iter().map(u64::from).fold(1, u64::saturating_mul);
+        let direct = volume(self.dims);
+        let pages = self.dims.map(|n| n.div_ceil(PAGE_SIDE));
+        let directory = volume(pages);
+        // Leave small tables alone. Even if every brick needs its own page,
+        // a paged level must save space.
+        let worst = directory.saturating_add(u64::try_from(bricks * PAGE_WORDS).unwrap_or(u64::MAX));
+        let words = if direct > 65_536 && worst < direct {
+            self.pages_x = pages[0];
+            directory
+        } else {
+            direct
+        };
+        table.resize(table.len() + usize::try_from(words).unwrap_or(0), NO_BRICK);
+    }
+
+    /// Direct entry or directory word and the brick's index within the page.
+    fn address(&self, [x, y, z]: [u32; 3]) -> (usize, Option<usize>) {
+        let (index, local) = if self.pages_x == 0 {
+            ((z * self.dims[1] + y) * self.dims[0] + x, None)
+        } else {
+            let row = (z / PAGE_SIDE) * self.dims[1].div_ceil(PAGE_SIDE) + y / PAGE_SIDE;
+            let inside = (z % PAGE_SIDE * PAGE_SIDE + y % PAGE_SIDE) * PAGE_SIDE + x % PAGE_SIDE;
+            (row * self.pages_x + x / PAGE_SIDE, usize::try_from(inside).ok())
+        };
+        (usize::try_from(self.offset + index).unwrap_or(usize::MAX), local)
+    }
+
+    fn place(&self, table: &mut Vec<u32>, rel: [u32; 3], slot: u32) {
+        let (index, local) = self.address(rel);
+        if let Some(inside) = local {
+            if table[index] == NO_BRICK {
+                table[index] = u32::try_from(table.len()).unwrap_or(NO_BRICK);
+                table.resize(table.len() + PAGE_WORDS, NO_BRICK);
+            }
+            let page = usize::try_from(table[index]).unwrap_or(usize::MAX);
+            table[page + inside] = slot;
+        } else {
+            table[index] = slot;
+        }
+    }
 }
 
 /// Voxels across each clip level's volume around the eye (8 m at 6.25 cm,
@@ -152,9 +206,9 @@ pub const FINE_SEAT: usize = 32;
 /// are dense bricks with an apron in an atlas.
 pub struct ConeField {
     pub levels: [FieldLevel; FIELD_LEVELS],
-    /// For every brick of every level: at a fine level the brick's index in
-    /// [`ConeField::fine_bricks`], at a coarse level its slot in the atlas;
-    /// [`NO_BRICK`] where there is none.
+    /// Brick indices into [`ConeField::fine_bricks`] or slots in the coarse
+    /// atlas. Paged levels start with absolute offsets into this same table.
+    /// [`NO_BRICK`] marks an absent page or brick.
     pub table: Vec<u32>,
     pub fine_bricks: Vec<u32>,
     pub fine_voxels: Vec<u32>,
@@ -206,8 +260,14 @@ impl ConeField {
                 return None;
             }
         }
-        let index = at.offset + (rel[2] * at.dims[1] + rel[1]) * at.dims[0] + rel[0];
-        let slot = *self.table.get(usize::try_from(index).ok()?)?;
+        let (index, local) = at.address(rel);
+        let mut slot = *self.table.get(index)?;
+        if let Some(inside) = local {
+            if slot == NO_BRICK {
+                return None;
+            }
+            slot = *self.table.get(usize::try_from(slot).ok()? + inside)?;
+        }
         (slot != NO_BRICK).then_some(slot)
     }
 
@@ -218,7 +278,7 @@ impl ConeField {
             return None;
         }
         let slot = self.entry(level, cell)?;
-        let place = [slot % ATLAS_BRICKS, (slot / ATLAS_BRICKS) % ATLAS_BRICKS, slot / (ATLAS_BRICKS * ATLAS_BRICKS)];
+        let place = [0, 0, slot];
         let padded = u32::try_from(PADDED).unwrap_or(0);
         let mut out = [0u32; 3];
         for a in 0..3 {
@@ -935,7 +995,7 @@ impl FieldVoxels {
         self.cells
             .iter()
             .filter(|((l, cell), _)| {
-                *l == level && (0..3).all(|a| ((f32::from(i16::try_from(cell[a].clamp(-32_768, 32_767)).unwrap_or(0)) + 0.5) * size - eye[a]).abs() <= half)
+                *l == level && (0..3).all(|a| (cell_low(cell[a], size) + 0.5 * size - eye[a]).abs() <= half)
             })
             .map(|(_, v)| v.area.iter().filter(|a| **a > 0.0).count())
             .sum()
@@ -1007,29 +1067,26 @@ impl FieldVoxels {
             let level = FIELD_FINEST + u8::try_from(k).unwrap_or(0);
             let offset = u32::try_from(table.len()).unwrap_or(u32::MAX);
             if set.is_empty() {
-                levels[k] = FieldLevel { origin: [0; 3], dims: [0; 3], offset, clip: self.clips[k] };
+                levels[k] = FieldLevel { offset, clip: self.clips[k], ..FieldLevel::default() };
                 continue;
             }
             let lo = set.iter().fold([i32::MAX; 3], |m, b| [m[0].min(b[0]), m[1].min(b[1]), m[2].min(b[2])]);
             let hi = set.iter().fold([i32::MIN; 3], |m, b| [m[0].max(b[0]), m[1].max(b[1]), m[2].max(b[2])]);
             let dims = [0, 1, 2].map(|a| u32::try_from(hi[a] - lo[a] + 1).unwrap_or(0));
-            levels[k] = FieldLevel { origin: lo, dims, offset, clip: self.clips[k] };
-            table.resize(table.len() + usize::try_from(dims[0] * dims[1] * dims[2]).unwrap_or(0), NO_BRICK);
+            levels[k] = FieldLevel { origin: lo, dims, offset, pages_x: 0, clip: self.clips[k] };
+            levels[k].allocate(&mut table, set.len());
             let mut sorted: Vec<[i32; 3]> = set.iter().copied().collect();
             sorted.sort_unstable();
             for b in sorted {
                 let rel = [0, 1, 2].map(|a| u32::try_from(b[a] - lo[a]).unwrap_or(0));
-                let index = offset + (rel[2] * dims[1] + rel[1]) * dims[0] + rel[0];
                 let slot = if level <= PLANE_COARSEST { &mut fine } else { &mut coarse };
-                if let Some(entry) = table.get_mut(usize::try_from(index).unwrap_or(usize::MAX)) {
-                    *entry = *slot;
-                }
+                levels[k].place(&mut table, rel, *slot);
                 placed.push((level, b, *slot));
                 *slot += 1;
             }
         }
         let padded = u32::try_from(PADDED).unwrap_or(0);
-        let slabs = coarse.div_ceil(ATLAS_BRICKS * ATLAS_BRICKS).max(1);
+        let slabs = coarse.max(1);
         let atlas = [ATLAS_BRICKS * padded, ATLAS_BRICKS * padded, slabs * padded];
         let voxels = usize::try_from(atlas[0] * atlas[1] * atlas[2]).unwrap_or(0);
         let mut field = ConeField {
@@ -1065,7 +1122,7 @@ impl FieldVoxels {
                     scope.spawn(move || {
                         let mut out = Vec::new();
                         for &(level, b, s) in part {
-                            let place = [s % ATLAS_BRICKS, (s / ATLAS_BRICKS) % ATLAS_BRICKS, s / (ATLAS_BRICKS * ATLAS_BRICKS)];
+                            let place = [0, 0, s];
                             let near = &near[usize::from(level - FIELD_FINEST)];
                             for z in 0..PADDED {
                                 for y in 0..PADDED {
@@ -1218,7 +1275,7 @@ fn coarse_voxel(field: &mut ConeField, i: usize, voxel: &Voxel) {
 
 /// A fine voxel's record, appended to `out` ([`FINE_RECORD`] words).
 fn fine_record(out: &mut Vec<u32>, voxel: &Voxel, cell: [i32; 3], size: f32) {
-    let low = cell.map(|c| f32::from(i16::try_from(c.clamp(-32_768, 32_767)).unwrap_or(0)) * size);
+    let low = cell.map(|c| cell_low(c, size));
     for d in 0..6 {
         let l = voxel.light[d];
         out.push(pack_half2(l[0], l[1]));
@@ -1317,7 +1374,12 @@ pub fn seat_word_of(mean: V3, cell: [i32; 3], size: f32) -> u32 {
 }
 
 fn cell_low(c: i32, size: f32) -> f32 {
-    f32::from(i16::try_from(c.clamp(-32_768, 32_767)).unwrap_or(0)) * size
+    // A 6.25 cm cell at 8 km has index 128,000. Both halves fit exactly
+    // in f32. Sign-extend only the high half to preserve negative indices.
+    let [lo0, lo1, hi0, hi1] = c.to_le_bytes();
+    let high = f32::from(i16::from_le_bytes([hi0, hi1]));
+    let low = f32::from(u16::from_le_bytes([lo0, lo1]));
+    (high * 65_536.0 + low) * size
 }
 
 fn seat_word(voxel: &Voxel, cell: [i32; 3], size: f32) -> u32 {
@@ -1403,6 +1465,31 @@ mod tests {
             sample_triangle(tri, step, |at, each| v.add_surface(at, [1.0, 0.0, 0.0], each, [0.5, 0.25, 0.125]));
         }
         v
+    }
+
+    #[test]
+    fn brick_lookup_preserves_slots_and_holes_across_page_boundaries() {
+        // Use asymmetric bounds and consecutive bricks on both sides of 8
+        // in each axis. The middle page is empty, the first has holes.
+        let mut voxels = FieldVoxels::default();
+        let level = WHOLE_FINEST;
+        let lo = [-53, -4, -79];
+        let occupied = [[0, 0, 0], [7, 7, 7], [8, 7, 7], [7, 8, 7], [7, 7, 8], [98, 8, 100]];
+        let cell = |rel: [i32; 3]| [0, 1, 2].map(|i| (lo[i] + rel[i]) * BRICK + 2);
+        for rel in occupied {
+            voxels.cells.entry((level, cell(rel))).or_default().area[0] = 1.0;
+        }
+        let field = voxels.brick();
+        assert_eq!(field.coarse_origins.len(), occupied.len());
+        assert!(field.table.len() < 4096);
+        for rel in occupied {
+            let slot = field.entry(level, cell(rel)).expect("populated brick");
+            let origin = field.coarse_origins[usize::try_from(slot).expect("slot fits")];
+            assert_eq!(origin[..3], cell(rel).map(|c| c.div_euclid(BRICK)));
+        }
+        for missing in [[-1, 0, 0], [0, 1, 0], [8, 8, 8], [48, 3, 48], [99, 8, 100], [98, 9, 100], [98, 8, 101]] {
+            assert_eq!(field.entry(level, cell(missing)), None, "{missing:?}");
+        }
     }
 
     #[test]
@@ -1509,6 +1596,30 @@ mod tests {
                 assert_eq!(coarse[k].0, 0, "level {level}: the coarse build holds clip voxels");
             } else {
                 assert!((coarse[k].1 - want).abs() <= 1e-3 * want, "level {level}: coarse area {}", coarse[k].1);
+            }
+        }
+    }
+
+    #[test]
+    fn fine_field_blocks_a_ray_at_the_corners_of_a_16km_map() {
+        for (x, z) in [(0.0, 0.0), (-8000.0, 8000.0), (8000.0, -8000.0), (16_000.0, 16_000.0)] {
+            let scene = genos_scene::Scene::from_lists(
+                genos_scene::Floor { position: genos_scene::Vec3::new(x, 0.0, z), half_x: 1.0, half_z: 1.0, color: [0.8; 3] },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+            let eye = [x + 0.343_75, 0.5, z + 0.156_25];
+            let field = FieldVoxels::around_eye(&scene, None, eye, true).brick();
+            for level in FIELD_FINEST..=PLANE_COARSEST {
+                let (blocked, hits) = field.sun_blocked(eye, [0.0, -1.0, 0.0], level, 1.0);
+                assert!(blocked > 0.99, "floor at {x}, level {level}: {blocked}");
+                let (_, hit_level, cell, _, _) = hits[0];
+                assert_eq!(hit_level, level);
+                let at = field.record(level, cell).expect("fine floor record");
+                let size = voxel_size(level);
+                let point = seat_point(field.fine_voxels[at + FINE_SEAT], cell, size).expect("floor seat");
+                assert!((point[0] - eye[0]).abs() < size && (point[2] - eye[2]).abs() < size, "{eye:?} vs {point:?}");
             }
         }
     }

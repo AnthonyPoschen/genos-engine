@@ -138,11 +138,13 @@ vec4 mf_sample(MfInst m, vec3 p) {
     vec3 g = (p - m.origin) / m.voxel;
     vec3 bf = clamp(floor(g / 8.0), vec3(0.0), vec3(m.dims) - 1.0);
     uint cell = mf_cell(m, uvec3(bf));
-    vec4 fine = mf_fine(m, g);
+    if (mesh_field.words[m.table + cell] != 0u) {
+        return mf_fine(m, g);
+    }
     float c = mf_decode(mf_byte(m.coarse, cell), m.coarse_band);
     float off = length(g - (bf + 0.5) * 8.0) * m.voxel;
     float coarse = c >= 0.0 ? max(c - off, m.band) : -max(-c - off, m.band);
-    return mesh_field.words[m.table + cell] != 0u ? fine : vec4(coarse, vec3(0.0));
+    return vec4(coarse, vec3(0.0));
 }
 
 vec3 mf_to_object(MfInst m, vec3 p) {
