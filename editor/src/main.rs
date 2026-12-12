@@ -19,6 +19,7 @@ use genos_scene::{Camera, Scene};
 use genos_scene_program::{LiveScene, Program};
 
 mod docs;
+mod startup;
 mod viewer_ads;
 mod viewer_world;
 use genos_window::{extent_changed, FocusGate, Window};
@@ -354,6 +355,7 @@ fn run() -> Result<i32, String> {
 /// The window, the editor, and the debug pages, or `None` if the window closed
 /// before the first frame.
 fn start(opts: &Options) -> Result<Option<Session>, String> {
+    let launch = Instant::now();
     let mut live = LiveScene::open(&opts.out, &opts.scene)?;
     let (width, height) = opts.size;
     let mut window = if opts.headless {
@@ -367,37 +369,29 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     if first.closing {
         return Ok(None);
     }
-    let (renderer, permit) = Renderer::open(window.display, window.surface, first.width, first.height)?;
-    let mut owner = genos_window::Lifecycle::new(window, renderer, permit);
-    let renderer = &mut *owner.device;
-    let viewer_gpu = opts.viewer_gpu || renderer.gpu_kind() == GpuKind::Hardware;
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
     for (key, val) in &opts.scope {
         genos_debug::Host::scene(live.host()).scope.set_key(key, val)?;
     }
     let mut editor = Editor::new();
-    editor.set_viewer_gpu(viewer_gpu);
-    editor.set_mesh_source(MESH_SOURCE);
     editor.open_scene(live.scene().clone());
-    editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
-    follow(&mut editor, &camera);
-    place(&mut camera, &editor);
-    for text in &opts.drive {
-        editor.drive(text)?;
-    }
-    // The dock still has the unedited opening scene. Put the driven
-    // scene there before the first reconcile, or that step would take
-    // the dock's copy as a change and wipe the drives.
-    live.replace_scene(editor.scene().clone());
-    let host = genos_mcp::Host::new(editor.scene().clone(), camera.clone());
-    let port = opts.mcp_port.unwrap_or_else(genos_mcp::listen_port);
-    let server = genos_mcp::Server::start_on(host, port)?;
-    eprintln!("genos-editor mcp {}", server.url());
+    editor.set_viewport([f32_of(first.width), f32_of(first.height)]);
     let mut tools = genos_debug::Tools::new();
     tools.set_out_dir(opts.out.join("shots"));
-    let mirror = editor.scene().clone();
-    let size = (renderer.width(), renderer.height());
+    editor.set_scene_name(live.scene_name());
+    let model = live.panel(&tools);
+    editor.show_debug(model.blocks, model.tab, model.folds);
+    let opening = startup::overlay(&mut editor);
+    let (renderer, permit) = Renderer::open_with_overlay(window.display, window.surface, first.width, first.height, &opening)?;
+    eprintln!("genos-startup editor renderer ready: {:.1} ms", launch.elapsed().as_secs_f64() * 1000.0);
+    let mut owner = genos_window::Lifecycle::new(window, renderer, permit);
+    drop(opening);
+    let renderer = &mut *owner.device;
+    let viewer_gpu = opts.viewer_gpu || renderer.gpu_kind() == GpuKind::Hardware;
+    editor.set_viewer_gpu(viewer_gpu);
+    editor.set_mesh_source(MESH_SOURCE);
+    let initial_pipelines = renderer.pipeline_times().len();
     let mut rig = Rig {
         editor,
         live,
@@ -420,8 +414,9 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
         focus: FocusGate::default(),
         size,
         drawn: 0,
+        initial_pipelines,
         clock: Instant::now(),
-        born: Instant::now(),
+        born: launch,
         lock: PointerLock::default(),
         fps: genos_ui::FpsOverlay::new(),
         fps_clock: Instant::now(),
@@ -436,6 +431,7 @@ struct Session {
     focus: FocusGate,
     size: (u32, u32),
     drawn: u32,
+    initial_pipelines: usize,
     clock: Instant,
     /// When the window opened. A double click is measured against it.
     born: Instant,
@@ -550,6 +546,12 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
     let pixels = draw_frame(&mut session.rig, renderer, &overlay, read || shot || last, shot, &mut session.clock)?;
+    if session.drawn == 1 {
+        for (name, elapsed) in renderer.pipeline_times().into_iter().skip(session.initial_pipelines) {
+            eprintln!("genos-startup first scene pipeline {name}: {:.1} ms", elapsed.as_secs_f64() * 1000.0);
+        }
+        eprintln!("genos-startup editor first scene: {:.1} ms", session.born.elapsed().as_secs_f64() * 1000.0);
+    }
     session.rig.live.advance(1.0 / 60.0);
     if last {
         write_shot(&opts.out, renderer, pixels.as_deref())?;

@@ -87,6 +87,25 @@ ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch
 - Headless server: a server links no editor crate. `genos-editor-debug --check` draws no window.
 
 ## Probes
+## Startup
+
+The editor builds the dock from the opening scene and presents its panels
+with a viewport status message before compiling the lighting pipelines.
+This first picture is static. Input and MCP become available as the editor
+finishes initialization. The window continues answering compositor pings
+during compilation. The opening picture consumes no frame from `--frames`
+and advances no simulation or camera history.
+
+For startup measurements launch the release editor with the same scene,
+resolution, compositor and GPU. Record the [pipeline cache](../debugging.md)
+hit or miss and compare `genos-startup editor renderer ready` and
+`genos-startup editor first scene` on stderr. Both times start at editor
+initialization. The latter includes any pipelines requested on first draw.
+The `first present (dock)` line measures the presentation operation alone.
+Use compositor timestamps for window-to-dock latency. Check the first
+visible panels on the compositor because the final PNG only shows the
+completed frame.
+
 
 | Failure | What it means | Probe |
 |---|---|---|

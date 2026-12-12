@@ -6,6 +6,29 @@ The renderer owns the Vulkan draw. It turns a world and a camera into one presen
 
 A game can submit fixed shapes today, and can submit meshes, particles, and shader draws as those features grow. Objects outside the view are not rasterized. Hidden objects are not rasterized. Both still feed the light field when `affects_light` is true.
 
+## Startup
+
+`Renderer::open_with_overlay` presents the opening rectangles using the
+ordinary raster and overlay pipelines before lighting startup. An empty
+overlay preserves the scene runner's initial clear. The opening submit
+waits for its own fence before reusing the vertex buffer. It leaves the
+scene draw count and temporal history untouched.
+
+The renderer builds independent lighting and cone compute pipelines in
+groups. Up to four compilers, including the calling thread, share the
+device's internally synchronized Vulkan cache. They publish the handles
+together on success. A failure releases unpublished handles. Timings in
+`pipeline_times()` follow registration order and may overlap. The
+[cache and startup logs](debugging.md) distinguish compile times from
+the elapsed launch time.
+
+The launch preset and live scene use the same effective lighting settings.
+The cascade and reach group is built when the full world cache is first
+allocated. The direct pipeline is built when direct lighting or GI first
+requires it. Both groups survive mode changes. Run
+`cargo test -p genos-render --test lighting_frame lighting_pipelines_build_quickly`
+on a compositor to exercise creation and reuse across a mode switch.
+
 ## Intent
 
 One Vulkan path serves Linux, Windows, and macOS. macOS uses MoltenVK. The renderer loads the platform Vulkan library directly (`libvulkan.so.1`, `vulkan-1.dll`, or `libvulkan.dylib` / `libMoltenVK.dylib`). It does not use `ash`, `wgpu`, or `vulkano`.

@@ -503,7 +503,7 @@ pub(crate) struct Lighting {
     /// level-0 shade pass. Picture compose loads those words and does not
     /// walk the hash.
     cascade_pub_pipe: Handle,
-    /// Trace 32 rays for every live level-0 voxel. Null if compile failed.
+    /// Trace 32 rays for every live level-0 voxel. Null until the first full cache allocation.
     cascade_l0_trace_pipe: Handle,
     /// Shade those rays, merge with the parent SH, and store the EMA.
     cascade_l0_shade_pipe: Handle,
@@ -1198,99 +1198,22 @@ impl Gpu {
             LIGHTING_COMPOSE_SPV,
             LIGHTING_PLACE_SPV,
         ];
-        for (k, code) in codes.iter().enumerate() {
-            let start = Instant::now();
-            // Pass 7 is compose. Specialization constant 0 is the surface-cache
-            // writes. The picture compile stays read-only unless
-            // GENOS_COMPOSE_SC_WRITES=1. Maintenance requests the lattice and
-            // enqueues texels; the drain fills them before this compile loads.
-            let spec = (k == 7).then_some(u32::from(self.lighting.compose_writes));
-            // Pass 3 is direct. Constant 3 is the lamp disc. Knockout aims the
-            // pixel ray at the centre. Constants 0 and 2 stay the ReSTIR defaults.
-            if k == 3 && !crate::gate::guard(crate::gate::LAMP_DISC) {
-                self.lighting.pipes[k] = self.make_compute_pipe_ids(
-                    code,
-                    self.lighting.layout,
-                    LIGHTING_PASS_NAMES[k],
-                    &[(3, 0)],
-                )?;
-            } else {
-                self.lighting.pipes[k] = self.make_compute_pipe_spec(code, self.lighting.layout, LIGHTING_PASS_NAMES[k], spec)?;
+        let mut batch = compute_batch::Batch::new(self);
+        let light = &mut self.lighting;
+        for (k, (target, code)) in light.pipes.iter_mut().zip(codes).enumerate() {
+            // Pass 3 compiles on demand when direct or cache shading is enabled.
+            if k == 3 {
+                continue;
             }
-            self.note_pipeline_time(LIGHTING_PASS_NAMES[k], start);
+            // Compose constant 0 controls surface-cache writes.
+            let spec = (k == 7).then_some((0, u32::from(light.compose_writes)));
+            batch.add(target, LIGHTING_PASS_NAMES[k], code, spec);
         }
-        if !self.lighting.compose_writes {
-            let start = Instant::now();
-            self.lighting.compose_maint_pipe = self.make_compute_pipe(
-                LIGHTING_COMPOSE_MAINT_SPV,
-                self.lighting.layout,
-                "compose-maint",
-            )?;
-            self.note_pipeline_time("compose-maint", start);
-            let start = Instant::now();
-            self.lighting.sh_drain_pipe = self.make_compute_pipe(
-                LIGHTING_SH_DRAIN_SPV,
-                self.lighting.layout,
-                "sh-drain",
-            )?;
-            self.note_pipeline_time("sh-drain", start);
+        if !light.compose_writes {
+            batch.add(&mut light.compose_maint_pipe, "compose-maint", LIGHTING_COMPOSE_MAINT_SPV, None);
+            batch.add(&mut light.sh_drain_pipe, "sh-drain", LIGHTING_SH_DRAIN_SPV, None);
         }
-        let start = Instant::now();
-        self.lighting.cascade_pub_pipe = self.make_compute_pipe(
-            LIGHTING_CASCADE_PUB_SPV,
-            self.lighting.layout,
-            "cascade-pub",
-        )?;
-        self.note_pipeline_time("cascade-pub", start);
-        let start = Instant::now();
-        self.lighting.cascade_l0_trace_pipe = self.make_compute_pipe(
-            LIGHTING_CASCADE_L0_TRACE_SPV,
-            self.lighting.layout,
-            "cascade-l0-trace",
-        )?;
-        self.note_pipeline_time("cascade-l0-trace", start);
-        let start = Instant::now();
-        self.lighting.cascade_l0_shade_pipe = self.make_compute_pipe(
-            LIGHTING_CASCADE_L0_SHADE_SPV,
-            self.lighting.layout,
-            "cascade-l0-shade",
-        )?;
-        self.note_pipeline_time("cascade-l0-shade", start);
-        let start = Instant::now();
-        self.lighting.cascade_upper_claim_pipe = self.make_compute_pipe(
-            LIGHTING_CASCADE_UPPER_CLAIM_SPV,
-            self.lighting.layout,
-            "cascade-upper-claim",
-        )?;
-        self.note_pipeline_time("cascade-upper-claim", start);
-        let start = Instant::now();
-        self.lighting.cascade_upper_pick_pipe = self.make_compute_pipe(
-            LIGHTING_CASCADE_UPPER_PICK_SPV,
-            self.lighting.layout,
-            "cascade-upper-pick",
-        )?;
-        self.note_pipeline_time("cascade-upper-pick", start);
-        let start = Instant::now();
-        self.lighting.cascade_upper_trace_pipe = self.make_compute_pipe(
-            LIGHTING_CASCADE_UPPER_TRACE_SPV,
-            self.lighting.layout,
-            "cascade-upper-trace",
-        )?;
-        self.note_pipeline_time("cascade-upper-trace", start);
-        let start = Instant::now();
-        self.lighting.cascade_upper_shade_pipe = self.make_compute_pipe(
-            LIGHTING_CASCADE_UPPER_SHADE_SPV,
-            self.lighting.layout,
-            "cascade-upper-shade",
-        )?;
-        self.note_pipeline_time("cascade-upper-shade", start);
-        let start = Instant::now();
-        self.lighting.reach_pipe = self.make_compute_pipe(
-            LIGHTING_REACH_SPV,
-            self.lighting.layout,
-            "reach",
-        )?;
-        self.note_pipeline_time("reach", start);
+        batch.compile(&mut self.pipeline_times)?;
         let start = Instant::now();
         self.frag_override = Some(GBUFFER_FRAG_SPV);
         self.vert_override = Some(GBUFFER_VERT_SPV);
@@ -1426,98 +1349,31 @@ impl Gpu {
         what: &str,
         ids: &[(u32, u32)],
     ) -> Result<Handle, String> {
-        let module = self.shader(code)?;
-        #[repr(C)]
-        #[derive(Copy, Clone)]
-        struct MapEntry {
-            id: u32,
-            offset: u32,
-            size: usize,
-        }
-        #[repr(C)]
-        struct SpecInfo {
-            count: u32,
-            entries: *const MapEntry,
-            size: usize,
-            data: *const c_void,
-        }
-        let mut entries = [MapEntry {
-            id: 0,
-            offset: 0,
-            size: 4,
-        }; 2];
-        let mut data = [0u32; 2];
-        let count = ids.len().min(2);
-        for i in 0..count {
-            entries[i] = MapEntry {
-                id: ids[i].0,
-                offset: u32::try_from(i.saturating_mul(4)).unwrap_or(0),
-                size: 4,
-            };
-            data[i] = ids[i].1;
-        }
-        let spec_info = SpecInfo {
-            count: u32::try_from(count).unwrap_or(0),
-            entries: entries.as_ptr(),
-            size: count.saturating_mul(4),
-            data: data.as_ptr().cast::<c_void>(),
-        };
-        let spec_ptr = if count == 0 {
-            std::ptr::null()
-        } else {
-            &spec_info as *const SpecInfo as *const c_void
-        };
-        #[repr(C)]
-        struct Stage {
-            s_type: i32,
-            next: *const c_void,
-            flags: u32,
-            stage: u32,
-            module: Handle,
-            name: *const i8,
-            spec: *const c_void,
-        }
-        #[repr(C)]
-        struct Pipe {
-            s_type: i32,
-            next: *const c_void,
-            flags: u32,
-            stage: Stage,
-            layout: Handle,
-            base: Handle,
-            base_index: i32,
-        }
-        let pipe = Pipe {
-            s_type: 29,
-            next: std::ptr::null(),
-            flags: 0,
-            stage: Stage {
-                s_type: 18,
-                next: std::ptr::null(),
-                flags: 0,
-                stage: 0x20,
-                module,
-                name: b"main\0".as_ptr() as *const i8,
-                spec: spec_ptr,
-            },
-            layout,
-            base: std::ptr::null_mut(),
-            base_index: -1,
-        };
-        let mut pipeline = std::ptr::null_mut();
-        unsafe {
-            let result = (self.fns.create_compute)(
-                self.device,
-                self.pipeline_cache,
-                1,
-                &pipe as *const Pipe as *const u8,
-                std::ptr::null(),
-                &mut pipeline,
-            );
-            (self.fns.destroy_shader)(self.device, module, std::ptr::null());
-            check(result, what)?;
-        }
-        Ok(pipeline)
+        compute_batch::Compiler::new(self).make(code, layout, what, ids)
+    }
+
+    /// Match the first scene's allocation rules even before the first draw.
+    /// In cone mode the world cache and its pipeline group stay dormant.
+    fn effective_lighting(mut settings: genos_scene::LightingSettings) -> genos_scene::LightingSettings {
+        settings.sanitize();
+        cone_effective(&mut settings);
+        settings
+    }
+
+    /// Only the full cache dispatches these passes. Keep them across resize
+    /// and mode changes. The batch publishes all of the handles together.
+    fn make_cache_pipelines(&mut self) -> Result<(), String> {
+        let mut batch = compute_batch::Batch::new(self);
+        let light = &mut self.lighting;
+        batch.add(&mut light.cascade_pub_pipe, "cascade-pub", LIGHTING_CASCADE_PUB_SPV, None);
+        batch.add(&mut light.cascade_l0_trace_pipe, "cascade-l0-trace", LIGHTING_CASCADE_L0_TRACE_SPV, None);
+        batch.add(&mut light.cascade_l0_shade_pipe, "cascade-l0-shade", LIGHTING_CASCADE_L0_SHADE_SPV, None);
+        batch.add(&mut light.cascade_upper_claim_pipe, "cascade-upper-claim", LIGHTING_CASCADE_UPPER_CLAIM_SPV, None);
+        batch.add(&mut light.cascade_upper_pick_pipe, "cascade-upper-pick", LIGHTING_CASCADE_UPPER_PICK_SPV, None);
+        batch.add(&mut light.cascade_upper_trace_pipe, "cascade-upper-trace", LIGHTING_CASCADE_UPPER_TRACE_SPV, None);
+        batch.add(&mut light.cascade_upper_shade_pipe, "cascade-upper-shade", LIGHTING_CASCADE_UPPER_SHADE_SPV, None);
+        batch.add(&mut light.reach_pipe, "reach", LIGHTING_REACH_SPV, None);
+        batch.compile(&mut self.pipeline_times)
     }
 
     /// Size the first buffers from the process launch, not from the High default.
@@ -1530,7 +1386,7 @@ impl Gpu {
     pub(crate) fn apply_launch_preset(&mut self) -> Result<(), String> {
         let mut launch = genos_scene::LightingSettings::default();
         launch.apply_env()?;
-        self.lighting.settings = launch;
+        self.lighting.settings = Self::effective_lighting(launch);
         Ok(())
     }
 
@@ -1546,6 +1402,9 @@ impl Gpu {
         self.drop_lens_history();
         let (w, h) = (self.extent_w.max(1), self.extent_h.max(1));
         let settings = self.lighting.settings.clone();
+        if settings.allocates_cache() && self.lighting.cascade_pub_pipe.is_null() {
+            block(|| self.make_cache_pipelines())?;
+        }
         let tile = if settings.probes.tile == 0 {
             lighting_tile(h)
         } else {
@@ -3045,12 +2904,32 @@ impl Gpu {
         }
     }
 
-    /// Reservoir shade, the ReSTIR module, or the pre-reservoir sum.
-    fn direct_pipe(&self) -> Handle {
-        if self.lighting.restir_frame && !self.lighting.restir_direct.is_null() {
-            return self.lighting.restir_direct;
+    /// Direct also shades hits for a cache round, even when pixel direct
+    /// is off. Compile before recording or resetting any command buffers.
+    fn ensure_direct_pipe(&mut self) -> Result<(), String> {
+        if self.lighting.pipes[3].is_null() {
+            // Constant 3 selects the lamp disc. Knockout aims at its centre.
+            let spec = (!crate::gate::guard(crate::gate::LAMP_DISC)).then_some((3, 0));
+            let start = Instant::now();
+            self.lighting.pipes[3] = block(|| self.make_compute_pipe_ids(
+                LIGHTING_DIRECT_SPV, self.lighting.layout, LIGHTING_PASS_NAMES[3], spec.as_slice(),
+            ))?;
+            self.note_pipeline_time(LIGHTING_PASS_NAMES[3], start);
         }
-        self.lighting.pipes[3]
+        Ok(())
+    }
+
+    /// Both command streams select the same pipeline, including the fallback
+    /// when the reservoir preparation failed. Never pass a null handle to Vulkan.
+    fn direct_pipe(&self) -> Result<Handle, String> {
+        if self.lighting.restir_frame && !self.lighting.restir_direct.is_null() {
+            return Ok(self.lighting.restir_direct);
+        }
+        let pipe = self.lighting.pipes[3];
+        if pipe.is_null() {
+            return Err("direct lighting pass scheduled without a pipeline".into());
+        }
+        Ok(pipe)
     }
 
     /// The fine-band distances, for the cache shaders.
@@ -3143,7 +3022,7 @@ impl Gpu {
             (self.fns.cmd_push)(cmd, self.lighting.layout, 0x20, 0, LIGHTING_PC_BYTES, pc.as_ptr() as *const c_void);
             for (k, (pass, gx)) in groups.into_iter().enumerate() {
                 let pipe = if pass == 3 {
-                    self.direct_pipe()
+                    self.direct_pipe()?
                 } else {
                     self.lighting.pipes[pass]
                 };
@@ -3506,8 +3385,10 @@ impl Gpu {
             .clone()
             .unwrap_or_else(|| scene.lighting.clone());
         desired.apply_env()?;
-        desired.sanitize();
-        cone_effective(&mut desired);
+        let desired = Self::effective_lighting(desired);
+        if desired.direct.enabled || desired.gi.enabled {
+            self.ensure_direct_pipe()?;
+        }
         let debug = scene.debug.effective(self.out_cli.as_deref());
         self.debug_out = debug.out;
         let async_on = desired.experiments.cache_async && !self.lighting.async_failed;
@@ -5150,7 +5031,7 @@ impl Gpu {
                 // Pass 8 is a-trous: the plain kernel has no adaptive branch.
                 // Adaptive uses the scalar shader that still reads the bit.
                 let pipe = if pass == 3 {
-                    self.direct_pipe()
+                    self.direct_pipe()?
                 } else if pass == 7 && sun_compose {
                     if self.lighting.hdr.legacy_bytes {
                         self.lighting.sun_pipe
@@ -7552,6 +7433,33 @@ fn map_buffer_bytes(gpu: &Gpu, buffer: &Buffer, size: u64) -> Result<Vec<u8>, St
         (gpu.fns.unmap_mem)(gpu.device, buffer.memory);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+#[test]
+fn cone_startup_skips_direct_and_cache_until_switching_modes() {
+    let mut scene = genos_scene::LightingSettings::default();
+    scene.cone.enabled = true;
+    scene.gi.enabled = true;
+    scene.bounce.count = 2;
+    scene.world_cache.enabled = true;
+    scene.direct.enabled = true;
+    let cone = Gpu::effective_lighting(scene.clone());
+    assert!(!cone.allocates_cache());
+    for frozen in [false, true] {
+        for round in [false, true] {
+            let plan = light_groups(&cone, 0, frozen, round, 320, 180, 0, 0, 0);
+            assert!(plan.groups.iter().all(|(pass, _, _)| *pass != 3));
+            assert!(!cone.cache_rays_this_frame(0));
+        }
+    }
+    scene.cone.enabled = false;
+    let restored = Gpu::effective_lighting(scene);
+    assert!(restored.allocates_cache() && restored.direct.enabled);
+    assert_ne!(lighting_alloc_key(&cone), lighting_alloc_key(&restored));
+    assert!(restored.cache_rays_this_frame(0));
+    let plan = light_groups(&restored, 0, false, true, 320, 180, 0, 0, 0);
+    assert!(plan.groups.iter().any(|(pass, _, _)| *pass == 3));
 }
 
 #[cfg(test)]
