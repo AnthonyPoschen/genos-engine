@@ -36,8 +36,8 @@ pub const PLANE_COARSEST: u8 = 3;
 /// Voxels along a brick's side, and with its apron.
 pub const BRICK: i32 = 8;
 pub const PADDED: i32 = BRICK + 2;
-/// Bricks along the atlas's x and y; z grows with the count.
-pub const ATLAS_BRICKS: u32 = 32;
+/// Each padded brick occupies one contiguous range in the storage buffer.
+pub const ATLAS_BRICKS: u32 = 1;
 /// A brick table entry with no brick.
 pub const NO_BRICK: u32 = u32::MAX;
 /// A lamp's sphere is shared over this many points.
@@ -218,7 +218,7 @@ impl ConeField {
             return None;
         }
         let slot = self.entry(level, cell)?;
-        let place = [slot % ATLAS_BRICKS, (slot / ATLAS_BRICKS) % ATLAS_BRICKS, slot / (ATLAS_BRICKS * ATLAS_BRICKS)];
+        let place = [0, 0, slot];
         let padded = u32::try_from(PADDED).unwrap_or(0);
         let mut out = [0u32; 3];
         for a in 0..3 {
@@ -1029,7 +1029,7 @@ impl FieldVoxels {
             }
         }
         let padded = u32::try_from(PADDED).unwrap_or(0);
-        let slabs = coarse.div_ceil(ATLAS_BRICKS * ATLAS_BRICKS).max(1);
+        let slabs = coarse.max(1);
         let atlas = [ATLAS_BRICKS * padded, ATLAS_BRICKS * padded, slabs * padded];
         let voxels = usize::try_from(atlas[0] * atlas[1] * atlas[2]).unwrap_or(0);
         let mut field = ConeField {
@@ -1065,7 +1065,7 @@ impl FieldVoxels {
                     scope.spawn(move || {
                         let mut out = Vec::new();
                         for &(level, b, s) in part {
-                            let place = [s % ATLAS_BRICKS, (s / ATLAS_BRICKS) % ATLAS_BRICKS, s / (ATLAS_BRICKS * ATLAS_BRICKS)];
+                            let place = [0, 0, s];
                             let near = &near[usize::from(level - FIELD_FINEST)];
                             for z in 0..PADDED {
                                 for y in 0..PADDED {

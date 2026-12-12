@@ -61,7 +61,6 @@ const int CONE_REFINE_DEPTH = 2;
 const int CONE_REFINE = 3;
 const int CONE_BRICK = 8;
 const int CONE_PADDED = 10;
-const uint CONE_ATLAS_BRICKS = 32u;
 const uint CONE_NO_BRICK = 0xffffffffu;
 const uint CONE_HEADER = 49u;
 // A fine brick's block masks (cone_field.rs FINE_BLOCKS): bit x + 8y + 64z is
@@ -871,9 +870,9 @@ uint cone_record(int level, ivec3 cell) {
 // A coarse voxel (first word) of the padded brick that holds `cell`, at the
 // brick-relative padded index `local` (0..9), or CONE_NO_BRICK.
 uint cone_coarse_voxel(uint slot, ivec3 local) {
-    uvec3 place = uvec3(slot % CONE_ATLAS_BRICKS, (slot / CONE_ATLAS_BRICKS) % CONE_ATLAS_BRICKS, slot / (CONE_ATLAS_BRICKS * CONE_ATLAS_BRICKS));
-    uvec3 t = place * uint(CONE_PADDED) + uvec3(local);
-    return ((t.z * ctab.head.y + t.y) * ctab.head.x + t.x) * CONE_VOXEL;
+    uint side = uint(CONE_PADDED);
+    uvec3 t = uvec3(local);
+    return (((slot * side + t.z) * side + t.y) * side + t.x) * CONE_VOXEL;
 }
 
 vec3 cone_axis(int d) {

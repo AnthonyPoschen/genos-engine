@@ -1730,8 +1730,18 @@ impl Gpu {
 }
 
 #[cfg(test)]
-mod cone_clip_lead {
-    use super::{cone_clip_stale, cone_eye_ahead};
+mod cone_field_tests {
+    use super::{cone_build, cone_clip_stale, cone_eye_ahead, CONE_UPLOAD_STEP};
+
+    #[test]
+    fn room_field_fits_in_one_upload() -> Result<(), String> {
+        let room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai"))?;
+        let field = cone_build(&room, None, [0.0, 6.0, -10.0], true);
+        let bytes = field.bytes.iter().map(Vec::len).sum::<usize>();
+        assert!(field.bricks.0 > 0 && field.bricks.1 > 0);
+        assert!(bytes <= CONE_UPLOAD_STEP, "Room field takes {bytes} bytes for a {CONE_UPLOAD_STEP} byte upload");
+        Ok(())
+    }
 
     #[test]
     fn velocity_lead_keeps_stopped_eye_inside_clip_move_radius() {
