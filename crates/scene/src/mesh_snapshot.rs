@@ -3,6 +3,56 @@
 //! The program that holds the documents builds one of these for a document
 //! and the editor draws it. The editor never edits through it.
 
+/// Which shading or diagnostic channel the mesh viewer displays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewChannel {
+    #[default]
+    Lit,
+    Albedo,
+    Normal,
+    Ao,
+    Roughness,
+}
+
+impl ViewChannel {
+    pub const ALL: [Self; 5] = [Self::Lit, Self::Albedo, Self::Normal, Self::Ao, Self::Roughness];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Lit => "lit",
+            Self::Albedo => "albedo",
+            Self::Normal => "normal",
+            Self::Ao => "ao",
+            Self::Roughness => "roughness",
+        }
+    }
+
+    /// # Errors
+    /// `text` is not a viewer channel name.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|c| c.name() == text)
+            .ok_or_else(|| format!("{text} is not a viewer channel; use lit, albedo, normal, ao or roughness"))
+    }
+}
+
+/// The surface the preview draws every face with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewMaterial {
+    /// Linear base colour.
+    pub base: [f32; 3],
+    pub metallic: f32,
+    pub roughness: f32,
+}
+
+impl Default for PreviewMaterial {
+    fn default() -> Self {
+        Self { base: [0.72, 0.74, 0.78], metallic: 0.0, roughness: 0.6 }
+    }
+}
+
 /// One bone at rest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SnapshotBone {
@@ -346,6 +396,25 @@ pub struct MeshSnapshot {
 }
 
 impl MeshSnapshot {
+    /// Resolve the visible faces and the shaped bind pose together. An explicit
+    /// CPU pose already includes shape offsets, so never apply those twice.
+    #[must_use]
+    pub fn outfit(
+        &self,
+        wearing: &std::collections::BTreeMap<String, String>,
+        off: &std::collections::BTreeSet<String>,
+        pose: Option<&SnapshotPose>,
+    ) -> (Self, Vec<[f32; 3]>) {
+        let (hidden, weights) = self.worn(wearing, off);
+        let rest = self.worn_positions(&weights);
+        let mut shown = self.shown(|at| u32::try_from(at).is_ok_and(|at| !hidden.contains(&at)), pose);
+        if pose.is_none_or(|p| p.positions.len() != self.positions.len()) {
+            shown.positions.clone_from(&rest);
+        }
+        (shown, rest)
+    }
+
+
     /// The box round the points: its centre and its half diagonal.
     #[must_use]
     pub fn bounds(&self) -> ([f32; 3], f32) {

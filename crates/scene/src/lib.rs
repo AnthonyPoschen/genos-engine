@@ -96,7 +96,7 @@ pub use reflections::{
 };
 pub use edit::{is_sun, sun_angles, sun_direction, EditError};
 pub use mesh_snapshot::{
-    discover_sibling_maps, MeshSnapshot, SiblingMaps, SnapshotBone, SnapshotCheck,
+    discover_sibling_maps, MeshSnapshot, PreviewMaterial, ViewChannel, SiblingMaps, SnapshotBone, SnapshotCheck,
     SnapshotCheckpoint, SnapshotClip, SnapshotCorrective, SnapshotLimitLine, ANIMATOR_CLIP, SnapshotMaps, SnapshotPose, SnapshotSlot, SnapshotTexture,
 };
 pub use sun::{solar_angles, SunClock};

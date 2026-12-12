@@ -245,7 +245,7 @@ fn extent(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
 }
 
 /// The box in the world around the local box `low`..`high` under `pose`.
-fn world_bounds(pose: &[f32; 16], low: [f32; 3], high: [f32; 3]) -> Bounds {
+pub(crate) fn world_bounds(pose: &[f32; 16], low: [f32; 3], high: [f32; 3]) -> Bounds {
     let mut lo = [f32::MAX; 3];
     let mut hi = [f32::MIN; 3];
     for corner in 0..8_u8 {

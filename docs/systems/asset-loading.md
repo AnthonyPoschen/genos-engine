@@ -20,6 +20,23 @@ A game loads glTF 2.0 models (`.gltf`, `.glb`) with PBR metallic-roughness mater
 | Agent source directory (`gsrc`) | prototype, proposed ([ADR 0044](../adr/0044-agent-source-assets.md)) | `crates/source` parses and writes the directory and builds an `ImportDoc`. `genos-cook --source` cooks that directory. |
 | Placing a glTF node tree as scene objects | missing | this design, §6 |
 
+### Native mesh loading in the scene runner
+
+The GPU mesh viewer and games using `genos_scene_program::native_mesh` (feature `mesh`) share native file parsing, slot and clothing resolution, triangulation, skinning selection and PBR assembly. The viewer adds its own camera, diagnostic channels and optional authoring checks. Run the same native asset as a scene with `genos-mesh --scene mesh --mesh-workspace assets/source/soldier/dressed_cage.gmesh`.
+
+- Construct a `NativeScene` around the destination render world. Call `preload(path)` on a scene-loading worker before the first frame that needs the model. This synchronous call reads source and sidecar files and assembles materials for the default outfit. Repeating it with the same path in that world is a cache hit.
+- Call `spawn(path, transform)` to add a scene model and its draws. A missing preload returns an error immediately. Each instance gets independent bounds, transform and, where applicable, a skin palette. Materials stay in the world's atlases. Draws still copy vertex arrays. A mesh with pose correctives uses the same CPU geometry as the viewer at rest. The game supplies animation updates.
+- Borrow `world()` for rendering or transfer ownership with `into_world()`. Discard the scene to release the prefab cache and reload changes. GPU upload and first presentation are separate costs. Existing glTF `scene.spawn` and editable, revision-tracked `mesh_doc_place` keep their own formats and lifetimes.
+
+For a scene capture, check for `loaded mesh` before the shot in `logs/run.log`. The `--frames` counter includes frames presented while the scene worker runs. A two-frame test can show an empty stage even when loading works.
+
+Run these with the LFS assets present in separate release processes. The viewer probe compares the default outfit's geometry and atlas keys with a spawned instance. The game probe measures first preload and 11 resident CPU spawns. The ordinary test suite also removes a source after preload and spawns twice.
+
+```sh
+cargo test --release -p genos-editor --bin genos-editor native_viewer_load -- --ignored --nocapture
+cargo test --release -p genos-editor --bin genos-editor native_game_load -- --ignored --nocapture
+```
+
 ## 3. Pipeline: import → cook → runtime load
 
 Three stages, each a pure function of its inputs plus a settings header, so each output has one content hash.

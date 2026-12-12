@@ -97,8 +97,18 @@ pub fn view_names() -> Vec<String> {
 /// The revision of the open document `name`, or `None` when none is open by that name.
 #[must_use]
 pub fn view_revision(name: &str) -> Option<u64> {
+    revision(name, crate::weapon_finish::epoch())
+}
+
+/// GPU finishes update draw parameters without invalidating mesh geometry.
+#[must_use]
+pub fn gpu_revision(name: &str) -> Option<u64> {
+    revision(name, 0)
+}
+
+fn revision(name: &str, finish_epoch: u64) -> Option<u64> {
     // A change to the joint-limit draw or to a skeleton's limits reads the document again.
-    let native = lock(&NATIVE).as_ref().filter(|store| store.holds(name)).map(|store| store.revision(name).ok().map(|r| r.wrapping_add(crate::limit_view::epoch()).wrapping_add(crate::weapon_finish::epoch())));
+    let native = lock(&NATIVE).as_ref().filter(|store| store.holds(name)).map(|store| store.revision(name).ok().map(|r| r.wrapping_add(crate::limit_view::epoch()).wrapping_add(finish_epoch)));
     if let Some(found) = native {
         return found;
     }
@@ -115,6 +125,62 @@ pub fn view_revision(name: &str) -> Option<u64> {
 /// No document is open by that name, a part of an asset is not an open native
 /// mesh, or a workspace's `project.json` does not read.
 pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
+    snapshot_with_finish(name, Some(crate::weapon_finish::epoch()))
+}
+
+/// Keep the original texture paths for the GPU's resident finish layers.
+///
+/// # Errors
+/// As for [`view_snapshot`].
+pub fn gpu_snapshot(name: &str) -> Result<MeshSnapshot, String> {
+    snapshot_with_finish(name, None)
+}
+
+/// Run authoring checks on a private copy, only for the revision requested.
+///
+/// # Errors
+/// The document closed or changed before its model could be copied.
+pub fn gpu_checks(name: &str, revision: u64) -> Result<Vec<SnapshotCheck>, String> {
+    let model = {
+        let native = lock(&NATIVE);
+        let store = native.as_ref().ok_or("no native store")?;
+        if store.revision(name)?.wrapping_add(crate::limit_view::epoch()) != revision {
+            return Err(format!("{name} changed before validation"));
+        }
+        store.value(name)?.model.clone()
+    };
+    Ok(checks(&[(model, Vec::new())]))
+}
+
+/// Both open editor documents and game files pass through here. Only the
+/// editor tracks a selection for its joint overlays.
+pub(crate) fn native_snapshot(
+    mesh: &genos_meshkernel::Mesh,
+    name: &str,
+    revision: u64,
+    anchor: Option<&Path>,
+    editor: bool,
+) -> MeshSnapshot {
+    let mut snapshot = MeshSnapshot { name: name.into(), kind: "native".into(), revision, ..MeshSnapshot::default() };
+    if editor && crate::limit_view::wanted(name) {
+        let rest = BTreeMap::new();
+        snapshot.limit_lines = crate::limit_view::lines_for(name, mesh, &genos_meshkernel::limit_draw::mesh_joints(mesh, &rest, &rest));
+    }
+    let faces = add(&mut snapshot, &mesh.model, &mesh.seams());
+    dress(&mut snapshot, mesh, &faces, anchor);
+    let root = genos_scene_lib::repo_root();
+    let (held, problems) = crate::held::dress_options(&mut snapshot, editor.then_some(name), mesh, &root);
+    if editor {
+        crate::weapon_view::dress(&mut snapshot, name, mesh, &root);
+    }
+    if held > 0 || !problems.is_empty() {
+        let detail = if problems.is_empty() { format!("{held} held by socket") } else { problems.join("; ") };
+        snapshot.checks.push(SnapshotCheck { name: "held".into(), ok: problems.is_empty(), detail });
+    }
+    snapshot
+}
+
+fn snapshot_with_finish(name: &str, cpu_finish: Option<u64>) -> Result<MeshSnapshot, String> {
     let mut snapshot = MeshSnapshot { name: name.to_owned(), ..MeshSnapshot::default() };
     let mut models: Vec<(Model, Vec<[u64; 2]>)> = Vec::new();
     // Each lookup below ends its lock before the next begins: an asset reads
@@ -122,25 +188,19 @@ pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
     let native_has = lock(&NATIVE).as_ref().is_some_and(|store| store.holds(name));
     let assets_has = !native_has && lock(&ASSETS).as_ref().is_some_and(|store| store.holds(name));
     if native_has {
-        let native = lock(&NATIVE);
-        let store = native.as_ref().ok_or("no native store")?;
-        snapshot.kind = "native".into();
-        snapshot.revision = store.revision(name)?.wrapping_add(crate::limit_view::epoch()).wrapping_add(crate::weapon_finish::epoch());
-        let _finish = crate::weapon_finish::scope(name);
-        let mesh = store.value(name)?;
-        let rest = BTreeMap::new();
-        snapshot.limit_lines = crate::limit_view::lines_for(name, mesh, &genos_meshkernel::limit_draw::mesh_joints(mesh, &rest, &rest));
-        let faces = add(&mut snapshot, &mesh.model, &mesh.seams());
-        let file_anchor = lock(&OPENED_FILES).get(name).cloned();
-        dress(&mut snapshot, mesh, &faces, file_anchor.as_deref());
-        let (held, problems) = crate::held::dress(&mut snapshot, name, mesh, &genos_scene_lib::repo_root());
-        crate::weapon_view::dress(&mut snapshot, name, mesh, &genos_scene_lib::repo_root());
-        snapshot.checks = checks(&[(mesh.model.clone(), Vec::new())]);
-        if held > 0 || !problems.is_empty() {
-            let detail = if problems.is_empty() { format!("{held} held by socket") } else { problems.join("; ") };
-            snapshot.checks.push(SnapshotCheck { name: "held".into(), ok: problems.is_empty(), detail });
+        // Leave the document available to the editor during image decode and validation.
+        let (mesh, rev, anchor) = {
+            let native = lock(&NATIVE);
+            let store = native.as_ref().ok_or("no native store")?;
+            (store.value(name)?.clone(), store.revision(name)?, lock(&OPENED_FILES).get(name).cloned())
+        };
+        let revision = rev.wrapping_add(crate::limit_view::epoch()).wrapping_add(cpu_finish.unwrap_or_default());
+        let _finish = cpu_finish.map(|_| crate::weapon_finish::scope(name));
+        let mut ready = native_snapshot(&mesh, name, revision, anchor.as_deref(), true);
+        if cpu_finish.is_some() {
+            ready.checks.extend(checks(&[(mesh.model, Vec::new())]));
         }
-        return Ok(snapshot);
+        return Ok(ready);
     } else if assets_has {
         // The same order `run` takes them in.
         let native = lock(&NATIVE);
@@ -446,11 +506,6 @@ const VIEW_TEXTURE: u32 = 1024;
 /// The longest side the viewer keeps of a held mesh's map: an attachment
 /// is a small part of the picture.
 pub(crate) const HELD_TEXTURE: u32 = 512;
-const MAX_CACHED_TEXTURES: usize = 96;
-
-/// Cached decoded textures keyed by path with their last modified time.
-type TextureCache = BTreeMap<String, (Option<std::time::SystemTime>, Arc<SnapshotTexture>)>;
-
 fn has_any_map(snapshot: &MeshSnapshot) -> bool {
     snapshot.texture.is_some()
         || snapshot.normal_map.is_some()
@@ -537,7 +592,7 @@ fn resolve_asset_texture(path: &str) -> Option<Arc<SnapshotTexture>> {
     texture(&full.to_string_lossy())
 }
 
-fn extract_channel(source: &SnapshotTexture, channel: usize) -> Arc<SnapshotTexture> {
+pub(crate) fn extract_channel(source: &SnapshotTexture, channel: usize) -> Arc<SnapshotTexture> {
     let mut rgba = Vec::with_capacity(source.rgba.len());
     for px in source.rgba.as_chunks::<4>().0 {
         let v = px[channel.min(3)];
@@ -555,17 +610,19 @@ fn extract_channel(source: &SnapshotTexture, channel: usize) -> Arc<SnapshotText
 /// `<stem>_albedo.png`, and the normal and ORM maps beside it), each at most
 /// `longest` pixels on a side.
 pub(crate) fn maps_beside(document: &Path, texture: Option<&str>, longest: u32) -> genos_scene::SnapshotMaps {
-    let at = |path: &Path| texture_within(&path.to_string_lossy(), longest);
+    let at = |path: &Path| texture_at(&path.to_string_lossy(), longest);
     let siblings = discover_sibling_maps(document);
     let albedo = texture.map(|t| document.parent().map_or_else(|| PathBuf::from(t), |dir| dir.join(t))).filter(|p| p.is_file()).or(siblings.albedo);
-    let orm = siblings.orm.as_deref().and_then(at);
     if let Some((colour, roughness, metallic)) = albedo.as_deref().and_then(|a| crate::weapon_finish::maps(a, longest)) {
+        let orm = siblings.orm.as_deref().and_then(at);
         let ao_map = orm.as_deref().map(|o| extract_channel(o, 0));
         return genos_scene::SnapshotMaps { texture: Some(colour), normal_map: siblings.normal.as_deref().and_then(at), ao_map, roughness_map: Some(roughness), metallic_map: Some(metallic) };
     }
+    let (texture, normal_map, orm) = crate::native_mesh::textures::together(
+        || albedo.as_deref().and_then(at), || siblings.normal.as_deref().and_then(at), || siblings.orm.as_deref().and_then(at),
+    );
     genos_scene::SnapshotMaps {
-        texture: albedo.as_deref().and_then(at),
-        normal_map: siblings.normal.as_deref().and_then(at),
+        texture, normal_map,
         ao_map: siblings.ao.as_deref().and_then(at).or_else(|| orm.as_deref().map(|o| extract_channel(o, 0))),
         roughness_map: siblings.roughness.as_deref().and_then(at).or_else(|| orm.as_deref().map(|o| extract_channel(o, 1))),
         metallic_map: siblings.metallic.as_deref().and_then(at).or_else(|| orm.as_deref().map(|o| extract_channel(o, 2))),
@@ -624,57 +681,12 @@ fn fill_missing_siblings(snapshot: &mut MeshSnapshot, file_anchor: Option<&Path>
     }
 }
 
-/// The decoded image at `path`, halved until it fits [`VIEW_TEXTURE`]. Images
-/// are cached by path and modified time, so a snapshot per edit does not
-/// decode them again and a new bake is read again.
 fn texture(path: &str) -> Option<Arc<SnapshotTexture>> {
-    texture_within(path, VIEW_TEXTURE)
+    texture_at(path, VIEW_TEXTURE)
 }
 
-/// The decoded image at `path`, halved until its longest side is at most `longest`.
-pub(crate) fn texture_at(path: &str, longest: u32) -> Option<Arc<SnapshotTexture>> {
-    texture_within(path, longest)
-}
 
-fn texture_within(path: &str, longest: u32) -> Option<Arc<SnapshotTexture>> {
-    static KEPT: std::sync::Mutex<TextureCache> = std::sync::Mutex::new(BTreeMap::new());
-    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    let key = format!("{path}@{longest}");
-    {
-        let kept = lock(&KEPT);
-        if let Some((_, image)) = kept.get(&key).filter(|(when, _)| *when == modified) {
-            return Some(image.clone());
-        }
-    }
-    let image = std::fs::read(path).ok().and_then(|bytes| genos_load::decode_image(&bytes).ok())?;
-    let (mut width, mut height, mut rgba) = (image.width, image.height, image.pixels);
-    while width.max(height) > longest && width % 2 == 0 && height % 2 == 0 {
-        (rgba, width, height) = (halve(&rgba, width, height), width / 2, height / 2);
-    }
-    let made = Arc::new(SnapshotTexture { path: path.to_owned(), width, height, rgba });
-    let mut kept = lock(&KEPT);
-    if kept.len() >= MAX_CACHED_TEXTURES {
-        kept.clear();
-    }
-    kept.insert(key, (modified, made.clone()));
-    Some(made)
-}
-
-/// The image at half size, each pixel the mean of four.
-fn halve(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let (Ok(w), Ok(h)) = (usize::try_from(width), usize::try_from(height)) else { return Vec::new() };
-    let mut out = Vec::with_capacity(w * h);
-    for row in (0..h).step_by(2) {
-        for column in (0..w).step_by(2) {
-            for channel in 0..4 {
-                let at = |r: usize, c: usize| u16::from(rgba.get((r * w + c) * 4 + channel).copied().unwrap_or(0));
-                let sum = at(row, column) + at(row, column + 1) + at(row + 1, column) + at(row + 1, column + 1);
-                out.push(u8::try_from(sum / 4).unwrap_or(u8::MAX));
-            }
-        }
-    }
-    out
-}
+pub(crate) use crate::native_mesh::textures::texture_at;
 
 /// The document's animator, built on first use from its `.anim` and its
 /// skeleton's bone groups, with the parameters MCP set; ticked on the sim

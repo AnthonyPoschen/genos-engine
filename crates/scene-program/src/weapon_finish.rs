@@ -179,7 +179,7 @@ fn compose(stem: &str, longest: u32, finish: Finish) -> Option<(Arc<SnapshotText
     // every n-th texel taken.
     let bytes = std::fs::read(format!("{stem}_finish.png")).ok()?;
     let full = genos_load::decode_image(&bytes).ok()?;
-    let layer = nearest(&full.pixels, full.width, full.height, albedo.width, albedo.height)?;
+    let layer = crate::finish_maps::nearest(&full.pixels, full.width, full.height, albedo.width, albedo.height)?;
     if orm.width != albedo.width || orm.height != albedo.height {
         return None;
     }
@@ -196,22 +196,4 @@ fn channel(source: &SnapshotTexture, k: usize) -> Arc<SnapshotTexture> {
         [v, v, v, 255]
     });
     Arc::new(SnapshotTexture { path: String::new(), width: source.width, height: source.height, rgba: rgba.collect() })
-}
-
-/// `rgba` (`width` x `height`) taken down to `w` x `h` by whole steps, one
-/// texel of each block.
-fn nearest(rgba: &[u8], width: u32, height: u32, w: u32, h: u32) -> Option<Vec<u8>> {
-    if w == 0 || h == 0 || !width.is_multiple_of(w) || !height.is_multiple_of(h) {
-        return None;
-    }
-    let (sx, sy) = (usize::try_from(width / w).ok()?, usize::try_from(height / h).ok()?);
-    let (width, w, h) = (usize::try_from(width).ok()?, usize::try_from(w).ok()?, usize::try_from(h).ok()?);
-    let mut out = Vec::with_capacity(w * h * 4);
-    for row in 0..h {
-        for col in 0..w {
-            let at = ((row * sy) * width + col * sx) * 4;
-            out.extend_from_slice(rgba.get(at..at + 4)?);
-        }
-    }
-    Some(out)
 }
