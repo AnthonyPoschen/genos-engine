@@ -391,6 +391,22 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let viewer_gpu = opts.viewer_gpu || renderer.gpu_kind() == GpuKind::Hardware;
     editor.set_viewer_gpu(viewer_gpu);
     editor.set_mesh_source(MESH_SOURCE);
+    editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
+    follow(&mut editor, &camera);
+    place(&mut camera, &editor);
+    for text in &opts.drive {
+        editor.drive(text)?;
+    }
+    // The dock still has the unedited opening scene. Put the driven
+    // scene there before the first reconcile, or that step would take
+    // the dock's copy as a change and wipe the drives.
+    live.replace_scene(editor.scene().clone());
+    let host = genos_mcp::Host::new(editor.scene().clone(), camera.clone());
+    let port = opts.mcp_port.unwrap_or_else(genos_mcp::listen_port);
+    let server = genos_mcp::Server::start_on(host, port)?;
+    eprintln!("genos-editor mcp {}", server.url());
+    let mirror = editor.scene().clone();
+    let size = (renderer.width(), renderer.height());
     let initial_pipelines = renderer.pipeline_times().len();
     let mut rig = Rig {
         editor,

@@ -86,7 +86,6 @@ ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch
 - Determinism: the same `drive` text on the same scene writes the same `inspect` text.
 - Headless server: a server links no editor crate. `genos-editor-debug --check` draws no window.
 
-## Probes
 ## Startup
 
 The editor builds the dock from the opening scene and presents its panels
@@ -106,6 +105,7 @@ Use compositor timestamps for window-to-dock latency. Check the first
 visible panels on the compositor because the final PNG only shows the
 completed frame.
 
+## Probes
 
 | Failure | What it means | Probe |
 |---|---|---|
