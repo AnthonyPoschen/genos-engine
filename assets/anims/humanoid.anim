@@ -342,62 +342,62 @@
       ],
       [
        0,
-       1.0,
+       0.8,
        "crouch_walk_f"
       ],
       [
        45,
-       0.8,
+       0.6399,
        "crouch_walk_fl"
       ],
       [
        90,
-       0.45,
+       0.36,
        "crouch_walk_l"
       ],
       [
        135,
-       0.8,
+       0.6399,
        "crouch_walk_bl"
       ],
       [
        180,
-       1.0,
+       0.8,
        "crouch_walk_b"
       ],
       [
        -135,
-       0.8,
+       0.6399,
        "crouch_walk_br"
       ],
       [
        -90,
-       0.45,
+       0.36,
        "crouch_walk_r"
       ],
       [
        -45,
-       0.8,
+       0.6399,
        "crouch_walk_fr"
       ],
       [
        67.5,
-       0.62,
+       0.496,
        "crouch_walk_l67"
       ],
       [
        112.5,
-       0.6,
+       0.48,
        "crouch_walk_l112"
       ],
       [
        -112.5,
-       0.6,
+       0.48,
        "crouch_walk_r112"
       ],
       [
        -67.5,
-       0.62,
+       0.496,
        "crouch_walk_r67"
       ]
      ]
