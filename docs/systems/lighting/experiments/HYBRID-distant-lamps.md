@@ -2,7 +2,7 @@
 
 12 December 2026 · `lighting/hybrid-lamps` · RTX 4070 · 1920 × 1080 High
 
-**Keep the lamp maps.** Both prototypes were rejected and remain on the experiment branch. Both trials removed most of the tile tracing cost for the far moving lamp. Neither preserved shadow shape or the brightness of the receiving surfaces. The failure persists once the lamp stops. A camera-distance rule alone cannot decide which shadows people will notice.
+**Keep the lamp maps.** Both prototypes were rejected. Their measured builds remain in Git at `bc02aff1` and `11a64c87`. Both trials removed most of the tile tracing cost for the far moving lamp. Neither preserved shadow shape or the brightness of the receiving surfaces. The failure persists once the lamp stops. A camera-distance rule alone cannot decide which shadows people will notice.
 
 ## Question
 
@@ -16,7 +16,7 @@ The [earlier emitter trials](../cone-traced-cascades-plan.md#13-cones-from-the-v
 - **Probe rays** (`bc02aff1`). A distant lamp takes the existing fallback for an unmapped lamp. One ray from each eligible cascade-0 probe estimates visibility. A pixel still evaluates the lamp at its own distance and normal. During transition both paths run. The probe interpolates its map share and its ray result. The pixel interpolates its map share and the gathered probe visibility. This changes the shadow filter and can move work into the probe pass.
 - **Cone emitters** (`11a64c87`). A distant lamp contributes through the existing cone march with no extra shadow ray. For each probe, assign the lamp to the angular bin containing its centre and the interval containing its distance. When a step reaches or passes that centre, add the lamp colour times the lamp unit, inverse squared distance clamped at the lamp radius, reciprocal bin solid angle, unoccluded fraction and transition weight. Use the complementary weight for the direct lamp at both the pixel and the probe feeding the next bounce. Fully transferred lamps leave the direct target list. This is an analytical point emitter. No sphere voxelisation or extra radiance history is involved.
 
-The last build's `CONE_EMITTER_TRIAL` constant in `cone_march.glsl` selects the emitter trial. Setting it to false selects probe rays. The measured builds used the commits above. These are isolated shader prototypes with no new public setting. The ordinary light view requires direct lamps and bounce enabled for either trial. Direct-only and bounce-only diagnostic views do not exercise the split.
+For the archived build at `20e24132`, the `CONE_EMITTER_TRIAL` constant in `cone_march.glsl` selects the emitter trial. Setting it to false selects probe rays. The measured builds used the commits above. These are isolated shader prototypes with no new public setting. The ordinary light view requires direct lamps and bounce enabled for either trial. Direct-only and bounce-only diagnostic views do not exercise the split.
 
 ### Selection rule
 

@@ -96,7 +96,7 @@ void main() {
     // turn of the camera away and back (gate D).
     for (uint k = 0u; k < scene.lamp_count && pc.dims.w == 0u; k++) {
         Lamp each = scene_lamp(k);
-        if (each.color.w > 0.0 && lamp_reaches(each, start) && cone_emitter_weight(k, each) < 1.0) {
+        if (each.color.w > 0.0 && lamp_reaches(each, start)) {
             cone_target_add(list, k + 1u);
         }
     }
@@ -139,22 +139,14 @@ void main() {
             continue;
         }
         int level = cone_map_level(far, start);
-        float probe = CONE_EMITTER_TRIAL ? 0.0 : cone_lamp_probe_weight(lamp);
-        bool has_map = id - 1u < mapped;
-        if (has_map && probe < 1.0) {
+        if (id - 1u < mapped) {
             float margin = max(CONE_HALVES * cone_spacing(lod, 0) + CONE_OCCLUDED_PAD, CONE_OCCLUDED_MIN);
             vec2 uv = cone_oct(-dir);
             if (seeing) {
                 // The share the probe's own place gets, for the bounce
                 // (cone_light.comp): two levels up, a probe's width of map.
                 float seen = cone_lamp_lit(id - 1u, lamp.pos.xyz, start, false, max(level - CONE_MAP_PROBE_UP, 0), 1.0);
-                if (probe > 0.0) {
-                    cone_horizon_on = dot(dir, way) > 0.0;
-                    cone_horizon_at = seat;
-                    cone_horizon_n = way;
-                    float visibility = 1.0 - cone_ray_blocked(start, lamp.pos.xyz, clamp(lod - 1, CONE_FINEST, CONE_COARSEST));
-                    seen = mix(seen, visibility, probe);
-                } else if (seen <= 0.0 && cone_map_deep_occluded(id - 1u, uv, far, margin, true)) {
+                if (seen <= 0.0 && cone_map_deep_occluded(id - 1u, uv, far, margin, true)) {
                     seen = CONE_OCCLUDED_MARK;
                 }
                 cwork.w[cone_seen_of(i) + k] = floatBitsToUint(seen);
@@ -194,7 +186,7 @@ void main() {
         if (seeing) {
             continue;
         }
-        // A distant or unmapped lamp uses a single ray from this probe.
+        // A lamp past the mapped ones: a ray from the probe.
         // Not shadowed by the surface the probe is on (cone_horizon_on).
         cone_horizon_on = dot(dir, way) > 0.0;
         cone_horizon_at = seat;
@@ -250,9 +242,7 @@ void main() {
             write_k++;
             if (direct_on && share > 0.0) {
                 vec3 target;
-                Lamp source = scene_lamp(id - 1u);
-                float direct = 1.0 - cone_emitter_weight(id - 1u, source);
-                lamp_irr += lamp_light(source, from_face, n_face, false, target) * (direct * share);
+                lamp_irr += lamp_light(scene_lamp(id - 1u), from_face, n_face, false, target) * share;
             }
         }
         if (write_k < CONE_TARGETS) {

@@ -1469,8 +1469,130 @@ float cone_back_crossed(int level, vec3 a, vec3 b, vec3 dir) {
 }
 int cone_most_level = CONE_COARSEST;
 int cone_refine_depth = CONE_REFINE_DEPTH;
-
-#include "cone_march.glsl"
+void cone_march_least(vec3 start, vec3 dir, float width, float least, float done, float end, inout float covered, inout vec3 light);
+void cone_march(vec3 start, vec3 dir, float width, float done, float end, inout float covered, inout vec3 light) {
+    cone_march_least(start, dir, width, cone_size(CONE_FINEST), done, end, covered, light);
+}
+// As cone_march, never reading finer than a cone `least` metres across: a
+// coarse voxel's sun march walks at its own size.
+float cone_field_exit_all(vec3 from, vec3 dir) {
+    int k = CONE_WHOLE_FINEST - CONE_FINEST;
+    ivec3 dims = ctab.lv[2 * k + 1].xyz;
+    if (dims.x <= 0 || dims.y <= 0 || dims.z <= 0) {
+        return 0.0;
+    }
+    float side = cone_size(CONE_WHOLE_FINEST) * float(CONE_BRICK);
+    float pad = cone_size(cone_most_level);
+    vec3 low = vec3(ctab.lv[2 * k].xyz) * side - vec3(pad);
+    vec3 high = vec3(ctab.lv[2 * k].xyz + dims) * side + vec3(pad);
+    vec3 edge = mix(low, high, step(vec3(0.0), dir));
+    vec3 t = mix((edge - from) / dir, vec3(CONE_FAR), lessThan(abs(dir), vec3(CONE_TINY)));
+    return max(min(t.x, min(t.y, t.z)), 0.0);
+}
+void cone_march_least(vec3 start, vec3 dir, float width, float least, float done, float end, inout float covered, inout vec3 light) {
+    float finest = least;
+    int least_level = clamp(int(ceil(log2(least / CONE_BASE))), CONE_FINEST, cone_most_level);
+    end = min(end, cone_field_exit_all(start, dir));
+    while (done < end && covered < CONE_FULL) {
+        float wide = max(width * done, finest);
+        int level = clamp(int(ceil(log2(wide / CONE_BASE))), CONE_FINEST, cone_most_level);
+        if (level < CONE_WHOLE_FINEST) {
+            level = cone_held_level(level, start + dir * done);
+        }
+        float step = cone_size(level);
+        float from = done;
+        float to = done + step;
+        cone_steps += 1.0;
+        if (level <= CONE_REFINE) {
+            int n = cone_crossed(level, start + dir * from, start + dir * to, dir);
+            for (int i = 0; i < n && covered < CONE_FULL; i++) {
+                cone_take(covered, light, cone_met[i]);
+            }
+            if (n == 0) {
+                float skip = cone_clear_run(level, start + dir * to, dir);
+                done = min(to + skip, end);
+            } else {
+                done = to;
+            }
+            continue;
+        }
+        // A clear step adds nothing. Skip it, and the clear steps after it
+        // while the step size stays the one this sample used: the next read
+        // is then a sample the unskipped march would have taken. A coarser
+        // step would land somewhere else and miss a surface.
+        if (cone_refine_depth <= 0 && level >= CONE_WHOLE_FINEST
+            && cone_clear(level, start + dir * (from + CONE_HALF * step))) {
+            done = to;
+            for (int hop = 0; hop < 8; hop++) {
+                if (done >= end || covered >= CONE_FULL) {
+                    break;
+                }
+                float wide_h = max(width * done, finest);
+                int level_h = clamp(int(ceil(log2(wide_h / CONE_BASE))), CONE_FINEST, cone_most_level);
+                if (level_h != level) {
+                    break;
+                }
+                float step_h = cone_size(level_h);
+                if (!cone_clear(level, start + dir * (done + CONE_HALF * step_h))) {
+                    break;
+                }
+                done = min(done + step_h, end);
+            }
+            continue;
+        }
+        float cov;
+        vec3 li;
+        float lc;
+        vec3 ll;
+        // No lamps: the cascade-0 probes aim at them (cone_lamp.comp).
+        cone_coarse(level, start + dir * (from + CONE_HALF * step), dir, false, cov, li, lc, ll);
+        if (lc > 0.0) {
+            light += ll * min(lc, 1.0 - covered);
+        }
+        if (cone_refine_depth <= 0) {
+            float seen = min(cov, 1.0 - covered);
+            if (seen > 0.0) {
+                light += li * seen;
+                covered += seen;
+            }
+            if (cone_back_near && covered < CONE_FULL) {
+                covered += min(cone_back_crossed(level, start + dir * from, start + dir * to, dir), 1.0 - covered);
+            }
+        } else if (cov > 0.0 || cone_back_near) {
+            float u = from;
+            while (u < to && covered < CONE_FULL) {
+                int floor_level = max(max(least_level, cone_held_level(CONE_REFINE, start + dir * u)), level - cone_refine_depth);
+                int l = max(level - 1, floor_level);
+                while (l > floor_level && cone_occupied(l, start, dir, u, min(u + cone_size(l), to))) {
+                    l--;
+                }
+                float next = min(u + cone_size(l), to);
+                if (l <= CONE_REFINE) {
+                    int n = cone_crossed(CONE_REFINE, start + dir * u, start + dir * next, dir);
+                    for (int i = 0; i < n && covered < CONE_FULL; i++) {
+                        cone_take(covered, light, cone_met[i]);
+                    }
+                } else if (l == floor_level) {
+                    float fc;
+                    vec3 fl;
+                    float flc;
+                    vec3 fll;
+                    cone_coarse(l, start + dir * (CONE_HALF * (u + next)), dir, false, fc, fl, flc, fll);
+                    float seen = min(fc, 1.0 - covered);
+                    if (seen > 0.0) {
+                        light += fl * seen;
+                        covered += seen;
+                    }
+                    // What lies past a back the axis went through is not seen.
+                    covered += min(cone_back_crossed(l, start + dir * u, start + dir * next, dir), 1.0 - covered);
+                }
+                u = next;
+                cone_steps += 1.0;
+            }
+        }
+        done = to;
+    }
+}
 
 const float CONE_PASS_LIFT_MIN = 0.06;
 const float CONE_PASS_LIFT_SKINS = 1.5;
@@ -2204,17 +2326,13 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, bool two_sided, float blended) {
     if (arrives.r + arrives.g + arrives.b <= 0.0) {
         return vec3(0.0);
     }
-    float emitter = cone_emitter_weight(lamp, light);
-    arrives *= 1.0 - emitter;
-    float probe = CONE_EMITTER_TRIAL ? 0.0 : cone_lamp_probe_weight(light);
-    if (lamp >= cone_map_lamps() || probe >= 1.0) {
+    if (lamp >= cone_map_lamps()) {
         return arrives * blended;
     }
     vec3 toward = light.pos.xyz - from;
     bool back = dot(n, toward) < 0.0;
     cone_map_lean = 1.0 / max(dot(n, normalize(toward)), CONE_MAP_LEAN_LEAST);
-    float mapped = cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(length(toward), from), blended);
-    return arrives * mix(mapped, blended, probe);
+    return arrives * cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(length(toward), from), blended);
 }
 // The share of the sun the field holds for the pixel's side at `pos`:
 // the sun shares the light pass marched for the voxel faces around it

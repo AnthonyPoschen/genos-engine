@@ -52,9 +52,7 @@ void main() {
     // steered every frame). What is kept is the cone's own record; the merge
     // is done again every frame. The probe's lamp targets are kept with it
     // (its cones are what find them).
-    // The relative contribution of the emitter can change with translation.
-    bool moved = any(notEqual(scene.eye.xyz, cone_word3(CONE_PREV_EYE)));
-    if (cone_keeps(r) && !(CONE_EMITTER_TRIAL && moved)) {
+    if (cone_keeps(r)) {
         uint before = cwork.w[r + 20u];
         if (before != CONE_NO_BRICK) {
             uint from_ = cone_prev_cones_at(c) + (before * dirs + bin) * CONE_CONE_WORDS;
@@ -128,21 +126,6 @@ void main() {
     cone_most_level = clamp(probe_lod + c + CONE_MOST_OVER, CONE_FINEST, CONE_COARSEST);
     cone_refine_depth = world ? 0 : (c == 0 ? CONE_REFINE_DEPTH : (c == 1 ? 1 : 0));
     int least_level = cone_clip_stable_on() ? min(probe_lod, CONE_WHOLE_FINEST) : CONE_FINEST;
-    // Assign each emitter to one angular bin and one half-open distance
-    // interval. This linear search tests the picture with a few lamps.
-    if (CONE_EMITTER_TRIAL) {
-        for (uint i = 0u; i < min(scene.lamp_count, CONE_EMITTER_BITS); i++) {
-            Lamp lamp = scene_lamp(i);
-            if (lamp.color.w <= 0.0 || cone_emitter_weight(i, lamp) <= 0.0 || !lamp_reaches(lamp, start)) {
-                continue;
-            }
-            vec3 offset = lamp.pos.xyz - start;
-            float d = length(offset);
-            if (d >= from && d < end && cone_dir_bin(offset / d, cone_theta(c)) == bin) {
-                cone_emitters |= 1u << i;
-            }
-        }
-    }
     cone_march_least(start, dir, width, cone_size(least_level), from, end, covered, light);
     float through = 1.0 - covered;
     if (last) {
