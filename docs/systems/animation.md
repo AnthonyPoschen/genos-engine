@@ -112,6 +112,12 @@ Probes: a name that is not a bone, a bone without a limit and a missing skeleton
 2. Server evaluates gameplay bones only (recommended) vs full skeletons?
 3. Priority of IK vs state machine (physics foot IK depends on IK).
 
+## Compare independently authored motion
+
+[Kestrel](../../assets/source/kestrel/CREDITS.md) is a Three.js study of a U.S. Army soldier in Iraq in 2003. Its dressed mesh uses the shared humanoid skeleton. The native document at `assets/characters/kestrel/kestrel.gmesh` contains 17 clips. The adjacent GLB has the same source poses. No runtime or editor integration with JavaScript is required.
+
+For a walk comparison, record `walk_f` on Kestrel and the current soldier with the same camera and 48 frames at 24 fps. Hide the current soldier's held item for the free walk. Compare the planted foot, the number of rises per stride, arm clearance and the vest. Their gait speeds differ. For an animation-only comparison, keep the mesh fixed and change just the tracks in a scratch copy. The [source instructions](../../assets/source/kestrel/CREDITS.md#rebuild-and-check) give the build arguments, the joint check and the Three.js playback test. Pass the previous Kestrel GLB as a second argument to `check.mjs` to compare bind poses and animation keys after a mesh change.
+
 ## Record and inspect a viewer clip
 
 Build with `cargo build --release -p genos-editor`. From the repository root on Linux, with Weston, lavapipe, Pillow and FFmpeg with libx264 installed, run

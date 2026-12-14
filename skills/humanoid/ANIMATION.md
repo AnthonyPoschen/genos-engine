@@ -2,6 +2,8 @@
 
 A clip that plays well alone can still blend badly. These rules make clips that the engine can layer, sync and warp (the plan is [docs/systems/animation/plan.md](../../docs/systems/animation/plan.md)). Clips on the standard skeleton ([RIG.md](RIG.md)) go in a `.clips` clip set so every humanoid can use them; a character's own clips stay in its document.
 
+**Checking embedded clips.** A clean reference check on a `.gmesh` alone does not certify every rotation. Write the same tracks to a temporary `.clips` set with the matching skeleton and run `genos-assets check --root DIR assets/anims/NAME.clips`. Inspect `clip_past_limit` before export. The [Kestrel example](../../assets/source/kestrel/CREDITS.md#what-to-change) caught a right ankle 0.2° outside its range at 0.450 s in `turn_r_90` this way. Check foot contact and the rendered motion separately.
+
 ## Names
 
 `<action>_<direction>` for locomotion, `<action>` for the rest. Lower case, underscores.

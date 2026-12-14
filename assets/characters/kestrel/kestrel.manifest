@@ -1,0 +1,40 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "ea4c8733e4131087",
+  "name": "kestrel",
+  "role": "character",
+  "description": "Kestrel, a U.S. Army soldier in Iraq in 2003, with a desert camouflage uniform, woodland vest and 17 Three.js animations.",
+  "tags": [
+    "soldier",
+    "threejs",
+    "humanoid",
+    "iraq",
+    "2003",
+    "DCU",
+    "woodland",
+    "us-army"
+  ],
+  "files": [
+    {
+      "path": "assets/characters/kestrel/kestrel.gmesh",
+      "key": "6d1b40befc3dde37"
+    },
+    {
+      "path": "assets/characters/kestrel/kestrel_albedo.png",
+      "key": "2e147700dcad4f8a"
+    },
+    {
+      "path": "assets/characters/kestrel/kestrel_normal.png",
+      "key": "f12c170e004e3a8e"
+    },
+    {
+      "path": "assets/characters/kestrel/kestrel_orm.png",
+      "key": "bc26f1de082046dc"
+    },
+    {
+      "path": "assets/characters/kestrel/kestrel.glb",
+      "key": "cf37a695f3f6f98c"
+    }
+  ]
+}
