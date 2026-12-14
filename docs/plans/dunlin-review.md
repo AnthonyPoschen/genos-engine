@@ -4,7 +4,8 @@ Dunlin is a static character study of a U.S. Army soldier in Iraq in 2003.
 The [sources](../../assets/source/dunlin/CREDITS.md) include the original
 reference sheets and rebuild steps. The earlier soldier remains intact.
 
-[Ears, eyes and nose](../../assets/source/dunlin/review/features.jpg) ·
+[Ear colour](../../assets/source/dunlin/review/ears.jpg) ·
+[Ear shape, eyes and nose](../../assets/source/dunlin/review/features.jpg) ·
 [Jaw and shoulders](../../assets/source/dunlin/review/shoulders.jpg) ·
 [Wardrobe in Genos](../../assets/source/dunlin/review/wardrobe.jpg) ·
 [Neck and tread repairs](../../assets/source/dunlin/review/repairs.jpg) ·
@@ -78,9 +79,15 @@ including the rim and bowl. The largest depth change between 1 mm
 samples under the eye at 23 mm from centre fell from 3.23 to 0.98 mm.
 Across 2 mm steps up the centre of the nose it fell from 5.68 to 4.25 mm.
 The bright streak under the eye disappeared in the matched front view.
-Some shine remains when looking up at the nostrils. Each ear still
-meets the head as a separate piece. Check the lobe and temple closely
-before adding facial animation.
+Some shine remains when looking up at the nostrils.
+
+The [ear colour comparison](../../assets/source/dunlin/review/ears.jpg)
+starts with that geometry at `82f6afdb`. The raw profile had bright
+highlights on the lobe and around the ear opening. Both ears now share
+the temple's skin and pore detail. The [original portrait](../../assets/source/dunlin/portrait.png)
+still supplies colour variation and depth in the folds. Each ear meets
+the head as a separate piece. A thin outline remains under the lobe in
+close profile. Check that junction before adding facial animation.
 
 The head and neck share continuous rings. The nape uses skin detail
 and a hair fade sampled from the portrait. The original two closed
@@ -180,6 +187,22 @@ A score on the entire wardrobe includes alternate geometry. With the
 same crops as the first study, the current front, side and back IoUs
 were 0.884, 0.824 and 0.875. The change in the side profile includes
 the belt bag moving to the hip. Judge the neck and soles separately.
+
+## Ear colour retro
+
+- **Missed fault.** The shell and nape checks passed while the ears
+  looked pasted on. A front view hid the difference. Inspect both
+  [profiles](../../assets/source/dunlin/review/ears.jpg) with headgear off.
+- **Repeatable check.** Two manual colour probes became one command,
+  `python3 assets/source/dunlin/test_neck.py -k ear_colour`. It samples
+  161 outward-facing lobe triangles and 30 nearby skin triangles per
+  side before grain and lighting. It also checks lobe variation and the
+  contrast between lobe and bowl. The thresholds apply to this portrait.
+- **Result.** The largest difference between mean red, green or blue
+  values on a 0–255 scale fell from 8.2 to 5.7 on the right and from
+  13.1 to 3.8 on the left. The 4096² bake changed 100,115 pixels within
+  the ear charts including padding and zero elsewhere. The native mesh,
+  normal map and ORM map were byte-identical.
 
 ## Head and shoulders retro
 

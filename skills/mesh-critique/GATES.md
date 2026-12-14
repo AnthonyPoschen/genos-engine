@@ -69,6 +69,15 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   removed it. [Check the projection](../pbr-materials/SKILL.md#4-read-the-maps)
   separately, especially behind the ears.
 
+- **Ear colour breaks at the temple.** Dunlin passed the single-shell
+  check and looked convincing from the front. Close profiles showed
+  bright patches on both lobes. Compare each lobe with nearby bare skin
+  in [unlit colour](../pbr-materials/SKILL.md#4-read-the-maps), then check
+  the folds from the side and behind in the lit view. In the engine
+  checkout, `python3 assets/source/dunlin/test_neck.py -k ear_colour`
+  checks colour continuity, surface variation and bowl contrast.
+  It cannot detect a seam caused by geometry or baked occlusion.
+
 - **Generic success with broken skin.** Read `evaluate` with `body` set to the actual part. Generic evaluation passed on a body with 60 folds. A successful tool call can return `ok: false`. For fixed outfits check one continuous surface at a time. Inspect each finger root in clay and wireframe. An island count of one still allowed folded webs.
 - **Right-facing profile.** For +Z forward, a side reference faces left on screen. Check [the overlay](../mesh-references/SKILL.md#load-and-check) before editing a profile. A reversed reference made a correct nose look misplaced.
 

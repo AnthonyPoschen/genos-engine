@@ -1,4 +1,4 @@
-"""Check the connection and the unlit neck before adding grain or shadows."""
+"""Check head and neck geometry and unlit skin before adding grain or shadows."""
 
 import unittest
 
@@ -64,6 +64,28 @@ class PortraitTest(unittest.TestCase):
         for ear in ("ear_l", "ear_r"):
             self.assertEqual(len(self.surfaces[ear]), 1)
             self.assertEqual(self.surfaces[ear][0].body_count, 1)
+
+    def test_ear_colour_matches_nearby_skin_and_keeps_fold_detail(self):
+        def patch(mesh, finish, side, bottom, top, back, front):
+            # Sample outward-facing triangles in profile, in model millimetres.
+            x, y, z = mesh.triangles_center.T
+            visible = (side * x > 59) & (side * mesh.face_normals[:, 0] > 0)
+            region = (bottom < y) & (y < top) & (back < z) & (z < front)
+            points = mesh.triangles_center[visible & region]
+            self.assertGreater(len(points), 10)
+            return complexion(points, finish)[0]
+
+        for side, part in [(-1, "ear_r"), (1, "ear_l")]:
+            with self.subTest(part=part):
+                (ear,) = self.surfaces[part]
+                skin = patch(self.face, "portrait", side, 1619, 1628, 6, 23)
+                lobe = patch(ear, "ear", side, 1630, 1643, 6, 23)
+                bowl = patch(ear, "ear", side, 1650, 1670, 2, 14)
+                # Dunlin's raw projection shifted the lobe by 8–13 RGB levels.
+                gap = abs(lobe.mean(axis=0) - skin.mean(axis=0)).max()
+                self.assertLess(gap, 7)
+                self.assertGreater(lobe.mean(axis=1).std(), 3)
+                self.assertGreater(lobe.mean() - bowl.mean(), 5)
 
 
 class NeckTest(unittest.TestCase):

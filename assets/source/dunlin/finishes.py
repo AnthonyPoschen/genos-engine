@@ -30,7 +30,6 @@ palette = {
     "rib": (115, 104, 76),
     "pt": (47, 48, 44),
     "lens": (30, 38, 40),
-    "ear": (174, 111, 85),
 }
 
 
@@ -108,11 +107,6 @@ def complexion(p, finish):
     )
     if finish == "eye":
         return front * 0.95, 0
-    if finish == "ear":
-        colour = sample(
-            (979 + 3.22 * z).clip(931, 1064), (478 - 3.13 * (y - 1659)).clip(380, 577)
-        )
-        return colour * 0.95, 0
     # Blend projections around the neck to avoid a longitude seam and
     # keep follicles visible where either axis runs along the surface.
     v = 3.2 * (y - 1550)
@@ -125,6 +119,24 @@ def complexion(p, finish):
     skin = (
         [174, 119, 90] + texture * 0.84 + (6 * noise(p, 16) + 5 * noise(p, 3))[:, None]
     )
+    if finish == "ear":
+        # Use the same skin and pore coordinates as the temple. The side
+        # portrait supplies subtler colour and the shadows in the folds.
+        ear = (
+            sample(
+                (979 + 3.22 * z).clip(931, 1064),
+                (478 - 3.13 * (y - 1659)).clip(380, 577),
+            )
+            * 0.95
+        )
+        delta = ear - [179, 122, 95]
+        light = delta.mean(axis=1, keepdims=True)
+        # The pinna already gets light and occlusion from its geometry.
+        # Retain more of the dark bowl than the photographed highlights.
+        folds = 0.67 * np.minimum(light, 0) + 0.32 * np.maximum(light, 0)
+        tint = 0.32 * (delta - light) + [3, -1, 0]
+        exposed = smooth((abs(x) - 69) / 7) * smooth((y - 1633) / 13)
+        return skin + (folds + tint) * exposed[:, None], 0
     # Wrap a close clipper fade from the occiput, behind each ear and
     # around the temple. Break the hairline up with individual short hairs.
     fine = noise(p * [1.7, 0.7, 1.7], 1.1)
