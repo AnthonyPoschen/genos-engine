@@ -247,8 +247,9 @@ bool occ_fine(uint brick, ivec3 cell, out uint list, out uint n) {
 }
 
 ivec3 occ_cell_at(vec3 origin, vec3 dir, float t) {
-    vec3 p = origin + dir * (t + 1.0e-3);
-    return ivec3(floor((p - occ_box_origin()) / scene.occ_grid.z));
+    // Keep the step past the cell face when world coordinates round it away.
+    vec3 p = (origin - occ_box_origin()) + dir * (t + 1.0e-3);
+    return ivec3(floor(p / scene.occ_grid.z));
 }
 
 // A candidate mask: whether any occluder, the floor, or the roof reaches a box.
