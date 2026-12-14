@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_GRAZING_LAMP, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -501,6 +501,21 @@ fn the_room_corner_blocks_bounce_after_a_resize() {
     }
 }
 
+fn inner_bay(view: genos_scene::ConeView) -> (World, Camera) {
+    let mut room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai")).expect("room");
+    room.lighting = LightingSettings::preset(LightingPreset::High);
+    room.lighting.cone.view = view;
+    room.hdr = genos_scene::HdrSettings::for_preset(LightingPreset::High);
+    room.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+    room.hdr.ev100 = -1.8;
+    room.hdr.bloom = false;
+    room.light_mut(0).position = Vec3::new(18.51027, 2.2, 6.0);
+    let world = World::from_scene(room);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(6.61944, 20.01812, 38.04828), -0.024, -0.594);
+    (world, eye)
+}
+
 /// Room, looking down the corridor from the editor. The lamp crosses the
 /// height of the 2.6 m wall but stays hidden from the recessed bay. The
 /// neighbouring corridor should still receive bounce.
@@ -509,17 +524,7 @@ fn raising_a_lamp_past_the_wall_does_not_flash_the_inner_bay() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
-    let mut room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai")).expect("room");
-    room.lighting = LightingSettings::preset(LightingPreset::High);
-    room.lighting.cone.view = genos_scene::ConeView::Bounce;
-    room.hdr = genos_scene::HdrSettings::for_preset(LightingPreset::High);
-    room.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
-    room.hdr.ev100 = -1.8;
-    room.hdr.bloom = false;
-    room.light_mut(0).position = Vec3::new(18.51027, 2.2, 6.0);
-    let mut world = World::from_scene(room);
-    let mut eye = Camera::opening();
-    eye.set_pose(Vec3::new(6.61944, 20.01812, 38.04828), -0.024, -0.594);
+    let (mut world, eye) = inner_bay(genos_scene::ConeView::Bounce);
     renderer.resize(640, 360).expect("resize");
     resident(window, renderer, &world, &eye);
     let low = draw_for(window, renderer, &world, &eye, 0.5).luma();
@@ -540,4 +545,31 @@ fn raising_a_lamp_past_the_wall_does_not_flash_the_inner_bay() {
         assert!(lit > 40.0, "lost bounce in the corridor");
         assert!(change < 10.0, "bay flashed by {change:.2} codes (guard {CONE_CORNER_BOUNCE})");
     }
+}
+
+/// The top few rows of the same wall flashed for single frames while
+/// dragging the lamp. Read each moving frame before the still map takes over.
+#[test]
+fn a_grazing_lamp_does_not_flash_below_the_wall_top() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let (mut world, mut eye) = inner_bay(genos_scene::ConeView::Direct);
+    // Crop the centre of the 2526 x 1376 editor view at its original pixel scale.
+    eye.view_tan *= 360.0 / 1376.0;
+    renderer.resize(640, 360).expect("resize");
+    resident(window, renderer, &world, &eye);
+    let mut peak = 0.0_f64;
+    let mut lit = 0.0_f64;
+    for step in 0_u16..=50 {
+        world.scene.light_at_mut(0).expect("lamp").position.y = 2.0 + f32::from(step) * 0.025;
+        let image = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+        for row in image.as_chunks::<640>().0.iter().skip(53).take(3) {
+            peak = row[100..163].iter().copied().fold(peak, f64::max);
+        }
+        lit = image.into_iter().fold(lit, f64::max);
+    }
+    eprintln!("grazing lamp, peak below wall top {peak:.2}, lit {lit:.2}");
+    assert!(lit > 60.0, "missing direct lighting");
+    assert!(peak < 5.0, "flash below wall top {peak:.2} (guard {CONE_GRAZING_LAMP})");
 }

@@ -41,9 +41,11 @@ uvec2 cone_bound_bin(vec2 p) {
     return uvec2(clamp(bin, vec2(0.0), vec2(CONE_BOUND_BINS - 1u)));
 }
 
-bool cone_segment_blocked(vec3 a, vec3 b) {
+// With a positive radius, require a solid to cover the entire lamp.
+// Without the bounds table the centre ray can only prove point visibility.
+bool cone_segment_blocked(vec3 a, vec3 b, float radius) {
     if (!cone_has_bounds()) {
-        return scene_segment_blocked(a, b);
+        return radius <= 0.0 && scene_segment_blocked(a, b);
     }
     vec3 delta = b - a;
     float dist = length(delta);
@@ -52,7 +54,7 @@ bool cone_segment_blocked(vec3 a, vec3 b) {
     }
     vec3 dir = delta / dist;
     float end = dist - SCENE_SEGMENT_END;
-    if (min(a.y, b.y) <= 0.0 || (has_roof() && max(a.y, b.y) >= scene.ceiling.x)) {
+    if (radius <= 0.0 && (min(a.y, b.y) <= 0.0 || (has_roof() && max(a.y, b.y) >= scene.ceiling.x))) {
         SceneHit hit;
         if (scene_ray_masked(a, dir, SCENE_SEGMENT_START, end, SCENE_FLOOR_BIT | SCENE_ROOF_BIT, hit)) {
             return true;
@@ -72,12 +74,28 @@ bool cone_segment_blocked(vec3 a, vec3 b) {
             vec3 n;
             if (i < scene.occ_count && occ_ray(scene_occ(i), a, dir, enter, leave, n)
                     && leave > SCENE_SEGMENT_START && max(enter, SCENE_SEGMENT_START) < end) {
+                if (radius > 0.0) {
+                    // At the midpoint inside this blocker, the bundle of
+                    // rays to the lamp fits in a ball of this radius. Only
+                    // discard the map sample if the whole ball fits.
+                    float t = CONE_HALF * (max(enter, SCENE_SEGMENT_START) + min(leave, end));
+                    float margin = radius * t / dist;
+                    Occ inner = scene_occ(i);
+                    inner.extent = max(inner.extent - vec4(margin, CONE_HALVES * margin, margin, margin), vec4(0.0));
+                    if (!occ_inside(inner, a + dir * t)) {
+                        continue;
+                    }
+                }
                 return true;
             }
         }
         at += CONE_BOUND_GROUP;
     }
     return false;
+}
+
+bool cone_segment_blocked(vec3 a, vec3 b) {
+    return cone_segment_blocked(a, b, 0.0);
 }
 
 // Each half of the work buffer holds [probes][cones][visibility] per

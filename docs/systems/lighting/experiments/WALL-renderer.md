@@ -61,7 +61,7 @@ At each height below, wait 55 frames after moving the lamp. The table gives the 
 | 2.61 m | 132 | 23 | 130 | 22 |
 | 3.00 m | 132 | 23 | 130 | 22 |
 
-A 105-frame capture moved the lamp from 2.0 to 3.25 m and back over 100 frames. At (1053, 580), full-image luma ranged from 22 to 125 before and 18 to 21 after. In 45 frames of bounce alone the maximum change between successive frames across the crop was one code. The full image still showed a brief direct shadow change along the top edge. The two effects can be separated with the Direct and Bounce views.
+A 105-frame capture moved the lamp from 2.0 to 3.25 m and back over 100 frames. At (1053, 580), full-image luma ranged from 22 to 125 before and 18 to 21 after. In 45 frames of bounce alone the maximum change between successive frames across the crop was one code. At this stage the full image still showed a brief direct shadow change along the top edge. The two effects can be separated with the Direct and Bounce views.
 
 Run the [presented-frame check](../../../../crates/render/tests/cone_stability.rs) at 640 × 360. It checks for changes inside the bay and requires a lit corridor. On the RTX 4070, disabling the fix raised the maximum change from one code to 46. On lavapipe it rose from two to 44.
 
@@ -70,6 +70,31 @@ cargo test -p genos-render --test cone_stability raising_a_lamp_past_the_wall_do
 ```
 
 On the RTX 4070 at 2526 × 1376, compare release builds against `7d4f1df5`. Two short runs varied with desktop GPU activity. Repeat with three 600-frame windows per build per case, taking GPU timestamps every frame. Median GPU frame time went from 2.527 to 2.558 ms with the lamp stationary, and from 3.153 to 3.165 ms as it moved up and down over 120 frames per cycle. The respective 95th percentiles went from 3.317 to 3.347 ms and 4.059 to 4.054 ms. Other desktop processes were active during some windows. This measures one lamp in Room.
+
+## Direct light at a grazing angle
+
+Use the same Room camera and lamp path as [the bounce check](#a-lamp-moving-past-the-top-of-the-wall). The first fix removed the patch in Bounce. In Direct, the top three rows of the crop could still flash in single frames. For example, at frame 20 the lamp map showed the face below the top of the wall as lit.
+
+For a front face where the lamp direction has a cosine below 0.1 with the normal, check positive lamp-map samples against the same analytic bounds as the cone trace. Inside a candidate blocker, take the midpoint between the entry and exit along the segment. At that fraction of the way to the lamp, rays to the whole lamp fit inside a ball with the same fraction of the lamp radius. Shrink the blocker by that radius and check whether the midpoint is inside. If so, the whole lamp is hidden. Fade this correction out between cosines 0.05 and 0.1.
+
+The midpoint check can miss a blocker. A partial overlap leaves the soft shadow map in charge. With a positive radius it also leaves the map in charge if the bounds table is unavailable, including scenes with more than 256 analytic shapes. This change does not address the separate problem of shadows on mesh curtains.
+
+The test crops the editor view to 640 × 360 while retaining the original projection scale, steps through 51 heights and reads the presented Direct image each frame. With the grazing check disabled, peak luma below the wall top was 56 codes on the RTX 4070 and 48 on lavapipe. With it enabled, both peaked at zero and the brightest surface elsewhere exceeded 200 codes.
+
+```sh
+cargo test -p genos-render --test cone_stability a_grazing_lamp_does_not_flash_below_the_wall_top -- --exact --nocapture
+```
+
+### Both fixes together
+
+The largest frame-to-frame luma change in the full 63 × 40 crop over the 105-frame run fell from 102 codes to one. The neighbouring corridor (x 1135–1264, y 565–600) stayed lit. Its mean ranged from 125.5 to 139.8 before and from 126.2 to 139.9 after. At 1280 × 720 the peak bounce in the bay at the reported lamp height fell from 64 to 21.
+
+The [final timing windows](WALL-corner-gpu.csv) compare both fixes against `7d4f1df5` on a single RTX 4070. Use High at 2526 × 1376 with the camera fixed as above. Keep the lamp at 2.43129 m, then cycle between 2 and 3.25 m and back every 120 frames. Measure each condition over three windows of 600 frames each, with GPU timestamps every frame. The percentiles below pool the frames. Some windows overlapped other desktop GPU work. Small differences are estimates.
+
+| Lamp | Median GPU frame before → after | 95th percentile before → after | Median lighting before → after |
+|---|---:|---:|---:|
+| Stationary | 2.539 → 2.566 ms | 3.334 → 3.363 ms | 2.277 → 2.302 ms |
+| Moving | 3.169 → 3.184 ms | 4.191 → 4.269 ms | 2.900 → 2.917 ms |
 
 ## Regression check
 
