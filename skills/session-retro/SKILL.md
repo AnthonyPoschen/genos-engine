@@ -23,6 +23,6 @@ description: Use at the end of every session that drove genos-engine tools, live
 For each change, record:
 
 - the calls needed for the same task, before and after;
-- the evaluation (IoU per view and region, or the critique's high-severity count), before and after.
+- the measured fault and matching before and after views. Use silhouette IoU for outlines only. For a joint, show the wireframe and fold count. For contact, record the sample count, penetrations and worst gap. Mark checks with no samples as untested.
 
 Keep a change only if it cuts calls without lowering quality, or raises quality. Put the before and after in the pull request body, or in the issue.

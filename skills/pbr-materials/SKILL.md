@@ -5,7 +5,7 @@ description: Use when a mesh needs materials, colours, wear or dirt, or a full P
 
 # PBR materials
 
-A mesh gets its look from **material recipes**, not from painted images. Each part names a material. The mesh build bakes the recipes into maps. Change a parameter and build again. The record is `docs/systems/material-recipes.md`.
+Use **material recipes** for repeatable finishes. Each part names a material. The mesh build bakes the recipes into maps. For a unique face, a portrait projection can add colour detail to the skin recipe. Keep the source and the steps to reproduce the bake. The record is `docs/systems/material-recipes.md`.
 
 ## 1. Assign a material to each part
 
@@ -159,11 +159,13 @@ Checks after a build:
 
 ## 4b. A character with several atlases
 
-A slotted character can have one map set per part: `set_texture` with `part` gives that part's faces, and its child parts' faces, the image at `path`, and the viewer reads `<stem>_normal.png` and `<stem>_orm.png` beside it. A child part's own texture wins over its parent's. Every face of a textured part needs UVs, or that part's set is left out. The soldier uses five 2048 atlases this way (`tools/character/soldier_tex/run.sh`): skin, uniform, tops, kit and gear. Bake each atlas with `genos-mesh-build`, a low cage of that atlas's faces and a high master of the parts worn together, so the AO shows kit contact.
+A slotted character can have one map set per part: `set_texture` with `part` gives that part's faces, and its child parts' faces, the image at `path`, and the viewer reads `<stem>_normal.png` and `<stem>_orm.png` beside it. A child part's own texture wins over its parent's. Every face of a textured part needs UVs, or that part's set is left out. The soldier uses five 2048 atlases this way (`tools/character/soldier_tex/run.sh`): skin, uniform, tops, kit and gear.
+
+For removable gear, bake the mount and the accessory in separate passes even when they share an atlas. Leave removable items out of the mount's high master. See the `carrier` and `kit` passes in `tools/character/soldier_tex/config.json`. Hide each accessory at a fixed view and mip level. A dark footprint on the empty mount can indicate baked ambient occlusion.
 
 ## 5. Runtime tint
 
-A game recolours a tintable material without a new bake:
+Check `mesh.docs` for `kind: "asset"` before using the material slot below. Open a bundled mesh asset with `mesh.doc_open` and `asset: {}` for a new asset. On a native document, `set_slot` controls worn options and rejects `maps` and `tints`.
 
 ```json
 {"command": "set_slot", "name": "gear", "maps": {"albedo": "assets/built/<asset>/<asset>_albedo.png", "orm": "assets/built/<asset>/<asset>_orm.png", "tint_mask": "assets/built/<asset>/<asset>_tint_mask.png"}, "tints": [[0.6, 0.65, 0.5], [1, 1, 1]]}
@@ -179,6 +181,10 @@ A game recolours a tintable material without a new bake:
 A weapon's `wear` and `dirt` (0 to 1) change all its materials at once with no new bake. Bake with `genos-mesh-build --finish-layers`: it also writes `<name>_albedo_clean.png`, `<name>_orm_clean.png` and `<name>_finish.png`. The viewer composes the maps from them (`viewer_view {weapon: {wear, dirt}}`). Check a bake with `finish_compose STEM WEAR DIRT --compare` at the values it was baked at. The material pass is about four times slower with the layers. See `docs/systems/material-recipes.md`.
 
 ## Review
+
+For a unique face, use matched front and profile portraits under diffuse light. Use licensed images or original portraits, including generated originals. Record their source and licence in `CREDITS.md` (see [mesh-references](../mesh-references/SKILL.md)). Align the pupils, nose and lip corners with the sculpt. Blend the colour at the temples and jaw. Keep skin variation and stubble. Remove fixed shadows and highlights. Put the iris on the eyeball.
+
+Compare clay, albedo, normals and lit views at the same framing and pose. Turn the head under the light. If a ridge persists in clay, inspect the shape and normals. If a seam appears only in albedo, inspect the projection. A painted iris can hide a flat eye in the lit view. Check the globe and lid edge in clay.
 
 Before judging a lit screenshot, read MCP `render.get_material_stats`. In each `texture_stream` line wait for `shown` to reach `wanted` or a finer level (smaller number). Check colour and normal separately after a slot or view change. A dressed character showed a black, shiny surface while the normal atlas was still at mip 13. A fixed frame count or the first atlas alone can miss this.
 

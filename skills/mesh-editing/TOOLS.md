@@ -1,8 +1,9 @@
 # Mesh and sculpt tool catalogue
 
-When to reach for each native `mesh.doc_command`, when not to, and which overlapping tool to use instead. Field schemas live in `mesh_commands`; this file is the map of *jobs*. A new tool has to match something in Blender's standard set, or replace a run of awkward calls, or be an agent-native shortcut (precise numeric, measured-against-photo, or a batch) that is justified below. Do not pile up one-off commands.
+When to reach for each native `mesh.doc_command`, when not to, and which overlapping tool to use instead. Read the native `mesh.doc_command` description for native edits. This file maps jobs to commands. A new tool has to match something in Blender's standard set, or replace a run of awkward calls, or be an agent-native shortcut (precise numeric, measured-against-photo, or a batch) that is justified below. Do not pile up one-off commands.
 
-The dispatcher on this branch has **137** native document commands (counted from the `run` / `run_surface` / `run_parts` / `run_sculpt` / `run_select` match arms, plus `add_primitive`; `undo` / `redo` are refused and are not counted), plus **23** MCP `mesh_*` wrappers. Before this cull the same count was **159** (the earlier catalogue's 157, then 158, missed one arm); `group` was added after the cull. `position` is an alias for `at` on `add_primitive`.
+Command sets differ by build and document kind. Check the running server
+before using an example. `position` is an alias for `at` on `add_primitive`.
 
 ## Overlap decisions
 
@@ -47,7 +48,7 @@ Session, undo, help, and which MCP tool actually runs a command.
 - **`editor_viewer`** — run one mesh-viewer action (`do`: `open_viewer`, `close_viewer`, `viewer_view` with `drawer`, `hide_slots`, `show_slots`, `wear`, `clip`, `time`, `play`, `checkpoint`, `open_browser`, `open_file`, `viewer_step`) and reply with what the person sees.
 - **`mesh_doc_undo`** — step the document journal back (`steps`) or forward (`redo`). Use after a rejected edit. Don't send `{"command":"undo"}` to `mesh_doc_command` (it is refused and points here). Blender: Ctrl+Z / Shift+Ctrl+Z.
 - **`mesh_doc_place`** — draw the open mesh in the scene at a transform. Use to look at it in the engine view. Don't use it to edit.
-- **`mesh_commands`** — help: list commands and fields, or one command's schema. Use instead of guessing fields. Don't confuse with `mesh_docs` (open documents) or `mesh_command` (runs a workbench command).
+- **`mesh_commands`** — list workbench commands and fields. For a native mesh, use `mesh_doc_command`. Don't confuse with `mesh_docs` (open documents) or `mesh_command` (runs a workbench command).
 - **`mesh_help`**, **`mesh_context`** — editor-side help and current context. Use when working in the mesh scene. Don't use them as a substitute for this catalogue's "use when".
 - **`mesh_preview`** — try a list of commands on a copy; `commit` or `discard`. Use to preview a risky batch as one undo step. Don't preview instead of a checkpoint when you may want to hop back later.
 - **`mesh_command`**, **`mesh_edit`**, **`mesh_object`**, **`mesh_select`**, **`mesh_material`**, **`mesh_rig`**, **`mesh_animation`**, **`mesh_query`**, **`mesh_document`**, **`mesh_view`**, **`mesh_selection`**, **`mesh_pick`** — mesh-workbench and the in-engine mesh viewer, not the native `mesh_doc_command` dispatcher. Use when the session is a workbench workspace in `genos-mesh`. Don't use them for a native ear / head sculpt document; that is `mesh_doc_*`.
