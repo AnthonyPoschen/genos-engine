@@ -90,7 +90,7 @@ const CONE_PROBE_SLACK: u64 = 6;
 const CONE_CASCADE_SHARE: u64 = 3;
 const CONE_MIN_CAP: u64 = 64;
 /// Cascade-0 room for the world layer's probes (`cone_world.comp`): one a
-/// surface face at 1 m within 12 m of the eye and 2 m within 24 m.
+/// surface face in overlapping 1, 2, 4 and 8 m levels out to 128 m.
 const CONE_WORLD_CAP: u64 = 16_384;
 /// Header words cleared each frame; the layout follows them.
 const CONE_CLEARED: u64 = 64;

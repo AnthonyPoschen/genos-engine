@@ -315,13 +315,19 @@ const uint CONE_HASH_SCREEN = 9u;
 // no pixel covers, so the light pass has light for what the camera does not
 // see. Off screen is far coarser than on it (Anthony, 25 Nov 2026: the world
 // layer must cost a fraction of the screen's): 1 m voxels within 12 m of the
-// eye, 2 m ones out to 24 m; traced on CONE_WORLD_CASCADES cascades (the far
+// eye, then 2, 4 and 8 m cells. Traced on CONE_WORLD_CASCADES cascades (the far
 // field taken from the sky), and a CONE_WORLD_SHARE of them each frame.
 const int CONE_WORLD_NEAR = 6;
 const float CONE_WORLD_NEAR_REACH = 12.0;
 const float CONE_WORLD_BLEND = 4.0;
-const int CONE_WORLD_FAR = 7;
-const float CONE_WORLD_FAR_REACH = 24.0;
+// Use the same face-distance bands for insertion and lookup. The insertion
+// bands extend one cell past each blend to cover displaced cell centres.
+const int CONE_WORLD_TWO = CONE_WORLD_NEAR + 1;
+const int CONE_WORLD_FOUR = CONE_WORLD_TWO + 1;
+const vec2 CONE_WORLD_TO_FOUR = vec2(32.0, 40.0);
+const vec2 CONE_WORLD_TO_EIGHT = vec2(64.0, 80.0);
+const vec2 CONE_WORLD_FADE = vec2(88.0, 120.0);
+const float CONE_WORLD_FAR_REACH = 128.0;
 const int CONE_WORLD_CASCADES = 2;
 const uint CONE_WORLD_SHARE = 8u;
 // No cell: a cone_weights `own` that matches none.
@@ -438,14 +444,21 @@ const int CONE_PARENT_ONLY = 3;
 // the eye is each frame, so a turn of the head changes nothing.
 const float CONE_CLIP_FADE = 16.0;
 const float CONE_CLIP_SAFE_MOVE = 2.5;
-float cone_level_from(vec3 pos, vec3 eye) {
+// Finish blending off the finer level before it leaves the signed key
+// range. Allow three cells for rounding, neighbours and the surface lift.
+const float CONE_KEY_SAFE_CELLS = float(CONE_KEY_SPAN - 3) * CONE_NEAREST;
+float cone_screen_level(vec3 away, float eye_box) {
     float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
     float px = float(pc.params.w);
-    float reach = max(length(pos - eye), CONE_TINY);
-    float level = log2(CONE_NEAREST * px * per_pixel * reach / CONE_BASE);
+    float spacing = CONE_NEAREST * px * per_pixel * max(length(away), CONE_TINY);
+    return log2(max(spacing, eye_box / CONE_KEY_SAFE_CELLS) / CONE_BASE);
+}
+
+float cone_level_from(vec3 pos, vec3 eye) {
     bool stable = cone_clip_stable_on();
     vec3 away = abs(pos - eye);
     float eye_box = max(away.x, max(away.y, away.z));
+    float level = cone_screen_level(away, eye_box);
     for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
         ivec4 c = ctab.clip[k - CONE_FINEST];
         if (c.w == 0) {
@@ -467,13 +480,10 @@ float cone_level_from(vec3 pos, vec3 eye) {
     return level;
 }
 float cone_level_from_prev(vec3 pos, vec3 eye) {
-    float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
-    float px = float(pc.params.w);
-    float reach = max(length(pos - eye), CONE_TINY);
-    float level = log2(CONE_NEAREST * px * per_pixel * reach / CONE_BASE);
     bool stable = cone_clip_stable_on();
     vec3 away = abs(pos - eye);
     float eye_box = max(away.x, max(away.y, away.z));
+    float level = cone_screen_level(away, eye_box);
     for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
         uint at = CONE_PREV_CLIP + 4u * uint(k - CONE_FINEST);
         ivec4 c = ivec4(

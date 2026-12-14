@@ -4,6 +4,8 @@
 
 The stock world layer fades out even when the viewer can still see a whole room. **Extending its reach kept the room lit after an 80 m camera pullback.** Two layouts did that at similar cost. Neither fixed the light leaking through the wall. These are shader experiments on `cbc8563b`. The editor defaults are unchanged.
 
+The [renderer integration](RANGE-renderer.md) moves the two outer blends farther out and tests the editor camera poses. The following results describe the earlier experiments.
+
 ## Where the light goes
 
 The world layer samples unseen surface faces. Stock uses 1 m cells near the camera, then 2 m cells. It tests cell centres out to 24 m. The weight of the world layer at a surface fades between 19 and 23 m, measured along the largest axis from the previous eye. Direct lighting and the sun have separate paths.

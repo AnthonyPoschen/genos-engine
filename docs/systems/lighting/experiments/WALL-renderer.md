@@ -14,22 +14,22 @@ For a repeatable comparison, use fixed exposure EV100 −1, with bloom, reflecti
 
 ## What runs each frame
 
-- **Trace.** Insert builds conservative X and Z bounds for groups of 32 analytic shapes. The outer bins extend to infinity. The mask rejects shapes outside the segment's bounds. The remaining shapes, floor and roof use the scene ray tests. Above 128 shapes or below 1,024 screen pixels the shader uses the full scene check.
+- **Trace.** Insert builds conservative X and Z bounds for groups of 32 analytic shapes. The outer bins extend to infinity. The mask rejects shapes outside the segment's bounds. The remaining shapes, floor and roof use the scene ray tests. Above 256 shapes or with fewer screen pixels than the table needs (256 per group), the shader uses the full scene check. The [courtyard comparison](RANGE-renderer.md) prompted this change from the initial limit of 128 shapes. Both paths can reuse visibility.
 - **Reuse.** Each cone can save 63 blocked bits and one valid bit. The order counts dark faces too, so changing the lamp cannot renumber the tests. A new field, changed scene geometry, changed packed shapes or a missing previous frame forces a refresh. A matching probe must also have the same ray origin, surface orientation and seating. Traced cones still read current radiance. Segments past the bit limit and cones past the allocation get fresh checks.
 - **Merge and gather.** With sight tests enabled, skip a blocked parent even when the lookup finds just one. Exclude hidden analytic probes before normalizing bounce weights. Keep their direct lamp candidates and preserve the mesh distance field's pass floor. This change does not address leaks through arbitrary triangle meshes.
 
 ## Resolution and storage
 
-The work buffer holds one 16 KiB bounds table. Each cascade reserves two words per cone in each of the two frame buffers, up to the smallest of the cone count, the gather cell count and 524,288. The maximum for five cascades is 40 MiB plus the bounds table. A gather cell costs five words per buffer. Allocating only the cells the shader addresses saves 40 bytes for each omitted pixel across both buffers.
+The work buffer holds one 32 KiB bounds table. Each cascade reserves two words per cone in each of the two frame buffers, up to the smallest of the cone count, the gather cell count and 524,288. The maximum for five cascades is 40 MiB plus the bounds table. A gather cell costs five words per buffer. Allocating only the cells the shader addresses saves 40 bytes for each omitted pixel across both buffers.
 
 The allocation key includes both dimensions and the shade scale. Divide each axis by the scale and round up separately. A change of aspect ratio with the same pixel count can change the grid. At shade scale 1 there are no savings from the gather grid.
 
 | High resolution | Slots per cascade | Reduction in work buffer size (MiB) |
 |---|---:|---:|
-| 1280 × 720 | 230,400 | 8.77 |
-| 1920 × 1080 | 518,400 | 19.76 |
-| 2560 × 1440 | 524,288 | 65.45 |
-| 3840 × 2160 | 524,288 | 197.29 |
+| 1280 × 720 | 230,400 | 8.76 |
+| 1920 × 1080 | 518,400 | 19.74 |
+| 2560 × 1440 | 524,288 | 65.44 |
+| 3840 × 2160 | 524,288 | 197.27 |
 
 These are differences in requested buffer bytes from the two layouts, using the reported capacities at High. Driver memory totals include other buffers and allocator padding.
 

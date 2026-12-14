@@ -362,8 +362,8 @@ fn a_clip_volume_swap_keeps_the_presented_frame_steady() {
     );
 }
 
-/// The Room floor's probes sit in cells centred at y=-1. Crossing y=23
-/// drops that row from the 24 m world layer. Keep exposure fixed.
+/// The coarsest floor probes sit at y=-4. Crossing y=124 drops that row
+/// from the world layer. Zoom so the seam is visible at test resolution.
 #[test]
 fn leaving_the_world_layer_does_not_switch_off_a_wall_at_once() {
     let (_gpu, mut owner) = open();
@@ -373,12 +373,13 @@ fn leaving_the_world_layer_does_not_switch_off_a_wall_at_once() {
     room.light_mut(0).position = Vec3::new(7.345, 1.391, 6.0);
     room.hdr = genos_scene::HdrSettings::legacy_bytes();
     room.lighting = LightingSettings::preset(LightingPreset::High);
-    let world = World::from_scene(room);
+    let mut world = World::from_scene(room);
     let mut eye = camera(0.0);
-    eye.set_pose(Vec3::new(-4.0, 22.99, -17.0), 2.944, -0.97528);
+    eye.view_tan *= 0.25;
+    eye.set_pose(Vec3::new(-4.0, 123.99, -17.0), 2.944, -1.38);
     resident(window, renderer, &world, &eye);
     let before = draw(window, renderer, &world, &eye);
-    eye.set_pose(Vec3::new(-4.0, 23.01, -17.0), 2.944, -0.97528);
+    eye.set_pose(Vec3::new(-4.0, 124.01, -17.0), 2.944, -1.38);
     let after = draw(window, renderer, &world, &eye);
     for frame in [&before, &after] {
         let lit = frame.pixels.as_chunks::<4>().0.iter().filter(|p| p[..3].iter().any(|&c| c > 8)).count();
@@ -387,6 +388,21 @@ fn leaving_the_world_layer_does_not_switch_off_a_wall_at_once() {
     let changed = far_apart(&before, &after);
     eprintln!("world layer exit: {changed} pixels changed by more than one code");
     assert!(changed < 60, "{changed} pixels changed at the world layer edge (guard {CONE_WORLD_FADE})");
+
+    // A fade which has already gone black on both sides also passes
+    // the seam check. Require actual bounce at the reported editor view
+    // and again with the whole room well beyond the old 24 m cut-off.
+    world.scene.lighting.cone.view = genos_scene::ConeView::Bounce;
+    eye = Camera::opening();
+    eye.set_pose(Vec3::new(5.65378, 26.64814, 21.18717), -0.40799, -1.106);
+    world.scene.light_at_mut(0).expect("lamp").position = Vec3::new(20.44344, 1.78688, 6.0);
+    let lit = |frame: PresentedFrame| frame.luma().into_iter().filter(|&y| y > 2.0).count();
+    let editor = lit(draw(window, renderer, &world, &eye));
+    eye.set_pose(Vec3::new(0.0, 80.0, 0.0), 0.0, -1.535);
+    world.scene.light_at_mut(0).expect("lamp").position = Vec3::new(0.0, 2.5, 3.0);
+    let distant = lit(draw(window, renderer, &world, &eye));
+    eprintln!("room bounce pixels at editor distance {editor}, at 80 m {distant}");
+    assert!(editor > 100 && distant > 100, "missing room bounce");
 }
 
 /// A lamp behind two touching walls leaked a bright stripe along the floor
