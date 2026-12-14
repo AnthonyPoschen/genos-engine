@@ -98,6 +98,8 @@ For a [moving-ray sweep](experiments/RAYS-lamp-work.md#image-checks), start with
 
 ## MCP debug endpoints
 
+Run `cargo test -p genos-debug --test lighting_mcp` on a headless display with lavapipe to check presets, setting changes, compose dispatches and GPU timings. The harness finishes each immediate command in `Tools::before_draw`, then draws six frames before issuing the next request. Starting a draw batch before accepting the request could leave `list_presets` queued for its entire 60-second deadline on a cold runner. The test still has a 180-second overall limit. Use a frame loop for commands that need a draw to complete.
+
 A headless server normally rests 5 seconds after the last request. An accepted job keeps the loop awake until the job can reply. A long `capture.flicker` request used to stop after 32–36 PNGs at 1080p. A status request resumed the capture. Check with [the full Sponza replay](experiments/STEADY-lighting.md#repeat-the-picture-checks). Expect all 102 frames from one capture request without other clients. The idle test covers the return to rest after the final frame.
 
 One catalogue, three doors: MCP `tools/call`, `POST /cmd/<name>`, and the Rhai script functions. The list is `crates/debug/src/commands.rs`. The running notes are [Debugging](../debugging.md).
