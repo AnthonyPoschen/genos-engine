@@ -21,6 +21,8 @@ layout(std430, set = 0, binding = 5) readonly buffer MeshField {
 
 const uint MF_HEADER = 4u;
 const uint MF_RECORD = 32u;
+// A table entry is a distance byte or a biased absolute word offset (mesh_field.rs).
+const uint MF_BRICK_BIAS = 256u;
 
 struct MfInst {
     vec4 r0;
@@ -36,7 +38,6 @@ struct MfInst {
     uint table;
     float band;
     float coarse_band;
-    uint coarse;
     bool thin;
     // Bricks end with an albedo word (a level field).
     bool brick_albedo;
@@ -73,7 +74,6 @@ MfInst mf_inst(uint i) {
     m.table = mesh_field.words[b + 27u];
     m.band = mf_f(b + 28u);
     m.coarse_band = mf_f(b + 29u);
-    m.coarse = mesh_field.words[b + 30u];
     m.thin = (mesh_field.words[b + 31u] & 1u) != 0u;
     m.brick_albedo = (mesh_field.words[b + 31u] & 2u) != 0u;
     return m;
@@ -102,8 +102,9 @@ float mf_voxel(MfInst m, ivec3 v) {
     uvec3 u = uvec3(clamp(v, ivec3(0), size - 1));
     uint at = mesh_field.words[m.table + mf_cell(m, u >> 3u)];
     uvec3 l = u & 7u;
-    float d = mf_decode(mf_byte(max(at, 1u) - 1u, l.x + l.y * 8u + l.z * 64u), m.band);
-    return (on && at != 0u) ? d : m.band;
+    uint brick = max(at, MF_BRICK_BIAS) - MF_BRICK_BIAS;
+    float d = mf_decode(mf_byte(brick, l.x + l.y * 8u + l.z * 64u), m.band);
+    return (on && at >= MF_BRICK_BIAS) ? d : m.band;
 }
 
 // Trilinear distance over voxel centres at grid coordinate g (voxels), with its
@@ -139,10 +140,11 @@ vec4 mf_sample(MfInst m, vec3 p) {
     vec3 g = (p - m.origin) / m.voxel;
     vec3 bf = clamp(floor(g / 8.0), vec3(0.0), vec3(m.dims) - 1.0);
     uint cell = mf_cell(m, uvec3(bf));
-    if (mesh_field.words[m.table + cell] != 0u) {
+    uint entry = mesh_field.words[m.table + cell];
+    if (entry >= MF_BRICK_BIAS) {
         return mf_fine(m, g);
     }
-    float c = mf_decode(mf_byte(m.coarse, cell), m.coarse_band);
+    float c = mf_decode(float(entry), m.coarse_band);
     float off = length(g - (bf + 0.5) * 8.0) * m.voxel;
     float coarse = c >= 0.0 ? max(c - off, m.band) : -max(-c - off, m.band);
     return vec4(coarse, vec3(0.0));
@@ -224,8 +226,8 @@ bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit) {
                 vec3 hg = (o + d * t - m.origin) / m.voxel;
                 vec3 hb = clamp(floor(hg / 8.0), vec3(0.0), vec3(m.dims) - 1.0);
                 uint hat = mesh_field.words[m.table + mf_cell(m, uvec3(hb))];
-                if (hat != 0u) {
-                    hit.albedo = unpackUnorm4x8(mesh_field.words[hat - 1u + 128u]).rgb;
+                if (hat >= MF_BRICK_BIAS) {
+                    hit.albedo = unpackUnorm4x8(mesh_field.words[hat - MF_BRICK_BIAS + 128u]).rgb;
                 }
             }
             hit.reflect = SCENE_INV_PI;

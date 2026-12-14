@@ -30,11 +30,11 @@
 //!   16..19 world bounds high, 19 albedo (unpackUnorm4x8; a = 1 when two-sided)
 //!   20..23 grid origin (object), 23 voxel
 //!   24..27 grid size in bricks (x y z), 27 brick table word
-//!   28 band, 29 coarse band, 30 coarse word, 31 bit 0 thin, bit 1 bricks carry albedo
-//! brick table: one word per brick cell, 0 for none, else 1 + the brick's first word
+//!   28 band, 29 coarse band, 30 reserved, 31 bit 0 thin, bit 1 bricks carry albedo
+//! brick table: one word per cell, either the coarse distance byte (0..=255)
+//!   or the absolute word offset of the fine brick plus 256
 //! brick: 128 words, 512 distances as bytes, x fastest; a level field adds a 129th
 //!   word, the brick's mean albedo (unpackUnorm4x8)
-//! coarse: one byte per brick cell, four per word
 //! emission table (GI): one word per instance, shared-exponent RGB (9e5)
 //! ```
 
@@ -48,6 +48,8 @@ pub const FIELD_RECORD: usize = 32;
 pub const FIELD_HEADER: usize = 4;
 /// Most sphere-trace steps one instance takes per ray.
 pub const FIELD_STEPS: u32 = 96;
+/// Reserve all byte values for coarse distances. Matches MF_BRICK_BIAS in mesh_field.glsl.
+const FIELD_BRICK_BIAS: u32 = 256;
 
 /// One placed, traced mesh.
 #[derive(Clone, Debug)]
@@ -151,7 +153,7 @@ pub fn live_instances(world: &crate::world::World) -> Vec<&FieldInstance> {
 pub struct FieldParts {
     /// Header and records, words `0..FIELD_HEADER + n * FIELD_RECORD`.
     pub head: Vec<u32>,
-    /// Brick tables, coarse words and bricks; empty unless asked for.
+    /// Brick tables and bricks; empty unless asked for.
     pub data: Vec<u32>,
     /// Length of `data` in words, filled or not.
     pub data_len: usize,
@@ -168,8 +170,8 @@ pub struct FieldParts {
 pub fn field_parts(instances: &[&FieldInstance], with_data: bool) -> FieldParts {
     let f = |v: f32| v.to_bits();
     let mut head = vec![0u32; FIELD_HEADER];
-    // Shared SDFs: (pointer, table word, coarse word)
-    let mut placed: Vec<(*const MeshSdf, u32, u32)> = Vec::new();
+    // Shared SDFs: (pointer, table word)
+    let mut placed: Vec<(*const MeshSdf, u32)> = Vec::new();
     let mut data: Vec<u32> = Vec::new();
     let mut data_len = 0usize;
     let mut kept: Vec<(&FieldInstance, [[f32; 4]; 3])> = Vec::new();
@@ -187,8 +189,8 @@ pub fn field_parts(instances: &[&FieldInstance], with_data: bool) -> FieldParts 
     let data_at = FIELD_HEADER + kept.len() * FIELD_RECORD;
     for (inst, rows) in &kept {
         let ptr = Arc::as_ptr(&inst.sdf);
-        let (table, coarse) = match placed.iter().find(|p| p.0 == ptr) {
-            Some(p) => (p.1, p.2),
+        let table = match placed.iter().find(|p| p.0 == ptr) {
+            Some(p) => p.1,
             None => {
                 let s = &inst.sdf;
                 eat(ptr as usize as u64);
@@ -202,19 +204,11 @@ pub fn field_parts(instances: &[&FieldInstance], with_data: bool) -> FieldParts 
                 let table_at = (data_at + data_len) as u32;
                 let table_start = data_len;
                 data_len += cells;
-                let coarse_at = (data_at + data_len) as u32;
-                let coarse_words = s.coarse.len().div_ceil(4);
                 if with_data {
-                    data.resize(table_start + cells, 0);
-                    for chunk in s.coarse.chunks(4) {
-                        let mut w = 0u32;
-                        for (k, b) in chunk.iter().enumerate() {
-                            w |= (*b as u32) << (8 * k);
-                        }
-                        data.push(w);
-                    }
+                    // Fill empty cells directly. Fine bricks replace their own entry below.
+                    data.extend(s.coarse.iter().take(cells).copied().map(u32::from));
+                    data.resize(data_len, u32::from(u8::MAX));
                 }
-                data_len += coarse_words;
                 for (index, brick) in s.bricks.iter().enumerate() {
                     // A level field's brick ends with one albedo word.
                     let tail = usize::from(!s.brick_albedo.is_empty());
@@ -223,7 +217,7 @@ pub fn field_parts(instances: &[&FieldInstance], with_data: bool) -> FieldParts 
                         let d = s.bricks_dims;
                         let cell =
                             ((brick.at[2] * d[1] + brick.at[1]) * d[0] + brick.at[0]) as usize;
-                        data[table_start + cell] = (data_at + data_len) as u32 + 1;
+                        data[table_start + cell] = (data_at + data_len) as u32 + FIELD_BRICK_BIAS;
                         for chunk in brick.distances.chunks(4) {
                             let mut b = [0u8; 4];
                             b[..chunk.len()].copy_from_slice(chunk);
@@ -235,8 +229,8 @@ pub fn field_parts(instances: &[&FieldInstance], with_data: bool) -> FieldParts 
                     }
                     data_len += words;
                 }
-                placed.push((ptr, table_at, coarse_at));
-                (table_at, coarse_at)
+                placed.push((ptr, table_at));
+                table_at
             }
         };
         let s = &inst.sdf;
@@ -261,7 +255,6 @@ pub fn field_parts(instances: &[&FieldInstance], with_data: bool) -> FieldParts 
         r[27] = table;
         r[28] = f(s.band);
         r[29] = f(s.coarse_band);
-        r[30] = coarse;
         r[31] = u32::from(s.thin) | if s.brick_albedo.is_empty() { 0 } else { 2 };
         head.extend_from_slice(&r);
     }
@@ -505,10 +498,29 @@ mod tests {
         for (brick, colour) in inst.sdf.bricks.iter().zip(&inst.sdf.brick_albedo) {
             let cell = ((brick.at[2] * dims[1] + brick.at[1]) * dims[0] + brick.at[0]) as usize;
             let at = words[table + cell] as usize;
-            assert!(at != 0, "a stored brick has a table word");
-            let word = words[at - 1 + 128].to_le_bytes();
+            assert!(at >= 256, "a stored brick has an address");
+            let word = words[at - 256 + 128].to_le_bytes();
             assert_eq!([word[0], word[1], word[2]], *colour);
         }
+    }
+
+    #[test]
+    fn every_coarse_distance_fits_beside_a_fine_brick_in_the_table() {
+        let mut instance = cube_instance(crate::world::identity_pose());
+        let sdf = Arc::make_mut(&mut instance.sdf);
+        sdf.bricks_dims = [257, 1, 1];
+        sdf.coarse = (0..=u8::MAX).chain([0]).collect();
+        sdf.bricks.truncate(1);
+        sdf.bricks[0].at = [256, 0, 0];
+        let words = field_words(&[&instance]);
+        let table = words[FIELD_HEADER + 27] as usize;
+        for byte in 0..=u8::MAX {
+            assert_eq!(words[table + usize::from(byte)], u32::from(byte));
+        }
+        let fine = words[table + 256] as usize - 256;
+        assert_eq!(fine, table + 257);
+        let bytes: Vec<_> = words[fine..].iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(bytes, instance.sdf.bricks[0].distances);
     }
 
     #[test]
@@ -529,7 +541,7 @@ mod tests {
         let cells = (d[0] * d[1] * d[2]) as usize;
         let stored = two[table..table + cells]
             .iter()
-            .filter(|w| **w != 0)
+            .filter(|w| **w > u32::from(u8::MAX))
             .count();
         assert_eq!(stored, a.sdf.bricks.len());
         assert_eq!(
