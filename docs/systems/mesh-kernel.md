@@ -194,9 +194,10 @@ error and 3 a tool or input error. The command writes no files.
 ## Rebuild Dunlin
 
 Run `python3 assets/source/dunlin/build.py` from the root. This offline
-example writes a static native character with 13 slots and sibling maps.
-The editor previews the options through Slots. The GLB contains the
-default outfit. The builder checks the UVs across all alternatives, reads
+example writes a native character with 13 slots, sibling maps, a skeleton
+and four clips. The editor previews the outfits through Slots and plays
+the embedded motion through Clips. The GLB contains the default outfit,
+skin and animations. The builder checks the UVs across all alternatives, reads
 the GLB back to check dimensions, triangle count and repeated texel
 interiors, then opens the saved native document with Genos.
 

@@ -1,9 +1,11 @@
 # Dunlin mesh review
 
-Dunlin is a static character study of a U.S. Army soldier in Iraq in 2003.
+Dunlin is an animated character study of a U.S. Army soldier in Iraq in 2003.
 The [sources](../../assets/source/dunlin/CREDITS.md) include the original
 reference sheets and rebuild steps. The earlier soldier remains intact.
 
+[Hand comparison](../../assets/source/dunlin/review/hands.jpg) ·
+[Motion and bones](../../assets/source/dunlin/review/motion.jpg) ·
 [Ear attachment](../../assets/source/dunlin/review/attachment.jpg) ·
 [Ear colour](../../assets/source/dunlin/review/ears.jpg) ·
 [Ear shape, eyes and nose](../../assets/source/dunlin/review/features.jpg) ·
@@ -18,12 +20,19 @@ reference sheets and rebuild steps. The earlier soldier remains intact.
 ## Try the wardrobe
 
 From the root run the following command. Reopen the document if an
-editor is still showing the fixed version.
+editor still shows the standing version.
 
 ```sh
 ./target/release/genos-editor --viewer-gpu \
   --drive '{"do":"open_file","path":"assets/characters/dunlin/dunlin.gmesh"}'
 ```
+
+Open **Clips**. Select **precision** for the right-hand pinch or
+**count** for the left hand. Toggle **Bones** to inspect the joints.
+Pause near 2 seconds in **precision** and clear **Gloves** under **Slots**.
+**idle** runs for 4.8 seconds. **walk_f** takes 1.08 seconds for two
+steps. For travel, advance 1.28 m along local +Z per loop. All four
+clips leave the root in place.
 
 Open **Slots**. Checkboxes toggle a slot and round buttons select an
 option. Keep **Body** checked. The drawer previews the outfit until the
@@ -44,18 +53,71 @@ The portable GLB contains just the default look.
 
 Selecting a cap hides the raised goggles. The choice remains checked and
 returns with the helmet. The vest and belt apply the same rule to their
-attachments. The slots use parts in this document. The outfit has no
-rig or motion clips. The base is clothed and the hair is part of the
-scalp material.
+attachments. The slots use parts in this document. The base is clothed
+and the hair is part of the scalp material.
 
 ## Findings on the installed model
 
-The 13 slots contain 141,112 triangles in total. The native viewer and
-GLB both show 107,453 by default. Removing the helmet leaves 98,629,
-removing the vest alone leaves 96,176, and removing the belt alone
-leaves 105,029. Restoring each returned the viewer to 107,453. The CPU
+The 13 slots contain 158,560 triangles in total. The native viewer and
+GLB both show 113,525 by default. Removing the helmet leaves 104,701,
+removing the vest alone leaves 102,248, and removing the belt alone
+leaves 111,101. Restoring each returned the viewer to 113,525. The CPU
 test exercises visibility logic across all 13,824 selections with Body
 on. I checked representative switches and rotations in the GPU viewer.
+
+### Hand and motion review
+
+Dunlin's standing mesh sets the bind pose. The 56 bones include two
+neck joints, a forearm twist joint on each side, toes and three joints
+per digit. The hand and its glove share a joint chain. The 13 slots
+remain native to Genos. The GLB includes the default outfit and all
+four clips. Both formats use linear blend skinning. The motion is
+authored here, with no other character, rig or animation as an input.
+
+[Compare the views](../../assets/source/dunlin/review/hands.jpg) at
+2 seconds in the right-hand pinch. The first pass looked closed from
+one direction because the thumb approached the middle of the index.
+The table measures the closest sampled surfaces of the two distal
+segments in the saved native mesh. Negative distance means overlap.
+
+| Surface | First pinch | Open after rebuild | Pinch after rebuild |
+|---|---:|---:|---:|
+| Bare | 5.75 mm | 58.73 mm | 0.27 mm |
+| Leather | 4.02 mm | 57.59 mm | −0.54 mm |
+
+The thumb grows out of the palm through a wide opening. The knuckles
+step down to the little finger. Baked creases, stitch channels and
+nail beds follow the same cross sections as the finger weights.
+The glove and skin have different thicknesses. The vertex samples
+allow a small clearance or overlap at the hold. They cannot prove
+collision-free grasping on an arbitrary object.
+
+Run the following command after rebuilding the installed files. It
+uses Genos to sample both sides of the grip, all five counting poses,
+the exposed arms and sleeves, loop endpoints and boot contact.
+
+```sh
+python3 -m unittest discover -s assets/source/dunlin -p test_motion.py
+```
+
+**Review notes**
+
+- The initial coverage check missed the thin thumb. A single native
+  test invocation now measures width, contact and opening. The first
+  curved glove had eight folded edges at rest. The revised webs have
+  zero. Measure the palm and the exposed arm as one surface per side.
+- A scan of all 356 stored key times, including loop endpoints, found
+  no adjacent face turn above 100° on the hands, gloves, forearms, coat,
+  sleeves, trousers or face. Before reshaping the inner sleeve there
+  were up to 25 such edges on the right during the pinch. This check
+  detects local folds. It cannot rule out stretching or self-contact.
+- The first walk lifted a planted boot 2.7 mm. Lowering the pelvis kept
+  the boot within 0.6 mm of the floor at the stance keys through 58%
+  of the cycle. The walk is for level ground. No controller or runtime
+  hand or foot target is included.
+- In Blender the GLB imported with 56 bones and all four actions. At
+  2 seconds in **precision** every exported vertex was within 0.001 mm
+  of a native posed vertex. This comparison covers one pose.
 
 ### Shape and fit
 
@@ -101,16 +163,19 @@ the lower rim and enter the outsole by 1 mm.
 down from 19 in the first layered build. The shirt meets the neck,
 sleeves and vest. The sleeves meet the vest, the trouser cuffs meet the
 boots, and the raised goggles meet the helmet. Both pouches and the pack
-overlap parts of the vest assembly. Inspect those areas before rigging.
+overlap parts of the vest assembly. Inspect the visible edges in motion.
 The ray test includes overlaps under clothing. Its depth alone does not
-say how much material is visible. The bare fingers are still angular.
+say how much material is visible.
 
 The narrower mount check sampled 2,031 points across 13 named groups,
 with zero inside and a largest gap of 1.100 mm. It measures the specified
 panels against the surfaces named below. A pouch can meet the main vest
 surface correctly while crossing its webbing. The hand and forearm use
-one shared loop inside the sleeve and glove cuffs. The palms are still
-simplified. Skinning and stress poses are untested.
+one shared loop inside the sleeve and glove cuffs. The first walk also
+caught a sleeve on the utility pouch and moved the belt through the
+vest. Moving the arm outward and lowering the belt by 6 mm eliminated both extra pairs.
+The default clip scan flags the same nine pairs across 356 poses.
+Other clothing combinations have no exhaustive motion scan.
 
 ### Armour over each top
 
@@ -161,32 +226,41 @@ Run these commands from the repository root.
 ```sh
 doc=assets/characters/dunlin/dunlin.gmesh
 python3 tools/character/check_form.py "$doc" \
-  --surface face --surface ear_l --surface ear_r --surface eye_l --surface eye_r \
-  --surface tee --surface coat --surface glove_l --surface glove_r --surface trousers \
+  --surface face \
+  --surface glove_l --surface glove_r --surface trousers \
   --references --contact flag,shoulder:coat --contact tape,pack,pocket_l,pocket_r,straps,pack_strap:vest \
   --contact flap_l,tab_l:pocket_l --contact flap_r,tab_r:pocket_r \
   --contact pack_lid:pack --max-gap-mm 2
-target/release/examples/mesh_do "$doc" '{"command":"layer_check"}' \
-  --no-save --full | jq '{ok,checked,failing,pairs:[.pairs[]|select(.rest.vertices>0)|[.inner,.outer]]}'
+target/release/examples/mesh_do "$doc" '{"command":"layer_check","poses":"clips","summary":true}' \
+  --no-save --full | jq '{ok,poses,checked,failing,new:[.pairs[]|select(.rest==0)]}'
 python3 tools/character/test_check_form.py
 python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
 ```
 
-The 71,214 vertices form 98 named parts and regions. There are no
-boundary loops, non-manifold edges or winding conflicts. The ten
-tested surfaces each have one island and zero folds. Slivers remain on
-the joined face and neck (0.50%), ears (0.79%), blouse (0.92%),
-T-shirt (0.96%) and trousers (0.55%). All triangles
-have UVs. Stretch at the 95th percentile is 1.42. At 4096 the full
-wardrobe covers 6,606,438 texel interiors with no repeats. The default
-GLB covers 4,756,015. A second build matched the GLB and PNGs byte
-for byte. The viewer loaded all five material channels.
+For the longer standing-form audit, add `--surface ear_l --surface ear_r
+--surface eye_l --surface eye_r --surface tee --surface coat` to the
+first command. Each surface also triggers a full rig stress check.
 
-For silhouette scores, use only the default outfit's exported triangles.
-A score on the entire wardrobe includes alternate geometry. With the
-same crops as the first study, the current front, side and back IoUs
-were 0.884, 0.824 and 0.875. The change in the side profile includes
-the belt bag moving to the hip. Judge the neck and soles separately.
+The native document has 79,938 vertices in 98 named parts and regions.
+The build found zero boundary loops. The four checked surfaces have
+one island each and zero folds at rest. The face, gloves and trousers
+retain 0.50%, 0.68% and 0.55% slivers respectively. At 4096 pixels per
+side the full wardrobe covered 5,834,745 texel interiors and the GLB
+covered 3,725,576, with no repeated interiors.
+
+**The generic form check still fails.** It checks the entire skeleton
+against each isolated surface, so it reports the pelvis outside a
+glove. It also flags 16,149 vertices whose dominant bone is outside
+the two nearest, the unweighted root, and edge distortion under
+independent stress rotations. Distance alone cannot distinguish a
+rigid helmet or pouch from a bad weight. The stress checks still
+matter for extending the motion range. This rig has been reviewed
+for the included clips only. The exposed sleeves, hip, neck and
+finger joints need another check before using wider rotations.
+
+The earlier silhouette overlays and outfit stills document the
+standing mesh before rigging. Compare the current build against
+[the motion review](../../assets/source/dunlin/review/motion.jpg).
 
 ## Ear attachment
 

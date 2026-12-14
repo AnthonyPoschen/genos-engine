@@ -8,17 +8,20 @@ from pathlib import Path
 
 import numpy as np
 from atlas import bake
-from extremities import boot, glove
+from extremities import boot
 from forms import pieces, surface_z
+from hands import glove
 from layers import blouse_details, limbs, patrol_cap, sunglasses
+from motion import animate
 from portrait import head, helmet
 from preview import export_glb
+from rig import bind
 from shoulders import shirt
 from uniform import equipment, leg, sleeve, trousers, vest
 from wardrobe import wardrobe
 
 
-def document():
+def document(hands):
     mesh = {
         "vertices": [],
         "faces": [],
@@ -64,6 +67,8 @@ def document():
                 np.array(ids)[triangles].tolist(), len(mesh["faces"]) + 1
             )
         )
+    joints = bind(mesh, parts, hands)
+    mesh["clips"] = animate(joints)
     # The hand and the forearm share one ring inside both cuffs. Hides
     # select whole faces, so each region must own that boundary ring.
     forearms = {
@@ -82,7 +87,7 @@ def document():
     parts["forearms"] = forearms
     mesh["slots"] = wardrobe(parts)
     # Fit the pad surfaces to the same thickness over either top. Keep the
-    # blouse as the rest shape used by the default static GLB.
+    # blouse as the rest shape used by the default GLB.
     ids = parts["shoulder"]["vertices"]
     x, _, z = np.array([mesh["vertices"][i - 1][1:] for i in ids]).T * 1000
     offset = surface_z("tee", x, z, 1, 1) - surface_z("coat", x, z, 1, 1)
@@ -152,13 +157,14 @@ def main():
     trousers()
     trousers(shorts=True)
     equipment()
+    hands = {}
     for s, label in [(-1, "r"), (1, "l")]:
         limbs(s, label)
         leg(s, label)
         sleeve(s, label)
-        glove(s, label)
+        hands.update(glove(s, label))
         boot(s, label)
-    doc = document()
+    doc = document(hands)
     args.out.mkdir(exist_ok=True, parents=True)
     dest = args.out / ("dunlin_clay.gmesh" if args.clay else "dunlin.gmesh")
     if args.out.resolve() == Path("assets/characters/dunlin").resolve():
@@ -172,7 +178,7 @@ def main():
         )
     commands = []
     if not args.clay:
-        uv = bake(pieces, doc, args.out, args.size)
+        uv = bake(pieces, doc, args.out, args.size, hands)
         export_glb(doc, args.out, uv)
     for view, crop in [("front", [67, 0, 492, 1024]), ("side", [583, 0, 360, 1024])]:
         commands.append(

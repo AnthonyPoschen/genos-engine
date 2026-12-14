@@ -51,6 +51,14 @@ The projection reads pixels directly from that file.
    Check that fold in clay and [align the shadow](../pbr-materials/SKILL.md#4-read-the-maps)
    with the hollow. Flattening the whole front erased this detail on Dunlin.
 
+5. **Check the ear again after binding.** The shared cheek edge, the
+   lobe, the tragus and the free rim should follow the skull together.
+   Keep neck weights below the jaw. Turn and nod the head with the
+   helmet off. Compare a grazing view of the cheek with a profile of the
+   canal. A flat approach to the ear can coexist with a raised flap and
+   a shadow inside it. If only the lit view shows a line, inspect the
+   projected colour, normals and occlusion before changing the shape.
+
 Use the [Dunlin checks and matched views](../../docs/plans/dunlin-review.md#shape-and-fit)
 to review the result. The cage dimensions below apply to the v2 template.
 

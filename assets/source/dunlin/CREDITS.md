@@ -48,7 +48,6 @@ Genos needs none of these Python packages to display the result.
 
 ```sh
 cargo build --release -p genos-meshkernel --example mesh_do
-python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
 python3 assets/source/dunlin/build.py --clay
 python3 assets/source/dunlin/build.py
 ```
@@ -60,11 +59,25 @@ native key from the manifest. Run `genos-assets sync` and
 `genos-assets check assets/characters/dunlin/dunlin.manifest` afterwards.
 A rebuild replaces manual mesh edits in the target directory.
 
+After installing, run the following tests. The motion tests open the
+installed native file and sample its vertices with Genos. Tests that
+build their own clay mesh also need the LFS originals.
+
+```sh
+python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
+```
+
 ## Edit the source
 
 - `portrait.py` shapes the head, eyes, helmet and goggles. `uniform.py`
-  shapes the garments and equipment. `extremities.py` joins each glove
-  to its fingers and builds boots with laces.
+  shapes the garments and equipment. `extremities.py` builds the boots.
+- `hands.py` constructs the palms, thumbs, fingers and exposed arms.
+  The same rings locate the joints, nail beds and glove seams.
+- `rig.py` binds both outfits and all the removable gear in the original
+  standing pose. `motion.py` authors four loops. Both start from this
+  character's dimensions. No motion capture, project rig or animation
+  data feeds the build. `glb_skin.py` converts the resulting tracks and
+  weights to glTF for the default outfit.
 - `shoulders.py` sets the neck opening, shoulder slope and underarm
   seams shared by the T-shirt and blouse. Fit the chest before editing
   the vest. Its open armholes, front, back and shoulder pads depend on

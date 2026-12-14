@@ -2,6 +2,7 @@
 
 import numpy as np
 from finishes import shade
+from hands import landmarks
 from PIL import Image
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 from scipy.spatial import cKDTree
@@ -78,6 +79,8 @@ def charts(pieces):
         axis = abs(normal).argmax(axis=1)
         view = (axis + 1) * np.sign(normal[np.arange(len(axis)), axis])
         weight = PORTRAIT_WEIGHT if finish in ("eye", "portrait", "ear") else 1
+        if part in ("hand_l", "hand_r", "glove_l", "glove_r"):
+            weight = 2.25
         if part in (
             "tee",
             "shorts",
@@ -200,10 +203,11 @@ def raster(uv):
     return x[keep], y[keep], face[keep], weights[keep]
 
 
-def bake(pieces, doc, folder, size):
+def bake(pieces, doc, folder, size, hands):
     mesh = doc["mesh"]
     points = np.array(mesh["vertices"])[:, 1:] * 1000
     faces = np.array([f for _, f in mesh["faces"]]) - 1
+    digits = landmarks(mesh, hands)
     ao = layer_ambient(points, faces, mesh["parts"], pieces)
     groups = charts(pieces)
     scale, rects = pack(groups, size)
@@ -226,7 +230,10 @@ def bake(pieces, doc, folder, size):
         corners = use[i]
         p = np.einsum("ij,ijk->ik", bary, points[corners])
         occlusion = (ao[corners] * bary).sum(axis=1)
-        rgb, rough, metal, height = shade(part, finish, p, rng)
+        coords = None
+        if part in hands:
+            coords = np.einsum("ij,ijk->ik", bary, digits[corners])
+        rgb, rough, metal, height = shade(part, finish, p, rng, coords)
         patch = np.zeros((h, w, 3), np.uint8)
         patch[y, x] = np.clip(rgb, 0, 255)
         packed = np.zeros_like(patch)

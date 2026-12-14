@@ -44,6 +44,26 @@ Give every bone a `tail` toward its child (or along the limb for an end bone). T
 
 A `.skeleton` holds bones and bone groups only. Sockets (`weapon`, `holster`, ...) are on the mesh document that references the skeleton (`set_socket`).
 
+## Fitting a new rig to an existing mesh
+
+Measure the actual wrist, elbow, ankle and knuckle sections on both
+sides. Keep the existing rest pose when rebinding a layered character.
+Place the pivots before making the clips. A tailored sleeve can put its
+largest fold above the elbow. Remove the outer layers to locate the bend.
+
+Keep the vertex loops as the hand branches. Let the palm own the common
+web and blend each digit along its own rings. Fit both the glove and
+the skin to one set of pivots. A thumb starts low in a wide opening on
+the palm. Carry the fleshy base across that opening, turn the nail away
+from the index and leave a broad pad facing the fingers. Test opposition
+at the base before increasing the bend of the tip.
+
+Use the [posed hand checks](../mesh-critique/GATES.md#poses-and-animation)
+before judging the rig. On Dunlin a narrow blend let the first thumb
+ring fold across its root. Spreading the base turn through the web
+preserved the rounded transition. The inside of the elbow also needed
+a longer blend than the point at the back.
+
 ## The rest pose
 
 - **A-pose.** Arms down about 45 degrees from horizontal, palms facing down and slightly forward. A T-pose stretches the shoulders and pinches the armpit when the arms come down.

@@ -4,7 +4,7 @@
   "key": "3db7bfaf1fa4f877",
   "name": "dunlin",
   "role": "character",
-  "description": "Original U.S. Army soldier in Iraq, 2003. Layered desert uniform, woodland vest and interchangeable headgear. Static wardrobe with 13 native slots.",
+  "description": "Original U.S. Army soldier in Iraq, 2003. Layered desert uniform and woodland vest. 13 native slots, 56 bones, articulated fingers, breathing, walking, precision pinch and counting.",
   "tags": [
     "army",
     "infantry",
@@ -12,7 +12,9 @@
     "2003",
     "soldier",
     "dcu",
-    "wardrobe"
+    "wardrobe",
+    "rigged",
+    "animated"
   ],
   "files": [
     {

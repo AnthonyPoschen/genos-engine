@@ -17,6 +17,10 @@ def crease(x, y, z, t, side, folds):
         width = 10 + abs(depth) * 0.4
         ridge = g(distance, width) - 0.72 * g(distance + width * 1.24, width * 0.7)
         amplitude += depth * ridge * (0.6 + 0.4 * np.cos(t - angle))
+    # Ease the folds over the knee and where cloth bunches at the cuff.
+    amplitude *= (
+        1 - 0.27 * g(y - 490, 48) - 0.53 * g(y - 994, 34) - 0.63 * g(y - 1150, 52)
+    )
     return x + amplitude * np.sin(t), y, z + amplitude * np.cos(t)
 
 
@@ -151,6 +155,7 @@ def leg(side, label):
 
 def sleeve(side, label):
     profile = [
+        (947, 308, 79, 32, 36),
         (951, 308, 79, 36, 41),
         (970, 309, 75, 42, 47),
         (994, 311, 69, 50, 58),
@@ -175,6 +180,9 @@ def sleeve(side, label):
 
     def drape(x, y, z, t):
         x, y, z = crease(x, y, z, t, side, folds)
+        # The inside of the elbow needs room to close. Keep the long
+        # fabric folds on the sides and back, away from the flexion line.
+        z -= np.logaddexp(0, (z - 56) / 5) * 4.55 * np.exp(-(((y - 1165) / 72) ** 4))
         return (
             side * x,
             y - 15 * np.clip((1280 - y) / 300, 0, 1),
@@ -266,24 +274,24 @@ def vest():
         "belt",
         "web",
         [
-            (970, 0, -5, 197, 141),
-            (974, 0, -5, 203, 147),
-            (1021, 0, -5, 202, 146),
-            (1026, 0, -5, 197, 141),
+            (964, 0, -5, 197, 141),
+            (968, 0, -5, 203, 147),
+            (1015, 0, -5, 202, 146),
+            (1020, 0, -5, 197, 141),
         ],
         48,
         0.78,
         lining=4,
     )
-    pad("buckle", "buckle", (0, 997, 145), (74, 52, 16))
-    pad("buckle", "web", (0, 997, 154), (58, 37, 7))
-    pad("buckle", "buckle", (6, 997, 159), (6, 40, 6))
+    pad("buckle", "buckle", (0, 991, 145), (74, 52, 16))
+    pad("buckle", "web", (0, 991, 154), (58, 37, 7))
+    pad("buckle", "buckle", (6, 991, 159), (6, 40, 6))
     for a in [-62, -35, 35, 120, 155, 205, 240]:
         t = np.deg2rad(a)
         pad(
             "keepers",
             "olive",
-            (203 * power(np.sin(t), 0.78), 997, 146 * power(np.cos(t), 0.78) - 5),
+            (203 * power(np.sin(t), 0.78), 991, 146 * power(np.cos(t), 0.78) - 5),
             (22, 61, 14),
             a,
         )
@@ -409,9 +417,9 @@ def equipment():
             lambda x, y, u, v, d, s=side: (x + s * 27 * v, y, d),
             detail=(3, 8),
         )
-    pad("belt_pocket", "olive", (214, 990, 90), (60, 99, 53), 62, 0.26)
-    pad("belt_flap", "web", (239, 1009, 104), (57, 62, 13), 62, 0.26)
-    blob("belt_snap", "buckle", (245, 995, 107), (7, 7, 5), 10, 6)
+    pad("belt_pocket", "olive", (214, 984, 90), (60, 99, 53), 62, 0.26)
+    pad("belt_flap", "web", (239, 1003, 104), (57, 62, 13), 62, 0.26)
+    blob("belt_snap", "buckle", (245, 989, 107), (7, 7, 5), 10, 6)
     panel(
         "pack",
         "olive",

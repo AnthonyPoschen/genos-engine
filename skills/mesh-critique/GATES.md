@@ -157,6 +157,20 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Poses and animation
 
+- **A thumb that looks like another finger.** Compare the open palm,
+  back, profile and pinch at the same scale, bare and gloved. A full
+  stride can look convincing with four tubular fingers and a thin thumb.
+  Check the sloping knuckle line, web valleys, mound at the thumb base,
+  pad width and nail orientation. Inspect both sides of each web for
+  reversed triangles at full extension and halfway through the curl.
+- **False contact in profile.** Sample the saved deformed mesh. Test
+  both distal pads against the opposite triangles and inspect a second
+  angle. A thumb can touch the middle of the index while the pads miss.
+  Dunlin's first pass missed by 5.75 mm bare and 4.02 mm gloved.
+  [The measured comparison](../../docs/plans/dunlin-review.md#hand-and-motion-review)
+  includes the command and limits. Require a separate open frame and
+  a release. A small gap at one key says nothing about the approach.
+
 - **Hip swing and crouch balance.** The earlier [walk](../../docs/systems/animation.md#pelvis-motion-in-a-free-walk) passed the head check while the hips tilted late and travelled too far. Check the front view and measure lateral travel and roll separately. The [crouch](../../docs/systems/animation.md#free-crouch-walk) passed foot placement with 288 mm of wrist swing. Inspect arm height, swing, and clearance over the opposite knee during direction changes.
 
 - **Double bounce in a walk.** The soldier passed foot and loop checks while its head rose twice per step and dropped at 0.665 m/s. Check [head height and speed](../../docs/systems/animation.md#head-motion-in-a-free-walk) across the whole cycle. Include a frozen head and a second rise with plausible travel in calibration. Compare the rendered walk and the active animator with a stationary camera.

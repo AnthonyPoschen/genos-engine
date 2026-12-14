@@ -212,7 +212,7 @@ def stitching(part, x, y, z):
     return 43 * stitch - 31 * seam, 0.48 * stitch - 0.39 * seam
 
 
-def shade(part, finish, p, rng):
+def shade(part, finish, p, rng, coords=None):
     x, y, z = p.T
     grain = rng.normal(size=len(x))
     dust = noise(p, 29)
@@ -267,5 +267,84 @@ def shade(part, finish, p, rng):
         if finish == "skin":
             variation *= 0.55
             relief *= 0.2
+    if coords is not None:
+        rgb, rough, folds = hand_finish(p, coords, finish == "leather")
+        relief += folds
     thread, height = stitching(part, x, y, z)
     return rgb + (variation + thread)[:, None], rough, metal, relief + height
+
+
+def hand_finish(p, coords, gloved):
+    """Short nails under a narrow rim of skin. Wrinkles follow each joint."""
+    t, dorsal, across, thumb = coords.T
+    x, y, z = p.T
+    x = np.abs(x)
+    back = smooth((dorsal + 0.22) / 0.54)
+    pad = smooth((t - 0.04) / 0.07)
+    mid = t - (0.4 - 0.1 * thumb) + 0.026 * across**2
+    end = t - (0.70 - 0.09 * thumb) + 0.016 * across**2
+    crease = np.minimum(abs(mid), abs(end))
+    fold = np.exp(-((crease / 0.015) ** 2)) + 0.55 * np.exp(
+        -(((crease - 0.044) / 0.009) ** 2)
+    )
+    fold *= pad * np.clip(1 - across**2, 0, 1)
+    if gloved:
+        # A side gusset catches light next to the darker stitch channel.
+        seam = abs(dorsal - 0.14)
+        channel = np.exp(-((seam / 0.11) ** 2)) * pad
+        ridge = np.exp(-(((seam - 0.18) / 0.1) ** 2)) * pad
+        stitch = ridge * (np.sin(150 * t) > -0.48)
+        stress = (
+            8
+            * back
+            * pad
+            * (np.exp(-((crease / 0.076) ** 2)) + smooth((t - 0.75) / 0.21))
+        )
+        insert = (1 - smooth((dorsal + 0.22) / 0.38)) * pad
+        knuckles = smooth((x - 308) / 8) * np.exp(-(((y - 836) / 12) ** 2))
+        value = (
+            stress + 7 * insert - 17 * channel + 12 * stitch - 12 * fold + 8 * knuckles
+        )
+        height = 0.25 * ridge + 0.17 * stitch - 0.37 * channel - 0.35 * fold
+        return value[:, None] + [50, 44, 41], 152 + 22 * insert, height
+    # A flatter, lighter nail plate, partial moon and cuticle. The thumb
+    # nail starts farther from the tip and is broader than a finger nail.
+    u = across / (0.71 + 0.07 * thumb)
+    v = (t - 0.868 + 0.018 * thumb) / (0.091 + 0.019 * thumb)
+    r = (u**4 + (v - 0.12 * u * u) ** 4) ** 0.25
+    nail = (1 - smooth((r - 0.90) / 0.22)) * smooth((dorsal - 0.34) / 0.26)
+    rim = np.exp(-(((r - 1.12) / 0.14) ** 2)) * back
+    edge = smooth((v - 0.73 + 0.18 * u * u) / 0.17)
+    moon = np.exp(-(((v + 0.92) / 0.29) ** 2) - (u / 0.54) ** 2)
+    colour = [187, 128, 110] + (34 * edge + 15 * moon + 8 * np.cos(2 * u))[:, None]
+    warm = pad * (np.exp(-((crease / 0.084) ** 2)) + smooth((t - 0.73) / 0.21))
+    knuckle = pad * back * np.exp(-((crease / 0.092) ** 2))
+    # The palm is lighter than the back. Let the same colour flow onto
+    # the thumb pad, and fade the wrist into the exposed forearm.
+    palm = (1 - smooth((x - 296) / 14)) * (1 - pad) * (
+        1 - smooth((y - 880) / 32)
+    ) + pad * (1 - back)
+    skin = [172, 116, 89] + warm[:, None] * [8, -2, 1] + palm[:, None] * [14, 13, 13]
+    arc = z - (102 - 0.37 * (y - 848) + 0.013 * (y - 879) ** 2)
+    line = np.exp(-((arc / 1.35) ** 2) - ((y - 870) / 26) ** 4) * palm * (1 - pad)
+    # Tendons fan towards the knuckles. Leave their highlights broken
+    # by skin grain and keep the palm clear of the dorsal ridges.
+    dorsum = (1 - pad) * smooth((x - 307) / 8) * np.exp(-(((y - 852) / 36) ** 4))
+    fan = (z - 84) / np.clip((927 - y) / 98, 0.42, 1.12)
+    tendon = sum(np.exp(-(((fan - u) / 4) ** 2)) for u in (33, 11, -11, -32)) * dorsum
+    vessel = (
+        np.exp(-(((fan - 5 * np.sin(y * 0.087) - 0.32 * (y - 862)) / 2.4) ** 2))
+        * dorsum
+    )
+    skin += tendon[:, None] * [9, 8, 6] - vessel[:, None] * [13, 5, 2]
+    skin += (7 * knuckle - 19 * fold - 17 * rim - 13 * line)[:, None]
+    return (
+        blend(skin, colour, nail),
+        174 - 53 * nail,
+        0.26 * nail
+        - 0.18 * rim
+        - 0.26 * fold
+        - 0.18 * line
+        + 0.31 * tendon
+        + 0.20 * vessel,
+    )
