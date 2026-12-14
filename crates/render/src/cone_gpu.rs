@@ -54,6 +54,8 @@ const CONE_TABLE_START: u64 = CONE_HEADER_WORDS + 8 * 4 * 256;
 // Two words per cached cone in each half, at most 40 MiB across five levels.
 const CONE_VISIBILITY_CAP: u64 = 1 << 19;
 const CONE_REUSE_VISIBILITY: u32 = 1 << 16;
+/// Keep a corner probe and the lamp light it carries on the same side of the wall.
+const CONE_CORNER_BOUNCE_FLAG: u32 = 1 << 17;
 /// Active moving-solid AABBs in the work-buffer header (`cone_common.glsl`
 /// CONE_MOVER_COUNT / CONE_MOVER_DATA): count word, then up to
 /// [`CONE_MAX_MOVERS`] records of 12 f32 words (curr_min, curr_max, prev_min,
@@ -1335,6 +1337,7 @@ impl Gpu {
             | if cone.bounce { CONE_BOUNCE_FLAG } else { 0 }
             | if self.lighting.settings.sky { CONE_SKY_FLAG } else { 0 }
             | if cone.world_layer { CONE_WORLD_LAYER_FLAG } else { 0 }
+            | if crate::gate::guard(crate::gate::CONE_CORNER_BOUNCE) { CONE_CORNER_BOUNCE_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::CONE_CLIP_STABLE) { CONE_CLIP_STABLE_FLAG } else { 0 };
         let push = |c: u32| [w, h, finest, 0, c, theta, count, cone.probe_px, flags, CONE_T0.to_bits(), radius, 0];
         if !self.cone.ready {

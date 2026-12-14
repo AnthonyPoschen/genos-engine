@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_face_sight`, `cone_wall_visibility`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -498,5 +498,46 @@ fn the_room_corner_blocks_bounce_after_a_resize() {
         eprintln!("{width}x{height} scale {scale}, peak bounce outside {dark:.2}, inside {lit:.2}");
         assert!(lit > 40.0, "missing bounce with the lamp inside");
         assert!(dark < 2.0, "wall leaked {dark:.2} display codes (guard {CONE_WALL_VISIBILITY})");
+    }
+}
+
+/// Room, looking down the corridor from the editor. The lamp crosses the
+/// height of the 2.6 m wall but stays hidden from the recessed bay. The
+/// neighbouring corridor should still receive bounce.
+#[test]
+fn raising_a_lamp_past_the_wall_does_not_flash_the_inner_bay() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai")).expect("room");
+    room.lighting = LightingSettings::preset(LightingPreset::High);
+    room.lighting.cone.view = genos_scene::ConeView::Bounce;
+    room.hdr = genos_scene::HdrSettings::for_preset(LightingPreset::High);
+    room.hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+    room.hdr.ev100 = -1.8;
+    room.hdr.bloom = false;
+    room.light_mut(0).position = Vec3::new(18.51027, 2.2, 6.0);
+    let mut world = World::from_scene(room);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(6.61944, 20.01812, 38.04828), -0.024, -0.594);
+    renderer.resize(640, 360).expect("resize");
+    resident(window, renderer, &world, &eye);
+    let low = draw_for(window, renderer, &world, &eye, 0.5).luma();
+    for height in [2.43129, 2.61, 2.7, 3.0] {
+        world.scene.light_at_mut(0).expect("lamp").position.y = height;
+        let high = draw_for(window, renderer, &world, &eye, 0.25).luma();
+        let mut change = 0.0_f64;
+        let mut lit = 0.0_f64;
+        // Interior wall and an equally sized patch 25 pixels into the corridor.
+        for y in 148..157 {
+            for x in 263..278 {
+                let i = y * 640 + x;
+                change = change.max((high[i] - low[i]).abs());
+                lit = lit.max(high[i + 25]);
+            }
+        }
+        eprintln!("lamp {height} m, bay changed by {change:.2} codes, lit corridor {lit:.2}");
+        assert!(lit > 40.0, "lost bounce in the corridor");
+        assert!(change < 10.0, "bay flashed by {change:.2} codes (guard {CONE_CORNER_BOUNCE})");
     }
 }

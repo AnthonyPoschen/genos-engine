@@ -20,6 +20,7 @@ tests=(
   "cone_moving_shadow:a_lamp_drag_after_a_pause_uses_the_current_shadow:${CONE_DRAG_GUARD:-cone_drag_shadow}"
   "cone_stability:a_wall_blocks_lamp_and_bounce_at_eight_kilometres:${CONE_FACE_SIGHT_GUARD:-cone_face_sight}"
   "cone_stability:the_room_corner_blocks_bounce_after_a_resize:cone_wall_visibility"
+  "cone_stability:raising_a_lamp_past_the_wall_does_not_flash_the_inner_bay:cone_corner_bounce"
   "cone_stability:leaving_the_world_layer_does_not_switch_off_a_wall_at_once:${CONE_WORLD_FADE_GUARD:-cone_world_fade}"
   "cone_stability:a_clip_volume_swap_keeps_the_presented_frame_steady:${CONE_CLIP_STABLE_GUARD:-cone_clip_stable}"
   "cone_specular:a_metal_shows_what_it_reflects:${CONE_SPECULAR_GUARD:-cone_specular}"

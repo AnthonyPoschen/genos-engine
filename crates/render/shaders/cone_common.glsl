@@ -234,6 +234,10 @@ const uint CONE_SIGHT_LIGHT_FLAG = 4096u;
 const uint CONE_SKY_FLAG = 8192u;
 const uint CONE_WORLD_LAYER_FLAG = 16384u;
 const uint CONE_CLIP_STABLE_FLAG = 32768u;
+const uint CONE_CORNER_BOUNCE_FLAG = 1u << 17u;
+bool cone_corner_bounce_on() {
+    return (pc.lamp.x & CONE_CORNER_BOUNCE_FLAG) != 0u;
+}
 
 uint cone_view() {
     return (pc.lamp.x >> CONE_VIEW_SHIFT) & CONE_VIEW_MASK;

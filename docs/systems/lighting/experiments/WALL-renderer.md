@@ -41,6 +41,36 @@ For the [closed corner](WALL-parent.md), use the extended walls and the same cam
 
 The 1080p moving lamp followed the [same path](WALL-parent.md) through seven points over 90 frames. The lighting tool's `flicker` capture wrote 96 distinct full-size PNGs. In the original rectangle (x 640–1340, y 465–660), every RGB channel stayed at zero on every frame.
 
+## A lamp moving past the top of the wall
+
+In Room on High, set the camera to (6.61944, 20.01812, 38.04828), yaw −0.024 and pitch −0.594. Set lamp 0 to (18.51027, 2.43129, 6), RGB (4.768, 4.768, 4.768). Use fixed EV100 −1.8 with bloom, fog and reflections off. Move only the lamp height.
+
+![The bright patch in the left recess disappears while the corridor stays lit.](img/wall-corner-bounce.png)
+
+At 2526 × 1376, pixel (1053, 580) hit the wall at (−0.777, 1.772, 5.2). Direct light there was zero. The patch survived with just the first bounce. Tagging that bounce by source face and height exposed a wall probe above the 2.6 m wall. When two walls shared a voxel, the first open position could be above the crossing wall. The probe lent light from there to the vertical face below it.
+
+- For a buried wall probe, try the exits within the voxel and prefer one with solid material immediately behind the original face. Keep the first open exit if none has support.
+- Above the wall, the coarse lamp map sometimes admitted light past the corner even with the corrected seat. Check the segment from the face to the lamp before adding a positive contribution to bounce. Reuse the analytic bounds from insert. Mesh-only scenes skip this check. The direct shadow map and its soft edge are unchanged.
+
+At each height below, wait 55 frames after moving the lamp. The table gives the peak bounce luma in the recessed wall crop (x 1043–1105, y 561–600 at 2526 × 1376), in display codes. The 720p crop uses the same view rays.
+
+| Height | Before at 2526 × 1376 | After | Before at 1280 × 720 | After |
+|---|---:|---:|---:|---:|
+| 2.20 m | 26 | 22 | 22 | 19 |
+| 2.43129 m | 69 | 23 | 64 | 21 |
+| 2.61 m | 132 | 23 | 130 | 22 |
+| 3.00 m | 132 | 23 | 130 | 22 |
+
+A 105-frame capture moved the lamp from 2.0 to 3.25 m and back over 100 frames. At (1053, 580), full-image luma ranged from 22 to 125 before and 18 to 21 after. In 45 frames of bounce alone the maximum change between successive frames across the crop was one code. The full image still showed a brief direct shadow change along the top edge. The two effects can be separated with the Direct and Bounce views.
+
+Run the [presented-frame check](../../../../crates/render/tests/cone_stability.rs) at 640 × 360. It checks for changes inside the bay and requires a lit corridor. On the RTX 4070, disabling the fix raised the maximum change from one code to 46. On lavapipe it rose from two to 44.
+
+```sh
+cargo test -p genos-render --test cone_stability raising_a_lamp_past_the_wall_does_not_flash_the_inner_bay -- --exact --nocapture
+```
+
+On the RTX 4070 at 2526 × 1376, compare release builds against `7d4f1df5`. Two short runs varied with desktop GPU activity. Repeat with three 600-frame windows per build per case, taking GPU timestamps every frame. Median GPU frame time went from 2.527 to 2.558 ms with the lamp stationary, and from 3.153 to 3.165 ms as it moved up and down over 120 frames per cycle. The respective 95th percentiles went from 3.317 to 3.347 ms and 4.059 to 4.054 ms. Other desktop processes were active during some windows. This measures one lamp in Room.
+
 ## Regression check
 
 ```sh

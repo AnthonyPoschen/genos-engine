@@ -66,6 +66,9 @@ pub const CONE_FACE_SIGHT: &str = "cone_face_sight";
 /// Check the complete segment from each cone to its coarse samples.
 pub const CONE_WALL_VISIBILITY: &str = "cone_wall_visibility";
 
+/// Keep a wall probe backed by its face and reject obstructed lamp bounce.
+pub const CONE_CORNER_BOUNCE: &str = "cone_corner_bounce";
+
 /// Fade indirect light as faces leave the world layer.
 pub const CONE_WORLD_FADE: &str = "cone_world_fade";
 
@@ -186,6 +189,7 @@ mod tests {
         assert!(super::guard(super::CONE_DRAG_SHADOW));
         assert!(super::guard(super::CONE_FACE_SIGHT));
         assert!(super::guard(super::CONE_WALL_VISIBILITY));
+        assert!(super::guard(super::CONE_CORNER_BOUNCE));
         assert!(super::guard(super::CONE_WORLD_FADE));
         assert!(super::guard(super::CONE_SPECULAR));
         assert!(super::guard(super::CONE_CLIP_STABLE));
