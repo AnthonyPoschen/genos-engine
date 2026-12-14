@@ -67,8 +67,13 @@ def layer_manifest() -> str | None:
                 return os.path.join(d, name)
     return None
 
-def run(cmd: list[str]) -> str:
+def run(cmd: list[str], *, scene_preset: bool = False) -> str:
     env = dict(os.environ, VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation")
+    if scene_preset:
+        # The integrity job forces Fallback for the other processes. That
+        # disables cones, so the resize test would never reach its first draw
+        # with a resident field. Let this test set its own preset and scale.
+        env.pop("GENOS_LIGHTING_PRESET", None)
     print("+", " ".join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     print(f"  exit {proc.returncode}", flush=True)
@@ -158,7 +163,8 @@ def main() -> int:
                 "--exact",
                 "--nocapture",
                 "--test-threads=1",
-            ]
+            ],
+            scene_preset=True,
         )
         if "Validation Error" not in resize_log and "347x195 scale 4, peak bounce" not in resize_log:
             print(resize_log[-2000:])
