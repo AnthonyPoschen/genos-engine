@@ -130,6 +130,21 @@ The clip generators key one `spine` and one `neck` (`tools/character/soldier_a1/
 
 `editor_anim_params {document, ground: {kind: step, height: 0.15}}` (or `slope` with `degrees`, `stairs` with `height` and `run`) puts the viewer's animator on a test ground; the reply's `feet` gives the pelvis drop and each ankle's miss. A miss over 1 cm means a leg cannot reach: the stance is too wide or the step too high.
 
+## Precision and independent fingers
+
+Stage a reach in order. Let the gaze settle on the target as the arm
+lifts, turn the forearm about its own axis, open the web and then oppose
+the thumb. Stagger the remaining fingers through contact and release.
+Anchor the measurement in the hand so wrist travel cannot pass a finger
+test. Compare an open pose to the hold, then check the release.
+
+For a second test, keep the palm visible while unfolding the fingers
+one by one. Verify the first four plateaus by fingertip height relative
+to the proximal segment. For five, measure the thumb spreading away from
+the index. Review [both surfaces](../mesh-critique/GATES.md#poses-and-animation)
+with each clothing option. A wider glove changes contact even with
+identical joint rotations.
+
 ## Review every clip
 
 For a motion review, capture a clean loop and the same loop with bones. In the engine repository, use [the editor video harness](../../docs/systems/animation.md#record-and-inspect-a-viewer-clip). First play the raw clip. Then record the animator, read its layer weights and compare the same phases. A hidden slot can still leave its pose override active. Inspect a gloved close-up at both arm reversals and where the hand passes the hip. Use a second angle before diagnosing penetration from a silhouette.

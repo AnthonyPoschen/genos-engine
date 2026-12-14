@@ -76,7 +76,7 @@ centred at `u = 0`. It reports IoU over a window (default the whole figure;
 pass a smaller `window` to zoom on the head, hands or boots), and per
 horizontal band the pixels the mesh is missing (grow there) and has in excess
 (shrink there). That is the hill-climb metric: make an edit, rescore, undo when
-the IoU falls. Each reference records its `source` (`user`, a URL, or `generated: <brief>`) and `licence` in the document. `reference_check` lists views cut from one sheet whose figures differ in pixel height by more than `tolerance` (a fraction), and a neck landmark (the narrowest row near the top) that disagrees across views; it also reports each view's landmarks, so a front and side sheet are known to show the same subject before scoring against both. Silhouettes don't see features inside the outline (eyes, mouth
+the IoU falls. Each reference records its `source` (`user`, a URL, or `generated: <brief>`) and `licence` in the document. `reference_check` lists views cut from one sheet whose figures differ in pixel height by more than `tolerance` (a fraction), and a neck landmark (the narrowest row near the top) that disagrees across views; it also reports each view's landmarks, but cannot prove identity or that either view exists. For +Z forward use `mirror: true` on a right-facing side crop. Silhouettes don't see features inside the outline (eyes, mouth
 in a front view); those need a side profile or a depth reference.
 
 ## Multires and strokes
@@ -157,6 +157,59 @@ The soldier's slowest strokes now are dense regions (about 400,000 vertex-dabs, 
 A stroke costs about 1 µs per vertex per dab. Its time follows the brush's footprint: the same 200 strokes take the same time at 3.3 million faces (mean 0.069 s, max 0.48 s, peak 4.96 GiB) as at 5 million. A dab over more than 16,384 vertices or faces works out its face normals and its vertex steps on up to 8 threads; each result is the same as on one thread. A dab in the densest regions (the face, the hands) at radius 0.03 moves about 25,000 vertices, so those strokes are the slowest.
 
 Every other edit still keeps a whole copy of the document for its undo step (about 3.4 GiB at 5 million faces): a stroke with `refine`, a live-mirrored stroke that crosses the plane, the other selection commands (`select_skin`, `select_outline`, `select_outline_loop`, `select_loop_profile`, `select_smooth_curve`, `region_set`), every edit of the selected vertices (`select_move`, `select_smooth` and the rest), every topology edit, `group` edits (`set`, `lock`, `mirror`, `live_mirror`, `apply`), `multires_add` and `multires_level`. Turn the live mirror on before `multires_add`: on a sculpt level of 5 million faces `group op live_mirror` is a whole-copy edit, and the copy stays in the undo history. `lock` and `only` mask every vertex for the stroke.
+
+## Check a saved character
+
+Build `cargo build --release -p genos-meshkernel --example mesh_do`.
+Run the form check at the repository root.
+
+```sh
+python3 tools/character/check_form.py assets/source/soldier/body_cage.gmesh \
+  --surface body --separate eyeball_l --separate eyeball_r --references
+python3 tools/character/test_check_form.py
+```
+
+The first command exposes 60 folds and 842 slivers on the December 2026
+body. Generic `evaluate` passed on the same input. The second command
+tests separate shells, an excessive gap, empty contact and absent views
+using temporary native meshes.
+
+- Give a native document path. `--mesh-do PATH` overrides `target/release/examples/mesh_do`.
+- Repeat `--surface NAME` for each continuous surface. Each invocation
+  of `evaluate` checks the whole model and the named subtree. A named
+  face without UVs fails even during a clay study.
+- With one surface, repeat `--separate NAME` for intentionally separate
+  children. Keep clothing outside the skin subtree.
+- Add `--references` to require consistent front and side views with
+  source and licence fields. Inspect the masks separately.
+- Repeat `--contact PART,...:UNDER,...` for each mount at rest. Supply
+  `--max-gap-mm N`. The check rejects unsampled mounts, penetration
+  and any sampled gap above N. It does not measure every triangle
+  intersection or moving attachments.
+
+The command prints the document hash prefix and verdict. Exit 0 means
+the requested checks passed. Exit 1 means a failed check, 2 an argument
+error and 3 a tool or input error. The command writes no files.
+
+## Rebuild Dunlin
+
+Run `python3 assets/source/dunlin/build.py` from the root. This offline
+example writes a native character with 13 slots, sibling maps, a skeleton
+and four clips. The editor previews the outfits through Slots and plays
+the embedded motion through Clips. The GLB contains the default outfit,
+skin and animations. The builder checks the UVs across all alternatives, reads
+the GLB back to check dimensions, triangle count and repeated texel
+interiors, then opens the saved native document with Genos.
+
+- `--out DIR` replaces files in the given folder, default
+  `genos-debug/dunlin`. The installed path `assets/characters/dunlin`
+  preserves the key from the existing manifest.
+- `--mesh-do PATH` selects the native tool, default `target/release/examples/mesh_do`.
+- `--size 2048` or `--size 4096` sets the square texture size. The default is 4096.
+- `--clay` writes only `dunlin_clay.gmesh` without UVs in a scratch folder.
+
+See [the build inputs](../../assets/source/dunlin/CREDITS.md) and
+[the measured limits](../plans/dunlin-review.md).
 
 ## Shaded renders
 

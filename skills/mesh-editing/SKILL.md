@@ -1,6 +1,6 @@
 ---
 name: mesh-editing
-description: Load before any genos-engine mesh session (mesh.doc_open, mesh.doc_command, mesh.doc_undo). Covers the select, inspect, act and evaluate loop, selection pitfalls, batching and undo, and the rule that you edit live with tool calls, never with scripts that build the model.
+description: Load before any genos-engine mesh session (mesh.doc_open, mesh.doc_command, mesh.doc_undo). Covers the select, inspect, act and evaluate loop, selection pitfalls, batching and undo, and when to use live edits or a reproducible source build.
 ---
 
 # Editing meshes through the genos MCP tools
@@ -14,7 +14,7 @@ When to use each command, when not to, and how overlapping tools differ, is in [
 - Load all the mesh skills before the first call: this one, `mesh-hill-climb`, `mesh-critique` and `mesh-references`. For a weapon or another machined prop, load `hard-surface-weapons` too. Skipping one costs calls: in head rerun 2, `mesh-critique` wasn't loaded and a `render_view` call guessed a field that doesn't exist.
 - Run the server headless: `genos-mesh --headless --mcp-port PORT --out DIR`. Call `initialize` and send its `Mcp-Session-Id` header on every later call. A restart gives a new session id and loses open documents, because documents live in memory.
 - `mesh.doc_open` with `native.primitive` (cuboid, cylinder, uv_sphere, grid) or `native.import`. Start with the resolution you will need. A 24 by 16 sphere has three or four vertices across a nose. Sculpting needs 64 by 48 or a subdivided level.
-- Ask `mesh_commands` for a command's fields rather than guessing. The `mesh.doc_command` tool description lists every command.
+- Check the document kind first. `mesh_commands` describes the workbench. For native edits, read the `mesh.doc_command` description and [TOOLS.md](TOOLS.md). For example, select a native part with `{"command":"select","by":"part","name":"coat"}`.
 
 ## The loop: define groups, edit within them, check
 
@@ -337,7 +337,7 @@ vertex. Design note: `docs/systems/mesh-sculpt-retopo.md`.
    `select_smooth` taubin; clay leaves facet edges where its plane meets a
    curved surface, and strips leave a step along their sides.
 6. Save each stage (`save`) as its own file (`sculpt/s0.json`, `s1`, ...).
-7. Retopology is a separate step (`retopo`, being built).
+7. Use `retopo` for a new cage or `retopo_strip` for a strip. Inspect the resulting flow at joints.
 
 ### Sculpting at millions of faces
 
@@ -460,15 +460,11 @@ chin.
    - Rim strokes now stay on their own side of the part and skip grazing
      dabs. Still keep them inside the edge.
 
-### Building live: one call per edit
+### Building live
 
-Assets are built through live MCP calls only. Place and adjust every
-primitive, and make every stroke, as its own `mesh.doc_command` call. Look
-at a render and decide before the next call. Don't generate a batch of
-primitives or strokes from a script or a text list (the old `prim.py` and
-`l1.txt` route is retired). Shell may wrap one call. Measurement scripts
-are fine: `fc.py` / `FC` (feature_compare boxes), `lmw.py` (landmarks in
-world mm), `OD` (outline p95/max), `LK` (one render).
+Use one undo step for one decision. Inspect the result before the next change.
+For a trial, save the document and the reference framing together.
+See [Repeatable shapes](#repeatable-shapes) for the offline path.
 
 - The image reader caches by path: render to a new file name each look.
 - A command can outrun its wait: pass `timeout_s` on `mesh.doc_command`.
@@ -525,7 +521,8 @@ world mm), `OD` (outline p95/max), `LK` (one render).
 
 For a humanoid character, load the `humanoid` skill first: its [MESH.md](../humanoid/MESH.md) has the bare-body workflow and gate to pass before any clothing slot, bone or clip, [RIG.md](../humanoid/RIG.md) the standard skeleton, weights, the root and the weapon bone, and [ANIMATION.md](../humanoid/ANIMATION.md) the clip rules. The notes below are for any character's clothing and kit.
 
-- **A garment is an offset shell.** Select the body faces it covers, `select_duplicate`, `select_separate` (name, `parent: body`), then `select_shrink_fatten` out by the cloth thickness (trousers 11 mm, blouse 18 mm, boots 16 mm, gloves 5 mm). Give hard kit (a vest, a helmet) real thickness with `select_extrude`.
+- **A garment is an offset shell.** Select the body faces it covers, `select_duplicate`, `select_separate` (give the garment its own root name), then `select_shrink_fatten` out by the cloth thickness (trousers 11 mm, blouse 18 mm, boots 16 mm, gloves 5 mm). Give hard kit (a vest, a helmet) real thickness with `select_extrude`.
+- **Keep clothing outside the skin subtree.** Both `evaluate` and `render_view` include children. A separate coat under `body` added a second skin island to the bare check. Use a slot to control visibility.
 - **Shrinkwrap the shell, then smooth it, then push it back out.** `select_subdivide` the separated faces, `select_shrinkwrap {target: body, offset}` (it lands on the body at the offset, unlike a normal offset in a concavity), `select_smooth {mode: taubin, scale: 0.06}` so the cloth bridges the muscle forms, then measure each gap with `tools/character/layer_gaps.py` and push the cloth out where it is short (`--fix`, falloff 0.05 to 0.09 m: a 2 cm falloff left a bump over the clavicle ridge that read as a nipple). `layer_check` does not measure a gap; `layer_gaps.py` does, with the same ray rule.
 - **Small and hard parts are not offset shells.** A shell of the cage faces has a stair-step rim on a part a few faces wide (a sleeve pocket, a shoulder pad, a helmet rim, eyewear). Lay a grid of rays on the surface instead (`tools/character/soldier_s2/patches.py`), or generate the part (a quad-sphere dome fitted over the hair for a helmet, a wrapped lens, rounded boxes with lid slabs for pouches) and `import_document` it. On a shell you keep, straighten the rim with `select_smooth_curve {boundary: true}` before `select_solidify`.
 - **No poke-through is not contact. Measure the contact.** On the soldier, 0 of 190 pairs failed while every pouch stood 5 to 8 mm off the carrier (median), and the user saw it at once. `tools/character/soldier_s2/contact.py` judges each mounted item: the share of its mounting face within 2 mm of the mount, the largest gap, and the smallest (under 0.5 mm the item cuts its mount). It must fail on the old floating kit before you trust it.
@@ -569,11 +566,22 @@ For a humanoid character, load the `humanoid` skill first: its [MESH.md](../huma
 - Pass `expect_revision` when the next edit depends on what you just read.
 - `save` the document to a file after each kept round. A server restart loses open documents; `mesh.doc_open` with `native: {}`, then `load`, brings it back with its references and multires levels.
 
-## No scripts that build the model
+## Repeatable shapes
 
-Every edit is a live tool call that you chose after looking at the previous result. Don't write a program that emits the mesh or a long precomputed command list for a figure. Small shell helpers are allowed: a curl wrapper, a server restart, a scorer that prints one line. Replaying a recorded session is allowed too. Whatever a session learned goes into the skills and the tools, not into a script.
+Use live selections and sculpt strokes while you search for the shape.
+For repeated geometry, a source build can express the relationship directly.
+For example, sample the placed vest at each webbing vertex. Give its inner
+face a measured clearance. Rebuild after a change to the vest.
 
-The one exception is an engine test fixture, which is not art: `crates/meshkernel/examples/test_fixtures.rs` builds the test mannequin, rifle and pistol in `assets/test/meshes/` with kernel commands, so a test input can be built again the same way. Do not build game art that way.
+- Keep the source, inputs, units, part names and rebuild command together.
+- Start with one part in scratch space. Compare it in clay and wireframe.
+- Reopen the saved native document. Measure the actual mounted parts,
+  including the worst gap and how many vertices the check used.
+- Compare the lit result at the same pose, camera and texture resolution.
+  Reject a change that hides a visible fault with paint.
+- Keep one editable source. Transfer a successful live correction to the
+  builder before rebuilding. Test the rebuild in a different folder first.
+  A generated document cannot preserve subsequent edits by itself.
 
 ## End the session
 

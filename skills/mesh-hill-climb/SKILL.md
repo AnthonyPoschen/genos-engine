@@ -7,7 +7,9 @@ description: Use when improving a mesh in rounds against reference silhouettes. 
 
 ## Try, score, keep or revert
 
-Before each intent, `checkpoint` (name, note: the tool, parameters and intent; score: the measurement you will compare). Make the edit, score it the same way, and `checkpoint` again with the new score. If it is worse, `checkpoint_revert` to the parent and try something else: the next checkpoint branches from there. `checkpoint_list` shows every try with its parent, note, score and delta. That list is the round's retro log: copy it into the retro, and look for choices that keep losing score.
+Save a `checkpoint` before the edit and another after scoring it. Give each a unique `name`, a `note` with the tool, parameters and intent, and the same kind of `score`. Reusing a name replaces that checkpoint. If you reject the edit, use `checkpoint_revert` with the parent's name. The next checkpoint branches from there. Save `checkpoint_list` in the retro for the parent, note, score and delta of each trial.
+
+`checkpoint_revert` restores the mesh but keeps the current references and regions. Mark details `reads` only after you keep the edit. After a revert, check the region with `{"command":"region_list","name":"head"}`. A brow marked `reads` during a rejected trial still says `reads`. Reset that mark with `{"command":"region_tick","name":"head","detail":"brow","status":"todo","note":""}` and inspect the restored brow with `focus`. If the crop or reference changed, restore the original framing and rescore both versions.
 
 ## Which evaluator, when
 

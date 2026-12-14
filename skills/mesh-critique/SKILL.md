@@ -10,7 +10,8 @@ Metrics miss whether a face reads as a face. Look at the picture as a modeller w
 ## Render
 
 - `render_view` gives a shaded grey-clay image at 768 px or more. Render the full figure at yaw 0, 90, 180 and 35 (three-quarter), then zoom with `center` and `extent` on the face, shoulders/armpits, hips/groin, hands/wrists, and feet/ankles. For a head 0.2 units tall, an extent of 0.08 fills the image with the face.
-- **Always strip clothing slots for a character critique.** Use `render_view` with `part: "body"` (or `hide_slots: [...]`) so armor, gloves, sleeves, and boots cannot hide broken bare-body anatomy. Render both clay (`wire: false`) and wireframe (`wire: true`) on shoulder, hip, wrist, and neck joins so disconnected intersecting tubes cannot masquerade as smooth joints.
+- **For removable clothing, inspect the uncovered body too.** Use `render_view` with `part: "body"` (or `hide_slots: [...]`) so armor, gloves, sleeves, and boots cannot hide broken bare-body anatomy. Render both clay (`wire: false`) and wireframe (`wire: true`) on shoulder, hip, wrist, and neck joins so disconnected intersecting tubes cannot masquerade as smooth joints.
+- **For a fixed outfit**, isolate each continuous surface with `part`. Inspect clothed joins in the complete figure too. A clean glove says nothing about the gap to the cuff.
 - Zoom example, the face of a head whose front surface is near z 0.11:
 
   ```json

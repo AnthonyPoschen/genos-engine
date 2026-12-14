@@ -16,7 +16,7 @@ For a direct HTTP client, send JSON-RPC `initialize` first and reuse the returne
 - Command-line tools work with no editor running:
   - `genos-assets` - the asset index: `catalogue`, `search`, `related`, `fits`, `new`, `refs`, `check`, `actions`, `key`, `sync`, `forget`.
   - `genos-mesh-build` - bakes a high-poly master onto a game mesh with PBR maps.
-- Output files (renders, bakes, dumps) go under `./genos-debug/<kind>/` in the current directory unless you pass `--out`.
+- Give a trial bake an explicit `--out`. In this repository the positional `genos-mesh-build NAME` form targets `assets/built/NAME`. The `--source` form defaults to the debug directory.
 
 ## A project's assets
 
@@ -26,6 +26,7 @@ Assets are organised by thing, not by file type. A **family** folder holds what 
 - Before you make, place or move an asset, read `LAYOUT.md` in this folder: where each kind goes, `genos-assets new`, the manifest, mount standards and `fits`, and how to make something shared.
 - An asset reference is a path with a key fallback. After you add, move or rename an asset, run `genos-assets sync`, then `genos-assets check`. It must report 0 findings.
 - `genos-assets related <name>` (MCP `editor.assets_related`) lists an asset's files, what it uses, what uses it, and what it fits. Read it before you change or delete a shared asset (a skeleton, a clip set, a recipe, an attachment).
+- After `sync`, check both the manifest and its main file. Binary mesh and map keys come from the registry. A mesh-only check can miss a stale key in the manifest. If the project check lists scratch copies under `genos-debug/`, compare against the baseline before changing any keys.
 - Use only licence-safe references and sources, and record each in the asset's `CREDITS.md`.
 
 ## Load the skill for the task

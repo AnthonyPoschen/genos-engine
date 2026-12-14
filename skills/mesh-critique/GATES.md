@@ -44,6 +44,51 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **A shelf beside the neck.** With armour off, trace the top edge of
+  each outfit from outside the ear to the outer shoulder. Look for a
+  notch where the sleeve rises again. Dunlin's old blouse dropped only
+  4–7 mm in the rear view. The corrected drop was 39–41 mm. Choose
+  landmarks from the subject's reference before setting bounds.
+
+- **A crease from lip to nape.** Follow the chin turn across parallel
+  sections from the centre to the jaw corner. A horizontal crease can
+  continue behind the ear even on a single closed head. Check that the
+  edge rises towards the ear and fades before the nape. After smoothing,
+  check the jaw corner again. For a bright line under one eye, compare
+  the depth change at the inner lid with the highlight under fixed light.
+  Inspect the ear rim from behind for a separate tube end.
+
+  Run `python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'`
+  in the engine checkout with `mesh_do` built. The [Dunlin checks](../../docs/plans/dunlin-review.md#shape-and-fit)
+  caught both the flat shoulder line and the chin crease. They measure
+  this character in its standing pose. Repeat the lit review after baking.
+
+- **Step at the nape.** Orbit below the helmet rim and repeat with the
+  helmet off. Follow the outline from crown to collar in clay. On Dunlin
+  two closed solids passed topology but left a ledge. Continuous rings
+  removed it. [Check the projection](../pbr-materials/SKILL.md#4-read-the-maps)
+  separately, especially behind the ears.
+
+- **Ear colour breaks at the temple.** Dunlin passed the single-shell
+  check and looked convincing from the front. Close profiles showed
+  bright patches on both lobes. Compare each lobe with nearby bare skin
+  in [unlit colour](../pbr-materials/SKILL.md#4-read-the-maps), then check
+  the folds from the side and behind in the lit view. In the engine
+  checkout, `python3 assets/source/dunlin/test_neck.py -k ear_colour`
+  checks colour continuity, surface variation and bowl contrast.
+  It cannot detect a seam caused by geometry or baked occlusion.
+
+- **Raised skin in front of the ear.** Inspect the assembled head with
+  both ears. Three closed pieces passed individually while the ear rims
+  intersected the skull. Even after joining them, the cheek rose 5.65 mm
+  before reaching the flap. Check the shared edges, the profile across
+  the whole strip and the depth of the fold behind the tragus. Run
+  `python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'`
+  for [the Dunlin measurements](../../docs/plans/dunlin-review.md#ear-attachment).
+
+- **Generic success with broken skin.** Read `evaluate` with `body` set to the actual part. Generic evaluation passed on a body with 60 folds. A successful tool call can return `ok: false`. For fixed outfits check one continuous surface at a time. Inspect each finger root in clay and wireframe. An island count of one still allowed folded webs.
+- **Right-facing profile.** For +Z forward, a side reference faces left on screen. Check [the overlay](../mesh-references/SKILL.md#load-and-check) before editing a profile. A reversed reference made a correct nose look misplaced.
+
 - **Startled neutral face.** Inspect the face without headwear from the front and three-quarter view. On the soldier the visible iris circles, high rectangular brows and parted lips read as surprise even when the jaw profile passed. Compare how much of the upper iris the upper lid covers against a neutral reference at the same gaze angle. Check the hairline and brow edges under moving light.
 
 - **Face band:** a straight streak from the outer eye corner to the ear. It follows the head template's row layout, and smoothing makes it sharper. Fix the template's control rows (the temple column), not the surface.
@@ -61,6 +106,25 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Clothing and kit
 
+- **Remembered option with a missing mount.** Inspect both host and
+  attachment together, host off, incompatible host, then host restored.
+  Check the visible surfaces and restored frame. A hidden accessory may
+  still read as selected. See [slot ownership](../humanoid/SLOTS.md#turn-a-fixed-outfit-into-options).
+- **Contact and layer checks disagree.** A pouch back had zero sampled
+  penetrations against the vest but the wider layer probe found webbing
+  under it. Report the exact mounts tested and any unresolved pairs.
+  Inspect at grazing angles before interpreting a ray depth as visible
+  protrusion. Closed volumes inside clothing can also trigger this test.
+
+- **Overhanging tread.** Look straight at both outsoles and along each
+  heel. Project every lug corner, including the bevel, into the actual
+  lower rim. A convex hull only works on a convex sole. Check that each
+  block intersects the sole and reaches the ground. Dunlin had 8 of 20
+  blocks past each rim, up to 17.16 mm, with clean topology.
+
+- **Empty contact sample.** Require `judged > 0` on each pair. A glove checked against a distant face reported zero gap and zero penetrations. Test against the actual mount. See [slot checks](../humanoid/SLOTS.md) for rest and motion coverage.
+- **Unexercised checks.** A static export can show green skin and pose rows with zero bones and zero poses. Record both as untested. Check that any motion claim names the actual clip and sampled times.
+
 - **Floating shoulder pads.** Inspect the arm-down phase of a walk as well as the bind pose. If the gap opens as the arm swings, compare the pad weights with the underlying sleeve. Test `transfer_weights` from the sleeve to the pad on a copy, then repeat the same frames and per-top contacts.
 - **Shadows left by removable gear.** At the same camera and mip level, compare a loaded panel with every optional pocket hidden. Look for a dark footprint on the panel or belt. A geometry contact check misses baked shadows. The material pass for a mounting surface must exclude the removable object even if they share an atlas. Probe both sides of the cloth. In the soldier kit bake the eight mount regions averaged 0–0.042 ambient occlusion before the fix and 0.497–0.993 afterward.
 - **A wider neck can cross all three collars.** Repeat the layer and exposed-face checks with each top and with the helmet on. Inspect the failing vertex list. A contact under the chin can survive a clean neck section and a passing jaw score.
@@ -76,18 +140,52 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Weapons and materials
 
+- **Overlapping UVs.** Coverage and stretch passed on Dunlin while a
+  4096 bake reused 196,238 texel interiors. Follow [Read the maps](../pbr-materials/SKILL.md#4-read-the-maps)
+  on the exported mesh. The count fell to zero after splitting the charts.
+
 - **Budget:** spend most of the face budget on the silhouette (bevels, round tubes, the stock profile). A mesh at a quarter of its budget that reads boxy is a fault.
 - **Wear:** wear sits on high and handled edges only. Chalky outlines on every edge are a fault. Anodised aluminium wears to grey-silver, not white.
 - **Markings:** stamped text is a recessed engraving with dirt. It must not wear bright. Proud letters on a face that coincides with the game mesh do not bake at all (the bake takes the nearest surface).
 - **A solid wall behind an opening:** an ejection port, a vent or a window that shows a flat dark face 4 mm in reads as paint, not as an opening. With the bolt locked back the M4's port showed a black wall, so an empty rifle did not look empty. Cast rays through the opening in each state of the mechanism and require the depth and the part the eye must see (`port_view`).
 - **Controls:** a trigger whose finger face is convex is backwards. Put each control (magazine release, bolt catch, selector) where the photograph shows it.
 - **Options float:** every slot option sits on its mount: magazines at one seat depth with the catch notch at the catch, clamps on the rail, a suppressor on the barrel. Gate each option on its socket, not only the default.
-- **Texture sampling:** square texel blocks in a close-up mean the renderer is not filtering. Fix it in the engine, because a game shows the same blocks.
+- **Texture sampling.** When a close-up shows square blocks, check the
+  source, the resolution used to pack the atlas, the displayed mip and
+  the sampler. Filtering alone cannot recover missing texels.
+- **Facets on smooth skin.** A settled colour mip can contain reduced
+  occlusion. Compare [the material channels](../pbr-materials/SKILL.md#4-read-the-maps)
+  before subdividing. In the engine checkout run
+  `cargo test -p genos-scene-program --features mesh packed_occlusion_keeps`
+  to check both the lit and isolated occlusion atlases.
 - **Metallic:** metallic is 0 or 1, with at most a one-texel edge. Half-metal patches read chalky.
 - **Black under the kit:** an AO bake against the whole outfit makes the cloth under the carrier, the belt and the pouches black (no light, and full cavity dirt). It shows as soon as that slot is off. Bake the hidden regions (`*_under_*` parts) against the garment and the body only, and render each top with the armour slot off.
 - **Square blocks on a character that the map does not have:** the soldier's camo drew as flat blocks the size of a face while the atlas was sharp. The streamer kept a coarse mip because it read the mip demand from one triangle (fixed: it reads the finest of many). Compare a crop of the atlas with the render before you judge the map.
 
 ### Poses and animation
+
+- **Fingers look plugged into a flat palm.** Dunlin passed connectivity
+  and fold checks with three short, sharp notches. Look across the
+  knuckles in an open hand from both sides. Measure how far each web
+  extends past the neighbouring joints and how far the skin dips
+  between the knuckle peaks. Compare at the original camera angle
+  after baking. In the engine checkout, run
+  `python3 -m unittest discover -s assets/source/dunlin -p test_motion.py`.
+  The [finger root comparison](../../docs/plans/dunlin-review.md#finger-roots)
+  shows the landmarks and the limits of this check.
+- **A thumb that looks like another finger.** Compare the open palm,
+  back, profile and pinch at the same scale, bare and gloved. A full
+  stride can look convincing with four tubular fingers and a thin thumb.
+  Check the sloping knuckle line, web valleys, mound at the thumb base,
+  pad width and nail orientation. Inspect both sides of each web for
+  reversed triangles at full extension and halfway through the curl.
+- **False contact in profile.** Sample the saved deformed mesh. Test
+  both distal pads against the opposite triangles and inspect a second
+  angle. A thumb can touch the middle of the index while the pads miss.
+  Dunlin's first pass missed by 5.75 mm bare and 4.02 mm gloved.
+  [The measured comparison](../../docs/plans/dunlin-review.md#hand-and-motion-review)
+  includes the command and limits. Require a separate open frame and
+  a release. A small gap at one key says nothing about the approach.
 
 - **Hip swing and crouch balance.** The earlier [walk](../../docs/systems/animation.md#pelvis-motion-in-a-free-walk) passed the head check while the hips tilted late and travelled too far. Check the front view and measure lateral travel and roll separately. The [crouch](../../docs/systems/animation.md#free-crouch-walk) passed foot placement with 288 mm of wrist swing. Inspect arm height, swing, and clearance over the opposite knee during direction changes.
 

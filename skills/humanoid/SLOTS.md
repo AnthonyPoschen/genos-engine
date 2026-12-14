@@ -4,6 +4,46 @@ Read this when a clothing or kit option must change the body under it. Boots hid
 
 Use a slot hide or a slot shape. Do not delete faces from the body, and do not move body vertices in the rest pose to make one option fit. The bare body must still pass its gate, and other options must still fit.
 
+## Turn a fixed outfit into options
+
+Inspect what a slot will reveal before moving parts. Dunlin's first coat
+ended at mid-chest. Hiding the vest exposed missing shoulders. Finish
+the underlying layers, then give every garment one root with children
+for its hardware. A snap shared by two pouches must split with them.
+Keep wrist and forearm vertices on the same ring inside the cuffs.
+Both regions need that ring because a hide selects whole faces.
+
+Check every top from the front and back with armour and headgear off.
+Use the same neck, clavicle and upper arm landmarks across the tops.
+Fit armholes and pads to the finished clothing. Check the empty top
+option too. If pads hover above a thinner layer, drive the correction
+from the top slot's `none.shapes`. Move the equipment alone. Inspect
+the sleeve join again after restoring the vest. A high sleeve cap can
+hide a notch when the pad covers it. See the
+[shoulder check](../mesh-critique/GATES.md#body-and-head).
+
+Give each root one owning slot, including the wearer. The GPU viewer
+can show unassigned parts that a CPU `render_view` with `worn:true`
+omits. Set a named default on optional slots that start equipped.
+For an accessory on a removable mount, put the accessory root in the
+mount's `none.hides` and in the hides of every incompatible alternative.
+Here the raised goggles require the helmet and the shades fit any head.
+
+```json
+{"command":"set_slot","name":"helmet","order":6,"optional":true,
+ "default":"covered","options":[{"name":"covered","parts":["covered_helmet"]},
+ {"name":"cap","parts":["patrol_cap"],"hides":["dust_goggles"]}],
+ "none":{"hides":["dust_goggles"]}}
+```
+
+The accessory stays selected. Its own effects still apply. Include any
+downstream hides explicitly. Inspect `shown_faces` and the picture while
+switching the host off, back on and to an alternative. A checked box
+only records the choice. Viewer changes preview the outfit. To change
+the file use `set_active` with `slot` and `option` (or `"none"` on an
+optional slot) and save. Test full names in the actual Slots drawer.
+Long common prefixes can hide which side a control affects.
+
 ## Hide a region
 
 A region is a part of the wearer's own document. Its faces are the faces whose corners are all in the part or its children.
@@ -49,9 +89,17 @@ Read this when a top slot has several options (none, T-shirt, shirt, blouse) and
 3. Fit the gear to the thickest default top, and make that fit the gear's rest (add the shape to the rest positions and drop it). Then fit once per other top: `fit_to_layer` with `parts: ["vest", <pouches>]`, `under: [every top part, "belt", "trousers", "body"]` and `option: {slot: "top", option: "tshirt"}`. An under part the configuration does not wear is left out, so one `under` list serves every top. Use `option: "none"` for the bare body: the shape is `vest_fit_bare`, driven by the top slot's `none`. Fit the belt before the carrier, because the carrier's lower edge rests on the belt. Read the reply: `max_gap` at most `gap` + 1 mm and `min_height` at least `gap`.
 4. Rigid parts: give `rigid` in order. A plate panel (the plate and the carrier cloth within 2 cm of it, one part) goes first; then the pouches, which follow the panel. With soft carrier cloth and rigid plates, the cloth bends round the chest and goes through the pouches, and separate front pouches slide into one another (6 mm): make the three mag pouches one rigid part. After each fit, step a pouch out of its host along the host's normal by the layer check's depth + 0.5 mm (soldier `fit.py` `seat`).
 5. Hide the cloth under each kit item per top, one garment and one slot each: `<top>_under_armour`, `_back`, `_belt`, `_pouch_dump`, computed in that top's fit; and the torso skin under the carrier for top `none` (`body_under_armour`, on the carrier option).
-6. Check each fit: `contact_check` with `parts: ["vest"]`, `except: [the plate panels and the pouches]` and `wear: {top: ...}`. `inside` must be 0. A face that only the gear's own options hide (the trousers under the belt) still counts as under it.
+6. Check each fit at rest with `contact_check`. Give both `parts` and `under`. Use `slots` to check the names in your document. For example, on the soldier's `dressed_cage.gmesh` the carrier sits over the T-shirt.
+
+   ```json
+   {"command":"contact_check","parts":["armour"],"under":["tshirt","combat_shirt","blouse","belt","trousers","body"],"except":["plate_front","plate_back","carrier_front","carrier_back"],"wear":{"top":"tshirt","armour":"msv"}}
+   ```
+
+   Require `judged > 0` and `inside == 0` in each row of `parts`. With no samples in reach, even a floating part reports zero inside and zero gap. Compare `p95_gap` and `max_gap` in metres with the intended clearance. Check excluded parts separately against their mounts. Faces that only the gear itself hides still count underneath it.
 7. Put pouch and pocket sockets on the gear's surface, not on a bone: `set_socket` with `surface: {near: [x, y, z], part: "vest", offset: [0, 0, 0.004]}`, or the same in an option's `sockets` (`set_option_effects`). The socket follows each fit shape and the skinned vest. Read `sockets` with `wear` to see where it lands. Give the shoulder pocket a socket on each top and on the carrier; the outermost worn layer wins.
-8. Run the gate on every combination before you commit: `genos-character-gate --doc D --slot top=none,tshirt,shirt,blouse --slot vest=vest,none --follow vest:<pouch slots> --contact vest:tshirt,shirt,blouse,belt,trousers,body --except <panels, pouches> --gate` (`debug/character/README.md`; soldier: `tools/character/soldier_tops/gate.sh`). `--follow` takes the pouches off with the vest. For the normal and production poses, add them to a copy as static clips (`gate_doc.py`) and use `--poses clips`.
+8. Run `genos-character-gate` on every combination before you commit (see `debug/character/README.md`). List each slot with `--slot`. Use `--follow` for pouches that come off with the vest. Give each gear and layer pair with `--contact`. Add `--gate` for a failing exit status when a combination fails. See `tools/character/soldier_tops/gate.sh` for the soldier's slot names. Check `failures` in each row of `summary.json`.
+
+   The gate checks contact at rest. Its gap limit applies to the 95th percentile (default 6 mm), even with `--poses clips`. Add production poses to a copy as static clips (`gate_doc.py`) for the layer and exposure checks. Inspect contact in motion separately. For example, watch the shoulder pad at the arm-down phase of a walk from a grazing angle.
 
 A fit is one configuration. Fit again after the top or the vest changes; a second fit replaces the shape.
 

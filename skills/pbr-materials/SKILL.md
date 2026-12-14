@@ -5,7 +5,7 @@ description: Use when a mesh needs materials, colours, wear or dirt, or a full P
 
 # PBR materials
 
-A mesh gets its look from **material recipes**, not from painted images. Each part names a material. The mesh build bakes the recipes into maps. Change a parameter and build again. The record is `docs/systems/material-recipes.md`.
+Use **material recipes** for repeatable finishes. Each part names a material. The mesh build bakes the recipes into maps. For a unique face, a portrait projection can add colour detail to the skin recipe. Keep the source and the steps to reproduce the bake. The record is `docs/systems/material-recipes.md`.
 
 ## 1. Assign a material to each part
 
@@ -135,6 +135,46 @@ done
 
 ## 4. Read the maps
 
+When a smooth surface shows triangle edges, hold the pose and camera
+fixed. Compare clay, albedo, occlusion and the lit result. Try a flat
+normal map on a scratch copy. If the facets remain, check each packed
+channel at its effective resolution before changing the mesh. The
+streamer can report a sharp colour atlas even when it contains shadows
+from a reduced preview. On [Dunlin's fingers](../../docs/plans/dunlin-review.md#finger-shading)
+the occlusion view exposed the loss. Supplying the same red channel
+as a full-size standalone occlusion map confirmed it.
+
+For a projected portrait, inspect the scalp, ears and neck through a
+full turn with headgear off. Sample small patches in the unlit colour
+before adding film grain. Dunlin's projection faded to two solid colours
+behind the ears. A first correction stretched pores into bands. Wrap the
+detail separately from the colour gradient and inspect it at the same
+texture resolution with the light grazing the nape.
+
+For an ear with its own projection, compare the lobe with the bare skin below it
+in `albedo` at ear height. Avoid hair and the shadow inside the bowl.
+A direct profile projection can carry bright patches from the original
+lighting into the new scene. Start with the temple's skin colour, pore
+scale and coordinates. Subtract the local skin tone from the projected
+ear, then add back a little of the colour variation. Attenuate bright
+highlights more than the dark folds. Fade the projection into the shared
+skin at the attachment and lobe. Compare both sides in `lit` and check
+the ear opening from an angle. [Dunlin's close-ups](../../assets/source/dunlin/review/ears.jpg)
+show the difference. If the edge appears only in the lit view, inspect
+occlusion, normals and the junction in clay before editing colour.
+
+After moving the tragus, locate the dark opening again in profile.
+On Dunlin the projection put the shadow on the flap, hiding its curved
+edge even with a clean join. Shift the sample locally into the hollow.
+Check both profiles under the same light and look up from below.
+
+For an atlas that needs unique paint per face, test the saved UVs at
+the bake resolution. Count texel centres strictly inside more than one
+triangle. Ignore exact shared edges and separate intentional stacks.
+Inspect projected islands for subpixel crossings and check their padding
+at the target mip. Full coverage and low stretch both passed when the
+two legs of a character shared a side projection.
+
 `genos-mesh-build` writes these beside the mesh:
 
 | File | Read it for |
@@ -159,11 +199,18 @@ Checks after a build:
 
 ## 4b. A character with several atlases
 
-A slotted character can have one map set per part: `set_texture` with `part` gives that part's faces, and its child parts' faces, the image at `path`, and the viewer reads `<stem>_normal.png` and `<stem>_orm.png` beside it. A child part's own texture wins over its parent's. Every face of a textured part needs UVs, or that part's set is left out. The soldier uses five 2048 atlases this way (`tools/character/soldier_tex/run.sh`): skin, uniform, tops, kit and gear. Bake each atlas with `genos-mesh-build`, a low cage of that atlas's faces and a high master of the parts worn together, so the AO shows kit contact.
+For a shared wardrobe atlas, check all options together for accidental
+UV overlap before exporting the default outfit. An export can omit the
+cap and undershirt entirely. Repeat the check on the exported UVs after
+conversion and compare its visible triangle count with the native viewer.
+
+A slotted character can have one map set per part: `set_texture` with `part` gives that part's faces, and its child parts' faces, the image at `path`, and the viewer reads `<stem>_normal.png` and `<stem>_orm.png` beside it. A child part's own texture wins over its parent's. Every face of a textured part needs UVs, or that part's set is left out. The soldier uses five 2048 atlases this way (`tools/character/soldier_tex/run.sh`): skin, uniform, tops, kit and gear.
+
+For removable gear, bake the mount and the accessory in separate passes even when they share an atlas. Leave removable items out of the mount's high master. See the `carrier` and `kit` passes in `tools/character/soldier_tex/config.json`. Hide each accessory at a fixed view and mip level. A dark footprint on the empty mount can indicate baked ambient occlusion.
 
 ## 5. Runtime tint
 
-A game recolours a tintable material without a new bake:
+Check `mesh.docs` for `kind: "asset"` before using the material slot below. Open a bundled mesh asset with `mesh.doc_open` and `asset: {}` for a new asset. On a native document, `set_slot` controls worn options and rejects `maps` and `tints`.
 
 ```json
 {"command": "set_slot", "name": "gear", "maps": {"albedo": "assets/built/<asset>/<asset>_albedo.png", "orm": "assets/built/<asset>/<asset>_orm.png", "tint_mask": "assets/built/<asset>/<asset>_tint_mask.png"}, "tints": [[0.6, 0.65, 0.5], [1, 1, 1]]}
@@ -179,6 +226,10 @@ A game recolours a tintable material without a new bake:
 A weapon's `wear` and `dirt` (0 to 1) change all its materials at once with no new bake. Bake with `genos-mesh-build --finish-layers`: it also writes `<name>_albedo_clean.png`, `<name>_orm_clean.png` and `<name>_finish.png`. The viewer composes the maps from them (`viewer_view {weapon: {wear, dirt}}`). Check a bake with `finish_compose STEM WEAR DIRT --compare` at the values it was baked at. The material pass is about four times slower with the layers. See `docs/systems/material-recipes.md`.
 
 ## Review
+
+For a unique face, use matched front and profile portraits under diffuse light. Use licensed images or original portraits, including generated originals. Record their source and licence in `CREDITS.md` (see [mesh-references](../mesh-references/SKILL.md)). Align the pupils, nose and lip corners with the sculpt. Blend the colour at the temples and jaw. Keep skin variation and stubble. Remove fixed shadows and highlights. Put the iris on the eyeball.
+
+Compare clay, albedo, normals and lit views at the same framing and pose. Turn the head under the light. If a ridge persists in clay, inspect the shape and normals. If a seam appears only in albedo, inspect the projection. A painted iris can hide a flat eye in the lit view. Check the globe and lid edge in clay.
 
 Before judging a lit screenshot, read MCP `render.get_material_stats`. In each `texture_stream` line wait for `shown` to reach `wanted` or a finer level (smaller number). Check colour and normal separately after a slot or view change. A dressed character showed a black, shiny surface while the normal atlas was still at mip 13. A fixed frame count or the first atlas alone can miss this.
 
