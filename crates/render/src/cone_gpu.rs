@@ -1827,7 +1827,7 @@ mod cone_field_tests {
             // The trace skips all six faces for an unseated voxel, aprons included.
             for (i, &seat) in field.coarse_seats.iter().enumerate() {
                 if seat & 0x8000_0000 == 0 {
-                    assert!(field.faces[..6].iter().all(|face| face[i * 4 + 3] & 0x7fff == 0));
+                    assert!(field.faces[..6].iter().all(|face| crate::cone_field::half_to_f32(face[i * 4 + 3]) == 0.0));
                 }
             }
             let words = super::u32_words(&bytes[1][field.fine_bricks.len() * 4..]);
