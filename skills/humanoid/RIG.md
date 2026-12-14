@@ -51,12 +51,20 @@ sides. Keep the existing rest pose when rebinding a layered character.
 Place the pivots before making the clips. A tailored sleeve can put its
 largest fold above the elbow. Remove the outer layers to locate the bend.
 
-Keep the vertex loops as the hand branches. Let the palm own the common
-web and blend each digit along its own rings. Fit both the glove and
-the skin to one set of pivots. A thumb starts low in a wide opening on
-the palm. Carry the fleshy base across that opening, turn the nail away
-from the index and leave a broad pad facing the fingers. Test opposition
-at the base before increasing the bend of the tip.
+Keep each base pivot under its knuckle when sculpting the skin between
+the fingers. The web extends beyond the joint, so averaging its vertices
+can move the pivot. Blend the shared vertices across the palm and both
+neighbouring fingers. Fade to the individual finger along its own rings.
+Test with one finger straight and its neighbour curled, then reverse them.
+For [Dunlin](../../docs/plans/dunlin-review.md#finger-roots) the shared
+edge carries 45% palm and 27.5% from each finger. Check the bend on the
+actual hand before reusing these weights.
+
+Fit both the glove and the skin to one set of pivots. A thumb starts
+low in a wide opening on the palm. Carry the fleshy base across that
+opening, turn the nail away from the index and leave a broad pad facing
+the fingers. Test opposition at the base before increasing the bend of
+the tip.
 
 Use the [posed hand checks](../mesh-critique/GATES.md#poses-and-animation)
 before judging the rig. On Dunlin a narrow blend let the first thumb

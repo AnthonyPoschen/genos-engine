@@ -2,7 +2,7 @@
 
 import numpy as np
 from forms import smooth
-from hands import STATIONS, THUMB
+from hands import FINGERS, STATIONS, THUMB
 from wardrobe import groups
 
 SIDES = {"l": 1, "r": -1}
@@ -70,6 +70,10 @@ def skeleton(loops):
             other = loops["hand_" + side][digit]
             stations = [0, 3, 7, -1] if digit == "thumb" else [0, 5, 11, -1]
             centers = [(rings[k].mean(0) + other[k].mean(0)) / 2 for k in stations]
+            if digit in FINGERS:
+                # The web reaches past the pivot, particularly on the palm.
+                x, y, z = FINGERS[digit][:3]
+                centers[0] = np.array([s * x, y, z])
             chain("hand_" + side, [f"{digit}_{i}_{side}" for i in (1, 2, 3)], centers)
     return bones, joints
 
@@ -77,15 +81,18 @@ def skeleton(loops):
 def digit_weights(loops, weights):
     for part, digits in loops.items():
         side = part[-1]
+        roots = {}
         for digit, rows in digits.items():
-            # One continuous coordinate along the digit. The base ring
-            # belongs to the palm since adjacent fingers share the web.
+            # One continuous coordinate along each digit.
             if digit == "thumb":
-                t, base, middle, tip = THUMB, 0.48, 0.30, 0.61
+                t, base, middle, tip = THUMB, smooth(THUMB / 0.48), 0.30, 0.61
             else:
-                t, base, middle, tip = STATIONS, 0.14, 0.40, 0.70
+                t, middle, tip = STATIONS, 0.40, 0.70
+                # The first three rings gradually leave the palm.
+                base = np.ones_like(t)
+                base[:3] = [0.55, 0.75, 0.92]
             values = np.r_[
-                smooth(t / base)
+                base
                 + smooth((t - middle + 0.095) / 0.19)
                 + smooth((t - tip + 0.085) / 0.17),
                 3,
@@ -98,6 +105,16 @@ def digit_weights(loops, weights):
                     blend.append([chain[a + 1], round(float(t - a), 8)])
                 for i in row:
                     weights[i] = blend
+            if digit in FINGERS:
+                for i in rows[0]:
+                    roots.setdefault(i, []).append(chain[1])
+        # Each shared vertex follows both neighbours as they move apart.
+        for i, neighbours in roots.items():
+            if len(neighbours) > 1:
+                palm, (_, w) = weights[i]
+                weights[i] = [palm] + [
+                    [bone, w / len(neighbours)] for bone in neighbours
+                ]
 
 
 def field(part, xyz):
@@ -233,7 +250,7 @@ def bind(mesh, parts, hands):
             digit: [np.asarray(parts[part]["vertices"])[row] for row in rows]
             for digit, rows in digits.items()
         }
-        for part, digits in hands.items()
+        for part, (digits, _) in hands.items()
     }
     mesh["bones"], joints = skeleton(
         {
@@ -257,6 +274,13 @@ def bind(mesh, parts, hands):
                 [name, round(float(w), 8)] for name, w in zip(values, row) if w > 1e-8
             ]
     digit_weights(loops, weights)
+    for part, (_, edges) in hands.items():
+        ids = np.array(parts[part]["vertices"])
+        for i, (a, b) in zip(ids[-len(edges) :], ids[edges], strict=True):
+            mix = {}
+            for bone, w in weights[a] + weights[b]:
+                mix[bone] = mix.get(bone, 0) + w / 2
+            weights[i] = [[bone, w] for bone, w in mix.items()]
     mesh["weights"] = [[i, weights[i]] for i in range(1, len(points))]
     if any(len(row) > 4 for row in weights.values()):
         raise ValueError("Too many influences")

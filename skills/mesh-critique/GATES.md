@@ -157,6 +157,15 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Poses and animation
 
+- **Fingers look plugged into a flat palm.** Dunlin passed connectivity
+  and fold checks with three short, sharp notches. Look across the
+  knuckles in an open hand from both sides. Measure how far each web
+  extends past the neighbouring joints and how far the skin dips
+  between the knuckle peaks. Compare at the original camera angle
+  after baking. In the engine checkout, run
+  `python3 -m unittest discover -s assets/source/dunlin -p test_motion.py`.
+  The [finger root comparison](../../docs/plans/dunlin-review.md#finger-roots)
+  shows the landmarks and the limits of this check.
 - **A thumb that looks like another finger.** Compare the open palm,
   back, profile and pinch at the same scale, bare and gloved. A full
   stride can look convincing with four tubular fingers and a thin thumb.

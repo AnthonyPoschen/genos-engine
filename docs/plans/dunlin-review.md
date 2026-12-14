@@ -4,7 +4,8 @@ Dunlin is an animated character study of a U.S. Army soldier in Iraq in 2003.
 The [sources](../../assets/source/dunlin/CREDITS.md) include the original
 reference sheets and rebuild steps. The earlier soldier remains intact.
 
-[Hand comparison](../../assets/source/dunlin/review/hands.jpg) ·
+[Finger roots](../../assets/source/dunlin/review/knuckles.jpg) ·
+[First pinch comparison](../../assets/source/dunlin/review/hands.jpg) ·
 [Motion and bones](../../assets/source/dunlin/review/motion.jpg) ·
 [Ear attachment](../../assets/source/dunlin/review/attachment.jpg) ·
 [Ear colour](../../assets/source/dunlin/review/ears.jpg) ·
@@ -58,10 +59,10 @@ and the hair is part of the scalp material.
 
 ## Findings on the installed model
 
-The 13 slots contain 158,560 triangles in total. The native viewer and
-GLB both show 113,525 by default. Removing the helmet leaves 104,701,
-removing the vest alone leaves 102,248, and removing the belt alone
-leaves 111,101. Restoring each returned the viewer to 113,525. The CPU
+The 13 slots contain 163,008 triangles in total. The native viewer and
+GLB both show 115,749 by default. Removing the helmet leaves 106,925,
+removing the vest alone leaves 104,472, and removing the belt alone
+leaves 113,325. Restoring each returned the viewer to 115,749. The CPU
 test exercises visibility logic across all 13,824 selections with Body
 on. I checked representative switches and rotations in the GPU viewer.
 
@@ -74,16 +75,16 @@ remain native to Genos. The GLB includes the default outfit and all
 four clips. Both formats use linear blend skinning. The motion is
 authored here, with no other character, rig or animation as an input.
 
-[Compare the views](../../assets/source/dunlin/review/hands.jpg) at
+[Compare the earlier poses](../../assets/source/dunlin/review/hands.jpg) at
 2 seconds in the right-hand pinch. The first pass looked closed from
 one direction because the thumb approached the middle of the index.
 The table measures the closest sampled surfaces of the two distal
 segments in the saved native mesh. Negative distance means overlap.
 
-| Surface | First pinch | Open after rebuild | Pinch after rebuild |
+| Surface | First pinch | Current open | Current pinch |
 |---|---:|---:|---:|
-| Bare | 5.75 mm | 58.73 mm | 0.27 mm |
-| Leather | 4.02 mm | 57.59 mm | −0.54 mm |
+| Bare | 5.75 mm | 58.78 mm | 0.19 mm |
+| Leather | 4.02 mm | 57.65 mm | −0.62 mm |
 
 The thumb grows out of the palm through a wide opening. The knuckles
 step down to the little finger. Baked creases, stitch channels and
@@ -99,6 +100,34 @@ the exposed arms and sleeves, loop endpoints and boot contact.
 ```sh
 python3 -m unittest discover -s assets/source/dunlin -p test_motion.py
 ```
+
+#### Finger roots
+
+[Compare the same angle in Genos](../../assets/source/dunlin/review/knuckles.jpg)
+at 1.14 seconds in **precision**. Clear **Gloves** to see the bare hand.
+At `5e88fc3f`, each hand was continuous and passed the fold checks.
+The three short notches above a flat palm made the fingers look separate.
+I used [a photograph of both sides of a hand](https://commons.wikimedia.org/wiki/File:Hand_male_both_sides.jpg)
+to judge the curve of the webbing. No pixels from the photograph enter the asset.
+
+The revised skin extends past each knuckle, with a rounded slope into
+the pads. The ridges over the four knuckles taper toward the wrist.
+Splitting just this area removed triangular highlights.
+The shared points follow the palm and both fingers during **count**.
+
+| Bare hand in the bind pose | Previous | Current |
+|---|---:|---:|
+| Web reach past the knuckle line | 4.65–5.45 mm | 10.22–14.07 mm |
+| Drop between adjacent knuckles | 0.91–1.93 mm | 3.15–4.22 mm |
+
+The same motion test command now checks all twelve gaps across both
+hands and gloves. All twelve failed on the old asset. The test slices
+the saved triangles at fixed landmarks, traces the base of each opening
+and compares the dorsal surface there with the adjacent peaks at the
+knuckle line. The bounds apply to Dunlin in this pose. The largest edge
+stretch during **count** was 2.68 times the rest length on the left hand
+and 2.82 on the glove. Inspect the lit surface and wireframe during a
+curl before extending the range of movement.
 
 **Review notes**
 
@@ -241,16 +270,16 @@ For the longer standing-form audit, add `--surface ear_l --surface ear_r
 --surface eye_l --surface eye_r --surface tee --surface coat` to the
 first command. Each surface also triggers a full rig stress check.
 
-The native document has 79,938 vertices in 98 named parts and regions.
+The native document has 82,162 vertices in 98 named parts and regions.
 The build found zero boundary loops. The four checked surfaces have
 one island each and zero folds at rest. The face, gloves and trousers
-retain 0.50%, 0.68% and 0.55% slivers respectively. At 4096 pixels per
-side the full wardrobe covered 5,834,745 texel interiors and the GLB
-covered 3,725,576, with no repeated interiors.
+retain 0.50%, 0.63% and 0.55% slivers respectively. At 4096 pixels per
+side the full wardrobe covered 5,827,398 texel interiors and the GLB
+covered 3,720,182, with no repeated interiors.
 
 **The generic form check still fails.** It checks the entire skeleton
 against each isolated surface, so it reports the pelvis outside a
-glove. It also flags 16,149 vertices whose dominant bone is outside
+glove. It also flags 16,489 vertices whose dominant bone is outside
 the two nearest, the unweighted root, and edge distortion under
 independent stress rotations. Distance alone cannot distinguish a
 rigid helmet or pouch from a bad weight. The stress checks still

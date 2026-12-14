@@ -104,10 +104,10 @@ def finger(name, leather):
     )
     width = np.array(
         [
-            11,
-            6.9,
-            8.75,
-            9.3,
+            12,
+            8.1,
+            9.45,
+            9.6,
             9.4,
             9.8,
             9.5,
@@ -143,9 +143,30 @@ def finger(name, leather):
         size * width[:, None]
         + np.minimum(0.91, np.maximum(0, 7 * (t[:, None] - 0.09))) * thick[:, None]
     ) * side
-    return center[:, None, :] + np.stack(
+    rings = center[:, None, :] + np.stack(
         [d * np.cos(bend[:, None]), -d * np.sin(bend[:, None]), w], axis=2
     )
+    # The metacarpal head is higher and wider than the shaft. Let the
+    # pad on the underside reach past it towards the crease.
+    rings[:3, :, 0] += np.array([4.4, 1.5, 0.45])[:, None] * np.maximum(-0.33, dorsal)
+    rings[:3, :, 1] -= np.array([7, 4.5, 2])[:, None] * np.maximum(0, -dorsal)
+    return rings
+
+
+def web(a, b, reach):
+    """Shape both sides of a single cleft before welding the five shared points."""
+    for i in range(-2, 3):
+        k = 8 - i
+        mid = (a[0, k] + b[0, i]) / 2
+        # The slope runs from the back of the hand over a rounded
+        # saddle, then turns underneath into the pads of the palm.
+        mid[1] -= [reach - 5, reach - 1, reach, reach - 5, 4][i + 2]
+        mid[0] += [1.6, -0.2, -1, -2, -5.6][i + 2]
+        a[0, k] = b[0, i] = mid
+        for rings, j in ((a, k), (b, i)):
+            # Keep some space between the sides of each opening.
+            end = rings[4, j, 1]
+            rings[1:4, j, 1] = mid[1] + np.array([0.12, 0.38, 0.70]) * (end - mid[1])
 
 
 def thumb(leather):
@@ -239,6 +260,49 @@ def outline(quads):
     return np.array(ring)
 
 
+def round_knuckles(p, tris, region):
+    """Split just the knuckles. A face has zero, one or three internal edges."""
+    # Store each edge once. Both faces and both kinds of attributes
+    # (bone weights and skin landmarks) must share the new sample.
+    mid = {}
+
+    def split(a, b):
+        return mid.setdefault((min(a, b), max(a, b)), len(p) + len(mid))
+
+    faces = []
+    for tri, mask in zip(tris, np.isin(tris, region), strict=True):
+        if mask.all():
+            a, b, c = tri
+            ab, bc, ca = split(a, b), split(b, c), split(c, a)
+            faces.extend(((a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)))
+        elif mask.sum() == 2:
+            # The neighbouring face shares the split edge. Keep C outside.
+            a, b, c = np.roll(tri, 2 - np.argmin(mask))
+            ab = split(a, b)
+            faces.extend(((a, ab, c), (ab, b, c)))
+        else:
+            faces.append(tri)
+    edges = np.array(list(mid))
+    points = np.vstack([p, p[edges].mean(axis=1)])
+    tris = np.array(faces)
+    # Fair the inserted vertices and the old ridges together.
+    blend = np.zeros(len(points))
+    blend[len(p) :] = 0.62
+    blend[region] = 0.46
+    relax(points, tris, blend, 2)
+    return points, tris, edges
+
+
+def relax(p, tris, blend, iterations):
+    i = tris.ravel()
+    j = np.roll(tris, -1, axis=1).ravel()
+    counts = np.bincount(i)[:, None]
+    for _ in range(iterations):
+        acc = np.zeros_like(p)
+        np.add.at(acc, i, p[j])
+        p += blend[:, None] * (acc / counts - p)
+
+
 def surface(side, label, leather):
     points = []
     faces = []
@@ -263,17 +327,16 @@ def surface(side, label, leather):
         digits[name] = rows + [cap(rows[-1])]
 
     bases = []
-    for name in FINGERS:
-        sections = finger(name, leather)
+    fingers = {name: finger(name, leather) for name in FINGERS}
+    rings = list(fingers.values())
+    for a, b, reach in zip(rings[:-1], rings[1:], (13, 12, 9), strict=True):
+        web(a, b, reach)
+    for name, sections in fingers.items():
         if bases:
             root = np.empty(16, dtype=int)
             root[-2:] = bases[-1][10:8:-1]
             root[:3] = bases[-1][8:5:-1]
             root[3:14] = row(sections[0, 3:14])
-            for i in range(-2, 3):
-                k = root[i]
-                points[k] = 0.5 * (points[k] + sections[0, i])
-                points[k][1] += 3 - 6 * (1 - abs(i) / 2)
         else:
             root = row(sections[0])
         bases.append(root)
@@ -283,6 +346,7 @@ def surface(side, label, leather):
     # Build the metacarpal fan from the knuckles to a tapered wrist.
     # Remove a broad window spanning the radial side and the palm.
     hole = []
+    knuckles = []
     profile = [
         (844, 15, 44),
         (852, 16, 45),
@@ -297,6 +361,9 @@ def surface(side, label, leather):
         profile.extend(
             [(919, 26, 36), (924, 26.5, 36), (925.5, 25.8, 35.2), (926, 24.5, 34)]
         )
+    # Four dorsal peaks line up with the centres of the finger loops.
+    j = np.arange(len(rim))
+    fan = sum(np.exp(-(((j - ridge) / 1.37) ** 2)) for ridge in (4, 8, 12, 16))
     for k, (h, w, d) in enumerate(profile):
         z = 84 + (d + leather * 2) * np.cos(t)
         depth = (w + leather * 2) * np.sin(t)
@@ -318,7 +385,11 @@ def surface(side, label, leather):
         )
         x = 307 + depth - 3.5 * np.cos(t) ** 2
         y = h + np.clip((842 - h + 14) / 12, 0, 1) * np.maximum(0, (76 - z) * 0.19)
+        if k < 2:
+            x += fan * (4.8, 2.7)[k]
         ring = row(np.column_stack([x, y, z]))
+        if k == 0:
+            knuckles.extend(ring)
         for i in range(len(t)):
             quad = [rim[i], rim[i - 1], ring[i - 1], ring[i]]
             if 2 <= k <= 4 and (i == 0 or i >= len(t) - 4):
@@ -386,19 +457,22 @@ def surface(side, label, leather):
     for name, rows in loops.items():
         for i, ids in enumerate(rows[:4]):
             rates = (
-                [0.68, 0.55, 0.3, 0.12] if name == "thumb" else [0.45, 0.36, 0.2, 0.08]
+                [0.68, 0.67, 0.3, 0.12] if name == "thumb" else [0.44, 0.34, 0.19, 0.07]
             )
             blend[ids] = rates[i]
-    i = tris.ravel()
-    j = np.roll(tris, -1, axis=1).ravel()
-    for _ in range(4):
-        acc = np.zeros_like(p)
-        np.add.at(acc, i, p[j])
-        p += blend[:, None] * (acc / np.bincount(i)[:, None] - p)
+    relax(p, tris, blend, 4)
+    # Restore the apex lost to smoothing, without displacing the shared skin.
+    relief = np.array([0.45, 1, 0.45])
+    for name in FINGERS:
+        base, first = loops[name][:2]
+        p[base[3:6], 0] += 2.9 * relief
+        p[first[3:6], 0] += 1.7 * relief
+        knuckles.extend(np.concatenate(digits[name][:3]))
+    p, tris, edges = round_knuckles(p, tris, np.searchsorted(used, knuckles))
     p[:, 0] *= side
     part = ("glove_" if leather else "hand_") + label
     solid(part, "leather" if leather else "skin", p, tris)
-    return part, loops
+    return part, (loops, edges)
 
 
 def glove(side, label):
@@ -409,7 +483,7 @@ def landmarks(mesh, hands):
     """Map each texel back to a finger station and a side of the pad."""
     data = np.zeros((len(mesh["vertices"]), 4))
     parts = {part["name"]: part["vertices"] for part in mesh["parts"]}
-    for name, loops in hands.items():
+    for name, (loops, edges) in hands.items():
         vertices = np.array(parts[name]) - 1
         for digit, rows in loops.items():
             is_thumb = digit == "thumb"
@@ -422,4 +496,5 @@ def landmarks(mesh, hands):
                     [np.full(16, t), dorsal, across, np.full(16, is_thumb)]
                 )
             data[vertices[rows[-1]]] = [1, 0, 0, is_thumb]
+        data[vertices[-len(edges) :]] = data[vertices[edges]].mean(axis=1)
     return data

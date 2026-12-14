@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 from forms import smooth
+from hands import FINGERS
 from PIL import Image
 from scipy.ndimage import gaussian_filter, map_coordinates
 
@@ -288,6 +289,16 @@ def hand_finish(p, coords, gloved):
         -(((crease - 0.044) / 0.009) ** 2)
     )
     fold *= pad * np.clip(1 - across**2, 0, 1)
+    # Follow the staggered metacarpal heads on both surfaces. Leave
+    # the sides of the web clear where the pads merge.
+    heads = np.zeros_like(t)
+    creases = np.zeros_like(t)
+    for _, h, center, _, size, *_ in FINGERS.values():
+        u = (z - center) / (9 * size)
+        v = y - h
+        heads += np.exp(-(((v - 3) / 9) ** 2) - u**2)
+        creases += np.exp(-(((v + 12 - 3.5 * u**2) / 1.25) ** 2) - u**4)
+    heads *= smooth((x - 308) / 10)
     if gloved:
         # A side gusset catches light next to the darker stitch channel.
         seam = abs(dorsal - 0.14)
@@ -301,9 +312,8 @@ def hand_finish(p, coords, gloved):
             * (np.exp(-((crease / 0.076) ** 2)) + smooth((t - 0.75) / 0.21))
         )
         insert = (1 - smooth((dorsal + 0.22) / 0.38)) * pad
-        knuckles = smooth((x - 308) / 8) * np.exp(-(((y - 836) / 12) ** 2))
         value = (
-            stress + 7 * insert - 17 * channel + 12 * stitch - 12 * fold + 8 * knuckles
+            stress + 7 * insert - 17 * channel + 12 * stitch - 12 * fold + 15 * heads
         )
         height = 0.25 * ridge + 0.17 * stitch - 0.37 * channel - 0.35 * fold
         return value[:, None] + [50, 44, 41], 152 + 22 * insert, height
@@ -327,17 +337,24 @@ def hand_finish(p, coords, gloved):
     skin = [172, 116, 89] + warm[:, None] * [8, -2, 1] + palm[:, None] * [14, 13, 13]
     arc = z - (102 - 0.37 * (y - 848) + 0.013 * (y - 879) ** 2)
     line = np.exp(-((arc / 1.35) ** 2) - ((y - 870) / 26) ** 4) * palm * (1 - pad)
+    # Short creases at the bases, and a longer fold across the palm.
+    cross = y - 848 - 0.005 * (z - 98) ** 2
+    line += palm * (creases + np.exp(-((cross / 1.5) ** 2) - ((z - 78) / 32) ** 4))
+    skin += heads[:, None] * [9, -10, -10]
     # Tendons fan towards the knuckles. Leave their highlights broken
     # by skin grain and keep the palm clear of the dorsal ridges.
     dorsum = (1 - pad) * smooth((x - 307) / 8) * np.exp(-(((y - 852) / 36) ** 4))
-    fan = (z - 84) / np.clip((927 - y) / 98, 0.42, 1.12)
-    tendon = sum(np.exp(-(((fan - u) / 4) ** 2)) for u in (33, 11, -11, -32)) * dorsum
+    fan = (z - 84) / np.clip((912 - y) / 82, 0.42, 1)
+    tendon = (
+        sum(np.exp(-(((fan - (v[2] - 84)) / 4) ** 2)) for v in FINGERS.values())
+        * dorsum
+    )
     vessel = (
         np.exp(-(((fan - 5 * np.sin(y * 0.087) - 0.32 * (y - 862)) / 2.4) ** 2))
         * dorsum
     )
-    skin += tendon[:, None] * [9, 8, 6] - vessel[:, None] * [13, 5, 2]
-    skin += (7 * knuckle - 19 * fold - 17 * rim - 13 * line)[:, None]
+    skin += tendon[:, None] * [13, 11, 9] - vessel[:, None] * [13, 5, 2]
+    skin += (7 * knuckle - 19 * fold - 17 * rim - 18 * line)[:, None]
     return (
         blend(skin, colour, nail),
         174 - 53 * nail,

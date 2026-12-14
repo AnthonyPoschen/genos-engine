@@ -1,5 +1,6 @@
 """Check Dunlin's actual installed skin after native clip sampling."""
 
+import itertools
 import json
 import subprocess
 import tempfile
@@ -53,6 +54,29 @@ def pad_distance(points, a, b):
     return min(gap(a, b), gap(b, a))
 
 
+def web_profile(points, faces):
+    """Read the outline and the cross section at the knuckles, in mm."""
+    hand = trimesh.Trimesh(points, faces, process=False)
+
+    # In the bind pose fingers point down and the back faces out.
+    def section(z):
+        return trimesh.intersections.mesh_plane(hand, [0, 0, 1], [0, 0, z])
+
+    def peak(z, y):
+        seg = section(z)
+        a, b = seg[(seg[:, 0, 1] > y) != (seg[:, 1, 1] > y)].transpose(1, 0, 2)
+        x = a[:, 0] + (b[:, 0] - a[:, 0]) * (y - a[:, 1]) / (b[:, 1] - a[:, 1])
+        return np.max(abs(x))
+
+    # Fixed landmarks, independent of the finger loops and skin weights.
+    heads = [(117, 830), (95, 828), (73, 831), (52, 836)]
+    for (z1, y1), (z2, y2) in itertools.pairwise(heads):
+        z, y = (z1 + z2) / 2, (y1 + y2) / 2
+        end = max(section(t)[:, :, 1].min() for t in np.arange(z - 3, z + 3, 0.25))
+        rise = (peak(z1, y1) + peak(z2, y2)) / 2 - peak(z, y)
+        yield y - end, rise
+
+
 class MotionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -99,6 +123,14 @@ class MotionTest(unittest.TestCase):
                         atol=1e-5,
                         err_msg=clip["name"],
                     )
+
+    def test_finger_roots(self):
+        for name in ("hand_l", "hand_r", "glove_l", "glove_r"):
+            faces = self.surface(self.parts[name])
+            for gap, (reach, relief) in enumerate(web_profile(self.rest, faces)):
+                with self.subTest(part=name, web=gap):
+                    self.assertTrue(9 < reach < 16, reach)
+                    self.assertTrue(2.5 < relief < 5, relief)
 
     def test_webs_and_pads(self):
         opened = self.frame("precision", 1.16)
