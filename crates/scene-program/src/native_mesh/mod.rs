@@ -156,12 +156,14 @@ fn resolve_maps(snapshot: &MeshSnapshot) -> ResolvedMaps {
         .as_ref()
         .map(load_full_texture)
         .or_else(|| siblings.normal.as_deref().and_then(|p| load_path(&p.to_string_lossy())));
+    // All three unpacked preview channels lack a path. Recover the
+    // original AO before multiplying it into the full-size albedo.
+    let orm = siblings.orm.as_deref();
     let ao = snapshot
         .ao_map
         .as_ref()
-        .map(load_full_texture)
+        .map(|tex| load_channel_texture(tex, orm, 0))
         .or_else(|| siblings.ao.as_deref().and_then(|p| load_path(&p.to_string_lossy())));
-    let orm = siblings.orm.as_deref();
     let roughness = snapshot
         .roughness_map
         .as_ref()
@@ -592,4 +594,48 @@ fn unit_to_lut_index(v: f32) -> usize {
 fn quantize_u8(s: f32) -> u8 {
     let biased = s.clamp(0.0, 1.0) * 255.0 + 8_388_608.0;
     u8::try_from(biased.to_bits() & 0xFF).unwrap_or(255)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn packed_occlusion_keeps_adjacent_light_and_dark_texels_in_both_views() {
+        let dir = std::env::temp_dir().join(format!("genos-packed-ao-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create texture directory");
+        let write = |name: &str, bgra: &[u8]| {
+            std::fs::write(dir.join(name), genos_debug::png::encode_png(2, 2, bgra)).expect("write PNG");
+        };
+        write("skin_albedo.png", &[255; 16]);
+        write("skin_orm.png", &[0, 160, 0, 255, 0, 160, 255, 255].repeat(2));
+        let maps = crate::mesh_snapshot::maps_beside(&dir.join("skin.gmesh"), None, 1);
+        assert_eq!(maps.ao_map.as_ref().expect("preview").width, 1);
+        let snapshot = MeshSnapshot {
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            faces: vec![vec![0, 1, 2]],
+            face_uvs: vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]],
+            texture: maps.texture,
+            ao_map: maps.ao_map,
+            roughness_map: maps.roughness_map,
+            metallic_map: maps.metallic_map,
+            ..MeshSnapshot::default()
+        };
+        for channel in [ViewChannel::Lit, ViewChannel::Ao] {
+            let mut world = World::from_scene(Scene::empty(Floor {
+                position: Vec3::new(0.0, 0.0, 0.0),
+                half_x: 1.0,
+                half_z: 1.0,
+                color: [0.5; 3],
+            }));
+            let draw = MeshDraw { snapshot: &snapshot, rest_positions: &snapshot.positions, material: PreviewMaterial::default(), channel };
+            let surfaces = append(&mut world, &draw, &set_keys(&snapshot));
+            let surface = world.surfaces[surfaces[0].1.index.expect("textured")];
+            assert_eq!(&surface.color[2..], &[2, 2], "{channel:?}");
+            let rgba = &world.color_atlas.rgba;
+            assert_eq!([rgba[0], rgba[4]], [0, 255], "{channel:?}");
+        }
+        std::fs::remove_dir_all(dir).expect("remove texture directory");
+    }
 }

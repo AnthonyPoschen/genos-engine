@@ -150,7 +150,14 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **A solid wall behind an opening:** an ejection port, a vent or a window that shows a flat dark face 4 mm in reads as paint, not as an opening. With the bolt locked back the M4's port showed a black wall, so an empty rifle did not look empty. Cast rays through the opening in each state of the mechanism and require the depth and the part the eye must see (`port_view`).
 - **Controls:** a trigger whose finger face is convex is backwards. Put each control (magazine release, bolt catch, selector) where the photograph shows it.
 - **Options float:** every slot option sits on its mount: magazines at one seat depth with the catch notch at the catch, clamps on the rail, a suppressor on the barrel. Gate each option on its socket, not only the default.
-- **Texture sampling:** square texel blocks in a close-up mean the renderer is not filtering. Fix it in the engine, because a game shows the same blocks.
+- **Texture sampling.** When a close-up shows square blocks, check the
+  source, the resolution used to pack the atlas, the displayed mip and
+  the sampler. Filtering alone cannot recover missing texels.
+- **Facets on smooth skin.** A settled colour mip can contain reduced
+  occlusion. Compare [the material channels](../pbr-materials/SKILL.md#4-read-the-maps)
+  before subdividing. In the engine checkout run
+  `cargo test -p genos-scene-program --features mesh packed_occlusion_keeps`
+  to check both the lit and isolated occlusion atlases.
 - **Metallic:** metallic is 0 or 1, with at most a one-texel edge. Half-metal patches read chalky.
 - **Black under the kit:** an AO bake against the whole outfit makes the cloth under the carrier, the belt and the pouches black (no light, and full cavity dirt). It shows as soon as that slot is off. Bake the hidden regions (`*_under_*` parts) against the garment and the body only, and render each top with the armour slot off.
 - **Square blocks on a character that the map does not have:** the soldier's camo drew as flat blocks the size of a face while the atlas was sharp. The streamer kept a coarse mip because it read the mip demand from one triangle (fixed: it reads the finest of many). Compare a crop of the atlas with the render before you judge the map.

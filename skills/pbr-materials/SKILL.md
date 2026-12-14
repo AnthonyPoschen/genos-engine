@@ -135,6 +135,15 @@ done
 
 ## 4. Read the maps
 
+When a smooth surface shows triangle edges, hold the pose and camera
+fixed. Compare clay, albedo, occlusion and the lit result. Try a flat
+normal map on a scratch copy. If the facets remain, check each packed
+channel at its effective resolution before changing the mesh. The
+streamer can report a sharp colour atlas even when it contains shadows
+from a reduced preview. On [Dunlin's fingers](../../docs/plans/dunlin-review.md#finger-shading)
+the occlusion view exposed the loss. Supplying the same red channel
+as a full-size standalone occlusion map confirmed it.
+
 For a projected portrait, inspect the scalp, ears and neck through a
 full turn with headgear off. Sample small patches in the unlit colour
 before adding film grain. Dunlin's projection faded to two solid colours

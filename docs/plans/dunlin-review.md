@@ -4,6 +4,7 @@ Dunlin is an animated character study of a U.S. Army soldier in Iraq in 2003.
 The [sources](../../assets/source/dunlin/CREDITS.md) include the original
 reference sheets and rebuild steps. The earlier soldier remains intact.
 
+[Finger shading](../../assets/source/dunlin/review/shading.jpg) ·
 [Finger roots](../../assets/source/dunlin/review/knuckles.jpg) ·
 [First pinch comparison](../../assets/source/dunlin/review/hands.jpg) ·
 [Motion and bones](../../assets/source/dunlin/review/motion.jpg) ·
@@ -100,6 +101,25 @@ the exposed arms and sleeves, loop endpoints and boot contact.
 ```sh
 python3 -m unittest discover -s assets/source/dunlin -p test_motion.py
 ```
+
+#### Finger shading
+
+[Compare the GPU captures](../../assets/source/dunlin/review/shading.jpg)
+with gloves off at 1.14 seconds in **precision**. The top row shows the
+lit surface and the bottom row isolates ambient occlusion. Both use
+the same mesh, pose, UVs and source textures.
+
+The sides of the fingers showed triangles even with a flat normal map.
+The colour atlas had reached full detail, but the viewer had already
+multiplied a 1024 × 1024 occlusion preview into it. A separate copy of
+the original red channel showed smooth shadows. The native draw now
+reads that channel from the 4096 × 4096 packed map for both views.
+
+Run `cargo test -p genos-scene-program --features mesh packed_occlusion_keeps`
+to check the two atlases in one call. On the failed build, adjacent
+black and white samples both read 187 in the lit atlas. They now read
+0 and 255. This tests the source detail before streaming. Inspect the
+fingers again in the viewer to judge the final shading.
 
 #### Finger roots
 
