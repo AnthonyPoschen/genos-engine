@@ -4,70 +4,6 @@ import numpy as np
 from forms import blob, loft, pad, panel, pipe, power
 
 
-def base_shirt():
-    def drape(x, y, z, t):
-        wrinkles = 2.2 * np.sin(8 * t + y * 0.011) + 1.6 * np.cos(12 * t - y * 0.026)
-        return x + wrinkles * np.sin(t), y + 3 * np.sin(t * 3), z + wrinkles * np.cos(t)
-
-    loft(
-        "tee",
-        "knit",
-        [
-            (907, 0, -10, 205, 154),
-            (915, 0, -10, 210, 156),
-            (955, 0, -7, 197, 132),
-            (1014, 0, -4, 184, 126),
-            (1104, 0, -2, 170, 118),
-            (1174, 0, -4, 166, 115),
-            (1280, 0, -6, 177, 119),
-            (1360, 0, -3, 185, 123),
-            (1412, 0, -6, 180, 105),
-            (1459, 0, -10, 158, 83),
-            (1480, 0, -8, 134, 74),
-            (1494, 0, -4, 80, 65),
-        ],
-        36,
-        0.85,
-        drape,
-        step=18,
-    )
-    loft(
-        "tee_collar",
-        "rib",
-        [
-            (1475, 0, 0, 90, 85),
-            (1489, 0, 0, 89, 83),
-            (1502, 0, 0, 78, 81),
-            (1505, 0, 0, 75, 78),
-        ],
-        32,
-        0.95,
-        lambda x, y, z, t: (x, y - 27 * np.maximum(0, np.cos(t)) ** 3, z),
-    )
-    for side in (-1, 1):
-        loft(
-            "tee_sleeve",
-            "knit",
-            [
-                (1267, side * 248, 0, 61, 66),
-                (1276, side * 246, 0, 63, 69),
-                (1330, side * 229, -7, 72, 79),
-                (1385, side * 211, -7, 76, 87),
-                (1431, side * 193, -6, 73, 80),
-                (1468, side * 177, -6, 55, 59),
-                (1481, side * 162, -6, 27, 29),
-            ],
-            24,
-            0.95,
-            lambda x, y, z, t: (
-                x,
-                y + 4 * np.sin(4 * t),
-                z + 3 * np.cos(0.04 * y + 5 * t),
-            ),
-            step=15,
-        )
-
-
 def limbs(side, label):
     loft(
         "leg_" + label,
@@ -120,7 +56,7 @@ def limbs(side, label):
 
 def blouse_details():
     # Overlapping front closure, shaped pockets and pointed collar falls.
-    panel("placket", "desert", "coat", 1, (0, 1198), (32, 494, 5), detail=(4, 28))
+    panel("placket", "desert", "coat", 1, (0, 1209), (32, 516, 5), detail=(4, 28))
     for s in [-1, 1]:
         panel(
             "breast_pockets",
@@ -141,15 +77,17 @@ def blouse_details():
             lambda x, y, u, v, d: (x, y + 7 * u * u, d),
             detail=(9, 4),
         )
+
+        def fall(x, y, u, v, d, s=s):
+            # Two turned-down collar points. Fan out from the throat
+            # towards the shoulder and taper at the pocket side.
+            a, b = (s * u + 1) * 0.5, (v + 1) * 0.5
+            x = s * ((1 - b) * (54 + 62 * a) + b * (12 + 54 * a))
+            y = (1 - b) * (1404 + 55 * a) + b * (1468 + 32 * a)
+            return x, y, d + 7 * b
+
         panel(
-            "shirt_collar",
-            "desert",
-            "coat",
-            1,
-            (s * 61, 1421),
-            (62, 84, 13),
-            lambda x, y, u, v, d, s=s: (x - 19 * s * v, y + 22 * s * u, d),
-            detail=(8, 7),
+            "shirt_collar", "desert", "coat", 1, (0, 0), (1, 1, 7), fall, detail=(10, 9)
         )
         loft(
             "short_sleeves",
@@ -159,17 +97,13 @@ def blouse_details():
                 (1230, s * 258, 0, 68, 73),
                 (1262, s * 249, 0, 66, 74),
                 (1270, s * 247, 0, 72, 75),
-                (1286, s * 243, 0, 68, 75),
-                (1330, s * 235, -6, 73, 85),
-                (1385, s * 218, -8, 80, 92),
-                (1430, s * 206, -8, 78, 81),
-                (1473, s * 186, -9, 57, 62),
-                (1491, s * 170, -6, 27, 31),
+                (1284, s * 244, -4, 76, 81),
+                (1292, s * 242, -4, 69, 72),
             ],
             24,
             0.98,
             lambda x, y, z, t, s=s: (
-                x - 12 * s * np.exp(-(((y - 1420) / 110) ** 2)),
+                x,
                 y + 4 * np.sin(3 * t),
                 z + 3 * np.sin(8 * t + 0.027 * y),
             ),

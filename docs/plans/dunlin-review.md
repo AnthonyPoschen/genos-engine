@@ -4,6 +4,8 @@ Dunlin is a static character study of a U.S. Army soldier in Iraq in 2003.
 The [sources](../../assets/source/dunlin/CREDITS.md) include the original
 reference sheets and rebuild steps. The earlier soldier remains intact.
 
+[Ears, eyes and nose](../../assets/source/dunlin/review/features.jpg) ·
+[Jaw and shoulders](../../assets/source/dunlin/review/shoulders.jpg) ·
 [Wardrobe in Genos](../../assets/source/dunlin/review/wardrobe.jpg) ·
 [Neck and tread repairs](../../assets/source/dunlin/review/repairs.jpg) ·
 [Default outfit in Genos](../../assets/source/dunlin/review/final-gpu.jpg) ·
@@ -46,14 +48,41 @@ scalp material.
 
 ## Findings on the installed model
 
-The 13 slots contain 127,244 triangles in total. The native viewer and
-GLB both show 96,368 by default. Removing the helmet leaves 87,544,
-removing the vest alone leaves 84,330, and removing the belt alone
-leaves 93,944. Restoring each returned the viewer to 96,368. The CPU
+The 13 slots contain 141,772 triangles in total. The native viewer and
+GLB both show 108,113 by default. Removing the helmet leaves 99,289,
+removing the vest alone leaves 96,836, and removing the belt alone
+leaves 105,689. Restoring each returned the viewer to 108,113. The CPU
 test exercises visibility logic across all 13,824 selections with Body
 on. I checked representative switches and rotations in the GPU viewer.
 
-The head and neck now share continuous rings. The nape uses skin detail
+### Shape and fit
+
+The T-shirt and both blouse options follow the same shoulder sections.
+The torso and upper sleeves share underarm edges. The vest has open
+armholes, and the builder fits its front, back and pads to the finished
+blouse. The base is a clothed form. There is no separate bare torso.
+
+The [shoulder comparison](../../assets/source/dunlin/review/shoulders.jpg)
+uses the previous installed mesh at `d5ce6e67`. In front and rear views,
+the top edge between 95 and 210 mm from centre fell only 4–15 mm and
+rose again by up to 8 mm at the sleeve. The new edge falls 38–42 mm
+without a second rise. The test reads the first covered pixel in each
+column at 1 mm per pixel. The jaw rise measures the change in height
+of the steepest chin transition from the centre to 46 mm either side.
+The former horizontal step now rises 16 mm. At the nape the sharpest
+turn between 2 mm profile samples fell from 12.5° to 1.4°.
+
+The [face comparison](../../assets/source/dunlin/review/features.jpg)
+starts after the jaw pass. Each ear now has one continuous surface,
+including the rim and bowl. The largest depth change between 1 mm
+samples under the eye at 23 mm from centre fell from 3.23 to 0.98 mm.
+Across 2 mm steps up the centre of the nose it fell from 5.68 to 4.25 mm.
+The bright streak under the eye disappeared in the matched front view.
+Some shine remains when looking up at the nostrils. Each ear still
+meets the head as a separate piece. Check the lobe and temple closely
+before adding facial animation.
+
+The head and neck share continuous rings. The nape uses skin detail
 and a hair fade sampled from the portrait. The original two closed
 surfaces had a visible ledge. The first texture correction stretched pores
 into bands. Separating the fine detail from the colour gradient removed
@@ -69,12 +98,27 @@ overlap parts of the vest assembly. Inspect those areas before rigging.
 The ray test includes overlaps under clothing. Its depth alone does not
 say how much material is visible. The bare fingers are still angular.
 
-The narrower mount check sampled 1,609 points across 11 named groups,
+The narrower mount check sampled 2,031 points across 13 named groups,
 with zero inside and a largest gap of 1.100 mm. It measures the specified
 panels against the surfaces named below. A pouch can meet the main vest
 surface correctly while crossing its webbing. The hand and forearm use
 one shared loop inside the sleeve and glove cuffs. The palms are still
 simplified. Skinning and stress poses are untested.
+
+### Armour over each top
+
+The [pad comparison](../../assets/source/dunlin/review/pads.jpg) starts
+with the refitted vest before adding a T-shirt correction. The maximum
+sampled gaps were 14.21 mm on the blouse and 24.03 mm on the T-shirt.
+The native contact probe classifies inner vertices by their normals,
+so thick rims can count in that measurement. A separate vertical check
+of the seating surface found up to 20.74 mm of clearance on the T-shirt.
+
+The revised pads follow the blouse with a tapered rim. Switching Top
+off applies `pads_on_tee` to the pads alone. The native probe found no
+penetrations and a maximum gap of 1.06 mm across 336 samples on each
+blouse option and 335 on the T-shirt. The wardrobe test runs the three
+contact queries in one call. The default GLB uses the blouse fit.
 
 ## What to keep from the earlier experiments
 
@@ -110,8 +154,9 @@ Run these commands from the repository root.
 ```sh
 doc=assets/characters/dunlin/dunlin.gmesh
 python3 tools/character/check_form.py "$doc" \
-  --surface face --surface glove_l --surface glove_r --surface trousers \
-  --references --contact tape,pack,pocket_l,pocket_r,straps,pack_strap:vest \
+  --surface face --surface ear_l --surface ear_r --surface eye_l --surface eye_r \
+  --surface tee --surface coat --surface glove_l --surface glove_r --surface trousers \
+  --references --contact flag,shoulder:coat --contact tape,pack,pocket_l,pocket_r,straps,pack_strap:vest \
   --contact flap_l,tab_l:pocket_l --contact flap_r,tab_r:pocket_r \
   --contact pack_lid:pack --max-gap-mm 2
 target/release/examples/mesh_do "$doc" '{"command":"layer_check"}' \
@@ -120,20 +165,36 @@ python3 tools/character/test_check_form.py
 python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
 ```
 
-The 64,294 vertices form 100 named parts and regions. There are no
-boundary loops, non-manifold edges or winding conflicts. The four
+The 71,548 vertices form 98 named parts and regions. There are no
+boundary loops, non-manifold edges or winding conflicts. The ten
 tested surfaces each have one island and zero folds. Slivers remain on
-the joined face and neck (1.67%) and trousers (0.55%). All triangles
+the joined face and neck (0.49%), ears (0.35%), blouse (0.92%),
+T-shirt (0.96%) and trousers (0.55%). All triangles
 have UVs. Stretch at the 95th percentile is 1.42. At 4096 the full
-wardrobe covers 6,814,436 texel interiors with no repeats. The default
-GLB covers 4,807,711. A second build matched the GLB and PNGs byte
+wardrobe covers 6,633,776 texel interiors with no repeats. The default
+GLB covers 4,783,351. A second build matched the GLB and PNGs byte
 for byte. The viewer loaded all five material channels.
 
 For silhouette scores, use only the default outfit's exported triangles.
 A score on the entire wardrobe includes alternate geometry. With the
 same crops as the first study, the current front, side and back IoUs
-were 0.881, 0.824 and 0.873. The change in the side profile includes
+were 0.884, 0.824 and 0.875. The change in the side profile includes
 the belt bag moving to the hip. Judge the neck and soles separately.
+
+## Head and shoulders retro
+
+- **Guidance gap.** A continuous neck still let the front chin turn
+  travel around the nape. Give the rear its own profile. Smoothing the
+  whole jaw lost the corner below the ear.
+- **Repeated work.** Six unarmoured front and rear renders across the
+  three tops now run in one test invocation. It failed each view on the
+  previous mesh. The same suite checks the ears, nose, lids and jaw.
+- **Missing measurement.** An eye material change left the bright
+  line intact. Measure the depth change through the inner lid, then
+  recheck the same frame after baking.
+- **Misleading pass.** A closed coat hid an almost flat shoulder line
+  under the vest. The outline check catches the step on this standing
+  character. Its distances belong to this pose and scale.
 
 ## Wardrobe retro
 

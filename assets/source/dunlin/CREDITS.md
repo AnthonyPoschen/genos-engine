@@ -21,6 +21,11 @@ Arma 3 informed the desired level of detail. [Bohemia's setting](https://arma3.c
 places the game in 2035. This is an interpretation of the period, with no
 claim to reproduce one unit's issue list.
 
+The [AS Colour T-shirt photographs](https://ascolour.com/staple-stone-wash-tee-5040/)
+provided front, side and back views of the shoulder slope, collar and
+sleeve join. They informed the shape only. The portrait above remains
+the source for the character's features and skin.
+
 ## Rebuild from the repository root
 
 Use the LFS originals. The offline builder ran on Python 3.14.10 with
@@ -46,7 +51,13 @@ A rebuild replaces manual mesh edits in the target directory.
 - `portrait.py` shapes the head, eyes, helmet and goggles. `uniform.py`
   shapes the garments and equipment. `extremities.py` joins each glove
   to its fingers and builds boots with laces.
-- `layers.py` builds the base garments, limbs, patrol cap and sunglasses.
+- `shoulders.py` sets the neck opening, shoulder slope and underarm
+  seams shared by the T-shirt and blouse. Fit the chest before editing
+  the vest. Its open armholes, front, back and shoulder pads depend on
+  the blouse. The base character wears a T-shirt under removable kit.
+  When Top is off, `build.py` supplies the pad offsets from the difference
+  between the blouse and T-shirt surfaces at each pad vertex.
+- `layers.py` builds blouse details, limbs, the patrol cap and sunglasses.
   `wardrobe.py` groups the parts and sets native defaults and hides.
   Add an alternative there and test both the equipped and empty mount.
 - `forms.py` joins cross sections and fits panels to the underlying

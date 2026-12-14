@@ -100,14 +100,19 @@ def detail(texture, u, v):
 def complexion(p, finish):
     x, y, z = p.T
     row = 393 + 3.32 * (1684 - y)
-    front = sample((385 + 3.32 * x).clip(163, 607), row.clip(49, 847))
+    # Keep the photographed nostril openings on the underside of the
+    # alae. Straight projection leaves a dark dot on the side of the tip.
+    underside = np.exp(-(((y - 1640) / 10) ** 2) - ((abs(x) - 9) / 9) ** 2)
+    front = sample(
+        (385 + 3.32 * x).clip(163, 607), (row - 11 * underside).clip(49, 847)
+    )
     if finish == "eye":
         return front * 0.95, 0
     if finish == "ear":
         colour = sample(
-            (959 + 4.0 * z).clip(932, 1060), (470 - 2.95 * (y - 1659)).clip(371, 564)
+            (979 + 3.22 * z).clip(931, 1064), (478 - 3.13 * (y - 1659)).clip(380, 577)
         )
-        return colour * 0.92, 0
+        return colour * 0.95, 0
     # Blend projections around the neck to avoid a longitude seam and
     # keep follicles visible where either axis runs along the surface.
     v = 3.2 * (y - 1550)
@@ -142,7 +147,10 @@ def complexion(p, finish):
     # Keep sideburns, stubble and brow placement from the matched views.
     side = sample((990 + 3.35 * z).clip(870, 1467), (row - 7).clip(80, 821))
     face = blend(side, front, smooth((z - 47) / 50)) * 0.95
-    mask = smooth((z - 13) / 25) * smooth((y - 1533) / 48)
+    # Fade to the neck along the rising jaw. A horizontal blend smears
+    # the last row of the projected beard across the sides of the throat.
+    jaw = 1558 + 29 * smooth((abs(x) - 10) / 57)
+    mask = smooth((z - 11) / 27) * smooth((y - jaw + 12) / 32)
     mask *= 1 - smooth((y - 1747) / 28)
     mask *= 1 - smooth((y - 1720) / 32) * smooth((abs(x) - 48) / 19)
     return blend(rear, face, mask), strength * (1 - mask)
@@ -197,11 +205,11 @@ def shade(part, finish, p, rng):
         variation += 3 * np.sin(2.45 * (y + x + z))
     elif finish in ("portrait", "eye", "ear"):
         rgb, hair = complexion(p, finish)
-        rough = 68 if finish == "eye" else 149 + 55 * hair
+        rough = 79 if finish == "eye" else 149 + 55 * hair
         variation = grain * (2.7 + hair * 6)
         relief = grain * (0.034 + hair * 0.075)
     elif finish == "flag":
-        u = np.clip((0.375 * (x + 282) + 0.927 * (z - 15)) / 74 + 0.5, 0, 1)
+        u = np.clip((z - 10) / 74 + 0.5, 0, 1)
         v = np.clip((y - 1388) / 48 + 0.5, 0, 1)
         rgb = np.where(
             ((v * 13).astype(int) % 2 == 0)[:, None], [113, 74, 56], [208, 181, 141]

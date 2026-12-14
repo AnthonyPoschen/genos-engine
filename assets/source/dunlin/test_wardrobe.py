@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
+from PIL import Image
 from wardrobe import worn_parts
 
 
@@ -36,6 +38,67 @@ class WardrobeTest(unittest.TestCase):
         cls.slots = json.loads(
             subprocess.check_output(cls.tool, input='{"command":"slots"}', text=True)
         )
+
+    def test_unarmoured_shoulder_outline(self):
+        # In this orthographic view each pixel spans one millimetre.
+        # Start beyond the ears and follow the top edge to the deltoid.
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "shoulders.png"
+            for yaw, top in itertools.product([0, 180], ["none", "blouse", "rolled"]):
+                command = {
+                    "command": "render_view",
+                    "size": 640,
+                    "center": [0, 1.45, 0],
+                    "extent": 0.32,
+                    "yaw": yaw,
+                    "pitch": 0,
+                    "worn": True,
+                    "hide_slots": ["helmet", "eyewear", "armour"],
+                    "png": str(path),
+                }
+                instructions = [
+                    {"command": "set_active", "slot": "top", "option": top},
+                    command,
+                ]
+                subprocess.run(
+                    self.tool,
+                    input=json.dumps(instructions),
+                    text=True,
+                    check=True,
+                    capture_output=True,
+                )
+                with Image.open(path) as image:
+                    pixels = np.asarray(image)
+                mask = (pixels != pixels[0, 0]).any(axis=2)
+                for side in (-1, 1):
+                    with self.subTest(yaw=yaw, top=top, side=side):
+                        columns = mask[:, 320 + side * np.arange(95, 211)]
+                        self.assertTrue(columns.any(axis=0).all())
+                        line = columns.argmax(axis=0)
+                        self.assertIn(line[-1] - line[0], range(25, 56))
+                        self.assertLessEqual(max(np.maximum.accumulate(line) - line), 2)
+
+    def test_pads_follow_each_top(self):
+        # A pad fitted only to the blouse hovered when the top was off.
+        commands = [
+            {
+                "command": "contact_check",
+                "parts": ["shoulder"],
+                "under": ["tee" if option == "none" else "coat"],
+                "wear": {"top": option},
+            }
+            for option in ["blouse", "none", "rolled"]
+        ]
+        output = subprocess.check_output(
+            self.tool, input=json.dumps(commands), text=True
+        )
+        replies = json.loads(output.splitlines()[0])["replies"]
+        for command, reply in zip(commands, replies, strict=True):
+            with self.subTest(top=command["wear"]["top"]):
+                (pad,) = reply["parts"]
+                self.assertGreater(pad["judged"], 0)
+                self.assertEqual(pad["inside"], 0)
+                self.assertLessEqual(pad["max_gap"], 0.002)
 
     def test_mount_changes_in_native_store(self):
         # Set choices by name. An unrecognised choice passed directly to

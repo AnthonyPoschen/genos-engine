@@ -22,6 +22,18 @@ def solid(part, finish, vertices, triangles):
 
 
 def bridge(a, b, closed=True):
+    if len(a) != len(b):
+        # Pair two edges on the longer ring with one on the shorter.
+        # This keeps the triangle shapes regular as a section narrows.
+        if len(b) > len(a):
+            return [f[::-1] for f in bridge(b, a, closed)]
+        if not closed or len(a) != 2 * len(b):
+            raise ValueError("Expected a 2:1 reduction between closed rings")
+        faces = []
+        for j, k in enumerate(b):
+            l, m, r = a[2 * j - 2], a[2 * j - 1], a[2 * j]
+            faces.extend([[l, m, b[j - 1]], [m, k, b[j - 1]], [m, r, k]])
+        return faces
     indices = range(0 if closed else 1, len(a))
     return [[a[j - 1], a[j], b[j]] for j in indices] + [
         [a[j - 1], b[j], b[j - 1]] for j in indices
@@ -29,14 +41,16 @@ def bridge(a, b, closed=True):
 
 
 def rings(part, finish, rows, loop=False):
-    rows = np.asarray(rows)
-    ids = np.arange(rows.size // 3).reshape(rows.shape[:2])
+    ids = []
+    vertices = []
+    for section in rows:
+        ids.append(np.arange(len(section)) + len(vertices))
+        vertices.extend(section)
     faces = []
     for j in range(0 if loop else 1, len(ids)):
         faces.extend(bridge(ids[j - 1], ids[j]))
-    vertices = rows.reshape(-1, 3).tolist()
     if not loop:
-        for row in [ids[0, ::-1], ids[-1]]:
+        for row in [ids[0][::-1], ids[-1]]:
             center = len(vertices)
             vertices.append(np.mean(np.array(vertices)[row], axis=0))
             faces.extend([[row[i - 1], row[i], center] for i in range(len(row))])
@@ -144,8 +158,11 @@ def gauss(a, radius):
     return np.exp(-((a / radius) ** 2))
 
 
-def surface_z(part, x, y, side):
+def surface_z(part, x, y, side, depth_axis=2):
+    """First hit along depth. Swap that axis with Z for top or side mounts."""
     polygons = np.concatenate([p[f] for name, _, p, f in pieces if name == part])
+    if depth_axis != 2:
+        polygons[:, :, [depth_axis, 2]] = polygons[:, :, [2, depth_axis]]
     a, b, c = polygons.transpose(1, 0, 2)
     basis = np.stack([b - a, c - a], axis=2)[:, :2, :]
     valid = np.abs(np.linalg.det(basis)) > 1e-6
@@ -161,7 +178,18 @@ def surface_z(part, x, y, side):
     return depth * side
 
 
-def panel(name, finish, under, side, center, size, shape=None, detail=(8, 6)):
+def panel(
+    name,
+    finish,
+    under,
+    side,
+    center,
+    size,
+    shape=None,
+    detail=(8, 6),
+    depth_axis=2,
+    inset=0,
+):
     nx, ny = detail
     u, v = np.meshgrid(np.linspace(-1, 1, nx + 1), np.linspace(-1, 1, ny + 1))
     width, height, depth = size
@@ -170,9 +198,16 @@ def panel(name, finish, under, side, center, size, shape=None, detail=(8, 6)):
     thickness = depth * (1 - 0.19 * u**6 - 0.14 * v**6)
     if shape:
         x, y, thickness = shape(x, y, u, v, thickness)
-    z = surface_z(under, x, y, side) + 1.1 * side
+    z = surface_z(under, x, y, side, depth_axis) + 1.1 * side
     vertices = np.stack([x, y, z], axis=2)
     outside = vertices.copy()
+    if inset:
+        outside[:, :, 0] -= inset * u
+        outside[:, :, 1] -= inset * v
+        outside[:, :, 2] = (
+            surface_z(under, outside[:, :, 0], outside[:, :, 1], side, depth_axis)
+            + 1.1 * side
+        )
     outside[:, :, 2] += side * thickness
     ids = np.arange(x.size).reshape(x.shape)
     inside = []
@@ -181,4 +216,7 @@ def panel(name, finish, under, side, center, size, shape=None, detail=(8, 6)):
     perimeter = np.r_[ids[0, :-1], ids[:-1, -1], ids[-1, :0:-1], ids[:0:-1, 0]]
     triangles = inside + (np.array(inside)[:, ::-1] + x.size).tolist()
     triangles.extend(bridge(perimeter[::-1], perimeter[::-1] + x.size))
-    solid(name, finish, np.concatenate([vertices, outside]), triangles)
+    points = np.concatenate([vertices, outside])
+    if depth_axis != 2:
+        points[:, :, [depth_axis, 2]] = points[:, :, [2, depth_axis]]
+    solid(name, finish, points, triangles)

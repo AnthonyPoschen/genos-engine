@@ -13,6 +13,15 @@ for its hardware. A snap shared by two pouches must split with them.
 Keep wrist and forearm vertices on the same ring inside the cuffs.
 Both regions need that ring because a hide selects whole faces.
 
+Check every top from the front and back with armour and headgear off.
+Use the same neck, clavicle and upper arm landmarks across the tops.
+Fit armholes and pads to the finished clothing. Check the empty top
+option too. If pads hover above a thinner layer, drive the correction
+from the top slot's `none.shapes`. Move the equipment alone. Inspect
+the sleeve join again after restoring the vest. A high sleeve cap can
+hide a notch when the pad covers it. See the
+[shoulder check](../mesh-critique/GATES.md#body-and-head).
+
 Give each root one owning slot, including the wearer. The GPU viewer
 can show unassigned parts that a CPU `render_view` with `worn:true`
 omits. Set a named default on optional slots that start equipped.

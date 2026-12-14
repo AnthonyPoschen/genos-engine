@@ -44,6 +44,25 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **A shelf beside the neck.** With armour off, trace the top edge of
+  each outfit from outside the ear to the outer shoulder. Look for a
+  notch where the sleeve rises again. Dunlin's old blouse dropped only
+  4–7 mm in the rear view. The corrected drop was 39–41 mm. Choose
+  landmarks from the subject's reference before setting bounds.
+
+- **A crease from lip to nape.** Follow the chin turn across parallel
+  sections from the centre to the jaw corner. A horizontal crease can
+  continue behind the ear even on a single closed head. Check that the
+  edge rises towards the ear and fades before the nape. After smoothing,
+  check the jaw corner again. For a bright line under one eye, compare
+  the depth change at the inner lid with the highlight under fixed light.
+  Inspect the ear rim from behind for a separate tube end.
+
+  Run `python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'`
+  in the engine checkout with `mesh_do` built. The [Dunlin checks](../../docs/plans/dunlin-review.md#shape-and-fit)
+  caught both the flat shoulder line and the chin crease. They measure
+  this character in its standing pose. Repeat the lit review after baking.
+
 - **Step at the nape.** Orbit below the helmet rim and repeat with the
   helmet off. Follow the outline from crown to collar in clay. On Dunlin
   two closed solids passed topology but left a ledge. Continuous rings

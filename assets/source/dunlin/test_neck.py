@@ -3,9 +3,67 @@
 import unittest
 
 import numpy as np
+import trimesh
 from finishes import complexion
 from forms import pieces
 from portrait import head
+
+
+def profile(surface, offset, heights, axis=0, side=1):
+    """Intersect the real triangles at fixed X (or Z for the jaw corner)."""
+    normal = np.eye(3)[axis]
+    cut = trimesh.intersections.mesh_plane(surface, normal, offset * normal).reshape(
+        -1, 3
+    )
+    cut = cut[cut[:, 2 - axis] * side > 0]
+    cut = cut[cut[:, 1].argsort()]
+    return np.interp(heights, cut[:, 1], cut[:, 2 - axis])
+
+
+class PortraitTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        start = len(pieces)
+        try:
+            head()
+            cls.surfaces = {}
+            for part, _, points, triangles in pieces[start:]:
+                mesh = trimesh.Trimesh(points, triangles, process=False)
+                cls.surfaces.setdefault(part, []).append(mesh)
+            (cls.face,) = cls.surfaces["face"]
+        finally:
+            del pieces[start:]
+
+    def test_jaw_climbs_away_from_chin_and_keeps_its_corner(self):
+        y = np.arange(1520, 1610, 2)
+
+        def turn_at(x):
+            return y[np.argmax(np.diff(profile(self.face, x, y)))]
+
+        for side in (-1, 1):
+            self.assertIn(turn_at(side * 46) - turn_at(0), range(10, 26))
+            width = side * profile(self.face, 50, [1570, 1594, 1614], axis=2, side=side)
+            self.assertGreater(width[1] - width[0], 8)
+            self.assertLess(width[2] - width[1], 5)
+
+    def test_no_chin_crease_at_the_nape(self):
+        # Angle between consecutive two-millimetre profile chords.
+        for side, limit in [(-1, 5), (1, 24)]:
+            z = profile(self.face, 0, np.arange(1530, 1610, 2), side=side)
+            angles = np.degrees(np.arctan(np.diff(z) / 2))
+            self.assertLess(abs(np.diff(angles)).max(), limit)
+
+    def test_nose_tip_and_lower_lid_transition(self):
+        z = profile(self.face, 0, np.arange(1625, 1666, 2))
+        self.assertLess(abs(np.diff(z)).max(), 5)
+        for x in (-23, 23):
+            lid = profile(self.face, x, np.arange(1670, 1684))
+            self.assertLess(abs(np.diff(lid)).max(), 1.5)
+
+    def test_ears_have_no_separate_helix(self):
+        for ear in ("ear_l", "ear_r"):
+            self.assertEqual(len(self.surfaces[ear]), 1)
+            self.assertEqual(self.surfaces[ear][0].body_count, 1)
 
 
 class NeckTest(unittest.TestCase):

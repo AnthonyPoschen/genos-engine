@@ -6,7 +6,7 @@ import numpy as np
 # above it and removed without leaving behind a strap, stud or button.
 groups = {
     "wearer": "face ear_l ear_r eye_l eye_r undershirt forearms hands shorts legs socks",
-    "undershirt": "tee tee_collar tee_sleeve",
+    "undershirt": "tee tee_collar",
     "hands": "hand_l hand_r",
     "legs": "leg_l leg_r",
     "socks": "sock_l sock_r",
@@ -31,7 +31,7 @@ def option(name, parts, hides=""):
     return {"name": name, "parts": parts.split(), "hides": hides.split()}
 
 
-def slot(name, order, *choices, without=""):
+def slot(name, order, *choices, without="", shapes=None):
     layer = {
         "name": name,
         "order": order,
@@ -41,6 +41,8 @@ def slot(name, order, *choices, without=""):
     }
     if without:
         layer["none"] = {"hides": without.split()}
+    if shapes:
+        layer.setdefault("none", {})["shapes"] = shapes
     return layer
 
 
@@ -56,13 +58,14 @@ def wardrobe(parts):
             option(
                 "blouse",
                 "field_coat long_sleeves",
-                "undershirt forearms under_shirt under_sleeves",
+                "undershirt forearms under_shirt",
             ),
             option(
                 "rolled",
                 "field_coat short_sleeves",
-                "undershirt under_shirt under_sleeves",
+                "undershirt under_shirt",
             ),
+            shapes={"pads_on_tee": 1.0},
         ),
         slot("belt", 3, option("webbing", "field_belt"), without="utility"),
         slot(

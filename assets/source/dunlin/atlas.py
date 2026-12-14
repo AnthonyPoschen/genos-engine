@@ -80,7 +80,6 @@ def charts(pieces):
         weight = PORTRAIT_WEIGHT if finish in ("eye", "portrait", "ear") else 1
         if part in (
             "tee",
-            "tee_sleeve",
             "shorts",
             "sock_l",
             "sock_r",

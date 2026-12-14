@@ -6,12 +6,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import numpy as np
 from atlas import bake
 from extremities import boot, glove
-from forms import pieces
-from layers import base_shirt, blouse_details, limbs, patrol_cap, sunglasses
+from forms import pieces, surface_z
+from layers import blouse_details, limbs, patrol_cap, sunglasses
 from portrait import head, helmet
 from preview import export_glb
+from shoulders import shirt
 from uniform import equipment, leg, sleeve, trousers, vest
 from wardrobe import wardrobe
 
@@ -68,17 +70,26 @@ def document():
         hand["vertices"] = [i for i in ids if mesh["vertices"][i - 1][2] <= 0.913]
     parts["forearms"] = forearms
     mesh["slots"] = wardrobe(parts)
+    # Fit the pad surfaces to the same thickness over either top. Keep the
+    # blouse as the rest shape used by the default static GLB.
+    ids = parts["shoulder"]["vertices"]
+    x, _, z = np.array([mesh["vertices"][i - 1][1:] for i in ids]).T * 1000
+    offset = surface_z("tee", x, z, 1, 1) - surface_z("coat", x, z, 1, 1)
+    mesh["correctives"] = [
+        {
+            "name": "pads_on_tee",
+            "driver": "slots",
+            "deltas": [
+                [i, 0, float(d / 1000), 0] for i, d in zip(ids, offset, strict=True)
+            ],
+        }
+    ]
     # Regions share their parent's vertices and only hide whole faces.
-    # Keep the transition rings inside both possible sleeve openings.
+    # Hide only the torso area covered by both sides of the vest.
     for parent, region, covered in [
         ("face", "under_shirt", lambda x, y, z: y < 1.475),
         ("face", "under_collar", lambda x, y, z: y < 1.494),
-        (
-            "coat",
-            "under_sleeves",
-            lambda x, y, z: abs(x) > 0.158 and abs(z) < 0.077 and 1.302 < y < 1.449,
-        ),
-        ("coat", "under_vest", lambda x, y, z: 1.112 < y < 1.44),
+        ("coat", "under_vest", lambda x, y, z: abs(x) < 0.125 and 1.112 < y < 1.44),
     ]:
         parts[region] = {
             "name": region,
@@ -120,10 +131,11 @@ def main():
     )
     args = parser.parse_args()
     head()
-    helmet()
     sunglasses()
     patrol_cap()
-    base_shirt()
+    shirt(blouse=False)
+    shirt(blouse=True)
+    helmet()
     vest()
     blouse_details()
     trousers()

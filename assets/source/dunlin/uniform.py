@@ -5,6 +5,7 @@ import itertools
 import numpy as np
 from forms import blob, bridge, loft, pad, panel, pipe, power, solid, surface_z
 from forms import gauss as g
+from scipy.interpolate import PchipInterpolator
 
 
 def crease(x, y, z, t, side, folds):
@@ -49,8 +50,6 @@ def trousers(shorts=False):
         (746, 109, -12, 105, 115),
         (787, 105, -15, 105, 117),
     ]
-    from scipy.interpolate import PchipInterpolator
-
     y, x, z, w, d = np.array(profile).T
     stations = np.linspace(602, 787, 18) if shorts else np.linspace(235, 787, 62)
     x, z, w, d = PchipInterpolator(y, [x, z, w, d], axis=1)(stations)[:, :, None]
@@ -160,11 +159,9 @@ def sleeve(side, label):
         (1131, 284, 24, 58, 68),
         (1189, 270, 2, 57, 67),
         (1244, 258, -2, 64, 69),
-        (1330, 235, -6, 73, 85),
-        (1385, 218, -8, 80, 92),
-        (1430, 206, -8, 78, 81),
-        (1473, 186, -9, 57, 62),
-        (1491, 170, -6, 27, 31),
+        (1257, 250, -4, 68, 73),
+        (1268, 248, -5, 67, 70),
+        (1285, 244, -5, 61, 65),
     ]
     folds = [
         (991, 2, 9, 17),
@@ -174,14 +171,12 @@ def sleeve(side, label):
         (1152, 0, 12, -24),
         (1187, 0, 10, 20),
         (1220, -1, 7, -19),
-        (1332, 1, 6, 38),
-        (1399, 3, 5, -24),
     ]
 
     def drape(x, y, z, t):
         x, y, z = crease(x, y, z, t, side, folds)
         return (
-            side * (x - 13 * g(y - 1420, 100)),
+            side * x,
             y - 15 * np.clip((1280 - y) / 300, 0, 1),
             z,
         )
@@ -201,45 +196,65 @@ def sleeve(side, label):
     )
     blob("button", "buckle", (side * 336, 929, 117), (6, 6, 4), 10, 6)
     if side < 0:
-        pad(
+        panel(
             "flag",
             "flag",
-            (-282, 1388, 15),
-            (74, 48, 7),
-            -68,
-            0.15,
-            lambda u, v, q: (u, v + 0.06 * u, q - u * u * 0.005 - 0.32 * v),
+            "coat",
+            -1,
+            (10, 1388),
+            (74, 48, 5),
+            detail=(10, 6),
+            depth_axis=0,
         )
+
+
+def vest_shell():
+    # Leave armholes in the upper rows. Drape the front and back over
+    # the clothed chest, then close the lining along each cut edge.
+    profile = np.array(
+        [
+            (1052, -3, 185, 136),
+            (1059, -3, 207, 151),
+            (1110, -4, 207, 149),
+            (1190, -5, 196, 146),
+            (1280, -6, 192, 149),
+            (1350, -6, 175, 151),
+            (1430, -6, 158, 130),
+            (1493, -5, 155, 100),
+            (1507, -5, 113, 96),
+        ]
+    )
+    h = np.r_[1052, 1059, np.linspace(1072, 1493, 21), 1507]
+    cz, w, d = PchipInterpolator(profile[:, 0], profile[:, 1:])(h).T[:, :, None]
+    t = np.arange(40) * np.pi / 20
+    sx, sz = power(np.sin(t), 0.77), power(np.cos(t), 0.77)
+    x, z = w * sx, cz + d * sz
+    y = h[:, None] - 23 * np.sin(t) ** 2
+    top = h[:, None] >= 1280
+    for side in [-1, 1]:
+        select = top & (side * sz > 0.35) & ((abs(x) < 160) | (y > 1310))
+        limit = surface_z("coat", x[select], y[select], side)
+        z[select] = side * np.maximum(side * z[select], side * limit + 13)
+    outer = np.stack([x, y, z], axis=2)
+    inner = np.stack([x - 6 * sx, y, z - 6 * sz], axis=2)
+    ids = np.arange(x.size).reshape(x.shape)
+    faces = []
+    for a, b, open_sides in zip(ids[:-1], ids[1:], top[:-1, 0], strict=True):
+        if open_sides:
+            for arc in [np.arange(-8, 9), np.arange(12, 29)]:
+                faces.extend(bridge(a[arc], b[arc], closed=False))
+        else:
+            faces.extend(bridge(a, b))
+    edges = {(a, b) for f in faces for a, b in zip(f, f[1:] + f[:1], strict=True)}
+    faces += (np.array(faces)[:, ::-1] + x.size).tolist()
+    for a, b in sorted(edges):
+        if (b, a) not in edges:
+            faces.extend([[b, a, a + x.size], [a + x.size, b + x.size, b]])
+    used, indices = np.unique(faces, return_inverse=True)
+    solid("vest", "woodland", np.vstack([outer, inner]).reshape(-1, 3)[used], indices)
 
 
 def vest():
-    def ripples(x, y, z, t):
-        return (
-            x + 4 * np.sin(12 * t),
-            y + 5 * np.sin(5 * t),
-            z + 5 * np.cos(10 * t + 0.01 * y),
-        )
-
-    loft(
-        "coat",
-        "desert",
-        [
-            (903, 0, -10, 201, 146),
-            (908, 0, -10, 210, 150),
-            (941, 0, -10, 210, 146),
-            (1014, 0, -4, 184, 126),
-            (1200, 0, -7, 168, 117),
-            (1280, 0, -8, 174, 120),
-            (1350, 0, -5, 182, 123),
-            (1410, 0, -6, 176, 109),
-            (1454, 0, -7, 166, 84),
-            (1477, 0, -6, 149, 70),
-            (1487, 0, -5, 91, 61),
-        ],
-        36,
-        0.84,
-        ripples,
-    )
     pad(
         "placket",
         "sand",
@@ -273,33 +288,7 @@ def vest():
             a,
         )
 
-    def cut(x, y, z, t):
-        return (
-            x * (1 - 0.16 * np.clip((y - 1260) / 160, 0, 1)),
-            y - 23 * np.sin(t) ** 2,
-            z,
-        )
-
-    loft(
-        "vest",
-        "woodland",
-        [
-            (1045, 0, -3, 185, 136),
-            (1052, 0, -3, 207, 151),
-            (1110, 0, -4, 207, 149),
-            (1190, 0, -5, 196, 146),
-            (1280, 0, -6, 192, 149),
-            (1350, 0, -6, 195, 151),
-            (1430, 0, -6, 193, 126),
-            (1493, 0, -5, 183, 97),
-            (1507, 0, -5, 118, 90),
-        ],
-        40,
-        0.77,
-        cut,
-        step=22,
-        lining=6,
-    )
+    vest_shell()
     loft(
         "collar",
         "woodland",
@@ -315,19 +304,22 @@ def vest():
         lining=6,
     )
     for side in [-1, 1]:
-        loft(
+        # The shoulder pads follow the actual top of the blouse.
+        panel(
             "shoulder",
             "olive",
-            [
-                (1421, side * 120, -6, 26, 97),
-                (1448, side * 120, -6, 36, 106),
-                (1474, side * 118, -6, 38, 95),
-                (1499, side * 117, -6, 37, 67),
-                (1510, side * 115, -6, 31, 40),
-                (1514, side * 114, -6, 21, 22),
-            ],
-            24,
-            0.76,
+            "coat",
+            1,
+            (side * 116, -7),
+            (75, 128, 20),
+            lambda x, z, u, v, d, side=side: (
+                x + side * 7 * v * v,
+                z,
+                d * (1 - 0.32 * v**4) * (1 - 0.18 * u**4),
+            ),
+            detail=(10, 18),
+            depth_axis=1,
+            inset=8,
         )
         for front in [-1, 1]:
             panel(
@@ -451,12 +443,12 @@ def equipment():
             (0, 1428, -182),
             (7, 1461, -166),
             (34, 1500, -139),
-            (62, 1517, -91),
-            (82, 1533, -42),
-            (89, 1535, 12),
-            (92, 1523, 55),
-            (94, 1488, 92),
-            (90, 1448, 113),
+            (70, 1535, -102),
+            (96, 1551, -49),
+            (105, 1552, 12),
+            (105, 1533, 61),
+            (98, 1492, 101),
+            (90, 1448, 124),
             (78, 1416, 128),
             (64, 1390, 142),
         ],

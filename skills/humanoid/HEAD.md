@@ -40,6 +40,13 @@ Use this file when you build or change a human head (the `base_head` template or
 
 ## 4. Look, and record what is not fixed
 
+When the chin profile turns up to the cheek, stop the change below
+the ear. Check the rear of the skull on independent sections. Round
+the turn under the chin over a distance along the surface. Counted
+rows can span very different distances near a lip or chin. Keep the
+corner of the jaw visible in the low three-quarter view. Check both
+the [profile and the lit result](../mesh-critique/GATES.md#body-and-head).
+
 - Render front, 3/4, side and a low side, flat-shaded, curvature and wire, as one contact sheet per round, and a before/after pair on the body (`genos-debug/head/scripts/pair.py`).
 - Not fixed at cage density on the v2 head (S4 sculpt): the lips read as two bars; the subnasale is 6.8 mm off the photo profile; the ear's front blends into the cheek in clay, but the curvature render still shows short streaks at the helix root above the crus and a soft line down the tragus front (the spoke fan is thin there); the concha floor shows the spokes' pole as a faint spiral; the medial canthus has no caruncle, so a dark wedge shows at the inner corner of the eye.
 - Ear renders: side straight at ear height, 3/4 front, 3/4 back and back, clay, flat and curvature, on one sheet per round (`tools/character/head_template/ear_views.py DOC.json OUTDIR LABEL`).
