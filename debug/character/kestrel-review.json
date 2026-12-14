@@ -1,0 +1,18 @@
+[
+  {"command":"attachment_drift","part":"boot_l","bone":"shin_l","min":[0,0.19,-1],"clip":"walk_f","samples":101},
+  {"command":"attachment_drift","part":"boot_r","bone":"shin_r","min":[-1,0.19,-1],"clip":"walk_f","samples":101},
+  {"command":"attachment_drift","part":"boot_l","bone":"foot_l","max":[1,0.04,1],"clip":"walk_f","samples":101},
+  {"command":"attachment_drift","part":"boot_r","bone":"foot_r","max":[1,0.04,1],"clip":"walk_f","samples":101},
+  {"command":"attachment_drift","part":"trousers_l","bone":"shin_l","max":[1,0.23,1],"clip":"walk_f","samples":101},
+  {"command":"attachment_drift","part":"trousers_r","bone":"shin_r","max":[1,0.23,1],"clip":"walk_f","samples":101},
+  {"command":"attachment_drift","part":"boot_l","bone":"foot_l","min":[0,0.06,-1],"max":[1,0.19,1],"clip":"walk_f","samples":101},
+  {"command":"attachment_drift","part":"boot_r","bone":"foot_r","min":[-1,0.06,-1],"max":[0,0.19,1],"clip":"walk_f","samples":101},
+  {"command":"surface_profile","part":"face","line":[[0.024,1.664],[0.037,1.664]],"samples":27,"texture_size":2048},
+  {"command":"surface_profile","part":"face","line":[[0.0275,1.661],[0.0275,1.667]],"samples":13,"texture_size":2048},
+  {"command":"surface_profile","part":"face","line":[[0.0305,1.661],[0.0305,1.667]],"samples":13,"texture_size":2048},
+  {"command":"surface_profile","part":"face","line":[[0.0335,1.661],[0.0335,1.667]],"samples":13,"texture_size":2048},
+  {"command":"surface_profile","part":"face","line":[[-0.0305,1.661],[-0.0305,1.667]],"samples":13,"texture_size":2048},
+  {"command":"surface_profile","part":"boot_l","line":[[0.07,0.05],[0.13,0.05]],"samples":21,"texture_size":2048},
+  {"command":"skin_check","part":"hand_l"},
+  {"command":"skin_check","part":"hand_r"}
+]

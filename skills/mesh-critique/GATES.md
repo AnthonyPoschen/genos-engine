@@ -44,6 +44,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **Paint hiding a crease through the eye.** Compare each uncovered eye in clay and lit close-ups. Follow the [two-direction trace](../humanoid/HEAD.md#2-write-the-checks-and-make-them-fail-on-the-head-you-have) through the iris. Kestrel turned about 15° vertically in 0.5 mm steps and 1.35° horizontally. Look where the peak lands. A faceted globe or lid boundary can have a larger peak without a visible line in the shaded view.
+
+- **Finger segments that only overlap.** Run `skin_check` on each hand. Inspect the webbing, finger bases and bent knuckles in clay. [Check continuity](../humanoid/MESH.md#5-practical-pitfalls) before accepting a texture pass.
+
+- **Lip crease across the cheek.** Kestrel's first projected head passed the profile and eye checks while the lip contour extended toward the ears. In a three-quarter view, trace the cheek past each mouth corner. Measure the change of slope across that line on the exported mesh. [Kestrel's calibration](../../assets/source/kestrel/CREDITS.md#head-source-and-calibration) shows how to check both the crease and local UV density with `check.mjs`.
+
 - **Startled neutral face.** Inspect the face without headwear from the front and three-quarter view. On the soldier the visible iris circles, high rectangular brows and parted lips read as surprise even when the jaw profile passed. Compare how much of the upper iris the upper lid covers against a neutral reference at the same gaze angle. Check the hairline and brow edges under moving light.
 
 - **Face band:** a straight streak from the outer eye corner to the ear. It follows the head template's row layout, and smoothing makes it sharper. Fix the template's control rows (the temple column), not the surface.
@@ -88,6 +94,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Square blocks on a character that the map does not have:** the soldier's camo drew as flat blocks the size of a face while the atlas was sharp. The streamer kept a coarse mip because it read the mip demand from one triangle (fixed: it reads the finest of many). Compare a crop of the atlas with the render before you judge the map.
 
 ### Poses and animation
+
+- **Sole planted, shaft detached.** Kestrel's rigid boot kept every edge length while the shaft drifted 80.8 mm from the shin. Run the [boot checks](../humanoid/RIG.md#weights) through the clip. Show shaft and cuff together at peak drift. Repeat at peak compression and stretch from the side and behind. Reject a blend that fixes the rim by folding the heel.
+
+- **Dark rings in bent cloth.** Kestrel passed the stress poses with a dark band across the knee in `crouch_walk_f` at 0.40 s. Rest-pose occlusion had darkened the inside of a fold that opened in motion. Compare the same knee in `idle` and the crouch using the lit view and the occlusion map. Limit baked occlusion where folds open. See the [dressed mesh bake](../../assets/source/kestrel/CREDITS.md#what-to-change).
+
+- **Joint limits on embedded clips.** Kestrel passed the mesh reference check with an out-of-range ankle in a turn. [Check the tracks against the skeleton](../humanoid/ANIMATION.md) before reviewing the rendered motion.
 
 - **Hip swing and crouch balance.** The earlier [walk](../../docs/systems/animation.md#pelvis-motion-in-a-free-walk) passed the head check while the hips tilted late and travelled too far. Check the front view and measure lateral travel and roll separately. The [crouch](../../docs/systems/animation.md#free-crouch-walk) passed foot placement with 288 mm of wrist swing. Inspect arm height, swing, and clearance over the opposite knee during direction changes.
 

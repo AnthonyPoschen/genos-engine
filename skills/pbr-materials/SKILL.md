@@ -5,7 +5,7 @@ description: Use when a mesh needs materials, colours, wear or dirt, or a full P
 
 # PBR materials
 
-A mesh gets its look from **material recipes**, not from painted images. Each part names a material. The mesh build bakes the recipes into maps. Change a parameter and build again. The record is `docs/systems/material-recipes.md`.
+Use **material recipes** for repeatable finishes. Each part names a material and the mesh build bakes the recipes into maps. Change a parameter and build again. The record is `docs/systems/material-recipes.md`. For unique features such as a face, preserve authored colour detail in the source and its reproducible bake.
 
 ## 1. Assign a material to each part
 
@@ -179,6 +179,12 @@ A game recolours a tintable material without a new bake:
 A weapon's `wear` and `dirt` (0 to 1) change all its materials at once with no new bake. Bake with `genos-mesh-build --finish-layers`: it also writes `<name>_albedo_clean.png`, `<name>_orm_clean.png` and `<name>_finish.png`. The viewer composes the maps from them (`viewer_view {weapon: {wear, dirt}}`). Check a bake with `finish_compose STEM WEAR DIRT --compare` at the values it was baked at. The material pass is about four times slower with the layers. See `docs/systems/material-recipes.md`.
 
 ## Review
+
+**Separate shape from colour.** Match framing and pose across revisions. Check clay and curvature first, then the editor's albedo, normal and lit views. Turn the model under the light. A line that survives in clay belongs to the surface or its shading. A line confined to albedo calls for a projection or paint check. Keep details that break the silhouette or cast a shadow, such as raised boot laces and tread, in geometry.
+
+**Give the face its own texture budget.** For a portrait projection use matched, licensed or original front and profile views under diffuse light. Register the pupils, nose and lip corners to the sculpt. Blend at the temples and jaw. Preserve skin variation and stubble. Remove fixed highlights and cast shadows and keep the iris on the globe. Inspect a turn for seams and misplaced colour. Record the source and the bake.
+
+Measure the visible patch with [`surface_profile`](../mesh-editing/TOOLS.md#evaluation-and-inspection) using its source map side and UVs. Compare local density with the intended screen coverage. A packed atlas size or a UV distance across different islands can be misleading. Kestrel's eye area sampled about 3.36 texels/mm and its boot toe 0.41 texels/mm. Choose a budget from the intended view for each character.
 
 Before judging a lit screenshot, read MCP `render.get_material_stats`. In each `texture_stream` line wait for `shown` to reach `wanted` or a finer level (smaller number). Check colour and normal separately after a slot or view change. A dressed character showed a black, shiny surface while the normal atlas was still at mip 13. A fixed frame count or the first atlas alone can miss this.
 

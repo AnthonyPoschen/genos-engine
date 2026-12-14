@@ -11,6 +11,7 @@ A humanoid is common enough to have its own rules. The generic mesh skills (`mes
 
 | Step | Read |
 |---|---|
+| Reviewing a dressed export or comparing two characters | [Local inspection commands](../mesh-editing/TOOLS.md#evaluation-and-inspection) for eye shape, hand continuity and attachment through motion, then [material review](../pbr-materials/SKILL.md#review) for the same crops |
 | Blocking out, sculpting, or retopologizing a human body, head, hands, or feet | [MESH.md](MESH.md) |
 | Building or changing a head from photographs and measurements; the face checks | [HEAD.md](HEAD.md) |
 | Adding bones, finger bones, twist bones, sockets, or weights; moving a rig to a shared `.skeleton` | [RIG.md](RIG.md) |

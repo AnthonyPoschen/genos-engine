@@ -20,3 +20,21 @@ systemd-run --user --wait -q -P -p MemoryMax=8G --working-directory="$PWD" -- \
 ```
 
 `cargo run -p genos-character-debug -- --help` lists every argument. The test (`tests/gate.rs`) runs the gate on a small kit: a body, a thick shell top and a vest with a rigid pouch, with and without the vest's fit shape for top = none.
+
+## Local character review
+
+Use [kestrel-review.json](kestrel-review.json) with a checkout containing the Kestrel study. The file is a batch of [native inspection commands](../../docs/systems/mesh-kernel.md#local-inspection-of-character-meshes). From the repository root, use the shared job wrapper in AGENTS.md where available.
+
+```sh
+cargo build -p genos-meshkernel --example mesh_do
+target/debug/examples/mesh_do assets/characters/kestrel/kestrel.gmesh \
+    debug/character/kestrel-review.json --no-save --full
+```
+
+The same array goes in `command` on `mesh_doc_command` for an open native mesh. The process reports measurements even on bad art. Inspect each reply, including `skin_check.ok`. A zero process exit means the queries ran.
+
+1. Compare the two upper shafts with their shins, soles with feet and trouser cuffs with shins. The next two boxes cover the bending region. Read their edge ratios and render the worst times with both layers present.
+2. Compare the horizontal eye trace with the three vertical traces across the iris and the opposite eye. Confirm the feature in clay and curvature. Check local texture allocation on the face and boot separately.
+3. Check each hand for connected skin. Count any independent detail shells separately before deciding which joins are missing.
+
+For another mesh choose its part names, bones, clip, rest bounds, eye landmarks and square source map size. Keep the anatomical location and sample spacing fixed across revisions. See the [measured example and its limitations](review.md).

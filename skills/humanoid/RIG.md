@@ -76,6 +76,8 @@ Every bone of `assets/rigs/humanoid.skeleton` has a `limit`, and the skeleton ha
 
 ## Weights
 
+- **Test both ends of a boot.** Mark the upper shaft, sole, trouser cuff and bend zone by their worn rest bounds. In the walk and the deepest ankle bend run `attachment_drift` on the shaft and cuff against the shin, then the sole against the foot, on both sides. Choose motion with relative rotation between those bones. Check the selected counts and the worst times. A planted sole can coexist with an upper boot moving through the leg.
+- **Inspect the transition separately.** Give the ankle flex loops. Keep tread rigid and transfer the shell's local weights to each corresponding lace, eyelet and heel panel. Check `edge_ratios` over the whole transition, including loops on either side. Intentional flex produces drift there. Inspect side and rear views at the extrema, then check contact and intersections with the trousers. A height-only blend on Kestrel aligned the ends but collapsed an ankle edge to 19% of rest length.
 - **Joint loops before weights.** Three edge loops at each elbow, knee, wrist, and finger knuckle; a ring of loops round the shoulder and the hip. The roadmap's `evaluate` joint-loop check reports them.
 - **At most four influences a vertex, summing to 1.** The GPU skin reads four.
 - **Hard kit is rigid.** A helmet shell to `head` alone; a pouch to the bone it sits on (`lock_part_bone`). Straps are not hard kit (below).
