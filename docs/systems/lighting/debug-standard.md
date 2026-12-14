@@ -96,6 +96,8 @@ For a [moving-ray sweep](experiments/RAYS-lamp-work.md#image-checks), start with
 
 ## MCP debug endpoints
 
+A headless server normally rests 5 seconds after the last request. An accepted job keeps the loop awake until the job can reply. A long `capture.flicker` request used to stop after 32–36 PNGs at 1080p. A status request resumed the capture. Check with [the full Sponza replay](experiments/STEADY-lighting.md#repeat-the-picture-checks). Expect all 102 frames from one capture request without other clients. The idle test covers the return to rest after the final frame.
+
 One catalogue, three doors: MCP `tools/call`, `POST /cmd/<name>`, and the Rhai script functions. The list is `crates/debug/src/commands.rs`. The running notes are [Debugging](../debugging.md).
 
 `status`, `knobs`, `lights`, `light`, `objects`, `object`, `camera`, `time`, `step`, `wait`, `wait_settled`, `view`, `capture`, `captures`, `luminance`, `diff`, `flicker`, `reference`, `compare`, `timing`, `gi_metrics`, `quit`, `list_scenes`, `load_scene`, `list_checkpoints`, `jump_checkpoint`.

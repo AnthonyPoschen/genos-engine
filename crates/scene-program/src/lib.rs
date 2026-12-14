@@ -895,7 +895,12 @@ fn run() -> Result<i32, String> {
             std::thread::sleep(std::time::Duration::from_millis(16));
             continue;
         }
-        if opts.headless && !paced && !opts.check && !app.loading() && !idle.awake(genos_mcp::activity(), now) {
+        if opts.headless
+            && !paced
+            && !opts.check
+            && !app.loading()
+            && !idle.awake(genos_mcp::activity(), tools.has_pending_jobs(), now)
+        {
             std::thread::sleep(idle::NAP);
             continue;
         }

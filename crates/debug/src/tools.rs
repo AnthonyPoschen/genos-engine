@@ -557,6 +557,11 @@ impl Tools {
         self.look.view.mode
     }
 
+    /// The headless loop must keep drawing until all accepted jobs can reply.
+    pub fn has_pending_jobs(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
     /// Whether the capture being read this frame keeps debug overlays.
     /// A frame with no capture job uses `cli_ui` (`--ui`).
     pub fn show_capture_overlay(&self, cli_ui: bool) -> bool {
