@@ -311,9 +311,8 @@ void main() {
         if (shiny && want_bounce) {
             specular += cone_metal_gathered(metal, bounce_irr);
         }
-        // The lamps: each one's light on this pixel, from its own distance
-        // and angle to the lamp, by the share of it the probes see
-        // (cone_lamp_share: no ray from the pixel).
+        // Mapped lamps use the lamp map and a short mesh visibility check.
+        // The other lamps use the share that the probes see.
         vec3 from = pos + n * CONE_SURFACE_LIFT;
         for (int e = 0; e < CONE_RESOLVE_LAMPS && want_lamps; e++) {
             if (lamps[e] == 0u) {

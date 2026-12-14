@@ -2,7 +2,7 @@
 // cells. Check the mesh field from the receiver for the first metre.
 // Fade the extra shadow before the end of the segment to avoid a hard cut.
 const float CONE_CONTACT_REACH = 1.0;
-const float CONE_CONTACT_FADE = 0.65;
+const float CONE_CONTACT_FADE_START = 0.65;
 
 // Lamp `lamp`'s light on a pixel at `from` (lifted off its surface) of
 // normal `n`: the pixel's own distance and angle to the lamp, by the share
@@ -30,9 +30,10 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, bool two_sided, float blended) {
     if (seen > 0.0 && !back && mf_count() > 0u) {
         float bias = mf_skin() * cone_map_lean + CONE_MAP_SLACK;
         SceneHit hit;
-        hit.t = min(dist - cone_size(CONE_FINEST), CONE_CONTACT_REACH);
-        if (bias < hit.t && mf_trace(from, dir, bias, hit)) {
-            seen *= smoothstep(CONE_CONTACT_FADE, CONE_CONTACT_REACH, hit.t);
+        float reach = min(dist - cone_size(CONE_FINEST), CONE_CONTACT_REACH);
+        hit.t = reach;
+        if (bias < reach && mf_trace(from, dir, bias, hit)) {
+            seen *= smoothstep(CONE_CONTACT_FADE_START * reach, reach, hit.t);
         }
     }
     return arrives * seen;
