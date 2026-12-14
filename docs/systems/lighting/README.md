@@ -138,6 +138,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [RANGE](experiments/RANGE-world-layer.md) | 2026-12-14 | Extend world layer reach and isolate wall leakage | Both layouts keep bounce after an 80 m pullback. A separate screen probe range check clears 80,973 failed insertions. | [GPU windows](experiments/RANGE-windows.csv) |
 | [MESH](experiments/MESH-shadows.md) | 2026-12-14 | Reuse fixed sight lines and split dense lamp lists | Sponza crossing from 10.74 to 10.00 ms with three rays. Dense Room from 6.31 to 4.07 ms. Includes a startup image check. | [Trial patches](experiments/MESH-shadows.md#reproduction) |
 | [SOFT](experiments/SOFT-moving.md) | 2026-12-14 | Share the search for blockers across the rays of a soft point lamp shadow | 5.32 to 3.25 ms behind the Room wall. Includes a crowded view, distant walls and a forced fallback. | [Trial patch](experiments/SOFT-beam.patch) |
 | [CACHE](experiments/CACHE-visibility.md) | 2026-12-14 | Reuse point lamp visibility at an unchanged probe or surface | GPU costs, stop and restart comparisons, moving blockers, a broken control and camera limits. | [Trial patch](experiments/CACHE-visibility.patch) |
