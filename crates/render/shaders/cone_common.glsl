@@ -883,6 +883,11 @@ vec3 cone_axis(int d) {
     return a == 0 ? vec3(s, 0.0, 0.0) : (a == 1 ? vec3(0.0, s, 0.0) : vec3(0.0, 0.0, s));
 }
 
+vec3 cone_mean_point(uint word, ivec3 cell, float size) {
+    uvec3 q = uvec3(word, word >> 10u, word >> 20u) & uvec3(1023u);
+    return (vec3(cell) + vec3(q) * CONE_SEAT_STEP - CONE_HALF) * size;
+}
+
 // The field voxel's seat at `level` and `cell`: its surface's mean point
 // and the area-weighted normal of the ways it faces; `held` is how much those
 // ways agree (1 for a flat patch). False where the field has no surface.
@@ -918,8 +923,7 @@ bool cone_seat(int level, ivec3 cell, out vec3 mean, out vec3 normal, out float 
         return false;
     }
     float size = cone_size(level);
-    uvec3 q = uvec3(word, word >> 10u, word >> 20u) & uvec3(1023u);
-    mean = (vec3(cell) + vec3(q) * CONE_SEAT_STEP - CONE_HALF) * size;
+    mean = cone_mean_point(word, cell, size);
     vec3 sum = vec3(0.0);
     float total = 0.0;
     for (int d = 0; d < 6; d++) {
@@ -975,6 +979,13 @@ float cone_face_sun(int level, ivec3 cell, int face) {
     return cone_sun_share_at(word, face);
 }
 
+vec3 cone_face_point(uint t, ivec3 cell, float size, int face, vec3 at) {
+    vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_FRONTS + uint(face / 2)]);
+    int ax = face / 2;
+    at[ax] = (float(cell[ax]) + ((face & 1) == 0 ? pair.x : pair.y)) * size;
+    return at;
+}
+
 // Where the probe of `face` on the field voxel at `level` and `cell` sits, on
 // that side's own surface, at its front: along the axis the point of that
 // way's surface furthest the way it faces (on the mean plane of a pleated
@@ -1014,9 +1025,7 @@ bool cone_seat_face(int level, ivec3 cell, int face, out vec3 at) {
     // surface: the underside of a slab, not its middle.
     uint slot = cone_entry(level, cell);
     uint t = cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
-    vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_FRONTS + uint(face / 2)]);
-    int ax = face / 2;
-    at[ax] = (float(cell[ax]) + ((face & 1) == 0 ? pair.x : pair.y)) * size;
+    at = cone_face_point(t, cell, size, face, at);
     return true;
 }
 
@@ -1203,8 +1212,7 @@ bool cone_past_horizon(uint t, ivec3 cell, float size) {
     if (!cone_horizon_on) {
         return true;
     }
-    uvec3 q = uvec3(word, word >> 10u, word >> 20u) & uvec3(1023u);
-    vec3 mean = (vec3(cell) + vec3(q) * CONE_SEAT_STEP - CONE_HALF) * size;
+    vec3 mean = cone_mean_point(word, cell, size);
     vec3 away = mean - cone_horizon_at;
     return dot(away, cone_horizon_n) > CONE_HORIZON_EPS * size || dot(away, away) > CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size;
 }
@@ -1220,12 +1228,13 @@ const float CONE_BACK_SIDES = 2.0;
 // back before the step's middle gives the point no cover, and the step was
 // passed whole, floor and all.
 bool cone_back_near = false;
+bool cone_check_walls = false;
 // The filtered read of a coarse level at `at`: the cross-section's cover by
 // the areas that face the cone and by the lamps, and their light. Trilinear
 // over the eight voxels around the point, all in the padded brick that holds
 // the point's voxel. The lamps are read only when `lamps`: a caller that
 // takes the cover alone does not pay for their eight lookups.
-void cone_coarse(int level, vec3 at, vec3 dir, bool lamps, out float cover, out vec3 light, out float lamp_cover, out vec3 lamp_light) {
+void cone_coarse(int level, vec3 at, vec3 dir, bool use_light, bool lamps, out float cover, out vec3 light, out float lamp_cover, out vec3 lamp_light) {
     cone_back_near = false;
     cover = 0.0;
     light = vec3(0.0);
@@ -1304,6 +1313,19 @@ void cone_coarse(int level, vec3 at, vec3 dir, bool lamps, out float cover, out 
                 continue;
             }
             facing += wt * ba.y * toward;
+            if (!use_light) {
+                continue;
+            }
+            // At the first whole level the filter can reach through a wall.
+            // Keep cover, but reject light from a face across a local solid.
+            if (cone_check_walls && level == CONE_WHOLE_FINEST) {
+                vec3 mean = cone_mean_point(ccoarse.cw[t + CONE_VOXEL_SEAT], base + o, size);
+                vec3 seat = cone_face_point(t, base + o, size, d, mean);
+                if (occ_crosses_near(cone_horizon_at + CONE_SURFACE_LIFT * cone_horizon_n,
+                                     seat + CONE_SURFACE_LIFT * cone_axis(d))) {
+                    continue;
+                }
+            }
             sent += wt * vec3(unpackHalf2x16(ccoarse.cw[t + uint(2 * d)]), ba.x) * toward;
         }
     }
@@ -1548,7 +1570,7 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
         float lc;
         vec3 ll;
         // No lamps: the cascade-0 probes aim at them (cone_lamp.comp).
-        cone_coarse(level, start + dir * (from + CONE_HALF * step), dir, false, cov, li, lc, ll);
+        cone_coarse(level, start + dir * (from + CONE_HALF * step), dir, cone_refine_depth <= 0, false, cov, li, lc, ll);
         if (lc > 0.0) {
             light += ll * min(lc, 1.0 - covered);
         }
@@ -1580,7 +1602,7 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
                     vec3 fl;
                     float flc;
                     vec3 fll;
-                    cone_coarse(l, start + dir * (CONE_HALF * (u + next)), dir, false, fc, fl, flc, fll);
+                    cone_coarse(l, start + dir * (CONE_HALF * (u + next)), dir, true, false, fc, fl, flc, fll);
                     float seen = min(fc, 1.0 - covered);
                     if (seen > 0.0) {
                         light += fl * seen;
