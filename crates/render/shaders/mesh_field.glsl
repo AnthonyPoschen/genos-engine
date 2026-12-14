@@ -97,11 +97,12 @@ uint mf_cell(MfInst m, uvec3 b) {
 // a block per test multiplies the driver's compile time.
 float mf_voxel(MfInst m, ivec3 v) {
     ivec3 size = ivec3(m.dims) * 8;
-    bool on = all(greaterThanEqual(v, ivec3(0))) && all(lessThan(v, size));
+    // A negative coordinate becomes an unsigned value past the upper bound.
+    bool on = all(lessThan(uvec3(v), uvec3(size)));
     uvec3 u = uvec3(clamp(v, ivec3(0), size - 1));
     uint at = mesh_field.words[m.table + mf_cell(m, u >> 3u)];
     uvec3 l = u & 7u;
-    float d = mf_decode(mf_byte(max(at, 1u) - 1u, (l.z * 8u + l.y) * 8u + l.x), m.band);
+    float d = mf_decode(mf_byte(max(at, 1u) - 1u, l.x + l.y * 8u + l.z * 64u), m.band);
     return (on && at != 0u) ? d : m.band;
 }
 
