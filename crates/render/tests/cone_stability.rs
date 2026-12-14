@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_face_sight`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_wall_visibility`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WORLD_FADE};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -431,4 +431,56 @@ fn a_wall_blocks_lamp_and_bounce_at_eight_kilometres() {
     eprintln!("peak luma behind the wall {blocked:.2}, in front {lit:.2}");
     assert!(lit > 120.0, "lamp did not light the floor");
     assert!(blocked < 32.0, "lamp leaked through the wall at {blocked:.2} codes (guard {CONE_FACE_SIGHT})");
+}
+
+/// Extend both Room walls past the floor. Only the upper part of the
+/// picture can see the corridor over the wall. Grade the near side,
+/// including the wall/floor seam, after reallocating the cascade tables.
+#[test]
+fn the_room_corner_blocks_bounce_after_a_resize() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let wall = |x, z, half_x, half_z| Wall {
+        position: Vec3::new(x, 0.0, z),
+        half_x,
+        half_z,
+        height: 3.2,
+        base: 0.0,
+        color: [0.8; 3],
+        absorption: 0.0,
+        reflectance: -1.0,
+        color_mix: -1.0,
+    };
+    let outside = Vec3::new(7.0, 1.86375, 6.0);
+    let mut room = Scene::from_lists(
+        Floor { position: Vec3::new(0.0, 0.0, 1.4), half_x: 8.0, half_z: 9.36, color: [0.8; 3] },
+        vec![wall(-2.0, 5.0, 8.0, 0.2), wall(6.0, -2.5, 0.2, 7.5)],
+        Vec::new(),
+        vec![Light { position: outside, color: [4.768; 3], direction: Vec3::ZERO }],
+    );
+    room.ceiling = None;
+    room.sky = None;
+    room.lighting = LightingSettings::preset(LightingPreset::High);
+    room.lighting.cone.view = genos_scene::ConeView::Bounce;
+    room.hdr = genos_scene::HdrSettings::legacy_bytes();
+    let mut world = World::from_scene(room);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(-6.27545, 5.6629, -10.02791), 2.4, -0.33528);
+    let peak = |frame: PresentedFrame| {
+        let luma = frame.luma();
+        luma[luma.len() * 2 / 5..].iter().copied().fold(0.0_f64, f64::max)
+    };
+    resident(window, renderer, &world, &eye);
+    for (width, height, scale) in [(320, 180, 2), (347, 195, 1), (347, 195, 4)] {
+        renderer.resize(width, height).expect("resize");
+        world.scene.lighting.cone.shade_scale = scale;
+        world.scene.light_at_mut(0).expect("lamp").position = outside;
+        let dark = peak(draw_for(window, renderer, &world, &eye, 0.25));
+        world.scene.light_at_mut(0).expect("lamp").position = Vec3::new(0.0, 2.5, 3.0);
+        let lit = peak(draw_for(window, renderer, &world, &eye, 0.25));
+        eprintln!("{width}x{height} scale {scale}, peak bounce outside {dark:.2}, inside {lit:.2}");
+        assert!(lit > 40.0, "missing bounce with the lamp inside");
+        assert!(dark < 2.0, "wall leaked {dark:.2} display codes (guard {CONE_WALL_VISIBILITY})");
+    }
 }

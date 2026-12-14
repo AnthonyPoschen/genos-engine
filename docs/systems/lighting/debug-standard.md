@@ -72,9 +72,11 @@ Isolation switches (in `LightingSettings`, MCP `knobs`, and the `Pipeline` menu 
 - `cone_cascades.bounce`: cascade diffuse bounce and metal bounce.
 - `cone_cascades.specular`: metal specular cones (`cone_specular.comp`).
 - `cone_cascades.world_layer`: coarse world-space bounce probes (`cone_world.comp`).
-- `cone_cascades.sight_test`: `cone_passing` visibility/leak checks in `cone_weights.comp` and `cone_light.comp`.
+- `cone_cascades.sight_test`: `cone_passing` visibility checks during the merge, gather and voxel lighting passes. Coarse cone samples always check analytic walls.
 
 Before the first field upload completes, the full and direct views use [direct light at startup](experiments/START-first-frame.md). With timestamp queries available, `lighting.cone_stats.pass_ms.startup_direct` measures that pass in GPU milliseconds. While no probes have run, the cascade list is empty and the lamp, tile and specular counters are zero. When the field takes over, the normal stage names replace `startup_direct`.
+
+`lighting.cone_stats.field` includes the reserved visibility capacity in cones for each cascade. Compare it to that cascade's total traced, closed and kept cones. Above capacity, the renderer checks the segment again. This capacity counts slots, so it cannot tell you how often the GPU reused a decision. See [wall visibility](experiments/WALL-renderer.md) for the resize test and cost.
 
 `lighting.cone_stats.field` reports the combined size of the four field buffers rounded down to MiB. The `light voxels` count gives the number of surface voxels submitted to the light pass before rounding up to workgroups. It includes fine records and occupied coarse interiors. Aprons are copied separately. See the [motion experiment](experiments/MOTION-lighting.md) for an example and the coverage test.
 

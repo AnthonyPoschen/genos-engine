@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run genos-camera, the gpu_frame suite and the skinned_regions test under the Khronos validation layer
+"""Run genos-camera and the frame, cone resize, skinned and scope tests under the Khronos validation layer
 and fail on any validation error not listed in lint/vk-device-limits.txt.
 
 Test pass/fail is not graded here (software-GPU results are unproven); only
@@ -140,6 +140,31 @@ def main() -> int:
                 "--test-threads=1",
             ]
         )
+        # Odd pixel counts expose clears into allocation padding. The test
+        # also reads cone statistics back from the work buffer.
+        resize = "the_room_corner_blocks_bounce_after_a_resize"
+        resize_log = run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                *profile,
+                "-p",
+                "genos-render",
+                "--test",
+                "cone_stability",
+                resize,
+                "--",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ]
+        )
+        if "Validation Error" not in resize_log and "347x195 scale 4, peak bounce" not in resize_log:
+            print(resize_log[-2000:])
+            print("cone test did not draw the resized frame", file=sys.stderr)
+            return 1
+        text += resize_log
         # The skinned draw: hidden triangle ranges and bind-pose morph offsets.
         text += run(
             [

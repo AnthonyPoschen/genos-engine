@@ -1,0 +1,67 @@
+# Wall visibility in the renderer
+
+15 December 2026 · RTX 4070 · Vulkan
+
+The [first experiment](WALL-visibility.md) checked which coarse faces each cone could see. The [second](WALL-parent.md) found two more ways through the wall. A probe could copy its parent across a partition, and a tiny fallback weight could become the only source of light at a pixel. Those experiments used replacement shaders. The editor now builds all three checks into the renderer.
+
+## Try it in the editor
+
+Run `make editor` on `lighting/cascade-shadows`. Open Room, choose High and leave `cone_cascades.sight_test` on. Put lamp 0 at (7, 1.86375, 6). Look towards the corner from (−6.27545, 5.6629, −10.02791) with yaw 2.4 and pitch −0.33528. The floor on the camera side should stay dark as the lamp moves behind the wall. Move it to (0, 2.5, 3) to see the near side light up. Return it to the first position. Room has open ends, so some light can travel around the walls.
+
+For a repeatable comparison, use fixed exposure EV100 −1, with bloom, reflections and fog off. Check `lighting.cone_stats.field` for the visibility capacity per cascade to confirm the running build includes the change. This reports space reserved, not the number of cache hits.
+
+![The same editor crop before and after integration. The lamp still lights the corridor beyond the wall.](img/wall-editor.png)
+
+## What runs each frame
+
+- **Trace.** Insert builds conservative X and Z bounds for groups of 32 analytic shapes. The outer bins extend to infinity. The mask rejects shapes outside the segment's bounds. The remaining shapes, floor and roof use the scene ray tests. Above 128 shapes or below 1,024 screen pixels the shader uses the full scene check.
+- **Reuse.** Each cone can save 63 blocked bits and one valid bit. The order counts dark faces too, so changing the lamp cannot renumber the tests. A new field, changed scene geometry, changed packed shapes or a missing previous frame forces a refresh. A matching probe must also have the same ray origin, surface orientation and seating. Traced cones still read current radiance. Segments past the bit limit and cones past the allocation get fresh checks.
+- **Merge and gather.** With sight tests enabled, skip a blocked parent even when the lookup finds just one. Exclude hidden analytic probes before normalizing bounce weights. Keep their direct lamp candidates and preserve the mesh distance field's pass floor. This change does not address leaks through arbitrary triangle meshes.
+
+## Resolution and storage
+
+The work buffer holds one 16 KiB bounds table. Each cascade reserves two words per cone in each of the two frame buffers, up to the smallest of the cone count, the gather cell count and 524,288. The maximum for five cascades is 40 MiB plus the bounds table. A gather cell costs five words per buffer. Allocating only the cells the shader addresses saves 40 bytes for each omitted pixel across both buffers.
+
+The allocation key includes both dimensions and the shade scale. Divide each axis by the scale and round up separately. A change of aspect ratio with the same pixel count can change the grid. At shade scale 1 there are no savings from the gather grid.
+
+| High resolution | Slots per cascade | Reduction in work buffer size (MiB) |
+|---|---:|---:|
+| 1280 × 720 | 230,400 | 8.77 |
+| 1920 × 1080 | 518,400 | 19.76 |
+| 2560 × 1440 | 524,288 | 65.45 |
+| 3840 × 2160 | 524,288 | 197.29 |
+
+These are differences in requested buffer bytes from the two layouts, using the reported capacities at High. Driver memory totals include other buffers and allocator padding.
+
+## Image checks
+
+In the unmodified 1280 × 720 editor, the mean luma of the left wall fell from 121.11 to 3.09 out of 255 with the lamp behind it. It stayed at 238.72 with the lamp inside, against 238.87 before. The direct view of that patch was black in both builds. The 1920 × 1080 editor measured 3.06 outside and 238.78 inside. The patch spans x 360–420, y 292–326 in an 848 × 688 reference frame, scaled to the full window and rounded down.
+
+For the [closed corner](WALL-parent.md), use the extended walls and the same camera and lamp positions. Wait 160 frames at each stop. [All eight runs](WALL-live-poses.csv) had a maximum RGB channel value of zero from row 280 down in 848 × 688 captures of the full and direct views outside and the bounce view after returning outside. Moving the light inside gave a peak of 255 in bounce. Render sizes included the four above, 2560 × 1080 and 1357 × 761. The odd size ran at High, Medium and Low. The others used High.
+
+The 1080p moving lamp followed the [same path](WALL-parent.md) through seven points over 90 frames. The lighting tool's `flicker` capture wrote 96 distinct full-size PNGs. In the original rectangle (x 640–1340, y 465–660), every RGB channel stayed at zero on every frame.
+
+## Regression check
+
+```sh
+cargo test -p genos-render --test cone_stability the_room_corner_blocks_bounce_after_a_resize -- --exact --nocapture
+```
+
+The [presented-frame test](../../../../crates/render/tests/cone_stability.rs) extends Room's walls beyond the floor and checks both sides of a lamp move. It starts at 320 × 180 with shade scale 2, resizes to 347 × 195 at scale 1, then switches to scale 4. The outside peak was 0 and the inside peak was 186 at each step. With `--features knockout` and `GENOS_KNOCKOUT=cone_wall_visibility`, the outside peak rose to 118 and the check failed. The separate eight-kilometre check still fails when `cone_face_sight` is disabled.
+
+Run `scripts/vk-validation-gate.py` for the same resize under Vulkan validation. The image alone passed with two Vulkan errors. At 347 × 195 the memory allocation had eight bytes of padding beyond the G-buffer, and the clear used the larger size. The statistics readback also needed transfer-source usage on the cone work buffer. Clearing the logical range and declaring both transfer directions removed both errors on the 4070.
+
+## GPU cost in Room
+
+The [timing windows](WALL-live-gpu.csv) compare release builds of `genos-lighting` at `db4873b2` and with the integrated shaders. The table shows mean GPU frame time in milliseconds on an RTX 4070, driver 620.85.02. Each build ran twice per size, with 120 stationary frames and 240 moving frames per launch. The lamp loop went from (−1, 1.86, 6) to (7, 1.86, 6) and back in 120 frames. Use High, the editor pose above, `--headless --menu hidden --gpu-times 1`, and wait for fine records before sampling. The editor was closed.
+
+| Resolution | Still before | Still after | Lamp moving before | Lamp moving after |
+|---|---:|---:|---:|---:|
+| 1280 × 720 | 1.549 | 1.491 | 2.278 | 2.161 |
+| 1920 × 1080 | 2.506 | 2.488 | 3.230 | 3.167 |
+| 2560 × 1440 | 3.990 | 4.078 | 4.901 | 4.864 |
+| 3840 × 2160 | 8.250 | 7.729 | 8.777 | 8.571 |
+
+At 1080p the moving lamp used 2.877 ms for lighting, compared with 2.944 ms before. The earlier full segment experiment took 4.095 ms per frame moving. These measurements show the integration kept the benefit of reuse. Background GPU activity varied, particularly at 4K. Differences smaller than the spread between launches are inconclusive. No sampled window ended with insertion or compaction drops.
+
+Moving geometry still costs more. One 1080p pass moving the first solid from x −2 to 2 and back took 3.520 ms against 3.121 ms before. A moving camera cost 2.580 ms against 2.383 ms before. Fresh segments matter when a wall can move. Reusing visibility across a changed solid would need a conservative way to establish which rays it can affect.

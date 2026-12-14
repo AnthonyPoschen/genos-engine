@@ -252,46 +252,6 @@ ivec3 occ_cell_at(vec3 origin, vec3 dir, float t) {
     return ivec3(floor(p / scene.occ_grid.z));
 }
 
-// The list address and shape count for the cell that holds a point.
-// The caller has already ruled out an empty grid.
-uvec2 occ_list_at(vec3 p) {
-    ivec3 cell = ivec3(floor((p - occ_box_origin()) / scene.occ_grid.z));
-    uint brick;
-    uint list;
-    uint count;
-    if (occ_brick(cell >> 3, brick) && occ_fine(brick, cell, list, count)) {
-        return uvec2(list, count);
-    }
-    return uvec2(0u);
-}
-
-// The unnormalized direction puts the endpoints at 0 and 1. Only a
-// complete crossing counts. A coarse surface point can lie inside its
-// own shape where two faces meet.
-bool occ_crosses_list(uvec2 shapes, vec3 from, vec3 delta) {
-    [[dont_unroll]] for (uint k = 0u; k < shapes.y; k++) {
-        float enter;
-        float leave;
-        vec3 normal;
-        Occ occ = scene_occ(grid_word(shapes.x + k));
-        if (occ_ray(occ, from, delta, enter, leave, normal) && enter > 0.0 && leave < 1.0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Check shapes near either end of a segment. A blocker in an intermediate
-// cell alone still needs the full grid walk in scene_segment_blocked.
-bool occ_crosses_near(vec3 from, vec3 to) {
-    uvec2 first = occ_list_at(from);
-    if (occ_crosses_list(first, from, to - from)) {
-        return true;
-    }
-    uvec2 last = occ_list_at(to);
-    return last.x != first.x && occ_crosses_list(last, from, to - from);
-}
-
 // A candidate mask: whether any occluder, the floor, or the roof reaches a box.
 const uint SCENE_OCC_BIT = 1u;
 const uint SCENE_FLOOR_BIT = 1u << 16u;
@@ -535,6 +495,9 @@ bool scene_ray(vec3 origin, vec3 dir, float t0, float t1, out SceneHit hit) {
     return scene_ray_masked(origin, dir, t0, t1, SCENE_ALL, hit);
 }
 
+const float SCENE_SEGMENT_START = 1.0e-4;
+const float SCENE_SEGMENT_END = 1.0e-3;
+
 // True when anything opaque lies between a and b. Unlike scene_occluded a start
 // inside a solid is not tested: a caller with many segments from one point tests it
 // once.
@@ -545,7 +508,7 @@ bool scene_segment_blocked(vec3 a, vec3 b) {
         return false;
     }
     SceneHit hit;
-    return scene_ray(a, delta / dist, 1.0e-4, dist - 1.0e-3, hit);
+    return scene_ray(a, delta / dist, SCENE_SEGMENT_START, dist - SCENE_SEGMENT_END, hit);
 }
 
 // Strictly inside a solid or wall, or above the roof over the floor footprint. A
@@ -588,7 +551,7 @@ bool scene_occluded(vec3 a, vec3 b) {
         return true;
     }
     SceneHit hit;
-    return scene_ray(a, delta / dist, 1.0e-4, dist - 1.0e-3, hit);
+    return scene_ray(a, delta / dist, SCENE_SEGMENT_START, dist - SCENE_SEGMENT_END, hit);
 }
 
 // ---- Sky ---------------------------------------------------------------------

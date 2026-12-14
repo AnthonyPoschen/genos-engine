@@ -27,6 +27,10 @@ void main() {
     vec3 dir = cone_bin_dir(bin, cone_theta(c));
     uint at = cone_record_at(c, probe, bin);
     bool world = (cwork.w[r + CONE_PROBE_SEATED] & CONE_FLAG_WORLD) != 0u;
+    cone_check_walls = CONE_TRACE_OCCLUDERS && scene.occ_count != 0u;
+    if (cone_check_walls) {
+        cone_visibility_begin(c, index, dirs, bin, r);
+    }
     int face = cone_key_face(cwork.w[r]);
     {
         uint theta_c = cone_theta(c);
@@ -66,6 +70,9 @@ void main() {
                 cwork.w[at + 1u] = cwork.w[from_ + 1u];
                 cwork.w[at + 2u] = cwork.w[from_ + 2u];
                 cwork.w[at + 3u] = cwork.w[from_ + 3u];
+                if (cone_visibility_reused) {
+                    cone_visibility_store();
+                }
                 if (bin == 0u) {
                     uint theirs = cone_prev_targets_of(c, before);
                     uint own = cone_targets_of(c, probe);
@@ -125,13 +132,14 @@ void main() {
     cone_horizon_on = dot(dir, way) > 0.0;
     cone_horizon_at = cone_word3(r + 12u);
     cone_horizon_n = way;
-    cone_check_walls = CONE_TRACE_OCCLUDERS && !occ_grid_empty();
     // No voxel coarser than CONE_MOST_OVER levels over this cascade's probe
     // spacing (cone_common.glsl cone_most_level).
     cone_most_level = clamp(probe_lod + c + CONE_MOST_OVER, CONE_FINEST, CONE_COARSEST);
     cone_refine_depth = world ? 0 : (c == 0 ? CONE_REFINE_DEPTH : (c == 1 ? 1 : 0));
     int least_level = cone_clip_stable_on() ? min(probe_lod, CONE_WHOLE_FINEST) : CONE_FINEST;
     cone_march_least(start, dir, width, cone_size(least_level), from, end, covered, light);
+
+    cone_visibility_store();
     float through = 1.0 - covered;
     if (last) {
         if (cone_sky_on()) {

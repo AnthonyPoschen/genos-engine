@@ -6,6 +6,8 @@
 
 ![Original Room camera. The previous test leaves a bright patch near the floor. The added checks keep the corridor lit and the near wall dark.](img/wall-solid.png)
 
+The [renderer integration](WALL-renderer.md) supersedes the temporary buffer layout. The steps below reproduce the original experiment.
+
 ## Separate the paths
 
 Room has an open end. To take away the path around it, extend the two walls beyond the floor. Keep the lamp below the tops of both walls. The camera sees part of the lit corridor over the wall, so measure the near side separately. With the lamp behind the wall the direct view there is black. Moving the lamp inside is a positive control for preserving bounce.

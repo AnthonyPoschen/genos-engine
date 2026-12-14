@@ -40,6 +40,12 @@ void main() {
         // The parent, which this probe put there (cone_spread.comp).
         vec3 at = (vec3(cell) + CONE_HALF) * cone_spacing(lod, c);
         uint parent = cone_find(c + 1, cone_key(lod, ivec3(floor(at / cone_spacing(lod, c + 1))), c + 1, face));
+        // Coarse probes can sit across a partition, even within the same cell.
+        if ((pc.lamp.x & 1u) != 0u && parent != CONE_NO_BRICK && !occ_grid_empty() && scene_segment_blocked(
+                cone_word3(r + 8u) + CONE_SURFACE_LIFT * cone_axis(face),
+                cone_word3(cone_probe(c + 1, parent) + 8u) + CONE_SURFACE_LIFT * cone_axis(face))) {
+            parent = CONE_NO_BRICK;
+        }
         for (int k = 0; k < 8; k++) {
             cwork.w[r + 20u + uint(k)] = k == 0 ? parent : CONE_NO_BRICK;
         }
@@ -59,6 +65,12 @@ void main() {
     float reach = CONE_MERGE_PLANE * cone_spacing(lod, c);
     for (int k = 0; k < 8; k++) {
         if (probes[k] != CONE_NO_BRICK && probes[k] < cone_cap(c + 1)) {
+            // The merge divides by the surviving weight for each direction.
+            // A fallback across a wall can become the entire contribution.
+            if ((cone_hidden_probes & (1u << k)) != 0u) {
+                weights[k] = 0.0;
+                continue;
+            }
             float off = abs(dot(cone_word3(cone_probe(c + 1, probes[k]) + 8u) - own, way));
             weights[k] *= max(1.0 - clamp(off / reach, 0.0, 1.0), CONE_MERGE_PLANE_FLOOR);
         }
