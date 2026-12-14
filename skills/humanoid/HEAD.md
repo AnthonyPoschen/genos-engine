@@ -1,10 +1,10 @@
 # Humanoid head: build it from photographs and measurements
 
-Use this file when you build or change a human head (the `base_head` template or a character's head). The v2 template (2026-12-09) is the worked example: `tools/character/head_template/design.py` writes its cage, `assets/source/head/` holds its references and numbers.
+Use this file when you build or change a human head. For the `base_head` template, `tools/character/head_template/design.py` writes the v2 cage and `assets/source/head/` holds its references and numbers. For a character built from cross sections, see [Dunlin](#a-head-built-from-cross-sections).
 
 ## 1. Get the references and the numbers first
 
-- **One primary set**: a matched front and side photograph of one adult, one session, neutral face, clean-shaven, nothing across the features (`mesh-references`). Government identification photographs (a National Archives inmate card, for example) are public domain and give this. Record the licence in `CREDITS.md`.
+- **One primary set.** Choose matched front and side views of one adult with a neutral expression, even light and unobstructed features. Check the rights for each source, including archival photographs. Keep the untouched originals with their provenance, permitted uses and checksums in `CREDITS.md`. See `mesh-references`.
 - **Structure-only references**: an anatomy plate (Gray's figure 904 for the ear). Use them for how a part is built, not for its size.
 - **Published sizes**: ANSUR II (the public CSV; take the men near the character's stature) and the Farkas norms. Write each target with its source in `MEASUREMENTS.md`.
 - **Trace the photographs**: the side profile with `tools/character/head_template/trace_profile.py` (the threshold must include the lit nose bridge: 200 on a 217 backdrop, 175 lost the bridge), the lower-face outline by hand on a gridded, auto-contrast crop. Store sizes as fractions (pupil-to-chin height, interpupillary breadth), so the photo's scale does not matter.
@@ -15,6 +15,39 @@ Use this file when you build or change a human head (the `base_head` template or
 - The test `every_face_check_fails_on_the_old_head_except_the_guards` (`crates/meshkernel/tests/head_proportions.rs`) keeps the calibration: every gate failed on the 2026-12-08 head; the guards (sizes it already had right) are listed.
 - The old head looked wrong because of numbers you can see: face height 99 mm (norm 121), interpupillary 52 mm (64), glabella only 9.5 mm ahead of the cornea (13 to 24), no eyeball, no alar groove, no philtrum, a nasofrontal angle of 154 (115 to 145). A short face under a full cranium reads as a child or a mask.
 - A check can pass for the wrong reason. The first alar-groove probe gave 0.93 mm on a nose with no ala; the probe that gates now (a 2.5 mm second difference, 1.3 mm or more) fails it. The first fissure probe read the visible eyeball and missed the canthi; it now reads the lid margin part.
+
+## A head built from cross sections
+
+The engine checkout includes Dunlin's [original front and profile portrait](../../assets/source/dunlin/portrait.png).
+It depicts a fictional adult. The [source record](../../assets/source/dunlin/CREDITS.md)
+identifies the generated sheet and its checksum. Keep it at native size.
+The projection reads pixels directly from that file.
+
+1. **Register each view.** In [Dunlin's projection](../../assets/source/dunlin/finishes.py),
+   the midpoint between the eyes is at pixel (385, 393). The eyes are about 210 px
+   apart on the sheet and 62 mm apart on the head. Check the chosen
+   scale of 3.32 px/mm against the chin and brow. Align the profile
+   separately at the ear, nose and jaw. Recheck the landmarks when
+   the source changes.
+2. **Shape the bare head and neck together.** In [portrait.py](../../assets/source/dunlin/portrait.py),
+   one surface runs from below the collar to the crown. Give the nape
+   its own curve. Round the chin at equal distances along the surface,
+   then restore the rising jaw edge locally below the ear. Fit collars
+   and straps after the uncovered profile reads well.
+3. **Place samples where the surface turns.** Run a column through
+   the nose tip and add rows through the nostril wings and lid margins.
+   Round the bridge into the tip, recess the nostrils underneath and
+   check the projected openings from below. Wrap the lids over the eye,
+   taper the corners and let the upper lid cover part of the iris.
+   Halve the column count as the crown narrows.
+4. **Fold the ear rim into the back of one shell.** Open the rim
+   towards the cheek, fork the inner ridge and ease it into the lobe.
+   Check the bowl and tragus in profile, then look behind the rim.
+   Use the [skin checks](../pbr-materials/SKILL.md#4-read-the-maps)
+   before reshaping an ear that stands out only in colour.
+
+Use the [Dunlin checks and matched views](../../docs/plans/dunlin-review.md#shape-and-fit)
+to review the result. The cage dimensions below apply to the v2 template.
 
 ## 3. Build the cage from the targets
 

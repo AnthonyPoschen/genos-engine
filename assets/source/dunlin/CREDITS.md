@@ -15,6 +15,20 @@ The subject is fictional. The source files are unmodified.
 | [uniform.png](uniform.png) | Front, right-facing profile and rear proportions. Only the masks enter the native document. | `52b383fdec5e21d43bf883863986522b1a640753e18d85e5aaf60e0f11466632` |
 | [portrait.png](portrait.png) | Face shape and projected skin colour. The frontal eye centres are about 210 pixels apart. | `cffb3a2942eedc39b57d49371ea2b12197c0899b51d429712a3ace4871308556` |
 
+Keep the 1536 × 1024 portrait intact in Git LFS. The [head workflow](../../../skills/humanoid/HEAD.md#a-head-built-from-cross-sections)
+uses both views and `finishes.py` samples the original pixel coordinates.
+If a checkout contains only the pointer, run the following from the
+repository root to restore the image from the local LFS cache and verify it.
+
+```sh
+git lfs checkout assets/source/dunlin/portrait.png
+sha256sum assets/source/dunlin/portrait.png
+```
+
+On a fresh clone with an empty cache, once the LFS object is available
+on the remote, use `git lfs pull --include="assets/source/dunlin/portrait.png" --exclude=""`
+and compare the checksum with the table above.
+
 The [U.S. Air Force photograph of Baghdad in April 2003](https://commons.wikimedia.org/wiki/File:U.S._Army_soldiers_in_Baghdad,_Iraq,_in_April_2003.jpg)
 informed the period and uniform colours. No photo pixels are included.
 Arma 3 informed the desired level of detail. [Bohemia's setting](https://arma3.com/tanoa)
