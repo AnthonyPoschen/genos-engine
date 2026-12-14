@@ -48,7 +48,7 @@ pub const FIELD_RECORD: usize = 32;
 pub const FIELD_HEADER: usize = 4;
 /// Most sphere-trace steps one instance takes per ray.
 pub const FIELD_STEPS: u32 = 96;
-/// Reserve all byte values for coarse distances. Matches MF_BRICK_BIAS in mesh_field.glsl.
+/// Reserve all byte values for coarse distances. Matches `MF_BRICK_BIAS` in `mesh_field.glsl`.
 const FIELD_BRICK_BIAS: u32 = 256;
 
 /// One placed, traced mesh.
