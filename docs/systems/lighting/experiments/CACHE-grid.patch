@@ -1,0 +1,21 @@
+--- a/crates/render/shaders/cone_map_list.comp
++++ b/crates/render/shaders/cone_map_list.comp
+@@ -38,6 +38,18 @@
+     dirty = changed(h+5u, scene.occ_count) || dirty;
+     dirty = changed(h+6u, pc.dims.z) || dirty;
+     dirty = changed(h+7u, scene.lamp_count) || dirty;
++    // Analytic geometry is culled to the grid around the eye. An unchanged
++    // ray cannot use the previous grid's visibility after the grid shifts.
++    bool shifted = false;
++    if (scene.occ_count != 0u) {
++        for (uint j=0u; j<4u; j++)
++            shifted = changed(h+840u+j, floatBitsToUint(scene.occ_grid[j])) || shifted;
++        shifted = changed(h+844u, scene.grid_dims.x) || shifted;
++        shifted = changed(h+845u, scene.grid_dims.y) || shifted;
++        shifted = changed(h+846u, grid_word(1u)) || shifted;
++    }
++    dirty = shifted || dirty;
++
+     // The scene field stamp alone does not include moving analytic shapes.
+
+     vec3 lower=vec3(1e30), upper=vec3(-1e30);

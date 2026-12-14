@@ -1,0 +1,24 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -321,7 +321,7 @@
+ const float CONE_WORLD_NEAR_REACH = 12.0;
+ const float CONE_WORLD_BLEND = 4.0;
+ const int CONE_WORLD_FAR = 7;
+-const float CONE_WORLD_FAR_REACH = 24.0;
++const float CONE_WORLD_FAR_REACH = 128.0;
+ const int CONE_WORLD_CASCADES = 2;
+ const uint CONE_WORLD_SHARE = 8u;
+ // No cell: a cone_weights `own` that matches none.
+--- a/crates/render/shaders/cone_light.comp
++++ b/crates/render/shaders/cone_light.comp
+@@ -161,8 +161,8 @@
+         // using the continuous face position and the same eye as the keys.
+         // dims.w = 2 restores the hard edge for the knockout test.
+         if (pc.dims.w != 2u) {
+-            float limit = CONE_WORLD_FAR_REACH - CONE_HALF * cone_size(CONE_WORLD_FAR);
+-            weight = 1.0 - smoothstep(limit - CONE_WORLD_BLEND, limit, dist);
++            float limit = CONE_WORLD_FAR_REACH - 8.0;
++            weight = 1.0 - smoothstep(limit - 32.0, limit, dist);
+             if (weight <= 0.0) {
+                 return true;
+             }

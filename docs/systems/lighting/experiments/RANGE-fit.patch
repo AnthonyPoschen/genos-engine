@@ -1,0 +1,24 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -446,6 +446,10 @@
+     bool stable = cone_clip_stable_on();
+     vec3 away = abs(pos - eye);
+     float eye_box = max(away.x, max(away.y, away.z));
++    // The finer member of a pair fades over half an octave. Leave
++    // three cells for rounding, trilinear neighbours and the surface offset.
++    float safe_cells = float(CONE_KEY_SPAN - 3) * CONE_NEAREST;
++    level = max(level, log2(max(eye_box, CONE_TINY) / (safe_cells * CONE_BASE)));
+     for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
+         ivec4 c = ctab.clip[k - CONE_FINEST];
+         if (c.w == 0) {
+@@ -474,6 +478,10 @@
+     bool stable = cone_clip_stable_on();
+     vec3 away = abs(pos - eye);
+     float eye_box = max(away.x, max(away.y, away.z));
++    // The finer member of a pair fades over half an octave. Leave
++    // three cells for rounding, trilinear neighbours and the surface offset.
++    float safe_cells = float(CONE_KEY_SPAN - 3) * CONE_NEAREST;
++    level = max(level, log2(max(eye_box, CONE_TINY) / (safe_cells * CONE_BASE)));
+     for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
+         uint at = CONE_PREV_CLIP + 4u * uint(k - CONE_FINEST);
+         ivec4 c = ivec4(

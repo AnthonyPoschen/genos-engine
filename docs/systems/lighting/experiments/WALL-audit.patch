@@ -1,0 +1,19 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -1380,12 +1380,14 @@
+                 uint bit = 1u << (ordinal & 31u);
+                 bool reuse = wall_cached && ordinal < 63u;
+                 bool blocked = (wall_bits[j] & bit)!=0u;
+-                if (!reuse) {
++                {
+                     vec3 mean = cone_mean_point(ccoarse.cw[t + CONE_VOXEL_SEAT], base + o, size);
+                     vec3 seat = cone_face_point(t, base + o, size, d, mean);
+                     vec3 a = cone_horizon_at + CONE_SURFACE_LIFT * cone_horizon_n;
+                     vec3 b = seat + CONE_SURFACE_LIFT * cone_axis(d);
+-                    blocked = wall_test(a,b);
++                    bool got = reuse ? blocked : wall_test(a,b);
++                    blocked = scene_segment_blocked(a,b);
++                    atomicAdd(cwork.w[CONE_INSERT_DROPPED+(got!=blocked ? (blocked ? 2u : 3u) : (reuse ? 1u : 0u))],1u);
+                     if (blocked && ordinal<63u) wall_bits[j] |= bit;
+                 }
+                 if (blocked) continue;

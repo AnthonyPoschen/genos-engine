@@ -1,0 +1,184 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -2097,7 +2097,7 @@
+ const float CONE_MAP_DONE = 0.004;
+
+ uint cone_map_lamps() {
+-    return cwork.w[CONE_MAP_HEAD] == 0u ? 0u : cwork.w[CONE_MAP_HEAD + 1u];
++    return 0u;
+ }
+ uint cone_map_lamp(uint lamp) {
+     return cwork.w[CONE_MAP_HEAD] + lamp * CONE_MAP_LAMP_WORDS;
+--- a/crates/render/shaders/cone_lamp.comp
++++ b/crates/render/shaders/cone_lamp.comp
+@@ -188,13 +188,25 @@
+         }
+         // A lamp past the mapped ones: a ray from the probe.
+         // Not shadowed by the surface the probe is on (cone_horizon_on).
+-        cone_horizon_on = dot(dir, way) > 0.0;
+-        cone_horizon_at = seat;
+-        cone_horizon_n = way;
+-        // A level under the probe's own size: its light is spread over that
+-        // much, and at its own size (25 cm voxels for most probes, read by
+-        // their faces' planes alone) an arch's shadow lost its edge.
+-        float seen = 1.0 - cone_ray_blocked(start, lamp.pos.xyz, clamp(lod - 1, CONE_FINEST, CONE_COARSEST));
++        SceneHit hit;
++        float bias = mf_count() > 0u ? mf_skin() / max(dot(dir, way), CONE_MAP_LEAN_LEAST) + CONE_MAP_SLACK : 0.001;
++        float end = far - cone_size(CONE_FINEST);
++        shadowSpread = max(0.08, cone_spacing(lod,0) * 0.85);
++        shadowClearance = 1.0;
++        shadowRange = far;
++        bool blocked = end > bias && trace_ray(start, dir, bias, end, hit);
++        bool nearEdge = blocked ? (abs(dot(hit.normal, dir)) < 0.28 || hit.t < shadowSpread * 1.5)
++                                : (shadowClearance < 0.85);
++        if (mf_count() == 0u && !nearEdge && end > bias) {
++            float r = uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 8u]) * 1.65;
++            vec3 u = normalize(cross(dir,abs(dir.y)<0.9 ? vec3(0,1,0):vec3(0,0,1)));
++            vec3 v = cross(dir,u);
++            for(int a=0;a<4;a++){
++                vec3 offset = (a<2 ? u : v) * ((a&1)==0 ? r:-r);
++                if (scene_ray(start, normalize(toward+offset), bias, end, hit) != blocked) nearEdge = true;
++            }
++        }
++        float seen = blocked ? (nearEdge ? 0.125 : 0.0) : (nearEdge ? 0.875 : 1.0);
+         cwork.w[cone_seen_of(i) + k] = floatBitsToUint(seen);
+     }
+     if (seeing) {
+@@ -242,7 +254,7 @@
+             write_k++;
+             if (direct_on && share > 0.0) {
+                 vec3 target;
+-                lamp_irr += lamp_light(scene_lamp(id - 1u), from_face, n_face, false, target) * share;
++                lamp_irr += lamp_light(scene_lamp(id - 1u), from_face, n_face, false, target) * step(0.5,share);
+             }
+         }
+         if (write_k < CONE_TARGETS) {
+--- a/crates/render/shaders/cone_resolve.comp
++++ b/crates/render/shaders/cone_resolve.comp
+@@ -319,7 +319,7 @@
+                 break;
+             }
+             uint id = lamps[e] - 1u;
+-            vec3 lamp = cone_lamp_on(id, from, n, two_sided, cone_lamp_share(seen[e] / weight));
++            vec3 lamp = cone_lamp_on(id, from, n, two_sided, clamp(seen[e] / weight, 0.0, 1.0));
+             irradiance += lamp;
+             if (shiny) {
+                 specular += cone_metal_direct(metal, normalize(scene_lamp(id).pos.xyz - from), lamp);
+--- a/crates/render/shaders/cone_fill.comp
++++ b/crates/render/shaders/cone_fill.comp
+@@ -42,7 +42,7 @@
+             break;
+         }
+         uint id = gather_lamp[k] - 1u;
+-        vec3 lamp = cone_lamp_on(id, from, n, two_sided, cone_lamp_share(gather_seen[k]));
++        vec3 lamp = cone_lamp_on(id, from, n, two_sided, clamp(gather_seen[k], 0.0, 1.0));
+         irradiance += lamp;
+         if (shiny) {
+             specular += cone_metal_direct(metal, normalize(scene_lamp(id).pos.xyz - from), lamp);
+--- a/crates/render/shaders/cone_lamp_on.glsl
++++ b/crates/render/shaders/cone_lamp_on.glsl
+@@ -1,13 +1,3 @@
+-// The lamp map can miss a narrow ledge as the fitted edge moves between
+-// cells. Check the mesh field from the receiver for the first metre.
+-// Fade the extra shadow before the end of the segment to avoid a hard cut.
+-const float CONE_CONTACT_REACH = 1.0;
+-const float CONE_CONTACT_FADE_START = 0.65;
+-
+-// Lamp `lamp`'s light on a pixel at `from` (lifted off its surface) of
+-// normal `n`: the pixel's own distance and angle to the lamp, by the share
+-// its map shows reaching the pixel; `blended` (the probes' shares) for a
+-// lamp with no map.
+ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, bool two_sided, float blended) {
+     Lamp light = scene_lamp(lamp);
+     vec3 target;
+@@ -15,26 +5,45 @@
+     if (arrives.r + arrives.g + arrives.b <= 0.0) {
+         return vec3(0.0);
+     }
+-    if (lamp >= cone_map_lamps()) {
+-        return arrives * blended;
++    vec3 toward = target - from;
++    float far = length(toward);
++    vec3 dir = toward / max(far, CONE_TINY);
++    float facing = dot(n, dir);
++    if (facing <= 0.0) return vec3(0.0);
++    bool mover = cwork.w[CONE_MOVER_COUNT] != 0u && cone_sun_hits_mover(from,dir);
++    bool refine = (blended > 0.005 && blended < 0.995) || mover;
++    if (!refine) return arrives * step(0.5, blended);
++    float bias = mf_count() > 0u ? mf_skin() / max(facing, CONE_MAP_LEAN_LEAST) + CONE_MAP_SLACK : 0.001;
++    SceneHit hit;
++    float end = far - cone_size(CONE_FINEST);
++    if (mf_count() == 0u) {
++        vec3 x = normalize(cross(dir, abs(dir.y)<0.9 ? vec3(0,1,0):vec3(0,0,1)));
++        vec3 y = cross(dir,x);
++        float radius = uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 8u]);
++        vec2 openSide = vec2(0.0);
++        int visible = 0;
++        [[dont_unroll]] for (int i = 0; i < 8; i++) {
++            float angle = float(i) * (CONE_PI * 0.25);
++            vec2 uv = vec2(cos(angle),sin(angle));
++            vec3 l = toward + radius * (uv.x*x+uv.y*y);
++            if (!scene_ray(from,normalize(l),bias,end,hit)) {
++                visible++;
++                openSide += uv;
++            }
++        }
++        if (visible == 8) return arrives;
++        if (visible == 0) return vec3(0.0);
++        if (dot(openSide,openSide) < 0.25) return arrives * (float(visible)*0.125);
++        vec3 axis = normalize(openSide.x*x + openSide.y*y) * radius;
++        float center = 0.0;
++        float delta = 0.5;
++        [[dont_unroll]] for (int i = 0; i < 6; i++) {
++            bool solid = scene_ray(from,normalize(toward+axis*center),bias,end,hit);
++            center += solid ? delta : -delta;
++            delta *= 0.5;
++        }
++        return arrives * smoothstep(-1.0,1.0,-center);
+     }
+-    vec3 toward = light.pos.xyz - from;
+-    float dist = length(toward);
+-    vec3 dir = toward / max(dist, CONE_TINY);
+-    float facing = dot(n, dir);
+-    bool back = facing < 0.0;
+-    cone_map_lean = 1.0 / max(facing, CONE_MAP_LEAN_LEAST);
+-    float seen = cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(dist, from), blended);
+-    // Keep the map's soft shadows and its rule for the back of a curtain.
+-    // Only a lit front can lose light to a nearby mesh.
+-    if (seen > 0.0 && !back && mf_count() > 0u) {
+-        float bias = mf_skin() * cone_map_lean + CONE_MAP_SLACK;
+-        SceneHit hit;
+-        float reach = min(dist - cone_size(CONE_FINEST), CONE_CONTACT_REACH);
+-        hit.t = reach;
+-        if (bias < reach && mf_trace(from, dir, bias, hit)) {
+-            seen *= smoothstep(CONE_CONTACT_FADE_START * reach, reach, hit.t);
+-        }
+-    }
+-    return arrives * seen;
++    bool blocked = end > bias && trace_ray(from, dir, bias, end, hit);
++    return blocked ? vec3(0.0) : arrives;
+ }
+--- a/crates/render/shaders/mesh_field.glsl
++++ b/crates/render/shaders/mesh_field.glsl
+@@ -175,6 +175,9 @@
+ }
+
+ // Nearest hit of instance i with t0 <= t < hit.t (world metres); updates hit.
++float shadowSpread = 0.0;
++float shadowRange = 0.0;
++float shadowClearance = 1.0;
+ bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit) {
+     MfInst m = mf_inst(i);
+     vec3 inv = 1.0 / max(abs(dir), vec3(1.0e-12)) * sign(dir + 1.0e-30);
+@@ -205,6 +208,11 @@
+     uint steps = mesh_field.words[1];
+     [[dont_unroll]] for (uint k = 0u; k < steps && t < tb; k++) {
+         vec4 dg = mf_sample(m, o + d * t);
++        if (t > (t0 + 0.05) * s && shadowRange > 0.0) {
++            float footprint = mix(shadowSpread, 0.10, min(1.0, t / (s * shadowRange)));
++            float gap = (dg.x - eps) / (s * footprint);
++            shadowClearance = min(shadowClearance, gap);
++        }
+         if (dg.x < eps) {
+             if (start && dg.x > -2.0 * eps && (m.thin || dot(dg.yzw, d) >= 0.0)) {
+                 start = false;

@@ -11,53 +11,49 @@ layout(local_size_x = 64) in;
 
 const float CONE_COMPACT_RAY_MIN = 0.001;
 
-// If a coarse corner probe's seat lies strictly inside a perpendicular solid
-// (wall, floor, or ceiling sharing its voxel), push it out onto the open-air
-// side of that perpendicular surface. Open-air probes exit immediately on
-// `!scene_inside(seat)`.
+// At a corner, a coarse voxel's mean can be inside the crossing wall.
+// Prefer an exit that still has the original face behind it. Taking the
+// first open point can put a wall probe above the lintel, where it sees
+// lamps that the wall below cannot. Keep the first exit as a fallback for
+// surfaces without an analytic solid behind them.
 void cone_unbury_corner_seat(ivec3 cell, float spacing, int face, float lift, inout vec3 mean, inout vec3 seat) {
     if (!scene_inside(seat)) {
         return;
     }
-    int ax = face / 2;
-    vec3 cell_lo = vec3(cell) * spacing;
-    vec3 cell_hi = (vec3(cell) + vec3(1.0)) * spacing;
-    for (int a = 0; a < 3; a++) {
-        if (a == ax) {
+    vec3 low = vec3(cell) * spacing;
+    vec3 high = low + spacing;
+    vec3 offset = vec3(0.0);
+    bool found = false;
+    for (int d = 0; d < 6; d++) {
+        int a = d / 2;
+        if (a == face / 2) {
             continue;
         }
-        vec3 axis = vec3(0.0);
-        axis[a] = 1.0;
-        float d_hi = cell_hi[a] - seat[a];
-        if (d_hi > CONE_COMPACT_RAY_MIN) {
-            vec3 p_hi = seat;
-            p_hi[a] = cell_hi[a];
-            SceneHit hit_in;
-            if (!scene_inside(p_hi) && trace_ray(p_hi, -axis, CONE_COMPACT_RAY_MIN, d_hi, hit_in)) {
-                float coord = min(p_hi[a] - hit_in.t + lift, cell_hi[a]);
-                seat[a] = coord;
-                mean[a] = coord;
-                if (!scene_inside(seat)) {
-                    return;
-                }
-                continue;
-            }
+        vec3 axis = cone_axis(d);
+        float distance_to_edge = (d % 2 == 0) ? high[a] - seat[a] : seat[a] - low[a];
+        if (distance_to_edge <= CONE_COMPACT_RAY_MIN) {
+            continue;
         }
-        float d_lo = seat[a] - cell_lo[a];
-        if (d_lo > CONE_COMPACT_RAY_MIN) {
-            vec3 p_lo = seat;
-            p_lo[a] = cell_lo[a];
-            SceneHit hit_in;
-            if (!scene_inside(p_lo) && trace_ray(p_lo, axis, CONE_COMPACT_RAY_MIN, d_lo, hit_in)) {
-                float coord = max(p_lo[a] + hit_in.t - lift, cell_lo[a]);
-                seat[a] = coord;
-                mean[a] = coord;
-                if (!scene_inside(seat)) {
-                    return;
-                }
-            }
+        vec3 edge = seat + axis * distance_to_edge;
+        SceneHit hit;
+        if (scene_inside(edge) || !trace_ray(edge, -axis, CONE_COMPACT_RAY_MIN, distance_to_edge, hit)) {
+            continue;
+        }
+        vec3 shift = axis * min(distance_to_edge, distance_to_edge - hit.t + lift);
+        if (scene_inside(seat + shift)) {
+            continue;
+        }
+        if (!found) {
+            offset = shift;
+            found = true;
+        }
+        if (!cone_corner_bounce_on() || face / 2 == 1 || scene_inside(mean + shift - lift * cone_axis(face))) {
+            offset = shift;
+            break;
         }
     }
+    seat += offset;
+    mean += offset;
 }
 
 void main() {

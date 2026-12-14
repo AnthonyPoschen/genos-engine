@@ -1,0 +1,55 @@
+--- a/crates/render/shaders/cone_shade.comp
++++ b/crates/render/shaders/cone_shade.comp
+@@ -1,4 +1,5 @@
+ #version 450
++// Use the same single-field specialization in gather.
+ // Cone-traced cascades, pass 7: the gather. One pixel of each square of
+ // `scale` by `scale` pixels (push lamp.w: cone_cascades.shade_scale; the
+ // square's middle pixel) gathers its probe light (cone_gather.glsl): the
+--- a/crates/render/shaders/mesh_field.glsl
++++ b/crates/render/shaders/mesh_field.glsl
+@@ -44,7 +44,7 @@
+ };
+
+ uint mf_count() {
+-    return mesh_field.words[0];
++    return 1u; // Lab specialization for a single level distance field.
+ }
+
+ // Half the thickness a thin field's surface has to a ray, world metres: the
+@@ -74,7 +74,7 @@
+     m.table = mesh_field.words[b + 27u];
+     m.band = mf_f(b + 28u);
+     m.coarse_band = mf_f(b + 29u);
+-    m.thin = (mesh_field.words[b + 31u] & 1u) != 0u;
++    m.thin = true;
+     m.brick_albedo = (mesh_field.words[b + 31u] & 2u) != 0u;
+     return m;
+ }
+@@ -249,14 +249,7 @@
+ }
+
+ bool mf_trace(vec3 origin, vec3 dir, float t0, inout SceneHit hit) {
+-    bool found = false;
+-    uint n = mf_count();
+-    [[dont_unroll]] for (uint i = 0u; i < n; i++) {
+-        if (mf_trace_one(i, origin, dir, t0, hit)) {
+-            found = true;
+-        }
+-    }
+-    return found;
++    return mf_trace_one(0u,origin,dir,t0,hit);
+ }
+
+ // Strictly inside a closed traced mesh.
+--- a/crates/render/shaders/scene_rays.glsl
++++ b/crates/render/shaders/scene_rays.glsl
+@@ -532,7 +532,7 @@
+ }
+
+ bool scene_ray(vec3 origin, vec3 dir, float t0, float t1, out SceneHit hit) {
+-    return scene_ray_masked(origin, dir, t0, t1, SCENE_ALL, hit);
++    return scene_ray_masked(origin, dir, t0, t1, SCENE_FLOOR_BIT | SCENE_ROOF_BIT, hit);
+ }
+
+ // True when anything opaque lies between a and b. Unlike scene_occluded a start

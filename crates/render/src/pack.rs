@@ -154,7 +154,7 @@ pub fn lamp_range(color: [f32; 3]) -> f32 {
     (peak * LAMP_UNIT * genos_scene::DEFAULT_BRDF / LAMP_CUTOFF).sqrt()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct GpuOcc {
     pub center: [f32; 3],
     pub shape: f32,

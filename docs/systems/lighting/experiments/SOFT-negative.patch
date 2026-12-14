@@ -1,0 +1,11 @@
+--- a/crates/render/shaders/cone_lamp_on.glsl
++++ b/crates/render/shaders/cone_lamp_on.glsl
+@@ -53,7 +53,7 @@
+         vis_bounds(scene_occ(i),low,high);
+         if (vis_crosses(from,toward,low-pad,high+pad)) bits |= 1u << i;
+     }
+-    return bits;
++    return bits & (bits-1u);
+ }
+ bool vis_solid(uint bits, vec3 from, vec3 dir, float bias, float end) {
+     SceneHit hit;

@@ -1,0 +1,40 @@
+--- a/crates/render/shaders/cone_light.comp
++++ b/crates/render/shaders/cone_light.comp
+@@ -118,12 +118,20 @@
+         uint bit = 1u << (corner + (lod == CONE_WORLD_NEAR ? 0u : 8u));
+         bool cached = seatEnabled && (seatBits & bit)!=0u;
+         bool saved = (seatBits & (bit<<16u))!=0u;
+-        if (!sees && cached) sees = saved;
+-        if (!sees && !cached) {
++        if (!sees) {
+             cone_horizon_on = true;
+             cone_horizon_n = n;
+             sees = cone_passing(seat, to) > CONE_HALF;
+             cone_horizon_on = false;
++            if (seatEnabled) {
++                uint a = cwork.w[CONE_MAP_HEAD]+860u;
++                atomicAdd(cwork.w[a],1u);
++                if (cached) {
++                    atomicAdd(cwork.w[a+1u],1u);
++                    if (sees != saved) atomicAdd(cwork.w[a+2u],1u);
++                    if (saved) atomicAdd(cwork.w[a+3u],1u);
++                }
++            }
+             seatBits |= bit | (sees ? bit<<16u : 0u);
+         }
+         if (sees) {
+--- a/crates/render/shaders/cone_map_list.comp
++++ b/crates/render/shaders/cone_map_list.comp
+@@ -29,6 +29,12 @@
+     return old != value;
+ }
+ void vis_update(uint h) {
++    for (uint j=0u;j<4u;j++) cwork.w[CONE_MAP_ASKED+j]=cwork.w[h+860u+j];
++    cwork.w[CONE_MAP_LISTED]=mf_count();
++    cwork.w[CONE_MAP_LISTED+1u]=scene.occ_count;
++    cwork.w[CONE_MAP_LISTED+2u]=cwork.w[h+870u];
++    cwork.w[CONE_MAP_LISTED+3u]=cwork.w[CONE_MAP_HEAD+4u];
++    cwork.w[CONE_MAP_LISTED+4u]=cwork.w[CONE_MAP_HEAD+3u];
+     uint tick = cwork.w[CONE_MAP_HEAD+3u];
+     uint last = cwork.w[h+2u];
+     cwork.w[h+2u] = tick;

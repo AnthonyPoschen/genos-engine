@@ -3,6 +3,7 @@
 // Fade the extra shadow before the end of the segment to avoid a hard cut.
 const float CONE_CONTACT_REACH = 1.0;
 const float CONE_CONTACT_FADE_START = 0.65;
+const uint CONE_GRAZING_LAMP_FLAG = 1u << 18u;
 
 // Lamp `lamp`'s light on a pixel at `from` (lifted off its surface) of
 // normal `n`: the pixel's own distance and angle to the lamp, by the share
@@ -35,6 +36,14 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, bool two_sided, float blended) {
         if (bias < reach && mf_trace(from, dir, bias, hit)) {
             seen *= smoothstep(CONE_CONTACT_FADE_START * reach, reach, hit.t);
         }
+    }
+    // At grazing incidence a lamp map cell can straddle a wall top
+    // and light the face below. Preserve the map's soft edge whenever
+    // any part of the lamp can still be visible.
+    if (seen > 0.0 && !back && facing < CONE_MAP_LEAN_LEAST && scene.occ_count > 0u
+            && (pc.lamp.x & CONE_GRAZING_LAMP_FLAG) != 0u
+            && cone_segment_blocked(from, target, uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 8u]))) {
+        seen *= smoothstep(CONE_HALF * CONE_MAP_LEAN_LEAST, CONE_MAP_LEAN_LEAST, facing);
     }
     return arrives * seen;
 }

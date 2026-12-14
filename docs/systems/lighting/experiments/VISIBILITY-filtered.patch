@@ -1,0 +1,46 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -2162,6 +2162,7 @@
+ float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bool back, float soft) {
+     float held = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
+     uint mode = (word >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
++    float width = (cone_map_lean > 0.0 && !back && mf_skin()>0.0) ? 0.075 : 0.0;
+     if (mode == CONE_MAP_PLANE) {
+         vec2 slope = unpackHalf2x16(more);
+         float middle = 1.0 / held;
+@@ -2171,10 +2172,12 @@
+             return (back ? there <= 1.0 / (middle + turn) - off - slack : there <= 1.0 / max(middle - turn, 1.0 / CONE_MAP_OPEN) + off + slack) ? 1.0 : 0.0;
+         }
+         float plane = 1.0 / max(middle + dot(slope, at - CONE_HALF), 1.0 / CONE_MAP_OPEN);
++        if (width > 0.0) return smoothstep(-width, width, plane + off + mf_skin() * cone_map_lean + CONE_MAP_SLACK - there);
+         return (back ? there <= plane - off - slack : there <= plane + off + mf_skin() * cone_map_lean + CONE_MAP_SLACK) ? 1.0 : 0.0;
+     }
+     if (mode == CONE_MAP_ONE) {
+         float nearest = held * (1.0 - float(word >> CONE_MAP_SPAN_SHIFT) / float(CONE_MAP_SPANS));
++        if (width > 0.0) return smoothstep(-width, width, held + slack - there);
+         return (back ? there <= nearest - slack : there <= held + slack) ? 1.0 : 0.0;
+     }
+     // Two surfaces: the cell holds the near one's furthest distance
+@@ -2184,6 +2187,12 @@
+     // parts the two: something that stands a few centimetres off a wall
+     // still shades it.
+     vec2 fars = unpackHalf2x16(more);
++    if (width > 0.0) {
++        float share = float(word >> CONE_MAP_OFFSET_SHIFT) / float(CONE_MAP_OFFSETS);
++        float side = dot(cone_map_angle((word >> CONE_MAP_ANGLE_SHIFT) & (CONE_MAP_ANGLES - 1u)), at - CONE_HALF) - (share - CONE_HALF) / CONE_HALF;
++        float v=mode==CONE_MAP_COVERED ? 1.-share : smoothstep(-soft, soft, side);
++        return mix(v*smoothstep(-width,width,fars.y+slack-there),1.,smoothstep(-width,width,held+min(slack, CONE_HALF * (fars.x - held))-there));
++    }
+     if (there <= held + min(slack, CONE_HALF * (fars.x - held))) {
+         return back ? 0.0 : 1.0;
+     }
+@@ -2257,6 +2266,9 @@
+     uint word = cwork.w[first];
+     uint kind = (word >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
+     cone_map_wide = 0.0;
++    if (mf_count() > 0u && cone_map_lean > 0.0) {
++        return cone_map_covered_blend(lamp, level, base, cells, side, at, far, slack, back, max(soft, 0.5));
++    }
+     if (kind == CONE_MAP_ONE || kind == CONE_MAP_PLANE) {
+         // The cell is one surface: an edge in a cell beside it, where the
+         // pixel is within that edge's width of the side between them.

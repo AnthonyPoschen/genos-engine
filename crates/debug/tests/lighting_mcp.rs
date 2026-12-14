@@ -92,43 +92,48 @@ fn lighting_settings_round_trip_over_mcp() {
     let mut camera = Camera::opening();
     let mut tools = Tools::new();
     let started = Instant::now();
-    let worker = std::thread::spawn(|| {
-        let listed = call("list_presets", json::object([]));
-        let applied = call(
-            "apply_preset",
-            json::object([("name", json::string("fallback"))]),
-        );
-        let day = call(
-            "apply_preset",
-            json::object([("name", json::string("day-cycle"))]),
-        );
-        let bounce = call(
-            "apply_preset",
-            json::object([("name", json::string("gi-1bounce"))]),
-        );
-        let updated = call(
-            "set_lighting_settings",
-            json::object([("gi", json::bool(true)), ("bounces", json::string("1"))]),
-        );
-        let read = call("get_lighting_settings", json::object([]));
-        (listed, applied, day, bounce, updated, read)
-    });
-    while !worker.is_finished() {
-        assert!(
-            started.elapsed() < Duration::from_secs(180),
-            "mcp round trip timed out"
-        );
-        tools.before_draw(&mut Ctx {
-            renderer,
-            camera: &mut camera,
-            host: &mut world.scene,
-        });
+    // These commands reply in before_draw. Finish each one, then draw
+    // six frames before issuing the next. Otherwise a cold lavapipe draw
+    // can exhaust a command's deadline before the host even sees it.
+    let mut request = |name: &'static str, args| {
+        let worker = std::thread::spawn(move || call(name, args));
+        while !worker.is_finished() {
+            tools.before_draw(&mut Ctx {
+                renderer,
+                camera: &mut camera,
+                host: &mut world.scene,
+            });
+            std::thread::yield_now();
+        }
+        let reply = worker.join().expect("mcp thread");
         for _ in 0..6 {
             let _ = window.pump();
             renderer.draw(&world, &camera, false).expect("draw");
         }
-    }
-    let (listed, applied, day, bounce, updated, read) = worker.join().expect("mcp thread");
+        assert!(
+            started.elapsed() < Duration::from_secs(180),
+            "mcp round trip timed out"
+        );
+        reply
+    };
+    let listed = request("list_presets", json::object([]));
+    let applied = request(
+        "apply_preset",
+        json::object([("name", json::string("fallback"))]),
+    );
+    let day = request(
+        "apply_preset",
+        json::object([("name", json::string("day-cycle"))]),
+    );
+    let bounce = request(
+        "apply_preset",
+        json::object([("name", json::string("gi-1bounce"))]),
+    );
+    let updated = request(
+        "set_lighting_settings",
+        json::object([("gi", json::bool(true)), ("bounces", json::string("1"))]),
+    );
+    let read = request("get_lighting_settings", json::object([]));
     let names: Vec<_> = listed
         .get("presets")
         .and_then(Value::as_array)

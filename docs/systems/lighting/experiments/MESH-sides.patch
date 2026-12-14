@@ -1,0 +1,83 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -2493,11 +2493,13 @@
+     return max(0.0,max(enter.x,max(enter.y,enter.z))) <= min(1.0,min(leave.x,min(leave.y,leave.z)));
+ }
+
+-// Lab only. Four 32-word lists in the unused visibility header.
+-// For each point lamp, keep the solids that overlap a 32 m cube.
++// Four overlapping quadrants per lamp. They include the whole aperture.
+ const float VIS_LOCAL = 16.0;
+ const uint VIS_LIMIT = 31u;
+ const uint VIS_MAX_PACKED = 2048u;
+-uint vis_list(uint lamp) {
+-    return cwork.w[CONE_MAP_HEAD]+880u+lamp*(1u+VIS_LIMIT);
+-}
++bool side_space() {
++    return vis_space() && VIS_HEADER+3u*pc.dims.x*pc.dims.y+512u <= 16u*CONE_MAP_LAMP_WORDS;
++}
++uint side_list(uint lamp, uint side) {
++    return cwork.w[CONE_MAP_HEAD]+16u*CONE_MAP_LAMP_WORDS-512u+(4u*lamp+side)*32u;
++}
+--- a/crates/render/shaders/cone_lamp_on.glsl
++++ b/crates/render/shaders/cone_lamp_on.glsl
+@@ -38,18 +38,21 @@
+ // One conservative list for the whole disc. The grid owns geometry outside
+ // this test, including rays that may cross the edge of the active volume.
+ const uint VIS_WALK = 0xffffffffu;
++uint side_base;
+ uint vis_index(uint lamp, uint i) {
+     if (scene.occ_count <= VIS_LIMIT) return i;
+-    return cwork.w[vis_list(lamp)+1u+i];
++    return cwork.w[side_base+1u+i];
+ }
+ uint vis_candidates(uint lamp, vec3 from, vec3 toward, float radius) {
+     uint count = scene.occ_count;
+     if (count > VIS_LIMIT) {
+-        if (lamp >= 4u || !vis_space() || count > VIS_MAX_PACKED) return VIS_WALK;
++        if (lamp >= 4u || !side_space() || count > VIS_MAX_PACKED) return VIS_WALK;
+         Lamp source = scene_lamp(lamp);
+         if (source.pos.w > 0.5 || radius+0.01 >= VIS_LOCAL ||
+             any(greaterThanEqual(abs(from-source.pos.xyz),vec3(VIS_LOCAL)))) return VIS_WALK;
+-        count = cwork.w[vis_list(lamp)];
++        uint side = (from.x>=source.pos.x ? 1u : 0u) | (from.z>=source.pos.z ? 2u : 0u);
++        side_base = side_list(lamp,side);
++        count = cwork.w[side_base];
+         if (count > VIS_LIMIT) return VIS_WALK;
+     }
+     if (occ_grid_empty()) return 0u;
+--- a/crates/render/shaders/cone_map_list.comp
++++ b/crates/render/shaders/cone_map_list.comp
+@@ -84,17 +84,23 @@
+     for (uint k=0u; k<min(scene.lamp_count,4u); k++) {
+         Lamp lamp = scene_lamp(k);
+         if (scene.occ_count > VIS_LIMIT && scene.occ_count <= VIS_MAX_PACKED && mf_count()==0u) {
+-            uint list = vis_list(k);
+-            uint n = 0u;
+-            // The extra centimetre keeps roundoff out of the rejection test.
+-            vec3 pad = vec3(VIS_LOCAL+0.01);
+-            [[dont_unroll]] for (uint i=0u; i<scene.occ_count; i++) {
+-                if (occ_meets(scene_occ(i),lamp.pos.xyz-pad,lamp.pos.xyz+pad)) {
+-                    if (n < VIS_LIMIT) cwork.w[list+1u+n] = i;
+-                    if (++n > VIS_LIMIT) break;
++            if (side_space()) {
++                float pad = uintBitsToFloat(cwork.w[CONE_MAP_HEAD+8u])+0.01;
++                for (uint side=0u; side<4u; side++) {
++                    uint list = side_list(k,side);
++                    uint n = 0u;
++                    vec3 lo = vec3(-VIS_LOCAL-0.01), hi = -lo;
++                    if ((side & 1u)!=0u) lo.x=-pad; else hi.x=pad;
++                    if ((side & 2u)!=0u) lo.z=-pad; else hi.z=pad;
++                    [[dont_unroll]] for (uint i=0u; i<scene.occ_count; i++) {
++                        if (occ_meets(scene_occ(i),lamp.pos.xyz+lo,lamp.pos.xyz+hi)) {
++                            if (n < VIS_LIMIT) cwork.w[list+1u+n] = i;
++                            if (++n > VIS_LIMIT) break;
++                        }
++                    }
++                    cwork.w[list] = n;
+                 }
+             }
+-            cwork.w[list] = n;
+         }
+         bool moved = false;
+         for (uint j=0u; j<3u; j++) {
