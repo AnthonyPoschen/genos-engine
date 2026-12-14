@@ -18,6 +18,7 @@ use crate::{primitives, Change, Limits, Mesh};
 pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 
 mod bake;
+mod detail;
 mod groups;
 mod inspect;
 mod light;
@@ -42,7 +43,7 @@ pub type Documents = Store<Mesh>;
 
 /// Light edits (see [`Editable::light`]) that change nothing: the reads and
 /// `save`. A brush stroke and a select are light too (`document/light.rs`).
-const LIGHT: [&str; 3] = ["save", "multires_info", "mesh_settings"];
+const LIGHT: [&str; 6] = ["save", "multires_info", "mesh_settings", "attachment_drift", "surface_profile", "skin_check"];
 
 impl Editable for Mesh {
     const KIND: &'static str = "native document";
@@ -457,6 +458,15 @@ fn run<'a>(
         .ok_or("a command needs command, its name")?;
     if name == "add_primitive" {
         return Ok((name.to_owned(), add_primitive(mesh, command)?));
+    }
+    if name == "attachment_drift" {
+        return Ok((name.to_owned(), detail::attachment_drift(mesh, command)?));
+    }
+    if name == "surface_profile" {
+        return Ok((name.to_owned(), detail::surface_profile(mesh, command)?));
+    }
+    if name == "skin_check" {
+        return Ok((name.to_owned(), skin_check(mesh, command)?));
     }
     if name == "add_template" {
         return Ok((name.to_owned(), add_template_cmd(mesh, command)?));

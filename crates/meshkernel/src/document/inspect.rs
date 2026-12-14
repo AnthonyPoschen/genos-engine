@@ -1421,6 +1421,17 @@ pub(super) fn evaluate_command(mesh: &Mesh, command: &Value) -> Result<Value, St
     Ok(out)
 }
 
+/// Reuse the body gate on a small part without running the full pose suite.
+pub(super) fn skin_check(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "part", "separate"])?;
+    let (body, failures) = evaluate_body(mesh, text(command, "part")?, command.get("separate"))?;
+    Ok(object([
+        ("ok", json_bool(failures.is_empty())),
+        ("failures", array(failures.into_iter().map(string).collect())),
+        ("body", body),
+    ]))
+}
+
 /// Bare-body skin gate for `evaluate`: checks that the body skin (excluding
 /// named `separate` parts such as eyeballs or hair) is one continuous island
 /// free of degenerate faces, folds, and excessive slivers.
