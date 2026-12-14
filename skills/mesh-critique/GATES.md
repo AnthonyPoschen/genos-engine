@@ -44,6 +44,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **Step at the nape.** Orbit below the helmet rim and repeat with the
+  helmet off. Follow the outline from crown to collar in clay. On Dunlin
+  two closed solids passed topology but left a ledge. Continuous rings
+  removed it. [Check the projection](../pbr-materials/SKILL.md#4-read-the-maps)
+  separately, especially behind the ears.
+
 - **Generic success with broken skin.** Read `evaluate` with `body` set to the actual part. Generic evaluation passed on a body with 60 folds. A successful tool call can return `ok: false`. For fixed outfits check one continuous surface at a time. Inspect each finger root in clay and wireframe. An island count of one still allowed folded webs.
 - **Right-facing profile.** For +Z forward, a side reference faces left on screen. Check [the overlay](../mesh-references/SKILL.md#load-and-check) before editing a profile. A reversed reference made a correct nose look misplaced.
 
@@ -63,6 +69,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Mirrored weights:** on a mirrored body, each vertex's weights must equal its mirror's. A left/right gap in pose volumes means the weights are not mirrored.
 
 ### Clothing and kit
+
+- **Overhanging tread.** Look straight at both outsoles and along each
+  heel. Project every lug corner, including the bevel, into the actual
+  lower rim. A convex hull only works on a convex sole. Check that each
+  block intersects the sole and reaches the ground. Dunlin had 8 of 20
+  blocks past each rim, up to 17.16 mm, with clean topology.
 
 - **Empty contact sample.** Require `judged > 0` on each pair. A glove checked against a distant face reported zero gap and zero penetrations. Test against the actual mount. See [slot checks](../humanoid/SLOTS.md) for rest and motion coverage.
 - **Unexercised checks.** A static export can show green skin and pose rows with zero bones and zero poses. Record both as untested. Check that any motion claim names the actual clip and sampled times.

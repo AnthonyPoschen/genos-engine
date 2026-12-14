@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import map_coordinates
+from scipy.ndimage import gaussian_filter, map_coordinates
 
 portrait = np.array(
     Image.open(Path(__file__).with_name("portrait.png")).convert("RGB"), float
@@ -51,31 +51,97 @@ def print_colour(p, desert):
     return colour
 
 
-def complexion(p):
+def smooth(value):
+    t = np.clip(value, 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def sample(u, v):
+    return np.stack(
+        [
+            map_coordinates(c, [v, u], order=1, mode="nearest")
+            for c in portrait.transpose(2, 0, 1)
+        ],
+        axis=1,
+    )
+
+
+def blend(a, b, amount):
+    return a + (b - a) * amount[:, None]
+
+
+def swatch(patch):
+    # Remove illumination from the source. Taper only the high frequencies
+    # at its edges so wrapped samples don't copy a boundary into the skin.
+    a = patch - gaussian_filter(patch, (5, 5, 0))
+    y, x = np.indices(patch.shape[:2])
+    margin = np.minimum.reduce([x, y, x.max() - x, y.max() - y])
+    return a * smooth(margin / 5)[:, :, None]
+
+
+pores = swatch(portrait[620:772, 885:1024])
+crop = swatch(portrait[145:320, 826:1031])
+
+
+def detail(texture, u, v):
+    return np.stack(
+        [
+            map_coordinates(c, [v, u], order=1, mode="grid-wrap")
+            for c in texture.transpose(2, 0, 1)
+        ],
+        axis=1,
+    )
+
+
+def complexion(p, finish):
     x, y, z = p.T
-    front_x = 385 + 3.32 * x
     row = 393 + 3.32 * (1684 - y)
-    side_x = 990 + 3.35 * z
-
-    def sample(u, v):
-        return np.stack(
-            [
-                map_coordinates(channel, [v, u], order=1, mode="nearest")
-                for channel in portrait.transpose(2, 0, 1)
-            ],
-            axis=1,
+    front = sample((385 + 3.32 * x).clip(163, 607), row.clip(49, 847))
+    if finish == "eye":
+        return front * 0.95, 0
+    if finish == "ear":
+        colour = sample(
+            (959 + 4.0 * z).clip(932, 1060), (470 - 2.95 * (y - 1659)).clip(371, 564)
         )
-
-    front = sample(front_x.clip(160, 608), row)
-    side = sample(side_x.clip(813, 1467), row - 7)
-    blend = np.clip((z - 47) / 50, 0, 1)
-    blend = (blend**2 * (3 - 2 * blend))[:, None]
-    result = (front * blend + side * (1 - blend)) * 0.95
-    hairline = np.clip((1620 - y + 0.59 * (z + 44)) / 19, 0, 1)[:, None]
-    back = [43, 34, 30] * (1 - hairline) + [148, 102, 78] * hairline
-    fade = np.clip((29 - z) / 58, 0, 1)[:, None]
-    result = result * (1 - fade) + back * fade
-    return result
+        return colour * 0.92, 0
+    # Blend projections around the neck to avoid a longitude seam and
+    # keep follicles visible where either axis runs along the surface.
+    v = 3.2 * (y - 1550)
+    side_weight = smooth((abs(x) - 28) / 30)
+    texture = blend(
+        detail(pores, 3.1 * x, v - 0.51 * x),
+        detail(pores, 3 * z, v - 0.2 * z),
+        side_weight,
+    )
+    skin = (
+        [174, 119, 90] + texture * 0.84 + (6 * noise(p, 16) + 5 * noise(p, 3))[:, None]
+    )
+    # Wrap a close clipper fade from the occiput, behind each ear and
+    # around the temple. Break the hairline up with individual short hairs.
+    fine = noise(p * [1.7, 0.7, 1.7], 1.1)
+    hairline = (
+        1598
+        + 42 * smooth((z + 66) / 66)
+        + 36 * smooth((z + 16) / 38)
+        + 28 * smooth((z - 30) / 25)
+        + 35 * smooth((z - 56) / 28)
+    )
+    hairline += 6 * noise(p, 14) + 3 * fine
+    strength = smooth((y - hairline + 18) / 65)
+    hairs = blend(
+        detail(crop, 3 * x + 0.45 * v, v - z * 1.45),
+        detail(crop, 3 * z - 0.36 * v, v + x * 0.41),
+        side_weight,
+    )
+    hair = [47, 37, 31] + hairs * 0.85 + (8 * fine + 6 * noise(p, 7))[:, None]
+    rear = blend(skin, hair, strength)
+    # Keep sideburns, stubble and brow placement from the matched views.
+    side = sample((990 + 3.35 * z).clip(870, 1467), (row - 7).clip(80, 821))
+    face = blend(side, front, smooth((z - 47) / 50)) * 0.95
+    mask = smooth((z - 13) / 25) * smooth((y - 1533) / 48)
+    mask *= 1 - smooth((y - 1747) / 28)
+    mask *= 1 - smooth((y - 1720) / 32) * smooth((abs(x) - 48) / 19)
+    return blend(rear, face, mask), strength * (1 - mask)
 
 
 def stitching(part, x, y, z):
@@ -125,14 +191,11 @@ def shade(part, finish, p, rng):
     if finish in ("desert", "woodland"):
         rgb = print_colour(p, finish == "desert")
         variation += 3 * np.sin(2.45 * (y + x + z))
-    elif finish in ("portrait", "eye"):
-        rgb = complexion(p)
-        rgb *= (1 - 0.15 * np.clip((y - 1680) / 36, 0, 1))[:, None]
-        rough = 135
-        variation = grain * 2
-        relief = grain * 0.035
-        if finish == "eye":
-            rough = 68
+    elif finish in ("portrait", "eye", "ear"):
+        rgb, hair = complexion(p, finish)
+        rough = 68 if finish == "eye" else 149 + 55 * hair
+        variation = grain * (2.7 + hair * 6)
+        relief = grain * (0.034 + hair * 0.075)
     elif finish == "flag":
         u = np.clip((0.375 * (x + 282) + 0.927 * (z - 15)) / 74 + 0.5, 0, 1)
         v = np.clip((y - 1388) / 48 + 0.5, 0, 1)

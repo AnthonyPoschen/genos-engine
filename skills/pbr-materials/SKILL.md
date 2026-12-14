@@ -135,6 +135,13 @@ done
 
 ## 4. Read the maps
 
+For a projected portrait, inspect the scalp, ears and neck through a
+full turn with headgear off. Sample small patches in the unlit colour
+before adding film grain. Dunlin's projection faded to two solid colours
+behind the ears. A first correction stretched pores into bands. Wrap the
+detail separately from the colour gradient and inspect it at the same
+texture resolution with the light grazing the nape.
+
 For an atlas that needs unique paint per face, test the saved UVs at
 the bake resolution. Count texel centres strictly inside more than one
 triangle. Ignore exact shared edges and separate intentional stacks.
