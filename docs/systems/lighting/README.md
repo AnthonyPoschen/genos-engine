@@ -138,6 +138,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [CACHE](experiments/CACHE-visibility.md) | 2026-12-14 | Reuse point lamp visibility at an unchanged probe or surface | GPU costs, stop and restart comparisons, moving blockers, a broken control and camera limits. | [Trial patch](experiments/CACHE-visibility.patch) |
 | [VISIBILITY](experiments/VISIBILITY-cascade-shadows.md) | 2026-12-14 | Use cascade probes and selective pixel rays for all point lamp shadows | Fewer reversals on the curtain. Faster moving lamps in Sponza, slower parked lamps and uneven softness. | [Trial patch](experiments/VISIBILITY-cascade.patch) |
 | [STEADY](experiments/STEADY-lighting.md) | 2026-12-14 | Check for a mesh near the receiver and a wall between a probe and a face | Pillar reversals, interior and exterior checks, GPU cost and limits. | `7382a562`, `d48a0bf0`, `f63dff77` |
 | [RAYS](experiments/RAYS-lamp-work.md) | 2026-12-14 | Share silhouette rays across each tile and use empty brick entries for coarse distances | Same moving ray counts. Includes matched images, GPU timings and the remaining Room corner. | `44684a22`, `320898c2` |
