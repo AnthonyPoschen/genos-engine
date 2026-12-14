@@ -1,10 +1,11 @@
 """Profile stations and paired landmarks measured on portrait.png."""
 
 import numpy as np
-from forms import blob, loft, pad, pipe, power, rings
+from forms import blob, loft, pad, pieces, pipe, power, ring_surface, smooth
 from forms import gauss as g
-from scipy.interpolate import CubicSpline, PchipInterpolator
+from scipy.interpolate import CubicSpline, LinearNDInterpolator, PchipInterpolator
 from scipy.ndimage import gaussian_filter
+from scipy.spatial import Delaunay, cKDTree
 
 
 def features(x, y, z, t):
@@ -204,26 +205,63 @@ def head():
         row[:: 4 if h >= 1794 else 2 if h >= 1783 else 1]
         for h, row in zip(rows, shape, strict=True)
     ]
-    rings("face", "portrait", crown)
+    insert_ears(shape, *ring_surface(crown))
     for side, label in [(-1, "r"), (1, "l")]:
         blob("eye_" + label, "eye", (side * 31, 1684, 102), (16, 12, 13), 24, 28)
-        ear(side, label)
 
 
-def ear(side, label):
+def insert_ears(grid, skull, triangles):
+    """Cut the skin on each temple and carry its boundary into the ear."""
+    regions = []
+    x, y, z = grid.transpose(2, 0, 1)
+    for side, label in [(-1, "r"), (1, "l")]:
+        # Use the regular part of the head grid below the crown. Work in
+        # row/column space so the four sides of the patch stay straight.
+        rows, cols = np.where(
+            (side * x > 55) & (y > 1617) & (y < 1696) & (z > -17) & (z < 43)
+        )
+        rows, cols = np.mgrid[rows.min() : rows.max() + 1, cols.min() : cols.max() + 1]
+        block = rows * grid.shape[1] + cols
+        samples = grid[rows, cols]
+        yz = samples[:, :, 1:].reshape(-1, 2)
+        skin = LinearNDInterpolator(yz, samples[:, :, 0].ravel())
+        plane = np.stack([2 * rows, 5.6 * cols], axis=-1).reshape(-1, 2)
+        project = LinearNDInterpolator(yz, plane)
+        pinna, faces, root = ear(side, skin)
+        # Keep every boundary edge of the surrounding grid. Fill the
+        # annulus with triangles and leave its centre open for the ear.
+        triangles = triangles[~np.isin(triangles, block).all(axis=1)]
+        outside = cKDTree(root[:, 1:]).query(yz)[0] > 2.2
+        outside &= Delaunay(root[:, 1:]).find_simplex(yz) < 0
+        ids = np.r_[block.ravel()[outside], len(skull) + np.arange(len(root))]
+        local = np.vstack([plane[outside], project(root[:, 1:])])
+        fill = ids[Delaunay(local).simplices]
+        fill = fill[(fill < len(skull)).any(axis=1)]
+        skull = np.vstack([skull, root])
+        a, b, c = skull[fill].transpose(1, 0, 2)
+        sign = side * np.cross(b - a, c - a)[:, 0]
+        if np.all(sign < 0):
+            fill = fill[:, ::-1]
+        elif not np.all(sign > 0):
+            raise ValueError("Folded skin at the ear")
+        triangles = np.vstack([triangles, fill])
+        regions.append(("ear_" + label, "ear", pinna, faces))
+    used, remap = np.unique(triangles, return_inverse=True)
+    pieces.append(("face", "portrait", skull[used], remap.reshape(-1, 3)))
+    pieces.extend(regions)
+
+
+def ear(side, skin):
     """Turn a single pinna over its helix into the back of the ear."""
     t = np.arange(48) * np.pi / 24
+    # Sample the short curve of the tragus more densely than the outer rim.
+    t -= 0.44 * np.sin(t) * g(np.sin(t), 0.72) * (1 + np.cos(t)) / 2
     r = np.linspace(0.10, 1, 19)[:, None]
-
-    def shape(r):
-        u, v = np.cos(t) * r, np.sin(t) * r
-        # A broad top, a narrower lobe and a root swept into the cheek.
-        z = 6 + (19.2 + 2.5 * v) * u - 5.8 * v + 3 * v * v
-        y = 1659 + 30.7 * v + 1.9 * u * v
-        z -= 3.2 * g(y - 1651, 4.7) * np.maximum(u, 0) ** 3
-        return u, v, y, z
-
-    u, v, y, z = shape(r)
+    u, v = np.cos(t) * r, np.sin(t) * r
+    # A broad top, a narrower lobe and a root swept into the cheek.
+    z = 6 + (19.2 + 2.5 * v) * u - 5.8 * v + 3 * v * v
+    y = 1659 + 30.7 * v + 1.9 * u * v
+    z -= 3.2 * g(y - 1651, 4.7) * np.maximum(u, 0) ** 3
     base = 80.3 - 7 * u + 1.8 * v
     # Helix opens into the concha. The two crura diverge at the top.
     rim = g(r - 0.85, 0.123) * np.clip(1.36 - 1.22 * u + 1.47 * v, 0, 1)
@@ -243,25 +281,77 @@ def ear(side, label):
     )
     x -= 2.8 * r**12 + 2.8 * g(v + 1, 0.19)
     front = np.stack([side * x, y, z], axis=2)
-    u, v, y, z = shape(
-        np.array([0.98, 0.91, 0.79, 0.67, 0.56, 0.45, 0.35, 0.27, 0.20, 0.15])[:, None]
+    # The free rim turns back towards the skull. At the tragus and
+    # the front of the lobe the skin continues out onto the cheek.
+    u, v = np.cos(t), np.sin(t)
+    y = 1657 + 27 * v
+    z = 14.3 + 16 * u - 5 * v
+    root = np.stack([skin(y, z), y, z], axis=1)
+    attached = smooth((u + 0.065 - 0.14 * v) / 0.66)
+    # Ease the turn at the lobe without flattening the ridge above.
+    start = front[14]
+    rim = front[-1]
+    # The last control point under the rim draws the return inwards
+    # before it meets the tangent of the scalp.
+    f = np.linspace(0, 1, 10)[1:, None, None]
+    f += 0.30 * f * (1 - f)
+    back = rim + (root - rim) * f**2 * (3 - 2 * f)
+    back[:, :, 1:] -= 3 * f**2 * (1 - f) * 5 * np.stack([v, u], axis=1)
+    height = rim[:, 0] - skin(rim[:, 1:])
+    back[:, :, 0] = skin(back[:, :, 1:]) + (1 - f[:, :, 0]) ** 1.32 * height
+    free = np.concatenate([front[15:], back])
+    ease = np.linspace(0, 1, len(free) + 1)[1:, None, None]
+    # Spread the last few rows where the cheek meets the wider head grid.
+    ease -= 0.4 * ease**3 * (1 - ease)
+    step = ease**2 * (3 - 2 * ease)
+    cheek = (1 - ease) * start + ease * root
+    cheek[:, :, 0] = skin(cheek[:, :, 1:]) + (1 - step[:, :, 0]) ** 1.30 * (
+        start[:, 0] - skin(start[:, 1:])
     )
-    x = (
-        79.8
-        - 2.8 * g(v + 1, 0.19)
-        - 7 * u
-        + 1.8 * v
-        - np.array([4.3, 6, 8, 10, 12, 13.5, 14.7, 15.4, 15.8, 16])[:, None]
-    )
-    back = np.stack([side * x, y, z], axis=2)
-    shell = np.concatenate([front, back])
+    roll = free + (cheek - free) * attached[None, :, None]
+    shell = np.concatenate([front[:15], roll])
     shell[1:-1] = gaussian_filter(
-        shell, (0.72, 0.52, 0), mode=("nearest", "wrap", "nearest")
+        shell, (1.12, 0.75, 0), mode=("nearest", "wrap", "nearest")
     )[1:-1]
-    shell = list(shell)
-    for i in [0, 1, -1, -2]:
-        shell[i] = shell[i][::2]
-    rings("ear_" + label, "ear", shell)
+    shape_attachment(shell, skin, side, attached, root)
+    # Cap only the bowl. The outer ring shares its vertices with the skull.
+    rows = [shell[0, ::2], shell[1, ::2], *shell[2:]]
+    points, faces = ring_surface(rows, open_end=True)
+    if side < 0:
+        faces = faces[:, ::-1]
+    return points, faces, root
+
+
+def shape_attachment(shell, skin, side, attached, root):
+    """Continue the cheek plane up to the front edge of the tragus."""
+    x, y, z = shell.transpose(2, 0, 1)
+    flatten = smooth((z + 0.10 * (y - 1659) - 4) / 16)
+    flatten *= smooth((y - 1633) / 15) * smooth((1684 - y) / 15)
+    x += flatten * (skin(y, z) - x)
+    # Keep the cheek level. Roll the small flap over the opening and
+    # round its lower end into the notch above the lobe.
+    recess = g(z - 13.5, 3.35) * g(y - 1656, 5.4)
+    tragus = g(z - 18.0 - 0.031 * (y - 1657) ** 2, 4.25) * g(y - 1656.6, 5.0)
+    notch = g(z - 18.7, 3.45) * g(y - 1649, 3.0)
+    antitragus = g(z - 15.8, 4.5) * g(y - 1645.8, 3.5)
+    crus = g(y - 1666 - 0.4 * (z - 12), 2.9) * g(z - 12, 6)
+    lift = 4.1 * tragus - 3.75 * recess - 1.5 * notch + 1.9 * antitragus + 1.8 * crus
+    lift *= 1 - smooth((z - 18.5) / 4.5)
+    x += side * lift
+    z -= 1.90 * tragus
+    # Space the rows by distance along the skin. The short path across
+    # the cheek has as many vertices as the long turn behind the ear.
+    for i in np.flatnonzero(attached):
+        line = shell[5:, i]
+        arc = np.r_[0, np.linalg.norm(np.diff(line, axis=0), axis=1).cumsum()]
+        even = np.linspace(0, arc[-1], len(line))
+        line[:] = PchipInterpolator(arc, line)(
+            arc + (even - arc) * attached[i] * smooth((root[i, 1] - 1631) / 12)
+        )
+    shell[1:-1] = gaussian_filter(
+        shell, (0.48, 0.48, 0), mode=("nearest", "wrap", "nearest")
+    )[1:-1]
+    shell[-1] = root
 
 
 def helmet():

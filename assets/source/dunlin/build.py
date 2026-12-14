@@ -35,6 +35,7 @@ def document():
         "clips": [],
     }
     parts = {}
+    skin = {}
     for name, _, vertices, triangles in pieces:
         part = parts.setdefault(
             name,
@@ -45,13 +46,23 @@ def document():
                 "vertices": [],
             },
         )
-        base = len(mesh["vertices"]) + 1
-        for index, pos in enumerate((vertices / 1000).round(8).tolist(), base):
-            mesh["vertices"].append([index, *pos])
-            part["vertices"].append(index)
+        # The ear and face use different projections. Give their boundary
+        # the same vertex IDs so normals continue across the join.
+        ids = []
+        for pos in (vertices / 1000).round(8).tolist():
+            index = skin.get(tuple(pos)) if name in ("ear_l", "ear_r") else None
+            if index is None:
+                index = len(mesh["vertices"]) + 1
+                mesh["vertices"].append([index, *pos])
+            if name == "face":
+                skin[tuple(pos)] = index
+            ids.append(index)
+        part["vertices"].extend(ids)
         mesh["faces"].extend(
             [i, f]
-            for i, f in enumerate((triangles + base).tolist(), len(mesh["faces"]) + 1)
+            for i, f in enumerate(
+                np.array(ids)[triangles].tolist(), len(mesh["faces"]) + 1
+            )
         )
     # The hand and the forearm share one ring inside both cuffs. Hides
     # select whole faces, so each region must own that boundary ring.

@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import numpy as np
+from forms import smooth
 from PIL import Image
 from scipy.ndimage import gaussian_filter, map_coordinates
 
@@ -52,11 +53,6 @@ def print_colour(p, desert):
     colour[streaks > 0.65] = [136, 121, 83]
     colour[(streaks < -0.74) | (broad < -1.0)] = [43, 41, 34]
     return colour
-
-
-def smooth(value):
-    t = np.clip(value, 0, 1)
-    return t * t * (3 - 2 * t)
 
 
 def sample(u, v):
@@ -122,9 +118,12 @@ def complexion(p, finish):
     if finish == "ear":
         # Use the same skin and pore coordinates as the temple. The side
         # portrait supplies subtler colour and the shadows in the folds.
+        # Align the portrait shadow with the recess behind the tragus.
+        # Direct projection painted it onto the protruding flap.
+        opening = np.exp(-(((z - 14) / 7) ** 2) - ((y - 1656) / 10) ** 2)
         ear = (
             sample(
-                (979 + 3.22 * z).clip(931, 1064),
+                (979 + 3.22 * z + 9 * opening).clip(931, 1064),
                 (478 - 3.13 * (y - 1659)).clip(380, 577),
             )
             * 0.95
@@ -136,7 +135,8 @@ def complexion(p, finish):
         folds = 0.67 * np.minimum(light, 0) + 0.32 * np.maximum(light, 0)
         tint = 0.32 * (delta - light) + [3, -1, 0]
         exposed = smooth((abs(x) - 69) / 7) * smooth((y - 1633) / 13)
-        return skin + (folds + tint) * exposed[:, None], 0
+        exposed = np.maximum(exposed, opening)
+        pinna = skin + (folds + tint) * exposed[:, None]
     # Wrap a close clipper fade from the occiput, behind each ear and
     # around the temple. Break the hairline up with individual short hairs.
     fine = noise(p * [1.7, 0.7, 1.7], 1.1)
@@ -165,7 +165,15 @@ def complexion(p, finish):
     mask = smooth((z - 11) / 27) * smooth((y - jaw + 12) / 32)
     mask *= 1 - smooth((y - 1747) / 28)
     mask *= 1 - smooth((y - 1720) / 32) * smooth((abs(x) - 48) / 19)
-    return blend(rear, face, mask), strength * (1 - mask)
+    head = blend(rear, face, mask)
+    hair_amount = strength * (1 - mask)
+    if finish == "ear":
+        # Keep the cheek projection and the hairline across the root.
+        # The skull widens from 70 mm at the lobe to 74 at the temple.
+        clearance = abs(x) - (70.3 + 0.07 * (y - 1630))
+        lift = np.maximum(smooth(clearance / 3.5), opening)
+        return blend(head, pinna, lift), hair_amount * (1 - lift)
+    return head, hair_amount
 
 
 def stitching(part, x, y, z):

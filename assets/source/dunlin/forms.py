@@ -41,6 +41,11 @@ def bridge(a, b, closed=True):
 
 
 def rings(part, finish, rows, loop=False):
+    solid(part, finish, *ring_surface(rows, loop))
+
+
+def ring_surface(rows, loop=False, *, open_end=False):
+    """Build a loft, optionally leaving its last ring for a skin join."""
     ids = []
     vertices = []
     for section in rows:
@@ -50,11 +55,12 @@ def rings(part, finish, rows, loop=False):
     for j in range(0 if loop else 1, len(ids)):
         faces.extend(bridge(ids[j - 1], ids[j]))
     if not loop:
-        for row in [ids[0][::-1], ids[-1]]:
+        ends = [ids[0][::-1]] if open_end else [ids[0][::-1], ids[-1]]
+        for row in ends:
             center = len(vertices)
             vertices.append(np.mean(np.array(vertices)[row], axis=0))
             faces.extend([[row[i - 1], row[i], center] for i in range(len(row))])
-    solid(part, finish, vertices, faces)
+    return np.asarray(vertices), np.asarray(faces)
 
 
 def power(v, exponent):
@@ -152,6 +158,11 @@ def blob(part, finish, center, size, n=16, rows=10):
         [(y + h * np.sin(a), x, z, w * np.cos(a), d * np.cos(a)) for a in t],
         n,
     )
+
+
+def smooth(value):
+    t = np.clip(value, 0, 1)
+    return t * t * (3 - 2 * t)
 
 
 def gauss(a, radius):

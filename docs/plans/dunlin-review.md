@@ -4,6 +4,7 @@ Dunlin is a static character study of a U.S. Army soldier in Iraq in 2003.
 The [sources](../../assets/source/dunlin/CREDITS.md) include the original
 reference sheets and rebuild steps. The earlier soldier remains intact.
 
+[Ear attachment](../../assets/source/dunlin/review/attachment.jpg) ·
 [Ear colour](../../assets/source/dunlin/review/ears.jpg) ·
 [Ear shape, eyes and nose](../../assets/source/dunlin/review/features.jpg) ·
 [Jaw and shoulders](../../assets/source/dunlin/review/shoulders.jpg) ·
@@ -49,10 +50,10 @@ scalp material.
 
 ## Findings on the installed model
 
-The 13 slots contain 141,772 triangles in total. The native viewer and
-GLB both show 108,113 by default. Removing the helmet leaves 99,289,
-removing the vest alone leaves 96,836, and removing the belt alone
-leaves 105,689. Restoring each returned the viewer to 108,113. The CPU
+The 13 slots contain 141,112 triangles in total. The native viewer and
+GLB both show 107,453 by default. Removing the helmet leaves 98,629,
+removing the vest alone leaves 96,176, and removing the belt alone
+leaves 105,029. Restoring each returned the viewer to 107,453. The CPU
 test exercises visibility logic across all 13,824 selections with Body
 on. I checked representative switches and rotations in the GPU viewer.
 
@@ -85,9 +86,8 @@ The [ear colour comparison](../../assets/source/dunlin/review/ears.jpg)
 starts with that geometry at `82f6afdb`. The raw profile had bright
 highlights on the lobe and around the ear opening. Both ears now share
 the temple's skin and pore detail. The [original portrait](../../assets/source/dunlin/portrait.png)
-still supplies colour variation and depth in the folds. Each ear meets
-the head as a separate piece. A thin outline remains under the lobe in
-close profile. Check that junction before adding facial animation.
+still supplies colour variation and depth in the folds. The subsequent
+[ear attachment](#ear-attachment) pass joined each ear to the skull.
 
 The head and neck share continuous rings. The nape uses skin detail
 and a hair fade sampled from the portrait. The original two closed
@@ -172,14 +172,14 @@ python3 tools/character/test_check_form.py
 python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
 ```
 
-The 71,548 vertices form 98 named parts and regions. There are no
+The 71,214 vertices form 98 named parts and regions. There are no
 boundary loops, non-manifold edges or winding conflicts. The ten
 tested surfaces each have one island and zero folds. Slivers remain on
-the joined face and neck (0.49%), ears (0.35%), blouse (0.92%),
+the joined face and neck (0.50%), ears (0.79%), blouse (0.92%),
 T-shirt (0.96%) and trousers (0.55%). All triangles
 have UVs. Stretch at the 95th percentile is 1.42. At 4096 the full
-wardrobe covers 6,633,776 texel interiors with no repeats. The default
-GLB covers 4,783,351. A second build matched the GLB and PNGs byte
+wardrobe covers 6,606,438 texel interiors with no repeats. The default
+GLB covers 4,756,015. A second build matched the GLB and PNGs byte
 for byte. The viewer loaded all five material channels.
 
 For silhouette scores, use only the default outfit's exported triangles.
@@ -188,15 +188,35 @@ same crops as the first study, the current front, side and back IoUs
 were 0.884, 0.824 and 0.875. The change in the side profile includes
 the belt bag moving to the hip. Judge the neck and soles separately.
 
+## Ear attachment
+
+The [matched Genos views](../../assets/source/dunlin/review/attachment.jpg)
+show where the shadow ends under the lobe. The front lies against the
+cheek and the free rim turns back towards the skull.
+
+- **Clipping.** At `fcc660f0` the head and two ears were three closed
+  pieces. Cut an opening on each side and share its 48 boundary vertices
+  with the ear. The native head now forms one closed surface. A local
+  triangle test found crossings on both old ears and none on the new pair.
+- **Raised skin.** The first smooth join still left a ridge. Across nine
+  horizontal sections the largest change in cheek height over 11 mm fell
+  from 5.65 mm to 0.51 mm. The measurement stops just before the tragus.
+- **Lost flap detail.** Flattening the whole strip left only 2.84 mm
+  between the flap and the hollow. Shaping them separately restored
+  3.57 mm of relief. The portrait shadow now lands inside the hollow.
+- **Repeat.** The [test suite](#repeat-the-checks) checks the native join
+  and both profile measurements in one run. Inspect the lit side and low
+  views as well. The profile numbers describe Dunlin in the standing pose.
+
 ## Ear colour retro
 
 - **Missed fault.** The shell and nape checks passed while the ears
   looked pasted on. A front view hid the difference. Inspect both
   [profiles](../../assets/source/dunlin/review/ears.jpg) with headgear off.
 - **Repeatable check.** Two manual colour probes became one command,
-  `python3 assets/source/dunlin/test_neck.py -k ear_colour`. It samples
-  161 outward-facing lobe triangles and 30 nearby skin triangles per
-  side before grain and lighting. It also checks lobe variation and the
+  `python3 assets/source/dunlin/test_neck.py -k ear_colour`. Before the
+  attachment pass it sampled 161 outward-facing lobe triangles and 30 nearby
+  skin triangles per side before grain and lighting. It checks variation and the
   contrast between lobe and bowl. The thresholds apply to this portrait.
 - **Result.** The largest difference between mean red, green or blue
   values on a 0–255 scale fell from 8.2 to 5.7 on the right and from

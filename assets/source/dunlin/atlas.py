@@ -136,26 +136,21 @@ def layer_ambient(points, faces, parts, solids):
     # Independently removable pieces must not leave silhouettes baked into
     # the wearer. Sample a local neighbourhood only within one garment.
     families = {}
-    # A hide region tags existing vertices. Use the original solids for
-    # baking so those tags never change normal averaging or occlusion.
+    # Gather triangles by their original solids. Vertex counts no longer
+    # give offsets because the face and ears share the attachment loops.
     owner_of = {part["name"]: part["parent"] or part["name"] for part in parts}
-    offset = 0
-    for name, _, vertices, _ in solids:
+    start = 0
+    for name, _, _, triangles in solids:
         owner = owner_of[name]
         if name in ("shorts", "breast_pockets", "shirt_collar"):
             owner = name
-        families.setdefault(owner, []).extend(range(offset, offset + len(vertices)))
-        offset += len(vertices)
+        end = start + len(triangles)
+        families.setdefault(owner, []).append(faces[start:end])
+        start = end
     colour = np.ones(len(points))
-    for members in families.values():
-        if not members:
-            continue
-        ids = np.array(members)
-        index = np.full(len(points), -1)
-        index[ids] = np.arange(len(ids))
-        local = index[faces]
-        use = local[(local >= 0).all(axis=1)]
-        colour[ids] = ambient(points[ids], use)
+    for surfaces in families.values():
+        ids, local = np.unique(np.concatenate(surfaces), return_inverse=True)
+        colour[ids] = ambient(points[ids], local.reshape(-1, 3))
     return colour
 
 

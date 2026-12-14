@@ -65,6 +65,23 @@ class PortraitTest(unittest.TestCase):
             self.assertEqual(len(self.surfaces[ear]), 1)
             self.assertEqual(self.surfaces[ear][0].body_count, 1)
 
+    def test_cheek_stays_level_in_front_of_the_ear(self):
+        # A welded edge passed while the strip beyond it rose by 5 mm.
+        # Follow the cheek inwards to the tragus at several heights.
+        heights = np.arange(1646, 1671, 3)
+        for side, part in [(-1, "ear_r"), (1, "ear_l")]:
+            with self.subTest(part=part):
+                (ear,) = self.surfaces[part]
+                skin = trimesh.util.concatenate([self.face, ear])
+                sections = [
+                    profile(skin, z, heights, axis=2, side=side) for z in range(22, 34)
+                ]
+                self.assertLess(np.ptp(sections, axis=0).max(), 0.65)
+                # Keep the small fold just inside the opening.
+                flap = side * profile(skin, 16, [1655], axis=2, side=side)
+                bowl = side * profile(skin, 12, [1655], axis=2, side=side)
+                self.assertGreater(flap[0] - bowl[0], 3.0)
+
     def test_ear_colour_matches_nearby_skin_and_keeps_fold_detail(self):
         def patch(mesh, finish, side, bottom, top, back, front):
             # Sample outward-facing triangles in profile, in model millimetres.

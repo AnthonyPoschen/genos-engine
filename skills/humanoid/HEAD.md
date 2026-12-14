@@ -40,11 +40,16 @@ The projection reads pixels directly from that file.
    check the projected openings from below. Wrap the lids over the eye,
    taper the corners and let the upper lid cover part of the iris.
    Halve the column count as the crown narrows.
-4. **Fold the ear rim into the back of one shell.** Open the rim
-   towards the cheek, fork the inner ridge and ease it into the lobe.
-   Check the bowl and tragus in profile, then look behind the rim.
-   Use the [skin checks](../pbr-materials/SKILL.md#4-read-the-maps)
-   before reshaping an ear that stands out only in colour.
+4. **Join the ear at its root.** Cut a patch out of the head and give
+   both regions the same boundary vertices. Turn the free rim back
+   underneath itself. At the front of the lobe let the skin sweep out
+   onto the cheek. Look up from below to check where the shadow ends.
+5. **Keep the approach to the ear level.** A smooth join can still feel
+   raised a few millimetres in. Trace horizontal sections from the cheek
+   up to the opening. Keep the cheek plane across that strip. Shape the
+   tragus separately by curling its edge towards the hollow behind it.
+   Check that fold in clay and [align the shadow](../pbr-materials/SKILL.md#4-read-the-maps)
+   with the hollow. Flattening the whole front erased this detail on Dunlin.
 
 Use the [Dunlin checks and matched views](../../docs/plans/dunlin-review.md#shape-and-fit)
 to review the result. The cage dimensions below apply to the v2 template.

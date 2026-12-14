@@ -142,7 +142,7 @@ behind the ears. A first correction stretched pores into bands. Wrap the
 detail separately from the colour gradient and inspect it at the same
 texture resolution with the light grazing the nape.
 
-For a separate ear, compare its lobe with the bare skin just below it
+For an ear with its own projection, compare the lobe with the bare skin below it
 in `albedo` at ear height. Avoid hair and the shadow inside the bowl.
 A direct profile projection can carry bright patches from the original
 lighting into the new scene. Start with the temple's skin colour, pore
@@ -153,6 +153,11 @@ skin at the attachment and lobe. Compare both sides in `lit` and check
 the ear opening from an angle. [Dunlin's close-ups](../../assets/source/dunlin/review/ears.jpg)
 show the difference. If the edge appears only in the lit view, inspect
 occlusion, normals and the junction in clay before editing colour.
+
+After moving the tragus, locate the dark opening again in profile.
+On Dunlin the projection put the shadow on the flap, hiding its curved
+edge even with a clean join. Shift the sample locally into the hollow.
+Check both profiles under the same light and look up from below.
 
 For an atlas that needs unique paint per face, test the saved UVs at
 the bake resolution. Count texel centres strictly inside more than one

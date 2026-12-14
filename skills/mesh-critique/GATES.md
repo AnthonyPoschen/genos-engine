@@ -78,6 +78,14 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   checks colour continuity, surface variation and bowl contrast.
   It cannot detect a seam caused by geometry or baked occlusion.
 
+- **Raised skin in front of the ear.** Inspect the assembled head with
+  both ears. Three closed pieces passed individually while the ear rims
+  intersected the skull. Even after joining them, the cheek rose 5.65 mm
+  before reaching the flap. Check the shared edges, the profile across
+  the whole strip and the depth of the fold behind the tragus. Run
+  `python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'`
+  for [the Dunlin measurements](../../docs/plans/dunlin-review.md#ear-attachment).
+
 - **Generic success with broken skin.** Read `evaluate` with `body` set to the actual part. Generic evaluation passed on a body with 60 folds. A successful tool call can return `ok: false`. For fixed outfits check one continuous surface at a time. Inspect each finger root in clay and wireframe. An island count of one still allowed folded webs.
 - **Right-facing profile.** For +Z forward, a side reference faces left on screen. Check [the overlay](../mesh-references/SKILL.md#load-and-check) before editing a profile. A reversed reference made a correct nose look misplaced.
 

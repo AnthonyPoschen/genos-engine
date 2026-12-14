@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+import trimesh
 from PIL import Image
 from wardrobe import worn_parts
 
@@ -38,6 +39,39 @@ class WardrobeTest(unittest.TestCase):
         cls.slots = json.loads(
             subprocess.check_output(cls.tool, input='{"command":"slots"}', text=True)
         )
+
+    def test_lobes_share_skin_with_the_cheeks(self):
+        # Read the native IDs. Merging coincident positions here would
+        # hide a split in the normals where the two projections meet.
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / Path(self.tool[1]).with_suffix(".json").name
+            command = {"command": "save", "path": str(path)}
+            subprocess.check_output(self.tool, input=json.dumps(command), text=True)
+            mesh = json.loads(path.read_text())["mesh"]
+        parts = {p["name"]: set(p["vertices"]) for p in mesh["parts"]}
+        ids = parts["face"] | parts["ear_l"] | parts["ear_r"]
+        points = {i: xyz for i, *xyz in mesh["vertices"] if i in ids}
+        faces = [face for _, face in mesh["faces"] if face[0] in ids]
+        used, local = np.unique(faces, return_inverse=True)
+        surface = trimesh.Trimesh(
+            np.array([points[i] for i in used]) * 1000,
+            local.reshape(-1, 3),
+            process=False,
+        )
+        self.assertEqual(surface.body_count, 1)
+        self.assertTrue(surface.is_volume)
+        self.assertEqual(surface.euler_number, 2)
+        edges = surface.face_adjacency_edges
+        _, y, z = surface.vertices[edges].mean(axis=1).T
+        turn = np.degrees(surface.face_adjacency_angles)
+        for part in ("ear_l", "ear_r"):
+            with self.subTest(part=part):
+                join = list(parts[part] & parts["face"])
+                seam = np.isin(used[edges], join).all(axis=1)
+                lobe = seam & (y < 1646) & (z > 21)
+                self.assertGreaterEqual(lobe.sum(), 4)
+                self.assertLess(turn[lobe].max(), 15)
+                self.assertLess(turn[seam].max(), 65)
 
     def test_unarmoured_shoulder_outline(self):
         # In this orthographic view each pixel spans one millimetre.
