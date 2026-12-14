@@ -1,8 +1,11 @@
 """Use the same triangle corners and maps in a single portable glTF mesh."""
 
+from functools import partial
+
 import numpy as np
 import trimesh
 from atlas import raster
+from glb_skin import add_skin
 from PIL import Image
 from wardrobe import visible_faces
 
@@ -61,9 +64,11 @@ def export_glb(doc, folder, uv):
         roughnessFactor=1.0,
     )
     corners = np.concatenate([points[faces], normals, uv], axis=2).reshape(-1, 8)
+    if mesh.get("bones"):
+        corners = np.column_stack((corners, used[faces.ravel()] + 1))
     data, indices = np.unique(corners, axis=0, return_inverse=True)
     tex = trimesh.visual.TextureVisuals(
-        uv=data[:, 6:] * [1, -1] + [0, 1], material=material
+        uv=data[:, 6:8] * [1, -1] + [0, 1], material=material
     )
     model = trimesh.Trimesh(
         vertices=data[:, :3],
@@ -73,7 +78,10 @@ def export_glb(doc, folder, uv):
         process=False,
     )
     out = folder / "dunlin.glb"
-    model.export(out, include_normals=True)
+    skin = (
+        partial(add_skin, mesh, data[:, 8].astype(int)) if mesh.get("bones") else None
+    )
+    model.export(out, include_normals=True, buffer_postprocessor=skin)
     read = trimesh.load_mesh(out, process=False)
     if len(read.faces) != len(faces) or not np.allclose(read.bounds, surface.bounds):
         raise ValueError("GLB shape differs from the native mesh")
