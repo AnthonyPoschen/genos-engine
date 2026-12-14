@@ -1824,6 +1824,12 @@ mod cone_field_tests {
         for fine in [false, true] {
             let field = FieldVoxels::around_eye(&room, None, [0.0, 6.0, -10.0], fine).brick();
             let (bytes, dispatch) = super::cone_field_bytes(&field);
+            // The trace skips all six faces for an unseated voxel, aprons included.
+            for (i, &seat) in field.coarse_seats.iter().enumerate() {
+                if seat & 0x8000_0000 == 0 {
+                    assert!(field.faces[..6].iter().all(|face| face[i * 4 + 3] & 0x7fff == 0));
+                }
+            }
             let words = super::u32_words(&bytes[1][field.fine_bricks.len() * 4..]);
             assert_eq!(words[0] != 0, fine);
             assert_eq!(u64::from(words[1]), dispatch.light_voxels);

@@ -1193,12 +1193,14 @@ void cone_fine_lamp(int level, vec3 at, out float cover, out vec3 light) {
 }
 
 const float CONE_HORIZON_EPS = 0.01;
+// No seat means no face area, even in an apron. Skip the face reads
+// before testing the horizon. Lamp coverage is sampled separately.
 bool cone_past_horizon(uint t, ivec3 cell, float size) {
-    if (!cone_horizon_on) {
-        return true;
-    }
     uint word = ccoarse.cw[t + CONE_VOXEL_SEAT];
     if ((word & 0x80000000u) == 0u) {
+        return false;
+    }
+    if (!cone_horizon_on) {
         return true;
     }
     uvec3 q = uvec3(word, word >> 10u, word >> 20u) & uvec3(1023u);
@@ -1275,7 +1277,7 @@ void cone_coarse(int level, vec3 at, vec3 dir, bool lamps, out float cover, out 
         }
         for (int ax = 0; ax < 3; ax++) {
             int d = 2 * ax + (dir[ax] > 0.0 ? 1 : 0);
-            float toward = -dot(dir, cone_axis(d));
+            float toward = abs(dir[ax]);
             if (toward <= 0.0) {
                 continue;
             }
