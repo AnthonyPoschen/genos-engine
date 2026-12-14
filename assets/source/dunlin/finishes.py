@@ -25,7 +25,11 @@ palette = {
     "glass": (52, 49, 45),
     "leather": (50, 44, 41),
     "tape": (210, 191, 143),
-    "skin": (159, 105, 80),
+    "skin": (172, 116, 89),
+    "knit": (154, 137, 104),
+    "rib": (115, 104, 76),
+    "pt": (47, 48, 44),
+    "lens": (30, 38, 40),
     "ear": (174, 111, 85),
 }
 
@@ -148,9 +152,9 @@ def stitching(part, x, y, z):
     if part == "tape":
         edge = abs((y - 1128 + 28) % 56 - 28) - 9
         along = x
-    elif part == "flap":
-        u = (abs(x) - 109) / 53
-        edge = y - 1138 - 9 * np.sign(x) - 4 - 8 * u * u
+    elif part.startswith("flap_"):
+        u = (abs(x) - 114) / 53
+        edge = y - 1142 - 6 * np.sign(x) - 4 - 8 * u * u
         along = x
     elif part == "pack_lid":
         edge = y - 1359 - 12 * (x / 69.5) ** 2
@@ -215,6 +219,13 @@ def shade(part, finish, p, rng):
         if finish in ("olive", "web", "sand"):
             variation += 7 * np.sin(2 * (x + y + z)) + 3 * np.sin(0.9 * (x - y + z))
             relief += 0.09 * np.cos(2.5 * (x - y + z))
+        if finish == "lens":
+            rough = 45
+            variation = 17 * np.clip((y - 1672) / 36, 0, 1) + grain * 0.6
+            relief *= 0.02
+        if finish == "rib":
+            variation += 6 * np.sin(2.1 * x + z)
+            relief += 0.13 * np.sin(2.1 * x + z)
         if finish == "glass":
             rough = 68
             variation = grain * 2.4 + dust * 6 + 18 * np.clip((y - 1758) / 28, 0, 1)

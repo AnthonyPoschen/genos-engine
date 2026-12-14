@@ -3,7 +3,7 @@
 import unittest
 
 import numpy as np
-from finishes import shade
+from finishes import complexion
 from forms import pieces
 from portrait import head
 
@@ -28,7 +28,7 @@ class NeckTest(unittest.TestCase):
         for centre, depth in [(1540, -55), (1660, -80)]:
             u, v = np.mgrid[-14:14:0.5, -8:8:0.5].reshape(2, -1)
             pixels = np.stack([u, centre + v, depth + u * u / 135], axis=1)
-            rgb, *_ = shade("face", "portrait", pixels, np.random.default_rng(1))
+            rgb, _ = complexion(pixels, "portrait")
             self.assertGreater(rgb.mean(axis=1).std(), 5.0)
 
 

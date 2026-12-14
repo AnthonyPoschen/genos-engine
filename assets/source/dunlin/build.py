@@ -9,9 +9,11 @@ from pathlib import Path
 from atlas import bake
 from extremities import boot, glove
 from forms import pieces
+from layers import base_shirt, blouse_details, limbs, patrol_cap, sunglasses
 from portrait import head, helmet
 from preview import export_glb
 from uniform import equipment, leg, sleeve, trousers, vest
+from wardrobe import wardrobe
 
 
 def document():
@@ -49,6 +51,46 @@ def document():
             [i, f]
             for i, f in enumerate((triangles + base).tolist(), len(mesh["faces"]) + 1)
         )
+    # The hand and the forearm share one ring inside both cuffs. Hides
+    # select whole faces, so each region must own that boundary ring.
+    forearms = {
+        "name": "forearms",
+        "parent": None,
+        "relation": {"kind": "unique"},
+        "vertices": [],
+    }
+    for name in ("hand_l", "hand_r"):
+        hand = parts[name]
+        ids = hand["vertices"]
+        forearms["vertices"].extend(
+            i for i in ids if mesh["vertices"][i - 1][2] >= 0.913
+        )
+        hand["vertices"] = [i for i in ids if mesh["vertices"][i - 1][2] <= 0.913]
+    parts["forearms"] = forearms
+    mesh["slots"] = wardrobe(parts)
+    # Regions share their parent's vertices and only hide whole faces.
+    # Keep the transition rings inside both possible sleeve openings.
+    for parent, region, covered in [
+        ("face", "under_shirt", lambda x, y, z: y < 1.475),
+        ("face", "under_collar", lambda x, y, z: y < 1.494),
+        (
+            "coat",
+            "under_sleeves",
+            lambda x, y, z: abs(x) > 0.158 and abs(z) < 0.077 and 1.302 < y < 1.449,
+        ),
+        ("coat", "under_vest", lambda x, y, z: 1.112 < y < 1.44),
+    ]:
+        parts[region] = {
+            "name": region,
+            "parent": parent,
+            "relation": {"kind": "unique"},
+            "vertices": [
+                i
+                for i in parts[parent]["vertices"]
+                if covered(*mesh["vertices"][i - 1][1:])
+            ],
+        }
+
     mesh["parts"] = list(parts.values())
     return {"format": "genos-mesh-document", "version": 1, "mesh": mesh}
 
@@ -79,10 +121,16 @@ def main():
     args = parser.parse_args()
     head()
     helmet()
+    sunglasses()
+    patrol_cap()
+    base_shirt()
     vest()
+    blouse_details()
     trousers()
+    trousers(shorts=True)
     equipment()
     for s, label in [(-1, "r"), (1, "l")]:
+        limbs(s, label)
         leg(s, label)
         sleeve(s, label)
         glove(s, label)

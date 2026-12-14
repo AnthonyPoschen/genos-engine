@@ -4,14 +4,19 @@ import numpy as np
 import trimesh
 from atlas import raster
 from PIL import Image
+from wardrobe import visible_faces
 
 
 def check_atlas(model):
     """Detect double-painted texel centres after glTF UV quantisation."""
     size = model.visual.material.baseColorTexture.width
     uv = model.visual.uv[model.faces] * size
+    check_interiors(uv, size, "GLB")
+
+
+def check_interiors(uv, size, label):
     if not np.isfinite(uv).all() or uv.min() < 0 or uv.max() > size:
-        raise ValueError("GLB UV outside the atlas")
+        raise ValueError(f"{label} UV outside the atlas")
     counts = np.zeros(size * size, dtype=np.uint32)
     for triangles in np.array_split(uv, 96):
         x, y, _, bary = raster(triangles)
@@ -21,14 +26,25 @@ def check_atlas(model):
     covered = np.count_nonzero(counts)
     repeated = int(counts.sum()) - covered
     if not covered or repeated:
-        raise ValueError(f"GLB atlas covers {covered} texels with {repeated} repeats")
-    print(f"GLB atlas covers {covered} texel interiors without overlap")
+        raise ValueError(
+            f"{label} atlas covers {covered} texels with {repeated} repeats"
+        )
+    print(f"{label} atlas covers {covered} texel interiors without overlap")
 
 
 def export_glb(doc, folder, uv):
     mesh = doc["mesh"]
     points = np.array(mesh["vertices"])[:, 1:]
     faces = np.array([f for _, f in mesh["faces"]]) - 1
+    # The portable preview only exercises one outfit. Check the UVs of
+    # every alternative together before filtering out unworn triangles.
+    with Image.open(folder / "dunlin_albedo.png") as image:
+        check_interiors(uv * image.width, image.width, "Wardrobe")
+    shown = visible_faces(mesh, faces)
+    uv = uv[shown]
+    used, remap = np.unique(faces[shown], return_inverse=True)
+    points = points[used]
+    faces = remap.reshape(-1, 3)
     surface = trimesh.Trimesh(points, faces, process=False)
     normals = surface.vertex_normals[faces].copy()
     triangle = surface.face_normals

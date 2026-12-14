@@ -66,6 +66,9 @@ def layers(triangles, axis):
             yield half[layer]
 
 
+PORTRAIT_WEIGHT = 2.66
+
+
 def charts(pieces):
     groups = []
     start = 0
@@ -74,7 +77,17 @@ def charts(pieces):
         normal = np.cross(b - a, c - a)
         axis = abs(normal).argmax(axis=1)
         view = (axis + 1) * np.sign(normal[np.arange(len(axis)), axis])
-        weight = 2.18 if finish in ("eye", "portrait", "ear") else 1
+        weight = PORTRAIT_WEIGHT if finish in ("eye", "portrait", "ear") else 1
+        if part in (
+            "tee",
+            "tee_sleeve",
+            "shorts",
+            "sock_l",
+            "sock_r",
+            "leg_l",
+            "leg_r",
+        ):
+            weight = 0.78
         for side in np.unique(view):
             selected = np.flatnonzero(view == side)
             u, v = (int(abs(side)) % 3, (int(abs(side)) + 1) % 3)
@@ -114,8 +127,37 @@ def pack(groups, size):
             lo = mid
         else:
             hi = mid
-    print(f"{len(groups)} charts, {lo:.2f} px/mm cloth, {lo * 2.18:.2f} px/mm portrait")
+    print(
+        f"{len(groups)} charts, {lo:.2f} px/mm cloth, {lo * PORTRAIT_WEIGHT:.2f} px/mm portrait"
+    )
     return lo, arrange(lo)
+
+
+def layer_ambient(points, faces, parts, solids):
+    # Independently removable pieces must not leave silhouettes baked into
+    # the wearer. Sample a local neighbourhood only within one garment.
+    families = {}
+    # A hide region tags existing vertices. Use the original solids for
+    # baking so those tags never change normal averaging or occlusion.
+    owner_of = {part["name"]: part["parent"] or part["name"] for part in parts}
+    offset = 0
+    for name, _, vertices, _ in solids:
+        owner = owner_of[name]
+        if name in ("shorts", "breast_pockets", "shirt_collar"):
+            owner = name
+        families.setdefault(owner, []).extend(range(offset, offset + len(vertices)))
+        offset += len(vertices)
+    colour = np.ones(len(points))
+    for members in families.values():
+        if not members:
+            continue
+        ids = np.array(members)
+        index = np.full(len(points), -1)
+        index[ids] = np.arange(len(ids))
+        local = index[faces]
+        use = local[(local >= 0).all(axis=1)]
+        colour[ids] = ambient(points[ids], use)
+    return colour
 
 
 def ambient(points, faces):
@@ -127,7 +169,8 @@ def ambient(points, faces):
         np.add.at(normal, faces[:, k], cross)
     normal /= np.maximum(1e-8, np.linalg.norm(normal, axis=1, keepdims=True))
     rng = np.random.default_rng(37)
-    f = rng.choice(len(faces), 200000, p=twice_area / twice_area.sum())
+    samples = max(1400, int(twice_area.sum() * 0.022))
+    f = rng.choice(len(faces), samples, p=twice_area / twice_area.sum())
     sample = np.einsum("ik,ikj->ij", rng.dirichlet([1, 1, 1], len(f)), points[faces[f]])
     tree = cKDTree(sample)
     values = []
@@ -167,7 +210,7 @@ def bake(pieces, doc, folder, size):
     mesh = doc["mesh"]
     points = np.array(mesh["vertices"])[:, 1:] * 1000
     faces = np.array([f for _, f in mesh["faces"]]) - 1
-    ao = ambient(points, faces)
+    ao = layer_ambient(points, faces, mesh["parts"], pieces)
     groups = charts(pieces)
     scale, rects = pack(groups, size)
     uv = np.empty((*faces.shape, 2))

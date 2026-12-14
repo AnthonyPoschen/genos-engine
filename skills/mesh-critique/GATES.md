@@ -70,6 +70,16 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Clothing and kit
 
+- **Remembered option with a missing mount.** Inspect both host and
+  attachment together, host off, incompatible host, then host restored.
+  Check the visible surfaces and restored frame. A hidden accessory may
+  still read as selected. See [slot ownership](../humanoid/SLOTS.md#turn-a-fixed-outfit-into-options).
+- **Contact and layer checks disagree.** A pouch back had zero sampled
+  penetrations against the vest but the wider layer probe found webbing
+  under it. Report the exact mounts tested and any unresolved pairs.
+  Inspect at grazing angles before interpreting a ray depth as visible
+  protrusion. Closed volumes inside clothing can also trigger this test.
+
 - **Overhanging tread.** Look straight at both outsoles and along each
   heel. Project every lug corner, including the bevel, into the actual
   lower rim. A convex hull only works on a convex sole. Check that each

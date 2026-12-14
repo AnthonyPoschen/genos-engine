@@ -1,21 +1,80 @@
 # Dunlin mesh review
 
-Dunlin is a new, static study of a U.S. Army soldier in Iraq in 2003.
-A three-colour desert uniform, woodland vest, raised goggles and tan boots
-set the period. The [sources and rebuild](../../assets/source/dunlin/CREDITS.md)
-explain the references. The previous soldier remains available for
-wardrobe and animation tests.
+Dunlin is a static character study of a U.S. Army soldier in Iraq in 2003.
+The [sources](../../assets/source/dunlin/CREDITS.md) include the original
+reference sheets and rebuild steps. The earlier soldier remains intact.
 
-[Genos captures](../../assets/source/dunlin/review/final-gpu.jpg) ·
-[Blender views of the GLB](../../assets/source/dunlin/review/final.png) ·
+[Wardrobe in Genos](../../assets/source/dunlin/review/wardrobe.jpg) ·
+[Neck and tread repairs](../../assets/source/dunlin/review/repairs.jpg) ·
+[Default outfit in Genos](../../assets/source/dunlin/review/final-gpu.jpg) ·
+[GLB in Blender](../../assets/source/dunlin/review/final.png) ·
 [Clay and wireframe](../../assets/source/dunlin/review/inspected.jpg) ·
-[Reference overlays](../../assets/source/dunlin/review/forms.jpg)
+[Default silhouette overlays](../../assets/source/dunlin/review/forms.jpg)
 
-The profile makes the biggest remaining faults clear. There is a hard
-step from the scalp to the nape, the thumb has a blunt end and some
-trouser creases look angular. The portrait carries more detail than the
-clay face. Inspect the lids and jaw with colour off before adding facial
-motion. The current gaze is fixed.
+## Try the wardrobe
+
+From the root run the following command. Reopen the document if an
+editor is still showing the fixed version.
+
+```sh
+./target/release/genos-editor --viewer-gpu \
+  --drive '{"do":"open_file","path":"assets/characters/dunlin/dunlin.gmesh"}'
+```
+
+Open **Slots**. Checkboxes toggle a slot and round buttons select an
+option. Keep **Body** checked. The drawer previews the outfit until the
+document closes. Saving a different default requires a native edit.
+The portable GLB contains just the default look.
+
+| Slot | Choices and dependencies |
+|---|---|
+| Body | Base clothing, skin, head and close-cropped hair |
+| Helmet | Covered helmet, patrol cap or uncovered head |
+| Eyewear | Raised goggles on the helmet, shades on any head or clear |
+| Top | Desert blouse, rolled sleeves or the base T-shirt |
+| Bottom | Desert trousers or shorts |
+| Gloves, boots | Remove independently to show hands and socked feet |
+| Armour | The vest carries both front pouches and the pack |
+| Pouch L, Pouch R, Back | Toggle each pouch and the hydration pack independently |
+| Belt, Belt bag | Removing the belt also removes its bag |
+
+Selecting a cap hides the raised goggles. The choice remains checked and
+returns with the helmet. The vest and belt apply the same rule to their
+attachments. The slots use parts in this document. The outfit has no
+rig or motion clips. The base is clothed and the hair is part of the
+scalp material.
+
+## Findings on the installed model
+
+The 13 slots contain 127,244 triangles in total. The native viewer and
+GLB both show 96,368 by default. Removing the helmet leaves 87,544,
+removing the vest alone leaves 84,330, and removing the belt alone
+leaves 93,944. Restoring each returned the viewer to 96,368. The CPU
+test exercises visibility logic across all 13,824 selections with Body
+on. I checked representative switches and rotations in the GPU viewer.
+
+The head and neck now share continuous rings. The nape uses skin detail
+and a hair fade sampled from the portrait. The original two closed
+surfaces had a visible ledge. The first texture correction stretched pores
+into bands. Separating the fine detail from the colour gradient removed
+the repetition. On each boot, 8 of 20 original blocks hung over the rim
+by up to 17.16 mm. All 30 revised blocks sit at least 4.31 mm inside
+the lower rim and enter the outsole by 1 mm.
+
+**Open fit issues.** The default rest `layer_check` flags 9 of 91 pairs,
+down from 19 in the first layered build. The shirt meets the neck,
+sleeves and vest. The sleeves meet the vest, the trouser cuffs meet the
+boots, and the raised goggles meet the helmet. Both pouches and the pack
+overlap parts of the vest assembly. Inspect those areas before rigging.
+The ray test includes overlaps under clothing. Its depth alone does not
+say how much material is visible. The bare fingers are still angular.
+
+The narrower mount check sampled 1,609 points across 11 named groups,
+with zero inside and a largest gap of 1.100 mm. It measures the specified
+panels against the surfaces named below. A pouch can meet the main vest
+surface correctly while crossing its webbing. The hand and forearm use
+one shared loop inside the sleeve and glove cuffs. The palms are still
+simplified. Skinning and stress poses are untested.
 
 ## What to keep from the earlier experiments
 
@@ -39,45 +98,59 @@ to expose them. Keep that body as a regression input.
 | Start a shape | Native primitives, lofts, sweeps and humanoid templates make quick studies. Dunlin builds measured cross sections in Python, then uses the native store to save them. | Inspect the attached surface. A template can be clean before fitting. |
 | Edit a native document | `mesh.doc_command` and local `mesh_do` share a store. Use selections, symmetry, cuts and shrinkwrap for local corrections. Multiresolution sculpting can refine a cage after the loops are in place. | A checkpoint can leave region marks behind. Recheck them. Port durable changes back to the generator before rebuilding. |
 | Edit a workbench asset | Keep the workbench project, its recipes and `genos-meshcheck` together. Import to a native document for native tools. | The workbench and native command sets differ. A successful conversion needs a fresh check on the result. |
-| Dress the body | For swaps, keep clothing outside the skin hierarchy and fit it using slots. For this fixed look, fit each mounting panel to the actual triangles beneath it. | Putting a coat under the body made a one-island skin check report two. A rigid panel could clear the skin while hovering on one edge. |
+| Dress the body | For swaps, keep clothing outside the skin hierarchy and fit it using slots. Fit each mounting panel to the actual triangles beneath it. | Putting a coat under the body made a one-island skin check report two. A rigid panel could clear the skin while hovering on one edge. |
 | Bake and view | Use `genos-mesh-build` and miss maps for high-to-low projection. Dunlin samples procedural fabrics and the portrait directly in a single atlas. | Keep removable items out of a mount's occlusion pass. Inspect the actual maps in the GPU viewer after the requested mip loads. |
 | Evaluate | Measure named surfaces and sampled contacts. Review clay and curvature, then overlays, wireframe and lit close-ups. | A silhouette cannot assess the eyelid ridge. A rest fit cannot assess a moving shoulder or ankle. |
 
 ## Repeat the checks
 
 Build `mesh_do` as described in the [system record](../systems/mesh-kernel.md#check-a-saved-character).
-From the repository root run the following on the installed model or set
-`doc` to the scratch build.
+Run these commands from the repository root.
 
 ```sh
 doc=assets/characters/dunlin/dunlin.gmesh
 python3 tools/character/check_form.py "$doc" \
   --surface face --surface glove_l --surface glove_r --surface trousers \
-  --references --contact tape,pack,pocket,straps,pack_strap:vest \
-  --contact flap,tab:pocket --contact pack_lid:pack --max-gap-mm 2
-target/release/examples/mesh_do "$doc" \
-  '[{"command":"reference_score","name":"dunlin_front"},{"command":"reference_score","name":"dunlin_side"},{"command":"evaluate"}]' \
-  --no-save --full | jq '[.replies[].iou],.replies[-1].uv'
+  --references --contact tape,pack,pocket_l,pocket_r,straps,pack_strap:vest \
+  --contact flap_l,tab_l:pocket_l --contact flap_r,tab_r:pocket_r \
+  --contact pack_lid:pack --max-gap-mm 2
+target/release/examples/mesh_do "$doc" '{"command":"layer_check"}' \
+  --no-save --full | jq '{ok,checked,failing,pairs:[.pairs[]|select(.rest.vertices>0)|[.inner,.outer]]}'
 python3 tools/character/test_check_form.py
-python3 assets/source/dunlin/test_atlas.py
+python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
 ```
 
-The native file has 54 named parts, 41,118 vertices and 81,072 triangles.
-It has zero boundary loops, non-manifold edges, winding conflicts or
-degenerate faces. All triangles have UVs. Stretch at the 95th percentile
-is 1.42. The viewer loaded colour, normal, occlusion, roughness and
-metallic channels. A second build produced identical GLB and PNG bytes.
-Scratch native documents receive their own asset keys.
+The 64,294 vertices form 100 named parts and regions. There are no
+boundary loops, non-manifold edges or winding conflicts. The four
+tested surfaces each have one island and zero folds. Slivers remain on
+the joined face and neck (1.67%) and trousers (0.55%). All triangles
+have UVs. Stretch at the 95th percentile is 1.42. At 4096 the full
+wardrobe covers 6,814,436 texel interiors with no repeats. The default
+GLB covers 4,807,711. A second build matched the GLB and PNGs byte
+for byte. The viewer loaded all five material channels.
 
-The face, both gloves and trousers each have one island with zero folds.
-Slivers remain on the face (1.21%) and trousers (0.55%). The four
-surface checks do not certify the other parts. Eight selected mount
-groups passed at rest. These samples cannot exclude every intersection.
-There is no hidden full body, interchangeable wardrobe, rig or clip.
-For animation, measure the boot against both shin and foot through a
-walk cycle, check edge compression and repeat the mount checks per pose.
+For silhouette scores, use only the default outfit's exported triangles.
+A score on the entire wardrobe includes alternate geometry. With the
+same crops as the first study, the current front, side and back IoUs
+were 0.881, 0.824 and 0.873. The change in the side profile includes
+the belt bag moving to the hip. Judge the neck and soles separately.
 
-## Session retro
+## Wardrobe retro
+
+- **Guidance gap.** A slot's selected accessory can be hidden by its
+  mount. Inspect the visible faces. The restored GPU frames had the
+  same counts and slight pixel variation.
+- **Repeated work.** One native batch now checks eleven changes of
+  option and their hides. The generator tests both soles and two nape
+  patches before a visual review.
+- **Missing measurement.** The default GLB omits the unused options.
+  The bake now checks all chart interiors before filtering for export.
+- **Misleading pass.** Zero sampled penetrations on the selected mounts
+  coexisted with layer warnings. Both checks belong in the report.
+
+## First fixed outfit at 2b9b23ce
+
+These comparisons record the original build before adding slots.
 
 [First and revised shapes with measurements](../../assets/source/dunlin/review/comparison.jpg)
 

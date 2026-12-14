@@ -173,6 +173,11 @@ Checks after a build:
 
 ## 4b. A character with several atlases
 
+For a shared wardrobe atlas, check all options together for accidental
+UV overlap before exporting the default outfit. An export can omit the
+cap and undershirt entirely. Repeat the check on the exported UVs after
+conversion and compare its visible triangle count with the native viewer.
+
 A slotted character can have one map set per part: `set_texture` with `part` gives that part's faces, and its child parts' faces, the image at `path`, and the viewer reads `<stem>_normal.png` and `<stem>_orm.png` beside it. A child part's own texture wins over its parent's. Every face of a textured part needs UVs, or that part's set is left out. The soldier uses five 2048 atlases this way (`tools/character/soldier_tex/run.sh`): skin, uniform, tops, kit and gear.
 
 For removable gear, bake the mount and the accessory in separate passes even when they share an atlas. Leave removable items out of the mount's high master. See the `carrier` and `kit` passes in `tools/character/soldier_tex/config.json`. Hide each accessory at a fixed view and mip level. A dark footprint on the empty mount can indicate baked ambient occlusion.

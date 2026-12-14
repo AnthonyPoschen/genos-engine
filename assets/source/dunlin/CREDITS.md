@@ -29,7 +29,7 @@ Genos needs none of these Python packages to display the result.
 
 ```sh
 cargo build --release -p genos-meshkernel --example mesh_do
-python3 assets/source/dunlin/test_atlas.py
+python3 -m unittest discover -s assets/source/dunlin -p 'test_*.py'
 python3 assets/source/dunlin/build.py --clay
 python3 assets/source/dunlin/build.py
 ```
@@ -46,11 +46,15 @@ A rebuild replaces manual mesh edits in the target directory.
 - `portrait.py` shapes the head, eyes, helmet and goggles. `uniform.py`
   shapes the garments and equipment. `extremities.py` joins each glove
   to its fingers and builds boots with laces.
+- `layers.py` builds the base garments, limbs, patrol cap and sunglasses.
+  `wardrobe.py` groups the parts and sets native defaults and hides.
+  Add an alternative there and test both the equipped and empty mount.
 - `forms.py` joins cross sections and fits panels to the underlying
   triangles. Dimensions are in millimetres. `build.py` converts to metres
   and passes the native document through Genos for references and saving.
 - `finishes.py` shades surfaces and draws the fabric patterns.
-  `atlas.py` packs charts and bakes the maps. `preview.py` exports and
-  rereads the GLB. See the [system record](../../../docs/systems/mesh-kernel.md#rebuild-dunlin)
+  `atlas.py` computes occlusion separately on each layer and packs
+  all options onto one atlas. `preview.py` checks that atlas, exports
+  the default visible faces and verifies the GLB. See the [system record](../../../docs/systems/mesh-kernel.md#rebuild-dunlin)
   for arguments and the [review](../../../docs/plans/dunlin-review.md) for
   the captures in `review/`.

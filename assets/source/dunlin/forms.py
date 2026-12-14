@@ -47,7 +47,17 @@ def power(v, exponent):
     return np.sign(v) * abs(v) ** exponent
 
 
-def loft(part, finish, profile, n=24, exponent=1, deform=None, step=None):
+def loft(
+    part,
+    finish,
+    profile,
+    n=24,
+    exponent=1,
+    deform=None,
+    step=None,
+    lining=0,
+    crown=False,
+):
     y, x, z, w, d = np.array(profile, dtype=float).T
     if step:
         samples = np.linspace(y[0], y[-1], int(np.ceil((y[-1] - y[0]) / step)) + 1)
@@ -59,7 +69,19 @@ def loft(part, finish, profile, n=24, exponent=1, deform=None, step=None):
     Y = np.broadcast_to(y[:, None], X.shape).copy()
     if deform:
         X, Y, Z = deform(X, Y, Z, t)
-    rings(part, finish, np.stack([X, Y, Z], axis=2))
+    rows = np.stack([X, Y, Z], axis=2)
+    if lining:
+        # Turn back along an inner wall at the opening. A band has two
+        # rims, a crown has a closed top over a hollow interior.
+        inner = rows.copy()
+        inner[:, :, 0] -= lining * power(np.sin(t), exponent)
+        inner[:, :, 2] -= lining * power(np.cos(t), exponent)
+        if crown:
+            inner[:, :, 1] -= lining * np.linspace(0, 1, len(rows))[:, None]
+            rows = np.concatenate([inner[::-1], rows])
+        else:
+            rows = np.concatenate([rows, inner[::-1]])
+    rings(part, finish, rows, loop=bool(lining and not crown))
 
 
 def pad(part, finish, center, size, rotate=0, bevel=0.15, curve=None, n=16):

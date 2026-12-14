@@ -84,6 +84,7 @@ def glove(side, label):
                 faces.extend([[a, c, b], [a, d, c]])
         opening.extend(patch)
         previous = ring
+    end = len(pts)
     cap(previous[::-1])
     boundary = {}
     for quad in opening:
@@ -131,6 +132,48 @@ def glove(side, label):
         vertices[blend] += 0.39 * (average - vertices)[blend]
     vertices[:, 1] -= 18
     solid("glove_" + label, "leather", vertices, triangles)
+    # The relaxed bare hand follows the same curl. Narrow the knuckles
+    # around each finger's axis and let the wrist run under the sleeve.
+    bare = vertices.copy()
+    bare[:, 0] = side * (309 + (side * bare[:, 0] - 310) * 0.89)
+    bare[:, 2] = 85 + (bare[:, 2] - 85) * 0.91
+    bare[:, 1] = 915 + (bare[:, 1] - 915) * 0.97
+    # Extend the open wrist to the upper arm on the same edge loop.
+    # The glove's flat cap belongs only to the glove.
+    rim = np.searchsorted(used, previous)
+    bare[rim, 1] = 913
+    lid = np.searchsorted(used, end)
+    skin = np.delete(bare, lid, axis=0).tolist()
+    joined = triangles[~(triangles == lid).any(axis=1)]
+    joined = (joined - (joined > lid)).tolist()
+    t = (np.arange(count) - 0.5) * 2 * np.pi / count
+    for y, x, z, w, d in [
+        (931, 310, 81, 26, 32),
+        (981, 310, 70, 29, 37),
+        (1055, 302, 49, 39, 49),
+        (1125, 286, 26, 48, 53),
+        (1172, 275, 8, 47, 49),
+        (1205, 265, -2, 43, 46),
+        (1249, 255, 0, 52, 56),
+        (1300, 240, -3, 55, 60),
+        (1358, 224, -7, 60, 63),
+    ]:
+        ring = np.arange(count) + len(skin)
+        skin.extend(
+            np.stack(
+                [
+                    side * (x + w * np.sin(t)),
+                    np.full_like(t, y),
+                    z + d * np.cos(t) + 1.2 * np.sin(3 * t + 0.01 * y),
+                ],
+                axis=1,
+            )
+        )
+        joined.extend(bridge(rim[::-1], ring[::-1]))
+        rim = ring
+    joined.extend([[rim[i], rim[i - 1], len(skin)] for i in range(count)])
+    skin.append([side * x, y, z])
+    solid("hand_" + label, "skin", skin, joined)
 
 
 def outsole(name, at):

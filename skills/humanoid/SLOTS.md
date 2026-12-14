@@ -4,6 +4,37 @@ Read this when a clothing or kit option must change the body under it. Boots hid
 
 Use a slot hide or a slot shape. Do not delete faces from the body, and do not move body vertices in the rest pose to make one option fit. The bare body must still pass its gate, and other options must still fit.
 
+## Turn a fixed outfit into options
+
+Inspect what a slot will reveal before moving parts. Dunlin's first coat
+ended at mid-chest. Hiding the vest exposed missing shoulders. Finish
+the underlying layers, then give every garment one root with children
+for its hardware. A snap shared by two pouches must split with them.
+Keep wrist and forearm vertices on the same ring inside the cuffs.
+Both regions need that ring because a hide selects whole faces.
+
+Give each root one owning slot, including the wearer. The GPU viewer
+can show unassigned parts that a CPU `render_view` with `worn:true`
+omits. Set a named default on optional slots that start equipped.
+For an accessory on a removable mount, put the accessory root in the
+mount's `none.hides` and in the hides of every incompatible alternative.
+Here the raised goggles require the helmet and the shades fit any head.
+
+```json
+{"command":"set_slot","name":"helmet","order":6,"optional":true,
+ "default":"covered","options":[{"name":"covered","parts":["covered_helmet"]},
+ {"name":"cap","parts":["patrol_cap"],"hides":["dust_goggles"]}],
+ "none":{"hides":["dust_goggles"]}}
+```
+
+The accessory stays selected. Its own effects still apply. Include any
+downstream hides explicitly. Inspect `shown_faces` and the picture while
+switching the host off, back on and to an alternative. A checked box
+only records the choice. Viewer changes preview the outfit. To change
+the file use `set_active` with `slot` and `option` (or `"none"` on an
+optional slot) and save. Test full names in the actual Slots drawer.
+Long common prefixes can hide which side a control affects.
+
 ## Hide a region
 
 A region is a part of the wearer's own document. Its faces are the faces whose corners are all in the part or its children.

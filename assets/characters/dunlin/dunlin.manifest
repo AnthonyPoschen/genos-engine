@@ -4,14 +4,15 @@
   "key": "3db7bfaf1fa4f877",
   "name": "dunlin",
   "role": "character",
-  "description": "Original U.S. Army soldier in Iraq, 2003. Fixed uniform, woodland vest and raised goggles. Static mesh for inspection.",
+  "description": "Original U.S. Army soldier in Iraq, 2003. Layered desert uniform, woodland vest and interchangeable headgear. Static wardrobe with 13 native slots.",
   "tags": [
     "army",
     "infantry",
     "iraq",
     "2003",
     "soldier",
-    "dcu"
+    "dcu",
+    "wardrobe"
   ],
   "files": [
     {
