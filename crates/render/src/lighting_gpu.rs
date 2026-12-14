@@ -158,6 +158,12 @@ fn lighting_reach_words() -> u64 {
     MASK + CHANGE + LIGHTING_CACHE_SLOTS / 32
 }
 
+// Four header words and GBUF_STRIDE = 6 uints per pixel. The memory
+// allocation can have trailing padding beyond the Vulkan buffer range.
+fn gbuf_bytes(pixels: u64) -> u64 {
+    16 + pixels * 24
+}
+
 pub(super) fn lighting_fill_keys_words(pixels: u64) -> u64 {
     // The fill lists are gone. Reach starts at the seed-pay end.
     lighting_sh_keys_words() + pixels * 8
@@ -1550,8 +1556,7 @@ impl Gpu {
             // One word: the dirty-compose list length, copied after the passes.
             self.lighting.compose_host = self.make_buffer(256, 0x2, Memory::Readback)?;
         }
-        // GBUF_STRIDE = 6 uints/pixel (object id in word 5).
-        self.lighting.gbuf = self.make_buffer(16 + pixels * 24, 0x20 | 0x1 | 0x2, Memory::Device)?;
+        self.lighting.gbuf = self.make_buffer(gbuf_bytes(pixels), 0x20 | 0x1 | 0x2, Memory::Device)?;
         self.lighting.work =
             self.make_buffer_queues(work_vec4.max(1) * 16, 0x20 | 0x1 | 0x2, Memory::Device, &share)?;
         // Picture, emitted light, and (when direct refresh is slower than every
@@ -2420,7 +2425,7 @@ impl Gpu {
                 self.cmd,
                 self.lighting.gbuf.buffer,
                 0,
-                self.lighting.gbuf.size,
+                u64::MAX, // VK_WHOLE_SIZE stops at the buffer end, even on odd-sized frames.
                 u32::MAX,
             );
             // The whole-buffer clears land before the count and header writes.
@@ -2464,7 +2469,7 @@ impl Gpu {
                     self.cmd,
                     self.lighting.lamp_res.buffer,
                     0,
-                    self.lighting.lamp_res.size,
+                    u64::MAX,
                     u32::MAX,
                 );
             }
@@ -5361,11 +5366,12 @@ impl Gpu {
         if f != n && f != n + 1 {
             return;
         }
+        let [width, height, ..] = self.lighting.dims;
         let srcs: [(&'static str, Handle, u64); 5] = [
             ("cache", self.lighting.cache.buffer, self.lighting.cache.size),
             ("keys", self.lighting.cache_keys.buffer, self.lighting.cache_keys.size),
             ("work", self.lighting.work.buffer, self.lighting.work.size),
-            ("gbuf", self.lighting.gbuf.buffer, self.lighting.gbuf.size),
+            ("gbuf", self.lighting.gbuf.buffer, gbuf_bytes(u64::from(width) * u64::from(height))),
             ("out", self.lighting.out.buffer, self.lighting.out.size),
         ];
         self.memory_barrier(0x800 | 0x1000, 0x1000, 0x40 | 0x800, 0x800);

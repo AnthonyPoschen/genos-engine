@@ -1012,7 +1012,9 @@ impl Gpu {
             let mut old = std::mem::replace(&mut self.cone.work, Buffer::empty());
             self.destroy_buffer(&mut old);
             let share = self.light_families();
-            self.cone.work = self.make_buffer_queues(words * 4, 0x100 | 0x20 | 0x2, Memory::Device, &share)?;
+            // Indirect dispatch and storage, transfer destination for clears,
+            // transfer source for cone stats and pixel inspection.
+            self.cone.work = self.make_buffer_queues(words * 4, 0x100 | 0x20 | 0x2 | 0x1, Memory::Device, &share)?;
             self.cone.work_shape = shape;
             self.cone.maps_at = maps_at;
             self.cone.maps_lamps = mapped;
