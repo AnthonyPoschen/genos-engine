@@ -1244,7 +1244,8 @@ impl Gpu {
         let (w, h) = (self.lighting.dims[0], self.lighting.dims[1]);
         let (theta, count) = (cone.theta, cone.count);
         let seat = if crate::gate::guard(crate::gate::CONE_FIELD_SEAT) { 0 } else { CONE_PIXEL_SEAT };
-        let sight = if cone.sight_test { CONE_SEE_MERGE | CONE_SEE_SHADE | CONE_SIGHT_LIGHT_FLAG } else { 0 };
+        let face_sight = if crate::gate::guard(crate::gate::CONE_FACE_SIGHT) { CONE_SIGHT_LIGHT_FLAG } else { 0 };
+        let sight = if cone.sight_test { CONE_SEE_MERGE | CONE_SEE_SHADE | face_sight } else { 0 };
         let flags = sight | seat;
         let radius = cone.lamp_radius.to_bits();
         let finest = cone.finest_probe_level();

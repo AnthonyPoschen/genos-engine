@@ -60,6 +60,9 @@ pub const CONE_FIRST_FRAME: &str = "cone_first_frame";
 /// Use the current lamp map immediately when a drag resumes after a pause.
 pub const CONE_DRAG_SHADOW: &str = "cone_drag_shadow";
 
+/// Check visibility from each face to the probe supplying its bounce.
+pub const CONE_FACE_SIGHT: &str = "cone_face_sight";
+
 /// Fade indirect light as faces leave the world layer.
 pub const CONE_WORLD_FADE: &str = "cone_world_fade";
 
@@ -178,6 +181,7 @@ mod tests {
         assert!(super::guard(super::CONE_FIELD_SEAT));
         assert!(super::guard(super::CONE_LAMP_FOLLOW));
         assert!(super::guard(super::CONE_DRAG_SHADOW));
+        assert!(super::guard(super::CONE_FACE_SIGHT));
         assert!(super::guard(super::CONE_WORLD_FADE));
         assert!(super::guard(super::CONE_SPECULAR));
         assert!(super::guard(super::CONE_CLIP_STABLE));

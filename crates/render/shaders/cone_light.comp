@@ -30,17 +30,10 @@ const uint CONE_APRON_VOXELS = 488u;
 const float CONE_FRUSTUM_VOXEL_PAD = 1.5;
 const float CONE_FRUSTUM_PROBE_PAD = 2.0;
 
-// The probe a face takes its light from: never one behind the face's plane
-// (more than CONE_CARRIED_BEHIND finest voxels: Anthony, 26 Nov 2026, a
-// voxel must never take a probe behind its face). One on the face's own
-// surface, no more than CONE_CARRIED_BEFORE finest voxels or half the
-// face's voxel before its plane, is taken as it is. One further before it
-// is on another surface: taken only where the face sees it (cone_passing,
-// to the probe's seat). A larger cell, and the world layer's, holds such
-// surfaces. With all of them taken, a cloth's side toward a wall was lit as
-// a surface past the wall in the lamps' light, and the floor at its foot
-// glowed in the cloth's colour; with none taken, a third of a gallery's
-// bounce went, the floor's faces under a ledge among them.
+// Reject probes behind a face. A neighbouring probe must also be near
+// its plane. Check the path even for the face's own probe: a coarse
+// cell can contain floor on both sides of a wall. Skipping that test
+// transferred the lamp's light through the wall at its foot.
 const float CONE_CARRIED_BEHIND = 0.5;
 const float CONE_CARRIED_BEFORE = 2.0;
 const float CONE_WORLD_NEAR_PAD = 2.0;
@@ -82,9 +75,7 @@ bool carried_at_lod(int lod, int level, vec3 seat, int face, vec3 n, vec3 eye, b
     ivec3 own = ivec3(floor(seat / cone_size(lod)));
     ivec3 base = (own >> 1) << 1;
     uint best = CONE_NO_BRICK;
-    float near_plane = max(CONE_CARRIED_BEFORE * cone_size(CONE_FINEST), CONE_HALF * cone_size(level));
-    float near_3d = max(near_plane, cone_size(level));
-    float nearest = near_plane;
+    float nearest = max(CONE_CARRIED_BEFORE * cone_size(CONE_FINEST), CONE_HALF * cone_size(level));
     int limit = allow_beside ? 8 : 0;
     for (int k = -1; k < limit; k++) {
         ivec3 cell;
@@ -117,7 +108,7 @@ bool carried_at_lod(int lod, int level, vec3 seat, int face, vec3 n, vec3 eye, b
         if (k >= 0 && abs(off) > nearest) {
             continue;
         }
-        bool sees = !cone_sight_light_on() || (k < 0 && off <= near_plane && dot(diff, diff) <= near_3d * near_3d);
+        bool sees = !cone_sight_light_on();
         if (!sees) {
             cone_horizon_on = true;
             cone_horizon_n = n;
