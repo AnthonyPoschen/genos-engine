@@ -18,6 +18,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
+#include "cone_lamp_on.glsl"
 #include "cone_specular.glsl"
 
 // A gathered pixel matches when its normal is within about 25 degrees of

@@ -2325,25 +2325,6 @@ float cone_lamp_lit(uint lamp, vec3 from, vec3 pos, bool back, int wanted, float
     return got + left * other;
 }
 
-// Lamp `lamp`'s light on a pixel at `from` (lifted off its surface) of
-// normal `n`: the pixel's own distance and angle to the lamp, by the share
-// its map shows reaching the pixel; `blended` (the probes' shares) for a
-// lamp with no map.
-vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, bool two_sided, float blended) {
-    Lamp light = scene_lamp(lamp);
-    vec3 target;
-    vec3 arrives = lamp_light(light, from, n, two_sided, target);
-    if (arrives.r + arrives.g + arrives.b <= 0.0) {
-        return vec3(0.0);
-    }
-    if (lamp >= cone_map_lamps()) {
-        return arrives * blended;
-    }
-    vec3 toward = light.pos.xyz - from;
-    bool back = dot(n, toward) < 0.0;
-    cone_map_lean = 1.0 / max(dot(n, normalize(toward)), CONE_MAP_LEAN_LEAST);
-    return arrives * cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(length(toward), from), blended);
-}
 // The share of the sun the field holds for the pixel's side at `pos`:
 // the sun shares the light pass marched for the voxel faces around it
 // (cone_light.comp), trilinear over the finest level the field holds there,
