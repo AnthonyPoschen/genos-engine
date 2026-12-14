@@ -59,6 +59,7 @@ const int CONE_REFINE = 3;
 const int CONE_BRICK = 8;
 const int CONE_PADDED = 10;
 const uint CONE_NO_BRICK = 0xffffffffu;
+// The array of headers is followed by the light indices (cone_light.comp).
 const uint CONE_HEADER = 49u;
 // A fine brick's block masks (cone_field.rs FINE_BLOCKS): bit x + 8y + 64z is
 // set when any of the eight voxels from that one to the next on each axis
@@ -1192,12 +1193,14 @@ void cone_fine_lamp(int level, vec3 at, out float cover, out vec3 light) {
 }
 
 const float CONE_HORIZON_EPS = 0.01;
+// No seat means no face area, even in an apron. Skip the face reads
+// before testing the horizon. Lamp coverage is sampled separately.
 bool cone_past_horizon(uint t, ivec3 cell, float size) {
-    if (!cone_horizon_on) {
-        return true;
-    }
     uint word = ccoarse.cw[t + CONE_VOXEL_SEAT];
     if ((word & 0x80000000u) == 0u) {
+        return false;
+    }
+    if (!cone_horizon_on) {
         return true;
     }
     uvec3 q = uvec3(word, word >> 10u, word >> 20u) & uvec3(1023u);
@@ -1274,7 +1277,7 @@ void cone_coarse(int level, vec3 at, vec3 dir, bool lamps, out float cover, out 
         }
         for (int ax = 0; ax < 3; ax++) {
             int d = 2 * ax + (dir[ax] > 0.0 ? 1 : 0);
-            float toward = -dot(dir, cone_axis(d));
+            float toward = abs(dir[ax]);
             if (toward <= 0.0) {
                 continue;
             }
@@ -1597,6 +1600,9 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
 const float CONE_PASS_LIFT_MIN = 0.06;
 const float CONE_PASS_LIFT_SKINS = 1.5;
 const float CONE_PASS_TMIN = 0.02;
+// Count analytic obstructions separately. A blocked mesh sample may
+// just be inside the distance field's skin.
+float cone_sight_solid = 0.0;
 // Whether the straight path from `from` to `to` is unobstructed against the
 // scene tracer (analytic shapes and mesh SDF). Lifting both ends along the
 // surface normal (cone_horizon_n) clears the own surface's SDF skin while
@@ -1612,7 +1618,12 @@ float cone_passing(vec3 from, vec3 to) {
         return 1.0;
     }
     SceneHit hit;
-    return trace_ray(a, way / length_, CONE_PASS_TMIN, end, hit) ? 0.0 : 1.0;
+    vec3 dir = way / length_;
+    if (scene_ray(a, dir, CONE_PASS_TMIN, end, hit)) {
+        cone_sight_solid += 1.0;
+        return 0.0;
+    }
+    return mf_trace(a, dir, CONE_PASS_TMIN, hit) ? 0.0 : 1.0;
 }
 
 // A cone record: light, the share passed, the luma-weighted direction.
@@ -1679,6 +1690,7 @@ int cone_weights(int c, int lod, int face, vec3 at, bool see, vec3 from, ivec3 o
     vec3 base = floor(g);
     vec3 f = g - base;
     int n = 0;
+    cone_sight_solid = 0.0;
     cone_sight_tested = 0.0;
     cone_sight_blocked = 0.0;
     for (int k = 0; k < 8; k++) {
@@ -2163,22 +2175,9 @@ float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bo
     float side = dot(cone_map_angle((word >> CONE_MAP_ANGLE_SHIFT) & (CONE_MAP_ANGLES - 1u)), at - CONE_HALF) - (share - CONE_HALF) / CONE_HALF;
     return smoothstep(-soft, soft, side);
 }
-// The share of the lamp at `from` that level `level` of its map shows
-// reaching `pos`: what the cell it stands in shows at its distance. Where
-// that cell is all one surface and the pixel is within the edge's width of
-// a cell beside it that holds an edge, that cell's line carried on: the
-// edge's blend does not stop at the cell's side. (Carried further, a line
-// that ends at a corner cut dark shapes out of the lit floor past it.)
-// A lamp has a width (cone_cascades.lamp_radius, the map head's ninth word),
-// so a shadow's edge has a penumbra: half as wide, at the pixel, as the
-// lamp's radius by how far the pixel is past the near surface over how far
-// that is from the lamp. An edge is blended over that, or a pixel if wider.
-// A level reads its own cells and those beside them, so it blends no wider
-// than CONE_MAP_WIDE_MOST of a cell. (Read from a coarser level, a wider
-// penumbra was drawn in that level's cells: they see too much to hold one
-// clean line.) (With every edge a pixel wide, the steps of the tracer's
-// distance field along an arch showed in its shadow on a wall metres past
-// it, Anthony 26 Nov 2026.)
+// Project lamp_radius to the pixel using the blocker and receiver depths.
+// Keep the penumbra at least a pixel wide and limit it to adjacent cells:
+// coarser map levels lose the silhouette, especially along an arch.
 const float CONE_MAP_WIDE_MOST = 0.5;
 float cone_map_wide = 0.0;
 float cone_map_penumbra(uint word, float far, int side) {
@@ -2186,10 +2185,16 @@ float cone_map_penumbra(uint word, float far, int side) {
     float radius = uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 8u]);
     return radius * max(far - near, 0.0) / max(near, CONE_TINY) * float(side) / (far * CONE_MAP_SPAN);
 }
-// Bilinear blend over the four cells around `at` for CONE_MAP_COVERED corner
-// cells: replaces a flat-shaded diamond block at sharp V-corners with a smooth
-// taper from its neighbouring edge and one-surface cells, at zero ray cost.
-float cone_map_covered_blend(uint cells, int side, vec2 at, float far, float slack, bool back, float soft) {
+// The centre tile was checked by cone_lamp_lit. Across a tile boundary,
+// a neighbour may still describe the previous lamp position.
+bool cone_map_current(uint lamp, int level, ivec2 base, ivec2 other) {
+    ivec2 owner = base / int(CONE_MAP_TILE);
+    ivec2 next = other / int(CONE_MAP_TILE);
+    return owner == next || cwork.w[cone_map_tile(lamp, level, next)] == cwork.w[cone_map_lamp(lamp)];
+}
+
+// Blend the four cells at a corner to avoid a flat diamond.
+float cone_map_covered_blend(uint lamp, int level, ivec2 base, uint cells, int side, vec2 at, float far, float slack, bool back, float soft) {
     vec2 g = at - CONE_HALF;
     ivec2 b = ivec2(floor(g));
     vec2 w = g - vec2(b);
@@ -2198,6 +2203,9 @@ float cone_map_covered_blend(uint cells, int side, vec2 at, float far, float sla
     for (int k = 0; k < 4; k++) {
         ivec2 o = ivec2(k & 1, k >> 1);
         ivec2 c = clamp(b + o, ivec2(0), ivec2(side - 1));
+        if (!cone_map_current(lamp, level, base, c)) {
+            continue;
+        }
         vec2 wv = mix(vec2(1.0) - w, w, vec2(o));
         float wt = wv.x * wv.y;
         uint idx = cells + CONE_MAP_WORDS * uint(c.y * side + c.x);
@@ -2244,12 +2252,14 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
             if (((beside >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE) == CONE_MAP_EDGE) {
                 float penumbra = cone_map_penumbra(beside, far, side);
                 float reach = max(soft, min(penumbra, CONE_MAP_WIDE_MOST));
-                if (away < reach) {
+                if (away < reach && cone_map_current(lamp, level, base, t)) {
                     cone_map_wide = penumbra;
-                    vec2 edge_at = vec2(o.x < 0 ? 0.0 : (o.x > 0 ? 1.0 : f.x), o.y < 0 ? 0.0 : (o.y > 0 ? 1.0 : f.y));
-                    float there = cone_map_shows(beside, cwork.w[other + 1u], edge_at - vec2(o), far, slack, back, reach);
+                    // Continue the line at the pixel. Sampling at the cell border
+                    // made teeth. Limit the change so a corner cannot cast a spur.
+                    float there = cone_map_shows(beside, cwork.w[other + 1u], f - vec2(o), far, slack, back, reach);
                     float own = cone_map_shows(word, cwork.w[first + 1u], f, far, slack, back, soft);
-                    return mix(there, own, away / reach);
+                    float limit = 1.0 - smoothstep(0.0, reach, away);
+                    return clamp(there, own - limit, own + limit);
                 }
             }
         }
@@ -2265,7 +2275,7 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
         if (back || far > fars.y + slack) {
             return 0.0;
         }
-        return cone_map_covered_blend(cells, side, at, far, slack, back, soft);
+        return cone_map_covered_blend(lamp, level, base, cells, side, at, far, slack, back, soft);
     }
     return cone_map_shows(word, cwork.w[first + 1u], f, far, slack, back, soft);
 }

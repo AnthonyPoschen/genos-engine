@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WORLD_FADE};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WORLD_FADE};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -387,4 +387,48 @@ fn leaving_the_world_layer_does_not_switch_off_a_wall_at_once() {
     let changed = far_apart(&before, &after);
     eprintln!("world layer exit: {changed} pixels changed by more than one code");
     assert!(changed < 60, "{changed} pixels changed at the world layer edge (guard {CONE_WORLD_FADE})");
+}
+
+/// A lamp behind two touching walls leaked a bright stripe along the floor
+/// at 8 km. Even at the origin a floor voxel could borrow a lit probe from
+/// across the wall. Grade the brightest pixel so neither can hide in a mean.
+#[test]
+fn a_wall_blocks_lamp_and_bounce_at_eight_kilometres() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let x = 8000.0;
+    let z = -8000.0;
+    let wall = |offset: f32| Wall {
+        position: Vec3::new(x + offset, 0.0, z),
+        half_x: 4.0,
+        half_z: 0.08,
+        height: 2.6,
+        base: 0.0,
+        color: [0.8; 3],
+        absorption: 0.0,
+        reflectance: -1.0,
+        color_mix: -1.0,
+    };
+    let mut room = Scene::from_lists(
+        Floor { position: Vec3::new(x, 0.0, z), half_x: 8.0, half_z: 8.0, color: [0.8; 3] },
+        vec![wall(-4.0), wall(4.0)],
+        Vec::new(),
+        vec![Light { position: Vec3::new(x, 1.3, z + 0.7), color: [4.768; 3], direction: Vec3::ZERO }],
+    );
+    room.ceiling = None;
+    room.sky = None;
+    room.lighting = LightingSettings::preset(LightingPreset::High);
+    room.hdr = genos_scene::HdrSettings::legacy_bytes();
+    let mut world = World::from_scene(room);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(x, 1.5, z - 1.5), std::f32::consts::PI, -0.55);
+    resident(window, renderer, &world, &eye);
+    let peak = |frame: PresentedFrame| frame.luma().into_iter().fold(0.0_f64, f64::max);
+    let blocked = peak(draw_for(window, renderer, &world, &eye, 0.6));
+    world.scene.light_at_mut(0).expect("lamp").position.z = z - 1.2;
+    let lit = peak(draw(window, renderer, &world, &eye));
+    eprintln!("peak luma behind the wall {blocked:.2}, in front {lit:.2}");
+    assert!(lit > 120.0, "lamp did not light the floor");
+    assert!(blocked < 32.0, "lamp leaked through the wall at {blocked:.2} codes (guard {CONE_FACE_SIGHT})");
 }

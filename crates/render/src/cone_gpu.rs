@@ -299,6 +299,13 @@ impl ConeLayout {
     }
 }
 
+/// Dispatch sizes travel with their field, including during a clip swap.
+#[derive(Clone, Copy, Default)]
+struct ConeFieldDispatch {
+    light_voxels: u64,
+    coarse_bricks: u64,
+}
+
 /// The renderer's cone-cascade state.
 struct ConeGpu {
     pipes: [Handle; CONE_PIPES],
@@ -321,9 +328,8 @@ struct ConeGpu {
     /// bound, and take its place before a frame once they are full.
     next: Vec<Buffer>,
     next_full: bool,
-    /// Fine and coarse bricks of the field in use, and of the one filling.
-    bricks: (u64, u64),
-    next_bricks: (u64, u64),
+    dispatch: ConeFieldDispatch,
+    next_dispatch: ConeFieldDispatch,
     /// This frame's eye, and last frame's when its probes are still in the
     /// work buffer (the light pass reads their irradiance).
     eye: [f32; 3],
@@ -428,8 +434,8 @@ impl ConeGpu {
             pending: Vec::new(),
             next: Vec::new(),
             next_full: false,
-            bricks: (0, 0),
-            next_bricks: (0, 0),
+            dispatch: ConeFieldDispatch::default(),
+            next_dispatch: ConeFieldDispatch::default(),
             eye: [0.0; 3],
             prev_eye: None,
             lit_at: None,
@@ -583,11 +589,53 @@ fn cone_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-/// The field's four buffers as bytes: the table (head, levels and clip
-/// volumes first), the
-/// fine headers, the fine records, and the coarse voxels
-/// ([`CONE_COARSE_VOXEL_WORDS`] each).
-fn cone_field_bytes(field: &crate::cone_field::ConeField) -> [Vec<u8>; 4] {
+/// Append the fine and total counts, then one linear voxel index per
+/// light invocation. Fine masks are visited in record order so the shader
+/// can use its invocation number as the record index. Aprons have their own
+/// copy pass. A coarse voxel without a seat never receives light.
+fn cone_light_indices(field: &crate::cone_field::ConeField, headers: &mut Vec<u8>) -> u64 {
+    use crate::cone_field::{BRICK, FINE_HEADER, FINE_RECORD, PADDED};
+
+    let first = headers.len();
+    headers.reserve(8 + field.voxels * 4);
+    let records = field.fine_voxels.len() / FINE_RECORD;
+    headers.extend(u32::try_from(records).unwrap_or(u32::MAX).to_le_bytes());
+    headers.extend(0_u32.to_le_bytes());
+    let mut offset = 0_u32;
+    for header in field.fine_bricks.chunks_exact(FINE_HEADER) {
+        for &mask in &header[1..17] {
+            let mut bits = mask;
+            while bits != 0 {
+                headers.extend((offset + bits.trailing_zeros()).to_le_bytes());
+                bits &= bits - 1;
+            }
+            offset += u32::BITS;
+        }
+    }
+    debug_assert_eq!(headers.len() - first, 8 + records * 4);
+    let side = usize::try_from(PADDED).unwrap_or(1);
+    let inner = usize::try_from(BRICK).unwrap_or(0);
+    offset = 0;
+    for brick in field.coarse_seats.chunks_exact(side.pow(3)) {
+        for z in 1..=inner {
+            for y in 1..=inner {
+                let start = (z * side + y) * side + 1;
+                for &seat in &brick[start..start + inner] {
+                    if seat & 0x8000_0000 != 0 {
+                        headers.extend(offset.to_le_bytes());
+                    }
+                    offset += 1;
+                }
+            }
+        }
+    }
+    let count = u32::try_from((headers.len() - first - 8) / 4).unwrap_or(u32::MAX);
+    headers[first + 4..first + 8].copy_from_slice(&count.to_le_bytes());
+    u64::from(count)
+}
+
+/// The table, fine headers and light indices, fine records, and coarse voxels.
+fn cone_field_bytes(field: &crate::cone_field::ConeField) -> ([Vec<u8>; 4], ConeFieldDispatch) {
     let mut table: Vec<u32> = vec![field.atlas[0], field.atlas[1], field.atlas[2], field.coarse_bricks];
     for level in &field.levels {
         table.extend(level.origin.map(|v| u32::from_ne_bytes(v.to_ne_bytes())));
@@ -630,7 +678,10 @@ fn cone_field_bytes(field: &crate::cone_field::ConeField) -> [Vec<u8>; 4] {
             coarse[i * w + 23 + k] = u32::from(f[2 * k]) | (u32::from(f[2 * k + 1]) << 16);
         }
     }
-    [cone_bytes(&table), cone_bytes(&field.fine_bricks), cone_bytes(&field.fine_voxels), cone_bytes(&coarse)]
+    let mut headers = cone_bytes(&field.fine_bricks);
+    let light_voxels = cone_light_indices(field, &mut headers);
+    let dispatch = ConeFieldDispatch { light_voxels, coarse_bricks: u64::from(coarse_count) };
+    ([cone_bytes(&table), headers, cone_bytes(&field.fine_voxels), cone_bytes(&coarse)], dispatch)
 }
 
 /// The field for a scene around the eye, built off the frame thread: its
@@ -652,27 +703,27 @@ fn cone_without_solids(scene: &genos_scene::Scene, drop: &std::collections::BTre
 fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::GltfSurface>, eye: [f32; 3], fine: bool) -> ConeBuilt {
     let started = std::time::Instant::now();
     let field = crate::cone_field::FieldVoxels::around_eye(scene, gltf, eye, fine).brick();
-    let bytes = cone_field_bytes(&field);
+    let (bytes, dispatch) = cone_field_bytes(&field);
     let report = format!(
-        "{} points, {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} MiB, {} brick table bytes, {} paged levels, built in {:.2} s",
+        "{} points, {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} light voxels, {} MiB, {} brick table bytes, {} paged levels, built in {:.2} s",
         field.points,
         field.voxels,
         field.fine_bricks.len() / crate::cone_field::FINE_HEADER,
         field.fine_voxels.len() / crate::cone_field::FINE_RECORD,
         field.coarse_bricks,
+        dispatch.light_voxels,
         bytes.iter().map(Vec::len).sum::<usize>() >> 20,
         field.table.len() * 4,
         field.levels.iter().filter(|level| level.pages_x != 0).count(),
         started.elapsed().as_secs_f64()
     );
-    let bricks = (u64::try_from(field.fine_origins.len()).unwrap_or(u64::MAX), u64::try_from(field.coarse_origins.len()).unwrap_or(u64::MAX));
     let mut clip = [0u32; 12];
     for (k, level) in field.levels.iter().take(3).enumerate() {
         for (a, &v) in level.clip.iter().enumerate() {
             clip[k * 4 + a] = v.cast_unsigned();
         }
     }
-    ConeBuilt { bytes, report: if fine { report } else { format!("coarse levels only: {report}") }, fine, bricks, clip }
+    ConeBuilt { bytes, report: if fine { report } else { format!("coarse levels only: {report}") }, fine, dispatch, clip }
 }
 
 /// A built field as the GPU takes it, packed on the build thread.
@@ -681,8 +732,7 @@ struct ConeBuilt {
     report: String,
     /// False for the coarse levels alone ([`cone_build`]).
     fine: bool,
-    /// Fine and coarse bricks: the light pass's threads.
-    bricks: (u64, u64),
+    dispatch: ConeFieldDispatch,
     /// Clip boxes of the three fine clip levels (levels 2..5) as raw u32 words.
     clip: [u32; 12],
 }
@@ -984,7 +1034,7 @@ impl Gpu {
 
     /// A built field: new buffers, and its bytes queued for upload.
     fn cone_take_field(&mut self, key: u64, built: ConeBuilt) -> Result<(), String> {
-        let ConeBuilt { bytes, report, bricks, clip, .. } = built;
+        let ConeBuilt { bytes, report, dispatch, clip, .. } = built;
         self.cone.report = report;
         let share = self.light_families();
         if self.cone.ready && self.cone.next.is_empty() {
@@ -996,7 +1046,7 @@ impl Gpu {
             }
             self.cone.pending = bytes.into_iter().enumerate().map(|(k, b)| (k, b, 0)).collect();
             self.cone.next_full = false;
-            self.cone.next_bricks = bricks;
+            self.cone.next_dispatch = dispatch;
             self.cone.next_clip = clip;
             self.cone.key = key;
             return Ok(());
@@ -1021,7 +1071,7 @@ impl Gpu {
             }
         }
         self.cone.pending = bytes.into_iter().enumerate().map(|(k, b)| (k, b, 0)).collect();
-        self.cone.bricks = bricks;
+        self.cone.dispatch = dispatch;
         self.cone.field_clip = clip;
         self.cone.prev_clip = clip;
         self.cone.fresh = true;
@@ -1095,7 +1145,7 @@ impl Gpu {
             self.destroy_buffer(&mut old);
         }
         self.cone.next_full = false;
-        self.cone.bricks = self.cone.next_bricks;
+        self.cone.dispatch = self.cone.next_dispatch;
         self.cone.field_clip = self.cone.next_clip;
         self.cone.fresh = true;
         self.cone.lamps_frozen = false;
@@ -1194,7 +1244,8 @@ impl Gpu {
         let (w, h) = (self.lighting.dims[0], self.lighting.dims[1]);
         let (theta, count) = (cone.theta, cone.count);
         let seat = if crate::gate::guard(crate::gate::CONE_FIELD_SEAT) { 0 } else { CONE_PIXEL_SEAT };
-        let sight = if cone.sight_test { CONE_SEE_MERGE | CONE_SEE_SHADE | CONE_SIGHT_LIGHT_FLAG } else { 0 };
+        let face_sight = if crate::gate::guard(crate::gate::CONE_FACE_SIGHT) { CONE_SIGHT_LIGHT_FLAG } else { 0 };
+        let sight = if cone.sight_test { CONE_SEE_MERGE | CONE_SEE_SHADE | face_sight } else { 0 };
         let flags = sight | seat;
         let radius = cone.lamp_radius.to_bits();
         let finest = cone.finest_probe_level();
@@ -1285,7 +1336,7 @@ impl Gpu {
             }
         }
         self.memory_barrier(0x1000, 0x800, 0x1000, 0x20 | 0x40);
-        let (fine_bricks, coarse_bricks) = self.cone.bricks;
+        let ConeFieldDispatch { light_voxels, coarse_bricks } = self.cone.dispatch;
         let now = std::time::Instant::now();
         // The lamp maps' head: where they are, the time, the frame's and
         // the scene geometry's numbers, the frame's budget of tiles.
@@ -1345,7 +1396,7 @@ impl Gpu {
             | if fresh { 0x8000_0000 } else { 0 }
             | if turning { 0x4000_0000 } else { 0 }
             | if prev_world_full { 0x2000_0000 } else { 0 };
-        self.cone_dispatch(9, light_push, line((fine_bricks + coarse_bricks) * CONE_BRICK_VOXELS));
+        self.cone_dispatch(9, light_push, line(light_voxels));
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
         let mut apron_push = light_push;
         apron_push[3] = 1;
@@ -1767,11 +1818,59 @@ mod cone_field_tests {
     }
 
     #[test]
+    fn light_dispatch_covers_each_surface_once_in_record_order() -> Result<(), String> {
+        use crate::cone_field::{FieldVoxels, BRICK, FINE_RECORD};
+        let room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai"))?;
+        for fine in [false, true] {
+            let field = FieldVoxels::around_eye(&room, None, [0.0, 6.0, -10.0], fine).brick();
+            let (bytes, dispatch) = super::cone_field_bytes(&field);
+            // The trace skips all six faces for an unseated voxel, aprons included.
+            for (i, &seat) in field.coarse_seats.iter().enumerate() {
+                if seat & 0x8000_0000 == 0 {
+                    assert!(field.faces[..6].iter().all(|face| crate::cone_field::half_to_f32(face[i * 4 + 3]) == 0.0));
+                }
+            }
+            let words = super::u32_words(&bytes[1][field.fine_bricks.len() * 4..]);
+            assert_eq!(words[0] != 0, fine);
+            assert_eq!(u64::from(words[1]), dispatch.light_voxels);
+            assert_eq!(usize::try_from(words[1]).ok(), Some(words.len() - 2));
+            let mut work = words[2..].iter();
+            let mut records = 0;
+            for (is_fine, origins) in [(true, &field.fine_origins), (false, &field.coarse_origins)] {
+                let mut slot = 0;
+                for &[x, y, z, level] in origins {
+                    let lod = u8::try_from(level).map_err(|e| e.to_string())?;
+                    for i in 0..BRICK.pow(3) {
+                        let cell = [x * BRICK + i % BRICK, y * BRICK + i / BRICK % BRICK, z * BRICK + i / BRICK.pow(2)];
+                        if is_fine {
+                            if let Some(record) = field.record(lod, cell) {
+                                assert_eq!(record, records * FINE_RECORD);
+                                assert_eq!(work.next(), Some(&slot));
+                                records += 1;
+                            }
+                        } else {
+                            let [u, v, w] = field.atlas_voxel(lod, cell).ok_or("missing coarse brick")?;
+                            let at = usize::try_from(u + field.atlas[0] * (v + field.atlas[1] * w)).map_err(|e| e.to_string())?;
+                            if field.coarse_seats[at] != 0 {
+                                assert_eq!(work.next(), Some(&slot));
+                            }
+                        }
+                        slot += 1;
+                    }
+                }
+            }
+            assert_eq!(usize::try_from(words[0]).ok(), Some(records));
+            assert_eq!(work.next(), None);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn room_field_fits_in_one_upload() -> Result<(), String> {
         let room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai"))?;
         let field = cone_build(&room, None, [0.0, 6.0, -10.0], true);
         let bytes = field.bytes.iter().map(Vec::len).sum::<usize>();
-        assert!(field.bricks.0 > 0 && field.bricks.1 > 0);
+        assert!(field.dispatch.light_voxels > 0 && field.dispatch.coarse_bricks > 0);
         assert_eq!(directory_widths(&field.bytes[0]), [0; FIELD_LEVELS]);
         assert!(bytes <= CONE_UPLOAD_STEP, "Room field takes {bytes} bytes for a {CONE_UPLOAD_STEP} byte upload");
         Ok(())
@@ -1789,7 +1888,7 @@ mod cone_field_tests {
         let scene = genos_scene::load_str(&script)?;
         let field = cone_build(&scene, None, [0.0, 6.0, -10.0], true);
         let bytes = field.bytes.iter().map(Vec::len).sum::<usize>();
-        assert_eq!(field.bricks.1, 484, "{}", field.report);
+        assert_eq!(field.dispatch.coarse_bricks, 484, "{}", field.report);
         let widths = directory_widths(&field.bytes[0]);
         let first = usize::from(WHOLE_FINEST - FIELD_FINEST);
         assert!(widths[..first].iter().all(|w| *w == 0));

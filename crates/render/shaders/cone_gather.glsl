@@ -141,6 +141,13 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
             gather_lamp_add(id, pw * uintBitsToFloat(cwork.w[seen + t]));
         }
     }
+    // Keep the lamp list for direct lighting. If a solid blocks every
+    // path, normalizing the tiny fallback weights gives the hidden probes
+    // full strength again. Only the mesh skin needs that fallback.
+    if (cone_sight_tested > 0.0 && cone_sight_solid == cone_sight_tested) {
+        shade_dark = 1.0;
+        return vec3(0.0);
+    }
     float faced = 0.0;
     float unlit = 0.0;
     uint theta = cone_theta(0);
