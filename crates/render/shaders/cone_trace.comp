@@ -9,6 +9,10 @@ layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
 
+// The second trace pipeline removes the local grid walk when the frame
+// has no analytic occluders. Both pipelines use the same probe schedule.
+layout(constant_id = 0) const bool CONE_TRACE_OCCLUDERS = true;
+
 void main() {
     int c = int(pc.params.x);
     int count = int(pc.params.z);
@@ -121,6 +125,7 @@ void main() {
     cone_horizon_on = dot(dir, way) > 0.0;
     cone_horizon_at = cone_word3(r + 12u);
     cone_horizon_n = way;
+    cone_check_walls = CONE_TRACE_OCCLUDERS && !occ_grid_empty();
     // No voxel coarser than CONE_MOST_OVER levels over this cascade's probe
     // spacing (cone_common.glsl cone_most_level).
     cone_most_level = clamp(probe_lod + c + CONE_MOST_OVER, CONE_FINEST, CONE_COARSEST);

@@ -89,7 +89,9 @@ const CONE_WORLD_CAP: u64 = 16_384;
 /// Header words cleared each frame; the layout follows them.
 const CONE_CLEARED: u64 = 64;
 const CONE_LAYOUT_AT: u64 = 64;
-const CONE_PIPES: usize = 20;
+const CONE_PIPES: usize = 21;
+const CONE_TRACE: usize = 3;
+const CONE_TRACE_NO_OCCLUDERS: usize = 20;
 const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
     "cone-insert",
     "cone-compact",
@@ -111,6 +113,7 @@ const CONE_PIPE_NAMES: [&str; CONE_PIPES] = [
     "cone-map-trace",
     "cone-specular",
     "cone-startup-direct",
+    "cone-trace-no-occluders",
 ];
 /// GPU timestamps a frame's cone passes write: one before the first pass and
 /// one after each stage in [`CONE_STAGE_NAMES`].
@@ -309,6 +312,7 @@ struct ConeFieldDispatch {
 /// The renderer's cone-cascade state.
 struct ConeGpu {
     pipes: [Handle; CONE_PIPES],
+    has_occluders: bool,
     table: Buffer,
     fine: Buffer,
     records: Buffer,
@@ -422,6 +426,7 @@ impl ConeGpu {
     fn new() -> Self {
         Self {
             pipes: [std::ptr::null_mut(); CONE_PIPES],
+            has_occluders: false,
             table: Buffer::empty(),
             fine: Buffer::empty(),
             records: Buffer::empty(),
@@ -1022,10 +1027,12 @@ impl Gpu {
             self.cone.time_pool = self.make_query_pool_n(2 * CONE_STAMPS)?;
         }
         if self.cone.pipes[0].is_null() && self.lighting.ready {
-            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMPS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV];
+            let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMPS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV, CONE_STARTUP_DIRECT_SPV, CONE_TRACE_SPV];
             let mut batch = compute_batch::Batch::new(self);
-            for ((target, name), code) in self.cone.pipes.iter_mut().zip(CONE_PIPE_NAMES).zip(codes) {
-                batch.add(target, name, code, None);
+            for (index, ((target, name), code)) in self.cone.pipes.iter_mut().zip(CONE_PIPE_NAMES).zip(codes).enumerate() {
+                // Disable CONE_TRACE_OCCLUDERS in the second trace pipeline.
+                let spec = (index == CONE_TRACE_NO_OCCLUDERS).then_some((0, 0));
+                batch.add(target, name, code, spec);
             }
             block(|| batch.compile(&mut self.pipeline_times))?;
         }
@@ -1493,12 +1500,13 @@ impl Gpu {
             compute(self);
         }
         self.cone_stamp(6);
+        let trace = if self.cone.has_occluders { CONE_TRACE } else { CONE_TRACE_NO_OCCLUDERS };
         for c in 0..5 {
             if c < count {
                 let mut trace_push = push(c);
                 trace_push[3] = self.cone.frames;
                 trace_push[11] = period;
-                self.cone_dispatch_indirect(3, trace_push, CONE_IND_CONES_AT + u64::from(c) * 3);
+                self.cone_dispatch_indirect(trace, trace_push, CONE_IND_CONES_AT + u64::from(c) * 3);
                 compute(self);
             }
             self.cone_stamp(7 + c);

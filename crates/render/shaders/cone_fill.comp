@@ -8,6 +8,7 @@
 layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
+#include "cone_lamp_on.glsl"
 #include "cone_gather.glsl"
 #include "cone_specular.glsl"
 

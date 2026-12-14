@@ -6347,6 +6347,7 @@ impl Gpu {
             }
         }
         self.lighting.exposure_eye = Some(pack.eye);
+        self.cone.has_occluders = !pack.occs.is_empty();
         self.note_lighting_sun(pack);
         self.background = pack.sky.map(crate::mesh::tone);
         Ok(())

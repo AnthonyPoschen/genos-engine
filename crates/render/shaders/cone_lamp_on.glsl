@@ -1,0 +1,40 @@
+// The lamp map can miss a narrow ledge as the fitted edge moves between
+// cells. Check the mesh field from the receiver for the first metre.
+// Fade the extra shadow before the end of the segment to avoid a hard cut.
+const float CONE_CONTACT_REACH = 1.0;
+const float CONE_CONTACT_FADE_START = 0.65;
+
+// Lamp `lamp`'s light on a pixel at `from` (lifted off its surface) of
+// normal `n`: the pixel's own distance and angle to the lamp, by the share
+// its map shows reaching the pixel; `blended` (the probes' shares) for a
+// lamp with no map.
+vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, bool two_sided, float blended) {
+    Lamp light = scene_lamp(lamp);
+    vec3 target;
+    vec3 arrives = lamp_light(light, from, n, two_sided, target);
+    if (arrives.r + arrives.g + arrives.b <= 0.0) {
+        return vec3(0.0);
+    }
+    if (lamp >= cone_map_lamps()) {
+        return arrives * blended;
+    }
+    vec3 toward = light.pos.xyz - from;
+    float dist = length(toward);
+    vec3 dir = toward / max(dist, CONE_TINY);
+    float facing = dot(n, dir);
+    bool back = facing < 0.0;
+    cone_map_lean = 1.0 / max(facing, CONE_MAP_LEAN_LEAST);
+    float seen = cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(dist, from), blended);
+    // Keep the map's soft shadows and its rule for the back of a curtain.
+    // Only a lit front can lose light to a nearby mesh.
+    if (seen > 0.0 && !back && mf_count() > 0u) {
+        float bias = mf_skin() * cone_map_lean + CONE_MAP_SLACK;
+        SceneHit hit;
+        float reach = min(dist - cone_size(CONE_FINEST), CONE_CONTACT_REACH);
+        hit.t = reach;
+        if (bias < reach && mf_trace(from, dir, bias, hit)) {
+            seen *= smoothstep(CONE_CONTACT_FADE_START * reach, reach, hit.t);
+        }
+    }
+    return arrives * seen;
+}
