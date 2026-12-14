@@ -44,6 +44,9 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **Generic success with broken skin.** Read `evaluate` with `body` set to the actual part. Generic evaluation passed on a body with 60 folds. A successful tool call can return `ok: false`. For fixed outfits check one continuous surface at a time. Inspect each finger root in clay and wireframe. An island count of one still allowed folded webs.
+- **Right-facing profile.** For +Z forward, a side reference faces left on screen. Check [the overlay](../mesh-references/SKILL.md#load-and-check) before editing a profile. A reversed reference made a correct nose look misplaced.
+
 - **Startled neutral face.** Inspect the face without headwear from the front and three-quarter view. On the soldier the visible iris circles, high rectangular brows and parted lips read as surprise even when the jaw profile passed. Compare how much of the upper iris the upper lid covers against a neutral reference at the same gaze angle. Check the hairline and brow edges under moving light.
 
 - **Face band:** a straight streak from the outer eye corner to the ear. It follows the head template's row layout, and smoothing makes it sharper. Fix the template's control rows (the temple column), not the surface.
@@ -60,6 +63,9 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Mirrored weights:** on a mirrored body, each vertex's weights must equal its mirror's. A left/right gap in pose volumes means the weights are not mirrored.
 
 ### Clothing and kit
+
+- **Empty contact sample.** Require `judged > 0` on each pair. A glove checked against a distant face reported zero gap and zero penetrations. Test against the actual mount. See [slot checks](../humanoid/SLOTS.md) for rest and motion coverage.
+- **Unexercised checks.** A static export can show green skin and pose rows with zero bones and zero poses. Record both as untested. Check that any motion claim names the actual clip and sampled times.
 
 - **Floating shoulder pads.** Inspect the arm-down phase of a walk as well as the bind pose. If the gap opens as the arm swings, compare the pad weights with the underlying sleeve. Test `transfer_weights` from the sleeve to the pad on a copy, then repeat the same frames and per-top contacts.
 - **Shadows left by removable gear.** At the same camera and mip level, compare a loaded panel with every optional pocket hidden. Look for a dark footprint on the panel or belt. A geometry contact check misses baked shadows. The material pass for a mounting surface must exclude the removable object even if they share an atlas. Probe both sides of the cloth. In the soldier kit bake the eight mount regions averaged 0–0.042 ambient occlusion before the fix and 0.497–0.993 afterward.

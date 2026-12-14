@@ -59,6 +59,11 @@ Every region must read as human anatomy in grey clay with no texture and no clot
 
 Do not add a single clothing slot, weapon, or bone until the bare body passes ALL three checks:
 
+In the engine repository, run `python3 tools/character/check_form.py DOC --surface body --references`.
+Add `--separate NAME` for each detached child. This checks the saved mesh
+and requires both credited reference views. See [the form check](../../docs/systems/mesh-kernel.md#check-a-saved-character)
+for the scope and the repeatable test.
+
 1. **Automated skin gate.** Inspect the document's parts first. List only intentionally detached anatomy in `separate`. A missing name stops the check before it can report skin faults. For `assets/source/soldier/body_cage.gmesh`, use
    ```json
    {"command": "evaluate", "body": "body", "separate": ["eyeball_l", "eyeball_r"]}

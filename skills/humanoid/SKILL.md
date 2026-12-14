@@ -23,7 +23,16 @@ Each step ends with the stage gates in [mesh-critique/GATES.md](../mesh-critique
 
 Read the earlier steps' files once before a later step: a rig on a body that fails the bare-body gate, or a clip on a rig that breaks the standard names, costs more to fix than to avoid.
 
-## The order of work
+## Choose the character type
+
+For a **fixed outfit**, build the visible surfaces. Check each continuous
+surface separately. Include the face, each glove and the full trouser join.
+Inspect openings, joins and contact from underneath and in profile.
+A boot with separate laces and tread is an assembly. Check its shell
+separately where possible. A static model has no pose evidence.
+
+For a **removable outfit** or a **bare body**, follow the order below.
+A fixed outfit cannot replace the skin that a player can uncover.
 
 1. **Body** ([MESH.md](MESH.md)). Pass the bare-body gate before any clothing, bone, or clip.
 2. **Rig** ([RIG.md](RIG.md)). Use the standard skeleton names and hierarchy, so the shared masks, hand poses and IK chains work with no extra data.
