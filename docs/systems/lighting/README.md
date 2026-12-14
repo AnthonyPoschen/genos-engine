@@ -138,6 +138,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [WALL parent](experiments/WALL-parent.md) | 2026-12-15 | Check visibility between probes and remove fallback across solids | No visible leak in the extended Room test across 31 camera positions and 96 frames of lamp motion. Analytic walls only. | [Shader patch](experiments/WALL-solid.patch) |
 | [WALL](experiments/WALL-visibility.md) | 2026-12-15 | Reject bounce across analytic walls and reuse visibility | About 0.14 ms extra in Room. No mismatches in 85.5 million sampled decisions. The prototype uses a fixed buffer layout. | [GPU timings](experiments/WALL-times.csv) |
 | [CLOTH](experiments/CLOTH-crossing.md) | 2026-12-14 | Isolate the white curtain flash in Sponza | Two frames account for over 99% of large bounce reversals. Neither full refresh nor lamp attenuation resolves it. | [Step counts](experiments/CLOTH-steps.csv) |
 | [RANGE](experiments/RANGE-world-layer.md) | 2026-12-14 | Extend world layer reach and isolate wall leakage | Both layouts keep bounce after an 80 m pullback. A separate screen probe range check clears 80,973 failed insertions. | [GPU windows](experiments/RANGE-windows.csv) |

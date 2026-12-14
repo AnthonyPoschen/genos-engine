@@ -1,0 +1,97 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -1704,6 +1704,9 @@
+ // Where cone_weights writes the pixel pick's level block (0: no pick).
+ uint cone_pick_at = 0u;
+ // Last cone_weights call's sight-test counts, for CONE_VIEW_SIGHT_FAIL.
++// Bits follow the compacted list. The pixel gather still needs every
++// lamp candidate, but indirect light must not cross an analytic solid.
++uint cone_hidden_probes = 0u;
+ float cone_sight_tested = 0.0;
+ float cone_sight_blocked = 0.0;
+ int cone_weights(int c, int lod, int face, vec3 at, bool see, vec3 from, ivec3 own, out uint probes[8], out float weights[8]) {
+@@ -1713,6 +1716,7 @@
+     vec3 f = g - base;
+     int n = 0;
+     cone_sight_solid = 0.0;
++    cone_hidden_probes = 0u;
+     cone_sight_tested = 0.0;
+     cone_sight_blocked = 0.0;
+     for (int k = 0; k < 8; k++) {
+@@ -1752,7 +1756,11 @@
+             cone_put3(pick + 6u, cone_word3(cone_probe(c, probe) + 8u));
+         }
+         if (see) {
++            float before = cone_sight_solid;
+             float passed = cone_passing(from, cone_word3(cone_probe(c, probe) + 8u));
++            if (cone_sight_solid > before) {
++                cone_hidden_probes |= 1u << n;
++            }
+             cone_sight_tested += 1.0;
+             if (passed <= CONE_PASS_FLOOR) {
+                 cone_sight_blocked += 1.0;
+@@ -1782,8 +1790,10 @@
+     }
+     if (seated > 0 && seated < n) {
+         int kept = 0;
++        uint kept_hidden = 0u;
+         for (int k = 0; k < n; k++) {
+             if ((cwork.w[cone_probe(c, probes[k]) + CONE_PROBE_SEATED] & CONE_FLAG_SEATED) != 0u) {
++                kept_hidden |= ((cone_hidden_probes >> k) & 1u) << kept;
+                 probes[kept] = probes[k];
+                 weights[kept] = weights[k];
+                 kept++;
+@@ -1793,6 +1803,7 @@
+             probes[k] = CONE_NO_BRICK;
+             weights[k] = 0.0;
+         }
++        cone_hidden_probes = kept_hidden;
+         n = kept;
+     }
+     return n;
+--- a/crates/render/shaders/cone_gather.glsl
++++ b/crates/render/shaders/cone_gather.glsl
+@@ -148,6 +148,15 @@
+         shade_dark = 1.0;
+         return vec3(0.0);
+     }
++    // The small fallback for the mesh skin also gave blocked floor
++    // probes a vote at wall seams, even when other probes were visible.
++    if (cone_hidden_probes != 0u) {
++        for (int k = 0; k < count; k++) {
++            if ((cone_hidden_probes & (1u << k)) != 0u) {
++                weights[k] = 0.0;
++            }
++        }
++    }
+     float faced = 0.0;
+     float unlit = 0.0;
+     uint theta = cone_theta(0);
+--- a/crates/render/shaders/cone_weights.comp
++++ b/crates/render/shaders/cone_weights.comp
+@@ -40,6 +40,12 @@
+         // The parent, which this probe put there (cone_spread.comp).
+         vec3 at = (vec3(cell) + CONE_HALF) * cone_spacing(lod, c);
+         uint parent = cone_find(c + 1, cone_key(lod, ivec3(floor(at / cone_spacing(lod, c + 1))), c + 1, face));
++        // Coarse probes can sit across a partition, even within the same cell.
++        if (parent != CONE_NO_BRICK && scene_segment_blocked(
++                cone_word3(r + 8u) + CONE_SURFACE_LIFT * cone_axis(face),
++                cone_word3(cone_probe(c + 1, parent) + 8u) + CONE_SURFACE_LIFT * cone_axis(face))) {
++            parent = CONE_NO_BRICK;
++        }
+         for (int k = 0; k < 8; k++) {
+             cwork.w[r + 20u + uint(k)] = k == 0 ? parent : CONE_NO_BRICK;
+         }
+@@ -59,6 +65,12 @@
+     float reach = CONE_MERGE_PLANE * cone_spacing(lod, c);
+     for (int k = 0; k < 8; k++) {
+         if (probes[k] != CONE_NO_BRICK && probes[k] < cone_cap(c + 1)) {
++            // The merge divides by the surviving weight for each direction.
++            // A fallback across a wall can become the entire contribution.
++            if ((cone_hidden_probes & (1u << k)) != 0u) {
++                weights[k] = 0.0;
++                continue;
++            }
+             float off = abs(dot(cone_word3(cone_probe(c + 1, probes[k]) + 8u) - own, way));
+             weights[k] *= max(1.0 - clamp(off / reach, 0.0, 1.0), CONE_MERGE_PLANE_FLOOR);
+         }

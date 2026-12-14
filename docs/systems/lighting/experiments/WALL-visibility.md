@@ -6,6 +6,8 @@ The reported wall was black in the direct view and bright in bounce. The [previo
 
 ![Columns show the current renderer, full segment check and proposed reuse. Rows show the original view, the close view and bounce with the lamp inside the room.](img/wall-poses.png)
 
+The [follow-up on visibility between probes](WALL-parent.md) isolates the remaining glow at the floor and wall.
+
 ## What the GPU did
 
 When a cone samples a group of neighbouring voxels, some faces in the group can be behind a wall. Keep their contribution to coverage. Reject the light of a hidden face. The reference traces from the lifted probe position to each lifted positive-area face that sends light at every coarse level. Checking shapes at just the two ends left the right wall at 77.6 in 8-bit luma. The full check gave 17.6. A wall can cross the middle of the segment.
