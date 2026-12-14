@@ -2,12 +2,13 @@
 // group of 32 analytic shapes. Insert writes them before trace runs.
 const uint CONE_BOUND_BINS = 256u;
 const uint CONE_BOUND_GROUP = 4u * CONE_BOUND_BINS;
-const uint CONE_BOUND_LIMIT = 128u;
+const uint CONE_BOUND_LIMIT = 256u;
 const float CONE_BOUND_WIDTH = 0.5;
 const float CONE_BOUND_PAD = 0.002;
 
 bool cone_has_bounds() {
-    return scene.occ_count <= CONE_BOUND_LIMIT && pc.dims.x * pc.dims.y >= 4u * CONE_BOUND_BINS;
+    uint groups = (scene.occ_count + 31u) / 32u;
+    return scene.occ_count <= CONE_BOUND_LIMIT && pc.dims.x * pc.dims.y >= groups * CONE_BOUND_BINS;
 }
 
 void cone_wall_bounds(uint lane) {
@@ -92,7 +93,9 @@ uvec2 cone_visibility_bits = uvec2(0u);
 
 void cone_visibility_begin(int c, uint index, uint dirs, uint bin, uint r) {
     uint limit = pc.params.w;
-    if (index >= limit || !cone_has_bounds()) {
+    // The mask only accelerates fresh queries. A full scene walk yields
+    // the same reusable decision, including on very small render targets.
+    if (index >= limit) {
         return;
     }
     uint records = cone_cap(c) * dirs * CONE_CONE_WORDS;

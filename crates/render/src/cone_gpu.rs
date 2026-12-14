@@ -48,9 +48,9 @@ const CONE_SPECULAR_COUNT_AT: u64 = 53;
 const CONE_KNOCKOUT_SHARE: u64 = 16;
 /// Work-buffer layout, as `cone_common.glsl` has it.
 const CONE_HEADER_WORDS: u64 = 1536;
-// Four groups of 32 occluders, four bounds per group, 256 bins per bound.
+// Eight groups of 32 occluders, four bounds per group, 256 bins per bound.
 // Shared between halves and regenerated during insert, before any cone traces.
-const CONE_TABLE_START: u64 = CONE_HEADER_WORDS + 4 * 4 * 256;
+const CONE_TABLE_START: u64 = CONE_HEADER_WORDS + 8 * 4 * 256;
 // Two words per cached cone in each half, at most 40 MiB across five levels.
 const CONE_VISIBILITY_CAP: u64 = 1 << 19;
 const CONE_REUSE_VISIBILITY: u32 = 1 << 16;
