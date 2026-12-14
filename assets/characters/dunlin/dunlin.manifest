@@ -1,0 +1,38 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "3db7bfaf1fa4f877",
+  "name": "dunlin",
+  "role": "character",
+  "description": "Original U.S. Army soldier in Iraq, 2003. Fixed uniform, woodland vest and raised goggles. Static mesh for inspection.",
+  "tags": [
+    "army",
+    "infantry",
+    "iraq",
+    "2003",
+    "soldier",
+    "dcu"
+  ],
+  "files": [
+    {
+      "path": "assets/characters/dunlin/dunlin.gmesh",
+      "key": "71282034e987d3d7"
+    },
+    {
+      "path": "assets/characters/dunlin/dunlin.glb",
+      "key": "2d40d334034cc30a"
+    },
+    {
+      "path": "assets/characters/dunlin/dunlin_albedo.png",
+      "key": "382ad72ea40e7a3f"
+    },
+    {
+      "path": "assets/characters/dunlin/dunlin_normal.png",
+      "key": "435024fa87582560"
+    },
+    {
+      "path": "assets/characters/dunlin/dunlin_orm.png",
+      "key": "de19d0cf2391fe40"
+    }
+  ]
+}

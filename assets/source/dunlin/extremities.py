@@ -1,0 +1,256 @@
+"""Branch the glove from a single palm. Follow the instep with the tongue and laces."""
+
+import numpy as np
+from forms import blob, bridge, loft, pad, pipe, solid
+
+
+def glove(side, label):
+    pts = []
+    faces = []
+
+    def vertex(x, y, z):
+        pts.append((side * (x + 310), y, z + 85))
+        return len(pts) - 1
+
+    def cap(ids):
+        center = len(pts)
+        pts.append(np.mean(np.array(pts)[ids], axis=0))
+        faces.extend([[ids[j - 1], ids[j], center] for j in range(len(ids))])
+
+    outline = np.array(
+        [[-6, 11], [6, 11], [10, 6], [10, -6], [6, -11], [-6, -11], [-10, -6], [-10, 6]]
+    )
+    border = {}
+    web = set()
+    last = None
+    for digit, length in enumerate([79, 86, 80, 64]):
+        offset = 33 - 22 * digit
+        root = []
+        for j, (x, z) in enumerate(outline):
+            if last and j < 2:
+                root.append(last[5 - j])
+                web.add(root[-1])
+            else:
+                root.append(vertex(x, 847, z + offset))
+        for a, b in zip(root, root[1:] + root[:1]):
+            if (b, a) in border:
+                del border[b, a]
+            else:
+                border[a, b] = True
+        previous = last = root
+        for bend, r in [
+            (0.034, 0.67),
+            (0.18, 0.9),
+            (0.42, 0.93),
+            (0.54, 0.95),
+            (0.7, 0.84),
+            (0.85, 0.8),
+            (0.95, 0.67),
+            (1, 0.32),
+        ]:
+            angle = bend * 1.32
+            ring = [
+                vertex(
+                    11 * bend - 0.72 * length * bend * bend + x * r * np.cos(angle),
+                    847 - length * (bend - 0.27 * bend**3) - x * r * np.sin(angle),
+                    offset * (1 + 0.05 * bend) + z * r + 5 * bend,
+                )
+                for x, z in outline
+            ]
+            faces.extend(bridge(previous, ring))
+            previous = ring
+        cap(previous)
+    links = dict(border.keys())
+    previous = [0]
+    while links[previous[-1]] != 0:
+        previous.append(links[previous[-1]])
+    count = len(previous)
+    # Cut two adjacent palm strips for the thumb web.
+    opening = []
+    for k, (y, w, d) in enumerate(
+        [(859, 20, 48), (880, 24, 50), (900, 25, 47), (922, 25, 39), (944, 27, 36)]
+    ):
+        ring = [
+            vertex(w * np.sin(t) - 3, y, d * np.cos(t) - (y - 859) * 0.055)
+            for t in (np.arange(count) - 0.5) * 2 * np.pi / count
+        ]
+        patch = []
+        for j in range(count):
+            quad = [previous[j - 1], previous[j], ring[j], ring[j - 1]]
+            if k in (1, 2) and j in (count - 2, count - 1):
+                patch.append(quad)
+            else:
+                a, b, c, d = quad
+                faces.extend([[a, c, b], [a, d, c]])
+        opening.extend(patch)
+        previous = ring
+    cap(previous[::-1])
+    boundary = {}
+    for quad in opening:
+        for a, b in zip(quad, quad[1:] + quad[:1]):
+            if (b, a) in boundary:
+                del boundary[b, a]
+            else:
+                boundary[a, b] = True
+    links = dict(boundary.keys())
+    ring = [next(iter(links))]
+    while links[ring[-1]] != ring[0]:
+        ring.append(links[ring[-1]])
+    rim = np.array(pts)[ring]
+    center = rim.mean(axis=0)
+    t = np.arange(8) * np.pi / 4 - np.pi / 2
+    for dx, dy, dz, r, b in [
+        (-10, -4, 5, 14, 0.44),
+        (-21, -16, 10, 13, 0.85),
+        (-30, -34, 13, 12, 1.29),
+        (-31, -48, 15, 11, 1.55),
+        (-30, -56, 16, 9, 1.69),
+        (-29, -60, 16, 5, 1.74),
+    ]:
+        new = []
+        v = np.array([-side * np.sin(b), np.cos(b), 0])
+        u = np.array([side * 0.48 * np.cos(b), 0.48 * np.sin(b), 0.88])
+        for a in t:
+            new.append(len(pts))
+            pts.append(
+                center + [side * dx, dy, dz] + r * (u * np.cos(a) + v * np.sin(a))
+            )
+        faces.extend(bridge(ring[::-1], new[::-1]))
+        ring = new
+    cap(ring[::-1])
+    used, idx = np.unique(faces, return_inverse=True)
+    vertices = np.array(pts)[used]
+    triangles = idx.reshape(-1, 3)
+    i = triangles.ravel()
+    j = np.roll(triangles, 1, axis=1).ravel()
+    blend = (vertices[:, 1] >= 847) & (vertices[:, 1] < 905) & ~np.isin(used, list(web))
+    for _ in range(4):
+        average = np.zeros_like(vertices)
+        np.add.at(average, i, vertices[j])
+        average /= np.bincount(i)[:, None]
+        vertices[blend] += 0.39 * (average - vertices)[blend]
+    vertices[:, 1] -= 18
+    solid("glove_" + label, "leather", vertices, triangles)
+
+
+def boot(side, label):
+    name = "boot_" + label
+
+    def boot_shape(x, y, z, t):
+        return side * (168 + x + 0.16 * z), y, z - 18
+
+    def upper(material, profile):
+        loft(
+            name,
+            material,
+            [(y, 0, z, w, d) for y, z, w, d in profile],
+            24,
+            0.79,
+            boot_shape,
+        )
+
+    upper(
+        "tread",
+        [(6, 13, 58, 139), (10, 13, 62, 143), (26, 13, 63, 144), (31, 13, 61, 142)],
+    )
+    upper(
+        "welt",
+        [(27, 13, 63, 143), (30, 13, 64, 144), (37, 13, 63, 144), (40, 13, 61, 140)],
+    )
+    upper(
+        "suede",
+        [
+            (36, 14, 60, 142),
+            (49, 14, 61, 141),
+            (62, 12, 59, 137),
+            (72, 6, 57, 128),
+            (81, -13, 56, 104),
+            (95, -26, 54, 82),
+            (118, -38, 52, 65),
+            (140, -44, 50, 59),
+            (159, -45, 49, 59),
+            (181, -46, 48, 60),
+            (203, -44, 51, 60),
+            (220, -42, 54, 63),
+            (240, -39, 55, 63),
+            (255, -38, 51, 60),
+        ],
+    )
+    for j in range(10):
+        for edge in [-1, 1]:
+            z = -108 + 27 * j
+            pad(
+                name,
+                "tread",
+                (side * (168 + 31 * edge + 0.16 * z), 6, z - 18),
+                (43, 12, 19),
+                side * edge * 12,
+                n=8,
+            )
+
+    def at(x, y, z):
+        return (side * (168 + x + 0.16 * z), y, z - 18)
+
+    pipe(
+        name, "welt", [at(x, 74, 77 - 0.004 * x * x) for x in range(-50, 51, 10)], 2, 6
+    )
+    rows = [
+        (79, 81),
+        (91, 61),
+        (105, 43),
+        (122, 28),
+        (141, 20),
+        (162, 18),
+        (184, 19),
+        (206, 21),
+        (226, 24),
+    ]
+    for edge in [-1, 1]:
+        pipe(name, "welt", [at(edge * 27, y, z - 6) for y, z in rows], 5)
+        for i, (y, z) in enumerate(rows):
+            blob(name, "buckle", at(edge * 22, y, z - 2), (4, 4, 4), 8, 4)
+            if i:
+                y0, z0 = rows[i - 1]
+                pipe(
+                    name,
+                    "lace",
+                    [
+                        at(edge * 22, y, z + 1),
+                        at(0, (y + y0) / 2, (z + z0) / 2 + 6 + edge * 1.7),
+                        at(-edge * 22, y0, z0 + 1),
+                    ],
+                    2.1,
+                    6,
+                )
+        pad(name, "welt", at(edge * 47, 163, -51), (12, 145, 29), side * 7, n=8)
+        pipe(
+            name,
+            "welt",
+            [
+                at(edge * w, h, z)
+                for w, h, z in [
+                    (28, 68, 116),
+                    (48, 65, 93),
+                    (56, 65, 65),
+                    (57, 71, 35),
+                    (53, 86, 12),
+                    (50, 104, -5),
+                ]
+            ],
+            2,
+            6,
+            up=(1, 0, 0),
+        )
+    for height in [148, 174, 198]:
+        loft(
+            name,
+            "suede",
+            [
+                (height - 7, 0, -45, 48, 55),
+                (height, 0, -45, 52, 62),
+                (height + 6, 0, -45, 48, 55),
+            ],
+            20,
+            0.81,
+            boot_shape,
+        )

@@ -135,6 +135,13 @@ done
 
 ## 4. Read the maps
 
+For an atlas that needs unique paint per face, test the saved UVs at
+the bake resolution. Count texel centres strictly inside more than one
+triangle. Ignore exact shared edges and separate intentional stacks.
+Inspect projected islands for subpixel crossings and check their padding
+at the target mip. Full coverage and low stretch both passed when the
+two legs of a character shared a side projection.
+
 `genos-mesh-build` writes these beside the mesh:
 
 | File | Read it for |

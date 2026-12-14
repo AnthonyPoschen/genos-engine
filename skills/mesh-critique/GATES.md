@@ -82,6 +82,10 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Weapons and materials
 
+- **Overlapping UVs.** Coverage and stretch passed on Dunlin while a
+  4096 bake reused 196,238 texel interiors. Follow [Read the maps](../pbr-materials/SKILL.md#4-read-the-maps)
+  on the exported mesh. The count fell to zero after splitting the charts.
+
 - **Budget:** spend most of the face budget on the silhouette (bevels, round tubes, the stock profile). A mesh at a quarter of its budget that reads boxy is a fault.
 - **Wear:** wear sits on high and handled edges only. Chalky outlines on every edge are a fault. Anodised aluminium wears to grey-silver, not white.
 - **Markings:** stamped text is a recessed engraving with dirt. It must not wear bright. Proud letters on a face that coincides with the game mesh do not bake at all (the bake takes the nearest surface).

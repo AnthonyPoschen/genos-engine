@@ -191,6 +191,23 @@ The command prints the document hash prefix and verdict. Exit 0 means
 the requested checks passed. Exit 1 means a failed check, 2 an argument
 error and 3 a tool or input error. The command writes no files.
 
+## Rebuild Dunlin
+
+Run `python3 assets/source/dunlin/build.py` from the root. This offline
+example writes a static native character, sibling maps and a GLB. It
+reads the GLB back to check dimensions, triangle count and repeated
+texel interiors. It also opens the saved native document with Genos.
+
+- `--out DIR` replaces files in the given folder, default
+  `genos-debug/dunlin`. The installed path `assets/characters/dunlin`
+  preserves the key from the existing manifest.
+- `--mesh-do PATH` selects the native tool, default `target/release/examples/mesh_do`.
+- `--size 2048` or `--size 4096` sets the square texture size. The default is 4096.
+- `--clay` writes only `dunlin_clay.gmesh` without UVs in a scratch folder.
+
+See [the build inputs](../../assets/source/dunlin/CREDITS.md) and
+[the measured limits](../plans/dunlin-review.md).
+
 ## Shaded renders
 
 `render_view` draws the mesh on the CPU with an orthographic camera: `yaw` 0 looks at the front from +Z and 90 from +X; `pitch` tilts it. With `clip` (and `time` in seconds, looping) it draws that clip's frame; the document stays at rest. With `part` (a part name or list of names) and/or `hide_slots` (a list of slot names) it isolates the bare body or a layer without mutating the document. With `worn: true` it does not draw the faces the equipped options hide (`Mesh::hidden_faces`); a slot in `hide_slots` equips nothing, so its hides do not apply. This is the picture the viewer and a game draw. It frames the whole mesh, or the selection, or a `center` and `extent` (half the image height in world units) for a close-up of a face, a hand or a boot. Shading is grey clay with smooth vertex normals, a key light from the camera's upper left, a fill from the right and ambient light, so sockets, creases and bulges read. With `normals`, the PNG shows world-space normals as colour. With `hard_edges` (degrees, 0 to 180) it draws a copy split where faces turn more than that angle, so a hard-surface corner shades crisp and a curve stays smooth; the document is not changed. With `bones` (true, or a list of bone names) it draws the bones over the picture through the skin, posed by the clip when one is given: a line from each head to its tail and a dot at each head, `_l` bones blue, `_r` red, the rest yellow, at half strength where the skin is in front; a name that is not a bone is refused. With `limits` (a list of bone names, or `"all"`) it draws each bone's joint limit from the skeleton (`skeleton`, a path, or the skeleton the document links): the swing range and spokes in cyan, the twist arc in magenta, the current twist in orange, and the bone direction in white, red when the pose is past the limit (see [animation.md](animation.md), Joint limits: debug draw and editing); the reply adds `limit_pixels` and each bone's `excess` and `past`. The reply gives the framing it used, the number of bones drawn, the covered pixels, and the pixels that hit a face turned away from the camera (a sign of flipped faces). It is 768 px by default, for critique.
