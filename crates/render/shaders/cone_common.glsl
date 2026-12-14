@@ -59,6 +59,7 @@ const int CONE_REFINE = 3;
 const int CONE_BRICK = 8;
 const int CONE_PADDED = 10;
 const uint CONE_NO_BRICK = 0xffffffffu;
+// The array of headers is followed by the light indices (cone_light.comp).
 const uint CONE_HEADER = 49u;
 // A fine brick's block masks (cone_field.rs FINE_BLOCKS): bit x + 8y + 64z is
 // set when any of the eight voxels from that one to the next on each axis
