@@ -1598,6 +1598,9 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
 const float CONE_PASS_LIFT_MIN = 0.06;
 const float CONE_PASS_LIFT_SKINS = 1.5;
 const float CONE_PASS_TMIN = 0.02;
+// Count analytic obstructions separately. A blocked mesh sample may
+// just be inside the distance field's skin.
+float cone_sight_solid = 0.0;
 // Whether the straight path from `from` to `to` is unobstructed against the
 // scene tracer (analytic shapes and mesh SDF). Lifting both ends along the
 // surface normal (cone_horizon_n) clears the own surface's SDF skin while
@@ -1613,7 +1616,12 @@ float cone_passing(vec3 from, vec3 to) {
         return 1.0;
     }
     SceneHit hit;
-    return trace_ray(a, way / length_, CONE_PASS_TMIN, end, hit) ? 0.0 : 1.0;
+    vec3 dir = way / length_;
+    if (scene_ray(a, dir, CONE_PASS_TMIN, end, hit)) {
+        cone_sight_solid += 1.0;
+        return 0.0;
+    }
+    return mf_trace(a, dir, CONE_PASS_TMIN, hit) ? 0.0 : 1.0;
 }
 
 // A cone record: light, the share passed, the luma-weighted direction.
@@ -1680,6 +1688,7 @@ int cone_weights(int c, int lod, int face, vec3 at, bool see, vec3 from, ivec3 o
     vec3 base = floor(g);
     vec3 f = g - base;
     int n = 0;
+    cone_sight_solid = 0.0;
     cone_sight_tested = 0.0;
     cone_sight_blocked = 0.0;
     for (int k = 0; k < 8; k++) {
