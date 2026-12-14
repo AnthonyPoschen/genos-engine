@@ -1,0 +1,31 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -1760,9 +1760,16 @@
+             bool memo = gatherRemember && (gatherBits&bit)!=0u;
+             bool remembered = (gatherBits & (bit<<16u))!=0u;
+             float passed;
+-            if (memo) passed = remembered ? 1.0 : 0.0;
+-            else {
++            {
+                 passed = cone_passing(from,cone_word3(cone_probe(c,probe)+8u));
++                if (gatherRemember) {
++                    uint a=cwork.w[176u]+870u;
++                    atomicAdd(cwork.w[a+1u],1u);
++                    if (memo) {
++                        atomicAdd(cwork.w[a+2u],1u);
++                        if (remembered!=(passed>0.0)) atomicAdd(cwork.w[a+3u],1u);
++                    }
++                }
+                 gatherBits |= bit | (passed>0.0 ? bit<<16u : 0u);
+             }
+             cone_sight_tested += 1.0;
+--- a/crates/render/shaders/cone_map_list.comp
++++ b/crates/render/shaders/cone_map_list.comp
+@@ -29,6 +29,7 @@
+     return old != value;
+ }
+ void vis_update(uint h) {
++    for (uint j=0u;j<3u;j++) cwork.w[CONE_MAP_ASKED+j]=cwork.w[h+871u+j];
+     uint tick = cwork.w[CONE_MAP_HEAD+3u];
+     uint last = cwork.w[h+2u];
+     cwork.w[h+2u] = tick;

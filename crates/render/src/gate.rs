@@ -60,8 +60,17 @@ pub const CONE_FIRST_FRAME: &str = "cone_first_frame";
 /// Use the current lamp map immediately when a drag resumes after a pause.
 pub const CONE_DRAG_SHADOW: &str = "cone_drag_shadow";
 
-/// Check visibility from each face to the probe supplying its bounce.
+/// Check visibility to the probes used for voxel lighting, merging and pixel gathering.
 pub const CONE_FACE_SIGHT: &str = "cone_face_sight";
+
+/// Check the complete segment from each cone to its coarse samples.
+pub const CONE_WALL_VISIBILITY: &str = "cone_wall_visibility";
+
+/// Keep a wall probe backed by its face and reject obstructed lamp bounce.
+pub const CONE_CORNER_BOUNCE: &str = "cone_corner_bounce";
+
+/// Reject glancing lamp samples when a solid covers the whole lamp.
+pub const CONE_GRAZING_LAMP: &str = "cone_grazing_lamp";
 
 /// Fade indirect light as faces leave the world layer.
 pub const CONE_WORLD_FADE: &str = "cone_world_fade";
@@ -182,6 +191,9 @@ mod tests {
         assert!(super::guard(super::CONE_LAMP_FOLLOW));
         assert!(super::guard(super::CONE_DRAG_SHADOW));
         assert!(super::guard(super::CONE_FACE_SIGHT));
+        assert!(super::guard(super::CONE_WALL_VISIBILITY));
+        assert!(super::guard(super::CONE_CORNER_BOUNCE));
+        assert!(super::guard(super::CONE_GRAZING_LAMP));
         assert!(super::guard(super::CONE_WORLD_FADE));
         assert!(super::guard(super::CONE_SPECULAR));
         assert!(super::guard(super::CONE_CLIP_STABLE));

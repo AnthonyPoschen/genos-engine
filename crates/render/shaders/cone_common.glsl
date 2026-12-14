@@ -234,6 +234,10 @@ const uint CONE_SIGHT_LIGHT_FLAG = 4096u;
 const uint CONE_SKY_FLAG = 8192u;
 const uint CONE_WORLD_LAYER_FLAG = 16384u;
 const uint CONE_CLIP_STABLE_FLAG = 32768u;
+const uint CONE_CORNER_BOUNCE_FLAG = 1u << 17u;
+bool cone_corner_bounce_on() {
+    return (pc.lamp.x & CONE_CORNER_BOUNCE_FLAG) != 0u;
+}
 
 uint cone_view() {
     return (pc.lamp.x >> CONE_VIEW_SHIFT) & CONE_VIEW_MASK;
@@ -315,13 +319,19 @@ const uint CONE_HASH_SCREEN = 9u;
 // no pixel covers, so the light pass has light for what the camera does not
 // see. Off screen is far coarser than on it (Anthony, 25 Nov 2026: the world
 // layer must cost a fraction of the screen's): 1 m voxels within 12 m of the
-// eye, 2 m ones out to 24 m; traced on CONE_WORLD_CASCADES cascades (the far
+// eye, then 2, 4 and 8 m cells. Traced on CONE_WORLD_CASCADES cascades (the far
 // field taken from the sky), and a CONE_WORLD_SHARE of them each frame.
 const int CONE_WORLD_NEAR = 6;
 const float CONE_WORLD_NEAR_REACH = 12.0;
 const float CONE_WORLD_BLEND = 4.0;
-const int CONE_WORLD_FAR = 7;
-const float CONE_WORLD_FAR_REACH = 24.0;
+// Use the same face-distance bands for insertion and lookup. The insertion
+// bands extend one cell past each blend to cover displaced cell centres.
+const int CONE_WORLD_TWO = CONE_WORLD_NEAR + 1;
+const int CONE_WORLD_FOUR = CONE_WORLD_TWO + 1;
+const vec2 CONE_WORLD_TO_FOUR = vec2(32.0, 40.0);
+const vec2 CONE_WORLD_TO_EIGHT = vec2(64.0, 80.0);
+const vec2 CONE_WORLD_FADE = vec2(88.0, 120.0);
+const float CONE_WORLD_FAR_REACH = 128.0;
 const int CONE_WORLD_CASCADES = 2;
 const uint CONE_WORLD_SHARE = 8u;
 // No cell: a cone_weights `own` that matches none.
@@ -438,14 +448,21 @@ const int CONE_PARENT_ONLY = 3;
 // the eye is each frame, so a turn of the head changes nothing.
 const float CONE_CLIP_FADE = 16.0;
 const float CONE_CLIP_SAFE_MOVE = 2.5;
-float cone_level_from(vec3 pos, vec3 eye) {
+// Finish blending off the finer level before it leaves the signed key
+// range. Allow three cells for rounding, neighbours and the surface lift.
+const float CONE_KEY_SAFE_CELLS = float(CONE_KEY_SPAN - 3) * CONE_NEAREST;
+float cone_screen_level(vec3 away, float eye_box) {
     float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
     float px = float(pc.params.w);
-    float reach = max(length(pos - eye), CONE_TINY);
-    float level = log2(CONE_NEAREST * px * per_pixel * reach / CONE_BASE);
+    float spacing = CONE_NEAREST * px * per_pixel * max(length(away), CONE_TINY);
+    return log2(max(spacing, eye_box / CONE_KEY_SAFE_CELLS) / CONE_BASE);
+}
+
+float cone_level_from(vec3 pos, vec3 eye) {
     bool stable = cone_clip_stable_on();
     vec3 away = abs(pos - eye);
     float eye_box = max(away.x, max(away.y, away.z));
+    float level = cone_screen_level(away, eye_box);
     for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
         ivec4 c = ctab.clip[k - CONE_FINEST];
         if (c.w == 0) {
@@ -467,13 +484,10 @@ float cone_level_from(vec3 pos, vec3 eye) {
     return level;
 }
 float cone_level_from_prev(vec3 pos, vec3 eye) {
-    float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
-    float px = float(pc.params.w);
-    float reach = max(length(pos - eye), CONE_TINY);
-    float level = log2(CONE_NEAREST * px * per_pixel * reach / CONE_BASE);
     bool stable = cone_clip_stable_on();
     vec3 away = abs(pos - eye);
     float eye_box = max(away.x, max(away.y, away.z));
+    float level = cone_screen_level(away, eye_box);
     for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
         uint at = CONE_PREV_CLIP + 4u * uint(k - CONE_FINEST);
         ivec4 c = ivec4(
@@ -1228,7 +1242,9 @@ const float CONE_BACK_SIDES = 2.0;
 // back before the step's middle gives the point no cover, and the step was
 // passed whole, floor and all.
 bool cone_back_near = false;
-bool cone_check_walls = false;
+
+#include "cone_visibility.glsl"
+
 // The filtered read of a coarse level at `at`: the cross-section's cover by
 // the areas that face the cone and by the lamps, and their light. Trilinear
 // over the eight voxels around the point, all in the padded brick that holds
@@ -1316,17 +1332,11 @@ void cone_coarse(int level, vec3 at, vec3 dir, bool use_light, bool lamps, out f
             if (!use_light) {
                 continue;
             }
-            // At the first whole level the filter can reach through a wall.
-            // Keep cover, but reject light from a face across a local solid.
-            if (cone_check_walls && level == CONE_WHOLE_FINEST) {
-                vec3 mean = cone_mean_point(ccoarse.cw[t + CONE_VOXEL_SEAT], base + o, size);
-                vec3 seat = cone_face_point(t, base + o, size, d, mean);
-                if (occ_crosses_near(cone_horizon_at + CONE_SURFACE_LIFT * cone_horizon_n,
-                                     seat + CONE_SURFACE_LIFT * cone_axis(d))) {
-                    continue;
-                }
+            if (cone_check_walls && cone_face_hidden(t, base + o, size, d)) {
+                continue;
             }
-            sent += wt * vec3(unpackHalf2x16(ccoarse.cw[t + uint(2 * d)]), ba.x) * toward;
+            vec3 colour = vec3(unpackHalf2x16(ccoarse.cw[t + uint(2 * d)]), ba.x);
+            sent += wt * colour * toward;
         }
     }
     if (facing > 0.0) {
@@ -1688,115 +1698,7 @@ uint cone_record_at(int c, uint probe, uint bin) {
     return cone_cones_at(c) + (probe * cone_dirs(c) + bin) * CONE_CONE_WORDS;
 }
 
-// The probes of cascade c at level `lod` and `face` around `at`, trilinear, at most 8,
-// each weighted by the share that passes from `from` to its seat when `see`.
-// A probe the field had no seat for (seated at its cell's centre: a pixel on
-// something the field does not hold) is read only as the cell `own`: whether
-// it exists follows what is on screen, so no other probe or pixel leans on it.
-// The least share a probe in the hash is weighed by, whatever passes to it.
-// In a fold of cloth every probe about a pixel can lie past another layer:
-// each passed 0, the pixel read no probe and was black, and it popped as the
-// camera changed the level it read (Anthony, 25 Nov 2026: the notches down
-// Sponza's curtains; cone_pick showed four lit, seated probes, each passed
-// 0). With the floor such a pixel reads them by their trilinear weights
-// alone; where any probe passes, a blocked one adds a thousandth of its light.
-const float CONE_PASS_FLOOR = 0.001;
-// Where cone_weights writes the pixel pick's level block (0: no pick).
-uint cone_pick_at = 0u;
-// Last cone_weights call's sight-test counts, for CONE_VIEW_SIGHT_FAIL.
-float cone_sight_tested = 0.0;
-float cone_sight_blocked = 0.0;
-int cone_weights(int c, int lod, int face, vec3 at, bool see, vec3 from, ivec3 own, out uint probes[8], out float weights[8]) {
-    float s = cone_spacing(lod, c);
-    vec3 g = at / s - CONE_HALF;
-    vec3 base = floor(g);
-    vec3 f = g - base;
-    int n = 0;
-    cone_sight_solid = 0.0;
-    cone_sight_tested = 0.0;
-    cone_sight_blocked = 0.0;
-    for (int k = 0; k < 8; k++) {
-        probes[k] = CONE_NO_BRICK;
-        weights[k] = 0.0;
-    }
-    // What passes to a probe is not blocked by the surface the reader stands
-    // on (cone_horizon_on): its way is the probes' own.
-    cone_horizon_on = see;
-    cone_horizon_at = from;
-    cone_horizon_n = cone_axis(face);
-    for (int k = 0; k < 8; k++) {
-        ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
-        vec3 wv = mix(vec3(1.0) - f, f, vec3(o));
-        float wt = wv.x * wv.y * wv.z;
-        if (wt <= 0.0) {
-            continue;
-        }
-        ivec3 cell = ivec3(base) + o;
-        uint probe = cone_find(c, cone_key(lod, cell, c, face));
-        // The pick's record of this candidate: flags (1 in the hash, 2
-        // seated, 4 the pixel's own cell, 8 the field has a surface that
-        // way), the probe, its trilinear weight, the share that passed.
-        uint pick = cone_pick_at == 0u ? 0u : cone_pick_at + 8u + uint(k) * CONE_PICK_PROBE;
-        if (pick != 0u) {
-            cwork.w[pick] = (probe != CONE_NO_BRICK ? 1u : 0u) | (cell == own ? 4u : 0u) | (cone_probe_wanted(lod, c, cell, face) ? 8u : 0u);
-            cwork.w[pick + 1u] = probe;
-            cwork.w[pick + 2u] = floatBitsToUint(wt);
-            cwork.w[pick + 3u] = floatBitsToUint(-1.0);
-        }
-        if (probe == CONE_NO_BRICK) {
-            continue;
-        }
-        bool seated_probe = (cwork.w[cone_probe(c, probe) + CONE_PROBE_SEATED] & CONE_FLAG_SEATED) != 0u;
-        if (pick != 0u) {
-            cwork.w[pick] |= seated_probe ? 2u : 0u;
-            cone_put3(pick + 6u, cone_word3(cone_probe(c, probe) + 8u));
-        }
-        if (see) {
-            float passed = cone_passing(from, cone_word3(cone_probe(c, probe) + 8u));
-            cone_sight_tested += 1.0;
-            if (passed <= CONE_PASS_FLOOR) {
-                cone_sight_blocked += 1.0;
-            }
-            if (pick != 0u) {
-                cwork.w[pick + 3u] = floatBitsToUint(passed);
-            }
-            wt *= max(passed, CONE_PASS_FLOOR);
-        }
-        if (wt > 0.0) {
-            probes[n] = probe;
-            weights[n] = wt;
-            n++;
-        }
-    }
-    cone_horizon_on = false;
-    // The own probe unseated while seated ones stand about it: read those.
-    // A fold of a curtain turns a pixel a way the field filed no surface for
-    // in its own voxel; that probe sat at the voxel's centre, in or behind
-    // the cloth, and the pixels on it went dark in streaks (Anthony,
-    // 25 Nov 2026). A pixel with no seated probe about it (a mover) keeps it.
-    int seated = 0;
-    for (int k = 0; k < n; k++) {
-        if ((cwork.w[cone_probe(c, probes[k]) + CONE_PROBE_SEATED] & CONE_FLAG_SEATED) != 0u) {
-            seated++;
-        }
-    }
-    if (seated > 0 && seated < n) {
-        int kept = 0;
-        for (int k = 0; k < n; k++) {
-            if ((cwork.w[cone_probe(c, probes[k]) + CONE_PROBE_SEATED] & CONE_FLAG_SEATED) != 0u) {
-                probes[kept] = probes[k];
-                weights[kept] = weights[k];
-                kept++;
-            }
-        }
-        for (int k = kept; k < 8; k++) {
-            probes[k] = CONE_NO_BRICK;
-            weights[k] = 0.0;
-        }
-        n = kept;
-    }
-    return n;
-}
+#include "cone_weights.glsl"
 
 // ---- The sun through the field ----
 

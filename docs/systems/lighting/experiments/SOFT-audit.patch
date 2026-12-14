@@ -1,0 +1,80 @@
+--- a/crates/render/shaders/cone_lamp_on.glsl
++++ b/crates/render/shaders/cone_lamp_on.glsl
+@@ -70,6 +70,42 @@
+     }
+     return false;
+ }
++uint vis_original(vec3 from, vec3 toward, float far, vec3 dir, float facing) {
++    float bias = mf_count() > 0u ? mf_skin() / max(facing, CONE_MAP_LEAN_LEAST) + CONE_MAP_SLACK : 0.001;
++    SceneHit hit;
++    float end = far - cone_size(CONE_FINEST);
++    if (mf_count() == 0u) {
++        vec3 x = normalize(cross(dir, abs(dir.y)<0.9 ? vec3(0,1,0):vec3(0,0,1)));
++        vec3 y = cross(dir,x);
++        float radius = uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 8u]);
++        vec2 openSide = vec2(0.0);
++        int visible = 0;
++        [[dont_unroll]] for (int i = 0; i < 8; i++) {
++            float angle = float(i) * (CONE_PI * 0.25);
++            vec2 uv = vec2(cos(angle),sin(angle));
++            vec3 l = toward + radius * (uv.x*x+uv.y*y);
++            if (!scene_ray(from,normalize(l),bias,end,hit)) {
++                visible++;
++                openSide += uv;
++            }
++        }
++        if (visible == 8) return 9u;
++        if (visible == 0) return 1u;
++        if (dot(openSide,openSide) < 0.25) return 1u+uint(visible);
++        vec3 axis = normalize(openSide.x*x + openSide.y*y) * radius;
++        float center = 0.0;
++        float delta = 0.5;
++        [[dont_unroll]] for (int i = 0; i < 6; i++) {
++            bool solid = scene_ray(from,normalize(toward+axis*center),bias,end,hit);
++            center += solid ? delta : -delta;
++            delta *= 0.5;
++        }
++        return 16u+uint((1.0+center)*64.0);
++    }
++    bool blocked = end > bias && trace_ray(from, dir, bias, end, hit);
++    return blocked ? 1u : 9u;
++}
++
+ uint vis_trace(vec3 from, vec3 toward, float far, vec3 dir, float facing) {
+     float bias = mf_count() > 0u ? mf_skin() / max(facing, CONE_MAP_LEAN_LEAST) + CONE_MAP_SLACK : 0.001;
+     SceneHit hit;
+@@ -128,6 +164,21 @@
+         if (saved != 0u) return arrives * vis_decode(saved);
+     }
+     uint v = vis_trace(from,toward,far,dir,facing);
++    if (vis_space() && mf_count()==0u) {
++        uint base = cwork.w[CONE_MAP_HEAD]+850u;
++        uint old = vis_original(from,toward,far,dir,facing);
++        uint bits = vis_candidates(from,toward,uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 8u]));
++        atomicAdd(cwork.w[base],1u);
++        if (old != v) atomicAdd(cwork.w[base+1u],1u);
++        if (vis_decode(old) != vis_decode(v)) {
++            atomicAdd(cwork.w[base+2u],1u);
++            if (old < v) atomicAdd(cwork.w[base+3u],1u);
++            atomicMax(cwork.w[base+4u],uint(abs(vis_decode(old)-vis_decode(v))*65535.0));
++        }
++        if (bits == VIS_WALK) atomicAdd(cwork.w[base+5u],1u);
++        else atomicAdd(cwork.w[base+6u+min(uint(bitCount(bits)),2u)],1u);
++        atomicMax(cwork.w[base+9u],scene.occ_count);
++    }
+     if (mask != 0u) {
+         vis_hits |= v << (8u*lamp);
+         vis_write = true;
+--- a/crates/render/shaders/cone_map_list.comp
++++ b/crates/render/shaders/cone_map_list.comp
+@@ -29,6 +29,10 @@
+     return old != value;
+ }
+ void vis_update(uint h) {
++    for (uint j=0u; j<5u; j++) {
++        cwork.w[CONE_MAP_ASKED+j]=cwork.w[h+850u+j];
++        cwork.w[CONE_MAP_LISTED+j]=cwork.w[h+855u+j];
++    }
+     uint tick = cwork.w[CONE_MAP_HEAD+3u];
+     uint last = cwork.w[h+2u];
+     cwork.w[h+2u] = tick;

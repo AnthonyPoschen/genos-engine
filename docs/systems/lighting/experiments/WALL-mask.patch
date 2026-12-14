@@ -1,0 +1,122 @@
+--- a/crates/render/shaders/cone_insert.comp
++++ b/crates/render/shaders/cone_insert.comp
+@@ -57,7 +57,37 @@
+     }
+ }
+
++// One sweep over X and Z. Each slot names all blockers which extend
++// beyond one side of a half-metre interval. Use the gather scratch only
++// until trace finishes. The first and last intervals are open ended.
++void wall_bounds(uint lane) {
++    if (scene.occ_count == 0u || scene.occ_count > 128u ||
++        pc.dims.x * pc.dims.y < 4096u || lane >= 1024u) return;
++    uint group = lane >> 8u;
++    uint bit0 = 32u * group;
++    if (bit0 >= scene.occ_count) return;
++    uint bin = lane & 255u;
++    vec2 p = floor(scene.eye.xz) + (float(bin) - 128.0)*0.5;
++    uvec2 below = uvec2(0u);
++    uvec2 above = uvec2(0u);
++    uint count = min(32u, scene.occ_count-bit0);
++    for (uint j=0u; j<count; j++) {
++        Occ occ = scene_occ(j+bit0);
++        vec2 extent = occ_reach(occ) + 0.002;
++        vec2 center = occ.center_shape.xz;
++        below |= uvec2(lessThanEqual(center-extent,p+0.5)) << j;
++        above |= uvec2(greaterThanEqual(center+extent,p)) << j;
++    }
++    uint h = cone_gather_at() + group*1024u + bin;
++    cwork.w[h] = bin==0u ? 0xffffffffu : above.x;
++    cwork.w[h+256u] = bin==0u ? 0xffffffffu : above.y;
++    cwork.w[h+512u] = bin==255u ? 0xffffffffu : below.x;
++    cwork.w[h+768u] = bin==255u ? 0xffffffffu : below.y;
++}
++
+ void main() {
++    wall_bounds(gl_WorkGroupID.x*64u + gl_LocalInvocationIndex
++        + gl_WorkGroupID.y*gl_NumWorkGroups.x*64u);
+     uvec2 p = gl_GlobalInvocationID.xy;
+     if (any(greaterThanEqual(p, pc.dims.xy))) {
+         return;
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -1228,6 +1228,56 @@
+ // back before the step's middle gives the point no cover, and the step was
+ // passed whole, floor and all.
+ bool cone_back_near = false;
++
++bool wall_shape(Occ box, vec3 a, vec3 dir, vec3 inv, float end) {
++    float enter;
++    float leave;
++    if (box.center_shape.w > 0.5 || occ_turned(box)) {
++        vec3 n;
++        return occ_ray(box, a, dir, enter, leave, n) && leave > 1e-4 && max(enter, 1e-4) < end;
++    }
++    vec3 h = box.extent.xyz * vec3(1.0,0.5,1.0);
++    vec3 l = box.center_shape.xyz - h - a;
++    vec3 r = box.center_shape.xyz + h - a;
++    vec3 x = l * inv;
++    vec3 y = r * inv;
++    bvec3 parallel_axis = lessThan(abs(dir), vec3(1e-8));
++    vec3 lo = mix(min(x,y), mix(vec3(-1e20),vec3(1e20),greaterThan(l,vec3(0.0))), parallel_axis);
++    vec3 hi = mix(max(x,y), mix(vec3(1e20),vec3(-1e20),lessThan(r,vec3(0.0))), parallel_axis);
++    enter = max(lo.x,max(lo.y,lo.z));
++    leave = min(hi.x,min(hi.y,hi.z));
++    return leave >= enter && leave > 1e-4 && max(enter,1e-4) < end;
++}
++
++bool wall_test(vec3 a, vec3 b) {
++    vec3 v = b-a;
++    float len = length(v);
++    if (len <= 0.0011) return false;
++    vec3 dir = v/len;
++    float end = len - 0.001;
++    if ((min(a.y,b.y) <= 0.0 || (has_roof() && max(a.y,b.y) >= scene.ceiling.x)) && abs(dir.y)>1e-8) {
++        SceneHit hit;
++        if (scene_ray_masked(a,dir,1e-4,end,SCENE_FLOOR_BIT|SCENE_ROOF_BIT,hit)) return true;
++    }
++    vec3 inv = mix(1.0 / dir, vec3(1e20),lessThan(abs(dir), vec3(1e-8)));
++
++    if (scene.occ_count>128u || pc.dims.x*pc.dims.y<4096u) return scene_segment_blocked(a,b);
++    vec2 center = floor(scene.eye.xz);
++    uvec2 left = uvec2(clamp(floor((min(a.xz,b.xz)-center)*2.0)+128.0, vec2(0), vec2(255)));
++    uvec2 right = uvec2(clamp(floor((max(a.xz,b.xz)-center)*2.0)+128.0, vec2(0), vec2(255)));
++    uint at = cone_gather_at();
++    for (uint first=0u; first<scene.occ_count; first+=32u) {
++        uint mask = cwork.w[at+left.x] & cwork.w[at+256u+left.y]
++                  & cwork.w[at+512u+right.x] & cwork.w[at+768u+right.y];
++        while (mask!=0u) {
++            uint i = first + uint(findLSB(mask));
++            mask &= mask-1u;
++            if (i<scene.occ_count && wall_shape(scene_occ(i),a,dir,inv,end)) return true;
++        }
++        at+=1024u;
++    }
++    return false;
++}
+ bool cone_check_walls = false;
+ // The filtered read of a coarse level at `at`: the cross-section's cover by
+ // the areas that face the cone and by the lamps, and their light. Trilinear
+@@ -1316,17 +1366,16 @@
+             if (!use_light) {
+                 continue;
+             }
+-            // At the first whole level the filter can reach through a wall.
+-            // Keep cover, but reject light from a face across a local solid.
+-            if (cone_check_walls && level == CONE_WHOLE_FINEST) {
++            vec3 colour = vec3(unpackHalf2x16(ccoarse.cw[t + uint(2 * d)]), ba.x);
++            if (cone_check_walls && any(greaterThan(colour, vec3(0.0)))) {
+                 vec3 mean = cone_mean_point(ccoarse.cw[t + CONE_VOXEL_SEAT], base + o, size);
+                 vec3 seat = cone_face_point(t, base + o, size, d, mean);
+-                if (occ_crosses_near(cone_horizon_at + CONE_SURFACE_LIFT * cone_horizon_n,
+-                                     seat + CONE_SURFACE_LIFT * cone_axis(d))) {
++                if (wall_test(cone_horizon_at + CONE_SURFACE_LIFT * cone_horizon_n,
++                              seat + CONE_SURFACE_LIFT * cone_axis(d))) {
+                     continue;
+                 }
+             }
+-            sent += wt * vec3(unpackHalf2x16(ccoarse.cw[t + uint(2 * d)]), ba.x) * toward;
++            sent += wt * colour * toward;
+         }
+     }
+     if (facing > 0.0) {

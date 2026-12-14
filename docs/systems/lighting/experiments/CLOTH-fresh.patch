@@ -1,0 +1,11 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -323,7 +323,7 @@
+ const int CONE_WORLD_FAR = 7;
+ const float CONE_WORLD_FAR_REACH = 24.0;
+ const int CONE_WORLD_CASCADES = 2;
+-const uint CONE_WORLD_SHARE = 8u;
++const uint CONE_WORLD_SHARE = 1u;
+ // No cell: a cone_weights `own` that matches none.
+ const ivec3 CONE_NO_CELL = ivec3(-2147483647);
+ uint cone_probe(int c, uint i) {

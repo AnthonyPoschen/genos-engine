@@ -1,0 +1,11 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -1318,7 +1318,7 @@
+             }
+             // At the first whole level the filter can reach through a wall.
+             // Keep cover, but reject light from a face across a local solid.
+-            if (cone_check_walls && level == CONE_WHOLE_FINEST) {
++            if (cone_check_walls) {
+                 vec3 mean = cone_mean_point(ccoarse.cw[t + CONE_VOXEL_SEAT], base + o, size);
+                 vec3 seat = cone_face_point(t, base + o, size, d, mean);
+                 if (occ_crosses_near(cone_horizon_at + CONE_SURFACE_LIFT * cone_horizon_n,

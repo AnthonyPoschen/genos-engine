@@ -1,0 +1,224 @@
+--- a/crates/render/shaders/cone_insert.comp
++++ b/crates/render/shaders/cone_insert.comp
+@@ -57,7 +57,37 @@
+     }
+ }
+
++// One sweep over X and Z. Each slot names all blockers which extend
++// beyond one side of a half-metre interval. Use the gather scratch only
++// until trace finishes. The first and last intervals are open ended.
++void wall_bounds(uint lane) {
++    if (scene.occ_count == 0u || scene.occ_count > 128u ||
++        pc.dims.x * pc.dims.y < 4096u || lane >= 1024u) return;
++    uint group = lane >> 8u;
++    uint bit0 = 32u * group;
++    if (bit0 >= scene.occ_count) return;
++    uint bin = lane & 255u;
++    vec2 p = floor(scene.eye.xz) + (float(bin) - 128.0)*0.5;
++    uvec2 below = uvec2(0u);
++    uvec2 above = uvec2(0u);
++    uint count = min(32u, scene.occ_count-bit0);
++    for (uint j=0u; j<count; j++) {
++        Occ occ = scene_occ(j+bit0);
++        vec2 extent = occ_reach(occ) + 0.002;
++        vec2 center = occ.center_shape.xz;
++        below |= uvec2(lessThanEqual(center-extent,p+0.5)) << j;
++        above |= uvec2(greaterThanEqual(center+extent,p)) << j;
++    }
++    uint h = cone_gather_at() + group*1024u + bin;
++    cwork.w[h] = bin==0u ? 0xffffffffu : above.x;
++    cwork.w[h+256u] = bin==0u ? 0xffffffffu : above.y;
++    cwork.w[h+512u] = bin==255u ? 0xffffffffu : below.x;
++    cwork.w[h+768u] = bin==255u ? 0xffffffffu : below.y;
++}
++
+ void main() {
++    wall_bounds(gl_WorkGroupID.x*64u + gl_LocalInvocationIndex
++        + gl_WorkGroupID.y*gl_NumWorkGroups.x*64u);
+     uvec2 p = gl_GlobalInvocationID.xy;
+     if (any(greaterThanEqual(p, pc.dims.xy))) {
+         return;
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -1228,6 +1228,63 @@
+ // back before the step's middle gives the point no cover, and the step was
+ // passed whole, floor and all.
+ bool cone_back_near = false;
++
++bool wall_shape(Occ box, vec3 a, vec3 dir, vec3 inv, float end) {
++    float enter;
++    float leave;
++    if (box.center_shape.w > 0.5 || occ_turned(box)) {
++        vec3 n;
++        return occ_ray(box, a, dir, enter, leave, n) && leave > 1e-4 && max(enter, 1e-4) < end;
++    }
++    vec3 h = box.extent.xyz * vec3(1.0,0.5,1.0);
++    vec3 l = box.center_shape.xyz - h - a;
++    vec3 r = box.center_shape.xyz + h - a;
++    vec3 x = l * inv;
++    vec3 y = r * inv;
++    bvec3 parallel_axis = lessThan(abs(dir), vec3(1e-8));
++    vec3 lo = mix(min(x,y), mix(vec3(-1e20),vec3(1e20),greaterThan(l,vec3(0.0))), parallel_axis);
++    vec3 hi = mix(max(x,y), mix(vec3(1e20),vec3(-1e20),lessThan(r,vec3(0.0))), parallel_axis);
++    enter = max(lo.x,max(lo.y,lo.z));
++    leave = min(hi.x,min(hi.y,hi.z));
++    return leave >= enter && leave > 1e-4 && max(enter,1e-4) < end;
++}
++
++bool wall_test(vec3 a, vec3 b) {
++    vec3 v = b-a;
++    float len = length(v);
++    if (len <= 0.0011) return false;
++    vec3 dir = v/len;
++    float end = len - 0.001;
++    if ((min(a.y,b.y) <= 0.0 || (has_roof() && max(a.y,b.y) >= scene.ceiling.x)) && abs(dir.y)>1e-8) {
++        SceneHit hit;
++        if (scene_ray_masked(a,dir,1e-4,end,SCENE_FLOOR_BIT|SCENE_ROOF_BIT,hit)) return true;
++    }
++    vec3 inv = mix(1.0 / dir, vec3(1e20),lessThan(abs(dir), vec3(1e-8)));
++
++    if (scene.occ_count>128u || pc.dims.x*pc.dims.y<4096u) return scene_segment_blocked(a,b);
++    vec2 center = floor(scene.eye.xz);
++    uvec2 left = uvec2(clamp(floor((min(a.xz,b.xz)-center)*2.0)+128.0, vec2(0), vec2(255)));
++    uvec2 right = uvec2(clamp(floor((max(a.xz,b.xz)-center)*2.0)+128.0, vec2(0), vec2(255)));
++    uint at = cone_gather_at();
++    for (uint first=0u; first<scene.occ_count; first+=32u) {
++        uint mask = cwork.w[at+left.x] & cwork.w[at+256u+left.y]
++                  & cwork.w[at+512u+right.x] & cwork.w[at+768u+right.y];
++        while (mask!=0u) {
++            uint i = first + uint(findLSB(mask));
++            mask &= mask-1u;
++            if (i<scene.occ_count && wall_shape(scene_occ(i),a,dir,inv,end)) return true;
++        }
++        at+=1024u;
++    }
++    return false;
++}
++
++// Diagnostic layout for the fixed 1080p High replay only. The unused
++// three quarters of the gather array alternate with the cone buffers.
++uint wall_seen = 0u;
++uvec2 wall_bits = uvec2(0u);
++bool wall_cached = false;
++uint wall_dest = 0u;
+ bool cone_check_walls = false;
+ // The filtered read of a coarse level at `at`: the cross-section's cover by
+ // the areas that face the cone and by the lamps, and their light. Trilinear
+@@ -1316,17 +1373,24 @@
+             if (!use_light) {
+                 continue;
+             }
+-            // At the first whole level the filter can reach through a wall.
+-            // Keep cover, but reject light from a face across a local solid.
+-            if (cone_check_walls && level == CONE_WHOLE_FINEST) {
+-                vec3 mean = cone_mean_point(ccoarse.cw[t + CONE_VOXEL_SEAT], base + o, size);
+-                vec3 seat = cone_face_point(t, base + o, size, d, mean);
+-                if (occ_crosses_near(cone_horizon_at + CONE_SURFACE_LIFT * cone_horizon_n,
+-                                     seat + CONE_SURFACE_LIFT * cone_axis(d))) {
+-                    continue;
++            vec3 colour = vec3(unpackHalf2x16(ccoarse.cw[t + uint(2 * d)]), ba.x);
++            if (cone_check_walls) {
++                uint ordinal = wall_seen++;
++                uint j = min(ordinal>>5u,1u);
++                uint bit = 1u << (ordinal & 31u);
++                bool reuse = wall_cached && ordinal < 63u;
++                bool blocked = (wall_bits[j] & bit)!=0u;
++                if (!reuse) {
++                    vec3 mean = cone_mean_point(ccoarse.cw[t + CONE_VOXEL_SEAT], base + o, size);
++                    vec3 seat = cone_face_point(t, base + o, size, d, mean);
++                    vec3 a = cone_horizon_at + CONE_SURFACE_LIFT * cone_horizon_n;
++                    vec3 b = seat + CONE_SURFACE_LIFT * cone_axis(d);
++                    blocked = wall_test(a,b);
++                    if (blocked && ordinal<63u) wall_bits[j] |= bit;
+                 }
+-            }
+-            sent += wt * vec3(unpackHalf2x16(ccoarse.cw[t + uint(2 * d)]), ba.x) * toward;
++                if (blocked) continue;
++            }
++            sent += wt * colour * toward;
+         }
+     }
+     if (facing > 0.0) {
+--- a/crates/render/shaders/cone_trace.comp
++++ b/crates/render/shaders/cone_trace.comp
+@@ -13,6 +13,47 @@
+ // has no analytic occluders. Both pipelines use the same probe schedule.
+ layout(constant_id = 0) const bool CONE_TRACE_OCCLUDERS = true;
+
++void wall_prepare(int c, uint index, uint dirs, uint bin, uint probe, uint r, bool world) {
++    // Each bin owns two words. Bin 0 writes a common probe signature.
++    if (!CONE_TRACE_OCCLUDERS || pc.dims.x!=1920u || pc.dims.y!=1080u ||
++        pc.params.y!=2u || c>=5 || index>=524288u ||
++        cone_fill_at()-cone_gather_at()<9000000u) return;
++    uint base = cone_gather_at()+2700000u;
++    uint prev = base + cone_prev_cones_at(0) - cone_cones_at(0);
++    uint prior = cwork.w[r+20u];
++    uint field = cwork.w[CONE_MAP_HEAD+4u];
++    uint record = base + uint(c)*1048576u;
++    wall_dest = record + 2u*index;
++    uint start = 5242880u + ((65536u*4u - (65536u*4u >> uint(2*c)))/3u)*12u;
++    uint now = base+start+probe*12u;
++    uint then = prev+start+prior*12u;
++    uint id = cwork.w[r+3u] | (world ? 256u : 0u);
++    bool stationary = cwork.w[CONE_MOVER_COUNT]==0u;
++    if (bin==0u) {
++        cwork.w[now] = stationary ? field : 0u;
++        cwork.w[now+1u] = pc.dims.w;
++        cwork.w[now+2u] = id;
++        for (uint k=0u; k<3u; ++k) {
++            cwork.w[now+3u+k] = cwork.w[r+12u+k];
++            cwork.w[now+6u+k] = cwork.w[r+16u+k];
++
++        }
++    }
++    cwork.w[wall_dest+1u] = 0u;
++    if (!stationary || prior>=524288u/dirs || field==0u ||
++        cwork.w[then]!=field || cwork.w[then+1u]+1u!=pc.dims.w ||
++        cwork.w[then+2u]!=id) return;
++    for (uint k=0u;k<3u;++k) {
++        if (cwork.w[then+3u+k]!=cwork.w[r+12u+k] ||
++            cwork.w[then+6u+k]!=cwork.w[r+16u+k]) return;
++        uint ci = CONE_PREV_CLIP + 4u*k;
++        if (ctab.clip[k]!=ivec4(cwork.w[ci],cwork.w[ci+1u],cwork.w[ci+2u],cwork.w[ci+3u])) return;
++    }
++    uint read_at = prev + uint(c)*1048576u + 2u*(prior*dirs+bin);
++    wall_bits = uvec2(cwork.w[read_at],cwork.w[read_at+1u]);
++    wall_cached = (wall_bits.y&0x80000000u)!=0u;
++    if (!wall_cached) wall_bits = uvec2(0u);
++}
+ void main() {
+     int c = int(pc.params.x);
+     int count = int(pc.params.z);
+@@ -27,6 +68,7 @@
+     vec3 dir = cone_bin_dir(bin, cone_theta(c));
+     uint at = cone_record_at(c, probe, bin);
+     bool world = (cwork.w[r + CONE_PROBE_SEATED] & CONE_FLAG_WORLD) != 0u;
++    wall_prepare(c,index,dirs,bin,probe,r,world);
+     int face = cone_key_face(cwork.w[r]);
+     {
+         uint theta_c = cone_theta(c);
+@@ -66,6 +108,12 @@
+                 cwork.w[at + 1u] = cwork.w[from_ + 1u];
+                 cwork.w[at + 2u] = cwork.w[from_ + 2u];
+                 cwork.w[at + 3u] = cwork.w[from_ + 3u];
++                if (wall_cached) {
++    if (wall_dest!=0u) {
++        cwork.w[wall_dest] = wall_bits.x;
++        cwork.w[wall_dest+1u] = wall_bits.y|0x80000000u;
++    }
++                }
+                 if (bin == 0u) {
+                     uint theirs = cone_prev_targets_of(c, before);
+                     uint own = cone_targets_of(c, probe);
+@@ -132,6 +180,11 @@
+     cone_refine_depth = world ? 0 : (c == 0 ? CONE_REFINE_DEPTH : (c == 1 ? 1 : 0));
+     int least_level = cone_clip_stable_on() ? min(probe_lod, CONE_WHOLE_FINEST) : CONE_FINEST;
+     cone_march_least(start, dir, width, cone_size(least_level), from, end, covered, light);
++
++    if (wall_dest!=0u) {
++        cwork.w[wall_dest] = wall_bits.x;
++        cwork.w[wall_dest+1u] = wall_bits.y|0x80000000u;
++    }
+     float through = 1.0 - covered;
+     if (last) {
+         if (cone_sky_on()) {

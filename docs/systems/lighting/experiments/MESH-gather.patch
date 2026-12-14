@@ -1,0 +1,60 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -1706,6 +1706,10 @@
+ // Last cone_weights call's sight-test counts, for CONE_VIEW_SIGHT_FAIL.
+ float cone_sight_tested = 0.0;
+ float cone_sight_blocked = 0.0;
++// The two gathered levels are consecutive, so parity separates
++// their two sets of eight corners at an unchanged receiver.
++bool gatherRemember = false;
++uint gatherBits = 0u;
+ int cone_weights(int c, int lod, int face, vec3 at, bool see, vec3 from, ivec3 own, out uint probes[8], out float weights[8]) {
+     float s = cone_spacing(lod, c);
+     vec3 g = at / s - CONE_HALF;
+@@ -1752,7 +1756,15 @@
+             cone_put3(pick + 6u, cone_word3(cone_probe(c, probe) + 8u));
+         }
+         if (see) {
+-            float passed = cone_passing(from, cone_word3(cone_probe(c, probe) + 8u));
++            uint bit = 1u << (uint(lod&1)*8u+uint(k));
++            bool memo = gatherRemember && (gatherBits&bit)!=0u;
++            bool remembered = (gatherBits & (bit<<16u))!=0u;
++            float passed;
++            if (memo) passed = remembered ? 1.0 : 0.0;
++            else {
++                passed = cone_passing(from,cone_word3(cone_probe(c,probe)+8u));
++                gatherBits |= bit | (passed>0.0 ? bit<<16u : 0u);
++            }
+             cone_sight_tested += 1.0;
+             if (passed <= CONE_PASS_FLOOR) {
+                 cone_sight_blocked += 1.0;
+--- a/crates/render/shaders/cone_shade.comp
++++ b/crates/render/shaders/cone_shade.comp
+@@ -29,7 +29,27 @@
+         cwork.w[slot] = CONE_GATHER_NONE;
+         return;
+     }
++    uint receiver = p.y*pc.dims.x+p.x;
++    uint first = VIS_HEADER+3u*pc.dims.x*pc.dims.y+7u*cfine.fb[ctab.info.z*CONE_HEADER+1u];
++    uint address = cwork.w[CONE_MAP_HEAD]+first+4u*(cell.y*cells.x+cell.x);
++    uint epoch = cwork.w[cwork.w[CONE_MAP_HEAD]+870u];
++    uvec3 identity = uvec3(epoch,gbuf_word(receiver,0u),gbuf_word(receiver,1u));
++    bool samePoint = false;
++    if (scale==2u && scene.occ_count==0u && mf_count()==1u && cwork.w[CONE_MOVER_COUNT]==0u &&
++        (pc.lamp.x & CONE_PIXEL_SEAT)==0u && vis_space() && epoch!=0u &&
++        first+4u*cells.x*cells.y<=16u*CONE_MAP_LAMP_WORDS) {
++        gatherRemember = true;
++        samePoint = uvec3(cwork.w[address],cwork.w[address+1u],cwork.w[address+2u])==identity;
++        if (samePoint) gatherBits=cwork.w[address+3u];
++    }
++    uint oldBits = gatherBits;
+     uint word = lighting_pack_rgb9e5(cone_pixel_gather(p.y * pc.dims.x + p.x, pos, n, true));
++    if (gatherRemember && (!samePoint || oldBits!=gatherBits)) {
++        cwork.w[address]=identity.x;
++        cwork.w[address+1u]=identity.y;
++        cwork.w[address+2u]=identity.z;
++        cwork.w[address+3u]=gatherBits;
++    }
+     cwork.w[slot] = word == CONE_GATHER_NONE ? word - 1u : word;
+     for (uint k = 0u; k < CONE_PIXEL_LAMPS; k++) {
+         cwork.w[slot + 1u + k] = cone_lamp_word(gather_lamp[k], gather_seen[k]);

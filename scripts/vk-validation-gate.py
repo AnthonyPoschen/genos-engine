@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run genos-camera, the gpu_frame suite and the skinned_regions test under the Khronos validation layer
+"""Run genos-camera and the frame, cone resize, skinned and scope tests under the Khronos validation layer
 and fail on any validation error not listed in lint/vk-device-limits.txt.
 
 Test pass/fail is not graded here (software-GPU results are unproven); only
@@ -67,8 +67,13 @@ def layer_manifest() -> str | None:
                 return os.path.join(d, name)
     return None
 
-def run(cmd: list[str]) -> str:
+def run(cmd: list[str], *, scene_preset: bool = False) -> str:
     env = dict(os.environ, VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation")
+    if scene_preset:
+        # The integrity job forces Fallback for the other processes. That
+        # disables cones, so the resize test would never reach its first draw
+        # with a resident field. Let this test set its own preset and scale.
+        env.pop("GENOS_LIGHTING_PRESET", None)
     print("+", " ".join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     print(f"  exit {proc.returncode}", flush=True)
@@ -140,6 +145,32 @@ def main() -> int:
                 "--test-threads=1",
             ]
         )
+        # Odd pixel counts expose clears into allocation padding. The test
+        # also reads cone statistics back from the work buffer.
+        resize = "the_room_corner_blocks_bounce_after_a_resize"
+        resize_log = run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                *profile,
+                "-p",
+                "genos-render",
+                "--test",
+                "cone_stability",
+                resize,
+                "--",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ],
+            scene_preset=True,
+        )
+        if "Validation Error" not in resize_log and "347x195 scale 4, peak bounce" not in resize_log:
+            print(resize_log[-2000:])
+            print("cone test did not draw the resized frame", file=sys.stderr)
+            return 1
+        text += resize_log
         # The skinned draw: hidden triangle ranges and bind-pose morph offsets.
         text += run(
             [

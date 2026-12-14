@@ -1,0 +1,11 @@
+--- a/crates/render/shaders/cone_light.comp
++++ b/crates/render/shaders/cone_light.comp
+@@ -117,7 +117,7 @@
+         uint corner = (uint(cell.x)&1u) | ((uint(cell.y)&1u)<<1u) | ((uint(cell.z)&1u)<<2u);
+         uint bit = 1u << (corner + (lod == CONE_WORLD_NEAR ? 0u : 8u));
+         bool cached = seatEnabled && (seatBits & bit)!=0u;
+-        bool saved = (seatBits & (bit<<16u))!=0u;
++        bool saved = (seatBits & (bit<<16u))==0u;
+         if (!sees) {
+             cone_horizon_on = true;
+             cone_horizon_n = n;

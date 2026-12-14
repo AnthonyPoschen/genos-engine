@@ -1,0 +1,82 @@
+--- a/crates/render/shaders/cone_light.comp
++++ b/crates/render/shaders/cone_light.comp
+@@ -70,6 +70,11 @@
+ // the own cell's probe sits on another surface out of sight). Kept in one
+ // loop with a single cone_passing call site so NVIDIA's SPIR-V compiler does
+ // not duplicate trace_ray.
++// Lab only, fixed mesh field. Each face has a fixed seat. Its near and
++// far world probes each occupy one of eight cells of a fixed 2x2x2 block.
++// Bits 0..15 say which sight lines we tested. Bits 16..31 give visibility.
++bool seatEnabled = false;
++uint seatBits = 0u;
+ bool carried_at_lod(int lod, int level, vec3 seat, int face, vec3 n, vec3 eye, bool allow_beside, out vec3 irradiance) {
+     irradiance = vec3(0.0);
+     ivec3 own = ivec3(floor(seat / cone_size(lod)));
+@@ -109,11 +114,17 @@
+             continue;
+         }
+         bool sees = !cone_sight_light_on();
+-        if (!sees) {
++        uint corner = (uint(cell.x)&1u) | ((uint(cell.y)&1u)<<1u) | ((uint(cell.z)&1u)<<2u);
++        uint bit = 1u << (corner + (lod == CONE_WORLD_NEAR ? 0u : 8u));
++        bool cached = seatEnabled && (seatBits & bit)!=0u;
++        bool saved = (seatBits & (bit<<16u))!=0u;
++        if (!sees && cached) sees = saved;
++        if (!sees && !cached) {
+             cone_horizon_on = true;
+             cone_horizon_n = n;
+             sees = cone_passing(seat, to) > CONE_HALF;
+             cone_horizon_on = false;
++            seatBits |= bit | (sees ? bit<<16u : 0u);
+         }
+         if (sees) {
+             best = found;
+@@ -655,6 +666,26 @@
+     if (active_mask == 0u) {
+         return;
+     }
++    // The head still describes the previous frame during the light pass.
++    // Reserve seven words per voxel after the fixed pixel cache.
++    uint first = VIS_HEADER + 3u*pc.dims.x*pc.dims.y;
++    uint record = 0u;
++    bool sameField = false;
++    if ((pc.params.x & CONE_CARRIED_FULL)!=0u && has_prev && world_only && all(equal(scene.eye.xyz,prev_eye)) && (pc.params.x & 0x80000000u)==0u &&
++        (pc.lamp.x & CONE_PIXEL_SEAT)==0u && scene.occ_count==0u &&
++        mf_count()==1u && cwork.w[CONE_MOVER_COUNT]==0u && vis_space() &&
++        cfine.fb[lookup+1u] <= (16u*CONE_MAP_LAMP_WORDS-first)/7u) {
++        seatEnabled = true;
++        record = cwork.w[CONE_MAP_HEAD]+first+7u*i;
++        uint stamp = cwork.w[CONE_MAP_HEAD+3u];
++        uint generation = cwork.w[cwork.w[CONE_MAP_HEAD]+870u];
++        sameField = stamp > generation+1u && cwork.w[record]+1u==stamp;
++        cwork.w[record]=stamp;
++        if (!sameField) {
++            for (uint j=1u;j<=6u;j++) cwork.w[record+j]=0u;
++
++        }
++    }
+     float toward = uintBitsToFloat(pc.lamp.w);
+     Lamp sun;
+     bool has_sun = cone_sun_on() && the_sun(center, sun);
+@@ -669,7 +700,11 @@
+         }
+         uint w0 = is_fine ? crec.fv[base_idx + uint(2 * d)] : ccoarse.cw[base_idx + uint(2 * d)];
+         uint w1 = is_fine ? crec.fv[base_idx + uint(2 * d + 1)] : ccoarse.cw[base_idx + uint(2 * d + 1)];
++        uint address = record+1u+uint(d);
++        seatBits = sameField ? cwork.w[address] : 0u;
++        uint previous = seatBits;
+         vec3 target = target_light_at(level, cell, d, seats[d], albedo, shares[d], face_lit(w0, w1), has_sun, sun, in_frustum, in_world_far);
++        if (seatEnabled && seatBits != previous) cwork.w[address]=seatBits;
+         write_light(w0, w1, target, toward);
+         if (is_fine) {
+             crec.fv[base_idx + uint(2 * d)] = w0;
+--- a/crates/render/shaders/cone_map_list.comp
++++ b/crates/render/shaders/cone_map_list.comp
+@@ -104,6 +104,7 @@
+     eyeChanged = changed(h+816u,pc.dims.x) || eyeChanged;
+     eyeChanged = changed(h+817u,pc.dims.y) || eyeChanged;
+     if (eyeChanged) eligible = 0u;
++    if (eyeChanged || dirty || cwork.w[h+870u]==0u) cwork.w[h+870u]=tick;
+     uint old = cwork.w[h];
+     cwork.w[h] = eligible;
+     // Clear once on entry to the parked state. Ineligible lanes never read.

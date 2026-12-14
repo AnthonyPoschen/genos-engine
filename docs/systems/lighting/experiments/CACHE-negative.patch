@@ -1,0 +1,19 @@
+--- a/crates/render/shaders/cone_map_list.comp
++++ b/crates/render/shaders/cone_map_list.comp
+@@ -61,7 +61,7 @@
+             vis_bounds(item,lower,upper);
+         }
+     }
+-    bool swept=lower.x<=upper.x;
++    bool swept=false;
+     cwork.w[h+21u]=swept?1u:0u;
+     if (swept) {
+         // The aperture and receiver lift can both move a tested segment
+@@ -77,6 +77,6 @@
+         for (uint j=0u; j<3u; j++) {
+             moved = changed(h+8u+3u*k+j, floatBitsToUint(lamp.pos[j])) || moved;
+         }
+-        if (!dirty && !moved && scene.occ_count <= 64u && lamp.color.w>0.0)
++        if (!dirty && scene.occ_count <= 64u && lamp.color.w>0.0)
+             eligible |= 255u << (8u*k);
+     }

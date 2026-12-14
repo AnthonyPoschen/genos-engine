@@ -1663,11 +1663,16 @@ impl Renderer {
     /// seconds. Empty before the first one is built.
     #[must_use]
     pub fn cone_field_report(&self) -> String {
-        let movers = &self.gpu.cone.field_movers;
-        if movers.is_empty() {
-            return self.gpu.cone.report.clone();
+        let cone = &self.gpu.cone;
+        if cone.report.is_empty() {
+            return String::new();
         }
-        format!("{}; moving solids left out: {movers:?}", self.gpu.cone.report)
+        let mut report = format!("{}; visibility capacity {:?} cones per cascade", cone.report, cone.layout.visibility);
+        if !cone.field_movers.is_empty() {
+            use std::fmt::Write as _;
+            let _ = write!(report, "; moving solids left out: {:?}", cone.field_movers);
+        }
+        report
     }
 
     /// Whether the cone field in use has its fine levels (the clip volumes
@@ -6347,7 +6352,10 @@ impl Gpu {
             }
         }
         self.lighting.exposure_eye = Some(pack.eye);
-        self.cone.has_occluders = !pack.occs.is_empty();
+        if self.cone.occluders != pack.occs {
+            self.cone.occluders.clone_from(&pack.occs);
+            self.cone.occluders_changed = true;
+        }
         self.note_lighting_sun(pack);
         self.background = pack.sky.map(crate::mesh::tone);
         Ok(())

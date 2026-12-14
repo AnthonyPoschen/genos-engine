@@ -1,0 +1,11 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -1051,7 +1051,7 @@
+     uint key = cone_key(lod, cell, c, face);
+     uint slot = key == CONE_EMPTY ? CONE_NO_BRICK : cone_slot(c, key, true);
+     if (slot == CONE_NO_BRICK) {
+-        atomicAdd(cwork.w[CONE_INSERT_DROPPED + uint(c)], 1u);
++        atomicAdd(cwork.w[CONE_INSERT_DROPPED + (key == CONE_EMPTY ? 4u : uint(c))], 1u);
+     }
+     return slot;
+ }

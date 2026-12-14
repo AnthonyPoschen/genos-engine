@@ -148,6 +148,15 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
         shade_dark = 1.0;
         return vec3(0.0);
     }
+    // The small fallback for the mesh skin also gave blocked floor
+    // probes a vote at wall seams, even when other probes were visible.
+    if (cone_hidden_probes != 0u) {
+        for (int k = 0; k < count; k++) {
+            if ((cone_hidden_probes & (1u << k)) != 0u) {
+                weights[k] = 0.0;
+            }
+        }
+    }
     float faced = 0.0;
     float unlit = 0.0;
     uint theta = cone_theta(0);

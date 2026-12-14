@@ -1,0 +1,24 @@
+--- a/crates/render/shaders/cone_common.glsl
++++ b/crates/render/shaders/cone_common.glsl
+@@ -1316,17 +1316,18 @@
+             if (!use_light) {
+                 continue;
+             }
++            vec3 colour = vec3(unpackHalf2x16(ccoarse.cw[t + uint(2 * d)]), ba.x);
+             // At the first whole level the filter can reach through a wall.
+             // Keep cover, but reject light from a face across a local solid.
+-            if (cone_check_walls && level == CONE_WHOLE_FINEST) {
++            if (cone_check_walls && any(greaterThan(colour, vec3(0.0)))) {
+                 vec3 mean = cone_mean_point(ccoarse.cw[t + CONE_VOXEL_SEAT], base + o, size);
+                 vec3 seat = cone_face_point(t, base + o, size, d, mean);
+-                if (occ_crosses_near(cone_horizon_at + CONE_SURFACE_LIFT * cone_horizon_n,
++                if (scene_segment_blocked(cone_horizon_at + CONE_SURFACE_LIFT * cone_horizon_n,
+                                      seat + CONE_SURFACE_LIFT * cone_axis(d))) {
+                     continue;
+                 }
+             }
+-            sent += wt * vec3(unpackHalf2x16(ccoarse.cw[t + uint(2 * d)]), ba.x) * toward;
++            sent += wt * colour * toward;
+         }
+     }
+     if (facing > 0.0) {

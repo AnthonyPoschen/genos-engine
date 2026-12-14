@@ -1,0 +1,89 @@
+--- a/crates/render/shaders/cone_lamp.comp
++++ b/crates/render/shaders/cone_lamp.comp
+@@ -141,6 +141,7 @@
+             continue;
+         }
+
++        uint saved = 0xffffffffu;
+         bool crossed = lanes!=0u && cwork.w[h+21u]!=0u && vis_crosses(start,toward,cone_word3(h+22u),cone_word3(h+25u));
+         if (!crossed && old != CONE_NO_BRICK && id<=4u && ((lanes >> (8u*(id-1u))) & 255u)!=0u) {
+             uint targets = cone_prev_targets_of(0,old);
+@@ -149,13 +150,13 @@
+             for (uint n=0u; n<CONE_TARGETS; n++) {
+                 uint candidate = cwork.w[targets+n];
+                 if (candidate==id) {
+-                    cwork.w[cone_seen_of(i)+k] = cwork.w[prevseen+n];
++                    saved = cwork.w[prevseen+n];
+                     found = true;
+                     break;
+                 }
+                 if (candidate==0u) break;
+             }
+-            if (found) continue;
++
+         }
+         SceneHit hit;
+         float bias = mf_count() > 0u ? mf_skin() / max(dot(dir, way), CONE_MAP_LEAN_LEAST) + CONE_MAP_SLACK : 0.001;
+@@ -176,6 +177,16 @@
+             }
+         }
+         float seen = blocked ? (nearEdge ? 0.125 : 0.0) : (nearEdge ? 0.875 : 1.0);
++        atomicAdd(cwork.w[CONE_MAP_LISTED],1u);
++        if(saved!=0xffffffffu) {
++            atomicAdd(cwork.w[CONE_MAP_LISTED+1u],1u);
++
++            if(saved!=floatBitsToUint(seen)) {
++                atomicAdd(cwork.w[CONE_MAP_LISTED+2u],1u);
++                atomicAdd(cwork.w[h+831u],1u);
++            }
++            seen=uintBitsToFloat(saved);
++        }
+         cwork.w[cone_seen_of(i) + k] = floatBitsToUint(seen);
+     }
+     if (seeing) {
+--- a/crates/render/shaders/cone_lamp_on.glsl
++++ b/crates/render/shaders/cone_lamp_on.glsl
+@@ -87,11 +87,19 @@
+     bool refine = (blended > 0.005 && blended < 0.995) || mover;
+     if (!refine) return arrives * step(0.5, blended);
+     uint mask = lamp < 4u ? (vis_enable >> (8u*lamp)) & 255u : 0u;
+-    if (mask != 0u) {
+-        uint saved = (vis_hits >> (8u*lamp)) & mask;
+-        if (saved != 0u) return arrives * vis_decode(saved);
++    uint saved = 0u;
++    if (mask!=0u) saved = (vis_hits >> (8u*lamp)) & mask;
++    uint v = vis_trace(from,toward,far,dir,facing);
++    atomicAdd(cwork.w[CONE_MAP_ASKED],1u);
++    if(saved!=0u) {
++        atomicAdd(cwork.w[CONE_MAP_ASKED+1u],1u);
++        if (lamp==1u) atomicAdd(cwork.w[CONE_MAP_ASKED+3u],1u);
++        if(vis_decode(saved)!=vis_decode(v)){
++            atomicAdd(cwork.w[CONE_MAP_ASKED+2u],1u);
++            atomicAdd(cwork.w[cwork.w[CONE_MAP_HEAD]+830u],1u);
++        }
++        return arrives*vis_decode(saved);
+     }
+-    uint v = vis_trace(from,toward,far,dir,facing);
+     if (mask != 0u) {
+         vis_hits |= v << (8u*lamp);
+         vis_write = true;
+--- a/crates/render/shaders/cone_map_list.comp
++++ b/crates/render/shaders/cone_map_list.comp
+@@ -29,6 +29,8 @@
+     return old != value;
+ }
+ void vis_update(uint h) {
++    cwork.w[CONE_MAP_ASKED+4u]=cwork.w[h+830u];
++    cwork.w[CONE_MAP_LISTED+4u]=cwork.w[h+831u];
+     uint tick = cwork.w[CONE_MAP_HEAD+3u];
+     uint last = cwork.w[h+2u];
+     cwork.w[h+2u] = tick;
+@@ -50,6 +52,8 @@
+     }
+     dirty = shifted || dirty;
+
++    if (shifted) cwork.w[h+847u]++;
++    cwork.w[CONE_MAP_LISTED+3u]=cwork.w[h+847u];
+     // The scene field stamp alone does not include moving analytic shapes.
+
+     vec3 lower=vec3(1e30), upper=vec3(-1e30);
