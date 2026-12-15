@@ -2152,7 +2152,7 @@ float cone_map_covered_blend(uint lamp, int level, ivec2 base, uint cells, int s
     return wsum > 0.0 ? sum / wsum : 0.0;
 }
 
-float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float slack) {
+float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float slack, out float blocker) {
     vec3 toward = pos - from;
     float far = length(toward);
     int side = int(CONE_MAP_SIDE << uint(level));
@@ -2166,6 +2166,7 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
     uint cells = cone_map_cells(lamp, level);
     uint first = cells + CONE_MAP_WORDS * uint(base.y * side + base.x);
     uint word = cwork.w[first];
+    blocker = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
     uint kind = (word >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
     cone_map_wide = 0.0;
     if (kind == CONE_MAP_ONE || kind == CONE_MAP_PLANE) {
@@ -2187,6 +2188,7 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
                 float reach = max(soft, min(penumbra, CONE_MAP_WIDE_MOST));
                 if (away < reach && cone_map_current(lamp, level, base, t)) {
                     cone_map_wide = penumbra;
+                    blocker = min(blocker, unpackHalf2x16(beside & CONE_MAP_HALF_BITS).x);
                     // Continue the line at the pixel. Sampling at the cell border
                     // made teeth. Limit the change so a corner cannot cast a spur.
                     float there = cone_map_shows(beside, cwork.w[other + 1u], f - vec2(o), far, slack, back, reach);
@@ -2200,9 +2202,8 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
         cone_map_wide = cone_map_penumbra(word, far, side);
         soft = max(soft, min(cone_map_wide, CONE_MAP_WIDE_MOST));
     } else if (kind == CONE_MAP_COVERED) {
-        float held = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
         vec2 fars = unpackHalf2x16(cwork.w[first + 1u]);
-        if (far <= held + min(slack, CONE_HALF * (fars.x - held))) {
+        if (far <= blocker + min(slack, CONE_HALF * (fars.x - blocker))) {
             return back ? 0.0 : 1.0;
         }
         if (back || far > fars.y + slack) {
@@ -2212,6 +2213,30 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
     }
     return cone_map_shows(word, cwork.w[first + 1u], f, far, slack, back, soft);
 }
+
+const uint CONE_FOLD_SHADOW_FLAG = 1u << 19u;
+const float CONE_CONTACT_REACH = 1.0;
+const float CONE_CONTACT_FADE_START = 0.65;
+const float CONE_CONTACT_MAP_START = 0.25;
+
+bool cone_resolve_folds() {
+    return (pc.lamp.x & CONE_FOLD_SHADOW_FLAG) != 0u && mf_skin() > 0.0;
+}
+
+float cone_contact_reach(float dist) {
+    return min(dist - cone_size(CONE_FINEST), CONE_CONTACT_REACH);
+}
+
+float cone_contact_bias() {
+    float skin = mf_skin();
+    if (cone_resolve_folds()) {
+        // The pixel is already lifted off the surface. Leave half a skin
+        // of clearance beyond the rest of the shell.
+        return max(skin - CONE_SURFACE_LIFT, 0.0) * cone_map_lean + CONE_HALF * skin;
+    }
+    return skin * cone_map_lean + CONE_MAP_SLACK;
+}
+
 // The share of lamp `lamp` (at `from`) that reaches `pos`: the finest level
 // of its map, from `wanted` down, whose tile there is current, blended with
 // the next coarser one while it is new; `other` where no level is.
@@ -2252,7 +2277,19 @@ float cone_lamp_lit(uint lamp, vec3 from, vec3 pos, bool back, int wanted, float
         if (w <= 0.0) {
             continue;
         }
-        got += left * w * cone_map_taps(lamp, k, from, pos, back, bias);
+        float blocker;
+        float shown = cone_map_taps(lamp, k, from, pos, back, bias, blocker);
+        // The map can fit a silhouette across a single fold. Let the pixel's
+        // mesh ray resolve nearby blockers before the ray starts to fade.
+        float gap = far - blocker;
+        float reach = cone_contact_reach(far);
+        float fade = CONE_CONTACT_FADE_START * reach;
+        if (shown < 1.0 && !back && cone_map_lean > 0.0 && cone_resolve_folds()
+                && gap < fade && cone_contact_bias() < fade
+                && !cone_segment_blocked(pos, from)) {
+            shown = mix(1.0, shown, smoothstep(CONE_CONTACT_MAP_START * reach, fade, gap));
+        }
+        got += left * w * shown;
         left *= 1.0 - w;
     }
     return got + left * other;

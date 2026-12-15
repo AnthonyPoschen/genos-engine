@@ -72,6 +72,9 @@ pub const CONE_CORNER_BOUNCE: &str = "cone_corner_bounce";
 /// Reject glancing lamp samples when a solid covers the whole lamp.
 pub const CONE_GRAZING_LAMP: &str = "cone_grazing_lamp";
 
+/// Keep the lamp from casting a shadow across a continuous fold.
+pub const CONE_FOLD_SHADOW: &str = "cone_fold_shadow";
+
 /// Fade indirect light as faces leave the world layer.
 pub const CONE_WORLD_FADE: &str = "cone_world_fade";
 
@@ -200,6 +203,7 @@ mod tests {
         assert!(super::guard(super::CONE_WALL_VISIBILITY));
         assert!(super::guard(super::CONE_CORNER_BOUNCE));
         assert!(super::guard(super::CONE_GRAZING_LAMP));
+        assert!(super::guard(super::CONE_FOLD_SHADOW));
         assert!(super::guard(super::CONE_WORLD_FADE));
         assert!(super::guard(super::CONE_SPECULAR));
         assert!(super::guard(super::CONE_CLIP_STABLE));

@@ -138,6 +138,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [FOLDS](experiments/FOLDS-shadows.md) | 2026-12-16 | Let the contact ray resolve nearby folds | Large one-frame reversals fell from 187 to zero during a short Sponza lamp drag. | [Curtain test](experiments/FOLDS-shadows.md#regression-test) |
 | [ARCH](experiments/ARCH-shadows.md) | 2026-12-15 | Use the mesh normal and the contact ray's first sample | Fewer dark dots and bright gaps. Some light remains under the lower fold. | [Arch](experiments/ARCH-shadows.md#repeat-the-check) and [banner](experiments/ARCH-shadows.md#light-leaking-through-the-green-banner) |
 | [RANGE renderer](experiments/RANGE-renderer.md) | 2026-12-15 | Keep bounce in view when pulling back from Room | Four cell sizes. Preserve 2 m spacing at the editor poses. Fade at 88–120 m. | [Pitch and distance checks](experiments/RANGE-renderer.md) |
 | [WALL renderer](experiments/WALL-renderer.md) | 2026-12-15 | Integrate wall visibility into the renderer and editor | Use dedicated storage sized for each cascade and the current gather grid. Check lamp movement and resizing on presented frames. | [Regression test](../../../crates/render/tests/cone_stability.rs) |

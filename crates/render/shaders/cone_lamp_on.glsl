@@ -1,13 +1,9 @@
-// The lamp map can miss a narrow ledge as the fitted edge moves between
-// cells. Check the mesh field from the receiver for the first metre.
-// Fade the extra shadow before the end of the segment to avoid a hard cut.
-const float CONE_CONTACT_REACH = 1.0;
-const float CONE_CONTACT_FADE_START = 0.65;
 const uint CONE_GRAZING_LAMP_FLAG = 1u << 18u;
 
+// The contact ray resolves folds and narrow ledges over the first metre.
 float cone_contact_visibility(vec3 from, vec3 dir, float dist) {
-    float bias = mf_skin() * cone_map_lean + CONE_MAP_SLACK;
-    float reach = min(dist - cone_size(CONE_FINEST), CONE_CONTACT_REACH);
+    float bias = cone_contact_bias();
+    float reach = cone_contact_reach(dist);
     if (bias >= reach) {
         return 1.0;
     }
@@ -26,9 +22,11 @@ float cone_contact_visibility(vec3 from, vec3 dir, float dist) {
         return visible;
     }
     float later = smoothstep(fade_start, reach, hit.t);
-    // A hit within the first step can be the receiver's own skin.
+    // A whole first step spans three skins. Fading across that distance
+    // lets light through a second fold just beyond the receiver.
     if (contact.thin_step > 0.0) {
-        later = max(later, 1.0 - smoothstep(0.0, contact.thin_step, hit.t - bias));
+        float width = cone_resolve_folds() ? contact.thin_step / MF_SURFACE_STEP : contact.thin_step;
+        later = max(later, 1.0 - smoothstep(0.0, width, hit.t - bias));
     }
     return visible * later;
 }

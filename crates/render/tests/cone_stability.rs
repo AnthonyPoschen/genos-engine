@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_GRAZING_LAMP, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -572,4 +572,101 @@ fn a_grazing_lamp_does_not_flash_below_the_wall_top() {
     eprintln!("grazing lamp, peak below wall top {peak:.2}, lit {lit:.2}");
     assert!(lit > 60.0, "missing direct lighting");
     assert!(peak < 5.0, "flash below wall top {peak:.2} (guard {CONE_GRAZING_LAMP})");
+}
+
+fn folded_curtain() -> (World, Camera) {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    const AMPLITUDE: f32 = 0.045;
+    const WAVE_NUMBER: f32 = std::f32::consts::TAU / 0.4;
+    let mut cloth = Primitive { material: Some(0), ..Primitive::default() };
+    for column in 0_u16..=96 {
+        let x = f32::from(column) * 0.025 - 1.2;
+        let phase = x * WAVE_NUMBER;
+        let slope = AMPLITUDE * WAVE_NUMBER * phase.cos();
+        let length = slope.hypot(1.0);
+        for y in [0.25, 2.75] {
+            cloth.positions.push([x, y, AMPLITUDE * phase.sin()]);
+            cloth.normals.push([-slope / length, 0.0, 1.0 / length]);
+        }
+        if column > 0 {
+            let i = u32::from(column) * 2;
+            cloth.indices.extend([i - 2, i, i + 1, i - 2, i + 1, i - 1]);
+        }
+    }
+    let pose = genos_render::identity_pose();
+    let model = GltfScene {
+        meshes: vec![GltfMesh { primitives: vec![cloth], ..GltfMesh::default() }],
+        instances: vec![MeshInstance { mesh: 0, node_name: None, transform: pose, skin: None }],
+        materials: vec![PbrMaterial { metallic: 0.0, double_sided: true, ..PbrMaterial::default() }],
+        ..GltfScene::default()
+    };
+    let mut scene = Scene::from_lists(
+        Floor { position: Vec3::ZERO, half_x: 2.0, half_z: 2.0, color: [0.0; 3] },
+        Vec::new(),
+        Vec::new(),
+        vec![Light { position: Vec3::new(-5.0, 1.5, 2.1), color: [12.0; 3], direction: Vec3::ZERO }],
+    );
+    scene.sky = None;
+    scene.ceiling = None;
+    scene.lighting = LightingSettings::preset(LightingPreset::High);
+    scene.lighting.cone.view = genos_scene::ConeView::Direct;
+    scene.lighting.cone.sun = false;
+    scene.lighting.cone.bounce = false;
+    scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+    let mut world = World::from_scene(scene);
+    let bake = genos_bake::BakeSettings {
+        mode: genos_bake::BakeMode::OnLoad,
+        cache_dir: std::env::temp_dir().join("genos-curtain-fold-test"),
+        ..genos_bake::BakeSettings::default()
+    };
+    world.add_gltf_level(&model, &pose, &bake).expect("curtain");
+    world.keep_gltf_surface(&model, &pose);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(0.0, 1.5, 1.5), 0.0, 0.0);
+    (world, eye)
+}
+
+/// Move the lamp 5 mm per frame in one direction. The shadow can move
+/// across a fold, but a pixel inside it must not flash for a single frame.
+#[test]
+fn a_moving_lamp_does_not_flash_in_curtain_folds() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let (mut world, eye) = folded_curtain();
+    resident(window, renderer, &world, &eye);
+    let start = world.scene.light_mut(0).position.z;
+    let mut frames = Vec::new();
+    let mut fine_tiles = 0;
+    for step in 1_u16..=24 {
+        world.scene.light_mut(0).position.z = start + f32::from(step) * 0.005;
+        let image = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+        let [_, listed] = renderer.cone_map_tiles().expect("map tiles");
+        fine_tiles += listed[4];
+        frames.push(image);
+    }
+
+    let mut lit = 0;
+    let mut dark = 0;
+    let mut changed = 0;
+    let mut flashes = 0;
+    let last = frames.last().expect("last lamp position");
+    for y in 24..156 {
+        for x in 70..250 {
+            let i = y * 320 + x;
+            lit += usize::from(frames[0][i] > 50.0);
+            dark += usize::from(frames[0][i] < 10.0);
+            changed += usize::from((frames[0][i] - last[i]).abs() >= 8.0);
+            for triple in frames.windows(3) {
+                let a = triple[1][i] - triple[0][i];
+                let b = triple[2][i] - triple[1][i];
+                flashes += usize::from(a * b < 0.0 && a.abs().min(b.abs()) >= 24.0);
+            }
+        }
+    }
+    eprintln!("curtain: {fine_tiles} fine tiles, {lit} lit, {dark} dark, {changed} changed, {flashes} flashes");
+    assert!(fine_tiles > 0, "missing fine lamp map");
+    assert!(lit > 5_000 && dark > 5_000, "lost the lit or shadowed folds");
+    assert!(changed > 500, "lamp motion changed only {changed} pixels");
+    assert!(flashes < 10, "{flashes} curtain flashes (guard {CONE_FOLD_SHADOW})");
 }
