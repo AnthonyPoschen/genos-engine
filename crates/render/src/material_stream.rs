@@ -4,10 +4,12 @@
 //! that mip into a device-local image; the CPU chain is not what the shader
 //! loads. A missing page is that coarser mip, never an empty texel.
 
+use std::collections::HashMap;
+
 use genos_load::{Derivatives, TextureView};
 use genos_scene::Camera;
 
-use crate::world::{in_view, transform_pose, Bounds, DrawKind, Object, Surface, World};
+use crate::world::{in_view, transform_pose, Bounds, DrawKind, World};
 
 /// One mip, finest first.
 #[derive(Clone, Debug)]
@@ -153,27 +155,27 @@ pub fn frame_views(
         views: Vec::new(),
         parts: Vec::new(),
     };
-    let frame = Frame {
+    let mut frame = Frame {
         world,
-        camera,
-        width,
-        height,
+        eye: [camera.position.x, camera.position.y, camera.position.z],
+        viewport: [u32_to_f32(width.max(1)), u32_to_f32(height.max(1))],
         view_proj,
+        hits: HashMap::new(),
     };
     if let Some(index) = texture_index(color, normal, true) {
-        let view = atlas_view(&frame, index, true, &mut out.parts);
+        let view = atlas_view(&mut frame, index, true, &mut out.parts);
         out.views.push(view);
     }
     if let Some(index) = texture_index(color, normal, false) {
-        let view = atlas_view(&frame, index, false, &mut out.parts);
+        let view = atlas_view(&mut frame, index, false, &mut out.parts);
         out.views.push(view);
     }
-    let mut index = out.views.len();
     for streamed in &world.stream_textures {
         if !atlas_live(&streamed.atlas) {
             continue;
         }
-        let view = streamed_view(world, camera, width, height, view_proj, index, streamed);
+        let index = out.views.len();
+        let view = frame.hit(streamed.object).view(index);
         out.parts.push(PartDemand {
             texture: index,
             object: streamed.object,
@@ -181,65 +183,75 @@ pub fn frame_views(
             derivatives: view.derivatives,
         });
         out.views.push(view);
-        index += 1;
     }
     out
 }
 
 struct Frame<'a> {
     world: &'a World,
-    camera: &'a Camera,
-    width: u32,
-    height: u32,
+    eye: [f32; 3],
+    viewport: [f32; 2],
     view_proj: &'a [f32; 16],
+    hits: HashMap<usize, Hit>,
 }
 
-fn streamed_view(
-    world: &World,
-    camera: &Camera,
-    width: u32,
-    height: u32,
-    view_proj: &[f32; 16],
-    index: usize,
-    streamed: &crate::world::StreamedTexture,
-) -> TextureView {
-    let far = TextureView {
-        index,
+#[derive(Clone, Copy)]
+struct Hit {
+    distance: f32,
+    visible: bool,
+    derivatives: Option<Derivatives>,
+}
+
+impl Hit {
+    const FAR: Self = Self {
         distance: 1.0e6,
         visible: false,
         derivatives: None,
     };
-    let Some(object) = world.objects.get(streamed.object) else {
-        return far;
-    };
-    let (DrawKind::Mesh {
-        vertices,
-        texcoords,
-        pose,
-        ..
+
+    fn view(self, index: usize) -> TextureView {
+        TextureView {
+            index,
+            distance: self.distance,
+            visible: self.visible,
+            derivatives: self.derivatives,
+        }
     }
-    | DrawKind::SkinnedMesh {
-        vertices,
-        texcoords,
-        pose,
-        ..
-    }) = &object.kind
-    else {
-        return far;
-    };
-    let eye = [camera.position.x, camera.position.y, camera.position.z];
-    let distance = bounds_distance(object.bounds, eye);
-    let visible = !object.hidden && in_view(view_proj, object.bounds);
-    let derivatives = if visible {
-        triangle_derivatives(vertices, texcoords, pose, width, height, view_proj)
-    } else {
-        None
-    };
-    TextureView {
-        index,
-        distance,
-        visible,
-        derivatives,
+}
+
+impl Frame<'_> {
+    fn hit(&mut self, index: usize) -> Hit {
+        let Some(object) = self.world.objects.get(index) else {
+            return Hit::FAR;
+        };
+        let (DrawKind::Mesh {
+            vertices,
+            texcoords,
+            pose,
+            ..
+        }
+        | DrawKind::SkinnedMesh {
+            vertices,
+            texcoords,
+            pose,
+            ..
+        }) = &object.kind
+        else {
+            return Hit::FAR;
+        };
+        *self.hits.entry(index).or_insert_with(|| {
+            let visible = !object.hidden && in_view(self.view_proj, object.bounds);
+            let derivatives = if visible {
+                triangle_derivatives(vertices, texcoords, pose, self.viewport, self.view_proj)
+            } else {
+                None
+            };
+            Hit {
+                distance: bounds_distance(object.bounds, self.eye),
+                visible,
+                derivatives,
+            }
+        })
     }
 }
 
@@ -255,38 +267,34 @@ fn atlas_live(atlas: &crate::world::MaterialAtlas) -> bool {
 }
 
 fn atlas_view(
-    frame: &Frame<'_>,
+    frame: &mut Frame<'_>,
     index: usize,
     color: bool,
     parts: &mut Vec<PartDemand>,
 ) -> TextureView {
     let world = frame.world;
-    let camera = frame.camera;
     let atlas = if color {
         &world.color_atlas
     } else {
         &world.normal_atlas
     };
-    let ctx = ViewCtx {
-        surfaces: &world.surfaces,
-        eye: [camera.position.x, camera.position.y, camera.position.z],
-        width: frame.width,
-        height: frame.height,
-        view_proj: frame.view_proj,
-        color,
-        atlas_w: atlas.width,
-        atlas_h: atlas.height,
-    };
-    let mut view = TextureView {
-        index,
-        distance: 1.0e6,
-        visible: false,
-        derivatives: None,
-    };
+    let mut view = Hit::FAR.view(index);
     for (object, item) in world.objects.iter().enumerate() {
-        let Some(hit) = object_hit(item, &ctx) else {
+        let (DrawKind::Mesh { surface, .. } | DrawKind::SkinnedMesh { surface, .. }) = &item.kind
+        else {
             continue;
         };
+        let Some(surface) = surface.and_then(|slot| world.surfaces.get(slot)) else {
+            continue;
+        };
+        let rect = if color { surface.color } else { surface.normal };
+        if rect[2] == 0 || rect[3] == 0 {
+            continue;
+        }
+        let mut hit = frame.hit(object);
+        hit.derivatives = hit
+            .derivatives
+            .map(|deriv| scale_to_atlas(deriv, rect[2], rect[3], atlas.width, atlas.height));
         parts.push(PartDemand {
             texture: index,
             object,
@@ -328,75 +336,11 @@ fn merge_hit(view: &mut TextureView, hit: &Hit) {
     }
 }
 
-struct Hit {
-    distance: f32,
-    visible: bool,
-    derivatives: Option<Derivatives>,
-}
-
-struct ViewCtx<'a> {
-    surfaces: &'a [Surface],
-    eye: [f32; 3],
-    width: u32,
-    height: u32,
-    view_proj: &'a [f32; 16],
-    color: bool,
-    atlas_w: u32,
-    atlas_h: u32,
-}
-
-fn object_hit(object: &Object, ctx: &ViewCtx<'_>) -> Option<Hit> {
-    let (DrawKind::Mesh {
-        vertices,
-        texcoords,
-        pose,
-        surface,
-        ..
-    }
-    | DrawKind::SkinnedMesh {
-        vertices,
-        texcoords,
-        pose,
-        surface,
-        ..
-    }) = &object.kind
-    else {
-        return None;
-    };
-    let rect = surface
-        .and_then(|slot| ctx.surfaces.get(slot))
-        .map(|item| if ctx.color { item.color } else { item.normal })?;
-    if rect[2] == 0 || rect[3] == 0 {
-        return None;
-    }
-    let distance = bounds_distance(object.bounds, ctx.eye);
-    let visible = !object.hidden && in_view(ctx.view_proj, object.bounds);
-    let derivatives = if visible {
-        triangle_derivatives(
-            vertices,
-            texcoords,
-            pose,
-            ctx.width,
-            ctx.height,
-            ctx.view_proj,
-        )
-        .map(|deriv| scale_to_atlas(deriv, rect[2], rect[3], ctx.atlas_w, ctx.atlas_h))
-    } else {
-        None
-    };
-    Some(Hit {
-        distance,
-        visible,
-        derivatives,
-    })
-}
-
 fn triangle_derivatives(
     vertices: &[[f32; 3]],
     texcoords: &[[f32; 2]],
     pose: &[f32; 16],
-    width: u32,
-    height: u32,
+    viewport: [f32; 2],
     view_proj: &[f32; 16],
 ) -> Option<Derivatives> {
     if texcoords.len() != vertices.len() || vertices.len() < 3 {
@@ -411,23 +355,16 @@ fn triangle_derivatives(
     let mut best: Option<(f32, Derivatives)> = None;
     let mut index = 0;
     while index + 2 < vertices.len() {
-        let p0 = project(
-            view_proj,
-            transform_pose(pose, vertices[index]),
-            width,
-            height,
-        );
+        let p0 = project(view_proj, transform_pose(pose, vertices[index]), viewport);
         let p1 = project(
             view_proj,
             transform_pose(pose, vertices[index + 1]),
-            width,
-            height,
+            viewport,
         );
         let p2 = project(
             view_proj,
             transform_pose(pose, vertices[index + 2]),
-            width,
-            height,
+            viewport,
         );
         if let (Some(s0), Some(s1), Some(s2)) = (p0, p1, p2) {
             if let Some(deriv) = screen_derivatives(
@@ -505,7 +442,7 @@ fn scale_to_atlas(
     }
 }
 
-fn project(view_proj: &[f32; 16], world: [f32; 3], width: u32, height: u32) -> Option<[f32; 2]> {
+fn project(view_proj: &[f32; 16], world: [f32; 3], viewport: [f32; 2]) -> Option<[f32; 2]> {
     let x = world[0];
     let y = world[1];
     let z = world[2];
@@ -518,8 +455,8 @@ fn project(view_proj: &[f32; 16], world: [f32; 3], width: u32, height: u32) -> O
     let ndc_x = clip_x / clip_w;
     let ndc_y = clip_y / clip_w;
     Some([
-        (ndc_x * 0.5 + 0.5) * u32_to_f32(width.max(1)),
-        (ndc_y * 0.5 + 0.5) * u32_to_f32(height.max(1)),
+        (ndc_x * 0.5 + 0.5) * viewport[0],
+        (ndc_y * 0.5 + 0.5) * viewport[1],
     ])
 }
 
@@ -643,10 +580,85 @@ mod tests {
         let texcoords = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.01, 0.0], [0.0, 0.01]];
         let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
         let none = Derivatives { dudx: 0.0, dvdx: 0.0, dudy: 0.0, dvdy: 0.0 };
-        let deriv = triangle_derivatives(&vertices, &texcoords, &identity, 100, 100, &identity).unwrap_or(none);
-        let coarse = triangle_derivatives(&vertices[..3], &texcoords[..3], &identity, 100, 100, &identity).unwrap_or(none);
+        let deriv = triangle_derivatives(&vertices, &texcoords, &identity, [100.0; 2], &identity)
+            .unwrap_or(none);
+        let coarse = triangle_derivatives(
+            &vertices[..3],
+            &texcoords[..3],
+            &identity,
+            [100.0; 2],
+            &identity,
+        )
+        .unwrap_or(none);
         assert!(footprint(deriv) > 0.0, "both triangles project");
         assert!(footprint(deriv) * 50.0 < footprint(coarse), "the fine triangle sets the demand: {} against {}", footprint(deriv), footprint(coarse));
+    }
+
+    #[test]
+    fn each_texture_scales_the_draws_uv_steps_independently() {
+        use crate::world::{identity_pose, MaterialAtlas, Object, StreamedTexture, Surface};
+        use genos_scene::{Floor, Scene, Vec3};
+
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 1.0,
+            half_z: 1.0,
+            color: [0.0; 3],
+        }));
+        let atlas = MaterialAtlas::from_rgba(8, 8, vec![255; 8 * 8 * 4]);
+        world.color_atlas = atlas.clone();
+        world.normal_atlas = atlas.clone();
+        world.surfaces.push(Surface {
+            color: [0, 0, 4, 2],
+            normal: [0, 0, 2, 8],
+            ..Surface::default()
+        });
+        let object = world.objects.len();
+        world.objects.push(Object {
+            hidden: false,
+            affects_light: false,
+            bounds: Bounds {
+                center: [0.5; 3],
+                half: [0.5; 3],
+            },
+            kind: DrawKind::Mesh {
+                vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                texcoords: vec![[0.0; 2], [1.0, 0.0], [0.0, 1.0]],
+                normals: Vec::new(),
+                color: [1.0; 3],
+                colors: Vec::new(),
+                pose: identity_pose(),
+                emission: [0.0; 3],
+                surface: Some(0),
+            },
+        });
+        world
+            .stream_textures
+            .push(StreamedTexture { atlas, object });
+        let camera = Camera::new(0.0, 0.0, 0.0);
+        let demand = frame_views(&world, &camera, 8, 4, &identity_pose());
+        let steps = |dudx, dvdy| {
+            Some(Derivatives {
+                dudx,
+                dvdy,
+                dudy: 0.0,
+                dvdx: 0.0,
+            })
+        };
+        let expected = [steps(0.125, 0.125), steps(0.0625, 0.5), steps(0.25, 0.5)];
+        assert_eq!(demand.views.len(), expected.len());
+        assert_eq!(demand.parts.len(), expected.len());
+        for (index, uv) in expected.into_iter().enumerate() {
+            assert_eq!(demand.views[index].derivatives, uv);
+            assert_eq!(demand.parts[index].derivatives, uv);
+        }
+        world.objects[object].hidden = true;
+        let hidden = frame_views(&world, &camera, 8, 4, &identity_pose());
+        assert_eq!(hidden.parts.len(), 3);
+        assert!(hidden
+            .parts
+            .iter()
+            .all(|part| !part.visible && part.derivatives.is_none()));
     }
 
     #[test]
