@@ -114,7 +114,21 @@ impl LiveScene {
     }
 
     /// Put `scene` in the open world, keeping the catalog entry.
-    pub fn replace_scene(&mut self, scene: Scene) {
+    pub fn replace_scene(&mut self, mut scene: Scene) {
+        // Imported meshes, textures and baked fields belong to the render world.
+        // Copying the editor's scene back on startup or during a preview must
+        // preserve them. Fixed draws address walls and solids by index.
+        if let Show::Still(world) = &mut self.app.show {
+            if world.gltf_surface.is_some()
+                && world.scene.wall_len() == scene.wall_len()
+                && world.scene.solid_len() == scene.solid_len()
+                && world.scene.ceiling.is_some() == scene.ceiling.is_some()
+            {
+                scene.sync_floor();
+                world.scene = scene;
+                return;
+            }
+        }
         self.app.show = Show::Still(World::from_scene(scene));
         // The placed meshes' rows came with the scene; their drawings did not.
         #[cfg(feature = "mesh")]
@@ -286,4 +300,28 @@ impl LiveScene {
     pub fn fog_enabled(&self) -> bool {
         self.app.scene_ref().fog.enabled
     }
+}
+
+#[test]
+fn an_editor_light_edit_keeps_the_imported_draws() -> Result<(), String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../load/fixtures/tri.gltf");
+    let model = genos_load::load_gltf_file(path).map_err(|e| e.to_string())?;
+    let out = std::env::temp_dir().join(format!("genos-scene-edit-{}", std::process::id()));
+    std::fs::create_dir(&out).map_err(|e| e.to_string())?;
+    let mut live = LiveScene::open(&out, "room")?;
+    let mut world = World::from_scene(live.scene().clone());
+    let pose = genos_render::identity_pose();
+    let imported = world.add_gltf(&model, &pose, false);
+    assert_eq!(imported.len(), 1);
+    world.keep_gltf_surface(&model, &pose);
+    let count = world.objects.len();
+    live.app.show = Show::Still(world);
+    let mut scene = live.scene().clone();
+    let color = [0.23, 0.41, 0.8];
+    scene.light_at_mut(0).ok_or("missing room light")?.color = color;
+    live.replace_scene(scene);
+    assert_eq!(live.world().objects.len(), count);
+    assert!(live.world().gltf_surface.is_some());
+    assert_eq!(live.scene().light_at(0).map(|l| l.color), Some(color));
+    std::fs::remove_dir_all(out).map_err(|e| e.to_string())
 }
