@@ -9,7 +9,7 @@ const uint CONE_GRAZING_LAMP_FLAG = 1u << 18u;
 // normal `n`: the pixel's own distance and angle to the lamp, by the share
 // its map shows reaching the pixel; `blended` (the probes' shares) for a
 // lamp with no map.
-vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, bool two_sided, float blended) {
+vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, float blended) {
     Lamp light = scene_lamp(lamp);
     vec3 target;
     vec3 arrives = lamp_light(light, from, n, two_sided, target);
@@ -22,8 +22,11 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, bool two_sided, float blended) {
     vec3 toward = light.pos.xyz - from;
     float dist = length(toward);
     vec3 dir = toward / max(dist, CONE_TINY);
-    float facing = dot(n, dir);
-    bool back = facing < 0.0;
+    // Use the same surface for the lift and the distance through the
+    // mesh field's shell. A groove in the normal map changes the light
+    // response, including which side of a two-sided material is lit.
+    float facing = dot(surface_n, dir);
+    bool back = dot(n, dir) < 0.0;
     cone_map_lean = 1.0 / max(facing, CONE_MAP_LEAN_LEAST);
     float seen = cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(dist, from), blended);
     // Keep the map's soft shadows and its rule for the back of a curtain.

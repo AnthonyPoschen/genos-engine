@@ -138,6 +138,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [ARCH](experiments/ARCH-shadows.md) | 2026-12-15 | Start point lamp shadow rays from the mesh normal | Fewer dark dots at all four arch poses. Triangular marks remain. | [Arch probe](experiments/ARCH-shadows.md#repeat-the-check) |
 | [RANGE renderer](experiments/RANGE-renderer.md) | 2026-12-15 | Keep bounce in view when pulling back from Room | Four cell sizes. Preserve 2 m spacing at the editor poses. Fade at 88–120 m. | [Pitch and distance checks](experiments/RANGE-renderer.md) |
 | [WALL renderer](experiments/WALL-renderer.md) | 2026-12-15 | Integrate wall visibility into the renderer and editor | Use dedicated storage sized for each cascade and the current gather grid. Check lamp movement and resizing on presented frames. | [Regression test](../../../crates/render/tests/cone_stability.rs) |
 | [WALL parent](experiments/WALL-parent.md) | 2026-12-15 | Check visibility between probes and remove fallback across solids | No visible leak in the extended Room test across 31 camera positions and 96 frames of lamp motion. Analytic walls only. | [Shader patch](experiments/WALL-solid.patch) |

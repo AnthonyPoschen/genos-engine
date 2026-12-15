@@ -4,19 +4,47 @@ vec2 lighting_oct_wrap(vec2 v) {
     return (1.0 - abs(v.yx)) * vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
 }
 
-uint lighting_pack_normal(vec3 n) {
+vec2 lighting_oct_encode(vec3 n) {
     n /= abs(n.x) + abs(n.y) + abs(n.z);
-    vec2 e = n.z >= 0.0 ? n.xy : lighting_oct_wrap(n.xy);
-    return packSnorm2x16(e);
+    return n.z >= 0.0 ? n.xy : lighting_oct_wrap(n.xy);
 }
 
-vec3 lighting_unpack_normal(uint w) {
-    vec2 e = unpackSnorm2x16(w);
+vec3 lighting_oct_decode(vec2 e) {
     vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
     if (n.z < 0.0) {
         n.xy = lighting_oct_wrap(n.xy);
     }
     return normalize(n);
+}
+
+uint lighting_pack_normal(vec3 n) {
+    return packSnorm2x16(lighting_oct_encode(n));
+}
+
+vec3 lighting_unpack_normal(uint w) {
+    return lighting_oct_decode(unpackSnorm2x16(w));
+}
+
+// A normal map tilts the lighting normal, but the lamp shadow ray still
+// starts on the mesh. Keep its original normal in word 4's free bits.
+// Oct coordinates use 1..127 with exact zero at 64. An empty pair means
+// the shading normal already describes the surface.
+const float SURFACE_OCT_RANGE = 63.0;
+const float SURFACE_OCT_ZERO = 64.0;
+
+uint lighting_pack_surface_normal(vec3 n) {
+    uvec2 oct = uvec2(round(lighting_oct_encode(n) * SURFACE_OCT_RANGE) + SURFACE_OCT_ZERO);
+    uint pair = oct.x | (oct.y << 7u);
+    return ((pair & 255u) << 16u) | ((pair >> 8u) << 26u);
+}
+
+vec3 lighting_surface_normal(uint material, vec3 n) {
+    uint pair = ((material >> 16u) & 255u) | ((material >> 26u) << 8u);
+    if (pair == 0u) {
+        return n;
+    }
+    vec2 oct = vec2(pair & 127u, pair >> 7u);
+    return lighting_oct_decode((oct - SURFACE_OCT_ZERO) / SURFACE_OCT_RANGE);
 }
 
 // Shared-exponent RGB (9 bits each, 5-bit exponent): non-negative light in a uint.
