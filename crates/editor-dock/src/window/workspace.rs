@@ -5,6 +5,7 @@ use genos_ui::dock::{self, Leaf, PlacedLeaf};
 mod agents;
 mod audio;
 mod components;
+mod composer;
 mod controls;
 mod draw;
 mod paint;

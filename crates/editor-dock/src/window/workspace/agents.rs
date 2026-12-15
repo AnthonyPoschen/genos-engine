@@ -212,6 +212,14 @@ impl Editor {
         ])
     }
 
+    pub(super) fn roster_height(&self) -> f32 {
+        if self.workspace.agents.active().next().is_some() {
+            48.
+        } else {
+            26.
+        }
+    }
+
     pub(super) fn draw_agents(&self, ui: &mut Frame, row: Rect) {
         let mut waiting = 0;
         let names: Vec<_> = self
@@ -229,10 +237,7 @@ impl Editor {
             .collect();
         let color = if waiting > 0 { MINT } else { MUTED };
         let (status, names) = if names.is_empty() {
-            (
-                "No agents connected".to_owned(),
-                "Requests wait until an agent checks in.".to_owned(),
-            )
+            ("No agents connected".to_owned(), String::new())
         } else {
             (
                 format!("{} connected   /   {waiting} listening", names.len()),

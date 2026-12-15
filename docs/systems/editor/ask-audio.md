@@ -6,14 +6,15 @@ request keeps its own [scene and selection](agent-inspection.md#requests).
 ## Record a request
 
 1. Open **Ask**.
-2. Click **Record audio** (**Record** in a narrow panel).
+2. Click the microphone in the message field.
 3. Speak into the default microphone. The timer shows the captured duration.
-4. Click **Stop**. The editor stops automatically after 1 minute.
+4. Click the square to stop. The editor stops automatically after 1 minute.
 5. Add text if needed.
-6. Click **Queue** or press Enter.
+6. Click the up arrow or press Enter. The arrow lights up when there is text or a recorded clip to send.
 
-**Cancel** during capture and **Remove** after capture discard the recording
-and keep your text. Closing Ask discards the draft. Losing window focus or
+The **×** inside the field discards the recording and keeps your text.
+The **×** beside a queued request cancels that request.
+Closing Ask discards the draft. Losing window focus or
 minimizing the window cancels active capture. A stopped clip survives focus
 loss while Ask stays open.
 

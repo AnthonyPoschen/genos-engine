@@ -290,6 +290,10 @@ impl<'a> Frame<'a> {
     }
 
     pub fn close(&mut self, r: Rect) {
+        self.dismiss(r, Act::Close);
+    }
+
+    pub fn dismiss(&mut self, r: Rect, action: Act) {
         if self.hot(r) {
             self.round(r, 7.0, HOT);
         }
@@ -303,7 +307,7 @@ impl<'a> Frame<'a> {
                 );
             }
         }
-        self.hits.push((r, Act::Close));
+        self.hits.push((r, action));
     }
 
     pub fn search_icon(&mut self, x: f32, y: f32, color: Color, bg: Color) {

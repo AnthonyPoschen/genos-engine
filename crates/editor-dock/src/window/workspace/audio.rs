@@ -65,7 +65,7 @@ impl Editor {
         let source = self
             .workspace
             .microphone
-            .ok_or("click Record audio in the editor window")?;
+            .ok_or("click the microphone in Ask")?;
         if self.workspace.surface != Surface::Ask || self.workspace.recording.has_audio() {
             return Err("open Ask without an attachment to record audio".into());
         }

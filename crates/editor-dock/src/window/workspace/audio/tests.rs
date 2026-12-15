@@ -99,6 +99,28 @@ fn first_request(context: &Value) -> Result<&Value, String> {
 }
 
 #[test]
+fn the_send_arrow_requires_a_draft_and_submits_wrapped_text() -> Result<(), String> {
+    let mut editor = Editor::workspace();
+    editor.set_viewport([360., 480.]);
+    editor.run("ask")?;
+    let arrow = |a: &Act| matches!(a, Act::Send);
+    assert!(position(&editor, arrow).is_err());
+    let text = "Please move this lamp closer to the window.";
+    for ch in text.chars() {
+        key(&mut editor, EditorKey::Char(ch))?;
+    }
+    let mic = position(&editor, |a| matches!(a, Act::Record))?;
+    let send = position(&editor, arrow)?;
+    assert!(send.x > mic.x && (send.y - mic.y).abs() < 1.);
+    click(&mut editor, arrow, live_source)?;
+    let context = read(&mut editor, "{}")?;
+    let request = first_request(&context)?;
+    assert_eq!(request.get("text").and_then(Value::as_str), Some(text));
+    assert!(request.get("audio").is_none_or(Value::is_null));
+    Ok(())
+}
+
+#[test]
 fn only_window_clicks_can_record_and_queue_audio() -> Result<(), String> {
     let mut editor = Editor::workspace();
     editor.run("ask")?;
