@@ -4,7 +4,7 @@
 #![expect(clippy::must_use_candidate, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
 #![cfg_attr(test, expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails"))]
 
-//! Omarchy theme colors for the default UI palette.
+//! Desktop UI directories and Omarchy theme colors for the default palette.
 //!
 //! The signal is the `current` directory, not `/etc/os-release`.
 //! Omarchy deletes `current/theme` and then moves the next theme into that path.
@@ -29,6 +29,23 @@ pub struct Palette {
     pub mode: Mode,
 }
 
+#[allow(clippy::disallowed_methods, reason = "XDG fallback for desktop UI files. docs/LINT_RULES.md")]
+fn user_home() -> Option<std::ffi::OsString> {
+    std::env::var_os("HOME")
+}
+
+/// The user's UI configuration directory, independent of the active theme.
+#[allow(clippy::disallowed_methods, reason = "XDG configuration discovery. docs/LINT_RULES.md")]
+pub fn user_config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            let home = PathBuf::from(user_home()?);
+            home.is_absolute().then(|| home.join(".config"))
+        })
+}
+
 /// `$XDG_STATE_HOME/omarchy/current`, or `~/.local/state/omarchy/current`.
 #[allow(
     clippy::disallowed_methods,
@@ -36,7 +53,7 @@ pub struct Palette {
 )]
 pub fn omarchy_current_dir() -> PathBuf {
     let xdg = std::env::var_os("XDG_STATE_HOME");
-    let home = std::env::var_os("HOME");
+    let home = user_home();
     omarchy_current_from(xdg.as_deref(), home.as_deref())
 }
 

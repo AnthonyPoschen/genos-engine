@@ -68,13 +68,6 @@ struct Options {
     presses: Vec<[f32; 2]>,
 }
 
-#[allow(clippy::disallowed_methods, reason = "OS discovery of the XDG user config directory. docs/LINT_RULES.md")]
-fn system_ui_path() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p|p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute()).map(|p|p.join(".config")))
-        .map(|p|p.join("genos/editor.json"))
-}
-
 fn options() -> Result<Option<Options>, String> {
     let mut opts = Options {
         size: (1280, 720),
@@ -85,7 +78,7 @@ fn options() -> Result<Option<Options>, String> {
         out: PathBuf::from("genos-debug").join("editor"),
         scene: DEFAULT_SCENE.to_string(),
         drive: Vec::new(),
-        ui_system: system_ui_path(),
+        ui_system: genos_ui::user_config_dir().map(|dir| dir.join("genos/editor.json")),
         ui_project: PathBuf::from(".genos/editor.json"),
         scope: Vec::new(),
         presses: Vec::new(),

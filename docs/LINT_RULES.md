@@ -354,7 +354,7 @@ The 82 `kind = "todo"` rows are the list. The cluster called out in `docs/lighti
 
 | Rule | Added | Why | Bad example | Backlog |
 |---|---|---|---|---|
-| `genos-no-home-path` | 2026-10-14 | Debug output stays in the working directory. Do not hard-code `/home`, `$HOME`, or `~/`, and do not read `HOME` to choose an output path. | `lint/fail/home_path.rs` | 7 sites. `crates/ui/src/omarchy.rs` reads `HOME` as the XDG fallback for the theme path and does not write there. `crates/scene/src/debug_settings.rs` uses a home-shaped string to prove `--out` wins. |
+| `genos-no-home-path` | 2026-10-14 | Debug output stays in the working directory. Do not hard-code `/home`, `$HOME`, or `~/`, and do not read `HOME` to choose an output path. | `lint/fail/home_path.rs` | `crates/ui/src/omarchy.rs` reads `HOME` for XDG theme and UI configuration paths. Use `genos_ui::user_config_dir()` to locate user settings. `crates/scene/src/debug_settings.rs` uses a home-shaped string to prove `--out` wins. |
 | `genos-debug-output-dir` | 2026-10-14 | Screenshots, dumps, and logs default to `./genos-debug/<kind>/`. `--out` overrides that. | `lint/fail/debug_output.rs` (`"lighting-dump"`) | 3 sites: `crates/render/src/lighting_gpu.rs` (`lighting-dump`), `crates/debug/src/tools.rs` (`target/reference-cache`), `crates/debug/src/reference.rs` (`target/reference-known`). |
 | `genos-gpu-len-cast` | 2026-10-14 | `len() as u32` and `len() as u64` truncate a buffer length. Use `TryFrom`. This is the buffer case of `as_conversions`. | `lint/fail/gpu_len_cast.rs` | 82 sites in the 27 files on the rule's `paths.exclude`. New files are checked. |
 | `genos-no-gi-v1-term` | 2026-10-14 | GI v1 names stay in the glossary Historical section. Do not put radiance cascade, radiance field, lightmap, light probe, product "GI v2", `archive-v1.md`, ADR 0008, or `gi_v2_floor` back into Rust or shader code. | `lint/fail/gi_v1_term.rs` | 0. Extended 2026-10-14 for leftover product labels and deleted paths. |
@@ -371,7 +371,7 @@ The excludes are the backlog. Delete a path from `paths.exclude` when that file 
 - Point `lighting-dump`, `target/reference-cache`, and `target/reference-known` at `./genos-debug/<kind>/` (or `--out`) and drop those three excludes.
 - Replace `len() as u32` / `len() as u64` in the 27 excluded files, then drop the excludes. Start outside `crates/render/src/gpu.rs` so the lighting files stay stable.
 - Move the `hyprctl` pointer-lock harness out of `crates/window/src/lib.rs`, then drop that exclude.
-- `omarchy.rs` may keep reading `HOME` for the theme path. `debug_settings.rs` may keep the home-shaped fixture. Those two excludes stay until the reads move behind a named helper the rule can ignore.
+- `omarchy.rs` owns the XDG fallback for desktop UI files. `debug_settings.rs` keeps the home-shaped fixture.
 
 ## What this does not lint
 
