@@ -8,6 +8,8 @@ cd "$root"
 
 # binary:test:guard
 tests=(
+  "gate_presented:approaching_a_surface_keeps_its_normal_map:normal_distance"
+  "gate_presented:mirroring_u_preserves_the_normal_along_v:normal_orientation"
   "gate_presented:the_direct_light_is_in_the_presented_frame:${DIRECT_GUARD:-direct_in_compose}"
   "gate_presented:the_bounce_adds_light_to_the_presented_frame:${BOUNCE_GUARD:-bounce_in_compose}"
   "gate_presented:the_runtime_finish_changes_the_presented_surface:${FINISH_GUARD:-runtime_finish}"

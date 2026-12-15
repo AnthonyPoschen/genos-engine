@@ -33,6 +33,20 @@ fn lighting_tile(height: u32) -> u32 {
 
 /// Rays per screen probe (Low in the design; a square for the stratified pattern).
 pub(crate) const LIGHTING_RAYS: u32 = 64;
+
+fn gbuffer_fragment() -> &'static [u8] {
+    #[cfg(feature = "knockout")]
+    {
+        if !crate::gate::guard(crate::gate::NORMAL_DISTANCE) {
+            return include_bytes!(concat!(env!("OUT_DIR"), "/NORMAL_DISTANCE.frag.spv"));
+        }
+        if !crate::gate::guard(crate::gate::NORMAL_ORIENTATION) {
+            return include_bytes!(concat!(env!("OUT_DIR"), "/NORMAL_ORIENTATION.frag.spv"));
+        }
+    }
+    GBUFFER_FRAG_SPV
+}
+
 /// Light cache sizes; lighting_cache_slots.glsl has the same numbers.
 const LIGHTING_CACHE_SLOTS: u64 = 1048576;
 const LIGHTING_CACHE_BATCH: u32 = 98304;
@@ -1221,7 +1235,7 @@ impl Gpu {
         }
         batch.compile(&mut self.pipeline_times)?;
         let start = Instant::now();
-        self.frag_override = Some(GBUFFER_FRAG_SPV);
+        self.frag_override = Some(gbuffer_fragment());
         self.vert_override = Some(GBUFFER_VERT_SPV);
         self.depth_equal_only = true;
         let made = self.make_pipeline(true, false, false);
@@ -2051,7 +2065,7 @@ impl Gpu {
         if !self.lighting.ready {
             return Ok(());
         }
-        self.frag_override = Some(GBUFFER_FRAG_SPV);
+        self.frag_override = Some(gbuffer_fragment());
         self.vert_override = Some(GBUFFER_VERT_SPV);
         self.depth_equal_only = true;
         let made = block(|| self.make_pipeline(true, false, false));

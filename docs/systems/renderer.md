@@ -136,6 +136,36 @@ Use `world.batch_surfaces(|batch| { ... })` when loading multiple materials. The
 
 Previously each new material copied and hashed all prior rows. On a release CPU probe adding 16 pairs of 1024×512 colour and 512×512 normal images, the 256 MiB of final atlas data took 740 ms to assemble. The batch took 78 ms and produced identical content keys. This measures CPU assembly only. Run `cargo test -p genos-render --lib surface_batch` for the regression checks on allocation reuse, pixel layout, final keys and rejected images.
 
+## Texture detail per frame
+
+`material_stream::frame_views` converts the viewport dimensions once per frame. It samples up to 4,096 triangles per visible textured draw and shares the projected UV steps across textures. Each atlas scales those steps to its own rectangle. A standalone texture uses the original steps. The next frame measures the draw again so changes to the pose, visibility and camera take effect immediately.
+
+Previously the CPU converted both dimensions for every vertex and sampled the same draw again for each texture. In the Sponza atrium the median CPU time in `frame_views` fell from 5.30 to 1.32 ms over 720 frames per build. The table compares release builds against `02a78525` on a Ryzen 7 9800X3D and RTX 4070. Each range covers two 120-frame runs per action at 1920×1080 on headless Weston.
+
+| Action | High original FPS | High updated FPS | FRAME original FPS | FRAME updated FPS |
+|---|---:|---:|---:|---:|
+| Hold the atrium view with the lamp at A | 72.4–72.6 | 101.5–102.3 | 75.6–76.0 | 106.6–109.6 |
+| Turn the camera with the lamp at A | 70.6–70.7 | 99.0–99.3 | 73.7–74.1 | 99.4–100.2 |
+| Move the lamp from A to B and back | 52.4–52.5 | 64.0–64.4 | 55.3–55.6 | 68.2–68.4 |
+
+Use the [FRAME scene and lamp path](lighting/experiments/FRAME-cost.md#replay-and-checks). High keeps the scene defaults with auto-exposure, bloom and reflections on and fog off. FRAME uses High with EV100 fixed at −1 and bloom, fog and reflections off. The CPU probe used FRAME.
+
+Omit `--gpu-times` and unset `GENOS_GPU_TIMES` for the frame rate check. Setting the interval to 0 prints every frame. Wait for the fine field and another 900 frames. For the turn, park the lamp at A and change yaw by 0, −0.35, +0.35 and 0 radians from the atrium heading over 126 frames.
+
+Read `capture.timing` with `frames=120` for elapsed frame time. The FRAME crossing fell from 18.04 to 14.65 ms. Separate runs with `--gpu-times 1` measured 11.48 and 11.62 ms of GPU work respectively.
+
+Check `render.get_material_stats` for both atlases at `wanted=0 resident=0 shown=0` and compare all 48 per-draw entries. The [atlas test](../../crates/render/tests/atlas_stream.rs) checks the presented detail. Run `cargo test -p genos-render --lib material_stream` to check the UV steps for different rectangle sizes.
+
+## Normal maps on close and mirrored surfaces
+
+The G-buffer builds the tangent directions from changes in world position and texture coordinates across a pixel. Both changes shrink as the camera approaches. A fixed cutoff of `1e-6` on either tangent length used to flatten the grooves on the near side of the Sponza arch. The shader now keeps nonzero axes and falls back to the mesh normal for a zero UV determinant or a zero axis. It also keeps the sign of the UV determinant. Dropping that sign flipped the grooves across a mirrored seam at the crown.
+
+To replay the arch on High, run the [Sponza lighting scene](lighting/experiments/FRAME-cost.md#replay-and-checks) at 2526×1376 with the default exposure and effects. Set `scene.camera` to position `[-2.957712, 4.031332, -0.248656]`, yaw `3.930786` and pitch `-0.056001` in radians. Check both atlases are showing mip 0. Capture `normal` and `full` before and after moving 44 cm along the viewing direction to `[-3.269528, 4.006704, 0.060802]`. The grooves below the green banner should stay visible across the join. Check `scene.status` after the next present. In the docked editor the orbit camera can replace the requested pose before drawing.
+
+`cargo test -p genos-render --test gate_presented -- normal` reads the presented normal view. One test approaches a mapped surface from four to two metres. The other mirrors U and checks that the tilt along V stays the same. Both use an unmapped direction as the reference. Run `scripts/ci-gate-knockout.sh` to verify that each test catches the old behaviour.
+
+[Arch comparison at native resolution](img/arch-normals.png). Each pair shows the original and corrected shading, first at the starting pose and then 44 cm closer. The grooves continue across the crown in the corrected frames. Small dark marks remain along the lower lip of the trim.
+
 ## Runtime surface finish
 
 `World::add_finish_surface(width, height, texels)` adds an opaque material to the source RGBA atlases. A game can keep the returned index and call `world.surfaces[index].set_finish(Some([wear, dirt]))` on each change. Both inputs clamp to 0–1 and use eight bits each. `None` restores the bake. The call returns false for ordinary materials. Give two objects distinct surface records if they need different values. They can share the same texture rectangles by copying a surface record.

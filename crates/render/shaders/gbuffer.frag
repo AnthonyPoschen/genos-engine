@@ -46,9 +46,22 @@ vec3 material_perturb(vec3 n, vec3 pos, vec2 uv, vec3 mapped) {
     vec3 b = dp2 * duv1.x - dp1 * duv2.x;
     float lt = length(t);
     float lb = length(b);
-    if (lt < 1e-6 || lb < 1e-6) {
+    float det = duv1.x * duv2.y - duv1.y * duv2.x;
+    // Both derivatives shrink on approach. An absolute length threshold
+    // erases the normal map on the nearest part of an angled surface.
+#ifdef KNOCKOUT_NORMAL_DISTANCE
+    const float oldCutoff = 1e-6;
+    if (lt < oldCutoff || lb < oldCutoff) {
+#else
+    if (det == 0.0 || !(lt > 0.0 && lb > 0.0)) {
+#endif
         return n;
     }
+    // Normalizing removes the magnitude of the inverse UV determinant.
+    // Keep its sign so mirrored UVs point along the correct axes.
+#ifndef KNOCKOUT_NORMAL_ORIENTATION
+    tn.xy *= sign(det);
+#endif
     return normalize(t / lt * tn.x + b / lb * tn.y + n * tn.z);
 }
 
