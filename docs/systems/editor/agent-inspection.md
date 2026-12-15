@@ -10,6 +10,8 @@ An edit request arrives with the scene in front of the camera: which entities ex
 
 In `genos-editor`, call `editor.context` with `{}` to read the open scene, camera, selection, asset, active panel, visible Find results, requests and tools. Text requests save the scene, camera, selection and asset at submission. A recording on a subject saves that context when recording starts. A toolbar recording saves the scene and starting camera. Its [walkthrough timeline](ask-audio.md#follow-a-walkthrough) carries the changing selections, views and actions. Resolve spoken references at their time in the recording and check that the scene and handles still exist before editing.
 
+The live `pinned_panels` list identifies the objects the author has kept open. A walkthrough saves its own copy at each event. Use the recorded panel ids together with `target_id` and `selection` to resolve references. A user pin keeps a panel on screen. The agent tool's `pinned` flag controls how long a tool remains registered on its targets.
+
 To take work, [register as a listener](agent-presence.md), poll and claim a request. Read any [voice attachment](ask-audio.md) before acknowledging the request on completion. Acknowledgement removes the request, audio and timeline. Another agent cannot claim a request that someone has already taken. The queue holds 32 requests of up to 500 characters each. Closing the editor clears it.
 
 Use [`editor.ui`](workspace-ui.md) to discover available bindings, create controls in the viewport and save them in the author's system or project configuration. Use `editor.tool` for a temporary preview on specific targets.

@@ -184,7 +184,14 @@ fn clicks_are_ordered_by_audio_samples_and_only_sent_with_the_clip() -> Result<(
 
 #[test]
 fn selection_card_mic_stays_bound_and_does_not_collect_interactions() -> Result<(), String> {
+    use super::super::super::pins::Action;
     let mut editor = demo();
+    editor.drive(r#"{"do":"select_name","name":"Wall 1"}"#)?;
+    click(
+        &mut editor,
+        |a| matches!(a, Act::Panel(_, Action::Pin)),
+        live_source,
+    )?;
     center(&mut editor)?;
     click(&mut editor, |a| matches!(a, Act::Show("ask")), live_source)?;
     click(&mut editor, |a| matches!(a, Act::Record), live_source)?;
@@ -206,6 +213,12 @@ fn selection_card_mic_stays_bound_and_does_not_collect_interactions() -> Result<
     let ctx = read(&mut editor, "{}")?;
     let request = first_request(&ctx)?;
     assert_eq!(request.get("selection"), ctx.get("selection"));
+    let pins = request
+        .get("pinned_panels")
+        .and_then(Value::as_array)
+        .ok_or("missing comparison group")?;
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].get("name"), Some(&string("Wall 1")));
     assert!(request.get("timeline").is_none());
     assert!(read(&mut editor, r#"{"events":1}"#).is_err());
     Ok(())
@@ -387,5 +400,105 @@ fn automatic_stop_returns_a_private_draft_and_cancellation_removes_both_parts() 
     click(&mut editor, |a| matches!(a, Act::Cancel(1)), live_source)?;
     assert!(read(&mut editor, r#"{"events":1}"#).is_err());
     assert!(read(&mut editor, r#"{"audio":1}"#).is_err());
+    Ok(())
+}
+
+#[test]
+fn toolbar_capture_keeps_the_composer_and_selection_controls_in_place() -> Result<(), String> {
+    let mut editor = demo();
+    center(&mut editor)?;
+    let controls = |e: &Editor| -> Result<_, String> {
+        let pos = super::position(e, |a| matches!(a, Act::Start(_)))?;
+        let r = e.toolbar_ask_rect();
+        Ok(([pos.x, pos.y], [r.x, r.y, r.w, r.h]))
+    };
+    let initial = controls(&editor)?;
+    click(&mut editor, |a| matches!(a, Act::AskScene), live_source)?;
+    let open = controls(&editor)?;
+    assert_eq!(initial.0, open.0);
+    let bar = super::position(&editor, |a| matches!(a, Act::AskScene))?;
+    assert!(open.1[0] < bar.x && open.1[1] > bar.y && open.1[1] < bar.y + 60.);
+    click(&mut editor, |a| matches!(a, Act::Record), live_source)?;
+    wait_for(&mut editor, "duration_ms", &int(1000))?;
+    assert_eq!(open, controls(&editor)?);
+    let stop = super::position(&editor, |a| matches!(a, Act::StopRecording))?;
+    assert!(editor.toolbar_ask_rect().contains(stop.x, stop.y));
+    click(
+        &mut editor,
+        |a| matches!(a, Act::StopRecording),
+        live_source,
+    )?;
+    assert_eq!(open, controls(&editor)?);
+    let send = super::position(&editor, |a| matches!(a, Act::Send))?;
+    assert_eq!([send.x, send.y], [stop.x, stop.y]);
+    Ok(())
+}
+
+#[test]
+fn walkthrough_preserves_all_open_pins_and_identifies_the_adjusted_light() -> Result<(), String> {
+    use super::super::super::pins::Action;
+    let mut editor = demo();
+    let mut scene = editor.scene().clone();
+    let mut second = scene.light_at(0).ok_or("missing lamp")?.clone();
+    second.position.x = -2.;
+    scene.push_light(second);
+    editor.open_scene(scene);
+    for i in 0..2 {
+        editor.select(editor.scene().light_handle(i).ok_or("lamp")?)?;
+        click(
+            &mut editor,
+            |a| matches!(a, Act::Panel(_, Action::Pin)),
+            live_source,
+        )?;
+    }
+    toolbar(&mut editor, live_source)?;
+    wait_for(&mut editor, "duration_ms", &int(1000))?;
+    click(
+        &mut editor,
+        |a| matches!(a,Act::Panel(_,Action::Adjust(t)) if t.field=="brightness"),
+        live_source,
+    )?;
+    let _ = editor.take_scene_edits();
+    click(
+        &mut editor,
+        |a| matches!(a, Act::Panel(_, Action::Unpin)),
+        live_source,
+    )?;
+    click(
+        &mut editor,
+        |a| matches!(a, Act::StopRecording),
+        live_source,
+    )?;
+    click(&mut editor, |a| matches!(a, Act::Send), live_source)?;
+    click(
+        &mut editor,
+        |a| matches!(a, Act::Panel(_, Action::Close)),
+        live_source,
+    )?;
+    let page = read(&mut editor, r#"{"events":1}"#)?;
+    let records = events(&page)?;
+    let pins = |i: usize| {
+        records[i]
+            .get("pinned_panels")
+            .and_then(Value::as_array)
+            .ok_or("missing pins")
+    };
+    let start = pins(0)?;
+    assert_eq!(start.len(), 2);
+    assert_eq!(start[0].get("name"), Some(&string("Light 1")));
+    assert_eq!(start[1].get("name"), Some(&string("Light 2")));
+    let turn = records
+        .iter()
+        .position(|item| item.get("action") == Some(&string("brightness")))
+        .ok_or("no adjustment")?;
+    assert_eq!(records[turn].get("target_id"), start[0].get("id"));
+    assert_eq!(records[turn].get("selection_count"), Some(&int(1)));
+    assert_eq!(pins(turn)?.len(), 2);
+    assert_eq!(pins(records.len() - 1)?.len(), 1);
+    assert_eq!(pins(records.len() - 1)?[0].get("id"), start[0].get("id"));
+    assert!(records
+        .iter()
+        .any(|item| item.get("action") == Some(&string("unpin panel"))
+            && item.get("target_id") == start[1].get("id")));
     Ok(())
 }

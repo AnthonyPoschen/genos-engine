@@ -1,5 +1,5 @@
 use super::super::EditorInput;
-use super::{index, Editor, Surface};
+use super::{index, Editor};
 use genos_json::{base64, int, object, string, Value};
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -68,7 +68,7 @@ impl Editor {
             self.log_walkthrough_input(&frame, input);
         }
         self.workspace.recording.poll();
-        self.review_walkthrough(input);
+        self.review_walkthrough();
         result
     }
 
@@ -84,7 +84,7 @@ impl Editor {
             .workspace
             .microphone
             .ok_or("click the microphone in Ask")?;
-        if self.workspace.surface != Surface::Ask || self.workspace.recording.has_audio() {
+        if !self.workspace.composing() || self.workspace.recording.has_audio() {
             return Err("open Ask without an attachment to record audio".into());
         }
         if self

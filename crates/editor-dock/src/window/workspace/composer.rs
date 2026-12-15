@@ -1,6 +1,6 @@
 use super::audio::{timer, Recording};
 use super::controls::Act;
-use super::draw::{rect, Color, Frame, BG, DARK, HOT, LINE, MINT, MUTED, SOFT, TEXT};
+use super::draw::{rect, Color, Frame, DARK, HOT, LINE, MINT, MUTED, SOFT, TEXT};
 use super::{Editor, Rect};
 use crate::widgets::px;
 
@@ -9,33 +9,15 @@ pub(super) fn mic_button(field: Rect) -> Rect {
 }
 
 impl Editor {
-    pub(super) fn walkthrough_controls(&self, ui: &mut Frame, x: f32, y: f32) {
-        let (label, active) = match &self.workspace.recording {
-            Recording::Active(capture) => (timer(capture.duration_ms()), true),
-            Recording::Ready(clip) => (timer(clip.duration_ms()), false),
-            Recording::Error(_) | Recording::Idle => (String::from("Mic off"), false),
-        };
-        if active {
-            ui.round(
-                rect(x + 5., y + 12., 10., 10.),
-                5.,
-                Color::Rgb([1., 0.42, 0.4]),
-            );
-            stop_button(ui, rect(x + 98., y + 1., 32., 32.));
-        } else {
-            microphone(ui, x + 10., y + 16., MUTED, BG);
-        }
-        ui.text(rect(x + 21., y, 46., 34.), &label, TEXT, BG);
-        ui.dismiss(rect(x + 64., y + 1., 32., 32.), Act::RemoveRecording);
-    }
-
     pub(super) fn composer_status(&self) -> bool {
-        !matches!(self.workspace.recording, Recording::Idle)
+        matches!(self.workspace.recording, Recording::Error(_))
+            || (!self.workspace.scene_ask && !matches!(self.workspace.recording, Recording::Idle))
     }
 
     pub(super) fn draw_composer(&self, ui: &mut Frame, field: Rect, lines: &[&str]) {
         let recording = &self.workspace.recording;
         let active = matches!(recording, Recording::Active(_));
+        let compact = self.workspace.scene_ask;
         let attached = matches!(recording, Recording::Ready(_));
         let left = field.x + 16.;
         let bottom = field.y + field.h;
@@ -43,22 +25,25 @@ impl Editor {
         for (i, &line) in lines.iter().enumerate() {
             let area = rect(left, field.y + px(i) * 22., field.w - 108., 50.);
             if line.is_empty() {
-                ui.text(area, "What should change?", MUTED, SOFT);
+                if !self.workspace.walking() {
+                    ui.text(area, "What should change?", MUTED, SOFT);
+                }
             } else {
                 ui.text(area, line, TEXT, SOFT);
             }
         }
-        let caret = ui.font.width(lines.last().copied().unwrap_or(""));
-        ui.box_at(
-            rect(
-                left - 1. + caret,
-                field.y + 15. + px(lines.len() - 1) * 22.,
-                1.,
-                20.,
-            ),
-            MINT,
-        );
-
+        if !self.workspace.walking() {
+            let caret = ui.font.width(lines.last().copied().unwrap_or(""));
+            ui.box_at(
+                rect(
+                    left - 1. + caret,
+                    field.y + 15. + px(lines.len() - 1) * 22.,
+                    1.,
+                    20.,
+                ),
+                MINT,
+            );
+        }
         let right = rect(field.x + field.w - 43., bottom - 43., 36., 36.);
         let mic = mic_button(field);
         if active || attached {
@@ -80,6 +65,19 @@ impl Editor {
                     SOFT,
                 );
             }
+            Recording::Active(_) if compact => {
+                if self.workspace.draft.is_empty() {
+                    ui.round(
+                        rect(left, bottom - 30., 10., 10.),
+                        5.,
+                        Color::Rgb([1., 0.42, 0.4]),
+                    );
+                    ui.text(status, "Walkthrough", TEXT, SOFT);
+                }
+                stop_button(ui, right);
+                return;
+            }
+            Recording::Ready(_) if compact => (),
             Recording::Active(capture) => {
                 ui.round(
                     rect(left + 1., bottom - 30., 10., 10.),

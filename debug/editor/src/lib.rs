@@ -149,6 +149,12 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
     }
     editor.drive(r#"{"do":"ask","text":"Adjust the height"}"#)?;
     let context = editor.agent_context(&genos_json::object([]))?;
+    if context.get("pinned_panels").and_then(Value::as_array) != Some(&[])
+        || context.get("toolbar_ask").and_then(Value::as_bool) != Some(false)
+        || context.get("renaming").and_then(Value::as_bool) != Some(false)
+    {
+        return Err("unexpected floating panel state after sending a request".into());
+    }
     let queued = context.get("requests").and_then(Value::as_array).and_then(|a| a.first());
     if queued.and_then(|r| r.get("selection")) != context.get("selection") {
         return Err("Ask lost the selected object".into());

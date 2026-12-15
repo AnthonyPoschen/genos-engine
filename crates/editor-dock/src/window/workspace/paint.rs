@@ -4,8 +4,8 @@ use super::draw::{rect, Frame, BG, HOT, LINE, MINT, MUTED, SOFT, TEXT};
 use super::{view_rect, Editor, Rect, Surface, Target};
 use crate::widgets::px;
 
-const GAP: f32 = 14.0;
-const TOP: f32 = 68.0;
+pub(super) const GAP: f32 = 14.0;
+pub(super) const TOP: f32 = 68.0;
 const ROW: f32 = 46.0;
 
 fn capacity(height: f32, step: f32, max: usize) -> usize {
@@ -82,19 +82,19 @@ impl Editor {
         if let Some([x, y]) = at.filter(|_| !self.workspace.gizmos()) {
             ui.mark(x, y, 25.0);
         }
-        if let Some(preview) = self.tool_preview() {
+        self.draw_pin_lines(&mut ui);
+        let preview = self.tool_preview().filter(|_| self.workspace.inline.is_none());
+        if panel == Surface::Scene && preview.is_none() {
+            self.draw_components(&mut ui);
+        }
+        self.draw_bar(&mut ui);
+        self.draw_pins(&mut ui);
+        if let Some(preview) = preview {
             self.draw_preview(&mut ui, &preview);
-            if self.workspace.walking() {
-                ui.panel(rect(GAP, GAP, 144., 44.));
-                self.walkthrough_controls(&mut ui, GAP + 6., GAP + 5.);
-            }
         } else {
-            if panel == Surface::Scene {
-                self.draw_components(&mut ui);
-            }
-            self.draw_bar(&mut ui);
             match panel {
-                Surface::Scene if self.selection.is_some() || self.assets.selected_path().is_some() => {
+                Surface::Scene if (self.selection.is_some() || self.assets.selected_path().is_some())
+                    && !self.selection_pinned() => {
                     self.draw_selection(&mut ui, at);
                 }
                 Surface::Find => self.draw_find(&mut ui),
@@ -105,15 +105,16 @@ impl Editor {
                 Surface::Scene | Surface::Dock => (),
             }
         }
+        if self.workspace.scene_ask {
+            self.draw_ask(&mut ui, None);
+        }
         self.draw_note(&mut ui);
         ui
     }
 
     fn draw_bar(&self, ui: &mut Frame) {
         let width = self.panel_width("toolbar");
-        let walking = self.workspace.walking();
-        let compact = width < if walking { 410. } else { 365. };
-        let icon_only = walking && width < 365.;
+        let compact = width < 365.;
         let pending = self.workspace.requests.len();
         let ask = if pending == 0 {
             "Ask".to_owned()
@@ -121,8 +122,8 @@ impl Editor {
             format!("Ask  {pending}")
         };
         let name = self.scene_label();
-        let find_w = if icon_only { 40. } else if compact { 75. } else { 124. };
-        let ask_w = if walking { 132. } else if pending == 0 { 54.0 } else { 77.0 };
+        let find_w = if compact { 75. } else { 124. };
+        let ask_w = if pending == 0 { 54. } else { 77. };
         let name_w = (ui.font.width(name) + 51.0)
             .min(width - find_w - ask_w - 54.0)
             .max(38.0);
@@ -146,24 +147,18 @@ impl Editor {
         };
         ui.round(find, 7.0, bg);
         ui.search_icon(x + 12.0, y + 9.0, TEXT, bg);
-        if !icon_only {
-            ui.text(rect(x + 35.0, y, 38.0, 34.0), "Find", TEXT, bg);
-        }
+        ui.text(rect(x + 35.0, y, 38.0, 34.0), "Find", TEXT, bg);
         if !compact {
             ui.text(rect(x + 76.0, y, 46.0, 34.0), "Ctrl K", MUTED, bg);
         }
         ui.hits.push((find, Act::Show("find")));
         let x = x + find_w;
-        if walking {
-            self.walkthrough_controls(ui, x, y);
-        } else {
-            ui.button(
-                rect(x, y, ask_w, 34.0),
-                &ask,
-                Act::AskScene,
-                if pending == 0 { BG } else { MINT },
-            );
-        }
+        ui.button(
+            rect(x, y, ask_w, 34.0),
+            &ask,
+            Act::AskScene,
+            if pending > 0 || self.workspace.scene_ask { MINT } else { BG },
+        );
         let x = x + ask_w + 5.0;
         let settings = rect(x, y, 40.0, 34.0);
         if ui.hot(settings) || self.workspace.surface == Surface::Settings {
@@ -184,7 +179,7 @@ impl Editor {
         }
     }
 
-    fn panel_width(&self, name: &str) -> f32 {
+    pub(super) fn panel_width(&self, name: &str) -> f32 {
         let max = (self.viewport[0] - GAP * 2.0).max(1.);
         self.custom.layout.panels.get(name).and_then(|p| p.width).unwrap_or(max).min(max)
     }
@@ -193,6 +188,25 @@ impl Editor {
         if let Some(panel) = self.custom.layout.panels.get(name) {
             area.x = panel.x.unwrap_or(area.x).min(self.viewport[0]-area.w-4.).max(0.);
             area.y = panel.y.unwrap_or(area.y).min(self.viewport[1]-area.h-4.).max(0.);
+        }
+        area
+    }
+
+    // Reserve the toolbar composer while its owner moves, records or inspects.
+    pub(super) fn beside_ask(&self, mut area: Rect) -> Rect {
+        if !self.workspace.scene_ask {
+            return area;
+        }
+        let ask = self.toolbar_ask_rect();
+        if !super::pins::overlap(area, ask) {
+            return area;
+        }
+        if ask.y + ask.h + area.h + 2. * GAP <= self.viewport[1] {
+            area.y = ask.y + ask.h + GAP;
+        } else if ask.x + ask.w + area.w + 2. * GAP <= self.viewport[0] {
+            area.x = ask.x + ask.w + GAP;
+        } else {
+            area.y = (self.viewport[1] - area.h - 4.).max(TOP);
         }
         area
     }
@@ -218,13 +232,14 @@ impl Editor {
         } else {
             (h - height) * 0.5
         };
-        let min_y = if self.tools.active() && !self.workspace.walking() { GAP } else { TOP };
-        self.place_panel(name, rect(
+        let min_y = TOP;
+        let area = self.place_panel(name, rect(
             left.min(right).max(GAP),
             top.max(min_y).min(h - height - GAP).max(4.0),
             width,
             height,
-        ))
+        ));
+        self.avoid_pins(self.beside_ask(area))
     }
 
     fn draw_selection(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
@@ -250,6 +265,7 @@ impl Editor {
         ui.panel(r);
         ui.round(rect(r.x + 12.0, r.y + 10.0, 34.0, 34.0), 8.0, SOFT);
         let kind = self.kind_of(self.selection).unwrap_or("asset");
+        let inset = if self.single_object().is_some() { 134. } else { 100. };
         let key = match kind {
             "light" => "L",
             "wall" => "W",
@@ -259,26 +275,26 @@ impl Editor {
             _ => "A",
         };
         ui.centered(rect(r.x + 12.0, r.y + 10.0, 34.0, 34.0), key, MINT, SOFT);
-        ui.text(
-            rect(r.x + 57.0, r.y + 6.0, r.w - 100.0, 21.0),
-            &self.target_name(),
-            TEXT,
-            BG,
-        );
-        let detail = if tools.len() > limit {
+        self.draw_selection_name(ui,rect(r.x + 57., r.y + 5., r.w-inset, 23.));
+        let model = self.single_object().filter(|_| kind=="model").and_then(|h|
+            self.scene.models().find(|(id,_)|*id==h).map(|(_,m)|m.name.as_str())
+        ).filter(|name| !name.is_empty());
+        let detail = if let Some(source)=model {
+            format!("model   /   {source}")
+        } else if tools.len() > limit {
             format!("{kind}   /   {} tools", tools.len())
         } else {
             format!("{kind}   /   {}", self.scene_label())
         };
         ui.text(
-            rect(r.x + 57.0, r.y + 26.0, r.w - 100.0, 19.0),
+            rect(r.x + 57.0, r.y + 26.0, r.w - inset, 19.0),
             &detail,
             MUTED,
             BG,
         );
         ui.close(rect(r.x + r.w - 38.0, r.y + 9.0, 30.0, 30.0));
-        let walking = self.workspace.walking();
-        let w = if walking { (r.w - 26.) / 2. } else { (r.w - 32.0) / 3.0 };
+        self.draw_pin_button(ui, r, 9.);
+        let w = (r.w - 32.) / 3.;
         let y = r.y + 53.0;
         ui.button(
             rect(r.x + 10.0, y, w, 34.0),
@@ -296,9 +312,13 @@ impl Editor {
         } else {
             ui.button(rect(r.x + w + 16.0, y, w, 34.0), "Find", Act::Show("find"), SOFT);
         }
-        if !walking {
+        let ask = rect(r.x + 2.0 * w + 22.0, y, w, 34.0);
+        if self.workspace.scene_ask {
+            ui.round(ask, 7., SOFT);
+            ui.centered(ask, "Ask", MUTED, SOFT);
+        } else {
             ui.button(
-                rect(r.x + 2.0 * w + 22.0, y, w, 34.0),
+                ask,
                 "Ask",
                 Act::Show("ask"),
                 MINT,
@@ -347,8 +367,18 @@ impl Editor {
         );
     }
 
+    fn space_below_ask(&self, name: &str) -> f32 {
+        if self.workspace.scene_ask {
+            let ask = self.toolbar_ask_rect();
+            if ask.x + ask.w + 2. * GAP + self.panel_width(name) > self.viewport[0] {
+                return (self.viewport[1]-ask.y-ask.h-2.*GAP).max(0.);
+            }
+        }
+        self.viewport[1]-TOP
+    }
+
     pub(super) fn page_size(&self) -> usize {
-        capacity(self.viewport[1] - TOP - 170.0, ROW, 8)
+        capacity(self.space_below_ask("find") - 164.0, ROW, 8)
     }
 
     pub(super) fn result_range(&self) -> (usize, usize) {
@@ -364,7 +394,7 @@ impl Editor {
         let count = finder.hits.len();
         let width = self.panel_width("find");
         let height = 150.0 + px((end - start).max(1)) * ROW;
-        let area = self.place_panel("find", rect(GAP, TOP, width, height));
+        let area = self.beside_ask(self.place_panel("find", rect(GAP, TOP, width, height)));
         let (x,y) = (area.x,area.y);
         ui.panel(area);
         ui.search_icon(x + 16.0, y + 15.0, MUTED, BG);
@@ -517,9 +547,9 @@ impl Editor {
         capacity(self.viewport[1] - TOP - 120.0, 37.0, 8)
     }
     fn bill_capacity_visible(&self) -> usize {
-        capacity(self.viewport[1] - TOP - 126.0, 32.0, 12)
+        capacity(self.space_below_ask("inspect") - 122.0, 32.0, 12)
     }
-    fn request_capacity(&self) -> usize {
+    pub(super) fn request_capacity(&self) -> usize {
         capacity(self.viewport[1] - TOP - 215.0, 35.0, 4)
     }
 
@@ -543,13 +573,9 @@ impl Editor {
         let start = self.workspace.scroll.min(total - n);
         let r = self.card("inspect", 101.0 + px(n) * 32.0, at, false);
         ui.panel(r);
-        ui.text(
-            rect(r.x + 17.0, r.y + 8.0, r.w - 58.0, 32.0),
-            &self.target_name(),
-            TEXT,
-            BG,
-        );
+        self.draw_selection_name(ui,rect(r.x + 17., r.y + 8., r.w-94., 32.));
         ui.close(rect(r.x + r.w - 41.0, r.y + 8.0, 32.0, 32.0));
+        self.draw_pin_button(ui, r, 9.);
         for (i, line) in bill.iter().skip(start).take(n).enumerate() {
             let b = rect(r.x + 10.0, r.y + 46.0 + px(i) * 32.0, r.w - 20.0, 31.0);
             let enabled = line.opens.is_some() || line.act.is_some();
@@ -591,7 +617,7 @@ impl Editor {
                 BG,
             );
         }
-        if !self.workspace.walking() {
+        if !self.workspace.scene_ask {
             ui.button(
                 rect(r.x + r.w - 86.0, y, 76.0, 32.0),
                 "Ask",
@@ -601,19 +627,39 @@ impl Editor {
         }
     }
 
-    fn draw_ask(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
+    fn ask_size(&self) -> (usize, f32, f32) {
         let count = self.workspace.requests.len();
         let n = count.min(self.request_capacity());
         let width = self.panel_width("ask") - 24.;
         let top = 44. + self.roster_height();
         let pending = if n == 0 { 0. } else { 9. + px(n) * 35. };
         let extra = if self.composer_status() { 32. } else { 0. };
-        let lines = ui.font.lines(&self.workspace.draft, width - 108.);
+        let lines = self.workspace.font.lines(&self.workspace.draft, width - 108.);
         let room = self.viewport[1] - TOP - top - pending - extra - 56.;
         let rows = lines.len().min(capacity(room, 22., 4));
         let height = 50. + px(rows - 1) * 22. + extra;
-        let at = if self.workspace.scene_ask { None } else { at };
-        let r = self.card("ask", top + height + pending + 12., at, false);
+        (rows, height, top + height + pending + 12.)
+    }
+
+    pub(super) fn toolbar_ask_rect(&self) -> Rect {
+        let (_, _, height) = self.ask_size();
+        let bar = self.place_panel("toolbar", rect(GAP, GAP, self.panel_width("toolbar"), 44.));
+        let width = self.panel_width("ask");
+        self.place_panel("ask", rect(bar.x.min(self.viewport[0]-width-GAP).max(0.), bar.y+54., width, height))
+    }
+
+    fn draw_ask(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
+        let (rows, height, total) = self.ask_size();
+        let count = self.workspace.requests.len();
+        let n = count.min(self.request_capacity());
+        let width = self.panel_width("ask") - 24.;
+        let lines = ui.font.lines(&self.workspace.draft, width - 108.);
+        let top = 44. + self.roster_height();
+        let r = if self.workspace.scene_ask {
+            self.toolbar_ask_rect()
+        } else {
+            self.card("ask", total, at, false)
+        };
         let field = rect(r.x + 12., r.y + top, width, height);
         ui.panel(r);
         ui.text(
@@ -622,10 +668,16 @@ impl Editor {
             TEXT,
             BG,
         );
-        ui.close(rect(r.x + r.w - 41., r.y + 7., 32., 32.));
+        let close = rect(r.x + r.w - 41., r.y + 7., 32., 32.);
+        if !self.workspace.walking() && self.workspace.scene_ask {
+            ui.dismiss(close, Act::AskScene);
+        } else if !self.workspace.scene_ask {
+            ui.close(close);
+        }
         self.draw_agents(ui, rect(r.x + 12., r.y + 38., width, top - 38.));
         self.draw_composer(ui, field, &lines[lines.len()-rows..]);
-        let start = self.workspace.scroll.min(count - n);
+        let scroll = if self.workspace.scene_ask { self.workspace.ask_scroll } else { self.workspace.scroll };
+        let start = scroll.min(count - n);
         for i in 0..n {
             if let Some((id, text)) = self.pending_request(start + i) {
                 let y = field.y + field.h + 9. + px(i) * 35.;
@@ -660,6 +712,9 @@ impl Editor {
             BG,
         );
         ui.close(rect(card.x + card.w - 42.0, card.y + 9.0, 31.0, 31.0));
+        if built_in {
+            self.draw_pin_button(ui, card, 9.);
+        }
         if preview.count > 1 {
             ui.button(
                 rect(x, card.y + 58.0, half, 32.0),
@@ -676,7 +731,7 @@ impl Editor {
         } else if !built_in {
             ui.text(rect(x, card.y + 55.0, width, 32.0), &preview.object, MUTED, BG);
         }
-        Self::draw_sliders(ui, preview, rect(x, card.y + header, width, dy));
+        Self::draw_sliders(ui, preview, rect(x, card.y + header, width, dy), None);
         let y = card.y + header + 2.0 + count * dy;
         ui.button(
             rect(x, y, half, 31.0),
@@ -711,7 +766,7 @@ impl Editor {
         );
     }
 
-    fn draw_sliders(ui: &mut Frame, preview: &Preview, row: Rect) {
+    pub(super) fn draw_sliders(ui: &mut Frame, preview: &Preview, row: Rect, pinned: Option<SceneHandle>) {
         let (x, width, dy) = (row.x, row.w, row.h);
         for (i, slider) in preview.sliders.iter().enumerate() {
             let y = row.y + px(i) * dy;
@@ -733,24 +788,26 @@ impl Editor {
                 6.0,
                 TEXT,
             );
-            ui.hits.push((
-                rect(x, y + 16.0, width, dy - 16.0),
-                Act::Adjust(Track {
+            let track = Track {
                     field: slider.field.clone(),
                     left: rail.x,
                     width: rail.w,
                     min: slider.min,
                     max: slider.max,
-                }),
-            ));
+            };
+            let action = match pinned {
+                Some(h) => Act::Panel(h, super::pins::Action::Adjust(track)),
+                None => Act::Adjust(track),
+            };
+            ui.hits.push((rect(x, y + 16.0, width, dy - 16.0), action));
         }
     }
 
     pub(in crate::window) fn settings_area(&self) -> Option<Rect> {
         let h = self.viewport[1];
-        let height = (h - TOP - 123.0).clamp(94.0, 322.0);
+        let height = (self.space_below_ask("settings") - 123.0).clamp(94.0, 322.0);
         (self.workspace.surface == Surface::Settings).then(|| {
-            let area = self.place_panel("settings", rect(GAP, h - height - 120.0, self.panel_width("settings"), height + 106.0));
+            let area = self.beside_ask(self.place_panel("settings", rect(GAP, h - height - 120.0, self.panel_width("settings"), height + 106.0)));
             rect(area.x + 6.0, area.y + 99.0, area.w - 12.0, height)
         })
     }
@@ -772,7 +829,7 @@ impl Editor {
             ("Undo agent", Act::Command("undo_agent")),
         ];
         // Docks and the mesh viewer replace the toolbar, including the stop control.
-        let actions = actions.into_iter().skip(if self.workspace.walking() { 2 } else { 0 });
+        let actions = actions.into_iter().skip(if self.workspace.scene_ask { 2 } else { 0 });
         let step = ((area.w - 8.0) / px(actions.len())).min(127.0);
         for (i, (label, act)) in actions.enumerate() {
             ui.button(

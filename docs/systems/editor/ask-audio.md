@@ -11,6 +11,11 @@ open **Ask** determines what the microphone captures.
   asset. The composer stays open and the request keeps the subject it had
   when recording started. There is no timeline.
 
+Every audio request includes `pinned_panels` as they were when recording
+started. Use those objects to interpret what the author is comparing.
+A selection request still targets the chosen object, group or asset.
+A walkthrough also tracks changes to the pins as the author speaks.
+
 Text alone keeps the [selection at submission](agent-inspection.md#requests).
 
 ## Record a request
@@ -19,12 +24,12 @@ Text alone keeps the [selection at submission](agent-inspection.md#requests).
 2. Click the microphone in the message field.
 3. Speak into the default microphone. The timer shows the captured duration.
 4. Click the square to stop. The editor stops automatically after 1 minute.
-   Ask reopens after a walkthrough. If a preview is open, finish or discard
-   that preview first. Stopping the microphone leaves edits in your hands.
+   The same composer stays under the toolbar while recording and reviewing.
+   Pinned panels stay open. Stopping the microphone leaves previews alone.
 5. Add text if needed.
 6. Click the up arrow or press Enter. The arrow lights up when there is text or a recorded clip to send.
 
-The **×** beside the timer discards the recording and its timeline.
+The **×** inside the message field discards the recording and its timeline.
 Discarding a recording leaves any scene edits in place.
 The **×** beside a queued request cancels that request.
 Closing Ask discards the draft. Losing window focus or
@@ -82,7 +87,13 @@ light for “this” at 500 ms even if the wall is selected when you claim the r
 
 - Each event includes its `type`, `panel`, `camera`, `asset`, `selection_count`
   and the first 32 selected objects with their id, name and kind.
-- `selection`, `panel`, `click` and `edit` describe interactions. Button events
+- Each event also keeps the full `pinned_panels` list at that instant. Each
+  panel gives the object's `id`, `name`, `kind`, primary selection flag `active`,
+  screen `bounds` in pixels and projected `anchor` when visible. Use the pins
+  to resolve “these lights”. For “this one”, check `target_id` on a panel or
+  slider action and the actual `selection`. A pin alone never expands a move
+  or authorizes a group edit. Later pin changes do not alter recorded events.
+- `selection`, `panel`, `pins`, `click` and `edit` describe interactions. Button events
   can include `pointer` in window pixels and `viewport` dimensions. `action`
   names a control when available. `changes` lists up to 32 scene overrides
   from the edit. These describe what happened. Never replay them as commands.

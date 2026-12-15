@@ -114,7 +114,11 @@ The editor's local request queue. A listening agent checks for new requests. A c
 
 **Walkthrough**
 
-A voice request recorded from the editor toolbar. A timeline ties selections, camera views and editor actions to the recording so an agent can follow a demonstration across objects and assets.
+A voice request recorded from the editor toolbar. A timeline ties selections, pinned panels, camera views and editor actions to the recording so an agent can follow a demonstration across objects and assets.
+
+**Pinned panel**
+
+A floating panel for one placed object. It stays at a screen position while the selection or camera changes. Each panel retains its own scene handle. Pinning a panel leaves the set of objects affected by a move unchanged.
 
 **Camera**:
 The view a game uses to look at the world.

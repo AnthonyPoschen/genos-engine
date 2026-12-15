@@ -26,8 +26,11 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - Press Ctrl+K or click Find. Type a name, kind or model path. Scene sorts matches by distance from the camera to the world position or model bounds centre. Switch to Best match to put exact names first. Click Any distance to cycle through 10, 50 and 250 metres and back. A sun has no location and drops out of a finite range.
 - Switch to [Assets](../asset-browser.md#find-in-genos-editor) to search the project, including unused assets. Left and Right switch scope and retain the query. Up and Down move through results. Use the wheel or Prev and Next for pages. Enter or a click frames a scene object or inspects an asset. Find in the inspector returns to the list.
 - Select in the scene for Inspect, Move and Ask. The editor shows [agent tools](agent-inspection.md#contextual-tools) only on matching objects. Escape dismisses the top panel and keeps the adjustment. Escape in the scene clears selection.
+- Click the name or pencil on a single selection or in Inspect. Type to replace the name, or use the arrows to edit it. Enter or a click outside saves the [instance label](../scene.md#editor-overrides). Escape cancels. The pencil on a pinned panel works the same way. Renaming a placed model preserves its source name, asset path and sibling instances.
+- Use the pin on a selection, in Inspect or in Light settings to keep that object open. Panels start at the upper right. Drag the header to reposition a panel. Its line follows the object when it is in view. Clicking the pin again releases the panel. The × closes it. The layout lasts for the open document.
+- Pinned lights have independent Brightness and Warmth sliders. Release a slider to save one undoable adjustment. Switching lights preserves each slider's reference colour. If another edit changes the colour, subsequent adjustments use that colour as the new reference.
 - Select a lamp or sun and choose **Light settings** on its card or at the top of Inspect. The docked inspector has the same button. Brightness and Warmth affect the selected light. Closing the controls returns you to the view that opened them. The controls are built in and available on every launch.
-- Ask queues text, a [voice recording](ask-audio.md) or both. The toolbar microphone records a walkthrough with timed selections and camera views. Ask on a selection keeps the recording tied to that subject. Text alone uses the selection at submission.
+- Ask queues text, a [voice recording](ask-audio.md) or both. Toolbar Ask stays under the toolbar from composition through review. Its microphone records a walkthrough with timed selections, pins and camera views. Ask on a selection keeps the recording tied to that subject. Text alone uses the selection at submission.
 - [Registered agents](agent-presence.md) report whether they are listening. The author sees who claims each request. Pending requests, recordings, timelines and pinned tools last for this session. The editor does not start an agent.
 - The sliders icon opens scene settings. It uses the existing debug controls and provides Docks, Meshes, Sun, Hold and undo actions.
 - [Workspace configuration](workspace-ui.md) controls the floating panels, colors and custom controls. `--ui-system FILE` and `--ui-project FILE` select the two files. Agents use `editor.ui` to discover bindings, test a layout and save it.
@@ -49,7 +52,7 @@ The separate `genos-mesh` binary (`make mesh`) opens mesh-workbench workspaces.
 
 Release a slider, tuning row or gizmo to save the changed fields in the open `.scene` file. You can quit with the tool open. Closing with Done, X or Escape keeps your changes as one undo step. Before temporarily shows the values from when you opened the tool. Discard restores those values in the scene and on disk. Undo and redo also update the file.
 
-The editor saves [field overrides](../scene.md#editor-overrides) on existing lights, solids, walls and the floor. Returning a field to its source value removes its override. The scene still inherits every untouched property from the source. Adding or removing objects, editing mesh assets and changing global preferences have separate lifecycles.
+The editor saves [field overrides](../scene.md#editor-overrides) on existing lights, solids, walls and the floor, plus instance labels for placed models. Returning a field to its source value removes its override. The scene still inherits every untouched property from the source. Adding or removing objects, editing mesh assets and changing global preferences have separate lifecycles.
 
 If the file cannot be written, the view keeps the change and shows **Scene changes unsaved**. Check `editor.context` for `save_error` or read stderr for the path and reason. Correct the file problem and make another adjustment in the same scene to retry before closing it.
 
@@ -143,6 +146,8 @@ Use these repeatable `--drive` commands for screen checks.
 | `{"do":"tool",…}` | Register an [editor.tool](agent-inspection.md#contextual-tools) payload. |
 | `{"do":"open","label":"Light settings"}` | Open the built-in controls on a selected lamp or sun. Use the same preview actions to adjust, compare or discard. |
 | `{"do":"preview","action":"open","name":"Lamp tone"}` | Open a matching tool. Use `set` with `field` and numeric `value`, `before`, `after`, `this`, `all`, `pin` with a boolean `value`, `keep` or `discard`. |
+
+`cargo test -p genos-editor-dock --lib workspace::` checks pin dragging, independent light gestures, inline renaming, the toolbar composer and walkthrough timing. `editor.context` reports `pinned_panels`, `renaming` and `toolbar_ask` alongside the active panel.
 
 `cargo test -p genos-editor-dock --test workspace` checks actual clicks, typing, focus, moving, undo and preview controls. `cargo test -p genos-editor-dock finder::` checks 2,048 matches, stable ties, transformed children and unused assets. A held scene edit used to drop the active preview before release. `cargo test -p genos-editor-dock held_changes_leave_the_preview` checks that release applies the queued edit and keeps discarded fields out of it.
 

@@ -8,7 +8,9 @@ mod components;
 mod composer;
 mod controls;
 mod draw;
+mod names;
 mod paint;
+pub(super) mod pins;
 mod timeline;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,6 +49,10 @@ pub(super) struct Workspace {
     pub(super) agents: agents::Agents,
     recording: audio::Recording,
     scene_ask: bool,
+    ask_scroll: usize,
+    rename: Option<names::Edit>,
+    pin_drag: Option<pins::Drag>,
+    inline: Option<super::SceneHandle>,
     recorded: Option<Subject>,
     microphone: Option<fn() -> std::process::Command>,
     requests: Vec<Request>,
@@ -74,6 +80,7 @@ struct Subject {
     selection: Value,
     asset: Value,
     camera: Value,
+    recorded_pins: Value,
     timeline: Option<timeline::Timeline>,
 }
 
@@ -90,6 +97,7 @@ impl Request {
         ]);
         if let (Some(clip), Value::Object(fields)) = (&self.audio, &mut request) {
             fields.push(("audio".into(), clip.metadata()));
+            fields.push(("pinned_panels".into(), self.subject.recorded_pins.clone()));
             if let Some(timeline) = &self.subject.timeline {
                 fields.push(("timeline".into(), timeline.summary(self.id)));
             }
@@ -100,7 +108,11 @@ impl Request {
 
 impl Workspace {
     fn walking(&self) -> bool {
-        self.surface != Surface::Ask && self.recorded.as_ref().is_some_and(|s| s.timeline.is_some())
+        self.scene_ask && matches!(self.recording, audio::Recording::Active(_))
+    }
+
+    fn composing(&self) -> bool {
+        self.surface == Surface::Ask || (self.scene_ask && !self.walking())
     }
 
     fn remove_clip(&mut self) {
@@ -112,9 +124,11 @@ impl Workspace {
         self.draft.clear();
         self.remove_clip();
         self.scene_ask = false;
+        self.ask_scroll = 0;
     }
 
     pub(super) fn close_preview(&mut self) {
+        self.inline = None;
         self.slider = None;
         self.component_drag = None;
         if let Some(surface) = self.return_surface.take() {
@@ -128,7 +142,7 @@ impl Workspace {
     }
 
     pub(super) fn reset_selection(&mut self) {
-        if !self.walking() {
+        if !self.scene_ask {
             self.clear_draft();
         }
         self.reset_navigation();
@@ -140,6 +154,9 @@ impl Workspace {
         }
         self.slider = None;
         self.component_drag = None;
+        self.rename = None;
+        self.pin_drag = None;
+        self.inline = None;
         self.return_surface = None;
         self.scroll = 0;
         self.from_find = false;
@@ -156,11 +173,11 @@ impl Workspace {
     }
 
     pub(super) fn typing(&self) -> bool {
-        matches!(self.surface, Surface::Ask | Surface::Find)
+        self.rename.is_some() || self.composing() || self.surface == Surface::Find
     }
 
     pub(super) fn drafting(&self) -> bool {
-        self.surface == Surface::Ask && (!self.draft.is_empty() || self.recording.has_audio())
+        self.rename.is_some() || (self.composing() && (!self.draft.is_empty() || self.recording.has_audio()))
     }
 }
 
@@ -194,8 +211,8 @@ impl Editor {
     }
 
     pub(super) fn show_surface(&mut self, name: &str) -> Result<(), String> {
-        if self.workspace.walking() && matches!(name, "ask" | "dock") {
-            return Err("Stop the walkthrough first".into());
+        if self.workspace.scene_ask && matches!(name, "ask" | "dock") {
+            return Err("Close toolbar Ask first".into());
         }
         if self.tools.active() {
             return Err("keep or discard the preview first".into());
@@ -317,19 +334,20 @@ impl Editor {
                 self.assets.selected_path().map_or(Value::Null, string)
             },
             camera: self.camera_json(),
+            recorded_pins: Value::Null,
             timeline: None,
         }
     }
 
     fn ask(&mut self, text: &str) -> Result<(), String> {
-        if self.tools.active() {
+        if self.tools.active() && !self.workspace.scene_ask {
             return Err("keep or discard the preview first".into());
         }
         let text = text.trim();
         if self.workspace.recording.has_audio() && self.workspace.microphone.is_none() {
             return Err("only the author can queue recorded audio".into());
         }
-        if self.workspace.walking() || matches!(self.workspace.recording, audio::Recording::Active(_)) {
+        if matches!(self.workspace.recording, audio::Recording::Active(_)) {
             return Err("stop recording before you queue the request".into());
         }
         if (text.is_empty() && !self.workspace.recording.has_audio()) || text.chars().count() > 500 {
@@ -346,7 +364,11 @@ impl Editor {
             audio: self.workspace.recording.take_clip(),
         };
         self.workspace.requests.push(request);
-        self.show_surface("viewport")?;
+        if self.workspace.scene_ask {
+            self.workspace.clear_draft();
+        } else {
+            self.show_surface("viewport")?;
+        }
         self.notify("Queued for agent");
         Ok(())
     }
@@ -460,6 +482,8 @@ impl Editor {
                 "panel",
                 string(if self.tools.active() {
                     "preview"
+                } else if self.workspace.composing() {
+                    "ask"
                 } else {
                     self.workspace.surface.name()
                 }),
@@ -471,6 +495,9 @@ impl Editor {
             ("asset", self.assets.selected_path().map_or(Value::Null, string)),
             ("find", self.search_json()),
             ("recording", self.workspace.recording_status()),
+            ("toolbar_ask", flag(self.workspace.scene_ask)),
+            ("pinned_panels", self.pinned_json()),
+            ("renaming", flag(self.workspace.rename.is_some())),
             ("agents", self.agents_json()),
             ("ui", self.ui_status()),
             (
@@ -574,7 +601,7 @@ impl Editor {
 
     pub(super) fn begin_preview(&mut self, choice: &ToolChoice) -> Result<(), String> {
         self.open_tool(choice)?;
-        if !self.workspace.walking() {
+        if !self.workspace.scene_ask {
             self.workspace.clear_draft();
         }
         self.workspace.return_surface = choice.built_in().then_some(self.workspace.surface);

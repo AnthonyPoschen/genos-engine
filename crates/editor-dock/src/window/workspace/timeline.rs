@@ -3,7 +3,7 @@
 use super::super::{EditorInput, SceneHandle};
 use super::audio::Recording;
 use super::controls::Act;
-use super::{index, Editor, OrbitCamera, Surface, Workspace};
+use super::{index, Editor, OrbitCamera, Workspace};
 use genos_json::{array, float, int, object, string, Value};
 
 const MAX_EVENTS: usize = 512;
@@ -15,6 +15,7 @@ pub(super) struct Timeline {
     events: Vec<Value>,
     omitted: usize,
     action: Option<String>,
+    target: Option<SceneHandle>,
     last_camera_ms: i64,
     sealed: bool,
 }
@@ -64,6 +65,9 @@ pub(super) struct Before {
     at_ms: i64,
     selection: Option<SceneHandle>,
     extra: Vec<SceneHandle>,
+    pin_count: usize,
+    dragged: Option<SceneHandle>,
+    adjusted: Option<SceneHandle>,
     asset: Option<String>,
     panel: &'static str,
     camera: OrbitCamera,
@@ -88,11 +92,6 @@ impl Workspace {
     fn timeline_mut(&mut self) -> Option<&mut Timeline> {
         self.recorded.as_mut()?.timeline.as_mut()
     }
-
-    fn return_to_ask(&mut self) {
-        self.surface = Surface::Ask;
-        self.scroll = 0;
-    }
 }
 
 fn pair([x, y]: [f32; 2]) -> Value {
@@ -116,6 +115,7 @@ impl Editor {
             ("panel", string(self.walk_panel())),
             ("selection", self.selection_snapshot(32)),
             ("selection_count", index(count)),
+            ("pinned_panels", self.pinned_json()),
             (
                 "asset",
                 self.assets.selected_path().map_or(Value::Null, string),
@@ -126,8 +126,8 @@ impl Editor {
 
     pub(super) fn begin_recorded_request(&mut self) {
         let mut subject = self.request_subject(self.workspace.scene_ask);
+        subject.recorded_pins = self.pinned_json();
         if self.workspace.scene_ask {
-            self.workspace.surface = Surface::Scene;
             let mut timeline = Timeline::default();
             timeline.push(self.walk_event("start", 0));
             subject.timeline = Some(timeline);
@@ -136,25 +136,34 @@ impl Editor {
     }
 
     pub(super) fn discard_audio(&mut self) {
-        if self.workspace.walking() {
-            if self.tools.active() || self.viewer.is_some() {
-                self.workspace.clear_draft();
-                return;
-            }
-            self.workspace.return_to_ask();
+        if self.viewer.is_some() {
+            self.workspace.clear_draft();
+            return;
         }
         self.workspace.remove_clip();
     }
 
     pub(super) fn ask_title(&self, mic_hover: bool) -> String {
         if self.workspace.scene_ask {
+            if let Recording::Active(capture) = &self.workspace.recording {
+                return format!(
+                    "Recording   /   {}",
+                    super::audio::timer(capture.duration_ms())
+                );
+            }
             if let Some(t) = self
                 .workspace
                 .recorded
                 .as_ref()
                 .and_then(|s| s.timeline.as_ref())
             {
-                return format!("Walkthrough   /   {} events", t.events.len());
+                if let Recording::Ready(clip) = &self.workspace.recording {
+                    return format!(
+                        "Walkthrough   /   {}   /   {} events",
+                        super::audio::timer(clip.duration_ms()),
+                        t.events.len()
+                    );
+                }
             }
             if mic_hover {
                 return format!("Record walkthrough   /   {}", self.scene_label());
@@ -179,6 +188,9 @@ impl Editor {
             at_ms: capture.duration_ms(),
             selection: self.selection,
             extra: self.extra.clone(),
+            pin_count: self.tools.panels.len(),
+            dragged: self.workspace.pin_drag.as_ref().map(|d| d.handle),
+            adjusted: self.workspace.inline,
             asset: self.assets.selected_path().map(str::to_owned),
             panel: self.walk_panel(),
             camera: self.camera(),
@@ -194,6 +206,8 @@ impl Editor {
         }
         let action = match act {
             Act::Show(name) | Act::Command(name) | Act::Gizmo(name) => Some((*name).to_owned()),
+            Act::Rename(_) => Some("rename".to_owned()),
+            Act::Panel(_, action) => Some(action.label().to_owned()),
             Act::Close => Some("close".to_owned()),
             Act::Back => Some("back".to_owned()),
             Act::Start(choice) => Some(choice.label().to_owned()),
@@ -241,6 +255,9 @@ impl Editor {
         };
         if let Some(t) = self.workspace.timeline_mut() {
             t.action = action;
+            if let Act::Panel(h, _) | Act::Rename(h) = act {
+                t.target = Some(*h);
+            }
         }
     }
 
@@ -257,12 +274,17 @@ impl Editor {
             return;
         };
         let action = t.action.take();
+        let target = t.target.take().or(before.adjusted).or(before.dragged);
+        let changed_pins = before.pin_count != self.tools.panels.len()
+            || (before.dragged.is_some() && before.released);
         let edited = !self.live.edits.is_empty()
             && (before.released || before.pressed || !input.keys.is_empty());
         let kind = if selected {
             "selection"
         } else if edited {
             "edit"
+        } else if changed_pins {
+            "pins"
         } else if changed_panel {
             "panel"
         } else if before.pressed || action.is_some() {
@@ -280,6 +302,12 @@ impl Editor {
             if before.pressed || before.released {
                 fields.push(("pointer".into(), pair([input.x, input.y])));
                 fields.push(("viewport".into(), pair(self.viewport)));
+            }
+            if let Some(h) = target {
+                fields.push((
+                    "target_id".into(),
+                    string(format!("{}:{}", h.index(), h.generation())),
+                ));
             }
             if let Some(action) = action {
                 fields.push(("action".into(), string(action)));
@@ -304,35 +332,20 @@ impl Editor {
         }
     }
 
-    pub(super) fn review_walkthrough(&mut self, input: &EditorInput) {
-        if !self.workspace.walking() {
-            if !self.workspace.recording.has_audio() {
-                self.workspace.recorded = None;
-            }
-            return;
-        }
-        match &self.workspace.recording {
+    pub(super) fn review_walkthrough(&mut self) {
+        let ms = match &self.workspace.recording {
             Recording::Active(_) => return,
-            Recording::Ready(clip) => {
-                let ms = clip.duration_ms();
-                if self.workspace.timeline_mut().is_some_and(|t| !t.sealed) {
-                    let last = self.walk_event("stop", ms);
-                    if let Some(t) = self.workspace.timeline_mut() {
-                        t.events.push(last);
-                        t.sealed = true;
-                    }
-                    if self.tools.active() {
-                        self.notify("Finish the preview to review the recording");
-                    }
-                }
-            }
-            Recording::Idle | Recording::Error(_) => (),
-        }
-        // Never accept, discard or interrupt an edit on the author's behalf.
-        if !self.tools.active() && !input.buttons.contains(&true) && self.viewer.is_none() {
-            self.workspace.return_to_ask();
-            if !self.workspace.recording.has_audio() {
+            Recording::Ready(clip) => clip.duration_ms(),
+            Recording::Idle | Recording::Error(_) => {
                 self.workspace.recorded = None;
+                return;
+            }
+        };
+        if self.workspace.timeline_mut().is_some_and(|t| !t.sealed) {
+            let last = self.walk_event("stop", ms);
+            if let Some(t) = self.workspace.timeline_mut() {
+                t.events.push(last);
+                t.sealed = true;
             }
         }
     }

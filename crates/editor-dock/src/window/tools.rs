@@ -36,6 +36,7 @@ impl ToolChoice {
 #[derive(Default)]
 pub(super) struct Tools {
     registered: Vec<Tool>,
+    pub(super) panels: Vec<super::workspace::pins::Panel>,
     active: Option<Active>,
 }
 
@@ -63,6 +64,8 @@ pub(super) struct Preview {
     pub(super) before: bool,
     pub(super) pinned: bool,
     pub(super) sliders: Vec<Slider>,
+    // Pinned sliders stay relative to their starting color across undoable gestures.
+    basis: Option<FieldValue>,
 }
 
 #[derive(Clone)]
@@ -199,12 +202,13 @@ impl Preview {
                 .find(|s| s.edited && s.field == field)
                 .map(|s| s.value)
         };
-        let FieldValue::Color(bits) = tuned.original else {
+        let original = self.basis.unwrap_or(tuned.original);
+        let FieldValue::Color(bits) = original else {
             return Ok(edited(&tuned.field).map(|n| n.to_string()));
         };
         // A completely dark light has no hue to multiply. Start the built-in
         // control at zero and let the user bring it back from neutral white.
-        let off = self.choice.built_in() && black_light(&tuned.original);
+        let off = self.choice.built_in() && black_light(&original);
         let brightness = px(edited("brightness").unwrap_or(if off { 0.0 } else { 1.0 }))?;
         let warmth = px(edited("warmth").unwrap_or(0.5))?;
         let base = if off { [1.0; 3] } else { bits.map(f32::from_bits) };
@@ -465,6 +469,7 @@ impl Editor {
             all: false,
             before: false,
             pinned: tool.pinned,
+            basis: None,
             sliders,
         };
         self.tools.active = Some(Active {
@@ -475,6 +480,40 @@ impl Editor {
             preview,
         });
         Ok(())
+    }
+
+    pub(super) fn light_controls(&self, handle: SceneHandle) -> Preview {
+        let mut light = Tool::light_settings(handle);
+        if field_value(&self.scene, handle, "color").is_ok_and(|v| black_light(&v)) {
+            light.sliders[0].value = 0.;
+        }
+        Preview {
+            choice: ToolChoice::LightSettings,
+            object: self.row_name(handle).unwrap_or_default(),
+            count: 1,
+            all: false,
+            before: false,
+            pinned: false,
+            basis: None,
+            sliders: light.sliders,
+        }
+    }
+
+    pub(super) fn resume_light(&mut self, previous: Option<Preview>) -> Result<(), String> {
+        self.open_tool(&ToolChoice::LightSettings)?;
+        if let (Some(active), Some(previous)) = (&mut self.tools.active, previous) {
+            active.preview = previous;
+        }
+        Ok(())
+    }
+
+    pub(super) fn keep_light(&mut self) -> Result<Preview, String> {
+        let active = self.tools.session()?;
+        let mut controls = active.preview.clone();
+        controls.before = false;
+        controls.basis = controls.basis.or_else(|| active.originals.first().map(|v| v.original));
+        self.finish_tool(true)?;
+        Ok(controls)
     }
 
     pub(super) fn tool_preview(&self) -> Option<Preview> {
