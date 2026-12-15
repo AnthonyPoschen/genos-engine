@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure the 1080p STEADY captures or the Sponza arch at 2526 x 1376.
 
-Report display luma in 8-bit codes. A real shadow can reverse, too. Check
+Report 8-bit display codes. A real shadow can reverse, too. Check
 the pictures and the control patch before interpreting these measurements.
 """
 import argparse
@@ -17,6 +17,8 @@ STONE = (1472, 565, 1478, 571)
 RIGHT = (1448, 520, 1478, 1048)
 LEFT = (196, 520, 238, 1048)
 CORNER = (645, 145, 715, 225)
+ARCH_SIZE = (2526, 1376)
+ARCH_REGIONS = {"start": (724, 552, 1478, 728), "near": (445, 489, 1400, 733)}
 
 
 def frame(path):
@@ -61,11 +63,25 @@ def room(path):
             "above_200": int((crop > 200).sum())}
 
 
+def arch_red(image):
+    if image.size != ARCH_SIZE:
+        raise ValueError(f"arch needs 2526 x 1376, got {image.size}")
+    return np.asarray(image.convert("RGB").getchannel("R"))
+
+
+def arch_compare(image, reference, pose):
+    """Count large disagreements only. The two renderers tone map differently."""
+    x0, y0, x1, y1 = ARCH_REGIONS[pose]
+    live = arch_red(image)[y0:y1, x0:x1]
+    traced = arch_red(reference)[y0:y1, x0:x1]
+    dark = int(((live < 50) & (traced > 150)).sum())
+    bright = int(((live >= 120) & (traced < 15)).sum())
+    return {"pixels": live.size, "dark": dark, "bright": bright, "total": dark + bright}
+
+
 def arch(image):
     """Count one-row breaks in the lamp-only view of the pale stone."""
-    if image.size != (2526, 1376):
-        raise ValueError(f"arch needs 2526 x 1376, got {image.size}")
-    red = np.asarray(image.convert("RGB").getchannel("R"))
+    red = arch_red(image)
 
     def dips(x0, y0, x1, y1):
         strip = red[y0 - 1:y1 + 1, x0:x1]
@@ -87,11 +103,17 @@ def self_test():
     image.paste(24, PATCH)
     on = blocks(image, RIGHT)
     assert reversals([off, on, off])["at_least_24"] == 1
-    stone = Image.new("RGB", (2526, 1376), "white")
+    stone = Image.new("RGB", ARCH_SIZE, "white")
     stone.paste("black", (1002, 663, 1005, 664))
     stone.paste("black", (900, 670, 950, 672))  # a continuous groove
     stone.paste("black", (1200, 650, 1201, 651))
     assert arch(stone) == {"trim": 3, "arch": 4}
+    reference = stone.copy()
+    reference.paste("white", (1002, 663, 1005, 664))
+    reference.paste("black", (500, 600, 502, 601))  # only in the near crop
+    assert arch_compare(stone, reference, "start")["total"] == 3
+    assert arch_compare(stone, reference, "near") == {
+        "pixels": 233020, "dark": 3, "bright": 2, "total": 5}
     print("edge_metrics self-test passed")
 
 
@@ -103,6 +125,10 @@ def main():
     corner.add_argument("image", type=Path, help="third settled Room PNG")
     trim = command.add_parser("arch", help="count one-row shadow breaks on the arch")
     trim.add_argument("image", type=Path, help="2526 x 1376 lamp-only direct PNG")
+    compare = command.add_parser("arch-compare", help="compare the arch under lamp 1 alone")
+    compare.add_argument("pose", choices=ARCH_REGIONS, help="start or 1.9 m forward (near)")
+    compare.add_argument("image", type=Path, help="2526 x 1376 direct PNG")
+    compare.add_argument("reference", type=Path, help="matching zero-bounce reference PNG")
     lamp = command.add_parser("sponza", help="measure reversals on both pillars")
     lamp.add_argument("folder", type=Path, help="flicker directory with frame-NNNN.png files")
     lamp.add_argument("--first-step", type=int, default=1,
@@ -111,11 +137,14 @@ def main():
     if args.self_test and not args.scene:
         return self_test()
     if not args.scene or args.self_test:
-        parser.error("choose room, sponza, arch or --self-test")
+        parser.error("choose a scene or --self-test")
     try:
         if args.scene == "arch":
             with Image.open(args.image) as image:
                 result = arch(image)
+        elif args.scene == "arch-compare":
+            with Image.open(args.image) as image, Image.open(args.reference) as reference:
+                result = arch_compare(image, reference, args.pose)
         elif args.scene == "room":
             result = room(args.image)
         else:

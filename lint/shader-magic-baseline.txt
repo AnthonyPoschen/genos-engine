@@ -22,7 +22,7 @@ crates/render/shaders/lighting_pack.glsl 6
 crates/render/shaders/lighting_sun_compose.comp 17
 crates/render/shaders/lighting_trace.comp 2
 crates/render/shaders/material_atlas.glsl 6
-crates/render/shaders/mesh_field.glsl 19
+crates/render/shaders/mesh_field.glsl 18
 crates/render/shaders/overlay.frag 10
 crates/render/shaders/reflections_check.comp 71
 crates/render/shaders/scene_rays.glsl 42

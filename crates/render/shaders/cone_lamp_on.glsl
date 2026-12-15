@@ -26,18 +26,31 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, 
     // mesh field's shell. A groove in the normal map changes the light
     // response, including which side of a two-sided material is lit.
     float facing = dot(surface_n, dir);
-    bool back = dot(n, dir) < 0.0;
+    float mapped = dot(n, dir);
+    bool back = mapped < 0.0;
     cone_map_lean = 1.0 / max(facing, CONE_MAP_LEAN_LEAST);
     float seen = cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(dist, from), blended);
+    // A tilted normal can see the lamp from under a ledge. Fade only
+    // where it gets more than twice the light reaching the mesh face.
+    if (!two_sided && mapped > 0.0 && facing < CONE_HALF * mapped) {
+        seen *= smoothstep(0.0, CONE_HALF * mapped, facing);
+    }
     // Keep the map's soft shadows and its rule for the back of a curtain.
     // Only a lit front can lose light to a nearby mesh.
     if (seen > 0.0 && !back && mf_count() > 0u) {
         float bias = mf_skin() * cone_map_lean + CONE_MAP_SLACK;
         SceneHit hit;
+        float thin_step;
         float reach = min(dist - cone_size(CONE_FINEST), CONE_CONTACT_REACH);
         hit.t = reach;
-        if (bias < reach && mf_trace(from, dir, bias, hit)) {
-            seen *= smoothstep(CONE_CONTACT_FADE_START * reach, reach, hit.t);
+        if (bias < reach && mf_trace(from, dir, bias, hit, thin_step)) {
+            float visible = smoothstep(CONE_CONTACT_FADE_START * reach, reach, hit.t);
+            // A hit within the first step can be the receiver's own skin.
+            // Solid blockers and the lamp map keep their full shadow.
+            if (thin_step > 0.0) {
+                visible = max(visible, 1.0 - smoothstep(0.0, thin_step, hit.t - bias));
+            }
+            seen *= visible;
         }
     }
     // At grazing incidence a lamp map cell can straddle a wall top

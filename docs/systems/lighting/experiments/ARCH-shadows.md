@@ -1,6 +1,8 @@
 # Point lamp shadows on the Sponza arch
 
-15 December 2026. The reference is `4ceaf099`, with the [normal map correction](../../renderer.md#normal-maps-on-close-and-mirrored-surfaces) already applied.
+15 December 2026. Both changes build on the [normal map correction](../../renderer.md#normal-maps-on-close-and-mirrored-surfaces) in `4ceaf099`.
+
+## Start shadow rays from the mesh normal
 
 ![Original and revised shadows at the starting position, then the same pair 44 cm closer](img/arch-shadows.png)
 
@@ -32,6 +34,45 @@ The starting normal views matched pixel for pixel. The [moving lamp replay](STEA
 
 Three release runs per build on an RTX 4070, with two 120-frame windows per action, averaged 79.0 to 78.2 FPS parked and 68.9 to 69.8 FPS moving. The camera travelled forward 1.3 m and back. Run ranges overlapped.
 
-## Remaining limits
+## Close bright gaps under the lip
 
-The lamp map still draws triangular marks at the lip and bright gaps under the banner. Some gaps grow with the revised clearance. A fixed clearance made the arch darker. Fading the fitted plane's depth threshold left visible triangles. Check these edges in the full image, since the count only measures narrow dark breaks.
+![Before and after the second change at the starting position, then 1.9 m closer](img/arch-edges.png)
+
+The first change in `6db573cb` left triangular marks on the lip. Some bright gaps under the banner grew. Counting single dark rows missed these wider patches. A trace of the same stone under the overhead lamp showed a continuous shadow across most of the bright strip.
+
+Three changes help the edge follow the stone without another ray.
+
+- On a one-sided face, fade the point lamp when a groove tilts toward it enough to get more than twice the direct light of the underlying surface. The contribution reaches zero when the surface faces away. The normal texture stays at the same resolution.
+- Where a lamp map cell holds two surfaces and a fitted edge, blend into that edge over at most one mesh field skin. Stop within half the gap so the blend cannot brighten the far surface.
+- A short ray that hits a thin mesh just past its starting distance can hit the receiver itself. Bring in its shadow over the first step of the mesh it hit. A longer fade made the pillar pulse as the lamp moved. Solid hits retain the previous response.
+
+## Compare the arch with a traced reference
+
+Repeat the direct view above with the scene paused. Disable lights 0, 2 and 3 with `lighting.light`. Check that lamp 1 at `[-6, 6, -0.4]` is on. Save each live frame after 90 frames at the pose. Use `capture.reference` at the same pose with explicit width 2526, height 1376, `bounces=0`, `spp=1`, `max_spp=1`, `seconds=90` and `cache=off`. Check that the reply reports `shapes+gltf` and full coverage.
+
+```sh
+python3 scripts/lighting/edge_metrics.py arch-compare start shots/one-000.png shots/point-000-reference.png
+python3 scripts/lighting/edge_metrics.py arch-compare near shots/one-190.png shots/point-190-reference.png
+```
+
+The CPU trace uses the mesh normal and a different display transform. Compare only strong disagreements in the red channel. A dark pixel is below 50 live and above 150 in the trace. A bright pixel is at least 120 live and below 15 in the trace. Each pose has its own crop. Check the full view too.
+
+| Forward | Crop pixels | Dark before | Dark after | Bright before | Bright after | Fewer disagreements |
+|---|---:|---:|---:|---:|---:|---:|
+| 0 cm | 132,704 | 1,504 | 1,257 | 8,719 | 5,448 | 34% |
+| 190 cm | 233,020 | 4,052 | 1,173 | 37,306 | 5,560 | 84% |
+
+These captures compare `6db573cb` with the second change. Both used fixed frame counts. The renderer still reported `picture_settled=false`. With all three point lamps the narrow trim had zero one-row breaks at each of the four poses, down from 1, 2, 3 and 2. On the moving lamp replay the right ledge read 50, 48, 48, 47, 47. Neither pillar had a reversal of 24 codes or more in either build.
+
+The close view still shows a dark wedge under the centre and small marks near the banner. The count does not distinguish those marks from differences in normal mapping or exposure.
+
+## Frame time
+
+Three release runs per build used the RTX 4070 on High at 2526 × 1376. Each run recorded two 120-frame windows per action with `capture.timing` before any video readback. The moving camera travelled forward 1.3 m and back over 128 frames. The second pair ran in reverse build order.
+
+| Camera | Mean ms before | Mean ms after | FPS before, mean and range | FPS after, mean and range |
+|---|---:|---:|---:|---:|
+| Parked | 12.63 | 11.84 | 79.2 (71.9–86.6) | 84.4 (83.3–85.9) |
+| Moving | 13.76 | 13.15 | 72.7 (63.8–79.6) | 76.0 (69.0–81.6) |
+
+The ranges overlap. The reversed pair was slightly slower in motion with the change. These runs show no consistent frame time penalty or speedup.

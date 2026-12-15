@@ -2086,7 +2086,9 @@ float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bo
     // parts the two: something that stands a few centimetres off a wall
     // still shades it.
     vec2 fars = unpackHalf2x16(more);
-    if (there <= held + min(slack, CONE_HALF * (fars.x - held))) {
+    float half_gap = CONE_HALF * (fars.x - held);
+    float near_limit = held + min(slack, half_gap);
+    if (there <= near_limit) {
         return back ? 0.0 : 1.0;
     }
     if (back || there > fars.y + slack) {
@@ -2097,7 +2099,14 @@ float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bo
         return 1.0 - share;
     }
     float side = dot(cone_map_angle((word >> CONE_MAP_ANGLE_SHIFT) & (CONE_MAP_ANGLES - 1u)), at - CONE_HALF) - (share - CONE_HALF) / CONE_HALF;
-    return smoothstep(-soft, soft, side);
+    float edge = smoothstep(-soft, soft, side);
+    // A pixel just beyond the near surface can still be in its mesh
+    // field skin. Blend into the fitted edge before the far surface.
+    float width = min(mf_skin(), half_gap);
+    if (cone_map_lean > 0.0 && width > 0.0) {
+        edge = mix(1.0, edge, smoothstep(0.0, width, there - near_limit));
+    }
+    return edge;
 }
 // Project lamp_radius to the pixel using the blocker and receiver depths.
 // Keep the penumbra at least a pixel wide and limit it to adjacent cells:
