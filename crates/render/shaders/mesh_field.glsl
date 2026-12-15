@@ -177,8 +177,19 @@ float mf_eps(MfInst m) {
 // Distance in skin widths to skip once when leaving the starting surface.
 const float MF_SURFACE_STEP = 3.0;
 
+// Contact rays already start beyond the receiver. If the first sample
+// is deep in a thin shell, skipping it can jump over a second surface
+// (the Sponza banner). Fade across the middle third of the skin so a
+// graze on the receiver itself still lets light through.
+const float MF_CONTACT_BLOCKED = 1.0 / 3.0;
+const float MF_CONTACT_CLEAR = 2.0 / 3.0;
+struct MfContact {
+    float thin_step;
+    float start_visibility;
+};
+
 // Nearest hit of instance i with t0 <= t < hit.t (world metres); updates hit.
-bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit, inout float thin_step) {
+bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit, inout MfContact contact) {
     MfInst m = mf_inst(i);
     vec3 inv = 1.0 / max(abs(dir), vec3(1.0e-12)) * sign(dir + 1.0e-30);
     float wa = t0;
@@ -210,6 +221,10 @@ bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit, i
         vec4 dg = mf_sample(m, o + d * t);
         if (dg.x < eps) {
             if (start && dg.x > -2.0 * eps && (m.thin || dot(dg.yzw, d) >= 0.0)) {
+                if (m.thin) {
+                    float visible = smoothstep(MF_CONTACT_BLOCKED * eps, MF_CONTACT_CLEAR * eps, dg.x);
+                    contact.start_visibility = min(contact.start_visibility, visible);
+                }
                 start = false;
                 t += MF_SURFACE_STEP * eps;
                 continue;
@@ -223,7 +238,7 @@ bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit, i
             hit.t = t / s;
             // Report the winning mesh's step in world metres. A thick
             // shell elsewhere in the scene must not soften this hit.
-            thin_step = m.thin ? MF_SURFACE_STEP * eps / s : 0.0;
+            contact.thin_step = m.thin ? MF_SURFACE_STEP * eps / s : 0.0;
             hit.normal = nw;
             hit.albedo = unpackUnorm4x8(m.albedo).rgb;
             if (m.brick_albedo) {
@@ -246,12 +261,12 @@ bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit, i
     return false;
 }
 
-bool mf_trace(vec3 origin, vec3 dir, float t0, inout SceneHit hit, out float thin_step) {
+bool mf_trace(vec3 origin, vec3 dir, float t0, inout SceneHit hit, out MfContact contact) {
     bool found = false;
-    thin_step = 0.0;
+    contact = MfContact(0.0, 1.0);
     uint n = mf_count();
     [[dont_unroll]] for (uint i = 0u; i < n; i++) {
-        if (mf_trace_one(i, origin, dir, t0, hit, thin_step)) {
+        if (mf_trace_one(i, origin, dir, t0, hit, contact)) {
             found = true;
         }
     }
@@ -259,7 +274,7 @@ bool mf_trace(vec3 origin, vec3 dir, float t0, inout SceneHit hit, out float thi
 }
 
 bool mf_trace(vec3 origin, vec3 dir, float t0, inout SceneHit hit) {
-    float unused;
+    MfContact unused;
     return mf_trace(origin, dir, t0, hit, unused);
 }
 

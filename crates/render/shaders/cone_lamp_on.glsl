@@ -5,6 +5,34 @@ const float CONE_CONTACT_REACH = 1.0;
 const float CONE_CONTACT_FADE_START = 0.65;
 const uint CONE_GRAZING_LAMP_FLAG = 1u << 18u;
 
+float cone_contact_visibility(vec3 from, vec3 dir, float dist) {
+    float bias = mf_skin() * cone_map_lean + CONE_MAP_SLACK;
+    float reach = min(dist - cone_size(CONE_FINEST), CONE_CONTACT_REACH);
+    if (bias >= reach) {
+        return 1.0;
+    }
+    SceneHit hit;
+    hit.t = reach;
+    MfContact contact;
+    bool blocked = mf_trace(from, dir, bias, hit, contact);
+    // The first step can cross fabric even if the rest is clear. Fade
+    // that contact too when the lamp comes within the starting distance.
+    float fade_start = CONE_CONTACT_FADE_START * reach;
+    float visible = contact.start_visibility;
+    if (bias > fade_start) {
+        visible = max(visible, smoothstep(fade_start, reach, bias));
+    }
+    if (!blocked) {
+        return visible;
+    }
+    float later = smoothstep(fade_start, reach, hit.t);
+    // A hit within the first step can be the receiver's own skin.
+    if (contact.thin_step > 0.0) {
+        later = max(later, 1.0 - smoothstep(0.0, contact.thin_step, hit.t - bias));
+    }
+    return visible * later;
+}
+
 // Lamp `lamp`'s light on a pixel at `from` (lifted off its surface) of
 // normal `n`: the pixel's own distance and angle to the lamp, by the share
 // its map shows reaching the pixel; `blended` (the probes' shares) for a
@@ -38,20 +66,7 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, 
     // Keep the map's soft shadows and its rule for the back of a curtain.
     // Only a lit front can lose light to a nearby mesh.
     if (seen > 0.0 && !back && mf_count() > 0u) {
-        float bias = mf_skin() * cone_map_lean + CONE_MAP_SLACK;
-        SceneHit hit;
-        float thin_step;
-        float reach = min(dist - cone_size(CONE_FINEST), CONE_CONTACT_REACH);
-        hit.t = reach;
-        if (bias < reach && mf_trace(from, dir, bias, hit, thin_step)) {
-            float visible = smoothstep(CONE_CONTACT_FADE_START * reach, reach, hit.t);
-            // A hit within the first step can be the receiver's own skin.
-            // Solid blockers and the lamp map keep their full shadow.
-            if (thin_step > 0.0) {
-                visible = max(visible, 1.0 - smoothstep(0.0, thin_step, hit.t - bias));
-            }
-            seen *= visible;
-        }
+        seen *= cone_contact_visibility(from, dir, dist);
     }
     // At grazing incidence a lamp map cell can straddle a wall top
     // and light the face below. Preserve the map's soft edge whenever

@@ -19,6 +19,7 @@ LEFT = (196, 520, 238, 1048)
 CORNER = (645, 145, 715, 225)
 ARCH_SIZE = (2526, 1376)
 ARCH_REGIONS = {"start": (724, 552, 1478, 728), "near": (445, 489, 1400, 733)}
+BANNER_REGIONS = {"start": (1230, 592, 1435, 765), "near": (1240, 491, 1510, 733)}
 
 
 def frame(path):
@@ -69,9 +70,10 @@ def arch_red(image):
     return np.asarray(image.convert("RGB").getchannel("R"))
 
 
-def arch_compare(image, reference, pose):
+def arch_compare(image, reference, pose, *, banner=False):
     """Count large disagreements only. The two renderers tone map differently."""
-    x0, y0, x1, y1 = ARCH_REGIONS[pose]
+    regions = BANNER_REGIONS if banner else ARCH_REGIONS
+    x0, y0, x1, y1 = regions[pose]
     live = arch_red(image)[y0:y1, x0:x1]
     traced = arch_red(reference)[y0:y1, x0:x1]
     dark = int(((live < 50) & (traced > 150)).sum())
@@ -114,6 +116,11 @@ def self_test():
     assert arch_compare(stone, reference, "start")["total"] == 3
     assert arch_compare(stone, reference, "near") == {
         "pixels": 233020, "dark": 3, "bright": 2, "total": 5}
+    # Light leaking under the fabric beyond the right edge of the lip crop.
+    reference.paste("black", (1418, 640, 1422, 644))
+    stone.paste("black", (1450, 680, 1452, 682))
+    assert arch_compare(stone, reference, "near", banner=True) == {
+        "pixels": 65340, "dark": 4, "bright": 16, "total": 20}
     print("edge_metrics self-test passed")
 
 
@@ -129,6 +136,8 @@ def main():
     compare.add_argument("pose", choices=ARCH_REGIONS, help="start or 1.9 m forward (near)")
     compare.add_argument("image", type=Path, help="2526 x 1376 direct PNG")
     compare.add_argument("reference", type=Path, help="matching zero-bounce reference PNG")
+    compare.add_argument("--banner", action="store_true",
+                         help="measure the stone under the green banner instead of the full lip")
     lamp = command.add_parser("sponza", help="measure reversals on both pillars")
     lamp.add_argument("folder", type=Path, help="flicker directory with frame-NNNN.png files")
     lamp.add_argument("--first-step", type=int, default=1,
@@ -144,7 +153,7 @@ def main():
                 result = arch(image)
         elif args.scene == "arch-compare":
             with Image.open(args.image) as image, Image.open(args.reference) as reference:
-                result = arch_compare(image, reference, args.pose)
+                result = arch_compare(image, reference, args.pose, banner=args.banner)
         elif args.scene == "room":
             result = room(args.image)
         else:

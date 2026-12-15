@@ -1,6 +1,6 @@
 # Point lamp shadows on the Sponza arch
 
-15 December 2026. Both changes build on the [normal map correction](../../renderer.md#normal-maps-on-close-and-mirrored-surfaces) in `4ceaf099`.
+15 December 2026. These changes build on the [normal map correction](../../renderer.md#normal-maps-on-close-and-mirrored-surfaces) in `4ceaf099`.
 
 ## Start shadow rays from the mesh normal
 
@@ -66,7 +66,7 @@ These captures compare `6db573cb` with the second change. Both used fixed frame 
 
 The close view still shows a dark wedge under the centre and small marks near the banner. The count does not distinguish those marks from differences in normal mapping or exposure.
 
-## Frame time
+## Frame time for the second change
 
 Three release runs per build used the RTX 4070 on High at 2526 × 1376. Each run recorded two 120-frame windows per action with `capture.timing` before any video readback. The moving camera travelled forward 1.3 m and back over 128 frames. The second pair ran in reverse build order.
 
@@ -76,3 +76,31 @@ Three release runs per build used the RTX 4070 on High at 2526 × 1376. Each run
 | Moving | 13.76 | 13.15 | 72.7 (63.8–79.6) | 76.0 (69.0–81.6) |
 
 The ranges overlap. The reversed pair was slightly slower in motion with the change. These runs show no consistent frame time penalty or speedup.
+
+## Light leaking through the green banner
+
+![Stone beneath the banner before and after the contact change at the start and 1.9 m closer](img/banner-contact.png)
+
+In `a4dad6b5` the overhead lamp lit a row of triangles under the fabric. The trace showed a continuous shadow. The pattern followed the lamp map cells. Changing the depth tolerance left most of the leaks and darkened exposed stone.
+
+At pixel (1370, 622) in the close view the ray crossed the fabric 5.8 and 8.7 cm from the lifted stone. Its first mesh field sample was about 7.4 cm out, between those crossings. To avoid shadowing its own surface the ray skipped another 9 cm. That left no contact shadow to cover the bright gaps.
+
+The point lamp now uses the distance at that first sample before stepping past a thin surface. Within the inner third of the skin the sample blocks the lamp. The middle third gives a smooth transition. The outer third leaves grazing stone lit. This keeps the existing ray and sample count. A later hit can still cast its shadow. Other rays ignore the contact result.
+
+Use the [same reference and direct captures](#compare-the-arch-with-a-traced-reference). The `--banner` option moves the crop to the stone under the fabric. Compare both counts. Blocking every first sample closed most of the gaps but raised the close crop's dark count from 37 to 3,253.
+
+```sh
+python3 scripts/lighting/edge_metrics.py arch-compare start shots/one-000.png shots/point-000-reference.png --banner
+python3 scripts/lighting/edge_metrics.py arch-compare near shots/one-190.png shots/point-190-reference.png --banner
+```
+
+| Forward | Crop pixels | Bright before | Bright after | Dark before | Dark after |
+|---|---:|---:|---:|---:|---:|
+| 0 cm | 35,465 | 2,492 | 1,427 | 861 | 880 |
+| 190 cm | 65,340 | 9,007 | 541 | 37 | 200 |
+
+The close crop has 94% fewer bright leaks and 163 more dark pixels by this measure. The main row of triangles is gone. A notch remains on the left and the wider view still shows some light beneath the lower fold. The first sample measures distance to the nearest surface. It cannot tell which mesh triangle the ray started on. Extending the shadow through more of the skin darkened the exposed lip.
+
+The fixed frame captures still reported `picture_settled=false`. The narrow trim had zero one-row breaks at all four distances. Both builds gave the same five ledge readings in the [moving lamp replay](STEADY-lighting.md#repeat-the-picture-checks). Neither pillar had a reversal of 24 codes or more.
+
+Two release runs per build repeated the [camera timing](#frame-time-for-the-second-change) with the second pair reversed. Moving averaged 13.21 to 12.79 ms (75.7 to 78.2 FPS), with windows spanning 71.6–80.3 and 74.9–80.9 FPS. Parked averaged 12.26 to 11.70 ms (81.6 to 85.5 FPS). The ranges overlap for both actions.
