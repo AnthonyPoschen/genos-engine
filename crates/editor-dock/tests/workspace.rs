@@ -197,9 +197,92 @@ fn lamp(scene: &Scene) -> [f32; 3] {
     scene.light_at(0).expect("lamp").color
 }
 
+#[test]
+fn light_settings_are_built_in_and_reopen_after_a_scene_reload() -> Result<(), String> {
+    let mut editor = demo();
+    let mut saved = editor.scene().clone();
+    let original = lamp(&saved);
+    click(&mut editor, 640.0, 360.0);
+    editor.run("inspect")?;
+    let [x, y] = editor.bill_pixel("Light settings").ok_or("missing light settings")?;
+    click(&mut editor, x, y);
+    panel(&mut editor, "preview");
+    let context = state(&mut editor);
+    let tools = context.get("tools").ok_or("no tools")?;
+    assert_eq!(tools.get("registered"), Some(&genos_json::array(vec![])));
+    let preview = tools.get("preview").ok_or("no preview")?;
+    assert_eq!(preview.get("built_in"), Some(&genos_json::bool(true)));
+    let sliders = preview.get("sliders").and_then(Value::as_array).ok_or("missing sliders")?;
+    assert_eq!(sliders.len(), 2);
+    assert_eq!(sliders[0].get("field").and_then(Value::as_str), Some("brightness"));
+    assert_eq!(sliders[1].get("field").and_then(Value::as_str), Some("warmth"));
+    click(&mut editor, 188.0, 331.0);
+    check_adjustment(&mut editor, &mut saved, original.map(|v| v * 2.0));
+    keys(&mut editor, vec![EditorKey::Clear]);
+    panel(&mut editor, "inspect");
+    assert!(editor.bill_pixel("Light settings").is_some());
+    editor.open_scene(saved);
+    editor.drive(r#"{"do":"select_name","name":"Light 1"}"#)?;
+    editor.drive(r#"{"do":"open","label":"Light settings"}"#)?;
+    panel(&mut editor, "preview");
+    assert_eq!(lamp(editor.scene()), original.map(|v| v * 2.0));
+    keys(&mut editor, vec![EditorKey::Clear]);
+    editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;
+    editor.run("inspect")?;
+    assert!(editor.bill_pixel("Light settings").is_none());
+    assert!(editor.drive(r#"{"do":"open","label":"Light settings"}"#).is_err());
+    Ok(())
+}
+
 fn check_adjustment(editor: &mut Editor, saved: &mut Scene, expected: [f32; 3]) {
     editor.take_scene_edits().apply(saved).expect("apply edits");
     assert_eq!(lamp(saved), expected);
+}
+
+#[test]
+fn a_light_saved_at_zero_can_be_turned_on_again() -> Result<(), String> {
+    let mut editor = demo();
+    let mut saved = editor.scene().clone();
+    click(&mut editor, 640.0, 360.0);
+    editor.drive(r#"{"do":"open","label":"Light settings"}"#)?;
+    click(&mut editor, 32.0, 335.0);
+    check_adjustment(&mut editor, &mut saved, [0.0; 3]);
+    editor.open_scene(saved.clone());
+    editor.drive(r#"{"do":"select_name","name":"Light 1"}"#)?;
+    editor.drive(r#"{"do":"open","label":"Light settings"}"#)?;
+    assert_eq!(lamp(editor.scene()), [0.0; 3]);
+    click(&mut editor, 110.0, 335.0);
+    check_adjustment(&mut editor, &mut saved, [1.0; 3]);
+    keys(&mut editor, vec![EditorKey::Clear]);
+    keys(&mut editor, vec![EditorKey::Undo]);
+    check_adjustment(&mut editor, &mut saved, [0.0; 3]);
+    Ok(())
+}
+
+#[test]
+fn the_light_shortcut_needs_no_agent_or_pin_and_leaves_custom_tools_alone() -> Result<(), String> {
+    let mut editor = demo();
+    click(&mut editor, 640.0, 360.0);
+    for _ in 0..2 {
+        click(&mut editor, 370.0, 399.0);
+        panel(&mut editor, "preview");
+        keys(&mut editor, vec![EditorKey::Clear]);
+        panel(&mut editor, "viewport");
+    }
+    editor.agent_tool(&parse(
+        r#"{"name":"Light settings","targets":[{"name":"Light 1"}],
+        "sliders":[{"field":"brightness","label":"Gain","min":0,"max":2}]}"#,
+    )?)?;
+    editor.drive(r#"{"do":"open","label":"Light settings"}"#)?;
+    editor.drive(r#"{"do":"preview","action":"discard"}"#)?;
+    let context = state(&mut editor);
+    let tools = context.get("tools").ok_or("no tools")?;
+    let names = genos_json::array(vec![genos_json::string("Light settings")]);
+    assert_eq!(tools.get("built_in"), Some(&names));
+    assert_eq!(tools.get("matching"), Some(&names));
+    editor.drive(r#"{"do":"preview","action":"open","name":"Light settings"}"#)?;
+    assert!(editor.drive(r#"{"do":"preview","action":"set","field":"warmth","value":1}"#).is_err());
+    Ok(())
 }
 
 #[test]

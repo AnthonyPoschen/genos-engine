@@ -14,6 +14,10 @@ Once you accept a request, call `editor.context` with its integer id, for exampl
 
 ## Contextual tools
 
+Every lamp and sun has **Light settings** in Inspect and a shortcut on its selection card. The built-in controls adjust the primary light's [Brightness and Warmth](../../lighting/GLOSSARY.md#glossary). They remain available after closing the tool or restarting the editor. A light saved at zero starts at zero and brightens from neutral white.
+
+`editor.context` lists these actions in `tools.built_in` and identifies an open built-in panel with `tools.preview.built_in`. Agent tools still appear separately in `registered` and `matching`. If an agent uses the same name, its shortcut opens the agent tool and the inspector row always opens the built-in controls.
+
 Call `editor.tool` to offer controls on one or more scene objects. For example, this request gives the author two controls on three lamps in `lighting-stress`.
 
 ```json

@@ -61,6 +61,26 @@ fn a_click_on_a_lamp_icon_selects_the_lamp_where_no_ray_hits_it() {
 }
 
 #[test]
+fn the_docked_sun_has_light_settings_alongside_its_clock() -> Result<(), String> {
+    let mut editor = editor();
+    editor.select_sun()?;
+    let sun = editor.scene().light(1).clone();
+    let lamp = editor.scene().light(0).clone();
+    let at = editor.bill_pixel("Light settings").ok_or("missing sun controls")?;
+    click(&mut editor, at, 50);
+    assert!(editor.previewing());
+    editor.drive(r#"{"do":"preview","action":"set","field":"warmth","value":1}"#)?;
+    assert_eq!(editor.scene().light(1).color, [1.5, 1.0, 0.5]);
+    assert_eq!(editor.scene().light(1).direction, sun.direction);
+    assert_eq!(editor.scene().light(0), &lamp);
+    editor.drive(r#"{"do":"preview","action":"discard"}"#)?;
+    assert_eq!(editor.scene().light(1), &sun);
+    assert!(editor.debug_rect().is_some(), "return to dock");
+    assert!(editor.bill_pixel("Azimuth").is_some());
+    Ok(())
+}
+
+#[test]
 fn the_sun_is_picked_from_its_icon_and_from_the_sun_button() {
     let mut editor = editor();
     let icons = editor.paint().strokes.len();

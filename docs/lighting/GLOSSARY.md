@@ -27,7 +27,7 @@ Role: OUT · Literature: glTF 2.0 Appendix B; Filament `V_SmithGGXCorrelated` ·
 **Sun clock**: the scene-layer model that places the sun from the time of day, a latitude (degrees north) and a day of the year. It sets the sun light's azimuth and elevation in the editor and never touches the lighting passes. Ambient and sky read `lighting.time_of_day` only. A hand-set azimuth or elevation detaches the sun until the time is set again.
 Role: TOOL · Literature: — · More detail: [`crates/scene/src/sun.rs`](../../crates/scene/src/sun.rs), [../systems/editor/README.md](../systems/editor/README.md)
 
-**Brightness** (`brightness`) multiplies each light’s original linear RGB by a gain from 0 to 4 during an editor preview. A gain of 1 preserves the original.
+**Brightness** (`brightness`) multiplies each light’s opening linear RGB by a gain from 0 to 4 during an editor preview. The built-in Light settings panel opens a black light at gain 0 and uses neutral white as the reference so it can turn back on.
 Role: TOOL · Literature: linear intensity gain · More detail: [Contextual tools](../systems/editor/agent-inspection.md#contextual-tools)
 
 **Warmth** (`warmth`) multiplies red by `0.5 + warmth` and blue by `1.5 − warmth` during an editor preview. Green stays constant. The neutral value is 0.5.

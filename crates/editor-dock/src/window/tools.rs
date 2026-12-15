@@ -11,6 +11,28 @@ const MAX_TARGETS: usize = 64;
 const MAX_SLIDERS: usize = 4;
 const MAX_LABEL: usize = 40;
 
+pub(super) const LIGHT_SETTINGS: &str = "Light settings";
+
+/// Built-in actions never consume an agent registration or share its lifetime.
+#[derive(Clone, Debug)]
+pub(super) enum ToolChoice {
+    LightSettings,
+    Agent(String),
+}
+
+impl ToolChoice {
+    pub(super) fn built_in(&self) -> bool {
+        matches!(self, Self::LightSettings)
+    }
+
+    pub(super) fn label(&self) -> &str {
+        match self {
+            Self::LightSettings => LIGHT_SETTINGS,
+            Self::Agent(name) => name,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Tools {
     registered: Vec<Tool>,
@@ -34,7 +56,7 @@ struct Active {
 
 #[derive(Clone)]
 pub(super) struct Preview {
-    pub(super) name: String,
+    pub(super) choice: ToolChoice,
     pub(super) object: String,
     pub(super) count: usize,
     pub(super) all: bool,
@@ -165,6 +187,10 @@ impl Slider {
     }
 }
 
+fn black_light(original: &FieldValue) -> bool {
+    matches!(original, FieldValue::Color(bits) if bits.iter().all(|&channel| f32::from_bits(channel) == 0.0))
+}
+
 impl Preview {
     fn change(&self, tuned: &Tuned) -> Result<Option<String>, String> {
         let edited = |field: &str| {
@@ -176,9 +202,13 @@ impl Preview {
         let FieldValue::Color(bits) = tuned.original else {
             return Ok(edited(&tuned.field).map(|n| n.to_string()));
         };
-        let brightness = px(edited("brightness").unwrap_or(1.0))?;
+        // A completely dark light has no hue to multiply. Start the built-in
+        // control at zero and let the user bring it back from neutral white.
+        let off = self.choice.built_in() && black_light(&tuned.original);
+        let brightness = px(edited("brightness").unwrap_or(if off { 0.0 } else { 1.0 }))?;
         let warmth = px(edited("warmth").unwrap_or(0.5))?;
-        let [r, g, b] = bits.map(|channel| f32::from_bits(channel) * brightness);
+        let base = if off { [1.0; 3] } else { bits.map(f32::from_bits) };
+        let [r, g, b] = base.map(|channel| channel * brightness);
         let red = r * (0.5 + warmth);
         let blue = b * (1.5 - warmth);
         if ![red, g, blue].into_iter().all(f32::is_finite) {
@@ -189,6 +219,26 @@ impl Preview {
 }
 
 impl Tool {
+    fn light_settings(handle: SceneHandle) -> Self {
+        let control = |field: &str, label: &str, max, value| Slider {
+            label: label.into(),
+            field: field.into(),
+            min: 0.0,
+            max,
+            value,
+            edited: false,
+        };
+        Self {
+            name: LIGHT_SETTINGS.into(),
+            targets: vec![handle],
+            sliders: vec![
+                control("brightness", "Brightness", 4.0, 1.0),
+                control("warmth", "Warmth", 1.0, 0.5),
+            ],
+            pinned: false,
+        }
+    }
+
     fn live(&self, scene: &Scene) -> bool {
         self.targets.iter().all(|h| scene.object_world().alive(*h))
     }
@@ -353,17 +403,36 @@ impl Editor {
             .collect()
     }
 
-    pub(super) fn open_tool(&mut self, name: &str) -> Result<(), String> {
+    pub(super) fn light_selected(&self) -> bool {
+        self.kind_of(self.selection) == Some("light")
+    }
+
+    pub(super) fn selection_tools(&self) -> Vec<ToolChoice> {
+        let mut choices: Vec<_> = self.matching_tools().into_iter().map(ToolChoice::Agent).collect();
+        if self.light_selected() && !choices.iter().any(|tool| tool.label() == LIGHT_SETTINGS) {
+            choices.push(ToolChoice::LightSettings);
+        }
+        choices
+    }
+
+    pub(super) fn open_tool(&mut self, choice: &ToolChoice) -> Result<(), String> {
         if self.tools.active() {
             return Err("keep or discard the tool preview first".into());
         }
         let primary = self.selection.ok_or("select a tool target first")?;
-        let tool = self
-            .tools
-            .registered
-            .iter()
-            .find(|tool| tool.name == name && tool.matches(self, primary))
-            .ok_or_else(|| format!("tool {name} is unavailable for this selection"))?;
+        let light;
+        let tool = match choice {
+            ToolChoice::LightSettings => {
+                light = Tool::light_settings(primary);
+                &light
+            }
+            ToolChoice::Agent(name) => self
+                .tools
+                .registered
+                .iter()
+                .find(|tool| tool.name == *name && tool.matches(self, primary))
+                .ok_or_else(|| format!("tool {name} is unavailable for this selection"))?,
+        };
         let originals = tool.snapshot(self)?;
         for session in &self.tuning {
             if session
@@ -376,6 +445,9 @@ impl Editor {
         }
         let mut sliders = tool.sliders.clone();
         for slider in &mut sliders {
+            if choice.built_in() && slider.field == "brightness" && originals.iter().any(|t| black_light(&t.original)) {
+                slider.value = 0.0;
+            }
             if let Some(tuned) = originals
                 .iter()
                 .find(|t| t.handle == primary && t.field == slider.field)
@@ -387,7 +459,7 @@ impl Editor {
             }
         }
         let preview = Preview {
-            name: name.to_string(),
+            choice: choice.clone(),
             object: self.row_name(primary)?,
             count: tool.targets.len(),
             all: false,
@@ -525,6 +597,9 @@ impl Editor {
 
     pub(super) fn pin_tool(&mut self, pinned: bool) -> Result<(), String> {
         let session = self.tools.active.as_mut().ok_or("no open tool preview")?;
+        if session.preview.choice.built_in() {
+            return Err("Light settings are always available".into());
+        }
         session.preview.pinned = pinned;
         Ok(())
     }
@@ -568,13 +643,16 @@ impl Editor {
             self.commit_tool()?;
         }
         let session = self.tools.active.take().ok_or("no open tool preview")?;
-        self.tools.registered.retain_mut(|tool| {
-            if tool.name != session.preview.name {
-                return true;
-            }
-            tool.pinned = session.preview.pinned;
-            tool.pinned
-        });
+        self.workspace.close_preview();
+        if let ToolChoice::Agent(name) = session.preview.choice {
+            self.tools.registered.retain_mut(|tool| {
+                if tool.name != name {
+                    return true;
+                }
+                tool.pinned = session.preview.pinned;
+                tool.pinned
+            });
+        }
         if keep && !session.writes.is_empty() {
             self.record(Step::Fields(session.writes));
         }
@@ -637,7 +715,7 @@ impl Editor {
         if self.hold {
             return;
         }
-        let name = session.preview.name.clone();
+        let name = session.preview.choice.label().to_string();
         let _ = self.leave_tool();
         self.note = format!("Closed {name} because the scene changed");
     }
@@ -663,7 +741,8 @@ impl Editor {
                 })
                 .collect();
             object([
-                ("name", string(&p.name)),
+                ("name", string(p.choice.label())),
+                ("built_in", genos_json::bool(p.choice.built_in())),
                 ("object", string(&p.object)),
                 ("id", id(session.primary)),
                 (
@@ -682,6 +761,7 @@ impl Editor {
         });
         object([
             ("scene", string(self.scene_name())),
+            ("built_in", array(if self.light_selected() { vec![string(LIGHT_SETTINGS)] } else { vec![] })),
             (
                 "registered",
                 array(

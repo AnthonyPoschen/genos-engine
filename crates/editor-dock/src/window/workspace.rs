@@ -1,4 +1,4 @@
-use super::{finder::Target, view_rect, Editor, OrbitCamera, Rect};
+use super::{finder::Target, tools::ToolChoice, view_rect, Editor, OrbitCamera, Rect};
 use genos_json::{array, bool as flag, float, int, object, string, Value};
 use genos_ui::dock::{self, Leaf, PlacedLeaf};
 
@@ -45,16 +45,25 @@ pub(super) struct Workspace {
     from_find: bool,
     slider: Option<controls::Track>,
     preview_origin: Option<[f32; 2]>,
+    return_surface: Option<Surface>,
     notice: String,
     until: u64,
 }
 
 impl Workspace {
+    pub(super) fn close_preview(&mut self) {
+        self.slider = None;
+        if let Some(surface) = self.return_surface.take() {
+            self.surface = surface;
+        }
+    }
+
     pub(super) fn reset(&mut self) {
         if self.surface != Surface::Dock {
             self.surface = Surface::Scene;
         }
         self.slider = None;
+        self.return_surface = None;
         self.scroll = 0;
         self.draft.clear();
         self.from_find = false;
@@ -394,7 +403,7 @@ impl Editor {
                 Ok(())
             }
             "preview" => match text("action")? {
-                "open" => self.begin_preview(text("name")?),
+                "open" => self.begin_preview(&ToolChoice::Agent(text("name")?.into())),
                 "set" => self.set_tool(
                     text("field")?,
                     args.get("value").and_then(Value::as_f64).ok_or("missing value")?,
@@ -416,8 +425,9 @@ impl Editor {
         }
     }
 
-    fn begin_preview(&mut self, name: &str) -> Result<(), String> {
-        self.open_tool(name)?;
+    pub(super) fn begin_preview(&mut self, choice: &ToolChoice) -> Result<(), String> {
+        self.open_tool(choice)?;
+        self.workspace.return_surface = choice.built_in().then_some(self.workspace.surface);
         // A position slider can move its target across the middle of the view.
         // Keep the controls on their original side for the whole preview.
         self.workspace.preview_origin = self.selection.and_then(|h| self.anchor(h));
@@ -427,7 +437,6 @@ impl Editor {
     }
 
     fn end_preview(&mut self, keep: bool) -> Result<(), String> {
-        self.workspace.slider = None;
         self.finish_tool(keep)?;
         self.notify(if keep { "Changes kept" } else { "Changes discarded" });
         Ok(())

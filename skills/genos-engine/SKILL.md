@@ -13,6 +13,8 @@ For a direct HTTP client, send JSON-RPC `initialize` first and reuse the returne
 
 For a request from Ask, call `editor.context` with `{}`. Use the request’s scene, selection, camera and asset. The current selection may already have changed. Check the handles and acknowledge the request by id with `editor.context` (for example `{"ack":1}`) when you take it. Use `editor.tool` to offer the author a bounded preview. Supply the scene, a name, targets by kind and id, and one to four labelled sliders. See [requests and contextual tools](../../docs/systems/editor/agent-inspection.md#requests) for the payload and limits.
 
+Check `editor.context` → `tools.built_in` before offering a custom tool. For one lamp or sun, **Inspect → Light settings** already provides Brightness and Warmth on every launch. Use `editor.tool` for additional controls or a group of lights. Pin lasts only for the open document. The scene saves the author's slider adjustments on release.
+
 - Start the editor: `genos-editor` (MCP on `http://127.0.0.1:8765/mcp`, `--mcp-port` changes it). In the engine repository, `make editor` does the same.
 - Add the server to your agent's MCP config as `genos-editor` (HTTP). If the tools do not answer, the editor is not running; ask the user to start it. Do not open windows or move the pointer on the user's desktop yourself.
 - Command-line tools work with no editor running:

@@ -944,6 +944,7 @@ impl Editor {
         if let Some(act) = self.bill().get(row).and_then(|line| line.act.clone()) {
             self.live.click = None;
             return match act {
+                super::tuning::RowAct::LightSettings => self.open_row(row),
                 super::tuning::RowAct::Lock(name) => self.tune_lock(&name),
                 super::tuning::RowAct::Discard(name) => self.human_edit(|editor| editor.tune_discard(&name)),
                 super::tuning::RowAct::Drag { session, object, field } => {

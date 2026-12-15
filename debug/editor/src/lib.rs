@@ -24,7 +24,7 @@ pub struct Options {
 pub const USAGE: &str = "\
 genos-editor-debug: headless editor check
 
-  --check            find, preview, discard, queue a request, reload a drag, undo, and pick
+  --check            find, adjust a light, discard, queue a request, reload a drag, undo, and pick
   --out DIR          write metrics.json here (default ./genos-debug/editor)
   -h, --help         this text
 
@@ -141,6 +141,16 @@ fn check_overrides() -> Result<(), String> {
     editor.open_demo();
     editor.set_viewport([1280.0, 720.0]);
     editor.drive(r#"{"do":"select_name","name":"Light 1"}"#)?;
+    let color = editor.scene().light(0).color;
+    editor.drive(r#"{"do":"open","label":"Light settings"}"#)?;
+    editor.drive(r#"{"do":"preview","action":"set","field":"brightness","value":2}"#)?;
+    if editor.scene().light(0).color.map(f32::to_bits) != color.map(|value| (value * 2.0).to_bits()) {
+        return Err("the built-in light settings did not change the lamp".into());
+    }
+    editor.drive(r#"{"do":"preview","action":"discard"}"#)?;
+    if editor.scene().light(0).color.map(f32::to_bits) != color.map(f32::to_bits) || !editor.take_scene_edits().is_empty() {
+        return Err("discarding the light adjustment changed the scene".into());
+    }
     editor.drive(r#"{"do":"gizmo","mode":"translate"}"#)?;
     let mut reopened = editor.scene().clone();
     let start = reopened.light_translation(0);

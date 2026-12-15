@@ -185,7 +185,7 @@ impl Editor {
             GAP
         };
         let top = if attached {
-            y - height * 0.6
+            y - height * 0.5
         } else {
             (h - height) * 0.5
         };
@@ -199,7 +199,7 @@ impl Editor {
     }
 
     fn draw_selection(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
-        let tools = self.matching_tools();
+        let tools = self.selection_tools();
         let limit = tools.len().min(self.tool_capacity());
         let offset = self.workspace.scroll.min(tools.len() - limit);
         let r = self.card(304.0, 98.0 + px(limit) * 37.0, at, true);
@@ -272,11 +272,11 @@ impl Editor {
             Act::Show("ask"),
             MINT,
         );
-        for (i, name) in tools.iter().skip(offset).take(limit).enumerate() {
+        for (i, tool) in tools.iter().skip(offset).take(limit).enumerate() {
             ui.button(
                 rect(r.x + 10.0, y + 40.0 + px(i) * 37.0, r.w - 20.0, 32.0),
-                name,
-                Act::Start(name.clone()),
+                tool.label(),
+                Act::Start(tool.clone()),
                 SOFT,
             );
         }
@@ -495,7 +495,7 @@ impl Editor {
 
     pub(super) fn scroll_limit(&self) -> usize {
         match self.workspace.surface {
-            Surface::Scene => self.matching_tools().len().saturating_sub(self.tool_capacity()),
+            Surface::Scene => self.selection_tools().len().saturating_sub(self.tool_capacity()),
             Surface::Inspect => self.bill().len().saturating_sub(self.bill_capacity_visible()),
             Surface::Ask => self
                 .workspace
@@ -654,21 +654,25 @@ impl Editor {
 
     fn draw_preview(&self, ui: &mut Frame, preview: &Preview) {
         let count = px(preview.sliders.len());
-        let dy = ((self.viewport[1] - 225.0) / count.max(1.0)).clamp(33.0, 59.0);
-        let card = self.card(348.0, 213.0 + dy * count, self.workspace.preview_origin, false);
+        let built_in = preview.choice.built_in();
+        let header = if built_in { 67.0 } else { 96.0 };
+        let actions = if built_in { 37.0 } else { 71.0 };
+        let fixed = header + actions + 46.0;
+        let dy = ((self.viewport[1] - fixed - 12.0) / count.max(1.0)).clamp(33.0, 59.0);
+        let card = self.card(348.0, fixed + dy * count, self.workspace.preview_origin, false);
         ui.panel(card);
         let x = card.x + 13.0;
         let width = card.w - 26.0;
         let half = (width - 6.0) * 0.5;
         ui.text(
             rect(x, card.y + 8.0, width - 36.0, 22.0),
-            "Agent tool",
+            if built_in { preview.choice.label() } else { "Agent tool" },
             MINT,
             BG,
         );
         ui.text(
             rect(x, card.y + 30.0, width - 36.0, 23.0),
-            &preview.name,
+            if built_in { &preview.object } else { preview.choice.label() },
             TEXT,
             BG,
         );
@@ -686,11 +690,48 @@ impl Editor {
                 Act::ApplyAll(true),
                 if preview.all { MINT } else { SOFT },
             );
-        } else {
+        } else if !built_in {
             ui.text(rect(x, card.y + 55.0, width, 32.0), &preview.object, MUTED, BG);
         }
+        Self::draw_sliders(ui, preview, rect(x, card.y + header, width, dy));
+        let y = card.y + header + 2.0 + count * dy;
+        ui.button(
+            rect(x, y, half, 31.0),
+            "Before",
+            Act::Before(true),
+            if preview.before { MINT } else { SOFT },
+        );
+        ui.button(
+            rect(x + half + 6.0, y, half, 31.0),
+            "After",
+            Act::Before(false),
+            if preview.before { SOFT } else { MINT },
+        );
+        if !built_in {
+            ui.button(
+                rect(x, y + 36.0, width, 30.0),
+                if preview.pinned {
+                    "Pinned to targets"
+                } else {
+                    "Pin tool to targets"
+                },
+                Act::Pin(!preview.pinned),
+                if preview.pinned { MINT } else { BG },
+            );
+        }
+        ui.button(rect(x, y + actions, half, 33.0), "Discard", Act::Finish(false), SOFT);
+        ui.button(
+            rect(x + half + 6.0, y + actions, half, 33.0),
+            "Done",
+            Act::Finish(true),
+            MINT,
+        );
+    }
+
+    fn draw_sliders(ui: &mut Frame, preview: &Preview, row: Rect) {
+        let (x, width, dy) = (row.x, row.w, row.h);
         for (i, slider) in preview.sliders.iter().enumerate() {
-            let y = card.y + 96.0 + px(i) * dy;
+            let y = row.y + px(i) * dy;
             ui.text(rect(x, y, width - 82.0, 20.0), &slider.label, TEXT, BG);
             ui.centered(
                 rect(x + width - 80.0, y, 80.0, 20.0),
@@ -720,36 +761,6 @@ impl Editor {
                 }),
             ));
         }
-        let y = card.y + 98.0 + count * dy;
-        ui.button(
-            rect(x, y, half, 31.0),
-            "Before",
-            Act::Before(true),
-            if preview.before { MINT } else { SOFT },
-        );
-        ui.button(
-            rect(x + half + 6.0, y, half, 31.0),
-            "After",
-            Act::Before(false),
-            if preview.before { SOFT } else { MINT },
-        );
-        ui.button(
-            rect(x, y + 36.0, width, 30.0),
-            if preview.pinned {
-                "Pinned to targets"
-            } else {
-                "Pin tool to targets"
-            },
-            Act::Pin(!preview.pinned),
-            if preview.pinned { MINT } else { BG },
-        );
-        ui.button(rect(x, y + 71.0, half, 33.0), "Discard", Act::Finish(false), SOFT);
-        ui.button(
-            rect(x + half + 6.0, y + 71.0, half, 33.0),
-            "Done",
-            Act::Finish(true),
-            MINT,
-        );
     }
 
     pub(in crate::window) fn settings_area(&self) -> Option<Rect> {

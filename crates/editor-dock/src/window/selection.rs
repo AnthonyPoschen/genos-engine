@@ -9,7 +9,8 @@ use genos_ecs::SceneHandle;
 use genos_json::Value;
 use genos_scene::{Model, Quat, Scene, DOCUMENT_SOURCE};
 
-use super::{light_index, wall_index, Editor};
+use super::tools::{ToolChoice, LIGHT_SETTINGS};
+use super::{light_index, tuning::RowAct, wall_index, Editor};
 
 /// The kind of asset a viewer opens. A viewer for each kind plugs in here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +47,7 @@ pub struct Line {
     pub label: String,
     pub value: String,
     pub opens: Option<Open>,
-    /// A button: one press opens what `opens` names.
+    /// A button opens an asset or a built-in control in one press.
     pub button: bool,
     /// What a press on the row does, for a tuning row.
     pub(crate) act: Option<super::tuning::RowAct>,
@@ -108,6 +109,12 @@ impl Editor {
     #[must_use]
     pub(crate) fn bill(&self) -> Vec<Line> {
         let mut lines = self.tuning_lines();
+        if self.light_selected() {
+            let mut settings = Line::new(LIGHT_SETTINGS, "Brightness, warmth");
+            settings.button = true;
+            settings.act = Some(RowAct::LightSettings);
+            lines.insert(0, settings);
+        }
         if self.selection.is_some() {
             lines.extend(self.selection_lines());
         } else if self.assets.selected_path().is_some() {
@@ -171,6 +178,9 @@ impl Editor {
     /// The row opens nothing, or no view for it is in the editor yet.
     pub(crate) fn open_row(&mut self, index: usize) -> Result<(), String> {
         let bill = self.bill();
+        if matches!(bill.get(index).and_then(|line| line.act.as_ref()), Some(RowAct::LightSettings)) {
+            return self.begin_preview(&ToolChoice::LightSettings);
+        }
         let open = bill
             .get(index)
             .and_then(|line| line.opens.clone())

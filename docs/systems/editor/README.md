@@ -26,6 +26,7 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - Press Ctrl+K or click Find. Type a name, kind or model path. Scene sorts matches by distance from the camera to the world position or model bounds centre. Switch to Best match to put exact names first. Click Any distance to cycle through 10, 50 and 250 metres and back. A sun has no location and drops out of a finite range.
 - Switch to [Assets](../asset-browser.md#find-in-genos-editor) to search the project, including unused assets. Left and Right switch scope and retain the query. Up and Down move through results. Use the wheel or Prev and Next for pages. Enter or a click frames a scene object or inspects an asset. Find in the inspector returns to the list.
 - Select in the scene for Inspect, Move and Ask. The editor shows [agent tools](agent-inspection.md#contextual-tools) only on matching objects. Escape dismisses the top panel and keeps the adjustment. Escape in the scene clears selection.
+- Select a lamp or sun and choose **Light settings** on its card or at the top of Inspect. The docked inspector has the same button. Brightness and Warmth affect the selected light. Closing the controls returns you to the view that opened them. The controls are built in and available on every launch.
 - Ask queues the request locally with a snapshot of the scene name, camera, selection and asset path. [An attached agent reads the queue](agent-inspection.md#requests). The editor does not start an agent. Pending requests and pinned tools last for this session.
 - The sliders icon opens scene settings. It uses the existing debug controls and provides Docks, Meshes, Sun, Hold and undo actions. Global preferences remain separate future work.
 
@@ -137,6 +138,7 @@ Use these repeatable `--drive` commands for screen checks.
 | `{"do":"find","scope":"assets","query":"wood","choose":0}` | Inspect the first project match. Omit the zero-based `choose` to leave the list open. |
 | `{"do":"ask","text":"Adjust the height"}` | Queue a request for the current subject. |
 | `{"do":"tool",…}` | Register an [editor.tool](agent-inspection.md#contextual-tools) payload. |
+| `{"do":"open","label":"Light settings"}` | Open the built-in controls on a selected lamp or sun. Use the same preview actions to adjust, compare or discard. |
 | `{"do":"preview","action":"open","name":"Lamp tone"}` | Open a matching tool. Use `set` with `field` and numeric `value`, `before`, `after`, `this`, `all`, `pin` with a boolean `value`, `keep` or `discard`. |
 
 `cargo test -p genos-editor-dock --test workspace` checks actual clicks, typing, focus, moving, undo and preview controls. `cargo test -p genos-editor-dock finder::` checks 2,048 matches, stable ties, transformed children and unused assets. A held scene edit used to drop the active preview before release. `cargo test -p genos-editor-dock held_changes_leave_the_preview` checks that release applies the queued edit and keeps discarded fields out of it.
@@ -164,6 +166,8 @@ A private Weston session with the default headless renderer can reject hardware 
 | Boundary | A crate under `crates/` that is not an editor crate names one | `a_runtime_crate_does_not_depend_on_an_editor_crate` reads `cargo metadata` |
 
 ## Lamps, the sun and the camera
+
+Previously, reopening a scene kept a light's color but lost the agent tool for adjusting it. `cargo test -p genos-editor-dock --test workspace light_settings_are_built_in` clicks the inspector row, saves an adjustment, reopens the scene and opens the controls again without registering a tool. `cargo test -p genos-editor-dock --test lamps the_docked_sun` verifies that changing Warmth leaves the sun direction and the other lights alone. The editor debug check opens Light settings and discards a change.
 
 - Each point lamp is a bulb icon in the viewport and each sun an icon with a ray arrow (in the top right corner when its place is off screen). A click within 16 px picks it; Settings → Sun, the `select_sun` drive and `select_name` pick the sun with no click.
 - A selected sun opens a tuning session with Azimuth, Altitude, Time, Latitude, Day and Clock rows. Drag a row, or set it with `tune_set` / `set_field`.

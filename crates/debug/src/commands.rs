@@ -286,7 +286,7 @@ fn editor_specs() -> Vec<CommandSpec> {
     vec![
         spec(
             "editor_context",
-            "Read the scene, camera, selection, asset, tools and pending Ask requests in genos-editor. Omit ack to leave all requests pending.",
+            "Read the scene, camera, selection, asset, tools and pending Ask requests in genos-editor. tools.built_in lists inspector actions such as Light settings. Omit ack to leave all requests pending.",
         ),
         spec(
             "editor_tool",

@@ -16,6 +16,8 @@ use super::{Editor, FieldValue, FieldWrite, Step};
 /// What a press on a tuning row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RowAct {
+    /// Open the selected light's built-in controls.
+    LightSettings,
     /// Fold the session into one change.
     Lock(String),
     /// Put the originals back.

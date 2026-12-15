@@ -1,5 +1,5 @@
 use super::super::{inside, EditorInput, EditorKey};
-use super::{Editor, Surface};
+use super::{Editor, Surface, ToolChoice};
 use genos_json::Value;
 
 #[derive(Clone, Debug)]
@@ -36,7 +36,7 @@ pub(super) enum Act {
     Bill(usize),
     Send,
     Cancel(i64),
-    Start(String),
+    Start(ToolChoice),
     Adjust(Track),
     ApplyAll(bool),
     Before(bool),
@@ -116,7 +116,7 @@ impl Editor {
             Act::Bill(row) => self.press_bill_row(row, x)?,
             Act::Send => self.ask(&self.workspace.draft.clone())?,
             Act::Cancel(id) => self.acknowledge(id)?,
-            Act::Start(name) => self.begin_preview(&name)?,
+            Act::Start(tool) => self.begin_preview(&tool)?,
             Act::Adjust(track) => {
                 self.set_tool(&track.field, track.at(x))?;
                 self.workspace.slider = Some(track);
