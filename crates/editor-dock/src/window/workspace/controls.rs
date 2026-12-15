@@ -1,0 +1,298 @@
+use super::super::{inside, EditorInput, EditorKey};
+use super::{Editor, Surface};
+use genos_json::Value;
+
+#[derive(Clone, Debug)]
+pub(super) struct Track {
+    pub field: String,
+    pub left: f32,
+    pub width: f32,
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Track {
+    fn at(&self, x: f32) -> f64 {
+        self.min + (self.max - self.min) * f64::from(((x - self.left) / self.width).clamp(0.0, 1.0))
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum Act {
+    Block,
+    Close,
+    Back,
+    Show(&'static str),
+    Command(&'static str),
+    Gizmo(&'static str),
+    Meshes,
+    Scope(bool),
+    Sort,
+    Range,
+    Refresh,
+    Clear,
+    Page(bool),
+    Choose(usize),
+    Bill(usize),
+    Send,
+    Cancel(i64),
+    Start(String),
+    Adjust(Track),
+    ApplyAll(bool),
+    Before(bool),
+    Pin(bool),
+    Finish(bool),
+}
+
+impl Editor {
+    fn dismiss_workspace(&mut self) -> Result<(), String> {
+        if self.tools.active() {
+            return self.end_preview(false);
+        }
+        match self.workspace.surface {
+            Surface::Dock => (),
+            Surface::Scene => self.clear_selection(),
+            Surface::Ask | Surface::Inspect | Surface::Find | Surface::Move | Surface::Settings => {
+                self.show_surface("viewport")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn page_results(&mut self, forward: bool) {
+        let page = self.page_size();
+        let cursor = self.finder.cursor / page * page;
+        self.finder.cursor = if forward {
+            (cursor + page).min(self.finder.hits.len().saturating_sub(1))
+        } else {
+            cursor.saturating_sub(page)
+        };
+    }
+
+    fn activate(&mut self, act: Act, x: f32) -> Result<(), String> {
+        match act {
+            Act::Block => (),
+            Act::Close => self.dismiss_workspace()?,
+            Act::Back => self.show_surface("find")?,
+            Act::Show(name) if self.workspace.surface.name() == name => self.dismiss_workspace()?,
+            Act::Show(name) => self.show_surface(name)?,
+            Act::Command("select_sun") => {
+                self.run("select_sun")?;
+                self.show_surface("inspect")?;
+            }
+            Act::Command(id) => self.run(id)?,
+            Act::Gizmo(mode) => {
+                self.show_surface("move")?;
+                self.set_gizmo_mode(mode)?;
+            }
+            Act::Meshes => self.open_mesh_drawer(true)?,
+            Act::Scope(assets) => {
+                self.finder.assets = assets;
+                self.search_again();
+            }
+            Act::Range => {
+                self.finder.radius = match self.finder.radius {
+                    None => Some(10.0),
+                    Some(n) if n < 20.0 => Some(50.0),
+                    Some(n) if n < 100.0 => Some(250.0),
+                    Some(_) => None,
+                };
+                self.search_again();
+            }
+            Act::Sort => {
+                self.finder.nearest = !self.finder.nearest;
+                self.search_again();
+            }
+            Act::Refresh => {
+                self.assets.refresh();
+                self.search_again();
+            }
+            Act::Clear => {
+                self.finder.query.clear();
+                self.search_again();
+            }
+            Act::Page(forward) => self.page_results(forward),
+            Act::Choose(index) => self.choose_result(index)?,
+            Act::Bill(row) => self.press_bill_row(row, x)?,
+            Act::Send => self.ask(&self.workspace.draft.clone())?,
+            Act::Cancel(id) => self.acknowledge(id)?,
+            Act::Start(name) => self.begin_preview(&name)?,
+            Act::Adjust(track) => {
+                self.set_tool(&track.field, track.at(x))?;
+                self.workspace.slider = Some(track);
+            }
+            Act::ApplyAll(all) => self.scope_tool(all)?,
+            Act::Before(before) => self.compare_tool(before)?,
+            Act::Pin(pinned) => self.pin_tool(pinned)?,
+            Act::Finish(keep) => self.end_preview(keep)?,
+        }
+        Ok(())
+    }
+
+    fn type_query(&mut self, key: EditorKey) -> Result<(), String> {
+        let find = self.workspace.surface == Surface::Find;
+        let text = if find {
+            &mut self.finder.query
+        } else {
+            &mut self.workspace.draft
+        };
+        match key {
+            EditorKey::Char(c) if !c.is_control() && text.chars().count() < if find { 100 } else { 500 } => {
+                text.push(c);
+            }
+            EditorKey::Backspace => {
+                text.pop();
+            }
+            EditorKey::Enter if !find => return self.activate(Act::Send, 0.0),
+            EditorKey::Enter if !self.finder.hits.is_empty() => {
+                return self.choose_result(self.finder.cursor)
+            }
+            EditorKey::Up if find => {
+                self.finder.cursor = self.finder.cursor.saturating_sub(1);
+                return Ok(());
+            }
+            EditorKey::Down if find => {
+                self.finder.cursor = (self.finder.cursor + 1).min(self.finder.hits.len().saturating_sub(1));
+                return Ok(());
+            }
+            EditorKey::Left | EditorKey::Right if find => {
+                return self.activate(Act::Scope(key == EditorKey::Right), 0.0)
+            }
+            EditorKey::Clear => return self.dismiss_workspace(),
+            EditorKey::Undo
+            | EditorKey::UndoAgent
+            | EditorKey::Redo
+            | EditorKey::Delete
+            | EditorKey::Duplicate
+            | EditorKey::Frame
+            | EditorKey::SelectParent
+            | EditorKey::Move
+            | EditorKey::Rotate
+            | EditorKey::Scale
+            | EditorKey::Char(_)
+            | EditorKey::Enter
+            | EditorKey::Up
+            | EditorKey::Down
+            | EditorKey::Left
+            | EditorKey::Right
+            | EditorKey::Find => return Ok(()),
+        }
+        if find {
+            self.search_again();
+        }
+        Ok(())
+    }
+
+    fn scroll_workspace(&mut self, up: bool) {
+        if self.workspace.surface == Surface::Find {
+            self.page_results(!up);
+        } else {
+            let limit = self.scroll_limit();
+            let value = &mut self.workspace.scroll;
+            *value = if up {
+                value.saturating_sub(1)
+            } else {
+                (*value + 1).min(limit)
+            };
+        }
+    }
+
+    pub(in crate::window) fn workspace_input(
+        &mut self,
+        input: &EditorInput,
+        pressed: bool,
+    ) -> Result<bool, String> {
+        let (x, y) = (input.x, input.y);
+        if input.keys.contains(&EditorKey::Find) && !self.tools.active() {
+            self.show_surface(if self.workspace.surface == Surface::Find {
+                "viewport"
+            } else {
+                "find"
+            })?;
+            return Ok(true);
+        }
+        if self.workspace.docked() {
+            return Ok(false);
+        }
+        self.update_matches();
+        if pressed || !input.keys.is_empty() {
+            self.live.note.clear();
+        }
+        if let Some(track) = self.workspace.slider.take() {
+            if input.buttons[0] && self.tools.active() {
+                if (x - self.live.last[0]).abs() > f32::EPSILON {
+                    self.set_tool(&track.field, track.at(x))?;
+                }
+                self.workspace.slider = Some(track);
+            }
+            return Ok(true);
+        }
+        if input.keys.contains(&EditorKey::Clear) {
+            self.dismiss_workspace()?;
+            return Ok(true);
+        }
+        if self.workspace.typing() {
+            for key in &input.keys {
+                self.type_query(*key)?;
+                if !self.workspace.typing() {
+                    return Ok(true);
+                }
+            }
+        }
+        if self
+            .settings_area()
+            .is_some_and(|area| self.panel.wants(x, y, area))
+        {
+            return Ok(false);
+        }
+        if pressed || input.wheel != 0.0 || input.buttons[1] || input.buttons[2] {
+            let mut frame = self.workspace_frame();
+            if let Some((_, action)) = frame.hits.drain(..).rev().find(|(r, _)| inside(*r, x, y)) {
+                if pressed {
+                    self.activate(action, x)?;
+                } else if input.wheel != 0.0 {
+                    self.scroll_workspace(input.wheel > 0.0);
+                }
+                return Ok(true);
+            }
+            if pressed
+                && !self.tools.active()
+                && !matches!(self.workspace.surface, Surface::Scene | Surface::Move)
+            {
+                self.dismiss_workspace()?;
+                return Ok(true);
+            }
+        }
+        if self.tools.active() || self.workspace.typing() {
+            return Ok(true);
+        }
+        if self.selection.is_none() && self.workspace.surface == Surface::Move {
+            self.show_surface("viewport")?;
+        }
+        if self.selection.is_some()
+            && input
+                .keys
+                .iter()
+                .any(|key| matches!(key, EditorKey::Move | EditorKey::Rotate | EditorKey::Scale))
+        {
+            self.show_surface("move")?;
+        }
+        Ok(false)
+    }
+
+    pub(in crate::window) fn workspace_bill_pixel(&self, label: &str) -> Option<[f32; 2]> {
+        let i = self.bill().iter().position(|line| line.label.trim() == label)?;
+        self.workspace_frame()
+            .hits
+            .into_iter()
+            .find_map(|(r, a)| matches!(a,Act::Bill(row) if row==i).then_some([r.x + 12.0, r.y + r.h / 2.0]))
+    }
+
+    pub(super) fn pending_request(&self, at: usize) -> Option<(i64, &str)> {
+        let request = self.workspace.requests.iter().rev().nth(at)?;
+        Some((
+            request.get("id").and_then(Value::as_i64)?,
+            request.get("text")?.as_str()?,
+        ))
+    }
+}

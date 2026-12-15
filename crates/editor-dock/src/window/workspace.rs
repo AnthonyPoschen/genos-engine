@@ -1,0 +1,434 @@
+use super::{finder::Target, view_rect, Editor, OrbitCamera, Rect};
+use genos_json::{array, bool as flag, float, int, object, string, Value};
+use genos_ui::dock::{self, Leaf, PlacedLeaf};
+
+mod controls;
+mod draw;
+mod paint;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Surface {
+    #[default]
+    Dock,
+    Scene,
+    Find,
+    Inspect,
+    Move,
+    Ask,
+    Settings,
+}
+
+impl Surface {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dock => "dock",
+            Self::Scene => "viewport",
+            Self::Find => "find",
+            Self::Inspect => "inspect",
+            Self::Move => "move",
+            Self::Ask => "ask",
+            Self::Settings => "settings",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Workspace {
+    pub(super) surface: Surface,
+    pub(super) dirty: bool,
+    eye: Option<OrbitCamera>,
+    font: draw::Font,
+    draft: String,
+    requests: Vec<Value>,
+    serial: i64,
+    scroll: usize,
+    from_find: bool,
+    slider: Option<controls::Track>,
+    preview_origin: Option<[f32; 2]>,
+    notice: String,
+    until: u64,
+}
+
+impl Workspace {
+    pub(super) fn reset(&mut self) {
+        if self.surface != Surface::Dock {
+            self.surface = Surface::Scene;
+        }
+        self.slider = None;
+        self.scroll = 0;
+        self.draft.clear();
+        self.from_find = false;
+        self.notice.clear();
+        self.dirty = true;
+    }
+
+    pub(super) fn docked(&self) -> bool {
+        self.surface == Surface::Dock
+    }
+
+    pub(super) fn gizmos(&self) -> bool {
+        matches!(self.surface, Surface::Dock | Surface::Move)
+    }
+
+    pub(super) fn typing(&self) -> bool {
+        matches!(self.surface, Surface::Ask | Surface::Find)
+    }
+
+    pub(super) fn drafting(&self) -> bool {
+        self.surface == Surface::Ask && !self.draft.is_empty()
+    }
+}
+
+fn index(n: usize) -> Value {
+    int(i64::try_from(n).unwrap_or(i64::MAX))
+}
+
+impl Editor {
+    /// The live editor opens on a full-window scene. Dock clients can still use `Editor::new()`.
+    #[must_use]
+    pub fn workspace() -> Self {
+        let mut editor = Self::new();
+        editor.workspace.surface = Surface::Scene;
+        editor
+    }
+
+    pub(super) fn window_layout(&self) -> dock::Layout {
+        let rect = view_rect(self.viewport);
+        if self.workspace.docked() {
+            return dock::layout(&self.root, rect);
+        }
+        dock::Layout {
+            leaves: vec![PlacedLeaf {
+                leaf: Leaf::Viewport,
+                rect,
+                title: Rect { h: 0.0, ..rect },
+                content: rect,
+            }],
+            splitters: vec![],
+        }
+    }
+
+    pub(super) fn show_surface(&mut self, name: &str) -> Result<(), String> {
+        if self.tools.active() {
+            return Err("keep or discard the preview first".into());
+        }
+        let surface = match name {
+            "viewport" => Surface::Scene,
+            "dock" => Surface::Dock,
+            "find" => Surface::Find,
+            "settings" => Surface::Settings,
+            "ask" => Surface::Ask,
+            "move" if self.selection.is_some() => Surface::Move,
+            "inspect"
+                if self.selection.is_some()
+                    || self.assets.selected_path().is_some()
+                    || !self.tuning.is_empty() =>
+            {
+                Surface::Inspect
+            }
+            "move" | "inspect" => return Err("select an object first".into()),
+            _ => return Err(format!("unknown panel {name}")),
+        };
+        self.assets.blur();
+        self.workspace.scroll = 0;
+        self.workspace.surface = surface;
+        self.workspace.notice.clear();
+        if surface == Surface::Find {
+            self.stop_glide();
+            self.workspace.dirty = true;
+            self.update_matches();
+        }
+        if surface == Surface::Ask {
+            self.workspace.draft.clear();
+        }
+        Ok(())
+    }
+
+    pub(super) fn update_matches(&mut self) {
+        if self.workspace.surface == Surface::Find
+            && (self.workspace.dirty || (!self.finder.assets && self.workspace.eye != Some(self.live.camera)))
+        {
+            self.refresh_find();
+            self.workspace.eye = Some(self.live.camera);
+            self.workspace.dirty = false;
+        }
+    }
+
+    fn search_again(&mut self) {
+        self.finder.cursor = 0;
+        self.workspace.dirty = true;
+        self.update_matches();
+    }
+
+    fn choose_result(&mut self, at: usize) -> Result<(), String> {
+        self.choose_find(at)?;
+        self.finder.cursor = at;
+        self.workspace.from_find = true;
+        self.show_surface(if self.finder.assets { "inspect" } else { "viewport" })
+    }
+
+    fn target_name(&self) -> String {
+        if let Some(h) = self.selection {
+            if self.extra.is_empty() {
+                return self.row_name(h).unwrap_or_default();
+            }
+            return format!("{} objects", self.extra.len() + 1);
+        }
+        self.assets.selected_path().map_or_else(
+            || self.scene_label().to_owned(),
+            |p| p.rsplit('/').next().unwrap_or(p).to_owned(),
+        )
+    }
+
+    fn scene_label(&self) -> &str {
+        if self.scene_name.is_empty() {
+            "Scene"
+        } else {
+            &self.scene_name
+        }
+    }
+
+    fn selection_targets(&self) -> Value {
+        array(
+            self.selected()
+                .into_iter()
+                .filter_map(|h| {
+                    let row = self.rows.iter().find(|r| r.handle == h)?;
+                    Some(object([
+                        ("id", string(format!("{}:{}", h.index(), h.generation()))),
+                        ("name", string(&row.name)),
+                        ("kind", string(row.kind)),
+                    ]))
+                })
+                .collect(),
+        )
+    }
+
+    fn ask(&mut self, text: &str) -> Result<(), String> {
+        if self.tools.active() {
+            return Err("keep or discard the preview first".into());
+        }
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > 500 {
+            return Err("enter a request of 1 to 500 characters".into());
+        }
+        if self.workspace.requests.len() >= 32 {
+            return Err("agent queue full - review pending requests".into());
+        }
+        self.workspace.serial += 1;
+        let request = object([
+            ("id", int(self.workspace.serial)),
+            ("text", string(text)),
+            ("scene", string(&self.scene_name)),
+            ("selection", self.selection_targets()),
+            ("asset", self.assets.selected_path().map_or(Value::Null, string)),
+            ("camera", self.camera_json()),
+        ]);
+        self.workspace.requests.push(request);
+        self.workspace.draft.clear();
+        self.show_surface("viewport")?;
+        self.notify("Queued for agent");
+        Ok(())
+    }
+
+    fn notify(&mut self, text: &str) {
+        text.clone_into(&mut self.workspace.notice);
+        self.workspace.until = self.live.now_ms.saturating_add(4000);
+    }
+
+    fn acknowledge(&mut self, id: i64) -> Result<(), String> {
+        let i = self
+            .workspace
+            .requests
+            .iter()
+            .position(|v| v.get("id").and_then(Value::as_i64) == Some(id))
+            .ok_or("no pending request with that id")?;
+        self.workspace.requests.remove(i);
+        Ok(())
+    }
+
+    /// Read author requests, or acknowledge one by id after taking it.
+    ///
+    /// # Errors
+    /// An unknown key or an invalid or already acknowledged id.
+    pub fn agent_context(&mut self, args: &Value) -> Result<Value, String> {
+        let Value::Object(pairs) = args else {
+            return Err("expected an object".into());
+        };
+        if pairs.len() > 1 || pairs.iter().any(|(k, _)| k != "ack") {
+            return Err("editor.context takes only ack".into());
+        }
+        if let Some(id) = args.get("ack") {
+            self.acknowledge(id.as_i64().ok_or("ack needs an integer")?)?;
+        }
+        Ok(self.workspace_json())
+    }
+
+    /// Offer a tool for its matching objects without interrupting the author's view.
+    ///
+    /// # Errors
+    /// Reject stale targets and invalid controls before exposing a tool.
+    pub fn agent_tool(&mut self, args: &Value) -> Result<Value, String> {
+        self.register_tool(args)?;
+        self.notify("Agent tool ready");
+        Ok(self.tools_json())
+    }
+
+    fn search_json(&self) -> Value {
+        if self.workspace.surface != Surface::Find {
+            return Value::Null;
+        }
+        let f = &self.finder;
+        let (first, end) = self.result_range();
+        let rows = f.hits[first..end]
+            .iter()
+            .map(|hit| {
+                let target = match &hit.target {
+                    Target::Object(h) => string(format!("{}:{}", h.index(), h.generation())),
+                    Target::Asset(path) => string(path),
+                };
+                object([
+                    ("target", target),
+                    ("name", string(&hit.label)),
+                    ("detail", string(&hit.detail)),
+                    (
+                        "meters",
+                        hit.distance.map_or(Value::Null, |d| float(f64::from(d))),
+                    ),
+                ])
+            })
+            .collect();
+        object([
+            ("scope", string(if f.assets { "assets" } else { "scene" })),
+            ("query", string(&f.query)),
+            ("nearest", flag(f.nearest)),
+            ("radius", f.radius.map_or(Value::Null, |n| float(f64::from(n)))),
+            ("total", index(f.hits.len())),
+            ("cursor", index(f.cursor)),
+            ("offset", index(first)),
+            ("rows", array(rows)),
+        ])
+    }
+
+    pub(super) fn workspace_json(&self) -> Value {
+        object([
+            (
+                "panel",
+                string(if self.tools.active() {
+                    "preview"
+                } else {
+                    self.workspace.surface.name()
+                }),
+            ),
+            ("scene", string(&self.scene_name)),
+            ("camera", self.camera_json()),
+            ("selection", self.selection_targets()),
+            ("asset", self.assets.selected_path().map_or(Value::Null, string)),
+            ("find", self.search_json()),
+            ("requests", array(self.workspace.requests.clone())),
+            ("tools", self.tools_json()),
+        ])
+    }
+
+    /// A preview changes the displayed scene without committing the affected fields.
+    #[must_use]
+    pub fn previewing(&self) -> bool {
+        self.tools.active()
+    }
+
+    pub(super) fn drive_workspace(&mut self, action: &str, args: &Value) -> Result<(), String> {
+        let text = |k: &str| {
+            args.get(k)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("missing {k}"))
+        };
+        match action {
+            "workspace" => self.show_surface(text("panel")?),
+            "ask" => self.ask(text("text")?),
+            "tool" => {
+                let mut tool = args.clone();
+                if let Value::Object(pairs) = &mut tool {
+                    pairs.retain(|(k, _)| k != "do");
+                }
+                self.agent_tool(&tool).map(|_| ())
+            }
+            "find" => {
+                let assets = match args
+                    .get("scope")
+                    .map(|_| text("scope"))
+                    .transpose()?
+                    .unwrap_or("scene")
+                {
+                    "assets" => true,
+                    "scene" => false,
+                    _ => return Err("scope needs scene or assets".into()),
+                };
+                let radius = args
+                    .get("radius")
+                    .map(|v| {
+                        v.as_f64()
+                            .filter(|d| *d > 0.0)
+                            .ok_or_else(|| "radius must be positive".to_string())
+                            .and_then(super::px)
+                    })
+                    .transpose()?;
+                self.finder.query = args
+                    .get("query")
+                    .map(|_| text("query"))
+                    .transpose()?
+                    .unwrap_or("")
+                    .into();
+                self.finder.assets = assets;
+                self.finder.radius = radius;
+                self.finder.nearest = args.get("nearest").and_then(Value::as_bool).unwrap_or(true);
+                self.finder.cursor = 0;
+                self.show_surface("find")?;
+                if let Some(n) = args.get("choose") {
+                    self.choose_result(
+                        n.as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .ok_or("choose needs a result index")?,
+                    )?;
+                }
+                Ok(())
+            }
+            "preview" => match text("action")? {
+                "open" => self.begin_preview(text("name")?),
+                "set" => self.set_tool(
+                    text("field")?,
+                    args.get("value").and_then(Value::as_f64).ok_or("missing value")?,
+                ),
+                "before" => self.compare_tool(true),
+                "after" => self.compare_tool(false),
+                "all" => self.scope_tool(true),
+                "this" => self.scope_tool(false),
+                "pin" => self.pin_tool(
+                    args.get("value")
+                        .and_then(Value::as_bool)
+                        .ok_or("pin needs a boolean")?,
+                ),
+                "keep" => self.end_preview(true),
+                "discard" => self.end_preview(false),
+                _ => Err("unknown preview action".into()),
+            },
+            _ => Err("unknown workspace action".into()),
+        }
+    }
+
+    fn begin_preview(&mut self, name: &str) -> Result<(), String> {
+        self.open_tool(name)?;
+        // A position slider can move its target across the middle of the view.
+        // Keep the controls on their original side for the whole preview.
+        self.workspace.preview_origin = self.selection.and_then(|h| self.anchor(h));
+        self.workspace.surface = Surface::Scene;
+        self.workspace.scroll = 0;
+        Ok(())
+    }
+
+    fn end_preview(&mut self, keep: bool) -> Result<(), String> {
+        self.workspace.slider = None;
+        self.finish_tool(keep)?;
+        self.notify(if keep { "Changes kept" } else { "Preview discarded" });
+        Ok(())
+    }
+}

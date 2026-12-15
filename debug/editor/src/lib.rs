@@ -24,7 +24,7 @@ pub struct Options {
 pub const USAGE: &str = "\
 genos-editor-debug: headless editor check
 
-  --check            open the demo, select a solid, edit, undo, and pick
+  --check            find, preview, discard, queue a request, edit, undo, and pick
   --out DIR          write metrics.json here (default ./genos-debug/editor)
   -h, --help         this text
 
@@ -107,15 +107,44 @@ pub fn output_dir(options: &Options) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("genos-debug/editor"))
 }
 
-/// Open the demo, undo a field edit, and pick the wall.
+fn check_workspace(editor: &mut Editor) -> Result<(), String> {
+    editor.drive(r#"{"do":"find","query":"solid","radius":100,"choose":0}"#)?;
+    let solid = editor.scene().solid_handle(0).ok_or("missing solid")?;
+    if editor.selection() != [solid] || !editor.gliding() {
+        return Err("Find did not focus the solid".into());
+    }
+    editor.drive(r#"{"do":"ask","text":"Adjust the height"}"#)?;
+    let context = editor.agent_context(&genos_json::object([]))?;
+    let queued = context.get("requests").and_then(Value::as_array).and_then(|a| a.first());
+    if queued.and_then(|r| r.get("selection")) != context.get("selection") {
+        return Err("Ask lost the selected object".into());
+    }
+    editor.agent_context(&genos_json::parse(r#"{"ack":1}"#)?)?;
+    editor.drive(r#"{"do":"tool","name":"Height","targets":[{"name":"Solid 1"}],
+        "sliders":[{"field":"height","label":"Height","min":0.1,"max":4}]}"#)?;
+    let original = editor.scene().clone();
+    editor.drive(r#"{"do":"preview","action":"open","name":"Height"}"#)?;
+    editor.drive(r#"{"do":"preview","action":"set","field":"height","value":2}"#)?;
+    if *editor.scene() == original {
+        return Err("preview did not change the solid".into());
+    }
+    editor.drive(r#"{"do":"preview","action":"discard"}"#)?;
+    if *editor.scene() != original || editor.previewing() {
+        return Err("discard did not restore the solid".into());
+    }
+    editor.drive(r#"{"do":"workspace","panel":"dock"}"#)
+}
+
+/// Check the full-window editor, then undo a dock edit and pick the wall.
 ///
 /// # Errors
 ///
 /// The selection, the frame, a tab, or a menu label failed.
 pub fn run_check() -> Result<Editor, String> {
-    let mut editor = Editor::new();
+    let mut editor = Editor::workspace();
     genos_editor_dock::prove()?;
     editor.open_demo();
+    check_workspace(&mut editor)?;
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;
     let before = genos_json::parse(&editor.inspect())?;
     let before_bits = before
@@ -162,6 +191,7 @@ pub fn metrics_json(editor: &Editor) -> String {
         .map_or(0, |rows| i64::try_from(rows.len()).unwrap_or(0));
     let value = genos_json::object([
         ("leaves", genos_json::int(leaves)),
+        ("workspace", report.get("workspace").cloned().unwrap_or(Value::Null)),
         ("selection", selection),
         ("frame", frame),
         ("debug_rows", genos_json::int(rows)),

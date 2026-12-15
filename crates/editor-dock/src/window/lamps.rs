@@ -27,6 +27,7 @@ const SUN: [f32; 3] = [1.0, 0.78, 0.25];
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Indicator {
     pub handle: SceneHandle,
+    index: usize,
     pub at: [f32; 2],
     pub sun: bool,
     /// A sun that is out of the picture stands in the corner instead.
@@ -97,15 +98,15 @@ impl Editor {
             let world = if sun {
                 self.sun_world(handle)
             } else {
-                self.world_of(handle).map(|at| Vec3::new(at[0], at[1], at[2]))
+                Some(self.scene.light_translation(index))
             };
             let at = world.and_then(|point| self.project(point)).filter(|at| inside(viewport, at[0], at[1]));
             match at {
-                Some(at) => out.push(Indicator { handle, at, sun, pinned: false }),
+                Some(at) => out.push(Indicator { handle, index, at, sun, pinned: false }),
                 None if sun => {
                     let at = [viewport.x + viewport.w - CORNER, viewport.y + CORNER + f32::from(pinned) * CORNER * 1.4];
                     pinned = pinned.saturating_add(1);
-                    out.push(Indicator { handle, at, sun, pinned: true });
+                    out.push(Indicator { handle, index, at, sun, pinned: true });
                 }
                 None => {}
             }
@@ -143,15 +144,15 @@ impl Editor {
 
     /// The lamp and sun icons as strokes. A selected one is larger, in the
     /// selection colour, with a ring round it.
-    pub(super) fn indicator_strokes(&self, viewport: Rect) -> Vec<Stroke> {
+    pub(super) fn indicator_strokes(&self, viewport: Rect, covers: &[Rect]) -> Vec<Stroke> {
         let selected = self.selected();
         let mut out = Vec::new();
         for icon in self.indicators(viewport) {
+            if covers.iter().any(|r| r.contains(icon.at[0], icon.at[1])) {
+                continue;
+            }
             let chosen = selected.contains(&icon.handle);
-            let index = (0..self.scene.light_len()).find(|n| self.scene.light_handle(*n) == Some(icon.handle));
-            let color = index
-                .and_then(|n| self.scene.light_at(n))
-                .map_or([1.0; 3], |light| light.color);
+            let color = self.scene.light_at(icon.index).map_or([1.0; 3], |light| light.color);
             if icon.sun {
                 let tone = if chosen { SELECTED } else { SUN };
                 ring(&mut out, icon.at, DISC, if chosen { 3.0 } else { 2.0 }, tone);
@@ -240,8 +241,7 @@ impl Editor {
     /// The unit screen direction a sun's rays travel from its icon, and how
     /// long to draw the arrow. None when the rays point along the view.
     fn sun_arrow(&self, icon: &Indicator) -> Option<([f32; 2], f32)> {
-        let index = (0..self.scene.light_len()).find(|n| self.scene.light_handle(*n) == Some(icon.handle))?;
-        let rays = self.scene.light_at(index)?.direction.normalize();
+        let rays = self.scene.light_at(icon.index)?.direction.normalize();
         let picture = self.picture();
         let flat = [rays.dot(picture.right), -rays.dot(picture.up)];
         let size = flat[0].hypot(flat[1]);
@@ -267,7 +267,7 @@ impl Editor {
     /// The window pixel of the icon for `handle`: where a click picks it.
     #[must_use]
     pub fn icon_pixel(&self, handle: SceneHandle) -> Option<[f32; 2]> {
-        let placed = genos_ui::dock::layout(&self.root, super::view_rect(self.viewport));
+        let placed = self.window_layout();
         let content = placed.leaves.iter().find(|item| item.leaf == genos_ui::dock::Leaf::Viewport)?.content;
         self.indicators(content).into_iter().find(|icon| icon.handle == handle).map(|icon| icon.at)
     }

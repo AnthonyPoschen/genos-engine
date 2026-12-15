@@ -1,6 +1,6 @@
 # Asset browser
 
-Status: the list and MCP tools (`crates/assets`, `editor_asset_list`, `editor_asset_thumbnail`, `editor_asset_panel`) are wired in `genos-mesh`, and `genos-editor` ships a permanent docked `Assets` leaf (`Leaf::Assets`, beside `Viewport` and `Selection`) whose picked asset populates the `Selection` Inspector panel with metadata (format, size, path, mesh counts/slots/clips/versions, PNG dimensions) and an `Open in viewer` button (plus double-click to open). The quality badge waits for the per-asset quality summary ([Mesh checks](mesh-checks.md) is where its numbers come from).
+The editor searches the project library in Find and shows a folder tree in Docks. The standalone `genos-mesh` program uses the list in `crates/assets` and the tools `editor_asset_list`, `editor_asset_thumbnail` and `editor_asset_panel`.
 
 An agent or a person needs to see what the project holds without opening folders. The list is read from disk on each call, so an asset an agent has just written is in it.
 
@@ -46,7 +46,13 @@ A panel in `crates/scene-program/src/asset_panel.rs`, hidden until asked for: Co
 
 While the search is being typed the letters are the search's and not the mesh viewer's note.
 
+## Find in genos-editor
+
+Press Ctrl+K and choose Assets to search logical assets by path or catalogue metadata. The list includes unused files. Companion files stay with their owner. Refresh rescans the project. Select a result to inspect the file without moving the camera. Open a linked mesh in the viewer or follow a reference to another file. Switch to Scene to find placed objects by [camera distance](editor/README.md#the-window).
+
 ## The docked Assets panel in genos-editor
+
+Open Settings → Docks for the folder tree, role and kind filters, and companion files.
 
 The inspector uses the reference index built during the last panel scan. Use Ref to see changes made on disk. Double-click, Enter and Open in viewer start a [background mesh open](mesh-workbench.md#the-editors-mesh-viewer). The viewport shows the requested path or any error.
 

@@ -6,6 +6,36 @@ An agent on the editor's MCP port can list the live entities, read each one's me
 
 An edit request arrives with the scene in front of the camera: which entities exist, which of them are in view, and for each one the models, animations, textures and materials it uses. The agent can also take a screenshot of that frame.
 
+## Requests
+
+In `genos-editor`, call `editor.context` with `{}` to read the open scene, camera, selection, asset, active panel, visible Find results, requests and tools. A request holds its own copy of the scene name, camera, selected handles and asset path at submission. Use that copy even if the author has since moved on. Verify that the handles still exist before editing.
+
+Once you accept a request, call `editor.context` with its integer id, for example `{"ack":1}`. The reply shows the remaining requests. An unknown or cancelled id fails. Acknowledgement removes the request from the queue. It does not indicate that the work is complete. The queue holds 32 requests of up to 500 characters each. Closing the editor clears it. An agent has to read the queue explicitly.
+
+## Contextual tools
+
+Call `editor.tool` to offer controls on one or more scene objects. For example, this request gives the author two controls on three lamps in `lighting-stress`.
+
+```json
+{
+  "name": "Lamp tone",
+  "scene": "lighting-stress",
+  "targets": [{"name":"Light 4"}, {"name":"Light 3"}, {"name":"Light 1"}],
+  "sliders": [
+    {"field":"brightness", "label":"Brightness", "min":0, "max":4},
+    {"field":"warmth", "label":"Warmth", "min":0, "max":1}
+  ]
+}
+```
+
+Pass the scene name to reject registration after a scene switch. Each target requires a unique name or a pair such as `{"kind":"light","id":"91:2"}`. Copy the actual kind and id from the request. A tool accepts 1–64 distinct targets and 1–4 sliders. Tool names and slider labels have a limit of 40 characters. An object can have eight tools. A deleted target invalidates the tool.
+
+Choose a field every target supports. For `x`, `y`, `z`, `height`, `size`, `base`, `half_x`, `half_z` and `absorption`, the bounds must include the current values. Lights also accept [Brightness and Warmth](../../lighting/GLOSSARY.md#glossary). Brightness ranges from 0 to 4 and must include 1. Warmth ranges from 0 to 1 and must include 0.5.
+
+Registration leaves the selection and view alone. The tool appears when its target is the primary selection. The author previews on that object or all listed targets, compares Before and After, then chooses Keep or Discard. Keep adds one local undo step for a changed preview. Escape discards. Pin keeps the tool on those objects after the preview closes, for the life of the open document.
+
+`editor.context` reports registered tools, matching names and active preview values in `tools`. While a preview is active, the viewed scene rejects MCP entity writes and undo. A concurrent save could otherwise capture uncommitted fields. `cargo test -p genos-mcp --test edit_session` checks the scene file and undo requests before and after the guard. `cargo test -p genos-debug --test editor_mcp` checks that a call arriving between the editor and debug frame handlers reaches the editor once.
+
 ## Intent
 
 Entity ids for placed objects are the scene store's handles, written `index:generation`. Generation `0` is never issued. The id stays until that object is removed. A reused slot has a new generation, so a saved id does not name the next object.

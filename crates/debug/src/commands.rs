@@ -47,10 +47,7 @@ pub fn section_of(name: &str) -> &'static str {
         "lighting"
     } else if has(&["capture", "luminance", "flicker", "reference", "compare"]) || ["view", "diff", "timing"].contains(&name) {
         "capture"
-    } else if name.starts_with("editor_gizmo")
-        || name.starts_with("editor_asset")
-        || name.starts_with("editor_anim")
-        || name == "editor_viewer"
+    } else if name.starts_with("editor_")
         || has(&["debug_settings", "fps_counter", "event_loop", "menu_settings", "list_commands", "scope_settings"])
         || name == "knobs"
     {
@@ -124,6 +121,37 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
         return json::parse(text).ok();
     }
     let text = match name {
+        "editor_context" => r#"{
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "ack":{"type":"integer","minimum":1,"description":"Acknowledge only the pending Ask request with this id."}
+            }
+        }"#,
+        "editor_tool" => r#"{
+            "type":"object","additionalProperties":false,"required":["name","targets","sliders"],
+            "properties":{
+                "name":{"type":"string","minLength":1,"maxLength":40,"description":"Unique tool name without leading or trailing spaces."},
+                "scene":{"type":"string","description":"Reject the tool if the author now views a different scene."},
+                "targets":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"oneOf":[
+                    {"type":"object","additionalProperties":false,"required":["name"],
+                     "properties":{"name":{"type":"string","minLength":1}}},
+                    {"type":"object","additionalProperties":false,"required":["kind","id"],
+                     "properties":{
+                        "kind":{"type":"string","minLength":1},
+                        "id":{"type":"string","minLength":1,"description":"Scene handle (index:generation)."}
+                     }}
+                ]}},
+                "sliders":{"type":"array","minItems":1,"maxItems":4,"items":{
+                    "type":"object","additionalProperties":false,"required":["label","field","min","max"],
+                    "properties":{
+                        "label":{"type":"string","minLength":1,"maxLength":40,"description":"Unique slider label without leading or trailing spaces."},
+                        "field":{"type":"string","minLength":1,"description":"Use x, y, z, height, base, size, half_x, half_z or absorption. Include every target's current value in the range. Lights also support brightness (0 to 4, include 1) and warmth (0 to 1, include 0.5)."},
+                        "min":{"type":"number"},
+                        "max":{"type":"number","description":"Must exceed min."}
+                    }
+                }}
+            }
+        }"#,
         "editor_anim_params" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open mesh document with an animator (set_anim)."},"params":{"type":"object","additionalProperties":{"type":"number"},"description":"Parameter name to value, for example speed, aiming, firing, reloading. They hold until changed."},"ground":{"type":"object","description":"The viewer's test ground under the feet: kind flat, slope (degrees, rising forward), step (height, under the left side) or stairs (height, run).","properties":{"kind":{"type":"string","enum":["flat","slope","step","stairs"]},"degrees":{"type":"number"},"height":{"type":"number"},"run":{"type":"number"}},"required":["kind"]}},"required":["document"]}"#,
         "editor_anim_state" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open mesh document with an animator."}},"required":["document"]}"#,
         "editor_anim_limits" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open native mesh document that links a skeleton."},"bones":{"type":"array","items":{"type":"string"},"description":"The bones whose limits the viewer draws: names of bones with a limit, or [\"all\"]. An empty list stops the draw. Omit it to read only."}},"required":["document"]}"#,
@@ -241,7 +269,7 @@ fn plain_specs() -> Vec<CommandSpec> {
         ),
     ]
     .into_iter()
-    .chain(gizmo_specs())
+    .chain(editor_specs())
     .chain(cone_specs())
     .chain(under_trusted_specs())
     .chain(reflection_specs())
@@ -254,9 +282,16 @@ fn plain_specs() -> Vec<CommandSpec> {
     .collect()
 }
 
-/// The cone-traced cascades' probes (`debug-standard.md`, "Cone-traced cascades probes").
-fn gizmo_specs() -> Vec<CommandSpec> {
+fn editor_specs() -> Vec<CommandSpec> {
     vec![
+        spec(
+            "editor_context",
+            "Read the scene, camera, selection, asset, tools and pending Ask requests in genos-editor. Omit ack to leave all requests pending.",
+        ),
+        spec(
+            "editor_tool",
+            "Offer the author a tool with 1 to 4 sliders to preview in genos-editor. Use the scene from editor.context to guard against a scene switch. Identify each target by a unique name or by kind and id.",
+        ),
         spec(
             "editor_gizmo_list",
             "The gizmos on the current selection: mode, hover, each subject's handles and constraint kind, and the undo stack. A picture field replaces the camera picture for this command.",
@@ -292,6 +327,7 @@ fn gizmo_specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// The cone-traced cascades' probes (`debug-standard.md`, "Cone-traced cascades probes").
 fn cone_specs() -> Vec<CommandSpec> {
     vec![
         spec("cone_stats", "The cone-traced cascades' counts from the last frame, one entry per cascade: probes the hash held, cap (the probe table size), dropped_compact (probes past the cap, never traced), dropped_insert (pixels whose probe found no hash slot), cones_traced, cones_closed, seat_fallbacks (probes whose voxel the field had no surface for, seated at the cell centre); lamp_dropped, the lamp points the per-frame lamp hash had no slot for; specular_pixels, the pixels with metal that were marched a specular cone (cone_cascades.specular; 0 when it is off); and field, the resident voxel field (points, voxels, bricks, MiB, brick table bytes, paged levels and build seconds). The fine clip volumes rebuild when the eye moves 2 m. Empty when cone mode has not run. Waits for that frame."),

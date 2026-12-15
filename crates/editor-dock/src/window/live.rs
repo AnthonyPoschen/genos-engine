@@ -72,6 +72,7 @@ impl Default for OrbitCamera {
 /// A command key the window read this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorKey {
+    Find,
     Undo,
     /// Ctrl+Alt+Z: undo the agent's last batch.
     UndoAgent,
@@ -169,12 +170,12 @@ enum Drag {
 /// Window state the headless check does not need.
 pub(crate) struct Live {
     pub(crate) camera: OrbitCamera,
-    gizmos: Session,
+    pub(super) gizmos: Session,
     prev: [bool; 3],
-    last: [f32; 2],
+    pub(super) last: [f32; 2],
     drag: Drag,
     /// The last error a pointer action returned. The selection panel shows it.
-    note: String,
+    pub(super) note: String,
     /// First bill row shown, in rows. The wheel moves it.
     scroll: usize,
     /// The clock of the last input frame.
@@ -209,7 +210,7 @@ impl Live {
 }
 
 /// Buttons on the viewport's title bar, left to right.
-const TOOLS: [(&str, &str); 8] = [
+const TOOLS: [(&str, &str); 9] = [
     ("meshes", "Meshes"),
     ("move", "Move"),
     ("rotate", "Rotate"),
@@ -218,6 +219,7 @@ const TOOLS: [(&str, &str); 8] = [
     ("redo", "Redo"),
     ("hold", "Hold"),
     ("sun", "Sun"),
+    ("viewport", "Viewport"),
 ];
 
 fn tool_rects(title: Rect) -> Vec<(&'static str, &'static str, Rect)> {
@@ -248,7 +250,8 @@ impl Editor {
     }
 
     /// Take a scene an agent edited. The selection drops a handle that died.
-    pub fn adopt_scene(&mut self, scene: genos_scene::Scene) {
+    pub fn adopt_scene(&mut self, mut scene: genos_scene::Scene) {
+        self.reconcile_tool(&mut scene);
         if self.hold {
             if self.held.as_ref().is_some_and(|held| held.0 != self.scene_name) {
                 self.flush_held();
@@ -311,6 +314,9 @@ impl Editor {
     /// Open `scene` as a new document: no selection, no undo history.
     pub fn open_scene(&mut self, scene: genos_scene::Scene) {
         self.mesh_load.cancel();
+        self.tools = super::tools::Tools::default();
+        self.workspace.reset();
+        self.assets.clear_selection();
         self.scene = scene;
         self.names.clear();
         self.selection = None;
@@ -326,6 +332,9 @@ impl Editor {
     /// window draws the debug pages there and sends them the pointer.
     #[must_use]
     pub fn debug_rect(&self) -> Option<[f32; 4]> {
+        if !self.workspace.docked() {
+            return self.settings_area().map(|r| [r.x, r.y, r.w, r.h]);
+        }
         let placed = dock::layout(&self.root, view_rect(self.viewport));
         let leaf = placed
             .leaves
@@ -399,6 +408,9 @@ impl Editor {
     /// click test.
     #[must_use]
     pub fn bill_pixel(&self, label: &str) -> Option<[f32; 2]> {
+        if !self.workspace.docked() {
+            return self.workspace_bill_pixel(label);
+        }
         let placed = dock::layout(&self.root, view_rect(self.viewport));
         let content = placed
             .leaves
@@ -427,7 +439,9 @@ impl Editor {
     /// Window size in pixels.
     pub fn set_viewport(&mut self, viewport: [f32; 2]) {
         self.viewport = viewport;
-        self.hold_assets_width();
+        if self.workspace.docked() {
+            self.hold_assets_width();
+        }
     }
 
     /// The camera the renderer draws with.
@@ -539,7 +553,8 @@ impl Editor {
                     EditorKey::UndoAgent => self.run("undo_agent")?,
                     EditorKey::Redo => self.run("redo")?,
                     EditorKey::Duplicate => self.run("duplicate")?,
-                    EditorKey::Delete
+                    EditorKey::Find
+                    | EditorKey::Delete
                     | EditorKey::Frame
                     | EditorKey::SelectParent
                     | EditorKey::Clear
@@ -559,6 +574,7 @@ impl Editor {
         }
         for key in keys {
             match key {
+                EditorKey::Find => self.show_surface("find")?,
                 EditorKey::Undo => self.run("undo")?,
                 EditorKey::UndoAgent => self.run("undo_agent")?,
                 EditorKey::Redo => self.run("redo")?,
@@ -665,8 +681,10 @@ impl Editor {
     }
 
     fn input_inner(&mut self, input: &EditorInput) -> Result<(), String> {
-        self.hold_assets_width();
-        let placed = dock::layout(&self.root, view_rect(self.viewport));
+        if self.workspace.docked() {
+            self.hold_assets_width();
+        }
+        let placed = self.window_layout();
         let leaf_of = |leaf: Leaf| placed.leaves.iter().find(|item| item.leaf == leaf).copied();
         let viewport = leaf_of(Leaf::Viewport);
         let (x, y) = (input.x, input.y);
@@ -690,6 +708,9 @@ impl Editor {
             self.mesh_load.cancel();
             return Ok(());
         }
+        if matches!(self.live.drag, Drag::None) && self.workspace_input(input, pressed)? {
+            return Ok(());
+        }
         self.keys(&input.keys)?;
         // The arrows walk the Assets tree while it has focus, not the camera.
         let walk = if self.assets.focused() { [0.0; 3] } else { input.walk };
@@ -697,7 +718,7 @@ impl Editor {
         if let Some(leaf) = leaf_of(Leaf::Assets) {
             self.assets.hover(leaf.content, x, y);
         }
-        if in_view && input.wheel != 0.0 {
+        if in_view && input.wheel != 0.0 && !self.debug_area().is_some_and(|r| self.panel.wants(x, y, r)) {
             let camera = &mut self.live.camera;
             camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
         }
@@ -733,7 +754,7 @@ impl Editor {
         if self.continue_drag(&placed, input, dx, dy, released)? {
             return Ok(());
         }
-        if in_view && !pressed && !input.buttons[0] {
+        if self.workspace.gizmos() && in_view && !pressed && !input.buttons[0] {
             let _ = self.live.gizmos.hover_at(Pixel::new(x, y));
         }
         if pressed {
@@ -754,7 +775,10 @@ impl Editor {
             return Ok(());
         }
         if let Some(leaf) = viewport {
-            if inside(leaf.title, x, y) {
+            if self.workspace.docked() && inside(leaf.title, x, y) {
+                if x < leaf.title.x + text_width("Viewport") + 12.0 {
+                    return self.show_surface("viewport");
+                }
                 for (id, _, rect) in tool_rects(leaf.title) {
                     if inside(rect, x, y) {
                         return self.press_tool(id);
@@ -772,7 +796,7 @@ impl Editor {
                     }
                 }
                 // A shift or control click picks, even on a handle's pixels.
-                if !toggle && self.live.gizmos.begin(Pixel::new(x, y)).is_ok() {
+                if self.workspace.gizmos() && !toggle && self.live.gizmos.begin(Pixel::new(x, y)).is_ok() {
                     let before = self
                         .selected()
                         .into_iter()
@@ -876,6 +900,10 @@ impl Editor {
             self.live.click = None;
             return Ok(());
         };
+        self.press_bill_row(row, x)
+    }
+
+    pub(super) fn press_bill_row(&mut self, row: usize, x: f32) -> Result<(), String> {
         if let Some(act) = self.bill().get(row).and_then(|line| line.act.clone()) {
             self.live.click = None;
             return match act {
@@ -888,9 +916,12 @@ impl Editor {
                 }
             };
         }
-        if self.bill().get(row).is_some_and(|line| line.button) {
+        if self.bill().get(row).is_some_and(|line| line.button || (!self.workspace.docked() && line.opens.is_some())) {
             self.live.click = None;
             return self.open_row(row);
+        }
+        if !self.workspace.docked() {
+            return Ok(());
         }
         let now = self.live.now_ms;
         let double = self
@@ -1093,6 +1124,10 @@ impl Editor {
             let (rects, strokes) = self.paint_viewer(window);
             return EditorPaint { rects: reorder(rects), strokes, viewport: window };
         }
+        if !self.workspace.docked() {
+            self.update_matches();
+            return self.paint_workspace();
+        }
         let placed = dock::layout(&self.root, view_rect(self.viewport));
         let mut rects = Vec::new();
         let mut over = Vec::new();
@@ -1157,7 +1192,7 @@ impl Editor {
             })
             .collect();
         strokes.extend(self.pulse_strokes(viewport));
-        strokes.extend(self.indicator_strokes(viewport));
+        strokes.extend(self.indicator_strokes(viewport, &[]));
         let mut rects = reorder(rects);
         rects.extend(reorder(over));
         EditorPaint {
@@ -1168,7 +1203,7 @@ impl Editor {
     }
 
     /// A ring round each object an agent just changed, growing as it fades out.
-    fn pulse_strokes(&mut self, viewport: Rect) -> Vec<Stroke> {
+    pub(super) fn pulse_strokes(&mut self, viewport: Rect) -> Vec<Stroke> {
         let mut strokes = Vec::new();
         let mut kept = Vec::new();
         for (handle, left) in std::mem::take(&mut self.pulse) {

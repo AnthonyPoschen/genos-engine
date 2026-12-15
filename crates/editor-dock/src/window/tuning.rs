@@ -59,11 +59,21 @@ pub(crate) fn drag_step(field: &str) -> f64 {
 #[derive(Clone, Debug)]
 pub(crate) struct Tuned {
     object: String,
-    field: String,
-    handle: SceneHandle,
+    pub(super) field: String,
+    pub(super) handle: SceneHandle,
     /// The bits and the text from before the session.
-    original: FieldValue,
-    original_text: String,
+    pub(super) original: FieldValue,
+    pub(super) original_text: String,
+}
+
+impl Tuned {
+    pub(super) fn snapshot(editor: &Editor, handle: SceneHandle, field: &str) -> Result<Self, String> {
+        let object = editor.row_name(handle)?;
+        let original = super::field_value(&editor.scene, handle, field)
+            .map_err(|_| format!("{object} has no field {field}"))?;
+        let original_text = editor.scene.get_field(handle, field).map_err(|err| err.to_string())?;
+        Ok(Self { object, field: field.to_string(), handle, original, original_text })
+    }
 }
 
 /// A named, open set of values.
@@ -76,6 +86,10 @@ pub(crate) struct Session {
 impl Session {
     pub(super) fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(super) fn values(&self) -> &[Tuned] {
+        &self.values
     }
 }
 
@@ -95,10 +109,8 @@ impl Editor {
         let mut values = Vec::new();
         for (object, field) in pairs {
             let handle = self.row_named(object)?;
-            let original = super::field_value(&self.scene, handle, field)
-                .map_err(|_| format!("{object} has no field {field}"))?;
-            let original_text = self.scene.get_field(handle, field).map_err(|err| err.to_string())?;
-            values.push(Tuned { object: object.clone(), field: field.clone(), handle, original, original_text });
+            self.check_tool_edit(handle, field)?;
+            values.push(Tuned::snapshot(self, handle, field)?);
         }
         self.tuning.push(Session { name: name.to_string(), values });
         Ok(())
@@ -159,6 +171,9 @@ impl Editor {
     /// No such session, or an object is gone.
     pub fn tune_discard(&mut self, name: &str) -> Result<(), String> {
         let session = self.session(name)?.clone();
+        for tuned in &session.values {
+            self.check_tool_edit(self.resolve_handle(tuned.handle, &tuned.object)?, &tuned.field)?;
+        }
         for tuned in &session.values {
             let write = FieldWrite {
                 name: tuned.object.clone(),

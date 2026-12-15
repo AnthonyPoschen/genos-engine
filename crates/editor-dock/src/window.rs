@@ -44,6 +44,9 @@ struct Shot {
 mod assets_pane;
 mod assets_tree;
 mod camera;
+mod finder;
+mod tools;
+mod workspace;
 mod lamps;
 mod live;
 mod viewer;
@@ -67,6 +70,9 @@ pub use viewer_shade::PreviewMaterial;
 
 /// The editor window.
 pub struct Editor {
+    finder: finder::Finder,
+    tools: tools::Tools,
+    workspace: workspace::Workspace,
     root: DockNode,
     scene: Scene,
     rows: Vec<Row>,
@@ -144,6 +150,9 @@ impl Editor {
     pub fn new() -> Self {
         let scene = Scene::empty(floor());
         let mut editor = Self {
+            finder: finder::Finder::default(),
+            tools: tools::Tools::default(),
+            workspace: workspace::Workspace::default(),
             root: dock::editor_tree(),
             scene,
             rows: Vec::new(),
@@ -232,6 +241,8 @@ impl Editor {
         self.extra.clear();
         self.undo.clear();
         self.tuning.clear();
+        self.tools = tools::Tools::default();
+        self.workspace.reset();
         self.redo.clear();
         self.rebuild();
         let handle = self.scene.floor_handle();
@@ -242,11 +253,9 @@ impl Editor {
     /// JSON the agent reads: leaves, selection, bill, frame, debug rows.
     #[must_use]
     pub fn inspect(&self) -> String {
-        let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let leaves = leaf_values(&placed);
+        let leaves = leaf_values(&self.window_layout());
         let rows = self.row_values();
-        let tab = usize::try_from(self.debug_tab).unwrap_or(0);
-        let page = self.pages.get(tab);
+        let page = self.pages.get(usize::try_from(self.debug_tab).unwrap_or(0));
         let debug_rows: Vec<Value> = page.map_or_default(|page| {
             page.rows
                 .iter()
@@ -268,6 +277,7 @@ impl Editor {
         };
         let value = genos_json::object([
             ("leaves", genos_json::array(leaves)),
+            ("workspace", self.workspace_json()),
             ("rows", genos_json::array(rows)),
             ("selection", handle_json(self.selection)),
             (
@@ -376,6 +386,9 @@ impl Editor {
             }
         }
         match action {
+            "find" | "ask" | "tool" | "preview" | "workspace" => {
+                self.drive_workspace(action, value)?;
+            }
             "scene_view" => {
                 let name = value.get("name").and_then(Value::as_str).ok_or("scene_view needs name")?;
                 self.view_scene(name)?;
@@ -390,7 +403,10 @@ impl Editor {
                     .ok_or("select_asset needs path")?;
                 self.select_asset_path(path)?;
             }
-            "refresh_assets" => self.assets.refresh(),
+            "refresh_assets" => {
+                self.assets.refresh();
+                self.workspace.dirty = true;
+            }
             "asset_tree" => {
                 let mut args = value.clone();
                 if let Value::Object(pairs) = &mut args {
@@ -403,6 +419,9 @@ impl Editor {
                     .get("mode")
                     .and_then(Value::as_str)
                     .ok_or("gizmo needs mode")?;
+                if !self.workspace.docked() {
+                    self.show_surface("move")?;
+                }
                 self.set_gizmo_mode(mode)?;
             }
             "command" => {
@@ -543,6 +562,16 @@ impl Editor {
             .ok_or("pointer needs y")?;
         let down = value.get("down").and_then(Value::as_bool).unwrap_or(false);
         let shift = value.get("shift").and_then(Value::as_bool).unwrap_or(false);
+        if !self.workspace.docked() {
+            return self.input(&EditorInput {
+                x: px(x)?,
+                y: px(y)?,
+                buttons: [down, false, false],
+                shift,
+                now_ms: self.live.now_ms,
+                ..EditorInput::default()
+            });
+        }
         self.pointer(px(x)?, px(y)?, down, shift)
     }
 
@@ -568,7 +597,11 @@ impl Editor {
     ///
     /// `id` is not in the command list, or the selection has no parent.
     pub fn run(&mut self, id: &str) -> Result<(), String> {
+        if self.tools.active() && matches!(id, "undo" | "redo" | "undo_agent" | "duplicate" | "delete") {
+            return Err("keep or discard the tool preview first".into());
+        }
         match id {
+            "find" | "ask" | "inspect" | "settings" | "viewport" | "dock" => self.show_surface(id)?,
             "open_demo" => self.open_demo(),
             "frame_selection" => self.frame_selection()?,
             "focus_selection" => self.focus_selection()?,
@@ -643,6 +676,12 @@ impl Editor {
     ///
     /// The handle is not a live object in the open scene.
     pub fn select(&mut self, handle: SceneHandle) -> Result<(), String> {
+        if self.workspace.drafting() {
+            return Err("finish the request before changing selection".into());
+        }
+        if self.tools.active() && self.selection != Some(handle) {
+            return Err("keep or discard the tool preview first".into());
+        }
         if self.rows.iter().all(|row| row.handle != handle) {
             self.stale_rejects = self.stale_rejects.saturating_add(1);
             return Err("scene handle is stale".into());
@@ -737,7 +776,7 @@ impl Editor {
     }
 
     fn pointer(&mut self, x: f32, y: f32, down: bool, shift: bool) -> Result<(), String> {
-        let placed = dock::layout(&self.root, view_rect(self.viewport));
+        let placed = self.window_layout();
         if let Some(leaf) = placed
             .leaves
             .iter()
@@ -755,6 +794,7 @@ impl Editor {
     }
 
     fn rebuild(&mut self) {
+        self.workspace.dirty = true;
         let mut flat = Vec::new();
         let floor = self.scene.floor_handle();
         let floor_name = self.name_of(floor, "floor", 0);
@@ -791,16 +831,13 @@ impl Editor {
             let name = self.name_of(handle, "model", index);
             flat.push(entry(&self.scene, handle, &name, "model"));
         }
-        let mut rows = Vec::new();
-        let roots: Vec<SceneHandle> = flat
-            .iter()
-            .filter(|row| row.parent.is_none())
-            .map(|row| row.handle)
-            .collect();
-        for handle in roots {
-            walk(&flat, handle, 0, &mut rows);
+        // Group once so thousands of siblings do not each scan the entire scene.
+        let mut children = BTreeMap::<_, Vec<Row>>::new();
+        for row in flat {
+            children.entry(row.parent).or_default().push(row);
         }
-        self.rows = rows;
+        self.rows.clear();
+        walk(&mut children, None, 0, &mut self.rows);
     }
 
     fn world_of(&self, handle: SceneHandle) -> Option<[f32; 3]> {
@@ -859,6 +896,10 @@ impl Editor {
     fn clear_selection(&mut self) {
         self.selection = None;
         self.extra.clear();
+        if !self.workspace.docked() {
+            self.assets.clear_selection();
+            self.workspace.reset();
+        }
     }
 
     /// A shift or control click: a selected object leaves the group, and an
@@ -1013,7 +1054,20 @@ impl Editor {
     /// Write each `(handle, field, value)` and push one undo step.
     fn write_fields(&mut self, list: Vec<(SceneHandle, String, String)>) -> Result<(), String> {
         let list = self.expand_sun_clock(list);
+        for (handle, field, _) in &list {
+            self.check_tool_edit(*handle, field)?;
+        }
         let first = list.first().map_or_else(String::new, |item| item.1.clone());
+        let writes = self.change_fields(list)?;
+        if writes.is_empty() {
+            return Err(format!("field {first} was not written"));
+        }
+        self.push_step(Step::Fields(writes));
+        self.rebuild();
+        Ok(())
+    }
+
+    fn change_fields(&mut self, list: Vec<(SceneHandle, String, String)>) -> Result<Vec<FieldWrite>, String> {
         let mut writes = Vec::new();
         for (handle, field, value) in list {
             let before = match field_value(&self.scene, handle, &field) {
@@ -1048,12 +1102,7 @@ impl Editor {
                 }
             }
         }
-        if writes.is_empty() {
-            return Err(format!("field {first} was not written"));
-        }
-        self.push_step(Step::Fields(writes));
-        self.rebuild();
-        Ok(())
+        Ok(writes)
     }
 
     fn rename(&mut self, name: &str) -> Result<(), String> {
@@ -1661,19 +1710,14 @@ fn entry(scene: &Scene, handle: SceneHandle, name: &str, kind: &'static str) -> 
     }
 }
 
-fn walk(flat: &[Row], handle: SceneHandle, depth: u32, out: &mut Vec<Row>) {
-    let Some(mut row) = flat.iter().find(|row| row.handle == handle).cloned() else {
-        return;
-    };
-    row.depth = depth;
-    out.push(row);
-    let children: Vec<SceneHandle> = flat
-        .iter()
-        .filter(|row| row.parent == Some(handle))
-        .map(|row| row.handle)
-        .collect();
-    for child in children {
-        walk(flat, child, depth.saturating_add(1), out);
+fn walk(children: &mut BTreeMap<Option<SceneHandle>, Vec<Row>>, parent: Option<SceneHandle>, depth: u32, out: &mut Vec<Row>) {
+    if let Some(rows) = children.remove(&parent) {
+        for mut row in rows {
+            let handle = row.handle;
+            row.depth = depth;
+            out.push(row);
+            walk(children, Some(handle), depth.saturating_add(1), out);
+        }
     }
 }
 
@@ -1732,7 +1776,7 @@ const FIELD_KEYS: [&str; 12] = [
 ];
 
 /// Bits of one field write. Pose fields store the whole local transform.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum FieldValue {
     Pose(LocalTransform),
     Num(u32),

@@ -150,19 +150,32 @@ impl AssetsPane {
             .collect()
     }
 
-    /// The main files the catalogue search finds for the present search text.
-    fn hits(&self) -> BTreeMap<String, i32> {
-        let Some(cat) = self.catalogue.as_ref().filter(|_| !self.search.trim().is_empty()) else {
+    fn hits(&self, query: &str) -> BTreeMap<String, i32> {
+        let Some(cat) = self.catalogue.as_ref().filter(|_| !query.trim().is_empty()) else {
             return BTreeMap::new();
         };
-        cat.search(&self.search, &genos_assets::catalogue::Filter::default())
+        cat.search(query, &genos_assets::catalogue::Filter::default())
             .into_iter()
             .filter_map(|h| cat.assets()[h.at].main.clone().map(|m| (m, CATALOGUE_HIT + h.score)))
             .collect()
     }
 
     fn build_tree(&self) -> Tree {
-        assets_tree::build_with(&self.visible(), self.filter, &self.search, self.held(), &self.hits())
+        assets_tree::build_with(&self.visible(), self.filter, &self.search, self.held(), &self.hits(&self.search))
+    }
+
+    pub(super) fn find_assets(&mut self, query: &str) -> impl Iterator<Item = &Asset> {
+        self.ensure_loaded();
+        let hits = self.hits(query);
+        let mut matches: Vec<_> = self.entries.iter()
+            .filter(|asset| !self.catalogue.as_ref().is_some_and(|cat| cat.is_member(&asset.path)))
+            .filter_map(|asset| {
+                let score = assets_tree::fuzzy(query, &asset.path).max(hits.get(&asset.path).copied())?;
+                Some((score, asset))
+            })
+            .collect();
+        matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        matches.into_iter().map(|(_, asset)| asset)
     }
 
     /// The roles of the logical assets, in order.
@@ -603,6 +616,7 @@ impl AssetsPane {
                 | EditorKey::Delete
                 | EditorKey::Duplicate
                 | EditorKey::Frame
+                | EditorKey::Find
                 | EditorKey::SelectParent
                 | EditorKey::Move
                 | EditorKey::Rotate
@@ -846,6 +860,9 @@ impl Editor {
     ///
     /// An unknown field, a bad kind, or a path that is not an asset.
     pub fn asset_tree_call(&mut self, args: &Value) -> Result<Value, String> {
+        if args.get("select").is_some() && (self.tools.active() || self.workspace.drafting()) {
+            return Err("finish the request or preview before changing selection".into());
+        }
         let (reply, picked) = self.assets.call(args)?;
         if picked.is_some() {
             self.selection = None;
@@ -900,6 +917,9 @@ impl Editor {
     }
 
     pub(super) fn select_asset_path(&mut self, path: &str) -> Result<(), String> {
+        if self.tools.active() || self.workspace.drafting() {
+            return Err("finish the request or preview before changing selection".into());
+        }
         self.assets.select_path(path)?;
         self.selection = None;
         self.extra.clear();
@@ -967,7 +987,7 @@ const fn kind_tag(kind: Kind) -> &'static str {
     }
 }
 
-fn short_name(path: &str) -> &str {
+pub(super) fn short_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 

@@ -27,6 +27,7 @@ pub(crate) struct Doc {
     undo: Vec<Entry>,
     redo: Vec<Entry>,
     tuning: Vec<tuning::Session>,
+    tools: super::tools::Tools,
     /// An agent changed it since it was last viewed.
     changed: bool,
 }
@@ -53,6 +54,7 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             tuning: Vec::new(),
+            tools: super::tools::Tools::default(),
             changed: false,
         });
         Ok(())
@@ -68,6 +70,11 @@ impl Editor {
             return Ok(());
         }
         let index = self.doc_index(name)?;
+        if self.tools.active() {
+            self.finish_tool(false)?;
+        }
+        self.workspace.reset();
+        self.assets.clear_selection();
         self.swap_doc(index);
         self.docs[index].changed = false;
         Ok(())
@@ -136,13 +143,14 @@ impl Editor {
     /// # Errors
     ///
     /// No such open scene.
-    pub fn adopt_scene_of(&mut self, name: &str, scene: Scene) -> Result<(), String> {
+    pub fn adopt_scene_of(&mut self, name: &str, mut scene: Scene) -> Result<(), String> {
         if name == self.scene_name {
             self.adopt_scene(scene);
             return Ok(());
         }
         let mut note = String::new();
         let result = self.edit_in(name, |editor| {
+            editor.reconcile_tool(&mut scene);
             let old = std::mem::replace(&mut editor.scene, scene);
             editor.rebuild();
             let before = editor.note.clone();
@@ -173,6 +181,7 @@ impl Editor {
         std::mem::swap(&mut self.undo, &mut doc.undo);
         std::mem::swap(&mut self.redo, &mut doc.redo);
         std::mem::swap(&mut self.tuning, &mut doc.tuning);
+        std::mem::swap(&mut self.tools, &mut doc.tools);
         doc.changed = false;
         self.rebuild();
     }

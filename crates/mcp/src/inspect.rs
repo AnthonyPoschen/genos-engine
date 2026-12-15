@@ -26,6 +26,7 @@ use crate::json::{self, Value};
 const CIRCLE_SEGMENTS: u64 = 64;
 
 struct Store {
+    preview: bool,
     camera: Option<Camera>,
     aspect: f32,
     file: Option<std::path::PathBuf>,
@@ -106,6 +107,7 @@ struct Analytic {
 }
 
 static STORE: Mutex<Store> = Mutex::new(Store {
+    preview: false,
     camera: None,
     aspect: 16.0 / 9.0,
     file: None,
@@ -127,7 +129,21 @@ pub fn aspect() -> f32 {
 
 /// Remember the host whose scene the catalogue reads. `Host::new` calls this.
 pub fn bind_host(host: crate::live::Host) {
-    lock().host = Some(host);
+    let mut store = lock();
+    store.host = Some(host);
+    store.preview = false;
+}
+
+/// Block writes of the viewed scene while its published values include an uncommitted preview.
+pub fn set_editor_preview(active: bool) {
+    lock().preview = active;
+}
+
+fn check_writable(target: &crate::open_scenes::Target) -> Result<(), String> {
+    if *target == crate::open_scenes::Target::Viewed && lock().preview {
+        return Err("keep or discard the editor preview before editing this scene".into());
+    }
+    Ok(())
 }
 
 /// The scene file an edit writes its saved objects into. `None` writes
@@ -556,6 +572,7 @@ fn delete_entity(args: &Value) -> Result<Value, String> {
 fn undo(args: &Value) -> Result<Value, String> {
     only(args, &["scene"])?;
     let target = crate::open_scenes::target(args)?;
+    check_writable(&target)?;
     target.request_undo()?;
     Ok(json::object([("undo_steps", steps(&target))]))
 }
@@ -588,6 +605,7 @@ fn commit(
     if next == before {
         return Ok(());
     }
+    check_writable(target)?;
     if *target == crate::open_scenes::Target::Viewed {
         host.with_scene(|scene| scene.clone_from(next));
         host.mark_dirty();

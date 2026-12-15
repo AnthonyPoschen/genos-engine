@@ -1,7 +1,6 @@
-//! The editor (`genos-editor`, `make editor`): the dock with the viewport,
-//! the selection panel, and the debug pages over the live picture.
-//! A click in the viewport picks; the selection gets move, rotate, and scale
-//! gizmos; each edit is one undo step. MCP is on port 8765. The mesh viewer
+//! The editor (`genos-editor`, `make editor`) opens on a full-window scene.
+//! Find locates scene objects and project assets. Select an object for
+//! inspection, movement and agent tools. MCP is on port 8765. The mesh viewer
 //! is the other binary of this package, `genos-mesh` (`make mesh`).
 //!
 //! The model is `genos-editor-dock`. This file is the window, the renderer,
@@ -34,7 +33,7 @@ genos-editor: the scene editor
   --mcp-port PORT   loopback MCP port (default 8765; GENOS_MCP_PORT applies
                     only when this is omitted)
   --frames N        draw N frames, write a screenshot, and quit
-  --scene NAME      the scene to open (default room); the Debug pages list the rest
+  --scene NAME      the scene to open (default room). Settings lists the rest
   --drive JSON      an editor command run once the scene is open (repeatable)
   --press X,Y       a left click at that window pixel, one per ten frames after the
                     first thirty (repeatable)
@@ -143,6 +142,9 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     let shift = held(input, InputCode::key_shift_left, InputCode::key_shift_right);
     let mut out = Vec::new();
     let alt = held(input, InputCode::key_alt_left, InputCode::key_alt_right);
+    if control && key(InputCode::key_k) {
+        out.push(EditorKey::Find);
+    }
     if control && key(InputCode::key_z) {
         out.push(match (shift, alt) {
             (true, _) => EditorKey::Redo,
@@ -264,8 +266,8 @@ impl Rig {
         } else if *self.live.scene() != self.mirror {
             let held = self.editor.holding();
             self.editor.adopt_scene(self.live.scene().clone());
-            if held {
-                // Held: the picture stays as it was until the switch goes off.
+            if held || self.editor.scene() != self.live.scene() {
+                // Reflect a hold or a conflict that rolled back a preview.
                 self.live.replace_scene(self.editor.scene().clone());
             }
         } else {
@@ -374,10 +376,12 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     for (key, val) in &opts.scope {
         genos_debug::Host::scene(live.host()).scope.set_key(key, val)?;
     }
-    let mut editor = Editor::new();
+    let mut editor = Editor::workspace();
+    startup::desktop_font(&mut editor);
     editor.open_scene(live.scene().clone());
     editor.set_viewport([f32_of(first.width), f32_of(first.height)]);
     let mut tools = genos_debug::Tools::new();
+    genos_mcp::command::reserve(&["select", "editor_viewer", "editor_asset_tree", "editor_context", "editor_tool"]);
     tools.set_out_dir(opts.out.join("shots"));
     editor.set_scene_name(live.scene_name());
     let model = live.panel(&tools);
@@ -538,6 +542,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     }
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
     apply_selects(&mut session.rig.editor);
+    apply_context_calls(&mut session.rig.editor);
     apply_viewer_calls(&mut session.rig.editor);
     apply_asset_tree_calls(&mut session.rig.editor);
     let gated = session.focus.gate(&frame);
@@ -752,6 +757,17 @@ fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
     rig.live.apply(&actions, &mut rig.camera, &mut rig.tools, Some(renderer))
 }
 
+fn apply_context_calls(editor: &mut Editor) {
+    for pending in genos_mcp::command::take_named(&["editor_context", "editor_tool"]) {
+        let result = if pending.name == "editor_context" {
+            editor.agent_context(&pending.args)
+        } else {
+            editor.agent_tool(&pending.args)
+        };
+        genos_mcp::command::reply(pending.id, result);
+    }
+}
+
 fn editor_input(
     at: [f32; 2],
     left: bool,
@@ -836,6 +852,7 @@ fn wait_deadline(duration: std::time::Duration) {
 /// pages' come back. True when a debug command needs this frame read back.
 fn sync_scene(rig: &mut Rig, renderer: &mut Renderer) -> bool {
     rig.reconcile();
+    genos_mcp::inspect::set_editor_preview(rig.editor.previewing());
     let read = rig.tools.before_draw(&mut genos_debug::Ctx {
         renderer,
         camera: &mut rig.camera,
