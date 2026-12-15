@@ -53,6 +53,7 @@ pub(in crate::window) struct Component {
     pub height: f32,
     pub accent: Option<Rgb>,
     pub visible: bool,
+    pub settings: bool,
     pub scene: Option<String>,
     pub kind: Option<String>,
     pub range: Option<Range>,
@@ -171,7 +172,7 @@ impl Component {
             v,
             &[
                 "bind", "widget", "label", "visible", "x", "y", "width", "height", "accent",
-                "when", "min", "max", "step",
+                "when", "min", "max", "step", "surface",
             ],
         )?;
         let bind = text(v, "bind")?.ok_or("missing bind")?;
@@ -202,6 +203,11 @@ impl Component {
         let visible = v.get("visible").map_or(Ok(true), |val| {
             val.as_bool().ok_or("visible needs a boolean")
         })?;
+        let settings = match text(v, "surface")?.as_deref() {
+            None | Some("viewport") => false,
+            Some("settings") => true,
+            _ => return Err("surface must be viewport or settings".into()),
+        };
         let min = if range.is_some() { 60. } else { 42. };
         Ok(Self {
             id: id.to_owned(),
@@ -212,6 +218,7 @@ impl Component {
             height: size(v, "height", min, 512.)?.unwrap_or(min + 4.),
             accent: v.get("accent").map(rgb).transpose()?,
             visible,
+            settings,
             scene,
             kind,
             range,

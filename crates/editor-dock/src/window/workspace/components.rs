@@ -1,5 +1,5 @@
 use super::super::{
-    custom::{Component, Kind, Range},
+    custom::{Binding, Component, Kind, Range},
     px, Rect, SceneHandle,
 };
 use super::controls::Act;
@@ -17,6 +17,7 @@ pub(super) struct Drag {
     width: f32,
     selection: Option<SceneHandle>,
     scene: String,
+    surface: Surface,
 }
 
 impl Drag {
@@ -29,14 +30,14 @@ impl Drag {
     pub fn matches(&self, editor: &Editor) -> bool {
         self.scene == editor.scene_name()
             && self.selection == editor.selection
-            && editor.workspace.surface == Surface::Scene
+            && editor.workspace.surface == self.surface
             && !editor.tools.active()
             && editor
                 .custom
                 .layout
                 .components
                 .iter()
-                .any(|c| c.id == self.id && c.bind == self.binding && c.visible)
+                .any(|c| c.id == self.id && c.bind == self.binding && editor.component_visible(c))
     }
 }
 
@@ -56,17 +57,23 @@ fn next_value(kind: &Kind, current: &Value) -> Option<Value> {
 }
 
 impl Editor {
+    pub(super) fn component_visible(&self, c: &Component) -> bool {
+        let surface = if c.settings {
+            Surface::Settings
+        } else {
+            Surface::Scene
+        };
+        c.visible
+            && self.workspace.surface == surface
+            && c.kind
+                .as_deref()
+                .is_none_or(|k| self.kind_of(self.selection) == Some(k))
+            && c.scene
+                .as_deref()
+                .is_none_or(|name| self.scene_name() == name)
+    }
+
     fn component_rect(&self, c: &Component, next: &mut f32) -> Option<Rect> {
-        if !c.visible
-            || c.kind
-                .as_deref()
-                .is_some_and(|k| self.kind_of(self.selection) != Some(k))
-            || c.scene
-                .as_deref()
-                .is_some_and(|name| self.scene_name() != name)
-        {
-            return None;
-        }
         let [width, height] = self.viewport;
         let size = c.panel.width.unwrap_or(256.).min(width - 28.);
         let x = c
@@ -93,96 +100,115 @@ impl Editor {
     pub(super) fn draw_components(&self, ui: &mut Frame) {
         let mut next = if self.viewport[0] < 760. { 68. } else { 14. };
         for c in &self.custom.layout.components {
-            let Some(mut binding) = self.binding(&c.bind).filter(|b| b.reason.is_none()) else {
+            if !self.component_visible(c) {
+                continue;
+            }
+            let Some(binding) = self.binding(&c.bind).filter(|b| b.reason.is_none()) else {
                 continue;
             };
-            let Some(r) = self.component_rect(c, &mut next) else {
-                continue;
-            };
-            let Rect { x, y, w: width, .. } = r;
-            let accent = c.accent.map_or(MINT, Color::Rgb);
-            let label = c.label.as_ref().unwrap_or(&binding.label);
+            if let Some(r) = self.component_rect(c, &mut next) {
+                self.draw_control(ui, c, r, binding);
+            }
+        }
+    }
+
+    pub(super) fn draw_control(
+        &self,
+        ui: &mut Frame,
+        c: &Component,
+        r: Rect,
+        mut binding: Binding,
+    ) {
+        let Rect { x, y, w: width, .. } = r;
+        let accent = c.accent.map_or(MINT, Color::Rgb);
+        let label = c.label.as_ref().unwrap_or(&binding.label);
+        if !c.settings {
             ui.panel(r);
-            let mut bg = BG;
-            let interactive = c.widget != "readout";
-            if interactive && ui.hot(r) {
-                bg = SOFT;
-                ui.round(r, 11., bg);
-            }
-            if c.widget == "button" {
-                ui.round(rect(x + 11., y + 11., 3., r.h - 22.), 1., accent);
-                ui.centered(rect(x + 18., y, width - 28., r.h), label, TEXT, bg);
-                ui.hits
-                    .push((r, Act::Component(c.bind.clone(), Value::Null)));
-                continue;
-            }
-            if let Some(drag) = self
-                .workspace
-                .component_drag
-                .as_ref()
-                .filter(|d| d.id == c.id)
-            {
-                binding.value = genos_json::float(drag.value);
-            }
-            let display = binding.display();
-            let right = (ui.font.width(&display) + 12.).min(width * 0.53);
-            let top = if let Some(range) = c.range {
-                let value = binding.value.as_f64().unwrap_or(range.min);
-                let fraction = px(((value - range.min) / (range.max - range.min)).clamp(0., 1.))
-                    .unwrap_or_default();
-                let left = x + 16.;
-                let track = width - 32.;
-                let rail = y + r.h - 19.;
-                ui.round(rect(left, rail, track, 4.), 2., LINE);
-                ui.round(rect(left, rail, track * fraction, 4.), 2., accent);
-                ui.round(
-                    rect(left + track * fraction - 6., rail - 4., 12., 12.),
-                    6.,
-                    accent,
-                );
-                ui.hits.push((
-                    r,
-                    Act::Drag(Drag {
-                        id: c.id.clone(),
-                        binding: c.bind.clone(),
-                        value,
-                        range,
-                        left,
-                        width: track,
-                        selection: self.selection,
-                        scene: self.scene_name().into(),
-                    }),
-                ));
-                r.h - 24.
-            } else {
-                r.h
-            };
-            let value_area = rect(x + width - right - 10., y, right, top);
-            ui.text(
-                rect(x + 14., y, width - right - 28., top),
-                label,
-                if interactive { TEXT } else { MUTED },
-                bg,
+        }
+        let mut bg = BG;
+        let interactive = c.widget != "readout";
+        if interactive && ui.hot(r) {
+            bg = SOFT;
+            ui.round(r, 11., bg);
+        }
+        if c.widget == "button" {
+            ui.round(rect(x + 11., y + 11., 3., r.h - 22.), 1., accent);
+            ui.centered(rect(x + 18., y, width - 28., r.h), label, TEXT, bg);
+            ui.hits
+                .push((r, Act::Component(c.bind.clone(), Value::Null)));
+            return;
+        }
+        if let Some(drag) = self
+            .workspace
+            .component_drag
+            .as_ref()
+            .filter(|d| d.id == c.id)
+        {
+            binding.value = genos_json::float(drag.value);
+        }
+        let display = binding.display();
+        let right = (ui.font.width(&display) + 12.).min(width * 0.53);
+        let top = if let Some(range) = c.range {
+            let value = binding.value.as_f64().unwrap_or(range.min);
+            let fraction = px(((value - range.min) / (range.max - range.min)).clamp(0., 1.))
+                .unwrap_or_default();
+            let left = x + 16.;
+            let track = width - 32.;
+            let rail = y + r.h - if c.settings { 9. } else { 19. };
+            ui.round(rect(left, rail, track, 4.), 2., LINE);
+            ui.round(rect(left, rail, track * fraction, 4.), 2., accent);
+            ui.round(
+                rect(left + track * fraction - 6., rail - 4., 12., 12.),
+                6.,
+                accent,
             );
-            let mut value_bg = bg;
-            if interactive && c.range.is_none() {
-                let Some(value) = next_value(&binding.kind, &binding.value) else {
-                    continue;
-                };
-                ui.hits.push((r, Act::Component(c.bind.clone(), value)));
-                value_bg = if ui.hot(r) { HOT } else { SOFT };
-                ui.round(
-                    rect(value_area.x, y + (top - 28.) / 2., right, 28.),
-                    7.,
-                    value_bg,
-                );
+            ui.hits.push((
+                r,
+                Act::Drag(Drag {
+                    id: c.id.clone(),
+                    binding: c.bind.clone(),
+                    value,
+                    range,
+                    left,
+                    width: track,
+                    selection: self.selection,
+                    scene: self.scene_name().into(),
+                    surface: self.workspace.surface,
+                }),
+            ));
+            if c.settings {
+                r.h - 14.
+            } else {
+                r.h - 24.
             }
-            ui.centered(
-                value_area,
-                &display,
-                if interactive { accent } else { TEXT },
+        } else {
+            r.h
+        };
+        let value_area = rect(x + width - right - 10., y, right, top);
+        ui.text(
+            rect(x + 14., y, width - right - 28., top),
+            label,
+            if interactive { TEXT } else { MUTED },
+            bg,
+        );
+        let mut value_bg = bg;
+        if interactive && c.range.is_none() {
+            let Some(value) = next_value(&binding.kind, &binding.value) else {
+                return;
+            };
+            ui.hits.push((r, Act::Component(c.bind.clone(), value)));
+            value_bg = if ui.hot(r) { HOT } else { SOFT };
+            ui.round(
+                rect(value_area.x, y + (top - 28.) / 2., right, 28.),
+                7.,
                 value_bg,
             );
         }
+        ui.centered(
+            value_area,
+            &display,
+            if interactive { accent } else { TEXT },
+            value_bg,
+        );
     }
 }

@@ -226,3 +226,36 @@ fn live_setting_widgets_send_only_typed_actions_using_the_current_menu_ids() -> 
     assert_eq!(e.take_ui_actions(), Vec::new());
     Ok(())
 }
+
+#[test]
+fn a_project_can_add_a_contextual_settings_row_without_a_floating_control() -> Result<(), Box<dyn Error>> {
+    let dir = std::env::temp_dir().join(format!("genos-settings-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let project = dir.join("editor.json");
+    let mut editor = demo();
+    editor.load_ui(None, Some(project.clone()))?;
+    assert!(call(&mut editor, r#"{"action":"validate","patch":{"components":{
+        "bad":{"surface":"other","bind":"selection.y"}}}}"#).is_err());
+    call(&mut editor, r#"{"action":"apply","scope":"project","patch":{"components":{
+        "height":{"surface":"settings","bind":"selection.y","label":"Lamp height",
+        "when":{"kind":"light"},"min":0,"max":10,"step":0.5}
+    }}}"#)?;
+    let mut fresh = demo();
+    fresh.load_ui(None, Some(project))?;
+    fresh.run("settings")?;
+    assert!(fresh.debug_widgets().iter().all(|w| w.text != "Lamp height"));
+    fresh.run("viewport")?;
+    fresh.drive(r#"{"do":"select_name","name":"Light 1"}"#)?;
+    assert_eq!(fresh.debug_widgets(), vec![]);
+    fresh.run("settings")?;
+    let row = fresh.debug_widgets().into_iter().find(|w| w.text == "Lamp height").ok_or("missing settings slider")?;
+    let y = row.y + row.h / 2.;
+    pointer(&mut fresh, row.x + 18., y, true)?;
+    pointer(&mut fresh, row.x + row.w / 2., y, true)?;
+    assert!(fresh.take_scene_edits().is_empty());
+    pointer(&mut fresh, row.x + row.w / 2., y, false)?;
+    assert!((fresh.scene().light_translation(0).y - 5.).abs() < 0.01);
+    assert!(!fresh.take_scene_edits().is_empty());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

@@ -7,11 +7,10 @@ use crate::ui_layers::UiLayers;
 use config::Layout;
 use genos_json::{array, bool as flag, object, string, Value};
 use genos_ui::{Action, PanelRow};
-use registry::Binding;
 use std::{collections::BTreeMap, path::PathBuf};
 
 pub(super) use config::{Component, Theme};
-pub(super) use registry::{Kind, Range};
+pub(super) use registry::{Binding, Kind, Range};
 type Registry = BTreeMap<String, Binding>;
 
 pub(super) struct Custom {
@@ -102,6 +101,7 @@ impl Custom {
             ("error", self.error.as_ref().map_or(Value::Null, string)),
             ("component_fields", string(concat!(
                 "bind (required), widget (defaults to the first compatible widget), label, visible, ",
+                "surface (viewport by default, settings for a row that follows the menu layout), ",
                 "accent #RRGGBB, x, y, width, height in px, when {scene,kind}, min/max/step for sliders"
             ))),
             ("example", example),

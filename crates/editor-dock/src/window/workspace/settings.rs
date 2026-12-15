@@ -1,5 +1,6 @@
 //! Settings shares the workspace's input, theme and text. The engine supplies
 //! the choices and live values. A list replaces its parent until Back or Escape.
+use super::super::custom::Binding;
 use super::controls::Act;
 use super::draw::{rect, Frame, BG, DARK, LINE, MINT, MUTED, SOFT, TEXT};
 use super::paint::{GAP, TOP};
@@ -32,6 +33,7 @@ enum Kind {
     List(PanelDropdown),
     Choice(f64, bool),
     Note,
+    Component(usize, Binding),
 }
 
 impl Menu {
@@ -212,6 +214,17 @@ impl Editor {
                 menu.push("Meshes", 0, Kind::Link(Act::Meshes));
             }
             menu.push("Changes", 0, Kind::Link(Act::Setting(Setting::Changes)));
+            for (index, c) in self.custom.layout.components.iter().enumerate() {
+                if self.component_visible(c) {
+                    if let Some(binding) = self.binding(&c.bind).filter(|b| b.reason.is_none()) {
+                        menu.items.push(Item {
+                            label: c.label.as_ref().unwrap_or(&binding.label).clone(),
+                            id: 0,
+                            kind: Kind::Component(index, binding),
+                        });
+                    }
+                }
+            }
         }
         menu
     }
@@ -271,7 +284,7 @@ impl Editor {
         let first = self.workspace.scroll.min(count - n);
         for (i, item) in menu.items.into_iter().skip(first).take(n).enumerate() {
             let row = rect(r.x + 7., r.y + HEADER + px(i) * STEP, r.w - 14., STEP - 2.);
-            draw_item(ui, row, item);
+            draw_item(self, ui, row, item);
         }
         if n < count {
             let h = px(n) * STEP;
@@ -324,7 +337,7 @@ fn slider_text(slider: &PanelSlider) -> String {
     }
 }
 
-fn draw_item(ui: &mut Frame, r: Rect, item: Item) {
+fn draw_item(editor: &Editor, ui: &mut Frame, r: Rect, item: Item) {
     let Item { kind, label, id } = item;
     let bg = if ui.hot(r) && !matches!(kind, Kind::Note) {
         SOFT
@@ -408,6 +421,11 @@ fn draw_item(ui: &mut Frame, r: Rect, item: Item) {
             } else {
                 event(Action::Press(id))
             }
+        }
+        Kind::Component(index, binding) => {
+            widget(ui, r, id, &label);
+            editor.draw_control(ui, &editor.custom.layout.components[index], r, binding);
+            return;
         }
         Kind::Note => {
             ui.text(rect(text.x, text.y, r.w - 20., r.h), &label, MUTED, bg);
