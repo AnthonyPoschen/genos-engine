@@ -30,7 +30,6 @@ pub fn clamp_ratio(ratio: f32) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leaf {
     Outliner,
-    Assets,
     Viewport,
     Inspector,
     Bottom,
@@ -41,7 +40,6 @@ impl Leaf {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Outliner => "outliner",
-            Self::Assets => "assets",
             Self::Viewport => "viewport",
             Self::Inspector => "inspector",
             Self::Bottom => "bottom",
@@ -52,7 +50,6 @@ impl Leaf {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Outliner => "Outliner",
-            Self::Assets => "Assets",
             Self::Viewport => "Viewport",
             Self::Inspector => "Inspector",
             Self::Bottom => "Curves",
@@ -108,31 +105,6 @@ pub struct SplitterGeom {
 pub struct Layout {
     pub leaves: Vec<PlacedLeaf>,
     pub splitters: Vec<SplitterGeom>,
-}
-
-/// The editor's layout: assets, viewport, and selection panel side by side,
-/// and a bottom leaf.
-#[must_use]
-pub fn editor_tree() -> DockNode {
-    DockNode::Split(Split {
-        id: 1,
-        vertical: true,
-        ratio: 0.62,
-        first: Box::new(DockNode::Split(Split {
-            id: 2,
-            vertical: false,
-            ratio: 0.21,
-            first: Box::new(DockNode::Leaf(Leaf::Assets)),
-            second: Box::new(DockNode::Split(Split {
-                id: 3,
-                vertical: false,
-                ratio: 0.70,
-                first: Box::new(DockNode::Leaf(Leaf::Viewport)),
-                second: Box::new(DockNode::Leaf(Leaf::Inspector)),
-            })),
-        })),
-        second: Box::new(DockNode::Leaf(Leaf::Bottom)),
-    })
 }
 
 /// The curve-editor demo's layout: outliner | viewport | inspector, and a

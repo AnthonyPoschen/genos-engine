@@ -128,7 +128,7 @@ the scene's HDR value back into the scene file and keep every other line. The
 program reads scene files at startup; a save also updates the running copy. The
 record is [HDR output](hdr-output-design.md), section 5.
 
-A scene is one format, `.scene`. Below its launch lines, the MCP edit session
+A scene uses one format, `.scene`. The catalogue applies [editor overrides](scene.md#editor-overrides) to the objects the source builds. Below the launch lines, the MCP edit session
 saves the placed objects as `model`, `material`, `slot` and `solid` lines under
 a marker comment (`genos_scene::saved`). Each edit replaces only those lines and
 keeps every other line; the new text goes to a temporary file that is renamed

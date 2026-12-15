@@ -18,7 +18,7 @@ WORKSPACE ?= debug/scenes/mesh/sample
 mesh:
 	cargo run --release -p genos-editor --bin genos-mesh -- --scene mesh --mesh-workspace $(abspath $(WORKSPACE))
 
-# The editor: viewport, selection panel and gizmos on the dock. MCP port 8765.
+# The editor opens on the scene. Ctrl+K opens Find. MCP port 8765.
 editor:
 	cargo run --release -p genos-editor --bin genos-editor
 

@@ -71,7 +71,7 @@ fn editor() -> Editor {
 fn pick_solid(editor: &mut Editor, index: usize, mode: &str) {
     let handle = editor.scene().solid_handle(index).expect("solid");
     editor.select(handle).expect("select");
-    editor.set_gizmo_mode(mode).expect("mode");
+    editor.drive(&format!(r#"{{"do":"gizmo","mode":"{mode}"}}"#)).expect("mode");
 }
 
 fn close(a: Vec3, b: Vec3) -> bool {
@@ -149,10 +149,6 @@ fn local_scale(editor: &Editor, handle: genos_scene::SceneHandle) -> Vec3 {
 #[test]
 fn a_pitch_ring_spins_the_box_where_it_stands() {
     let mut editor = editor();
-    // The default debug split puts the pitch grab just below the viewport.
-    editor
-        .drive(r#"{"do":"ratio","id":1,"ratio":0.92}"#)
-        .expect("ratio");
     pick_solid(&mut editor, 0, "rotate");
     let origin = editor.gizmo_origin().expect("origin");
     let before = editor
@@ -243,7 +239,7 @@ fn a_wall_scales_each_local_axis_and_keeps_authored_extents() {
         let mut editor = editor();
         let wall = editor.scene().wall_handle(0).expect("wall");
         editor.select(wall).expect("select");
-        editor.set_gizmo_mode("scale").expect("mode");
+        editor.drive(r#"{"do":"gizmo","mode":"scale"}"#).expect("mode");
         let read = |editor: &Editor| {
             let wall = editor.scene().wall_at(0).expect("wall");
             (wall.half_x, wall.height, wall.half_z, wall.position)

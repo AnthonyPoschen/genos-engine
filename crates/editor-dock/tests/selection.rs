@@ -1,6 +1,4 @@
-//! The selection panel is a bill of materials. The painted rows and the
-//! agent's `bill` are one description, a double click on the mesh asks to
-//! open it, and nothing in the panel writes a number.
+//! An inspector may opt in to the full bill of materials.
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
@@ -9,6 +7,15 @@ use genos_json::Value;
 use genos_scene::{Model, ModelClip, ModelJoint, ModelMaterial, ModelSlot, Vec3};
 
 const VIEW: [f32; 2] = [1280.0, 720.0];
+
+fn show_details(editor: &mut Editor) {
+    let patch = genos_json::parse(r#"{"action":"apply","patch":{"inspectors":{
+        "model":[{"bind":"object.details"}],
+        "wall":[{"bind":"object.details"}],
+        "solid":[{"bind":"object.details"}]
+    }}}"#).expect("details layout");
+    editor.ui_call(&patch).expect("apply details layout");
+}
 
 fn bill(editor: &Editor) -> Vec<(String, String, Option<String>)> {
     let report = genos_json::parse(&editor.inspect()).expect("json");
@@ -178,13 +185,12 @@ fn a_model_lists_its_mesh_materials_textures_light_rig_and_problems() {
 }
 
 #[test]
-fn a_double_click_on_the_mesh_row_asks_for_the_mesh_view() {
+fn a_click_on_the_mesh_row_asks_for_the_mesh_view() {
     let mut editor = with_model();
     editor.drive(r#"{"do":"select_name","name":"Crate"}"#).expect("select");
+    editor.run("inspect").expect("inspect");
     let at = editor.bill_pixel("Mesh").expect("mesh row on screen");
-    assert_eq!(press(&mut editor, at, 1000), None);
-    assert!(editor.take_opens().is_empty(), "one click opens nothing");
-    let err = press(&mut editor, at, 1200).expect("the editor has no mesh view yet");
+    let err = press(&mut editor, at, 1000).expect("the editor has no mesh view yet");
     assert!(err.contains("no mesh view"), "{err}");
     assert_eq!(
         editor.take_opens(),
@@ -197,12 +203,13 @@ fn a_double_click_on_the_mesh_row_asks_for_the_mesh_view() {
 }
 
 #[test]
-fn two_slow_clicks_are_not_a_double_click() {
+fn a_click_on_an_information_row_does_not_request_a_viewer() {
     let mut editor = with_model();
+    show_details(&mut editor);
     editor.drive(r#"{"do":"select_name","name":"Crate"}"#).expect("select");
-    let at = editor.bill_pixel("Mesh").expect("mesh row on screen");
+    editor.run("inspect").expect("inspect");
+    let at = editor.bill_pixel("Kind").expect("kind row on screen");
     assert_eq!(press(&mut editor, at, 1000), None);
-    assert_eq!(press(&mut editor, at, 2000), None);
     assert_eq!(editor.take_opens(), []);
 }
 
@@ -242,7 +249,9 @@ fn dragging_across_the_panel_changes_nothing_in_the_scene() {
     editor.open_demo();
     editor.set_viewport(VIEW);
     editor.drive(r#"{"do":"select_name","name":"Wall 1"}"#).expect("select");
+    show_details(&mut editor);
     let before = editor.scene().clone();
+    editor.run("inspect").expect("inspect");
     let from = editor.bill_pixel("Position").expect("position row");
     let frames = [
         (from, false),
@@ -271,6 +280,8 @@ fn the_wheel_scrolls_a_long_bill_and_a_new_selection_starts_at_the_top() {
     let mut editor = with_model();
     editor.drive(r#"{"do":"select_name","name":"Crate"}"#).expect("select");
     editor.set_viewport([1280.0, 360.0]);
+    show_details(&mut editor);
+    editor.run("inspect").expect("inspect");
     let top = editor.bill_pixel("Object").expect("object row");
     let last = editor.bill_pixel("Problems");
     assert!(last.is_none(), "the short window cuts the bill");
@@ -287,11 +298,12 @@ fn the_wheel_scrolls_a_long_bill_and_a_new_selection_starts_at_the_top() {
     assert!(editor.bill_pixel("Problems").is_some(), "scrolled to the end");
     assert!(editor.bill_pixel("Object").is_none());
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#).expect("select");
+    editor.run("inspect").expect("inspect");
     assert!(editor.bill_pixel("Object").is_some());
 }
 
 #[test]
-fn the_editor_has_no_hierarchy_leaf_and_p_selects_the_parent() {
+fn p_selects_the_parent_in_the_full_window_viewport() {
     let mut editor = Editor::new();
     editor.open_demo();
     editor.set_viewport(VIEW);
@@ -303,7 +315,7 @@ fn the_editor_has_no_hierarchy_leaf_and_p_selects_the_parent() {
         .iter()
         .filter_map(|leaf| leaf.get("name").and_then(Value::as_str))
         .collect();
-    assert_eq!(names, ["assets", "viewport", "selection", "debug"]);
+    assert_eq!(names, ["viewport"]);
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#).expect("select");
     editor
         .input(&EditorInput {

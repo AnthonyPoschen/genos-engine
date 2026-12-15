@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use genos_debug::{Host, LoadPace};
 use genos_render::{Renderer, World};
-use genos_scene::{Camera, Scene};
+use genos_scene::{saved::Overrides, Camera, Scene};
 use genos_scene_lib::Kind;
 use genos_ui::{Action, PanelBlock};
 
@@ -18,6 +18,8 @@ use super::{
     panel_blocks, panel_title, save_menu_tab, tab_id, tab_title,
     write_fold_names, App, MenuFold, MenuLine, Show,
 };
+
+mod bindings;
 
 /// The scene catalog: the scene files, then a game's own (`GENOS_SCENES`).
 /// A name the list already has keeps its first file.
@@ -50,12 +52,14 @@ pub struct PanelModel {
 pub struct LiveScene {
     app: App,
     menu: Vec<MenuLine>,
+    bindings: bindings::Registry,
     folds: Vec<MenuFold>,
     out: PathBuf,
     tracked_collapsed: Option<Vec<String>>,
     tracked_tab: Option<String>,
     load_world: World,
     epoch: u64,
+    pending_edits: Option<(usize, Overrides)>,
 }
 
 impl LiveScene {
@@ -67,8 +71,11 @@ impl LiveScene {
     ///
     /// The catalog, the menu table, or the scene cannot be read.
     pub fn open(out: &Path, scene: &str) -> Result<Self, String> {
+        Self::open_catalog(out, scene, scene_entries()?)
+    }
+
+    fn open_catalog(out: &Path, scene: &str, mut entries: Vec<genos_scene_lib::Entry>) -> Result<Self, String> {
         std::fs::create_dir_all(out).map_err(|err| err.to_string())?;
-        let mut entries = scene_entries()?;
         entries.retain(|entry| !matches!(entry.kind, Kind::Mesh { .. }));
         if entries.is_empty() {
             return Err("no scenes in debug/scenes".into());
@@ -92,6 +99,7 @@ impl LiveScene {
         }
         Ok(Self {
             app,
+            bindings: bindings::Registry::new(&menu)?,
             menu,
             folds,
             out: out.to_path_buf(),
@@ -99,7 +107,43 @@ impl LiveScene {
             tracked_tab: None,
             load_world: loading_world(),
             epoch: 0,
+            pending_edits: None,
         })
+    }
+
+    /// Save only the fields the person just changed. A failed write stays
+    /// pending for the next edit of this document.
+    ///
+    /// # Errors
+    /// The viewed scene is changing, has no source file, or cannot be written.
+    pub fn save_editor_edits(&mut self, name: &str, scene: &Scene, edits: &Overrides) -> Result<(), String> {
+        if self.loading() || self.scene_name() != name {
+            return Err(format!("cannot save {name} while another scene is loading or open"));
+        }
+        let changes = edits.for_source(scene, &self.app.authored)?;
+        let index = self.app.index;
+        let pending = self.pending_edits.get_or_insert_with(|| (index, Overrides::default()));
+        if pending.0 != index {
+            *pending = (index, Overrides::default());
+        }
+        pending.1.extend(&changes);
+        let entry = &mut self.app.entries[index];
+        let path = entry.path.as_deref().ok_or_else(|| format!("{name} has no scene file"))?;
+        // Read again so later HDR, comment and unrelated field edits survive.
+        let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let disk = genos_scene_lib::parse_str(&text).map_err(|err| format!("{}: {err}", path.display()))?;
+        if disk.name != name || disk.kind != entry.kind {
+            return Err(format!("{} now describes a different scene", path.display()));
+        }
+        let mut overrides = disk.overrides;
+        overrides.merge_changes(&pending.1, &self.app.authored);
+        let next = overrides.merge_into(&text);
+        if next != text {
+            genos_scene_lib::replace_scene_text(path, &next)?;
+        }
+        entry.overrides = overrides;
+        self.pending_edits = None;
+        Ok(())
     }
 
     /// What the debug tools and the MCP edit tools act on.
@@ -114,7 +158,21 @@ impl LiveScene {
     }
 
     /// Put `scene` in the open world, keeping the catalog entry.
-    pub fn replace_scene(&mut self, scene: Scene) {
+    pub fn replace_scene(&mut self, mut scene: Scene) {
+        // Imported meshes, textures and baked fields belong to the render world.
+        // Copying the editor's scene back on startup or during a preview must
+        // preserve them. Fixed draws address walls and solids by index.
+        if let Show::Still(world) = &mut self.app.show {
+            if world.gltf_surface.is_some()
+                && world.scene.wall_len() == scene.wall_len()
+                && world.scene.solid_len() == scene.solid_len()
+                && world.scene.ceiling.is_some() == scene.ceiling.is_some()
+            {
+                scene.sync_floor();
+                world.scene = scene;
+                return;
+            }
+        }
         self.app.show = Show::Still(World::from_scene(scene));
         // The placed meshes' rows came with the scene; their drawings did not.
         #[cfg(feature = "mesh")]
@@ -152,6 +210,12 @@ impl LiveScene {
         &self.app.entry().name
     }
 
+    /// The editor loads instance labels from the same entry as the scene.
+    #[must_use]
+    pub fn editor_overrides(&self) -> &Overrides {
+        &self.app.entry().overrides
+    }
+
     /// Take a finished scene load. The camera goes to the scene's first view.
     ///
     /// # Errors
@@ -179,6 +243,7 @@ impl LiveScene {
         self.app.overlay_particles();
         if self.app.loading() && matches!(self.app.take_load()?, LoadPace::Ready) {
             self.epoch += 1;
+            self.pending_edits = None;
             jump_camera(&mut self.app, None, camera)?;
             return Ok(true);
         }
@@ -286,4 +351,87 @@ impl LiveScene {
     pub fn fog_enabled(&self) -> bool {
         self.app.scene_ref().fog.enabled
     }
+}
+
+#[test]
+fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Result<(), String> {
+    use std::fs;
+
+    let out = std::env::temp_dir().join(format!("genos-reopen-{}", std::process::id()));
+    fs::create_dir_all(&out).map_err(|err| err.to_string())?;
+    let path = out.join("room.scene");
+    let source = "name room\nkind rhai\nrhai examples/stress/scenes/room.rhai\n\
+                  checkpoint open 0 1.7 8 look 0 1 0\ncheck open mean 8\n";
+    let write = |text: &str| fs::write(&path, text).map_err(|err| err.to_string());
+    write(source)?;
+    fs::write(out.join("other.scene"), source.replace("name room", "name other"))
+        .map_err(|err| err.to_string())?;
+    let open = || LiveScene::open_catalog(&out, "room", genos_scene_lib::load_dir(&out)?);
+    let mut live = open()?;
+    let defaults = live.scene().clone();
+    let mut tuned = defaults.clone();
+    tuned.light_mut(0).color = [0.5, 1.0, 1.5];
+    let mut lamp = Overrides::default();
+    lamp.update(&defaults, &tuned)?;
+    let handle = tuned.light_handle(0).ok_or("missing light")?;
+    lamp.rename(&tuned, handle, "Light #3 // West")?;
+    assert!(live.save_editor_edits("other", &tuned, &lamp).is_err());
+    // A changed source must not receive another scene's edits. A later
+    // successful drag retries the unsaved light and keeps a new comment.
+    let wrong = source.replace("name room", "name replaced");
+    write(&wrong)?;
+    assert!(live.save_editor_edits("room", &tuned, &lamp).is_err());
+    assert_eq!(fs::read_to_string(&path).map_err(|err| err.to_string())?, wrong);
+    let edited_source = format!("{source}# keep this\n");
+    write(&edited_source)?;
+    let mut moved = tuned.clone();
+    let solid = moved.solid_handle(0).ok_or("missing solid")?;
+    moved.set_field(solid, "x", "3.25").map_err(|err| err.to_string())?;
+    let mut drag = Overrides::default();
+    drag.update(&tuned, &moved)?;
+    live.save_editor_edits("room", &moved, &drag)?;
+    live.host().load_scene("other")?;
+    assert!(live.editor_overrides().instance_names(live.scene()).next().is_none());
+    assert_eq!(live.scene().light(0).color, defaults.light(0).color);
+    live.host().load_scene("room")?;
+    assert_eq!(live.scene().light(0).color, tuned.light(0).color);
+    drop(live);
+    let mut boot = open()?;
+    assert_eq!(
+        boot.editor_overrides().instance_names(boot.scene()).collect::<Vec<_>>(),
+        [(handle, "Light #3 // West")]
+    );
+    assert_eq!(boot.scene().light(0).color, tuned.light(0).color);
+    assert_eq!(boot.scene().local_transform(solid), moved.local_transform(solid));
+    let mut undo = Overrides::default();
+    undo.update(boot.scene(), &defaults)?;
+    undo.rename(boot.scene(), handle, "Light 1")?;
+    boot.save_editor_edits("room", &defaults, &undo)?;
+    assert_eq!(fs::read_to_string(&path).map_err(|err| err.to_string())?, edited_source);
+    assert_eq!(open()?.scene().light(0).color, defaults.light(0).color);
+    fs::remove_dir_all(out).map_err(|err| err.to_string())
+}
+
+#[test]
+fn an_editor_light_edit_keeps_the_imported_draws() -> Result<(), String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../load/fixtures/tri.gltf");
+    let model = genos_load::load_gltf_file(path).map_err(|e| e.to_string())?;
+    let out = std::env::temp_dir().join(format!("genos-scene-edit-{}", std::process::id()));
+    std::fs::create_dir(&out).map_err(|e| e.to_string())?;
+    let mut live = LiveScene::open(&out, "room")?;
+    let mut world = World::from_scene(live.scene().clone());
+    let pose = genos_render::identity_pose();
+    let imported = world.add_gltf(&model, &pose, false);
+    assert_eq!(imported.len(), 1);
+    world.keep_gltf_surface(&model, &pose);
+    let count = world.objects.len();
+    live.app.show = Show::Still(world);
+    let mut scene = live.scene().clone();
+    let color = [0.23, 0.41, 0.8];
+    scene.light_at_mut(0).ok_or("missing room light")?.color = color;
+    live.replace_scene(scene);
+    assert_eq!(live.world().objects.len(), count);
+    assert!(live.world().gltf_surface.is_some());
+    assert_eq!(live.scene().light_at(0).map(|l| l.color), Some(color));
+    std::fs::remove_dir_all(out).map_err(|e| e.to_string())
 }

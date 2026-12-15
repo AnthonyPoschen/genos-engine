@@ -16,6 +16,8 @@ use super::{Editor, FieldValue, FieldWrite, Step};
 /// What a press on a tuning row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RowAct {
+    /// Open the selected light's built-in controls.
+    LightSettings,
     /// Fold the session into one change.
     Lock(String),
     /// Put the originals back.
@@ -59,11 +61,21 @@ pub(crate) fn drag_step(field: &str) -> f64 {
 #[derive(Clone, Debug)]
 pub(crate) struct Tuned {
     object: String,
-    field: String,
-    handle: SceneHandle,
+    pub(super) field: String,
+    pub(super) handle: SceneHandle,
     /// The bits and the text from before the session.
-    original: FieldValue,
-    original_text: String,
+    pub(super) original: FieldValue,
+    pub(super) original_text: String,
+}
+
+impl Tuned {
+    pub(super) fn snapshot(editor: &Editor, handle: SceneHandle, field: &str) -> Result<Self, String> {
+        let object = editor.row_name(handle)?;
+        let original = super::field_value(&editor.scene, handle, field)
+            .map_err(|_| format!("{object} has no field {field}"))?;
+        let original_text = editor.scene.get_field(handle, field).map_err(|err| err.to_string())?;
+        Ok(Self { object, field: field.to_string(), handle, original, original_text })
+    }
 }
 
 /// A named, open set of values.
@@ -76,6 +88,14 @@ pub(crate) struct Session {
 impl Session {
     pub(super) fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(super) fn targets(&self, handle: SceneHandle) -> bool {
+        self.values.iter().any(|value| value.handle == handle)
+    }
+
+    pub(super) fn values(&self) -> &[Tuned] {
+        &self.values
     }
 }
 
@@ -95,10 +115,8 @@ impl Editor {
         let mut values = Vec::new();
         for (object, field) in pairs {
             let handle = self.row_named(object)?;
-            let original = super::field_value(&self.scene, handle, field)
-                .map_err(|_| format!("{object} has no field {field}"))?;
-            let original_text = self.scene.get_field(handle, field).map_err(|err| err.to_string())?;
-            values.push(Tuned { object: object.clone(), field: field.clone(), handle, original, original_text });
+            self.check_tool_edit(handle, field)?;
+            values.push(Tuned::snapshot(self, handle, field)?);
         }
         self.tuning.push(Session { name: name.to_string(), values });
         Ok(())
@@ -160,6 +178,9 @@ impl Editor {
     pub fn tune_discard(&mut self, name: &str) -> Result<(), String> {
         let session = self.session(name)?.clone();
         for tuned in &session.values {
+            self.check_tool_edit(self.resolve_handle(tuned.handle, &tuned.object)?, &tuned.field)?;
+        }
+        for tuned in &session.values {
             let write = FieldWrite {
                 name: tuned.object.clone(),
                 handle: tuned.handle,
@@ -176,10 +197,10 @@ impl Editor {
         Ok(())
     }
 
-    /// The tuning panel: rows at the top of the selection panel for each open session.
-    pub(super) fn tuning_lines(&self) -> Vec<Line> {
-        let mut lines = Vec::new();
-        for session in &self.tuning {
+    /// Keep session ownership so each inspector can show its own tuning rows.
+    pub(super) fn tuning_lines(&self) -> impl Iterator<Item = (&Session, Line)> {
+        self.tuning.iter().flat_map(|session| {
+            let mut lines = Vec::new();
             let mut head = Line::new("Tune", session.name.clone());
             head.act = None;
             lines.push(head);
@@ -204,8 +225,8 @@ impl Editor {
             discard.act = Some(RowAct::Discard(session.name.clone()));
             lines.push(lock);
             lines.push(discard);
-        }
-        lines
+            lines.into_iter().map(move |line| (session, line))
+        })
     }
 
     /// The number a drag row starts from.

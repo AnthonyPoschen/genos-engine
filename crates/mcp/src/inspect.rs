@@ -26,6 +26,7 @@ use crate::json::{self, Value};
 const CIRCLE_SEGMENTS: u64 = 64;
 
 struct Store {
+    preview: bool,
     camera: Option<Camera>,
     aspect: f32,
     file: Option<std::path::PathBuf>,
@@ -106,6 +107,7 @@ struct Analytic {
 }
 
 static STORE: Mutex<Store> = Mutex::new(Store {
+    preview: false,
     camera: None,
     aspect: 16.0 / 9.0,
     file: None,
@@ -127,7 +129,21 @@ pub fn aspect() -> f32 {
 
 /// Remember the host whose scene the catalogue reads. `Host::new` calls this.
 pub fn bind_host(host: crate::live::Host) {
-    lock().host = Some(host);
+    let mut store = lock();
+    store.host = Some(host);
+    store.preview = false;
+}
+
+/// Block writes of the viewed scene while its published values include an uncommitted preview.
+pub fn set_editor_preview(active: bool) {
+    lock().preview = active;
+}
+
+fn check_writable(target: &crate::open_scenes::Target) -> Result<(), String> {
+    if *target == crate::open_scenes::Target::Viewed && lock().preview {
+        return Err("keep or discard the editor preview before editing this scene".into());
+    }
+    Ok(())
 }
 
 /// The scene file an edit writes its saved objects into. `None` writes
@@ -556,6 +572,7 @@ fn delete_entity(args: &Value) -> Result<Value, String> {
 fn undo(args: &Value) -> Result<Value, String> {
     only(args, &["scene"])?;
     let target = crate::open_scenes::target(args)?;
+    check_writable(&target)?;
     target.request_undo()?;
     Ok(json::object([("undo_steps", steps(&target))]))
 }
@@ -588,6 +605,7 @@ fn commit(
     if next == before {
         return Ok(());
     }
+    check_writable(target)?;
     if *target == crate::open_scenes::Target::Viewed {
         host.with_scene(|scene| scene.clone_from(next));
         host.mark_dirty();
@@ -920,38 +938,7 @@ pub fn screenshot_text(png: &[u8], path: &Path, picking: bool) -> String {
     json::encode(&Value::Object(pairs))
 }
 
-/// Encode `bytes` as standard base64.
-#[must_use]
-pub fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    let mut index = 0;
-    while index + 3 <= bytes.len() {
-        let chunk = (u32::from(bytes[index]) << 16)
-            | (u32::from(bytes[index + 1]) << 8)
-            | u32::from(bytes[index + 2]);
-        push_base64(&mut out, TABLE, chunk, 4);
-        index += 3;
-    }
-    let rest = bytes.len() - index;
-    if rest == 1 {
-        let chunk = u32::from(bytes[index]) << 16;
-        push_base64(&mut out, TABLE, chunk, 2);
-        out.push_str("==");
-    } else if rest == 2 {
-        let chunk = (u32::from(bytes[index]) << 16) | (u32::from(bytes[index + 1]) << 8);
-        push_base64(&mut out, TABLE, chunk, 3);
-        out.push('=');
-    }
-    out
-}
-
-fn push_base64(out: &mut String, table: &[u8; 64], chunk: u32, count: usize) {
-    for shift in (0..4).rev().take(count) {
-        let index = usize::try_from((chunk >> (6 * shift)) & 63).unwrap_or(0);
-        out.push(char::from(table[index]));
-    }
-}
+pub use genos_json::base64;
 
 fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {

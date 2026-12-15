@@ -269,8 +269,10 @@ fn frame(editor: &mut Editor, at: [f32; 2], left: bool, now_ms: u64) {
 fn a_mesh_backed_object_has_an_open_mesh_button_and_a_cooked_one_does_not() {
     let mut editor = editor();
     editor.drive(r#"{"do":"select_name","name":"crate"}"#).expect("select");
+    editor.run("inspect").expect("inspect");
     assert!(editor.bill_pixel("Open mesh").is_none());
     editor.drive(r#"{"do":"select_name","name":"box"}"#).expect("select");
+    editor.run("inspect").expect("inspect");
     let at = editor.bill_pixel("Open mesh").expect("a button");
     assert_eq!(viewer(&editor).get("open").and_then(genos_json::Value::as_bool), Some(false));
     frame(&mut editor, at, true, 0);
@@ -579,18 +581,17 @@ fn escape_closes_the_view_and_restores_the_camera_and_the_selection() {
     REVISION.store(1, Ordering::SeqCst);
     let mut editor = editor();
     editor.drive(r#"{"do":"select_name","name":"box"}"#).expect("select");
+    let selection = editor.selection();
     let camera = editor.camera();
     editor.open_viewer("box").expect("open");
     assert_eq!(viewer(&editor).get("fullscreen").and_then(genos_json::Value::as_bool), Some(true));
-    // The dock is gone: the picture is the window.
     let paint = editor.paint();
     assert!((paint.viewport.w - VIEW[0]).abs() < 1.0 && (paint.viewport.h - VIEW[1]).abs() < 1.0);
     editor.input(&EditorInput { keys: vec![EditorKey::Clear], ..EditorInput::default() }).expect("esc");
     assert!(editor.viewer_document().is_none());
     assert_eq!(editor.camera(), camera, "the scene camera came back");
-    let inspect = genos_json::parse(&editor.inspect()).expect("json");
-    assert_eq!(inspect.get("selection_kind").and_then(genos_json::Value::as_str).or_else(|| inspect.get("selection").and_then(|v| v.get("name")).and_then(genos_json::Value::as_str)), inspect.get("selection_kind").and_then(genos_json::Value::as_str));
-    // The box is still the selection after close.
+    assert_eq!(editor.selection(), selection);
+    editor.run("inspect").expect("inspect");
     assert!(editor.bill_pixel("Open mesh").is_some(), "the selection came back");
 }
 
@@ -704,12 +705,13 @@ fn the_clips_drawer_plays_a_clip_and_a_held_time_poses_the_picture() {
 }
 
 #[test]
-fn the_meshes_toolbar_reopens_the_document_without_waiting_for_its_snapshot() {
+fn meshes_in_settings_reopens_the_document_without_waiting_for_its_snapshot() {
     let _turn = turn();
     let mut editor = editor();
     editor.prepare_mesh_on_open(|_| std::thread::current().id());
-    let viewport = editor.paint().viewport;
-    click(&mut editor, [viewport.x + 150.0, viewport.y - 10.0], 0);
+    editor.run("settings").expect("settings");
+    let meshes = editor.debug_widgets().into_iter().find(|w| w.text == "Meshes").expect("Meshes");
+    click(&mut editor, meshes.centre(), 0);
     assert_eq!(text_of(&viewer(&editor), "loading").as_deref(), Some("box"));
     assert!(editor.viewer_row_pixel("saved/later.json").is_some());
     finish_open(&mut editor);

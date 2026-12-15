@@ -165,7 +165,16 @@ fn an_agent_edits_the_bound_scene_one_step_at_a_time() {
     let solid_id = solid.get("id").and_then(Value::as_str).expect("id");
     let floor_id = entities.iter().find(|entity| entity.get("name").and_then(Value::as_str) == Some("floor")).and_then(|entity| entity.get("id")).and_then(Value::as_str).expect("floor");
 
-    let moved = object_of(&client.call(3, "scene.set_transform", &format!(r#"{{"id":"{solid_id}","translation":[4,0,1]}}"#)));
+    // A concurrent agent write must never serialize the author's temporary slider values.
+    inspect::set_editor_preview(true);
+    let movement = format!(r#"{{"id":"{solid_id}","translation":[4,0,1]}}"#);
+    for blocked in [client.call(20, "scene.set_transform", &movement), client.call(21, "scene.undo", "{}")] {
+        assert!(is_error(&blocked) && tool_text(&blocked).contains("preview"), "{blocked:?}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).expect("unmodified file"), launch);
+    assert_eq!(open_scenes::take_undo_requests(), Vec::<Option<String>>::new());
+    inspect::set_editor_preview(false);
+    let moved = object_of(&client.call(3, "scene.set_transform", &movement));
     assert_eq!(moved.get("undo_steps").and_then(Value::as_u64), Some(1));
     let placed = object_of(&client.call(4, "scene.get_entity", &format!(r#"{{"id":"{solid_id}"}}"#)));
     let translation = placed.get("transform").and_then(|value| value.get("translation")).and_then(Value::as_array).expect("translation");

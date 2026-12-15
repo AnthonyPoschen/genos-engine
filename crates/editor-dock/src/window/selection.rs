@@ -1,22 +1,22 @@
-//! The selection panel: a bill of materials for the selected object.
+//! The agent's bill of materials for the selected object.
 //!
-//! One description serves the painted panel and the agent. [`Editor::bill`]
-//! builds it and [`Editor::inspect`] writes the same rows. A row is a label
-//! and a value. A row that names another thing, the mesh, can be opened with
-//! a double click or with the `open` drive. No row is a number field.
+//! [`Editor::bill`] supplies [`Editor::inspect`], asset navigation and the
+//! details, links and tuning rows that a scene inspector can request.
+//! The `open` drive also follows links hidden by a custom layout.
 
 use genos_ecs::SceneHandle;
 use genos_json::Value;
 use genos_scene::{Model, Quat, Scene, DOCUMENT_SOURCE};
 
-use super::{light_index, wall_index, Editor};
+use super::tools::{ToolChoice, LIGHT_SETTINGS};
+use super::{light_index, tuning::RowAct, wall_index, Editor};
 
 /// The kind of asset a viewer opens. A viewer for each kind plugs in here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AssetKind {
     Mesh,
-    /// Any asset: opening it selects it in the Assets leaf, so a person can
+    /// Any asset: opening it selects the file in Inspect, so a person can
     /// walk the reference graph from the Inspector.
     Asset,
 }
@@ -46,7 +46,7 @@ pub struct Line {
     pub label: String,
     pub value: String,
     pub opens: Option<Open>,
-    /// A button: one press opens what `opens` names.
+    /// A button opens an asset or a built-in control in one press.
     pub button: bool,
     /// What a press on the row does, for a tuning row.
     pub(crate) act: Option<super::tuning::RowAct>,
@@ -107,19 +107,26 @@ impl Editor {
     /// Empty when nothing is selected.
     #[must_use]
     pub(crate) fn bill(&self) -> Vec<Line> {
-        let mut lines = self.tuning_lines();
-        if self.selection.is_some() {
-            lines.extend(self.selection_lines());
+        self.bill_for(self.selection, self.selected().len())
+    }
+
+    pub(super) fn bill_for(&self, handle: Option<SceneHandle>, selected: usize) -> Vec<Line> {
+        let mut lines: Vec<_> = self.tuning_lines().map(|(_, line)| line).collect();
+        if self.kind_of(handle) == Some("light") {
+            let mut settings = Line::new(LIGHT_SETTINGS, "Brightness, warmth");
+            settings.button = true;
+            settings.act = Some(RowAct::LightSettings);
+            lines.insert(0, settings);
+        }
+        if let Some(handle) = handle {
+            lines.extend(self.selection_lines(handle, selected));
         } else if self.assets.selected_path().is_some() {
             lines.extend(self.assets.inspector_lines());
         }
         lines
     }
 
-    fn selection_lines(&self) -> Vec<Line> {
-        let Some(handle) = self.selection else {
-            return Vec::new();
-        };
+    fn selection_lines(&self, handle: SceneHandle, selected: usize) -> Vec<Line> {
         let Some(row) = self.rows.iter().find(|row| row.handle == handle) else {
             return Vec::new();
         };
@@ -139,7 +146,7 @@ impl Editor {
                 .filter(|item| item.parent == Some(handle))
                 .count(),
             world: self.world_of(handle),
-            selected: self.selected().len(),
+            selected,
         };
         describe(&self.scene, &subject)
     }
@@ -171,6 +178,9 @@ impl Editor {
     /// The row opens nothing, or no view for it is in the editor yet.
     pub(crate) fn open_row(&mut self, index: usize) -> Result<(), String> {
         let bill = self.bill();
+        if matches!(bill.get(index).and_then(|line| line.act.as_ref()), Some(RowAct::LightSettings)) {
+            return self.begin_preview(&ToolChoice::LightSettings);
+        }
         let open = bill
             .get(index)
             .and_then(|line| line.opens.clone())

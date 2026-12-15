@@ -76,7 +76,7 @@ One real bug found while turning the lints on: `crates/ui/src/profile.rs` comput
 
 `lint/fail/` is not a workspace member, so those examples are not compiled with the workspace. `lint/fixture/fail` is its own package. `scripts/lint-clippy-fixture.py` expects clippy to reject `std::env::var`, `std::env::var_os`, and `std::thread::sleep` there, and expects `lint/fixture/pass` to stay clean. The 24 `set_var` sites are still the backlog for that method.
 
-`std::env::var` and `std::env::var_os` are denied in every crate. Existing reads carry a function `#[allow(clippy::disallowed_methods, reason = "...")]`. A new read in a function that does not already have that allow fails. Build scripts are allowed at the file: Cargo passes `OUT_DIR` and the target triple. `GENOS_MCP_PORT` stays allowed on `listen_port` because the discovery directory is the primary path and that variable is the documented override. `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, and `WAYLAND_DISPLAY` stay allowed on the one function that reads them.
+`std::env::var` and `std::env::var_os` are denied in every crate. Existing reads carry a function `#[allow(clippy::disallowed_methods, reason = "...")]`. A new read in a function that does not already have that allow fails. Build scripts are allowed at the file: Cargo passes `OUT_DIR` and the target triple. `GENOS_MCP_PORT` stays allowed on `listen_port` because the discovery directory is the primary path and that variable is the documented override. Keep reads of `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` in the functions that discover OS paths and displays.
 
 These files already `expect` `disallowed_methods` for `set_var`, so a new `env::var` in the same file is not gated yet: `examples/stress/src/main.rs`, `examples/stress/src/lighting_ref/capture.rs`, `crates/scene-program/src/lib.rs`, `crates/render/tests/lighting_frame.rs`, `crates/render/tests/lighting_sun.rs`, `crates/render/tests/lighting_toggles.rs`, `crates/debug/tests/lighting_mcp.rs`. They are binaries and tests. The renderer library is gated per function.
 
@@ -333,7 +333,7 @@ A `GENOS_*` or `OCC_*` string in Rust must be listed. Kinds:
 | `todo` | 82 | Read today, and still has no argument. |
 | `override` | 4 | `GENOS_MCP_PORT` (discovery directory is primary), `GENOS_ENGINE_COMMIT` (stamp when git is missing), `GENOS_DEBUG_KEYS` (a file replaces built-in chords), and `GENOS_MENU_LAYOUT` (a file replaces `crates/scene-program/menu.txt`). |
 | `test` | 14 | Harness only. |
-| `os` | 5 | `HOME`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `WAYLAND_DISPLAY`, `VK_ICD_FILENAMES`. |
+| `os` | 6 | `HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `WAYLAND_DISPLAY`, `VK_ICD_FILENAMES`. |
 | `build` | 5 | `OUT_DIR`, `CARGO_CFG_TARGET_OS`, `GENOS_HDR_COMPOSE`, `GENOS_COMPOSE_MAINT`, and `GENOS_COMPOSE_NO_WALK` (shader compile defines, not process environment variables). |
 
 Do not add a new `kind = "todo"`. Add a `mirror` whose `detail` is the flag, or do not read the variable.
@@ -354,7 +354,7 @@ The 82 `kind = "todo"` rows are the list. The cluster called out in `docs/lighti
 
 | Rule | Added | Why | Bad example | Backlog |
 |---|---|---|---|---|
-| `genos-no-home-path` | 2026-10-14 | Debug output stays in the working directory. Do not hard-code `/home`, `$HOME`, or `~/`, and do not read `HOME` to choose an output path. | `lint/fail/home_path.rs` | 7 sites. `crates/ui/src/omarchy.rs` reads `HOME` as the XDG fallback for the theme path and does not write there. `crates/scene/src/debug_settings.rs` uses a home-shaped string to prove `--out` wins. |
+| `genos-no-home-path` | 2026-10-14 | Debug output stays in the working directory. Do not hard-code `/home`, `$HOME`, or `~/`, and do not read `HOME` to choose an output path. | `lint/fail/home_path.rs` | `crates/ui/src/omarchy.rs` reads `HOME` for XDG theme and UI configuration paths. Use `genos_ui::user_config_dir()` to locate user settings. `crates/scene/src/debug_settings.rs` uses a home-shaped string to prove `--out` wins. |
 | `genos-debug-output-dir` | 2026-10-14 | Screenshots, dumps, and logs default to `./genos-debug/<kind>/`. `--out` overrides that. | `lint/fail/debug_output.rs` (`"lighting-dump"`) | 3 sites: `crates/render/src/lighting_gpu.rs` (`lighting-dump`), `crates/debug/src/tools.rs` (`target/reference-cache`), `crates/debug/src/reference.rs` (`target/reference-known`). |
 | `genos-gpu-len-cast` | 2026-10-14 | `len() as u32` and `len() as u64` truncate a buffer length. Use `TryFrom`. This is the buffer case of `as_conversions`. | `lint/fail/gpu_len_cast.rs` | 82 sites in the 27 files on the rule's `paths.exclude`. New files are checked. |
 | `genos-no-gi-v1-term` | 2026-10-14 | GI v1 names stay in the glossary Historical section. Do not put radiance cascade, radiance field, lightmap, light probe, product "GI v2", `archive-v1.md`, ADR 0008, or `gi_v2_floor` back into Rust or shader code. | `lint/fail/gi_v1_term.rs` | 0. Extended 2026-10-14 for leftover product labels and deleted paths. |
@@ -371,7 +371,7 @@ The excludes are the backlog. Delete a path from `paths.exclude` when that file 
 - Point `lighting-dump`, `target/reference-cache`, and `target/reference-known` at `./genos-debug/<kind>/` (or `--out`) and drop those three excludes.
 - Replace `len() as u32` / `len() as u64` in the 27 excluded files, then drop the excludes. Start outside `crates/render/src/gpu.rs` so the lighting files stay stable.
 - Move the `hyprctl` pointer-lock harness out of `crates/window/src/lib.rs`, then drop that exclude.
-- `omarchy.rs` may keep reading `HOME` for the theme path. `debug_settings.rs` may keep the home-shaped fixture. Those two excludes stay until the reads move behind a named helper the rule can ignore.
+- `omarchy.rs` owns the XDG fallback for desktop UI files. `debug_settings.rs` keeps the home-shaped fixture.
 
 ## What this does not lint
 

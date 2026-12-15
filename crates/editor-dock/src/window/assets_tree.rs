@@ -218,35 +218,6 @@ fn signed(n: usize) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX / 2)
 }
 
-/// `path` on two lines of at most `max` characters: the first ends after the
-/// last `/` that fits, and the second is the rest, cut in the middle if it
-/// is still too long.
-pub(crate) fn two_lines(path: &str, max: usize) -> (String, String) {
-    if path.chars().count() <= max {
-        return (path.to_owned(), String::new());
-    }
-    let head: String = path.chars().take(max).collect();
-    let cut = head.rfind('/').map_or(head.len(), |at| at + 1);
-    (path[..cut].to_owned(), ellipsize(&path[cut..], max))
-}
-
-/// `label` cut in the middle with `..` so it is at most `max` characters.
-pub(crate) fn ellipsize(label: &str, max: usize) -> String {
-    let count = label.chars().count();
-    if count <= max {
-        return label.to_owned();
-    }
-    if max <= 2 {
-        return label.chars().take(max).collect();
-    }
-    let keep = max - 2;
-    let tail = keep / 2;
-    let head = keep - tail;
-    let start: String = label.chars().take(head).collect();
-    let end: String = label.chars().skip(count - tail).collect();
-    format!("{start}..{end}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,11 +299,4 @@ mod tests {
         assert_eq!(fuzzy("m 4", "assets/meshes/m4/body.gmesh"), fuzzy("m4", "assets/meshes/m4/body.gmesh"));
     }
 
-    #[test]
-    fn a_long_name_keeps_its_start_and_its_extension() {
-        assert_eq!(ellipsize("soldier_v2_body_lod0_baked.gmesh", 16), "soldier..d.gmesh");
-        assert_eq!(ellipsize("short.png", 16), "short.png");
-        let (first, second) = two_lines("assets/meshes/m4/foregrip_angled_albedo.png", 30);
-        assert_eq!((first.as_str(), second.as_str()), ("assets/meshes/m4/", "foregrip_angled_albedo.png"));
-    }
 }

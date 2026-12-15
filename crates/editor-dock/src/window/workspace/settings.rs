@@ -1,0 +1,438 @@
+//! Settings shares the workspace's input, theme and text. The engine supplies
+//! the choices and live values. A list replaces its parent until Back or Escape.
+use super::super::custom::Binding;
+use super::controls::Act;
+use super::draw::{rect, Frame, BG, DARK, LINE, MINT, MUTED, SOFT, TEXT};
+use super::paint::{GAP, TOP};
+use super::{Editor, Rect, Surface};
+use crate::debug_panel::{DebugEvent, DebugWidget, Setting};
+use crate::widgets::px;
+use genos_ui::{Action, PanelBlock, PanelDropdown, PanelRow, PanelSlider};
+
+const STEP: f32 = 39.;
+const HEADER: f32 = 50.;
+const FOOT: f32 = 8.;
+
+struct Menu {
+    title: String,
+    items: Vec<Item>,
+}
+
+struct Item {
+    label: String,
+    id: u32,
+    kind: Kind,
+}
+
+enum Kind {
+    Link(Act),
+    Check(bool),
+    Button(bool),
+    Fold(bool),
+    Slider(PanelSlider),
+    List(PanelDropdown),
+    Choice(f64, bool),
+    Note,
+    Component(usize, Binding),
+}
+
+impl Menu {
+    fn push(&mut self, label: &str, id: u32, kind: Kind) {
+        self.items.push(Item {
+            label: label.into(),
+            id,
+            kind,
+        });
+    }
+
+    fn rows(&mut self, rows: &[PanelRow]) {
+        for row in rows {
+            let before = self.items.len();
+            for button in &row.buttons {
+                self.push(&button.text, button.id, Kind::Button(button.selected));
+            }
+            for check in &row.checks {
+                let label = match (row.label.as_str(), check.text.as_str()) {
+                    ("FPS", "Show") => "FPS counter",
+                    ("FPS", "Lights") => "Light icons",
+                    (_, "") => &row.label,
+                    (_, text) => text,
+                };
+                self.push(label, check.id, Kind::Check(check.on));
+            }
+            if let Some(drop) = &row.dropdown {
+                self.push(&row.label, drop.id, Kind::List(drop.clone()));
+            }
+            if let Some(slider) = &row.slider {
+                let label = if row.label == "FPS" {
+                    "Update rate"
+                } else {
+                    &row.label
+                };
+                self.push(label, slider.id, Kind::Slider(slider.clone()));
+            }
+            if self.items.len() == before && !row.label.is_empty() {
+                self.push(&row.label, 0, Kind::Note);
+            }
+        }
+    }
+
+    fn collect(&mut self, editor: &Editor, blocks: &[PanelBlock]) {
+        for block in blocks {
+            match block {
+                PanelBlock::Rows(rows) => self.rows(rows),
+                PanelBlock::Section(group) => {
+                    let closed = editor
+                        .panel
+                        .folds
+                        .get(&group.id)
+                        .copied()
+                        .unwrap_or(group.collapsed);
+                    self.push(&group.title, group.id, Kind::Fold(closed));
+                    if !closed {
+                        self.rows(&group.rows);
+                        self.collect(editor, &group.blocks);
+                    }
+                }
+                PanelBlock::Tabs(strip) => {
+                    for tab in &strip.tabs {
+                        self.collect(editor, &tab.blocks);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn title(name: &str) -> &str {
+    match name {
+        "Features" => "Rendering",
+        "Perf" => "Performance",
+        "Limits" => "Joint limits",
+        other => other,
+    }
+}
+
+impl Editor {
+    /// The Settings controls as laid out now, in window pixels, with the
+    /// choices of an open list. For a click test.
+    #[must_use]
+    pub fn debug_widgets(&self) -> Vec<DebugWidget> {
+        self.workspace_frame().settings
+    }
+
+    // Without a skeleton the engine supplies just the scene-wide clamp.
+    fn limits_menu(&self) -> Menu {
+        let mut limits = Menu {
+            title: String::new(),
+            items: vec![],
+        };
+        if let Some(tab) = self.panel.tabs().find(|t| t.title == "Limits") {
+            limits.collect(self, &tab.blocks);
+        }
+        limits
+    }
+
+    fn settings_menu(&self) -> Menu {
+        let mut menu = Menu {
+            title: "Settings".into(),
+            items: Vec::new(),
+        };
+        if self.panel.changes {
+            menu.title = "Changes".into();
+            for (label, action) in [
+                ("Undo", "undo"),
+                ("Redo", "redo"),
+                ("Undo agent change", "undo_agent"),
+                (
+                    if self.hold {
+                        "Resume agent edits"
+                    } else {
+                        "Hold agent edits"
+                    },
+                    "hold",
+                ),
+            ] {
+                menu.push(label, 0, Kind::Link(Act::Command(action)));
+            }
+        } else if let Some(tab) = self.panel.tabs().find(|t| Some(t.id) == self.panel.page) {
+            menu.title = title(&tab.title).into();
+            menu.collect(self, &tab.blocks);
+            if tab.title == "Scene" {
+                let limits = self.limits_menu();
+                if limits.items.len() == 1 {
+                    menu.items.extend(limits.items);
+                }
+            }
+            if let Some(id) = self.panel.list {
+                for item in &menu.items {
+                    if let Kind::List(list) = &item.kind {
+                        if id == list.id {
+                            let mut choices = Menu {
+                                title: item.label.clone(),
+                                items: vec![],
+                            };
+                            let selected = list.selected_index();
+                            for (i, choice) in list.choices.iter().enumerate() {
+                                choices.push(
+                                    &choice.name,
+                                    id,
+                                    Kind::Choice(choice.value, i == selected),
+                                );
+                            }
+                            return choices;
+                        }
+                    }
+                }
+            }
+        } else {
+            for tab in self.panel.tabs() {
+                if tab.title == "Limits" && self.limits_menu().items.len() <= 1 {
+                    continue;
+                }
+                if tab.title == "Perf" {
+                    let mut page = Menu {
+                        title: String::new(),
+                        items: vec![],
+                    };
+                    page.collect(self, &tab.blocks);
+                    if let Some(fps) = page
+                        .items
+                        .into_iter()
+                        .find(|item| item.label == "FPS counter")
+                    {
+                        menu.items.insert(0, fps);
+                    }
+                }
+                menu.push(
+                    title(&tab.title),
+                    tab.id,
+                    Kind::Link(Act::Setting(Setting::Page(tab.id))),
+                );
+            }
+            if !self.workspace.scene_ask {
+                menu.push("Meshes", 0, Kind::Link(Act::Meshes));
+            }
+            menu.push("Changes", 0, Kind::Link(Act::Setting(Setting::Changes)));
+            for (index, c) in self.custom.layout.components.iter().enumerate() {
+                if self.component_visible(c) {
+                    if let Some(binding) = self.binding(&c.bind).filter(|b| b.reason.is_none()) {
+                        menu.items.push(Item {
+                            label: c.label.as_ref().unwrap_or(&binding.label).clone(),
+                            id: 0,
+                            kind: Kind::Component(index, binding),
+                        });
+                    }
+                }
+            }
+        }
+        menu
+    }
+
+    fn settings_capacity(&self) -> usize {
+        let room = self.space_below_ask("settings") - HEADER - FOOT - GAP;
+        (1..=10)
+            .take_while(|n| px(*n) * STEP <= room)
+            .count()
+            .max(1)
+    }
+
+    pub(super) fn settings_limit(&self) -> usize {
+        self.settings_menu()
+            .items
+            .len()
+            .saturating_sub(self.settings_capacity())
+    }
+
+    fn menu_rect(&self, rows: usize) -> Rect {
+        let width = self.panel_width("settings");
+        let height = HEADER + FOOT + px(rows.min(self.settings_capacity())) * STEP;
+        let bar = self.place_panel("toolbar", rect(GAP, GAP, self.panel_width("toolbar"), 46.));
+        self.beside_ask(self.place_panel("settings", rect(bar.x, bar.y + TOP - GAP, width, height)))
+    }
+
+    pub(in crate::window) fn settings_area(&self) -> Option<Rect> {
+        (self.workspace.surface == Surface::Settings)
+            .then(|| self.menu_rect(self.settings_menu().items.len()))
+    }
+
+    pub(super) fn draw_settings(&self, ui: &mut Frame) {
+        let menu = self.settings_menu();
+        let count = menu.items.len();
+        let r = self.menu_rect(count);
+        ui.panel(r);
+        let mut left = r.x + 17.;
+        if self.panel.page.is_some() || self.panel.changes {
+            let back = rect(r.x + 6., r.y + 6., 32., 32.);
+            if ui.hot(back) {
+                ui.round(back, 6., SOFT);
+            }
+            arrow(ui, back.x + 16., back.y + 16., -1.);
+            widget(ui, back, 0, "Back");
+            ui.hits.push((back, Act::Setting(Setting::Back)));
+            left = back.x + 37.;
+        }
+        ui.text(
+            rect(left, r.y + 4., r.x + r.w - 46. - left, 36.),
+            &menu.title,
+            TEXT,
+            BG,
+        );
+        ui.close(rect(r.x + r.w - 39., r.y + 6., 32., 32.));
+        ui.box_at(rect(r.x + 14., r.y + 44., r.w - 28., 1.), LINE);
+        let n = self.settings_capacity().min(count);
+        let first = self.workspace.scroll.min(count - n);
+        for (i, item) in menu.items.into_iter().skip(first).take(n).enumerate() {
+            let row = rect(r.x + 7., r.y + HEADER + px(i) * STEP, r.w - 14., STEP - 2.);
+            draw_item(self, ui, row, item);
+        }
+        if n < count {
+            let h = px(n) * STEP;
+            ui.round(
+                rect(
+                    r.x + r.w - 6.,
+                    r.y + HEADER + h * px(first) / px(count),
+                    3.,
+                    h * px(n) / px(count),
+                ),
+                1.,
+                MUTED,
+            );
+        }
+    }
+}
+
+fn widget(ui: &mut Frame, r: Rect, id: u32, label: &str) {
+    ui.settings.push(DebugWidget {
+        id,
+        text: label.into(),
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+    });
+}
+
+fn arrow(ui: &mut Frame, x: f32, y: f32, dir: f32) {
+    for i in -4_i16..=4 {
+        ui.box_at(
+            rect(x - f32::from(i.abs()) * dir, y + f32::from(i), 2., 2.),
+            MUTED,
+        );
+    }
+}
+
+fn slider_text(slider: &PanelSlider) -> String {
+    if let Some(step) = slider.steps.iter().min_by(|a, b| {
+        (a.value - slider.value)
+            .abs()
+            .total_cmp(&(b.value - slider.value).abs())
+    }) {
+        return step.name.clone();
+    }
+    if slider.text.is_empty() {
+        slider.tip()
+    } else {
+        slider.text.clone()
+    }
+}
+
+fn draw_item(editor: &Editor, ui: &mut Frame, r: Rect, item: Item) {
+    let Item { kind, label, id } = item;
+    let bg = if ui.hot(r) && !matches!(kind, Kind::Note) {
+        SOFT
+    } else {
+        BG
+    };
+    ui.round(r, 7., bg);
+    let right = r.x + r.w - 13.;
+    let cy = r.y + r.h / 2.;
+    let mut text = rect(r.x + 10., r.y, r.w - 52., r.h);
+    let event = |action| Act::Setting(Setting::Event(DebugEvent::Act(action)));
+    let action = match kind {
+        Kind::Link(action) => {
+            if !matches!(action, Act::Command(_)) {
+                arrow(ui, right, cy, 1.);
+            }
+            action
+        }
+        Kind::Check(on) => {
+            let track = rect(right - 34., cy - 10., 36., 20.);
+            ui.round(track, 10., if on { MINT } else { LINE });
+            ui.round(
+                rect(track.x + if on { 19. } else { 3. }, cy - 7., 14., 14.),
+                7.,
+                if on { DARK } else { TEXT },
+            );
+            text.w -= 10.;
+            event(Action::Toggle { id, on: !on })
+        }
+        Kind::Slider(slider) => {
+            let track = rect(r.x + r.w * 0.40, r.y, r.w * 0.33, r.h);
+            text.w = track.x - text.x - 8.;
+            let w = slider.share() * track.w;
+            ui.round(rect(track.x, cy - 2., track.w, 4.), 2., LINE);
+            if w > 0. {
+                ui.round(rect(track.x, cy - 2., w, 4.), 2., MINT);
+            }
+            ui.round(rect(track.x + w - 5., cy - 5., 10., 10.), 5., TEXT);
+            let value = rect(
+                track.x + track.w + 9.,
+                r.y,
+                r.x + r.w - track.x - track.w - 13.,
+                r.h,
+            );
+            let readout = slider_text(&slider);
+            ui.centered(value, &readout, MINT, bg);
+            ui.text(text, &label, TEXT, bg);
+            widget(ui, text, 0, &label);
+            widget(ui, track, id, &readout);
+            ui.hits
+                .push((track, Act::Setting(Setting::Slider(slider, track))));
+            return;
+        }
+        Kind::List(list) => {
+            text.w = r.w * 0.36;
+            let value = rect(text.x + text.w, r.y, r.w - text.w - 40., r.h);
+            let name = list.selected_name();
+            ui.text(value, &name, MINT, bg);
+            widget(ui, value, id, &name);
+            arrow(ui, right, cy, 1.);
+            Act::Setting(Setting::List(id))
+        }
+        Kind::Fold(collapsed) => {
+            ui.centered(
+                rect(right - 14., r.y, 16., r.h),
+                if collapsed { "+" } else { "-" },
+                MUTED,
+                bg,
+            );
+            Act::Setting(Setting::Event(DebugEvent::Fold {
+                id,
+                collapsed: !collapsed,
+            }))
+        }
+        Kind::Button(on) | Kind::Choice(_, on) => {
+            if on {
+                ui.round(rect(right - 7., cy - 4., 8., 8.), 4., MINT);
+            }
+            if let Kind::Choice(value, _) = kind {
+                event(Action::Select { id, value })
+            } else {
+                event(Action::Press(id))
+            }
+        }
+        Kind::Component(index, binding) => {
+            widget(ui, r, id, &label);
+            editor.draw_control(ui, &editor.custom.layout.components[index], r, binding);
+            return;
+        }
+        Kind::Note => {
+            ui.text(rect(text.x, text.y, r.w - 20., r.h), &label, MUTED, bg);
+            return;
+        }
+    };
+    ui.text(text, &label, TEXT, bg);
+    widget(ui, r, id, &label);
+    ui.hits.push((r, action));
+}

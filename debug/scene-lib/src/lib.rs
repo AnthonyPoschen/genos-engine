@@ -104,6 +104,8 @@ pub struct Entry {
     /// `slot` and `solid` lines). They are read and checked; a load does not
     /// place them yet.
     pub saved: genos_scene::saved::SavedObjects,
+    /// Field edits to apply after the scene builds its objects.
+    pub overrides: genos_scene::saved::Overrides,
 }
 
 impl Entry {
@@ -206,19 +208,35 @@ pub fn with_hdr_look(text: &str, settings: &genos_scene::HdrSettings) -> (String
 pub fn save_hdr_look(path: &Path, settings: &genos_scene::HdrSettings) -> Result<Vec<String>, String> {
     let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
     let (next, lines) = with_hdr_look(&text, settings);
-    // The file must still be a scene before it replaces the one on disk.
-    parse_str(&next).map_err(|err| format!("{}: {err}", path.display()))?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| format!("{}: not a file name", path.display()))?;
-    let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    std::fs::write(&temporary, next).map_err(|err| format!("{}: {err}", temporary.display()))?;
-    std::fs::rename(&temporary, path).map_err(|err| {
-        let _ = std::fs::remove_file(&temporary);
-        format!("{}: {err}", path.display())
-    })?;
+    replace_scene_text(path, &next)?;
     Ok(lines)
+}
+
+/// Validate the new scene, then replace the file in one rename and retain its permissions.
+///
+/// # Errors
+/// Invalid scene text, a missing or read-only file, or a failed write leaves the file intact.
+pub fn replace_scene_text(path: &Path, next: &str) -> Result<(), String> {
+    use std::io::Write;
+
+    parse_str(next).map_err(|err| format!("{}: {err}", path.display()))?;
+    let failure = |err: std::io::Error| format!("{}: {err}", path.display());
+    let target = path.canonicalize().map_err(failure)?;
+    let permissions = target.metadata().map_err(failure)?.permissions();
+    if permissions.readonly() {
+        return Err(format!("{} is read-only", path.display()));
+    }
+    std::fs::OpenOptions::new().write(true).open(&target).map_err(failure)?;
+    let name = target.file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| format!("{}: not a file name", path.display()))?;
+    let temporary = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&temporary).map_err(failure)?;
+    let result = file.set_permissions(permissions).and_then(|()| file.write_all(next.as_bytes()));
+    drop(file);
+    result.and_then(|()| std::fs::rename(&temporary, target)).map_err(|err| {
+        let _ = std::fs::remove_file(&temporary);
+        failure(err)
+    })
 }
 
 /// Parse the scene text. See `docs/systems/debugging.md` for the lines.
@@ -248,6 +266,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     // refused here, with its line.
     let mut hdr_scratch = genos_scene::HdrSettings::legacy_bytes();
     let mut saved = genos_scene::saved::SavedObjects::default();
+    let mut overrides = genos_scene::saved::Overrides::default();
 
     for (number, raw) in text.lines().enumerate() {
         let line = raw.trim();
@@ -311,6 +330,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                     .map_err(|err| format!("line {}: {err}", number + 1))?;
                 hdr.push((key.to_string(), value.to_string()));
             }
+            "override" => overrides.push(&rest).map_err(|err| format!("line {}: {err}", number + 1))?,
             key if genos_scene::saved::KEYS.contains(&key) => saved.push(key, &rest).map_err(|err| format!("line {}: {err}", number + 1))?,
             other => return Err(format!("line {}: unknown key {other}", number + 1)),
         }
@@ -366,6 +386,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
         hdr,
         path: None,
         saved,
+        overrides,
     })
 }
 
@@ -537,6 +558,37 @@ mod tests {
     }
 
     #[test]
+    fn a_scene_accepts_a_light_override_and_reports_the_line_of_a_bad_edit() {
+        let text = format!("{ROOM}override light 0 color 2 1.8 1.4\n");
+        let mut scene = genos_scene::load_str(include_str!("../../../examples/camera/scene.rhai")).unwrap();
+        parse_str(&text).unwrap().overrides.apply(&mut scene).unwrap();
+        assert_eq!(scene.light(0).color.map(f32::to_bits), [2.0, 1.8, 1.4].map(f32::to_bits));
+        for bad in ["light 0 color 1 2", "solid 1 x NaN", "wall 0 size 2"] {
+            let error = parse_str(&format!("{text}override {bad}\n")).unwrap_err();
+            assert!(error.contains("line 7:"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_object_save_and_an_override_save_preserve_each_other() {
+        use genos_scene::saved::{merge_into, Overrides};
+
+        let original = format!(
+            "{ROOM}# Keep the objects.\nmodel 3:1 1 0 -2 0 0 0 1 1 1 1 hall.gltf hall\n\
+             material stone 0 0.75\nslot albedo stone.png\nsolid 7:2 4 0 1 0.5 1 2\n"
+        );
+        let edits = Overrides::parse("override solid 0 x 3").unwrap();
+        let text = edits.merge_into(&original);
+        assert_eq!(edits.merge_into(&text), text);
+        assert_eq!(Overrides::default().merge_into(&text), original);
+        let mut objects = parse_str(&text).unwrap().saved;
+        objects.solids.clear();
+        let updated = parse_str(&merge_into(&text, &objects.lines())).unwrap();
+        assert_eq!(updated.overrides, edits);
+        assert_eq!(updated.saved, objects);
+    }
+
+    #[test]
     fn the_old_stress_name_opens_the_lighting_stress_scene() {
         assert_eq!(canonical("stress"), "lighting-stress");
         assert_eq!(canonical("sponza"), "sponza");
@@ -559,6 +611,42 @@ mod tests {
 
     const ROOM: &str = "name room\nkind rhai\nrhai examples/stress/scenes/room.rhai\n\
                         checkpoint open 0 1.7 8 look 0 1 0\ncheck open mean 8\n";
+
+    #[test]
+    fn a_read_only_scene_refuses_a_save_and_keeps_the_file() {
+        let dir = std::env::temp_dir().join(format!("genos-scene-lib-readonly-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("room.scene");
+        std::fs::write(&path, ROOM).unwrap();
+        let writable = path.metadata().unwrap().permissions();
+        let mut protected = writable.clone();
+        protected.set_readonly(true);
+        std::fs::set_permissions(&path, protected).unwrap();
+        let result = save_hdr_look(&path, &genos_scene::HdrSettings::legacy_bytes());
+        std::fs::set_permissions(&path, writable).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.unwrap_err().contains("room.scene"));
+        assert_eq!(text, ROOM);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_valid_edit_replaces_a_private_scene_without_changing_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("genos-scene-lib-private-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("room.scene");
+        std::fs::write(&path, ROOM).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(replace_scene_text(&path, &format!("{ROOM}override wall 0 height NaN\n")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ROOM);
+        replace_scene_text(&path, &format!("{ROOM}override wall 0 height 3\n")).unwrap();
+        assert_eq!(parse_path(&path).unwrap().overrides.lines(), ["override wall 0 height 3"]);
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn hdr_lines_are_kept_in_order_and_a_bad_one_names_its_line() {

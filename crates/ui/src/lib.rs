@@ -95,6 +95,7 @@ pub use interact::frame;
 pub use kind::{Event, Kind};
 pub use layers::LayerRole;
 pub use nav::ui_actions;
+pub use omarchy::user_config_dir;
 pub use fps::FpsOverlay;
 pub use layout::{layout, Align, Direction, Node, Pad, Place, Rect, Sizing, Space};
 pub use outline::{

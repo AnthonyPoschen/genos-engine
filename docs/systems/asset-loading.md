@@ -160,6 +160,7 @@ Built before the feature, each step lands with its gate red first.
 | Failure | Probe |
 |---|---|
 | Hitch during load | A6, `assets decode_ms`, `jobs.over_budget` |
+| Only sky and lamp icons remain in Sponza when the editor copies back a scene | `cargo test -p genos-scene-program an_editor_light_edit_keeps_the_imported_draws` checks that a light edit retains the mesh and reference surface. Check the picture with `genos-editor --scene sponza --headless --frames 40`. `LiveScene::replace_scene` preserves the imported world while the fixed draw layout stays the same. |
 | Black or wrong material | A5, `view material_channel` |
 | Asset never arrives | `asset.list` state + `failed=` reason |
 | VRAM over budget / OOM | `materials refused`, `assets evictions`, the #77 OOM retry |

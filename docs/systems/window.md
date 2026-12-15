@@ -30,6 +30,14 @@ On Wayland, the keyboard and the mouse act while the window has focus. On Win32,
 
 A Win32 open prints `genos-window: backend=win32 dpi=<n> client=<w>x<h>`. `dpi=legacy` means `SetProcessDpiAwarenessContext` was missing and `SetProcessDPIAware` was used. A Cocoa open prints `genos-window: backend=metal scale=<n> client=<w>x<h>`. An X11 open prints `genos-window: backend=x11 client=<w>x<h>`. `CreateWindow failed`, `RegisterClass failed`, `raw mouse failed`, `XOpenDisplay failed`, `XCreateWindow failed`, `XInput2 is missing`, `XInput2 select failed`, `pointer capture failed`, and `monitor info failed` name those open and capture failures. The Rust errors are `Win32 window failed to open`, `Cocoa window failed to open`, and `Wayland and X11 windows failed to open`. A Cocoa open that is not on the main thread prints `Cocoa open is not on the main thread`.
 
+On Wayland the keyboard listener clears held keys on focus loss and replaces
+them with the compositor's held keys on entry. Previously, releasing Ctrl or
+Shift in another window could make a plain editor click add a second object.
+`cargo test -p genos-window --test wayland_focus` replays those callbacks
+with released and held modifiers. `cargo test -p genos-editor-dock --lib
+clicking_another_light` checks that clicking another lamp switches focus
+and leaves each pinned panel independent.
+
 ## Code
 
 The crate is `crates/window`, package `genos-window`.

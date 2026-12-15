@@ -6,6 +6,48 @@ An agent on the editor's MCP port can list the live entities, read each one's me
 
 An edit request arrives with the scene in front of the camera: which entities exist, which of them are in view, and for each one the models, animations, textures and materials it uses. The agent can also take a screenshot of that frame.
 
+## Requests
+
+In `genos-editor`, call `editor.context` with `{}` to read the open scene, camera, selection, asset, active panel, visible Find results, requests and tools. Text requests save the scene, camera, selection and asset at submission. A recording on a subject saves that context when recording starts. A toolbar recording saves the scene and starting camera. Its [walkthrough timeline](ask-audio.md#follow-a-walkthrough) carries the changing selections, views and actions. Resolve spoken references at their time in the recording and check that the scene and handles still exist before editing.
+
+The live `pinned_panels` list identifies the objects the author has kept open. A walkthrough saves its own copy at each event. Use the recorded panel ids together with `target_id` and `selection` to resolve references. A user pin keeps a panel on screen. The agent tool's `pinned` flag controls how long a tool remains registered on its targets.
+
+To take work, [register as a listener](agent-presence.md), poll and claim a request. Read any [voice attachment](ask-audio.md) before acknowledging the request on completion. Acknowledgement removes the request, audio and timeline. Another agent cannot claim a request that someone has already taken. The queue holds 32 requests of up to 500 characters each. Closing the editor clears it.
+
+Use [`editor.ui`](workspace-ui.md) to discover available bindings, create controls in the viewport and save them in the author's system or project configuration. Use `editor.tool` for a temporary preview on specific targets.
+
+## Contextual tools
+
+The default [light inspector](workspace-ui.md#customize-inspect-by-object-kind) offers Brightness in both modes, Warmth in White and a Color picker in RGB. Query `editor.ui` for the effective rows before adding controls. In `editor.context`, `light_mode` reports the primary light’s mode. Each light in `pinned_panels` has its own `light_mode`. An open `color_picker` reports the object `id`, display `hex` and `dragging` flag. The scene stores linear RGB.
+
+For an open [submenu](workspace-ui.md#place-a-submenu), `editor.context` returns `submenu.component`, `binding`, `mode`, `side`, `parent_bounds`, `trigger_bounds` and `bounds`. Each rectangle is [x, y, width, height] in window pixels. The resolved side can differ from the requested side near an edge. The light picker uses `mode` set to `page` and reports `inside`. Fixed offsets report `offset` and the compact fallback reports `overlay`. A closed menu reports `null`.
+
+The `Light settings` drive and `editor.light_settings` binding still open the standalone [Brightness and Warmth](../../lighting/GLOSSARY.md#glossary) preview. `editor.context` exposes it in `tools.built_in` and marks an active built-in preview in `tools.preview.built_in`. Only matching agent tools get shortcuts on the selection card.
+
+Call `editor.tool` to offer controls on one or more scene objects. For example, this request gives the author two controls on three lamps in `lighting-stress`.
+
+```json
+{
+  "name": "Lamp tone",
+  "scene": "lighting-stress",
+  "targets": [{"name":"Light 4"}, {"name":"Light 3"}, {"name":"Light 1"}],
+  "sliders": [
+    {"field":"brightness", "label":"Brightness", "min":0, "max":4},
+    {"field":"warmth", "label":"Warmth", "min":0, "max":1}
+  ]
+}
+```
+
+Pass the scene name to reject registration after a scene switch. Each target requires a unique name or a pair such as `{"kind":"light","id":"91:2"}`. Copy the actual kind and id from the request. A tool accepts 1–64 distinct targets and 1–4 sliders. Tool names and slider labels have a limit of 40 characters. An object can have eight tools. A deleted target invalidates the tool.
+
+Choose a field every target supports. For `x`, `y`, `z`, `height`, `size`, `base`, `half_x`, `half_z` and `absorption`, the bounds must include the current values. Lights also accept [Brightness and Warmth](../../lighting/GLOSSARY.md#glossary). Brightness ranges from 0 to 4 and must include 1. Warmth ranges from 0 to 1 and must include 0.5.
+
+Registration leaves the selection and view alone. The tool appears when its target is the primary selection. Releasing a slider saves the result on that object or all listed targets. Brightness and Warmth save the resulting light color. On reopening the tool, 1× refers to the current color. Pin keeps the tool available for the life of the open document.
+
+Before and After compare results without changing the file. Done, X and Escape keep the adjustments as one local undo step. Only Discard restores the opening values. See [what the editor saves](README.md#what-the-editor-saves) for recovery after a write failure. `editor.context` reports the error in `save_error` until a successful save or document switch.
+
+`editor.context` reports registered tools, matching names and active preview values in `tools`. While a preview is active, the viewed scene rejects MCP entity writes and undo. A concurrent save could otherwise capture uncommitted fields. `cargo test -p genos-mcp --test edit_session` checks the scene file and undo requests before and after the guard. `cargo test -p genos-debug --test editor_mcp` checks that a call arriving between the editor and debug frame handlers reaches the editor once.
+
 ## Intent
 
 Entity ids for placed objects are the scene store's handles, written `index:generation`. Generation `0` is never issued. The id stays until that object is removed. A reused slot has a new generation, so a saved id does not name the next object.

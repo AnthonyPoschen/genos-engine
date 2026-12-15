@@ -61,6 +61,32 @@ fn a_click_on_a_lamp_icon_selects_the_lamp_where_no_ray_hits_it() {
 }
 
 #[test]
+fn inspect_shows_the_sun_controls_alongside_its_clock() -> Result<(), String> {
+    let mut editor = editor();
+    editor.select_sun()?;
+    editor.run("inspect")?;
+    let sun = editor.scene().light(1).clone();
+    let lamp = editor.scene().light(0).clone();
+    let [x,y] = editor.bill_pixel("Warmth").ok_or("missing sun controls")?;
+    click(&mut editor, [x + 190., y], 50);
+    assert!(!editor.previewing());
+    assert_eq!(editor.scene().light(1).color, [1.5, 1.0, 0.5]);
+    assert_eq!(editor.scene().light(1).direction, sun.direction);
+    assert_eq!(editor.scene().light(0), &lamp);
+    editor.run("undo")?;
+    assert_eq!(editor.scene().light(1), &sun);
+    assert!(editor.bill_pixel("Azimuth").is_some());
+    editor.select(editor.scene().light_handle(0).ok_or("missing lamp")?)?;
+    editor.run("inspect")?;
+    assert!(editor.bill_pixel("Color").is_some());
+    assert!(editor.bill_pixel("Azimuth").is_none(), "a lamp inherited the sun clock");
+    editor.select_sun()?;
+    editor.run("inspect")?;
+    assert!(editor.bill_pixel("Azimuth").is_some());
+    Ok(())
+}
+
+#[test]
 fn the_sun_is_picked_from_its_icon_and_from_the_sun_button() {
     let mut editor = editor();
     let icons = editor.paint().strokes.len();

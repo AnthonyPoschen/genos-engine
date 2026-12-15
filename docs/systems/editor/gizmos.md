@@ -1,8 +1,10 @@
 # Editor gizmos
 
+The editor saves a completed drag as [scene overrides](../scene.md#editor-overrides). Intermediate poses stay in memory. Undo and redo update the file. `cargo test -p genos-editor-dock --test live` replays a drag and both history commands on a fresh copy of the scene.
+
 ## Goal
 
-When an author selects an object, the editor draws handles and the author drags them. Translate, rotate, and scale are three modes. A component can add its own handles, such as a vision range and a half-angle. The drag writes the component. The handles are not in the game world.
+Select an object and choose Move to show its handles. Drag a handle, then choose Done. Translate, rotate, and scale are three modes. A component can add its own handles, such as a vision range and a half-angle. The drag writes the component. The handles are not in the game world.
 
 ## Intent
 

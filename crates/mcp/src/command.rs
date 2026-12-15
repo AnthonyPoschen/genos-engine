@@ -55,6 +55,7 @@ struct Queue {
     waiting: Vec<Pending>,
     done: Vec<(u64, Result<Value, String>)>,
     specs: Vec<CommandSpec>,
+    reserved: &'static [&'static str],
     /// (public name, registered name) for a command that is published under
     /// another name. The registered name stays as a deprecated alias.
     public: Vec<(String, String)>,
@@ -74,6 +75,7 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     waiting: Vec::new(),
     done: Vec::new(),
     specs: Vec::new(),
+    reserved: &[],
     public: Vec::new(),
     warned: Vec::new(),
     served: false,
@@ -88,7 +90,15 @@ fn lock() -> std::sync::MutexGuard<'static, Queue> {
 
 /// Publish the commands this process runs. MCP lists them as tools.
 pub fn register(specs: Vec<CommandSpec>) {
-    lock().specs = specs;
+    let mut queue = lock();
+    queue.specs = specs;
+    queue.reserved = &[];
+}
+
+/// Leave these registered names for [`take_named`] until the next [`register`].
+/// A call can arrive after the editor checks its commands but before the debug frame drains the queue.
+pub fn reserve(names: &'static [&'static str]) {
+    lock().reserved = names;
 }
 
 /// The registered commands.
@@ -245,7 +255,28 @@ fn reject_job_thread() -> Result<(), &'static str> {
     }
 }
 
-/// Commands queued since the last take, oldest first.
+/// Take waiting commands whose registered names are in `names`, leaving the rest.
+pub fn take_named(names: &[&str]) -> Vec<Pending> {
+    let mut queue = lock();
+    queue.served = true;
+    queue
+        .waiting
+        .extract_if(.., |cmd| names.contains(&cmd.name.as_str()))
+        .collect()
+}
+
+impl Queue {
+    fn take_unreserved(&mut self) -> Vec<Pending> {
+        if self.reserved.is_empty() {
+            return std::mem::take(&mut self.waiting);
+        }
+        self.waiting
+            .extract_if(.., |cmd| !self.reserved.contains(&cmd.name.as_str()))
+            .collect()
+    }
+}
+
+/// Unreserved commands queued since the last take, oldest first.
 ///
 /// A `genos-job-*` thread is refused. The frame thread drains the queue, and
 /// a job that waited here would stall that thread.
@@ -253,31 +284,15 @@ fn reject_job_thread() -> Result<(), &'static str> {
 /// # Errors
 ///
 /// `jobs.queue_violation` when the caller is a `genos-job-*` thread.
-/// Take waiting commands whose registered names are in `names`, leaving the rest.
-pub fn take_named(names: &[&str]) -> Vec<Pending> {
-    let mut queue = lock();
-    queue.served = true;
-    let mut taken = Vec::new();
-    queue.waiting.retain(|pending| {
-        if names.iter().any(|name| pending.name == *name) {
-            taken.push(pending.clone());
-            false
-        } else {
-            true
-        }
-    });
-    taken
-}
-
 pub fn take() -> Result<Vec<Pending>, &'static str> {
     reject_job_thread()?;
     let mut queue = lock();
     queue.served = true;
-    Ok(std::mem::take(&mut queue.waiting))
+    Ok(queue.take_unreserved())
 }
 
 /// Like [`take`], but a host with no frame loop (a headless debug binary)
-/// blocks here until a command arrives or `timeout` passes.
+/// blocks here until an unreserved command arrives or `timeout` passes.
 pub fn take_wait(timeout: Duration) -> Result<Vec<Pending>, &'static str> {
     reject_job_thread()?;
     let deadline = Instant::now() + timeout;
@@ -285,8 +300,9 @@ pub fn take_wait(timeout: Duration) -> Result<Vec<Pending>, &'static str> {
     queue.served = true;
     loop {
         let now = Instant::now();
-        if !queue.waiting.is_empty() || now >= deadline {
-            return Ok(std::mem::take(&mut queue.waiting));
+        let pending = queue.take_unreserved();
+        if !pending.is_empty() || now >= deadline {
+            return Ok(pending);
         }
         let (guard, _) = WAKE
             .wait_timeout(queue, deadline.saturating_duration_since(now))

@@ -1,8 +1,7 @@
 //! The editor window: viewport, selection panel, and debug pages.
 //!
-//! The dock tree is [`genos_ui::dock::editor_tree`]. This crate paints the
-//! leaves and owns the selection. It does not open a window and it does not
-//! call Vulkan.
+//! The model paints the workspace and owns the selection. The editor binary
+//! owns the native window and renderer.
 
 use std::collections::BTreeMap;
 
@@ -12,10 +11,9 @@ use genos_scene::{
     set_parent, world_point, EditError, Floor, HierarchyError, Light, LocalTransform, Parent,
     Scene, Shape, Solid, Vec3, Wall,
 };
-use genos_ui::dock::{self, DockNode, Leaf};
 use genos_ui::Rect;
 
-use crate::checks::{self, Command, COMMANDS, LEAF_TITLES};
+use crate::checks::{self, Command, COMMANDS};
 use crate::debug_panel::DebugPanel;
 use crate::pages::{self, DebugPage};
 use crate::pick::{self, Pick};
@@ -44,6 +42,10 @@ struct Shot {
 mod assets_pane;
 mod assets_tree;
 mod camera;
+mod custom;
+mod finder;
+mod tools;
+mod workspace;
 mod lamps;
 mod live;
 mod viewer;
@@ -67,7 +69,10 @@ pub use viewer_shade::PreviewMaterial;
 
 /// The editor window.
 pub struct Editor {
-    root: DockNode,
+    finder: finder::Finder,
+    tools: tools::Tools,
+    workspace: workspace::Workspace,
+    custom: custom::Custom,
     scene: Scene,
     rows: Vec<Row>,
     selection: Option<SceneHandle>,
@@ -78,7 +83,7 @@ pub struct Editor {
     stale_rejects: u32,
     shot: Option<Shot>,
     pages: Vec<DebugPage>,
-    /// The Debug leaf's controls.
+    /// Controls in the Settings overlay.
     panel: DebugPanel,
     /// Object names, keyed by handle index and generation.
     names: BTreeMap<(u32, u32), String>,
@@ -132,19 +137,22 @@ pub struct Editor {
     viewer_wait_view: Option<genos_json::Value>,
     /// The scene camera and selection as they were when the full-screen view opened.
     viewer_restore: Option<viewer::ViewerRestore>,
-    /// The docked Assets panel state.
+    /// Asset catalogue shared by Find, Inspect and agent queries.
     assets: assets_pane::AssetsPane,
     /// True when a hardware GPU renders the mesh viewer instead of the CPU pass.
     viewer_gpu: bool,
 }
 
 impl Editor {
-    /// An empty floor and the dock. The debug pages are the menu table.
+    /// An empty floor in the full-window workspace. The debug pages are the menu table.
     #[must_use]
     pub fn new() -> Self {
         let scene = Scene::empty(floor());
         let mut editor = Self {
-            root: dock::editor_tree(),
+            finder: finder::Finder::default(),
+            tools: tools::Tools::default(),
+            workspace: workspace::Workspace::default(),
+            custom: custom::Custom::default(),
             scene,
             rows: Vec::new(),
             selection: None,
@@ -232,6 +240,8 @@ impl Editor {
         self.extra.clear();
         self.undo.clear();
         self.tuning.clear();
+        self.tools = tools::Tools::default();
+        self.workspace.reset();
         self.redo.clear();
         self.rebuild();
         let handle = self.scene.floor_handle();
@@ -239,35 +249,29 @@ impl Editor {
         self.remember();
     }
 
-    /// JSON the agent reads: leaves, selection, bill, frame, debug rows.
+    /// JSON the agent reads, including viewport bounds, selection and debug rows.
     #[must_use]
     pub fn inspect(&self) -> String {
-        let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let leaves = leaf_values(&placed);
+        let view = view_rect(self.viewport);
         let rows = self.row_values();
-        let tab = usize::try_from(self.debug_tab).unwrap_or(0);
-        let page = self.pages.get(tab);
+        let page = self.pages.get(usize::try_from(self.debug_tab).unwrap_or(0));
         let debug_rows: Vec<Value> = page.map_or_default(|page| {
             page.rows
                 .iter()
                 .map(|row| genos_json::string(row.setting.clone()))
                 .collect()
         });
-        let ratios = {
-            let mut pairs = Vec::new();
-            dock::collect_ratios(&self.root, &mut pairs);
-            pairs
-                .into_iter()
-                .map(|(id, ratio)| {
-                    genos_json::object([
-                        ("id", genos_json::int(i64::from(id))),
-                        ("ratio", genos_json::float(f64::from(ratio))),
-                    ])
-                })
-                .collect::<Vec<_>>()
-        };
+        let viewport = genos_json::object([
+            ("name", genos_json::string("viewport")),
+            ("title", genos_json::string("Viewport")),
+            ("x", genos_json::float(f64::from(view.x))),
+            ("y", genos_json::float(f64::from(view.y))),
+            ("w", genos_json::float(f64::from(view.w))),
+            ("h", genos_json::float(f64::from(view.h))),
+        ]);
         let value = genos_json::object([
-            ("leaves", genos_json::array(leaves)),
+            ("leaves", genos_json::array(vec![viewport])),
+            ("workspace", self.workspace_json()),
             ("rows", genos_json::array(rows)),
             ("selection", handle_json(self.selection)),
             (
@@ -289,7 +293,6 @@ impl Editor {
             ("debug_rows", genos_json::array(debug_rows)),
             ("palette", genos_json::bool(self.palette)),
             ("commands", command_json()),
-            ("ratios", genos_json::array(ratios)),
             ("stale_rejects", genos_json::int(i64::from(self.stale_rejects))),
             ("changes", self.changes_json()),
             ("scenes", self.scenes_json()),
@@ -356,10 +359,15 @@ impl Editor {
             .and_then(Value::as_str)
             .ok_or("drive needs a do string")?;
         // A scripted pointer stands in for a person's. Everything else is an agent's.
-        self.author = if action == "pointer" { Author::You } else { Author::Agent };
+        let author = if action == "pointer" { Author::You } else { Author::Agent };
         self.batch = self.batch.saturating_add(1);
-        let result = self.drive_action(action, &value);
-        self.author = Author::You;
+        self.as_author(author, |editor| editor.drive_action(action, &value))
+    }
+
+    fn as_author<T>(&mut self, author: Author, edit: impl FnOnce(&mut Self) -> T) -> T {
+        let caller = std::mem::replace(&mut self.author, author);
+        let result = edit(self);
+        self.author = caller;
         result
     }
 
@@ -376,6 +384,16 @@ impl Editor {
             }
         }
         match action {
+            "ui" => {
+                let mut args = value.clone();
+                if let Value::Object(pairs) = &mut args {
+                    pairs.retain(|(key, _)| key != "do");
+                }
+                self.ui_call(&args)?;
+            }
+            "find" | "ask" | "tool" | "preview" | "workspace" => {
+                self.drive_workspace(action, value)?;
+            }
             "scene_view" => {
                 let name = value.get("name").and_then(Value::as_str).ok_or("scene_view needs name")?;
                 self.view_scene(name)?;
@@ -390,7 +408,10 @@ impl Editor {
                     .ok_or("select_asset needs path")?;
                 self.select_asset_path(path)?;
             }
-            "refresh_assets" => self.assets.refresh(),
+            "refresh_assets" => {
+                self.assets.refresh();
+                self.workspace.dirty = true;
+            }
             "asset_tree" => {
                 let mut args = value.clone();
                 if let Value::Object(pairs) = &mut args {
@@ -403,6 +424,7 @@ impl Editor {
                     .get("mode")
                     .and_then(Value::as_str)
                     .ok_or("gizmo needs mode")?;
+                self.show_surface("move")?;
                 self.set_gizmo_mode(mode)?;
             }
             "command" => {
@@ -417,7 +439,6 @@ impl Editor {
                 self.drive_edit(action, value)?;
             }
             "tune_open" | "tune_set" | "tune_lock" | "tune_discard" => self.drive_tune(action, value)?,
-            "ratio" => self.drive_ratio(value)?,
             "focus" => self.focus_selection()?,
             "select_sun" => self.select_sun()?,
             "camera" => self.drive_camera(value)?,
@@ -543,23 +564,20 @@ impl Editor {
             .ok_or("pointer needs y")?;
         let down = value.get("down").and_then(Value::as_bool).unwrap_or(false);
         let shift = value.get("shift").and_then(Value::as_bool).unwrap_or(false);
-        self.pointer(px(x)?, px(y)?, down, shift)
-    }
-
-    fn drive_ratio(&mut self, value: &Value) -> Result<(), String> {
-        let id = value
-            .get("id")
-            .and_then(Value::as_i64)
-            .ok_or("ratio needs id")?;
-        let ratio = value
-            .get("ratio")
-            .and_then(Value::as_f64)
-            .ok_or("ratio needs ratio")?;
-        let id = u32::try_from(id).map_err(|_| "ratio id is not a split")?;
-        if !dock::set_ratio(&mut self.root, id, px(ratio)?) {
-            return Err(format!("no split {id}"));
+        let (x, y) = (px(x)?, px(y)?);
+        if down && inside(view_rect(self.viewport), x, y) {
+            if let Some((origin, direction)) = self.aim {
+                return self.apply_pick(origin, direction, shift);
+            }
         }
-        Ok(())
+        self.input(&EditorInput {
+            x,
+            y,
+            buttons: [down, false, false],
+            shift,
+            now_ms: self.live.now_ms,
+            ..EditorInput::default()
+        })
     }
 
     /// Run one command by id.
@@ -568,7 +586,11 @@ impl Editor {
     ///
     /// `id` is not in the command list, or the selection has no parent.
     pub fn run(&mut self, id: &str) -> Result<(), String> {
+        if self.tools.active() && matches!(id, "undo" | "redo" | "undo_agent" | "duplicate" | "delete") {
+            return Err("keep or discard the tool preview first".into());
+        }
         match id {
+            "find" | "ask" | "inspect" | "settings" | "viewport" => self.show_surface(id)?,
             "open_demo" => self.open_demo(),
             "frame_selection" => self.frame_selection()?,
             "focus_selection" => self.focus_selection()?,
@@ -584,10 +606,10 @@ impl Editor {
                 }
             }
             "restore" => self.restore(),
-            "undo" => self.undo_by(self.author)?,
-            "undo_agent" => self.undo_by(Author::Agent)?,
+            "undo" => self.human_edit(|editor| editor.undo_by(editor.author))?,
+            "undo_agent" => self.human_edit(|editor| editor.undo_by(Author::Agent))?,
             "hold" => self.set_hold(!self.hold),
-            "redo" => self.redo_by(self.author)?,
+            "redo" => self.human_edit(|editor| editor.redo_by(editor.author))?,
             "duplicate" => self.duplicate()?,
             "delete" => self.delete()?,
             other => return Err(format!("unknown command {other}")),
@@ -643,6 +665,12 @@ impl Editor {
     ///
     /// The handle is not a live object in the open scene.
     pub fn select(&mut self, handle: SceneHandle) -> Result<(), String> {
+        if self.workspace.drafting() {
+            return Err("finish the request before changing selection".into());
+        }
+        if self.tools.active() && self.selection != Some(handle) {
+            return Err("keep or discard the tool preview first".into());
+        }
         if self.rows.iter().all(|row| row.handle != handle) {
             self.stale_rejects = self.stale_rejects.saturating_add(1);
             return Err("scene handle is stale".into());
@@ -650,7 +678,7 @@ impl Editor {
         self.selection = Some(handle);
         self.assets.clear_selection();
         self.extra.clear();
-        self.live.reset_panel();
+        self.workspace.scroll = 0;
         if let Some(point) = self.world_of(handle) {
             self.frame = point;
         }
@@ -679,52 +707,6 @@ impl Editor {
         pages::setting_keys(&self.pages)
     }
 
-    /// Content width of each leaf at `viewport`.
-    #[must_use]
-    pub fn leaf_widths(&self, viewport: [f32; 2]) -> Vec<(String, f32)> {
-        let placed = dock::layout(&self.root, view_rect(viewport));
-        placed
-            .leaves
-            .iter()
-            .map(|leaf| (leaf_title(leaf.leaf).to_string(), leaf.content.w))
-            .collect()
-    }
-
-    /// Fail when a tab would wrap inside a word at `viewport`.
-    ///
-    /// # Errors
-    ///
-    /// A fitted title breaks a word or grows a second line.
-    pub fn check_tabs(&self, viewport: [f32; 2]) -> Result<(), String> {
-        let placed = dock::layout(&self.root, view_rect(viewport));
-        for leaf in &placed.leaves {
-            let title = leaf_title(leaf.leaf);
-            let fitted = checks::fit_tab(title, leaf.title.w);
-            if !checks::tab_keeps_words(title, &fitted) {
-                return Err(format!("tab {title} wraps at width {}", leaf.title.w));
-            }
-            if leaf.leaf == Leaf::Bottom {
-                self.check_debug_tabs(leaf.content.w)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn check_debug_tabs(&self, width: f32) -> Result<(), String> {
-        let mut slots = 0.0_f32;
-        for _ in &self.pages {
-            slots += 1.0;
-        }
-        let slot = if slots == 0.0 { width } else { width / slots };
-        for page in &self.pages {
-            let fitted = checks::fit_tab(&page.title, slot);
-            if !checks::tab_keeps_words(&page.title, &fitted) {
-                return Err(format!("debug tab {} wraps", page.title));
-            }
-        }
-        Ok(())
-    }
-
     fn select_parent(&mut self) -> Result<(), String> {
         let handle = self.selection.ok_or("nothing selected")?;
         let parent = self
@@ -736,25 +718,10 @@ impl Editor {
         self.select(parent)
     }
 
-    fn pointer(&mut self, x: f32, y: f32, down: bool, shift: bool) -> Result<(), String> {
-        let placed = dock::layout(&self.root, view_rect(self.viewport));
-        if let Some(leaf) = placed
-            .leaves
-            .iter()
-            .find(|leaf| leaf.leaf == Leaf::Viewport)
-        {
-            if inside(leaf.content, x, y) && down {
-                let (origin, direction) = match self.aim {
-                    Some(ray) => ray,
-                    None => camera_ray(leaf.content, x, y, self.frame)?,
-                };
-                return self.apply_pick(origin, direction, shift);
-            }
-        }
-        Ok(())
-    }
-
     fn rebuild(&mut self) {
+        self.workspace.dirty = true;
+        self.tools.panels.retain(|p| self.scene.object_world().alive(p.handle));
+        self.tools.lights.retain(|h, _| self.scene.object_world().alive(*h));
         let mut flat = Vec::new();
         let floor = self.scene.floor_handle();
         let floor_name = self.name_of(floor, "floor", 0);
@@ -791,16 +758,13 @@ impl Editor {
             let name = self.name_of(handle, "model", index);
             flat.push(entry(&self.scene, handle, &name, "model"));
         }
-        let mut rows = Vec::new();
-        let roots: Vec<SceneHandle> = flat
-            .iter()
-            .filter(|row| row.parent.is_none())
-            .map(|row| row.handle)
-            .collect();
-        for handle in roots {
-            walk(&flat, handle, 0, &mut rows);
+        // Group once so thousands of siblings do not each scan the entire scene.
+        let mut children = BTreeMap::<_, Vec<Row>>::new();
+        for row in flat {
+            children.entry(row.parent).or_default().push(row);
         }
-        self.rows = rows;
+        self.rows.clear();
+        walk(&mut children, None, 0, &mut self.rows);
     }
 
     fn world_of(&self, handle: SceneHandle) -> Option<[f32; 3]> {
@@ -822,14 +786,7 @@ impl Editor {
         if let Some(name) = self.names.get(&key) {
             return name.clone();
         }
-        let name = match kind {
-            "floor" => "Floor".to_string(),
-            "wall" => format!("Wall {}", index + 1),
-            "solid" => format!("Solid {}", index + 1),
-            "light" => format!("Light {}", index + 1),
-            "model" => format!("Model {}", index + 1),
-            _ => format!("Object {}", index + 1),
-        };
+        let name = genos_scene::saved::default_instance_name(kind, index);
         self.names.insert(key, name.clone());
         name
     }
@@ -859,6 +816,8 @@ impl Editor {
     fn clear_selection(&mut self) {
         self.selection = None;
         self.extra.clear();
+        self.assets.clear_selection();
+        self.workspace.reset_selection();
     }
 
     /// A shift or control click: a selected object leaves the group, and an
@@ -1013,7 +972,20 @@ impl Editor {
     /// Write each `(handle, field, value)` and push one undo step.
     fn write_fields(&mut self, list: Vec<(SceneHandle, String, String)>) -> Result<(), String> {
         let list = self.expand_sun_clock(list);
+        for (handle, field, _) in &list {
+            self.check_tool_edit(*handle, field)?;
+        }
         let first = list.first().map_or_else(String::new, |item| item.1.clone());
+        let writes = self.change_fields(list)?;
+        if writes.is_empty() {
+            return Err(format!("field {first} was not written"));
+        }
+        self.push_step(Step::Fields(writes));
+        self.rebuild();
+        Ok(())
+    }
+
+    fn change_fields(&mut self, list: Vec<(SceneHandle, String, String)>) -> Result<Vec<FieldWrite>, String> {
         let mut writes = Vec::new();
         for (handle, field, value) in list {
             let before = match field_value(&self.scene, handle, &field) {
@@ -1048,35 +1020,32 @@ impl Editor {
                 }
             }
         }
-        if writes.is_empty() {
-            return Err(format!("field {first} was not written"));
+        Ok(writes)
+    }
+
+    fn rename(&mut self, name: &str) -> Result<(), String> {
+        let name = genos_scene::saved::instance_label(name)?;
+        let handle = self.selection.ok_or("nothing selected")?;
+        let key = (handle.index(), handle.generation());
+        let before = self.row_name(handle)?;
+        if before == name {
+            return Ok(());
         }
-        self.push_step(Step::Fields(writes));
+        self.set_instance_name(handle, &name)?;
+        self.push_step(Step::Rename {
+            key,
+            before,
+            after: name,
+        });
         self.rebuild();
         Ok(())
     }
 
-    fn rename(&mut self, name: &str) -> Result<(), String> {
-        if name.is_empty() {
-            return Err("name is empty".into());
+    fn set_instance_name(&mut self, handle: SceneHandle, name: &str) -> Result<(), String> {
+        if self.author == Author::You {
+            self.live.edits.rename(&self.scene, handle, name)?;
         }
-        let handle = self.selection.ok_or("nothing selected")?;
-        let key = (handle.index(), handle.generation());
-        let before = self
-            .names
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| "Object".to_string());
-        if before == name {
-            return Ok(());
-        }
-        self.names.insert(key, name.to_string());
-        self.push_step(Step::Rename {
-            key,
-            before,
-            after: name.to_string(),
-        });
-        self.rebuild();
+        self.names.insert((handle.index(), handle.generation()), name.to_owned());
         Ok(())
     }
 
@@ -1149,9 +1118,7 @@ impl Editor {
             Step::Fields(writes) => self.revert_fields(writes),
             Step::Rename { key, before, after } => {
                 let handle = self.resolve_named(*key, after)?;
-                self.names
-                    .insert((handle.index(), handle.generation()), before.clone());
-                Ok(())
+                self.set_instance_name(handle, before)
             }
             Step::Reparent { child, before, .. } => {
                 set_parent(&mut self.scene, *child, *before).map_err(|err| err.to_string())
@@ -1173,9 +1140,7 @@ impl Editor {
             Step::Fields(writes) => self.reapply_fields(writes),
             Step::Rename { key, before, after } => {
                 let handle = self.resolve_named(*key, before)?;
-                self.names
-                    .insert((handle.index(), handle.generation()), after.clone());
-                Ok(())
+                self.set_instance_name(handle, after)
             }
             Step::Reparent { child, after, .. } => {
                 set_parent(&mut self.scene, *child, *after).map_err(|err| err.to_string())
@@ -1661,19 +1626,14 @@ fn entry(scene: &Scene, handle: SceneHandle, name: &str, kind: &'static str) -> 
     }
 }
 
-fn walk(flat: &[Row], handle: SceneHandle, depth: u32, out: &mut Vec<Row>) {
-    let Some(mut row) = flat.iter().find(|row| row.handle == handle).cloned() else {
-        return;
-    };
-    row.depth = depth;
-    out.push(row);
-    let children: Vec<SceneHandle> = flat
-        .iter()
-        .filter(|row| row.parent == Some(handle))
-        .map(|row| row.handle)
-        .collect();
-    for child in children {
-        walk(flat, child, depth.saturating_add(1), out);
+fn walk(children: &mut BTreeMap<Option<SceneHandle>, Vec<Row>>, parent: Option<SceneHandle>, depth: u32, out: &mut Vec<Row>) {
+    if let Some(rows) = children.remove(&parent) {
+        for mut row in rows {
+            let handle = row.handle;
+            row.depth = depth;
+            out.push(row);
+            walk(children, Some(handle), depth.saturating_add(1), out);
+        }
     }
 }
 
@@ -1732,7 +1692,7 @@ const FIELD_KEYS: [&str; 12] = [
 ];
 
 /// Bits of one field write. Pose fields store the whole local transform.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum FieldValue {
     Pose(LocalTransform),
     Num(u32),
@@ -1796,28 +1756,6 @@ fn view_rect(viewport: [f32; 2]) -> Rect {
     }
 }
 
-fn leaf_name(leaf: Leaf) -> &'static str {
-    match leaf {
-        Leaf::Outliner => "outliner",
-        Leaf::Assets => "assets",
-        Leaf::Viewport => "viewport",
-        Leaf::Inspector => "selection",
-        Leaf::Bottom => "debug",
-    }
-}
-
-/// The editor's tree has no outliner. The shared enum keeps one for the
-/// curve-editor demo shell, which the editor never lays out.
-fn leaf_title(leaf: Leaf) -> &'static str {
-    match leaf {
-        Leaf::Outliner => leaf.title(),
-        Leaf::Assets => LEAF_TITLES[0],
-        Leaf::Viewport => LEAF_TITLES[1],
-        Leaf::Inspector => LEAF_TITLES[2],
-        Leaf::Bottom => LEAF_TITLES[3],
-    }
-}
-
 fn handle_json(handle: Option<SceneHandle>) -> Value {
     let Some(handle) = handle else {
         return Value::Null;
@@ -1835,23 +1773,6 @@ fn handle_alive(scene: &Scene, key: (u32, u32)) -> bool {
     SceneHandle::new(key.0, key.1).is_some_and(|handle| scene.object_world().alive(handle))
 }
 
-fn leaf_values(placed: &genos_ui::dock::Layout) -> Vec<Value> {
-    placed
-        .leaves
-        .iter()
-        .map(|leaf| {
-            genos_json::object([
-                ("name", genos_json::string(leaf_name(leaf.leaf))),
-                ("title", genos_json::string(leaf_title(leaf.leaf))),
-                ("x", genos_json::float(f64::from(leaf.content.x))),
-                ("y", genos_json::float(f64::from(leaf.content.y))),
-                ("w", genos_json::float(f64::from(leaf.content.w))),
-                ("h", genos_json::float(f64::from(leaf.content.h))),
-            ])
-        })
-        .collect()
-}
-
 fn wall_index(scene: &Scene, handle: SceneHandle) -> Option<usize> {
     (0..scene.wall_len()).find(|index| scene.wall_handle(*index) == Some(handle))
 }
@@ -1862,29 +1783,6 @@ fn light_index(scene: &Scene, handle: SceneHandle) -> Option<usize> {
 
 fn inside(rect: Rect, x: f32, y: f32) -> bool {
     x >= rect.x && y >= rect.y && x <= rect.x + rect.w && y <= rect.y + rect.h
-}
-
-fn camera_ray(content: Rect, x: f32, y: f32, frame: [f32; 3]) -> Result<(Vec3, Vec3), String> {
-    if content.w <= f32::MIN_POSITIVE || content.h <= f32::MIN_POSITIVE {
-        return Err("viewport has no area".into());
-    }
-    let nx = ((x - content.x) / content.w) * 2.0 - 1.0;
-    let ny = 1.0 - ((y - content.y) / content.h) * 2.0;
-    let eye = Vec3::new(0.0, 4.0, 8.0);
-    let target = Vec3::new(frame[0], frame[1], frame[2]);
-    let forward = (target - eye).normalize();
-    if forward.length_squared() <= f32::MIN_POSITIVE {
-        return Err("camera looks nowhere".into());
-    }
-    let right = forward.cross(Vec3::Y).normalize();
-    let up = right.cross(forward).normalize();
-    let aspect = content.w / content.h;
-    let half = (60.0_f32.to_radians() * 0.5).tan();
-    let direction = (forward + right * (nx * half * aspect) + up * (ny * half)).normalize();
-    if direction.length_squared() <= f32::MIN_POSITIVE {
-        return Err("pick ray is zero".into());
-    }
-    Ok((eye, direction))
 }
 
 fn vec3_of(value: &Value, x: &str, y: &str, z: &str) -> Result<Vec3, String> {
@@ -1950,21 +1848,13 @@ pub fn prove() -> Result<(), String> {
     editor.drive(r#"{"do":"open_demo"}"#)?;
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;
     editor.drive(r#"{"do":"command","id":"frame_selection"}"#)?;
-    editor.drive(r#"{"do":"ratio","id":1,"ratio":0.01}"#)?;
     let report = genos_json::parse(&editor.inspect())?;
     let leaves = report
         .get("leaves")
         .and_then(Value::as_array)
         .ok_or("inspect has no leaves")?;
-    if leaves.len() != 4 {
-        return Err(format!("leaf count is {}", leaves.len()));
-    }
-    let names: Vec<&str> = leaves
-        .iter()
-        .filter_map(|leaf| leaf.get("name").and_then(Value::as_str))
-        .collect();
-    if names != ["assets", "viewport", "selection", "debug"] {
-        return Err(format!("leaves are {names:?}"));
+    if leaves.len() != 1 || leaves[0].get("name").and_then(Value::as_str) != Some("viewport") {
+        return Err("expected one full-window viewport".into());
     }
     let selection = report.get("selection").ok_or("inspect has no selection")?;
     let bill = report
@@ -2001,21 +1891,7 @@ pub fn prove() -> Result<(), String> {
             "frame is {point:?}, the child solid's world position is [2, 0, 1]"
         ));
     }
-    let ratio = report
-        .get("ratios")
-        .and_then(Value::as_array)
-        .and_then(|rows| {
-            rows.iter()
-                .find(|row| row.get("id").and_then(Value::as_i64) == Some(1))
-        })
-        .and_then(|row| row.get("ratio"))
-        .and_then(Value::as_f64)
-        .ok_or("split 1 has no ratio")?;
-    if (ratio - 0.15).abs() > 0.001 {
-        return Err(format!("ratio 0.01 stayed {ratio}"));
-    }
     checks::check_commands(&editor.pages)?;
-    editor.check_tabs([200.0, 160.0])?;
     let rows = report
         .get("rows")
         .and_then(Value::as_array)

@@ -6,7 +6,7 @@ use super::Editor;
 use super::viewer_shade::PreviewMaterial;
 use std::thread::{Builder, JoinHandle};
 
-// The dock does not depend on a renderer. A host can prepare its CPU-side
+// The editor model does not depend on a renderer. A host can prepare its CPU-side
 // draw data on the same worker, with the same cancellation and error lifetime.
 type Prepared = Box<dyn std::any::Any + Send>;
 type Prepare = std::sync::Arc<dyn Fn(&ViewerState<'_>) -> Prepared + Send + Sync>;

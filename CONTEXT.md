@@ -100,6 +100,26 @@ _Avoid_: Input map, control scheme
 The input codes that fire one action.
 _Avoid_: Mapping, shortcut
 
+**UI binding**
+
+The named value or action a control in the editor can use. The editor reports which widgets fit, whether a value can be read or written and when it is available.
+
+**UI layer**
+
+A set of editor presentation choices. Engine defaults apply first, followed by the author's system file, the project file and any changes for this session. Each layer replaces only the fields it supplies.
+
+**Ask**
+
+The editor's local request queue. A listening agent checks for new requests. A claim reserves a request for one agent until completion, release, cancellation or loss of contact.
+
+**Walkthrough**
+
+A voice request recorded from the editor toolbar. A timeline ties selections, pinned panels, camera views and editor actions to the recording so an agent can follow a demonstration across objects and assets.
+
+**Pinned panel**
+
+A floating panel for one placed object. It stays at a screen position while the selection or camera changes. Each panel retains its own scene handle. Pinning a panel leaves the set of objects affected by a move unchanged.
+
 **Camera**:
 The view a game uses to look at the world.
 _Avoid_: Viewport, spectator

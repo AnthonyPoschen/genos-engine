@@ -6,8 +6,7 @@
 //! together, and an agent can select by name. Undo restores the bits stored
 //! on the editor step. Rename, duplicate, delete, and reparent of an object
 //! that already has a parent are one undo step each.
-//! The bottom leaf is the lighting debug menu, drawn with the dock's own
-//! controls. An agent uses
+//! Settings shows the debug menu over the viewport. An agent uses
 //! [`Editor::inspect`] and [`Editor::drive`].
 //!
 //! - Replicated state: none. The editor edits a scene on its machine.
@@ -22,12 +21,13 @@ mod checks;
 mod debug_panel;
 mod pages;
 mod pick;
+mod ui_layers;
 mod widgets;
 mod window;
 
 pub use checks::{
     check_commands, check_key, check_label, f_key_only, fit_tab, tab_keeps_words, Command,
-    COMMANDS, LABEL_LIMIT, LEAF_TITLES, MENUS,
+    COMMANDS, LABEL_LIMIT, MENUS,
 };
 pub use debug_panel::{DebugEvent, DebugWidget};
 pub use pages::{parse_menu, setting_keys, DebugPage, DebugRow};

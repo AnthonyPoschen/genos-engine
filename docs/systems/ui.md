@@ -73,7 +73,7 @@ The crate is `crates/ui`, package `genos-ui`.
 - Text measure is in `src/text.rs`. The small bitmap for tick names is there too. Outline shaping is in `src/outline.rs`: `raster_outline`, `shape_ltr`, and `paint_node_text`. `TextFace::Outline` on a node reads `State.outline`. The bitmap stays the default.
 - Named and numeric slider values are in `src/slider.rs`.
 - `lighting_frame`, `apply_lamp`, and `apply_frame_action` are in `src/panel.rs`.
-- Omarchy theme colors are in `src/omarchy.rs`.
+- `src/omarchy.rs` discovers the Omarchy theme and the [user configuration directory](editor/workspace-ui.md#which-file-wins) for the editor. `genos_ui::user_config_dir()` uses an absolute `XDG_CONFIG_HOME`, then an absolute `HOME` with `.config`. If neither is absolute, the editor skips the system layer unless you specify `--ui-system`.
 - `profile_overlay`, `remember_frame`, `ProfileGraph`, and `ProfileStream` are in `src/profile.rs`.
 - `FpsOverlay` is in `src/fps.rs`. It draws one frame-rate line. Off, `note` returns without accumulating time or building glyphs. On, the glyphs are rebuilt at `rate_hz` (default 4, one 250 ms average) and the frames in between reuse those rectangles.
 - `FocusPolicy` is in `genos-scene` (`crates/scene/src/menu.rs`). `InputPolicy`, `FocusManager`, and `Consumed` are in `src/focus.rs`. `MenuSettings.wheel` and `MenuSettings.keys` store the debug menu's two policies. `State::set_input_policy` writes the manager. `PANEL_ID` is the settings panel.
@@ -107,7 +107,7 @@ P pauses the graph. A drag inspects one interval. L follows live frames again.
 
 ## Editor shell
 
-`DockShell` is the editor layout in [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md). It is not on the live editor window yet. The drawer in Intent stays the editor a person sees.
+`DockShell` exercises the curve and node prototype in [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md). The [live editor](editor/README.md) uses a full-window scene and floating controls.
 
 The tree is three splits. The vertical split keeps the bottom leaf. The top row is the outliner, the viewport, and the inspector. A splitter is 6 pixels. A title is 22 pixels. A ratio stays in `0.15..=0.85`. The bottom leaf has two tabs: curves, then nodes.
 

@@ -1,12 +1,5 @@
-//! The docked Assets panel: scans project assets, shows them as a folder tree
-//! with a kind filter and a fuzzy search, and feeds rich inspector rows into
-//! the Selection/Inspector panel on pick.
-//!
-//! The rows are logical assets (`docs/systems/asset-organization.md`): a
-//! companion file (a map, a material legend, a `.weapon` rig, a manifest)
-//! folds under its main file and is hidden until `+F` shows it. A role filter
-//! steps through the roles, the search adds the catalogue's hits (description,
-//! tags, synonyms), and the foot shows the row's role and description.
+//! The asset catalogue feeds Find and Inspect. The agent can query the same
+//! entries as a folder tree, with filters for role, kind and companion files.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,63 +7,15 @@ use std::path::{Path, PathBuf};
 
 use genos_assets::{Asset, Catalogue, Index, Kind, Library};
 use genos_json::Value;
-use genos_ui::dock;
-use genos_ui::{Paint, Rect};
-
-use crate::widgets::{fill, px, text, text_width, ADVANCE, BUTTON, DIM, FIELD, HOT, ROW_H, SELECT, TEXT};
 
 use super::assets_tree::{self, Tree, TreeRow};
 use super::selection::{AssetKind, Line, Open};
-use super::{inside, view_rect, Editor, EditorKey};
+use super::Editor;
 
-/// Two presses on one asset row this close, in milliseconds, open a mesh.
-const DOUBLE_CLICK_MS: u64 = 400;
-/// Height of the filter bar at the top of the Assets leaf.
-const BAR_H: f32 = 24.0;
-/// Height of the search box under the filter bar.
-const SEARCH_H: f32 = 22.0;
-/// Gap below the search box before the first tree row.
-const LIST_TOP: f32 = 4.0;
-/// Height of the two path lines at the bottom of the leaf.
-const FOOT_H: f32 = 44.0;
-/// Pixels each folder level indents its rows.
-const INDENT: f32 = 14.0;
-/// The longest search.
 const SEARCH_MAX: usize = 60;
-/// Rows an `editor_asset_tree` reply lists when `limit` is not given.
 const DEFAULT_ROWS: usize = 200;
-/// The Assets leaf is never narrower than this while the window is at least
-/// twice as wide: a file name three folders deep fits.
-pub(crate) const ASSETS_MIN_W: f32 = 384.0;
-/// The split in `dock::editor_tree` whose first side is the Assets leaf.
-const ASSETS_SPLIT: u32 = 2;
 
-const FILTERS: [(&str, Option<Kind>); 4] = [
-    ("All", None),
-    ("Mesh", Some(Kind::Mesh)),
-    ("Tex", Some(Kind::Texture)),
-    ("Scn", Some(Kind::Scene)),
-];
-
-/// Where the panel's keys go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Focus {
-    None,
-    Search,
-    Tree,
-}
-
-impl Focus {
-    const fn name(self) -> &'static str {
-        match self {
-            Focus::None => "none",
-            Focus::Search => "search",
-            Focus::Tree => "tree",
-        }
-    }
-}
-
-/// Docked asset tree state owned by [`Editor`].
+/// Project assets shared by the workspace and the agent.
 pub(crate) struct AssetsPane {
     root: PathBuf,
     loaded: bool,
@@ -82,14 +27,9 @@ pub(crate) struct AssetsPane {
     /// Folders closed by hand during the present search. A new search clears it.
     search_closed: BTreeSet<String>,
     tree: Option<Tree>,
-    focus: Focus,
-    /// The keyboard row: an asset path or a folder key.
+    /// Last selected asset in the folder query.
     cursor: Option<String>,
-    hovered: Option<String>,
     selected: Option<String>,
-    scroll: usize,
-    last_click: Option<(u64, String)>,
-    last_content: Option<Rect>,
     inspect_cache: Option<(String, Vec<Line>)>,
     /// The logical assets of the scan, built on refresh.
     catalogue: Option<Catalogue>,
@@ -103,13 +43,6 @@ pub(crate) struct AssetsPane {
 /// A catalogue hit ranks over most fuzzy path scores.
 const CATALOGUE_HIT: i32 = 100;
 
-/// What a press or a key asks the editor to do.
-pub(crate) enum PressOutcome {
-    Handled,
-    Selected,
-    OpenMesh(String),
-}
-
 impl AssetsPane {
     pub(crate) fn new() -> Self {
         Self {
@@ -121,13 +54,8 @@ impl AssetsPane {
             open: BTreeSet::new(),
             search_closed: BTreeSet::new(),
             tree: None,
-            focus: Focus::None,
             cursor: None,
-            hovered: None,
             selected: None,
-            scroll: 0,
-            last_click: None,
-            last_content: None,
             inspect_cache: None,
             catalogue: None,
             index: None,
@@ -150,44 +78,38 @@ impl AssetsPane {
             .collect()
     }
 
-    /// The main files the catalogue search finds for the present search text.
-    fn hits(&self) -> BTreeMap<String, i32> {
-        let Some(cat) = self.catalogue.as_ref().filter(|_| !self.search.trim().is_empty()) else {
+    fn hits(&self, query: &str) -> BTreeMap<String, i32> {
+        let Some(cat) = self.catalogue.as_ref().filter(|_| !query.trim().is_empty()) else {
             return BTreeMap::new();
         };
-        cat.search(&self.search, &genos_assets::catalogue::Filter::default())
+        cat.search(query, &genos_assets::catalogue::Filter::default())
             .into_iter()
             .filter_map(|h| cat.assets()[h.at].main.clone().map(|m| (m, CATALOGUE_HIT + h.score)))
             .collect()
     }
 
     fn build_tree(&self) -> Tree {
-        assets_tree::build_with(&self.visible(), self.filter, &self.search, self.held(), &self.hits())
+        assets_tree::build_with(&self.visible(), self.filter, &self.search, self.held(), &self.hits(&self.search))
+    }
+
+    pub(super) fn find_assets(&mut self, query: &str) -> impl Iterator<Item = &Asset> {
+        self.ensure_loaded();
+        let hits = self.hits(query);
+        let mut matches: Vec<_> = self.entries.iter()
+            .filter(|asset| !self.catalogue.as_ref().is_some_and(|cat| cat.is_member(&asset.path)))
+            .filter_map(|asset| {
+                let score = assets_tree::fuzzy(query, &asset.path).max(hits.get(&asset.path).copied())?;
+                Some((score, asset))
+            })
+            .collect();
+        matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        matches.into_iter().map(|(_, asset)| asset)
     }
 
     /// The roles of the logical assets, in order.
     fn roles(&self) -> Vec<String> {
         let roles: BTreeSet<String> = self.catalogue.as_ref().map_or_else(BTreeSet::new, |c| c.assets().iter().map(|l| l.role.clone()).collect());
         roles.into_iter().collect()
-    }
-
-    /// The next role filter: all, then each role in order.
-    fn step_role(&mut self) {
-        let roles = self.roles();
-        let at = self.role.as_ref().and_then(|r| roles.iter().position(|x| x == r));
-        self.role = match at {
-            None => roles.first().cloned(),
-            Some(i) => roles.get(i + 1).cloned(),
-        };
-        self.scroll = 0;
-        self.tree = None;
-    }
-
-    /// The role and description of the logical asset a path belongs to.
-    fn about(&self, path: &str) -> Option<String> {
-        let l = self.catalogue.as_ref()?.owner_of(path)?;
-        let description = if l.described { l.description.as_str() } else { "no description" };
-        Some(format!("{}: {description}", l.role))
     }
 
     pub(crate) fn set_root(&mut self, root: impl Into<PathBuf>) {
@@ -239,16 +161,6 @@ impl AssetsPane {
 
     pub(crate) fn asset_count(&self) -> usize {
         self.entries.len()
-    }
-
-    /// The panel takes the keys: the search box or the tree has focus.
-    pub(crate) fn focused(&self) -> bool {
-        self.focus != Focus::None
-    }
-
-    /// A press outside the panel leaves the keys to the editor.
-    pub(crate) fn blur(&mut self) {
-        self.focus = Focus::None;
     }
 
     pub(crate) fn select_path(&mut self, path: &str) -> Result<Asset, String> {
@@ -310,7 +222,6 @@ impl AssetsPane {
         genos_json::object([
             ("kind", self.filter.map_or_else(|| genos_json::string("all"), |kind| genos_json::string(kind.name()))),
             ("search", genos_json::string(self.search.clone())),
-            ("focus", genos_json::string(self.focus.name())),
             ("matches", count(tree.matches)),
             ("rows", count(tree.rows.len())),
             ("open", count(self.open.len())),
@@ -325,21 +236,17 @@ impl AssetsPane {
         if next != self.search {
             self.search = next;
             self.search_closed.clear();
-            self.scroll = 0;
             self.tree = None;
         }
     }
 
     fn set_companions(&mut self, on: bool) {
         self.companions = on;
-        self.scroll = 0;
         self.tree = None;
     }
 
     fn set_filter(&mut self, kind: Option<Kind>) {
         self.filter = kind;
-        self.scroll = 0;
-        self.last_click = None;
         self.tree = None;
     }
 
@@ -357,341 +264,6 @@ impl AssetsPane {
             self.search_closed.insert(key.to_owned());
         }
         self.tree = None;
-    }
-
-    fn list_top(content: Rect) -> f32 {
-        content.y + BAR_H + SEARCH_H + LIST_TOP
-    }
-
-    fn list_bottom(content: Rect) -> f32 {
-        content.y + content.h - FOOT_H
-    }
-
-    fn row_capacity(content: Rect) -> usize {
-        let mut count = 0usize;
-        let mut y = Self::list_top(content);
-        while y + ROW_H <= Self::list_bottom(content) {
-            count += 1;
-            y += ROW_H;
-        }
-        count
-    }
-
-    pub(crate) fn scroll(&mut self, content: Rect, wheel: f32) {
-        let total = self.tree().rows.len();
-        let most = total.saturating_sub(Self::row_capacity(content).max(1));
-        self.scroll = if wheel > 0.0 {
-            self.scroll.saturating_sub(2)
-        } else {
-            (self.scroll + 2).min(most)
-        };
-    }
-
-    /// The row under the pointer, for the path line.
-    pub(crate) fn hover(&mut self, content: Rect, x: f32, y: f32) {
-        self.hovered = if inside(content, x, y) { self.row_at(content, y).map(|(_, row)| row.key) } else { None };
-    }
-
-    fn row_at(&mut self, content: Rect, y: f32) -> Option<(usize, TreeRow)> {
-        let top = Self::list_top(content);
-        if y < top || y >= Self::list_bottom(content) {
-            return None;
-        }
-        let mut offset = 0usize;
-        let mut line = top;
-        while line + ROW_H <= y {
-            line += ROW_H;
-            offset += 1;
-        }
-        let index = self.scroll + offset;
-        if line + ROW_H > Self::list_bottom(content) {
-            return None;
-        }
-        self.tree().rows.get(index).cloned().map(|row| (index, row))
-    }
-
-    pub(crate) fn paint(&mut self, rects: &mut Vec<Paint>, content: Rect) {
-        self.ensure_loaded();
-        self.last_content = Some(content);
-        for (label, kind, rect) in filter_rects(content) {
-            let active = self.filter == kind;
-            fill(rects, rect, if active { SELECT } else { BUTTON });
-            text(rects, label, rect.x + 5.0, rect.y + 2.0, TEXT, rect.w - 6.0);
-        }
-        let ref_rect = refresh_rect(content);
-        if ref_rect.w >= 28.0 {
-            fill(rects, ref_rect, BUTTON);
-            text(rects, "Ref", ref_rect.x + 4.0, ref_rect.y + 2.0, TEXT, ref_rect.w - 4.0);
-        }
-        let (role_rect, files_rect) = toggle_rects(content);
-        fill(rects, files_rect, if self.companions { SELECT } else { BUTTON });
-        text(rects, "+F", files_rect.x + 4.0, files_rect.y + 2.0, TEXT, files_rect.w - 4.0);
-        fill(rects, role_rect, if self.role.is_some() { SELECT } else { BUTTON });
-        let label = self.role.as_deref().unwrap_or("Role");
-        text(rects, &assets_tree::ellipsize(label, chars_in(role_rect.w - 6.0)), role_rect.x + 4.0, role_rect.y + 2.0, TEXT, role_rect.w - 4.0);
-        self.paint_search(rects, content);
-
-        let cap = Self::row_capacity(content);
-        let total = self.tree().rows.len();
-        self.scroll = self.scroll.min(total.saturating_sub(cap.max(1)));
-        if total == 0 {
-            let empty = if self.search.is_empty() { "No assets" } else { "No match" };
-            text(rects, empty, content.x + 8.0, Self::list_top(content) + 4.0, DIM, content.w - 16.0);
-        }
-        let scroll = self.scroll;
-        let (selected, cursor, focus) = (self.selected.clone(), self.cursor.clone(), self.focus);
-        let tree = self.tree.as_ref().map_or(&[][..], |tree| tree.rows.as_slice());
-        let mut y = Self::list_top(content);
-        for row in tree.iter().skip(scroll).take(cap) {
-            let band = Rect { x: content.x + 4.0, y, w: (content.w - 8.0).max(0.0), h: ROW_H - 2.0 };
-            if selected.as_deref() == Some(row.key.as_str()) {
-                fill(rects, band, SELECT);
-            } else if focus == Focus::Tree && cursor.as_deref() == Some(row.key.as_str()) {
-                fill(rects, band, HOT);
-            }
-            paint_row(rects, band, row);
-            y += ROW_H;
-        }
-        self.paint_foot(rects, content);
-    }
-
-    fn paint_search(&mut self, rects: &mut Vec<Paint>, content: Rect) {
-        let rect = search_rect(content);
-        fill(rects, rect, FIELD);
-        if self.focus == Focus::Search {
-            fill(rects, Rect { h: 2.0, y: rect.y + rect.h - 2.0, ..rect }, SELECT);
-        }
-        let matches = self.tree().matches;
-        let count = if self.search.is_empty() && self.filter.is_none() {
-            self.entries.len().to_string()
-        } else {
-            format!("{matches}/{}", self.entries.len())
-        };
-        let count_w = text_width(&count);
-        text(rects, &count, rect.x + rect.w - count_w - 4.0, rect.y + 3.0, DIM, count_w + 1.0);
-        let room = (rect.w - count_w - 16.0).max(0.0);
-        let chars = chars_in(room);
-        if self.search.is_empty() {
-            text(rects, "Search", rect.x + 4.0, rect.y + 3.0, DIM, room);
-        } else {
-            // A long search shows its end, where the caret is.
-            let skip = self.search.chars().count().saturating_sub(chars.saturating_sub(1));
-            let tail: String = self.search.chars().skip(skip).collect();
-            text(rects, &tail, rect.x + 4.0, rect.y + 3.0, TEXT, room);
-        }
-        if self.focus == Focus::Search {
-            let typed = self.search.chars().count().min(chars.saturating_sub(1));
-            fill(rects, Rect { x: rect.x + 4.0 + px(typed) * ADVANCE, y: rect.y + 3.0, w: 2.0, h: 16.0 }, TEXT);
-        }
-    }
-
-    /// The full path of the hovered row, or else of the selection, on two
-    /// lines broken after a folder.
-    fn paint_foot(&self, rects: &mut Vec<Paint>, content: Rect) {
-        let Some(path) = self.hovered.as_deref().or(self.selected.as_deref()) else {
-            return;
-        };
-        let y = Self::list_bottom(content);
-        fill(rects, Rect { x: content.x, y, w: content.w, h: 1.0 }, BUTTON);
-        let room = (content.w - 12.0).max(0.0);
-        let (first, second) = match self.about(path) {
-            Some(about) => (assets_tree::ellipsize(path, chars_in(room)), assets_tree::ellipsize(&about, chars_in(room))),
-            None => assets_tree::two_lines(path, chars_in(room)),
-        };
-        text(rects, &first, content.x + 6.0, y + 3.0, DIM, room);
-        text(rects, &second, content.x + 6.0, y + 3.0 + ROW_H, DIM, room);
-    }
-
-    /// Handle a left press inside the Assets leaf.
-    pub(crate) fn press(&mut self, content: Rect, x: f32, y: f32, now_ms: u64) -> PressOutcome {
-        self.ensure_loaded();
-        for (_, kind, rect) in filter_rects(content) {
-            if inside(rect, x, y) {
-                self.set_filter(kind);
-                return PressOutcome::Handled;
-            }
-        }
-        let ref_rect = refresh_rect(content);
-        if ref_rect.w >= 28.0 && inside(ref_rect, x, y) {
-            self.refresh();
-            return PressOutcome::Handled;
-        }
-        let (role_rect, files_rect) = toggle_rects(content);
-        if inside(files_rect, x, y) {
-            self.set_companions(!self.companions);
-            return PressOutcome::Handled;
-        }
-        if inside(role_rect, x, y) {
-            self.step_role();
-            return PressOutcome::Handled;
-        }
-        if inside(search_rect(content), x, y) {
-            self.focus = Focus::Search;
-            return PressOutcome::Handled;
-        }
-        let Some((_, row)) = self.row_at(content, y) else {
-            self.focus = Focus::Tree;
-            return PressOutcome::Handled;
-        };
-        self.focus = Focus::Tree;
-        self.cursor = Some(row.key.clone());
-        if row.folder() {
-            self.set_open(&row.key, !row.open);
-            self.last_click = None;
-            return PressOutcome::Handled;
-        }
-        let double = matches!(
-            &self.last_click,
-            Some((prev_ms, prev)) if *prev == row.key && now_ms.saturating_sub(*prev_ms) <= DOUBLE_CLICK_MS
-        );
-        self.last_click = Some((now_ms, row.key.clone()));
-        self.pick(&row.key, double)
-    }
-
-    /// Select an asset row; `open` asks for the mesh viewer as a double click does.
-    fn pick(&mut self, path: &str, open: bool) -> PressOutcome {
-        let Some(asset) = self.entries.iter().find(|entry| entry.path == path).cloned() else {
-            return PressOutcome::Handled;
-        };
-        if self.selected.as_deref() != Some(path) {
-            let lines = build_inspector_lines(&self.root, &asset, self.catalogue.as_ref(), self.index.as_ref());
-            self.selected = Some(asset.path.clone());
-            self.inspect_cache = Some((asset.path.clone(), lines));
-        }
-        if open && matches!(asset.kind, Kind::Mesh | Kind::Model) {
-            return PressOutcome::OpenMesh(asset.path);
-        }
-        PressOutcome::Selected
-    }
-
-    /// The keys while the panel has focus. Letters type into the search;
-    /// arrows walk the tree; Enter opens; Escape clears the search, then lets go.
-    pub(crate) fn keys(&mut self, keys: &[EditorKey]) -> PressOutcome {
-        let mut outcome = PressOutcome::Handled;
-        for key in keys {
-            let step = match key {
-                EditorKey::Char(ch) => {
-                    let mut next = self.search.clone();
-                    next.push(*ch);
-                    self.set_search(&next);
-                    self.focus = Focus::Search;
-                    PressOutcome::Handled
-                }
-                EditorKey::Backspace => {
-                    let mut next = self.search.clone();
-                    next.pop();
-                    self.set_search(&next);
-                    self.focus = Focus::Search;
-                    PressOutcome::Handled
-                }
-                EditorKey::Clear => {
-                    if self.search.is_empty() {
-                        self.focus = Focus::None;
-                    } else {
-                        self.set_search("");
-                    }
-                    PressOutcome::Handled
-                }
-                EditorKey::Up => self.walk(-1),
-                EditorKey::Down => self.walk(1),
-                EditorKey::Right => self.side(true),
-                EditorKey::Left => self.side(false),
-                EditorKey::Enter => self.enter(),
-                EditorKey::Undo
-                | EditorKey::UndoAgent
-                | EditorKey::Redo
-                | EditorKey::Delete
-                | EditorKey::Duplicate
-                | EditorKey::Frame
-                | EditorKey::SelectParent
-                | EditorKey::Move
-                | EditorKey::Rotate
-                | EditorKey::Scale => PressOutcome::Handled,
-            };
-            if !matches!(step, PressOutcome::Handled) {
-                outcome = step;
-            }
-        }
-        outcome
-    }
-
-    fn cursor_index(&mut self) -> Option<usize> {
-        let cursor = self.cursor.clone()?;
-        self.tree().rows.iter().position(|row| row.key == cursor)
-    }
-
-    fn walk(&mut self, by: isize) -> PressOutcome {
-        let total = self.tree().rows.len();
-        if total == 0 {
-            return PressOutcome::Handled;
-        }
-        let from_search = self.focus == Focus::Search;
-        self.focus = Focus::Tree;
-        let at = match (self.cursor_index(), from_search) {
-            (Some(at), false) => at.saturating_add_signed(by).min(total - 1),
-            _ => 0,
-        };
-        self.move_to(at)
-    }
-
-    fn move_to(&mut self, at: usize) -> PressOutcome {
-        let Some(row) = self.tree().rows.get(at).cloned() else {
-            return PressOutcome::Handled;
-        };
-        self.cursor = Some(row.key.clone());
-        if let Some(content) = self.last_content {
-            let cap = Self::row_capacity(content).max(1);
-            if at < self.scroll {
-                self.scroll = at;
-            } else if at >= self.scroll + cap {
-                self.scroll = at + 1 - cap;
-            }
-        }
-        if row.folder() {
-            PressOutcome::Handled
-        } else {
-            self.pick(&row.key, false)
-        }
-    }
-
-    /// Right opens a folder, then steps into it; Left closes it, then steps out.
-    fn side(&mut self, right: bool) -> PressOutcome {
-        self.focus = Focus::Tree;
-        let Some(at) = self.cursor_index() else {
-            return self.walk(0);
-        };
-        let rows = &self.tree().rows;
-        let row = rows[at].clone();
-        let parent = rows[..at].iter().rposition(|other| other.depth + 1 == row.depth && other.folder());
-        match (right, row.folder(), row.open) {
-            (true, true, false) => {
-                self.set_open(&row.key, true);
-                PressOutcome::Handled
-            }
-            (true, true, true) => self.move_to(at + 1),
-            (false, true, true) => {
-                self.set_open(&row.key, false);
-                PressOutcome::Handled
-            }
-            (false, _, _) => parent.map_or(PressOutcome::Handled, |up| self.move_to(up)),
-            (true, false, _) => PressOutcome::Handled,
-        }
-    }
-
-    fn enter(&mut self) -> PressOutcome {
-        if self.focus == Focus::Search {
-            return self.walk(0);
-        }
-        let Some(at) = self.cursor_index() else {
-            return self.walk(0);
-        };
-        let row = self.tree().rows[at].clone();
-        if row.folder() {
-            self.set_open(&row.key, !row.open);
-            PressOutcome::Handled
-        } else {
-            self.pick(&row.key, true)
-        }
     }
 
     /// The `editor_asset_tree` tool: set what is given, then describe the tree.
@@ -717,7 +289,6 @@ impl AssetsPane {
                 return Err(format!("no asset has role {role}; the roles are all, {}", roles.join(", ")));
             }
             self.role = (role != "all").then(|| role.to_owned());
-            self.scroll = 0;
             self.tree = None;
         }
         if let Some(on) = args.get("companions") {
@@ -748,7 +319,7 @@ impl AssetsPane {
 
     /// The panel's state and a page of its rows.
     pub(crate) fn json(&mut self, offset: usize, limit: usize) -> Value {
-        let (filter, search, focus) = (self.filter, self.search.clone(), self.focus);
+        let (filter, search) = (self.filter, self.search.clone());
         let (selected, cursor, total) = (self.selected.clone(), self.cursor.clone(), self.entries.len());
         let (role, companions) = (self.role.clone(), self.companions);
         let open: Vec<Value> = self.open.iter().cloned().map(genos_json::string).collect();
@@ -774,7 +345,6 @@ impl AssetsPane {
         genos_json::object([
             ("kind", filter.map_or_else(|| genos_json::string("all"), |kind| genos_json::string(kind.name()))),
             ("search", genos_json::string(search)),
-            ("focus", genos_json::string(focus.name())),
             ("total", count(total)),
             ("matches", count(tree.matches)),
             ("rows_total", count(tree.rows.len())),
@@ -782,192 +352,50 @@ impl AssetsPane {
             ("open", genos_json::array(open)),
             ("selected", selected.map_or(Value::Null, genos_json::string)),
             ("cursor", cursor.map_or(Value::Null, genos_json::string)),
-            ("min_width", genos_json::float(f64::from(ASSETS_MIN_W))),
             ("role", role.map_or_else(|| genos_json::string("all"), genos_json::string)),
             ("companions", genos_json::bool(companions)),
         ])
     }
 }
 
-/// How many text cells fit in `width` pixels.
-fn chars_in(width: f32) -> usize {
-    let mut count = 0usize;
-    while px(count + 1) * ADVANCE <= width {
-        count += 1;
-    }
-    count
-}
-
-/// A small triangle: right when closed, down when open.
-fn arrow(rects: &mut Vec<Paint>, x: f32, y: f32, open: bool) {
-    for step in 0..4u8 {
-        let s = f32::from(step);
-        let long = 8.0 - 2.0 * s;
-        let rect = if open {
-            Rect { x: x + s, y: y + s * 1.5, w: long, h: 1.5 }
-        } else {
-            Rect { x: x + s * 1.5, y: y + s, w: 1.5, h: long }
-        };
-        fill(rects, rect, TEXT);
-    }
-}
-
-fn paint_row(rects: &mut Vec<Paint>, band: Rect, row: &TreeRow) {
-    let indent = band.x + 4.0 + INDENT * px(row.depth);
-    let right = band.x + band.w - 4.0;
-    if row.folder() {
-        arrow(rects, indent, band.y + 5.0, row.open);
-        let count = row.count.to_string();
-        let count_w = text_width(&count);
-        let left = indent + 14.0;
-        let room = (right - count_w - 8.0 - left).max(0.0);
-        text(rects, &assets_tree::ellipsize(&row.label, chars_in(room)), left, band.y + 1.0, TEXT, room);
-        text(rects, &count, right - count_w, band.y + 1.0, DIM, count_w + 1.0);
-    } else {
-        let tag = row.kind.map_or("", kind_tag);
-        let tag_w = text_width(tag);
-        text(rects, tag, indent, band.y + 1.0, DIM, tag_w + 1.0);
-        let left = indent + tag_w + 6.0;
-        let room = (right - left).max(0.0);
-        text(rects, &assets_tree::ellipsize(&row.label, chars_in(room)), left, band.y + 1.0, TEXT, room);
-    }
-}
-
 impl Editor {
-    /// Set the project root scanned by the docked Assets panel.
+    /// Set the project root scanned by Find and the asset tree.
     pub fn set_assets_root(&mut self, root: impl Into<PathBuf>) {
         self.assets.set_root(root);
     }
 
     /// The `editor_asset_tree` tool: set the kind, search, open folders or
-    /// selection given, then reply with the docked Assets panel's rows.
+    /// selection given, then reply with a page of asset rows.
     ///
     /// # Errors
     ///
     /// An unknown field, a bad kind, or a path that is not an asset.
     pub fn asset_tree_call(&mut self, args: &Value) -> Result<Value, String> {
+        if args.get("select").is_some() && (self.tools.active() || self.workspace.drafting()) {
+            return Err("finish the request or preview before changing selection".into());
+        }
         let (reply, picked) = self.assets.call(args)?;
         if picked.is_some() {
             self.selection = None;
             self.extra.clear();
-            self.live.reset_panel();
+            self.workspace.scroll = 0;
         }
         Ok(reply)
     }
 
-    /// Widen the Assets leaf to [`ASSETS_MIN_W`] when the window has room.
-    pub(super) fn hold_assets_width(&mut self) {
-        let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let Some(bar) = placed.splitters.iter().find(|bar| bar.id == ASSETS_SPLIT) else {
-            return;
-        };
-        let span = bar.span.w - bar.rect.w;
-        if span <= 0.0 {
-            return;
-        }
-        let want = (ASSETS_MIN_W / span).min(0.5);
-        if dock::ratio_of(&self.root, ASSETS_SPLIT).is_some_and(|ratio| ratio < want) {
-            dock::set_ratio(&mut self.root, ASSETS_SPLIT, want);
-        }
-    }
-
-    pub(super) fn press_assets(&mut self, content: Rect, x: f32, y: f32) -> Result<(), String> {
-        let outcome = self.assets.press(content, x, y, self.live.now_ms);
-        self.assets_outcome(outcome)
-    }
-
-    pub(super) fn assets_keys(&mut self, keys: &[EditorKey]) -> Result<(), String> {
-        let outcome = self.assets.keys(keys);
-        self.assets_outcome(outcome)
-    }
-
-    fn assets_outcome(&mut self, outcome: PressOutcome) -> Result<(), String> {
-        match outcome {
-            PressOutcome::Handled => Ok(()),
-            PressOutcome::Selected => {
-                self.selection = None;
-                self.extra.clear();
-                self.live.reset_panel();
-                Ok(())
-            }
-            PressOutcome::OpenMesh(path) => {
-                self.selection = None;
-                self.extra.clear();
-                self.live.reset_panel();
-                self.request_mesh(super::viewer_load::Target::File(path))
-            }
-        }
-    }
-
     pub(super) fn select_asset_path(&mut self, path: &str) -> Result<(), String> {
+        if self.tools.active() || self.workspace.drafting() {
+            return Err("finish the request or preview before changing selection".into());
+        }
         self.assets.select_path(path)?;
         self.selection = None;
         self.extra.clear();
-        self.live.reset_panel();
+        self.workspace.scroll = 0;
         Ok(())
     }
 }
 
-fn search_rect(content: Rect) -> Rect {
-    Rect { x: content.x + 4.0, y: content.y + BAR_H, w: (content.w - 8.0).max(0.0), h: SEARCH_H - 2.0 }
-}
-
-/// The role filter and the companion toggle, left of Ref.
-fn toggle_rects(content: Rect) -> (Rect, Rect) {
-    let right = refresh_rect(content).x - 2.0;
-    let files_w = text_width("+F") + 8.0;
-    let files = Rect { x: (right - files_w).max(content.x + 4.0), y: content.y + 3.0, w: files_w, h: BAR_H - 6.0 };
-    let role_w = text_width("attachm") + 8.0;
-    let role = Rect { x: (files.x - 2.0 - role_w).max(content.x + 4.0), y: content.y + 3.0, w: role_w, h: BAR_H - 6.0 };
-    (role, files)
-}
-
-fn filter_rects(content: Rect) -> Vec<(&'static str, Option<Kind>, Rect)> {
-    let mut x = content.x + 4.0;
-    let y = content.y + 3.0;
-    let max_x = toggle_rects(content).0.x - 4.0;
-    let mut out = Vec::new();
-    for (label, kind) in FILTERS {
-        let w = text_width(label) + 7.0;
-        if x + w > max_x {
-            break;
-        }
-        out.push((label, kind, Rect { x, y, w, h: BAR_H - 6.0 }));
-        x += w + 2.0;
-    }
-    out
-}
-
-fn refresh_rect(content: Rect) -> Rect {
-    let w = text_width("Ref") + 8.0;
-    Rect {
-        x: (content.x + content.w - w - 4.0).max(content.x + 4.0),
-        y: content.y + 3.0,
-        w,
-        h: BAR_H - 6.0,
-    }
-}
-
-const fn kind_tag(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Mesh => "[M]",
-        Kind::Model => "[G]",
-        Kind::Texture => "[T]",
-        Kind::Scene => "[S]",
-        Kind::Material => "[X]",
-        Kind::Sound => "[A]",
-        Kind::Script => "[R]",
-        Kind::Source => "[F]",
-        Kind::Skeleton => "[K]",
-        Kind::ClipSet => "[C]",
-        Kind::Animator => "[N]",
-        Kind::MaterialRecipe => "[P]",
-        Kind::Weapon => "[W]",
-        Kind::Manifest => "[I]",
-    }
-}
-
-fn short_name(path: &str) -> &str {
+pub(super) fn short_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 

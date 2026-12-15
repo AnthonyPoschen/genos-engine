@@ -1,5 +1,5 @@
 //! Native mesh diagnostics requested from the viewer. The host supplies the
-//! checker so the dock need not depend on the mesh kernel.
+//! checker so the editor need not depend on the mesh kernel.
 
 use std::thread::{Builder, JoinHandle};
 

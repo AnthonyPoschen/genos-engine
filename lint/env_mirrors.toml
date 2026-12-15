@@ -245,7 +245,12 @@ detail = "crates/scene-program/menu.txt is primary; this path replaces that tabl
 [[var]]
 name = "HOME"
 kind = "os"
-detail = "Omarchy theme path only. Never an output root."
+detail = "Omarchy theme and user UI configuration paths. Never a debug output root."
+
+[[var]]
+name = "XDG_CONFIG_HOME"
+kind = "os"
+detail = "User configuration directory for the editor. --ui-system selects a file explicitly."
 
 [[var]]
 name = "VK_ICD_FILENAMES"
