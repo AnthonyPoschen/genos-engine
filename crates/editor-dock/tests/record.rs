@@ -81,7 +81,7 @@ fn set_x(editor: &mut Editor, name: &str, value: &str) {
 /// A person's nudge: the move gizmo dragged along x.
 fn nudge(editor: &mut Editor, name: &str) {
     editor.drive(&format!(r#"{{"do":"select_name","name":"{name}"}}"#)).expect("select");
-    editor.set_gizmo_mode("translate").expect("mode");
+    editor.drive(r#"{"do":"gizmo","mode":"translate"}"#).expect("move");
     let at = editor.gizmo_handle_pixel("translate.x").expect("move handle");
     editor.drag_gizmo(at, [at[0] + 40.0, at[1]]).expect("drag");
 }

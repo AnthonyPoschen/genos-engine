@@ -35,7 +35,7 @@ fn settings_keep_the_recorder_visible_and_a_new_scene_drops_the_draft() -> Resul
     assert!(hits.iter().any(|(_, a)| matches!(a, Act::StopRecording)));
     assert!(!hits
         .iter()
-        .any(|(_, a)| matches!(a, Act::Show("dock") | Act::Meshes)));
+        .any(|(_, a)| matches!(a, Act::Meshes)));
     editor.open_demo();
     assert_eq!(recording(&mut editor)?.get("state"), Some(&string("idle")));
     assert!(read(&mut editor, r#"{"events":1}"#).is_err());

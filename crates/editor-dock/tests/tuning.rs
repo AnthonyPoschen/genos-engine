@@ -183,6 +183,7 @@ fn a_person_drags_a_tuned_value_in_the_panel_and_locks_it_in() {
             .collect()
     };
     assert_eq!(rows, ["Tune", "x", "Lock in", "Discard"], "the panel leads the selection panel");
+    editor.run("inspect").expect("inspect");
     let at = editor.bill_pixel("x").expect("value row");
     let mut reopened = editor.scene().clone();
     pointer(&mut editor, at, false);

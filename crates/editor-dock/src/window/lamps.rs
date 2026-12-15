@@ -267,8 +267,7 @@ impl Editor {
     /// The window pixel of the icon for `handle`: where a click picks it.
     #[must_use]
     pub fn icon_pixel(&self, handle: SceneHandle) -> Option<[f32; 2]> {
-        let placed = self.window_layout();
-        let content = placed.leaves.iter().find(|item| item.leaf == genos_ui::dock::Leaf::Viewport)?.content;
+        let content = super::view_rect(self.viewport);
         self.indicators(content).into_iter().find(|icon| icon.handle == handle).map(|icon| icon.at)
     }
 }

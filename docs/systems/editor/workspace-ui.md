@@ -61,7 +61,7 @@ the same operations with `"do":"ui"` added to the request.
 
 ## What can change
 
-- **Theme** accepts the eight `#RRGGBB` color roles in the shipped file. They style the floating workspace. The dock, debug controls and game keep their own styles.
+- **Theme** accepts the eight `#RRGGBB` color roles in the shipped file. They style the floating workspace. The Settings controls and game keep their own styles.
 - **Panels** accept `x`, `y` and `width` in window pixels. See the defaults for their names. Unspecified positions retain automatic placement. The editor keeps the panel inside the window where space permits.
 - **Components** accept `bind`, an optional `widget`, `label`, `visible`, `accent`, `x`, `y`, `width` and `height`. Up to 64 IDs can be defined. Without coordinates, controls stack on the right while there is room. Use `when.scene` and `when.kind` to restrict them to a scene or the primary selection. Controls hide while a workspace panel or preview is open.
 - **Widgets** default to the first supported widget. Use a readout, button, toggle, choice or slider. Click a choice to advance. A slider can narrow the binding's range with `min`, `max` and `step`. The number follows a drag, release commits it, and Escape cancels the drag.

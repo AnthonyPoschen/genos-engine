@@ -19,7 +19,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         spec(
             "editor_asset_tree",
-            "The docked Assets panel of genos-editor: a folder tree with a kind filter and a fuzzy search. Sets what is given, then replies with kind, search, focus, total, matches, rows_total, open (folder keys), selected, cursor, min_width and a page of rows (depth, key, label, kind or folder, count, open, score). A search opens every folder with a hit and ranks siblings by score; it adds the catalogue search hits (description, tags, synonyms). Rows are logical assets: companion files fold under their main file unless companions is true; role keeps one role. The reply adds role and companions.",
+            "Query the editor's project assets by folder, kind, role or fuzzy search. Updates the supplied filters and selection, then returns kind, role, companions, search, total, matches, rows_total, open folder keys, selected path and a page of rows (depth, key, label, kind or folder, count, open, score). Search includes catalogue descriptions, tags and synonyms. Matching folders open and siblings rank by score. Companion files fold under their main asset unless companions is true.",
         ),
         spec(
             "editor_asset_refs",

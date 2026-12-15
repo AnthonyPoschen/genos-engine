@@ -97,22 +97,11 @@ fn menu_labels_and_f_keys_follow_the_rules() {
         "World cache",
         &fit_tab("World cache", 200.0)
     ));
-    let editor = Editor::new();
-    editor.check_tabs([200.0, 160.0]).expect("tabs");
     genos_editor_dock::check_commands(
         &genos_editor_dock::parse_menu(include_str!("../../../crates/scene-program/editor_menu.txt"))
             .expect("menu"),
     )
     .expect("commands");
-}
-
-#[test]
-fn a_ratio_past_either_end_clamps_to_that_end() {
-    assert!((genos_ui::dock::clamp_ratio(0.01) - 0.15).abs() < 0.001);
-    assert!((genos_ui::dock::clamp_ratio(2.0) - 0.85).abs() < 0.001);
-    assert!((genos_ui::dock::clamp_ratio(f32::INFINITY) - 0.85).abs() < 0.001);
-    assert!((genos_ui::dock::clamp_ratio(f32::NEG_INFINITY) - 0.15).abs() < 0.001);
-    assert!((genos_ui::dock::clamp_ratio(f32::NAN) - 0.15).abs() < 0.001);
 }
 
 #[test]

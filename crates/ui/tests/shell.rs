@@ -226,6 +226,15 @@ fn a_miss_does_not_move_a_key_and_undo_of_nothing_fails() {
 }
 
 #[test]
+fn a_ratio_past_either_end_clamps_to_that_end() {
+    assert!((genos_ui::dock::clamp_ratio(0.01) - 0.15).abs() < 0.001);
+    assert!((genos_ui::dock::clamp_ratio(2.0) - 0.85).abs() < 0.001);
+    assert!((genos_ui::dock::clamp_ratio(f32::INFINITY) - 0.85).abs() < 0.001);
+    assert!((genos_ui::dock::clamp_ratio(f32::NEG_INFINITY) - 0.15).abs() < 0.001);
+    assert!((genos_ui::dock::clamp_ratio(f32::NAN) - 0.15).abs() < 0.001);
+}
+
+#[test]
 fn a_split_ratio_stays_inside_the_panel_range() {
     let mut shell = DockShell::editor();
     shell

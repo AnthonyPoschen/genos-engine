@@ -67,7 +67,7 @@ A forward pass in the editor layer, on the CPU, into an image the view shows:
 - A lit sphere is brighter on the key side than the far side; a metal sphere has a darker diffuse and a brighter highlight than a rough dielectric.
 - The depth buffer keeps the near face where two overlap; a back face is dim.
 - The image is the same for the same revision, camera and size, and a revision change renders it again (a count in `inspect`).
-- Opening the view hides the dock; closing or Escape restores the scene camera and the selection.
+- Opening the view hides the scene controls. Closing or Escape restores the scene camera and the selection.
 - A hovered bone reports its name; a selected bone is marked in `inspect`.
 - A coloured face draws its part's colour, and a textured face draws the image's left half on its left and its right half on its right (`viewer_shade` tests).
 - The Slots drawer hides a slot and shows another alternative without changing the document's active part; the Clips drawer plays a clip, and a clip held at a time moves the picture and the bones by that pose; the Meshes drawer lists open and saved documents and opens a saved one (`tests/viewer.rs`, each by a pointer press on the row). An option that cannot be drawn shows its reason as a drawer row and in `slots[].notes` (same file).

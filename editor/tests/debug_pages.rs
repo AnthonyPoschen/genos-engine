@@ -1,7 +1,5 @@
-//! The Debug leaf's click path, through the editor's own controls: a pick on
-//! the scene dropdown opens another scene as the editor's document, the Fog
-//! page's Enabled box changes fog, and the preset slider changes the preset.
-//! Every control the lighting program's menu has is on the leaf.
+//! Open Settings and use its live controls to switch scenes, toggle fog
+//! and choose a preset. Every menu control must be reachable on a page.
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
@@ -35,13 +33,14 @@ impl Rig {
         let mut editor = Editor::new();
         editor.open_scene(live.scene().clone());
         editor.set_viewport([1280.0, 720.0]);
+        editor.run("settings").expect("open Settings");
         let mut rig = Self { editor, live, camera: Camera::opening(), tools: genos_debug::Tools::new() };
         rig.frame([0.0, 0.0], false);
         rig
     }
 
     /// One frame: the pointer into the editor, what the controls reported
-    /// into the program, and the program's rows back into the leaf.
+    /// into the program, and the program's rows back into Settings.
     fn frame(&mut self, at: [f32; 2], down: bool) {
         self.pump(at, down, 0.0);
     }
@@ -184,9 +183,9 @@ fn every_control_of_the_menu_is_on_a_page() {
     for tab in &strip.tabs {
         let at = rig.find(&tab.title, None).centre();
         rig.click(at);
-        // The page is longer than the leaf: scroll to the end, collecting.
+        // Scroll through the page to include controls below the fold.
         let over = rig.find(&tab.title, None);
-        let leaf = [over.x, over.y + 120.0];
+        let panel = [over.x, over.y + 120.0];
         let mut ids: Vec<u32> = Vec::new();
         for _ in 0..60 {
             let seen: Vec<u32> = rig.widgets().iter().map(|w| w.id).collect();
@@ -195,7 +194,7 @@ fn every_control_of_the_menu_is_on_a_page() {
             if done {
                 break;
             }
-            rig.pump(leaf, false, -1.0);
+            rig.pump(panel, false, -1.0);
         }
         let mut wanted = Vec::new();
         collect_ids(&tab.blocks, &mut wanted);

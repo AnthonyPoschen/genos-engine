@@ -3,7 +3,7 @@
 //! One description serves the painted panel and the agent. [`Editor::bill`]
 //! builds it and [`Editor::inspect`] writes the same rows. A row is a label
 //! and a value. A row that names another thing, the mesh, can be opened with
-//! a double click or with the `open` drive. No row is a number field.
+//! a click or with the `open` drive. No row is a number field.
 
 use genos_ecs::SceneHandle;
 use genos_json::Value;
@@ -17,7 +17,7 @@ use super::{light_index, tuning::RowAct, wall_index, Editor};
 #[non_exhaustive]
 pub enum AssetKind {
     Mesh,
-    /// Any asset: opening it selects it in the Assets leaf, so a person can
+    /// Any asset: opening it selects the file in Inspect, so a person can
     /// walk the reference graph from the Inspector.
     Asset,
 }

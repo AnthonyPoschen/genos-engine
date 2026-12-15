@@ -173,7 +173,21 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
     if *editor.scene() != original || editor.previewing() || !editor.take_scene_edits().is_empty() {
         return Err("discard did not restore the solid".into());
     }
-    editor.drive(r#"{"do":"workspace","panel":"dock"}"#)
+    if editor.drive(r#"{"do":"workspace","panel":"dock"}"#).is_ok() {
+        return Err("the retired dock layout is still available".into());
+    }
+    editor.set_viewport([1280.0, 720.0]);
+    editor.run("settings")?;
+    let view = editor.paint().viewport;
+    if editor.debug_rect().is_none()
+        || view.x.abs() > 0.001
+        || view.y.abs() > 0.001
+        || (view.w - 1280.0).abs() > 0.001
+        || (view.h - 720.0).abs() > 0.001
+    {
+        return Err("Settings must open over the full viewport".into());
+    }
+    editor.run("viewport")
 }
 
 /// Replay a completed gesture on the original scene as a fresh load would.
@@ -210,7 +224,7 @@ fn check_overrides() -> Result<(), String> {
     Ok(())
 }
 
-/// Check the full-window editor, then undo a dock edit and pick the wall.
+/// Check the full-window editor, then undo a field edit and pick the wall.
 ///
 /// # Errors
 ///
@@ -337,7 +351,7 @@ mod tests {
         let value = genos_json::parse(&text).expect("json");
         assert_eq!(
             value.get("leaves").and_then(Value::as_i64),
-            Some(4),
+            Some(1),
             "{text}"
         );
         let frame = value.get("frame").and_then(Value::as_array).expect("frame");

@@ -9,13 +9,13 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 ## Intent
 
 - The engine does not depend on this crate. `genos-editor-dock` depends on `genos-scene` and `genos-ui`. A `cargo metadata` check fails when a crate under `crates/` that is not itself an editor crate names an editor crate. `deny.toml` bans `genos-editor-dock` except as a dependency of `genos-editor-debug` and `genos-editor`.
-- Settings → Docks opens the folder tree, viewport, Selection and Debug leaves in `genos_ui::dock::editor_tree`. Click the Viewport title to return. Parent and child links stay in the scene and move together. Only an agent reparents.
-- Inspect and the agent’s `bill` read the same bill of materials. It covers the primary object, its mesh, materials and textures, lights, rig, clips and problems. Click a linked row to follow a reference. The docked inspector uses a double click.
-- Opening an asset is a request, `Open { kind, asset }`. The kind picks the viewer. The dock handles mesh requests through its [interactive mesh loader](../mesh-workbench.md#the-editors-mesh-viewer). Other requests reach the host through `Editor::take_opens`.
+- Settings, Find and Inspect float over one viewport. Parent and child links stay in the scene and move together. Only an agent reparents.
+- Inspect and the agent’s `bill` read the same bill of materials. It covers the primary object, its mesh, materials and textures, lights, rig, clips and problems. Click a linked row to follow a reference.
+- Opening an asset is a request, `Open { kind, asset }`. The kind picks the viewer. The editor handles mesh requests through its [interactive mesh loader](../mesh-workbench.md#the-editors-mesh-viewer). Other requests reach the host through `Editor::take_opens`.
 - A selection is a set of scene handles. The panel shows the primary. Shift or Control click in the viewport toggles a handle in or out of the set. A click on empty viewport space, or Escape, clears the set. `P` selects the parent of the selection.
 - A viewport pick hits the nearest wall, square solid, circle solid, light, or model. A model is its world bounding box. A gizmo drag writes the pose, and undo restores it.
 - A menu label has no explanatory sentence. A tab label is one line and never breaks inside a word. No command is bound only to F1–F12.
-- The Debug leaf is the Game and scene panel: 16 controls on three tabs, from `crates/scene-program/editor_menu.txt`, with the dock's own controls. Scene holds scene, checkpoint, view, preset, sky and the review note. Features holds five switches: emissive surfaces, reflections, water, bloom and fog. Perf holds frame rate, stall, the two lighting work counters and the fog timing. The standalone lighting program keeps its full menu (`menu.txt`); every control the editor drops is still set by an MCP command, and a test in `crates/scene-program/src/editor_menu.rs` lists each one with its command. A saved tab name the panel no longer has opens the first tab (the same look as the selection panel). Switching scene reloads the editor document. Ctrl+Shift+D opens the next page. A tab label stays on one line; a strip that is too wide scrolls by whole tabs.
+- Settings shows the controls from `crates/scene-program/editor_menu.txt`. Scene includes the scene picker, checkpoint, view and lighting preset. Features holds the switches for visual effects. Perf shows the counters. Limits needs a mesh document with a skeleton. Switching scenes reloads the editor document. The menu parity test in `crates/scene-program/src/editor_menu.rs` lists the MCP commands for settings omitted from this menu.
 - The rotation gizmo turns the object around its drawn center and saves its local rotation and any resulting change to its position.
 - The scale gizmo saves the changed axes of the local scale and leaves the authored dimensions alone.
 
@@ -29,19 +29,19 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - Click the name or pencil on a single selection or in Inspect. Type to replace the name, or use the arrows to edit it. Enter or a click outside saves the [instance label](../scene.md#editor-overrides). Escape cancels. The pencil on a pinned panel works the same way. Renaming a placed model preserves its source name, asset path and sibling instances.
 - Use the pin on a selection, in Inspect or in Light settings to keep that object open. Panels start at the upper right. Drag the header to reposition a panel. Its line follows the object when it is in view. Clicking the pin again releases the panel. The × closes it. The layout lasts for the open document.
 - Pinned lights have independent Brightness and Warmth sliders. Release a slider to save one undoable adjustment. Switching lights preserves each slider's reference colour. If another edit changes the colour, subsequent adjustments use that colour as the new reference.
-- Select a lamp or sun and choose **Light settings** on its card or at the top of Inspect. The docked inspector has the same button. Brightness and Warmth affect the selected light. Closing the controls returns you to the view that opened them. The controls are built in and available on every launch.
+- Select a lamp or sun and choose **Light settings** on its card or at the top of Inspect. Brightness and Warmth affect the selected light. Closing the controls returns you to the view that opened them. The controls are built in and available on every launch.
 - Ask queues text, a [voice recording](ask-audio.md) or both. Toolbar Ask stays under the toolbar from composition through review. Its microphone records a walkthrough with timed selections, pins and camera views. Ask on a selection keeps the recording tied to that subject. Text alone uses the selection at submission.
 - [Registered agents](agent-presence.md) report whether they are listening. The author sees who claims each request. Pending requests, recordings, timelines and pinned tools last for this session. The editor does not start an agent.
-- The sliders icon opens scene settings. It uses the existing debug controls and provides Docks, Meshes, Sun, Hold and undo actions.
+- The sliders icon opens scene settings. It uses the existing debug controls and provides Meshes, Sun, Hold and undo actions.
 - [Workspace configuration](workspace-ui.md) controls the floating panels, colors and custom controls. `--ui-system FILE` and `--ui-project FILE` select the two files. Agents use `editor.ui` to discover bindings, test a layout and save it.
 
 - The camera orbits a target: right drag orbits, middle drag pans, the wheel zooms, `F` frames the selection. The arrow keys walk the target over the ground plane (Up ahead, Right to the side), and Shift with Up or Down lifts or lowers it, so a trackpad with no middle button can move the view. The walk keeps the yaw, pitch and distance; its speed is 0.6 orbit distances a second, at least 1 m/s, and a frame counts at most 100 ms.
-- The frame-rate plate (Debug panel, Perf, frame rate; MCP `set_fps_counter`) is drawn in the bottom-right corner of the Viewport leaf, so the panels do not cover it.
+- The frame-rate plate appears at the bottom right of the viewport. Enable it under Settings → Perf or with `set_fps_counter`.
 - A left click picks through the camera the renderer draws with (`OrbitCamera::picture`). Shift or Control toggles membership in the selection.
 - Choose Move or press W, E or R to show [gizmos](gizmos.md) for translation, rotation or scale. Done hides the handles. Each drag is one undo step. Ctrl+Z undoes your last change. Ctrl+Shift+Z and Ctrl+Y redo it. Ctrl+D duplicates and Delete deletes.
 - Scroll Inspect with the wheel. Click a mesh link to open its viewer.
 - The Debug pages open on the `room` scene. `--scene` picks another. A change of scene, or of a setting, goes through the same settings code the lighting program uses, and a new scene becomes the editor's document.
-- MCP serves on 8765 (`--mcp-port`, else `GENOS_MCP_PORT`). The debug tools run each frame, so the scene edit tools and `screenshot` work; an agent's edit is adopted by the dock.
+- MCP listens on port 8765 by default. Pass `--mcp-port` or set `GENOS_MCP_PORT`. The editor processes scene edits and screenshot requests each frame.
 - A mesh viewer slider follows the pointer until release, even outside its row. The editor sends each changed value immediately and clamps the last position to the track. Holding still sends no repeat edits. Wear and dirt each have 256 steps. Check the row values through `editor.viewer` and the drag behavior with `cargo test -p genos-editor-dock --test viewer a_finish_drag`.
 - `--frames N --headless --out DIR` writes `DIR/editor.png` and quits. `--drive JSON` runs an editor command once the scene is open. `--press X,Y` sends a left click at that window pixel; the pointer stays there between clicks so a dropdown list is not closed by a jump. On the Fog page, Enabled is fog, not reflections.
 - `--viewer-gpu` draws the mesh viewer with the full GPU path (the baked maps, lit, with ambient specular) on a software device too. Without it only a hardware GPU draws that path, and lavapipe gets the simpler CPU picture. Use it for headless review renders of baked materials: `genos-editor --headless --viewer-gpu --frames 40 --drive {"do":"open_file",...} --drive {"do":"viewer_view","target":[x,y,z],"distance":d}`.
@@ -62,7 +62,7 @@ Pointer input from `--press` or a `pointer` drive follows the same save path. Us
 
 The crate is `crates/editor-dock`, package `genos-editor-dock`.
 
-- `Editor::workspace()` opens the full-window layout. `Editor::new()` retains the dock layout for library clients. `Editor::open_demo` builds the headless fixture. The binary opens a catalogue scene through `Editor::open_scene`.
+- `Editor::workspace()` and `Editor::new()` both open the full-window workspace. `Editor::open_demo` builds the headless fixture. The binary opens a catalogue scene through `Editor::open_scene`.
 - `pick_ray` tests a wall as a box, a square solid as a box, a circle solid as a cylinder, and a light as a 0.25 m sphere.
 - `Editor::inspect` and `Editor::drive` are the agent API. Both speak JSON. `inspect` includes `bill`. `drive` accepts `set_field`, `rename`, `reparent`, `pick`, `aim`, `gizmo`, and `open` (a bill row's label).
 - `{"do":"select","kind":"...","name":"..."}` or `{"do":"select","kind":"...","id":"index:generation"}` selects an object (`kind` is floor, wall, solid, light or model). The existing `select` by handle index and generation, and `select_name`, still work. The MCP tool `select` runs the same drive live, so an agent can select a just-placed mesh and see the Open mesh button.
@@ -95,11 +95,11 @@ An agent's `set_field` calls `Scene::set_field`. The editor step stores the bits
 
 Rename, duplicate, delete, and a reparent of an object that already has a parent are one editor step. Duplicate copies that object and leaves its children on the original. A reparent that would cycle is refused and pushes no step. Giving a parent to a root is not an undo step: `set_parent` can add the link, and the scene crate keeps the component store private, so the editor cannot clear the link.
 
-The Assets leaf is a folder tree with the kind filter and a fuzzy search, mirrored by `editor_asset_tree`; the record is [the asset browser](../asset-browser.md). Play and stop, box select and the console are later stages. The debug binary has no world picture, so it writes metrics and not a screenshot; `genos-editor --frames` writes the picture. Gizmo triangles are not drawn: the strokes are. The renderer draws a solid or a wall with the full world rotation and per-axis `LocalTransform.scale`. Geometry size, height, and half extents stay the authored base; a scale gizmo writes `LocalTransform.scale`. Shadows and GI still use only yaw about +Y (`GpuOcc`, the occupancy grid, and the lighting shaders are unchanged).
+Find searches project files. Agents can query the folder tree with [editor_asset_tree](../asset-browser.md#agent-folder-queries). Play and stop, box select and the console are later stages. The debug binary has no world picture, so it writes metrics and not a screenshot; `genos-editor --frames` writes the picture. Gizmo triangles are not drawn: the strokes are. The renderer draws a solid or a wall with the full world rotation and per-axis `LocalTransform.scale`. Geometry size, height, and half extents stay the authored base; a scale gizmo writes `LocalTransform.scale`. Shadows and GI still use only yaw about +Y (`GpuOcc`, the occupancy grid, and the lighting shaders are unchanged).
 
 ## Decisions
 
-ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch) puts new editor code in an editor crate. This crate is that place. The Debug leaf's controls live here, in the same style as the selection panel. The lighting program keeps its own menu.
+ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch) puts new editor code in an editor crate. This crate is that place. The Settings controls live here. The lighting program keeps its own menu.
 
 ## Networking
 
@@ -124,13 +124,13 @@ hit or miss and compare `genos-startup editor renderer ready` and
 `genos-startup editor first scene` on stderr. Both times start at editor
 initialization. The latter includes any pipelines requested on first draw.
 The `first present (dock)` line measures the presentation operation alone.
-Use compositor timestamps for window-to-dock latency. Check the first
+Use compositor timestamps to measure time to the first visible controls. Check the first
 visible panels on the compositor because the final PNG only shows the
 completed frame.
 
 ## Probes
 
-Run `cargo run -p genos-editor-debug -- --check` to exercise Find, check registration and exclusive claims, verify recording status, add and remove a bound control, discard a height preview, replay a lamp move and undo on the original scene, and check the dock. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.
+Run `cargo run -p genos-editor-debug -- --check` to exercise Find, check registration and exclusive claims, verify recording status, add and remove a bound control, discard a height preview, replay a lamp move and undo on the original scene, and verify that Settings overlays the full viewport. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.
 
 Closing a lamp tool used to undo the adjustment. `cargo test -p genos-editor-dock --test workspace` checks actual slider releases, X, Escape, Before, Discard and save failures. `cargo test -p genos-scene-program scene_edits_survive` reloads a scratch file through the catalogue and checks the lamp color and solid position, a failed save and a return to the defaults.
 
@@ -138,7 +138,7 @@ Use these repeatable `--drive` commands for screen checks.
 
 | Command | Result |
 | --- | --- |
-| `{"do":"workspace","panel":"find"}` | Open a panel. Other values are `viewport`, `inspect`, `move`, `ask`, `settings` and `dock`. |
+| `{"do":"workspace","panel":"find"}` | Open a panel. Other values are `viewport`, `inspect`, `move`, `ask` and `settings`. |
 | `{"do":"find","query":"light","nearest":true,"radius":10}` | Filter the open scene by metres. Omit `radius` for all distances. |
 | `{"do":"find","scope":"assets","query":"wood","choose":0}` | Inspect the first project match. Omit the zero-based `choose` to leave the list open. |
 | `{"do":"ask","text":"Adjust the height"}` | Queue a request for the current subject. |
@@ -155,7 +155,7 @@ In the GPU viewer, opening a native file reports import issues immediately. Requ
 
 For performance comparisons use the [native load probes](../asset-loading.md#native-mesh-loading-in-the-scene-runner) alongside the interactive test.
 
-To reproduce a slow interactive open, start a private editor at 1280×720 with `--drive '{"do":"workspace","panel":"dock"}' --drive '{"do":"asset_tree","search":"dressed_cage"}' --press 140,100 --press 140,100`. Check the row first if the layout changes. Observe the interval between presented frames and check `editor.viewer` while `loading` names the soldier. A drive that opens the file directly waits by design and bypasses the browser. The earlier dock-only test passed while building the host's hidden Limits tab waited on the mesh worker. Exercise both `cargo test -p genos-scene-program --features mesh the_limits_panel_keeps_drawing` and `cargo test -p genos-editor-dock --test viewer the_meshes_toolbar`.
+To reproduce an interactive mesh load, open Find → Assets, search for `dressed_cage`, inspect the result and click **Open in viewer**. Watch `editor.viewer` while the mesh loads. A direct file drive waits for completion and skips the browser. Run `cargo test -p genos-editor --test dressed_soldier_viewer a_saved_mesh_opens` to check loading from the drawer and `cargo test -p genos-scene-program --features mesh the_limits_panel_keeps_drawing` to check that a hidden Limits tab cannot stall the frame.
 
 A private Weston session with the default headless renderer can reject hardware presentation. On the RTX 4070, `weston --backend=headless --renderer=gl` in a private runtime directory exposed the buffer formats the driver needed. Verify the GPU in the log. Keep the same driver for before and after measurements and distinguish the first visible frame from the editor's launch time.
 
@@ -164,7 +164,7 @@ A private Weston session with the default headless renderer can reject hardware 
 | Stale selection | A handle is not in the open scene | `drive` `select` returns an error and `inspect` field `stale_rejects` increments |
 | Panel and agent disagree | The painted rows differ from `bill` | one description builds both; `tests/selection.rs` reads `bill` and clicks the painted row |
 | Lost frame | Frame selection did not take the world position | `inspect` field `frame` after `frame_selection` |
-| Ratio closed a panel | A split was dragged to nothing | `drive` `ratio` and `inspect` field `ratios`; 0.01 clamps to 0.15 |
+| Settings replaces the scene | A legacy layout path resumed | `genos-editor-debug --check` rejects the retired `dock` route and verifies Settings keeps all 1280 × 720 viewport pixels |
 | Layout overflow | A tab or a menu label wraps or becomes a sentence | `check_tabs` and `check_commands` |
 | Lost snapshot | Restore did not put the selection back | `remember`, then `restore`; `inspect` matches |
 | Pick misses a scaled child | A parent's scale was left out of the ray | `pick_ray` on a child under a parent of scale 2: hit at 0.75 m from the centre, miss at 1.5 m |

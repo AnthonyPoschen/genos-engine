@@ -1,6 +1,6 @@
 # Asset browser
 
-The editor searches the project library in Find and shows a folder tree in Docks. The standalone `genos-mesh` program uses the list in `crates/assets` and the tools `editor_asset_list`, `editor_asset_thumbnail` and `editor_asset_panel`.
+The editor searches the project library in Find and exposes a folder tree through `editor_asset_tree`. The standalone `genos-mesh` program uses the list in `crates/assets` and the tools `editor_asset_list`, `editor_asset_thumbnail` and `editor_asset_panel`.
 
 An agent or a person needs to see what the project holds without opening folders. The list is read from disk on each call, so an asset an agent has just written is in it.
 
@@ -50,21 +50,21 @@ While the search is being typed the letters are the search's and not the mesh vi
 
 Press Ctrl+K and choose Assets to search logical assets by path or catalogue metadata. The list includes unused files. Companion files stay with their owner. Refresh rescans the project. Select a result to inspect the file without moving the camera. Open a linked mesh in the viewer or follow a reference to another file. Switch to Scene to find placed objects by [camera distance](editor/README.md#the-window).
 
-## The docked Assets panel in genos-editor
+Inspect reads the last reference scan. Use Refresh after changing files on disk.
+Click a linked row to follow it. Supported meshes [load in the background](mesh-workbench.md#the-editors-mesh-viewer).
 
-Open Settings → Docks for the folder tree, role and kind filters, and companion files.
+## Agent folder queries
 
-The inspector uses the reference index built during the last panel scan. Use Ref to see changes made on disk. Double-click, Enter and Open in viewer start a [background mesh open](mesh-workbench.md#the-editors-mesh-viewer). The viewport shows the requested path or any error.
+`editor_asset_tree` reads the same catalogue as Find. The query keeps its own
+search and open folders. Choosing a file updates the editor selection.
+The editor drive is `{"do":"asset_tree"}` with the same arguments.
 
-The Assets leaf of `genos-editor` (`crates/editor-dock/src/window/assets_pane.rs`, the tree in `assets_tree.rs`) shows the same `Library` as a folder tree.
+- Filter by `kind`, `role`, `companions` and `search`. A search uses fuzzy paths and catalogue metadata.
+- `expand` and `collapse` take lists of folder keys. Searching opens matching folders. Clearing the search restores the previous open folders.
+- `select` takes a file path and expands its parents. `offset` and `limit` page the result. The default limit is 200.
+- Read `total`, `matches`, `rows_total`, `open`, `selected`, `cursor` and the current filters. Each row has a depth, key, label, kind, count, open state and score. The editor's `inspect` includes a summary in `assets`.
 
-- Filter bar: All, Mesh, Tex, Scn, Role (steps through the roles), +F (show companion files) and Ref (scan again). Rows are logical assets: a companion file (a map, a material legend, a `.weapon` rig, a manifest) folds under its main file until +F shows it ([asset organization](asset-organization.md)). The search also takes the catalogue's hits (description, tags, synonyms), and the foot shows the row's role and description. The kind filter and the search work together.
-- Search box: click it and type. The match is fuzzy: the letters of the search in order in the path (spaces are ignored). A word start, a run of letters, and a hit in the file name score more; a gap and a long path score less. Every folder with a hit opens, and siblings are ranked by score. Backspace removes a letter. Escape clears the search, and a second Escape gives the keys back to the editor. The box shows the matches and the total.
-- Tree: a folder row has an arrow, its name and the count of its assets that pass the filter and the search. A folder that holds only one folder shows as one row (`assets/textures`). A click opens or closes a folder. The open folders stay for the session; the top folders start open. During a search, a folder closed by hand stays closed until the search changes.
-- Keys while the panel has focus (a click in it): Up and Down walk the rows and select an asset; Right opens a folder, then steps into it; Left closes it, then steps out; Enter opens or closes a folder and opens an asset as a double click does. Letters type into the search. The editor's letter keys (F, P, W, E, R, Delete) and the arrow walk do not act until a click outside the panel. Undo, Redo and Duplicate still act.
-- A long name is cut in the middle with `..` and keeps its extension. The two lines at the bottom show the full path of the row under the pointer, or else of the selection.
-- The leaf is at least 384 pixels wide while the window has room (never more than half the top band).
-- `editor_asset_tree` (MCP, and `drive` with `do: asset_tree`): `kind` (`all` or one kind), `search`, `expand` and `collapse` (folder keys), `select` (an asset path; its folders open), `offset`, `limit` (default 200). The reply has `kind`, `search`, `focus`, `total`, `matches`, `rows_total`, `open`, `selected`, `cursor`, `min_width`, and the rows (`depth`, `key`, `label`, `kind` or `folder`, `count`, `open`, `score`) that the panel paints. `inspect` has the same state in short as `assets`.
+`cargo test -p genos-editor-dock --test assets_tree` checks folder state, independent searches and selection from Find.
 
 ## Not yet
 

@@ -41,6 +41,7 @@ fn a_gizmo_drag_is_one_undo_step() {
     editor.open_demo();
     editor.set_viewport([1280.0, 720.0]);
     editor.drive(r#"{"do":"select_name","name":"Light 1"}"#).expect("select");
+    editor.drive(r#"{"do":"gizmo","mode":"translate"}"#).expect("move");
     let mut reopened = editor.scene().clone();
     assert!(editor.take_scene_edits().is_empty());
     let before = editor.scene().local_transform(editor_handle(&editor)).translation;

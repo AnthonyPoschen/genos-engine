@@ -6,7 +6,7 @@ use crate::pages::DebugPage;
 /// Longest menu or command label, in characters.
 pub const LABEL_LIMIT: usize = 24;
 
-/// Bitmap cell the dock labels use, in pixels. Matches `genos-ui` text.
+/// Bitmap cell the menu labels use, in pixels. Matches `genos-ui` text.
 const CELL_W: f32 = 12.0;
 
 /// One command a menu, a key, and the palette share.
@@ -226,6 +226,3 @@ pub fn check_commands(pages: &[DebugPage]) -> Result<(), String> {
     }
     Ok(())
 }
-
-/// Leaf titles the stage-1 dock paints, in tree order.
-pub const LEAF_TITLES: [&str; 4] = ["Assets", "Viewport", "Selection", "Debug"];

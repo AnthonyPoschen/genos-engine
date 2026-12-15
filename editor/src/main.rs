@@ -269,7 +269,7 @@ struct Rig {
 }
 
 impl Rig {
-    /// The newer of the editor's scene and the dock's goes to the other. The
+    /// Sync the editor and the live scene using the newer copy. The
     /// editor wins a tie.
     fn reconcile(&mut self) {
         self.sync_scenes();
@@ -451,9 +451,9 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     follow(&mut editor, &camera);
     place(&mut camera, &editor);
     drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;
-    // The dock still has the unedited opening scene. Put the driven
+    // The runtime still has the unedited opening scene. Put the driven
     // scene there before the first reconcile, or that step would take
-    // the dock's copy as a change and wipe the drives.
+    // the runtime copy as a change and wipe the drives.
     live.replace_scene(editor.scene().clone());
     let host = genos_mcp::Host::new(editor.scene().clone(), camera.clone());
     let port = opts.mcp_port.unwrap_or_else(genos_mcp::listen_port);
@@ -724,8 +724,8 @@ fn scripted_press(presses: &[[f32; 2]], drawn: u32) -> Option<([f32; 2], bool)> 
     Some((at, down))
 }
 
-/// One frame of input. The editor routes the pointer to the leaf under it,
-/// the Debug leaf included; what its controls reported goes to the program.
+/// One frame of input. The editor routes the pointer and reports
+/// changes from the Settings controls to the program.
 fn step(
     rig: &mut Rig,
     frame: &genos_window::Frame,
@@ -803,14 +803,14 @@ fn apply_viewer_calls(editor: &mut Editor) {
     }
 }
 
-/// Live MCP `editor_asset_tree` calls: set the docked Assets panel, then reply with its rows.
+/// Live MCP `editor_asset_tree` calls: query the project catalogue and return a page of rows.
 fn apply_asset_tree_calls(editor: &mut Editor) {
     for pending in genos_mcp::command::take_named(&["editor_asset_tree"]) {
         genos_mcp::command::reply(pending.id, editor.asset_tree_call(&pending.args));
     }
 }
 
-/// The Debug leaf uses the same settings code as the lighting program's menu.
+/// Settings uses the same settings code as the lighting program's menu.
 fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
     let mut actions = rig.editor.take_ui_actions();
     for event in rig.editor.take_debug_events() {
@@ -892,7 +892,7 @@ struct FpsPlate<'a> {
     frame_seconds: f32,
 }
 
-/// The dock rectangles, the Debug leaf's controls, the frame-rate plate, and
+/// The workspace, Settings controls, the frame-rate plate, and
 /// the gizmo strokes handed to the renderer.
 fn paint_frame(
     editor: &mut Editor,

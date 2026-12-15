@@ -58,7 +58,6 @@ impl Editor {
             return self.end_preview(true);
         }
         match self.workspace.surface {
-            Surface::Dock => (),
             Surface::Scene => self.clear_selection(),
             Surface::Ask | Surface::Inspect | Surface::Find | Surface::Move | Surface::Settings => {
                 self.show_surface("viewport")?;
@@ -94,7 +93,6 @@ impl Editor {
                         }
                     }
                 } else {
-                    self.assets.blur();
                     self.workspace.scene_ask = true;
                 }
             }
@@ -337,9 +335,6 @@ impl Editor {
                 "find"
             })?;
             return Ok(true);
-        }
-        if self.workspace.docked() {
-            return Ok(false);
         }
         self.update_matches();
         if pressed || !input.keys.is_empty() {

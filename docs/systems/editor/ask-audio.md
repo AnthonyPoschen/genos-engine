@@ -34,7 +34,7 @@ Discarding a recording leaves any scene edits in place.
 The **×** beside a queued request cancels that request.
 Closing Ask discards the draft. Losing window focus or
 minimizing the window cancels active capture. A stopped clip survives focus
-loss while Ask stays open. The settings panel hides Docks and Meshes during
+loss while Ask stays open. The settings panel hides Meshes during
 a walkthrough to keep Stop in reach. Opening the mesh viewer externally
 cancels active recording. Changing scenes clears the draft.
 

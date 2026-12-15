@@ -1,13 +1,13 @@
-//! The Debug leaf: the lighting program's settings as dock controls.
+//! The live controls in the Settings panel.
 //!
 //! The rows come from the program as [`genos_ui::PanelBlock`] values: tabs,
 //! folds, and rows of a label with buttons, check boxes, a dropdown, or a
-//! slider. This draws them with the dock's own widgets and reports a press as
+//! slider. This draws them with the editor widgets and reports a press as
 //! a [`DebugEvent`]. It holds only what a person changes while looking: the
 //! page, the folds, the scroll, an open list, and a held slider. The value of
 //! every control is the program's, set each frame by [`DebugPanel::set_model`].
 //!
-//! A tab strip that is wider than the leaf scrolls by whole tabs: a label
+//! A tab strip that is wider than the panel scrolls by whole tabs: a label
 //! stays on one line and is never cut. The wheel scrolls the page.
 
 use std::collections::BTreeMap;
@@ -25,7 +25,7 @@ const GAP: f32 = 6.0;
 const COL_GAP: f32 = 32.0;
 const PAD: f32 = 8.0;
 const STRIP_H: f32 = 26.0;
-/// A row's cell, label and control. A wide leaf fits several side by side.
+/// A row's cell, label and control. A wide panel fits several side by side.
 const CELL_W: f32 = 560.0;
 const LABEL_W: f32 = 256.0;
 /// Room left for a control after its label.
@@ -227,7 +227,7 @@ struct OpenList {
     first: usize,
 }
 
-/// The Debug leaf's state.
+/// The Settings panel state.
 #[derive(Default)]
 pub struct DebugPanel {
     blocks: Vec<PanelBlock>,
@@ -274,7 +274,7 @@ impl DebugPanel {
         std::mem::take(&mut self.events)
     }
 
-    /// The title of tab `id`, if that tab is in the leaf.
+    /// The title of tab `id`, if that tab is in the panel.
     pub(crate) fn tab_title(&self, id: u32) -> Option<String> {
         self.strips()
             .flat_map(|strip| strip.tabs.iter())
@@ -300,7 +300,7 @@ impl DebugPanel {
         Some(next)
     }
 
-    /// True when the pointer at `(x, y)` is the panel's: over the leaf, with
+    /// True when the pointer at `(x, y)` is the panel's: over the panel, with
     /// a list open (it takes every press), or holding a slider (which keeps
     /// the pointer wherever it goes).
     pub(crate) fn wants(&self, x: f32, y: f32, area: Rect) -> bool {
@@ -622,7 +622,7 @@ impl Laid {
 }
 
 impl DebugPanel {
-    /// One frame of pointer over the leaf `area`. `bounds` is the window.
+    /// One frame of pointer over the panel `area`. `bounds` is the window.
     pub(crate) fn input(&mut self, area: Rect, bounds: [f32; 2], p: Pointer) {
         self.pointer = [p.x, p.y];
         let laid = self.layout(area);
@@ -738,7 +738,7 @@ impl DebugPanel {
         self.open = Some(open);
     }
 
-    /// Paint the leaf `area` into `base`, and what floats over the dock (an
+    /// Paint the panel `area` into `base`, and what floats over the scene (an
     /// open list, a hover tip) into `over`. `bounds` is the window.
     pub(crate) fn paint(&mut self, area: Rect, bounds: [f32; 2], base: &mut Vec<Paint>, over: &mut Vec<Paint>) {
         let laid = self.layout(area);

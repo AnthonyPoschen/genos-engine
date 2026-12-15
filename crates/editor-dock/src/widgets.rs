@@ -1,12 +1,10 @@
-//! Dock widgets drawn from rectangles and the 6 by 8 pixel font: the look the
-//! hierarchy, the inspector, and the Debug panel share. A widget takes a
-//! rectangle and its state and pushes paints. It reads no pointer.
+//! Editor widgets drawn from rectangles and the 6 by 8 pixel font.
+//! A widget takes a rectangle and its state and pushes paints.
 
 use genos_ui::{Paint, Rect};
 
 pub(crate) const PANEL: [f32; 3] = [0.16, 0.16, 0.17];
 pub(crate) const TITLE: [f32; 3] = [0.22, 0.22, 0.24];
-pub(crate) const SPLIT: [f32; 3] = [0.08, 0.08, 0.09];
 pub(crate) const TEXT: [f32; 3] = [0.86, 0.86, 0.84];
 pub(crate) const DIM: [f32; 3] = [0.55, 0.55, 0.55];
 pub(crate) const SELECT: [f32; 3] = [0.18, 0.36, 0.62];
@@ -16,8 +14,6 @@ pub(crate) const HOT: [f32; 3] = [0.36, 0.36, 0.40];
 /// The inset behind a value: a dropdown box, a slider rail, a check box.
 pub(crate) const FIELD: [f32; 3] = [0.10, 0.10, 0.11];
 pub(crate) const EDGE: [f32; 3] = [0.34, 0.34, 0.38];
-/// A value that names something a double click opens.
-pub(crate) const LINK: [f32; 3] = [0.55, 0.75, 1.0];
 /// Height of one row in a panel, in pixels.
 pub(crate) const ROW_H: f32 = 20.0;
 /// Text scale over the 6 by 8 pixel font.

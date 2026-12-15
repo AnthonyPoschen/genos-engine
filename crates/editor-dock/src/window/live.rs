@@ -1,5 +1,5 @@
 //! The running window: the orbit camera, the pointer, the gizmos, and the
-//! painted dock. The binary feeds [`EditorInput`] each frame and draws
+//! workspace. The binary feeds [`EditorInput`] each frame and draws
 //! [`EditorPaint`] over the picture.
 
 use genos_gizmo::{Mode, Picture, Pixel, Session, Stroke, Subject};
@@ -7,17 +7,9 @@ use genos_scene::{look_direction, saved::Overrides, Scene};
 use genos_ui::Paint;
 
 use crate::debug_panel::{DebugEvent, DebugWidget, Pointer as PanelPointer};
-use crate::widgets::{
-    fill, text, text_width, ADVANCE, BUTTON, DIM, LINK, PANEL, ROW_H, SCALE, SELECT, SPLIT, TEXT,
-    TITLE,
-};
+use crate::widgets::SCALE;
 
-use super::{dock, inside, view_rect, Editor, Leaf, Rect, SceneHandle, Vec3};
-
-/// Two presses on one row this close, in milliseconds, are a double click.
-const DOUBLE_CLICK_MS: u64 = 400;
-/// Gap above the first row of the selection panel, in pixels.
-const PANEL_TOP: f32 = 4.0;
+use super::{inside, view_rect, Editor, Rect, SceneHandle, Vec3};
 
 /// An orbit around a target point. Yaw and pitch are the look direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,12 +115,12 @@ pub struct EditorInput {
     pub motion: Option<[f32; 2]>,
 }
 
-/// The dock rectangles and the gizmo strokes for one frame.
+/// The workspace rectangles and the gizmo strokes for one frame.
 #[derive(Clone, Debug)]
 pub struct EditorPaint {
     pub rects: Vec<Paint>,
     pub strokes: Vec<Stroke>,
-    /// The viewport leaf's content box: the picture shows through it.
+    /// The scene viewport in window pixels.
     pub viewport: Rect,
 }
 
@@ -154,9 +146,6 @@ enum Drag {
     },
     /// A left drag that began on empty space: orbit, or pan with Shift.
     Look,
-    Splitter {
-        id: u32,
-    },
     /// A tuning row's value, dragged from `from` (pixels) off `start`.
     Tune {
         session: String,
@@ -179,23 +168,13 @@ pub(crate) struct Live {
     pub(super) save_error: Option<String>,
     /// The last error a pointer action returned. The selection panel shows it.
     pub(super) note: String,
-    /// First bill row shown, in rows. The wheel moves it.
-    scroll: usize,
     /// The clock of the last input frame.
     pub(super) now_ms: u64,
-    /// When and on which bill row the last press landed.
-    click: Option<(u64, usize)>,
     /// The glide and the viewport double click.
     pub(crate) cam: super::camera::CameraState,
 }
 
 impl Live {
-    /// A new selection starts at the top of the panel.
-    pub(crate) fn reset_panel(&mut self) {
-        self.scroll = 0;
-        self.click = None;
-    }
-
     pub(crate) fn new() -> Self {
         Self {
             camera: OrbitCamera::new(),
@@ -207,45 +186,10 @@ impl Live {
             edits: Overrides::default(),
             save_error: None,
             note: String::new(),
-            scroll: 0,
             now_ms: 0,
-            click: None,
             cam: super::camera::CameraState::default(),
         }
     }
-}
-
-/// Buttons on the viewport's title bar, left to right.
-const TOOLS: [(&str, &str); 9] = [
-    ("meshes", "Meshes"),
-    ("move", "Move"),
-    ("rotate", "Rotate"),
-    ("scale", "Scale"),
-    ("undo", "Undo"),
-    ("redo", "Redo"),
-    ("hold", "Hold"),
-    ("sun", "Sun"),
-    ("viewport", "Viewport"),
-];
-
-fn tool_rects(title: Rect) -> Vec<(&'static str, &'static str, Rect)> {
-    let mut x = title.x + text_width("Viewport") + 20.0;
-    let mut out = Vec::new();
-    for (id, label) in TOOLS {
-        let w = text_width(label) + 12.0;
-        out.push((
-            id,
-            label,
-            Rect {
-                x,
-                y: title.y + 2.0,
-                w,
-                h: (title.h - 4.0).max(0.0),
-            },
-        ));
-        x += w + 6.0;
-    }
-    out
 }
 
 impl Editor {
@@ -346,28 +290,13 @@ impl Editor {
         self.rebuild();
     }
 
-    /// The Debug leaf's content box in window pixels, `[x, y, w, h]`. The
-    /// window draws the debug pages there and sends them the pointer.
+    /// The Settings controls in window pixels, when visible.
     #[must_use]
     pub fn debug_rect(&self) -> Option<[f32; 4]> {
-        if !self.workspace.docked() {
-            return self.settings_area().map(|r| [r.x, r.y, r.w, r.h]);
-        }
-        let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let leaf = placed
-            .leaves
-            .iter()
-            .find(|item| item.leaf == Leaf::Bottom)?;
-        let c = leaf.content;
-        Some([c.x, c.y, c.w, c.h])
+        self.settings_area().map(|r| [r.x, r.y, r.w, r.h])
     }
 
-    fn debug_area(&self) -> Option<Rect> {
-        let [x, y, w, h] = self.debug_rect()?;
-        Some(Rect { x, y, w, h })
-    }
-
-    /// Give the Debug leaf its rows: tabs, folds, and controls with their
+    /// Give Settings its rows: tabs, folds, and controls with their
     /// live values. `tab` and `folds` are set when the program changed them.
     pub fn show_debug(
         &mut self,
@@ -379,7 +308,7 @@ impl Editor {
         self.panel.set_model(blocks, tab, folds);
     }
 
-    /// What the Debug leaf's controls reported since the last call.
+    /// What the Settings controls reported since the last call.
     pub fn take_debug_events(&mut self) -> Vec<DebugEvent> {
         let events = self.panel.take_events();
         let events = self.pick_open_scene(events);
@@ -400,11 +329,11 @@ impl Editor {
         }
     }
 
-    /// The Debug leaf's controls as laid out now, in window pixels, with the
+    /// The Settings controls as laid out now, in window pixels, with the
     /// choices of an open list. For a click test.
     #[must_use]
     pub fn debug_widgets(&self) -> Vec<DebugWidget> {
-        self.debug_area()
+        self.settings_area()
             .map_or_else(Vec::new, |area| self.panel.widgets(area, self.viewport))
     }
 
@@ -426,21 +355,7 @@ impl Editor {
     /// click test.
     #[must_use]
     pub fn bill_pixel(&self, label: &str) -> Option<[f32; 2]> {
-        if !self.workspace.docked() {
-            return self.workspace_bill_pixel(label);
-        }
-        let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let content = placed
-            .leaves
-            .iter()
-            .find(|item| item.leaf == Leaf::Inspector)?
-            .content;
-        let bill = self.bill();
-        let first = self.bill_first(content, bill.len());
-        let at = bill.iter().position(|line| line.label.trim() == label)?;
-        let shown = at.checked_sub(first).filter(|n| *n < self.bill_capacity(content))?;
-        let line = f32::from(u16::try_from(shown).ok()?);
-        Some([content.x + 24.0, content.y + PANEL_TOP + (line + 0.5) * ROW_H])
+        self.workspace_bill_pixel(label)
     }
 
     /// World position of the gizmo's centre for the selection's primary object.
@@ -457,9 +372,6 @@ impl Editor {
     /// Window size in pixels.
     pub fn set_viewport(&mut self, viewport: [f32; 2]) {
         self.viewport = viewport;
-        if self.workspace.docked() {
-            self.hold_assets_width();
-        }
     }
 
     /// The camera the renderer draws with.
@@ -586,34 +498,6 @@ impl Editor {
     }
 
     fn keys(&mut self, keys: &[EditorKey]) -> Result<(), String> {
-        // A focused Assets panel takes the typing keys and the letters' commands.
-        if self.assets.focused() {
-            self.assets_keys(keys)?;
-            for key in keys {
-                match key {
-                    EditorKey::Undo => self.run("undo")?,
-                    EditorKey::UndoAgent => self.run("undo_agent")?,
-                    EditorKey::Redo => self.run("redo")?,
-                    EditorKey::Duplicate => self.run("duplicate")?,
-                    EditorKey::Find
-                    | EditorKey::Delete
-                    | EditorKey::Frame
-                    | EditorKey::SelectParent
-                    | EditorKey::Clear
-                    | EditorKey::Move
-                    | EditorKey::Rotate
-                    | EditorKey::Scale
-                    | EditorKey::Char(_)
-                    | EditorKey::Backspace
-                    | EditorKey::Enter
-                    | EditorKey::Up
-                    | EditorKey::Down
-                    | EditorKey::Left
-                    | EditorKey::Right => {}
-                }
-            }
-            return Ok(());
-        }
         for key in keys {
             match key {
                 EditorKey::Find => self.show_surface("find")?,
@@ -640,11 +524,10 @@ impl Editor {
         Ok(())
     }
 
-    /// Drive an open orbit, pan, gizmo, or splitter drag.
+    /// Drive an open orbit, pan, gizmo or tuning drag.
     /// `true` means this event is finished.
     fn continue_drag(
         &mut self,
-        placed: &dock::Layout,
         input: &EditorInput,
         dx: f32,
         dy: f32,
@@ -713,32 +596,18 @@ impl Editor {
                 }
                 Ok(true)
             }
-            Drag::Splitter { id } => {
-                if released {
-                    self.live.drag = Drag::None;
-                } else if let Some(bar) = placed.splitters.iter().find(|bar| bar.id == id) {
-                    let ratio = dock::ratio_at(bar, x, y);
-                    dock::set_ratio(&mut self.root, id, ratio);
-                }
-                Ok(true)
-            }
         }
     }
 
     fn input_inner(&mut self, input: &EditorInput) -> Result<(), String> {
-        if self.workspace.docked() {
-            self.hold_assets_width();
-        }
-        let placed = self.window_layout();
-        let leaf_of = |leaf: Leaf| placed.leaves.iter().find(|item| item.leaf == leaf).copied();
-        let viewport = leaf_of(Leaf::Viewport);
+        let viewport = view_rect(self.viewport);
         let (x, y) = (input.x, input.y);
         let (dx, dy) = input.motion.map_or((x - self.live.last[0], y - self.live.last[1]), |m| (m[0], m[1]));
         self.step_glide();
         let since_ms = input.now_ms.saturating_sub(self.live.now_ms);
         let pressed = input.buttons[0] && !self.live.prev[0];
         let released = !input.buttons[0] && self.live.prev[0];
-        let in_view = viewport.is_some_and(|leaf| inside(leaf.content, x, y));
+        let in_view = inside(viewport, x, y);
         self.live.now_ms = input.now_ms;
         // The mesh view takes the whole window. Escape closes it and restores the scene.
         if self.viewer.is_some() {
@@ -757,27 +626,14 @@ impl Editor {
             return Ok(());
         }
         self.keys(&input.keys)?;
-        // The arrows walk the Assets tree while it has focus, not the camera.
-        let walk = if self.assets.focused() { [0.0; 3] } else { input.walk };
-        self.walk(walk, since_ms);
-        if let Some(leaf) = leaf_of(Leaf::Assets) {
-            self.assets.hover(leaf.content, x, y);
-        }
-        if in_view && input.wheel != 0.0 && !self.debug_area().is_some_and(|r| self.panel.wants(x, y, r)) {
+        self.walk(input.walk, since_ms);
+        if in_view && input.wheel != 0.0 && !self.settings_area().is_some_and(|r| self.panel.wants(x, y, r)) {
             let camera = &mut self.live.camera;
             camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
         }
-        if input.wheel != 0.0 {
-            if let Some(leaf) = leaf_of(Leaf::Assets).filter(|leaf| inside(leaf.content, x, y)) {
-                self.assets.scroll(leaf.content, input.wheel);
-            }
-            if let Some(leaf) = leaf_of(Leaf::Inspector).filter(|leaf| inside(leaf.content, x, y)) {
-                self.scroll_bill(leaf.content, input.wheel);
-            }
-        }
         self.panel.hover(x, y);
         if matches!(self.live.drag, Drag::None) {
-            if let Some(area) = self.debug_area().filter(|area| self.panel.wants(x, y, *area)) {
+            if let Some(area) = self.settings_area().filter(|area| self.panel.wants(x, y, *area)) {
                 let pointer = PanelPointer {
                     x,
                     y,
@@ -796,78 +652,43 @@ impl Editor {
                 self.stop_glide();
             }
         }
-        if self.continue_drag(&placed, input, dx, dy, released)? {
+        if self.continue_drag(input, dx, dy, released)? {
             return Ok(());
         }
         if self.workspace.gizmos() && in_view && !pressed && !input.buttons[0] {
             let _ = self.live.gizmos.hover_at(Pixel::new(x, y));
         }
-        if pressed {
+        if pressed && in_view {
             self.live.note.clear();
-            return self.press(&placed, x, y, input.shift || input.ctrl);
+            return self.press(viewport, x, y, input.shift || input.ctrl);
         }
         Ok(())
     }
 
-    fn press(&mut self, placed: &dock::Layout, x: f32, y: f32, toggle: bool) -> Result<(), String> {
-        let leaf_of = |leaf: Leaf| placed.leaves.iter().find(|item| item.leaf == leaf).copied();
-        if !leaf_of(Leaf::Assets).is_some_and(|leaf| inside(leaf.content, x, y)) {
-            self.assets.blur();
+    fn press(&mut self, viewport: Rect, x: f32, y: f32, toggle: bool) -> Result<(), String> {
+        // A double click focuses the object even over a gizmo handle.
+        if !toggle && self.live.cam.is_double(self.live.now_ms, [x, y]) {
+            if let Some(handle) = self.thing_at(viewport, x, y) {
+                self.live.cam.double_click(self.live.now_ms, [x, y]);
+                self.select(handle)?;
+                return self.focus_selection();
+            }
         }
-        let viewport = leaf_of(Leaf::Viewport);
-        if let Some(bar) = placed.splitters.iter().find(|bar| inside(bar.rect, x, y)) {
-            self.live.drag = Drag::Splitter { id: bar.id };
+        // Shift or Control clicks always pick.
+        if self.workspace.gizmos() && !toggle && self.live.gizmos.begin(Pixel::new(x, y)).is_ok() {
+            let before = self
+                .selected()
+                .into_iter()
+                .map(|handle| GizmoStart {
+                    handle,
+                    pose: self.scene.local_transform(handle),
+                    dims: self.dims_of(handle),
+                })
+                .collect();
+            self.live.drag = Drag::Gizmo(before);
             return Ok(());
         }
-        if let Some(leaf) = viewport {
-            if self.workspace.docked() && inside(leaf.title, x, y) {
-                if x < leaf.title.x + text_width("Viewport") + 12.0 {
-                    return self.show_surface("viewport");
-                }
-                for (id, _, rect) in tool_rects(leaf.title) {
-                    if inside(rect, x, y) {
-                        return self.press_tool(id);
-                    }
-                }
-                return Ok(());
-            }
-            if inside(leaf.content, x, y) {
-                // A second press on a thing is a double click, even on a handle's pixels.
-                if !toggle && self.live.cam.is_double(self.live.now_ms, [x, y]) {
-                    if let Some(handle) = self.thing_at(leaf.content, x, y) {
-                        self.live.cam.double_click(self.live.now_ms, [x, y]);
-                        self.select(handle)?;
-                        return self.focus_selection();
-                    }
-                }
-                // A shift or control click picks, even on a handle's pixels.
-                if self.workspace.gizmos() && !toggle && self.live.gizmos.begin(Pixel::new(x, y)).is_ok() {
-                    let before = self
-                        .selected()
-                        .into_iter()
-                        .map(|handle| GizmoStart {
-                            handle,
-                            pose: self.scene.local_transform(handle),
-                            dims: self.dims_of(handle),
-                        })
-                        .collect();
-                    self.live.drag = Drag::Gizmo(before);
-                    return Ok(());
-                }
-                return self.press_picture(leaf.content, x, y, toggle);
-            }
-        }
-        if let Some(leaf) = leaf_of(Leaf::Assets) {
-            if inside(leaf.content, x, y) {
-                return self.press_assets(leaf.content, x, y);
-            }
-        }
-        if let Some(leaf) = leaf_of(Leaf::Inspector) {
-            if inside(leaf.content, x, y) {
-                return self.press_bill(leaf.content, x, y);
-            }
-        }
-        Ok(())
+        self.press_picture(viewport, x, y, toggle)
     }
 
     /// A press in the picture: an icon, then a solid in the ray, then empty
@@ -938,19 +759,8 @@ impl Editor {
         matches!(self.live.drag, Drag::Orbit | Drag::Pan | Drag::Look)
     }
 
-    /// A press on the selection panel. Two presses on one row that names
-    /// something open it.
-    fn press_bill(&mut self, content: Rect, x: f32, y: f32) -> Result<(), String> {
-        let Some(row) = self.bill_row_at(content, y) else {
-            self.live.click = None;
-            return Ok(());
-        };
-        self.press_bill_row(row, x)
-    }
-
     pub(super) fn press_bill_row(&mut self, row: usize, x: f32) -> Result<(), String> {
         if let Some(act) = self.bill().get(row).and_then(|line| line.act.clone()) {
-            self.live.click = None;
             return match act {
                 super::tuning::RowAct::LightSettings => self.open_row(row),
                 super::tuning::RowAct::Lock(name) => self.tune_lock(&name),
@@ -963,78 +773,8 @@ impl Editor {
                 }
             };
         }
-        if self.bill().get(row).is_some_and(|line| line.button || (!self.workspace.docked() && line.opens.is_some())) {
-            self.live.click = None;
+        if self.bill().get(row).is_some_and(|line| line.button || line.opens.is_some()) {
             return self.open_row(row);
-        }
-        if !self.workspace.docked() {
-            return Ok(());
-        }
-        let now = self.live.now_ms;
-        let double = self
-            .live
-            .click
-            .is_some_and(|(at, last)| last == row && now.saturating_sub(at) <= DOUBLE_CLICK_MS);
-        if double {
-            self.live.click = None;
-            return self.open_row(row);
-        }
-        self.live.click = Some((now, row));
-        Ok(())
-    }
-
-    /// Rows of the bill that fit in `content`.
-    fn bill_capacity(&self, content: Rect) -> usize {
-        let note = if self.live.note.is_empty() { 0.0 } else { ROW_H };
-        let bottom = content.y + content.h - note;
-        let mut rows = 0;
-        let mut top = content.y + PANEL_TOP;
-        while top + ROW_H <= bottom {
-            rows += 1;
-            top += ROW_H;
-        }
-        rows
-    }
-
-    /// The first bill row on screen, after the wheel.
-    fn bill_first(&self, content: Rect, total: usize) -> usize {
-        self.live
-            .scroll
-            .min(total.saturating_sub(self.bill_capacity(content)))
-    }
-
-    fn bill_row_at(&self, content: Rect, y: f32) -> Option<usize> {
-        let total = self.bill().len();
-        let first = self.bill_first(content, total);
-        let mut top = content.y + PANEL_TOP;
-        for row in first..total.min(first + self.bill_capacity(content)) {
-            if y >= top && y < top + ROW_H {
-                return Some(row);
-            }
-            top += ROW_H;
-        }
-        None
-    }
-
-    /// A wheel notch moves the bill one row. Positive scrolls up.
-    fn scroll_bill(&mut self, content: Rect, wheel: f32) {
-        let most = self.bill().len().saturating_sub(self.bill_capacity(content));
-        let scroll = &mut self.live.scroll;
-        *scroll = if wheel > 0.0 {
-            scroll.saturating_sub(1)
-        } else {
-            (*scroll + 1).min(most)
-        };
-    }
-
-    fn press_tool(&mut self, id: &str) -> Result<(), String> {
-        match id {
-            "move" => self.live.gizmos.set_mode(Mode::Translate),
-            "rotate" => self.live.gizmos.set_mode(Mode::Rotate),
-            "scale" => self.live.gizmos.set_mode(Mode::Scale),
-            "sun" => self.select_sun()?,
-            "meshes" => self.open_mesh_drawer(true)?,
-            other => self.run(other)?,
         }
         Ok(())
     }
@@ -1161,7 +901,7 @@ impl Editor {
         Some([pixel.x, pixel.y])
     }
 
-    /// Paint the dock and the gizmo strokes, or the full-screen mesh view.
+    /// Paint the workspace and the gizmo strokes, or the full-screen mesh view.
     #[must_use]
     pub fn paint(&mut self) -> EditorPaint {
         self.sync_gizmos();
@@ -1171,82 +911,8 @@ impl Editor {
             let (rects, strokes) = self.paint_viewer(window);
             return EditorPaint { rects: reorder(rects), strokes, viewport: window };
         }
-        if !self.workspace.docked() {
-            self.update_matches();
-            return self.paint_workspace();
-        }
-        let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let mut rects = Vec::new();
-        let mut over = Vec::new();
-        let mut viewport = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 0.0,
-            h: 0.0,
-        };
-        for leaf in &placed.leaves {
-            if leaf.leaf != Leaf::Viewport {
-                fill(&mut rects, leaf.content, PANEL);
-            }
-            fill(&mut rects, leaf.title, TITLE);
-            let title = super::leaf_title(leaf.leaf);
-            let fitted = crate::checks::fit_tab(title, leaf.title.w - 8.0);
-            text(
-                &mut rects,
-                &fitted,
-                leaf.title.x + 6.0,
-                leaf.title.y + 3.0,
-                TEXT,
-                leaf.title.w - 8.0,
-            );
-            match leaf.leaf {
-                Leaf::Outliner => {}
-                Leaf::Assets => self.assets.paint(&mut rects, leaf.content),
-                Leaf::Inspector => self.paint_inspector(&mut rects, leaf.content),
-                Leaf::Bottom => self.panel.paint(leaf.content, self.viewport, &mut rects, &mut over),
-                Leaf::Viewport => {
-                    viewport = leaf.content;
-                    let mode = self.gizmo_mode();
-                    for (id, label, rect) in tool_rects(leaf.title) {
-                        let on = (id == "hold" && self.hold)
-                            || matches!(
-                                (id, mode),
-                                ("move", "translate") | ("rotate", "rotate") | ("scale", "scale")
-                            );
-                        fill(&mut rects, rect, if on { SELECT } else { BUTTON });
-                        text(&mut rects, label, rect.x + 6.0, rect.y + 1.0, TEXT, rect.w);
-                    }
-                    let status = self.mesh_load.status();
-                    let note = status.as_deref().unwrap_or(&self.note);
-                    if !note.is_empty() {
-                        let strip = Rect { x: leaf.content.x, y: leaf.content.y + leaf.content.h - 18.0, w: leaf.content.w, h: 18.0 };
-                        fill(&mut rects, strip, TITLE);
-                        text(&mut rects, note, strip.x + 6.0, strip.y + 2.0, TEXT, strip.w - 12.0);
-                    }
-                }
-            }
-        }
-        for splitter in &placed.splitters {
-            fill(&mut rects, splitter.rect, SPLIT);
-        }
-        let overlay = self.live.gizmos.overlay();
-        let mut strokes: Vec<Stroke> = overlay
-            .strokes
-            .into_iter()
-            .filter(|stroke| {
-                inside(viewport, stroke.a[0], stroke.a[1])
-                    && inside(viewport, stroke.b[0], stroke.b[1])
-            })
-            .collect();
-        strokes.extend(self.pulse_strokes(viewport));
-        strokes.extend(self.indicator_strokes(viewport, &[]));
-        let mut rects = reorder(rects);
-        rects.extend(reorder(over));
-        EditorPaint {
-            rects,
-            strokes,
-            viewport,
-        }
+        self.update_matches();
+        self.paint_workspace()
     }
 
     /// A ring round each object an agent just changed, growing as it fades out.
@@ -1282,46 +948,6 @@ impl Editor {
         strokes
     }
 
-    fn paint_inspector(&self, out: &mut Vec<Paint>, content: Rect) {
-        let bill = self.bill();
-        let clip = content.w - 12.0;
-        let value_x = content.x + 6.0 + ADVANCE * 9.0;
-        let first = self.bill_first(content, bill.len());
-        let shown = self.bill_capacity(content);
-        let mut y = content.y + PANEL_TOP;
-        let label_clip = (value_x - (content.x + 6.0) - 4.0).max(0.0);
-        for line in bill.iter().skip(first).take(shown) {
-            if line.button {
-                let rect = Rect { x: content.x + 6.0, y: y + 1.0, w: content.w - 12.0, h: ROW_H - 2.0 };
-                fill(out, rect, BUTTON);
-                text(out, &format!("{}  {}", line.label, line.value), rect.x + 8.0, y + 2.0, LINK, rect.w - 16.0);
-                y += ROW_H;
-                continue;
-            }
-            text(out, &line.label, content.x + 6.0, y + 2.0, DIM, label_clip);
-            let color = if line.opens.is_some() { LINK } else { TEXT };
-            text(
-                out,
-                &line.value,
-                value_x,
-                y + 2.0,
-                color,
-                content.x + content.w - value_x - 6.0,
-            );
-            y += ROW_H;
-        }
-        if !self.live.note.is_empty() {
-            let bottom = content.y + content.h - ROW_H;
-            text(
-                out,
-                &self.live.note,
-                content.x + 6.0,
-                bottom + 4.0,
-                [0.9, 0.5, 0.4],
-                clip,
-            );
-        }
-    }
 }
 
 /// Panel fills first, then text. A fill never covers a label.

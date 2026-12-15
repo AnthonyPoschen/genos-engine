@@ -8,7 +8,7 @@ Where the editor stands on 3 Dec 2026, and what is missing. The design is in [me
 
 ## What works
 
-**The dock (`make editor`).** `genos-editor` opens the Viewport, Selection, and Debug leaves over a catalog scene (`room` when none is named). A click in the viewport selects; Shift or Control toggles a handle in or out of the set; a click on empty space, or Escape, clears it. The pose gizmo stands at the middle of the drawn box: a turn is yaw about +Y in place, and a scale writes the drawn sizes, not a stored scale the renderer ignores. The Debug leaf is the lighting menu: scenes, checkpoints, presets, and settings. Pointer and keys over that leaf go to it. Switching scene reloads the editor model. Hide closes the pages; the menu tab opens them again. See [the editor record](editor/README.md).
+**The editor (`make editor`).** The [workspace](editor/README.md) opens a full-window scene. Use Find for objects and assets, inspect or pin a selection and open Settings for scene and performance controls.
 
 **Scenes.** Scene files in `debug/scenes` open by name. The old stress scene is `lighting-stress`; `stress` still opens it. `--scenes DIR` adds another directory's scene files.
 

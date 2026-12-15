@@ -1,6 +1,5 @@
 use super::{finder::Target, tools::ToolChoice, view_rect, Editor, OrbitCamera, Rect};
 use genos_json::{array, bool as flag, float, int, object, string, Value};
-use genos_ui::dock::{self, Leaf, PlacedLeaf};
 
 mod agents;
 mod audio;
@@ -16,7 +15,6 @@ mod timeline;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Surface {
     #[default]
-    Dock,
     Scene,
     Find,
     Inspect,
@@ -28,7 +26,6 @@ pub(super) enum Surface {
 impl Surface {
     fn name(self) -> &'static str {
         match self {
-            Self::Dock => "dock",
             Self::Scene => "viewport",
             Self::Find => "find",
             Self::Inspect => "inspect",
@@ -57,7 +54,7 @@ pub(super) struct Workspace {
     microphone: Option<fn() -> std::process::Command>,
     requests: Vec<Request>,
     serial: i64,
-    scroll: usize,
+    pub(super) scroll: usize,
     from_find: bool,
     slider: Option<controls::Track>,
     component_drag: Option<components::Drag>,
@@ -149,9 +146,7 @@ impl Workspace {
     }
 
     fn reset_navigation(&mut self) {
-        if self.surface != Surface::Dock {
-            self.surface = Surface::Scene;
-        }
+        self.surface = Surface::Scene;
         self.slider = None;
         self.component_drag = None;
         self.rename = None;
@@ -164,12 +159,8 @@ impl Workspace {
         self.dirty = true;
     }
 
-    pub(super) fn docked(&self) -> bool {
-        self.surface == Surface::Dock
-    }
-
     pub(super) fn gizmos(&self) -> bool {
-        matches!(self.surface, Surface::Dock | Surface::Move)
+        self.surface == Surface::Move
     }
 
     pub(super) fn typing(&self) -> bool {
@@ -186,32 +177,14 @@ fn index(n: usize) -> Value {
 }
 
 impl Editor {
-    /// The live editor opens on a full-window scene. Dock clients can still use `Editor::new()`.
+    /// Open a full-window scene.
     #[must_use]
     pub fn workspace() -> Self {
-        let mut editor = Self::new();
-        editor.workspace.surface = Surface::Scene;
-        editor
-    }
-
-    pub(super) fn window_layout(&self) -> dock::Layout {
-        let rect = view_rect(self.viewport);
-        if self.workspace.docked() {
-            return dock::layout(&self.root, rect);
-        }
-        dock::Layout {
-            leaves: vec![PlacedLeaf {
-                leaf: Leaf::Viewport,
-                rect,
-                title: Rect { h: 0.0, ..rect },
-                content: rect,
-            }],
-            splitters: vec![],
-        }
+        Self::new()
     }
 
     pub(super) fn show_surface(&mut self, name: &str) -> Result<(), String> {
-        if self.workspace.scene_ask && matches!(name, "ask" | "dock") {
+        if self.workspace.scene_ask && name == "ask" {
             return Err("Close toolbar Ask first".into());
         }
         if self.tools.active() {
@@ -219,7 +192,6 @@ impl Editor {
         }
         let surface = match name {
             "viewport" => Surface::Scene,
-            "dock" => Surface::Dock,
             "find" => Surface::Find,
             "settings" => Surface::Settings,
             "ask" => Surface::Ask,
@@ -234,7 +206,6 @@ impl Editor {
             "move" | "inspect" => return Err("select an object first".into()),
             _ => return Err(format!("unknown panel {name}")),
         };
-        self.assets.blur();
         self.workspace.scroll = 0;
         if self.workspace.surface == Surface::Ask {
             self.workspace.clear_draft();

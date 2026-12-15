@@ -102,7 +102,7 @@ impl Editor {
                 Surface::Ask => self.draw_ask(&mut ui, at),
                 Surface::Move => self.draw_move(&mut ui),
                 Surface::Settings => self.draw_settings(&mut ui),
-                Surface::Scene | Surface::Dock => (),
+                Surface::Scene => (),
             }
         }
         if self.workspace.scene_ask {
@@ -562,7 +562,7 @@ impl Editor {
                 .requests
                 .len()
                 .saturating_sub(self.request_capacity()),
-            Surface::Move | Surface::Find | Surface::Settings | Surface::Dock => 0,
+            Surface::Move | Surface::Find | Surface::Settings => 0,
         }
     }
 
@@ -820,7 +820,6 @@ impl Editor {
         ui.text(rect(x + 10.0, y, area.w - 60.0, 38.0), "Scene settings", TEXT, BG);
         ui.close(rect(x + area.w - 38.0, y + 2.0, 32.0, 32.0));
         let actions = [
-            ("Docks", Act::Show("dock")),
             ("Meshes", Act::Meshes),
             ("Sun", Act::Command("select_sun")),
             (if self.hold { "Resume" } else { "Hold" }, Act::Command("hold")),
@@ -828,8 +827,8 @@ impl Editor {
             ("Redo", Act::Command("redo")),
             ("Undo agent", Act::Command("undo_agent")),
         ];
-        // Docks and the mesh viewer replace the toolbar, including the stop control.
-        let actions = actions.into_iter().skip(if self.workspace.scene_ask { 2 } else { 0 });
+        // Opening the mesh viewer would hide the stop control.
+        let actions = actions.into_iter().skip(usize::from(self.workspace.scene_ask));
         let step = ((area.w - 8.0) / px(actions.len())).min(127.0);
         for (i, (label, act)) in actions.enumerate() {
             ui.button(

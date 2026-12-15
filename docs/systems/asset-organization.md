@@ -149,15 +149,12 @@ Filters: `role` (with synonyms), `family`, `mount` (provided or accepted), `slot
 
 The arguments are the only input. There is no environment variable. `new` writes inside the project (`--root`, default the current directory); it is not an output-writing debug command.
 
-## Editor Assets panel
+## Assets in Find
 
-The docked Assets leaf (`crates/editor-dock/src/window/assets_pane.rs`) reads the same catalogue:
-
-- Companion files fold under their main file and are hidden by default. The `+F` button shows them.
-- A `Role` button steps through the roles present (all first).
-- The search matches the fuzzy path as before, or a catalogue search hit (description, tags, synonyms); a catalogue hit opens its folders.
-- The two foot lines show the role and description of the row under the pointer, or of the selection. The Inspector adds Role, Description, Family and Files rows.
-- `editor_asset_tree` takes `role` and `companions` and replies with both.
+Find searches paths, descriptions, tags and synonyms. A logical asset includes
+its companion files. Inspect shows the role, description, family and files.
+Agents can query companions and filter by role through
+[`editor_asset_tree`](asset-browser.md#agent-folder-queries).
 
 ## Failure modes and probes
 

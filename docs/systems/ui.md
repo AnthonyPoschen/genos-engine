@@ -107,7 +107,7 @@ P pauses the graph. A drag inspects one interval. L follows live frames again.
 
 ## Editor shell
 
-`DockShell` is the editor layout in [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md). It is not on the live editor window yet. The drawer in Intent stays the editor a person sees.
+`DockShell` exercises the curve and node prototype in [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md). The [live editor](editor/README.md) uses a full-window scene and floating controls.
 
 The tree is three splits. The vertical split keeps the bottom leaf. The top row is the outliner, the viewport, and the inspector. A splitter is 6 pixels. A title is 22 pixels. A ratio stays in `0.15..=0.85`. The bottom leaf has two tabs: curves, then nodes.
 
