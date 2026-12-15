@@ -52,6 +52,7 @@ Press Ctrl+K and choose Assets to search logical assets by path or catalogue met
 
 Inspect reads the last reference scan. Use Refresh after changing files on disk.
 Click a linked row to follow it. Supported meshes [load in the background](mesh-workbench.md#the-editors-mesh-viewer).
+See the [preview plan](editor/asset-previews.md) for proposed search images.
 
 ## Agent folder queries
 
