@@ -81,7 +81,7 @@ impl UiLayers {
         ];
         let mut origins = object([]);
         for (scope, patch) in &patches {
-            merge(&mut origins, &origin(patch, scope));
+            merge_fields(&mut origins, patch, Some(scope));
         }
         object([
             (
@@ -157,18 +157,6 @@ impl UiLayers {
     }
 }
 
-fn origin(value: &Value, scope: &str) -> Value {
-    let Value::Object(fields) = value else {
-        return string(scope);
-    };
-    Value::Object(
-        fields
-            .iter()
-            .map(|(key, field)| (key.clone(), origin(field, scope)))
-            .collect(),
-    )
-}
-
 fn check_patch(patch: &Value) -> Result<(), String> {
     if !matches!(patch, Value::Object(_)) {
         return Err("A UI patch must be a JSON object".into());
@@ -194,8 +182,18 @@ fn unique_keys(value: &Value) -> Result<(), String> {
 }
 
 fn merge(target: &mut Value, patch: &Value) {
+    merge_fields(target, patch, None);
+}
+
+// Source tracking and effective values must agree when a layer switches
+// between page, fixed offset and side placement.
+fn merge_fields(target: &mut Value, patch: &Value, origin: Option<&str>) {
     let Value::Object(changes) = patch else {
-        target.clone_from(patch);
+        if let Some(scope) = origin {
+            *target = string(scope);
+        } else {
+            target.clone_from(patch);
+        }
         return;
     };
     if !matches!(target, Value::Object(_)) {
@@ -211,7 +209,17 @@ fn merge(target: &mut Value, patch: &Value) {
                     fields.len() - 1
                 });
             let field = &mut fields[index].1;
-            merge(field, update);
+            if let ("submenu", Value::Object(options)) = (key.as_str(), &mut *field) {
+                // Drop only incompatible inherited fields. The new layer is
+                // still validated in full, including invalid mixed options.
+                match update.get("mode").and_then(Value::as_str) {
+                    Some("page") => options.retain(|(k, _)| !matches!(k.as_str(), "side" | "offset")),
+                    Some("fixed") => options.retain(|(k, _)| k != "side"),
+                    Some("attached" | "floating") => options.retain(|(k, _)| k != "offset"),
+                    _ => (),
+                }
+            }
+            merge_fields(field, update, origin);
             if field.is_null()
                 || matches!((&*field, update), (Value::Object(left), Value::Object(right)) if left.is_empty() && !right.is_empty())
             {

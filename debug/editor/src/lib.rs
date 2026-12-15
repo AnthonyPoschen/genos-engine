@@ -213,7 +213,7 @@ fn check_card_navigation() -> Result<(), String> {
         (245., 24., "selection", false),
         (55., 70., "inspect", false),
         (85., 175., "inspect", true),
-        (-216., 401., "inspect", true),
+        (145., 233., "inspect", true),
         // The first outside click closes only the palette.
         (24., 24., "inspect", false),
         (24., 24., "selection", false),
@@ -226,6 +226,18 @@ fn check_card_navigation() -> Result<(), String> {
         let context = editor.agent_context(&genos_json::object([]))?;
         if context.get("color_picker").is_some_and(|v| !v.is_null()) != picker {
             return Err(format!("unexpected picker visibility after {dx}, {dy}"));
+        }
+        if picker {
+            let child = context.get("submenu").ok_or("missing submenu geometry")?;
+            let area = child.get("bounds").and_then(Value::as_array).ok_or("missing picker bounds")?;
+            let number = |i: usize| area.get(i).and_then(Value::as_f64).ok_or("bad picker bounds");
+            if child.get("mode").and_then(Value::as_str) != Some("page")
+                || (number(0)? - f64::from(left)).abs() > 0.5
+                || (number(1)? - f64::from(top) - 46.).abs() > 0.5
+                || editor.bill_pixel("Brightness").is_some()
+            {
+                return Err("the picker did not replace the inspector body".into());
+            }
         }
         let pins = context.get("pinned_panels").and_then(Value::as_array).ok_or("missing pins")?;
         if page == "unpinned" && pins.is_empty() {

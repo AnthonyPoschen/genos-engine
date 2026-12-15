@@ -4,6 +4,7 @@ use super::super::{
 };
 use super::controls::Act;
 use super::draw::{rect, Color, Frame, BG, HOT, LINE, MINT, MUTED, SOFT, TEXT};
+use super::submenu::Trigger;
 use super::{Editor, Surface};
 use genos_json::Value;
 
@@ -80,6 +81,7 @@ impl Editor {
             Surface::Scene
         };
         c.visible
+            && (c.widget != "color" || self.light_selected())
             && self.workspace.surface == surface
             && c.kind
                 .as_deref()
@@ -137,6 +139,42 @@ impl Editor {
         ui: &mut Frame,
         c: &Component,
         r: Rect,
+        binding: Binding,
+        target: Option<SceneHandle>,
+    ) {
+        if !c.settings {
+            ui.panel(r);
+        }
+        if c.widget == "color" {
+            if let Some(picker) = target.or(self.selection).and_then(|h| self.light_picker(h)) {
+                let button = Rect {
+                    h: if target.is_some() { 42. } else { r.h },
+                    ..r
+                };
+                let action = Trigger::action(ui, c, target);
+                let open = self
+                    .workspace
+                    .submenu
+                    .as_ref()
+                    .is_some_and(|m| m.belongs_to(c, target));
+                picker.button(
+                    ui,
+                    button,
+                    c.label.as_deref().unwrap_or("Color"),
+                    action,
+                    open,
+                );
+            }
+            return;
+        }
+        self.draw_value(ui, c, r, binding, target);
+    }
+
+    fn draw_value(
+        &self,
+        ui: &mut Frame,
+        c: &Component,
+        r: Rect,
         mut binding: Binding,
         target: Option<SceneHandle>,
     ) {
@@ -144,9 +182,6 @@ impl Editor {
         let Rect { x, y, w: width, .. } = r;
         let accent = c.accent.map_or(MINT, Color::Rgb);
         let label = c.label.as_ref().unwrap_or(&binding.label);
-        if !c.settings {
-            ui.panel(r);
-        }
         let mut bg = BG;
         let interactive = c.widget != "readout";
         if interactive && ui.hot(r) {
@@ -223,7 +258,12 @@ impl Editor {
             let Some(value) = next_value(&binding.kind, &binding.value) else {
                 return;
             };
-            ui.hits.push((r, change(value)));
+            let action = if c.submenu.is_some() {
+                Trigger::action(ui, c, target)
+            } else {
+                change(value)
+            };
+            ui.hits.push((r, action));
             value_bg = if ui.hot(r) { HOT } else { SOFT };
             ui.round(
                 rect(value_area.x, y + (top - 28.) / 2., right, 28.),

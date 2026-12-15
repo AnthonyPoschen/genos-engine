@@ -79,7 +79,7 @@ narrower Brightness slider and a height control for one scene.
         {"bind": "light.mode"},
         {"bind": "light.brightness", "max": 2, "step": 0.05},
         {"bind": "light.warmth", "when": {"mode": "white"}},
-        {"bind": "selection.color", "widget": "color", "when": {"mode": "rgb"}},
+        {"bind": "selection.color", "widget": "color", "when": {"mode": "rgb"}, "submenu": {"mode": "page"}},
         {"bind": "selection.y", "label": "Height", "when": {"scene": "room"}},
         {"bind": "object.tuning"}
       ]
@@ -107,6 +107,60 @@ up to 64 ordered rows. Each pin resolves the rows against its own object.
   The `readable` and `writable` flags govern direct `editor.ui` calls.
   For a light, `selection.color` also advertises `inspector_widgets.light`.
   Query `editor.context` for the [active mode and picker](agent-inspection.md#contextual-tools).
+
+## Place a submenu
+
+Color pickers and choice lists use the same placement rules in Inspect,
+Settings and the viewport. Query `editor.ui` with `{}` for `submenu_fields`
+and `submenu_example`. A binding that offers a child menu reports
+`submenu_widget` in the binding catalog. The shipped light inspector uses
+`page` for Color. A color widget without a placement opens an attached
+picker on the right. A choice widget cycles on click until you give it a
+`submenu` object. Use `"submenu": {}` to open the list with default placement.
+
+| Submenu option | Effect |
+| --- | --- |
+| `{"mode":"page"}` | Replace the parent body, retaining the header. Back or Escape returns to the previous controls. Omit `side` and `offset`. |
+| `{"mode":"attached"}` | Share the parent's outline and align the child with its row. Open on the right, then try left, below and above as space permits. |
+| `{"mode":"attached","side":"below"}` | Prefer the bottom edge. Other choices are `right`, `left`, `above` and `auto`. The explicit `auto` option prefers the side away from the scene object. |
+| `{"mode":"floating","side":"left"}` | Follow the parent with a gap and a separate outline. Omitting `side` prefers the right. |
+| `{"mode":"fixed","offset":[419,64]}` | Place the child's top left 419 pixels right and 64 pixels down from the parent's top left. Both shapes share one stepped outline. |
+
+Fixed placement requires two signed pixel offsets and omits `side`. The editor
+clamps the child to the window when necessary. For a row in Inspect or Settings,
+the parent is the whole panel. A viewport component is its own parent. A page
+can expand a small component to give its controls enough room. In a
+small window the attached picker can cover the inspector body while leaving
+the header available. Drag either header on a movable inspector. Attached
+and fixed menus stop together at the viewport edge. Escape or a click
+outside dismisses the submenu first. The scene selection stays intact.
+
+For example, this patch puts a light swatch in Settings with its picker
+attached to the right and offset down by 48 pixels. Use `apply` to preview it.
+
+```json
+{
+  "action": "validate",
+  "patch": {
+    "components": {
+      "tint": {
+        "surface": "settings",
+        "bind": "selection.color",
+        "widget": "color",
+        "when": {"kind": "light"},
+        "submenu": {"mode": "fixed", "offset": [340, 48]}
+      }
+    }
+  }
+}
+```
+
+Changing placement clears incompatible inherited fields. For example, a
+project that sets `page` clears the system layer’s side or offset for that
+component. Inspector arrays replace the whole page for a kind. Copy its
+other rows when changing one menu.
+Use `editor.context` → `submenu` to check the component, binding, mode,
+resolved side and the parent, trigger and child bounds in window pixels.
 
 ## Add a Settings row
 
@@ -149,7 +203,7 @@ one edit on release.
 - **Theme** accepts the eight `#RRGGBB` color roles in the shipped file. They style the floating workspace, including Settings. The game keeps its own styles.
 - **Panels** accept `x`, `y` and `width` in window pixels. See the defaults for their names. Unspecified positions retain automatic placement. The editor keeps the panel inside the window where space permits.
 - **Components** accept `bind`, an optional `surface`, `widget`, `label`, `visible`, `accent`, `x`, `y`, `width` and `height`. Up to 64 IDs can be defined. Without coordinates, controls stack on the right while there is room. Use `when.scene` and `when.kind` to restrict them to a scene or the primary selection. Floating controls hide while a workspace panel or preview is open.
-- **Widgets** default to the first supported widget. Use a readout, button, toggle, choice or slider. Click a choice to advance. A slider can narrow the binding's range with `min`, `max` and `step`. The number follows a drag, release commits it, and Escape cancels the drag.
+- **Widgets** default to the first supported widget. Use a readout, button, toggle, choice, slider or light color widget. A choice can cycle or open a [submenu](#place-a-submenu). A slider can narrow the binding's range with `min`, `max` and `step`. The number follows a drag, release commits it, and Escape cancels the drag.
 - **Values** use `{"action":"read","binding":"setting.fog_on"}` and `{"action":"write","binding":"setting.fog_on","value":true}`. Use a choice's numeric value. Omit the value for a button. Query again after writing to check the live result.
 
 Saving UI stores the control definitions. A human change to a selected
@@ -171,6 +225,8 @@ scripts, operate the microphone or dispatch arbitrary MCP commands.
 
 ## Verification
 
+- `cargo test -p genos-editor-dock --test submenu_config` checks placement discovery, validation and overrides across restarts.
+- `cargo test -p genos-editor-dock --lib workspace::submenu` checks the outline, including joined steps and gaps. The pin tests exercise the built-in picker page, both drag handles, right-side defaults, live settings choices and the picker on all three surfaces.
 - `cargo test -p genos-editor-dock --test lamps inspect_shows_the_sun` checks that selecting a sun and then a lamp keeps the sun clock off the lamp.
 - `cargo test -p genos-editor-dock --test inspector_config` checks discovery, conditional controls, invalid patches, an independent wall layout and layer precedence across restarts.
 - `cargo test -p genos-editor-dock --lib workspace::pins` checks the rendered controls and hit areas, independent lights, mode switching, one undo per drag and dismissal without losing selection. It also replaces Inspect during a drag to catch an invisible picker holding the edit lock.

@@ -1,7 +1,7 @@
 use super::{
     inspect,
     registry::{Kind, Range},
-    InspectRow, Registry,
+    InspectRow, Registry, Submenu,
 };
 use crate::window::px;
 use genos_json::Value;
@@ -51,6 +51,7 @@ pub(in crate::window) struct Component {
     pub bind: String,
     pub label: Option<String>,
     pub widget: String,
+    pub submenu: Option<Submenu>,
     pub panel: Panel,
     pub height: f32,
     pub accent: Option<Rgb>,
@@ -213,16 +214,25 @@ impl Component {
             v,
             &[
                 "bind", "widget", "label", "visible", "x", "y", "width", "height", "accent",
-                "when", "min", "max", "step", "surface",
+                "when", "min", "max", "step", "surface", "submenu",
             ],
         )?;
         let bind = text(v, "bind")?.ok_or("missing bind")?;
-        let (widget, range) = bound_widget(v, &bind, registry)?;
         let (scene, kind) = if let Some(when) = v.get("when") {
             fields(when, &["scene", "kind"])?;
             (text(when, "scene")?, text(when, "kind")?)
         } else {
             (None, None)
+        };
+        let (widget, range) = if bind == "selection.color"
+            && v.get("widget").and_then(Value::as_str) == Some("color")
+        {
+            if kind.as_deref().is_some_and(|kind| kind != "light") {
+                return Err("the color widget requires a light".into());
+            }
+            widget(v, &bind, "color", None)?
+        } else {
+            bound_widget(v, &bind, registry)?
         };
         let visible = v.get("visible").map_or(Ok(true), |val| {
             val.as_bool().ok_or("visible needs a boolean")
@@ -237,6 +247,7 @@ impl Component {
             id: id.to_owned(),
             bind,
             label: text(v, "label")?,
+            submenu: Submenu::parse(v, &widget)?,
             widget,
             panel: Panel::parse(v, 160.)?,
             height: size(v, "height", min, 512.)?.unwrap_or(min + 4.),

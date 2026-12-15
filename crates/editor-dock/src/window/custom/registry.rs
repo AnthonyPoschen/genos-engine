@@ -182,7 +182,9 @@ impl Binding {
 
     pub(super) fn describe(&self, id: &str) -> Value {
         let mut widgets = vec![string(self.kind.widget())];
-        if !matches!(self.kind, Kind::Button | Kind::Text) {
+        if id == "selection.color" {
+            widgets.push(string("color"));
+        } else if !matches!(self.kind, Kind::Button | Kind::Text) {
             widgets.push(string("readout"));
         }
         let ty = match &self.kind {
@@ -215,15 +217,27 @@ impl Binding {
                 ("max".into(), float(r.max)),
                 ("step".into(), float(r.step)),
             ]),
-            Kind::Choice(steps) => fields.push((
-                "choices".into(),
-                array(
-                    steps
-                        .iter()
-                        .map(|s| object([("label", string(&s.name)), ("value", float(s.value))]))
-                        .collect(),
+            Kind::Choice(steps) => fields.extend([
+                ("submenu_widget".into(), string("choice")),
+                (
+                    "choices".into(),
+                    array(
+                        steps
+                            .iter()
+                            .map(|s| {
+                                object([("label", string(&s.name)), ("value", float(s.value))])
+                            })
+                            .collect(),
+                    ),
                 ),
-            )),
+            ]),
+            Kind::Text if id == "selection.color" => fields.extend([
+                ("submenu_widget".into(), string("color")),
+                (
+                    "inspector_widgets".into(),
+                    object([("light", array(vec![string("color"), string("readout")]))]),
+                ),
+            ]),
             Kind::Text | Kind::Button | Kind::Toggle => (),
         }
         Value::Object(fields)

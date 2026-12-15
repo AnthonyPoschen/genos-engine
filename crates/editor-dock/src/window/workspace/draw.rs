@@ -127,6 +127,8 @@ pub(super) struct Frame<'a> {
     pub paints: Vec<Paint>,
     pub hits: Vec<(Rect, Act)>,
     pub object_card: Option<Rect>,
+    pub parent: Option<(Rect, std::ops::Range<usize>)>,
+    pub submenu: Option<super::submenu::Layout>,
     pub inspector_rows: Vec<(Option<super::super::SceneHandle>, String, [f32; 2])>,
     pub settings: Vec<crate::DebugWidget>,
     pub font: &'a Font,
@@ -141,6 +143,8 @@ impl<'a> Frame<'a> {
             paints: vec![],
             hits: vec![],
             object_card: None,
+            parent: None,
+            submenu: None,
             inspector_rows: Vec::new(),
             settings: vec![],
             font,
@@ -177,12 +181,14 @@ impl<'a> Frame<'a> {
     }
 
     pub fn panel(&mut self, r: Rect) {
+        let start = self.paints.len();
         self.round(
             rect(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 3.0),
             12.0,
             Color::Rgb([0.045, 0.078, 0.097]),
         );
         self.round(r, 11.0, BG);
+        self.parent = Some((r, start..self.paints.len()));
         self.hits.push((r, Act::Block));
     }
 

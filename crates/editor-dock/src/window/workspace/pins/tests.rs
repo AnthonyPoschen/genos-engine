@@ -492,7 +492,7 @@ fn other_pins_keep_their_page_and_scroll_when_focus_changes() -> Result<(), Stri
     })?;
     assert!(hit(
         &editor,
-        |act| matches!(act, Act::Panel(h,Action::Color) if *h == a)
+        |act| matches!(act, Act::Panel(h,Action::Menu(_)) if *h == a)
     )
     .is_err());
     assert!(hit(
@@ -571,9 +571,11 @@ fn outside_click_and_escape_only_dismiss_the_picker() -> Result<(), String> {
             matches!(a, Act::Panel(_, Action::Inspect) | Act::Show("inspect"))
         })?;
         let before = card(&editor)?;
-        click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Color)))?;
+        click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
         let area = field_area(&editor)?;
-        assert!(area.x + area.w < before.x);
+        assert!(area.x >= before.x && area.x + area.w <= before.x + before.w);
+        assert!(area.y > before.y + 46. && area.y + area.h < before.y + before.h);
+        assert!(editor.bill_pixel("Brightness").is_none());
         // Click the parent's close button. Its click must be consumed by the child.
         click(&mut editor, |a| {
             matches!(a, Act::Close | Act::Panel(_, Action::Close))
@@ -582,12 +584,12 @@ fn outside_click_and_escape_only_dismiss_the_picker() -> Result<(), String> {
         assert_eq!(editor.selection(), [a]);
         assert_eq!(corner(&editor)?, [before.x, before.y]);
         assert_eq!(card(&editor)?.h, before.h);
-        click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Color)))?;
+        click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
         pointer(&mut editor, 6., 600., true)?;
         pointer(&mut editor, 6., 600., false)?;
         assert!(field_area(&editor).is_err());
         assert_eq!(editor.selection(), [a]);
-        click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Color)))?;
+        click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
         keys(&mut editor, vec![EditorKey::Clear])?;
         assert!(field_area(&editor).is_err());
         assert!(editor.bill_pixel("Color").is_some());
@@ -612,7 +614,7 @@ fn live_color_drag_saves_once_and_sets_the_next_brightness_reference() -> Result
     let original = color(&editor)?;
     click(
         &mut editor,
-        |act| matches!(act,Act::Panel(h,Action::Color) if *h==a),
+        |act| matches!(act,Act::Panel(h,Action::Menu(_)) if *h==a),
     )?;
     let area = field_area(&editor)?;
     assert_eq!(editor.selection(), [a]);
@@ -669,7 +671,7 @@ fn switching_modes_keeps_brightness_and_only_edits_persist() -> Result<(), Strin
     adjust(&mut editor, h, "brightness", 0.5)?;
     assert_eq!(color(&editor)?, white.map(|c| c * 2.));
     mode(&mut editor, h, LightMode::Rgb)?;
-    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Color)))?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
     let field = field_area(&editor)?;
     pointer(&mut editor, field.x, field.y + field.h - 1., true)?;
     assert_eq!(color(&editor)?, [0.; 3]);
@@ -689,7 +691,7 @@ fn reconfiguring_inspect_during_a_color_drag_releases_the_light() -> Result<(), 
     let (mut editor, h, _) = two_lights()?;
     let before = color(&editor)?;
     click(&mut editor, |a| matches!(a, Act::Show("inspect")))?;
-    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Color)))?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
     let r = field_area(&editor)?;
     pointer(&mut editor, r.x + 10., r.y + 10., true)?;
     assert_ne!(color(&editor)?, before);
@@ -710,7 +712,7 @@ fn a_picker_drag_can_be_cancelled_and_reset_uses_the_opening_color() -> Result<(
     let (mut editor, _, _) = two_lights()?;
     let original = color(&editor)?;
     click(&mut editor, |a| matches!(a, Act::Show("inspect")))?;
-    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Color)))?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
     let r = field_area(&editor)?;
     pointer(&mut editor, r.x + 10., r.y + 10., true)?;
     assert_ne!(color(&editor)?, original);
@@ -718,7 +720,7 @@ fn a_picker_drag_can_be_cancelled_and_reset_uses_the_opening_color() -> Result<(
     assert!(!editor.previewing());
     assert_eq!(color(&editor)?, original);
     assert!(editor.take_scene_edits().is_empty());
-    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Color)))?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
     click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Pick(_))))?;
     assert_ne!(color(&editor)?, original);
     let reset = editor
@@ -753,13 +755,281 @@ fn compact_palette_and_all_its_targets_fit_within_the_window() -> Result<(), Str
                 ..EditorInput::default()
             })?;
         }
-        click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Color)))?;
+        click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
         field_area(&editor)?;
         for (r, a) in editor.workspace_frame().hits {
-            if matches!(a, Act::Panel(_, Action::Pick(_) | Action::CloseColor)) {
+            if matches!(a, Act::Panel(_, Action::Pick(_)) | Act::DismissMenu) {
                 assert!(r.x >= 0. && r.y >= 0. && r.x + r.w <= size[0] && r.y + r.h <= size[1]);
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn either_header_moves_the_attached_picker_and_only_its_parent() -> Result<(), String> {
+    for pinned in [false, true] {
+        let (mut e, h, other) = two_lights()?;
+        e.ui_call(&genos_json::parse(r#"{"action":"apply","patch":{"inspectors":{"light":[{"bind":"light.brightness"},{"bind":"selection.color","submenu":{"mode":"attached"}}]}}}"#)?)?;
+        if pinned {
+            e.select(other)?;
+            drag_to(&mut e, 18., 490.)?;
+            pin(&mut e, other)?;
+            e.select(h)?;
+        }
+        drag_to(&mut e, 696., 157.)?;
+        if pinned {
+            pin(&mut e, h)?;
+        }
+        let untouched = if pinned {
+            Some(panel(&mut e, other)?)
+        } else {
+            None
+        };
+        click(&mut e, |a| {
+            matches!(a, Act::Show("inspect"))
+                || matches!(a,Act::Panel(id,Action::Inspect) if *id==h)
+        })?;
+        click(
+            &mut e,
+            |a| matches!(a,Act::Panel(id,Action::Menu(_)) if *id==h),
+        )?;
+        let mut child = e.workspace_frame().submenu.ok_or("missing picker")?;
+        assert_eq!(child.parent.x, child.area.x + child.area.w);
+        for (from_child, dx, dy) in [(false, -80., 50.), (true, 60., -31.)] {
+            let header = if from_child { child.area } else { child.parent };
+            let x = header.x + 92.;
+            let y = header.y + 24.;
+            pointer(&mut e, x, y, true)?;
+            for down in [true, false] {
+                pointer(&mut e, x + dx, y + dy, down)?;
+                let moved = e
+                    .workspace_frame()
+                    .submenu
+                    .ok_or("lost child during movement")?;
+                assert_eq!(moved.parent.x, child.parent.x + dx);
+                assert_eq!(moved.parent.y, child.parent.y + dy);
+                assert_eq!(moved.area.x, child.area.x + dx);
+                assert_eq!(moved.area.y, child.area.y + dy);
+            }
+            child = e
+                .workspace_frame()
+                .submenu
+                .ok_or("picker closed on release")?;
+        }
+        if let Some(original) = untouched {
+            assert_eq!(panel(&mut e, other)?.get("bounds"), original.get("bounds"));
+        }
+        // Neither half can slide through the other when the pair hits an edge.
+        let grip = [child.parent.x + child.parent.w * 0.5, child.parent.y + 23.];
+        pointer(&mut e, grip[0], grip[1], true)?;
+        pointer(&mut e, -300., 800., false)?;
+        let edge = e
+            .workspace_frame()
+            .submenu
+            .ok_or("child detached at edge")?;
+        assert_eq!(edge.area.x + edge.area.w, edge.parent.x);
+        assert!(edge.area.x >= 0. && edge.area.y + edge.area.h <= 720.);
+        keys(&mut e, vec![EditorKey::Clear])?;
+        let parent = hit(
+            &e,
+            |act| matches!(act, Act::Panel(id,Action::Header | Action::Reposition(_)) if *id==h),
+        )?;
+        assert_eq!([parent.x, parent.y], [edge.parent.x, edge.parent.y]);
+        assert_eq!(e.selection(), [h]);
+        assert!(e.take_scene_edits().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fixed_child_keeps_its_offset_and_a_live_patch_can_float_it() -> Result<(), String> {
+    let (mut e, _, _) = two_lights()?;
+    let apply = |editor: &mut Editor, options: &str| -> Result<(), String> {
+        let text = format!(
+            r#"{{"action":"apply","patch":{{"inspectors":{{"light":[{{"bind":"selection.color","label":"Fill","submenu":{options}}}]}}}}}}"#
+        );
+        editor.ui_call(&genos_json::parse(&text)?)?;
+        Ok(())
+    };
+    apply(&mut e, r#"{"mode":"fixed","offset":[-340,52]}"#)?;
+    drag_to(&mut e, 670., 142.)?;
+    click(&mut e, |a| matches!(a, Act::Show("inspect")))?;
+    click(&mut e, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
+    let before = e.workspace_frame().submenu.ok_or("missing child")?;
+    assert_eq!(before.area.x, before.parent.x - 340.);
+    assert_eq!(before.area.y, before.parent.y + 52.);
+    // The step belongs to the menu even when the requested offset leaves a gap.
+    for down in [true, false] {
+        pointer(&mut e, before.parent.x - 8., before.parent.y + 97., down)?;
+    }
+    assert!(e.workspace_frame().submenu.is_some());
+    let x = before.area.x + 88.;
+    let y = before.area.y + 20.;
+    pointer(&mut e, x, y, true)?;
+    pointer(&mut e, x - 90., y + 56., false)?;
+    let moved = e.workspace_frame().submenu.ok_or("missing fixed submenu")?;
+    assert_eq!(moved.parent.x, before.parent.x - 90.);
+    assert_eq!(moved.area.x, moved.parent.x - 340.);
+    assert_eq!(moved.area.y, moved.parent.y + 52.);
+    apply(&mut e, r#"{"mode":"floating","side":"left"}"#)?;
+    let floating = e.workspace_frame().submenu.ok_or("live placement failed")?;
+    assert!(floating.area.x + floating.area.w < floating.parent.x);
+    assert_eq!(floating.parent.x, moved.parent.x);
+    assert_eq!(floating.parent.y, moved.parent.y);
+    assert!(e.take_scene_edits().is_empty());
+    Ok(())
+}
+
+#[test]
+fn configured_viewport_and_settings_color_widgets_anchor_to_their_own_panels() -> Result<(), String>
+{
+    let (mut e, h, _) = two_lights()?;
+    e.ui_call(&genos_json::parse(r#"{"action":"apply","patch":{"components":{
+        "tint":{"bind":"selection.color","widget":"color","x":22,"y":142,"width":228,"submenu":{"side":"right"}},
+        "tone":{"surface":"settings","bind":"selection.color","widget":"color","label":"Tone","submenu":{"side":"right"}}
+    }}}"#)?)?;
+    for (surface, owner) in [("viewport", "tint"), ("settings", "tone")] {
+        e.run(surface)?;
+        click(&mut e, |a| matches!(a, Act::Menu(_)))?;
+        let ctx = e.agent_context(&object([]))?;
+        let geometry = ctx.get("submenu").ok_or("missing submenu")?;
+        assert_eq!(
+            geometry.get("component").and_then(Value::as_str),
+            Some(owner)
+        );
+        let layout = e.workspace_frame().submenu.ok_or("missing child")?;
+        assert_eq!(layout.area.x, layout.parent.x + layout.parent.w);
+        if surface == "settings" {
+            assert!(layout.parent.h > layout.row.h);
+        }
+        let before = e.light_rgb(h)?;
+        let field = field_area(&e)?;
+        for down in [true, false] {
+            pointer(
+                &mut e,
+                field.x + 30.,
+                field.y + if surface == "settings" { 100. } else { 40. },
+                down,
+            )?;
+        }
+        assert_ne!(e.light_rgb(h)?, before);
+        assert_eq!(e.take_scene_edits().lines().len(), 1);
+        keys(&mut e, vec![EditorKey::Clear])?;
+        assert!(e.workspace_frame().submenu.is_none());
+        assert_eq!(
+            e.agent_context(&object([]))?
+                .get("panel")
+                .and_then(Value::as_str),
+            Some(surface)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn choice_menus_follow_the_same_layout_and_dispatch_the_live_choice() -> Result<(), String> {
+    use genos_ui::{PanelDropdown, PanelRow, SliderStep};
+    let (mut e, _, _) = two_lights()?;
+    let view = |id| PanelRow {
+        label: "View".into(),
+        buttons: vec![],
+        checks: vec![],
+        slider: None,
+        dropdown: Some(PanelDropdown::new(
+            id,
+            0.,
+            vec![
+                SliderStep {
+                    name: "Day".into(),
+                    value: 0.,
+                },
+                SliderStep {
+                    name: "Evening".into(),
+                    value: 1.,
+                },
+            ],
+        )),
+    };
+    e.set_ui_catalog(vec![("view".into(), view(3))], vec![]);
+    e.ui_call(&genos_json::parse(
+        r#"{"action":"apply","patch":{"inspectors":{"light":[
+        {"bind":"setting.view","widget":"choice","submenu":{"mode":"fixed","offset":[-265,28]}}
+    ]}}}"#,
+    )?)?;
+    drag_to(&mut e, 690., 150.)?;
+    e.run("inspect")?;
+    click(&mut e, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
+    assert_eq!(e.take_ui_actions(), Vec::new());
+    let layout = e.workspace_frame().submenu.ok_or("no child choices")?;
+    assert_eq!(layout.area.x, layout.parent.x - 265.);
+    assert_eq!(layout.area.y, layout.parent.y + 28.);
+    e.refresh_ui_rows(vec![("view".into(), view(9))]);
+    click(&mut e, |a| matches!(a,Act::MenuChoice(v) if *v > 0.))?;
+    assert_eq!(
+        e.take_ui_actions(),
+        [genos_ui::Action::Select { id: 9, value: 1. }]
+    );
+    assert!(e.workspace_frame().submenu.is_none());
+    assert!(e.bill_pixel("View").is_some());
+    Ok(())
+}
+
+#[test]
+fn omitted_side_opens_on_the_right_even_when_the_light_is_on_that_side() -> Result<(), String> {
+    for options in ["", r#","submenu":{}"#, r#","submenu":{"mode":"floating"}"#] {
+        let (mut e, h, _) = two_lights()?;
+        let config = format!(
+            r#"{{"action":"apply","patch":{{"inspectors":{{"light":[{{"bind":"selection.color"{options}}}]}}}}}}"#
+        );
+        e.ui_call(&genos_json::parse(&config)?)?;
+        drag_to(&mut e, 350., 198.)?;
+        click(&mut e, |a| matches!(a, Act::Show("inspect")))?;
+        click(&mut e, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
+        let child = e.workspace_frame().submenu.ok_or("picker")?;
+        assert!(e
+            .anchor(h)
+            .is_some_and(|[x, _]| x > child.parent.x + child.parent.w * 0.5));
+        assert!(child.area.x >= child.parent.x + child.parent.w);
+        if options.is_empty() {
+            assert_eq!(
+                child.area.y + child.area.h * 0.5,
+                child.row.y + child.row.h * 0.5
+            );
+        }
+        assert_eq!(child.side, crate::window::custom::MenuSide::Right);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_light_picker_is_a_page_with_a_live_title_and_a_single_back_step() -> Result<(), String> {
+    let (mut e, h, _) = two_lights()?;
+    drag_to(&mut e, 400., 139.)?;
+    click(&mut e, |a| matches!(a, Act::Show("inspect")))?;
+    let before = card(&e)?;
+    click(&mut e, |a| matches!(a, Act::Panel(_, Action::Menu(_))))?;
+    let page = e.workspace_frame().submenu.ok_or("missing page")?;
+    assert_eq!(page.mode, crate::window::custom::MenuMode::Page);
+    assert_eq!(
+        [page.area.x, page.area.w, page.area.y + page.area.h],
+        [before.x, before.w, before.y + before.h]
+    );
+    assert!(e.bill_pixel("Color").is_none());
+    click(&mut e, |a| matches!(a, Act::Panel(_, Action::Pin(_))))?;
+    assert!(e.workspace_frame().submenu.is_some());
+    let x = before.x + 180.;
+    let y = before.y + 22.;
+    pointer(&mut e, x, y, true)?;
+    pointer(&mut e, x + 48., y + 27., false)?;
+    let moved = e.workspace_frame().submenu.ok_or("lost pinned page")?;
+    assert_eq!(moved.area.x, before.x + 48.);
+    assert_eq!(moved.area.y, page.area.y + 27.);
+    click(&mut e, |a| matches!(a, Act::Panel(_, Action::Back)))?;
+    assert!(e.workspace_frame().submenu.is_none());
+    assert!(e.bill_pixel("Color").is_some());
+    assert_eq!(corner(&e)?, [moved.parent.x, moved.parent.y]);
+    assert_eq!(e.selection(), [h]);
+    assert!(e.take_scene_edits().is_empty());
     Ok(())
 }

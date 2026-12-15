@@ -2,6 +2,7 @@
 mod config;
 mod inspect;
 mod registry;
+mod submenu;
 
 use super::Editor;
 use crate::ui_layers::UiLayers;
@@ -13,6 +14,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 pub(super) use config::{Component, Panel as ComponentPanel, Theme};
 pub(super) use inspect::InspectRow;
 pub(super) use registry::{Binding, Kind, Range};
+pub(super) use submenu::{MenuMode, MenuSide, Submenu};
 type Registry = BTreeMap<String, Binding>;
 
 pub(super) struct Custom {
@@ -109,12 +111,13 @@ impl Custom {
             ("component_fields", string(concat!(
                 "bind (required), widget (defaults to the first compatible widget), label, visible, ",
                 "surface (viewport by default, settings for a row that follows the menu layout), ",
-                "accent #RRGGBB, x, y, width, height in px, when {scene,kind}, min/max/step for sliders"
+                "accent #RRGGBB, x, y, width, height in px, when {scene,kind}, min/max/step for sliders, ",
+                "submenu for color or choice. For a light picker, set bind to selection.color and widget to color."
             ))),
             ("inspector_fields", string(concat!(
                 "inspectors maps light, solid, wall, floor and model to ordered arrays. ",
                 "Each array replaces that kind's page. Use [] to clear it or null to inherit. ",
-                "Rows accept bind, label, widget, when {scene} and slider min/max/step. ",
+                "Rows accept bind, label, widget, when {scene}, slider min/max/step and submenu for color or choice. ",
                 "For lights use light.mode for the White and RGB buttons. Filter any light row ",
                 "with when.mode set to white or rgb. Use selection.color for the picker. ",
                 "Query bindings for inspector-only rows. ",
@@ -126,10 +129,19 @@ impl Custom {
                     object([("bind", string("light.mode"))]),
                     object([("bind", string("light.brightness")), ("label", string("Power"))]),
                     object([("bind", string("light.warmth")), ("when", object([("mode", string("white"))]))]),
-                    object([("bind", string("selection.color")), ("when", object([("mode", string("rgb"))]))]),
+                    object([("bind", string("selection.color")), ("when", object([("mode", string("rgb"))])), ("submenu", object([("mode", string("page"))]))]),
                     object([("bind", string("object.tuning"))]),
                 ]))]))])),
             ])),
+            ("submenu_fields", string(concat!(
+                "Use submenu on color or choice widgets in Inspect, Settings or the viewport. ",
+                "The default light inspector sets mode page, which replaces the panel body without a side or offset. ",
+                "Without submenu, color opens an attached picker and choice cycles. ",
+                "For mode attached (default) or floating, use side right (default), left, above, below or auto. ",
+                "For mode fixed, omit side and set offset [x,y] in pixels from the parent's top left. ",
+                "Each offset accepts -32768 to 32768. Only fixed mode accepts offset."
+            ))),
+            ("submenu_example", submenu::example()),
             ("example", example),
             ("workflow", string(concat!(
                 "Query bindings or probe with binding. validate and apply take a patch and default to session. ",
@@ -237,16 +249,7 @@ impl Editor {
         let Some(binding) = self.binding(id) else {
             return blocked(id, &self.custom.unbound(id));
         };
-        let mut result = binding.describe(id);
-        if let Value::Object(fields) = &mut result {
-            if id == "selection.color" {
-                fields.push((
-                    "inspector_widgets".into(),
-                    object([("light", array(vec![string("color"), string("readout")]))]),
-                ));
-            }
-        }
-        result
+        binding.describe(id)
     }
 
     /// Inspect the live binding catalog, read/write a target, or edit a UI layer.
@@ -313,7 +316,7 @@ impl Editor {
             _ => {
                 let result = self.custom.edit(action, args)?;
                 if action != "validate" {
-                    self.sync_palette()?;
+                    self.sync_submenu()?;
                 }
                 Ok(result)
             }

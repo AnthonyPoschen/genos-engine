@@ -1,7 +1,7 @@
 //! The picker edits display colors. A light's linear intensity can exceed the display range.
 use super::super::SceneHandle;
 use super::controls::Act;
-use super::draw::{rect, Color, Frame, BG, HOT, LINE, MUTED, SOFT, TEXT};
+use super::draw::{rect, Color, Frame, BG, HOT, LINE, MINT, MUTED, SOFT, TEXT};
 use super::pins::Action;
 use super::Rect;
 use crate::widgets::px;
@@ -125,19 +125,36 @@ impl Picker {
         format!("#{r:02X}{g:02X}{b:02X}")
     }
 
-    pub(super) fn button(self, ui: &mut Frame, r: Rect, label: &str, action: Act) {
-        let bg = if ui.hot(r) { HOT } else { SOFT };
+    pub(super) fn button(self, ui: &mut Frame, r: Rect, label: &str, action: Act, open: bool) {
+        let bg = if open || ui.hot(r) { HOT } else { SOFT };
         ui.round(r, 7., bg);
         let x = r.x + r.w - 158.;
+        if r.w < 240. {
+            ui.text(rect(r.x + 12., r.y, r.w - 74., r.h), label, TEXT, bg);
+            chip(
+                ui,
+                rect(r.x + r.w - 50., r.y + (r.h - 22.) * 0.5, 35., 22.),
+                self.swatch(),
+            );
+            ui.hits.push((r, action));
+            return;
+        }
         let y = r.y + r.h * 0.5;
         ui.text(rect(r.x + 12., r.y, r.w - 178., r.h), label, TEXT, bg);
         ui.centered(rect(x, r.y, 88., r.h), &self.hex(), TEXT, bg);
         chip(ui, rect(x + 94., y - 11., 35., 22.), self.swatch());
         for i in -4_i16..=4 {
-            ui.box_at(
-                rect(x + 143. - f32::from(i.abs()), y + f32::from(i), 2., 2.),
-                MUTED,
-            );
+            if open {
+                ui.box_at(
+                    rect(x + 141. + f32::from(i), y + 2. - f32::from(i.abs()), 2., 2.),
+                    MINT,
+                );
+            } else {
+                ui.box_at(
+                    rect(x + 143. - f32::from(i.abs()), y + f32::from(i), 2., 2.),
+                    MUTED,
+                );
+            }
         }
         ui.hits.push((r, action));
     }
@@ -176,7 +193,7 @@ impl Picker {
             Self::new(self.original).swatch(),
         );
         hit(ui, reset, Control::Reset);
-        ui.dismiss(close, Act::Panel(handle, Action::CloseColor));
+        ui.dismiss(close, Act::DismissMenu);
 
         let gap = if area.h < 200. { 10. } else { 15. };
         let strip = rect(x, bottom - 44. - gap, w, 14.);

@@ -67,9 +67,8 @@ pub(super) enum Action {
     Ask,
     Adjust(Track),
     Mode(LightMode),
-    Color,
+    Menu(Box<super::submenu::Trigger>),
     Pick(super::picker::Track),
-    CloseColor,
     Bind(String, Value),
     Drag(super::components::Drag),
 }
@@ -90,9 +89,8 @@ impl Action {
             Self::Ask => "ask",
             Self::Adjust(track) => &track.field,
             Self::Mode(mode) => mode.name(),
-            Self::Color => "open color picker",
+            Self::Menu(t) => t.label(),
             Self::Pick(_) => "color",
-            Self::CloseColor => "close color picker",
             Self::Bind(id, _) => id,
             Self::Drag(drag) => &drag.binding,
         }
@@ -380,10 +378,6 @@ impl Editor {
         if let Action::Pick(track) = action {
             return self.begin_pick(h, track, x, y);
         }
-        if matches!(action, Action::CloseColor) {
-            self.workspace.palette = None;
-            return Ok(());
-        }
         if let Action::Pin(origin) = action {
             return self.pin_object(h, origin);
         }
@@ -438,11 +432,10 @@ impl Editor {
             | Action::Adjust(_)
             | Action::Bind(..)
             | Action::Drag(_)
-            | Action::Color => {
+            | Action::Menu(_) => {
                 self.inspector_action(h, action, x)?;
             }
             Action::Pick(_)
-            | Action::CloseColor
             | Action::Reposition(_)
             | Action::Pin(_)
             | Action::Unpin
@@ -465,8 +458,8 @@ impl Editor {
             self.workspace.slider = Some(track);
         } else if let Action::Mode(mode) = action {
             self.set_light_mode(h, mode);
-        } else if matches!(action, Action::Color) {
-            self.open_palette(h)?;
+        } else if let Action::Menu(trigger) = action {
+            self.open_submenu(*trigger)?;
         } else if let Action::Bind(id, value) = action {
             self.write_binding(&id, &value)?;
         } else if let Action::Drag(mut drag) = action {
@@ -498,7 +491,7 @@ impl Editor {
             return false;
         };
         let cancel = input.keys.contains(&EditorKey::Clear);
-        let [x, y] = [input.x - drag.offset[0], input.y - drag.offset[1]];
+        let [x, y] = self.submenu_origin([input.x - drag.offset[0], input.y - drag.offset[1]]);
         drag.moved |= (x - drag.start.x).abs().max((y - drag.start.y).abs()) >= 4.;
         if !drag.pinned {
             if self.single_object() != Some(drag.handle) {

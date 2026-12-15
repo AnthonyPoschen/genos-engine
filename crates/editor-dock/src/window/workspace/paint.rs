@@ -104,7 +104,7 @@ impl Editor {
             self.draw_ask(&mut ui, None);
         }
         self.draw_note(&mut ui);
-        self.draw_palette(&mut ui);
+        self.draw_submenu(&mut ui);
         ui
     }
 

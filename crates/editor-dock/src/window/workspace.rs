@@ -15,6 +15,7 @@ mod names;
 mod paint;
 pub(super) mod pins;
 mod settings;
+mod submenu;
 mod timeline;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,7 +57,7 @@ pub(super) struct Workspace {
     pin_drag: Option<pins::Drag>,
     placement: Option<pins::Placement>,
     pub(super) inline: Option<super::SceneHandle>,
-    palette: Option<palette::Palette>,
+    submenu: Option<submenu::Open>,
     recorded: Option<Subject>,
     microphone: Option<fn() -> std::process::Command>,
     requests: Vec<Request>,
@@ -161,7 +162,7 @@ impl Workspace {
         self.rename = None;
         self.pin_drag = None;
         self.placement = None;
-        self.palette = None;
+        self.submenu = None;
         self.inline = None;
         self.return_surface = None;
         self.ask_return = None;
@@ -226,7 +227,7 @@ impl Editor {
             self.workspace.ask_return = None;
             self.workspace.clear_draft();
         }
-        self.workspace.palette = None;
+        self.workspace.submenu = None;
         self.panel.home();
         self.workspace.surface = surface;
         self.workspace.notice.clear();
@@ -490,6 +491,7 @@ impl Editor {
             ("toolbar_ask", flag(self.workspace.scene_ask)),
             ("pinned_panels", self.pinned_json()),
             ("color_picker", self.palette_json()),
+            ("submenu", self.submenu_json()),
             ("light_mode", self.light_mode_json(self.selection)),
             ("renaming", flag(self.workspace.rename.is_some())),
             ("agents", self.agents_json()),

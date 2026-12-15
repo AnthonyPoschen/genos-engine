@@ -9,16 +9,14 @@ use super::super::{
 };
 use super::controls::Act;
 use super::draw::{rect, Frame, BG, HOT, MINT, MUTED, SOFT, TEXT};
-use super::picker::Picker;
 use super::pins::Action;
 use super::{Editor, Rect};
 
 enum Row {
     Detail(usize, Line),
     Mode(SceneHandle, String, LightMode),
-    Color(SceneHandle, String, Picker),
     Light(SceneHandle, Slider, f64),
-    Bound(SceneHandle, Component, Binding),
+    Bound(SceneHandle, Box<Component>, Binding),
 }
 
 impl Row {
@@ -26,7 +24,7 @@ impl Row {
         match self {
             Self::Detail(..) => 32.,
             Self::Mode(..) => 50.,
-            Self::Color(..) | Self::Light(..) => 55.,
+            Self::Light(..) => 55.,
             Self::Bound(_, c, _) => c.height,
         }
     }
@@ -35,7 +33,7 @@ impl Row {
         match self {
             Self::Detail(_, line) => line.label.trim(),
             Self::Light(_, slider, _) => &slider.label,
-            Self::Mode(_, label, _) | Self::Color(_, label, _) => label,
+            Self::Mode(_, label, _) => label,
             Self::Bound(_, c, b) => c.label.as_ref().unwrap_or(&b.label),
         }
     }
@@ -44,9 +42,7 @@ impl Row {
         let point = match &self {
             Self::Detail(..) => [r.x + 12., r.y + (r.h - 1.) * 0.5],
             Self::Light(..) => [r.x + r.w * 0.5, r.y + r.h * 0.66 + 3.],
-            Self::Mode(..) | Self::Color(..) | Self::Bound(..) => {
-                [r.x + r.w * 0.5, r.y + r.h * 0.5]
-            }
+            Self::Mode(..) | Self::Bound(..) => [r.x + r.w * 0.5, r.y + r.h * 0.5],
         };
         ui.inspector_rows
             .push((pin.or(editor.selection), self.label().into(), point));
@@ -89,12 +85,6 @@ impl Row {
                     );
                 }
             }
-            Self::Color(h, label, picker) => picker.button(
-                ui,
-                Rect { h: 42., ..r },
-                &label,
-                Act::Panel(h, Action::Color),
-            ),
             Self::Bound(h, c, binding) => editor.draw_bound_control(ui, &c, r, binding, Some(h)),
         }
     }
@@ -266,14 +256,6 @@ impl Editor {
             }
             return Some(Row::Light(h, slider, range.step));
         }
-        if spec.widget == "color" {
-            let picker = self.light_picker(h)?;
-            return Some(Row::Color(
-                h,
-                spec.label.clone().unwrap_or_else(|| "Color".into()),
-                picker,
-            ));
-        }
         let binding = self.binding_for(&spec.bind, Some(h))?;
         if binding.reason.is_some() && binding.value.is_null() && spec.widget != "button" {
             return None;
@@ -281,10 +263,20 @@ impl Editor {
         let c = Component {
             id: format!("inspect:{}:{}:{index}", h.index(), h.generation()),
             bind: spec.bind.clone(),
-            label: spec.label.clone(),
+            label: spec
+                .label
+                .clone()
+                .or_else(|| (spec.widget == "color").then(|| "Color".to_owned())),
+            submenu: spec.submenu,
             widget: spec.widget.clone(),
             panel: ComponentPanel::default(),
-            height: if spec.range.is_some() { 52. } else { 38. },
+            height: if spec.widget == "color" {
+                55.
+            } else if spec.range.is_some() {
+                52.
+            } else {
+                38.
+            },
             accent: None,
             visible: true,
             settings: true,
@@ -292,6 +284,6 @@ impl Editor {
             kind: None,
             range: spec.range,
         };
-        Some(Row::Bound(h, c, binding))
+        Some(Row::Bound(h, Box::new(c), binding))
     }
 }

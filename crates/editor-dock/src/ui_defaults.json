@@ -24,7 +24,7 @@
       {"bind": "light.mode", "widget": "segmented", "label": "Mode"},
       {"bind": "light.brightness", "label": "Brightness"},
       {"bind": "light.warmth", "label": "Warmth", "when": {"mode": "white"}},
-      {"bind": "selection.color", "widget": "color", "label": "Color", "when": {"mode": "rgb"}},
+      {"bind": "selection.color", "widget": "color", "label": "Color", "when": {"mode": "rgb"}, "submenu": {"mode": "page"}},
       {"bind": "object.tuning"}
     ],
     "model": [

@@ -2,7 +2,7 @@
 //! one whole page without carrying unrelated controls from a lower layer.
 use super::{
     config::{bound_widget, fields, text, widget},
-    Editor, Range, Registry,
+    Editor, Range, Registry, Submenu,
 };
 use crate::window::tools::LightMode;
 use genos_json::{array, bool as flag, float, object, string, Value};
@@ -39,6 +39,7 @@ const SPECIAL: &[(&str, &str, Control)] = &[
 pub(in crate::window) struct InspectRow {
     pub bind: String,
     pub widget: String,
+    pub submenu: Option<Submenu>,
     pub label: Option<String>,
     pub range: Option<Range>,
     pub scene: Option<String>,
@@ -139,7 +140,9 @@ impl InspectRow {
     fn parse(v: &Value, kind: &str, registry: &Registry) -> Result<Self, String> {
         fields(
             v,
-            &["bind", "widget", "label", "min", "max", "step", "when"],
+            &[
+                "bind", "widget", "label", "min", "max", "step", "when", "submenu",
+            ],
         )?;
         let bind = text(v, "bind")?.ok_or("missing bind")?;
         if !supports(kind, &bind) {
@@ -190,6 +193,7 @@ impl InspectRow {
         };
         Ok(Self {
             bind,
+            submenu: Submenu::parse(v, &widget)?,
             widget,
             label,
             range,

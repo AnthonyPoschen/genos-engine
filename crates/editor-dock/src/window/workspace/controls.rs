@@ -55,6 +55,9 @@ pub(super) enum Act {
     Adjust(Track),
     Component(String, genos_json::Value),
     Drag(super::components::Drag),
+    Menu(Box<super::submenu::Trigger>),
+    DismissMenu,
+    MenuChoice(f64),
     ApplyAll(bool),
     Before(bool),
     Pin(bool),
@@ -182,6 +185,9 @@ impl Editor {
                 self.workspace.slider = Some(track);
             }
             Act::Component(id, value) => self.write_binding(&id, &value)?,
+            Act::Menu(trigger) => self.open_submenu(*trigger)?,
+            Act::DismissMenu => self.dismiss_submenu()?,
+            Act::MenuChoice(value) => self.choose_option(value)?,
             Act::Drag(mut drag) => {
                 drag.update(x);
                 self.workspace.component_drag = Some(drag);
@@ -355,7 +361,10 @@ impl Editor {
         input: &EditorInput,
         pressed: bool,
     ) -> Result<bool, String> {
-        if self.workspace.palette.is_some() && self.palette_input(input, pressed)? {
+        if self.workspace.pin_drag.is_some() && self.move_pinned_panel(input) {
+            return Ok(true);
+        }
+        if self.workspace.submenu.is_some() && self.submenu_input(input, pressed)? {
             return Ok(true);
         }
         let x = input.x;
@@ -363,9 +372,6 @@ impl Editor {
             return Ok(true);
         }
         if self.edit_name_input(input, pressed)? {
-            return Ok(true);
-        }
-        if self.move_pinned_panel(input) {
             return Ok(true);
         }
         if let Some(mut drag) = self.workspace.component_drag.take() {
