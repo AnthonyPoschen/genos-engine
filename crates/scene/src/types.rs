@@ -257,8 +257,8 @@ pub struct Scene {
     /// Lighting features, quality knobs, and the active preset. A scene file sets
     /// this; the renderer applies it each frame. The default is preset `high`.
     pub lighting: LightingSettings,
-    /// Where the sun stands for a latitude, a day and the time of day. Not
-    /// saved in the scene file yet. See [`crate::SunClock`].
+    /// Where the sun stands for a latitude, a day and the time of day.
+    /// The scene file can override these values. See [`crate::SunClock`].
     pub sun_clock: crate::SunClock,
     /// Debug output directory. Relative to the working directory unless the
     /// path is absolute. `--out` and `GENOS_UNFILLED_DIR` overlay it.

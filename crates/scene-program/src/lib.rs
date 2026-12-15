@@ -1517,7 +1517,7 @@ fn check_summary(passed: &[String], skipped: &[String], failed: &[String]) -> St
 }
 
 struct LoadJob {
-    rx: std::sync::mpsc::Receiver<Result<Show, String>>,
+    rx: std::sync::mpsc::Receiver<Result<Loaded, String>>,
 }
 
 struct App {
@@ -1525,6 +1525,7 @@ struct App {
     index: usize,
     checkpoint: usize,
     show: Show,
+    authored: Box<Scene>,
     root: PathBuf,
     log: std::fs::File,
     load: Option<LoadJob>,
@@ -1563,6 +1564,8 @@ struct App {
     /// Mirrors for the particle arguments this launch left empty.
     particle_env: ParticleEnv,
 }
+
+type Loaded = (Show, Box<Scene>);
 
 enum Show {
     Stress(Stage),
@@ -1694,13 +1697,14 @@ fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lam
 
 impl App {
     fn open(entries: Vec<Entry>, root: PathBuf, log: std::fs::File) -> Result<Self, String> {
-        let mut show = build_entry(&root, &entries[0])?;
+        let (mut show, authored) = build_entry(&root, &entries[0])?;
         adopt_show(&mut show, &entries[0]);
         Ok(Self {
             entries,
             index: 0,
             checkpoint: 0,
             show,
+            authored,
             root,
             log,
             load: None,
@@ -1845,8 +1849,9 @@ impl App {
         }
         let index = self.index;
         match build_entry(&self.root, &self.entries[index]) {
-            Ok(mut show) => {
+            Ok((mut show, authored)) => {
                 let from = self.scene().clone();
+                self.authored = authored;
                 adopt_show(&mut show, &self.entries[index]);
                 self.show = show;
                 self.placements.replaced = true;
@@ -2116,7 +2121,8 @@ impl App {
         Ok(LoadPace::Ready)
     }
 
-    fn install_show(&mut self, show: Show) {
+    fn install_show(&mut self, (show, authored): Loaded) {
+        self.authored = authored;
         let menu = self.scene().menu.clone();
         let fps = self.scene().fps_counter;
         let debug = self.scene().debug.clone();
@@ -2659,7 +2665,8 @@ impl Host for App {
             .iter()
             .position(|e| e.name == name)
             .ok_or_else(|| format!("unknown scene {name}"))?;
-        let show = build_entry(&self.root, &self.entries[index])?;
+        let (show, authored) = build_entry(&self.root, &self.entries[index])?;
+        self.authored = authored;
         self.index = index;
         self.checkpoint = 0;
         self.load = None;
@@ -2815,7 +2822,19 @@ fn cooked_dir() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("GENOS_COOKED").map(PathBuf::from))
 }
 
-fn build_entry(root: &Path, entry: &Entry) -> Result<Show, String> {
+fn build_entry(root: &Path, entry: &Entry) -> Result<Loaded, String> {
+    let mut show = build_defaults(root, entry)?;
+    let scene = match &mut show {
+        Show::Stress(stage) => &mut stage.world.scene,
+        Show::Still(world) => &mut world.scene,
+    };
+    let authored = Box::new(scene.clone());
+    entry.overrides.apply(scene).map_err(|err| format!("scene {}: {err}", entry.name))?;
+    scene.sync_floor();
+    Ok((show, authored))
+}
+
+fn build_defaults(root: &Path, entry: &Entry) -> Result<Show, String> {
     genos_mcp::inspect::clear_pending_mesh();
     match &entry.kind {
         Kind::Stress(spec) => {

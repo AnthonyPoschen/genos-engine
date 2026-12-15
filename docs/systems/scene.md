@@ -32,6 +32,21 @@ The floor, each wall, and each square solid are boxes. The circle solid is a cyl
 
 The scene crate does not call Vulkan. It keeps the lights and the objects. The renderer lighting engine decides which light reaches which surface. See [Lighting](lighting/README.md).
 
+### Editor overrides
+
+The catalogue builds a scene from its source and then applies `override KIND ORDINAL FIELD VALUE...` rows from its `.scene` file. Each row replaces one property. For example, the following lines tune the first lamp's color and the second solid's local X position.
+
+```text
+override light 0 color 1.5 1.2 0.9
+override solid 1 x 3.25
+```
+
+Ordinals start at zero within the wall, solid or light list. Suns share the light list and use the kind `sun`. The floor is `floor 0`. A reused slot adds `:GENERATION` to the ordinal. The loader skips missing or mismatched targets. If a source script reorders objects of the same kind, review its overrides because a given ordinal can now refer to a different object.
+
+The [editor](editor/README.md#what-the-editor-saves) matches live handles to the original list before saving. It rereads the file, merges the edited properties, validates the result and replaces the file in one rename. The Rhai script stays unchanged. To return to the source for a property across boots, remove its override line with the document closed.
+
+`cargo test -p genos-scene --test overrides` checks inheritance, pose and light values, target identity after a deletion and invalid inputs. These are local authoring values. A running simulation can still move a dynamic object after loading it.
+
 ## Code
 
 The crate is `crates/scene`, package `genos-scene`.

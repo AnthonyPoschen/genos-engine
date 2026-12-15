@@ -15,8 +15,12 @@
 //!
 //! A `material` line belongs to the `model` above it, and a `slot` line to
 //! the `material` above it.
+//! [`Overrides`] stores the editor's changes to the objects the scene builds.
 
 use crate::types::Scene;
+
+mod overrides;
+pub use overrides::Overrides;
 
 /// The keys of the saved-object lines.
 pub const KEYS: [&str; 4] = ["model", "material", "slot", "solid"];
