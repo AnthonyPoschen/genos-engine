@@ -10,6 +10,7 @@ use genos_json::Value;
 #[derive(Debug)]
 pub(super) struct Drag {
     id: String,
+    inspector: bool,
     pub binding: String,
     pub value: f64,
     range: Range,
@@ -32,12 +33,27 @@ impl Drag {
             && self.selection == editor.selection
             && editor.workspace.surface == self.surface
             && !editor.tools.active()
-            && editor
-                .custom
-                .layout
-                .components
-                .iter()
-                .any(|c| c.id == self.id && c.bind == self.binding && editor.component_visible(c))
+            && if self.inspector {
+                editor
+                    .kind_of(self.selection)
+                    .and_then(|kind| editor.custom.layout.inspectors.get(kind))
+                    .is_some_and(|rows| {
+                        rows.iter()
+                            .any(|row| row.bind == self.binding && row.widget == "slider")
+                    })
+            } else {
+                editor.custom.layout.components.iter().any(|c| {
+                    c.id == self.id && c.bind == self.binding && editor.component_visible(c)
+                })
+            }
+    }
+}
+
+fn change_action(target: Option<SceneHandle>, bind: &str, value: Value) -> Act {
+    if let Some(h) = target {
+        Act::Panel(h, super::pins::Action::Bind(bind.to_owned(), value))
+    } else {
+        Act::Component(bind.to_owned(), value)
     }
 }
 
@@ -112,13 +128,19 @@ impl Editor {
         }
     }
 
-    pub(super) fn draw_control(
+    pub(super) fn draw_control(&self, ui: &mut Frame, c: &Component, r: Rect, binding: Binding) {
+        self.draw_bound_control(ui, c, r, binding, None);
+    }
+
+    pub(super) fn draw_bound_control(
         &self,
         ui: &mut Frame,
         c: &Component,
         r: Rect,
         mut binding: Binding,
+        target: Option<SceneHandle>,
     ) {
+        let change = |value| change_action(target, &c.bind, value);
         let Rect { x, y, w: width, .. } = r;
         let accent = c.accent.map_or(MINT, Color::Rgb);
         let label = c.label.as_ref().unwrap_or(&binding.label);
@@ -134,15 +156,14 @@ impl Editor {
         if c.widget == "button" {
             ui.round(rect(x + 11., y + 11., 3., r.h - 22.), 1., accent);
             ui.centered(rect(x + 18., y, width - 28., r.h), label, TEXT, bg);
-            ui.hits
-                .push((r, Act::Component(c.bind.clone(), Value::Null)));
+            ui.hits.push((r, change(Value::Null)));
             return;
         }
         if let Some(drag) = self
             .workspace
             .component_drag
             .as_ref()
-            .filter(|d| d.id == c.id)
+            .filter(|d| d.id == c.id && (!d.inspector || target == d.selection))
         {
             binding.value = genos_json::float(drag.value);
         }
@@ -162,19 +183,25 @@ impl Editor {
                 6.,
                 accent,
             );
+            let drag = Drag {
+                inspector: target.is_some(),
+                id: c.id.clone(),
+                binding: c.bind.clone(),
+                value,
+                range,
+                left,
+                width: track,
+                selection: target.or(self.selection),
+                scene: self.scene_name().into(),
+                surface: self.workspace.surface,
+            };
             ui.hits.push((
                 r,
-                Act::Drag(Drag {
-                    id: c.id.clone(),
-                    binding: c.bind.clone(),
-                    value,
-                    range,
-                    left,
-                    width: track,
-                    selection: self.selection,
-                    scene: self.scene_name().into(),
-                    surface: self.workspace.surface,
-                }),
+                if let Some(h) = target {
+                    Act::Panel(h, super::pins::Action::Drag(drag))
+                } else {
+                    Act::Drag(drag)
+                },
             ));
             if c.settings {
                 r.h - 14.
@@ -196,7 +223,7 @@ impl Editor {
             let Some(value) = next_value(&binding.kind, &binding.value) else {
                 return;
             };
-            ui.hits.push((r, Act::Component(c.bind.clone(), value)));
+            ui.hits.push((r, change(value)));
             value_bg = if ui.hot(r) { HOT } else { SOFT };
             ui.round(
                 rect(value_area.x, y + (top - 28.) / 2., right, 28.),

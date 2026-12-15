@@ -1,4 +1,4 @@
-use super::{rect, Act, Action, Editor, Frame, Page, Panel, Surface, BG, MINT, MUTED};
+use super::{rect, Editor, Frame, Page, Surface, BG, MINT, MUTED};
 
 impl Editor {
     // Draw under the panels. A moving camera changes the endpoint, never the panel origin.
@@ -49,29 +49,7 @@ impl Editor {
             match panel.page {
                 Page::Selection => self.draw_selection(ui, None, Some(panel)),
                 Page::Inspect => self.draw_inspect(ui, None, Some(panel)),
-                Page::Light { .. } => self.draw_pinned_light(ui, panel),
             }
         }
-    }
-
-    fn draw_pinned_light(&self, ui: &mut Frame, panel: &Panel) {
-        let h = panel.handle;
-        let r = self.pin_rect(panel);
-        self.panel_header(ui, r, Some(h));
-        ui.back(r, Act::Panel(h, Action::Back));
-        self.card_buttons(ui, r, Some(h), true);
-        let current = if self.workspace.inline == Some(h) {
-            self.tool_preview()
-        } else {
-            self.cached_light(panel)
-        };
-        let preview = current.unwrap_or_else(|| self.light_controls(h));
-        self.preview_title(ui, r, &preview, Some(h));
-        Self::draw_sliders(
-            ui,
-            &preview,
-            rect(r.x + 13., r.y + 67., r.w - 26., self.light_row_height()),
-            Some(h),
-        );
     }
 }

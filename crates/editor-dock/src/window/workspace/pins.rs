@@ -1,7 +1,5 @@
 //! Each scene owns its pinned panels. Only a slider gesture takes the edit lock.
-use super::super::{
-    field_value, tools::Preview, tuning::RowAct, EditorInput, EditorKey, FieldValue, SceneHandle,
-};
+use super::super::{tools::LightMode, EditorInput, EditorKey, SceneHandle};
 use super::controls::{Act, Track};
 use super::draw::{rect, Frame, BG, HOT, MINT, MUTED};
 use super::paint::{GAP, TOP};
@@ -17,7 +15,6 @@ mod tests;
 enum Page {
     Selection,
     Inspect,
-    Light { from_inspect: bool },
 }
 
 pub(in crate::window) struct Panel {
@@ -25,7 +22,6 @@ pub(in crate::window) struct Panel {
     origin: [f32; 2],
     page: Page,
     pub(super) scroll: usize,
-    light: Option<(FieldValue, Preview)>,
 }
 
 pub(super) struct Drag {
@@ -70,6 +66,12 @@ pub(super) enum Action {
     Move,
     Ask,
     Adjust(Track),
+    Mode(LightMode),
+    Color,
+    Pick(super::picker::Track),
+    CloseColor,
+    Bind(String, Value),
+    Drag(super::components::Drag),
 }
 
 impl Action {
@@ -87,6 +89,12 @@ impl Action {
             Self::Move => "move",
             Self::Ask => "ask",
             Self::Adjust(track) => &track.field,
+            Self::Mode(mode) => mode.name(),
+            Self::Color => "open color picker",
+            Self::Pick(_) => "color",
+            Self::CloseColor => "close color picker",
+            Self::Bind(id, _) => id,
+            Self::Drag(drag) => &drag.binding,
         }
     }
 }
@@ -160,9 +168,12 @@ impl Editor {
         let h = Some(panel.handle);
         let (name, height) = match panel.page {
             Page::Selection => ("selection", self.selection_height(self.tools_for(h).len())),
-            Page::Inspect => ("inspect", self.inspect_height(self.bill_for(h, 1).len())),
-            Page::Light { .. } => ("preview", 79. + 2. * self.light_row_height()),
+            Page::Inspect => ("inspect", self.inspector(h).height),
         };
+        self.pin_area(panel, name, height)
+    }
+
+    pub(super) fn pin_area(&self, panel: &Panel, name: &str, height: f32) -> Rect {
         self.bound_card(rect(
             panel.origin[0],
             panel.origin[1],
@@ -283,11 +294,7 @@ impl Editor {
         let h = Some(panel.handle);
         let limit = match panel.page {
             Page::Selection => self.tools_for(h).len().saturating_sub(self.tool_capacity()),
-            Page::Inspect => self
-                .bill_for(h, 1)
-                .len()
-                .saturating_sub(self.bill_capacity_visible()),
-            Page::Light { .. } => return true,
+            Page::Inspect => self.inspector(h).limit,
         };
         let at = &mut self.tools.panels[i].scroll;
         *at = if up {
@@ -298,48 +305,18 @@ impl Editor {
         true
     }
 
-    fn cached_light(&self, panel: &Panel) -> Option<Preview> {
-        let (previous, controls) = panel.light.as_ref()?;
-        (field_value(&self.scene, panel.handle, "color") == Ok(*previous)).then(|| controls.clone())
-    }
-
-    pub(super) fn finish_pinned_light(&mut self, handle: SceneHandle) -> Result<(), String> {
-        let controls = match self.keep_light() {
-            Ok(controls) => controls,
-            Err(error) => {
-                self.finish_tool(false)?;
-                return Err(error);
-            }
-        };
-        if let Some(panel) = self.tools.panels.iter_mut().find(|p| p.handle == handle) {
-            panel.light = field_value(&self.scene, handle, "color")
-                .ok()
-                .map(|v| (v, controls));
-        }
-        Ok(())
-    }
-
     fn pin_object(&mut self, h: SceneHandle, origin: [f32; 2]) -> Result<(), String> {
         if Some(h) != self.single_object() || self.selection_pinned() {
             return Err("Select one unpinned object".into());
         }
-        let light = if self.tools.active() {
+        let preview = self.tools.active();
+        if preview {
             if !self.tool_preview().is_some_and(|p| p.choice.built_in()) {
                 return Err("Finish the current preview first".into());
             }
-            let controls = self.keep_light()?;
-            field_value(&self.scene, h, "color")
-                .ok()
-                .map(|v| (v, controls))
-        } else {
-            None
-        };
-        let inspect = self.workspace.surface == Surface::Inspect;
-        let page = if light.is_some() {
-            Page::Light {
-                from_inspect: inspect,
-            }
-        } else if inspect {
+            self.finish_inspector_light(h)?;
+        }
+        let page = if preview || self.workspace.surface == Surface::Inspect {
             Page::Inspect
         } else {
             Page::Selection
@@ -350,7 +327,6 @@ impl Editor {
             scroll: self.workspace.scroll,
             handle: h,
             origin,
-            light,
         });
         self.show_surface("viewport")
     }
@@ -363,16 +339,6 @@ impl Editor {
             match page {
                 Page::Selection => (),
                 Page::Inspect => self.show_surface("inspect")?,
-                Page::Light { from_inspect } => {
-                    self.resume_light(self.cached_light(panel))?;
-                    let parent = if from_inspect {
-                        Surface::Inspect
-                    } else {
-                        Surface::Scene
-                    };
-                    self.workspace.return_surface = Some((parent, scroll));
-                    self.workspace.surface = Surface::Scene;
-                }
             }
             self.workspace.scroll = scroll;
             self.remember_card(Some(area));
@@ -391,13 +357,7 @@ impl Editor {
     fn focus_pin(&mut self, handle: SceneHandle, action: &Action) -> Result<(), String> {
         // Browsing a pin must not steal an in-progress preview or change a draft's target.
         if self.tools.active() || self.workspace.drafting() {
-            if matches!(
-                action,
-                Action::Header
-                    | Action::Inspect
-                    | Action::Back
-                    | Action::Start(ToolChoice::LightSettings)
-            ) {
+            if matches!(action, Action::Header | Action::Inspect | Action::Back) {
                 return Ok(());
             }
             return Err("Finish the current request or preview first".into());
@@ -417,12 +377,25 @@ impl Editor {
         action: Action,
         [x, y]: [f32; 2],
     ) -> Result<(), String> {
+        if let Action::Pick(track) = action {
+            return self.begin_pick(h, track, x, y);
+        }
+        if matches!(action, Action::CloseColor) {
+            self.workspace.palette = None;
+            return Ok(());
+        }
         if let Action::Pin(origin) = action {
             return self.pin_object(h, origin);
         }
         if let Action::Reposition(area) = action {
             self.start_panel_drag(h, area, [x, y], false);
             return Ok(());
+        }
+        if self.selection == Some(h)
+            && self.workspace.surface == Surface::Inspect
+            && !self.selection_pinned()
+        {
+            return self.inspector_action(h, action, x);
         }
         let i = self
             .tools
@@ -432,17 +405,6 @@ impl Editor {
             .ok_or("Panel is no longer available")?;
         if matches!(action, Action::Unpin | Action::Close) {
             return self.release_panel(i, matches!(action, Action::Close));
-        }
-        let mut action = action;
-        if let Action::Bill(index) = action {
-            if matches!(
-                self.bill_for(Some(h), 1)
-                    .get(index)
-                    .and_then(|line| line.act.as_ref()),
-                Some(RowAct::LightSettings)
-            ) {
-                action = Action::Start(ToolChoice::LightSettings);
-            }
         }
         self.focus_pin(h, &action)?;
         // Raise only the panel being used. Resolve its rows against its own object.
@@ -458,21 +420,7 @@ impl Editor {
                 panel.page = Page::Inspect;
                 panel.scroll = 0;
             }
-            Action::Back => {
-                panel.page = match panel.page {
-                    Page::Light { from_inspect: true } => Page::Inspect,
-                    Page::Inspect
-                    | Page::Selection
-                    | Page::Light {
-                        from_inspect: false,
-                    } => Page::Selection,
-                };
-            }
-            Action::Start(ToolChoice::LightSettings) => {
-                panel.page = Page::Light {
-                    from_inspect: panel.page == Page::Inspect,
-                };
-            }
+            Action::Back => panel.page = Page::Selection,
             Action::Start(choice) => {
                 self.remember_card(Some(area));
                 self.begin_preview(&choice)?;
@@ -486,16 +434,44 @@ impl Editor {
                 self.remember_card(Some(area));
                 self.show_surface("ask")?;
             }
-            Action::Adjust(track) => {
-                self.resume_light(self.cached_light(&self.tools.panels[top]))?;
-                if let Err(error) = self.set_tool(&track.field, track.at(x)) {
-                    self.finish_tool(false)?;
-                    return Err(error);
-                }
-                self.workspace.inline = Some(h);
-                self.workspace.slider = Some(track);
+            Action::Mode(_)
+            | Action::Adjust(_)
+            | Action::Bind(..)
+            | Action::Drag(_)
+            | Action::Color => {
+                self.inspector_action(h, action, x)?;
             }
-            Action::Reposition(_) | Action::Pin(_) | Action::Unpin | Action::Close => (),
+            Action::Pick(_)
+            | Action::CloseColor
+            | Action::Reposition(_)
+            | Action::Pin(_)
+            | Action::Unpin
+            | Action::Close => (),
+        }
+        Ok(())
+    }
+
+    fn inspector_action(&mut self, h: SceneHandle, action: Action, x: f32) -> Result<(), String> {
+        if let Action::Adjust(track) = action {
+            let mut controls = self.inspector_light(h);
+            if track.field == "warmth" && self.light_mode(h) == LightMode::White {
+                controls.prepare_white(self.light_rgb(h)?);
+            }
+            self.begin_light_gesture(h, controls)?;
+            if let Err(error) = self.set_tool(&track.field, track.at(x)) {
+                self.finish_tool(false)?;
+                return Err(error);
+            }
+            self.workspace.slider = Some(track);
+        } else if let Action::Mode(mode) = action {
+            self.set_light_mode(h, mode);
+        } else if matches!(action, Action::Color) {
+            self.open_palette(h)?;
+        } else if let Action::Bind(id, value) = action {
+            self.write_binding(&id, &value)?;
+        } else if let Action::Drag(mut drag) = action {
+            drag.update(x);
+            self.workspace.component_drag = Some(drag);
         }
         Ok(())
     }
@@ -568,7 +544,6 @@ impl Editor {
                     let page = match p.page {
                         Page::Selection => "selection",
                         Page::Inspect => "inspect",
-                        Page::Light { .. } => "light_settings",
                     };
                     let anchor = self.anchor(p.handle);
                     object([
@@ -583,6 +558,7 @@ impl Editor {
                         ),
                         ("active", flag(self.selection == Some(p.handle))),
                         ("page", string(page)),
+                        ("light_mode", self.light_mode_json(Some(p.handle))),
                         (
                             "bounds",
                             array([r.x, r.y, r.w, r.h].map(|n| float(f64::from(n))).to_vec()),

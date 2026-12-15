@@ -1,5 +1,6 @@
 //! Declarative workspace extensions. Files describe views, never executable commands.
 mod config;
+mod inspect;
 mod registry;
 
 use super::Editor;
@@ -9,7 +10,8 @@ use genos_json::{array, bool as flag, object, string, Value};
 use genos_ui::{Action, PanelRow};
 use std::{collections::BTreeMap, path::PathBuf};
 
-pub(super) use config::{Component, Theme};
+pub(super) use config::{Component, Panel as ComponentPanel, Theme};
+pub(super) use inspect::InspectRow;
 pub(super) use registry::{Binding, Kind, Range};
 type Registry = BTreeMap<String, Binding>;
 
@@ -40,6 +42,11 @@ impl Default for Custom {
 
 impl Custom {
     fn unbound(&self, id: &str) -> String {
+        if inspect::ids().any(|name| name == id) {
+            return format!(
+                "{id} only applies to Inspect rows. Query editor.ui describe for an example"
+            );
+        }
         self.unavailable
             .get(id)
             .cloned()
@@ -104,6 +111,25 @@ impl Custom {
                 "surface (viewport by default, settings for a row that follows the menu layout), ",
                 "accent #RRGGBB, x, y, width, height in px, when {scene,kind}, min/max/step for sliders"
             ))),
+            ("inspector_fields", string(concat!(
+                "inspectors maps light, solid, wall, floor and model to ordered arrays. ",
+                "Each array replaces that kind's page. Use [] to clear it or null to inherit. ",
+                "Rows accept bind, label, widget, when {scene} and slider min/max/step. ",
+                "For lights use light.mode for the White and RGB buttons. Filter any light row ",
+                "with when.mode set to white or rgb. Use selection.color for the picker. ",
+                "Query bindings for inspector-only rows. ",
+                "The readable and writable flags cover direct editor.ui calls."
+            ))),
+            ("inspector_example", object([
+                ("action", string("validate")),
+                ("patch", object([("inspectors", object([("light", array(vec![
+                    object([("bind", string("light.mode"))]),
+                    object([("bind", string("light.brightness")), ("label", string("Power"))]),
+                    object([("bind", string("light.warmth")), ("when", object([("mode", string("white"))]))]),
+                    object([("bind", string("selection.color")), ("when", object([("mode", string("rgb"))]))]),
+                    object([("bind", string("object.tuning"))]),
+                ]))]))])),
+            ])),
             ("example", example),
             ("workflow", string(concat!(
                 "Query bindings or probe with binding. validate and apply take a patch and default to session. ",
@@ -155,7 +181,7 @@ impl Editor {
         }
     }
 
-    /// Stable menu keys referenced by visible components.
+    /// Stable menu keys referenced by components and inspector rows.
     #[must_use]
     pub fn ui_keys(&self) -> &[String] {
         &self.custom.layout.keys
@@ -205,8 +231,22 @@ impl Editor {
     }
 
     fn describe_binding(&self, id: &str) -> Value {
-        self.binding(id)
-            .map_or_else(|| blocked(id, &self.custom.unbound(id)), |b| b.describe(id))
+        if let Some(row) = self.inspect_binding(id) {
+            return row;
+        }
+        let Some(binding) = self.binding(id) else {
+            return blocked(id, &self.custom.unbound(id));
+        };
+        let mut result = binding.describe(id);
+        if let Value::Object(fields) = &mut result {
+            if id == "selection.color" {
+                fields.push((
+                    "inspector_widgets".into(),
+                    object([("light", array(vec![string("color"), string("readout")]))]),
+                ));
+            }
+        }
+        result
     }
 
     /// Inspect the live binding catalog, read/write a target, or edit a UI layer.
@@ -245,15 +285,14 @@ impl Editor {
                 if let Some(id) = id {
                     return Ok(self.describe_binding(id));
                 }
-                let names = self
+                let bindings = self
                     .custom
                     .registry
                     .keys()
-                    .chain(self.custom.unavailable.keys());
-                Ok(object([(
-                    "bindings",
-                    array(names.map(|id| self.describe_binding(id)).collect()),
-                )]))
+                    .chain(self.custom.unavailable.keys())
+                    .map(|id| self.describe_binding(id))
+                    .chain(inspect::ids().map(|id| self.describe_binding(id)));
+                Ok(object([("bindings", array(bindings.collect()))]))
             }
             "read" => {
                 let id = id.ok_or("provide a binding")?;
@@ -271,7 +310,13 @@ impl Editor {
                 self.agent_write(id, args.get("value").unwrap_or(&Value::Null))?;
                 Ok(object([("accepted", flag(true)), ("binding", string(id))]))
             }
-            _ => self.custom.edit(action, args),
+            _ => {
+                let result = self.custom.edit(action, args)?;
+                if action != "validate" {
+                    self.sync_palette()?;
+                }
+                Ok(result)
+            }
         }
     }
 }

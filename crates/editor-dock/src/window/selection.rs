@@ -1,9 +1,8 @@
-//! The selection panel: a bill of materials for the selected object.
+//! The agent's bill of materials for the selected object.
 //!
-//! One description serves the painted panel and the agent. [`Editor::bill`]
-//! builds it and [`Editor::inspect`] writes the same rows. A row is a label
-//! and a value. A row that names another thing, the mesh, can be opened with
-//! a click or with the `open` drive. No row is a number field.
+//! [`Editor::bill`] supplies [`Editor::inspect`], asset navigation and the
+//! details, links and tuning rows that a scene inspector can request.
+//! The `open` drive also follows links hidden by a custom layout.
 
 use genos_ecs::SceneHandle;
 use genos_json::Value;
@@ -112,7 +111,7 @@ impl Editor {
     }
 
     pub(super) fn bill_for(&self, handle: Option<SceneHandle>, selected: usize) -> Vec<Line> {
-        let mut lines = self.tuning_lines();
+        let mut lines: Vec<_> = self.tuning_lines().map(|(_, line)| line).collect();
         if self.kind_of(handle) == Some("light") {
             let mut settings = Line::new(LIGHT_SETTINGS, "Brightness, warmth");
             settings.button = true;

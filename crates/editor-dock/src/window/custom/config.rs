@@ -1,6 +1,7 @@
 use super::{
+    inspect,
     registry::{Kind, Range},
-    Registry,
+    InspectRow, Registry,
 };
 use crate::window::px;
 use genos_json::Value;
@@ -34,6 +35,7 @@ pub(in crate::window) struct Layout {
     pub theme: Theme,
     pub panels: BTreeMap<String, Panel>,
     pub components: Vec<Component>,
+    pub inspectors: BTreeMap<String, Vec<InspectRow>>,
     pub keys: Vec<String>,
 }
 
@@ -59,7 +61,7 @@ pub(in crate::window) struct Component {
     pub range: Option<Range>,
 }
 
-fn fields<'a>(v: &'a Value, allowed: &[&str]) -> Result<&'a [(String, Value)], String> {
+pub(super) fn fields<'a>(v: &'a Value, allowed: &[&str]) -> Result<&'a [(String, Value)], String> {
     let Value::Object(list) = v else {
         return Err("expected an object".into());
     };
@@ -90,7 +92,7 @@ fn rgb(v: &Value) -> Result<Rgb, String> {
     Ok(color)
 }
 
-fn text(v: &Value, k: &str) -> Result<Option<String>, String> {
+pub(super) fn text(v: &Value, k: &str) -> Result<Option<String>, String> {
     v.get(k)
         .map(|item| {
             item.as_str()
@@ -156,6 +158,45 @@ fn parse_range(v: &Value, bounds: Range) -> Result<Range, String> {
     Ok(Range { min, max, step })
 }
 
+pub(super) fn widget(
+    v: &Value,
+    bind: &str,
+    default: &str,
+    bounds: Option<Range>,
+) -> Result<(String, Option<Range>), String> {
+    let widget = text(v, "widget")?.unwrap_or_else(|| default.into());
+    if widget != default && (widget != "readout" || matches!(default, "button" | "rows")) {
+        return Err(format!("{bind} does not support {widget}. Try {default}"));
+    }
+    let range = match (bounds, widget.as_str()) {
+        (Some(r), "slider") => Some(parse_range(v, r)?),
+        _ if ["min", "max", "step"]
+            .iter()
+            .any(|key| v.get(key).is_some()) =>
+        {
+            return Err("only sliders have a range".into());
+        }
+        _ => None,
+    };
+    Ok((widget, range))
+}
+
+pub(super) fn bound_widget(
+    v: &Value,
+    bind: &str,
+    registry: &Registry,
+) -> Result<(String, Option<Range>), String> {
+    let binding = registry
+        .get(bind)
+        .ok_or_else(|| format!("unknown UI binding {bind}. Query editor.ui bindings"))?;
+    let bounds = if let Kind::Slider(r) = binding.kind {
+        Some(r)
+    } else {
+        None
+    };
+    widget(v, bind, binding.kind.widget(), bounds)
+}
+
 impl Component {
     fn parse(id: &str, v: &Value, registry: &Registry) -> Result<Self, String> {
         if id.is_empty()
@@ -176,24 +217,7 @@ impl Component {
             ],
         )?;
         let bind = text(v, "bind")?.ok_or("missing bind")?;
-        let binding = registry
-            .get(&bind)
-            .ok_or_else(|| format!("unknown UI binding {bind}. Query editor.ui bindings"))?;
-        let default = binding.kind.widget();
-        let widget = text(v, "widget")?.unwrap_or_else(|| default.into());
-        if widget != default && !(widget == "readout" && default != "button") {
-            return Err(format!("{bind} does not support {widget}. Try {default}"));
-        }
-        let range = match (&binding.kind, widget.as_str()) {
-            (Kind::Slider(r), "slider") => Some(parse_range(v, *r)?),
-            _ if ["min", "max", "step"]
-                .iter()
-                .any(|key| v.get(key).is_some()) =>
-            {
-                return Err("only sliders have a range".into())
-            }
-            _ => None,
-        };
+        let (widget, range) = bound_widget(v, &bind, registry)?;
         let (scene, kind) = if let Some(when) = v.get("when") {
             fields(when, &["scene", "kind"])?;
             (text(when, "scene")?, text(when, "kind")?)
@@ -228,7 +252,7 @@ impl Component {
 
 impl Layout {
     pub(super) fn parse(v: &Value, registry: &Registry) -> Result<Self, String> {
-        fields(v, &["theme", "panels", "components"])?;
+        fields(v, &["theme", "panels", "components", "inspectors"])?;
         let mut result = Self::default();
         let colors = required(v, "theme")?;
         fields(colors, &COLORS)?;
@@ -258,6 +282,12 @@ impl Layout {
                 result.keys.push(key.to_owned());
             }
             result.components.push(c);
+        }
+        result.inspectors = inspect::parse(required(v, "inspectors")?, registry)?;
+        for row in result.inspectors.values().flatten() {
+            if let Some(key) = row.bind.strip_prefix("setting.") {
+                result.keys.push(key.to_owned());
+            }
         }
         result.keys.sort();
         result.keys.dedup();

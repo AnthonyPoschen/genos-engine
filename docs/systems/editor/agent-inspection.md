@@ -18,9 +18,9 @@ Use [`editor.ui`](workspace-ui.md) to discover available bindings, create contro
 
 ## Contextual tools
 
-Every lamp and sun has **Light settings** in Inspect and a shortcut on its selection card. The built-in controls adjust the primary light's [Brightness and Warmth](../../lighting/GLOSSARY.md#glossary). They remain available after closing the tool or restarting the editor. A light saved at zero starts at zero and brightens from neutral white.
+The default [light inspector](workspace-ui.md#customize-inspect-by-object-kind) offers Brightness in both modes, Warmth in White and a Color picker in RGB. Query `editor.ui` for the effective rows before adding controls. In `editor.context`, `light_mode` reports the primary light’s mode. Each light in `pinned_panels` has its own `light_mode`. An open `color_picker` reports the object `id`, display `hex` and `dragging` flag. The scene stores linear RGB.
 
-`editor.context` lists these actions in `tools.built_in` and identifies an open built-in panel with `tools.preview.built_in`. Agent tools still appear separately in `registered` and `matching`. If an agent uses the same name, its shortcut opens the agent tool and the inspector row always opens the built-in controls.
+The `Light settings` drive and `editor.light_settings` binding still open the standalone [Brightness and Warmth](../../lighting/GLOSSARY.md#glossary) preview. `editor.context` exposes it in `tools.built_in` and marks an active built-in preview in `tools.preview.built_in`. Only matching agent tools get shortcuts on the selection card.
 
 Call `editor.tool` to offer controls on one or more scene objects. For example, this request gives the author two controls on three lamps in `lighting-stress`.
 

@@ -104,6 +104,7 @@ impl Editor {
             self.draw_ask(&mut ui, None);
         }
         self.draw_note(&mut ui);
+        self.draw_palette(&mut ui);
         ui
     }
 
@@ -449,9 +450,6 @@ impl Editor {
     pub(super) fn tool_capacity(&self) -> usize {
         capacity(self.viewport[1] - TOP - 120.0, 37.0, 8)
     }
-    pub(super) fn bill_capacity_visible(&self) -> usize {
-        capacity(self.space_below_ask("inspect") - 122.0, 32.0, 12)
-    }
     pub(super) fn request_capacity(&self) -> usize {
         capacity(self.viewport[1] - TOP - 215.0, 35.0, 4)
     }
@@ -459,7 +457,7 @@ impl Editor {
     pub(super) fn scroll_limit(&self) -> usize {
         match self.workspace.surface {
             Surface::Scene => self.selection_tools().len().saturating_sub(self.tool_capacity()),
-            Surface::Inspect => self.bill().len().saturating_sub(self.bill_capacity_visible()),
+            Surface::Inspect => self.inspector(None).limit,
             Surface::Ask => self
                 .workspace
                 .requests
@@ -590,7 +588,7 @@ impl Editor {
         } else if !built_in {
             ui.text(rect(x, card.y + 55.0, width, 32.0), &preview.object, MUTED, BG);
         }
-        Self::draw_sliders(ui, preview, rect(x, card.y + header, width, dy), None);
+        Self::draw_sliders(ui, preview, rect(x, card.y + header, width, dy));
         let y = card.y + header + 2.0 + count * dy;
         ui.button(
             rect(x, y, half, 31.0),
@@ -625,10 +623,14 @@ impl Editor {
         );
     }
 
-    pub(super) fn draw_sliders(ui: &mut Frame, preview: &Preview, row: Rect, pinned: Option<SceneHandle>) {
-        let (x, width, dy) = (row.x, row.w, row.h);
+    fn draw_sliders(ui: &mut Frame, preview: &Preview, row: Rect) {
         for (i, slider) in preview.sliders.iter().enumerate() {
-            let y = row.y + px(i) * dy;
+            Self::draw_slider(ui, slider, Rect { y: row.y + px(i) * row.h, ..row }, None, 0.);
+        }
+    }
+
+    pub(super) fn draw_slider(ui: &mut Frame, slider: &super::super::tools::Slider, row: Rect, pinned: Option<SceneHandle>, step: f64) {
+            let (x,y,width,dy) = (row.x,row.y,row.w,row.h);
             ui.text(rect(x, y, width - 82.0, 20.0), &slider.label, TEXT, BG);
             ui.centered(
                 rect(x + width - 80.0, y, 80.0, 20.0),
@@ -649,6 +651,7 @@ impl Editor {
             );
             let track = Track {
                     field: slider.field.clone(),
+                    step,
                     left: rail.x,
                     width: rail.w,
                     min: slider.min,
@@ -659,7 +662,6 @@ impl Editor {
                 None => Act::Adjust(track),
             };
             ui.hits.push((rect(x, y + 16.0, width, dy - 16.0), action));
-        }
     }
 
     fn draw_note(&self, ui: &mut Frame) {

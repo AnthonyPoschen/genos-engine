@@ -19,5 +19,34 @@
     "move": {"width": 458},
     "settings": {"width": 340}
   },
+  "inspectors": {
+    "light": [
+      {"bind": "light.mode", "widget": "segmented", "label": "Mode"},
+      {"bind": "light.brightness", "label": "Brightness"},
+      {"bind": "light.warmth", "label": "Warmth", "when": {"mode": "white"}},
+      {"bind": "selection.color", "widget": "color", "label": "Color", "when": {"mode": "rgb"}},
+      {"bind": "object.tuning"}
+    ],
+    "model": [
+      {"bind": "object.links"},
+      {"bind": "object.tuning"}
+    ],
+    "solid": [
+      {"bind": "selection.shape", "label": "Shape"},
+      {"bind": "selection.size", "label": "Size", "min": 0.01, "max": 10},
+      {"bind": "selection.height", "label": "Height", "min": 0.01, "max": 10},
+      {"bind": "object.tuning"}
+    ],
+    "wall": [
+      {"bind": "selection.height", "label": "Height", "min": 0.01, "max": 10},
+      {"bind": "selection.base", "label": "Base", "min": -5, "max": 5},
+      {"bind": "object.tuning"}
+    ],
+    "floor": [
+      {"bind": "selection.half_x", "label": "Half width", "min": 0.01, "max": 100},
+      {"bind": "selection.half_z", "label": "Half depth", "min": 0.01, "max": 100},
+      {"bind": "object.tuning"}
+    ]
+  },
   "components": {}
 }

@@ -59,6 +59,55 @@ component can be hidden with `"visible":false`. Use `{"action":"reload"}`
 after a manual file edit. Session changes stay active. `--drive` accepts
 the same operations with `"do":"ui"` added to the request.
 
+## Customize Inspect by object kind
+
+Use `editor.ui` with `{}` to see `effective.inspectors`, `inspector_fields` and
+a ready-to-validate `inspector_example`. Start from the current array for the
+kind you want to change. A higher layer replaces that array in full. Other
+kinds keep their own layouts. An empty array clears the body of Inspect.
+A patch with `"light": null` removes that layer's light override.
+
+For example, send this to `editor.ui` to try the default mode switch with a
+narrower Brightness slider and a height control for one scene.
+
+```json
+{
+  "action": "validate",
+  "patch": {
+    "inspectors": {
+      "light": [
+        {"bind": "light.mode"},
+        {"bind": "light.brightness", "max": 2, "step": 0.05},
+        {"bind": "light.warmth", "when": {"mode": "white"}},
+        {"bind": "selection.color", "widget": "color", "when": {"mode": "rgb"}},
+        {"bind": "selection.y", "label": "Height", "when": {"scene": "room"}},
+        {"bind": "object.tuning"}
+      ]
+    }
+  }
+}
+```
+
+Use `apply` to see the change live, then `save` with `system` or `project`
+scope to keep it. Each of `light`, `solid`, `wall`, `floor` and `model` accepts
+up to 64 ordered rows. Each pin resolves the rows against its own object.
+
+- Use `bindings` to query widgets, limits and availability. Rows accept
+  `bind`, `widget`, `label`, slider `min`, `max` and `step`, and `when.scene`.
+  Light rows can also filter by `when.mode`. Both conditions must match.
+- To show only RGB controls, omit `light.mode` and use unconditional
+  `light.brightness` and `selection.color` rows. For white lights use
+  `light.brightness` and `light.warmth`. The [picker](README.md#the-window)
+  previews the result without changing the size or position of Inspect.
+- `object.links` follows asset references. `object.tuning` expands active
+  sessions that target this object, such as the sun clock. `object.details` includes the full
+  object description and its links and tuning rows. The agent can always
+  inspect the bill of materials regardless of the visible rows.
+- Bindings with `surface` set to `inspect` describe inspector controls.
+  The `readable` and `writable` flags govern direct `editor.ui` calls.
+  For a light, `selection.color` also advertises `inspector_widgets.light`.
+  Query `editor.context` for the [active mode and picker](agent-inspection.md#contextual-tools).
+
 ## Add a Settings row
 
 Use `"surface":"settings"` on a component to place it in the compact menu.
@@ -122,6 +171,9 @@ scripts, operate the microphone or dispatch arbitrary MCP commands.
 
 ## Verification
 
+- `cargo test -p genos-editor-dock --test lamps inspect_shows_the_sun` checks that selecting a sun and then a lamp keeps the sun clock off the lamp.
+- `cargo test -p genos-editor-dock --test inspector_config` checks discovery, conditional controls, invalid patches, an independent wall layout and layer precedence across restarts.
+- `cargo test -p genos-editor-dock --lib workspace::pins` checks the rendered controls and hit areas, independent lights, mode switching, one undo per drag and dismissal without losing selection. It also replaces Inspect during a drag to catch an invisible picker holding the edit lock.
 - `cargo test -p genos-editor-dock --test editor_ui` checks scope precedence on restart, validation, live IDs, pointer hit areas, undo and scene overrides.
 - `cargo test -p genos-editor-dock --lib ui_layers` checks conflicting external edits, invalid layers and reset behavior.
 - `cargo test --release -p genos-scene-program --lib live_scene::bindings` checks the menu catalog and writes against a live scene.

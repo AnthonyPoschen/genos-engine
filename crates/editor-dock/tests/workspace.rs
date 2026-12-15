@@ -64,8 +64,7 @@ fn select_inspect_drag_and_return_to_a_clear_view() -> Result<(), String> {
     click(&mut editor, 330.0, 370.0);
     panel(&mut editor, "inspect");
     keys(&mut editor, vec![EditorKey::Clear]);
-    // Inspect grows up to fit the viewport. Back keeps that new corner.
-    click(&mut editor, 425.0, 321.0);
+    click(&mut editor, 425.0, 380.0);
     panel(&mut editor, "move");
     let before = editor.scene().light_translation(0);
     let from = editor.gizmo_handle_pixel("translate.x").expect("x handle");
@@ -190,7 +189,7 @@ fn open_lamp() -> Result<Editor, String> {
     assert_eq!(editor.selection(), Vec::<genos_scene::SceneHandle>::new());
     click(&mut editor, 640.0, 360.0);
     // Place the object card at (14, 224). The agent preview should expand here.
-    pointer(&mut editor, 294.0, 290.0, true);
+    pointer(&mut editor, 294.0, 309.0, true);
     pointer(&mut editor, 29.0, 240.0, false);
     click(&mut editor, 100.0, 333.0);
     panel(&mut editor, "preview");
@@ -208,9 +207,19 @@ fn light_settings_are_built_in_and_reopen_after_a_scene_reload() -> Result<(), S
     let original = lamp(&saved);
     click(&mut editor, 640.0, 360.0);
     editor.run("inspect")?;
-    let [x, y] = editor.bill_pixel("Light settings").ok_or("missing light settings")?;
+    assert!(editor.bill_pixel("Light settings").is_none());
+    assert!(editor.bill_pixel("Color").is_some());
+    assert!(editor.bill_pixel("Warmth").is_none());
+    let [x, y] = editor.bill_pixel("White").ok_or("missing white mode")?;
     click(&mut editor, x, y);
-    panel(&mut editor, "preview");
+    assert!(editor.bill_pixel("Warmth").is_some());
+    assert!(editor.bill_pixel("Color").is_none());
+    assert!(editor.take_scene_edits().is_empty());
+    let [x,y] = editor.bill_pixel("Brightness").ok_or("missing inline brightness")?;
+    click(&mut editor, x, y);
+    panel(&mut editor, "inspect");
+    check_adjustment(&mut editor, &mut saved, original.map(|v| v * 2.0));
+    editor.drive(r#"{"do":"open","label":"Light settings"}"#)?;
     let context = state(&mut editor);
     let tools = context.get("tools").ok_or("no tools")?;
     assert_eq!(tools.get("registered"), Some(&genos_json::array(vec![])));
@@ -220,12 +229,9 @@ fn light_settings_are_built_in_and_reopen_after_a_scene_reload() -> Result<(), S
     assert_eq!(sliders.len(), 2);
     assert_eq!(sliders[0].get("field").and_then(Value::as_str), Some("brightness"));
     assert_eq!(sliders[1].get("field").and_then(Value::as_str), Some("warmth"));
-    // The first slider now starts beneath the inspector's header.
-    click(&mut editor, x + 152.0, y + 45.0);
-    check_adjustment(&mut editor, &mut saved, original.map(|v| v * 2.0));
     keys(&mut editor, vec![EditorKey::Clear]);
     panel(&mut editor, "inspect");
-    assert!(editor.bill_pixel("Light settings").is_some());
+    assert!(editor.bill_pixel("Brightness").is_some());
     editor.open_scene(saved);
     editor.drive(r#"{"do":"select_name","name":"Light 1"}"#)?;
     editor.drive(r#"{"do":"open","label":"Light settings"}"#)?;
@@ -265,12 +271,13 @@ fn a_light_saved_at_zero_can_be_turned_on_again() -> Result<(), String> {
 }
 
 #[test]
-fn the_light_shortcut_needs_no_agent_or_pin_and_leaves_custom_tools_alone() -> Result<(), String> {
+fn the_light_inspector_needs_no_agent_or_pin_and_leaves_custom_tools_alone() -> Result<(), String> {
     let mut editor = demo();
     click(&mut editor, 640.0, 360.0);
     for _ in 0..2 {
-        click(&mut editor, 370.0, 399.0);
-        panel(&mut editor, "preview");
+        click(&mut editor, 330.0, 380.0);
+        panel(&mut editor, "inspect");
+        assert!(editor.bill_pixel("Brightness").is_some());
         keys(&mut editor, vec![EditorKey::Clear]);
         panel(&mut editor, "viewport");
     }

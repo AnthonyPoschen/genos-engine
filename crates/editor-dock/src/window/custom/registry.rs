@@ -294,8 +294,11 @@ pub(super) fn base() -> Registry {
 
 impl Editor {
     pub(in crate::window) fn binding(&self, id: &str) -> Option<Binding> {
+        self.binding_for(id, self.selection)
+    }
+
+    pub(in crate::window) fn binding_for(&self, id: &str, selection: Option<crate::window::SceneHandle>) -> Option<Binding> {
         let mut binding = self.custom.registry.get(id)?.clone();
-        let selection = self.selection;
         let text = |s: Option<&str>| s.map_or(Value::Null, string);
         match id {
             "scene.name" => binding.value = string(self.scene_name()),
@@ -306,7 +309,7 @@ impl Editor {
                     .map_or(Value::Null, string);
             }
             "selection.kind" => binding.value = text(self.kind_of(selection)),
-            "editor.light_settings" if !self.light_selected() => {
+            "editor.light_settings" if self.kind_of(selection) != Some("light") => {
                 binding.reason = Some("select a light".into());
             }
             "editor.move" if selection.is_none() => {

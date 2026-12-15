@@ -1,7 +1,7 @@
 //! A pinned object and the current selection use the same pages and hit targets.
 use super::super::SceneHandle;
 use super::controls::Act;
-use super::draw::{rect, Frame, BG, HOT, MINT, MUTED, SOFT, TEXT};
+use super::draw::{rect, Frame, BG, MINT, MUTED, SOFT};
 use super::pins::{Action, Panel};
 use super::{Editor, Rect};
 use crate::widgets::px;
@@ -13,10 +13,6 @@ fn on_card(pin: Option<SceneHandle>, current: Act, action: Action) -> Act {
 impl Editor {
     pub(super) fn selection_height(&self, tools: usize) -> f32 {
         98. + px(tools.min(self.tool_capacity())) * 37.
-    }
-
-    pub(super) fn inspect_height(&self, rows: usize) -> f32 {
-        101. + px(rows.min(self.bill_capacity_visible())) * 32.
     }
 
     fn card_name(&self, ui: &mut Frame, r: Rect, pin: Option<SceneHandle>) {
@@ -43,7 +39,7 @@ impl Editor {
             .min(tools.len() - limit);
         let r = panel.map_or_else(
             || self.card("selection", self.selection_height(tools.len()), at, true),
-            |p| self.pin_rect(p),
+            |p| self.pin_area(p, "selection", self.selection_height(tools.len())),
         );
         if let Some(anchor) = at {
             Self::panel_link(ui, r, anchor, true);
@@ -135,57 +131,20 @@ impl Editor {
 
     pub(super) fn draw_inspect(&self, ui: &mut Frame, at: Option<[f32; 2]>, panel: Option<&Panel>) {
         let pin = panel.map(|p| p.handle);
-        let bill = pin.map_or_else(|| self.bill(), |h| self.bill_for(Some(h), 1));
-        let total = bill.len();
-        let n = total.min(self.bill_capacity_visible());
+        let inspector = self.inspector(pin);
+        let total = inspector.len();
         let start = panel
             .map_or(self.workspace.scroll, |p| p.scroll)
-            .min(total - n);
+            .min(inspector.limit);
         let r = panel.map_or_else(
-            || self.card("inspect", self.inspect_height(total), at, false),
-            |p| self.pin_rect(p),
+            || self.card("inspect", inspector.height, at, false),
+            |p| self.pin_area(p, "inspect", inspector.height),
         );
         self.panel_header(ui, r, pin);
         ui.back(r, on_card(pin, Act::Back, Action::Back));
         self.card_name(ui, rect(r.x + 48., r.y + 8., r.w - 126., 32.), pin);
         self.card_buttons(ui, r, pin, true);
-        for (i, line) in bill.iter().skip(start).take(n).enumerate() {
-            let b = rect(r.x + 10.0, r.y + 46.0 + px(i) * 32.0, r.w - 20.0, 31.0);
-            let enabled = line.opens.is_some() || line.act.is_some();
-            let bg = if enabled && ui.hot(b) {
-                HOT
-            } else if enabled {
-                SOFT
-            } else {
-                BG
-            };
-            let fg = if enabled { MINT } else { TEXT };
-            ui.round(b, 6.0, bg);
-            let label = if line.value.is_empty() {
-                b.w - 16.0
-            } else {
-                b.w * 0.38
-            };
-            ui.text(
-                rect(b.x + 8.0, b.y, label, b.h),
-                line.label.trim(),
-                if enabled { MINT } else { MUTED },
-                bg,
-            );
-            let room = b.w - label - 22.0;
-            if room > 0.0 {
-                ui.text(
-                    rect(b.x + label + 15.0, b.y, room, b.h),
-                    &line.value,
-                    fg,
-                    bg,
-                );
-            }
-            ui.hits.push((
-                b,
-                on_card(pin, Act::Bill(start + i), Action::Bill(start + i)),
-            ));
-        }
+        let n = inspector.draw(self, ui, r, pin, start);
         let y = r.y + r.h - 43.0;
         if pin.is_none() && self.workspace.from_find {
             ui.button(

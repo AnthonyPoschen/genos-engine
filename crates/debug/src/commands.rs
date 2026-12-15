@@ -143,7 +143,7 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
                 "binding":{"type":"string","description":"Probe a binding by ID or target a read/write."},
                 "value":{"description":"Typed value for write. Omit for a button."},
                 "scope":{"enum":["session","system","project"],"description":"Default session. save requires system or project."},
-                "patch":{"type":"object","description":"Merge theme, panels or components by ID. Null removes an override from this layer."}
+                "patch":{"type":"object","description":"Merge theme, panels or components by ID. inspectors replaces an ordered row array per object kind. Null removes an override from this layer."}
             }
         }"#,
         "editor_tool" => r#"{
@@ -309,7 +309,7 @@ fn editor_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "editor_ui",
-            "Inspect UI configuration and query bindings, including types, bounds and availability. Validate a patch, apply it live, then save session changes to system or project to load on startup. Use describe for examples.",
+            "Inspect UI configuration, customize Inspect by object kind and query bindings, including types, bounds and availability. Validate a patch, apply it live, then save session changes to system or project to load on startup. Use describe for examples.",
         ),
         spec(
             "editor_tool",

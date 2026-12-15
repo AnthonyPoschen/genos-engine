@@ -90,6 +90,10 @@ impl Session {
         &self.name
     }
 
+    pub(super) fn targets(&self, handle: SceneHandle) -> bool {
+        self.values.iter().any(|value| value.handle == handle)
+    }
+
     pub(super) fn values(&self) -> &[Tuned] {
         &self.values
     }
@@ -193,10 +197,10 @@ impl Editor {
         Ok(())
     }
 
-    /// The tuning panel: rows at the top of the selection panel for each open session.
-    pub(super) fn tuning_lines(&self) -> Vec<Line> {
-        let mut lines = Vec::new();
-        for session in &self.tuning {
+    /// Keep session ownership so each inspector can show its own tuning rows.
+    pub(super) fn tuning_lines(&self) -> impl Iterator<Item = (&Session, Line)> {
+        self.tuning.iter().flat_map(|session| {
+            let mut lines = Vec::new();
             let mut head = Line::new("Tune", session.name.clone());
             head.act = None;
             lines.push(head);
@@ -221,8 +225,8 @@ impl Editor {
             discard.act = Some(RowAct::Discard(session.name.clone()));
             lines.push(lock);
             lines.push(discard);
-        }
-        lines
+            lines.into_iter().map(move |line| (session, line))
+        })
     }
 
     /// The number a drag row starts from.

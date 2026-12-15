@@ -67,15 +67,21 @@ fn inspect_shows_the_sun_controls_alongside_its_clock() -> Result<(), String> {
     editor.run("inspect")?;
     let sun = editor.scene().light(1).clone();
     let lamp = editor.scene().light(0).clone();
-    let at = editor.bill_pixel("Light settings").ok_or("missing sun controls")?;
-    click(&mut editor, at, 50);
-    assert!(editor.previewing());
-    editor.drive(r#"{"do":"preview","action":"set","field":"warmth","value":1}"#)?;
+    let [x,y] = editor.bill_pixel("Warmth").ok_or("missing sun controls")?;
+    click(&mut editor, [x + 190., y], 50);
+    assert!(!editor.previewing());
     assert_eq!(editor.scene().light(1).color, [1.5, 1.0, 0.5]);
     assert_eq!(editor.scene().light(1).direction, sun.direction);
     assert_eq!(editor.scene().light(0), &lamp);
-    editor.drive(r#"{"do":"preview","action":"discard"}"#)?;
+    editor.run("undo")?;
     assert_eq!(editor.scene().light(1), &sun);
+    assert!(editor.bill_pixel("Azimuth").is_some());
+    editor.select(editor.scene().light_handle(0).ok_or("missing lamp")?)?;
+    editor.run("inspect")?;
+    assert!(editor.bill_pixel("Color").is_some());
+    assert!(editor.bill_pixel("Azimuth").is_none(), "a lamp inherited the sun clock");
+    editor.select_sun()?;
+    editor.run("inspect")?;
     assert!(editor.bill_pixel("Azimuth").is_some());
     Ok(())
 }

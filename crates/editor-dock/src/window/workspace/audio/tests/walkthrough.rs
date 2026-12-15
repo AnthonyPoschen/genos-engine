@@ -315,7 +315,7 @@ fn stopping_during_a_preview_waits_for_the_author_then_offers_the_draft() -> Res
     center(&mut editor)?;
     toolbar(&mut editor, live_source)?;
     wait_for(&mut editor, "duration_ms", &int(1000))?;
-    click(&mut editor, |a| matches!(a, Act::Start(_)), live_source)?;
+    editor.drive(r#"{"do":"open","label":"Light settings"}"#)?;
     click(&mut editor, |a| matches!(a, Act::Adjust(_)), live_source)?;
     click(
         &mut editor,
@@ -493,7 +493,7 @@ fn toolbar_capture_keeps_the_composer_and_selection_controls_in_place() -> Resul
     let mut editor = demo();
     center(&mut editor)?;
     let controls = |e: &Editor| -> Result<_, String> {
-        let pos = super::position(e, |a| matches!(a, Act::Start(_)))?;
+        let pos = super::position(e, |a| matches!(a, Act::Show("inspect")))?;
         let r = e.toolbar_ask_rect();
         Ok(([pos.x, pos.y], [r.x, r.y, r.w, r.h]))
     };
@@ -561,7 +561,7 @@ fn walkthrough_preserves_all_open_pins_and_identifies_the_adjusted_light() -> Re
     wait_for(&mut editor, "duration_ms", &int(1000))?;
     click(
         &mut editor,
-        |a| matches!(a, Act::Panel(_, Action::Start(_))),
+        |a| matches!(a, Act::Panel(_, Action::Inspect)),
         live_source,
     )?;
     click(

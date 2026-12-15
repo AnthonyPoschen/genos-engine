@@ -24,7 +24,7 @@ pub struct Options {
 pub const USAGE: &str = "\
 genos-editor-debug: headless editor check
 
-  --check            find, pin, navigate light settings, discard, queue, preview and reload a drag, undo, and pick
+  --check            find, pin, inspect a light and choose a color, discard, queue, preview and reload a drag, undo, and pick
   --out DIR          write metrics.json here (default ./genos-debug/editor)
   -h, --help         this text
 
@@ -196,18 +196,27 @@ fn check_card_navigation() -> Result<(), String> {
     editor.set_viewport([1280., 720.]);
     editor.drive(r#"{"do":"select_name","name":"Light 1"}"#)?;
     editor.run("inspect")?;
-    let [x, y] = editor.bill_pixel("Light settings").ok_or("missing light row")?;
-    let (left, top) = (x - 22., y - 61.5);
+    let [x, y] = editor.bill_pixel("Mode").ok_or("missing light mode")?;
+    if editor.bill_pixel("Brightness").is_none() || editor.bill_pixel("Warmth").is_some()
+        || editor.bill_pixel("Color").is_none()
+        || editor.bill_pixel("Light settings").is_some()
+    {
+        return Err("expected light controls directly in Inspect".into());
+    }
+    let original = editor.scene().light(0).color;
+    let (left, top) = (x - 209.5, y - 74.);
     // Start at Inspect, then follow each page in both directions at the same screen corner.
-    for (dx, dy, page) in [
-        (360., 24., "inspect"),
-        (24., 24., "selection"),
-        (245., 24., "unpinned"),
-        (245., 24., "selection"),
-        (55., 70., "inspect"),
-        (85., 62., "light_settings"),
-        (24., 24., "inspect"),
-        (24., 24., "selection"),
+    for (dx, dy, page, picker) in [
+        (360., 24., "inspect", false),
+        (24., 24., "selection", false),
+        (245., 24., "unpinned", false),
+        (245., 24., "selection", false),
+        (55., 70., "inspect", false),
+        (85., 175., "inspect", true),
+        (-216., 401., "inspect", true),
+        // The first outside click closes only the palette.
+        (24., 24., "inspect", false),
+        (24., 24., "selection", false),
     ] {
         for down in [true, false] {
             editor.input(&EditorInput {
@@ -215,6 +224,9 @@ fn check_card_navigation() -> Result<(), String> {
             })?;
         }
         let context = editor.agent_context(&genos_json::object([]))?;
+        if context.get("color_picker").is_some_and(|v| !v.is_null()) != picker {
+            return Err(format!("unexpected picker visibility after {dx}, {dy}"));
+        }
         let pins = context.get("pinned_panels").and_then(Value::as_array).ok_or("missing pins")?;
         if page == "unpinned" && pins.is_empty() {
             continue;
@@ -227,6 +239,13 @@ fn check_card_navigation() -> Result<(), String> {
         {
             return Err(format!("expected {page} at {left}, {top}, got {pin:?}"));
         }
+    }
+    if editor.scene().light(0).color.map(f32::to_bits) == original.map(f32::to_bits) || editor.take_scene_edits().is_empty() {
+        return Err("the palette did not save the selected color".into());
+    }
+    editor.run("undo")?;
+    if editor.scene().light(0).color.map(f32::to_bits) != original.map(f32::to_bits) {
+        return Err("undo did not restore the light color".into());
     }
     Ok(())
 }

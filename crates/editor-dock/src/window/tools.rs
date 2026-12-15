@@ -33,8 +33,12 @@ impl ToolChoice {
     }
 }
 
+mod light;
+pub(super) use light::LightMode;
+
 #[derive(Default)]
 pub(super) struct Tools {
+    pub(super) lights: std::collections::BTreeMap<SceneHandle, light::Controls>,
     registered: Vec<Tool>,
     pub(super) panels: Vec<super::workspace::pins::Panel>,
     active: Option<Active>,
@@ -416,11 +420,7 @@ impl Editor {
     }
 
     pub(super) fn tools_for(&self, handle: Option<SceneHandle>) -> Vec<ToolChoice> {
-        let mut choices: Vec<_> = self.matching_tools(handle).into_iter().map(ToolChoice::Agent).collect();
-        if self.kind_of(handle) == Some("light") && !choices.iter().any(|tool| tool.label() == LIGHT_SETTINGS) {
-            choices.push(ToolChoice::LightSettings);
-        }
-        choices
+        self.matching_tools(handle).into_iter().map(ToolChoice::Agent).collect()
     }
 
     pub(super) fn open_tool(&mut self, choice: &ToolChoice) -> Result<(), String> {
@@ -501,14 +501,6 @@ impl Editor {
             basis: None,
             sliders: light.sliders,
         }
-    }
-
-    pub(super) fn resume_light(&mut self, previous: Option<Preview>) -> Result<(), String> {
-        self.open_tool(&ToolChoice::LightSettings)?;
-        if let (Some(active), Some(previous)) = (&mut self.tools.active, previous) {
-            active.preview = previous;
-        }
-        Ok(())
     }
 
     pub(super) fn keep_light(&mut self) -> Result<Preview, String> {

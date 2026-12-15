@@ -8,11 +8,19 @@ pub(super) struct Track {
     pub width: f32,
     pub min: f64,
     pub max: f64,
+    pub step: f64,
 }
 
 impl Track {
     pub(super) fn at(&self, x: f32) -> f64 {
-        self.min + (self.max - self.min) * f64::from(((x - self.left) / self.width).clamp(0.0, 1.0))
+        let value = self.min
+            + (self.max - self.min) * f64::from(((x - self.left) / self.width).clamp(0.0, 1.0));
+        super::super::custom::Range {
+            min: self.min,
+            max: self.max,
+            step: self.step,
+        }
+        .snap(value)
     }
 }
 
@@ -101,7 +109,7 @@ impl Editor {
         };
     }
 
-    fn activate(&mut self, act: Act, x: f32, y: f32) -> Result<(), String> {
+    pub(super) fn activate(&mut self, act: Act, x: f32, y: f32) -> Result<(), String> {
         self.walkthrough_action(&act);
         match act {
             Act::Block => (),
@@ -275,7 +283,7 @@ impl Editor {
         if input.buttons[0] {
             self.workspace.slider = Some(track);
         } else if let Some(handle) = self.workspace.inline {
-            self.finish_pinned_light(handle)?;
+            self.finish_inspector_light(handle)?;
         } else {
             self.commit_tool()?;
         }
@@ -347,6 +355,9 @@ impl Editor {
         input: &EditorInput,
         pressed: bool,
     ) -> Result<bool, String> {
+        if self.workspace.palette.is_some() && self.palette_input(input, pressed)? {
+            return Ok(true);
+        }
         let x = input.x;
         if self.workspace.surface == Surface::Settings && self.panel.drag(x, input.buttons[0]) {
             return Ok(true);
@@ -433,15 +444,12 @@ impl Editor {
     }
 
     pub(in crate::window) fn workspace_bill_pixel(&self, label: &str) -> Option<[f32; 2]> {
-        let i = self
-            .bill()
-            .iter()
-            .position(|line| line.label.trim() == label)?;
-        self.workspace_frame().hits.into_iter().find_map(|(r, a)| {
-            let found = matches!(a, Act::Bill(row) if row == i)
-                || matches!(a, Act::Panel(h, super::pins::Action::Bill(row)) if self.single_object() == Some(h) && row == i);
-            found.then_some([r.x + 12.0, r.y + r.h / 2.0])
-        })
+        self.workspace_frame()
+            .inspector_rows
+            .into_iter()
+            .rev()
+            .find(|(h, name, _)| *h == self.selection && name == label)
+            .map(|(_, _, point)| point)
     }
 
     pub(super) fn pending_request(&self, at: usize) -> Option<(i64, String)> {

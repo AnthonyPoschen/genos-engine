@@ -1,6 +1,4 @@
-//! The selection panel is a bill of materials. The painted rows and the
-//! agent's `bill` are one description, a click on the mesh asks to
-//! open it, and nothing in the panel writes a number.
+//! An inspector may opt in to the full bill of materials.
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
@@ -9,6 +7,15 @@ use genos_json::Value;
 use genos_scene::{Model, ModelClip, ModelJoint, ModelMaterial, ModelSlot, Vec3};
 
 const VIEW: [f32; 2] = [1280.0, 720.0];
+
+fn show_details(editor: &mut Editor) {
+    let patch = genos_json::parse(r#"{"action":"apply","patch":{"inspectors":{
+        "model":[{"bind":"object.details"}],
+        "wall":[{"bind":"object.details"}],
+        "solid":[{"bind":"object.details"}]
+    }}}"#).expect("details layout");
+    editor.ui_call(&patch).expect("apply details layout");
+}
 
 fn bill(editor: &Editor) -> Vec<(String, String, Option<String>)> {
     let report = genos_json::parse(&editor.inspect()).expect("json");
@@ -198,6 +205,7 @@ fn a_click_on_the_mesh_row_asks_for_the_mesh_view() {
 #[test]
 fn a_click_on_an_information_row_does_not_request_a_viewer() {
     let mut editor = with_model();
+    show_details(&mut editor);
     editor.drive(r#"{"do":"select_name","name":"Crate"}"#).expect("select");
     editor.run("inspect").expect("inspect");
     let at = editor.bill_pixel("Kind").expect("kind row on screen");
@@ -241,6 +249,7 @@ fn dragging_across_the_panel_changes_nothing_in_the_scene() {
     editor.open_demo();
     editor.set_viewport(VIEW);
     editor.drive(r#"{"do":"select_name","name":"Wall 1"}"#).expect("select");
+    show_details(&mut editor);
     let before = editor.scene().clone();
     editor.run("inspect").expect("inspect");
     let from = editor.bill_pixel("Position").expect("position row");
@@ -271,6 +280,7 @@ fn the_wheel_scrolls_a_long_bill_and_a_new_selection_starts_at_the_top() {
     let mut editor = with_model();
     editor.drive(r#"{"do":"select_name","name":"Crate"}"#).expect("select");
     editor.set_viewport([1280.0, 360.0]);
+    show_details(&mut editor);
     editor.run("inspect").expect("inspect");
     let top = editor.bill_pixel("Object").expect("object row");
     let last = editor.bill_pixel("Problems");

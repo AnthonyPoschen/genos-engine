@@ -721,6 +721,7 @@ impl Editor {
     fn rebuild(&mut self) {
         self.workspace.dirty = true;
         self.tools.panels.retain(|p| self.scene.object_world().alive(p.handle));
+        self.tools.lights.retain(|h, _| self.scene.object_world().alive(*h));
         let mut flat = Vec::new();
         let floor = self.scene.floor_handle();
         let floor_name = self.name_of(floor, "floor", 0);
