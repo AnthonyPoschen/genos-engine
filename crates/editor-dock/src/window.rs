@@ -874,14 +874,7 @@ impl Editor {
         if let Some(name) = self.names.get(&key) {
             return name.clone();
         }
-        let name = match kind {
-            "floor" => "Floor".to_string(),
-            "wall" => format!("Wall {}", index + 1),
-            "solid" => format!("Solid {}", index + 1),
-            "light" => format!("Light {}", index + 1),
-            "model" => format!("Model {}", index + 1),
-            _ => format!("Object {}", index + 1),
-        };
+        let name = genos_scene::saved::default_instance_name(kind, index);
         self.names.insert(key, name.clone());
         name
     }
@@ -1121,26 +1114,28 @@ impl Editor {
     }
 
     fn rename(&mut self, name: &str) -> Result<(), String> {
-        if name.is_empty() {
-            return Err("name is empty".into());
-        }
+        let name = genos_scene::saved::instance_label(name)?;
         let handle = self.selection.ok_or("nothing selected")?;
         let key = (handle.index(), handle.generation());
-        let before = self
-            .names
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| "Object".to_string());
+        let before = self.row_name(handle)?;
         if before == name {
             return Ok(());
         }
-        self.names.insert(key, name.to_string());
+        self.set_instance_name(handle, &name)?;
         self.push_step(Step::Rename {
             key,
             before,
-            after: name.to_string(),
+            after: name,
         });
         self.rebuild();
+        Ok(())
+    }
+
+    fn set_instance_name(&mut self, handle: SceneHandle, name: &str) -> Result<(), String> {
+        if self.author == Author::You {
+            self.live.edits.rename(&self.scene, handle, name)?;
+        }
+        self.names.insert((handle.index(), handle.generation()), name.to_owned());
         Ok(())
     }
 
@@ -1213,9 +1208,7 @@ impl Editor {
             Step::Fields(writes) => self.revert_fields(writes),
             Step::Rename { key, before, after } => {
                 let handle = self.resolve_named(*key, after)?;
-                self.names
-                    .insert((handle.index(), handle.generation()), before.clone());
-                Ok(())
+                self.set_instance_name(handle, before)
             }
             Step::Reparent { child, before, .. } => {
                 set_parent(&mut self.scene, *child, *before).map_err(|err| err.to_string())
@@ -1237,9 +1230,7 @@ impl Editor {
             Step::Fields(writes) => self.reapply_fields(writes),
             Step::Rename { key, before, after } => {
                 let handle = self.resolve_named(*key, before)?;
-                self.names
-                    .insert((handle.index(), handle.generation()), after.clone());
-                Ok(())
+                self.set_instance_name(handle, after)
             }
             Step::Reparent { child, after, .. } => {
                 set_parent(&mut self.scene, *child, *after).map_err(|err| err.to_string())

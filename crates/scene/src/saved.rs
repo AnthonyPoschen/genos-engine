@@ -20,7 +20,7 @@
 use crate::types::Scene;
 
 mod overrides;
-pub use overrides::Overrides;
+pub use overrides::{default_instance_name, instance_label, Overrides};
 
 /// The keys of the saved-object lines.
 pub const KEYS: [&str; 4] = ["model", "material", "slot", "solid"];

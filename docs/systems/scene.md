@@ -39,13 +39,18 @@ The catalogue builds a scene from its source and then applies `override KIND ORD
 ```text
 override light 0 color 1.5 1.2 0.9
 override solid 1 x 3.25
+override model 1 name Crate by the stairs
 ```
 
-Ordinals start at zero within the wall, solid or light list. Suns share the light list and use the kind `sun`. The floor is `floor 0`. A reused slot adds `:GENERATION` to the ordinal. The loader skips missing or mismatched targets. If a source script reorders objects of the same kind, review its overrides because a given ordinal can now refer to a different object.
+Ordinals start at zero within the wall, solid, light or model list. Suns share the light list and use the kind `sun`. The floor is `floor 0`. A reused slot adds `:GENERATION` to the ordinal. The loader skips missing or mismatched targets. If a source script reorders objects of the same kind, review its overrides because a given ordinal can now refer to a different object.
+
+The `name` field labels one placed object in the editor. In this example, the second model appears as **Crate by the stairs**. The model keeps its source name and asset path. Other instances keep their own names. A label accepts 1 to 128 printable characters. The editor collapses runs of whitespace to one space. Restoring the original name removes the override. A model accepts only `name` through this path. Temporary mesh documents have no saved target.
+
+The editor loads labels through `Overrides::instance_names`. Use `editor.context` to check the selected object's name, stable id and any `save_error`. The runtime applies the other fields through `Overrides::apply`.
 
 The [editor](editor/README.md#what-the-editor-saves) matches live handles to the original list before saving. It rereads the file, merges the edited properties, validates the result and replaces the file in one rename. The Rhai script stays unchanged. To return to the source for a property across boots, remove its override line with the document closed.
 
-`cargo test -p genos-scene --test overrides` checks inheritance, pose and light values, target identity after a deletion and invalid inputs. These are local authoring values. A running simulation can still move a dynamic object after loading it.
+`cargo test -p genos-scene --test overrides --test saved_models` checks inheritance, pose and light values, shared assets, target identity after a deletion and invalid inputs. `cargo test -p genos-scene-program --lib scene_edits_survive_switch_and_restart` checks the saved light name after a catalogue restart. These are local authoring values. A running simulation can still move a dynamic object after loading it.
 
 ## Code
 

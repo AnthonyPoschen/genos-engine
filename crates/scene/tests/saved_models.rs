@@ -2,7 +2,7 @@
 
 #![allow(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
-use genos_scene::{Floor, Model, Scene, Vec3, DOCUMENT_SOURCE};
+use genos_scene::{saved::Overrides, Floor, Model, Scene, Vec3, DOCUMENT_SOURCE};
 
 fn blank() -> Scene {
     Scene::empty(Floor {
@@ -37,7 +37,7 @@ fn model(name: &str, source: &str) -> Model {
 fn a_live_mesh_document_row_is_left_out_of_the_saved_list() {
     let mut scene = blank();
     scene.spawn_model(model("Crate", "gltf")).expect("cooked");
-    scene
+    let preview = scene
         .spawn_model(model("live-box", &format!("{DOCUMENT_SOURCE}live-box")))
         .expect("live");
     let saved: Vec<&str> = scene
@@ -55,4 +55,48 @@ fn a_live_mesh_document_row_is_left_out_of_the_saved_list() {
         .find(|(_, model)| model.name == "live-box")
         .map(|(_, model)| model);
     assert_eq!(live.and_then(Model::document), Some("live-box"));
+    let mut labels = Overrides::default();
+    assert!(labels.rename(&scene, preview, "Temporary").is_err());
+    assert!(labels.is_empty());
+}
+
+#[test]
+fn an_instance_name_preserves_both_models_and_their_shared_asset() -> Result<(), String> {
+    let mut scene = blank();
+    let crate_model = model("Crate  #2 // Shared", "gltf");
+    let first = scene.spawn_model(crate_model.clone()).expect("first");
+    let second = scene.spawn_model(crate_model.clone()).expect("second");
+    let file = "override model 1 name Near the stairs";
+    let names = Overrides::parse(file)?;
+    names.apply(&mut scene)?;
+    assert_eq!(names.lines(), [file]);
+    assert_eq!(
+        names.instance_names(&scene).collect::<Vec<_>>(),
+        [(second, "Near the stairs")]
+    );
+    assert_eq!(
+        scene.models().map(|(_, m)| m).collect::<Vec<_>>(),
+        [&crate_model, &crate_model]
+    );
+    let mut live = scene.clone();
+    live.despawn_model(first).expect("remove neighbour");
+    let mut renamed = Overrides::default();
+    renamed.rename(&live, second, "Workshop")?;
+    let mut saved = renamed.for_source(&live, &scene)?;
+    assert_eq!(
+        saved.instance_names(&scene).collect::<Vec<_>>(),
+        [(second, "Workshop")]
+    );
+    let mut undo = Overrides::default();
+    undo.rename(&live, second, &crate_model.name)?;
+    saved.merge_changes(&undo.for_source(&live, &scene)?, &scene);
+    assert!(
+        saved.is_empty(),
+        "undo must restore the original source name"
+    );
+    live.despawn_model(second).expect("remove named instance");
+    live.spawn_model(crate_model).expect("replacement");
+    assert!(renamed.instance_names(&live).next().is_none());
+    assert!(renamed.rename(&live, second, "Stale target").is_err());
+    Ok(())
 }

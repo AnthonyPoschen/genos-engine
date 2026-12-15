@@ -163,6 +163,9 @@ fn malformed_values_and_invalid_edits_cannot_replace_saved_fields() -> Result<()
         "solid 1 rotation 0 1 0",
         "solid 0 shape triangle",
         "wall 0 height 3 4",
+        "light 0 name",
+        "model 0 x 5",
+        "solid 0 name Front\noverride solid 0 name Back",
         "light 0 x 1\noverride light 0 x 2",
     ] {
         assert!(

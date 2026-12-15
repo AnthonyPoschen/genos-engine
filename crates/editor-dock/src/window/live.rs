@@ -320,12 +320,20 @@ impl Editor {
 
     /// Open `scene` as a new document: no selection, no undo history.
     pub fn open_scene(&mut self, scene: genos_scene::Scene) {
+        self.open_scene_with_overrides(scene, &Overrides::default());
+    }
+
+    /// Open a built catalogue scene with its per-instance labels.
+    pub fn open_scene_with_overrides(&mut self, scene: Scene, overrides: &Overrides) {
         self.mesh_load.cancel();
         self.tools = super::tools::Tools::default();
         self.workspace.reset();
         self.assets.clear_selection();
         self.scene = scene;
         self.names.clear();
+        self.names.extend(overrides.instance_names(&self.scene).map(|(h, name)| {
+            ((h.index(), h.generation()), name.to_owned())
+        }));
         self.selection = None;
         self.extra.clear();
         self.undo.clear();

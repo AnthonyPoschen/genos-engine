@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{is_sun, LocalTransform, Scene, SceneHandle, Vec3};
+use crate::{is_sun, LocalTransform, Model, Scene, SceneHandle, Vec3};
 
 use super::numbers;
 
@@ -26,6 +26,20 @@ enum Kind {
     Solid,
     Light,
     Sun,
+    Model,
+}
+
+/// The editor's fallback for an object without a supplied model or instance name.
+#[must_use]
+pub fn default_instance_name(kind: &str, index: usize) -> String {
+    match kind {
+        "floor" => "Floor".to_string(),
+        "wall" => format!("Wall {}", index + 1),
+        "solid" => format!("Solid {}", index + 1),
+        "light" | "sun" => format!("Light {}", index + 1),
+        "model" => format!("Model {}", index + 1),
+        _ => format!("Object {}", index + 1),
+    }
 }
 
 impl Kind {
@@ -36,6 +50,7 @@ impl Kind {
             Self::Solid => "solid",
             Self::Light => "light",
             Self::Sun => "sun",
+            Self::Model => "model",
         }
     }
 
@@ -44,7 +59,7 @@ impl Kind {
             Self::Floor => &["half_x", "half_z"],
             Self::Wall => &["half_x", "half_z", "height", "base", "absorption"],
             Self::Solid => &["size", "height", "shape", "absorption"],
-            Self::Light => &[],
+            Self::Light | Self::Model => &[],
             Self::Sun => &["direction"],
         };
         let clock: &[&str] = if self == Self::Sun && include_clock {
@@ -63,10 +78,17 @@ impl Kind {
 
 impl Target {
     fn parse(kind: &str, ordinal: &str) -> Result<Self, String> {
-        let kind = [Kind::Floor, Kind::Wall, Kind::Solid, Kind::Light, Kind::Sun]
-            .into_iter()
-            .find(|item| item.name() == kind)
-            .ok_or_else(|| format!("unknown override kind {kind}"))?;
+        let kind = [
+            Kind::Floor,
+            Kind::Wall,
+            Kind::Solid,
+            Kind::Light,
+            Kind::Sun,
+            Kind::Model,
+        ]
+        .into_iter()
+        .find(|item| item.name() == kind)
+        .ok_or_else(|| format!("unknown override kind {kind}"))?;
         let (index, generation) = ordinal.split_once(':').unwrap_or((ordinal, "1"));
         let index = index
             .parse()
@@ -89,6 +111,13 @@ impl Target {
             Kind::Floor => scene.floor_handle(),
             Kind::Wall => scene.wall_handle(self.index)?,
             Kind::Solid => scene.solid_handle(self.index)?,
+            Kind::Model => {
+                let h = *scene.model_order.get(self.index)?;
+                if scene.objects.get::<Model>(h)?.document().is_some() {
+                    return None;
+                }
+                h
+            }
             Kind::Light | Kind::Sun => {
                 if is_sun(scene.light_at(self.index)?) != (self.kind == Kind::Sun) {
                     return None;
@@ -99,12 +128,38 @@ impl Target {
         (self.generation == handle.generation()).then_some(handle)
     }
 
+    fn locate(scene: &Scene, handle: SceneHandle) -> Option<Self> {
+        for (kind, order) in [
+            (Kind::Floor, std::slice::from_ref(&scene.floor_handle)),
+            (Kind::Wall, scene.wall_order.as_slice()),
+            (Kind::Solid, scene.solid_order.as_slice()),
+            (Kind::Light, scene.light_order.as_slice()),
+            (Kind::Model, scene.model_order.as_slice()),
+        ] {
+            if let Some(index) = order.iter().position(|&h| h == handle) {
+                let kind = if kind == Kind::Light && is_sun(scene.light(index)) {
+                    Kind::Sun
+                } else {
+                    kind
+                };
+                let target = Self {
+                    kind,
+                    index,
+                    generation: handle.generation(),
+                };
+                return (target.handle(scene) == Some(handle)).then_some(target);
+            }
+        }
+        None
+    }
+
     fn changed(self, handle: SceneHandle, before: &Scene, after: &Scene) -> bool {
         let geometry = match self.kind {
             Kind::Floor => before.floor != after.floor,
             Kind::Wall => before.wall(self.index) != after.wall(self.index),
             Kind::Solid => before.solid(self.index) != after.solid(self.index),
             Kind::Light | Kind::Sun => before.light(self.index) != after.light(self.index),
+            Kind::Model => false,
         };
         geometry
             || before.objects.get::<LocalTransform>(handle)
@@ -113,6 +168,14 @@ impl Target {
 
     fn read(self, scene: &Scene, handle: SceneHandle, field: &str) -> Result<String, String> {
         match field {
+            "name" => Ok(scene
+                .objects
+                .get::<Model>(handle)
+                .filter(|model| !model.name.is_empty())
+                .map_or_else(
+                    || default_instance_name(self.kind.name(), self.index),
+                    |m| label_words(&m.name),
+                )),
             "direction" => {
                 let d = scene.light(self.index).direction;
                 Ok(format!("{} {} {}", d.x, d.y, d.z))
@@ -160,8 +223,28 @@ impl Target {
     }
 }
 
+fn label_words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Check a display name and use the same word boundaries as the catalogue reader.
+///
+/// # Errors
+/// The label is blank, contains a control character or exceeds 128 characters.
+pub fn instance_label(text: &str) -> Result<String, String> {
+    if text.chars().any(char::is_control) {
+        return Err("instance name contains a control character".into());
+    }
+    let name = label_words(text);
+    if name.is_empty() || name.chars().count() > 128 {
+        return Err("instance name needs 1 to 128 printable characters".into());
+    }
+    Ok(name)
+}
+
 fn checked(field: &str, words: &[&str]) -> Result<String, String> {
     match (field, words) {
+        ("name", _) => instance_label(&words.join(" ")),
         ("shape", ["square" | "circle"]) => Ok(words[0].to_owned()),
         ("shape", _) => Err("shape needs square or circle".into()),
         ("rotation", [_, _, _, _]) => {
@@ -187,6 +270,42 @@ fn checked(field: &str, words: &[&str]) -> Result<String, String> {
 }
 
 impl Overrides {
+    /// Resolve saved editor labels by instance. Model names and source paths stay intact.
+    pub fn instance_names<'a>(
+        &'a self,
+        scene: &'a Scene,
+    ) -> impl Iterator<Item = (SceneHandle, &'a str)> {
+        self.edits
+            .iter()
+            .filter_map(move |(&(target, field), value)| {
+                if field != "name" {
+                    return None;
+                }
+                Some((target.handle(scene)?, value.as_str()))
+            })
+    }
+
+    /// Record a new editor label for one placed object.
+    ///
+    /// # Errors
+    /// The handle is stale, the object is temporary or the name is invalid.
+    pub fn rename(&mut self, scene: &Scene, handle: SceneHandle, name: &str) -> Result<(), String> {
+        let target = Target::locate(scene, handle).ok_or("object has no saved instance")?;
+        // Undo can restore an imported label with spacing or length outside
+        // the editor's input rules. merge_changes removes that override.
+        let label = if scene
+            .objects
+            .get::<Model>(handle)
+            .is_some_and(|m| m.name == name)
+        {
+            label_words(name)
+        } else {
+            instance_label(name)?
+        };
+        self.edits.insert((target, "name"), label);
+        Ok(())
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.edits.is_empty()
@@ -267,21 +386,9 @@ impl Overrides {
             };
             let handle = target.handle(live).ok_or_else(missing)?;
             if target.handle(defaults) != Some(handle) {
-                let order = match target.kind {
-                    Kind::Solid => &defaults.solid_order,
-                    Kind::Wall => &defaults.wall_order,
-                    Kind::Light | Kind::Sun => &defaults.light_order,
-                    Kind::Floor => return Err(missing()),
-                };
-                let index = order
-                    .iter()
-                    .position(|&item| item == handle)
+                target = Target::locate(defaults, handle)
+                    .filter(|original| original.kind == target.kind)
                     .ok_or_else(missing)?;
-                let original = Target { index, ..target };
-                if original.handle(defaults) != Some(handle) {
-                    return Err(missing());
-                }
-                target = original;
             }
             result.edits.insert((target, field), value.clone());
         }
@@ -304,12 +411,16 @@ impl Overrides {
         }
     }
 
-    /// Apply just the edited fields. Missing targets and stale generations are skipped.
+    /// Apply runtime fields. The editor reads its labels with [`Self::instance_names`].
+    /// Missing targets and stale generations are skipped.
     ///
     /// # Errors
     /// A live scene object rejects the field write.
     pub fn apply(&self, scene: &mut Scene) -> Result<(), String> {
         for (&(target, field), value) in &self.edits {
+            if field == "name" {
+                continue;
+            }
             if let Some(handle) = target.handle(scene) {
                 target.write(scene, handle, field, value)?;
             }
@@ -326,11 +437,15 @@ impl Overrides {
             return Err("expected override KIND ORDINAL FIELD VALUE...".into());
         };
         let target = Target::parse(kind, ordinal)?;
-        let field = target
-            .kind
-            .fields(true)
-            .find(|item| item == name)
-            .ok_or_else(|| format!("unknown {kind} override field {name}"))?;
+        let field = if *name == "name" {
+            "name"
+        } else {
+            target
+                .kind
+                .fields(true)
+                .find(|item| item == name && target.kind != Kind::Model)
+                .ok_or_else(|| format!("unknown {kind} override field {name}"))?
+        };
         let value = checked(field, values)?;
         if self.edits.contains_key(&(target, field)) {
             return Err(format!("duplicate override {kind} {ordinal} {field}"));

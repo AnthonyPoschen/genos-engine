@@ -333,7 +333,7 @@ impl Rig {
     fn follow_epoch(&mut self) {
         if self.live.epoch() != self.epoch {
             self.epoch = self.live.epoch();
-            self.editor.open_scene(self.live.scene().clone());
+            self.editor.open_scene_with_overrides(self.live.scene().clone(), self.live.editor_overrides());
             self.mirror = self.editor.scene().clone();
             follow(&mut self.editor, &self.camera);
         }
@@ -416,7 +416,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     }
     let mut editor = Editor::workspace();
     startup::desktop_font(&mut editor);
-    editor.open_scene(live.scene().clone());
+    editor.open_scene_with_overrides(live.scene().clone(), live.editor_overrides());
     editor.set_viewport([f32_of(first.width), f32_of(first.height)]);
     let mut tools = genos_debug::Tools::new();
     genos_mcp::command::reserve(&["select", "editor_viewer", "editor_asset_tree", "editor_context", "editor_tool", "editor_ui"]);

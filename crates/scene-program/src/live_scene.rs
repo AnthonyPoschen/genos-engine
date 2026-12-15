@@ -210,6 +210,12 @@ impl LiveScene {
         &self.app.entry().name
     }
 
+    /// The editor loads instance labels from the same entry as the scene.
+    #[must_use]
+    pub fn editor_overrides(&self) -> &Overrides {
+        &self.app.entry().overrides
+    }
+
     /// Take a finished scene load. The camera goes to the scene's first view.
     ///
     /// # Errors
@@ -367,6 +373,8 @@ fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Resu
     tuned.light_mut(0).color = [0.5, 1.0, 1.5];
     let mut lamp = Overrides::default();
     lamp.update(&defaults, &tuned)?;
+    let handle = tuned.light_handle(0).ok_or("missing light")?;
+    lamp.rename(&tuned, handle, "Light #3 // West")?;
     assert!(live.save_editor_edits("other", &tuned, &lamp).is_err());
     // A changed source must not receive another scene's edits. A later
     // successful drag retries the unsaved light and keeps a new comment.
@@ -383,15 +391,21 @@ fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Resu
     drag.update(&tuned, &moved)?;
     live.save_editor_edits("room", &moved, &drag)?;
     live.host().load_scene("other")?;
+    assert!(live.editor_overrides().instance_names(live.scene()).next().is_none());
     assert_eq!(live.scene().light(0).color, defaults.light(0).color);
     live.host().load_scene("room")?;
     assert_eq!(live.scene().light(0).color, tuned.light(0).color);
     drop(live);
     let mut boot = open()?;
+    assert_eq!(
+        boot.editor_overrides().instance_names(boot.scene()).collect::<Vec<_>>(),
+        [(handle, "Light #3 // West")]
+    );
     assert_eq!(boot.scene().light(0).color, tuned.light(0).color);
     assert_eq!(boot.scene().local_transform(solid), moved.local_transform(solid));
     let mut undo = Overrides::default();
     undo.update(boot.scene(), &defaults)?;
+    undo.rename(boot.scene(), handle, "Light 1")?;
     boot.save_editor_edits("room", &defaults, &undo)?;
     assert_eq!(fs::read_to_string(&path).map_err(|err| err.to_string())?, edited_source);
     assert_eq!(open()?.scene().light(0).color, defaults.light(0).color);
