@@ -118,6 +118,11 @@ and `submenu_example`. A binding that offers a child menu reports
 picker on the right. A choice widget cycles on click until you give it a
 `submenu` object. Use `"submenu": {}` to open the list with default placement.
 
+In RGB mode, open **Color**, choose a swatch and press **Back**. The
+header stays in place and the Color row shows the new value.
+
+![Light 5 before opening Color, in the picker, after choosing orange and back in Inspect](../img/editor-light-picker.png)
+
 | Submenu option | Effect |
 | --- | --- |
 | `{"mode":"page"}` | Replace the parent body, retaining the header. Back or Escape returns to the previous controls. Omit `side` and `offset`. |
