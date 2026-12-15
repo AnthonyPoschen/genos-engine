@@ -184,10 +184,14 @@ fn a_person_drags_a_tuned_value_in_the_panel_and_locks_it_in() {
     };
     assert_eq!(rows, ["Tune", "x", "Lock in", "Discard"], "the panel leads the selection panel");
     let at = editor.bill_pixel("x").expect("value row");
+    let mut reopened = editor.scene().clone();
     pointer(&mut editor, at, false);
     pointer(&mut editor, at, true);
     pointer(&mut editor, [at[0] + 50.0, at[1]], true);
+    assert!(editor.take_scene_edits().is_empty(), "still dragging");
     pointer(&mut editor, [at[0] + 50.0, at[1]], false);
+    editor.take_scene_edits().apply(&mut reopened).expect("reload tuning");
+    assert_eq!(reopened.solid(0).position, editor.scene().solid(0).position);
     let moved: f64 = field(&editor, "Solid 1", "x").parse().expect("number");
     let before: f64 = x.parse().expect("number");
     assert!((moved - before - 1.0).abs() < 0.01, "50 px moved the value 1.0: {before} to {moved}");

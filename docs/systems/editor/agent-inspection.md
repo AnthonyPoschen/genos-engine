@@ -32,7 +32,9 @@ Pass the scene name to reject registration after a scene switch. Each target req
 
 Choose a field every target supports. For `x`, `y`, `z`, `height`, `size`, `base`, `half_x`, `half_z` and `absorption`, the bounds must include the current values. Lights also accept [Brightness and Warmth](../../lighting/GLOSSARY.md#glossary). Brightness ranges from 0 to 4 and must include 1. Warmth ranges from 0 to 1 and must include 0.5.
 
-Registration leaves the selection and view alone. The tool appears when its target is the primary selection. The author previews on that object or all listed targets, compares Before and After, then chooses Keep or Discard. Keep adds one local undo step for a changed preview. Escape discards. Pin keeps the tool on those objects after the preview closes, for the life of the open document.
+Registration leaves the selection and view alone. The tool appears when its target is the primary selection. Releasing a slider saves the result on that object or all listed targets. Brightness and Warmth save the resulting light color. On reopening the tool, 1× refers to the current color. Pin keeps the tool available for the life of the open document.
+
+Before and After compare results without changing the file. Done, X and Escape keep the adjustments as one local undo step. Only Discard restores the opening values. See [what the editor saves](README.md#what-the-editor-saves) for recovery after a write failure. `editor.context` reports the error in `save_error` until a successful save or document switch.
 
 `editor.context` reports registered tools, matching names and active preview values in `tools`. While a preview is active, the viewed scene rejects MCP entity writes and undo. A concurrent save could otherwise capture uncommitted fields. `cargo test -p genos-mcp --test edit_session` checks the scene file and undo requests before and after the guard. `cargo test -p genos-debug --test editor_mcp` checks that a call arriving between the editor and debug frame handlers reaches the editor once.
 

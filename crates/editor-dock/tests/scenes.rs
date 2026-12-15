@@ -167,6 +167,7 @@ fn the_agents_undo_in_a_scene_reverses_its_last_change_there() {
     editor.adopt_scene_of("b", changed).expect("adopt");
     assert_eq!(editor.agent_undo_steps(), [("a".to_string(), 0), ("b".to_string(), 1)]);
     editor.undo_agent_in("b").expect("undo in b");
+    assert!(editor.take_scene_edits().is_empty(), "agent undo must not save into scene a");
     assert_eq!(editor.agent_undo_steps(), [("a".to_string(), 0), ("b".to_string(), 0)]);
     assert!(editor.undo_agent_in("b").is_err(), "nothing more to undo");
     editor.view_scene("b").expect("view b");

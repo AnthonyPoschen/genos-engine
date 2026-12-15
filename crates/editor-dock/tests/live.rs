@@ -41,6 +41,8 @@ fn a_gizmo_drag_is_one_undo_step() {
     editor.open_demo();
     editor.set_viewport([1280.0, 720.0]);
     editor.drive(r#"{"do":"select_name","name":"Light 1"}"#).expect("select");
+    let mut reopened = editor.scene().clone();
+    assert!(editor.take_scene_edits().is_empty());
     let before = editor.scene().local_transform(editor_handle(&editor)).translation;
     let from = editor.gizmo_handle_pixel("translate.x").expect("x handle on screen");
     editor.drag_gizmo(from, [from[0] + 60.0, from[1]]).expect("drag");
@@ -48,9 +50,18 @@ fn a_gizmo_drag_is_one_undo_step() {
     assert!((after.x - before.x).abs() > 0.05, "x moved {before:?} -> {after:?}");
     assert!((after.y - before.y).abs() < 1e-4 && (after.z - before.z).abs() < 1e-4);
     assert_eq!(report(&editor).get("undo_len").and_then(Value::as_i64), Some(1));
+    let edits = editor.take_scene_edits();
+    assert_eq!(edits.lines(), [format!("override light 0 x {}", after.x)]);
+    edits.apply(&mut reopened).expect("reload drag");
+    assert_eq!(reopened.local_transform(editor_handle(&editor)).translation, after);
     editor.run("undo").expect("undo");
     let back = editor.scene().local_transform(editor_handle(&editor)).translation;
     assert_eq!(back.x.to_bits(), before.x.to_bits());
+    editor.take_scene_edits().apply(&mut reopened).expect("reload undo");
+    assert_eq!(reopened.local_transform(editor_handle(&editor)).translation, before);
+    editor.run("redo").expect("redo");
+    editor.take_scene_edits().apply(&mut reopened).expect("reload redo");
+    assert_eq!(reopened.local_transform(editor_handle(&editor)).translation, after);
     assert!(!editor.paint().rects.is_empty());
 }
 

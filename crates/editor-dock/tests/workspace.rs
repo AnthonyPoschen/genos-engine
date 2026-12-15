@@ -3,7 +3,7 @@
 
 use genos_editor_dock::{Editor, EditorInput, EditorKey};
 use genos_json::{parse, Value};
-use genos_scene::Vec3;
+use genos_scene::{Scene, Vec3};
 
 fn demo() -> Editor {
     let mut editor = Editor::workspace();
@@ -15,17 +15,20 @@ fn demo() -> Editor {
     editor
 }
 
+fn pointer(editor: &mut Editor, x: f32, y: f32, left: bool) {
+    editor
+        .input(&EditorInput {
+            x,
+            y,
+            buttons: [left, false, false],
+            ..EditorInput::default()
+        })
+        .expect("pointer");
+}
+
 fn click(editor: &mut Editor, x: f32, y: f32) {
-    for left in [true, false] {
-        editor
-            .input(&EditorInput {
-                x,
-                y,
-                buttons: [left, false, false],
-                ..EditorInput::default()
-            })
-            .expect("pointer");
-    }
+    pointer(editor, x, y, true);
+    pointer(editor, x, y, false);
 }
 
 fn keys(editor: &mut Editor, keys: Vec<EditorKey>) {
@@ -177,10 +180,8 @@ fn a_sun_is_searchable_but_never_a_nearby_lamp() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn agent_control_opens_on_its_target_and_keeps_one_undo_step() -> Result<(), String> {
+fn open_lamp() -> Result<Editor, String> {
     let mut editor = demo();
-    let before = editor.scene().light_at(0).expect("light").color;
     editor.agent_tool(&parse(
         r#"{"name":"Lamp","scene":"room","targets":[{"name":"Light 1"}],
         "sliders":[{"field":"brightness","label":"Brightness","min":0,"max":4}]}"#,
@@ -189,6 +190,22 @@ fn agent_control_opens_on_its_target_and_keeps_one_undo_step() -> Result<(), Str
     click(&mut editor, 640.0, 360.0);
     click(&mut editor, 370.0, 384.0);
     panel(&mut editor, "preview");
+    Ok(editor)
+}
+
+fn lamp(scene: &Scene) -> [f32; 3] {
+    scene.light_at(0).expect("lamp").color
+}
+
+fn check_adjustment(editor: &mut Editor, saved: &mut Scene, expected: [f32; 3]) {
+    editor.take_scene_edits().apply(saved).expect("apply edits");
+    assert_eq!(lamp(saved), expected);
+}
+
+#[test]
+fn agent_control_opens_on_its_target_and_keeps_one_undo_step() -> Result<(), String> {
+    let mut editor = open_lamp()?;
+    let before = editor.scene().light_at(0).expect("light").color;
     assert!(editor.drive(r#"{"do":"ask","text":"do not enqueue"}"#).is_err());
     assert_eq!(
         state(&mut editor).get("requests"),
@@ -206,5 +223,137 @@ fn agent_control_opens_on_its_target_and_keeps_one_undo_step() -> Result<(), Str
     assert_eq!(editor.scene().light_at(0).expect("kept").color, preview);
     keys(&mut editor, vec![EditorKey::Undo]);
     assert_eq!(editor.scene().light_at(0).expect("undone").color, before);
+    Ok(())
+}
+
+#[test]
+fn close_and_escape_keep_the_adjustment_even_while_viewing_before() -> Result<(), String> {
+    for escape in [false, true] {
+        let mut editor = open_lamp()?;
+        let original = lamp(editor.scene());
+        let mut saved = editor.scene().clone();
+        click(&mut editor, 188.0, 356.0);
+        check_adjustment(&mut editor, &mut saved, original.map(|v| v * 2.0));
+        click(&mut editor, 109.0, 397.0);
+        if escape {
+            keys(&mut editor, vec![EditorKey::Clear]);
+        } else {
+            click(&mut editor, 335.0, 247.0);
+        }
+        panel(&mut editor, "viewport");
+        assert_eq!(lamp(editor.scene()), original.map(|v| v * 2.0));
+        assert!(editor.take_scene_edits().is_empty());
+        keys(&mut editor, vec![EditorKey::Undo]);
+        assert_eq!(lamp(editor.scene()), original);
+        check_adjustment(&mut editor, &mut saved, original);
+    }
+    Ok(())
+}
+
+#[test]
+fn releases_save_each_adjustment_and_discard_reverses_both_from_before() -> Result<(), String> {
+    let mut editor = open_lamp()?;
+    let original = lamp(editor.scene());
+    let mut saved = editor.scene().clone();
+    let double = original.map(|v| v * 2.0);
+    let triple = original.map(|v| v * 3.0);
+    pointer(&mut editor, 120.0, 356.0, true);
+    pointer(&mut editor, 150.0, 356.0, true);
+    assert_ne!(lamp(editor.scene()), original);
+    assert!(editor.take_scene_edits().is_empty());
+    pointer(&mut editor, 188.0, 356.0, false);
+    check_adjustment(&mut editor, &mut saved, double);
+    click(&mut editor, 266.0, 356.0);
+    check_adjustment(&mut editor, &mut saved, triple);
+    click(&mut editor, 109.0, 397.0);
+    assert_eq!(lamp(editor.scene()), original);
+    assert!(editor.take_scene_edits().is_empty());
+    click(&mut editor, 109.0, 468.0);
+    panel(&mut editor, "viewport");
+    check_adjustment(&mut editor, &mut saved, original);
+    assert_eq!(lamp(editor.scene()), original);
+    assert!(editor.run("undo").is_err());
+    Ok(())
+}
+
+#[test]
+fn switching_scenes_keeps_the_last_release_but_not_an_unfinished_drag() -> Result<(), String> {
+    let mut editor = open_lamp()?;
+    let original = lamp(editor.scene());
+    let mut saved = editor.scene().clone();
+    editor.add_scene("other", editor.scene().clone())?;
+    click(&mut editor, 188.0, 356.0);
+    check_adjustment(&mut editor, &mut saved, original.map(|v| v * 2.0));
+    pointer(&mut editor, 266.0, 356.0, true);
+    editor.drive(r#"{"do":"scene_view","name":"other"}"#)?;
+    assert_eq!(lamp(editor.scene()), original);
+    editor.view_scene("room")?;
+    assert_eq!(lamp(editor.scene()), original.map(|v| v * 2.0));
+    assert!(editor.take_scene_edits().is_empty());
+    keys(&mut editor, vec![EditorKey::Undo]);
+    assert_eq!(lamp(editor.scene()), original);
+    Ok(())
+}
+
+fn open_two_lamps() -> Result<Editor, String> {
+    let mut editor = demo();
+    let mut scene = editor.scene().clone();
+    let mut second = scene.light_at(0).expect("lamp").clone();
+    second.color = [0.0, 0.0, 1.0];
+    scene.push_light(second);
+    editor.open_scene(scene);
+    editor.agent_tool(&parse(
+        r#"{"name":"Both","targets":[{"name":"Light 1"},{"name":"Light 2"}],
+        "sliders":[{"field":"brightness","label":"Brightness","min":0,"max":4}]}"#,
+    )?)?;
+    editor.drive(r#"{"do":"select_name","name":"Light 1"}"#)?;
+    editor.drive(r#"{"do":"preview","action":"open","name":"Both"}"#)?;
+    Ok(editor)
+}
+
+#[test]
+fn switching_targets_updates_only_the_other_lamp() -> Result<(), String> {
+    let mut editor = open_two_lamps()?;
+    let original = lamp(editor.scene());
+    let mut saved = editor.scene().clone();
+    click(&mut editor, 188.0, 356.0);
+    check_adjustment(&mut editor, &mut saved, original.map(|v| v * 2.0));
+    saved.light_at_mut(0).expect("first lamp").color = original;
+    click(&mut editor, 109.0, 397.0);
+    for (x, to) in [(268.0, [0.0, 0.0, 2.0]), (109.0, [0.0, 0.0, 1.0])] {
+        click(&mut editor, x, 297.0);
+        check_adjustment(&mut editor, &mut saved, original);
+        assert_eq!(saved.light_at(1).expect("second lamp").color, to);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_agent_conflict_keeps_the_other_lamp_at_its_last_completed_adjustment() -> Result<(), String> {
+    let mut editor = open_two_lamps()?;
+    click(&mut editor, 268.0, 297.0);
+    click(&mut editor, 188.0, 356.0);
+    assert!(!editor.take_scene_edits().is_empty());
+    click(&mut editor, 109.0, 397.0);
+    let mut incoming = editor.scene().clone();
+    let agent_color = [0.1, 0.2, 0.3];
+    incoming.light_at_mut(0).expect("first lamp").color = agent_color;
+    editor.adopt_scene(incoming);
+    assert!(!editor.previewing());
+    assert_eq!(lamp(editor.scene()), agent_color);
+    assert_eq!(editor.scene().light_at(1).expect("second lamp").color, [0.0, 0.0, 2.0]);
+    assert!(editor.take_scene_edits().is_empty());
+    Ok(())
+}
+
+#[test]
+fn closing_a_tool_keeps_the_save_error_visible_until_a_success() -> Result<(), String> {
+    let mut editor = open_lamp()?;
+    let reason = "room.scene is read-only";
+    editor.set_save_error(Some(reason.into()));
+    keys(&mut editor, vec![EditorKey::Clear]);
+    assert_eq!(state(&mut editor).get("save_error").and_then(Value::as_str), Some(reason));
+    editor.set_save_error(None);
+    assert_eq!(state(&mut editor).get("save_error"), Some(&Value::Null));
     Ok(())
 }

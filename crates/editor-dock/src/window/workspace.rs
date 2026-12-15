@@ -321,6 +321,7 @@ impl Editor {
                 }),
             ),
             ("scene", string(&self.scene_name)),
+            ("save_error", self.live.save_error.as_ref().map_or(Value::Null, string)),
             ("camera", self.camera_json()),
             ("selection", self.selection_targets()),
             ("asset", self.assets.selected_path().map_or(Value::Null, string)),
@@ -330,7 +331,7 @@ impl Editor {
         ])
     }
 
-    /// A preview changes the displayed scene without committing the affected fields.
+    /// During a preview the displayed scene can include a drag or a temporary Before view.
     #[must_use]
     pub fn previewing(&self) -> bool {
         self.tools.active()
@@ -428,7 +429,7 @@ impl Editor {
     fn end_preview(&mut self, keep: bool) -> Result<(), String> {
         self.workspace.slider = None;
         self.finish_tool(keep)?;
-        self.notify(if keep { "Changes kept" } else { "Preview discarded" });
+        self.notify(if keep { "Changes kept" } else { "Changes discarded" });
         Ok(())
     }
 }

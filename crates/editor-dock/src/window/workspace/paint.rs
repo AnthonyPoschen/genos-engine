@@ -662,7 +662,7 @@ impl Editor {
         let half = (width - 6.0) * 0.5;
         ui.text(
             rect(x, card.y + 8.0, width - 36.0, 22.0),
-            "Agent preview",
+            "Agent tool",
             MINT,
             BG,
         );
@@ -746,7 +746,7 @@ impl Editor {
         ui.button(rect(x, y + 71.0, half, 33.0), "Discard", Act::Finish(false), SOFT);
         ui.button(
             rect(x + half + 6.0, y + 71.0, half, 33.0),
-            "Keep",
+            "Done",
             Act::Finish(true),
             MINT,
         );
@@ -789,7 +789,9 @@ impl Editor {
 
     fn draw_note(&self, ui: &mut Frame) {
         let loading = self.mesh_load.status();
-        let text = if let Some(value) = loading.as_deref() {
+        let text = if self.live.save_error.is_some() {
+            "Scene changes unsaved"
+        } else if let Some(value) = loading.as_deref() {
             value
         } else if !self.live.note.is_empty() {
             &self.live.note

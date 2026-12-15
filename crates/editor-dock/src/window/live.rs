@@ -3,7 +3,7 @@
 //! [`EditorPaint`] over the picture.
 
 use genos_gizmo::{Mode, Picture, Pixel, Session, Stroke, Subject};
-use genos_scene::look_direction;
+use genos_scene::{look_direction, saved::Overrides, Scene};
 use genos_ui::Paint;
 
 use crate::debug_panel::{DebugEvent, DebugWidget, Pointer as PanelPointer};
@@ -174,6 +174,9 @@ pub(crate) struct Live {
     prev: [bool; 3],
     pub(super) last: [f32; 2],
     drag: Drag,
+    tune_start: Option<Box<Scene>>,
+    pub(super) edits: Overrides,
+    pub(super) save_error: Option<String>,
     /// The last error a pointer action returned. The selection panel shows it.
     pub(super) note: String,
     /// First bill row shown, in rows. The wheel moves it.
@@ -200,6 +203,9 @@ impl Live {
             prev: [false; 3],
             last: [0.0, 0.0],
             drag: Drag::None,
+            tune_start: None,
+            edits: Overrides::default(),
+            save_error: None,
             note: String::new(),
             scroll: 0,
             now_ms: 0,
@@ -276,6 +282,7 @@ impl Editor {
             .collect();
         self.extra = extra;
         self.live.drag = Drag::None;
+        self.live.tune_start = None;
     }
 
     /// Turn the hold switch on or off. While it is on, an agent's edits wait
@@ -325,6 +332,9 @@ impl Editor {
         self.tuning.clear();
         self.redo.clear();
         self.live.drag = Drag::None;
+        self.live.tune_start = None;
+        self.live.edits = Overrides::default();
+        self.live.save_error = None;
         self.rebuild();
     }
 
@@ -527,6 +537,30 @@ impl Editor {
         })
     }
 
+    /// Collect completed human edits for the open scene. The host drains
+    /// these after input, before accepting any changes from other sources.
+    pub fn take_scene_edits(&mut self) -> Overrides {
+        std::mem::take(&mut self.live.edits)
+    }
+
+    /// Report the latest attempt to save. Idle frames leave the warning visible.
+    pub fn set_save_error(&mut self, error: Option<String>) {
+        self.live.save_error = error;
+    }
+
+    /// Keep agent writes and changes to the camera out of the file.
+    pub(super) fn human_edit(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let before = (self.author == super::Author::You).then(|| self.scene.clone());
+        edit(self)?;
+        if let Some(before) = before {
+            self.live.edits.update(&before, &self.scene)?;
+        }
+        Ok(())
+    }
+
     /// One frame of pointer and keys.
     ///
     /// # Errors
@@ -662,6 +696,9 @@ impl Editor {
             Drag::Tune { session, object, field, from, start } => {
                 if released {
                     self.live.drag = Drag::None;
+                    if let Some(before) = self.live.tune_start.take() {
+                        self.live.edits.update(&before, &self.scene)?;
+                    }
                 } else {
                     let value = start + f64::from(x - from) * super::tuning::drag_step(&field);
                     self.tune_set(&session, &object, &field, &format!("{value:.3}"))?;
@@ -908,9 +945,10 @@ impl Editor {
             self.live.click = None;
             return match act {
                 super::tuning::RowAct::Lock(name) => self.tune_lock(&name),
-                super::tuning::RowAct::Discard(name) => self.tune_discard(&name),
+                super::tuning::RowAct::Discard(name) => self.human_edit(|editor| editor.tune_discard(&name)),
                 super::tuning::RowAct::Drag { session, object, field } => {
                     let start = self.tuned_number(&object, &field).ok_or("that value is not a number")?;
+                    self.live.tune_start = Some(Box::new(self.scene.clone()));
                     self.live.drag = Drag::Tune { session, object, field, from: x, start };
                     Ok(())
                 }
@@ -1060,7 +1098,7 @@ impl Editor {
         if list.is_empty() {
             return Ok(());
         }
-        self.write_fields(list)?;
+        self.human_edit(|editor| editor.write_fields(list))?;
         self.sync_gizmos();
         Ok(())
     }

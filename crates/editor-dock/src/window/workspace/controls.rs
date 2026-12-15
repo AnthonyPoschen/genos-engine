@@ -47,7 +47,7 @@ pub(super) enum Act {
 impl Editor {
     fn dismiss_workspace(&mut self) -> Result<(), String> {
         if self.tools.active() {
-            return self.end_preview(false);
+            return self.end_preview(true);
         }
         match self.workspace.surface {
             Surface::Dock => (),
@@ -121,7 +121,10 @@ impl Editor {
                 self.set_tool(&track.field, track.at(x))?;
                 self.workspace.slider = Some(track);
             }
-            Act::ApplyAll(all) => self.scope_tool(all)?,
+            Act::ApplyAll(all) => {
+                self.scope_tool(all)?;
+                self.commit_tool()?;
+            }
             Act::Before(before) => self.compare_tool(before)?,
             Act::Pin(pinned) => self.pin_tool(pinned)?,
             Act::Finish(keep) => self.end_preview(keep)?,
@@ -218,17 +221,21 @@ impl Editor {
         if pressed || !input.keys.is_empty() {
             self.live.note.clear();
         }
+        if input.keys.contains(&EditorKey::Clear) {
+            self.dismiss_workspace()?;
+            return Ok(true);
+        }
         if let Some(track) = self.workspace.slider.take() {
-            if input.buttons[0] && self.tools.active() {
+            if self.tools.active() {
                 if (x - self.live.last[0]).abs() > f32::EPSILON {
                     self.set_tool(&track.field, track.at(x))?;
                 }
-                self.workspace.slider = Some(track);
+                if input.buttons[0] {
+                    self.workspace.slider = Some(track);
+                } else {
+                    self.commit_tool()?;
+                }
             }
-            return Ok(true);
-        }
-        if input.keys.contains(&EditorKey::Clear) {
-            self.dismiss_workspace()?;
             return Ok(true);
         }
         if self.workspace.typing() {

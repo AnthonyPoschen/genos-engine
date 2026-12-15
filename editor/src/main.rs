@@ -36,7 +36,7 @@ genos-editor: the scene editor
   --scene NAME      the scene to open (default room). Settings lists the rest
   --drive JSON      an editor command run once the scene is open (repeatable)
   --press X,Y       a left click at that window pixel, one per ten frames after the
-                    first thirty (repeatable)
+                    first thirty (repeatable). Pointer edits save to the scene file.
   --headless        open the proof window (no focus, for checks)
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
@@ -410,6 +410,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     place(&mut camera, &editor);
     for text in &opts.drive {
         editor.drive(text)?;
+        save_edits(&mut editor, &mut live);
     }
     // The dock still has the unedited opening scene. Put the driven
     // scene there before the first reconcile, or that step would take
@@ -699,6 +700,7 @@ fn step(
     if let Err(err) = rig.editor.input(&pointer) {
         eprintln!("genos-editor: {err}");
     }
+    save_edits(&mut rig.editor, &mut rig.live);
     for open in rig.editor.take_opens() {
         eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
     }
@@ -712,8 +714,19 @@ fn step(
     Ok(())
 }
 
-/// What the Debug leaf's controls reported goes to the same settings code the
-/// lighting program's menu uses.
+/// A save failure leaves the live edit in place and the warning visible.
+fn save_edits(editor: &mut Editor, live: &mut LiveScene) {
+    let edits = editor.take_scene_edits();
+    if edits.is_empty() {
+        return;
+    }
+    let result = live.save_editor_edits(editor.scene_name(), editor.scene(), &edits);
+    if let Err(err) = &result {
+        eprintln!("genos-editor: scene changes unsaved: {err}");
+    }
+    editor.set_save_error(result.err());
+}
+
 /// Live MCP `select` calls: the editor runs them as drive so the Selection panel
 /// follows, and the tool replies with what was selected.
 fn apply_selects(editor: &mut Editor) {
@@ -745,6 +758,7 @@ fn apply_asset_tree_calls(editor: &mut Editor) {
     }
 }
 
+/// The Debug leaf uses the same settings code as the lighting program's menu.
 fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
     let mut actions = Vec::new();
     for event in rig.editor.take_debug_events() {

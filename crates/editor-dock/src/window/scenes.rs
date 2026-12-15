@@ -71,7 +71,7 @@ impl Editor {
         }
         let index = self.doc_index(name)?;
         if self.tools.active() {
-            self.finish_tool(false)?;
+            self.leave_tool()?;
         }
         self.workspace.reset();
         self.assets.clear_selection();
@@ -133,7 +133,9 @@ impl Editor {
     ///
     /// No such open scene, or the record refuses the undo.
     pub fn undo_agent_in(&mut self, name: &str) -> Result<(), String> {
-        self.edit_in(name, |editor| editor.run("undo_agent"))
+        self.edit_in(name, |editor| {
+            editor.as_author(super::Author::Agent, |target| target.run("undo_agent"))
+        })
     }
 
     /// Take a scene an agent edited by its name. The viewed scene goes through

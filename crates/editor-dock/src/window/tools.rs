@@ -1,4 +1,4 @@
-//! A tool exposes a few scene fields on specific handles. Only Keep enters the change record.
+//! Each completed adjustment can be saved. The whole tool session forms one undo step.
 
 use genos_json::{array, float, object, string, Value};
 use genos_scene::{Scene, SceneHandle};
@@ -27,6 +27,7 @@ struct Tool {
 struct Active {
     primary: SceneHandle,
     originals: Vec<Tuned>,
+    committed: Vec<String>,
     writes: Vec<FieldWrite>,
     preview: Preview,
 }
@@ -396,6 +397,7 @@ impl Editor {
         };
         self.tools.active = Some(Active {
             primary,
+            committed: originals.iter().map(|t| t.original_text.clone()).collect(),
             originals,
             writes: Vec::new(),
             preview,
@@ -438,7 +440,15 @@ impl Editor {
                 changes.push((tuned.handle, tuned.field.clone(), value));
             }
         }
-        let previous = session.writes.clone();
+        self.apply_tool_changes(preview, changes)
+    }
+
+    fn apply_tool_changes(
+        &mut self,
+        preview: Preview,
+        changes: Vec<(SceneHandle, String, String)>,
+    ) -> Result<(), String> {
+        let previous = self.tools.session()?.writes.clone();
         self.revert_fields(&previous)?;
         let writes = match self.change_fields(changes) {
             Ok(writes) => writes,
@@ -484,13 +494,57 @@ impl Editor {
             return Err("this tool has only one target".into());
         }
         preview.all = all;
+        preview.before = false;
         self.update_preview(preview)
+    }
+
+    pub(super) fn commit_tool(&mut self) -> Result<(), String> {
+        let session = self.tools.active.as_mut().ok_or("no open tool preview")?;
+        let current = session
+            .originals
+            .iter()
+            .map(|t| {
+                self.scene
+                    .get_field(t.handle, &t.field)
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if current == session.committed {
+            return Ok(());
+        }
+        let mut before = self.scene.clone();
+        for (tuned, old) in session.originals.iter().zip(&session.committed) {
+            before
+                .set_field(tuned.handle, &tuned.field, old)
+                .map_err(|e| e.to_string())?;
+        }
+        self.live.edits.update(&before, &self.scene)?;
+        session.committed = current;
+        Ok(())
     }
 
     pub(super) fn pin_tool(&mut self, pinned: bool) -> Result<(), String> {
         let session = self.tools.active.as_mut().ok_or("no open tool preview")?;
         session.preview.pinned = pinned;
         Ok(())
+    }
+
+    pub(super) fn leave_tool(&mut self) -> Result<(), String> {
+        let session = self.tools.session()?;
+        let changes: Vec<_> = session
+            .originals
+            .iter()
+            .zip(&session.committed)
+            .filter(|(t, value)| t.original_text != **value)
+            .map(|(t, value)| (t.handle, t.field.clone(), value.clone()))
+            .collect();
+        if changes.is_empty() {
+            return self.finish_tool(false);
+        }
+        let mut preview = session.preview.clone();
+        preview.before = false;
+        self.apply_tool_changes(preview, changes)?;
+        self.as_author(super::Author::You, |editor| editor.finish_tool(true))
     }
 
     pub(super) fn finish_tool(&mut self, keep: bool) -> Result<(), String> {
@@ -509,6 +563,9 @@ impl Editor {
         } else {
             let writes = session.writes.clone();
             self.revert_fields(&writes)?;
+        }
+        if !keep || self.author == super::Author::You {
+            self.commit_tool()?;
         }
         let session = self.tools.active.take().ok_or("no open tool preview")?;
         self.tools.registered.retain_mut(|tool| {
@@ -568,19 +625,20 @@ impl Editor {
         {
             return;
         }
-        for tuned in &session.originals {
+        for (tuned, committed) in session.originals.iter().zip(&session.committed) {
+            let restore = if self.hold { &tuned.original_text } else { committed };
             let current = self.scene.get_field(tuned.handle, &tuned.field);
             if incoming.get_field(tuned.handle, &tuned.field) == current
-                && current.as_ref() != Ok(&tuned.original_text)
+                && current.as_ref() != Ok(restore)
             {
-                let _ = incoming.set_field(tuned.handle, &tuned.field, &tuned.original_text);
+                let _ = incoming.set_field(tuned.handle, &tuned.field, restore);
             }
         }
         if self.hold {
             return;
         }
         let name = session.preview.name.clone();
-        let _ = self.finish_tool(false);
+        let _ = self.leave_tool();
         self.note = format!("Closed {name} because the scene changed");
     }
 
@@ -716,6 +774,7 @@ mod tests {
         action(&mut editor, "before")?;
         action(&mut editor, "keep")?;
         assert_eq!(heights(&editor)?, ("5".into(), "5".into()));
+        assert!(editor.take_scene_edits().is_empty(), "scripted previews stay local");
         assert!(editor.drive(OPEN).is_err(), "unpinned tool has ended");
         editor.run("undo_agent")?;
         assert_eq!(heights(&editor)?, ("1".into(), "3".into()));
@@ -798,6 +857,7 @@ mod tests {
         editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;
         editor.drive(r#"{"do":"set_field","field":"height","value":2}"#)?;
         editor.run("undo_agent")?;
+        editor.take_scene_edits();
         editor.drive(HEIGHT)?;
         editor.drive(OPEN)?;
         editor.drive(SET)?;
@@ -809,6 +869,7 @@ mod tests {
             .is_err());
         action(&mut editor, "discard")?;
         assert_eq!(heights(&editor)?, ("1".into(), "3".into()));
+        assert!(editor.take_scene_edits().is_empty());
         editor.drive(r#"{"do":"command","id":"redo"}"#)?;
         assert_eq!(heights(&editor)?, ("2".into(), "3".into()));
         Ok(())

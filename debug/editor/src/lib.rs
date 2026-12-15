@@ -24,7 +24,7 @@ pub struct Options {
 pub const USAGE: &str = "\
 genos-editor-debug: headless editor check
 
-  --check            find, preview, discard, queue a request, edit, undo, and pick
+  --check            find, preview, discard, queue a request, reload a drag, undo, and pick
   --out DIR          write metrics.json here (default ./genos-debug/editor)
   -h, --help         this text
 
@@ -129,10 +129,34 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
         return Err("preview did not change the solid".into());
     }
     editor.drive(r#"{"do":"preview","action":"discard"}"#)?;
-    if *editor.scene() != original || editor.previewing() {
+    if *editor.scene() != original || editor.previewing() || !editor.take_scene_edits().is_empty() {
         return Err("discard did not restore the solid".into());
     }
     editor.drive(r#"{"do":"workspace","panel":"dock"}"#)
+}
+
+/// Replay a completed gesture on the original scene as a fresh load would.
+fn check_overrides() -> Result<(), String> {
+    let mut editor = Editor::workspace();
+    editor.open_demo();
+    editor.set_viewport([1280.0, 720.0]);
+    editor.drive(r#"{"do":"select_name","name":"Light 1"}"#)?;
+    editor.drive(r#"{"do":"gizmo","mode":"translate"}"#)?;
+    let mut reopened = editor.scene().clone();
+    let start = reopened.light_translation(0);
+    let from = editor.gizmo_handle_pixel("translate.x").ok_or("missing light gizmo")?;
+    editor.drag_gizmo(from, [from[0] + 60.0, from[1]])?;
+    let moved = editor.scene().light_translation(0);
+    editor.take_scene_edits().apply(&mut reopened)?;
+    if start == moved || reopened.light_translation(0) != moved {
+        return Err("the light's position did not survive the drag".into());
+    }
+    editor.run("undo")?;
+    editor.take_scene_edits().apply(&mut reopened)?;
+    if reopened.light_translation(0) != start {
+        return Err("undo did not restore the original light".into());
+    }
+    Ok(())
 }
 
 /// Check the full-window editor, then undo a dock edit and pick the wall.
@@ -143,6 +167,7 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
 pub fn run_check() -> Result<Editor, String> {
     let mut editor = Editor::workspace();
     genos_editor_dock::prove()?;
+    check_overrides()?;
     editor.open_demo();
     check_workspace(&mut editor)?;
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;

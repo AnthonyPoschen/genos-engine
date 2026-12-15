@@ -366,10 +366,15 @@ impl Editor {
             .and_then(Value::as_str)
             .ok_or("drive needs a do string")?;
         // A scripted pointer stands in for a person's. Everything else is an agent's.
-        self.author = if action == "pointer" { Author::You } else { Author::Agent };
+        let author = if action == "pointer" { Author::You } else { Author::Agent };
         self.batch = self.batch.saturating_add(1);
-        let result = self.drive_action(action, &value);
-        self.author = Author::You;
+        self.as_author(author, |editor| editor.drive_action(action, &value))
+    }
+
+    fn as_author<T>(&mut self, author: Author, edit: impl FnOnce(&mut Self) -> T) -> T {
+        let caller = std::mem::replace(&mut self.author, author);
+        let result = edit(self);
+        self.author = caller;
         result
     }
 
@@ -617,10 +622,10 @@ impl Editor {
                 }
             }
             "restore" => self.restore(),
-            "undo" => self.undo_by(self.author)?,
-            "undo_agent" => self.undo_by(Author::Agent)?,
+            "undo" => self.human_edit(|editor| editor.undo_by(editor.author))?,
+            "undo_agent" => self.human_edit(|editor| editor.undo_by(Author::Agent))?,
             "hold" => self.set_hold(!self.hold),
-            "redo" => self.redo_by(self.author)?,
+            "redo" => self.human_edit(|editor| editor.redo_by(editor.author))?,
             "duplicate" => self.duplicate()?,
             "delete" => self.delete()?,
             other => return Err(format!("unknown command {other}")),
