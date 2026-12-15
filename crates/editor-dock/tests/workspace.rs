@@ -64,7 +64,8 @@ fn select_inspect_drag_and_return_to_a_clear_view() -> Result<(), String> {
     click(&mut editor, 330.0, 370.0);
     panel(&mut editor, "inspect");
     keys(&mut editor, vec![EditorKey::Clear]);
-    click(&mut editor, 425.0, 370.0);
+    // Inspect grows up to fit the viewport. Back keeps that new corner.
+    click(&mut editor, 425.0, 321.0);
     panel(&mut editor, "move");
     let before = editor.scene().light_translation(0);
     let from = editor.gizmo_handle_pixel("translate.x").expect("x handle");
@@ -188,7 +189,10 @@ fn open_lamp() -> Result<Editor, String> {
     )?)?;
     assert_eq!(editor.selection(), Vec::<genos_scene::SceneHandle>::new());
     click(&mut editor, 640.0, 360.0);
-    click(&mut editor, 370.0, 384.0);
+    // Place the object card at (14, 224). The agent preview should expand here.
+    pointer(&mut editor, 294.0, 290.0, true);
+    pointer(&mut editor, 29.0, 240.0, false);
+    click(&mut editor, 100.0, 333.0);
     panel(&mut editor, "preview");
     Ok(editor)
 }
@@ -216,7 +220,8 @@ fn light_settings_are_built_in_and_reopen_after_a_scene_reload() -> Result<(), S
     assert_eq!(sliders.len(), 2);
     assert_eq!(sliders[0].get("field").and_then(Value::as_str), Some("brightness"));
     assert_eq!(sliders[1].get("field").and_then(Value::as_str), Some("warmth"));
-    click(&mut editor, 188.0, 331.0);
+    // The first slider now starts beneath the inspector's header.
+    click(&mut editor, x + 152.0, y + 45.0);
     check_adjustment(&mut editor, &mut saved, original.map(|v| v * 2.0));
     keys(&mut editor, vec![EditorKey::Clear]);
     panel(&mut editor, "inspect");

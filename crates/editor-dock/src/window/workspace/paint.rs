@@ -90,10 +90,10 @@ impl Editor {
             match panel {
                 Surface::Scene if (self.selection.is_some() || self.assets.selected_path().is_some())
                     && !self.selection_pinned() => {
-                    self.draw_selection(&mut ui, at);
+                    self.draw_selection(&mut ui, at, None);
                 }
                 Surface::Find => self.draw_find(&mut ui),
-                Surface::Inspect => self.draw_inspect(&mut ui, at),
+                Surface::Inspect => self.draw_inspect(&mut ui, at, None),
                 Surface::Ask => self.draw_ask(&mut ui, at),
                 Surface::Move => self.draw_move(&mut ui),
                 Surface::Settings => self.draw_settings(&mut ui),
@@ -206,7 +206,7 @@ impl Editor {
         area
     }
 
-    fn card(&self, name: &str, height: f32, at: Option<[f32; 2]>, attached: bool) -> Rect {
+    pub(super) fn card(&self, name: &str, height: f32, at: Option<[f32; 2]>, attached: bool) -> Rect {
         let [w, h] = self.viewport;
         let width = self.panel_width(name);
         let [x, y] = at.unwrap_or([0.0, h / 2.0]);
@@ -234,101 +234,7 @@ impl Editor {
             width,
             height,
         ));
-        self.card_position(name, area)
-    }
-
-    fn draw_selection(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
-        let tools = self.selection_tools();
-        let limit = tools.len().min(self.tool_capacity());
-        let offset = self.workspace.scroll.min(tools.len() - limit);
-        let r = self.card("selection", 98.0 + px(limit) * 37.0, at, true);
-        if let Some([x, y]) = at {
-            let (a, b) = if r.x > x {
-                (x + 25.0, r.x)
-            } else {
-                (r.x + r.w, x - 25.0)
-            };
-            if b > a && y >= r.y && y < r.y + r.h {
-                ui.box_at(rect(a, y, b - a, 1.0), TEXT);
-                ui.round(
-                    rect(if r.x > x { a - 2.0 } else { b - 2.0 }, y - 2.0, 5.0, 5.0),
-                    2.0,
-                    MINT,
-                );
-            } else if self.single_object().is_some() {
-                Self::panel_link(ui, r, [x, y], true);
-            }
-        }
-        self.panel_header(ui, "selection", r);
-        ui.round(rect(r.x + 12.0, r.y + 10.0, 34.0, 34.0), 8.0, SOFT);
-        let kind = self.kind_of(self.selection).unwrap_or("asset");
-        let inset = if self.single_object().is_some() { 134. } else { 100. };
-        let key = match kind {
-            "light" => "L",
-            "wall" => "W",
-            "solid" => "S",
-            "model" => "M",
-            "floor" => "F",
-            _ => "A",
-        };
-        ui.centered(rect(r.x + 12.0, r.y + 10.0, 34.0, 34.0), key, MINT, SOFT);
-        self.draw_selection_name(ui,rect(r.x + 57., r.y + 5., r.w-inset, 23.));
-        let model = self.single_object().filter(|_| kind=="model").and_then(|h|
-            self.scene.models().find(|(id,_)|*id==h).map(|(_,m)|m.name.as_str())
-        ).filter(|name| !name.is_empty());
-        let detail = if let Some(source)=model {
-            format!("model   /   {source}")
-        } else if tools.len() > limit {
-            format!("{kind}   /   {} tools", tools.len())
-        } else {
-            format!("{kind}   /   {}", self.scene_label())
-        };
-        ui.text(
-            rect(r.x + 57.0, r.y + 26.0, r.w - inset, 19.0),
-            &detail,
-            MUTED,
-            BG,
-        );
-        ui.close(rect(r.x + r.w - 38.0, r.y + 9.0, 30.0, 30.0));
-        self.draw_pin_button(ui, r, 9.);
-        let w = (r.w - 32.) / 3.;
-        let y = r.y + 53.0;
-        ui.button(
-            rect(r.x + 10.0, y, w, 34.0),
-            "Inspect",
-            Act::Show("inspect"),
-            SOFT,
-        );
-        if self.selection.is_some() {
-            ui.button(
-                rect(r.x + w + 16.0, y, w, 34.0),
-                "Move",
-                Act::Gizmo("translate"),
-                SOFT,
-            );
-        } else {
-            ui.button(rect(r.x + w + 16.0, y, w, 34.0), "Find", Act::Show("find"), SOFT);
-        }
-        let ask = rect(r.x + 2.0 * w + 22.0, y, w, 34.0);
-        if self.workspace.scene_ask {
-            ui.round(ask, 7., SOFT);
-            ui.centered(ask, "Ask", MUTED, SOFT);
-        } else {
-            ui.button(
-                ask,
-                "Ask",
-                Act::Show("ask"),
-                MINT,
-            );
-        }
-        for (i, tool) in tools.iter().skip(offset).take(limit).enumerate() {
-            ui.button(
-                rect(r.x + 10.0, y + 40.0 + px(i) * 37.0, r.w - 20.0, 32.0),
-                tool.label(),
-                Act::Start(tool.clone()),
-                SOFT,
-            );
-        }
+        self.card_position(area)
     }
 
     fn draw_move(&self, ui: &mut Frame) {
@@ -540,10 +446,10 @@ impl Editor {
         }
     }
 
-    fn tool_capacity(&self) -> usize {
+    pub(super) fn tool_capacity(&self) -> usize {
         capacity(self.viewport[1] - TOP - 120.0, 37.0, 8)
     }
-    fn bill_capacity_visible(&self) -> usize {
+    pub(super) fn bill_capacity_visible(&self) -> usize {
         capacity(self.space_below_ask("inspect") - 122.0, 32.0, 12)
     }
     pub(super) fn request_capacity(&self) -> usize {
@@ -561,67 +467,6 @@ impl Editor {
                 .saturating_sub(self.request_capacity()),
             Surface::Settings => self.settings_limit(),
             Surface::Move | Surface::Find => 0,
-        }
-    }
-
-    fn draw_inspect(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
-        let bill = self.bill();
-        let total = bill.len();
-        let n = total.min(self.bill_capacity_visible());
-        let start = self.workspace.scroll.min(total - n);
-        let r = self.card("inspect", 101.0 + px(n) * 32.0, at, false);
-        self.panel_header(ui, "inspect", r);
-        self.draw_selection_name(ui,rect(r.x + 17., r.y + 8., r.w-94., 32.));
-        ui.close(rect(r.x + r.w - 41.0, r.y + 8.0, 32.0, 32.0));
-        self.draw_pin_button(ui, r, 9.);
-        for (i, line) in bill.iter().skip(start).take(n).enumerate() {
-            let b = rect(r.x + 10.0, r.y + 46.0 + px(i) * 32.0, r.w - 20.0, 31.0);
-            let enabled = line.opens.is_some() || line.act.is_some();
-            let bg = if enabled && ui.hot(b) {
-                HOT
-            } else if enabled {
-                SOFT
-            } else {
-                BG
-            };
-            let fg = if enabled { MINT } else { TEXT };
-            ui.round(b, 6.0, bg);
-            let label = if line.value.is_empty() {
-                b.w - 16.0
-            } else {
-                b.w * 0.38
-            };
-            ui.text(
-                rect(b.x + 8.0, b.y, label, b.h),
-                line.label.trim(),
-                if enabled { MINT } else { MUTED },
-                bg,
-            );
-            let room = b.w - label - 22.0;
-            if room > 0.0 {
-                ui.text(rect(b.x + label + 15.0, b.y, room, b.h), &line.value, fg, bg);
-            }
-            ui.hits.push((b, Act::Bill(start + i)));
-        }
-        let y = r.y + r.h - 43.0;
-        if self.workspace.from_find {
-            ui.button(rect(r.x + 9.0, y, 68.0, 32.0), "Find", Act::Back, SOFT);
-        }
-        if total > n {
-            ui.centered(
-                rect(r.x + 78.0, y, r.w - 168.0, 32.0),
-                &format!("{} - {} of {total}", start + 1, start + n),
-                MUTED,
-                BG,
-            );
-        }
-        if !self.workspace.scene_ask {
-            ui.button(
-                rect(r.x + r.w - 86.0, y, 76.0, 32.0),
-                "Ask",
-                Act::Show("ask"),
-                MINT,
-            );
         }
     }
 
@@ -659,9 +504,16 @@ impl Editor {
             self.card("ask", total, at, false)
         };
         let field = rect(r.x + 12., r.y + top, width, height);
-        ui.panel(r);
+        let inset = if self.workspace.scene_ask {
+            ui.panel(r);
+            16.
+        } else {
+            self.panel_header(ui, r, None);
+            ui.back(r, Act::Back);
+            48.
+        };
         ui.text(
-            rect(r.x + 16., r.y + 8., r.w - 62., 28.),
+            rect(r.x + inset, r.y + 8., r.w - inset - 46., 28.),
             &self.ask_title(ui.hot(super::composer::mic_button(field))),
             TEXT,
             BG,
@@ -685,34 +537,43 @@ impl Editor {
         }
     }
 
+    pub(super) fn light_row_height(&self) -> f32 {
+        ((self.viewport[1] - 162.) / 2.).clamp(33., 59.)
+    }
+
+    pub(super) fn preview_title(&self, ui: &mut Frame, r: Rect, preview: &Preview, pin: Option<SceneHandle>) {
+        let built_in = preview.choice.built_in();
+        let width = r.w - if built_in { 126. } else { 94. };
+        ui.text(
+            rect(r.x + 48., r.y + 8., width, 22.),
+            if built_in { preview.choice.label() } else { "Agent tool" },
+            MINT, BG,
+        );
+        let name = rect(r.x + 48., r.y + 30., width, 23.);
+        if let Some(h) = pin {
+            self.draw_object_name(ui, name, h);
+        } else {
+            ui.text(name, if built_in { &preview.object } else { preview.choice.label() }, TEXT, BG);
+        }
+    }
+
     fn draw_preview(&self, ui: &mut Frame, preview: &Preview) {
         let count = px(preview.sliders.len());
         let built_in = preview.choice.built_in();
         let header = if built_in { 67.0 } else { 96.0 };
         let actions = if built_in { 37.0 } else { 71.0 };
         let fixed = header + actions + 46.0;
-        let dy = ((self.viewport[1] - fixed - 12.0) / count.max(1.0)).clamp(33.0, 59.0);
+        let dy = if built_in { self.light_row_height() } else {
+            ((self.viewport[1] - fixed - 12.0) / count.max(1.0)).clamp(33.0, 59.0)
+        };
         let card = self.card("preview", fixed + dy * count, self.workspace.preview_origin, false);
-        self.panel_header(ui, "preview", card);
+        self.panel_header(ui, card, None);
+        ui.back(card, Act::Back);
+        self.card_buttons(ui, card, None, built_in);
+        self.preview_title(ui, card, preview, None);
         let x = card.x + 13.0;
         let width = card.w - 26.0;
         let half = (width - 6.0) * 0.5;
-        ui.text(
-            rect(x, card.y + 8.0, width - 36.0, 22.0),
-            if built_in { preview.choice.label() } else { "Agent tool" },
-            MINT,
-            BG,
-        );
-        ui.text(
-            rect(x, card.y + 30.0, width - 36.0, 23.0),
-            if built_in { &preview.object } else { preview.choice.label() },
-            TEXT,
-            BG,
-        );
-        ui.close(rect(card.x + card.w - 42.0, card.y + 9.0, 31.0, 31.0));
-        if built_in {
-            self.draw_pin_button(ui, card, 9.);
-        }
         if preview.count > 1 {
             ui.button(
                 rect(x, card.y + 58.0, half, 32.0),

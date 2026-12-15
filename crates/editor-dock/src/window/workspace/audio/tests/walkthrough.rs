@@ -476,6 +476,11 @@ fn walkthrough_preserves_all_open_pins_and_identifies_the_adjusted_light() -> Re
     wait_for(&mut editor, "duration_ms", &int(1000))?;
     click(
         &mut editor,
+        |a| matches!(a, Act::Panel(_, Action::Start(_))),
+        live_source,
+    )?;
+    click(
+        &mut editor,
         |a| matches!(a,Act::Panel(_,Action::Adjust(t)) if t.field=="brightness"),
         live_source,
     )?;

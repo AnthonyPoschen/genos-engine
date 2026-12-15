@@ -108,25 +108,26 @@ impl Editor {
     /// Empty when nothing is selected.
     #[must_use]
     pub(crate) fn bill(&self) -> Vec<Line> {
+        self.bill_for(self.selection, self.selected().len())
+    }
+
+    pub(super) fn bill_for(&self, handle: Option<SceneHandle>, selected: usize) -> Vec<Line> {
         let mut lines = self.tuning_lines();
-        if self.light_selected() {
+        if self.kind_of(handle) == Some("light") {
             let mut settings = Line::new(LIGHT_SETTINGS, "Brightness, warmth");
             settings.button = true;
             settings.act = Some(RowAct::LightSettings);
             lines.insert(0, settings);
         }
-        if self.selection.is_some() {
-            lines.extend(self.selection_lines());
+        if let Some(handle) = handle {
+            lines.extend(self.selection_lines(handle, selected));
         } else if self.assets.selected_path().is_some() {
             lines.extend(self.assets.inspector_lines());
         }
         lines
     }
 
-    fn selection_lines(&self) -> Vec<Line> {
-        let Some(handle) = self.selection else {
-            return Vec::new();
-        };
+    fn selection_lines(&self, handle: SceneHandle, selected: usize) -> Vec<Line> {
         let Some(row) = self.rows.iter().find(|row| row.handle == handle) else {
             return Vec::new();
         };
@@ -146,7 +147,7 @@ impl Editor {
                 .filter(|item| item.parent == Some(handle))
                 .count(),
             world: self.world_of(handle),
-            selected: self.selected().len(),
+            selected,
         };
         describe(&self.scene, &subject)
     }

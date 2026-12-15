@@ -3,6 +3,7 @@ use genos_json::{array, bool as flag, float, int, object, string, Value};
 
 mod agents;
 mod audio;
+mod cards;
 mod components;
 mod composer;
 mod controls;
@@ -61,7 +62,8 @@ pub(super) struct Workspace {
     slider: Option<controls::Track>,
     component_drag: Option<components::Drag>,
     preview_origin: Option<[f32; 2]>,
-    return_surface: Option<Surface>,
+    return_surface: Option<(Surface, usize)>,
+    ask_return: Option<(Surface, usize)>,
     notice: String,
     until: u64,
 }
@@ -130,8 +132,9 @@ impl Workspace {
         self.inline = None;
         self.slider = None;
         self.component_drag = None;
-        if let Some(surface) = self.return_surface.take() {
+        if let Some((surface, scroll)) = self.return_surface.take() {
             self.surface = surface;
+            self.scroll = scroll;
         }
     }
 
@@ -156,6 +159,7 @@ impl Workspace {
         self.placement = None;
         self.inline = None;
         self.return_surface = None;
+        self.ask_return = None;
         self.scroll = 0;
         self.from_find = false;
         self.notice.clear();
@@ -209,8 +213,12 @@ impl Editor {
             "move" | "inspect" => return Err("select an object first".into()),
             _ => return Err(format!("unknown panel {name}")),
         };
+        if surface == Surface::Ask && self.workspace.surface != Surface::Ask {
+            self.workspace.ask_return = Some((self.workspace.surface, self.workspace.scroll));
+        }
         self.workspace.scroll = 0;
         if self.workspace.surface == Surface::Ask {
+            self.workspace.ask_return = None;
             self.workspace.clear_draft();
         }
         self.panel.home();
@@ -582,7 +590,7 @@ impl Editor {
         if !self.workspace.scene_ask {
             self.workspace.clear_draft();
         }
-        self.workspace.return_surface = choice.built_in().then_some(self.workspace.surface);
+        self.workspace.return_surface = Some((self.workspace.surface, self.workspace.scroll));
         // A position slider can move its target across the middle of the view.
         // Keep the controls on their original side for the whole preview.
         self.workspace.preview_origin = self.selection.and_then(|h| self.anchor(h));

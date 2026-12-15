@@ -395,8 +395,8 @@ impl Editor {
         Ok(())
     }
 
-    pub(super) fn matching_tools(&self) -> Vec<String> {
-        let Some(primary) = self.selection else {
+    fn matching_tools(&self, handle: Option<SceneHandle>) -> Vec<String> {
+        let Some(primary) = handle else {
             return Vec::new();
         };
         self.tools
@@ -412,8 +412,12 @@ impl Editor {
     }
 
     pub(super) fn selection_tools(&self) -> Vec<ToolChoice> {
-        let mut choices: Vec<_> = self.matching_tools().into_iter().map(ToolChoice::Agent).collect();
-        if self.light_selected() && !choices.iter().any(|tool| tool.label() == LIGHT_SETTINGS) {
+        self.tools_for(self.selection)
+    }
+
+    pub(super) fn tools_for(&self, handle: Option<SceneHandle>) -> Vec<ToolChoice> {
+        let mut choices: Vec<_> = self.matching_tools(handle).into_iter().map(ToolChoice::Agent).collect();
+        if self.kind_of(handle) == Some("light") && !choices.iter().any(|tool| tool.label() == LIGHT_SETTINGS) {
             choices.push(ToolChoice::LightSettings);
         }
         choices
@@ -814,7 +818,7 @@ impl Editor {
             ),
             (
                 "matching",
-                array(self.matching_tools().into_iter().map(string).collect()),
+                array(self.matching_tools(self.selection).into_iter().map(string).collect()),
             ),
             ("preview", preview),
         ])

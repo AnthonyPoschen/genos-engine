@@ -108,6 +108,12 @@ fn pins_keep_their_own_light_baselines_and_one_undo_per_drag() -> Result<(), Str
         panel(&mut editor, a)?.get("bounds"),
         panel(&mut editor, b)?.get("bounds")
     );
+    for lamp in [a, b] {
+        click(
+            &mut editor,
+            |a| matches!(a, Act::Panel(h, Action::Start(_)) if *h == lamp),
+        )?;
+    }
     adjust(&mut editor, a, "brightness", 0.5)?;
     assert_eq!(colors(&editor), [first.map(|v| v * 2.), second]);
     let edits = editor.take_scene_edits();
@@ -300,12 +306,229 @@ fn clicking_another_light_replaces_focus_and_keeps_pins_independent() -> Result<
     pick(&mut editor, a)?;
     pin(&mut editor, a)?;
     pick(&mut editor, b)?;
-    assert_eq!(panel(&mut editor, a)?.get("active"), Some(&genos_json::bool(false)));
-    click(&mut editor, |act| {
-        matches!(act, Act::Panel(h, Action::Pin(_)) if *h == b)
-    })?;
+    assert_eq!(
+        panel(&mut editor, a)?.get("active"),
+        Some(&genos_json::bool(false))
+    );
+    click(
+        &mut editor,
+        |act| matches!(act, Act::Panel(h, Action::Pin(_)) if *h == b),
+    )?;
     pick(&mut editor, a)?;
-    assert_eq!(panel(&mut editor, a)?.get("active"), Some(&genos_json::bool(true)));
-    assert_eq!(panel(&mut editor, b)?.get("active"), Some(&genos_json::bool(false)));
+    assert_eq!(
+        panel(&mut editor, a)?.get("active"),
+        Some(&genos_json::bool(true))
+    );
+    assert_eq!(
+        panel(&mut editor, b)?.get("active"),
+        Some(&genos_json::bool(false))
+    );
+    Ok(())
+}
+
+fn card(editor: &Editor) -> Result<Rect, String> {
+    // Find the card behind its draggable header, ignoring the toolbar and toasts.
+    let frame = editor.workspace_frame();
+    let mut area = None;
+    for (r, act) in frame.hits {
+        if matches!(act, Act::Block) {
+            area = Some(r);
+        } else if matches!(act, Act::Panel(_, Action::Header | Action::Reposition(_))) {
+            return area.ok_or("missing panel behind pin".into());
+        }
+    }
+    Err("missing object panel".into())
+}
+
+fn corner(editor: &Editor) -> Result<[f32; 2], String> {
+    let r = card(editor)?;
+    Ok([r.x, r.y])
+}
+
+fn drag_to(editor: &mut Editor, x: f32, y: f32) -> Result<(), String> {
+    let r = hit(editor, |act| {
+        matches!(act, Act::Panel(_, Action::Reposition(_)))
+    })?;
+    pointer(editor, r.x + 15., r.y + 15., true)?;
+    pointer(editor, x + 15., y + 15., false)
+}
+
+#[test]
+fn pinning_keeps_the_current_page_and_back_retraces_the_light_path() -> Result<(), String> {
+    let (mut editor, a, _) = two_lights()?;
+    drag_to(&mut editor, 111., 105.)?;
+    let start = card(&editor)?;
+    pin(&mut editor, a)?;
+    assert_eq!(
+        panel(&mut editor, a)?.get("page"),
+        Some(&genos_json::string("selection"))
+    );
+    assert!(hit(&editor, |a| matches!(a, Act::Panel(_, Action::Adjust(_)))).is_err());
+    let pinned = card(&editor)?;
+    assert_eq!(
+        [start.x, start.y, start.w, start.h],
+        [pinned.x, pinned.y, pinned.w, pinned.h]
+    );
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Inspect)))?;
+    assert_eq!(corner(&editor)?, [111., 105.]);
+    let inspect = card(&editor)?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Unpin)))?;
+    assert_eq!(card(&editor)?.h, inspect.h);
+    assert_eq!(corner(&editor)?, [111., 105.]);
+    pin(&mut editor, a)?;
+    assert_eq!(card(&editor)?.h, inspect.h);
+    assert_eq!(corner(&editor)?, [111., 105.]);
+    let [x, y] = editor
+        .bill_pixel("Light settings")
+        .ok_or("missing light row")?;
+    pointer(&mut editor, x, y, true)?;
+    pointer(&mut editor, x, y, false)?;
+    assert_eq!(corner(&editor)?, [111., 105.]);
+    adjust(&mut editor, a, "brightness", 0.5)?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Back)))?;
+    assert!(editor.bill_pixel("Light settings").is_some());
+    assert_eq!(corner(&editor)?, [111., 105.]);
+    keys(&mut editor, vec![EditorKey::Clear])?;
+    assert_eq!(card(&editor)?.h, start.h);
+    click(&mut editor, |a| {
+        matches!(a, Act::Panel(_, Action::Start(_)))
+    })?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Back)))?;
+    assert_eq!(card(&editor)?.h, start.h);
+    assert_eq!(corner(&editor)?, [111., 105.]);
+    Ok(())
+}
+
+#[test]
+fn unpinned_pages_grow_in_place_and_back_keeps_the_last_visible_corner() -> Result<(), String> {
+    let (mut editor, _, _) = two_lights()?;
+    drag_to(&mut editor, 117., 92.)?;
+    click(&mut editor, |a| matches!(a, Act::Show("inspect")))?;
+    assert_eq!(corner(&editor)?, [117., 92.]);
+    click(&mut editor, |a| matches!(a, Act::Show("ask")))?;
+    assert_eq!(corner(&editor)?, [117., 92.]);
+    click(&mut editor, |a| matches!(a, Act::Back))?;
+    assert_eq!(corner(&editor)?, [117., 92.]);
+    click(&mut editor, |a| matches!(a, Act::Bill(0)))?;
+    assert_eq!(corner(&editor)?, [117., 92.]);
+    click(
+        &mut editor,
+        |a| matches!(a, Act::Adjust(t) if t.field=="brightness"),
+    )?;
+    let edited = editor.scene().light_at(0).ok_or("lamp")?.color;
+    click(&mut editor, |a| matches!(a, Act::Back))?;
+    assert_eq!(editor.scene().light_at(0).ok_or("lamp")?.color, edited);
+    assert_eq!(corner(&editor)?, [117., 92.]);
+    assert!(editor.bill_pixel("Light settings").is_some());
+    click(&mut editor, |a| matches!(a, Act::Back))?;
+    assert_eq!(corner(&editor)?, [117., 92.]);
+    click(&mut editor, |a| matches!(a, Act::Start(_)))?;
+    assert_eq!(corner(&editor)?, [117., 92.]);
+    keys(&mut editor, vec![EditorKey::Clear])?;
+    assert_eq!(corner(&editor)?, [117., 92.]);
+    assert!(hit(&editor, |a| matches!(a, Act::Show("inspect"))).is_ok());
+    Ok(())
+}
+
+#[test]
+fn only_the_overflowing_axes_shift_when_a_card_expands() -> Result<(), String> {
+    for pinned in [false, true] {
+        for [x, y] in [[860., 110.], [110., 560.], [955., 560.]] {
+            let (mut editor, a, _) = two_lights()?;
+            drag_to(&mut editor, x, y)?;
+            if pinned {
+                pin(&mut editor, a)?;
+            }
+            assert_eq!(corner(&editor)?, [x, y]);
+            click(&mut editor, |act| {
+                matches!(act, Act::Panel(_, Action::Inspect) | Act::Show("inspect"))
+            })?;
+            let r = card(&editor)?;
+            let origin = [
+                x.min(1280. - r.w - super::GAP),
+                y.min(720. - r.h - super::GAP),
+            ];
+            assert_eq!([r.x, r.y], origin);
+            click(&mut editor, |act| {
+                matches!(act, Act::Panel(_, Action::Back) | Act::Back)
+            })?;
+            assert_eq!(corner(&editor)?, origin);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn other_pins_keep_their_page_and_scroll_when_focus_changes() -> Result<(), String> {
+    let (mut editor, a, b) = two_lights()?;
+    editor.set_viewport([1280., 450.]);
+    drag_to(&mut editor, 80., 83.)?;
+    pin(&mut editor, a)?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Inspect)))?;
+    editor.select(b)?;
+    drag_to(&mut editor, 740., 83.)?;
+    pin(&mut editor, b)?;
+    click(
+        &mut editor,
+        |act| matches!(act, Act::Panel(h, Action::Start(_)) if *h == b),
+    )?;
+    editor.input(&EditorInput {
+        x: 150.,
+        y: 165.,
+        wheel: -1.,
+        ..EditorInput::default()
+    })?;
+    assert!(hit(
+        &editor,
+        |act| matches!(act, Act::Panel(h,Action::Bill(0)) if *h == a)
+    )
+    .is_err());
+    assert!(hit(
+        &editor,
+        |act| matches!(act, Act::Panel(h,Action::Bill(1)) if *h == a)
+    )
+    .is_ok());
+    assert_eq!(editor.selection(), [b]);
+    click(
+        &mut editor,
+        |act| matches!(act, Act::Panel(h,Action::Back) if *h == a),
+    )?;
+    assert_eq!(editor.selection(), [a]);
+    assert_eq!(
+        panel(&mut editor, a)?.get("page"),
+        Some(&genos_json::string("selection"))
+    );
+    assert_eq!(
+        panel(&mut editor, b)?.get("page"),
+        Some(&genos_json::string("light_settings"))
+    );
+    Ok(())
+}
+
+#[test]
+fn back_on_a_pin_leaves_another_lights_preview_open() -> Result<(), String> {
+    let (mut editor, a, b) = two_lights()?;
+    drag_to(&mut editor, 72., 92.)?;
+    pin(&mut editor, a)?;
+    click(&mut editor, |act| {
+        matches!(act, Act::Panel(_, Action::Inspect))
+    })?;
+    editor.select(b)?;
+    drag_to(&mut editor, 750., 100.)?;
+    click(&mut editor, |act| matches!(act, Act::Start(_)))?;
+    click(
+        &mut editor,
+        |act| matches!(act, Act::Panel(h, Action::Back) if *h == a),
+    )?;
+    assert!(editor.previewing());
+    assert_eq!(editor.selection(), [b]);
+    assert!(hit(
+        &editor,
+        |act| matches!(act, Act::Panel(h, Action::Inspect) if *h == a)
+    )
+    .is_ok());
+    click(&mut editor, |act| matches!(act, Act::Back))?;
+    assert!(!editor.previewing());
+    assert_eq!(editor.selection(), [b]);
     Ok(())
 }

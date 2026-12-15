@@ -67,6 +67,30 @@ impl Editor {
         Ok(())
     }
 
+    fn back_one_page(&mut self) -> Result<(), String> {
+        if !self.tools.active() {
+            let surface = self.workspace.surface;
+            match surface {
+                Surface::Ask => {
+                    let (page, scroll) = self.workspace.ask_return.unwrap_or_default();
+                    self.show_surface(page.name())?;
+                    self.workspace.scroll = scroll;
+                    return Ok(());
+                }
+                Surface::Inspect if self.selection.is_none() && self.workspace.from_find => {
+                    return self.show_surface("find");
+                }
+                Surface::Scene if self.back_on_pin()? => return Ok(()),
+                Surface::Scene
+                | Surface::Find
+                | Surface::Inspect
+                | Surface::Move
+                | Surface::Settings => (),
+            }
+        }
+        self.dismiss_workspace()
+    }
+
     fn page_results(&mut self, forward: bool) {
         let page = self.page_size();
         let cursor = self.finder.cursor / page * page;
@@ -82,7 +106,7 @@ impl Editor {
         match act {
             Act::Block => (),
             Act::Close => self.dismiss_workspace()?,
-            Act::Back => self.show_surface("find")?,
+            Act::Back => self.back_one_page()?,
             Act::Show(name) if self.workspace.surface.name() == name => self.dismiss_workspace()?,
             Act::Show(name) => self.show_surface(name)?,
             Act::AskScene => {
@@ -261,9 +285,23 @@ impl Editor {
     fn hit_panel(&mut self, input: &EditorInput, pressed: bool) -> Result<bool, String> {
         let (x, y) = (input.x, input.y);
         if pressed || input.wheel != 0.0 || input.buttons[1] || input.buttons[2] {
-            let mut frame = self.workspace_frame();
-            if let Some((_, action)) = frame.hits.drain(..).rev().find(|(r, _)| inside(*r, x, y)) {
+            let frame = self.workspace_frame();
+            let card = frame.object_card;
+            if let Some((_, action)) = frame.hits.into_iter().rev().find(|(r, _)| inside(*r, x, y))
+            {
                 if pressed {
+                    if matches!(
+                        action,
+                        Act::Show("inspect" | "ask")
+                            | Act::Bill(_)
+                            | Act::Start(_)
+                            | Act::Finish(_)
+                            | Act::Back
+                            | Act::Close
+                            | Act::Send
+                    ) {
+                        self.remember_card(card);
+                    }
                     self.activate(action, x, y)?;
                 } else if input.wheel != 0.0 {
                     if self.workspace.scene_ask && self.toolbar_ask_rect().contains(x, y) {
@@ -278,7 +316,9 @@ impl Editor {
                         } else {
                             (*at + 1).min(limit)
                         };
-                    } else {
+                    } else if card.is_some_and(|r| r.contains(x, y))
+                        || !self.scroll_pin(x, y, input.wheel > 0.)
+                    {
                         self.scroll_workspace(input.wheel > 0.0);
                     }
                 }
@@ -294,6 +334,7 @@ impl Editor {
                 && !self.tools.active()
                 && !matches!(self.workspace.surface, Surface::Scene | Surface::Move)
             {
+                self.remember_card(card);
                 self.dismiss_workspace()?;
                 return Ok(true);
             }
@@ -353,7 +394,9 @@ impl Editor {
             } else if self.workspace.surface == Surface::Settings && self.panel.back() {
                 self.workspace.scroll = 0;
             } else {
-                self.dismiss_workspace()?;
+                let card = self.workspace_frame().object_card;
+                self.remember_card(card);
+                self.back_one_page()?;
             }
             return Ok(true);
         }
@@ -395,7 +438,9 @@ impl Editor {
             .iter()
             .position(|line| line.label.trim() == label)?;
         self.workspace_frame().hits.into_iter().find_map(|(r, a)| {
-            matches!(a,Act::Bill(row) if row==i).then_some([r.x + 12.0, r.y + r.h / 2.0])
+            let found = matches!(a, Act::Bill(row) if row == i)
+                || matches!(a, Act::Panel(h, super::pins::Action::Bill(row)) if self.single_object() == Some(h) && row == i);
+            found.then_some([r.x + 12.0, r.y + r.h / 2.0])
         })
     }
 

@@ -126,6 +126,7 @@ impl Font {
 pub(super) struct Frame<'a> {
     pub paints: Vec<Paint>,
     pub hits: Vec<(Rect, Act)>,
+    pub object_card: Option<Rect>,
     pub settings: Vec<crate::DebugWidget>,
     pub font: &'a Font,
     pointer: [f32; 2],
@@ -138,6 +139,7 @@ impl<'a> Frame<'a> {
         Self {
             paints: vec![],
             hits: vec![],
+            object_card: None,
             settings: vec![],
             font,
             pointer,
@@ -288,6 +290,18 @@ impl<'a> Frame<'a> {
             if active { DARK } else { TEXT },
             bg,
         );
+        self.hits.push((r, action));
+    }
+
+    pub fn back(&mut self, card: Rect, action: Act) {
+        let r = rect(card.x + 8., card.y + 8., 32., 32.);
+        if self.hot(r) {
+            self.round(r, 7., HOT);
+        }
+        for i in -6_i16..=6 {
+            self.box_at(rect(r.x + 10. + f32::from(i.abs()), r.y + 15. + f32::from(i), 2., 2.), TEXT);
+        }
+        self.box_at(rect(r.x + 11., r.y + 15., 12., 2.), TEXT);
         self.hits.push((r, action));
     }
 

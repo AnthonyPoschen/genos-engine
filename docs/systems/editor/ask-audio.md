@@ -89,7 +89,8 @@ light for “this” at 500 ms even if the wall is selected when you claim the r
   and the first 32 selected objects with their id, name and kind.
 - Each event also keeps the full `pinned_panels` list at that instant. Each
   panel gives the object's `id`, `name`, `kind`, primary selection flag `active`,
-  screen `bounds` in pixels and projected `anchor` when visible. Use the pins
+  `page` (`selection`, `inspect` or `light_settings`), screen `bounds` in pixels
+  and projected `anchor` when visible. Use the pins
   to resolve “these lights”. For “this one”, check `target_id` on a panel or
   slider action and the actual `selection`. A pin alone never expands a move
   or authorizes a group edit. Later pin changes do not alter recorded events.

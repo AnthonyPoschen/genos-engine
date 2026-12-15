@@ -207,6 +207,10 @@ impl Editor {
         let action = match act {
             Act::Show(name) | Act::Command(name) | Act::Gizmo(name) => Some((*name).to_owned()),
             Act::Rename(_) => Some("rename".to_owned()),
+            Act::Panel(h, super::pins::Action::Bill(row)) => self
+                .bill_for(Some(*h), 1)
+                .get(*row)
+                .map(|line| line.label.trim().to_owned()),
             Act::Panel(_, action) => Some(action.label().to_owned()),
             Act::Close => Some("close".to_owned()),
             Act::Back => Some("back".to_owned()),

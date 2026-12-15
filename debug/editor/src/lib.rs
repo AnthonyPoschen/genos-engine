@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use genos_editor_dock::Editor;
+use genos_editor_dock::{Editor, EditorInput};
 use genos_json::Value;
 
 /// Arguments for `genos-editor-debug`.
@@ -24,7 +24,7 @@ pub struct Options {
 pub const USAGE: &str = "\
 genos-editor-debug: headless editor check
 
-  --check            find, adjust a light, discard, queue a request, reload a drag, undo, and pick
+  --check            find, pin, navigate light settings, discard, queue, reload a drag, undo, and pick
   --out DIR          write metrics.json here (default ./genos-debug/editor)
   -h, --help         this text
 
@@ -190,6 +190,47 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
     editor.run("viewport")
 }
 
+fn check_card_navigation() -> Result<(), String> {
+    let mut editor = Editor::workspace();
+    editor.open_demo();
+    editor.set_viewport([1280., 720.]);
+    editor.drive(r#"{"do":"select_name","name":"Light 1"}"#)?;
+    editor.run("inspect")?;
+    let [x, y] = editor.bill_pixel("Light settings").ok_or("missing light row")?;
+    let (left, top) = (x - 22., y - 61.5);
+    // Start at Inspect, then follow each page in both directions at the same screen corner.
+    for (dx, dy, page) in [
+        (360., 24., "inspect"),
+        (24., 24., "selection"),
+        (245., 24., "unpinned"),
+        (245., 24., "selection"),
+        (55., 70., "inspect"),
+        (85., 62., "light_settings"),
+        (24., 24., "inspect"),
+        (24., 24., "selection"),
+    ] {
+        for down in [true, false] {
+            editor.input(&EditorInput {
+                x: left + dx, y: top + dy, buttons: [down, false, false], ..EditorInput::default()
+            })?;
+        }
+        let context = editor.agent_context(&genos_json::object([]))?;
+        let pins = context.get("pinned_panels").and_then(Value::as_array).ok_or("missing pins")?;
+        if page == "unpinned" && pins.is_empty() {
+            continue;
+        }
+        let pin = pins.first().ok_or_else(|| format!("lost the pin on {page}"))?;
+        let bounds = pin.get("bounds").and_then(Value::as_array).ok_or("no pin bounds")?;
+        if pin.get("page").and_then(Value::as_str) != Some(page)
+            || bounds.first().and_then(Value::as_f64) != Some(f64::from(left))
+            || bounds.get(1).and_then(Value::as_f64) != Some(f64::from(top))
+        {
+            return Err(format!("expected {page} at {left}, {top}, got {pin:?}"));
+        }
+    }
+    Ok(())
+}
+
 /// Replay a completed gesture on the original scene as a fresh load would.
 fn check_overrides() -> Result<(), String> {
     let mut editor = Editor::workspace();
@@ -232,6 +273,7 @@ fn check_overrides() -> Result<(), String> {
 pub fn run_check() -> Result<Editor, String> {
     let mut editor = Editor::workspace();
     genos_editor_dock::prove()?;
+    check_card_navigation()?;
     check_overrides()?;
     editor.open_demo();
     check_workspace(&mut editor)?;
