@@ -164,6 +164,8 @@ To replay the arch on High, run the [Sponza lighting scene](lighting/experiments
 
 `cargo test -p genos-render --test gate_presented -- normal` reads the presented normal view. One test approaches a mapped surface from four to two metres. The other mirrors U and checks that the tilt along V stays the same. Both use an unmapped direction as the reference. Run `scripts/ci-gate-knockout.sh` to verify that each test catches the old behaviour.
 
+[Arch comparison at native resolution](img/arch-normals.png). Each pair shows the original and corrected shading, first at the starting pose and then 44 cm closer. The grooves continue across the crown in the corrected frames. Small dark marks remain along the lower lip of the trim.
+
 ## Runtime surface finish
 
 `World::add_finish_surface(width, height, texels)` adds an opaque material to the source RGBA atlases. A game can keep the returned index and call `world.surfaces[index].set_finish(Some([wear, dirt]))` on each change. Both inputs clamp to 0–1 and use eight bits each. `None` restores the bake. The call returns false for ordinary materials. Give two objects distinct surface records if they need different values. They can share the same texture rectangles by copying a surface record.
