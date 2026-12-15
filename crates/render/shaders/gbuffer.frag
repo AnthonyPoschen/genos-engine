@@ -152,6 +152,7 @@ void main() {
             inside_out = true;
         }
     }
+    uint surface_normal = 0u;
     float rough = v_rough;
     float metal = v_metal;
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
@@ -178,6 +179,7 @@ void main() {
                     vec2 xy = norm_tex.xy * kSnormToSigned - 1.0;
                     float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
                     vec3 mapped = vec3(norm_tex.xy, z * kSignedToSnorm + kSignedToSnorm);
+                    surface_normal = lighting_pack_surface_normal(n);
                     n = material_perturb(n, v_pos, v_uv, mapped);
                 }
                 if (want_rough) {
@@ -229,7 +231,8 @@ void main() {
     const uint gbuf_mat_pbr = 16u;
     uint flags = ((v_mat & 1u) != 0u ? GBUF_FLAG_BASE : 0u) | ((v_mat & gbuf_mat_pbr) != 0u ? GBUF_FLAG_PBR : 0u);
     const float gbuf_flag_byte = 255.0;
-    atomicMin(gbuf.words[i * GBUF_STRIDE + 4u], packUnorm4x8(vec4(clamp(rough, 0.0, 1.0), clamp(metal, 0.0, 1.0), 0.0, float(flags) / gbuf_flag_byte)));
+    uint material = packUnorm4x8(vec4(clamp(rough, 0.0, 1.0), clamp(metal, 0.0, 1.0), 0.0, float(flags) / gbuf_flag_byte));
+    atomicMin(gbuf.words[i * GBUF_STRIDE + 4u], material | surface_normal);
     if (v_emit != 0u && !inside_out) {
         atomicMin(gbuf.words[i * GBUF_STRIDE + 3u], v_emit);
     }

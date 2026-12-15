@@ -36,13 +36,14 @@ void main() {
     bool shiny = cone_metal(p, n, two_sided, metal);
     vec3 specular = shiny && want_bounce ? cone_metal_gathered(metal, irradiance) : vec3(0.0);
     // Its lamps, as the resolve lights them.
-    vec3 from = pos + n * CONE_SURFACE_LIFT;
+    vec3 surface_n = lighting_surface_normal(gbuf_word(pixel, 4u), n);
+    vec3 from = pos + surface_n * CONE_SURFACE_LIFT;
     for (uint k = 0u; k < CONE_PIXEL_LAMPS && want_lamps; k++) {
         if (gather_lamp[k] == 0u) {
             break;
         }
         uint id = gather_lamp[k] - 1u;
-        vec3 lamp = cone_lamp_on(id, from, n, two_sided, cone_lamp_share(gather_seen[k]));
+        vec3 lamp = cone_lamp_on(id, from, n, surface_n, two_sided, cone_lamp_share(gather_seen[k]));
         irradiance += lamp;
         if (shiny) {
             specular += cone_metal_direct(metal, normalize(scene_lamp(id).pos.xyz - from), lamp);

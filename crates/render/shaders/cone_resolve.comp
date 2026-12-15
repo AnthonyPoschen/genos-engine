@@ -108,11 +108,10 @@ vec3 cone_debug_voxel_field(vec3 pos, vec3 n) {
     return vec3(CONE_DBG_BRIGHT, 0.0, CONE_DBG_BRIGHT);
 }
 
-vec3 cone_debug_lamp_map(vec3 pos, vec3 n, bool two_sided) {
+vec3 cone_debug_lamp_map(vec3 from, vec3 n, bool two_sided) {
     uint count = cone_map_lamps();
     uint best = ~0u;
     float best_lum = 0.0;
-    vec3 from = pos + n * CONE_SURFACE_LIFT;
     for (uint id = 0u; id < count; id++) {
         Lamp lamp = scene_lamp(id);
         if (lamp.pos.w > CONE_SUN_MARK) {
@@ -130,12 +129,12 @@ vec3 cone_debug_lamp_map(vec3 pos, vec3 n, bool two_sided) {
         return vec3(CONE_DBG_LOW);
     }
     Lamp lamp = scene_lamp(best);
-    vec3 toward = pos - lamp.pos.xyz;
+    vec3 toward = from - lamp.pos.xyz;
     float far = length(toward);
     if (far <= CONE_TINY) {
         return vec3(CONE_DBG_LOW);
     }
-    int wanted = cone_map_level(far, pos);
+    int wanted = cone_map_level(far, from);
     int level = -1;
     uint side = 0u;
     vec2 uv = cone_oct(toward / far);
@@ -212,11 +211,13 @@ void main() {
         return;
     }
     uint pixel = p.y * pc.dims.x + p.x;
+    vec3 surface_n = lighting_surface_normal(gbuf_word(pixel, 4u), n);
+    vec3 from = pos + surface_n * CONE_SURFACE_LIFT;
     if (cone_resolve_debug_view()) {
         uint view = cone_view();
         vec3 dbg = view == CONE_VIEW_CASCADE_LEVEL
             ? cone_debug_cascade_level(pos, n)
-            : (view == CONE_VIEW_VOXEL_FIELD ? cone_debug_voxel_field(pos, n) : cone_debug_lamp_map(pos, n, two_sided));
+            : (view == CONE_VIEW_VOXEL_FIELD ? cone_debug_voxel_field(pos, n) : cone_debug_lamp_map(from, n, two_sided));
         gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(dbg);
         return;
     }
@@ -313,13 +314,12 @@ void main() {
         }
         // Mapped lamps use the lamp map and a short mesh visibility check.
         // The other lamps use the share that the probes see.
-        vec3 from = pos + n * CONE_SURFACE_LIFT;
         for (int e = 0; e < CONE_RESOLVE_LAMPS && want_lamps; e++) {
             if (lamps[e] == 0u) {
                 break;
             }
             uint id = lamps[e] - 1u;
-            vec3 lamp = cone_lamp_on(id, from, n, two_sided, cone_lamp_share(seen[e] / weight));
+            vec3 lamp = cone_lamp_on(id, from, n, surface_n, two_sided, cone_lamp_share(seen[e] / weight));
             irradiance += lamp;
             if (shiny) {
                 specular += cone_metal_direct(metal, normalize(scene_lamp(id).pos.xyz - from), lamp);

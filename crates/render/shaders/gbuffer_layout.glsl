@@ -3,7 +3,8 @@
 //   1 octahedral normal
 //   2 albedo rgb and a flags byte (bit 0 two-sided)
 //   3 emission, then the direct pass overwrites it with direct light
-//   4 roughness, metallic, unused, material flags (unorm4x8). Flag bit 0:
+//   4 roughness and metallic (unorm8), material flags in bits 24-25,
+//     mesh normal for mapped surfaces in bits 16-23 and 26-31. Flag bit 0:
 //     rgb is base colour, and readers scale it by (1 - metallic). Flag bit 1:
 //     glTF PBR surface (exact 1 / pi diffuse BRDF instead of 0.8 / pi).
 //   5 object / transform id (0 = none). Skinned meshes store the top-weight
