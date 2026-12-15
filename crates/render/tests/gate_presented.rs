@@ -223,3 +223,84 @@ fn the_runtime_finish_changes_the_presented_surface() {
         "expected lighter wear, darker dirt and a return to the bake (guard {RUNTIME_FINISH}): {levels}"
     );
 }
+
+/// Tilt the normal along V. Mirroring U leaves that direction unchanged.
+/// The centre card has ordinary UVs. The left one mirrors U, and the
+/// right one has no UV extent, so its geometric normal is the reference.
+fn normal_cards(span_uv: f32) -> World {
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let surface = world
+        .add_pbr_surface(
+            (8, 8, vec![255; 8 * 8 * 4]),
+            Some((8, 8, [128, 224, 255, 255].repeat(8 * 8))),
+            1.0,
+            0.0,
+            0,
+        )
+        .expect("normal map");
+    let y = Camera::new(0.0, 2.0, 0.0).position.y;
+    let mut left = card::card(surface, -1.0, y, 0.0, 1.0, span_uv);
+    if let genos_render::DrawKind::Mesh { texcoords, .. } = &mut left.kind {
+        for uv in texcoords {
+            uv[0] = span_uv - uv[0];
+        }
+    }
+    world.objects.extend([
+        left,
+        card::card(surface, 0.0, y, 0.0, 1.0, span_uv),
+        card::card(surface, 1.0, y, 0.0, 1.0, 0.0),
+    ]);
+    world
+}
+
+/// Read Y from the presented normal view at the centre of each card.
+fn card_normals(window: &mut Window, renderer: &mut Renderer, world: &World, z: f32) -> [u8; 3] {
+    let camera = Camera::new(0.0, z, 0.0);
+    let frame = settled(
+        window,
+        renderer,
+        world,
+        &camera,
+        DebugView {
+            mode: ViewMode::Normal,
+            ..DebugView::default()
+        },
+    );
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    let centre = (height / 2) * width + width / 2;
+    // On the 16:9 proof surface, one metre spans about a quarter of
+    // the width at 2 m and an eighth at 4 m.
+    let step = if z > 3.0 { width / 8 } else { width / 4 };
+    let samples = [centre - step, centre, centre + step].map(|i| frame.pixels[i * 4 + 1]);
+    assert!(samples[2].abs_diff(128) <= 2, "collapsed UVs lost the geometric normal: {samples:?}");
+    samples
+}
+
+#[test]
+fn approaching_a_surface_keeps_its_normal_map() {
+    let (_gpu, mut owner) = open();
+    // On this 180 px view the tangent length crosses the old 1e-6
+    // threshold between four and two metres.
+    let world = normal_cards(0.002);
+    let far = card_normals(&mut owner.window, &mut owner.device, &world, 4.0);
+    let near = card_normals(&mut owner.window, &mut owner.device, &world, 2.0);
+    assert!(
+        far[1].abs_diff(far[2]) > 30 && near[1].abs_diff(far[1]) <= 2,
+        "normal detail changed with distance (guard {}): far {far:?} near {near:?}",
+        genos_render::NORMAL_DISTANCE
+    );
+}
+
+#[test]
+fn mirroring_u_preserves_the_normal_along_v() {
+    let (_gpu, mut owner) = open();
+    let world = normal_cards(1.0);
+    let [mirror, plain, flat] = card_normals(&mut owner.window, &mut owner.device, &world, 2.0);
+    assert!(
+        plain.abs_diff(flat) > 30 && mirror.abs_diff(plain) <= 2,
+        "mirrored seam (guard {}): mirror {mirror} plain {plain} flat {flat}",
+        genos_render::NORMAL_ORIENTATION
+    );
+}

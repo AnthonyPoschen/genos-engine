@@ -135,6 +135,12 @@ pub const ATLAS_FINEST_DRAW: &str = "atlas_finest_draw";
 /// resident mip draws as square blocks.
 pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
 
+/// Preserve small but valid tangent axes as the eye approaches a mesh.
+pub const NORMAL_DISTANCE: &str = "normal_distance";
+
+/// Preserve the direction of the normal map across mirrored UVs.
+pub const NORMAL_ORIENTATION: &str = "normal_orientation";
+
 /// Apply wear and dirt to a surface at draw time. Knocking this out leaves
 /// the baked appearance in place for every setting.
 pub const RUNTIME_FINISH: &str = "runtime_finish";
@@ -202,6 +208,8 @@ mod tests {
         assert!(super::guard(super::SCOPE_LENS_ACCUMULATES));
         assert!(super::guard(super::SCOPE_ONE_VIEW));
         assert!(super::guard(super::RETICLE_AT_INFINITY));
+        assert!(super::guard(super::NORMAL_DISTANCE));
+        assert!(super::guard(super::NORMAL_ORIENTATION));
         assert!(super::guard(super::RUNTIME_FINISH));
         assert!(super::guard("unknown_guard"));
     }

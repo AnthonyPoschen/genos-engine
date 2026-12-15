@@ -156,6 +156,14 @@ Read `capture.timing` with `frames=120` for elapsed frame time. The FRAME crossi
 
 Check `render.get_material_stats` for both atlases at `wanted=0 resident=0 shown=0` and compare all 48 per-draw entries. The [atlas test](../../crates/render/tests/atlas_stream.rs) checks the presented detail. Run `cargo test -p genos-render --lib material_stream` to check the UV steps for different rectangle sizes.
 
+## Normal maps on close and mirrored surfaces
+
+The G-buffer builds the tangent directions from changes in world position and texture coordinates across a pixel. Both changes shrink as the camera approaches. A fixed cutoff of `1e-6` on either tangent length used to flatten the grooves on the near side of the Sponza arch. The shader now keeps nonzero axes and falls back to the mesh normal for a zero UV determinant or a zero axis. It also keeps the sign of the UV determinant. Dropping that sign flipped the grooves across a mirrored seam at the crown.
+
+To replay the arch on High, run the [Sponza lighting scene](lighting/experiments/FRAME-cost.md#replay-and-checks) at 2526×1376 with the default exposure and effects. Set `scene.camera` to position `[-2.957712, 4.031332, -0.248656]`, yaw `3.930786` and pitch `-0.056001` in radians. Check both atlases are showing mip 0. Capture `normal` and `full` before and after moving 44 cm along the viewing direction to `[-3.269528, 4.006704, 0.060802]`. The grooves below the green banner should stay visible across the join. Check `scene.status` after the next present. In the docked editor the orbit camera can replace the requested pose before drawing.
+
+`cargo test -p genos-render --test gate_presented -- normal` reads the presented normal view. One test approaches a mapped surface from four to two metres. The other mirrors U and checks that the tilt along V stays the same. Both use an unmapped direction as the reference. Run `scripts/ci-gate-knockout.sh` to verify that each test catches the old behaviour.
+
 ## Runtime surface finish
 
 `World::add_finish_surface(width, height, texels)` adds an opaque material to the source RGBA atlases. A game can keep the returned index and call `world.surfaces[index].set_finish(Some([wear, dirt]))` on each change. Both inputs clamp to 0–1 and use eight bits each. `None` restores the bake. The call returns false for ordinary materials. Give two objects distinct surface records if they need different values. They can share the same texture rectangles by copying a surface record.

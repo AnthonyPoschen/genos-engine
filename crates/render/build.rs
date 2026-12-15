@@ -28,6 +28,14 @@ use std::process::Command;
 
 fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    #[cfg(feature = "knockout")]
+    for name in ["NORMAL_DISTANCE", "NORMAL_ORIENTATION"] {
+        compile_glslc_define(
+            "shaders/gbuffer.frag",
+            &out.join(format!("{name}.frag.spv")),
+            &format!("KNOCKOUT_{name}"),
+        );
+    }
     let raster = compile_raster_modules(&out);
     let reflection_spv = reflection_shaders(&out);
     let media = compile_media_modules(&out);
