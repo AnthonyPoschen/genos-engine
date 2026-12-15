@@ -24,7 +24,7 @@ pub struct Options {
 pub const USAGE: &str = "\
 genos-editor-debug: headless editor check
 
-  --check            find, pin, navigate light settings, discard, queue, reload a drag, undo, and pick
+  --check            find, pin, navigate light settings, discard, queue, preview and reload a drag, undo, and pick
   --out DIR          write metrics.json here (default ./genos-debug/editor)
   -h, --help         this text
 
@@ -250,11 +250,24 @@ fn check_overrides() -> Result<(), String> {
     editor.drive(r#"{"do":"gizmo","mode":"translate"}"#)?;
     let mut reopened = editor.scene().clone();
     let start = reopened.light_translation(0);
-    let from = editor.gizmo_handle_pixel("translate.x").ok_or("missing light gizmo")?;
-    editor.drag_gizmo(from, [from[0] + 60.0, from[1]])?;
+    let [x, y] = editor.gizmo_handle_pixel("translate.x").ok_or("missing light gizmo")?;
+    let mut input = EditorInput { x, y, buttons: [true, false, false], ..EditorInput::default() };
+    editor.input(&input)?;
+    let mut previous = start;
+    for offset in [-30.0, 60.0] {
+        input.x = x + offset;
+        editor.input(&input)?;
+        let preview = editor.scene().light_translation(0);
+        if preview == previous || !editor.take_scene_edits().is_empty() {
+            return Err("the held light must move without saving a scene edit".into());
+        }
+        previous = preview;
+    }
+    input.buttons[0] = false;
+    editor.input(&input)?;
     let moved = editor.scene().light_translation(0);
     editor.take_scene_edits().apply(&mut reopened)?;
-    if start == moved || reopened.light_translation(0) != moved {
+    if start == moved || moved != previous || reopened.light_translation(0) != moved {
         return Err("the light's position did not survive the drag".into());
     }
     editor.run("undo")?;

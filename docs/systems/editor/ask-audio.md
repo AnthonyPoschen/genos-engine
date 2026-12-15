@@ -98,6 +98,18 @@ light for “this” at 500 ms even if the wall is selected when you claim the r
   can include `pointer` in window pixels and `viewport` dimensions. `action`
   names a control when available. `changes` lists up to 32 scene overrides
   from the edit. These describe what happened. Never replay them as commands.
+- A gizmo press adds `drag: "start"` to the click. While the author holds
+  the button, the first input frame after each 1,000 ms of audio adds a
+  `drag` event with `drag: "held"`. The sample includes pauses. A late frame
+  reports the current pose once. The editor does not invent missing poses.
+- Each sample identifies the grabbed object by `target_id` and the handle
+  by `action`, for example `translate.z`. Read `position` as world coordinates
+  `[x, y, z]`. Rotation and scale handles also report the local `rotation`
+  quaternion `[x, y, z, w]` or `scale` vector `[x, y, z]`.
+- Release adds `drag: "end"` to the edit, even between samples. If the
+  object returns to its starting pose, the release can be a `drag` event
+  without an edit. Only `changes` describes a saved edit. The clip can end
+  before release. The samples cannot show every reversal between them.
 - Camera motion alone produces at most one `camera` sample per 250 ms.
   The timeline excludes raw keystrokes, search text, screen images and video.
 - `count` includes up to 512 events. The editor reserves the last slot for
@@ -124,6 +136,13 @@ the window controls, reject scripted capture, reconstruct the WAV, check
 the limits and verify cleanup without microphone access. Run the subset
 `cargo test -p genos-editor-dock --lib walkthrough` to check timing against
 known sample counts, subject scope, asset selection, edits, paging and discard.
+
+In Sponza, a 29.76 s drag of Light 4 once reported only a click and the
+final Z value, even with `omitted: 0`. Run
+`cargo test -p genos-editor-dock --lib a_held_gizmo` to check a Z reversal,
+a pause, the sample interval and a single edit on release.
+`genos-editor-debug --check` also verifies that previews move the light
+without a scene write and that the released position survives a reload.
 
 ## Code and scope
 

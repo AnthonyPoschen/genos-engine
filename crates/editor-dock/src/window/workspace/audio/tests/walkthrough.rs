@@ -81,6 +81,91 @@ fn stepped_source() -> Command {
     cmd
 }
 
+fn drag_source() -> Command {
+    let mut cmd = Command::new("/usr/bin/tail");
+    cmd.args(["-c", "+1", "-f", "-s", "0.01"])
+        .arg(signal_file().with_extension("pcm"));
+    cmd
+}
+
+#[test]
+fn a_held_gizmo_reports_its_position_each_second_until_release() -> Result<(), String> {
+    let mut editor = demo();
+    editor.set_camera(genos_scene::Vec3::new(0., 2., 0.), -1.5, 0., 5.);
+    let path = signal_file().with_extension("pcm");
+    let pcm = fs::File::create_new(&path).map_err(|e| e.to_string())?;
+    let advance = |ms: u64| pcm.set_len(ms * 32).map_err(|e| e.to_string());
+    advance(250)?;
+    toolbar(&mut editor, drag_source)?;
+    wait_for(&mut editor, "duration_ms", &int(250))?;
+    fs::remove_file(path).map_err(|e| e.to_string())?;
+    center(&mut editor)?;
+    key(&mut editor, EditorKey::Move)?;
+    let light = editor.scene().light_handle(0).ok_or("light")?;
+    let id = string(format!("{}:{}", light.index(), light.generation()));
+    let [x, y] = editor.gizmo_handle_pixel("translate.z").ok_or("Z handle")?;
+    let mut input = EditorInput {
+        x,
+        y,
+        buttons: [true, false, false],
+        ..EditorInput::default()
+    };
+    editor.input_with_microphone(&input, live_source)?;
+    let mut positions = vec![0.0];
+    for (ms, dx) in [(1240, 20.), (1250, 60.), (2250, -40.), (3250, -40.)] {
+        advance(ms)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while recording(&mut editor)?.get("duration_ms").and_then(Value::as_u64) != Some(ms) {
+            if std::time::Instant::now() > deadline {
+                return Err(format!("microphone never reached {ms} ms"));
+            }
+            std::thread::yield_now();
+        }
+        input.x = x + dx;
+        for _ in 0..4 {
+            editor.input_with_microphone(&input, live_source)?;
+        }
+        assert!(editor.take_scene_edits().is_empty());
+        if ms != 1240 {
+            positions.push(f64::from(editor.scene().light_translation(0).z));
+        }
+    }
+    assert!(positions[1] * positions[2] < 0.0, "expected a reversal {positions:?}");
+    input.x = x + 10.;
+    editor.input_with_microphone(&input, live_source)?;
+    positions.push(f64::from(editor.scene().light_translation(0).z));
+    input.buttons[0] = false;
+    editor.input_with_microphone(&input, live_source)?;
+    assert_eq!(editor.take_scene_edits().lines().len(), 1);
+    click(&mut editor, |a| matches!(a, Act::StopRecording), live_source)?;
+    click(&mut editor, |a| matches!(a, Act::Send), live_source)?;
+    let page = read(&mut editor, r#"{"events":1}"#)?;
+    let rows = events(&page)?;
+    let drag: Vec<_> = rows.iter().filter(|e| e.get("drag").is_some()).collect();
+    assert_eq!(drag.len(), 5);
+    for (event, (ms, phase)) in drag.iter().zip([
+        (250, "start"),
+        (1250, "held"),
+        (2250, "held"),
+        (3250, "held"),
+        (3250, "end"),
+    ]) {
+        assert_eq!(event.get("at_ms"), Some(&int(ms)));
+        assert_eq!(event.get("drag"), Some(&string(phase)));
+        assert_eq!(event.get("action"), Some(&string("translate.z")));
+        assert_eq!(event.get("target_id"), Some(&id));
+    }
+    for (event, z) in drag.iter().zip(positions) {
+        let xyz = event.get("position").and_then(Value::as_array).ok_or("no position")?;
+        assert_eq!(xyz.iter().filter_map(Value::as_f64).collect::<Vec<_>>(), [0., 2., z]);
+    }
+    assert_eq!(rows.iter().filter(|e| e.get("changes").is_some()).count(), 1);
+    assert_eq!(drag[4].get("type"), Some(&string("edit")));
+    editor.run("undo")?;
+    assert_eq!(editor.scene().light_translation(0).z.to_bits(), 0.0_f32.to_bits());
+    Ok(())
+}
+
 #[test]
 fn clicks_are_ordered_by_audio_samples_and_only_sent_with_the_clip() -> Result<(), String> {
     let mut editor = demo();

@@ -655,7 +655,10 @@ impl Editor {
             }
         }
         // Shift or Control clicks always pick.
-        if self.workspace.gizmos() && !toggle && self.live.gizmos.begin(Pixel::new(x, y)).is_ok() {
+        let hit = (self.workspace.gizmos() && !toggle)
+            .then(|| self.live.gizmos.begin(Pixel::new(x, y)));
+        if let Some(Ok((anchor, handle))) = hit {
+            self.walkthrough_gizmo(anchor, handle);
             let before = self
                 .selected()
                 .into_iter()
@@ -737,6 +740,10 @@ impl Editor {
     /// True while an orbit, pan, or empty-space drag is under way.
     pub(super) fn pointer_drag(&self) -> bool {
         matches!(self.live.drag, Drag::Orbit | Drag::Pan | Drag::Look)
+    }
+
+    pub(super) fn dragging_gizmo(&self) -> bool {
+        matches!(self.live.drag, Drag::Gizmo(_))
     }
 
     pub(super) fn press_bill_row(&mut self, row: usize, x: f32) -> Result<(), String> {

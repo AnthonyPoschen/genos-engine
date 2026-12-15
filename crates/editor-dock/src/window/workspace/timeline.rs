@@ -9,6 +9,13 @@ use genos_json::{array, float, int, object, string, Value};
 const MAX_EVENTS: usize = 512;
 const PAGE: usize = 24;
 const CAMERA_INTERVAL_MS: i64 = 250;
+const DRAG_INTERVAL_MS: i64 = 1000;
+
+struct GizmoDrag {
+    target: SceneHandle,
+    handle: String,
+    last_ms: i64,
+}
 
 #[derive(Default)]
 pub(super) struct Timeline {
@@ -17,10 +24,29 @@ pub(super) struct Timeline {
     action: Option<String>,
     target: Option<SceneHandle>,
     last_camera_ms: i64,
+    drag: Option<GizmoDrag>,
     sealed: bool,
 }
 
 impl Timeline {
+    fn sample_drag(&mut self, before: &Before) -> Option<(&'static str, SceneHandle, String)> {
+        if !before.pressed && !before.dragging_gizmo {
+            self.drag = None;
+            return None;
+        }
+        if before.released {
+            let drag = self.drag.take()?;
+            return Some(("end", drag.target, drag.handle));
+        }
+        let drag = self.drag.as_mut()?;
+        if !before.pressed && before.at_ms - drag.last_ms < DRAG_INTERVAL_MS {
+            return None;
+        }
+        drag.last_ms = before.at_ms;
+        let phase = if before.pressed { "start" } else { "held" };
+        Some((phase, drag.target, drag.handle.clone()))
+    }
+
     fn push(&mut self, event: Value) {
         // Always reserve the last entry for the state at the end of the actual WAV.
         if self.events.len() < MAX_EVENTS - 1 {
@@ -67,6 +93,7 @@ pub(super) struct Before {
     extra: Vec<SceneHandle>,
     pin_count: usize,
     dragged: Option<SceneHandle>,
+    dragging_gizmo: bool,
     adjusted: Option<SceneHandle>,
     asset: Option<String>,
     panel: &'static str,
@@ -94,8 +121,8 @@ impl Workspace {
     }
 }
 
-fn pair([x, y]: [f32; 2]) -> Value {
-    array(vec![float(f64::from(x)), float(f64::from(y))])
+fn numbers(values: impl IntoIterator<Item = f32>) -> Value {
+    array(values.into_iter().map(|v| float(f64::from(v))).collect())
 }
 
 impl Editor {
@@ -190,6 +217,7 @@ impl Editor {
             extra: self.extra.clone(),
             pin_count: self.tools.panels.len(),
             dragged: self.workspace.pin_drag.as_ref().and_then(super::pins::Drag::pinned_handle),
+            dragging_gizmo: self.dragging_gizmo(),
             adjusted: self.workspace.inline,
             asset: self.assets.selected_path().map(str::to_owned),
             panel: self.walk_panel(),
@@ -197,6 +225,41 @@ impl Editor {
             pressed: input.buttons[0] && !self.live.prev[0],
             released: !input.buttons[0] && self.live.prev[0],
         })
+    }
+
+    pub(in crate::window) fn walkthrough_gizmo(&mut self, anchor: u32, handle: String) {
+        if self.workspace.microphone.is_none() || !self.workspace.walking() {
+            return;
+        }
+        let target = self
+            .selection
+            .into_iter()
+            .chain(self.extra.iter().copied())
+            .find(|h| h.index() == anchor);
+        if let (Some(t), Some(target)) = (self.workspace.timeline_mut(), target) {
+            t.drag = Some(GizmoDrag {
+                target,
+                handle,
+                last_ms: 0,
+            });
+        }
+    }
+
+    fn drag_pose(&self, fields: &mut Vec<(String, Value)>, target: SceneHandle) {
+        if let Some(position) = self.world_of(target) {
+            fields.push(("position".into(), numbers(position)));
+        }
+        match self.live.gizmos.mode() {
+            genos_gizmo::Mode::Translate => {}
+            genos_gizmo::Mode::Rotate => {
+                let q = self.scene.local_transform(target).rotation;
+                fields.push(("rotation".into(), numbers([q.x, q.y, q.z, q.w])));
+            }
+            genos_gizmo::Mode::Scale => {
+                let s = self.scene.local_transform(target).scale;
+                fields.push(("scale".into(), numbers([s.x, s.y, s.z])));
+            }
+        }
     }
 
     /// Describe the intent of a control, never its text input or the raw key.
@@ -278,8 +341,9 @@ impl Editor {
         let Some(t) = self.workspace.timeline_mut() else {
             return;
         };
-        let action = t.action.take();
-        let target = t.target.take().or(before.adjusted).or(before.dragged);
+        let drag = t.sample_drag(before);
+        let mut action = t.action.take();
+        let mut target = t.target.take().or(before.adjusted).or(before.dragged);
         let changed_pins = before.pin_count != self.tools.panels.len()
             || (before.dragged.is_some() && before.released);
         let edited = !self.live.edits.is_empty()
@@ -294,6 +358,8 @@ impl Editor {
             "panel"
         } else if before.pressed || action.is_some() {
             "click"
+        } else if drag.is_some() {
+            "drag"
         } else if moved && before.at_ms - t.last_camera_ms >= CAMERA_INTERVAL_MS {
             "camera"
         } else {
@@ -304,9 +370,15 @@ impl Editor {
         }
         let mut event = self.walk_event(kind, before.at_ms);
         if let Value::Object(fields) = &mut event {
-            if before.pressed || before.released {
-                fields.push(("pointer".into(), pair([input.x, input.y])));
-                fields.push(("viewport".into(), pair(self.viewport)));
+            if before.pressed || before.released || drag.is_some() {
+                fields.push(("pointer".into(), numbers([input.x, input.y])));
+                fields.push(("viewport".into(), numbers(self.viewport)));
+            }
+            if let Some((phase, h, handle)) = drag {
+                fields.push(("drag".into(), string(phase)));
+                self.drag_pose(fields, h);
+                target = Some(h);
+                action = Some(handle);
             }
             if let Some(h) = target {
                 fields.push((

@@ -131,7 +131,7 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
                 "release":{"type":"integer","minimum":1},
                 "disconnect":{"type":"boolean"},
                 "audio":{"type":"integer","minimum":1,"description":"Fetch a queued request's WAV data before acknowledgement. Call separately from polling."},
-                "events":{"type":"integer","minimum":1,"description":"Fetch a queued walkthrough's ordered events with at_ms relative to its WAV. Use target_id for the control, selection for focus, and pinned_panels for the comparison group. Read separately from audio."},
+                "events":{"type":"integer","minimum":1,"description":"Fetch ordered walkthrough events with at_ms relative to the WAV. Gizmo drags report start, held once per second and end, with action and world position. Only changes describe edits. Use target_id for the control, selection for focus and pinned_panels for comparison. Read separately from audio."},
                 "offset":{"type":"integer","minimum":0,"description":"Byte index for audio or event index for events. Follow next_offset until null."},
                 "ack":{"type":"integer","minimum":1,"description":"Complete the pending request and discard its attached audio and events."}
             }
