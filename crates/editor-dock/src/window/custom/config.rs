@@ -26,7 +26,7 @@ const PANELS: [(&str, f32); 8] = [
     ("preview", 320.),
     ("ask", 350.),
     ("move", 365.),
-    ("settings", 420.),
+    ("settings", 284.),
 ];
 
 #[derive(Default)]

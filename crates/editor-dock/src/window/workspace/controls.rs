@@ -28,6 +28,7 @@ pub(super) enum Act {
     Command(&'static str),
     Gizmo(&'static str),
     Meshes,
+    Setting(crate::debug_panel::Setting),
     Scope(bool),
     Sort,
     Range,
@@ -97,9 +98,10 @@ impl Editor {
                 }
             }
             Act::Panel(handle, action) => self.panel_action(handle, action, [x, y])?,
-            Act::Command("select_sun") => {
-                self.run("select_sun")?;
-                self.show_surface("inspect")?;
+            Act::Setting(setting) => {
+                if self.panel.activate(setting, x) {
+                    self.workspace.scroll = 0;
+                }
             }
             Act::Command(id) => self.run(id)?,
             Act::Gizmo(mode) => {
@@ -304,7 +306,10 @@ impl Editor {
         input: &EditorInput,
         pressed: bool,
     ) -> Result<bool, String> {
-        let (x, y) = (input.x, input.y);
+        let x = input.x;
+        if self.workspace.surface == Surface::Settings && self.panel.drag(x, input.buttons[0]) {
+            return Ok(true);
+        }
         if self.edit_name_input(input, pressed)? {
             return Ok(true);
         }
@@ -345,6 +350,8 @@ impl Editor {
                 self.finish_tool(false)?;
             } else if self.workspace.scene_ask && self.workspace.composing() {
                 self.workspace.clear_draft();
+            } else if self.workspace.surface == Surface::Settings && self.panel.back() {
+                self.workspace.scroll = 0;
             } else {
                 self.dismiss_workspace()?;
             }
@@ -361,12 +368,6 @@ impl Editor {
                     return Ok(true);
                 }
             }
-        }
-        if self
-            .settings_area()
-            .is_some_and(|area| self.panel.wants(x, y, area))
-        {
-            return Ok(false);
         }
         if self.hit_panel(input, pressed)? {
             return Ok(true);

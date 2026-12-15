@@ -126,6 +126,7 @@ impl Font {
 pub(super) struct Frame<'a> {
     pub paints: Vec<Paint>,
     pub hits: Vec<(Rect, Act)>,
+    pub settings: Vec<crate::DebugWidget>,
     pub font: &'a Font,
     pointer: [f32; 2],
     theme: Theme,
@@ -137,6 +138,7 @@ impl<'a> Frame<'a> {
         Self {
             paints: vec![],
             hits: vec![],
+            settings: vec![],
             font,
             pointer,
             theme,

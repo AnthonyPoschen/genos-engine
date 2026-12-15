@@ -1,5 +1,4 @@
-//! Open Settings and use its live controls to switch scenes, toggle fog
-//! and choose a preset. Every menu control must be reachable on a page.
+//! Follow Settings from its shortcuts to live scene and rendering controls.
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
@@ -67,6 +66,10 @@ impl Rig {
         }
     }
 
+    fn press(&mut self, label: &str) {
+        self.click(self.find(label, None).centre());
+    }
+
     fn wait_load(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(8);
         while self.live.loading() {
@@ -121,12 +124,32 @@ fn hierarchy(scene: &genos_scene::Scene) -> Vec<String> {
 }
 
 #[test]
+fn settings_home_toggles_the_live_fps_counter_without_opening_a_page() {
+    let mut rig = Rig::open();
+    let labels: Vec<String> = rig.widgets().into_iter().map(|w| w.text).collect();
+    for visible in ["FPS counter", "Scene", "Rendering", "Performance", "Meshes", "Changes"] {
+        assert!(labels.iter().any(|s| s == visible), "missing {visible} in {labels:?}");
+    }
+    for hidden in ["Sun", "Features", "Perf", "Limits", "Preset", "Back"] {
+        assert!(!labels.iter().any(|s| s == hidden), "unexpected {hidden} in {labels:?}");
+    }
+
+    let original = rig.live.scene().fps_counter.effective().enabled;
+    for expected in [!original, original] {
+        rig.press("FPS counter");
+        assert_eq!(rig.live.scene().fps_counter.effective().enabled, expected);
+        rig.find("Performance", None);
+    }
+}
+
+#[test]
 fn a_click_on_the_scene_dropdown_opens_another_scene_in_the_editor() {
     let mut rig = Rig::open();
     assert_eq!(rig.live.scene_name(), "room");
     let room_rows = hierarchy(rig.live.scene());
     assert!(room_rows.iter().any(|name| name.eq_ignore_ascii_case("Solid 1")), "{room_rows:?}");
 
+    rig.press("Scene");
     let at = rig.find("room", Some(ID_SCENE)).centre();
     rig.click(at);
     let choice = rig.find("bounce_corner", Some(ID_SCENE));
@@ -138,19 +161,18 @@ fn a_click_on_the_scene_dropdown_opens_another_scene_in_the_editor() {
 }
 
 #[test]
-fn a_click_on_the_features_tab_toggles_fog() {
+fn rendering_toggles_live_fog() {
     let mut rig = Rig::open();
-    let at = rig.find("Features", None).centre();
-    rig.click(at);
+    rig.press("Rendering");
     let before = rig.live.fog_enabled();
-    let toggle = rig.find("Fog", None);
-    rig.click(toggle.centre());
+    rig.press("Fog");
     assert_ne!(rig.live.fog_enabled(), before, "the Fog switch did not change fog");
 }
 
 #[test]
 fn a_click_on_the_preset_slider_changes_the_preset() {
     let mut rig = Rig::open();
+    rig.press("Scene");
     let preset = rig.find("Preset", None);
     let slider = rig
         .widgets()
@@ -159,14 +181,14 @@ fn a_click_on_the_preset_slider_changes_the_preset() {
         .expect("preset slider");
     let before = rig.knob("lighting_preset");
     // The first step sits at the left end of the track, the last at the right.
-    let end = if before > 0.5 { slider.x + 6.0 } else { slider.x + slider.w - 130.0 };
+    let end = if before > 0.5 { slider.x + 3.0 } else { slider.x + slider.w - 3.0 };
     rig.click([end, slider.y + slider.h * 0.5]);
     let after = rig.knob("lighting_preset");
     assert!((after - before).abs() > 0.5, "the preset did not change: {before} to {after}");
 }
 
 #[test]
-fn every_control_of_the_menu_is_on_a_page() {
+fn every_available_menu_control_is_reachable_from_settings() {
     let mut rig = Rig::open();
     let model = rig.live.panel(&rig.tools);
     let PanelBlock::Tabs(strip) = model
@@ -177,16 +199,28 @@ fn every_control_of_the_menu_is_on_a_page() {
     else {
         unreachable!("matched a strip");
     };
-    let titles: Vec<String> = strip.tabs.iter().map(|tab| tab.title.clone()).collect();
-    assert_eq!(titles, ["Scene", "Features", "Perf", "Limits"], "the editor panel has three tabs and the limits tab");
+    // The FPS switch is available directly on the home page.
+    let home: Vec<u32> = rig.widgets().into_iter().map(|w| w.id).collect();
     let mut missing = Vec::new();
     for tab in &strip.tabs {
-        let at = rig.find(&tab.title, None).centre();
-        rig.click(at);
+        let mut wanted = Vec::new();
+        collect_ids(&tab.blocks, &mut wanted);
+        let label = match tab.title.as_str() {
+            "Features" => "Rendering",
+            "Perf" => "Performance",
+            "Limits" if wanted.is_empty() => {
+                assert!(!rig.widgets().iter().any(|w| w.text == "Joint limits"));
+                continue;
+            }
+            "Limits" if wanted.len() == 1 => "Scene",
+            "Limits" => "Joint limits",
+            title => title,
+        };
+        rig.press(label);
         // Scroll through the page to include controls below the fold.
-        let over = rig.find(&tab.title, None);
-        let panel = [over.x, over.y + 120.0];
-        let mut ids: Vec<u32> = Vec::new();
+        let [x, y, w, h] = rig.editor.debug_rect().expect("open Settings page");
+        let panel = [x + w / 2.0, y + h / 2.0];
+        let mut ids = home.clone();
         for _ in 0..60 {
             let seen: Vec<u32> = rig.widgets().iter().map(|w| w.id).collect();
             let done = seen.iter().all(|id| ids.contains(id));
@@ -196,9 +230,8 @@ fn every_control_of_the_menu_is_on_a_page() {
             }
             rig.pump(panel, false, -1.0);
         }
-        let mut wanted = Vec::new();
-        collect_ids(&tab.blocks, &mut wanted);
-        // Folds closed on first sight hide their rows until opened.
+        rig.press("Back");
+        rig.find("FPS counter", None);
         for id in wanted {
             if !ids.contains(&id) {
                 missing.push((tab.title.clone(), id));
@@ -240,24 +273,25 @@ fn the_open_page_is_kept_for_the_next_run() {
     let out = scratch::unique_temp_dir();
     {
         let mut rig = Rig::open_in(&out);
-        let at = rig.find("Perf", None).centre();
-        rig.click(at);
+        rig.press("Performance");
     }
     let mut live = LiveScene::open(&out, "room").expect("open");
     let model = live.panel(&genos_debug::Tools::new());
-    assert!(model.tab.is_some(), "the next run does not open the page the last one left");
+    assert_eq!(live.scene().menu.tab, "Perf");
+    assert!(model.tab.is_some(), "the next run lost the selected page");
 }
 
 #[test]
 fn debug_next_opens_the_next_live_page() {
     let mut rig = Rig::open();
+    rig.press("Scene");
     let before = rig.editor.inspect();
     let tab = genos_json::parse(&before).expect("json")
         .get("debug_tab")
         .and_then(genos_json::Value::as_str)
         .unwrap_or("")
         .to_string();
-    assert_eq!(tab, "Scene", "the first page is Scene, not {tab}");
+    assert_eq!(tab, "Scene");
     rig.editor.run("debug_next").expect("debug_next");
     // The event still has to reach the program so the next run keeps the page.
     let events = rig.editor.take_debug_events();

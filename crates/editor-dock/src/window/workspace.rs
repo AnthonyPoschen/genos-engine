@@ -10,6 +10,7 @@ mod draw;
 mod names;
 mod paint;
 pub(super) mod pins;
+mod settings;
 mod timeline;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -212,6 +213,7 @@ impl Editor {
         if self.workspace.surface == Surface::Ask {
             self.workspace.clear_draft();
         }
+        self.panel.home();
         self.workspace.surface = surface;
         self.workspace.notice.clear();
         if surface == Surface::Find {

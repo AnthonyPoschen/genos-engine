@@ -32,15 +32,15 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - Select a lamp or sun and choose **Light settings** on its card or at the top of Inspect. Brightness and Warmth affect the selected light. Closing the controls returns you to the view that opened them. The controls are built in and available on every launch.
 - Ask queues text, a [voice recording](ask-audio.md) or both. Toolbar Ask stays under the toolbar from composition through review. Its microphone records a walkthrough with timed selections, pins and camera views. Ask on a selection keeps the recording tied to that subject. Text alone uses the selection at submission.
 - [Registered agents](agent-presence.md) report whether they are listening. The author sees who claims each request. Pending requests, recordings, timelines and pinned tools last for this session. The editor does not start an agent.
-- The sliders icon opens scene settings. It uses the existing debug controls and provides Meshes, Sun, Hold and undo actions.
+- The sliders icon opens Settings below the toolbar. Toggle **FPS counter** in the first row. Scene, Rendering and Performance open live controls. Joint limits appears when a skeleton provides per-bone controls. Meshes opens the viewer. Changes holds undo, redo and agent edit controls. Back or Escape returns one level.
 - [Workspace configuration](workspace-ui.md) controls the floating panels, colors and custom controls. `--ui-system FILE` and `--ui-project FILE` select the two files. Agents use `editor.ui` to discover bindings, test a layout and save it.
 
 - The camera orbits a target: right drag orbits, middle drag pans, the wheel zooms, `F` frames the selection. The arrow keys walk the target over the ground plane (Up ahead, Right to the side), and Shift with Up or Down lifts or lowers it, so a trackpad with no middle button can move the view. The walk keeps the yaw, pitch and distance; its speed is 0.6 orbit distances a second, at least 1 m/s, and a frame counts at most 100 ms.
-- The frame-rate plate appears at the bottom right of the viewport. Enable it under Settings → Perf or with `set_fps_counter`.
+- The frame-rate plate appears at the bottom right of the viewport. Enable it under Settings → FPS counter or with `set_fps_counter`.
 - A left click picks through the camera the renderer draws with (`OrbitCamera::picture`). Shift or Control toggles membership in the selection.
 - Choose Move or press W, E or R to show [gizmos](gizmos.md) for translation, rotation or scale. Done hides the handles. Each drag is one undo step. Ctrl+Z undoes your last change. Ctrl+Shift+Z and Ctrl+Y redo it. Ctrl+D duplicates and Delete deletes.
 - Scroll Inspect with the wheel. Click a mesh link to open its viewer.
-- The Debug pages open on the `room` scene. `--scene` picks another. A change of scene, or of a setting, goes through the same settings code the lighting program uses, and a new scene becomes the editor's document.
+- The editor opens the `room` scene by default. `--scene` picks another. A change of scene, or of a setting, goes through the same settings code the lighting program uses, and a new scene becomes the editor's document.
 - MCP listens on port 8765 by default. Pass `--mcp-port` or set `GENOS_MCP_PORT`. The editor processes scene edits and screenshot requests each frame.
 - A mesh viewer slider follows the pointer until release, even outside its row. The editor sends each changed value immediately and clamps the last position to the track. Holding still sends no repeat edits. Wear and dirt each have 256 steps. Check the row values through `editor.viewer` and the drag behavior with `cargo test -p genos-editor-dock --test viewer a_finish_drag`.
 - `--frames N --headless --out DIR` writes `DIR/editor.png` and quits. `--drive JSON` runs an editor command once the scene is open. `--press X,Y` sends a left click at that window pixel; the pointer stays there between clicks so a dropdown list is not closed by a jump. On the Fog page, Enabled is fog, not reflections.
@@ -99,7 +99,7 @@ Find searches project files. Agents can query the folder tree with [editor_asset
 
 ## Decisions
 
-ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch) puts new editor code in an editor crate. This crate is that place. The Settings controls live here. The lighting program keeps its own menu.
+ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch) puts new editor code in an editor crate. This crate is that place. The Settings controls use workspace paint, text and pointer targets. `cargo test -p genos-editor --test debug_pages` checks the FPS shortcut against live values in both directions, scene choice, sliders and page coverage. The lighting program keeps its own menu.
 
 ## Networking
 
@@ -147,7 +147,7 @@ Use these repeatable `--drive` commands for screen checks.
 | `{"do":"open","label":"Light settings"}` | Open the built-in controls on a selected lamp or sun. Use the same preview actions to adjust, compare or discard. |
 | `{"do":"preview","action":"open","name":"Lamp tone"}` | Open a matching tool. Use `set` with `field` and numeric `value`, `before`, `after`, `this`, `all`, `pin` with a boolean `value`, `keep` or `discard`. |
 
-`cargo test -p genos-editor-dock --lib workspace::` checks that the blank header drags without renaming, pinning preserves position, moving the camera releases an unpinned card, independent light gestures, inline renaming, the toolbar composer and walkthrough timing. `editor.context` reports `pinned_panels`, `renaming` and `toolbar_ask` alongside the active panel.
+`cargo test -p genos-editor-dock --lib workspace::` checks title dragging, pin position, unpinned placement after camera motion, independent light gestures, inline renaming, the toolbar composer and walkthrough timing. `editor.context` reports `pinned_panels`, `renaming` and `toolbar_ask` alongside the active panel.
 
 `cargo test -p genos-editor-dock --test workspace` checks actual clicks, typing, focus, moving, undo and preview controls. `cargo test -p genos-editor-dock finder::` checks 2,048 matches, stable ties, transformed children and unused assets. A held scene edit used to drop the active preview before release. `cargo test -p genos-editor-dock held_changes_leave_the_preview` checks that release applies the queued edit and keeps discarded fields out of it.
 

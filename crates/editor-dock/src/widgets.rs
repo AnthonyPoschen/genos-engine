@@ -66,62 +66,6 @@ pub(crate) fn fill(out: &mut Vec<Paint>, rect: Rect, color: [f32; 3]) {
     }
 }
 
-/// A one pixel border inside `rect`.
-pub(crate) fn outline(out: &mut Vec<Paint>, rect: Rect, color: [f32; 3]) {
-    let side = |x, y, w, h| Rect { x, y, w, h };
-    fill(out, side(rect.x, rect.y, rect.w, 1.0), color);
-    fill(out, side(rect.x, rect.y + rect.h - 1.0, rect.w, 1.0), color);
-    fill(out, side(rect.x, rect.y, 1.0, rect.h), color);
-    fill(out, side(rect.x + rect.w - 1.0, rect.y, 1.0, rect.h), color);
-}
-
-/// Text vertically centred in a row of `rect`'s height.
-pub(crate) fn text_in(out: &mut Vec<Paint>, label: &str, rect: Rect, left: f32, color: [f32; 3]) {
-    let top = rect.y + ((rect.h - GLYPH_H) * 0.5).floor();
-    text(out, label, rect.x + left, top, color, rect.w - left);
-}
-
-/// A push button. `on` is a choice that is chosen.
-pub(crate) fn button(out: &mut Vec<Paint>, rect: Rect, label: &str, on: bool, hot: bool) {
-    let color = if on {
-        SELECT
-    } else if hot {
-        HOT
-    } else {
-        BUTTON
-    };
-    fill(out, rect, color);
-    let inset = ((rect.w - text_width(label)) * 0.5).max(4.0).floor();
-    text_in(out, label, rect, inset, TEXT);
-}
-
-/// A check box and its label, in `rect`.
-pub(crate) fn toggle(out: &mut Vec<Paint>, rect: Rect, label: &str, on: bool, hot: bool) {
-    let size = 14.0;
-    let top = rect.y + ((rect.h - size) * 0.5).floor();
-    let boxed = Rect { x: rect.x, y: top, w: size, h: size };
-    fill(out, boxed, if hot { HOT } else { FIELD });
-    outline(out, boxed, EDGE);
-    if on {
-        fill(out, Rect { x: boxed.x + 3.0, y: boxed.y + 3.0, w: size - 6.0, h: size - 6.0 }, SELECT);
-    }
-    text_in(out, label, rect, size + 6.0, TEXT);
-}
-
-/// The room a toggle's box and label take.
-pub(crate) fn toggle_width(label: &str) -> f32 {
-    14.0 + 6.0 + text_width(label)
-}
-
-/// The closed box of a dropdown: the chosen name and a caret.
-pub(crate) fn dropdown(out: &mut Vec<Paint>, rect: Rect, chosen: &str, open: bool, hot: bool) {
-    fill(out, rect, if open || hot { HOT } else { FIELD });
-    outline(out, rect, EDGE);
-    let caret = 18.0;
-    text(out, chosen, rect.x + 6.0, rect.y + ((rect.h - GLYPH_H) * 0.5).floor(), TEXT, rect.w - caret - 6.0);
-    caret_mark(out, rect.x + rect.w - 11.0, rect.y + (rect.h * 0.5).floor(), open, DIM);
-}
-
 const THUMB_W: f32 = 8.0;
 
 /// Where the thumb's centre stands on `track` at `share` (0 to 1).
@@ -147,39 +91,4 @@ pub(crate) fn slider(out: &mut Vec<Paint>, track: Rect, share: f32, notches: &[f
     }
     let thumb = Rect { x: centre - THUMB_W * 0.5, y: track.y + 2.0, w: THUMB_W, h: (track.h - 4.0).max(0.0) };
     fill(out, thumb, if hot { TEXT } else { DIM });
-}
-
-/// `paints` cut to `rect`: a paint is moved no further than the edge.
-pub(crate) fn clip_to(paints: Vec<Paint>, rect: Rect) -> Vec<Paint> {
-    paints
-        .into_iter()
-        .filter_map(|paint| {
-            let x0 = paint.x.max(rect.x);
-            let y0 = paint.y.max(rect.y);
-            let x1 = (paint.x + paint.w).min(rect.x + rect.w);
-            let y1 = (paint.y + paint.h).min(rect.y + rect.h);
-            (x1 > x0 && y1 > y0).then_some(Paint { x: x0, y: y0, w: x1 - x0, h: y1 - y0, ..paint })
-        })
-        .collect()
-}
-
-/// A small triangle in a closed or open dropdown.
-fn caret_mark(out: &mut Vec<Paint>, cx: f32, cy: f32, up: bool, color: [f32; 3]) {
-    let rows: [(f32, f32); 4] = if up {
-        [(7.0, -2.0), (5.0, -1.0), (3.0, 0.0), (1.0, 1.0)]
-    } else {
-        [(1.0, -2.0), (3.0, -1.0), (5.0, 0.0), (7.0, 1.0)]
-    };
-    for (width, dy) in rows {
-        fill(
-            out,
-            Rect {
-                x: cx - width * 0.5,
-                y: cy + dy,
-                w: width,
-                h: 1.0,
-            },
-            color,
-        );
-    }
 }

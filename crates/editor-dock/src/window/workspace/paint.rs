@@ -22,7 +22,7 @@ impl Editor {
         let mut frame = self.workspace_frame();
         frame.show_overflow(self.viewport);
         let Frame {
-            paints: mut rects,
+            paints: rects,
             hits,
             ..
         } = frame;
@@ -39,11 +39,6 @@ impl Editor {
                     || s.a[1].max(s.b[1]) + s.width < r.y
                     || s.a[1].min(s.b[1]) - s.width > r.y + r.h
             });
-        }
-        if let Some(area) = self.settings_area() {
-            let mut over = Vec::new();
-            self.panel.paint(area, self.viewport, &mut rects, &mut over);
-            rects.extend(over);
         }
         EditorPaint {
             rects,
@@ -184,7 +179,7 @@ impl Editor {
         self.custom.layout.panels.get(name).and_then(|p| p.width).unwrap_or(max).min(max)
     }
 
-    fn place_panel(&self, name:&str, mut area: Rect) -> Rect {
+    pub(super) fn place_panel(&self, name:&str, mut area: Rect) -> Rect {
         if let Some(panel) = self.custom.layout.panels.get(name) {
             area.x = panel.x.unwrap_or(area.x).min(self.viewport[0]-area.w-4.).max(0.);
             area.y = panel.y.unwrap_or(area.y).min(self.viewport[1]-area.h-4.).max(0.);
@@ -369,7 +364,7 @@ impl Editor {
         );
     }
 
-    fn space_below_ask(&self, name: &str) -> f32 {
+    pub(super) fn space_below_ask(&self, name: &str) -> f32 {
         if self.workspace.scene_ask {
             let ask = self.toolbar_ask_rect();
             if ask.x + ask.w + 2. * GAP + self.panel_width(name) > self.viewport[0] {
@@ -564,7 +559,8 @@ impl Editor {
                 .requests
                 .len()
                 .saturating_sub(self.request_capacity()),
-            Surface::Move | Surface::Find | Surface::Settings => 0,
+            Surface::Settings => self.settings_limit(),
+            Surface::Move | Surface::Find => 0,
         }
     }
 
@@ -803,44 +799,6 @@ impl Editor {
             };
             ui.hits.push((rect(x, y + 16.0, width, dy - 16.0), action));
         }
-    }
-
-    pub(in crate::window) fn settings_area(&self) -> Option<Rect> {
-        let h = self.viewport[1];
-        let height = (self.space_below_ask("settings") - 123.0).clamp(94.0, 322.0);
-        (self.workspace.surface == Surface::Settings).then(|| {
-            let area = self.beside_ask(self.place_panel("settings", rect(GAP, h - height - 120.0, self.panel_width("settings"), height + 106.0)));
-            rect(area.x + 6.0, area.y + 99.0, area.w - 12.0, height)
-        })
-    }
-
-    fn draw_settings(&self, ui: &mut Frame) {
-        let Some(area) = self.settings_area() else { return };
-        let x = area.x;
-        let y = area.y - 94.0;
-        ui.panel(rect(x - 6.0, y - 5.0, area.w + 12.0, area.h + 106.0));
-        ui.text(rect(x + 10.0, y, area.w - 60.0, 38.0), "Scene settings", TEXT, BG);
-        ui.close(rect(x + area.w - 38.0, y + 2.0, 32.0, 32.0));
-        let actions = [
-            ("Meshes", Act::Meshes),
-            ("Sun", Act::Command("select_sun")),
-            (if self.hold { "Resume" } else { "Hold" }, Act::Command("hold")),
-            ("Undo", Act::Command("undo")),
-            ("Redo", Act::Command("redo")),
-            ("Undo agent", Act::Command("undo_agent")),
-        ];
-        // Opening the mesh viewer would hide the stop control.
-        let actions = actions.into_iter().skip(usize::from(self.workspace.scene_ask));
-        let step = ((area.w - 8.0) / px(actions.len())).min(127.0);
-        for (i, (label, act)) in actions.enumerate() {
-            ui.button(
-                rect(x + 4.0 + px(i) * step, y + 42.0, step - 4.0, 34.0),
-                label,
-                act,
-                SOFT,
-            );
-        }
-        ui.box_at(area, super::draw::Color::Rgb(crate::widgets::PANEL));
     }
 
     fn draw_note(&self, ui: &mut Frame) {

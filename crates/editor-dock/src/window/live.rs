@@ -6,7 +6,7 @@ use genos_gizmo::{Mode, Picture, Pixel, Session, Stroke, Subject};
 use genos_scene::{look_direction, saved::Overrides, Scene};
 use genos_ui::Paint;
 
-use crate::debug_panel::{DebugEvent, DebugWidget, Pointer as PanelPointer};
+use crate::debug_panel::DebugEvent;
 use crate::widgets::SCALE;
 
 use super::{inside, view_rect, Editor, Rect, SceneHandle, Vec3};
@@ -329,14 +329,6 @@ impl Editor {
         }
     }
 
-    /// The Settings controls as laid out now, in window pixels, with the
-    /// choices of an open list. For a click test.
-    #[must_use]
-    pub fn debug_widgets(&self) -> Vec<DebugWidget> {
-        self.settings_area()
-            .map_or_else(Vec::new, |area| self.panel.widgets(area, self.viewport))
-    }
-
     /// Move the orbit to look from `eye` along `yaw` and `pitch`, keeping its distance.
     pub fn look_from(&mut self, eye: Vec3, yaw: f32, pitch: f32) {
         let camera = &mut self.live.camera;
@@ -627,23 +619,11 @@ impl Editor {
         }
         self.keys(&input.keys)?;
         self.walk(input.walk, since_ms);
-        if in_view && input.wheel != 0.0 && !self.settings_area().is_some_and(|r| self.panel.wants(x, y, r)) {
+        if in_view && input.wheel != 0.0 {
             let camera = &mut self.live.camera;
             camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
         }
-        self.panel.hover(x, y);
         if matches!(self.live.drag, Drag::None) {
-            if let Some(area) = self.settings_area().filter(|area| self.panel.wants(x, y, *area)) {
-                let pointer = PanelPointer {
-                    x,
-                    y,
-                    pressed,
-                    held: input.buttons[0],
-                    wheel: input.wheel,
-                };
-                self.panel.input(area, self.viewport, pointer);
-                return Ok(());
-            }
             if input.buttons[1] && !self.live.prev[1] && in_view {
                 self.live.drag = Drag::Orbit;
                 self.stop_glide();

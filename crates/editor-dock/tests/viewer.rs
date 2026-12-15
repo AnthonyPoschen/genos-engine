@@ -710,8 +710,8 @@ fn meshes_in_settings_reopens_the_document_without_waiting_for_its_snapshot() {
     let mut editor = editor();
     editor.prepare_mesh_on_open(|_| std::thread::current().id());
     editor.run("settings").expect("settings");
-    let [x, y, ..] = editor.debug_rect().expect("settings controls");
-    click(&mut editor, [x + 60.0, y - 35.0], 0);
+    let meshes = editor.debug_widgets().into_iter().find(|w| w.text == "Meshes").expect("Meshes");
+    click(&mut editor, meshes.centre(), 0);
     assert_eq!(text_of(&viewer(&editor), "loading").as_deref(), Some("box"));
     assert!(editor.viewer_row_pixel("saved/later.json").is_some());
     finish_open(&mut editor);

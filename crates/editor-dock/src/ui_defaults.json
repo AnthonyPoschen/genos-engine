@@ -17,7 +17,7 @@
     "preview": {"width": 348},
     "ask": {"width": 434},
     "move": {"width": 458},
-    "settings": {}
+    "settings": {"width": 340}
   },
   "components": {}
 }
