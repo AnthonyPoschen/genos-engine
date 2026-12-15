@@ -284,3 +284,28 @@ fn moving_the_camera_releases_a_temporary_card_position() -> Result<(), String> 
     );
     Ok(())
 }
+
+#[test]
+fn clicking_another_light_replaces_focus_and_keeps_pins_independent() -> Result<(), String> {
+    let (mut editor, a, b) = two_lights()?;
+    editor.set_camera(genos_scene::Vec3::new(-1., 2., 0.), 0., 0., 2.5);
+    let pick = |editor: &mut Editor, lamp| -> Result<(), String> {
+        let [x, y] = editor.icon_pixel(lamp).ok_or("lamp out of view")?;
+        pointer(editor, x, y, true)?;
+        pointer(editor, x, y, false)?;
+        assert_eq!(editor.selection(), [lamp]);
+        Ok(())
+    };
+    pick(&mut editor, b)?;
+    pick(&mut editor, a)?;
+    pin(&mut editor, a)?;
+    pick(&mut editor, b)?;
+    assert_eq!(panel(&mut editor, a)?.get("active"), Some(&genos_json::bool(false)));
+    click(&mut editor, |act| {
+        matches!(act, Act::Panel(h, Action::Pin(_)) if *h == b)
+    })?;
+    pick(&mut editor, a)?;
+    assert_eq!(panel(&mut editor, a)?.get("active"), Some(&genos_json::bool(true)));
+    assert_eq!(panel(&mut editor, b)?.get("active"), Some(&genos_json::bool(false)));
+    Ok(())
+}

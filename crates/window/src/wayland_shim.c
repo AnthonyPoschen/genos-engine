@@ -344,19 +344,9 @@ static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t f
     }
 }
 
-static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface, struct wl_array *keys) {
-    (void)keyboard;
-    (void)serial;
-    (void)surface;
-    (void)keys;
-    ((struct GenosWindow *)data)->focused = 1;
-}
-
-static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface) {
-    (void)keyboard;
-    (void)serial;
-    (void)surface;
-    ((struct GenosWindow *)data)->focused = 0;
+static void clear_keys(struct GenosWindow *win) {
+    memset(win->keys_down, 0, sizeof(win->keys_down));
+    win->key_w = win->key_a = win->key_s = win->key_d = win->key_escape = 0;
 }
 
 static void set_key(struct GenosWindow *win, xkb_keysym_t sym, int down) {
@@ -367,18 +357,10 @@ static void set_key(struct GenosWindow *win, xkb_keysym_t sym, int down) {
     if (sym == XKB_KEY_Escape) win->key_escape = down;
 }
 
-static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
-    (void)keyboard;
-    (void)serial;
-    (void)time;
-    struct GenosWindow *win = data;
-    int down = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+static void update_key(struct GenosWindow *win, uint32_t key, int down) {
     if (key < 256) win->keys_down[key] = (uint8_t)down;
     /* Wayland key codes are evdev codes. Keep these even if the keymap is late. */
-    if (key == 1) {
-        win->key_escape = down;
-        if (down) release_pointer_lock(win);
-    }
+    if (key == 1) win->key_escape = down;
     if (key == 17) win->key_w = down;
     if (key == 30) win->key_a = down;
     if (key == 31) win->key_s = down;
@@ -386,10 +368,44 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
     if (!win->xkb_state) {
         return;
     }
-    xkb_keycode_t code = key + 8;
-    xkb_state_update_key(win->xkb_state, code, down ? XKB_KEY_DOWN : XKB_KEY_UP);
-    xkb_keysym_t sym = xkb_state_key_get_one_sym(win->xkb_state, code);
+    xkb_keysym_t sym = xkb_state_key_get_one_sym(win->xkb_state, key + 8);
     set_key(win, sym, down);
+}
+
+static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface, struct wl_array *keys) {
+    (void)keyboard;
+    (void)serial;
+    (void)surface;
+    struct GenosWindow *win = data;
+    win->focused = 1;
+    /* A key released in another window never sent us a release event. */
+    clear_keys(win);
+    uint32_t *key;
+    wl_array_for_each(key, keys) {
+        update_key(win, *key, 1);
+    }
+}
+
+static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface) {
+    (void)keyboard;
+    (void)serial;
+    (void)surface;
+    struct GenosWindow *win = data;
+    win->focused = 0;
+    clear_keys(win);
+}
+
+static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
+    (void)keyboard;
+    (void)serial;
+    (void)time;
+    struct GenosWindow *win = data;
+    int down = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    if (key == 1 && down) release_pointer_lock(win);
+    if (win->xkb_state) {
+        xkb_state_update_key(win->xkb_state, key + 8, down ? XKB_KEY_DOWN : XKB_KEY_UP);
+    }
+    update_key(win, key, down);
 }
 
 static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
