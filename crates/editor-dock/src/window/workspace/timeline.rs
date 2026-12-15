@@ -189,7 +189,7 @@ impl Editor {
             selection: self.selection,
             extra: self.extra.clone(),
             pin_count: self.tools.panels.len(),
-            dragged: self.workspace.pin_drag.as_ref().map(|d| d.handle),
+            dragged: self.workspace.pin_drag.as_ref().and_then(super::pins::Drag::pinned_handle),
             adjusted: self.workspace.inline,
             asset: self.assets.selected_path().map(str::to_owned),
             panel: self.walk_panel(),

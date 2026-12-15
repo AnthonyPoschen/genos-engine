@@ -239,7 +239,7 @@ impl Editor {
             width,
             height,
         ));
-        self.avoid_pins(self.beside_ask(area))
+        self.card_position(name, area)
     }
 
     fn draw_selection(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
@@ -260,9 +260,11 @@ impl Editor {
                     2.0,
                     MINT,
                 );
+            } else if self.single_object().is_some() {
+                Self::panel_link(ui, r, [x, y], true);
             }
         }
-        ui.panel(r);
+        self.panel_header(ui, "selection", r);
         ui.round(rect(r.x + 12.0, r.y + 10.0, 34.0, 34.0), 8.0, SOFT);
         let kind = self.kind_of(self.selection).unwrap_or("asset");
         let inset = if self.single_object().is_some() { 134. } else { 100. };
@@ -572,7 +574,7 @@ impl Editor {
         let n = total.min(self.bill_capacity_visible());
         let start = self.workspace.scroll.min(total - n);
         let r = self.card("inspect", 101.0 + px(n) * 32.0, at, false);
-        ui.panel(r);
+        self.panel_header(ui, "inspect", r);
         self.draw_selection_name(ui,rect(r.x + 17., r.y + 8., r.w-94., 32.));
         ui.close(rect(r.x + r.w - 41.0, r.y + 8.0, 32.0, 32.0));
         self.draw_pin_button(ui, r, 9.);
@@ -695,7 +697,7 @@ impl Editor {
         let fixed = header + actions + 46.0;
         let dy = ((self.viewport[1] - fixed - 12.0) / count.max(1.0)).clamp(33.0, 59.0);
         let card = self.card("preview", fixed + dy * count, self.workspace.preview_origin, false);
-        ui.panel(card);
+        self.panel_header(ui, "preview", card);
         let x = card.x + 13.0;
         let width = card.w - 26.0;
         let half = (width - 6.0) * 0.5;

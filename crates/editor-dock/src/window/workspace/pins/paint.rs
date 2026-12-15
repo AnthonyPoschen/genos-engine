@@ -11,26 +11,34 @@ impl Editor {
                 continue;
             };
             let r = self.pin_rect(panel.handle, panel.origin);
-            if r.contains(x, y) {
-                continue;
-            }
-            let active = self.selection == Some(panel.handle);
-            let ink = if active { MINT } else { MUTED };
-            let anchor_x = x.clamp(r.x + 16., r.x + r.w - 16.);
-            let anchor_y = y.clamp(r.y + 20., r.y + r.h - 20.);
-            // A short elbow leaves the nearest edge and meets the projected icon.
-            let side = x < r.x || x > r.x + r.w;
-            let (elbow_x, elbow_y) = if side { (x, anchor_y) } else { (anchor_x, y) };
-            let dx = x - anchor_x;
-            let dy = y - anchor_y;
-            let hx = if side { anchor_y } else { y };
-            let vx = if side { x } else { anchor_x };
-            ui.box_at(rect(x.min(anchor_x), hx, dx.abs() + 1., 1.), ink);
-            ui.box_at(rect(vx, y.min(anchor_y), 1., dy.abs() + 1.), ink);
-            ui.round(rect(elbow_x - 1., elbow_y - 1., 3., 3.), 1., ink);
-            ui.round(rect(x - 4., y - 4., 9., 9.), 4., BG);
-            ui.round(rect(x - 2., y - 2., 5., 5.), 2., ink);
+            Self::panel_link(ui, r, [x, y], self.selection == Some(panel.handle));
         }
+    }
+
+    pub(in crate::window::workspace) fn panel_link(
+        ui: &mut Frame,
+        r: super::Rect,
+        [x, y]: [f32; 2],
+        active: bool,
+    ) {
+        if r.contains(x, y) || r.w < 32. {
+            return;
+        }
+        let ink = if active { MINT } else { MUTED };
+        let anchor_x = x.clamp(r.x + 16., r.x + r.w - 16.);
+        let anchor_y = y.clamp(r.y + 20., r.y + r.h - 20.);
+        // A short elbow leaves the nearest edge and meets the projected icon.
+        let side = x < r.x || x > r.x + r.w;
+        let (elbow_x, elbow_y) = if side { (x, anchor_y) } else { (anchor_x, y) };
+        let dx = x - anchor_x;
+        let dy = y - anchor_y;
+        let hx = if side { anchor_y } else { y };
+        let vx = if side { x } else { anchor_x };
+        ui.box_at(rect(x.min(anchor_x), hx, dx.abs() + 1., 1.), ink);
+        ui.box_at(rect(vx, y.min(anchor_y), 1., dy.abs() + 1.), ink);
+        ui.round(rect(elbow_x - 1., elbow_y - 1., 3., 3.), 1., ink);
+        ui.round(rect(x - 4., y - 4., 9., 9.), 4., BG);
+        ui.round(rect(x - 2., y - 2., 5., 5.), 2., ink);
     }
 
     pub(in crate::window::workspace) fn draw_pins(&self, ui: &mut Frame) {
@@ -59,8 +67,13 @@ impl Editor {
                 ui.round(rect(r.x + dx, r.y + dy, 3., 3.), 1., ink);
             }
         }
-        self.draw_object_name(ui, rect(r.x + 30., r.y + 8., r.w - 108., 30.), h, true);
-        pin_button(ui, rect(r.x + r.w - 74., r.y + 8., 30., 30.), h, true);
+        self.draw_object_name(ui, rect(r.x + 30., r.y + 8., r.w - 108., 30.), h);
+        pin_button(
+            ui,
+            rect(r.x + r.w - 74., r.y + 8., 30., 30.),
+            h,
+            Action::Unpin,
+        );
         ui.dismiss(
             rect(r.x + r.w - 39., r.y + 8., 30., 30.),
             Act::Panel(h, Action::Close),

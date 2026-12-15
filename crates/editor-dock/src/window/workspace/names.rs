@@ -157,22 +157,21 @@ impl Editor {
 
     pub(super) fn draw_selection_name(&self, ui: &mut Frame, area: Rect) {
         if let Some(handle) = self.single_object() {
-            self.draw_object_name(ui, area, handle, false);
+            self.draw_object_name(ui, area, handle);
         } else {
             ui.text(area, &self.target_name(), TEXT, BG);
         }
     }
 
-    pub(super) fn draw_object_name(
-        &self,
-        ui: &mut Frame,
-        area: Rect,
-        h: SceneHandle,
-        drag_header: bool,
-    ) {
+    pub(super) fn draw_object_name(&self, ui: &mut Frame, area: Rect, h: SceneHandle) {
         let name = self.row_name(h).unwrap_or_default();
-        if self.kind_of(Some(h)) == Some("model") && self.scene.models().any(|(id, model)| id==h && model.document().is_some()) {
-            ui.text(area,&name,TEXT,BG);
+        if self.kind_of(Some(h)) == Some("model")
+            && self
+                .scene
+                .models()
+                .any(|(id, model)| id == h && model.document().is_some())
+        {
+            ui.text(area, &name, TEXT, BG);
             return;
         }
         if let Some(edit) = self.workspace.rename.as_ref().filter(|e| e.handle == h) {
@@ -184,8 +183,7 @@ impl Editor {
         ui.text(text, &name, TEXT, BG);
         let x = area.x + ui.font.width(&name).min(text.w) + 3.;
         let icon = rect(x, area.y + (area.h - 24.) / 2., 24., 24.);
-        let hit = if drag_header { icon } else { area };
-        let hot = ui.hot(hit);
+        let hot = ui.hot(icon);
         if hot {
             ui.round(icon, 5., HOT);
         }
@@ -196,6 +194,6 @@ impl Editor {
         }
         ui.box_at(rect(icon.x + 16., icon.y + 5., 3., 3.), ink);
         ui.box_at(rect(icon.x + 5., icon.y + 17., 2., 2.), ink);
-        ui.hits.push((hit, Act::Rename(h)));
+        ui.hits.push((icon, Act::Rename(h)));
     }
 }

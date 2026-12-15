@@ -49,6 +49,7 @@ pub(super) struct Workspace {
     ask_scroll: usize,
     rename: Option<names::Edit>,
     pin_drag: Option<pins::Drag>,
+    placement: Option<pins::Placement>,
     inline: Option<super::SceneHandle>,
     recorded: Option<Subject>,
     microphone: Option<fn() -> std::process::Command>,
@@ -151,6 +152,7 @@ impl Workspace {
         self.component_drag = None;
         self.rename = None;
         self.pin_drag = None;
+        self.placement = None;
         self.inline = None;
         self.return_surface = None;
         self.scroll = 0;
@@ -221,6 +223,9 @@ impl Editor {
     }
 
     pub(super) fn update_matches(&mut self) {
+        if self.workspace.placement.as_ref().is_some_and(|p| !p.matches(self)) {
+            self.workspace.placement = None;
+        }
         if self.workspace.surface == Surface::Find
             && (self.workspace.dirty || (!self.finder.assets && self.workspace.eye != Some(self.live.camera)))
         {

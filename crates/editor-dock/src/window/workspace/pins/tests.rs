@@ -55,7 +55,10 @@ fn keys(editor: &mut Editor, keys: Vec<EditorKey>) -> Result<(), String> {
 
 fn pin(editor: &mut Editor, h: SceneHandle) -> Result<(), String> {
     editor.select(h)?;
-    click(editor, |a| matches!(a,Act::Panel(t,Action::Pin) if *t==h))
+    click(
+        editor,
+        |a| matches!(a,Act::Panel(t,Action::Pin(_)) if *t==h),
+    )
 }
 
 fn panel(editor: &mut Editor, h: SceneHandle) -> Result<Value, String> {
@@ -167,7 +170,9 @@ fn pinning_an_open_light_tool_keeps_the_adjustment_and_releases_the_preview() ->
     )?;
     let adjusted = editor.scene().light_at(0).ok_or("lamp")?.color;
     assert_ne!(adjusted, original);
-    click(&mut editor, |act| matches!(act, Act::Panel(_, Action::Pin)))?;
+    click(&mut editor, |act| {
+        matches!(act, Act::Panel(_, Action::Pin(_)))
+    })?;
     assert!(!editor.previewing());
     assert_eq!(editor.scene().light_at(0).ok_or("lamp")?.color, adjusted);
     editor.select(b)?;
@@ -196,7 +201,9 @@ fn selection_inspect_and_pinned_name_editing_target_only_the_instance() -> Resul
     )?;
     keys(&mut editor, vec![EditorKey::Enter])?;
     assert_eq!(editor.row_name(a)?, "West Lamp");
-    click(&mut editor, |act| matches!(act, Act::Panel(_, Action::Pin)))?;
+    click(&mut editor, |act| {
+        matches!(act, Act::Panel(_, Action::Pin(_)))
+    })?;
     editor.select(b)?;
     click(&mut editor, |act| matches!(act,Act::Rename(h) if *h==a))?;
     keys(&mut editor, "Side".chars().map(EditorKey::Char).collect())?;
@@ -212,5 +219,68 @@ fn selection_inspect_and_pinned_name_editing_target_only_the_instance() -> Resul
     assert_eq!(editor.row_name(a)?, "West Lamp");
     assert_eq!(editor.row_name(b)?, "Light 2");
     assert!(panel(&mut editor, a).is_err());
+    Ok(())
+}
+
+#[test]
+fn blank_title_space_drags_temporarily_and_pinning_keeps_that_position() -> Result<(), String> {
+    let (mut editor, a, b) = two_lights()?;
+    let card = |e: &Editor| hit(e, |act| matches!(act, Act::Block));
+    let start = card(&editor)?;
+    // The space between the pencil and the pin on a short light name.
+    let x = start.x + start.w - 98.;
+    let y = start.y + 18.;
+    pointer(&mut editor, x, y, true)?;
+    pointer(&mut editor, x + 1., y + 1., false)?;
+    assert_eq!(
+        editor
+            .agent_context(&object([]))?
+            .get("renaming")
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+    assert_eq!([card(&editor)?.x, card(&editor)?.y], [start.x, start.y]);
+    pointer(&mut editor, x, y, true)?;
+    pointer(&mut editor, x - start.x + 115., 149., true)?;
+    pointer(&mut editor, x - start.x + 115., 149., false)?;
+    let placed = card(&editor)?;
+    assert_eq!([placed.x, placed.y], [115., 131.]);
+    assert!(panel(&mut editor, a).is_err());
+    pin(&mut editor, a)?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Unpin)))?;
+    let released = card(&editor)?;
+    assert_eq!([released.x, released.y], [placed.x, placed.y]);
+    pin(&mut editor, a)?;
+    editor.select(b)?;
+    editor.set_camera(genos_scene::Vec3::new(0.25, 2., 0.), 0., 0., 5.);
+    let pinned = panel(&mut editor, a)?;
+    let bounds = pinned
+        .get("bounds")
+        .and_then(Value::as_array)
+        .ok_or("no bounds")?;
+    assert_eq!(
+        [bounds[0].as_f64(), bounds[1].as_f64()],
+        [Some(115.), Some(131.)]
+    );
+    Ok(())
+}
+
+#[test]
+fn moving_the_camera_releases_a_temporary_card_position() -> Result<(), String> {
+    let (mut editor, _, _) = two_lights()?;
+    let card = |e: &Editor| hit(e, |act| matches!(act, Act::Block));
+    let start = card(&editor)?;
+    pointer(&mut editor, start.x + 61., start.y + 18., true)?;
+    pointer(&mut editor, 161., 120., false)?;
+    let placed = card(&editor)?;
+    assert_eq!([placed.x, placed.y], [100., 102.]);
+    editor.set_camera(genos_scene::Vec3::new(0.25, 2., 0.), 0., 0., 5.);
+    let (mut reference, _, _) = two_lights()?;
+    reference.set_camera(genos_scene::Vec3::new(0.25, 2., 0.), 0., 0., 5.);
+    let expected = card(&reference)?;
+    assert_eq!(
+        [card(&editor)?.x, card(&editor)?.y],
+        [expected.x, expected.y]
+    );
     Ok(())
 }

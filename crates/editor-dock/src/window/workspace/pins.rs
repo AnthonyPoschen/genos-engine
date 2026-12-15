@@ -3,7 +3,7 @@ use super::super::{field_value, tools::Preview, EditorInput, EditorKey, FieldVal
 use super::controls::{Act, Track};
 use super::draw::{rect, Frame, BG, HOT, LINE, MINT, MUTED, SOFT, TEXT};
 use super::paint::{GAP, TOP};
-use super::{Editor, Rect};
+use super::{Editor, OrbitCamera, Rect};
 use genos_json::{array, bool as flag, float, object, string, Value};
 
 mod paint;
@@ -18,17 +18,41 @@ pub(in crate::window) struct Panel {
 }
 
 pub(super) struct Drag {
-    pub(super) handle: SceneHandle,
+    handle: SceneHandle,
     offset: [f32; 2],
-    start: [f32; 2],
+    start: Rect,
+    card: Option<&'static str>,
+    moved: bool,
+    previous: Option<Placement>,
+}
+
+impl Drag {
+    pub(super) fn pinned_handle(&self) -> Option<SceneHandle> {
+        self.card.is_none().then_some(self.handle)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Placement {
+    handle: SceneHandle,
+    camera: OrbitCamera,
+    card: &'static str,
+    origin: [f32; 2],
+}
+
+impl Placement {
+    pub(super) fn matches(&self, editor: &Editor) -> bool {
+        editor.single_object() == Some(self.handle) && editor.camera() == self.camera
+    }
 }
 
 #[derive(Debug)]
 pub(super) enum Action {
-    Pin,
+    Pin([f32; 2]),
     Unpin,
     Close,
     Header,
+    Reposition(&'static str, Rect),
     Inspect,
     Move,
     Ask,
@@ -38,9 +62,10 @@ pub(super) enum Action {
 impl Action {
     pub(super) fn label(&self) -> &str {
         match self {
-            Self::Pin => "pin panel",
+            Self::Pin(_) => "pin panel",
             Self::Unpin => "unpin panel",
             Self::Header => "focus panel",
+            Self::Reposition(_, _) => "position panel",
             Self::Close => "close panel",
             Self::Inspect => "inspect",
             Self::Move => "move",
@@ -54,7 +79,8 @@ pub(super) fn overlap(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
-fn pin_button(ui: &mut Frame, r: Rect, h: SceneHandle, pinned: bool) {
+fn pin_button(ui: &mut Frame, r: Rect, h: SceneHandle, action: Action) {
+    let pinned = matches!(action, Action::Unpin);
     let ink = if pinned || ui.hot(r) { MINT } else { MUTED };
     if ui.hot(r) {
         ui.round(r, 7., HOT);
@@ -72,10 +98,7 @@ fn pin_button(ui: &mut Frame, r: Rect, h: SceneHandle, pinned: bool) {
     ui.box_at(rect(x - 5., y, 10., 2.), ink);
     ui.box_at(rect(x - 7., y + 2., 14., 2.), ink);
     ui.box_at(rect(x - 1., y + 4., 2., 5.), ink);
-    ui.hits.push((
-        r,
-        Act::Panel(h, if pinned { Action::Unpin } else { Action::Pin }),
-    ));
+    ui.hits.push((r, Act::Panel(h, action)));
 }
 
 impl Editor {
@@ -96,7 +119,11 @@ impl Editor {
                 ui,
                 rect(r.x + r.w - 74., r.y + y, 30., 30.),
                 h,
-                self.selection_pinned(),
+                if self.selection_pinned() {
+                    Action::Unpin
+                } else {
+                    Action::Pin([r.x, r.y])
+                },
             );
         }
     }
@@ -112,15 +139,61 @@ impl Editor {
         } else {
             126.
         };
+        self.bound_card(rect(x, y, w, height))
+    }
+
+    fn bound_card(&self, area: Rect) -> Rect {
+        let Rect { x, y, w, h } = area;
         let right = (self.viewport[0] - w - GAP).max(0.);
-        let bottom = (self.viewport[1] - height - GAP).max(0.);
+        let bottom = (self.viewport[1] - h - GAP).max(0.);
         let left = x.max(GAP).min(right);
         let top = if left < self.panel_width("toolbar") + GAP {
             TOP
         } else {
             GAP
         };
-        rect(left, y.max(top).min(bottom), w, height)
+        rect(left, y.max(top).min(bottom), w, h)
+    }
+
+    pub(super) fn panel_header(&self, ui: &mut Frame, name: &'static str, area: Rect) {
+        ui.panel(area);
+        if let Some(h) = self.single_object() {
+            let head = Rect { h: 46., ..area };
+            ui.hits
+                .push((head, Act::Panel(h, Action::Reposition(name, area))));
+        }
+    }
+
+    pub(super) fn card_position(&self, name: &str, area: Rect) -> Rect {
+        let Some(handle) = self.single_object().filter(|_| name != "ask") else {
+            return self.avoid_pins(self.beside_ask(area));
+        };
+        // Reserve the pinned height up front so expanding a light never pushes its header up.
+        let pin = self.pin_rect(handle, [area.x, area.y]);
+        let space = Rect {
+            w: area.w.max(pin.w),
+            h: area.h.max(pin.h),
+            ..area
+        };
+        let placed = self
+            .workspace
+            .placement
+            .as_ref()
+            .filter(|p| p.card == name && p.matches(self));
+        let r = if let Some(p) = placed {
+            self.beside_ask(self.bound_card(Rect {
+                x: p.origin[0],
+                y: p.origin[1],
+                ..space
+            }))
+        } else {
+            self.avoid_pins(self.beside_ask(self.bound_card(space)))
+        };
+        Rect {
+            x: r.x,
+            y: r.y,
+            ..area
+        }
     }
 
     fn free_of_pins(&self, area: Rect) -> bool {
@@ -138,8 +211,9 @@ impl Editor {
         let [w, h] = self.viewport;
         let right = w - area.w - GAP;
         let bottom = h - area.h - GAP;
-        for x in [GAP, right, (w - area.w) * 0.5] {
-            for y in [area.y, TOP, bottom] {
+        // Try the other side at the object's height before using space under Ask.
+        for y in [area.y, bottom, TOP] {
+            for x in [right, GAP, (w - area.w) * 0.5] {
                 let next = self.beside_ask(rect(x, y, area.w, area.h));
                 if x >= 0. && y >= TOP && self.free_of_pins(next) {
                     return next;
@@ -147,53 +221,6 @@ impl Editor {
             }
         }
         area
-    }
-
-    fn next_pin(&self, handle: SceneHandle) -> [f32; 2] {
-        let [w, h] = self.viewport;
-        let first = self.pin_rect(handle, [w, GAP]);
-        let mut occupied: Vec<_> = self
-            .tools
-            .panels
-            .iter()
-            .map(|p| self.pin_rect(p.handle, p.origin))
-            .collect();
-        let ask = self.toolbar_ask_rect();
-        let narrow = first.x < ask.x + ask.w + GAP;
-        if !narrow {
-            // Leave the light icons visible when there is room beside the scene.
-            occupied.extend(
-                self.tools
-                    .panels
-                    .iter()
-                    .map(|p| p.handle)
-                    .chain([handle])
-                    .filter_map(|item| self.anchor(item))
-                    .map(|[x, y]| rect(x - 24., y - 24., 48., 48.)),
-            );
-        }
-        if self.workspace.scene_ask || (narrow && ask.y + ask.h + first.h + 2. * GAP <= h) {
-            occupied.push(ask);
-        }
-        let mut x = first.x;
-        while x >= 0. {
-            let mut area = self.pin_rect(handle, [x, GAP]);
-            while area.y + area.h <= h {
-                let Some(bottom) = occupied
-                    .iter()
-                    .filter(|r| overlap(**r, area))
-                    .map(|r| r.y + r.h + GAP)
-                    .max_by(f32::total_cmp)
-                else {
-                    return [area.x, area.y];
-                };
-                area.y = bottom;
-            }
-            x -= first.w + GAP;
-        }
-        // When every slot is occupied, leave previous headers exposed.
-        let shift = crate::widgets::px(self.tools.panels.len() % 6) * 30.;
-        [first.x - shift, first.y + shift]
     }
 
     fn cached_light(&self, panel: &Panel) -> Option<Preview> {
@@ -217,7 +244,7 @@ impl Editor {
         Ok(())
     }
 
-    fn pin_object(&mut self, h: SceneHandle) -> Result<(), String> {
+    fn pin_object(&mut self, h: SceneHandle, origin: [f32; 2]) -> Result<(), String> {
         if Some(h) != self.single_object() || self.selection_pinned() {
             return Err("Select one unpinned object".into());
         }
@@ -232,7 +259,7 @@ impl Editor {
         } else {
             None
         };
-        let origin = self.next_pin(h);
+        self.workspace.placement = None;
         self.tools.panels.push(Panel {
             handle: h,
             origin,
@@ -247,8 +274,12 @@ impl Editor {
         action: Action,
         [x, y]: [f32; 2],
     ) -> Result<(), String> {
-        if matches!(action, Action::Pin) {
-            return self.pin_object(h);
+        if let Action::Pin(origin) = action {
+            return self.pin_object(h, origin);
+        }
+        if let Action::Reposition(card, area) = action {
+            self.start_panel_drag(h, area, [x, y], Some(card));
+            return Ok(());
         }
         let i = self
             .tools
@@ -257,7 +288,16 @@ impl Editor {
             .position(|p| p.handle == h)
             .ok_or("Panel is no longer available")?;
         if matches!(action, Action::Unpin | Action::Close) {
-            self.tools.panels.remove(i);
+            let panel = self.tools.panels.remove(i);
+            if matches!(action, Action::Unpin) && self.single_object() == Some(h) {
+                let current = self.pin_rect(h, panel.origin);
+                self.workspace.placement = Some(Placement {
+                    handle: h,
+                    camera: self.camera(),
+                    card: "selection",
+                    origin: [current.x, current.y],
+                });
+            }
             if matches!(action, Action::Close)
                 && Some(h) == self.single_object()
                 && !self.tools.active()
@@ -278,13 +318,7 @@ impl Editor {
         let previous = self.cached_light(&panel);
         self.tools.panels.push(panel);
         match action {
-            Action::Header => {
-                self.workspace.pin_drag = Some(Drag {
-                    handle: h,
-                    offset: [x - area.x, y - area.y],
-                    start: [area.x, area.y],
-                });
-            }
+            Action::Header => self.start_panel_drag(h, area, [x, y], None),
             Action::Inspect => self.show_surface("inspect")?,
             Action::Move => {
                 self.show_surface("move")?;
@@ -300,30 +334,66 @@ impl Editor {
                 self.workspace.inline = Some(h);
                 self.workspace.slider = Some(track);
             }
-            Action::Pin | Action::Unpin | Action::Close => (),
+            Action::Reposition(_, _) | Action::Pin(_) | Action::Unpin | Action::Close => (),
         }
         Ok(())
     }
 
+    fn start_panel_drag(
+        &mut self,
+        handle: SceneHandle,
+        start: Rect,
+        [x, y]: [f32; 2],
+        card: Option<&'static str>,
+    ) {
+        self.workspace.pin_drag = Some(Drag {
+            handle,
+            offset: [x - start.x, y - start.y],
+            start,
+            card,
+            moved: false,
+            previous: self.workspace.placement,
+        });
+    }
+
     pub(super) fn move_pinned_panel(&mut self, input: &EditorInput) -> bool {
-        let Some(drag) = self.workspace.pin_drag.take() else {
+        let Some(mut drag) = self.workspace.pin_drag.take() else {
             return false;
         };
         let cancel = input.keys.contains(&EditorKey::Clear);
-        let r = self.pin_rect(
-            drag.handle,
-            [input.x - drag.offset[0], input.y - drag.offset[1]],
-        );
-        if let Some(panel) = self
-            .tools
-            .panels
-            .iter_mut()
-            .find(|p| p.handle == drag.handle)
-        {
-            panel.origin = if cancel { drag.start } else { [r.x, r.y] };
-            if !cancel && input.buttons[0] {
-                self.workspace.pin_drag = Some(drag);
+        let [x, y] = [input.x - drag.offset[0], input.y - drag.offset[1]];
+        drag.moved |= (x - drag.start.x).abs().max((y - drag.start.y).abs()) >= 4.;
+        if let Some(card) = drag.card {
+            if self.single_object() != Some(drag.handle) {
+                return true;
             }
+            if cancel {
+                self.workspace.placement = drag.previous;
+            } else if drag.moved {
+                self.workspace.placement = Some(Placement {
+                    handle: drag.handle,
+                    camera: self.camera(),
+                    card,
+                    origin: [x, y],
+                });
+            }
+        } else if drag.moved {
+            let r = if cancel {
+                drag.start
+            } else {
+                self.pin_rect(drag.handle, [x, y])
+            };
+            if let Some(panel) = self
+                .tools
+                .panels
+                .iter_mut()
+                .find(|p| p.handle == drag.handle)
+            {
+                panel.origin = [r.x, r.y];
+            }
+        }
+        if !cancel && input.buttons[0] {
+            self.workspace.pin_drag = Some(drag);
         }
         true
     }

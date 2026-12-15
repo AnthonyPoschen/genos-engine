@@ -189,7 +189,7 @@ fn selection_card_mic_stays_bound_and_does_not_collect_interactions() -> Result<
     editor.drive(r#"{"do":"select_name","name":"Wall 1"}"#)?;
     click(
         &mut editor,
-        |a| matches!(a, Act::Panel(_, Action::Pin)),
+        |a| matches!(a, Act::Panel(_, Action::Pin(_))),
         live_source,
     )?;
     center(&mut editor)?;
@@ -435,6 +435,27 @@ fn toolbar_capture_keeps_the_composer_and_selection_controls_in_place() -> Resul
 }
 
 #[test]
+fn moving_a_temporary_card_does_not_report_a_pin_change() -> Result<(), String> {
+    use super::super::super::pins::Action;
+    let mut editor = demo();
+    center(&mut editor)?;
+    toolbar(&mut editor, live_source)?;
+    wait_for(&mut editor, "duration_ms", &int(1000))?;
+    let mut press = super::position(&editor, |a| matches!(a, Act::Panel(_, Action::Reposition(..))))?;
+    editor.input_with_microphone(&press, live_source)?;
+    press.x += 100.;
+    press.buttons[0] = false;
+    editor.input_with_microphone(&press, live_source)?;
+    click(&mut editor, |a| matches!(a, Act::StopRecording), live_source)?;
+    click(&mut editor, |a| matches!(a, Act::Send), live_source)?;
+    let page = read(&mut editor, r#"{"events":1}"#)?;
+    let records = events(&page)?;
+    assert!(records.iter().any(|item| item.get("action") == Some(&string("position panel"))));
+    assert!(!records.iter().any(|item| item.get("type") == Some(&string("pins"))));
+    Ok(())
+}
+
+#[test]
 fn walkthrough_preserves_all_open_pins_and_identifies_the_adjusted_light() -> Result<(), String> {
     use super::super::super::pins::Action;
     let mut editor = demo();
@@ -447,7 +468,7 @@ fn walkthrough_preserves_all_open_pins_and_identifies_the_adjusted_light() -> Re
         editor.select(editor.scene().light_handle(i).ok_or("lamp")?)?;
         click(
             &mut editor,
-            |a| matches!(a, Act::Panel(_, Action::Pin)),
+            |a| matches!(a, Act::Panel(_, Action::Pin(_))),
             live_source,
         )?;
     }
