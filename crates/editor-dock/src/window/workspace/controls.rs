@@ -41,6 +41,8 @@ pub(super) enum Act {
     Cancel(i64),
     Start(ToolChoice),
     Adjust(Track),
+    Component(String, genos_json::Value),
+    Drag(super::components::Drag),
     ApplyAll(bool),
     Before(bool),
     Pin(bool),
@@ -128,6 +130,11 @@ impl Editor {
                 self.set_tool(&track.field, track.at(x))?;
                 self.workspace.slider = Some(track);
             }
+            Act::Component(id, value) => self.write_binding(&id, &value)?,
+            Act::Drag(mut drag) => {
+                drag.update(x);
+                self.workspace.component_drag = Some(drag);
+            }
             Act::ApplyAll(all) => {
                 self.scope_tool(all)?;
                 self.commit_tool()?;
@@ -213,6 +220,17 @@ impl Editor {
         pressed: bool,
     ) -> Result<bool, String> {
         let (x, y) = (input.x, input.y);
+        if let Some(mut drag) = self.workspace.component_drag.take() {
+            if !input.keys.contains(&EditorKey::Clear) && drag.matches(self) {
+                drag.update(x);
+                if input.buttons[0] {
+                    self.workspace.component_drag = Some(drag);
+                } else {
+                    self.write_binding(&drag.binding, &genos_json::float(drag.value))?;
+                }
+            }
+            return Ok(true);
+        }
         if input.keys.contains(&EditorKey::Find) && !self.tools.active() {
             self.show_surface(if self.workspace.surface == Surface::Find {
                 "viewport"

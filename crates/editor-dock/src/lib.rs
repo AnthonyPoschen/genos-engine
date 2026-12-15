@@ -22,6 +22,7 @@ mod checks;
 mod debug_panel;
 mod pages;
 mod pick;
+mod ui_layers;
 mod widgets;
 mod window;
 

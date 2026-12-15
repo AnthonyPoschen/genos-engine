@@ -12,6 +12,8 @@ In `genos-editor`, call `editor.context` with `{}` to read the open scene, camer
 
 To take work, [register as a listener](agent-presence.md), poll and claim a request. Read any [voice attachment](ask-audio.md) before acknowledging the request on completion. Acknowledgement removes the request and its audio. Another agent cannot claim a request that someone has already taken. The queue holds 32 requests of up to 500 characters each. Closing the editor clears it.
 
+Use [`editor.ui`](workspace-ui.md) to discover available bindings, create controls in the viewport and save them in the author's system or project configuration. Use `editor.tool` for a temporary preview on specific targets.
+
 ## Contextual tools
 
 Every lamp and sun has **Light settings** in Inspect and a shortcut on its selection card. The built-in controls adjust the primary light's [Brightness and Warmth](../../lighting/GLOSSARY.md#glossary). They remain available after closing the tool or restarting the editor. A light saved at zero starts at zero and brightens from neutral white.

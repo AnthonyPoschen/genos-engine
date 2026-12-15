@@ -19,6 +19,8 @@ use super::{
     write_fold_names, App, MenuFold, MenuLine, Show,
 };
 
+mod bindings;
+
 /// The scene catalog: the scene files, then a game's own (`GENOS_SCENES`).
 /// A name the list already has keeps its first file.
 pub(crate) fn scene_entries() -> Result<Vec<genos_scene_lib::Entry>, String> {
@@ -50,6 +52,7 @@ pub struct PanelModel {
 pub struct LiveScene {
     app: App,
     menu: Vec<MenuLine>,
+    bindings: bindings::Registry,
     folds: Vec<MenuFold>,
     out: PathBuf,
     tracked_collapsed: Option<Vec<String>>,
@@ -96,6 +99,7 @@ impl LiveScene {
         }
         Ok(Self {
             app,
+            bindings: bindings::Registry::new(&menu)?,
             menu,
             folds,
             out: out.to_path_buf(),

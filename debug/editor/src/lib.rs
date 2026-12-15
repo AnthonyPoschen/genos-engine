@@ -125,6 +125,21 @@ fn check_listener(editor: &mut Editor) -> Result<(), String> {
     Ok(())
 }
 
+fn check_ui(editor:&mut Editor) -> Result<(),String> {
+    let field = editor.ui_call(&genos_json::parse(r#"{"action":"read","binding":"selection.height"}"#)?)?;
+    if field.get("writable").and_then(Value::as_bool) != Some(true) {
+        return Err("selected solid has no height control".into());
+    }
+    let patch = genos_json::parse(r#"{"action":"apply","patch":{"components":{
+        "height":{"bind":"selection.height","label":"Height","min":0.1,"max":4}}}}"#)?;
+    let ui = editor.ui_call(&patch)?;
+    if ui.get("effective").and_then(|v|v.get("components")) != patch.get("patch").and_then(|v|v.get("components")) {
+        return Err("UI patch did not reach the workspace".into());
+    }
+    editor.ui_call(&genos_json::parse(r#"{"action":"apply","patch":{"components":{"height":null}}}"#)?)?;
+    Ok(())
+}
+
 fn check_workspace(editor: &mut Editor) -> Result<(), String> {
     editor.drive(r#"{"do":"find","query":"solid","radius":100,"choose":0}"#)?;
     let solid = editor.scene().solid_handle(0).ok_or("missing solid")?;
@@ -138,6 +153,7 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
         return Err("Ask lost the selected object".into());
     }
     check_listener(editor)?;
+    check_ui(editor)?;
     editor.drive(r#"{"do":"tool","name":"Height","targets":[{"name":"Solid 1"}],
         "sliders":[{"field":"height","label":"Height","min":0.1,"max":4}]}"#)?;
     let original = editor.scene().clone();

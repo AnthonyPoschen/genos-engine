@@ -65,7 +65,7 @@ impl Editor {
     }
 
     pub(super) fn workspace_frame(&self) -> Frame<'_> {
-        let mut ui = Frame::new(&self.workspace.font, self.live.last);
+        let mut ui = Frame::new(&self.workspace.font, self.live.last, self.custom.layout.theme);
         let panel = self.workspace.surface;
         let subject = if panel == Surface::Find {
             self.finder
@@ -85,6 +85,9 @@ impl Editor {
         if let Some(preview) = self.tool_preview() {
             self.draw_preview(&mut ui, &preview);
         } else {
+            if panel == Surface::Scene {
+                self.draw_components(&mut ui);
+            }
             self.draw_bar(&mut ui);
             match panel {
                 Surface::Scene if self.selection.is_some() || self.assets.selected_path().is_some() => {
@@ -103,7 +106,7 @@ impl Editor {
     }
 
     fn draw_bar(&self, ui: &mut Frame) {
-        let width = (self.viewport[0] - 2.0 * GAP).min(400.0);
+        let width = self.panel_width("toolbar");
         let compact = width < 365.0;
         let pending = self.workspace.requests.len();
         let ask = if pending == 0 {
@@ -117,16 +120,17 @@ impl Editor {
         let name_w = (ui.font.width(name) + 51.0)
             .min(width - find_w - ask_w - 54.0)
             .max(38.0);
-        let x = GAP + name_w;
-        let y = GAP + 5.0;
-        ui.panel(rect(GAP, GAP, name_w + find_w + ask_w + 54.0, 44.0));
-        let logo = GAP + 13.0;
+        let bar = self.place_panel("toolbar", rect(GAP, GAP, name_w + find_w + ask_w + 54.0, 44.0));
+        let x = bar.x + name_w;
+        let y = bar.y + 5.0;
+        ui.panel(bar);
+        let logo = bar.x + 13.0;
         for (i, w) in [(0., 16.), (5., 10.), (10., 16.)] {
             ui.box_at(rect(logo, y + 11.0 + i, w, 2.0), MINT);
         }
         ui.box_at(rect(logo, y + 12.0, 2.0, 10.0), MINT);
         ui.box_at(rect(logo + 14.0, y + 16.0, 2.0, 6.0), MINT);
-        ui.text(rect(GAP + 39.0, y, name_w - 44.0, 34.0), name, TEXT, BG);
+        ui.text(rect(bar.x + 39.0, y, name_w - 44.0, 34.0), name, TEXT, BG);
         ui.box_at(rect(x - 2.0, y + 7.0, 1.0, 20.0), LINE);
         let find = rect(x + 2.0, y, find_w - 4.0, 34.0);
         let bg = if ui.hot(find) || self.workspace.surface == Surface::Find {
@@ -168,9 +172,22 @@ impl Editor {
         }
     }
 
-    fn card(&self, width: f32, height: f32, at: Option<[f32; 2]>, attached: bool) -> Rect {
+    fn panel_width(&self, name: &str) -> f32 {
+        let max = (self.viewport[0] - GAP * 2.0).max(1.);
+        self.custom.layout.panels.get(name).and_then(|p| p.width).unwrap_or(max).min(max)
+    }
+
+    fn place_panel(&self, name:&str, mut area: Rect) -> Rect {
+        if let Some(panel) = self.custom.layout.panels.get(name) {
+            area.x = panel.x.unwrap_or(area.x).min(self.viewport[0]-area.w-4.).max(0.);
+            area.y = panel.y.unwrap_or(area.y).min(self.viewport[1]-area.h-4.).max(0.);
+        }
+        area
+    }
+
+    fn card(&self, name: &str, height: f32, at: Option<[f32; 2]>, attached: bool) -> Rect {
         let [w, h] = self.viewport;
-        let width = width.min(w - GAP * 2.0);
+        let width = self.panel_width(name);
         let [x, y] = at.unwrap_or([0.0, h / 2.0]);
         let right = w - width - GAP;
         let left = if x < w / 2.0 {
@@ -190,19 +207,19 @@ impl Editor {
             (h - height) * 0.5
         };
         let min_y = if self.tools.active() { GAP } else { TOP };
-        rect(
+        self.place_panel(name, rect(
             left.min(right).max(GAP),
             top.max(min_y).min(h - height - GAP).max(4.0),
             width,
             height,
-        )
+        ))
     }
 
     fn draw_selection(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
         let tools = self.selection_tools();
         let limit = tools.len().min(self.tool_capacity());
         let offset = self.workspace.scroll.min(tools.len() - limit);
-        let r = self.card(304.0, 98.0 + px(limit) * 37.0, at, true);
+        let r = self.card("selection", 98.0 + px(limit) * 37.0, at, true);
         if let Some([x, y]) = at {
             let (a, b) = if r.x > x {
                 (x + 25.0, r.x)
@@ -284,10 +301,10 @@ impl Editor {
 
     fn draw_move(&self, ui: &mut Frame) {
         let [w, h] = self.viewport;
-        let width = (w - 28.0).min(458.0);
-        let x = (w - width) * 0.5;
-        let y = h - 64.0;
-        ui.panel(rect(x, y, width, 48.0));
+        let width = self.panel_width("move");
+        let area = self.place_panel("move", rect((w-width)*0.5, h-64.0, width, 48.0));
+        let (x, y) = (area.x, area.y);
+        ui.panel(area);
         let step = (width - 10.0) / 5.0;
         for (i, (name, mode)) in [("Move", "translate"), ("Rotate", "rotate"), ("Scale", "scale")]
             .into_iter()
@@ -330,11 +347,11 @@ impl Editor {
         let finder = &self.finder;
         let (start, end) = self.result_range();
         let count = finder.hits.len();
-        let width = (self.viewport[0] - GAP * 2.0).min(420.0);
+        let width = self.panel_width("find");
         let height = 150.0 + px((end - start).max(1)) * ROW;
-        let x = GAP;
-        let y = TOP;
-        ui.panel(rect(x, y, width, height));
+        let area = self.place_panel("find", rect(GAP, TOP, width, height));
+        let (x,y) = (area.x,area.y);
+        ui.panel(area);
         ui.search_icon(x + 16.0, y + 15.0, MUTED, BG);
         let text = if finder.query.is_empty() {
             if finder.assets {
@@ -362,8 +379,8 @@ impl Editor {
             );
         }
         ui.close(rect(x + width - 39.0, y + 8.0, 30.0, 30.0));
-        self.draw_filters(ui, width);
-        self.draw_matches(ui, width);
+        self.draw_filters(ui, x, y, width);
+        self.draw_matches(ui, x, y, width);
         let foot = y + height - 35.0;
         let range = if count == 0 {
             "0 results".into()
@@ -389,8 +406,7 @@ impl Editor {
         }
     }
 
-    fn draw_filters(&self, ui: &mut Frame, width: f32) {
-        let (x, y) = (GAP, TOP);
+    fn draw_filters(&self, ui: &mut Frame, x:f32, y:f32, width: f32) {
         let finder = &self.finder;
         let step = (width - 24.0) * 0.5;
         for (n, name) in [(false, "Scene"), (true, "Assets")] {
@@ -437,11 +453,10 @@ impl Editor {
         }
     }
 
-    fn draw_matches(&self, ui: &mut Frame, width: f32) {
+    fn draw_matches(&self, ui: &mut Frame, x:f32, y:f32, width: f32) {
         let finder = &self.finder;
         let (start, end) = self.result_range();
         let count = finder.hits.len();
-        let (x, y) = (GAP, TOP);
         let top = y + 111.0;
         if count == 0 {
             ui.centered(rect(x + 10.0, top, width - 20.0, ROW), "No matches", MUTED, BG);
@@ -511,7 +526,7 @@ impl Editor {
         let total = bill.len();
         let n = total.min(self.bill_capacity_visible());
         let start = self.workspace.scroll.min(total - n);
-        let r = self.card(419.0, 101.0 + px(n) * 32.0, at, false);
+        let r = self.card("inspect", 101.0 + px(n) * 32.0, at, false);
         ui.panel(r);
         ui.text(
             rect(r.x + 17.0, r.y + 8.0, r.w - 58.0, 32.0),
@@ -594,14 +609,14 @@ impl Editor {
 
     fn draw_ask(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
         let n = self.workspace.requests.len().min(self.request_capacity());
-        let width = 434.0_f32.min(self.viewport[0] - GAP * 2.0);
+        let width = self.panel_width("ask").min(self.viewport[0] - GAP * 2.0);
         let lines = ui.font.lines(&self.workspace.draft, width - 55.0);
         let rows = lines
             .len()
             .min(capacity(self.viewport[1] - TOP - 241.0 - px(n) * 35.0, 22.0, 4));
         let extra = px(rows - 1) * 22.0;
         let r = self.card(
-            434.0,
+            "ask",
             215.0 + extra + if n > 0 { 35.0 * px(n) + 31.0 } else { 0.0 },
             at,
             false,
@@ -682,7 +697,7 @@ impl Editor {
         let actions = if built_in { 37.0 } else { 71.0 };
         let fixed = header + actions + 46.0;
         let dy = ((self.viewport[1] - fixed - 12.0) / count.max(1.0)).clamp(33.0, 59.0);
-        let card = self.card(348.0, fixed + dy * count, self.workspace.preview_origin, false);
+        let card = self.card("preview", fixed + dy * count, self.workspace.preview_origin, false);
         ui.panel(card);
         let x = card.x + 13.0;
         let width = card.w - 26.0;
@@ -787,10 +802,12 @@ impl Editor {
     }
 
     pub(in crate::window) fn settings_area(&self) -> Option<Rect> {
-        let [w, h] = self.viewport;
+        let h = self.viewport[1];
         let height = (h - TOP - 123.0).clamp(94.0, 322.0);
-        (self.workspace.surface == Surface::Settings)
-            .then(|| rect(GAP + 6.0, h - height - 21.0, w - 40.0, height))
+        (self.workspace.surface == Surface::Settings).then(|| {
+            let area = self.place_panel("settings", rect(GAP, h - height - 120.0, self.panel_width("settings"), height + 106.0));
+            rect(area.x + 6.0, area.y + 99.0, area.w - 12.0, height)
+        })
     }
 
     fn draw_settings(&self, ui: &mut Frame) {
@@ -818,7 +835,7 @@ impl Editor {
                 SOFT,
             );
         }
-        ui.box_at(area, crate::widgets::PANEL);
+        ui.box_at(area, super::draw::Color::Rgb(crate::widgets::PANEL));
     }
 
     fn draw_note(&self, ui: &mut Frame) {

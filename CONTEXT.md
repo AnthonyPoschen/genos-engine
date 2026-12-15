@@ -100,6 +100,14 @@ _Avoid_: Input map, control scheme
 The input codes that fire one action.
 _Avoid_: Mapping, shortcut
 
+**UI binding**
+
+The named value or action a control in the editor can use. The editor reports which widgets fit, whether a value can be read or written and when it is available.
+
+**UI layer**
+
+A set of editor presentation choices. Engine defaults apply first, followed by the author's system file, the project file and any changes for this session. Each layer replaces only the fields it supplies.
+
 **Ask**
 
 The editor's local request queue. A listening agent checks for new requests. A claim reserves a request for one agent until completion, release, cancellation or loss of contact.

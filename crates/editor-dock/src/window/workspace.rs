@@ -4,6 +4,7 @@ use genos_ui::dock::{self, Leaf, PlacedLeaf};
 
 mod agents;
 mod audio;
+mod components;
 mod controls;
 mod draw;
 mod paint;
@@ -49,6 +50,7 @@ pub(super) struct Workspace {
     scroll: usize,
     from_find: bool,
     slider: Option<controls::Track>,
+    component_drag: Option<components::Drag>,
     preview_origin: Option<[f32; 2]>,
     return_surface: Option<Surface>,
     notice: String,
@@ -91,6 +93,7 @@ impl Workspace {
 
     pub(super) fn close_preview(&mut self) {
         self.slider = None;
+        self.component_drag = None;
         if let Some(surface) = self.return_surface.take() {
             self.surface = surface;
         }
@@ -101,6 +104,7 @@ impl Workspace {
             self.surface = Surface::Scene;
         }
         self.slider = None;
+        self.component_drag = None;
         self.return_surface = None;
         self.scroll = 0;
         self.clear_draft();
@@ -402,6 +406,7 @@ impl Editor {
             ("find", self.search_json()),
             ("recording", self.workspace.recording.json()),
             ("agents", self.agents_json()),
+            ("ui", self.ui_status()),
             (
                 "requests",
                 array(

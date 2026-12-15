@@ -135,6 +135,16 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
                 "ack":{"type":"integer","minimum":1,"description":"Complete the pending request and discard its attached audio."}
             }
         }"#,
+        "editor_ui" => r#"{
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "action":{"enum":["describe","bindings","read","write","validate","apply","save","reload"],"description":"Default describe returns configuration, sources and examples. Query bindings first."},
+                "binding":{"type":"string","description":"Probe a binding by ID or target a read/write."},
+                "value":{"description":"Typed value for write. Omit for a button."},
+                "scope":{"enum":["session","system","project"],"description":"Default session. save requires system or project."},
+                "patch":{"type":"object","description":"Merge theme, panels or components by ID. Null removes an override from this layer."}
+            }
+        }"#,
         "editor_tool" => r#"{
             "type":"object","additionalProperties":false,"required":["name","targets","sliders"],
             "properties":{
@@ -294,7 +304,11 @@ fn editor_specs() -> Vec<CommandSpec> {
     vec![
         spec(
             "editor_context",
-            "Read scene, camera, selection, tools, agents and pending Ask requests in genos-editor. Register a name, poll with agent, claim an id before work, fetch audio separately and ack on completion.",
+            "Read scene, camera, selection, tools, agents and pending Ask requests in genos-editor. Register a name, poll with agent, claim an id before work, fetch audio separately and ack on completion. Use editor.ui for custom controls.",
+        ),
+        spec(
+            "editor_ui",
+            "Inspect UI configuration and query bindings, including types, bounds and availability. Validate a patch, apply it live, then save session changes to system or project to load on startup. Use describe for examples.",
         ),
         spec(
             "editor_tool",

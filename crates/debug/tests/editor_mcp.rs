@@ -5,7 +5,7 @@ use std::time::Duration;
 use genos_mcp::command;
 use genos_mcp::json::{self, Value};
 
-const EDITOR: &[&str] = &["editor_context", "editor_tool"];
+const EDITOR: &[&str] = &["editor_context", "editor_tool", "editor_ui"];
 
 #[test]
 fn editor_tools_describe_the_request_and_slider_inputs() {
@@ -26,6 +26,7 @@ fn editor_tools_describe_the_request_and_slider_inputs() {
     for field in ["register", "agent", "listening", "claim", "audio", "offset"] {
         assert!(fields("editor.context").get(field).is_some(), "{field}");
     }
+    assert!(fields("editor.ui").get("patch").is_some());
     let tool = fields("editor.tool");
     let sliders = tool.get("sliders").expect("sliders");
     assert_eq!(sliders.get("maxItems").and_then(Value::as_i64), Some(4));
@@ -52,6 +53,7 @@ fn late_editor_calls_reach_the_next_frame_once() {
         ("editor.context", "editor_context", "{}"),
         ("editor.context", "editor_context", r#"{"ack":2}"#),
         ("editor.context", "editor_context", r#"{"register":"Lighting"}"#),
+        ("editor.ui", "editor_ui", r#"{"action":"bindings"}"#),
         (
             "editor.tool",
             "editor_tool",

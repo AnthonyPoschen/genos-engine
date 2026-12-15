@@ -1,0 +1,23 @@
+{
+  "theme": {
+    "background": "#162029",
+    "surface": "#26343F",
+    "hover": "#344753",
+    "line": "#3A4A55",
+    "text": "#F2F9FA",
+    "muted": "#B6C7D1",
+    "accent": "#7AE4CE",
+    "on_accent": "#082424"
+  },
+  "panels": {
+    "toolbar": {"x": 14, "y": 14, "width": 400},
+    "find": {"x": 14, "y": 68, "width": 420},
+    "selection": {"width": 304},
+    "inspect": {"width": 419},
+    "preview": {"width": 348},
+    "ask": {"width": 434},
+    "move": {"width": 458},
+    "settings": {}
+  },
+  "components": {}
+}

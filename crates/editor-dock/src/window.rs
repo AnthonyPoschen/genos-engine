@@ -44,6 +44,7 @@ struct Shot {
 mod assets_pane;
 mod assets_tree;
 mod camera;
+mod custom;
 mod finder;
 mod tools;
 mod workspace;
@@ -73,6 +74,7 @@ pub struct Editor {
     finder: finder::Finder,
     tools: tools::Tools,
     workspace: workspace::Workspace,
+    custom: custom::Custom,
     root: DockNode,
     scene: Scene,
     rows: Vec<Row>,
@@ -153,6 +155,7 @@ impl Editor {
             finder: finder::Finder::default(),
             tools: tools::Tools::default(),
             workspace: workspace::Workspace::default(),
+            custom: custom::Custom::default(),
             root: dock::editor_tree(),
             scene,
             rows: Vec::new(),
@@ -391,6 +394,13 @@ impl Editor {
             }
         }
         match action {
+            "ui" => {
+                let mut args = value.clone();
+                if let Value::Object(pairs) = &mut args {
+                    pairs.retain(|(key, _)| key != "do");
+                }
+                self.ui_call(&args)?;
+            }
             "find" | "ask" | "tool" | "preview" | "workspace" => {
                 self.drive_workspace(action, value)?;
             }

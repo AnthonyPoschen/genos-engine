@@ -35,6 +35,9 @@ genos-editor: the scene editor
   --frames N        draw N frames, write a screenshot, and quit
   --scene NAME      the scene to open (default room). Settings lists the rest
   --drive JSON      an editor command run once the scene is open (repeatable)
+  --ui-system FILE  machine UI file (default $XDG_CONFIG_HOME/genos/editor.json
+                    or ~/.config/genos/editor.json)
+  --ui-project FILE project UI file (default .genos/editor.json in the working directory)
   --press X,Y       a left click at that window pixel, one per ten frames after the
                     first thirty (repeatable). Pointer edits save to the scene file.
   --headless        open the proof window (no focus, for checks)
@@ -58,9 +61,18 @@ struct Options {
     out: PathBuf,
     scene: String,
     drive: Vec<String>,
+    ui_system: Option<PathBuf>,
+    ui_project: PathBuf,
     /// `--scope` key=value pairs, applied to the scene's `ScopeSettings`.
     scope: Vec<(String, String)>,
     presses: Vec<[f32; 2]>,
+}
+
+#[allow(clippy::disallowed_methods, reason = "OS discovery of the XDG user config directory. docs/LINT_RULES.md")]
+fn system_ui_path() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p|p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute()).map(|p|p.join(".config")))
+        .map(|p|p.join("genos/editor.json"))
 }
 
 fn options() -> Result<Option<Options>, String> {
@@ -73,6 +85,8 @@ fn options() -> Result<Option<Options>, String> {
         out: PathBuf::from("genos-debug").join("editor"),
         scene: DEFAULT_SCENE.to_string(),
         drive: Vec::new(),
+        ui_system: system_ui_path(),
+        ui_project: PathBuf::from(".genos/editor.json"),
         scope: Vec::new(),
         presses: Vec::new(),
     };
@@ -100,6 +114,8 @@ fn options() -> Result<Option<Options>, String> {
             }
             "--scene" => opts.scene = value("--scene")?,
             "--drive" => opts.drive.push(value("--drive")?),
+            "--ui-system" => opts.ui_system = Some(value("--ui-system")?.into()),
+            "--ui-project" => opts.ui_project = value("--ui-project")?.into(),
             "--scope" => {
                 for pair in value("--scope")?.split(',').filter(|p| !p.trim().is_empty()) {
                     let (key, val) = pair.split_once('=').ok_or("--scope is KEY=VALUE[,KEY=VALUE]")?;
@@ -354,6 +370,28 @@ fn run() -> Result<i32, String> {
     }
 }
 
+fn drive_opening(
+    opts: &Options,
+    editor: &mut Editor,
+    live: &mut LiveScene,
+    camera: &mut Camera,
+    tools: &mut genos_debug::Tools,
+    renderer: &mut Renderer,
+) -> Result<(), String> {
+    for text in &opts.drive {
+        editor.drive(text)?;
+        save_edits(editor, live);
+        let actions = editor.take_ui_actions();
+        if !actions.is_empty() {
+            live.replace_scene(editor.scene().clone());
+            live.apply(&actions, camera, tools, Some(renderer))?;
+            editor.adopt_scene(live.scene().clone());
+            editor.set_ui_catalog(live.ui_bindings(tools, None), live.ui_unavailable(tools));
+        }
+    }
+    Ok(())
+}
+
 /// The window, the editor, and the debug pages, or `None` if the window closed
 /// before the first frame.
 fn start(opts: &Options) -> Result<Option<Session>, String> {
@@ -381,9 +419,13 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     editor.open_scene(live.scene().clone());
     editor.set_viewport([f32_of(first.width), f32_of(first.height)]);
     let mut tools = genos_debug::Tools::new();
-    genos_mcp::command::reserve(&["select", "editor_viewer", "editor_asset_tree", "editor_context", "editor_tool"]);
+    genos_mcp::command::reserve(&["select", "editor_viewer", "editor_asset_tree", "editor_context", "editor_tool", "editor_ui"]);
     tools.set_out_dir(opts.out.join("shots"));
     editor.set_scene_name(live.scene_name());
+    editor.set_ui_catalog(live.ui_bindings(&tools, None), live.ui_unavailable(&tools));
+    if let Err(error) = editor.load_ui(opts.ui_system.clone(), Some(opts.ui_project.clone())) {
+        eprintln!("genos-editor: using default UI: {error}");
+    }
     let model = live.panel(&tools);
     editor.show_debug(model.blocks, model.tab, model.folds);
     let opening = startup::overlay(&mut editor);
@@ -408,10 +450,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
     follow(&mut editor, &camera);
     place(&mut camera, &editor);
-    for text in &opts.drive {
-        editor.drive(text)?;
-        save_edits(&mut editor, &mut live);
-    }
+    drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;
     // The dock still has the unedited opening scene. Put the driven
     // scene there before the first reconcile, or that step would take
     // the dock's copy as a change and wipe the drives.
@@ -547,6 +586,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     }
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
     apply_selects(&mut session.rig.editor);
+    apply_ui_calls(&mut session.rig, renderer);
     apply_context_calls(&mut session.rig.editor);
     apply_viewer_calls(&mut session.rig.editor);
     apply_asset_tree_calls(&mut session.rig.editor);
@@ -701,6 +741,7 @@ fn step(
     rig.editor.set_scene_name(rig.live.scene_name());
     let mut pointer = editor_input(at, left, gated, input, now_ms);
     pointer.motion = rig.motion;
+    refresh_components(rig);
     let result = if scripted.is_none() && frame.focused {
         rig.editor.window_input(&pointer)
     } else {
@@ -715,6 +756,7 @@ fn step(
     }
     place(&mut rig.camera, &rig.editor);
     apply_debug(rig, renderer)?;
+    refresh_components(rig);
     let model = rig.live.panel(&rig.tools);
     rig.editor.show_debug(model.blocks, model.tab, model.folds);
     follow(&mut rig.editor, &rig.camera);
@@ -769,7 +811,7 @@ fn apply_asset_tree_calls(editor: &mut Editor) {
 
 /// The Debug leaf uses the same settings code as the lighting program's menu.
 fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
-    let mut actions = Vec::new();
+    let mut actions = rig.editor.take_ui_actions();
     for event in rig.editor.take_debug_events() {
         match event {
             DebugEvent::Act(action) => actions.push(action),
@@ -778,6 +820,32 @@ fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
         }
     }
     rig.live.apply(&actions, &mut rig.camera, &mut rig.tools, Some(renderer))
+}
+
+fn refresh_components(rig: &mut Rig) {
+    let keys = rig.editor.ui_keys();
+    if !keys.is_empty() {
+        let rows = rig.live.ui_bindings(&rig.tools, Some(keys));
+        rig.editor.refresh_ui_rows(rows);
+    }
+}
+
+fn apply_ui_calls(rig: &mut Rig, renderer: &mut Renderer) {
+    for pending in genos_mcp::command::take_named(&["editor_ui"]) {
+        rig.editor.set_ui_catalog(
+            rig.live.ui_bindings(&rig.tools, None),
+            rig.live.ui_unavailable(&rig.tools),
+        );
+        let result = rig.editor.ui_call(&pending.args).and_then(|reply| {
+            let actions = rig.editor.take_ui_actions();
+            if !actions.is_empty() {
+                rig.live.apply(&actions, &mut rig.camera, &mut rig.tools, Some(renderer))?;
+            }
+            rig.sync_scenes();
+            Ok(reply)
+        });
+        genos_mcp::command::reply(pending.id, result);
+    }
 }
 
 fn apply_context_calls(editor: &mut Editor) {

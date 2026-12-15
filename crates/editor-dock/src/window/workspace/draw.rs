@@ -3,15 +3,21 @@ use crate::widgets::{fill, px};
 use genos_ui::{OutlineFont, Paint, Rect};
 use std::collections::BTreeMap;
 
-pub(super) type Color = [f32; 3];
-pub(super) const BG: Color = [0.088, 0.126, 0.16];
-pub(super) const SOFT: Color = [0.149, 0.205, 0.248];
-pub(super) const HOT: Color = [0.205, 0.28, 0.325];
-pub(super) const LINE: Color = [0.229, 0.292, 0.334];
-pub(super) const TEXT: Color = [0.95, 0.977, 0.982];
-pub(super) const MUTED: Color = [0.714, 0.78, 0.82];
-pub(super) const MINT: Color = [0.48, 0.896, 0.806];
-pub(super) const DARK: Color = [0.03, 0.143, 0.145];
+use super::super::custom::Theme;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Color {
+    Theme(usize),
+    Rgb([f32; 3]),
+}
+pub(super) const BG: Color = Color::Theme(0);
+pub(super) const SOFT: Color = Color::Theme(1);
+pub(super) const HOT: Color = Color::Theme(2);
+pub(super) const LINE: Color = Color::Theme(3);
+pub(super) const TEXT: Color = Color::Theme(4);
+pub(super) const MUTED: Color = Color::Theme(5);
+pub(super) const MINT: Color = Color::Theme(6);
+pub(super) const DARK: Color = Color::Theme(7);
 
 pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect {
@@ -21,7 +27,7 @@ pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
         h: h.round(),
     }
 }
-pub(super) fn mix(bg: Color, fg: Color, t: f32) -> Color {
+fn mix(bg: [f32; 3], fg: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|i| bg[i] + (fg[i] - bg[i]) * t)
 }
 
@@ -122,22 +128,32 @@ pub(super) struct Frame<'a> {
     pub hits: Vec<(Rect, Act)>,
     pub font: &'a Font,
     pointer: [f32; 2],
+    theme: Theme,
     overflow: Option<(Rect, String)>,
 }
 
 impl<'a> Frame<'a> {
-    pub fn new(font: &'a Font, pointer: [f32; 2]) -> Self {
+    pub fn new(font: &'a Font, pointer: [f32; 2], theme: Theme) -> Self {
         Self {
             paints: vec![],
             hits: vec![],
             font,
             pointer,
+            theme,
             overflow: None,
         }
     }
 
+    fn rgb(&self, color: Color) -> [f32; 3] {
+        match color {
+            Color::Theme(index) => self.theme[index],
+            Color::Rgb(rgb) => rgb,
+        }
+    }
+
     pub fn box_at(&mut self, r: Rect, color: Color) {
-        fill(&mut self.paints, r, color);
+        let rgb = self.rgb(color);
+        fill(&mut self.paints, r, rgb);
     }
 
     pub fn round(&mut self, r: Rect, radius: f32, color: Color) {
@@ -158,13 +174,14 @@ impl<'a> Frame<'a> {
         self.round(
             rect(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 3.0),
             12.0,
-            [0.045, 0.078, 0.097],
+            Color::Rgb([0.045, 0.078, 0.097]),
         );
         self.round(r, 11.0, BG);
         self.hits.push((r, Act::Block));
     }
 
     pub fn text(&mut self, r: Rect, label: &str, fg: Color, bg: Color) {
+        let (fg, bg) = (self.rgb(fg), self.rgb(bg));
         let y = r.y + (r.h / 2.0).round() - 8.0;
         let end = r.x + r.w;
         let cut = self.font.width(label) > r.w;
@@ -255,7 +272,7 @@ impl<'a> Frame<'a> {
         let active = color == MINT;
         let bg = if self.hot(r) {
             if active {
-                mix(MINT, TEXT, 0.25)
+                Color::Rgb(mix(self.rgb(MINT), self.rgb(TEXT), 0.25))
             } else {
                 HOT
             }
@@ -280,7 +297,10 @@ impl<'a> Frame<'a> {
         let y = r.y + r.h / 2.0;
         for i in -5_i16..=5 {
             for dx in [i, -i] {
-                self.box_at(rect(x + f32::from(dx) - 1.0, y + f32::from(i), 2.0, 1.0), MUTED);
+                self.box_at(
+                    rect(x + f32::from(dx) - 1.0, y + f32::from(i), 2.0, 1.0),
+                    MUTED,
+                );
             }
         }
         self.hits.push((r, Act::Close));

@@ -1,0 +1,96 @@
+# Workspace configuration
+
+The editor opens the scene with a small toolbar. A project can add controls
+only for the objects that need them. For example, show a height slider when
+a light is selected, use the author's colors, and change just the slider's
+label in one project.
+
+## Which file wins
+
+The editor reads these layers on startup. Later layers replace individual
+fields, including fields inside a component with the same ID.
+
+| Order | Layer | Source |
+|---|---|---|
+| 1 | Engine | [Shipped defaults](../../../crates/editor-dock/src/ui_defaults.json) compiled into the editor |
+| 2 | System | `$XDG_CONFIG_HOME/genos/editor.json` or `~/.config/genos/editor.json` for this user. `--ui-system FILE` overrides the path |
+| 3 | Project | `.genos/editor.json` in the working directory. `--ui-project FILE` overrides the path |
+| 4 | Session | Live changes in this editor process. Empty on startup |
+
+Both files are optional JSON objects. The editor reads regular files and
+creates directories on an explicit save. It refuses symlinks at the file
+path and rejects changes if either file has changed since loading. Fix a
+malformed file and reload. A failed reload leaves the current layout in place.
+A startup failure shows the engine defaults and reports the error through
+`editor.context` under `ui.error` and on stderr.
+
+## Build a contextual control
+
+1. Call `editor.ui` with `{}`. Check `effective`, `layers.paths`, `layers.patches` and `layers.origins`.
+2. Call `{"action":"bindings"}` for the catalog, or `{"action":"bindings","binding":"selection.y"}` for one target. Check the type, supported widgets, bounds, step, choices, access and availability. A missing selection can make a supported binding unavailable until an object is selected. A target with no supported widgets cannot be bound.
+3. Send the following request. Change `validate` to `apply` to show it live.
+
+```json
+{
+  "action": "validate",
+  "patch": {
+    "theme": { "accent": "#7AE4CE" },
+    "panels": { "ask": { "width": 460 } },
+    "components": {
+      "lamp_height": {
+        "bind": "selection.y",
+        "widget": "slider",
+        "label": "Lamp height",
+        "when": { "kind": "light" },
+        "min": 0, "max": 12, "step": 0.1,
+        "width": 256
+      }
+    }
+  }
+}
+```
+
+4. Use `{"action":"save","scope":"system"}` to keep all session changes for this user. Use `project` for changes the team should share. Save transfers only the session patch and clears it on success. A higher layer can still win.
+5. To change just the label in this project, send `{"action":"apply","scope":"project","patch":{"components":{"lamp_height":{"label":"Altitude"}}}}`. An explicit file scope writes that file immediately. For a file that stands alone on other machines, include the binding in the project too.
+
+An ID refers to one component across all layers. In an edit, `null` removes
+an override from that layer and reveals any lower value. An inherited
+component can be hidden with `"visible":false`. Use `{"action":"reload"}`
+after a manual file edit. Session changes stay active. `--drive` accepts
+the same operations with `"do":"ui"` added to the request.
+
+## What can change
+
+- **Theme** accepts the eight `#RRGGBB` color roles in the shipped file. They style the floating workspace. The dock, debug controls and game keep their own styles.
+- **Panels** accept `x`, `y` and `width` in window pixels. See the defaults for their names. Unspecified positions retain automatic placement. The editor keeps the panel inside the window where space permits.
+- **Components** accept `bind`, an optional `widget`, `label`, `visible`, `accent`, `x`, `y`, `width` and `height`. Up to 64 IDs can be defined. Without coordinates, controls stack on the right while there is room. Use `when.scene` and `when.kind` to restrict them to a scene or the primary selection. Controls hide while a workspace panel or preview is open.
+- **Widgets** default to the first supported widget. Use a readout, button, toggle, choice or slider. Click a choice to advance. A slider can narrow the binding's range with `min`, `max` and `step`. The number follows a drag, release commits it, and Escape cancels the drag.
+- **Values** use `{"action":"read","binding":"setting.fog_on"}` and `{"action":"write","binding":"setting.fog_on","value":true}`. Use a choice's numeric value. Omit the value for a button. Query again after writing to check the live result.
+
+Saving UI stores the control definitions. A human change to a selected
+object uses the [scene override and undo paths](README.md#what-the-editor-saves).
+Native settings follow their existing menu behavior. An agent write to a
+selected field uses the agent's edit history. For a temporary preview with
+Before, After and Discard, use [editor.tool](agent-inspection.md#contextual-tools).
+
+## Expose a value
+
+The [live scene adapter](../../../crates/scene-program/src/live_scene/bindings.rs)
+uses the existing menu definitions and current panel rows. Add a setting to
+the menu with a stable key, its readback, allowed values and existing action
+handler. For rows with several controls, register a distinct key for each.
+The editor looks up live IDs before dispatch. Add editor-only fields
+and commands to the [binding registry](../../../crates/editor-dock/src/window/custom/registry.rs).
+All writes pass through typed handlers. A configuration file cannot run
+scripts, operate the microphone or dispatch arbitrary MCP commands.
+
+## Verification
+
+- `cargo test -p genos-editor-dock --test editor_ui` checks scope precedence on restart, validation, live IDs, pointer hit areas, undo and scene overrides.
+- `cargo test -p genos-editor-dock --lib ui_layers` checks conflicting external edits, invalid layers and reset behavior.
+- `cargo test --release -p genos-scene-program --lib live_scene::bindings` checks the menu catalog and writes against a live scene.
+- `cargo run -p genos-editor-debug -- --check` exercises a selection binding and a session patch.
+
+Workspace layout stays local. The editor owns it, the layer order determines
+the result, and no state is replicated or predicted. Game servers do not
+read editor configuration.

@@ -29,6 +29,7 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - Select a lamp or sun and choose **Light settings** on its card or at the top of Inspect. The docked inspector has the same button. Brightness and Warmth affect the selected light. Closing the controls returns you to the view that opened them. The controls are built in and available on every launch.
 - Ask queues text, a [voice recording](ask-audio.md) or both with a snapshot of the scene name, camera, selection and asset path. [Registered agents](agent-presence.md) report whether they are listening. The author sees who claims each request. Pending requests, audio and pinned tools last for this session. The editor does not start an agent.
 - The sliders icon opens scene settings. It uses the existing debug controls and provides Docks, Meshes, Sun, Hold and undo actions.
+- [Workspace configuration](workspace-ui.md) controls the floating panels, colors and custom controls. `--ui-system FILE` and `--ui-project FILE` select the two files. Agents use `editor.ui` to discover bindings, test a layout and save it.
 
 - The camera orbits a target: right drag orbits, middle drag pans, the wheel zooms, `F` frames the selection. The arrow keys walk the target over the ground plane (Up ahead, Right to the side), and Shift with Up or Down lifts or lowers it, so a trackpad with no middle button can move the view. The walk keeps the yaw, pitch and distance; its speed is 0.6 orbit distances a second, at least 1 m/s, and a frame counts at most 100 ms.
 - The frame-rate plate (Debug panel, Perf, frame rate; MCP `set_fps_counter`) is drawn in the bottom-right corner of the Viewport leaf, so the panels do not cover it.
@@ -125,7 +126,7 @@ completed frame.
 
 ## Probes
 
-Run `cargo run -p genos-editor-debug -- --check` to exercise Find, check registration and exclusive claims, verify recording status, discard a height preview, replay a lamp move and undo on the original scene, and check the dock. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.
+Run `cargo run -p genos-editor-debug -- --check` to exercise Find, check registration and exclusive claims, verify recording status, add and remove a bound control, discard a height preview, replay a lamp move and undo on the original scene, and check the dock. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.
 
 Closing a lamp tool used to undo the adjustment. `cargo test -p genos-editor-dock --test workspace` checks actual slider releases, X, Escape, Before, Discard and save failures. `cargo test -p genos-scene-program scene_edits_survive` reloads a scratch file through the catalogue and checks the lamp color and solid position, a failed save and a return to the defaults.
 
@@ -137,6 +138,7 @@ Use these repeatable `--drive` commands for screen checks.
 | `{"do":"find","query":"light","nearest":true,"radius":10}` | Filter the open scene by metres. Omit `radius` for all distances. |
 | `{"do":"find","scope":"assets","query":"wood","choose":0}` | Inspect the first project match. Omit the zero-based `choose` to leave the list open. |
 | `{"do":"ask","text":"Adjust the height"}` | Queue a request for the current subject. |
+| `{"do":"ui","action":"apply","patch":{"components":{"lamp":{"bind":"editor.light_settings","label":"Lamp"}}}}` | Show a [custom control](workspace-ui.md) for a selected light in this session. |
 | `{"do":"tool",…}` | Register an [editor.tool](agent-inspection.md#contextual-tools) payload. |
 | `{"do":"open","label":"Light settings"}` | Open the built-in controls on a selected lamp or sun. Use the same preview actions to adjust, compare or discard. |
 | `{"do":"preview","action":"open","name":"Lamp tone"}` | Open a matching tool. Use `set` with `field` and numeric `value`, `before`, `after`, `this`, `all`, `pin` with a boolean `value`, `keep` or `discard`. |
