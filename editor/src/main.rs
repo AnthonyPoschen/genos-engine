@@ -533,7 +533,11 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.server = None;
         return Ok(Some(session.rig.tools.quit_code().unwrap_or(0)));
     }
+    if frame.minimized || !frame.focused {
+        session.rig.editor.cancel_recording();
+    }
     if frame.minimized {
+        apply_context_calls(&mut session.rig.editor);
         wait_deadline(std::time::Duration::from_millis(16));
         return Ok(None);
     }
@@ -697,7 +701,12 @@ fn step(
     rig.editor.set_scene_name(rig.live.scene_name());
     let mut pointer = editor_input(at, left, gated, input, now_ms);
     pointer.motion = rig.motion;
-    if let Err(err) = rig.editor.input(&pointer) {
+    let result = if scripted.is_none() && frame.focused {
+        rig.editor.window_input(&pointer)
+    } else {
+        rig.editor.input(&pointer)
+    };
+    if let Err(err) = result {
         eprintln!("genos-editor: {err}");
     }
     save_edits(&mut rig.editor, &mut rig.live);

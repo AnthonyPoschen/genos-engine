@@ -23,6 +23,9 @@ fn editor_tools_describe_the_request_and_slider_inputs() {
     };
     let ack = fields("editor.context").get("ack").expect("request id");
     assert_eq!(ack.get("type").and_then(Value::as_str), Some("integer"));
+    for field in ["register", "agent", "listening", "claim", "audio", "offset"] {
+        assert!(fields("editor.context").get(field).is_some(), "{field}");
+    }
     let tool = fields("editor.tool");
     let sliders = tool.get("sliders").expect("sliders");
     assert_eq!(sliders.get("maxItems").and_then(Value::as_i64), Some(4));
@@ -48,6 +51,7 @@ fn late_editor_calls_reach_the_next_frame_once() {
     for (public, registered, body) in [
         ("editor.context", "editor_context", "{}"),
         ("editor.context", "editor_context", r#"{"ack":2}"#),
+        ("editor.context", "editor_context", r#"{"register":"Lighting"}"#),
         (
             "editor.tool",
             "editor_tool",

@@ -124,7 +124,15 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
         "editor_context" => r#"{
             "type":"object","additionalProperties":false,
             "properties":{
-                "ack":{"type":"integer","minimum":1,"description":"Acknowledge only the pending Ask request with this id."}
+                "register":{"type":"string","description":"Your display name. Use the returned agent ID when polling."},
+                "agent":{"type":"string","description":"Registered agent ID. Poll every 10 seconds. Presence expires after 30 seconds."},
+                "listening":{"type":"boolean","description":"True while checking Ask for work, false while idle."},
+                "claim":{"type":"integer","minimum":1,"description":"Reserve a pending request for this agent."},
+                "release":{"type":"integer","minimum":1},
+                "disconnect":{"type":"boolean"},
+                "audio":{"type":"integer","minimum":1,"description":"Fetch a queued request's WAV data before acknowledgement. Call separately from polling."},
+                "offset":{"type":"integer","minimum":0,"description":"Byte index from next_offset. Stop on null."},
+                "ack":{"type":"integer","minimum":1,"description":"Complete the pending request and discard its attached audio."}
             }
         }"#,
         "editor_tool" => r#"{
@@ -286,7 +294,7 @@ fn editor_specs() -> Vec<CommandSpec> {
     vec![
         spec(
             "editor_context",
-            "Read the scene, camera, selection, asset, tools and pending Ask requests in genos-editor. tools.built_in lists inspector actions such as Light settings. Omit ack to leave all requests pending.",
+            "Read scene, camera, selection, tools, agents and pending Ask requests in genos-editor. Register a name, poll with agent, claim an id before work, fetch audio separately and ack on completion.",
         ),
         spec(
             "editor_tool",

@@ -2,6 +2,8 @@ use super::{finder::Target, tools::ToolChoice, view_rect, Editor, OrbitCamera, R
 use genos_json::{array, bool as flag, float, int, object, string, Value};
 use genos_ui::dock::{self, Leaf, PlacedLeaf};
 
+mod agents;
+mod audio;
 mod controls;
 mod draw;
 mod paint;
@@ -39,7 +41,10 @@ pub(super) struct Workspace {
     eye: Option<OrbitCamera>,
     font: draw::Font,
     draft: String,
-    requests: Vec<Value>,
+    pub(super) agents: agents::Agents,
+    recording: audio::Recording,
+    microphone: Option<fn() -> std::process::Command>,
+    requests: Vec<Request>,
     serial: i64,
     scroll: usize,
     from_find: bool,
@@ -50,7 +55,40 @@ pub(super) struct Workspace {
     until: u64,
 }
 
+struct Request {
+    id: i64,
+    text: String,
+    scene: String,
+    selection: Value,
+    asset: Value,
+    camera: Value,
+    audio: Option<audio::Clip>,
+}
+
+impl Request {
+    fn json(&self, claimed_by: Option<String>) -> Value {
+        let mut request = object([
+            ("id", int(self.id)),
+            ("text", string(&self.text)),
+            ("scene", string(&self.scene)),
+            ("selection", self.selection.clone()),
+            ("asset", self.asset.clone()),
+            ("camera", self.camera.clone()),
+            ("claimed_by", claimed_by.map_or(Value::Null, string)),
+        ]);
+        if let (Some(clip), Value::Object(fields)) = (&self.audio, &mut request) {
+            fields.push(("audio".into(), clip.metadata()));
+        }
+        request
+    }
+}
+
 impl Workspace {
+    fn clear_draft(&mut self) {
+        self.draft.clear();
+        self.recording = audio::Recording::Idle;
+    }
+
     pub(super) fn close_preview(&mut self) {
         self.slider = None;
         if let Some(surface) = self.return_surface.take() {
@@ -65,7 +103,7 @@ impl Workspace {
         self.slider = None;
         self.return_surface = None;
         self.scroll = 0;
-        self.draft.clear();
+        self.clear_draft();
         self.from_find = false;
         self.notice.clear();
         self.dirty = true;
@@ -84,7 +122,7 @@ impl Workspace {
     }
 
     pub(super) fn drafting(&self) -> bool {
-        self.surface == Surface::Ask && !self.draft.is_empty()
+        self.surface == Surface::Ask && (!self.draft.is_empty() || self.recording.has_audio())
     }
 }
 
@@ -140,15 +178,15 @@ impl Editor {
         };
         self.assets.blur();
         self.workspace.scroll = 0;
+        if self.workspace.surface == Surface::Ask {
+            self.workspace.clear_draft();
+        }
         self.workspace.surface = surface;
         self.workspace.notice.clear();
         if surface == Surface::Find {
             self.stop_glide();
             self.workspace.dirty = true;
             self.update_matches();
-        }
-        if surface == Surface::Ask {
-            self.workspace.draft.clear();
         }
         Ok(())
     }
@@ -218,23 +256,29 @@ impl Editor {
             return Err("keep or discard the preview first".into());
         }
         let text = text.trim();
-        if text.is_empty() || text.chars().count() > 500 {
-            return Err("enter a request of 1 to 500 characters".into());
+        if self.workspace.recording.has_audio() && self.workspace.microphone.is_none() {
+            return Err("only the author can queue recorded audio".into());
+        }
+        if matches!(self.workspace.recording, audio::Recording::Active(_)) {
+            return Err("stop recording before you queue the request".into());
+        }
+        if (text.is_empty() && !self.workspace.recording.has_audio()) || text.chars().count() > 500 {
+            return Err("record audio or enter a request of 1 to 500 characters".into());
         }
         if self.workspace.requests.len() >= 32 {
             return Err("agent queue full - review pending requests".into());
         }
         self.workspace.serial += 1;
-        let request = object([
-            ("id", int(self.workspace.serial)),
-            ("text", string(text)),
-            ("scene", string(&self.scene_name)),
-            ("selection", self.selection_targets()),
-            ("asset", self.assets.selected_path().map_or(Value::Null, string)),
-            ("camera", self.camera_json()),
-        ]);
+        let request = Request {
+            id: self.workspace.serial,
+            text: text.into(),
+            scene: self.scene_name.clone(),
+            selection: self.selection_targets(),
+            asset: self.assets.selected_path().map_or(Value::Null, string),
+            camera: self.camera_json(),
+            audio: self.workspace.recording.take_clip(),
+        };
         self.workspace.requests.push(request);
-        self.workspace.draft.clear();
         self.show_surface("viewport")?;
         self.notify("Queued for agent");
         Ok(())
@@ -250,22 +294,43 @@ impl Editor {
             .workspace
             .requests
             .iter()
-            .position(|v| v.get("id").and_then(Value::as_i64) == Some(id))
+            .position(|request| request.id == id)
             .ok_or("no pending request with that id")?;
         self.workspace.requests.remove(i);
+        self.workspace.agents.forget(id);
         Ok(())
     }
 
-    /// Read author requests, or acknowledge one by id after taking it.
+    /// Read pending requests, fetch one WAV chunk, or acknowledge a request.
     ///
     /// # Errors
-    /// An unknown key or an invalid or already acknowledged id.
-    pub fn agent_context(&mut self, args: &Value) -> Result<Value, String> {
+    /// The arguments conflict, the request is missing, or the audio read is invalid.
+    pub(super) fn request_context(&mut self, args: &Value) -> Result<Value, String> {
         let Value::Object(pairs) = args else {
             return Err("expected an object".into());
         };
+        if let Some(audio) = args.get("audio") {
+            if pairs.len() != 1 + usize::from(args.get("offset").is_some()) {
+                return Err("audio takes only an optional offset".into());
+            }
+            let id = audio.as_i64().ok_or("audio needs a request id")?;
+            let offset = args.get("offset").map_or(Ok(0), |value| {
+                value
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("invalid audio offset")
+            })?;
+            let clip = self
+                .workspace
+                .requests
+                .iter()
+                .find(|request| request.id == id)
+                .and_then(|request| request.audio.as_ref())
+                .ok_or("no pending audio with that id")?;
+            return clip.chunk(id, offset);
+        }
         if pairs.len() > 1 || pairs.iter().any(|(k, _)| k != "ack") {
-            return Err("editor.context takes only ack".into());
+            return Err("editor.context takes ack or audio with an optional offset".into());
         }
         if let Some(id) = args.get("ack") {
             self.acknowledge(id.as_i64().ok_or("ack needs an integer")?)?;
@@ -335,7 +400,18 @@ impl Editor {
             ("selection", self.selection_targets()),
             ("asset", self.assets.selected_path().map_or(Value::Null, string)),
             ("find", self.search_json()),
-            ("requests", array(self.workspace.requests.clone())),
+            ("recording", self.workspace.recording.json()),
+            ("agents", self.agents_json()),
+            (
+                "requests",
+                array(
+                    self.workspace
+                        .requests
+                        .iter()
+                        .map(|r| r.json(self.agent_claim(r.id)))
+                        .collect(),
+                ),
+            ),
             ("tools", self.tools_json()),
         ])
     }
@@ -427,6 +503,7 @@ impl Editor {
 
     pub(super) fn begin_preview(&mut self, choice: &ToolChoice) -> Result<(), String> {
         self.open_tool(choice)?;
+        self.workspace.clear_draft();
         self.workspace.return_surface = choice.built_in().then_some(self.workspace.surface);
         // A position slider can move its target across the middle of the view.
         // Keep the controls on their original side for the whole preview.

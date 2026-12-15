@@ -10,7 +10,7 @@ An edit request arrives with the scene in front of the camera: which entities ex
 
 In `genos-editor`, call `editor.context` with `{}` to read the open scene, camera, selection, asset, active panel, visible Find results, requests and tools. A request holds its own copy of the scene name, camera, selected handles and asset path at submission. Use that copy even if the author has since moved on. Verify that the handles still exist before editing.
 
-Once you accept a request, call `editor.context` with its integer id, for example `{"ack":1}`. The reply shows the remaining requests. An unknown or cancelled id fails. Acknowledgement removes the request from the queue. It does not indicate that the work is complete. The queue holds 32 requests of up to 500 characters each. Closing the editor clears it. An agent has to read the queue explicitly.
+To take work, [register as a listener](agent-presence.md), poll and claim a request. Read any [voice attachment](ask-audio.md) before acknowledging the request on completion. Acknowledgement removes the request and its audio. Another agent cannot claim a request that someone has already taken. The queue holds 32 requests of up to 500 characters each. Closing the editor clears it.
 
 ## Contextual tools
 

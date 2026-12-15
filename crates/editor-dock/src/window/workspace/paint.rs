@@ -569,17 +569,40 @@ impl Editor {
         );
     }
 
+    fn draw_ask_audio(&self, ui: &mut Frame, left: Rect, right: Rect, compact: bool) {
+        use super::audio::{timer, Recording};
+
+        let middle = rect(left.x + left.w + 5.0, left.y, right.x - left.x - left.w - 10.0, left.h);
+        let label = if compact { "Record" } else { "Record audio" };
+        let (button, action, status) = match &self.workspace.recording {
+            Recording::Idle => (label, Act::Record, "1 min max".into()),
+            Recording::Error(message) => (label, Act::Record, (*message).into()),
+            Recording::Active(capture) => {
+                let label = if compact { "Rec" } else { "Recording" };
+                let time = timer(capture.duration_ms());
+                ui.centered(middle, &format!("{label} {time}"), MINT, BG);
+                ui.button(left, "Stop", Act::StopRecording, MINT);
+                ui.button(right, "Cancel", Act::RemoveRecording, SOFT);
+                return;
+            }
+            Recording::Ready(clip) => ("Remove", Act::RemoveRecording, format!("Audio {}", timer(clip.duration_ms()))),
+        };
+        ui.button(left, button, action, SOFT);
+        ui.centered(middle, &status, MUTED, BG);
+        ui.button(right, "Queue", Act::Send, MINT);
+    }
+
     fn draw_ask(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
         let n = self.workspace.requests.len().min(self.request_capacity());
         let width = 434.0_f32.min(self.viewport[0] - GAP * 2.0);
         let lines = ui.font.lines(&self.workspace.draft, width - 55.0);
         let rows = lines
             .len()
-            .min(capacity(self.viewport[1] - TOP - 193.0 - px(n) * 35.0, 22.0, 4));
+            .min(capacity(self.viewport[1] - TOP - 241.0 - px(n) * 35.0, 22.0, 4));
         let extra = px(rows - 1) * 22.0;
         let r = self.card(
             434.0,
-            167.0 + extra + if n > 0 { 35.0 * px(n) + 31.0 } else { 0.0 },
+            215.0 + extra + if n > 0 { 35.0 * px(n) + 31.0 } else { 0.0 },
             at,
             false,
         );
@@ -591,7 +614,8 @@ impl Editor {
             BG,
         );
         ui.close(rect(r.x + r.w - 41.0, r.y + 7.0, 32.0, 32.0));
-        let field = rect(r.x + 12.0, r.y + 46.0, r.w - 24.0, 46.0 + extra);
+        self.draw_agents(ui, rect(r.x + 12.0, r.y + 42.0, r.w - 24.0, 48.0));
+        let field = rect(r.x + 12.0, r.y + 94.0, r.w - 24.0, 46.0 + extra);
         ui.round(field, 8.0, SOFT);
         for (i, line) in lines.iter().skip(lines.len() - rows).enumerate() {
             ui.text(
@@ -610,24 +634,23 @@ impl Editor {
             rect(field.x + 11.0 + caret, field.y + 13.0 + extra, 1.0, 20.0),
             MINT,
         );
-        let y = r.y + extra;
+        let y = r.y + 48.0 + extra;
+        let compact = r.w < 390.0;
+        let left = rect(field.x, y + 102.0, if compact { 78.0 } else { 126.0 }, 36.0);
+        let w = if compact { 78.0 } else { 98.0 };
+        let right = rect(field.x + field.w - w, left.y, w, left.h);
+        self.draw_ask_audio(ui, left, right, compact);
         ui.text(
-            rect(r.x + 16.0, y + 100.0, r.w - 142.0, 24.0),
-            "Local queue   /   This session",
+            rect(r.x + 16.0, y + 141.0, r.w - 119.0, 24.0),
+            if compact { "Local queue" } else { "Local queue   /   This session" },
             MUTED,
             BG,
         );
-        ui.text(
-            rect(r.x + 16.0, y + 124.0, r.w - 142.0, 24.0),
+        ui.centered(
+            rect(right.x, y + 141.0, right.w, 24.0),
             &format!("{} / 500", self.workspace.draft.chars().count()),
             MUTED,
             BG,
-        );
-        ui.button(
-            rect(r.x + r.w - 120.0, y + 110.0, 108.0, 38.0),
-            "Queue",
-            Act::Send,
-            MINT,
         );
         if n > 0 {
             ui.text(
@@ -640,7 +663,7 @@ impl Editor {
             for i in 0..n {
                 if let Some((id, text)) = self.pending_request(start + i) {
                     let y = y + 188.0 + px(i) * 35.0;
-                    ui.text(rect(r.x + 16.0, y, r.w - 103.0, 31.0), text, TEXT, BG);
+                    ui.text(rect(r.x + 16.0, y, r.w - 103.0, 31.0), &text, TEXT, BG);
                     ui.button(
                         rect(r.x + r.w - 82.0, y, 70.0, 30.0),
                         "Cancel",

@@ -107,6 +107,24 @@ pub fn output_dir(options: &Options) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("genos-debug/editor"))
 }
 
+fn check_listener(editor: &mut Editor) -> Result<(), String> {
+    use genos_json::{bool as flag, int, object, string};
+    let registered = editor.agent_context(&object([("register", string("Check"))]))?;
+    let agent = registered.get("agent").ok_or("missing agent id")?.clone();
+    let claim = editor.agent_context(&object([("agent", agent.clone()), ("claim", int(1))]))?;
+    let request = claim.get("requests").and_then(Value::as_array).and_then(|a| a.first());
+    if request.and_then(|r| r.get("claimed_by")) != Some(&string("Check"))
+        || claim.get("agents").and_then(|a| a.get("listening")) != Some(&int(1))
+        || claim.get("recording").is_none()
+        || editor.agent_context(&object([("ack", int(1))])).is_ok()
+    {
+        return Err("Ask lost its listener, claim or recording state".into());
+    }
+    editor.agent_context(&object([("agent", agent.clone()), ("ack", int(1))]))?;
+    editor.agent_context(&object([("agent", agent), ("disconnect", flag(true))]))?;
+    Ok(())
+}
+
 fn check_workspace(editor: &mut Editor) -> Result<(), String> {
     editor.drive(r#"{"do":"find","query":"solid","radius":100,"choose":0}"#)?;
     let solid = editor.scene().solid_handle(0).ok_or("missing solid")?;
@@ -119,7 +137,7 @@ fn check_workspace(editor: &mut Editor) -> Result<(), String> {
     if queued.and_then(|r| r.get("selection")) != context.get("selection") {
         return Err("Ask lost the selected object".into());
     }
-    editor.agent_context(&genos_json::parse(r#"{"ack":1}"#)?)?;
+    check_listener(editor)?;
     editor.drive(r#"{"do":"tool","name":"Height","targets":[{"name":"Solid 1"}],
         "sliders":[{"field":"height","label":"Height","min":0.1,"max":4}]}"#)?;
     let original = editor.scene().clone();

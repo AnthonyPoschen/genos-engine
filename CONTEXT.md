@@ -100,6 +100,10 @@ _Avoid_: Input map, control scheme
 The input codes that fire one action.
 _Avoid_: Mapping, shortcut
 
+**Ask**
+
+The editor's local request queue. A listening agent checks for new requests. A claim reserves a request for one agent until completion, release, cancellation or loss of contact.
+
 **Camera**:
 The view a game uses to look at the world.
 _Avoid_: Viewport, spectator

@@ -1,6 +1,5 @@
 use super::super::{inside, EditorInput, EditorKey};
 use super::{Editor, Surface, ToolChoice};
-use genos_json::Value;
 
 #[derive(Clone, Debug)]
 pub(super) struct Track {
@@ -34,7 +33,11 @@ pub(super) enum Act {
     Page(bool),
     Choose(usize),
     Bill(usize),
+    Record,
+    StopRecording,
+    RemoveRecording,
     Send,
+    AgentPage(usize),
     Cancel(i64),
     Start(ToolChoice),
     Adjust(Track),
@@ -114,7 +117,11 @@ impl Editor {
             Act::Page(forward) => self.page_results(forward),
             Act::Choose(index) => self.choose_result(index)?,
             Act::Bill(row) => self.press_bill_row(row, x)?,
+            Act::Record => self.record_audio()?,
+            Act::StopRecording => self.workspace.recording.stop(),
+            Act::RemoveRecording => self.workspace.recording = super::audio::Recording::Idle,
             Act::Send => self.ask(&self.workspace.draft.clone())?,
+            Act::AgentPage(index) => self.workspace.agents.page = index,
             Act::Cancel(id) => self.acknowledge(id)?,
             Act::Start(tool) => self.begin_preview(&tool)?,
             Act::Adjust(track) => {
@@ -295,11 +302,20 @@ impl Editor {
             .find_map(|(r, a)| matches!(a,Act::Bill(row) if row==i).then_some([r.x + 12.0, r.y + r.h / 2.0]))
     }
 
-    pub(super) fn pending_request(&self, at: usize) -> Option<(i64, &str)> {
+    pub(super) fn pending_request(&self, at: usize) -> Option<(i64, String)> {
         let request = self.workspace.requests.iter().rev().nth(at)?;
-        Some((
-            request.get("id").and_then(Value::as_i64)?,
-            request.get("text")?.as_str()?,
-        ))
+        let mut label = String::new();
+        if let Some(agent) = self.agent_claim(request.id) {
+            label.push_str("Claimed by ");
+            label.push_str(&agent);
+            label.push_str("  /  ");
+        }
+        if let Some(clip) = &request.audio {
+            label.push_str("Audio ");
+            label.push_str(&super::audio::timer(clip.duration_ms()));
+            label.push_str("  ");
+        }
+        label.push_str(&request.text);
+        Some((request.id, label))
     }
 }

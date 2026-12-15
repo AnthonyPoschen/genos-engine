@@ -27,8 +27,8 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - Switch to [Assets](../asset-browser.md#find-in-genos-editor) to search the project, including unused assets. Left and Right switch scope and retain the query. Up and Down move through results. Use the wheel or Prev and Next for pages. Enter or a click frames a scene object or inspects an asset. Find in the inspector returns to the list.
 - Select in the scene for Inspect, Move and Ask. The editor shows [agent tools](agent-inspection.md#contextual-tools) only on matching objects. Escape dismisses the top panel and keeps the adjustment. Escape in the scene clears selection.
 - Select a lamp or sun and choose **Light settings** on its card or at the top of Inspect. The docked inspector has the same button. Brightness and Warmth affect the selected light. Closing the controls returns you to the view that opened them. The controls are built in and available on every launch.
-- Ask queues the request locally with a snapshot of the scene name, camera, selection and asset path. [An attached agent reads the queue](agent-inspection.md#requests). The editor does not start an agent. Pending requests and pinned tools last for this session.
-- The sliders icon opens scene settings. It uses the existing debug controls and provides Docks, Meshes, Sun, Hold and undo actions. Global preferences remain separate future work.
+- Ask queues text, a [voice recording](ask-audio.md) or both with a snapshot of the scene name, camera, selection and asset path. [Registered agents](agent-presence.md) report whether they are listening. The author sees who claims each request. Pending requests, audio and pinned tools last for this session. The editor does not start an agent.
+- The sliders icon opens scene settings. It uses the existing debug controls and provides Docks, Meshes, Sun, Hold and undo actions.
 
 - The camera orbits a target: right drag orbits, middle drag pans, the wheel zooms, `F` frames the selection. The arrow keys walk the target over the ground plane (Up ahead, Right to the side), and Shift with Up or Down lifts or lowers it, so a trackpad with no middle button can move the view. The walk keeps the yaw, pitch and distance; its speed is 0.6 orbit distances a second, at least 1 m/s, and a frame counts at most 100 ms.
 - The frame-rate plate (Debug panel, Perf, frame rate; MCP `set_fps_counter`) is drawn in the bottom-right corner of the Viewport leaf, so the panels do not cover it.
@@ -125,7 +125,7 @@ completed frame.
 
 ## Probes
 
-Run `cargo run -p genos-editor-debug -- --check` to exercise Find, queue and acknowledge a request, discard a height preview, replay a lamp move and undo on the original scene, and check the dock. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.
+Run `cargo run -p genos-editor-debug -- --check` to exercise Find, check registration and exclusive claims, verify recording status, discard a height preview, replay a lamp move and undo on the original scene, and check the dock. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.
 
 Closing a lamp tool used to undo the adjustment. `cargo test -p genos-editor-dock --test workspace` checks actual slider releases, X, Escape, Before, Discard and save failures. `cargo test -p genos-scene-program scene_edits_survive` reloads a scratch file through the catalogue and checks the lamp color and solid position, a failed save and a return to the defaults.
 

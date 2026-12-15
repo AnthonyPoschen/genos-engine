@@ -938,38 +938,7 @@ pub fn screenshot_text(png: &[u8], path: &Path, picking: bool) -> String {
     json::encode(&Value::Object(pairs))
 }
 
-/// Encode `bytes` as standard base64.
-#[must_use]
-pub fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    let mut index = 0;
-    while index + 3 <= bytes.len() {
-        let chunk = (u32::from(bytes[index]) << 16)
-            | (u32::from(bytes[index + 1]) << 8)
-            | u32::from(bytes[index + 2]);
-        push_base64(&mut out, TABLE, chunk, 4);
-        index += 3;
-    }
-    let rest = bytes.len() - index;
-    if rest == 1 {
-        let chunk = u32::from(bytes[index]) << 16;
-        push_base64(&mut out, TABLE, chunk, 2);
-        out.push_str("==");
-    } else if rest == 2 {
-        let chunk = (u32::from(bytes[index]) << 16) | (u32::from(bytes[index + 1]) << 8);
-        push_base64(&mut out, TABLE, chunk, 3);
-        out.push('=');
-    }
-    out
-}
-
-fn push_base64(out: &mut String, table: &[u8; 64], chunk: u32, count: usize) {
-    for shift in (0..4).rev().take(count) {
-        let index = usize::try_from((chunk >> (6 * shift)) & 63).unwrap_or(0);
-        out.push(char::from(table[index]));
-    }
-}
+pub use genos_json::base64;
 
 fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
