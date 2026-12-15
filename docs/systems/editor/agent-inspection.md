@@ -8,9 +8,9 @@ An edit request arrives with the scene in front of the camera: which entities ex
 
 ## Requests
 
-In `genos-editor`, call `editor.context` with `{}` to read the open scene, camera, selection, asset, active panel, visible Find results, requests and tools. A request holds its own copy of the scene name, camera, selected handles and asset path at submission. Use that copy even if the author has since moved on. Verify that the handles still exist before editing.
+In `genos-editor`, call `editor.context` with `{}` to read the open scene, camera, selection, asset, active panel, visible Find results, requests and tools. Text requests save the scene, camera, selection and asset at submission. A recording on a subject saves that context when recording starts. A toolbar recording saves the scene and starting camera. Its [walkthrough timeline](ask-audio.md#follow-a-walkthrough) carries the changing selections, views and actions. Resolve spoken references at their time in the recording and check that the scene and handles still exist before editing.
 
-To take work, [register as a listener](agent-presence.md), poll and claim a request. Read any [voice attachment](ask-audio.md) before acknowledging the request on completion. Acknowledgement removes the request and its audio. Another agent cannot claim a request that someone has already taken. The queue holds 32 requests of up to 500 characters each. Closing the editor clears it.
+To take work, [register as a listener](agent-presence.md), poll and claim a request. Read any [voice attachment](ask-audio.md) before acknowledging the request on completion. Acknowledgement removes the request, audio and timeline. Another agent cannot claim a request that someone has already taken. The queue holds 32 requests of up to 500 characters each. Closing the editor clears it.
 
 Use [`editor.ui`](workspace-ui.md) to discover available bindings, create controls in the viewport and save them in the author's system or project configuration. Use `editor.tool` for a temporary preview on specific targets.
 

@@ -23,7 +23,7 @@ fn editor_tools_describe_the_request_and_slider_inputs() {
     };
     let ack = fields("editor.context").get("ack").expect("request id");
     assert_eq!(ack.get("type").and_then(Value::as_str), Some("integer"));
-    for field in ["register", "agent", "listening", "claim", "audio", "offset"] {
+    for field in ["register", "agent", "listening", "claim", "audio", "events", "offset"] {
         assert!(fields("editor.context").get(field).is_some(), "{field}");
     }
     assert!(fields("editor.ui").get("patch").is_some());
@@ -53,6 +53,7 @@ fn late_editor_calls_reach_the_next_frame_once() {
         ("editor.context", "editor_context", "{}"),
         ("editor.context", "editor_context", r#"{"ack":2}"#),
         ("editor.context", "editor_context", r#"{"register":"Lighting"}"#),
+        ("editor.context", "editor_context", r#"{"events":1,"offset":0}"#),
         ("editor.ui", "editor_ui", r#"{"action":"bindings"}"#),
         (
             "editor.tool",

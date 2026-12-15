@@ -1,3 +1,5 @@
+mod walkthrough;
+
 use super::super::controls::Act;
 use super::{Editor, EditorInput, Recording};
 use crate::EditorKey;

@@ -22,6 +22,7 @@ pub(super) enum Act {
     Close,
     Back,
     Show(&'static str),
+    AskScene,
     Command(&'static str),
     Gizmo(&'static str),
     Meshes,
@@ -75,12 +76,21 @@ impl Editor {
     }
 
     fn activate(&mut self, act: Act, x: f32) -> Result<(), String> {
+        self.walkthrough_action(&act);
         match act {
             Act::Block => (),
             Act::Close => self.dismiss_workspace()?,
             Act::Back => self.show_surface("find")?,
             Act::Show(name) if self.workspace.surface.name() == name => self.dismiss_workspace()?,
             Act::Show(name) => self.show_surface(name)?,
+            Act::AskScene => {
+                if self.workspace.surface == Surface::Ask {
+                    self.dismiss_workspace()?;
+                } else {
+                    self.show_surface("ask")?;
+                    self.workspace.scene_ask = true;
+                }
+            }
             Act::Command("select_sun") => {
                 self.run("select_sun")?;
                 self.show_surface("inspect")?;
@@ -121,7 +131,7 @@ impl Editor {
             Act::Bill(row) => self.press_bill_row(row, x)?,
             Act::Record => self.record_audio()?,
             Act::StopRecording => self.workspace.recording.stop(),
-            Act::RemoveRecording => self.workspace.recording = super::audio::Recording::Idle,
+            Act::RemoveRecording => self.discard_audio(),
             Act::Send => self.ask(&self.workspace.draft.clone())?,
             Act::AgentPage(index) => self.workspace.agents.page = index,
             Act::Cancel(id) => self.acknowledge(id)?,

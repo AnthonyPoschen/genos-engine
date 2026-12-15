@@ -115,7 +115,8 @@ fn check_listener(editor: &mut Editor) -> Result<(), String> {
     let request = claim.get("requests").and_then(Value::as_array).and_then(|a| a.first());
     if request.and_then(|r| r.get("claimed_by")) != Some(&string("Check"))
         || claim.get("agents").and_then(|a| a.get("listening")) != Some(&int(1))
-        || claim.get("recording").is_none()
+        || claim.get("recording").and_then(|r| r.get("scope")) != Some(&string("subject"))
+        || editor.agent_context(&object([("events", int(1))])).is_ok()
         || editor.agent_context(&object([("ack", int(1))])).is_ok()
     {
         return Err("Ask lost its listener, claim or recording state".into());

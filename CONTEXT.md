@@ -112,6 +112,10 @@ A set of editor presentation choices. Engine defaults apply first, followed by t
 
 The editor's local request queue. A listening agent checks for new requests. A claim reserves a request for one agent until completion, release, cancellation or loss of contact.
 
+**Walkthrough**
+
+A voice request recorded from the editor toolbar. A timeline ties selections, camera views and editor actions to the recording so an agent can follow a demonstration across objects and assets.
+
 **Camera**:
 The view a game uses to look at the world.
 _Avoid_: Viewport, spectator

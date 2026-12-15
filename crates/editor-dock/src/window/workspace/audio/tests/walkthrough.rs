@@ -1,0 +1,391 @@
+use super::{
+    click, first_request, key, live_source, read, recording, wait_for, Act, Command, Editor,
+    EditorInput, EditorKey, Value,
+};
+use genos_json::{int, string};
+use std::{fs, path::PathBuf};
+
+fn demo() -> Editor {
+    let mut editor = Editor::workspace();
+    editor.open_demo();
+    editor.set_scene_name("room");
+    editor.set_viewport([1280., 720.]);
+    editor.set_camera(genos_scene::Vec3::new(0., 2., 0.), 0., 0., 5.);
+    editor
+}
+
+fn toolbar(editor: &mut Editor, source: fn() -> Command) -> Result<(), String> {
+    click(editor, |a| matches!(a, Act::AskScene), source)?;
+    click(editor, |a| matches!(a, Act::Record), source)?;
+    assert_eq!(read(editor, "{}")?.get("panel"), Some(&string("viewport")));
+    Ok(())
+}
+
+#[test]
+fn settings_keep_the_recorder_visible_and_a_new_scene_drops_the_draft() -> Result<(), String> {
+    let mut editor = demo();
+    toolbar(&mut editor, live_source)?;
+    wait_for(&mut editor, "duration_ms", &int(1000))?;
+    click(
+        &mut editor,
+        |a| matches!(a, Act::Show("settings")),
+        live_source,
+    )?;
+    let hits = editor.workspace_frame().hits;
+    assert!(hits.iter().any(|(_, a)| matches!(a, Act::StopRecording)));
+    assert!(!hits
+        .iter()
+        .any(|(_, a)| matches!(a, Act::Show("dock") | Act::Meshes)));
+    editor.open_demo();
+    assert_eq!(recording(&mut editor)?.get("state"), Some(&string("idle")));
+    assert!(read(&mut editor, r#"{"events":1}"#).is_err());
+    Ok(())
+}
+
+fn center(editor: &mut Editor) -> Result<(), String> {
+    for down in [true, false] {
+        editor.input_with_microphone(
+            &EditorInput {
+                x: 640.,
+                y: 360.,
+                buttons: [down, false, false],
+                ..EditorInput::default()
+            },
+            live_source,
+        )?;
+    }
+    Ok(())
+}
+
+fn events(page: &Value) -> Result<&[Value], String> {
+    page.get("events")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "no events".into())
+}
+
+// The fixture delivers 250 ms of PCM, waits for the first selection, then delivers another 750 ms.
+fn signal_file() -> PathBuf {
+    std::env::temp_dir().join(format!("genos-walkthrough-{}", std::process::id()))
+}
+fn stepped_source() -> Command {
+    let mut cmd = Command::new("/usr/bin/sh");
+    cmd.args([
+        "-c",
+        r#"/usr/bin/head -c 8000 /dev/zero
+        until test -f "$1"; do /usr/bin/sleep 0.01; done
+        /usr/bin/head -c 24000 /dev/zero
+        exec /usr/bin/tail -f /dev/null"#,
+        "test",
+    ])
+    .arg(signal_file());
+    cmd
+}
+
+#[test]
+fn clicks_are_ordered_by_audio_samples_and_only_sent_with_the_clip() -> Result<(), String> {
+    let mut editor = demo();
+    toolbar(&mut editor, stepped_source)?;
+    assert_eq!(
+        recording(&mut editor)?.get("scope"),
+        Some(&string("walkthrough"))
+    );
+    wait_for(&mut editor, "duration_ms", &int(250))?;
+    center(&mut editor)?;
+    click(
+        &mut editor,
+        |a| matches!(a, Act::Show("inspect")),
+        live_source,
+    )?;
+    fs::write(signal_file(), []).map_err(|e| e.to_string())?;
+    let result = wait_for(&mut editor, "duration_ms", &int(1000));
+    fs::remove_file(signal_file()).map_err(|e| e.to_string())?;
+    result?;
+    key(&mut editor, EditorKey::Clear)?;
+    key(&mut editor, EditorKey::Clear)?;
+    assert_eq!(editor.selection(), vec![]);
+    click(&mut editor, |a| matches!(a, Act::Show("find")), live_source)?;
+    for ch in "wall".chars() {
+        key(&mut editor, EditorKey::Char(ch))?;
+    }
+    key(&mut editor, EditorKey::Enter)?;
+    assert_eq!(
+        editor.selection(),
+        [editor.scene().wall_handle(0).ok_or("wall")?]
+    );
+    assert!(read(&mut editor, r#"{"events":1}"#).is_err());
+    click(
+        &mut editor,
+        |a| matches!(a, Act::StopRecording),
+        live_source,
+    )?;
+    assert_eq!(read(&mut editor, "{}")?.get("panel"), Some(&string("ask")));
+    assert!(read(&mut editor, r#"{"events":1}"#).is_err());
+    click(&mut editor, |a| matches!(a, Act::Send), live_source)?;
+    let context = read(&mut editor, "{}")?;
+    let request = first_request(&context)?;
+    assert_eq!(request.get("selection"), Some(&Value::Array(vec![])));
+    assert_eq!(
+        request.get("audio").and_then(|a| a.get("duration_ms")),
+        Some(&int(1000))
+    );
+    let query = request
+        .get("timeline")
+        .and_then(|t| t.get("read"))
+        .ok_or("missing timeline")?;
+    let page = editor.agent_context(query)?;
+    let records = events(&page)?;
+    assert_eq!(records[0].get("at_ms"), Some(&int(0)));
+    let subjects = records
+        .iter()
+        .filter(|r| r.get("type") == Some(&string("selection")))
+        .map(|r| {
+            (
+                r.get("at_ms").and_then(Value::as_i64),
+                r.get("selection")
+                    .and_then(Value::as_array)
+                    .and_then(|s| s.first())
+                    .and_then(|s| s.get("name"))
+                    .and_then(Value::as_str),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        subjects,
+        [
+            (Some(250), Some("Light 1")),
+            (Some(1000), None),
+            (Some(1000), Some("Wall 1"))
+        ]
+    );
+    assert!(records
+        .iter()
+        .any(|r| r.get("panel") == Some(&string("inspect")) && r.get("at_ms") == Some(&int(250))));
+    assert_eq!(
+        records.last().and_then(|r| r.get("type")),
+        Some(&string("stop"))
+    );
+    assert_eq!(
+        records.last().and_then(|r| r.get("at_ms")),
+        Some(&int(1000))
+    );
+    assert!(!genos_json::encode(&page).contains("\"query\""));
+    for bad in [
+        r#"{"events":1,"audio":1}"#,
+        r#"{"events":1,"offset":-1}"#,
+        r#"{"events":1,"offset":999}"#,
+    ] {
+        assert!(read(&mut editor, bad).is_err());
+    }
+    read(&mut editor, r#"{"ack":1}"#)?;
+    assert!(editor.agent_context(query).is_err());
+    assert!(read(&mut editor, r#"{"audio":1}"#).is_err());
+    Ok(())
+}
+
+#[test]
+fn selection_card_mic_stays_bound_and_does_not_collect_interactions() -> Result<(), String> {
+    let mut editor = demo();
+    center(&mut editor)?;
+    click(&mut editor, |a| matches!(a, Act::Show("ask")), live_source)?;
+    click(&mut editor, |a| matches!(a, Act::Record), live_source)?;
+    assert_eq!(
+        recording(&mut editor)?.get("scope"),
+        Some(&string("subject"))
+    );
+    wait_for(&mut editor, "duration_ms", &int(1000))?;
+    assert_eq!(read(&mut editor, "{}")?.get("panel"), Some(&string("ask")));
+    assert!(editor
+        .drive(r#"{"do":"select_name","name":"Wall 1"}"#)
+        .is_err());
+    click(
+        &mut editor,
+        |a| matches!(a, Act::StopRecording),
+        live_source,
+    )?;
+    click(&mut editor, |a| matches!(a, Act::Send), live_source)?;
+    let ctx = read(&mut editor, "{}")?;
+    let request = first_request(&ctx)?;
+    assert_eq!(request.get("selection"), ctx.get("selection"));
+    assert!(request.get("timeline").is_none());
+    assert!(read(&mut editor, r#"{"events":1}"#).is_err());
+    Ok(())
+}
+
+#[test]
+fn stopping_during_a_preview_waits_for_the_author_then_offers_the_draft() -> Result<(), String> {
+    let mut editor = demo();
+    center(&mut editor)?;
+    toolbar(&mut editor, live_source)?;
+    wait_for(&mut editor, "duration_ms", &int(1000))?;
+    click(&mut editor, |a| matches!(a, Act::Start(_)), live_source)?;
+    click(&mut editor, |a| matches!(a, Act::Adjust(_)), live_source)?;
+    click(
+        &mut editor,
+        |a| matches!(a, Act::StopRecording),
+        live_source,
+    )?;
+    assert!(editor.previewing());
+    assert_eq!(recording(&mut editor)?.get("state"), Some(&string("ready")));
+    click(
+        &mut editor,
+        |a| matches!(a, Act::Finish(false)),
+        live_source,
+    )?;
+    assert_eq!(read(&mut editor, "{}")?.get("panel"), Some(&string("ask")));
+    click(&mut editor, |a| matches!(a, Act::Send), live_source)?;
+    let page = read(&mut editor, r#"{"events":1}"#)?;
+    assert!(events(&page)?
+        .iter()
+        .any(|e| e.get("action") == Some(&string("brightness"))));
+    assert!(events(&page)?.iter().any(|e| e
+        .get("changes")
+        .and_then(Value::as_array)
+        .is_some_and(|lines| !lines.is_empty())));
+    assert_eq!(
+        events(&page)?.last().and_then(|e| e.get("panel")),
+        Some(&string("preview"))
+    );
+    Ok(())
+}
+
+#[test]
+fn choosing_an_asset_records_its_path_independently_of_scene_objects() -> Result<(), String> {
+    let mut editor = demo();
+    let root = std::env::temp_dir().join(format!("genos-audio-assets-{}", std::process::id()));
+    fs::create_dir(&root).map_err(|e| e.to_string())?;
+    fs::create_dir(root.join("assets")).map_err(|e| e.to_string())?;
+    fs::write(root.join("assets/tree.glb"), []).map_err(|e| e.to_string())?;
+    editor.set_assets_root(&root);
+    toolbar(&mut editor, live_source)?;
+    wait_for(&mut editor, "duration_ms", &int(1000))?;
+    key(&mut editor, EditorKey::Find)?;
+    key(&mut editor, EditorKey::Right)?;
+    key(&mut editor, EditorKey::Enter)?;
+    fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+    click(
+        &mut editor,
+        |a| matches!(a, Act::StopRecording),
+        live_source,
+    )?;
+    key(&mut editor, EditorKey::Enter)?;
+    let context = read(&mut editor, "{}")?;
+    assert_eq!(first_request(&context)?.get("asset"), Some(&Value::Null));
+    let page = read(&mut editor, r#"{"events":1}"#)?;
+    assert!(events(&page)?.iter().any(|e| {
+        e.get("type") == Some(&string("selection"))
+            && e.get("panel") == Some(&string("inspect"))
+            && e.get("asset") == Some(&string("assets/tree.glb"))
+            && e.get("selection") == Some(&Value::Array(vec![]))
+    }));
+    Ok(())
+}
+
+#[test]
+fn discard_and_focus_loss_drop_the_timeline_before_a_text_request() -> Result<(), String> {
+    let mut editor = demo();
+    toolbar(&mut editor, live_source)?;
+    center(&mut editor)?;
+    editor.cancel_recording();
+    assert_eq!(recording(&mut editor)?.get("state"), Some(&string("idle")));
+    key(&mut editor, EditorKey::Char('a'))?;
+    key(&mut editor, EditorKey::Enter)?;
+    let ctx = read(&mut editor, "{}")?;
+    let request = first_request(&ctx)?;
+    assert!(request.get("timeline").is_none() && request.get("audio").is_none());
+    assert_eq!(request.get("selection"), ctx.get("selection"));
+    toolbar(&mut editor, live_source)?;
+    click(
+        &mut editor,
+        |a| matches!(a, Act::RemoveRecording),
+        live_source,
+    )?;
+    assert_eq!(recording(&mut editor)?.get("state"), Some(&string("idle")));
+    Ok(())
+}
+
+#[test]
+fn long_walkthrough_pages_preserve_camera_order_and_final_selection() -> Result<(), String> {
+    let mut editor = demo();
+    toolbar(&mut editor, live_source)?;
+    wait_for(&mut editor, "duration_ms", &int(1000))?;
+    editor.input_with_microphone(
+        &EditorInput {
+            x: 640.,
+            y: 360.,
+            wheel: 1.,
+            ..EditorInput::default()
+        },
+        live_source,
+    )?;
+    for _ in 0..520 {
+        key(&mut editor, EditorKey::Find)?;
+    }
+    center(&mut editor)?;
+    assert_eq!(
+        editor.selection(),
+        [editor.scene().light_handle(0).ok_or("light")?]
+    );
+    click(
+        &mut editor,
+        |a| matches!(a, Act::StopRecording),
+        live_source,
+    )?;
+    key(&mut editor, EditorKey::Enter)?;
+    let mut offset = 0;
+    loop {
+        let page = read(&mut editor, &format!(r#"{{"events":1,"offset":{offset}}}"#))?;
+        let rows = events(&page)?;
+        assert_eq!(page.get("offset"), Some(&int(offset)));
+        assert_eq!(page.get("count"), Some(&int(512)));
+        assert!(page
+            .get("omitted")
+            .and_then(Value::as_i64)
+            .is_some_and(|n| n > 0));
+        if offset == 0 {
+            assert_eq!(rows[1].get("type"), Some(&string("camera")));
+            assert_ne!(rows[0].get("camera"), rows[1].get("camera"));
+        }
+        offset += i64::try_from(rows.len()).map_err(|e| e.to_string())?;
+        if page.get("next_offset") == Some(&Value::Null) {
+            let end = rows.last().ok_or("missing stop")?;
+            assert_eq!(end.get("type"), Some(&string("stop")));
+            assert_eq!(
+                end.get("selection"),
+                read(&mut editor, "{}")?.get("selection")
+            );
+            assert_eq!(offset, 512);
+            break;
+        }
+        assert_eq!(page.get("next_offset"), Some(&int(offset)));
+    }
+    Ok(())
+}
+
+#[test]
+fn automatic_stop_returns_a_private_draft_and_cancellation_removes_both_parts() -> Result<(), String>
+{
+    let mut editor = demo();
+    click(&mut editor, |a| matches!(a, Act::AskScene), live_source)?;
+    key(&mut editor, EditorKey::Char('A'))?;
+    click(
+        &mut editor,
+        |a| matches!(a, Act::Record),
+        || Command::new("/usr/bin/yes"),
+    )?;
+    wait_for(&mut editor, "state", &string("ready"))?;
+    assert_eq!(read(&mut editor, "{}")?.get("panel"), Some(&string("ask")));
+    assert!(read(&mut editor, r#"{"events":1}"#).is_err());
+    key(&mut editor, EditorKey::Enter)?;
+    let ctx = read(&mut editor, "{}")?;
+    assert_eq!(first_request(&ctx)?.get("text"), Some(&string("A")));
+    let page = read(&mut editor, r#"{"events":1}"#)?;
+    assert_eq!(
+        events(&page)?.last().and_then(|e| e.get("at_ms")),
+        Some(&int(60000))
+    );
+    click(&mut editor, |a| matches!(a, Act::AskScene), live_source)?;
+    click(&mut editor, |a| matches!(a, Act::Cancel(1)), live_source)?;
+    assert!(read(&mut editor, r#"{"events":1}"#).is_err());
+    assert!(read(&mut editor, r#"{"audio":1}"#).is_err());
+    Ok(())
+}

@@ -1,7 +1,17 @@
 # Audio in Ask
 
-The Linux editor accepts a voice recording with or without text. Each
-request keeps its own [scene and selection](agent-inspection.md#requests).
+The Linux editor accepts a voice recording with or without text. Where you
+open **Ask** determines what the microphone captures.
+
+- **Toolbar** records a walkthrough. Hover over the microphone to see the
+  scene name. As you speak, you can select objects, use Find, inspect assets,
+  move the camera and adjust controls. The timer, discard and stop controls
+  stay visible. The recording follows you across the scene.
+- **Selection or Inspect** records a message about that object, group or
+  asset. The composer stays open and the request keeps the subject it had
+  when recording started. There is no timeline.
+
+Text alone keeps the [selection at submission](agent-inspection.md#requests).
 
 ## Record a request
 
@@ -9,19 +19,24 @@ request keeps its own [scene and selection](agent-inspection.md#requests).
 2. Click the microphone in the message field.
 3. Speak into the default microphone. The timer shows the captured duration.
 4. Click the square to stop. The editor stops automatically after 1 minute.
+   Ask reopens after a walkthrough. If a preview is open, finish or discard
+   that preview first. Stopping the microphone leaves edits in your hands.
 5. Add text if needed.
 6. Click the up arrow or press Enter. The arrow lights up when there is text or a recorded clip to send.
 
-The **×** inside the field discards the recording and keeps your text.
+The **×** beside the timer discards the recording and its timeline.
+Discarding a recording leaves any scene edits in place.
 The **×** beside a queued request cancels that request.
 Closing Ask discards the draft. Losing window focus or
 minimizing the window cancels active capture. A stopped clip survives focus
-loss while Ask stays open.
+loss while Ask stays open. The settings panel hides Docks and Meshes during
+a walkthrough to keep Stop in reach. Opening the mesh viewer externally
+cancels active recording. Changing scenes clears the draft.
 
 Only a click in the focused editor window can start capture. A script,
 project setting or MCP command cannot start the microphone or submit the
-recording. The editor keeps audio in memory. It saves no recording to the
-scene, project or debug output.
+recording. The editor keeps the clip and timeline in memory. It saves
+neither to the scene, project or debug output.
 
 ## Read queued audio
 
@@ -43,15 +58,45 @@ bytes before Base64 encoding.
 4. When `next_offset` is `null`, verify the total length against `bytes`.
 5. Keep polling while you work. Acknowledge the request on completion.
 
-Audio reads do not renew agent registration. A claim reserves the work.
+Audio and timeline reads do not renew agent registration. A claim reserves the work.
 Any client with access to the editor's loopback endpoint can read queued
-audio. Clients cannot read draft audio. Canceling a pending request,
-acknowledging it or closing the editor removes the editor's copy.
+audio and events. Clients can still inspect the live scene while you record,
+but can only fetch the attached clip and timeline after you send them.
+Canceling a pending request, acknowledging it or closing the editor removes both.
+
+## Follow a walkthrough
+
+A walkthrough request carries the scene name and starting camera. Its
+top-level `selection` is empty and `asset` is null. Read the changing
+subjects from `timeline`. Its `read` object gives the first `editor.context`
+call, for example `{"events":7}`. Use the returned `next_offset` as the event
+index in the next call, such as `{"events":7,"offset":24}`. Stop at null.
+Each page contains up to 24 events. Audio offsets count bytes separately.
+
+Read events in array order, including events with equal timestamps.
+`at_ms` is the amount of audio received when the editor processed that input.
+The recorder requests 20 ms periods. Device buffering can affect alignment.
+`start` is at zero and `stop` is at the final WAV duration. For example,
+if the author selects Light 1 at 250 ms and Wall 1 at 1000 ms, use the
+light for “this” at 500 ms even if the wall is selected when you claim the request.
+
+- Each event includes its `type`, `panel`, `camera`, `asset`, `selection_count`
+  and the first 32 selected objects with their id, name and kind.
+- `selection`, `panel`, `click` and `edit` describe interactions. Button events
+  can include `pointer` in window pixels and `viewport` dimensions. `action`
+  names a control when available. `changes` lists up to 32 scene overrides
+  from the edit. These describe what happened. Never replay them as commands.
+- Camera motion alone produces at most one `camera` sample per 250 ms.
+  The timeline excludes raw keystrokes, search text, screen images and video.
+- `count` includes up to 512 events. The editor reserves the last slot for
+  `stop`. If `omitted` is positive, the end of the walkthrough has a gap.
+  Confirm ambiguous references before editing.
 
 ## Probes and recovery
 
 `editor.context` with `{}` reports `recording.state` as `idle`, `recording`,
-`ready` or `error`. The active state includes `duration_ms`. The ready
+`ready` or `error`. The `scope` is `walkthrough` for toolbar Ask and
+`subject` otherwise. The active state includes `duration_ms`. The ready
 state includes audio metadata. The error state includes `error`.
 
 | Observation | Recovery |
@@ -64,12 +109,15 @@ state includes audio metadata. The error state includes `error`.
 Run `cargo test -p genos-editor-dock --lib workspace::audio` on Linux.
 The tests use synthetic samples and recorder processes. They exercise
 the window controls, reject scripted capture, reconstruct the WAV, check
-the limits and verify cleanup without microphone access.
+the limits and verify cleanup without microphone access. Run the subset
+`cargo test -p genos-editor-dock --lib walkthrough` to check timing against
+known sample counts, subject scope, asset selection, edits, paging and discard.
 
 ## Code and scope
 
 `crates/editor-dock/src/window/workspace/audio.rs` owns the recorder and
-WAV data. It reads the system ALSA recorder through a pipe on a worker
+WAV data. Its sibling `timeline.rs` records editor actions and serves pages.
+The recorder reads the system ALSA input through a pipe on a worker
 thread. The [native call policy](../../adr/0007-native-calls-go-to-the-system-and-vulkan.md)
 applies. The [runtime mixer](../../adr/0041-one-audio-mix-device-outputs-only.md)
 has no role in microphone capture.

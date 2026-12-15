@@ -24,12 +24,14 @@ and `7` with the request id.
 | `{"agent":"ID","claim":7}` | Reserve the request. Wait for success before starting work. |
 | `{"agent":"ID","listening":false}` | Stay connected and pause new work. Continue to poll. Set the flag to `true` to listen again. |
 | `{"agent":"ID","release":7}` | Return the request to the queue for another agent. |
-| `{"agent":"ID","ack":7}` | Remove the request and its audio from the queue. |
+| `{"audio":7}` | Read the first chunk of a queued recording. |
+| `{"events":7}` | Read the first page of a walkthrough timeline. |
+| `{"agent":"ID","ack":7}` | Remove the request, audio and timeline from the queue. |
 | `{"agent":"ID","disconnect":true}` | Leave Ask and release all claims. |
 
 Use the request's own [scene and selection](agent-inspection.md#requests).
-Read [any audio](ask-audio.md) before acknowledgement. Audio reads use
-separate calls. They do not renew a registration.
+Read [any audio and timeline](ask-audio.md) before acknowledgement. Each
+stream has its own `next_offset`. Reads do not renew a registration.
 
 ## Limits and recovery
 

@@ -742,7 +742,8 @@ fn step(
     let mut pointer = editor_input(at, left, gated, input, now_ms);
     pointer.motion = rig.motion;
     refresh_components(rig);
-    let result = if scripted.is_none() && frame.focused {
+    // Locked camera motion is still physical input. Only --press synthesizes a click.
+    let result = if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
         rig.editor.window_input(&pointer)
     } else {
         rig.editor.input(&pointer)

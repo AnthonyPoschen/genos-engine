@@ -913,7 +913,7 @@ impl Editor {
         self.extra.clear();
         if !self.workspace.docked() {
             self.assets.clear_selection();
-            self.workspace.reset();
+            self.workspace.reset_selection();
         }
     }
 

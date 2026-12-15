@@ -1,10 +1,34 @@
 use super::audio::{timer, Recording};
 use super::controls::Act;
-use super::draw::{rect, Color, Frame, DARK, HOT, LINE, MINT, MUTED, SOFT, TEXT};
+use super::draw::{rect, Color, Frame, BG, DARK, HOT, LINE, MINT, MUTED, SOFT, TEXT};
 use super::{Editor, Rect};
 use crate::widgets::px;
 
+pub(super) fn mic_button(field: Rect) -> Rect {
+    rect(field.x + field.w - 83., field.y + field.h - 43., 36., 36.)
+}
+
 impl Editor {
+    pub(super) fn walkthrough_controls(&self, ui: &mut Frame, x: f32, y: f32) {
+        let (label, active) = match &self.workspace.recording {
+            Recording::Active(capture) => (timer(capture.duration_ms()), true),
+            Recording::Ready(clip) => (timer(clip.duration_ms()), false),
+            Recording::Error(_) | Recording::Idle => (String::from("Mic off"), false),
+        };
+        if active {
+            ui.round(
+                rect(x + 5., y + 12., 10., 10.),
+                5.,
+                Color::Rgb([1., 0.42, 0.4]),
+            );
+            stop_button(ui, rect(x + 98., y + 1., 32., 32.));
+        } else {
+            microphone(ui, x + 10., y + 16., MUTED, BG);
+        }
+        ui.text(rect(x + 21., y, 46., 34.), &label, TEXT, BG);
+        ui.dismiss(rect(x + 64., y + 1., 32., 32.), Act::RemoveRecording);
+    }
+
     pub(super) fn composer_status(&self) -> bool {
         !matches!(self.workspace.recording, Recording::Idle)
     }
@@ -36,7 +60,7 @@ impl Editor {
         );
 
         let right = rect(field.x + field.w - 43., bottom - 43., 36., 36.);
-        let mic = rect(right.x - 40., right.y, 36., 36.);
+        let mic = mic_button(field);
         if active || attached {
             ui.dismiss(mic, Act::RemoveRecording);
         } else {
@@ -63,9 +87,7 @@ impl Editor {
                     Color::Rgb([1., 0.42, 0.4]),
                 );
                 ui.text(status, &timer(capture.duration_ms()), TEXT, SOFT);
-                ui.round(right, 18., MINT);
-                ui.round(rect(right.x + 12., right.y + 12., 12., 12.), 3., DARK);
-                ui.hits.push((right, Act::StopRecording));
+                stop_button(ui, right);
                 return;
             }
             Recording::Ready(clip) => {
@@ -93,6 +115,17 @@ impl Editor {
             ui.hits.push((right, Act::Send));
         }
     }
+}
+
+fn stop_button(ui: &mut Frame, button: Rect) {
+    let radius = button.w / 2.;
+    ui.round(button, radius, if ui.hot(button) { TEXT } else { MINT });
+    ui.round(
+        rect(button.x + radius - 6., button.y + radius - 6., 12., 12.),
+        3.,
+        DARK,
+    );
+    ui.hits.push((button, Act::StopRecording));
 }
 
 fn microphone(ui: &mut Frame, x: f32, y: f32, ink: Color, bg: Color) {

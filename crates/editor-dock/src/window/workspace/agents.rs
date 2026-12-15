@@ -130,7 +130,7 @@ impl Editor {
         }
         if pairs
             .iter()
-            .any(|(key, _)| !matches!(key.as_str(), "audio" | "offset" | "ack"))
+            .any(|(key, _)| !matches!(key.as_str(), "audio" | "events" | "offset" | "ack"))
         {
             return Err("register first, then include the returned agent id".into());
         }

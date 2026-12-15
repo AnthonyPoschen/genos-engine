@@ -171,7 +171,7 @@ enum Drag {
 pub(crate) struct Live {
     pub(crate) camera: OrbitCamera,
     pub(super) gizmos: Session,
-    prev: [bool; 3],
+    pub(super) prev: [bool; 3],
     pub(super) last: [f32; 2],
     drag: Drag,
     tune_start: Option<Box<Scene>>,

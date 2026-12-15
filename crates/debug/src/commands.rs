@@ -131,8 +131,9 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
                 "release":{"type":"integer","minimum":1},
                 "disconnect":{"type":"boolean"},
                 "audio":{"type":"integer","minimum":1,"description":"Fetch a queued request's WAV data before acknowledgement. Call separately from polling."},
-                "offset":{"type":"integer","minimum":0,"description":"Byte index from next_offset. Stop on null."},
-                "ack":{"type":"integer","minimum":1,"description":"Complete the pending request and discard its attached audio."}
+                "events":{"type":"integer","minimum":1,"description":"Fetch a queued walkthrough's ordered events with at_ms relative to its WAV. Read separately from audio."},
+                "offset":{"type":"integer","minimum":0,"description":"Byte index for audio or event index for events. Follow next_offset until null."},
+                "ack":{"type":"integer","minimum":1,"description":"Complete the pending request and discard its attached audio and events."}
             }
         }"#,
         "editor_ui" => r#"{
@@ -304,7 +305,7 @@ fn editor_specs() -> Vec<CommandSpec> {
     vec![
         spec(
             "editor_context",
-            "Read scene, camera, selection, tools, agents and pending Ask requests in genos-editor. Register a name, poll with agent, claim an id before work, fetch audio separately and ack on completion. Use editor.ui for custom controls.",
+            "Read scene, camera, selection, tools, agents and pending Ask requests in genos-editor. Register a name, poll with agent, claim an id before work. Fetch audio and any timeline via separate audio and events reads before ack. Use editor.ui for custom controls.",
         ),
         spec(
             "editor_ui",

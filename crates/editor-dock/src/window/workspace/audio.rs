@@ -23,7 +23,17 @@ const DEVICE_ERROR: &str = "Mic unavailable";
 fn microphone() -> Command {
     let mut command = Command::new("/usr/bin/arecord");
     command
-        .args(["-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r"])
+        .args([
+            "-q",
+            "-t",
+            "raw",
+            "-f",
+            "S16_LE",
+            "-c",
+            "1",
+            "--period-time=20000",
+            "-r",
+        ])
         .arg(HZ.to_string())
         .arg("-d")
         .arg(SECONDS.to_string());
@@ -47,17 +57,25 @@ impl Editor {
         if self.viewer.is_some() {
             self.cancel_recording();
         }
+        let before = self.walkthrough_input(input);
         self.workspace.microphone = Some(source);
         let result = self.input(input);
         self.workspace.microphone = None;
+        if self.viewer.is_some() {
+            self.cancel_recording();
+        }
+        if let Some(frame) = before {
+            self.log_walkthrough_input(&frame, input);
+        }
         self.workspace.recording.poll();
+        self.review_walkthrough(input);
         result
     }
 
     /// Drop live microphone input on focus loss. Leave stopped clips in the draft.
     pub fn cancel_recording(&mut self) {
         if matches!(self.workspace.recording, Recording::Active(_)) {
-            self.workspace.recording = Recording::Idle;
+            self.discard_audio();
         }
     }
 
@@ -80,7 +98,10 @@ impl Editor {
             return Err("audio queue full - review pending requests".into());
         }
         self.workspace.recording = match Capture::start(source()) {
-            Ok(capture) => Recording::Active(capture),
+            Ok(capture) => {
+                self.begin_recorded_request();
+                Recording::Active(capture)
+            }
             Err(message) => Recording::Error(message),
         };
         Ok(())

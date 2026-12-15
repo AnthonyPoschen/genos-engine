@@ -9,6 +9,7 @@ mod composer;
 mod controls;
 mod draw;
 mod paint;
+mod timeline;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Surface {
@@ -45,6 +46,8 @@ pub(super) struct Workspace {
     draft: String,
     pub(super) agents: agents::Agents,
     recording: audio::Recording,
+    scene_ask: bool,
+    recorded: Option<Subject>,
     microphone: Option<fn() -> std::process::Command>,
     requests: Vec<Request>,
     serial: i64,
@@ -61,11 +64,17 @@ pub(super) struct Workspace {
 struct Request {
     id: i64,
     text: String,
+    subject: Subject,
+    audio: Option<audio::Clip>,
+}
+
+struct Subject {
+    label: String,
     scene: String,
     selection: Value,
     asset: Value,
     camera: Value,
-    audio: Option<audio::Clip>,
+    timeline: Option<timeline::Timeline>,
 }
 
 impl Request {
@@ -73,23 +82,36 @@ impl Request {
         let mut request = object([
             ("id", int(self.id)),
             ("text", string(&self.text)),
-            ("scene", string(&self.scene)),
-            ("selection", self.selection.clone()),
-            ("asset", self.asset.clone()),
-            ("camera", self.camera.clone()),
+            ("scene", string(&self.subject.scene)),
+            ("selection", self.subject.selection.clone()),
+            ("asset", self.subject.asset.clone()),
+            ("camera", self.subject.camera.clone()),
             ("claimed_by", claimed_by.map_or(Value::Null, string)),
         ]);
         if let (Some(clip), Value::Object(fields)) = (&self.audio, &mut request) {
             fields.push(("audio".into(), clip.metadata()));
+            if let Some(timeline) = &self.subject.timeline {
+                fields.push(("timeline".into(), timeline.summary(self.id)));
+            }
         }
         request
     }
 }
 
 impl Workspace {
+    fn walking(&self) -> bool {
+        self.surface != Surface::Ask && self.recorded.as_ref().is_some_and(|s| s.timeline.is_some())
+    }
+
+    fn remove_clip(&mut self) {
+        self.recording = audio::Recording::Idle;
+        self.recorded = None;
+    }
+
     fn clear_draft(&mut self) {
         self.draft.clear();
-        self.recording = audio::Recording::Idle;
+        self.remove_clip();
+        self.scene_ask = false;
     }
 
     pub(super) fn close_preview(&mut self) {
@@ -101,6 +123,18 @@ impl Workspace {
     }
 
     pub(super) fn reset(&mut self) {
+        self.clear_draft();
+        self.reset_navigation();
+    }
+
+    pub(super) fn reset_selection(&mut self) {
+        if !self.walking() {
+            self.clear_draft();
+        }
+        self.reset_navigation();
+    }
+
+    fn reset_navigation(&mut self) {
         if self.surface != Surface::Dock {
             self.surface = Surface::Scene;
         }
@@ -108,7 +142,6 @@ impl Workspace {
         self.component_drag = None;
         self.return_surface = None;
         self.scroll = 0;
-        self.clear_draft();
         self.from_find = false;
         self.notice.clear();
         self.dirty = true;
@@ -161,6 +194,9 @@ impl Editor {
     }
 
     pub(super) fn show_surface(&mut self, name: &str) -> Result<(), String> {
+        if self.workspace.walking() && matches!(name, "ask" | "dock") {
+            return Err("Stop the walkthrough first".into());
+        }
         if self.tools.active() {
             return Err("keep or discard the preview first".into());
         }
@@ -241,9 +277,15 @@ impl Editor {
     }
 
     fn selection_targets(&self) -> Value {
+        self.selection_snapshot(usize::MAX)
+    }
+
+    fn selection_snapshot(&self, limit: usize) -> Value {
         array(
-            self.selected()
+            self.selection
                 .into_iter()
+                .chain(self.extra.iter().copied())
+                .take(limit)
                 .filter_map(|h| {
                     let row = self.rows.iter().find(|r| r.handle == h)?;
                     Some(object([
@@ -256,6 +298,29 @@ impl Editor {
         )
     }
 
+    fn request_subject(&self, scene_wide: bool) -> Subject {
+        Subject {
+            label: if scene_wide {
+                self.scene_label().to_owned()
+            } else {
+                self.target_name()
+            },
+            scene: self.scene_name.clone(),
+            selection: if scene_wide {
+                array(vec![])
+            } else {
+                self.selection_targets()
+            },
+            asset: if scene_wide {
+                Value::Null
+            } else {
+                self.assets.selected_path().map_or(Value::Null, string)
+            },
+            camera: self.camera_json(),
+            timeline: None,
+        }
+    }
+
     fn ask(&mut self, text: &str) -> Result<(), String> {
         if self.tools.active() {
             return Err("keep or discard the preview first".into());
@@ -264,7 +329,7 @@ impl Editor {
         if self.workspace.recording.has_audio() && self.workspace.microphone.is_none() {
             return Err("only the author can queue recorded audio".into());
         }
-        if matches!(self.workspace.recording, audio::Recording::Active(_)) {
+        if self.workspace.walking() || matches!(self.workspace.recording, audio::Recording::Active(_)) {
             return Err("stop recording before you queue the request".into());
         }
         if (text.is_empty() && !self.workspace.recording.has_audio()) || text.chars().count() > 500 {
@@ -277,10 +342,7 @@ impl Editor {
         let request = Request {
             id: self.workspace.serial,
             text: text.into(),
-            scene: self.scene_name.clone(),
-            selection: self.selection_targets(),
-            asset: self.assets.selected_path().map_or(Value::Null, string),
-            camera: self.camera_json(),
+            subject: self.workspace.recorded.take().unwrap_or_else(|| self.request_subject(false)),
             audio: self.workspace.recording.take_clip(),
         };
         self.workspace.requests.push(request);
@@ -306,7 +368,7 @@ impl Editor {
         Ok(())
     }
 
-    /// Read pending requests, fetch one WAV chunk, or acknowledge a request.
+    /// Read pending requests, a page of events or one WAV chunk, or acknowledge a request.
     ///
     /// # Errors
     /// The arguments conflict, the request is missing, or the audio read is invalid.
@@ -314,28 +376,31 @@ impl Editor {
         let Value::Object(pairs) = args else {
             return Err("expected an object".into());
         };
-        if let Some(audio) = args.get("audio") {
+        if let Some(item) = args.get("audio").or_else(|| args.get("events")) {
             if pairs.len() != 1 + usize::from(args.get("offset").is_some()) {
-                return Err("audio takes only an optional offset".into());
+                return Err("audio or events takes only an optional offset".into());
             }
-            let id = audio.as_i64().ok_or("audio needs a request id")?;
+            let id = item.as_i64().ok_or("provide a request id")?;
             let offset = args.get("offset").map_or(Ok(0), |value| {
                 value
                     .as_u64()
                     .and_then(|n| usize::try_from(n).ok())
-                    .ok_or("invalid audio offset")
+                    .ok_or("invalid offset")
             })?;
-            let clip = self
+            let request = self
                 .workspace
                 .requests
                 .iter()
                 .find(|request| request.id == id)
-                .and_then(|request| request.audio.as_ref())
-                .ok_or("no pending audio with that id")?;
-            return clip.chunk(id, offset);
+                .ok_or("no pending request with that id")?;
+            if args.get("events").is_some() {
+                return request.subject.timeline.as_ref()
+                    .ok_or("no walkthrough with that id")?.page(id, offset);
+            }
+            return request.audio.as_ref().ok_or("no audio with that id")?.chunk(id, offset);
         }
         if pairs.len() > 1 || pairs.iter().any(|(k, _)| k != "ack") {
-            return Err("editor.context takes ack or audio with an optional offset".into());
+            return Err("provide ack, audio or events. Only audio and events take an offset".into());
         }
         if let Some(id) = args.get("ack") {
             self.acknowledge(id.as_i64().ok_or("ack needs an integer")?)?;
@@ -405,7 +470,7 @@ impl Editor {
             ("selection", self.selection_targets()),
             ("asset", self.assets.selected_path().map_or(Value::Null, string)),
             ("find", self.search_json()),
-            ("recording", self.workspace.recording.json()),
+            ("recording", self.workspace.recording_status()),
             ("agents", self.agents_json()),
             ("ui", self.ui_status()),
             (
@@ -509,7 +574,9 @@ impl Editor {
 
     pub(super) fn begin_preview(&mut self, choice: &ToolChoice) -> Result<(), String> {
         self.open_tool(choice)?;
-        self.workspace.clear_draft();
+        if !self.workspace.walking() {
+            self.workspace.clear_draft();
+        }
         self.workspace.return_surface = choice.built_in().then_some(self.workspace.surface);
         // A position slider can move its target across the middle of the view.
         // Keep the controls on their original side for the whole preview.

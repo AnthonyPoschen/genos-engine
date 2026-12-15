@@ -84,6 +84,10 @@ impl Editor {
         }
         if let Some(preview) = self.tool_preview() {
             self.draw_preview(&mut ui, &preview);
+            if self.workspace.walking() {
+                ui.panel(rect(GAP, GAP, 144., 44.));
+                self.walkthrough_controls(&mut ui, GAP + 6., GAP + 5.);
+            }
         } else {
             if panel == Surface::Scene {
                 self.draw_components(&mut ui);
@@ -107,7 +111,9 @@ impl Editor {
 
     fn draw_bar(&self, ui: &mut Frame) {
         let width = self.panel_width("toolbar");
-        let compact = width < 365.0;
+        let walking = self.workspace.walking();
+        let compact = width < if walking { 410. } else { 365. };
+        let icon_only = walking && width < 365.;
         let pending = self.workspace.requests.len();
         let ask = if pending == 0 {
             "Ask".to_owned()
@@ -115,8 +121,8 @@ impl Editor {
             format!("Ask  {pending}")
         };
         let name = self.scene_label();
-        let find_w = if compact { 75.0 } else { 124.0 };
-        let ask_w = if pending == 0 { 54.0 } else { 77.0 };
+        let find_w = if icon_only { 40. } else if compact { 75. } else { 124. };
+        let ask_w = if walking { 132. } else if pending == 0 { 54.0 } else { 77.0 };
         let name_w = (ui.font.width(name) + 51.0)
             .min(width - find_w - ask_w - 54.0)
             .max(38.0);
@@ -140,18 +146,24 @@ impl Editor {
         };
         ui.round(find, 7.0, bg);
         ui.search_icon(x + 12.0, y + 9.0, TEXT, bg);
-        ui.text(rect(x + 35.0, y, 38.0, 34.0), "Find", TEXT, bg);
+        if !icon_only {
+            ui.text(rect(x + 35.0, y, 38.0, 34.0), "Find", TEXT, bg);
+        }
         if !compact {
             ui.text(rect(x + 76.0, y, 46.0, 34.0), "Ctrl K", MUTED, bg);
         }
         ui.hits.push((find, Act::Show("find")));
         let x = x + find_w;
-        ui.button(
-            rect(x, y, ask_w, 34.0),
-            &ask,
-            Act::Show("ask"),
-            if pending == 0 { BG } else { MINT },
-        );
+        if walking {
+            self.walkthrough_controls(ui, x, y);
+        } else {
+            ui.button(
+                rect(x, y, ask_w, 34.0),
+                &ask,
+                Act::AskScene,
+                if pending == 0 { BG } else { MINT },
+            );
+        }
         let x = x + ask_w + 5.0;
         let settings = rect(x, y, 40.0, 34.0);
         if ui.hot(settings) || self.workspace.surface == Surface::Settings {
@@ -206,7 +218,7 @@ impl Editor {
         } else {
             (h - height) * 0.5
         };
-        let min_y = if self.tools.active() { GAP } else { TOP };
+        let min_y = if self.tools.active() && !self.workspace.walking() { GAP } else { TOP };
         self.place_panel(name, rect(
             left.min(right).max(GAP),
             top.max(min_y).min(h - height - GAP).max(4.0),
@@ -265,7 +277,8 @@ impl Editor {
             BG,
         );
         ui.close(rect(r.x + r.w - 38.0, r.y + 9.0, 30.0, 30.0));
-        let w = (r.w - 32.0) / 3.0;
+        let walking = self.workspace.walking();
+        let w = if walking { (r.w - 26.) / 2. } else { (r.w - 32.0) / 3.0 };
         let y = r.y + 53.0;
         ui.button(
             rect(r.x + 10.0, y, w, 34.0),
@@ -283,12 +296,14 @@ impl Editor {
         } else {
             ui.button(rect(r.x + w + 16.0, y, w, 34.0), "Find", Act::Show("find"), SOFT);
         }
-        ui.button(
-            rect(r.x + 2.0 * w + 22.0, y, w, 34.0),
-            "Ask",
-            Act::Show("ask"),
-            MINT,
-        );
+        if !walking {
+            ui.button(
+                rect(r.x + 2.0 * w + 22.0, y, w, 34.0),
+                "Ask",
+                Act::Show("ask"),
+                MINT,
+            );
+        }
         for (i, tool) in tools.iter().skip(offset).take(limit).enumerate() {
             ui.button(
                 rect(r.x + 10.0, y + 40.0 + px(i) * 37.0, r.w - 20.0, 32.0),
@@ -576,12 +591,14 @@ impl Editor {
                 BG,
             );
         }
-        ui.button(
-            rect(r.x + r.w - 86.0, y, 76.0, 32.0),
-            "Ask",
-            Act::Show("ask"),
-            MINT,
-        );
+        if !self.workspace.walking() {
+            ui.button(
+                rect(r.x + r.w - 86.0, y, 76.0, 32.0),
+                "Ask",
+                Act::Show("ask"),
+                MINT,
+            );
+        }
     }
 
     fn draw_ask(&self, ui: &mut Frame, at: Option<[f32; 2]>) {
@@ -595,17 +612,18 @@ impl Editor {
         let room = self.viewport[1] - TOP - top - pending - extra - 56.;
         let rows = lines.len().min(capacity(room, 22., 4));
         let height = 50. + px(rows - 1) * 22. + extra;
+        let at = if self.workspace.scene_ask { None } else { at };
         let r = self.card("ask", top + height + pending + 12., at, false);
+        let field = rect(r.x + 12., r.y + top, width, height);
         ui.panel(r);
         ui.text(
             rect(r.x + 16., r.y + 8., r.w - 62., 28.),
-            &format!("Ask   /   {}", self.target_name()),
+            &self.ask_title(ui.hot(super::composer::mic_button(field))),
             TEXT,
             BG,
         );
         ui.close(rect(r.x + r.w - 41., r.y + 7., 32., 32.));
         self.draw_agents(ui, rect(r.x + 12., r.y + 38., width, top - 38.));
-        let field = rect(r.x + 12., r.y + top, width, height);
         self.draw_composer(ui, field, &lines[lines.len()-rows..]);
         let start = self.workspace.scroll.min(count - n);
         for i in 0..n {
@@ -753,8 +771,10 @@ impl Editor {
             ("Redo", Act::Command("redo")),
             ("Undo agent", Act::Command("undo_agent")),
         ];
+        // Docks and the mesh viewer replace the toolbar, including the stop control.
+        let actions = actions.into_iter().skip(if self.workspace.walking() { 2 } else { 0 });
         let step = ((area.w - 8.0) / px(actions.len())).min(127.0);
-        for (i, (label, act)) in actions.into_iter().enumerate() {
+        for (i, (label, act)) in actions.enumerate() {
             ui.button(
                 rect(x + 4.0 + px(i) * step, y + 42.0, step - 4.0, 34.0),
                 label,
