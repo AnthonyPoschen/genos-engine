@@ -113,11 +113,26 @@ file_bytes = 64 + nx * nz * stride
 
 The [scene program](../../crates/scene-program/src/terrain.rs) loads the first window synchronously. One background worker handles subsequent requests. The editor keeps the previous view until a matching batch arrives. It discards stale batches and reuses resident samples when detail changes. The log reports loaded, evicted and resident counts.
 
-The window covers up to 5 × 5 cells. The inner 3 × 3 uses every sample. The outer ring uses every fourth sample inside each patch. Each cell has 16 separately culled patches of 64 × 64 intervals. All patch edges retain every sample to prevent cracks.
+The camera keeps up to 29 × 29 cells in view. Distance in the table counts cells along the longer horizontal axis from the camera cell. Each patch retains every sample on its border to prevent cracks between levels.
 
-The far plane is 448 times the scene spacing. At 1 m spacing it reaches 448 m. At 19.53125 m it reaches 8750 m.
+| Distance in cells | Interior sample stride | Draws per cell |
+| --- | --- | --- |
+| 0–1 | 1 | 16 |
+| 2 | 4 | 16 |
+| 3–5 | 8 | 1 |
+| 6–14 | 16 | 1 |
 
-Terrain scenes raise the [renderer budget](../../crates/render/src/budget.rs) for frame admission from 64 MiB to 384 MiB. The renderer allocates on demand. An exhausted budget can omit whole patches even when all cells are resident. Check a low, wide view as well as the cell counts.
+Only the nearest 5 × 5 cells keep their source samples after meshing. The [renderer budget](../../crates/render/src/budget.rs) allows 384 MiB for nearby geometry and 384 KiB per distant slot, up to 690 MiB in total. The renderer allocates on demand.
+
+The far plane spans 3328 sample intervals. At 1 m spacing it reaches 3328 m. At 19.53125 m spacing it reaches 65 km. The full view fades into the sky over the last 40% of the [lighting range](lighting/README.md#terrain-range), which ends at the closer of the far plane and 64 km. This leaves room for the stream to advance one cell. A heightfield can end closer to the camera.
+
+### Check the horizon
+
+At 19.53125 m spacing the former 448-interval clip plane cut through the ground at 8750 m. Run `cargo test -p genos-scene-program terrain` to check range, cell borders, streaming across files and floor changes.
+
+For a visual check, use a sunlit survey scene with a continuous heightfield. Start 5 km above the ground and turn from a downward view to a nearly horizontal one. Call `capture.captures` with `{"prefix":"range","modes":["full","direct","bounce"]}`. Check that the full view fades smoothly, with no missing patches or speckled ground. Check that direct light and sky bounce reach the distant ground in their separate views. Cell counts alone cannot show a rejected draw or a lighting seam.
+
+Ground checks need a second pose. Sample a vertex more than 20 km from the origin and move the eye 1.7 m above it. Look along a valley toward overlapping ridges. Capture `albedo` and `normal` at the same position. Black freckles on coloured ground with inverted normals used to appear when the renderer estimated triangle orientation from adjacent pixels. Both the depth and colour passes now use the upward winding of the terrain triangles. They skip the underside, including on cells without a detail texture.
 
 ## Limits
 

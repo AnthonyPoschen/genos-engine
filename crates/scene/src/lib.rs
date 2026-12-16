@@ -42,7 +42,7 @@ pub use animation::{
     SKIN_BUDGET_BYTES, VERTEX_BYTES,
 };
 pub use camera::{
-    listener_state, look_direction, transform_point, update, view_proj, viewport_uv, Actions,
+    listener_state, look_direction, transform_point, update, view_proj, view_proj_with_near, viewport_uv, Actions,
     Camera, CAMERA_FAR, CAMERA_HEIGHT, CAMERA_NEAR, DEFAULT_VIEW_TAN, PITCH_LIMIT,
 };
 pub use codimation::{Codimation, Easing};

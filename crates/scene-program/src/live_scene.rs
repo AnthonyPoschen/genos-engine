@@ -503,7 +503,7 @@ mod terrain_tests {
         let mut live = LiveScene::open_catalog(&dir, "hills", genos_scene_lib::load_dir(&dir)?)?;
         let mut camera = Camera::new(0.0, 0.0, 0.0);
         live.opening_view(&mut camera)?;
-        assert!((camera.far - 8750.0).abs() < 0.01);
+        assert!(camera.far > 60_000.0, "survey horizon clipped at {} m", camera.far);
         let mut points = 0;
         let mut first = [f32::MAX; 3];
         let mut last = [f32::MIN; 3];
@@ -537,7 +537,7 @@ mod terrain_tests {
         fs::create_dir_all(&dir)?;
         let raw = dir.join("flat.r16");
         fs::write(&raw, vec![0; 257 * 257 * 2])?;
-        for (name, x) in [("west", -1), ("east", 2), ("lower", -1)] {
+        for (name, x) in [("west", -1), ("east", 8), ("lower", -1)] {
             let path = dir.join(format!("{name}.terrain"));
             if path.exists() {
                 fs::remove_file(&path)?;
@@ -546,26 +546,27 @@ mod terrain_tests {
         }
         let scene = dir.join("valley.scene");
         let text = "name valley\nkind terrain\ncheckpoint top -0.5 12 32 yaw 0\ncheck top mean 1\n\
-                    terrain-level -10 500 0 west.terrain\nterrain east.terrain\n\
+                    terrain-level -10 500 0 west.terrain\nterrain-level -10 500 0 east.terrain\n\
                     terrain-level -200 -10 -100 lower.terrain\n";
         fs::write(&scene, text)?;
         let open = || LiveScene::open_catalog(&dir, "valley", genos_scene_lib::load_dir(&dir)?);
         let mut live = open()?;
-        let west = Some([-256.0, 0.0, 2.0]);
-        assert_eq!(bounds(&live), west);
+        let both = Some([-256.0, 2304.0, 2.0]);
+        assert_eq!(bounds(&live), both);
         let mut scene_edit = live.scene().clone();
         scene_edit.ceiling = Some(Ceiling { height: 57.0, color: [0.6; 3] });
         live.replace_scene(scene_edit);
-        assert_eq!(bounds(&live), west);
-        travel(&mut live, -0.5, -10.0, west)?;
+        assert_eq!(bounds(&live), both);
+        travel(&mut live, -0.5, -10.0, both)?;
         travel(&mut live, -0.5, -10.1, Some([-256.0, 0.0, -98.0]))?;
-        travel(&mut live, -0.5, 12.0, west)?;
-        travel(&mut live, 2.0, 12.0, Some([-256.0, 768.0, 2.0]))?;
-        travel(&mut live, 530.0, 12.0, Some([512.0, 768.0, 2.0]))?;
-        travel(&mut live, 2048.0, 12.0, None)?;
+        travel(&mut live, -0.5, 12.0, both)?;
+        travel(&mut live, 2.0, 12.0, both)?;
+        travel(&mut live, 2060.0, 12.0, both)?;
+        travel(&mut live, 5000.0, 12.0, Some([2048.0, 2304.0, 2.0]))?;
+        travel(&mut live, 8192.0, 12.0, None)?;
         // Reverse a request while it is in flight.
-        live.poll_load(&mut Camera::new(530.0, 32.0, 0.0))?;
-        travel(&mut live, -0.5, 12.0, west)?;
+        live.poll_load(&mut Camera::new(2060.0, 32.0, 0.0))?;
+        travel(&mut live, -0.5, 12.0, both)?;
         fs::write(scene, text.replace("-200 -10", "-200 0"))?;
         assert!(open().is_err_and(|e| e.contains("overlapping terrain")));
         drop(live);

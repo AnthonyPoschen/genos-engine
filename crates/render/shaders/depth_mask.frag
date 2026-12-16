@@ -18,7 +18,7 @@ layout(location = 0) out vec4 out_color;
 #include "scope_portal.glsl"
 
 void main() {
-    if (scope_portal_cuts(v_pos, v_mat)) {
+    if (terrain_back_face(v_mat) || scope_portal_cuts(v_pos, v_mat)) {
         discard;
     }
     if (v_cutoff > 0.0 && v_uv.x >= 0.0) {

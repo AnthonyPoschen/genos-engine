@@ -143,7 +143,7 @@ pub const MAT_PBR: u32 = 16;
 /// A weapon or an attachment the firer holds: a scope's portal cuts it
 /// (`scope_portal.glsl`).
 pub const MAT_VIEWMODEL: u32 = 32;
-/// Opaque terrain with a repeating detail map over its vertex albedo.
+/// Upward-wound heightfield with an optional repeating detail map over its vertex albedo.
 pub const MAT_TERRAIN: u32 = 1 << 24;
 
 /// A rectangle in a [`MaterialAtlas`], in texels. `w == 0` means no texture.
@@ -493,6 +493,8 @@ pub struct World {
     /// Upper bound on resident shape blocks and particle images. This is
     /// an admission limit, not an up-front allocation.
     pub frame_budget_bytes: u64,
+    /// Terrain fades into the sky at this distance. Zero leaves other scenes unchanged.
+    pub terrain_horizon_m: f32,
     pub scene: Scene,
     pub objects: Vec<Object>,
     /// Planar mirrors, portals, and water. Empty skips the reflection passes.
@@ -534,6 +536,25 @@ pub struct StreamedTexture {
 }
 
 impl World {
+    pub(crate) fn projection(&self, camera: &genos_scene::Camera, aspect: f32) -> [f32; 16] {
+        if self.terrain_horizon_m <= 0.0 || camera.parallel_half > 0.0 {
+            return genos_scene::view_proj(camera, aspect);
+        }
+        let eye = [camera.position.x, camera.position.y, camera.position.z];
+        let mut clearance = camera.far;
+        for object in self.objects.iter().filter(|o| !o.hidden) {
+            let Bounds { center, half } = object.bounds;
+            let gap = (0..3)
+                .map(|i| (center[i] - eye[i]).abs() - half[i])
+                .fold(0.0, f32::max);
+            clearance = clearance.min(gap);
+        }
+        // The corner ray reaches the empty box before the centre ray can.
+        let corner = (1.0 + camera.view_tan.powi(2) * (1.0 + aspect.powi(2))).sqrt();
+        let near = (0.5 * clearance / corner).max(genos_scene::CAMERA_NEAR);
+        genos_scene::view_proj_with_near(camera, aspect, near)
+    }
+
     pub fn from_scene(mut scene: Scene) -> Self {
         scene.sync_floor();
         let identity = scene_identity(&scene);
@@ -557,6 +578,7 @@ impl World {
             .collect();
         Self {
             frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
+            terrain_horizon_m: 0.0,
             scene,
             objects,
             reflectors: Vec::new(),

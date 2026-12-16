@@ -533,6 +533,11 @@ pub fn update(camera: &mut Camera, scene: &mut Scene, actions: &Actions, dt: f32
 
 /// Column-major view-projection for a Vulkan clip space with Y flipped.
 pub fn view_proj(camera: &Camera, aspect: f32) -> [f32; 16] {
+    view_proj_with_near(camera, aspect, CAMERA_NEAR)
+}
+
+/// Use the empty space in front of a perspective camera for depth precision.
+pub fn view_proj_with_near(camera: &Camera, aspect: f32, near: f32) -> [f32; 16] {
     let view = view_matrix(camera);
     let proj = if camera.parallel_half > 0.0 {
         parallel(
@@ -545,7 +550,7 @@ pub fn view_proj(camera: &Camera, aspect: f32) -> [f32; 16] {
         perspective(
             camera.view_tan.max(1.0e-4),
             aspect.max(0.01),
-            CAMERA_NEAR,
+            near,
             camera.far,
         )
     };

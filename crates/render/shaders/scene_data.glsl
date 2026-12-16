@@ -24,7 +24,7 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     uint occ_count;
     uint obj_count;
     uint pad0;
-    vec4 eye;
+    vec4 eye; // xyz position, w terrain horizon in metres (zero disables the fade)
     // xyz the fire's place, w its strength; rgb its colour.
     vec4 fire_pos;
     vec4 fire_color;

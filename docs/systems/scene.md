@@ -22,6 +22,8 @@ A later time is still on the path. A wall or another solid keeps the moving soli
 
 The viewport origin is the top-left `(0, 0)`. The bottom-right is `(1, 1)`. Vulkan NDC +Y is the lower half. A floor point in front of the camera and below the eye has NDC y greater than `0`. A point to the camera's right has NDC x greater than `0`.
 
+`view_proj` uses `CAMERA_NEAR`. The [terrain renderer](renderer.md#terrain-depth) can pass a larger near distance to `view_proj_with_near` for a perspective view. The projection preserves the camera's far distance and screen coordinates.
+
 `Camera::opening` is the first pose: `x = -6`, `z = 6`, yaw = π/4. `attach_scene` builds the room colliders and places the capsule under the eye.
 
 The running camera serves that scene on a loopback MCP endpoint. An agent can read the floor, the walls, the solids, the lights, and the camera. An agent can change a stored field, add an object, or remove an object. The picture and the colliders use that same scene. The script file stays unchanged.

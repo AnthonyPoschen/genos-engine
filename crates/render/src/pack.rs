@@ -194,6 +194,7 @@ pub struct Pack {
     pub lamps: Vec<GpuLamp>,
     pub occs: Vec<GpuOcc>,
     pub eye: [f32; 3],
+    pub(crate) terrain_horizon_m: f32,
     pub floor_center: [f32; 3],
     pub floor_half_x: f32,
     pub floor_half_z: f32,
@@ -603,6 +604,7 @@ pub fn pack_frame(
         lamps,
         occs,
         eye,
+        terrain_horizon_m: world.terrain_horizon_m,
         floor_center: floor_center_of(&world.scene),
         floor_half_x: world.scene.floor.half_x,
         floor_half_z: world.scene.floor.half_z,
@@ -1082,7 +1084,7 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     push_f32(&mut bytes, pack.eye[0]);
     push_f32(&mut bytes, pack.eye[1]);
     push_f32(&mut bytes, pack.eye[2]);
-    push_f32(&mut bytes, 0.0);
+    push_f32(&mut bytes, pack.terrain_horizon_m);
     push_f32(&mut bytes, pack.fire.position[0]);
     push_f32(&mut bytes, pack.fire.position[1]);
     push_f32(&mut bytes, pack.fire.position[2]);

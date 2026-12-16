@@ -60,6 +60,10 @@ Each box face and each cylinder side is lit from a point just outside that face.
 
 Lighting is described in [Lighting](lighting/README.md). The raster writes a G-buffer; the lighting passes (`shaders/lighting_*.comp`) light it and compose the colour image.
 
+### Terrain depth
+
+High viewpoints exposed speckles where nearby depth values rounded to the same number. For a perspective [terrain view](terrain.md#camera-residency), `World::projection` measures the clearance to the nearest visible object bounds. It advances the near plane only within that empty space, allowing for the longest corner ray. Other scenes and parallel projections keep their usual near plane.
+
 ## Code
 
 The crate is `crates/render`, package `genos-render`.

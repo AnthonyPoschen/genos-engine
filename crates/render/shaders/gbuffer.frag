@@ -35,8 +35,6 @@ layout(location = 0) out vec4 out_color;
 const float kSnormToSigned = 2.0;
 const float kSignedToSnorm = 0.5;
 
-const uint MAT_TERRAIN = 1u << 24u;
-
 // Four corners of one horizontal slice of a 3D value-noise lattice.
 vec4 terrain_corners(uint cell) {
     uvec4 h = cell + uvec4(0u, 1u, 0x9e3779b9u, 0x9e3779bau);
@@ -228,7 +226,7 @@ void apply_finish(inout vec3 base, inout float rough, inout float metal) {
 }
 
 void main() {
-    if (scope_portal_cuts(v_pos, v_mat)) {
+    if (terrain_back_face(v_mat) || scope_portal_cuts(v_pos, v_mat)) {
         discard;
     }
     // Particle cards and unlit quads stay out of the G-buffer. A textured
@@ -253,7 +251,9 @@ void main() {
     // eye on a face that is seen from the front. A two-sided material keeps
     // its normal and its colour; its shade takes the light on either side.
     bool inside_out = false;
-    if (!(v_shade > 1.15)) {
+    // Heightfields already passed the winding test. Derivatives of large world
+    // coordinates can reverse the apparent face of a patch close to the eye.
+    if ((v_mat & MAT_TERRAIN) == 0u && !(v_shade > 1.15)) {
         vec3 face = cross(dFdx(v_pos), dFdy(v_pos));
         vec3 to_eye = scene.view_up.w > 0.0 ? -scene.view_forward.xyz : scene.eye.xyz - v_pos;
         if (dot(face, to_eye) < 0.0) {

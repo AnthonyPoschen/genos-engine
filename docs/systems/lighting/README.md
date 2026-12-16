@@ -347,6 +347,12 @@ Research notes with the cvar values: `/workspace/research/lumen-digest.md` (agen
 
 Presets, per-feature toggles, quality knobs, the scene text, Rhai, the debug menu, the launch arguments (`--preset`, `--bounces`, `--ambient`, `--time-of-day`), and the MCP commands are in [toggles.md](toggles.md). The struct is `LightingSettings` on the scene. High is the tuned path this document describes. A feature that is off skips its passes and its buffers.
 
+## Terrain range
+
+The [cone shader](../../../crates/render/shaders/cone_common.glsl) can address probes up to level 15. At 512 m per cell the signed key holds 128 cells in each direction. Reserving three cells for neighbours and rounding leaves 64 km along each axis. Level 12 used to lose distant probes beyond about 8 km.
+
+The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.eye.w`. A zero value disables the fade. Both full composition paths blend lit surfaces toward the sky at the horizon. The [direct and bounce checks](../terrain.md#check-the-horizon) show the unfaded contributions. The larger probe range leaves shadow tracing distances and terrain casting unchanged.
+
 ## Frame overview
 
 One frame, passes in order (`crates/render/src/lighting_gpu.rs`, shaders `lighting_*.comp`); every pass has at most one trace site:

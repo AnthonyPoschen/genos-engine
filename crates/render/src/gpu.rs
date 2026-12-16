@@ -1100,7 +1100,7 @@ impl Renderer {
         }
         let ready = self.gpu.lens_history_ready();
         let lens = self.lens_history.advance(self.scope.as_ref().filter(|_| ready), camera, (self.width, self.height), fresh);
-        let matrix = crate::scope::jitter_view_proj(view_proj(camera, aspect), camera, lens.jitter, self.width, self.height);
+        let matrix = crate::scope::jitter_view_proj(world.projection(camera, aspect), camera, lens.jitter, self.width, self.height);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         if let Some(view) = &self.scope {
             self.gpu.scope_portal = view.portal_words(camera);

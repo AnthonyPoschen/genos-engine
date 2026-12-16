@@ -13,6 +13,13 @@ layout(std140, set = 0, binding = 1) uniform AtlasMode {
 layout(set = 0, binding = 4) uniform sampler2D material_color;
 layout(set = 0, binding = 7) uniform sampler2D material_normal;
 
+// Heightfield triangles wind upwards. Use the same side for depth and colour
+// even when both sides of a distant ridge round to the same depth.
+const uint MAT_TERRAIN = 1u << 24u;
+bool terrain_back_face(uint flags) {
+    return (flags & MAT_TERRAIN) != 0u && !gl_FrontFacing;
+}
+
 // Half a texel: a texel's centre sits half a texel in from its corner.
 const float kTexelCentre = 0.5;
 // One texel step, in the level's own texels.

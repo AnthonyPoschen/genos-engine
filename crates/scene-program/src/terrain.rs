@@ -3,16 +3,21 @@
 use genos_render::{identity_pose, Bounds, DrawKind, Object, World};
 use genos_scene_lib::TerrainSource;
 use genos_terrain::{Terrain, Tile, CELL_M};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{mpsc, Arc};
 
 type Cell = [i32; 2];
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     source: usize,
     cell: Cell,
-    coarse: bool,
+    step: u16,
+}
+impl Key {
+    fn nearby(self) -> bool {
+        self.step <= 4
+    }
 }
 struct Source {
     data: Terrain,
@@ -27,15 +32,30 @@ struct Batch {
 const PATCH: u16 = 64;
 const SIDE: u16 = CELL_M / PATCH;
 const PATCHES: usize = (SIDE * SIDE) as usize;
-const RADIUS: i32 = 2;
+const NEAR_RADIUS: u32 = 2;
+const NEAR_SLOTS: usize = (2 * NEAR_RADIUS + 1).pow(2) as usize;
+const NEAR_BUDGET: u64 = 384 * 1024 * 1024;
+const DISTANT_CELL_BUDGET: u64 = 384 * 1024;
+const RADIUS: i32 = 14;
 const WINDOW: usize = (2 * RADIUS + 1).pow(2) as usize;
-// Leave a margin in the outer ring for a worker finishing a load.
-const VIEW_SAMPLES: f32 = 448.0;
-type Wanted = [Option<Key>; WINDOW];
+const VIEW_SAMPLES: f32 = (RADIUS - 1) as f32 * CELL_M as f32;
+// Level 15 covers 128 cells of 512 m per axis. Reserve the edge for neighbours.
+const MAX_HORIZON_M: f32 = 125.0 * 512.0;
+type Wanted = BTreeSet<Key>;
+
+fn slot_start(i: usize) -> usize {
+    i.min(NEAR_SLOTS) * PATCHES + i.saturating_sub(NEAR_SLOTS)
+}
 
 struct Job {
     wanted: Wanted,
     rx: mpsc::Receiver<Result<Batch, String>>,
+}
+
+#[derive(Clone, Copy)]
+struct TerrainSurface {
+    id: usize,
+    textured: bool,
 }
 
 pub(super) struct Stream {
@@ -43,8 +63,9 @@ pub(super) struct Stream {
     spacing_m: f32,
     base: usize,
     models: usize,
-    surface: Option<usize>,
-    slots: Wanted,
+    surface: TerrainSurface,
+    slots: Vec<Option<Key>>,
+    eye: [f32; 3],
     tiles: Tiles,
     pending: Option<Job>,
 }
@@ -104,7 +125,9 @@ impl Stream {
     ) -> Result<Self, String> {
         let max_position_m = i32::MAX as f32 * f32::from(CELL_M) * spacing_m;
         if VIEW_SAMPLES * spacing_m <= genos_scene::CAMERA_NEAR || !max_position_m.is_finite() {
-            return Err(format!("terrain-spacing {spacing_m} is outside the camera range"));
+            return Err(format!(
+                "terrain-spacing {spacing_m} is outside the camera range"
+            ));
         }
         let mut sources: Vec<Source> = Vec::new();
         for spec in specs {
@@ -121,25 +144,42 @@ impl Stream {
             }
             sources.push(source);
         }
-        // Nine full-resolution cells and sixteen coarse cells can present over four
-        // million expanded vertices. The room budget can drop whole patches.
-        world.frame_budget_bytes = 384 * 1024 * 1024;
+        let cells = sources
+            .iter()
+            .map(|source| {
+                let [x, z] = source.data.cells();
+                u64::from(x) * u64::from(z)
+            })
+            .fold(0_u64, u64::saturating_add);
+        let slots = usize::try_from(cells)
+            .unwrap_or(WINDOW)
+            .saturating_add(NEAR_SLOTS)
+            .min(WINDOW);
+        world.frame_budget_bytes = NEAR_BUDGET + (slots - NEAR_SLOTS) as u64 * DISTANT_CELL_BUDGET;
         let fixed = world.objects.len();
         for path in models {
             let model = genos_load::load_gltf_file(dir.join(path))
                 .map_err(|e| format!("terrain model {path}: {e}"))?;
             world.add_landscape(&model);
         }
-        let surface = if let Some(path) = detail {
+        let id = if let Some(path) = detail {
             let bytes = std::fs::read(dir.join(path)).map_err(|e| format!("{path}: {e}"))?;
             let image = genos_load::decode_image(&bytes).map_err(|e| format!("{path}: {e:?}"))?;
-            let id = world
+            world
                 .add_color_surface(image.width, image.height, image.pixels)
-                .ok_or_else(|| format!("cannot add terrain detail {path}"))?;
-            world.surfaces[id].material_flags |= genos_render::MAT_TERRAIN;
-            Some(id)
+                .ok_or_else(|| format!("cannot add terrain detail {path}"))?
         } else {
-            None
+            let id = world.surfaces.len();
+            world.surfaces.push(genos_render::Surface {
+                roughness: 1.0,
+                ..Default::default()
+            });
+            id
+        };
+        world.surfaces[id].material_flags |= genos_render::MAT_TERRAIN;
+        let surface = TerrainSurface {
+            id,
+            textured: detail.is_some(),
         };
         let mut stream = Self {
             sources: Arc::new(sources),
@@ -147,7 +187,8 @@ impl Stream {
             base: world.objects.len(),
             models: world.objects.len() - fixed,
             surface,
-            slots: [None; WINDOW],
+            slots: vec![None; slots],
+            eye,
             tiles: Tiles::new(),
             pending: None,
         };
@@ -161,7 +202,8 @@ impl Stream {
         )?;
         world
             .objects
-            .resize_with(stream.base + WINDOW * PATCHES, vacant);
+            .resize_with(stream.base + slot_start(slots), vacant);
+        world.terrain_horizon_m = stream.view_m().min(MAX_HORIZON_M);
         stream.install(&wanted, initial, world);
         Ok(stream)
     }
@@ -176,11 +218,12 @@ impl Stream {
             }
         }
         new.frame_budget_bytes = old.frame_budget_bytes;
+        new.terrain_horizon_m = old.terrain_horizon_m;
         let start = self.base;
         self.base = new.objects.len() + self.models;
         new.objects.extend(
             old.objects
-                .drain(start - self.models..start + WINDOW * PATCHES),
+                .drain(start - self.models..start + slot_start(self.slots.len())),
         );
         std::mem::swap(&mut old.surfaces, &mut new.surfaces);
         std::mem::swap(&mut old.color_atlas, &mut new.color_atlas);
@@ -189,8 +232,7 @@ impl Stream {
 
     fn wanted(&self, [x, y, z]: [f32; 3]) -> Wanted {
         let [cx, cz] = cell_at([x, z], self.spacing_m);
-        let mut wanted = [None; WINDOW];
-        let mut i = 0;
+        let mut wanted = Wanted::new();
         for z in cz.saturating_sub(RADIUS)..=cz.saturating_add(RADIUS) {
             for x in cx.saturating_sub(RADIUS)..=cx.saturating_add(RADIUS) {
                 let cell = [x, z];
@@ -199,12 +241,13 @@ impl Stream {
                     .iter()
                     .position(|s| s.spec.active_y.contains(&y) && s.data.contains(cell))
                 {
-                    wanted[i] = Some(Key {
-                        source,
-                        cell,
-                        coarse: x.abs_diff(cx).max(z.abs_diff(cz)) > 1,
-                    });
-                    i += 1;
+                    let step = match x.abs_diff(cx).max(z.abs_diff(cz)) {
+                        0 | 1 => 1,
+                        NEAR_RADIUS => 4,
+                        3..=5 => 8,
+                        _ => 16,
+                    };
+                    wanted.insert(Key { source, cell, step });
                 }
             }
         }
@@ -212,75 +255,93 @@ impl Stream {
     }
 
     fn missing(&self, wanted: &Wanted) -> Vec<Key> {
-        wanted
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|&key| !self.slots.contains(&Some(key)))
-            .collect()
+        let held = self.slots.iter().flatten().copied().collect();
+        wanted.difference(&held).copied().collect()
     }
 
     fn install(&mut self, wanted: &Wanted, batch: Batch, world: &mut World) {
-        let count = batch.tiles.len();
-        self.tiles.retain(|&(source, cell), _| {
-            wanted
-                .iter()
-                .flatten()
-                .any(|k| (k.source, k.cell) == (source, cell))
-        });
-        self.tiles.extend(batch.tiles);
+        let loaded = batch.draws.len();
         let mut evicted = 0;
+        let mut near = Vec::new();
+        let mut distant = Vec::new();
         for (i, slot) in self.slots.iter_mut().enumerate() {
-            if slot.is_some() && !wanted.contains(slot) {
-                let start = self.base + i * PATCHES;
-                world.objects[start..start + PATCHES].fill_with(vacant);
-                if slot.is_some_and(|k| !self.tiles.contains_key(&(k.source, k.cell))) {
-                    evicted += 1;
-                }
+            if slot.is_some_and(|key| !wanted.contains(&key)) {
+                let start = self.base + slot_start(i);
+                world.objects[start..self.base + slot_start(i + 1)].fill_with(vacant);
+                evicted += 1;
                 *slot = None;
             }
+            if slot.is_none() {
+                if i < NEAR_SLOTS {
+                    near.push(i);
+                } else {
+                    distant.push(i);
+                }
+            }
         }
-        let empty = self
-            .slots
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, slot)| slot.is_none());
-        for ((i, slot), (cell, patches)) in empty.zip(batch.draws) {
-            *slot = Some(cell);
-            let start = self.base + i * PATCHES;
-            for (target, patch) in world.objects[start..start + PATCHES]
+        for (key, patches) in batch.draws {
+            let free = if key.nearby() {
+                &mut near
+            } else {
+                &mut distant
+            };
+            let Some(i) = free.pop() else {
+                unreachable!("each cell in the terrain window has a slot")
+            };
+            self.slots[i] = Some(key);
+            let start = self.base + slot_start(i);
+            for (target, patch) in world.objects[start..self.base + slot_start(i + 1)]
                 .iter_mut()
                 .zip(patches)
             {
                 *target = patch;
             }
         }
+        self.tiles.extend(batch.tiles);
+        self.tiles.retain(|&(source, cell), _| {
+            self.slots[..NEAR_SLOTS]
+                .iter()
+                .flatten()
+                .any(|k| k.source == source && k.cell == cell)
+        });
         eprintln!(
-            "terrain: loaded {count}, evicted {evicted}, resident {}",
-            self.slots.iter().flatten().count()
+            "terrain: loaded {loaded}, evicted {evicted}, resident {}, nearby {}, view {:.0} m",
+            wanted.len(),
+            self.tiles.len(),
+            self.view_m()
         );
     }
 
     /// At most one request in flight. A teleport supersedes its result.
     pub(super) fn update(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
-        let wanted = self.wanted(eye);
-        if let Some(job) = &self.pending {
+        let [x, y, z] = self.eye;
+        let same_window = cell_at([x, z], self.spacing_m)
+            == cell_at([eye[0], eye[2]], self.spacing_m)
+            && self
+                .sources
+                .iter()
+                .all(|s| s.spec.active_y.contains(&y) == s.spec.active_y.contains(&eye[1]));
+        if let Some(job) = self.pending.take() {
             let result = match job.rx.try_recv() {
                 Ok(result) => result,
-                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.pending = Some(job);
+                    return Ok(());
+                }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     return Err("terrain worker stopped".into())
                 }
             };
-            if job.wanted == wanted {
-                self.install(&wanted, result?, world);
+            if same_window {
+                self.install(&job.wanted, result?, world);
             }
-            self.pending = None;
         }
+        if same_window {
+            return Ok(());
+        }
+        let wanted = self.wanted(eye);
         let missing = self.missing(&wanted);
-        if !missing.is_empty()
-            || self.slots.iter().flatten().count() != wanted.iter().flatten().count()
-        {
+        if !missing.is_empty() || self.slots.iter().flatten().count() != wanted.len() {
             if missing.is_empty() {
                 self.install(&wanted, Batch::default(), world);
             } else {
@@ -298,6 +359,7 @@ impl Stream {
                 self.pending = Some(Job { wanted, rx });
             }
         }
+        self.eye = eye;
         Ok(())
     }
 }
@@ -306,11 +368,11 @@ fn load(
     sources: &[Source],
     missing: &[Key],
     spacing_m: f32,
-    surface: Option<usize>,
+    surface: TerrainSurface,
     mut retained: Tiles,
 ) -> Result<Batch, String> {
     let mut batch = Batch::default();
-    for &Key { source, cell, .. } in missing {
+    for &Key { source, cell, .. } in missing.iter().filter(|k| k.nearby()) {
         if let std::collections::btree_map::Entry::Vacant(entry) = retained.entry((source, cell)) {
             let tile = sources[source]
                 .data
@@ -324,7 +386,13 @@ fn load(
     for &key in missing {
         let [ox, oz] = key.cell.map(|v| v as f32 * f32::from(CELL_M));
         let origin = [ox, sources[key.source].spec.offset_y, oz];
-        let tile = &retained[&(key.source, key.cell)];
+        let distant;
+        let tile = if key.nearby() {
+            retained[&(key.source, key.cell)].as_ref()
+        } else {
+            distant = sources[key.source].data.load_cell(key.cell)?;
+            &distant
+        };
         let [cx, cz] = key.cell;
         let neighbour = |dx, dz| {
             let cell = [cx.checked_add(dx)?, cz.checked_add(dz)?];
@@ -336,9 +404,10 @@ fn load(
             neighbour(0, -1),
             neighbour(0, 1),
         ];
-        let mut patches = Vec::with_capacity(PATCHES);
-        for z in 0..SIDE {
-            for x in 0..SIDE {
+        let side = if key.nearby() { SIDE } else { 1 };
+        let mut patches = Vec::with_capacity(usize::from(side * side));
+        for z in 0..side {
+            for x in 0..side {
                 patches.push(mesh(
                     tile,
                     sides,
@@ -346,7 +415,7 @@ fn load(
                     [x * PATCH, z * PATCH],
                     spacing_m,
                     surface,
-                    key.coarse,
+                    key,
                 ));
             }
         }
@@ -411,56 +480,52 @@ fn mesh(
     [ox, oy, oz]: [f32; 3],
     [sx, sz]: [u16; 2],
     spacing_m: f32,
-    surface: Option<usize>,
-    coarse: bool,
+    surface: TerrainSurface,
+    key: Key,
 ) -> Object {
-    let row = usize::from(PATCH + 1);
+    let width = if key.nearby() { PATCH } else { CELL_M };
+    let row = usize::from(width + 1);
     let world_x = |x| (ox + f32::from(x)) * spacing_m;
     let world_z = |z| (oz + f32::from(z)) * spacing_m;
-    let mut samples = Vec::with_capacity(row * row);
+    let mut samples = vec![None; row * row];
     let mut low = f32::INFINITY;
     let mut high = f32::NEG_INFINITY;
-    for z in sz..=sz + PATCH {
-        for x in sx..=sx + PATCH {
-            let y = oy + tile.height(x, z);
-            low = low.min(y);
-            high = high.max(y);
-            let rgb = tile.albedo(x, z).map_or([0.4; 3], |v| v.map(linear));
-            let uv = [f32::from(x) / 4.0, f32::from(z) / 4.0];
-            samples.push((
-                [world_x(x), y, world_z(z)],
-                normal(tile, sides, x, z, spacing_m),
-                rgb,
-                uv,
-            ));
-        }
-    }
-    let count = usize::from(PATCH).pow(2) * if coarse { 1 } else { 6 };
+    let count = 6 * usize::from(width / key.step).pow(2) + 12 * usize::from(width);
     let mut vertices = Vec::with_capacity(count);
     let mut normals = Vec::with_capacity(count);
     let mut colors = Vec::with_capacity(count);
-    let mut texcoords = Vec::with_capacity(if surface.is_some() { count } else { 0 });
-    triangles(row, coarse, |triangle| {
+    let mut texcoords = Vec::with_capacity(if surface.textured { count } else { 0 });
+    triangles(row, usize::from(key.step), |triangle| {
         for index in triangle {
-            let (position, n, color, uv) = samples[index];
+            let (position, n, color, uv) = *samples[index].get_or_insert_with(|| {
+                let x = sx + u16::try_from(index % row).unwrap_or(0);
+                let z = sz + u16::try_from(index / row).unwrap_or(0);
+                let y = oy + tile.height(x, z);
+                low = low.min(y);
+                high = high.max(y);
+                let rgb = tile.albedo(x, z).map_or([0.4; 3], |v| v.map(linear));
+                let uv = [f32::from(x) / 4.0, f32::from(z) / 4.0];
+                (
+                    [world_x(x), y, world_z(z)],
+                    normal(tile, sides, x, z, spacing_m),
+                    rgb,
+                    uv,
+                )
+            });
             vertices.push(position);
             normals.push(n);
             colors.push(color);
-            if surface.is_some() {
+            if surface.textured {
                 texcoords.push(uv);
             }
         }
     });
-    let r = f32::from(PATCH) * spacing_m * 0.5;
+    let r = f32::from(width) * spacing_m * 0.5;
     Object {
         hidden: false,
         affects_light: false,
         bounds: Bounds {
-            center: [
-                world_x(sx) + r,
-                f32::midpoint(low, high),
-                world_z(sz) + r,
-            ],
+            center: [world_x(sx) + r, f32::midpoint(low, high), world_z(sz) + r],
             half: [r, (high - low) * 0.5, r],
         },
         kind: DrawKind::Mesh {
@@ -471,16 +536,15 @@ fn mesh(
             colors,
             pose: identity_pose(),
             emission: [0.0; 3],
-            surface,
+            surface: Some(surface.id),
         },
     }
 }
 
 // A coarse patch retains every sample along its perimeter. Fan the outer
 // quads to those samples so adjoining patches may change levels separately.
-fn triangles(row: usize, coarse: bool, mut emit: impl FnMut([usize; 3])) {
+fn triangles(row: usize, step: usize, mut emit: impl FnMut([usize; 3])) {
     let end = row - 1;
-    let step = if coarse { 4 } else { 1 };
     for z in (0..end).step_by(step) {
         for x in (0..end).step_by(step) {
             let a = z * row + x;
@@ -488,7 +552,7 @@ fn triangles(row: usize, coarse: bool, mut emit: impl FnMut([usize; 3])) {
             let c = b + step;
             let d = a + step;
             let outer = [x == 0, z + step == end, x + step == end, z == 0];
-            if !coarse || !outer.contains(&true) {
+            if step == 1 || !outer.contains(&true) {
                 emit([a, b, d]);
                 emit([d, b, c]);
                 continue;
@@ -509,12 +573,12 @@ fn triangles(row: usize, coarse: bool, mut emit: impl FnMut([usize; 3])) {
 }
 
 #[test]
-fn both_levels_cover_the_patch_with_the_same_border_samples() {
-    let row = usize::from(PATCH) + 1;
-    for coarse in [false, true] {
+fn all_levels_cover_the_patch_with_the_same_border_samples() {
+    for (width, step) in [(PATCH, 1), (PATCH, 4), (CELL_M, 8), (CELL_M, 16)] {
+        let row = usize::from(width) + 1;
         let mut area = 0;
         let mut edges = std::collections::BTreeMap::new();
-        triangles(row, coarse, |[a, b, c]| {
+        triangles(row, step, |[a, b, c]| {
             let [p, q, r] =
                 [a, b, c].map(|i| [i % row, i / row].map(|n| i32::try_from(n).unwrap_or(i32::MAX)));
             let twice = (q[1] - p[1]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[1] - p[1]);
@@ -524,7 +588,7 @@ fn both_levels_cover_the_patch_with_the_same_border_samples() {
                 *edges.entry([i.min(j), i.max(j)]).or_insert(0) += 1;
             }
         });
-        assert_eq!(area, 2 * i32::from(PATCH).pow(2));
+        assert_eq!(area, 2 * i32::from(width).pow(2));
         for ([i, j], n) in edges {
             let border = (i % row == j % row && [0, row - 1].contains(&(i % row)))
                 || (i / row == j / row && [0, row - 1].contains(&(i / row)));
