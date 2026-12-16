@@ -14,36 +14,37 @@ layout(std430, set = 0, binding = 1) writeonly buffer Dst {
 layout(push_constant) uniform Push {
     uint width;
     uint height;
-    uint src_width;
-    uint bgra;
+    uint bits;
+    uint red_shift;
 } push;
 
 uint load_at(int x, int y) {
     x = clamp(x, 0, int(push.width) - 1);
     y = clamp(y, 0, int(push.height) - 1);
-    return src.pixels[uint(y) * push.src_width + uint(x)];
+    return src.pixels[uint(y) * push.width + uint(x)];
+}
+
+// The display pass has already encoded this pixel. Both channel orders
+// put green in the middle, with alpha above the three colour channels.
+uvec3 rgb_shifts() {
+    return uvec3(push.red_shift, push.bits, 2u * push.bits - push.red_shift);
+}
+
+uint max_code() {
+    return (1u << push.bits) - 1u;
 }
 
 vec3 unpack_rgb(uint packed) {
-    float c0 = float(packed & 255u) / 255.0;
-    float c1 = float((packed >> 8u) & 255u) / 255.0;
-    float c2 = float((packed >> 16u) & 255u) / 255.0;
-    if (push.bgra == 1u) {
-        return vec3(c2, c1, c0);
-    }
-    return vec3(c0, c1, c2);
+    uvec3 codes = (uvec3(packed) >> rgb_shifts()) & max_code();
+    return vec3(codes) / float(max_code());
 }
 
 #include "dither.glsl"
 
-uint pack_rgb(vec3 rgb) {
-    uint r = uint(clamp(rgb.r, 0.0, 1.0) * 255.0 + 0.5);
-    uint g = uint(clamp(rgb.g, 0.0, 1.0) * 255.0 + 0.5);
-    uint b = uint(clamp(rgb.b, 0.0, 1.0) * 255.0 + 0.5);
-    if (push.bgra == 1u) {
-        return b | (g << 8u) | (r << 16u) | (255u << 24u);
-    }
-    return r | (g << 8u) | (b << 16u) | (255u << 24u);
+uint pack_rgb(vec3 rgb, uint packed) {
+    uint alpha = packed & (0xffffffffu << (3u * push.bits));
+    uvec3 codes = uvec3(clamp(rgb, 0.0, 1.0) * float(max_code()) + 0.5) << rgb_shifts();
+    return alpha | codes.r | codes.g | codes.b;
 }
 
 float luma_of(vec3 rgb) {
@@ -124,6 +125,9 @@ void main() {
         return;
     }
     vec3 rgb_end = unpack_rgb(load_at(pixel.x + perp.x, pixel.y + perp.y));
-    // A blended pixel is a new value between two codes: dither its rounding too.
-    dst.pixels[index] = pack_rgb(dither8(mix(rgb_m, rgb_end, blend), uvec2(pixel)));
+    vec3 rgb = mix(rgb_m, rgb_end, blend);
+    if (push.bits == 8u) {
+        rgb = dither8(rgb, uvec2(pixel));
+    }
+    dst.pixels[index] = pack_rgb(rgb, packed);
 }

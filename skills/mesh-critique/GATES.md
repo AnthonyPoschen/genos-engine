@@ -42,6 +42,13 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ## 4. Check this list of faults seen before
 
+### Display
+
+- **Blue noise on unrelated surfaces.** If the road, vehicle and terrain
+  all show saturated speckles, compare the visible window with the editor
+  capture before changing normals. On HDR10, the SDR capture missed a
+  channel-width error in FXAA. Follow the [display check](../../docs/systems/renderer.md#checking-fxaa-on-hdr-displays).
+
 ### Body and head
 
 - **A shelf beside the neck.** With armour off, trace the top edge of

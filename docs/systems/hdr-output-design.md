@@ -58,7 +58,7 @@ G-buffer
   → exposed image                 (scene + bloom) × exposure
   → display transform             AgX, ACES, or the legacy shoulder
   → swapchain encode              SDR UNORM, HDR10 PQ, or scRGB linear
-  → FXAA on the 8-bit image       skipped on 10-bit and on 16-bit until that shader is widened
+  → FXAA on packed pixels         8-bit SDR or 10-bit HDR10, skipped for scRGB
   → overlay                       not graded, not bloomed
 ```
 
@@ -283,7 +283,7 @@ Passes, in order, each skipped when its inputs are off:
 3. **Highlight check.** The top occupied bin. If it moved by half a stop or less and the scene key matches, the pyramid is not dispatched.
 4. **Downsample**, then **upsample**, adding onto the finer level with `bloom_intensity`.
 5. **Expose and display.** `(scene + bloom) × exposure`, then AgX, ACES, or the legacy shoulder, then the swapchain encoding. SDR applies `dither8`. HDR10 applies PQ. scRGB writes linear nits.
-6. **FXAA** when the picture mode is FXAA and the swapchain is 8-bit.
+6. **FXAA** when enabled on packed SDR or HDR10. The filter uses the channel widths and order of the selected swapchain. See [display verification](renderer.md#checking-fxaa-on-hdr-displays).
 7. **Overlay.**
 
 Adaptation is exponential on the exposure scale:
@@ -524,7 +524,7 @@ P2 is before P5 on purpose. AgX is not invertible. Shipping it before the linear
 1. On the owner's NVIDIA driver, does Hyprland list HDR color spaces without `VK_hdr_layer`? Phase 6 records the list. A missing list is SDR. We do not vendor the layer in this design.
 2. Desktop and Deck LCD Low stay on SDR, including scRGB. ADR 0027 lets Deck OLED Low take HDR10 when the compositor lists that pair. The frozen ceilings do not move for that exception.
 3. The HDR peak is the fixed 1000 nits, including `vkSetHdrMetadataEXT`. A display that reports 400 nits should win. That read is not in this implementation. ADR 0015 records it as a phase-6 departure.
-4. FXAA's shader is 8-bit. Phase 6 skips it on HDR10 and on scRGB rather than widening it in the same change.
+4. FXAA skips scRGB. Its two-word pixels need a different buffer layout.
 5. ADR 0013's 8 ms lighting cap is 1080p. The stress sum at 1440p is unmeasured. Post stays at 1.20 ms on High either way.
 6. Whether `display=aces` ships in phase 5 or in a later phase depends on the Academy transform fitting in the display pass without a LUT asset. A LUT under `assets/` is a last resort and needs the asset record. A fit that is not the Academy's code does not ship under the name ACES.
 

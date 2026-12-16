@@ -4378,7 +4378,8 @@ impl Gpu {
             // transition has to happen in that stage, or it races the
             // presentation engine's read of this image.
             self.image_barrier(swap, 0, 7, 0x400, 0x1000, 0, 0x1000);
-            let filtering = self.antialias != Antialias::Off;
+            let fxaa = self.antialias.fxaa_layout(self.format);
+            let filtering = fxaa.is_some();
             {
                 let lighting = self.lighting_active();
                 if lighting {
@@ -4414,8 +4415,8 @@ impl Gpu {
                     self.record_particle_draw();
                 }
                 self.frame_stamp(slot, FrameStamp::EarlyOverlay);
-                if self.antialias == Antialias::Fxaa {
-                    self.resolve_fxaa(slot)?;
+                if let Some(layout) = fxaa {
+                    self.resolve_fxaa(slot, layout)?;
                 }
             }
             self.frame_stamp(slot, FrameStamp::Resolve);

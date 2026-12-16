@@ -1,4 +1,4 @@
-// Dither for the 8-bit writes. The swapchain (and the anti-aliasing buffers) hold
+// Dither for the 8-bit writes. The SDR swapchain and its anti-aliasing buffers hold
 // 8 bits per channel, so a smooth dim gradient (lamp falloff on a floor, a dim wall)
 // shows as rings or bands one code apart. Adding zero-mean noise of up to one code
 // before rounding turns those steps into fine grain with the same average.

@@ -517,7 +517,7 @@ impl Gpu {
         }
     }
 
-    fn resolve_fxaa(&mut self, slot: usize) -> Result<(), String> {
+    fn resolve_fxaa(&mut self, slot: usize, layout: [u32; 2]) -> Result<(), String> {
         let image = self.color.image;
         self.copy_image_buffer(
             image,
@@ -529,13 +529,7 @@ impl Gpu {
             0,
         );
         self.buffer_barrier(self.aa_src[slot].buffer, 0x1000, 0x800, 0x1000, 0x20);
-        self.dispatch_aa(
-            self.aa_fxaa,
-            self.aa_sets[slot],
-            self.extent_w,
-            self.extent_h,
-            self.extent_w,
-        );
+        self.dispatch_aa(slot, layout);
         self.buffer_barrier(self.aa_dst[slot].buffer, 0x800, 0x1000, 0x40, 0x800);
         self.image_barrier(image, 6, 7, 0x1000, 0x1000, 0x800, 0x1000);
         self.copy_image_buffer(
@@ -552,11 +546,12 @@ impl Gpu {
         Ok(())
     }
 
-    fn dispatch_aa(&self, pipe: Handle, set: Handle, width: u32, height: u32, src_width: u32) {
-        let bgra = if self.format == 44 { 1u32 } else { 0 };
-        let pc = [width, height, src_width, bgra];
-        let groups_x = width.div_ceil(8);
-        let groups_y = height.div_ceil(8);
+    fn dispatch_aa(&self, slot: usize, [bits, red_shift]: [u32; 2]) {
+        let pipe = self.aa_fxaa;
+        let set = self.aa_sets[slot];
+        let pc = [self.extent_w, self.extent_h, bits, red_shift];
+        let groups_x = self.extent_w.div_ceil(8);
+        let groups_y = self.extent_h.div_ceil(8);
         unsafe {
             (self.fns.cmd_bind_pipe)(self.cmd, 1, pipe);
             (self.fns.cmd_bind_set)(self.cmd, 1, self.aa_layout, 0, 1, &set, 0, std::ptr::null());
