@@ -74,6 +74,8 @@ pub struct Camera {
     /// The picture, the lighting's position rebuild and the frame fog follow
     /// it; reflections and the reference tracer assume the default.
     pub view_tan: f32,
+    /// Distance to the far plane of the raster view in metres.
+    pub far: f32,
     /// Above 0 the view is a parallel (orthographic) projection and this is
     /// half the picture's height in metres. 0 is a perspective view. The
     /// eye still has a place: the picture is what lies in front of the plane
@@ -117,6 +119,7 @@ impl Camera {
         physics.insert(view_capsule(position));
         Self {
             view_tan: DEFAULT_VIEW_TAN,
+            far: CAMERA_FAR,
             parallel_half: 0.0,
             position,
             yaw,
@@ -536,14 +539,14 @@ pub fn view_proj(camera: &Camera, aspect: f32) -> [f32; 16] {
             camera.parallel_half,
             aspect.max(0.01),
             CAMERA_NEAR,
-            CAMERA_FAR,
+            camera.far,
         )
     } else {
         perspective(
             camera.view_tan.max(1.0e-4),
             aspect.max(0.01),
             CAMERA_NEAR,
-            CAMERA_FAR,
+            camera.far,
         )
     };
     (proj * view).cols

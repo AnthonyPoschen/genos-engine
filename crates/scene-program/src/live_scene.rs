@@ -163,7 +163,7 @@ impl LiveScene {
         // Copying the editor's scene back on startup or during a preview must
         // preserve them. Fixed draws address walls and solids by index.
         if let Show::Still(world) = &mut self.app.show {
-            if world.gltf_surface.is_some()
+            if (world.gltf_surface.is_some() || self.app.terrain.is_some())
                 && world.scene.wall_len() == scene.wall_len()
                 && world.scene.solid_len() == scene.solid_len()
                 && world.scene.ceiling.is_some() == scene.ceiling.is_some()
@@ -173,7 +173,11 @@ impl LiveScene {
                 return;
             }
         }
-        self.app.show = Show::Still(World::from_scene(scene));
+        let mut next = World::from_scene(scene);
+        if let (Some(stream), Show::Still(previous)) = (&mut self.app.terrain, &mut self.app.show) {
+            stream.move_to(previous, &mut next);
+        }
+        self.app.show = Show::Still(next);
         // The placed meshes' rows came with the scene; their drawings did not.
         #[cfg(feature = "mesh")]
         {
@@ -246,6 +250,9 @@ impl LiveScene {
             self.pending_edits = None;
             jump_camera(&mut self.app, None, camera)?;
             return Ok(true);
+        }
+        if !self.app.loading() {
+            self.app.stream_terrain(camera)?;
         }
         Ok(false)
     }
@@ -434,4 +441,135 @@ fn an_editor_light_edit_keeps_the_imported_draws() -> Result<(), String> {
     assert!(live.world().gltf_surface.is_some());
     assert_eq!(live.scene().light_at(0).map(|l| l.color), Some(color));
     std::fs::remove_dir_all(out).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod terrain_tests {
+    use super::LiveScene;
+    use genos_render::DrawKind;
+    use genos_scene::{Camera, Ceiling};
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    fn bounds(live: &LiveScene) -> Option<[f32; 3]> {
+        let mut bounds: Option<[f32; 3]> = None;
+        for object in &live.world().objects {
+            if !object.hidden && matches!(object.kind, DrawKind::Mesh { .. }) {
+                let b = &object.bounds;
+                let min = b.center[0] - b.half[0];
+                let max = b.center[0] + b.half[0];
+                let span = bounds.get_or_insert([min, max, b.center[1]]);
+                span[0] = span[0].min(min);
+                span[1] = span[1].max(max);
+                if (span[2] - b.center[1]).abs() > 0.01 {
+                    return None;
+                }
+            }
+        }
+        bounds
+    }
+
+    fn travel(live: &mut LiveScene, x: f32, y: f32, expected: Option<[f32; 3]>) -> Result<(), String> {
+        let mut camera = Camera::new(x, 32.0, 0.0);
+        camera.position.y = y;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            live.poll_load(&mut camera)?;
+            if bounds(live) == expected {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(format!("view ({x}, {y}) {:?} expected {expected:?}", bounds(live)));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn terrain_spacing_preserves_heights_and_scales_the_view_and_slopes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("genos-hills-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("slope.r16");
+        let row: Vec<_> = (0_u16..=256).flat_map(|x| (x * 128).to_le_bytes()).collect();
+        fs::write(&raw, row.repeat(257))?;
+        let path = dir.join("slope.terrain");
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        genos_terrain::pack(&raw, &path, [7, -8], [1, 1], [0.0, 5000.0])?;
+        fs::write(dir.join("hills.scene"),
+            "name hills\nkind terrain\nterrain slope.terrain\nterrain-spacing 19.53125\n\
+             checkpoint top 37500 3000 -37500 yaw 0\ncheck top mean 1\n")?;
+        let mut live = LiveScene::open_catalog(&dir, "hills", genos_scene_lib::load_dir(&dir)?)?;
+        let mut camera = Camera::new(0.0, 0.0, 0.0);
+        live.opening_view(&mut camera)?;
+        assert!((camera.far - 8750.0).abs() < 0.01);
+        let mut points = 0;
+        let mut first = [f32::MAX; 3];
+        let mut last = [f32::MIN; 3];
+        for object in &live.world().objects {
+            if object.hidden {
+                continue;
+            }
+            if let DrawKind::Mesh { vertices, normals, .. } = &object.kind {
+                for (vertex, n) in vertices.iter().zip(normals) {
+                    for axis in 0..3 {
+                        first[axis] = first[axis].min(vertex[axis]);
+                        last[axis] = last[axis].max(vertex[axis]);
+                        assert!((vertex[axis] - object.bounds.center[axis]).abs() <= object.bounds.half[axis] + 0.001);
+                    }
+                    assert!((n[0] + 0.4472).abs() < 0.001 && (n[1] - 0.8944).abs() < 0.001);
+                    points += 1;
+                }
+            }
+        }
+        assert!(points > 0);
+        assert_eq!(first, [35000.0, 0.0, -40000.0]);
+        assert_eq!([last[0], last[2]], [40000.0, -35000.0]);
+        assert!((last[1] - 2500.0).abs() < 0.05);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn camera_streams_across_files_and_down_to_a_second_floor() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("genos-valley-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("flat.r16");
+        fs::write(&raw, vec![0; 257 * 257 * 2])?;
+        for (name, x) in [("west", -1), ("east", 2), ("lower", -1)] {
+            let path = dir.join(format!("{name}.terrain"));
+            if path.exists() {
+                fs::remove_file(&path)?;
+            }
+            genos_terrain::pack(&raw, &path, [x, 0], [1, 1], [2.0, 24.0])?;
+        }
+        let scene = dir.join("valley.scene");
+        let text = "name valley\nkind terrain\ncheckpoint top -0.5 12 32 yaw 0\ncheck top mean 1\n\
+                    terrain-level -10 500 0 west.terrain\nterrain east.terrain\n\
+                    terrain-level -200 -10 -100 lower.terrain\n";
+        fs::write(&scene, text)?;
+        let open = || LiveScene::open_catalog(&dir, "valley", genos_scene_lib::load_dir(&dir)?);
+        let mut live = open()?;
+        let west = Some([-256.0, 0.0, 2.0]);
+        assert_eq!(bounds(&live), west);
+        let mut scene_edit = live.scene().clone();
+        scene_edit.ceiling = Some(Ceiling { height: 57.0, color: [0.6; 3] });
+        live.replace_scene(scene_edit);
+        assert_eq!(bounds(&live), west);
+        travel(&mut live, -0.5, -10.0, west)?;
+        travel(&mut live, -0.5, -10.1, Some([-256.0, 0.0, -98.0]))?;
+        travel(&mut live, -0.5, 12.0, west)?;
+        travel(&mut live, 2.0, 12.0, Some([-256.0, 768.0, 2.0]))?;
+        travel(&mut live, 530.0, 12.0, Some([512.0, 768.0, 2.0]))?;
+        travel(&mut live, 2048.0, 12.0, None)?;
+        // Reverse a request while it is in flight.
+        live.poll_load(&mut Camera::new(530.0, 32.0, 0.0))?;
+        travel(&mut live, -0.5, 12.0, west)?;
+        fs::write(scene, text.replace("-200 -10", "-200 0"))?;
+        assert!(open().is_err_and(|e| e.contains("overlapping terrain")));
+        drop(live);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 }

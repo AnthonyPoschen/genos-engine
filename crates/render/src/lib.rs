@@ -134,7 +134,7 @@ pub use world::{
     DrawKind, FixedPart,
     MaterialAtlas, Object, ParticleFrame, ParticleImage, Reflector, ReflectorKind, ShadePlane,
     ShaderSpace, StreamedTexture, Surface, World, MAT_ALPHA_METAL, MAT_BASE, MAT_FLAT_NORMAL,
-    MAT_NORMAL_ROUGH, MAT_PBR, MAT_VIEWMODEL,
+    MAT_NORMAL_ROUGH, MAT_PBR, MAT_TERRAIN, MAT_VIEWMODEL,
 };
 
 /// `GENOS_SCENE_DELTA=1`: print each frame's resident scene update (S70C).

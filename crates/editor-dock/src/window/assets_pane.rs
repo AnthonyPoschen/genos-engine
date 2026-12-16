@@ -454,6 +454,19 @@ fn build_inspector_lines(root: &Path, asset: &Asset, cat: Option<&Catalogue>, in
                 lines.push(Line::new("Format", ext.to_ascii_uppercase()));
             }
         }
+        Kind::Terrain => match genos_terrain::Terrain::open(&full) {
+            Ok(source) => {
+                let [x, z] = source.origin();
+                let [w, h] = source.cells();
+                let [low, high] = source.height_m();
+                lines.push(Line::new("Origin cell", format!("{x}, {z}")));
+                lines.push(Line::new("Grid", format!("{w} x {h} cells")));
+                lines.push(Line::new("Height range", format!("{low} to {high} m")));
+                lines.push(Line::new("Cell bytes", source.cell_bytes().to_string()));
+                lines.push(Line::new("Albedo", if source.has_albedo() { "RGB8 sRGB" } else { "None" }));
+            }
+            Err(error) => lines.push(Line::new("Terrain error", error)),
+        },
         Kind::Texture => {
             if let Some((w, h)) = png_dimensions(&full) {
                 lines.push(Line::new("Format", "PNG"));

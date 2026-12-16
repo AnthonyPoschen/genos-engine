@@ -187,6 +187,7 @@ fn inferred_role(path: &str, kind: Kind) -> &'static str {
         Kind::Material | Kind::MaterialRecipe => "material",
         Kind::Source => "source",
         Kind::Scene => "scene",
+        Kind::Terrain => "terrain",
         Kind::Sound => "sound",
         Kind::Script => "script",
         Kind::Skeleton => "rig",

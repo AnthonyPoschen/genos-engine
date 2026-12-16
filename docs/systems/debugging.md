@@ -118,6 +118,8 @@ The lighting binary is `debug/lighting`, package `genos-lighting`. It loads
 Arguments choose the run. An environment variable applies only when the matching
 argument was omitted.
 
+For `kind terrain`, see [Terrain](terrain.md#game-use). Use `genos-terrain-view` to check the file size, inspect a cell or sample a height before opening the scene.
+
 A scene file stores its HDR look as `hdr KEY VALUE` lines, one per key of
 `HdrSettings::set_key` (`hdr compensation -1`). They lie over the lighting
 preset's HDR defaults; arguments and `GENOS_HDR_*` mirrors lie over them. A bad

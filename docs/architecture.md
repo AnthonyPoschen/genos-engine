@@ -46,9 +46,11 @@ crates/gizmo/       package genos-gizmo
 crates/jobs/        package genos-jobs
 crates/net/         package genos-net
 crates/scene/       package genos-scene
+crates/terrain/     package genos-terrain
 crates/mcp/         package genos-mcp
 crates/debug/       package genos-debug
 debug/scene-lib/    package genos-scene-lib
+debug/terrain/      package genos-terrain-view
 debug/lighting/     package genos-lighting
 debug/ecs/          package genos-ecs-debug
 debug/jobs/         package genos-jobs-debug
@@ -77,6 +79,8 @@ examples/camera/    package genos-camera
 `genos-audio` mixes loaded PCM and submits that stereo buffer to the operating system. Direct-path transmission is one compute pass in `genos-render`. The camera scene does not open a sound device. The plan keeps that mix as the only DSP and keeps each device output as a write of the finished buffer ([ADR 0041](adr/0041-one-audio-mix-device-outputs-only.md), [audio design](systems/audio-design.md)).
 
 `genos-debug` runs the debug commands, scripts, captures and the path-traced ground truth over the MCP command queue. Each engine system adds a binary under `debug/<system>/` on that scaffolding, with scenes in `debug/scenes/`. `genos-scene-lib` parses those scene files and does not link the renderer. `genos-lighting` is the lighting debug binary: it builds the scenes and writes screenshots, dumps, and logs under `./genos-debug/`. See [Debugging](systems/debugging.md).
+
+`genos-terrain` packs and reads heightfield cells. `genos-terrain-view` inspects them without a GPU. `genos-scene-program` streams them near the camera. See [Terrain](systems/terrain.md).
 
 `genos-fill-ref` is the CPU checker for screen-tile fill (stage F1). It does not open a window or a Vulkan device. The binary is `fill-ref`. `--tile-fill` defaults off. A run writes `./genos-debug/fill-ref/metrics.json`. `--out` overrides that directory. `GENOS_FILL_REF_OUT` applies only when `--out` was omitted. `GENOS_FILL_TILE` mirrors `--tile-fill` and applies only when the argument was omitted. The live cache does not read the flag.
 

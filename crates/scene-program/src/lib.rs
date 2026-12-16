@@ -417,6 +417,7 @@ pub use mesh_snapshot::{
 };
 #[cfg(feature = "mesh")]
 mod placed;
+mod terrain;
 mod menu_layout;
 #[cfg(test)]
 mod editor_menu;
@@ -1128,6 +1129,7 @@ fn run() -> Result<i32, String> {
         }));
         let loading = app.loading();
         if !loading {
+            app.stream_terrain(&camera)?;
             app.advance(dt);
         }
         // A mesh scene is looked at, not walked through: the pointer orbits
@@ -1451,6 +1453,7 @@ fn check_all(app: &mut App, opts: &Options, log: &mut std::fs::File) -> Result<(
         let mut pixels = None;
         for frame in 0..4 {
             let _ = window.pump();
+            app.stream_terrain(&camera)?;
             app.advance(STEP);
             let read = frame == 3;
             renderer.set_particle_dt(STEP);
@@ -1525,6 +1528,7 @@ struct App {
     index: usize,
     checkpoint: usize,
     show: Show,
+    terrain: Option<terrain::Stream>,
     authored: Box<Scene>,
     root: PathBuf,
     log: std::fs::File,
@@ -1565,7 +1569,7 @@ struct App {
     particle_env: ParticleEnv,
 }
 
-type Loaded = (Show, Box<Scene>);
+type Loaded = (Show, Box<Scene>, Option<terrain::Stream>);
 
 enum Show {
     Stress(Stage),
@@ -1697,13 +1701,14 @@ fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lam
 
 impl App {
     fn open(entries: Vec<Entry>, root: PathBuf, log: std::fs::File) -> Result<Self, String> {
-        let (mut show, authored) = build_entry(&root, &entries[0])?;
+        let (mut show, authored, terrain) = build_entry(&root, &entries[0])?;
         adopt_show(&mut show, &entries[0]);
         Ok(Self {
             entries,
             index: 0,
             checkpoint: 0,
             show,
+            terrain,
             authored,
             root,
             log,
@@ -1756,6 +1761,13 @@ impl App {
             Show::Stress(stage) => &stage.world,
             Show::Still(world) => world,
         }
+    }
+
+    fn stream_terrain(&mut self, camera: &Camera) -> Result<(), String> {
+        if let (Some(stream), Show::Still(world)) = (&mut self.terrain, &mut self.show) {
+            stream.update([camera.position.x, camera.position.y, camera.position.z], world)?;
+        }
+        Ok(())
     }
 
     fn advance(&mut self, dt: f32) {
@@ -1849,8 +1861,9 @@ impl App {
         }
         let index = self.index;
         match build_entry(&self.root, &self.entries[index]) {
-            Ok((mut show, authored)) => {
+            Ok((mut show, authored, terrain)) => {
                 let from = self.scene().clone();
+                self.terrain = terrain;
                 self.authored = authored;
                 adopt_show(&mut show, &self.entries[index]);
                 self.show = show;
@@ -2121,7 +2134,8 @@ impl App {
         Ok(LoadPace::Ready)
     }
 
-    fn install_show(&mut self, (show, authored): Loaded) {
+    fn install_show(&mut self, (show, authored, terrain): Loaded) {
+        self.terrain = terrain;
         self.authored = authored;
         let menu = self.scene().menu.clone();
         let fps = self.scene().fps_counter;
@@ -2665,7 +2679,8 @@ impl Host for App {
             .iter()
             .position(|e| e.name == name)
             .ok_or_else(|| format!("unknown scene {name}"))?;
-        let (show, authored) = build_entry(&self.root, &self.entries[index])?;
+        let (show, authored, terrain) = build_entry(&self.root, &self.entries[index])?;
+        self.terrain = terrain;
         self.authored = authored;
         self.index = index;
         self.checkpoint = 0;
@@ -2831,7 +2846,57 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Loaded, String> {
     let authored = Box::new(scene.clone());
     entry.overrides.apply(scene).map_err(|err| format!("scene {}: {err}", entry.name))?;
     scene.sync_floor();
-    Ok((show, authored))
+    let terrain = match (&entry.kind, &mut show) {
+        (Kind::Terrain { sources, spacing_m, detail, models, .. }, Show::Still(world)) => {
+            let dir = entry.path.as_deref().and_then(Path::parent).unwrap_or(root);
+            Some(terrain::Stream::open(dir, sources, *spacing_m, detail.as_deref(), models, entry.checkpoints[0].eye, world)
+                .map_err(|err| format!("scene {}: {err}", entry.name))?)
+        }
+        _ => None,
+    };
+    Ok((show, authored, terrain))
+}
+
+fn outdoor_world(sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lamp]) -> World {
+    let mut scene = {
+        let mut __scene = Scene::from_lists(
+            Floor {
+                position: Vec3::new(1000.0, 0.0, 0.0),
+                half_x: 0.01,
+                half_z: 0.01,
+                color: [0.2, 0.2, 0.2],
+            },
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        __scene.ceiling = None;
+        __scene.sky = sky.map(|color| Sky { color });
+        __scene.lighting = genos_scene::LightingSettings::default();
+        __scene.debug = DebugSettings::default();
+        __scene.fps_counter = FpsCounterSettings::default();
+        __scene.event_loop = EventLoopSettings::default();
+        __scene.reflections = ReflectionSettings::default();
+        __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+        __scene.fog = FogSettings::default();
+        __scene.particles = ParticleSettings::default();
+        __scene.menu = MenuSettings::default();
+        __scene
+    };
+    if let Some(sun) = sun {
+        scene.push_light(sun_light(sun));
+    }
+    for lamp in lamps {
+        scene.push_light(point_light(lamp));
+    }
+    let mut world = World::from_scene(scene);
+    for object in &mut world.objects {
+        if let DrawKind::Fixed(FixedPart::Floor) = object.kind {
+            object.hidden = true;
+            object.affects_light = false;
+        }
+    }
+    world
 }
 
 fn build_defaults(root: &Path, entry: &Entry) -> Result<Show, String> {
@@ -2871,6 +2936,9 @@ fn build_defaults(root: &Path, entry: &Entry) -> Result<Show, String> {
             sky,
             lamps,
         } => mesh_show(root, workspace, sun.as_ref(), *sky, lamps),
+        Kind::Terrain { sun, sky, lamps, .. } => {
+            Ok(Show::Still(outdoor_world(sun.as_ref(), *sky, lamps)))
+        }
         Kind::Gltf {
             path,
             sun,
@@ -2884,44 +2952,7 @@ fn build_defaults(root: &Path, entry: &Entry) -> Result<Show, String> {
                 | genos_load::LoadError::NotFound { .. } => err.to_string(),
                 _ => format!("{}: {err}", full.display()),
             })?;
-            let mut scene = {
-                let mut __scene = Scene::from_lists(
-                    Floor {
-                        position: Vec3::new(1000.0, 0.0, 0.0),
-                        half_x: 0.01,
-                        half_z: 0.01,
-                        color: [0.2, 0.2, 0.2],
-                    },
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                );
-                __scene.ceiling = None;
-                __scene.sky = sky.map(|color| Sky { color });
-                __scene.lighting = genos_scene::LightingSettings::default();
-                __scene.debug = DebugSettings::default();
-                __scene.fps_counter = FpsCounterSettings::default();
-                __scene.event_loop = EventLoopSettings::default();
-                __scene.reflections = ReflectionSettings::default();
-                __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
-                __scene.fog = FogSettings::default();
-                __scene.particles = ParticleSettings::default();
-                __scene.menu = MenuSettings::default();
-                __scene
-            };
-            if let Some(sun) = sun {
-                scene.push_light(sun_light(sun));
-            }
-            for lamp in lamps {
-                scene.push_light(point_light(lamp));
-            }
-            let mut world = World::from_scene(scene);
-            for object in &mut world.objects {
-                if let DrawKind::Fixed(FixedPart::Floor) = object.kind {
-                    object.hidden = true;
-                    object.affects_light = false;
-                }
-            }
+            let mut world = outdoor_world(sun.as_ref(), *sky, lamps);
             let mut bake = genos_render::bake::BakeSettings::default();
             if std::env::var_os("GENOS_BAKE").is_none() {
                 bake.mode = genos_render::bake::BakeMode::OnLoad;
@@ -3037,6 +3068,7 @@ fn jump_camera(app: &mut App, name: Option<&str>, camera: &mut Camera) -> Result
         return Ok(());
     }
     let pose = app.jump_checkpoint(&chosen)?;
+    camera.far = app.terrain.as_ref().map_or(genos_scene::CAMERA_FAR, terrain::Stream::view_m);
     camera.set_pose(
         Vec3::new(pose.position[0], pose.position[1], pose.position[2]),
         pose.yaw,

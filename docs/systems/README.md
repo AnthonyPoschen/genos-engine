@@ -55,7 +55,7 @@ Each record uses these headings:
 - [Scripting](scripting.md) owns Rhai for games and mods.
 - [Debugging](debugging.md) owns the shared debug scaffolding, the per-system binaries under `debug/<system>/`, the probes, the commands, the scripts, the captures, and the ground-truth reference.
 - [World streaming](world-streaming.md) owns the world cells, the shared reference-counted residency, the residency cache, the budgets, and the load priority (design stub, [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md), proposed).
-- [Terrain](terrain.md) owns the streamed heightfield, its LOD, its layer materials, rules and biomes, the heightfield collider input, and the sculpt and erosion commands (design stub).
+- [Terrain](terrain.md) packs heightfields and streams them into scenes. It covers camera residency, detail levels and the `genos-terrain-view` probes. Collision and sculpt tools remain planned.
 - [Foliage and wind](foliage.md) owns tree and grass instancing, the wind field, and the tree bone step (design stub).
 - [World audio occlusion](world-audio-occlusion.md) owns muffling through walls and terrain, air absorption, and the outdoor reverb choice (design stub).
 - [Editor gizmos](editor/gizmos.md) own the virtual objects on a selection: translate, rotate, scale, and a component handle such as a vision range. They are not placed in the game world ([ADR 0046](../adr/0046-editor-gizmos.md), proposed).

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use crate::world::ParticleFrame;
 
-const DEFAULT_BUDGET: u64 = 64 * 1024 * 1024;
+pub(crate) const DEFAULT_BUDGET: u64 = 64 * 1024 * 1024;
 const MESH_KEY_CACHE_MIN_VERTS: usize = 256;
 
 pub(crate) struct MeshKeyInput<'a> {

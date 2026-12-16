@@ -314,12 +314,29 @@ impl World {
             .collect()
     }
 
+    /// Place scenery already authored in world metres. The room importer's
+    /// 80 m unit check does not apply to a landscape spanning several cells.
+    pub fn add_landscape(&mut self, scene: &GltfScene) {
+        self.import_parts(scene, &crate::world::identity_pose(), false, None, None);
+    }
+
     fn add_gltf_parts(
         &mut self,
         scene: &GltfScene,
         place: &[f32; 16],
         affects_light: bool,
         cooked: Option<&[genos_load::CookedImage]>,
+    ) -> Vec<GltfPart> {
+        self.import_parts(scene, place, affects_light, cooked, Some(80.0))
+    }
+
+    fn import_parts(
+        &mut self,
+        scene: &GltfScene,
+        place: &[f32; 16],
+        affects_light: bool,
+        cooked: Option<&[genos_load::CookedImage]>,
+        max_extent: Option<f32>,
     ) -> Vec<GltfPart> {
         let mut color_shelf = Shelf::from_atlas(&self.color_atlas);
         let mut normal_shelf = Shelf::from_atlas(&self.normal_atlas);
@@ -424,13 +441,13 @@ impl World {
                 });
             }
         }
-        if scene_lo[0].is_finite() {
+        if let Some(limit) = max_extent.filter(|_| scene_lo[0].is_finite()) {
             let side = (0..3)
                 .map(|a| scene_hi[a] - scene_lo[a])
                 .fold(0.0_f32, f32::max);
             assert!(
-                side <= 80.0,
-                "glTF world extent {side} m exceeds 80 m; the mesh is probably still in centimetres"
+                side <= limit,
+                "glTF world extent {side} m exceeds {limit} m; the mesh is probably still in centimetres"
             );
         }
         if let Some(shelf) = block_color {

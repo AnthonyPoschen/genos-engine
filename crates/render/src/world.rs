@@ -143,6 +143,8 @@ pub const MAT_PBR: u32 = 16;
 /// A weapon or an attachment the firer holds: a scope's portal cuts it
 /// (`scope_portal.glsl`).
 pub const MAT_VIEWMODEL: u32 = 32;
+/// Opaque terrain with a repeating detail map over its vertex albedo.
+pub const MAT_TERRAIN: u32 = 1 << 24;
 
 /// A rectangle in a [`MaterialAtlas`], in texels. `w == 0` means no texture.
 #[derive(Clone, Copy, Debug, Default)]
@@ -156,7 +158,7 @@ pub struct Surface {
     pub roughness: f32,
     /// Metallic factor used when the colour atlas alpha is not metallic.
     pub metallic: f32,
-    /// [`MAT_BASE`], [`MAT_ALPHA_METAL`], [`MAT_NORMAL_ROUGH`], [`MAT_FLAT_NORMAL`], [`MAT_PBR`].
+    /// [`MAT_BASE`], [`MAT_ALPHA_METAL`], [`MAT_NORMAL_ROUGH`], [`MAT_FLAT_NORMAL`], [`MAT_PBR`], [`MAT_TERRAIN`].
     pub material_flags: u32,
 }
 
@@ -488,6 +490,9 @@ fn scene_identity(scene: &Scene) -> u64 {
 
 #[derive(Clone, Debug)]
 pub struct World {
+    /// Upper bound on resident shape blocks and particle images. This is
+    /// an admission limit, not an up-front allocation.
+    pub frame_budget_bytes: u64,
     pub scene: Scene,
     pub objects: Vec<Object>,
     /// Planar mirrors, portals, and water. Empty skips the reflection passes.
@@ -551,6 +556,7 @@ impl World {
             })
             .collect();
         Self {
+            frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
             scene,
             objects,
             reflectors: Vec::new(),

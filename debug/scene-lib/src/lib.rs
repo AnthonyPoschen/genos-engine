@@ -54,6 +54,15 @@ pub struct StressSpec {
     pub sky: bool,
 }
 
+/// One height field. Its vertical interval selects the active floor at
+/// the camera's world height. The translation applies to decoded heights.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainSource {
+    pub path: String,
+    pub active_y: std::ops::Range<f32>,
+    pub offset_y: f32,
+}
+
 /// What the file asks the binary to build.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -64,6 +73,17 @@ pub enum Kind {
     /// unless it is absolute, on a ground plane under the lamps the file names.
     Mesh {
         workspace: String,
+        sun: Option<Sun>,
+        sky: Option<[f32; 3]>,
+        lamps: Vec<Lamp>,
+    },
+    /// Height fields in world cells. Data and the optional repeating
+    /// detail texture are relative to the declaring scene file.
+    Terrain {
+        sources: Vec<TerrainSource>,
+        spacing_m: f32,
+        detail: Option<String>,
+        models: Vec<String>,
         sun: Option<Sun>,
         sky: Option<[f32; 3]>,
         lamps: Vec<Lamp>,
@@ -256,6 +276,10 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let mut sky_on = true;
     let mut rhai = None;
     let mut gltf = None;
+    let mut terrains = Vec::new();
+    let mut terrain_spacing = None;
+    let mut detail = None;
+    let mut terrain_models = Vec::new();
     let mut workspace = None;
     let mut sun = None;
     let mut sky = None;
@@ -301,6 +325,31 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
             "still-lamps" => still_lamps = true,
             "no-sky" => sky_on = false,
             "rhai" => rhai = Some(join(&rest)),
+            "terrain" if !rest.is_empty() => terrains.push(TerrainSource {
+                path: join(&rest),
+                active_y: f32::MIN..f32::MAX,
+                offset_y: 0.0,
+            }),
+            "terrain-level" if rest.len() >= 4 => {
+                let (low, high, offset_y) = (at(0)?, at(1)?, at(2)?);
+                if ![low, high, offset_y].iter().all(|v| v.is_finite()) || low >= high {
+                    return Err(format!("line {}: invalid terrain-level bounds or offset", number + 1));
+                }
+                terrains.push(TerrainSource {
+                    path: join(&rest[3..]),
+                    active_y: low..high,
+                    offset_y,
+                });
+            }
+            "terrain-spacing" => {
+                let spacing = at(0)?;
+                if terrain_spacing.is_some() || rest.len() != 1 || !spacing.is_finite() || spacing <= 0.0 {
+                    return Err(format!("line {}: specify terrain-spacing once in positive metres", number + 1));
+                }
+                terrain_spacing = Some(spacing);
+            }
+            "terrain-model" if !rest.is_empty() => terrain_models.push(join(&rest)),
+            "terrain-detail" if !rest.is_empty() && detail.is_none() => detail = Some(join(&rest)),
             "gltf" => gltf = Some(join(&rest)),
             "workspace" => workspace = Some(join(&rest)),
             "checkpoint" => checkpoints.push(parse_checkpoint(number + 1, &rest)?),
@@ -337,7 +386,16 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     }
 
     let name = name.ok_or("scene has no name")?;
+    if kind.as_deref() != Some("terrain")
+        && (!terrains.is_empty() || detail.is_some() || !terrain_models.is_empty() || terrain_spacing.is_some())
+    {
+        return Err("terrain settings need kind terrain".into());
+    }
     let kind = match kind.as_deref() {
+        Some("terrain") if terrains.is_empty() => return Err("terrain scene needs a terrain path".into()),
+        Some("terrain") => Kind::Terrain {
+            sources: terrains, spacing_m: terrain_spacing.unwrap_or(1.0), detail, models: terrain_models, sun, sky, lamps,
+        },
         Some("stress") => Kind::Stress(StressSpec {
             scale,
             lights,
@@ -750,4 +808,28 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), String> {
+    let base = "name valley\ncheckpoint hill 0 8 0 yaw 0\ncheck hill mean 5\n";
+    let text = format!("{base}kind terrain\nterrain west.terrain\nterrain ../east.terrain\nterrain-detail gravel.png");
+    let Kind::Terrain { sources, detail, .. } = parse_str(&text)?.kind else {
+        return Err("expected terrain".into());
+    };
+    assert_eq!(sources[0].path, "west.terrain");
+    assert_eq!(sources[1].path, "../east.terrain");
+    assert_eq!(sources.len(), 2);
+    assert_eq!(detail.as_deref(), Some("gravel.png"));
+    for invalid in [
+        "kind terrain", "kind terrain\nterrain", "kind gltf\ngltf a\nterrain b",
+        "kind gltf\ngltf a\nterrain-spacing 2",
+        "kind terrain\nterrain-level 3 3 0 a", "kind terrain\nterrain-level -5 3 NaN a",
+    ] {
+        assert!(parse_str(&format!("{base}{invalid}")).is_err());
+    }
+    for bad in ["0", "-1", "inf", "NaN", "2 3", "2\nterrain-spacing 2"] {
+        assert!(parse_str(&format!("{text}\nterrain-spacing {bad}")).is_err());
+    }
+    Ok(())
 }

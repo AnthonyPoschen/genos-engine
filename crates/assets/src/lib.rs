@@ -52,6 +52,8 @@ pub enum Kind {
     Source,
     /// A scene file.
     Scene,
+    /// A packed terrain heightfield with world cells (`.terrain`).
+    Terrain,
     /// A sound.
     Sound,
     /// A Rhai script.
@@ -73,7 +75,7 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, in the order the list groups them.
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 15] = [
         Kind::Model,
         Kind::Mesh,
         Kind::Source,
@@ -87,6 +89,7 @@ impl Kind {
         Kind::Manifest,
         Kind::Sound,
         Kind::Scene,
+        Kind::Terrain,
         Kind::Script,
     ];
 
@@ -100,6 +103,7 @@ impl Kind {
             Kind::Mesh => "mesh",
             Kind::Source => "source",
             Kind::Scene => "scene",
+            Kind::Terrain => "terrain",
             Kind::Sound => "sound",
             Kind::Script => "script",
             Kind::Skeleton => "skeleton",
@@ -144,6 +148,7 @@ impl Kind {
             manifest::EXTENSION => Some(Kind::Manifest),
             "wav" | "ogg" => Some(Kind::Sound),
             SCENE => Some(Kind::Scene),
+            "terrain" => Some(Kind::Terrain),
             "rhai" => Some(Kind::Script),
             _ => None,
         }

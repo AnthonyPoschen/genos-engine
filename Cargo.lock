@@ -351,6 +351,7 @@ dependencies = [
  "genos-gizmo",
  "genos-json",
  "genos-scene",
+ "genos-terrain",
  "genos-ui",
 ]
 
@@ -649,6 +650,7 @@ dependencies = [
  "genos-scene",
  "genos-scene-lib",
  "genos-stress",
+ "genos-terrain",
  "genos-ui",
  "genos-weapons",
  "genos-window",

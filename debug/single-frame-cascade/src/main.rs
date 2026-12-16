@@ -600,6 +600,7 @@ fn load_scene(root: &std::path::Path, entry: &genos_scene_lib::Entry, o: &Option
             stage.apply();
             Ok((stage.world.scene.clone(), None))
         }
+        Kind::Terrain { .. } => Err("the cascade reference does not trace streamed terrain".into()),
         Kind::Gltf { path, sun, sky, lamps } => {
             let full = root.join(path);
             let model = genos_load::load_gltf_file(&full).map_err(|e| format!("{}: {e}", full.display()))?;
