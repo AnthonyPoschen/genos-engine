@@ -59,7 +59,14 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, 
     bool back = mapped < 0.0;
     cone_map_lean = 1.0 / max(facing, CONE_MAP_LEAN_LEAST);
     int level = cone_map_level(dist, from);
-    float seen = cone_lamp_lit(lamp, light.pos.xyz, from, back, level, level, blended);
+    // Project both outlines onto the actual floor or top face. Lifting
+    // that plane moves the shadow away from the footprint at low angles.
+    float height = from.y - CONE_SURFACE_LIFT;
+    bool on_floor = abs(height) < SCENE_SEGMENT_START;
+    cone_map_top = (pc.lamp.x & CONE_LAMP_OUTLINE_FLAG) != 0u && !back && surface_n.y > 1.0 - CONE_TINY
+        && (on_floor ? light.pos.y > CONE_SURFACE_LIFT : scene.occ_count > 0u && light.pos.y > from.y);
+    vec3 receiver = cone_map_top ? vec3(from.x, on_floor ? 0.0 : height, from.z) : from;
+    float seen = cone_lamp_lit(lamp, light.pos.xyz, receiver, back, level, level, blended);
     // A tilted normal can see the lamp from under a ledge. Fade only
     // where it gets more than twice the light reaching the mesh face.
     if (!two_sided && mapped > 0.0 && facing < CONE_HALF * mapped) {

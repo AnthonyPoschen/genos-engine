@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_contact_shadow`, `cone_lamp_edge`, `cone_lamp_corner`, `cone_world_lamp_detail`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_contact_shadow`, `cone_lamp_edge`, `cone_lamp_corner`, `cone_lamp_outline`, `cone_world_lamp_detail`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_CORNER, CONE_LAMP_EDGE, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_CORNER, CONE_LAMP_EDGE, CONE_LAMP_FOLLOW, CONE_LAMP_OUTLINE, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -916,4 +916,197 @@ fn a_moving_lamp_does_not_flash_bounce_on_the_pillar_base() {
     eprintln!("pillar bounce minimum {lowest:.2}, peak step {peak:.2}");
     assert!(lowest > 10.0, "lost bounce on the pillar");
     assert!(peak < 10.0, "bounce on the pillar jumped by {peak:.2} (guard {CONE_WORLD_LAMP_DETAIL})");
+}
+
+const ROOM_WIDTH: usize = 960;
+
+/// The cylinder's round shadow has a convex tip. Its edge cannot pull
+/// inside both ends of a chord spanning 20 rows.
+fn cylinder_tooth(luma: &[f64]) -> usize {
+    let edge: Vec<_> = (210..268)
+        .map(|y| {
+            let row = &luma[y * ROOM_WIDTH..(y + 1) * ROOM_WIDTH];
+            (830..905).find(|&x| row[x] > 12.0).unwrap_or(905)
+        })
+        .collect();
+    assert!((855..880).contains(&edge[0]) && edge.iter().any(|&x| x >= 890), "missing cylinder shadow or lit floor");
+    edge.windows(21).map(|w| w[0].min(w[20]).saturating_sub(w[10])).max().expect("tip")
+}
+
+/// Follow the left edge from the projected floor corner down the
+/// first 12 rows. These shadow edges move at most one pixel per row.
+fn contact_step(luma: &[f64], corner_x: usize, corner_y: usize) -> usize {
+    let mut previous = corner_x;
+    let mut largest = 0;
+    for y in corner_y..corner_y + 12 {
+        let row = &luma[y * ROOM_WIDTH..(y + 1) * ROOM_WIDTH];
+        let edge = (corner_x - 10..corner_x + 24).find(|&x| row[x] < 50.0).expect("missing shadow");
+        largest = largest.max(edge.abs_diff(previous));
+        previous = edge;
+    }
+    largest
+}
+
+/// A straight wall shadow crosses each column once. A dark point
+/// between two brighter samples in the same column is a spike.
+fn wall_shadow_spike(luma: &[f64]) -> f64 {
+    let (rows, _) = luma.as_chunks::<ROOM_WIDTH>();
+    let mut peak = 0.0_f64;
+    for y in 283..507 {
+        for x in 55..100 {
+            peak = peak.max(rows[y - 3][x].min(rows[y + 3][x]) - rows[y][x]);
+        }
+    }
+    peak
+}
+
+/// Across three steps in one direction, an edge crosses a given pixel
+/// at most once. A frame brighter than both neighbours is a flash.
+fn overlap_flash(
+    draw_at: impl FnMut(f32) -> Vec<f64>,
+    positions: [f32; 3],
+    x: std::ops::Range<usize>,
+    y: std::ops::Range<usize>,
+) -> f64 {
+    let [before, middle, after] = positions.map(draw_at);
+    let mut peak = 0.0_f64;
+    for row in y {
+        for column in x.clone() {
+            let i = row * ROOM_WIDTH + column;
+            peak = peak.max(middle[i] - before[i].max(after[i]));
+        }
+    }
+    eprintln!("lamp x = {positions:?}, peak flash {peak:.1}");
+    peak
+}
+
+/// On the return stroke the real triangle of lit floor opens between
+/// the wall and green box. Each row can have only one lit interval.
+/// A second bright strip leaves a dark gap between two bright pixels.
+fn split_floor_gap(luma: &[f64]) -> f64 {
+    let (rows, _) = luma.as_chunks::<ROOM_WIDTH>();
+    let mut gap = 0.0_f64;
+    for row in &rows[389..438] {
+        let strip = &row[302..340];
+        for (i, &v) in strip.iter().enumerate() {
+            let left = strip[..i].iter().copied().fold(0.0_f64, f64::max);
+            let right = strip[i + 1..].iter().copied().fold(0.0_f64, f64::max);
+            gap = gap.max(left.min(right) - v);
+        }
+    }
+    gap
+}
+
+/// Inside each face the edge is straight. Compare the first lit pixel
+/// with the midpoint of the edge ten rows above and ten below it.
+fn shadow_edge_error(luma: &[f64], x: std::ops::Range<usize>, y: std::ops::Range<usize>) -> f64 {
+    let (rows, _) = luma.as_chunks::<ROOM_WIDTH>();
+    let edge: Vec<_> = rows[y]
+        .iter()
+        .map(|row| {
+            assert!(row[x.start] < 5.0 && row[x.end - 1] > 15.0, "missing shadow or lit surface");
+            let first = x.clone().find(|&i| row[i] > 15.0).expect("lit edge");
+            f64::from(u32::try_from(first).expect("pixel column"))
+        })
+        .collect();
+    edge.windows(21).map(|w| (w[10] - w[0].midpoint(w[20])).abs()).reduce(f64::max).expect("edge")
+}
+
+#[test]
+fn the_room_shadows_keep_their_outlines_as_the_lamp_moves() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai")).expect("room");
+    room.solid_mut(0).position.z = -0.058_828;
+    room.light_mut(0).position = Vec3::new(7.202_837, 4.275_947, 6.769_498);
+    room.light_mut(0).color = [0.183_384_63; 3];
+    room.lighting = LightingSettings::preset(LightingPreset::High);
+    room.lighting.cone.view = genos_scene::ConeView::Direct;
+    room.lighting.cone.bounce = false;
+    room.lighting.cone.sun = false;
+    room.hdr = genos_scene::HdrSettings::legacy_bytes();
+    room.hdr.legacy_bytes = false;
+    room.hdr.ev100 = -8.0;
+    let mut world = World::from_scene(room);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(0.027_59, 19.718_6, -12.429_89), 3.144, -1.023_28);
+    eye.view_tan = 0.22;
+    renderer.resize(960, 540).expect("resize");
+    resident(window, renderer, &world, &eye);
+
+    let mut step = 0;
+    let mut leak = 0.0_f64;
+    let initial_x = world.scene.light(0).position.x;
+    let mut drag = |lamp_x| {
+        world.scene.light_mut(0).position.x = lamp_x;
+        let luma = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+        assert!(luma[455 * ROOM_WIDTH + 538] > 25.0, "lost the open floor at lamp x = {lamp_x}");
+        luma
+    };
+    let mut measure = |lamp_x| {
+        let luma = drag(lamp_x);
+        let red = contact_step(&luma, 440, 288);
+        let green = contact_step(&luma, 301, 380);
+        step = step.max(red).max(green);
+        // The wall blocks this strip even where its shadow meets the cylinder's.
+        let overlap = luma.as_chunks::<ROOM_WIDTH>().0[165..173].iter()
+            .flat_map(|row| &row[690..810]).copied().fold(0.0_f64, f64::max);
+        let lit = luma[183 * ROOM_WIDTH + 805];
+        assert!(lit > 25.0, "missing lit floor by the shadow overlap at lamp x = {lamp_x}");
+        leak = leak.max(overlap / lit);
+        eprintln!("lamp x = {lamp_x}, contact step red {red} px, green {green} px, overlap peak {overlap:.1}, lit floor {lit:.1}");
+        luma
+    };
+
+    let first = measure(initial_x);
+    let tooth = cylinder_tooth(&first);
+    let wall = contact_step(&first, 138, 346);
+    let spike = wall_shadow_spike(&measure(5.6));
+    measure(4.0);
+    let last = measure(3.2);
+    let crossing = 183 * ROOM_WIDTH + 758;
+    assert!(first[crossing] < 5.0 && last[crossing] > 25.0, "cylinder shadow did not cross the floor");
+    eprintln!("cylinder tooth {tooth} px, wall contact step {wall} px, wall spike {spike:.1}");
+    // Around 5.15 seconds in the drag the cylinder tip reaches the floor
+    // boundary, where the rays can miss both the cylinder and the floor.
+    let rim = overlap_flash(&mut drag, [7.313_58, 7.469_071, 7.585_687], 875..902, 208..274);
+    // Two crossings on the return stroke. The thinner gap at the green
+    // box can fall just outside the strip crossed in the other direction.
+    let tip = overlap_flash(&mut drag, [7.488_507, 7.410_762, 7.342_735], 751..787, 171..188);
+    let strip = [7.760_609, 7.682_867, 7.605_123].into_iter()
+        .map(|x| split_floor_gap(&drag(x))).fold(0.0_f64, f64::max);
+    eprintln!("gap between strips of lit floor {strip:.1}");
+    // Above the projected wall top. Rows 174 and 175 enter the soft
+    // edge as the walls cross, even when both outlines are exact.
+    let walls = overlap_flash(&mut drag, [6.574_962, 6.652_714, 6.788_778], 236..270, 153..174);
+    let lip = overlap_flash(&mut drag, [7.517_661, 7.449_635, 7.420_48], 300..335, 153..174);
+    let boxes = overlap_flash(&mut drag, [-3.18, -3.23, -3.28], 338..375, 410..420);
+    let corner = overlap_flash(drag, [7.70, 7.75, 7.80], 326..340, 410..430);
+    assert!(walls < 24.0 && lip < 24.0, "wall crossing {walls:.1} {lip:.1} (guard {CONE_LAMP_OUTLINE})");
+    assert!(rim < 24.0, "flash at the floor boundary {rim:.1} (guard {CONE_LAMP_OUTLINE})");
+    assert!(tip < 24.0 && strip < 24.0,
+        "return flash at cylinder {tip:.1}, split at green box {strip:.1} (guard {CONE_LAMP_OUTLINE})");
+    assert!(boxes < 24.0 && corner < 24.0,
+        "flash between boxes {boxes:.1}, by wall {corner:.1} (guard {CONE_LAMP_OUTLINE})");
+    assert!(spike < 24.0, "spike on wall shadow {spike:.1} codes (guard {CONE_LAMP_OUTLINE})");
+    assert!(tooth <= 2 && wall <= 2 && step <= 2 && leak < 0.25,
+        "cylinder tooth {tooth} px, contact steps wall {wall} px, box {step} px, overlap leak {leak:.2} (guard {CONE_LAMP_OUTLINE})");
+
+    // With the lamp beyond the wall its shadow crosses the green box
+    // while the box's shadow extends beyond the wall's on the floor.
+    eye.set_pose(Vec3::new(0.812_13, 15.941_63, -13.177_52), 3.208, -0.887_28);
+    let mut top_error = 0.0_f64;
+    let mut floor_error = 0.0_f64;
+    for lamp_x in [17.60, 17.679_285, 17.76, 17.839_285, 17.919_285] {
+        world.scene.light_mut(0).position = Vec3::new(lamp_x, 6.852_528, 6.769_498);
+        let luma = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+        let top = shadow_edge_error(&luma, 300..364, 285..351);
+        let floor = shadow_edge_error(&luma, 548..624, 414..493);
+        eprintln!("lamp x = {lamp_x}, edge error on green box {top} px, floor {floor} px");
+        top_error = top_error.max(top);
+        floor_error = floor_error.max(floor);
+    }
+    assert!(top_error <= 2.0 && floor_error <= 2.0,
+        "shadow notch on green box {top_error} px, floor {floor_error} px (guard {CONE_LAMP_OUTLINE})");
 }

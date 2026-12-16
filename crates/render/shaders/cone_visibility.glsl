@@ -41,6 +41,17 @@ uvec2 cone_bound_bin(vec2 p) {
     return uvec2(clamp(bin, vec2(0.0), vec2(CONE_BOUND_BINS - 1u)));
 }
 
+// Only the part between a horizontal receiver and the lamp can cast
+// onto it. This also removes the receiver itself when it is a box or
+// cylinder top, even when the lamp map cell holds that shape's ID.
+bool cone_clip_to_heights(inout Occ occ, float bottom, float top) {
+    float low = max(bottom, occ.center_shape.y - CONE_HALF * occ.extent.y);
+    float high = min(top, occ.center_shape.y + CONE_HALF * occ.extent.y);
+    occ.center_shape.y = CONE_HALF * (low + high);
+    occ.extent.y = high - low;
+    return occ.extent.y > SCENE_SEGMENT_START;
+}
+
 // Project the box onto the plane perpendicular to the lamp ray. Each box
 // axis crossed with the ray gives a normal to two parallel outline edges.
 // Filtering their signed distances lets both edges meet at a soft corner.
@@ -59,6 +70,27 @@ float cone_box_visibility(Occ box, vec3 lamp, vec3 ray, float width) {
     vec3 coverage = 1.0 - smoothstep(-width, width, distance_to_edge);
     coverage = mix(vec3(1.0), coverage, greaterThan(scale, vec3(CONE_TINY)));
     return 1.0 - coverage.x * coverage.y * coverage.z;
+}
+
+// A cylinder projects to a strip between two elliptical caps. Measure
+// the distance to the closer cap in its circular coordinates, then
+// convert it back to metres along the projected normal.
+float cone_shape_visibility(Occ occ, vec3 lamp, vec3 ray, float width) {
+    if (occ_is_box(occ)) {
+        return cone_box_visibility(occ, lamp, ray, width);
+    }
+    vec3 center = occ.center_shape.xyz - lamp;
+    float h = occ.extent.y * CONE_HALF;
+    float horizontal = length(ray.xz);
+    vec2 u = horizontal > CONE_TINY ? ray.xz / horizontal : vec2(1.0, 0.0);
+    float side = dot(center.xz, vec2(-u.y, u.x));
+    float rise = dot(center.xz, u) * ray.y - center.y * horizontal;
+    float cap = max(abs(rise) - h * horizontal, 0.0);
+    float slope = max(abs(ray.y), CONE_TINY);
+    vec2 q = vec2(side, cap / slope);
+    float r = length(q);
+    float gap = (r - occ.extent.w) * r / max(length(vec2(side, q.y / slope)), CONE_TINY);
+    return r < CONE_TINY ? 0.0 : smoothstep(-width, width, gap);
 }
 
 // With a positive radius, require a solid to cover the entire lamp.

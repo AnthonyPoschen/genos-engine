@@ -16,10 +16,10 @@ layout(local_size_x = 64) in;
 const uint CONE_MAP_LIST_LAMP = 16u;
 const uint CONE_MAP_LIST_TILE = 0xffffu;
 const uint CONE_MAP_TILE_CELLS = CONE_MAP_TILE * CONE_MAP_TILE;
-const uint CORNER_SIDE = CONE_MAP_TILE + 1u;
+const uint CORNER_SIDE = CONE_MAP_TILE + 3u;
 struct MapSample {
     float depth;
-    uint box_id;
+    uint occ_id;
 };
 shared MapSample corners[CORNER_SIDE * CORNER_SIDE];
 // The rays of a cell: one at each corner, then the rest spread
@@ -80,7 +80,7 @@ MapSample map_cell_ray(ivec2 cell, vec2 at) {
     SceneHit hit;
     // From a finest voxel out: what the lamp hangs from is beside it.
     bool found = trace_ray(map_lamp.pos.xyz, dir, map_lift, map_reach, hit);
-    return MapSample(found ? min(hit.t, CONE_MAP_OPEN) : CONE_MAP_OPEN, hit.box_id);
+    return MapSample(found ? min(hit.t, CONE_MAP_OPEN) : CONE_MAP_OPEN, hit.occ_id);
 }
 MapSample map_ray(vec2 at) {
     return map_cell_ray(map_cell, at);
@@ -272,6 +272,42 @@ uint map_edge(uint slot, int rays, uint near_mask, uint covered) {
     return bad <= CONE_MAP_EDGE_MISMATCH ? cone_map_pack_edge(map_near_most, across, through) : covered;
 }
 
+// A narrow strip of the second blocker may only appear while refining
+// the gap between the first blocker and the floor. Keep both passes'
+// hits together. Zero is reserved for a missing shape.
+void map_collect(MapSample ray, inout uvec2 shapes, inout bool floor_hit, inout bool other_hit) {
+    if (ray.occ_id == SCENE_FLOOR_HIT) {
+        floor_hit = true;
+    } else if (ray.occ_id == ~0u) {
+        other_hit = other_hit || ray.depth < CONE_MAP_OPEN;
+    } else {
+        uint shape = ray.occ_id + 1u;
+        if (shapes.x == 0u) {
+            shapes.x = shape;
+        } else if (shapes.x != shape) {
+            other_hit = other_hit || (shapes.y != 0u && shapes.y != shape);
+            shapes.y = shape;
+        }
+    }
+}
+
+// A nearer blocker can hide the second from every sample even while
+// both shape the penumbra. Continue the nearest ray beyond its exit
+// once per ambiguous cell. Only analytic shapes have outline IDs.
+uint map_behind(uint shape, int closest) {
+    vec3 dir = cone_oct_dir((vec2(map_cell) + map_places[closest]) / float(map_side));
+    float enter, leave;
+    vec3 n;
+    if (dir.y >= 0.0 || !occ_ray(scene_occ(shape - 1u), map_lamp.pos.xyz, dir, enter, leave, n)) {
+        return 0u;
+    }
+    SceneHit behind;
+    float end = min(map_reach, -map_lamp.pos.y / dir.y);
+    float start = leave + SCENE_SEGMENT_START;
+    return start < end && scene_ray_masked(map_lamp.pos.xyz, dir, start, end, SCENE_OCC_BIT, behind)
+        ? behind.occ_id + 1u : 0u;
+}
+
 void main() {
     if (gl_LocalInvocationID.x == 0u) {
         tile_refine = 0u;
@@ -330,30 +366,37 @@ void main() {
                 + (vec2((j * 5) % CONE_MAP_INSIDE, (j * 11) % CONE_MAP_INSIDE) + CONE_HALF) / float(CONE_MAP_INSIDE)) / float(CONE_MAP_GRID);
         }
     }
-    // One workgroup owns a whole tile. Trace its 9x9 lattice once instead
-    // of tracing four identical corners per interior vertex. Coordinates
-    // are integral, so each cell gets exactly the same ray as before.
-    for (uint v = word; v < CORNER_SIDE * CORNER_SIDE; v += CONE_MAP_TILE_CELLS) {
-        corners[v] = map_ray(vec2(v % CORNER_SIDE, v / CORNER_SIDE) - vec2(local));
+    // The 9x9 corners and, for analytic shapes, one more row on each
+    // side. Trace them together so neighbouring cells share every ray.
+    bool border = scene.occ_count > 0u && (pc.lamp.x & CONE_LAMP_OUTLINE_FLAG) != 0u;
+    uint pitch = border ? CORNER_SIDE : CONE_MAP_TILE + 1u;
+    ivec2 first = local + (border ? 1 : 0);
+    for (uint v = word; v < pitch * pitch; v += CONE_MAP_TILE_CELLS) {
+        corners[v] = map_ray(vec2(v % pitch, v / pitch) - vec2(first));
     }
     barrier();
-    uint corner = uint(local.y) * CORNER_SIDE + uint(local.x);
+    uint corner = uint(first.y) * pitch + uint(first.x);
     float sorted[CONE_MAP_RAYS];
-    uint box_id = ~0u;
+    uint occ_id = ~0u;
+    uvec2 shapes = uvec2(0u);
+    bool floor_hit = false;
+    bool other_hit = false;
+    int closest = 0;
     float nearest_other = CONE_MAP_OPEN;
     float near = CONE_MAP_OPEN;
     float far = 0.0;
     for (int k = 0; k < rays; k++) {
         MapSample ray = k < CONE_MAP_CORNERS
-            ? corners[corner + uint(k & 1) + uint(k >> 1) * CORNER_SIDE]
+            ? corners[corner + uint(k & 1) + uint(k >> 1) * pitch]
             : map_ray(map_places[k]);
-        // Keep the nearest box and the first depth that belongs to anything else.
-        // A single box can describe the silhouette only if it owns every near hit.
-        if (ray.box_id != box_id) {
+        map_collect(ray, shapes, floor_hit, other_hit);
+        // A single shape can describe the silhouette if it owns every near hit.
+        if (ray.occ_id != occ_id) {
             nearest_other = min(nearest_other, max(near, ray.depth));
-            if (ray.depth < near) {
-                box_id = ray.box_id;
-            }
+        }
+        if (ray.depth < near) {
+            closest = k;
+            occ_id = ray.occ_id;
         }
         map_depths[k] = ray.depth;
         near = min(near, ray.depth);
@@ -402,6 +445,7 @@ void main() {
     uint one_more = flat_ ? packHalf2x16(slope) : 0u;
     uint packed = one;
     bool two = false;
+    bool isolated_shape = false;
     uint slot = CONE_MAP_TILE_CELLS;
     uint near_mask = 0u;
     // Or the gap parts the rays into two flat surfaces, three rays or more
@@ -488,10 +532,11 @@ void main() {
             for (int h = 0; h < CONE_MAP_HALVINGS; h++) {
                 vec2 mid = CONE_HALF * (last_near + first_far);
                 MapSample sample_mid = map_ray(mid);
+                map_collect(sample_mid, shapes, floor_hit, other_hit);
                 float depth = sample_mid.depth;
                 if (depth < map_split) {
-                    if (sample_mid.box_id != box_id) {
-                        box_id = ~0u;
+                    if (sample_mid.occ_id != occ_id) {
+                        occ_id = ~0u;
                     }
                     last_near = mid;
                     near_depth = depth;
@@ -507,9 +552,11 @@ void main() {
             // lamp at a low angle does not, and the cell is all one
             // surface.
             if (far_depth - near_depth > cone_map_apart(near_depth)) {
-                if (box_id != ~0u && nearest_other >= map_split && (pc.lamp.x & CONE_LAMP_CORNER_FLAG) != 0u) {
+                isolated_shape = occ_id < scene.occ_count && nearest_other >= map_split;
+                if (isolated_shape && (pc.lamp.x & (occ_is_box(scene_occ(occ_id))
+                        ? CONE_LAMP_CORNER_FLAG : CONE_LAMP_OUTLINE_FLAG)) != 0u) {
                     packed = cone_map_half(map_near_most) | (CONE_MAP_EDGE << CONE_MAP_MODE_SHIFT)
-                        | CONE_MAP_BOX | (box_id << CONE_MAP_BOX_SHIFT);
+                        | CONE_MAP_SHAPE | (occ_id << CONE_MAP_SHAPE_SHIFT);
                 } else {
                     slot = atomicAdd(ring_count, 1u);
                     rings[slot] = MapRing(map_cell, CONE_HALF * (last_near + first_far), map_split);
@@ -524,9 +571,58 @@ void main() {
     if (slot < CONE_MAP_TILE_CELLS) {
         packed = map_edge(slot, rays, near_mask, packed);
     }
+    // Cells at the edge of the floor can hit sky instead of the floor.
+    // At an intersection every sample can hit one of the two blockers.
+    bool outlines = (pc.lamp.x & CONE_LAMP_OUTLINE_FLAG) != 0u && !other_hit;
+    bool boundary = floor_hit || far == CONE_MAP_OPEN;
+    float rise = map_lamp.pos.y + middle * cone_oct_dir((vec2(map_cell) + CONE_HALF) / float(map_side)).y;
+    float span = middle * CONE_MAP_SPAN / float(map_side);
+    bool rim = false;
+    if (outlines && shapes.x != 0u && shapes.y == 0u) {
+        Occ occ = scene_occ(shapes.x - 1u);
+        // A plane at the top of a wall may still be in its penumbra.
+        // Keep its slope unless a neighbouring ray reaches the floor.
+        bool top = flat_ && occ.center_shape.y + CONE_HALF * occ.extent.y - rise <= span;
+        if (boundary || top) {
+            // The shared corners one cell beyond each side often
+            // already identify the second blocker.
+            for (uint k = 0u; k < 8u; k++) {
+                ivec2 o = ivec2((k & 1u) == 0u ? -1 : 2, int((k >> 1u) & 1u));
+                ivec2 q = first + (k < 4u ? o : o.yx);
+                uint id = corners[uint(q.y) * pitch + uint(q.x)].occ_id;
+                rim = rim || (top && id == SCENE_FLOOR_HIT);
+                if (boundary && id < scene.occ_count && id + 1u != shapes.x) {
+                    shapes.y = id + 1u;
+                    break;
+                }
+            }
+            if (shapes.y == 0u && (floor_hit || rim) && scene.occ_count > 1u) {
+                shapes.y = map_behind(shapes.x, closest);
+            }
+        }
+    }
+    bool contact = boundary || rim || (shapes.y != 0u && !flat_);
+    bool shape_edge = isolated_shape && (packed & CONE_MAP_SHAPE) != 0u;
+    uint more = two ? packHalf2x16(vec2(map_far_least, far)) : one_more;
+    // Where the gap exceeds twice the bias, the far minimum cannot
+    // affect the depth test. Keep the far maximum and the near shape,
+    // and use the minimum's half-word for the other shape (zero if none).
+    if (outlines && shape_edge && (boundary || shapes.y != 0u)
+            && map_far_least - map_near_most >= CONE_HALVES * (CONE_MAP_SLACK + mf_skin())) {
+        uint second = shapes.x == occ_id + 1u ? shapes.y : shapes.x;
+        more = (more & ~CONE_MAP_HALF_BITS) | CONE_MAP_OUTLINE | second;
+    } else if (outlines && (contact || !two) && (!isolated_shape || shape_edge)
+            && (shapes.x != 0u || (floor_hit && far == CONE_MAP_OPEN))) {
+        // A contact can be too shallow to split.
+        if (contact || !flat_ || rise <= span || !occ_is_box(scene_occ(shapes.x - 1u))) {
+            packed = cone_map_pack_one(near, far);
+            more = shapes.x | (shapes.y << CONE_MAP_SHAPE_BITS);
+            two = false;
+        }
+    }
     uint out_at = cone_map_cells(lamp, level) + CONE_MAP_WORDS * uint(map_cell.y * map_side + map_cell.x);
     cwork.w[out_at] = packed;
-    cwork.w[out_at + 1u] = two ? packHalf2x16(vec2(map_far_least, sorted[rays - 1])) : one_more;
+    cwork.w[out_at + 1u] = more;
     if (two) {
         atomicOr(tile_refine, 1u);
     }
