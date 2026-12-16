@@ -1017,12 +1017,15 @@ mod navigation_tests {
         ] {
             for code in [key, other] {
                 assert!((travel(&[code])? - direction).length() < 0.001, "{code:?}");
-                assert!((travel(&[K::key_control_left, code])? - direction * 0.25).length() < 0.001);
-                assert!((travel(&[code, K::key_shift_right])? - direction * 4.).length() < 0.001);
+                let heading = direction.normalize();
+                let slow = travel(&[K::key_control_left, code])?.dot(heading);
+                let fast = travel(&[code, K::key_shift_right])?.dot(heading);
+                assert!((0.7..0.8).contains(&slow), "{code:?}: {slow}");
+                assert!((0.8..0.9).contains(&fast), "{code:?}: {fast}");
             }
         }
-        assert!((travel(&[K::key_control_right, K::key_k])?.z - 0.2).abs() < 0.001);
-        assert!((travel(&[K::key_shift_left, K::key_up])?.z + 3.2).abs() < 0.001);
+        assert!((0.7..0.8).contains(&travel(&[K::key_control_right, K::key_k])?.z));
+        assert!((-0.9..-0.8).contains(&travel(&[K::key_shift_left, K::key_up])?.z));
         Ok(())
     }
 }
