@@ -138,7 +138,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
-| [ROOM shadow contacts](experiments/ROOM-shadow-contacts.md) | 2026-12-16 | Follow the lamp through floor contacts and crossing shadows | Project the cylinder and keep both outlines where two shadows meet. | [Motion test](experiments/ROOM-shadow-contacts.md#regression-test) |
+| [ROOM shadow contacts](experiments/ROOM-shadow-contacts.md) | 2026-12-16 | Follow the lamp through floor contacts and crossing shadows | Keep both outlines on the floor and [where a wall shades a box](experiments/ROOM-shadow-contacts.md#when-the-wall-shadow-reaches-the-green-box). | [Motion test](experiments/ROOM-shadow-contacts.md#regression-test) |
 | [ROOM shadow corners](experiments/ROOM-shadow-corners.md) | 2026-12-16 | Filter the projected box edges together where they meet | All four corners lost their steps and spikes during the box and lamp drags. | [Corner test](experiments/ROOM-shadow-corners.md#regression-test) |
 | [ROOM shadow lines](experiments/ROOM-shadow-lines.md) | 2026-12-16 | Keep the far depth local when a lamp shadow edge extends into a lit cell | Isolated dark pixels beyond the red box shadow fell from 70 to zero. | [Floor test](experiments/ROOM-shadow-lines.md#regression-test) |
 | [PILLAR](experiments/PILLAR-bounce.md) | 2026-12-16 | Let world probes read finer lamp map tiles already present | The base of the front-right pillar had 13 brightness jumps during a vertical sweep and none after the change. | [Pillar test](experiments/PILLAR-bounce.md#regression-test) |

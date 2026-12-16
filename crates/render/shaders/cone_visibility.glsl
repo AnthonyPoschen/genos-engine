@@ -41,6 +41,17 @@ uvec2 cone_bound_bin(vec2 p) {
     return uvec2(clamp(bin, vec2(0.0), vec2(CONE_BOUND_BINS - 1u)));
 }
 
+// Only the part between a horizontal receiver and the lamp can cast
+// onto it. This also removes the receiver itself when it is a box or
+// cylinder top, even when the lamp map cell holds that shape's ID.
+bool cone_clip_to_heights(inout Occ occ, float bottom, float top) {
+    float low = max(bottom, occ.center_shape.y - CONE_HALF * occ.extent.y);
+    float high = min(top, occ.center_shape.y + CONE_HALF * occ.extent.y);
+    occ.center_shape.y = CONE_HALF * (low + high);
+    occ.extent.y = high - low;
+    return occ.extent.y > SCENE_SEGMENT_START;
+}
+
 // Project the box onto the plane perpendicular to the lamp ray. Each box
 // axis crossed with the ray gives a normal to two parallel outline edges.
 // Filtering their signed distances lets both edges meet at a soft corner.

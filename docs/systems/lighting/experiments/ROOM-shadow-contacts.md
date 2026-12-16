@@ -37,7 +37,7 @@ Keeping a flat wall as a plane prevents the seam between two panels
 from admitting light.
 
 A lamp map cell still takes two words. Mesh hits and cells with more
-than two shapes keep the general filter.
+than two sampled shapes keep the general filter.
 
 ## Replay
 
@@ -94,6 +94,63 @@ With the filter disabled on the RTX 4070, the cylinder had a
 the filter enabled those measured 0 and 1 pixel respectively. The
 wall contact step fell from 3 pixels to 1. The peak brightness
 jump between the boxes fell from 179 levels to 0.
+
+## When the wall shadow reaches the green box
+
+Moving the lamp farther away at Y = 6.852528 exposed two gaps in the
+original replay. The wall shadow had bright triangles on the top of the
+green box. A V-shaped notch cut into the floor shadow just as the two
+shadows merged.
+
+![The same lamp position before and after, with both crops brightened equally](img/room-wall-crossing.png)
+
+The filter used both outlines only on the floor. On the box, a cell
+that held both shapes could accept light all the way to the farther
+surface. The filter now clips each shape to the height interval between
+the horizontal surface and the lamp before projecting its outline. The
+box itself has no height left above its top, so it cannot shade that face.
+
+On the floor, a narrow strip of the box could appear only in the rays
+that refine the wall edge. The map now keeps the shape indices from
+those rays too. When the wall hides the box from every sample, the box
+can still block part of the lamp. If the neighbouring corners cannot
+supply a second shape, the map continues one ray beyond the first
+blocker. This extra check runs only at floor boundaries and wall tops
+beside a floor sample. It happens once per eligible cell. The cell size
+and number of rays per pixel stay the same.
+
+The [presented-frame test](#regression-test) also moves the lamp through
+five positions from X = 17.60 to 17.919285. On each surface it finds
+the first lit pixel above 15 luma levels in each row and compares its
+column with the midpoint of the columns ten rows above and below. The
+tolerance is two pixels. At X = 17.679285, the original renderer
+(`d6feca89`) missed by 13 pixels on the box and 5.5 pixels on the floor.
+The corrected renderer missed by 0 and 0.5 pixels respectively.
+
+To check the motion between test positions, use the same scene and
+resolution as in the [replay](#replay). Set the camera to
+(0.81213, 15.94163, −13.17752), yaw 3.208, pitch −0.88728. Keep
+Z = 6.769498 and move X from 14.879285 to 19.279285 in steps of 0.04
+at 60 Hz, then reverse without repeating the endpoint. Compare all
+221 frames, aligning on the first movement.
+
+In the full view use the green channel so the same measurement works
+on the box and the white floor. Read an 85 × 62 region at (1066, 705)
+on the box and a 248 × 75 region at (1240, 830) on the floor. Find the
+first value above 18 on the box or 15 on the floor. Only compare rows
+when the last two columns of the whole region exceed the threshold by
+more than two in both builds. As the wall shades the entire box, its
+edge leaves the region.
+
+| Region | Frames compared | Frames over 2 pixels before | After |
+|---|---:|---:|---:|
+| Green box top | 148 | 97 | 0 |
+| Floor | 221 | 8 | 0 |
+
+On an RTX 4070, the median of six 120-frame samples during the drag
+was 5.34 ms before and 5.34 ms after. With the lamp still at the
+reported position the medians were 4.79 ms and 4.61 ms. No lamp
+was dropped.
 
 ## Frame time
 

@@ -997,6 +997,21 @@ fn split_floor_gap(luma: &[f64]) -> f64 {
     gap
 }
 
+/// Inside each face the edge is straight. Compare the first lit pixel
+/// with the midpoint of the edge ten rows above and ten below it.
+fn shadow_edge_error(luma: &[f64], x: std::ops::Range<usize>, y: std::ops::Range<usize>) -> f64 {
+    let (rows, _) = luma.as_chunks::<ROOM_WIDTH>();
+    let edge: Vec<_> = rows[y]
+        .iter()
+        .map(|row| {
+            assert!(row[x.start] < 5.0 && row[x.end - 1] > 15.0, "missing shadow or lit surface");
+            let first = x.clone().find(|&i| row[i] > 15.0).expect("lit edge");
+            f64::from(u32::try_from(first).expect("pixel column"))
+        })
+        .collect();
+    edge.windows(21).map(|w| (w[10] - w[0].midpoint(w[20])).abs()).reduce(f64::max).expect("edge")
+}
+
 #[test]
 fn the_room_shadows_keep_their_outlines_as_the_lamp_moves() {
     let (_gpu, mut owner) = open();
@@ -1077,4 +1092,21 @@ fn the_room_shadows_keep_their_outlines_as_the_lamp_moves() {
     assert!(spike < 24.0, "spike on wall shadow {spike:.1} codes (guard {CONE_LAMP_OUTLINE})");
     assert!(tooth <= 2 && wall <= 2 && step <= 2 && leak < 0.25,
         "cylinder tooth {tooth} px, contact steps wall {wall} px, box {step} px, overlap leak {leak:.2} (guard {CONE_LAMP_OUTLINE})");
+
+    // With the lamp beyond the wall its shadow crosses the green box
+    // while the box's shadow extends beyond the wall's on the floor.
+    eye.set_pose(Vec3::new(0.812_13, 15.941_63, -13.177_52), 3.208, -0.887_28);
+    let mut top_error = 0.0_f64;
+    let mut floor_error = 0.0_f64;
+    for lamp_x in [17.60, 17.679_285, 17.76, 17.839_285, 17.919_285] {
+        world.scene.light_mut(0).position = Vec3::new(lamp_x, 6.852_528, 6.769_498);
+        let luma = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+        let top = shadow_edge_error(&luma, 300..364, 285..351);
+        let floor = shadow_edge_error(&luma, 548..624, 414..493);
+        eprintln!("lamp x = {lamp_x}, edge error on green box {top} px, floor {floor} px");
+        top_error = top_error.max(top);
+        floor_error = floor_error.max(floor);
+    }
+    assert!(top_error <= 2.0 && floor_error <= 2.0,
+        "shadow notch on green box {top_error} px, floor {floor_error} px (guard {CONE_LAMP_OUTLINE})");
 }
