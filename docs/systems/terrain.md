@@ -65,6 +65,7 @@ Run `GENOS_SCENES="$PWD" genos-editor --scene terrain-example`. The first checkp
 | --- | --- |
 | `terrain PATH` | Loads a source at all camera heights. Repeat for adjacent sources. |
 | `terrain-level LOW HIGH OFFSET PATH` | Selects the source when `LOW ≤ camera Y < HIGH`. Adds `OFFSET` to decoded heights. All three values use meters. |
+| `terrain-inset PATH` | Replaces one patch in the preceding terrain source with a finer square. It inherits the source's floor and vertical offset. |
 | `terrain-spacing METERS` | Sets one positive horizontal spacing for the whole scene. The default is 1 m. |
 | `terrain-detail PATH` | Supplies one shared detail texture. The shader combines triplanar samples at several scales with world-space noise. |
 | `terrain-model PATH` | Adds a resident glTF model in world meters. Repeat for more models. Models stay visible across floor changes. |
@@ -126,6 +127,14 @@ Only the nearest 5 × 5 cells keep their source samples after meshing. The [rend
 
 The far plane spans 3328 sample intervals. At 1 m spacing it reaches 3328 m. At 19.53125 m spacing it reaches 65 km. The full view fades into the sky over the last 40% of the [lighting range](lighting/README.md#terrain-range), which ends at the closer of the far plane and 64 km. This leaves room for the stream to advance one cell. A heightfield can end closer to the camera.
 
+### Stream a detailed patch
+
+Pack a square of 1, 2 or 4 cells per side. The square covers 64 base intervals, so divide the base spacing by 4, 8 or 16 respectively. Specify the origin in fine cells. Each coordinate must be a multiple of the number of cells per side. For example, at 19.53125 m base spacing, a 4 × 4 inset with origin `-68 -68` covers 1250 m on each axis starting at −21,250 m. Use 1025 × 1025 samples at 1.220703125 m spacing. Two insets cannot replace the same patch.
+
+The worker requests the entire square within one patch width of its bounds in all three dimensions. The `refined` count in the stream log shows how many patches have switched. The worker stitches perimeter samples to the coarse edge. The stream swaps all the fine cells and the parent patch together, including on the return trip.
+
+[Walk mode](editor/README.md) calls `LiveScene::terrain_height` on the resident triangle at the eye's horizontal position. The eye's elevation selects the active floor. Outside the loaded ground the query returns `None`. Run `cargo test -p genos-scene-program terrain` to check the negative-origin case, both triangle halves and the handoff from the regional grid and back.
+
 ### Check the horizon
 
 At 19.53125 m spacing the former 448-interval clip plane cut through the ground at 8750 m. Run `cargo test -p genos-scene-program terrain` to check range, cell borders, streaming across files and floor changes.
@@ -136,7 +145,7 @@ Ground checks need a second pose. Sample a vertex more than 20 km from the origi
 
 ## Limits
 
-This first pass covers raster display. The editor has no terrain collision, shared [world streaming](world-streaming.md), distant tile pyramid, terrain brush or runtime deformation. The cascade reference cannot trace terrain. Separate files need matching edge samples. A large camera jump can expose missing ground until the worker finishes.
+The ground query places the camera. Physics has no heightfield collider yet. The editor lacks shared [world streaming](world-streaming.md), distant tile pyramid, terrain brush or runtime deformation. The cascade reference cannot trace terrain. Separate files need matching edge samples. A large camera jump can expose missing ground until the worker finishes.
 
 The [world plan](world/plan.md) covers terrain tools in W5 and W9. Planned work includes a heightfield collider, deterministic erosion, undoable edits, material layers, biome rules and [foliage](foliage.md). The [rendering plan](rendering/extras-plan.md) describes distant detail. Use meshes for caves and overhangs.
 

@@ -214,6 +214,13 @@ impl LiveScene {
         &self.app.entry().name
     }
 
+    /// Height of the resident terrain triangle below or above this position.
+    /// The eye's height selects the active floor. No disk access or extrapolation.
+    #[must_use]
+    pub fn terrain_height(&self, eye: genos_scene::Vec3) -> Option<f32> {
+        self.app.terrain.as_ref()?.height([eye.x, eye.y, eye.z])
+    }
+
     /// The editor loads instance labels from the same entry as the scene.
     #[must_use]
     pub fn editor_overrides(&self) -> &Overrides {
@@ -483,6 +490,69 @@ mod terrain_tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn walking_uses_the_visible_triangles_as_detail_arrives_and_leaves() -> Result<(), Box<dyn std::error::Error>> {
+        use genos_scene::Vec3;
+        let dir = std::env::temp_dir().join(format!("genos-inset-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("grid.r16");
+        let mut data = vec![0_u16; 257 * 257];
+        for (name, origin, range) in [("base", -1, [3., 4.]), ("road", -3, [7., 15.])] {
+            if name == "road" {
+                data[129 * 257 + 129] = u16::MAX;
+            }
+            fs::write(&raw, data.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>())?;
+            let path = dir.join(format!("{name}.terrain"));
+            if path.exists() {
+                fs::remove_file(&path)?;
+            }
+            genos_terrain::pack(&raw, &path, [origin; 2], [1, 1], range)?;
+        }
+        let file = dir.join("hill.scene");
+        let text = "name hill\nkind terrain\ncheckpoint top -160 200 -160 yaw 0\ncheck top mean 1\n\
+                    terrain-level -10 300 2 base.terrain\nterrain-inset road.terrain\n";
+        fs::write(&file, text)?;
+        let open = || LiveScene::open_catalog(&dir, "hill", genos_scene_lib::load_dir(&dir)?);
+        let mut live = open()?;
+        let mut camera = Camera::new(-160., -160., 0.);
+        let height = |live: &LiveScene, x, z| live.terrain_height(Vec3::new(x, 12., z));
+        assert_eq!(height(&live, -160., -160.), Some(5.));
+        assert_eq!(height(&live, 1., -160.), None);
+        assert_eq!(live.terrain_height(Vec3::new(-160., 301., -160.)), None);
+        for (altitude, expected) in [(12., 9.), (200., 5.), (12., 9.)] {
+            camera.position.y = altitude;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                live.poll_load(&mut camera)?;
+                let detail = height(&live, -160., -160.) == Some(9.);
+                // The parent patch is absent exactly while its children render.
+                let visible = live.world().objects.iter().filter(|o| {
+                    !o.hidden && matches!(o.kind, DrawKind::Mesh { .. })
+                }).count();
+                assert_eq!(visible, if detail { 31 } else { 16 });
+                if height(&live, -160., -160.) == Some(expected) {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    return Err("inset did not follow the camera".into());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        // One raised corner. Bilinear sampling would miss the flat triangle.
+        assert_eq!(height(&live, -159.9375, -159.9375), Some(9.));
+        assert_eq!(height(&live, -159.8125, -159.8125), Some(13.));
+        assert_eq!(height(&live, -192., -160.), Some(5.));
+        assert_eq!(height(&live, -191.875, -160.), Some(7.));
+        assert_eq!(height(&live, -128., -160.), Some(5.));
+        fs::write(&file, format!("{text}terrain-inset road.terrain\n"))?;
+        assert!(open().is_err_and(|msg| msg.contains("overlapping terrain-inset")));
+        fs::write(&file, text.replace("inset road", "inset base").replace("2 base", "2 road"))?;
+        assert!(open().is_err_and(|msg| msg.contains("outside its parent")));
+        fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]

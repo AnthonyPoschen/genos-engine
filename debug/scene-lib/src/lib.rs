@@ -59,6 +59,8 @@ pub struct StressSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerrainSource {
     pub path: String,
+    /// Each packed square refines one patch of this source.
+    pub insets: Vec<String>,
     pub active_y: std::ops::Range<f32>,
     pub offset_y: f32,
 }
@@ -327,6 +329,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
             "rhai" => rhai = Some(join(&rest)),
             "terrain" if !rest.is_empty() => terrains.push(TerrainSource {
                 path: join(&rest),
+                insets: Vec::new(),
                 active_y: f32::MIN..f32::MAX,
                 offset_y: 0.0,
             }),
@@ -337,9 +340,16 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                 }
                 terrains.push(TerrainSource {
                     path: join(&rest[3..]),
+                    insets: Vec::new(),
                     active_y: low..high,
                     offset_y,
                 });
+            }
+            "terrain-inset" if !rest.is_empty() => {
+                let source = terrains.last_mut().ok_or_else(|| {
+                    format!("line {}: terrain-inset needs a preceding terrain or terrain-level", number + 1)
+                })?;
+                source.insets.push(join(&rest));
             }
             "terrain-spacing" => {
                 let spacing = at(0)?;
@@ -813,15 +823,18 @@ mod tests {
 #[test]
 fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), String> {
     let base = "name valley\ncheckpoint hill 0 8 0 yaw 0\ncheck hill mean 5\n";
-    let text = format!("{base}kind terrain\nterrain west.terrain\nterrain ../east.terrain\nterrain-detail gravel.png");
+    let text = format!("{base}kind terrain\nterrain west.terrain\nterrain ../east.terrain\nterrain-inset road surface.terrain\nterrain-detail gravel.png");
     let Kind::Terrain { sources, detail, .. } = parse_str(&text)?.kind else {
         return Err("expected terrain".into());
     };
     assert_eq!(sources[0].path, "west.terrain");
     assert_eq!(sources[1].path, "../east.terrain");
+    assert_eq!(sources[0].insets, Vec::<String>::new());
+    assert_eq!(sources[1].insets, ["road surface.terrain"]);
     assert_eq!(sources.len(), 2);
     assert_eq!(detail.as_deref(), Some("gravel.png"));
     for invalid in [
+        "kind terrain\nterrain-inset a\nterrain b",
         "kind terrain", "kind terrain\nterrain", "kind gltf\ngltf a\nterrain b",
         "kind gltf\ngltf a\nterrain-spacing 2",
         "kind terrain\nterrain-level 3 3 0 a", "kind terrain\nterrain-level -5 3 NaN a",

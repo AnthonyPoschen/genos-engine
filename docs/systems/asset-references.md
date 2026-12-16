@@ -13,6 +13,7 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
 - A file the registry cannot match is flagged with what the registry last knew, for an agent to trace in git history or a person to name. Nothing guesses.
 - `AssetId` (the content hash) stays the cook, cache, and network id. A reference never names it.
 - Each asset kind declares its references in one function (`crates/assets/src/extract.rs`). The index, the checks, the MCP commands, the CLI, and the Inspector read that one function.
+- A scene references its base terrain, floors, detailed insets, detail texture and models by their [terrain fields](terrain.md#open-the-terrain-in-the-editor).
 - Each reference has a `field`, so the reader sees why the reference exists.
 - A mesh opts in to clip sets. A skeleton does not give clips to a mesh.
 - The engine gives variants and a deterministic `pick`. The game decides when to use them.
