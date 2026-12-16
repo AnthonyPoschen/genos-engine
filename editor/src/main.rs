@@ -18,7 +18,9 @@ use genos_scene::{Camera, Scene};
 use genos_scene_program::{LiveScene, Program};
 
 mod docs;
+mod road_motion;
 mod startup;
+mod vehicle;
 mod viewer_ads;
 mod viewer_world;
 use genos_window::{extent_changed, FocusGate, Window};
@@ -35,6 +37,8 @@ genos-editor: the scene editor
   --frames N        draw N frames, write a screenshot, and quit
   --scene NAME      the scene to open (default room). Settings lists the rest
   --drive JSON      an editor command run once the scene is open (repeatable)
+                    {\"do\":\"vehicle\",...} starts a terrain drive preview.
+                    See docs/systems/editor/README.md for the model and axle fields.
   --ui-system FILE  machine UI file (default $XDG_CONFIG_HOME/genos/editor.json
                     or ~/.config/genos/editor.json)
   --ui-project FILE project UI file (default .genos/editor.json in the working directory)
@@ -251,6 +255,7 @@ fn follow(editor: &mut Editor, camera: &Camera) {
 /// The editor, the scene it edits, and the debug pages around it.
 struct Rig {
     editor: Editor,
+    vehicle: Option<vehicle::Preview>,
     live: LiveScene,
     tools: genos_debug::Tools,
     camera: Camera,
@@ -334,6 +339,8 @@ impl Rig {
     fn follow_epoch(&mut self) {
         if self.live.epoch() != self.epoch {
             self.epoch = self.live.epoch();
+            self.vehicle = None;
+            self.editor.show_drive(None);
             self.editor.open_scene_with_overrides(self.live.scene().clone(), self.live.editor_overrides());
             self.mirror = self.editor.scene().clone();
             follow(&mut self.editor, &self.camera);
@@ -378,8 +385,17 @@ fn drive_opening(
     camera: &mut Camera,
     tools: &mut genos_debug::Tools,
     renderer: &mut Renderer,
-) -> Result<(), String> {
+) -> Result<Option<vehicle::Preview>, String> {
+    let mut vehicle = None;
     for text in &opts.drive {
+        let command = genos_json::parse(text)?;
+        if command.get("do").and_then(Value::as_str) == Some("vehicle") {
+            if vehicle.is_some() {
+                return Err("only one vehicle preview can run at a time".into());
+            }
+            vehicle = Some(vehicle::Preview::open(&command, editor, live)?);
+            continue;
+        }
         editor.drive_on_terrain(text, &|eye| live.terrain_height(eye))?;
         save_edits(editor, live);
         let actions = editor.take_ui_actions();
@@ -390,7 +406,7 @@ fn drive_opening(
             editor.set_ui_catalog(live.ui_bindings(tools, None), live.ui_unavailable(tools));
         }
     }
-    Ok(())
+    Ok(vehicle)
 }
 
 /// The window, the editor, and the debug pages, or `None` if the window closed
@@ -451,7 +467,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
     follow(&mut editor, &camera);
     place(&mut camera, &editor);
-    drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;
+    let vehicle = drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;
     // The runtime still has the unedited opening scene. Put the driven
     // scene there before the first reconcile, or that step would take
     // the runtime copy as a change and wipe the drives.
@@ -465,6 +481,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let initial_pipelines = renderer.pipeline_times().len();
     let mut rig = Rig {
         editor,
+        vehicle,
         live,
         tools,
         camera,
@@ -607,7 +624,8 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     session.rig.motion = if clicks.is_some() { None } else { motion };
     step(&mut session.rig, &frame, &gated, &session.input, renderer, scripted, now_ms)?;
     if clicks.is_none() {
-        session.lock.follow(window, session.rig.editor.wants_pointer_lock(), at);
+        let looking = session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::looking);
+        session.lock.follow(window, looking || session.rig.editor.wants_pointer_lock(), at);
     }
     let read = sync_scene(&mut session.rig, renderer);
     let now = Instant::now();
@@ -695,7 +713,7 @@ fn draw_frame(
         }
     } else {
         renderer.set_scope(None);
-        renderer.set_antialias(Antialias::Off);
+        renderer.set_antialias(if rig.vehicle.is_some() { Antialias::Fxaa } else { Antialias::Off });
         renderer.draw_with_overlay(rig.live.world(), &rig.camera, overlay, want, false)?
     };
     if shot {
@@ -744,6 +762,12 @@ fn step(
     pointer.motion = rig.motion;
     refresh_components(rig);
     let eye = rig.editor.camera().eye();
+    if let Some(car) = &mut rig.vehicle {
+        if !car.update(&mut rig.live, &mut rig.editor, &mut pointer, input, frame.focused) {
+            rig.vehicle = None;
+            rig.editor.show_drive(None);
+        }
+    }
     // Locked camera motion is still physical input. Only --press synthesizes a click.
     let height = |eye| rig.live.terrain_height(eye);
     let result = if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
@@ -955,7 +979,14 @@ fn sync_scene(rig: &mut Rig, renderer: &mut Renderer) -> bool {
         host: rig.live.host(),
     });
     rig.reconcile();
+    // The debug host can move the eye after the regular input pass.
+    if !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active) {
+        follow(&mut rig.editor, &rig.camera);
+    }
     place(&mut rig.camera, &rig.editor);
+    if rig.vehicle.as_ref().is_some_and(vehicle::Preview::in_cab) {
+        rig.camera.view_tan = 37.5_f32.to_radians().tan();
+    }
     read
 }
 

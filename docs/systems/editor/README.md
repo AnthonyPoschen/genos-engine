@@ -91,6 +91,50 @@ an object without starting an orbit. A double-click on the sun turns the
 camera toward it. Framing an object or starting an orbit ends Walk.
 Releasing orbit returns to Free.
 
+### Preview a vehicle over terrain
+
+Pass an opening `--drive` command after positioning the camera over resident
+ground. One preview fits in a scene. Paths resolve from the launch directory.
+This example uses illustrative file names and dimensions in metres.
+
+```json
+{"do":"vehicle","body":"body.glb","wheel":"wheel.glb","wheelbase":3.3,"track":1.82,"radius":0.47,"driver":[-0.634,1.55,-0.23],"view":"chase"}
+```
+
+The vehicle takes the camera's horizontal position and yaw. Model the body
+at ground level between the axles, forward along −Z and up along +Y. Centre
+the wheel at its hub with the outer face along +X. Four instances share its
+textures. Specify the driver's eye relative to the body origin. Choose
+`chase` (default), `cab` or `parked`. A second `camera` command after a parked
+vehicle gives a repeatable inspection angle.
+
+To animate the cab, give the glTF nodes `steering` and `speedometer` a pivot
+at their respective centres, with local Z facing the driver. Add
+`steering_degrees` for the clockwise rotation at full right lock. Add
+`speedometer_degrees` for the sweep from zero to full scale and
+`speedometer_mps` for the speed at the end of that sweep. Positive rotation
+is clockwise as seen by the driver. Omit these fields to keep the body static.
+
+WASD, IJKL and arrow keys steer and drive. Hold back to brake then reverse.
+Space stops, C changes camera and R resets. Hold right drag to look around.
+V or Escape parks the vehicle and releases the camera. V resumes driving.
+In `editor.context`, `camera.mode` reports `chase` or `cab` and `speed_mps`
+reports signed velocity. The viewport shows km/h.
+
+[RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain below
+each wheel. A missing contact stops travel. It follows grade and crossfall,
+with no rigid body, suspension forces or obstacle collisions. The
+[preview](../../../editor/src/vehicle.rs) uses small shadow boxes inside the
+chassis and hubs. Using one box per material used to darken the whole cab.
+Check the lower door panels and the back seats in side light. Reloading the
+scene or rebuilding its fixed geometry clears the preview.
+
+Run `cargo test -p genos-editor road_motion` for steering, reverse, tyre
+contact, ground changes and the terrain boundary. For a visual check, start
+parked, press V, drive on a bend and press C. Check the dashboard sightline
+and wheel contact. Park and use `scene.camera` to inspect the opposite side.
+The editor now follows that pose after processing debug commands.
+
 ### What the editor saves
 
 Release a slider, tuning row or gizmo to save the changed fields in the open `.scene` file. You can quit with the tool open. Closing with Done, X or Escape keeps your changes as one undo step. Before temporarily shows the values from when you opened the tool. Discard restores those values in the scene and on disk. Undo and redo also update the file.

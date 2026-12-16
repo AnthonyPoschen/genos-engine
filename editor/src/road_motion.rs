@@ -1,0 +1,320 @@
+//! Kinematic preview on the editor's resident heightfield.
+
+use genos_math::f32_from_f64;
+use genos_scene::{Mat4, Vec2, Vec3};
+use std::f32::consts::{PI, TAU};
+
+type Ground<'a> = dyn Fn(Vec3) -> Option<f32> + 'a;
+
+#[derive(Clone)]
+struct Axles {
+    wheelbase: f32,
+    track: f32,
+    radius: f32,
+}
+
+#[derive(Clone)]
+struct Pose {
+    body: Mat4,
+    hubs: [Vec3; 4],
+}
+
+impl Axles {
+    fn offsets(&self) -> [Vec3; 4] {
+        let side = Vec3::X * (0.5 * self.track);
+        let back = Vec3::Z * (0.5 * self.wheelbase);
+        [-back - side, -back + side, back - side, back + side]
+    }
+
+    fn contacts(&self, body: Mat4, layer: f32, ground: &Ground<'_>) -> Option<[Vec3; 4]> {
+        let mut points = self.offsets().map(|offset| body.transform_point(offset));
+        for point in &mut points {
+            point.y = ground(Vec3::new(point.x, layer, point.z))?;
+        }
+        Some(points)
+    }
+
+    fn place(&self, eye: Vec3, yaw: f32, ground: &Ground<'_>) -> Option<Pose> {
+        let center = Vec3::new(eye.x, ground(eye)?, eye.z);
+        let level = Mat4::from_translation(center) * Mat4::from_axis_angle(Vec3::Y, -yaw);
+        let [fl, fr, rl, rr] = self.contacts(level, eye.y, ground)?;
+        let grade = ((fl.y - rl.y) + (fr.y - rr.y)) / (2.0 * self.wheelbase);
+        let crossfall = ((fr.y - fl.y) + (rr.y - rl.y)) / (2.0 * self.track);
+        let pitch = grade.atan();
+        let bank = (crossfall * pitch.cos()).atan();
+        let body =
+            level * Mat4::from_axis_angle(Vec3::X, pitch) * Mat4::from_axis_angle(Vec3::Z, bank);
+        let lift = body.transform_vector(Vec3::Y) * self.radius;
+        let hubs = self.contacts(body, eye.y, ground)?.map(|hit| hit + lift);
+        Some(Pose { body, hubs })
+    }
+
+    fn wheel_paths(&self, curvature: f32) -> [Vec2; 4] {
+        self.offsets().map(|offset| {
+            let forward = 1.0 - offset.x * curvature;
+            let lateral = (0.5 * self.wheelbase - offset.z) * curvature;
+            Vec2::new(forward, lateral)
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct RoadCar {
+    axles: Axles,
+    pose: Pose,
+    x: f64,
+    z: f64,
+    yaw: f32,
+    speed: f32,
+    steering: f32,
+    roll: [f32; 4],
+}
+
+impl RoadCar {
+    pub(super) fn new(
+        eye: Vec3,
+        yaw: f32,
+        wheelbase: f32,
+        track: f32,
+        radius: f32,
+        ground: &Ground<'_>,
+    ) -> Option<Self> {
+        if wheelbase <= 0.0 || track <= 0.0 || radius <= 0.0 {
+            return None;
+        }
+        let axles = Axles {
+            wheelbase,
+            track,
+            radius,
+        };
+        Some(Self {
+            pose: axles.place(eye, yaw, ground)?,
+            axles,
+            x: f64::from(eye.x),
+            z: f64::from(eye.z),
+            yaw,
+            speed: 0.0,
+            steering: 0.0,
+            roll: [0.0; 4],
+        })
+    }
+
+    pub(super) fn park(&mut self) {
+        self.speed = 0.0;
+    }
+
+    /// Fraction of actual steering lock at the front axle centre.
+    pub(super) fn steering_lock(&self) -> f32 {
+        (self.axles.wheelbase * self.curvature()).atan() / Self::MAX_STEER_TAN.atan()
+    }
+
+    pub(super) fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    pub(super) fn yaw(&self) -> f32 {
+        self.yaw
+    }
+
+    pub(super) fn body(&self) -> [f32; 16] {
+        self.pose.body.cols
+    }
+
+    /// Front left, front right, rear left, rear right. Each mesh faces local +X.
+    pub(super) fn wheels(&self) -> [[f32; 16]; 4] {
+        let paths = self.axles.wheel_paths(self.curvature());
+        std::array::from_fn(|i| {
+            let mut wheel = self.pose.body;
+            let hub = self.pose.hubs[i];
+            wheel.cols[12..15].copy_from_slice(&[hub.x, hub.y, hub.z]);
+            let turn = paths[i].y.atan2(paths[i].x);
+            let face = if i % 2 == 0 { PI } else { 0.0 };
+            (wheel
+                * Mat4::from_axis_angle(Vec3::Y, -turn)
+                * Mat4::from_axis_angle(Vec3::X, -self.roll[i])
+                * Mat4::from_axis_angle(Vec3::Y, face))
+            .cols
+        })
+    }
+
+    const MAX_STEER_TAN: f32 = 0.62;
+
+    fn curvature(&self) -> f32 {
+        const LATERAL_ACCEL: f32 = 8.0;
+        self.steering
+            / (self.axles.wheelbase / Self::MAX_STEER_TAN + self.speed * self.speed / LATERAL_ACCEL)
+    }
+
+    fn next_speed(&self, dt: f32, throttle: f32, brake: bool) -> f32 {
+        let drag = 0.0035 * self.speed * self.speed;
+        let deceleration = if brake {
+            9.0
+        } else if throttle * self.speed < 0.0 {
+            7.0
+        } else if throttle == 0.0 {
+            1.25 + drag
+        } else {
+            let acceleration = 4.5 * throttle - drag.copysign(self.speed);
+            return (self.speed + acceleration * dt).clamp(-9.0, 34.0);
+        };
+        let change = deceleration * dt;
+        self.speed - self.speed.clamp(-change, change)
+    }
+
+    /// Positive throttle drives forward along local -Z. Positive steering turns right.
+    pub(super) fn step(
+        &mut self,
+        dt: f32,
+        throttle: f32,
+        steer: f32,
+        brake: bool,
+        ground: &Ground<'_>,
+    ) {
+        let mut remaining = dt.min(1.0);
+        while remaining > 0.0 {
+            let tick = remaining.min(1.0 / 60.0);
+            remaining -= tick;
+            self.steering += (steer - self.steering) * (1.0 - (-8.0 * tick).exp());
+            let speed = self.next_speed(tick, throttle, brake);
+            let travel = f32::midpoint(self.speed, speed) * tick;
+            self.speed = speed;
+            if !self.advance(travel, ground) {
+                self.speed = 0.0;
+                break;
+            }
+        }
+    }
+
+    fn advance(&mut self, travel: f32, ground: &Ground<'_>) -> bool {
+        let curvature = self.curvature();
+        let turn = travel * curvature;
+        let (sin, cos) = (self.yaw + 0.5 * turn).sin_cos();
+        let lateral = 0.5 * self.axles.wheelbase * turn;
+        let back = self.pose.body.transform_vector(Vec3::Z);
+        let forward = travel * back.x.hypot(back.z);
+        let x = self.x + f64::from(forward * sin + lateral * cos);
+        let z = self.z + f64::from(-forward * cos + lateral * sin);
+        let eye = Vec3::new(f32_from_f64(x), self.pose.body.cols[13], f32_from_f64(z));
+        let yaw = (self.yaw + turn) % TAU;
+        let Some(pose) = self.axles.place(eye, yaw, ground) else {
+            return false;
+        };
+        self.pose = pose;
+        self.x = x;
+        self.z = z;
+        self.yaw = yaw;
+        for (roll, path) in self.roll.iter_mut().zip(self.axles.wheel_paths(curvature)) {
+            *roll = (*roll + travel * path.length() / self.axles.radius) % TAU;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RoadCar;
+    use genos_scene::{Mat4, Vec3};
+    use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn a_right_angle_faces_east_and_keeps_the_wheel_faces_outside() -> Result<(), &'static str> {
+        let eye = Vec3::new(22000.0, 100.0, 0.0);
+        let flat = |_: Vec3| Some(10.0);
+        let mut car = RoadCar::new(eye, FRAC_PI_2, 3.0, 2.0, 0.5, &flat).ok_or("flat ground")?;
+        let body = Mat4::from_cols(car.body());
+        assert!((body.transform_vector(-Vec3::Z) - Vec3::X).length() < 1e-5);
+        let corners = [(1.5, -1.0), (1.5, 1.0), (-1.5, -1.0), (-1.5, 1.0)];
+        for (wheel, (x, z)) in car.wheels().into_iter().zip(corners) {
+            let hub = Mat4::from_cols(wheel).transform_point(Vec3::ZERO);
+            assert!((hub - Vec3::new(eye.x + x, 10.5, z)).length() < 1e-4);
+            assert!(wheel[2] * z > 0.999);
+        }
+        for _ in 0..60 {
+            car.step(1.0 / 60.0, 0.01, 0.0, false, &flat);
+        }
+        assert!(car.body()[12] > eye.x + 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn accelerating_coasting_braking_and_reversing_roll_the_wheels() -> Result<(), &'static str> {
+        let flat = |_: Vec3| Some(0.0);
+        let mut car = RoadCar::new(Vec3::ZERO, 0.0, 3.0, 2.0, 0.5, &flat).ok_or("flat ground")?;
+        car.step(0.3, 1.0, 0.0, false, &flat);
+        let speed = car.speed();
+        assert!(speed > 0.0 && car.body()[14] < 0.0);
+        assert!(car.wheels().iter().all(|wheel| wheel[6] < -0.1));
+        car.step(0.3, 0.0, 0.0, false, &flat);
+        assert!(car.speed() > 0.0 && car.speed() < speed);
+        car.step(0.3, 1.0, 0.0, true, &flat);
+        assert!(car.speed().abs() < 1e-6);
+        let stopped = car.body()[14];
+        car.step(0.5, -1.0, 0.0, false, &flat);
+        assert!(car.speed() < 0.0 && car.body()[14] > stopped);
+        Ok(())
+    }
+
+    #[test]
+    fn the_front_wheels_steer_right_and_reverse_changes_the_turn() -> Result<(), &'static str> {
+        let flat = |_: Vec3| Some(0.0);
+        let mut car = RoadCar::new(Vec3::ZERO, 0.0, 3.0, 2.0, 0.5, &flat).ok_or("flat ground")?;
+        car.step(0.5, 0.0, 1.0, false, &flat);
+        assert!(car.yaw().abs() < 1e-6);
+        let [fl, fr, rl, rr] = car.wheels();
+        assert!(fr[2] > -fl[2] && fl[2] < -0.1);
+        assert!(rl[2].abs() < 1e-5 && rr[2].abs() < 1e-5);
+        car.step(1.0, 1.0, 1.0, false, &flat);
+        assert!(car.yaw() > 0.0 && car.body()[12] > 0.0);
+        car.step(1.0, 0.0, 1.0, true, &flat);
+        let heading = car.yaw();
+        car.step(1.0, -1.0, 1.0, false, &flat);
+        assert!(car.yaw() < heading);
+        Ok(())
+    }
+
+    #[test]
+    fn the_chassis_follows_the_grade_and_each_tyre_meets_uneven_ground() -> Result<(), &'static str>
+    {
+        let ramp = |p: Vec3| 12.0 + 0.35 * p.x - 0.15 * p.z + 0.04 * p.x * p.z;
+        let ground = |p: Vec3| (p.y > 10.0).then(|| ramp(p));
+        let eye = Vec3::new(0.0, 23.0, 0.0);
+        let mut car = RoadCar::new(eye, 0.0, 3.0, 2.0, 0.5, &ground).ok_or("ramp")?;
+        let up = Mat4::from_cols(car.body()).transform_vector(Vec3::Y);
+        let normal = Vec3::new(-0.35, 1.0, 0.15).normalize();
+        assert!((up - normal).length() < 1e-5);
+        car.step(1.0, 1.0, 0.0, false, &ground);
+        assert!(car.body()[13] > 12.0);
+        let up = Mat4::from_cols(car.body()).transform_vector(Vec3::Y);
+        for wheel in car.wheels() {
+            let hub = Mat4::from_cols(wheel).transform_point(Vec3::ZERO);
+            let contact = hub - up * 0.5;
+            assert!((contact.y - ramp(contact)).abs() < 1e-4);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_single_missing_contact_stops_travel_but_allows_backing_out() -> Result<(), &'static str> {
+        let edge = |p: Vec3| (p.x <= 0.0 || p.z >= -3.0).then_some(0.0);
+        let spawn = |z| RoadCar::new(Vec3::new(0.0, 0.0, z), 0.0, 3.0, 2.0, 0.5, &edge);
+        assert!(spawn(-2.0).is_none());
+        let mut car = spawn(0.0).ok_or("start before edge")?;
+        car.step(1.0, 1.0, 0.0, false, &edge);
+        let stopped = car.body()[14];
+        assert!((-1.5..-1.3).contains(&stopped));
+        assert!(car.speed().abs() < 1e-6);
+        car.step(0.5, -1.0, 0.0, false, &edge);
+        assert!(car.body()[14] > stopped);
+        Ok(())
+    }
+
+    #[test]
+    fn a_parked_car_settles_on_newly_loaded_terrain() -> Result<(), &'static str> {
+        let mut car =
+            RoadCar::new(Vec3::ZERO, 0.0, 3.0, 2.0, 0.5, &|_| Some(10.0)).ok_or("coarse ground")?;
+        car.step(1.0 / 60.0, 0.0, 0.0, false, &|_| Some(9.0));
+        assert!((car.body()[13] - 9.0).abs() < 1e-5);
+        assert!(car.wheels().iter().all(|w| (w[13] - 9.5).abs() < 1e-5));
+        Ok(())
+    }
+}

@@ -692,15 +692,21 @@ impl Editor {
     fn draw_camera_hint(&self, ui: &mut Frame) {
         let orbit = self.orbiting();
         let walking = self.live.cam.walking();
-        if !orbit && !walking && self.live.now_ms >= self.live.cam.hint_until {
+        let drive = self.live.cam.drive;
+        if drive.is_none() && !orbit && !walking && self.live.now_ms >= self.live.cam.hint_until {
             return;
         }
         let mode = if orbit { "Orbit" } else if walking { "Walk" } else { "Free" };
         let speed = self.live.cam.speed_mps();
         let precision = usize::from(speed < 100.0) + usize::from(speed < 10.0);
-        let label = format!("{mode}  {speed:.precision$} m/s");
+        let label = match drive {
+            Some((speed, _)) => format!("Drive  {:.0} km/h", speed * 3.6),
+            None => format!("{mode}  {speed:.precision$} m/s"),
+        };
         let speed_width = ui.font.width("Orbit  8888 m/s") + 28.0;
-        let hints: &[&str] = if orbit {
+        let hints: &[&str] = if drive.is_some() {
+            &["WASD / IJKL    Space brake    C camera    R reset    V exit", "Space brake    C view    R reset    V exit", "C view    V exit"]
+        } else if orbit {
             &["Esc to unfocus", "Esc"]
         } else if walking {
             &["G fly    Hold Shift faster    Ctrl slower    +/- fine    0 reset", "G fly    Shift / Ctrl    +/-    0 reset", "G fly"]

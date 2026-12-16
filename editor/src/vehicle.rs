@@ -1,0 +1,378 @@
+//! A transient vehicle in the terrain editor. The game supplies the geometry,
+//! dimensions and driver's eye. No part of this preview is saved to the scene.
+use super::road_motion::RoadCar;
+use genos_editor_dock::{Editor, EditorInput};
+use genos_input::{InputCode as Key, InputSystem};
+use genos_json::Value;
+use genos_math::f32_from_f64;
+use genos_render::{Bounds, DrawKind, Object, World};
+use genos_scene::{Mat4, Vec3};
+use genos_scene_program::LiveScene;
+use std::time::Duration;
+
+struct Part {
+    index: usize,
+    rest: Mat4,
+    bounds: Bounds,
+}
+
+impl Part {
+    fn load(world: &mut World, model: &genos_load::GltfScene) -> Vec<Self> {
+        world
+            .add_gltf(model, &Mat4::IDENTITY.cols, false)
+            .into_iter()
+            .filter_map(|index| {
+                let object = &world.objects[index];
+                let DrawKind::Mesh { pose, .. } = &object.kind else {
+                    return None;
+                };
+                Some(Self {
+                    index,
+                    rest: Mat4::from_cols(*pose),
+                    bounds: object.bounds,
+                })
+            })
+            .collect()
+    }
+
+    // Wheel instances can share the first import's material atlas regions.
+    fn instance(&self, world: &mut World) -> Self {
+        let index = world.objects.len();
+        world.objects.push(world.objects[self.index].clone());
+        Self { index, ..*self }
+    }
+
+    // Material batches span the whole model. Their axis-aligned boxes would
+    // black out the entire cab. Use smaller hidden occluders inside the chassis.
+    fn shade(world: &mut World, center: [f32; 3], half: [f32; 3]) -> Self {
+        let index = world.objects.len();
+        let bounds = Bounds { center, half };
+        world.objects.push(Object {
+            hidden: true,
+            affects_light: true,
+            bounds,
+            kind: DrawKind::Mesh {
+                vertices: Vec::new(),
+                normals: Vec::new(),
+                texcoords: Vec::new(),
+                colors: Vec::new(),
+                color: [0.07; 3],
+                pose: Mat4::IDENTITY.cols,
+                emission: [0.; 3],
+                surface: None,
+            },
+        });
+        Self {
+            index,
+            rest: Mat4::IDENTITY,
+            bounds,
+        }
+    }
+
+    fn place(&self, world: &mut World, matrix: Mat4) -> Option<()> {
+        let object = world.objects.get_mut(self.index)?;
+        let DrawKind::Mesh { pose, .. } = &mut object.kind else {
+            return None;
+        };
+        *pose = (matrix * self.rest).cols;
+        let [x, y, z] = self.bounds.center;
+        let center = matrix.transform_point(Vec3::new(x, y, z));
+        object.bounds.center = [center.x, center.y, center.z];
+        object.bounds.half = std::array::from_fn(|row| {
+            (0..3)
+                .map(|col| matrix.cols[4 * col + row].abs() * self.bounds.half[col])
+                .sum()
+        });
+        Some(())
+    }
+}
+
+/// The authored node gives the rest pose and axis. The preview rotates
+/// its mesh clockwise about local Z as viewed from the driver's seat.
+struct Control {
+    parts: Vec<Part>,
+    pivot: Mat4,
+    radians: f32,
+    full_scale: Option<f32>,
+}
+
+fn positive(command: &Value, field: &str) -> Result<f32, String> {
+    command
+        .get(field)
+        .and_then(number)
+        .filter(|n| *n > 0.0)
+        .ok_or_else(|| format!("vehicle requires positive {field}"))
+}
+
+impl Control {
+    fn load(
+        command: &Value,
+        body: &mut genos_load::GltfScene,
+        world: &mut World,
+    ) -> Result<Vec<Self>, String> {
+        let mut controls = Vec::new();
+        for (name, key) in [
+            ("steering", "steering_degrees"),
+            ("speedometer", "speedometer_degrees"),
+        ] {
+            if command.get(key).is_none() {
+                continue;
+            }
+            let Some(i) = body
+                .instances
+                .iter()
+                .position(|n| n.node_name.as_deref() == Some(name))
+            else {
+                return Err(format!("vehicle {key} needs a body node named {name}"));
+            };
+            let mut node = body.instances.remove(i);
+            let pivot = Mat4::from_cols(node.transform);
+            node.transform = Mat4::IDENTITY.cols;
+            let rest = std::mem::replace(&mut body.instances, vec![node]);
+            let parts = Part::load(world, body);
+            body.instances = rest;
+            let full_scale = (name == "speedometer")
+                .then(|| positive(command, "speedometer_mps"))
+                .transpose()?;
+            controls.push(Control {
+                parts,
+                pivot,
+                radians: positive(command, key)?.to_radians(),
+                full_scale,
+            });
+        }
+        Ok(controls)
+    }
+
+    fn place(&self, car: &RoadCar, world: &mut World) -> bool {
+        let fraction = self.full_scale.map_or_else(
+            || car.steering_lock(),
+            |speed| (car.speed().abs() / speed).min(1.0),
+        );
+        let rotation = Mat4::from_axis_angle(Vec3::Z, -fraction * self.radians);
+        let pose = Mat4::from_cols(car.body()) * self.pivot * rotation;
+        self.parts
+            .iter()
+            .all(|part| part.place(world, pose).is_some())
+    }
+}
+
+pub(super) struct Preview {
+    world_id: u64,
+    spawn: RoadCar,
+    car: RoadCar,
+    parts: [Vec<Part>; 5],
+    controls: Vec<Control>,
+    driver: Vec3,
+    active: bool,
+    cab: bool,
+    last_ms: u64,
+    drag: Option<[f32; 2]>,
+    look: [f32; 2],
+}
+
+fn number(value: &Value) -> Option<f32> {
+    value.as_f64().map(f32_from_f64).filter(|n| n.is_finite())
+}
+
+impl Preview {
+    pub(super) fn open(
+        command: &Value,
+        editor: &Editor,
+        live: &mut LiveScene,
+    ) -> Result<Self, String> {
+        let load = |field| {
+            let path = command
+                .get(field)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("missing vehicle {field} path"))?;
+            genos_load::load_gltf_file(path).map_err(|e| format!("vehicle {field} {path}: {e}"))
+        };
+        let driver = match command.get("driver").and_then(Value::as_array) {
+            Some([x, y, z]) => number(x)
+                .zip(number(y))
+                .zip(number(z))
+                .map(|((x, y), z)| Vec3::new(x, y, z)),
+            _ => None,
+        }
+        .ok_or("vehicle driver must be [x,y,z]")?;
+        let (active, cab) = match command.get("view").map(Value::as_str) {
+            Some(Some("cab")) => (true, true),
+            Some(Some("parked")) => (false, false),
+            None | Some(Some("chase")) => (true, false),
+            _ => return Err("vehicle view must be chase, cab or parked".into()),
+        };
+        let camera = editor.camera();
+        let track = positive(command, "track")?;
+        let wheelbase = positive(command, "wheelbase")?;
+        let radius = positive(command, "radius")?;
+        let car = RoadCar::new(camera.eye(), camera.yaw, wheelbase, track, radius, &|eye| {
+            live.terrain_height(eye)
+        })
+        .ok_or("vehicle needs resident terrain at the camera and all four wheels")?;
+        let mut body = load("body")?;
+        let wheel = load("wheel")?;
+        let world = live.terrain_world_mut().ok_or("vehicle requires terrain")?;
+        let controls = Control::load(command, &mut body, world)?;
+        let mut chassis = Part::load(world, &body);
+        let mut tire = Part::load(world, &wheel);
+        if chassis.is_empty() || tire.is_empty() {
+            return Err("vehicle body and wheel must contain triangles".into());
+        }
+        for i in -2_i16..=2 {
+            let z = wheelbase * 0.25 * f32::from(i);
+            chassis.push(Part::shade(
+                world,
+                [0., 1.08 * radius, z],
+                [0.33 * track, 0.30 * radius, 0.12 * wheelbase],
+            ));
+        }
+        tire.push(Part::shade(
+            world,
+            [0.; 3],
+            [radius * 0.19, radius * 0.48, radius * 0.48],
+        ));
+        let [fr, rl, rr] =
+            std::array::from_fn(|_| tire.iter().map(|part| part.instance(world)).collect());
+        let parts = [chassis, tire, fr, rl, rr];
+        Ok(Self {
+            controls,
+            spawn: car.clone(),
+            car,
+            parts,
+            driver,
+            active,
+            world_id: world.identity(),
+            cab,
+            last_ms: 0,
+            drag: None,
+            look: [0.; 2],
+        })
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.active
+    }
+
+    pub(super) fn looking(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    fn turn_view(&mut self, pointer: &EditorInput, enabled: bool) {
+        if enabled && pointer.buttons[1] {
+            let at = [pointer.x, pointer.y];
+            let last = self.drag.replace(at).unwrap_or(at);
+            let [dx, dy] = pointer.motion.unwrap_or([at[0] - last[0], at[1] - last[1]]);
+            self.look[0] += 0.005 * dx;
+            self.look[1] = (self.look[1] - 0.005 * dy).clamp(-1., 0.6);
+        } else {
+            self.drag = None;
+            self.look = [0.; 2];
+        }
+    }
+
+    pub(super) fn in_cab(&self) -> bool {
+        self.active && self.cab
+    }
+
+    fn aim(&self, live: &LiveScene, editor: &mut Editor) {
+        let body = Mat4::from_cols(self.car.body());
+        let [turn, tilt] = self.look;
+        let yaw = self.car.yaw() + turn;
+        let (eye, direction) = if self.in_cab() {
+            (
+                body.transform_point(self.driver),
+                body.transform_vector(Vec3::new(0., -0.244, -1.)),
+            )
+        } else {
+            let (sin, cos) = turn.sin_cos();
+            let mut eye =
+                body.transform_point(Vec3::new(-7.35 * sin, 3.45 - 5. * tilt, 7.35 * cos));
+            if let Some(ground) = live.terrain_height(eye) {
+                eye.y = eye.y.max(ground + 1.0);
+            }
+            (
+                eye,
+                body.transform_point(Vec3::new(2.6 * sin, 1.15, -2.6 * cos)) - eye,
+            )
+        };
+        let pitch = direction.y.atan2(direction.z.hypot(direction.x));
+        editor.look_from(eye, yaw, if self.in_cab() { pitch + tilt } else { pitch });
+    }
+
+    fn place(&self, live: &mut LiveScene) -> bool {
+        let Some(world) = live.terrain_world_mut() else {
+            return false;
+        };
+        if world.identity() != self.world_id {
+            return false;
+        }
+        let poses = std::iter::once(self.car.body()).chain(self.car.wheels());
+        for (parts, pose) in self.parts.iter().zip(poses) {
+            if !parts
+                .iter()
+                .all(|p| p.place(world, Mat4::from_cols(pose)).is_some())
+            {
+                return false;
+            }
+        }
+        self.controls
+            .iter()
+            .all(|control| control.place(&self.car, world))
+    }
+
+    pub(super) fn update(
+        &mut self,
+        live: &mut LiveScene,
+        editor: &mut Editor,
+        pointer: &mut EditorInput,
+        input: &InputSystem,
+        focused: bool,
+    ) -> bool {
+        let dt = Duration::from_millis(pointer.now_ms.saturating_sub(self.last_ms).min(100))
+            .as_secs_f32();
+        self.last_ms = pointer.now_ms;
+        let press = |key| focused && input.keyboard.pressed(key);
+        let leave = self.active && (press(Key::key_escape) || press(Key::key_v));
+        if !self.active && (!press(Key::key_v) || pointer.ctrl || !editor.viewport_keys()) {
+            // The camera can stream a more detailed patch under a parked model.
+            self.car
+                .step(dt, 0., 0., true, &|eye| live.terrain_height(eye));
+            return self.place(live);
+        }
+        self.active = !leave;
+        self.turn_view(pointer, self.active && focused);
+        if leave {
+            self.car.park();
+        }
+        if press(Key::key_c) {
+            self.cab = !self.cab;
+        }
+        if press(Key::key_r) {
+            self.car = self.spawn.clone();
+        }
+        let [steer, throttle, _] = pointer.walk;
+        if focused && !leave {
+            self.car.step(
+                dt,
+                throttle,
+                steer,
+                input.keyboard.down(Key::key_space),
+                &|eye| live.terrain_height(eye),
+            );
+        }
+        if !self.place(live) {
+            return false;
+        }
+        pointer.keys.clear();
+        pointer.walk = [0.; 3];
+        pointer.wheel = 0.;
+        pointer.buttons = [false; 3];
+        pointer.shift = false;
+        pointer.ctrl = false;
+        pointer.motion = None;
+        self.aim(live, editor);
+        editor.show_drive(self.active.then_some((self.car.speed(), self.cab)));
+        true
+    }
+}

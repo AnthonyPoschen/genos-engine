@@ -52,6 +52,8 @@ pub(crate) struct CameraState {
     free_speed: f32,
     walk_speed: f32,
     pub(super) ground: Option<f32>,
+    /// Signed metres per second and whether the view is inside the cab.
+    pub(super) drive: Option<(f32, bool)>,
     held_ms: u64,
     remainder: Vec3,
     pub(super) hint_until: u64,
@@ -67,6 +69,7 @@ impl Default for CameraState {
             free_speed: DEFAULT_SPEED,
             walk_speed: WALK_SPEED,
             ground: None,
+            drive: None,
             held_ms: 0,
             remainder: Vec3::ZERO,
             hint_until: 0,
@@ -438,17 +441,35 @@ impl Editor {
     }
 
     /// The camera for `inspect`: where it orbits, how, and whether it is gliding.
+    /// A preview shortcut must leave text fields and tools alone.
+    #[must_use]
+    pub fn viewport_keys(&self) -> bool {
+        !self.tools.active() && !self.workspace.typing() && self.viewer_state().is_none()
+    }
+
+    /// Display the transient terrain vehicle preview in the viewport and context.
+    pub fn show_drive(&mut self, state: Option<(f32, bool)>) {
+        self.live.cam.drive = state;
+    }
+
     pub(super) fn camera_json(&self) -> Value {
         let camera = self.live.camera;
         let num = |value: f32| genos_json::float(f64::from(value));
         let eye = camera.eye();
-        let mode = if self.orbiting() { "orbit" } else if self.live.cam.walking() { "walk" } else { "free" };
+        let mode = match self.live.cam.drive {
+            Some((_, true)) => "cab",
+            Some((_, false)) => "chase",
+            None if self.orbiting() => "orbit",
+            None if self.live.cam.walking() => "walk",
+            None => "free",
+        };
+        let speed = self.live.cam.drive.map_or(self.live.cam.speed_mps(), |(speed, _)| speed);
         genos_json::object([
             ("mode", genos_json::string(mode)),
             ("eye", genos_json::array(vec![num(eye.x), num(eye.y), num(eye.z)])),
             ("terrain_y", self.live.cam.ground.map_or(Value::Null, num)),
-            ("speed_mps", num(self.live.cam.speed_mps())),
-            ("walk_mps", num(self.live.cam.speed_mps())),
+            ("speed_mps", num(speed)),
+            ("walk_mps", num(speed)),
             ("target", genos_json::array(vec![num(camera.target.x), num(camera.target.y), num(camera.target.z)])),
             ("yaw", num(camera.yaw)),
             ("pitch", num(camera.pitch)),

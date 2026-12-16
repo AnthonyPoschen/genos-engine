@@ -195,6 +195,19 @@ impl LiveScene {
         }
     }
 
+    /// Append or pose transient editor models after the streamed terrain slots.
+    /// A scene reload or fixed topology change discards those models.
+    pub fn terrain_world_mut(&mut self) -> Option<&mut World> {
+        self.app.terrain.as_ref()?;
+        if self.app.loading() {
+            return None;
+        }
+        match &mut self.app.show {
+            Show::Still(world) => Some(world),
+            Show::Stress(_) => None,
+        }
+    }
+
     /// True while a scene is being read.
     #[must_use]
     pub fn loading(&self) -> bool {
