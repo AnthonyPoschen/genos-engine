@@ -536,9 +536,9 @@ pub struct StreamedTexture {
 }
 
 impl World {
-    pub(crate) fn projection(&self, camera: &genos_scene::Camera, aspect: f32) -> [f32; 16] {
+    pub(crate) fn projection(&self, camera: &genos_scene::Camera, aspect: f32) -> ([f32; 16], f32) {
         if self.terrain_horizon_m <= 0.0 || camera.parallel_half > 0.0 {
-            return genos_scene::view_proj(camera, aspect);
+            return (genos_scene::view_proj(camera, aspect), 0.0);
         }
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         let mut clearance = camera.far;
@@ -552,7 +552,8 @@ impl World {
         // The corner ray reaches the empty box before the centre ray can.
         let corner = (1.0 + camera.view_tan.powi(2) * (1.0 + aspect.powi(2))).sqrt();
         let near = (0.5 * clearance / corner).max(genos_scene::CAMERA_NEAR);
-        genos_scene::view_proj_with_near(camera, aspect, near)
+        let relative_z = (camera.far * near) / (near - camera.far);
+        (genos_scene::view_proj_with_near(camera, aspect, near), relative_z)
     }
 
     pub fn from_scene(mut scene: Scene) -> Self {

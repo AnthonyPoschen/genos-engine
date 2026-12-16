@@ -1100,7 +1100,8 @@ impl Renderer {
         }
         let ready = self.gpu.lens_history_ready();
         let lens = self.lens_history.advance(self.scope.as_ref().filter(|_| ready), camera, (self.width, self.height), fresh);
-        let matrix = crate::scope::jitter_view_proj(world.projection(camera, aspect), camera, lens.jitter, self.width, self.height);
+        let (projection, relative_z) = world.projection(camera, aspect);
+        let matrix = crate::scope::jitter_view_proj(projection, camera, lens.jitter, self.width, self.height);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         if let Some(view) = &self.scope {
             self.gpu.scope_portal = view.portal_words(camera);
@@ -1270,6 +1271,9 @@ impl Renderer {
             self.memory.clear_image_upload();
         }
         let mut pack = pack;
+        if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
+            pack.relative_z = relative_z;
+        }
         pack::apply_view(&mut pack, camera, aspect);
         self.gpu.unfilled_eye = [camera.position.x, camera.position.y, camera.position.z];
         self.gpu.unfilled_yaw = camera.yaw;
@@ -5522,7 +5526,7 @@ impl Gpu {
                 binding: 0,
                 kind: 7,
                 count: 1,
-                stages: 0x10 | 0x20,
+                stages: 0x1 | 0x10 | 0x20,
                 samplers: std::ptr::null(),
             },
             Binding {

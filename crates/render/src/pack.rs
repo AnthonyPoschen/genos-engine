@@ -195,6 +195,7 @@ pub struct Pack {
     pub occs: Vec<GpuOcc>,
     pub eye: [f32; 3],
     pub(crate) terrain_horizon_m: f32,
+    pub(crate) relative_z: f32,
     pub floor_center: [f32; 3],
     pub floor_half_x: f32,
     pub floor_half_z: f32,
@@ -605,6 +606,7 @@ pub fn pack_frame(
         occs,
         eye,
         terrain_horizon_m: world.terrain_horizon_m,
+        relative_z: 0.0,
         floor_center: floor_center_of(&world.scene),
         floor_half_x: world.scene.floor.half_x,
         floor_half_z: world.scene.floor.half_z,
@@ -1119,7 +1121,7 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     for value in pack.sky {
         push_f32(&mut bytes, value);
     }
-    push_f32(&mut bytes, 0.0);
+    push_f32(&mut bytes, pack.relative_z);
     for value in grid.occ.into_iter().chain(grid.lamp) {
         push_f32(&mut bytes, value);
     }

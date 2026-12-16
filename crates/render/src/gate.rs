@@ -163,6 +163,9 @@ pub const NORMAL_ORIENTATION: &str = "normal_orientation";
 /// the baked appearance in place for every setting.
 pub const RUNTIME_FINISH: &str = "runtime_finish";
 
+/// Project close terrain surfaces relative to the eye.
+pub const TERRAIN_DEPTH: &str = "terrain_depth";
+
 /// True when the named production guard is in force.
 #[must_use]
 #[inline]
@@ -235,6 +238,7 @@ mod tests {
         assert!(super::guard(super::NORMAL_DISTANCE));
         assert!(super::guard(super::NORMAL_ORIENTATION));
         assert!(super::guard(super::RUNTIME_FINISH));
+        assert!(super::guard(super::TERRAIN_DEPTH));
         assert!(super::guard("unknown_guard"));
     }
 }

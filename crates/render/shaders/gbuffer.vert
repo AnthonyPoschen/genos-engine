@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "instance_ssbo.glsl"
+#include "scene_projection.glsl"
 #include "skin_dqs.glsl"
 // GI G-buffer vertices (lighting_gpu.rs): scene.vert's positions, colour and normal,
 // computed the same way so the depth prepass's depth holds, plus the instance's
@@ -39,15 +40,13 @@ void main() {
     vec3 local_pos = in_pos;
     vec3 local_normal = in_normal;
     skin_dqs(item.ids.z, item.ids.w, in_joints, in_weights, local_pos, local_normal);
-    vec4 world = item.model * vec4(local_pos, 1.0);
     // The inverse transpose: a weapon squeezed for a zoomed optic (scope.rs
     // viewmodel_pose) keeps its true normals.
     mat3 linear = mat3(item.model);
     mat3 normal_matrix = abs(determinant(linear)) > SINGULAR_DET ? transpose(inverse(linear)) : linear;
     vec3 spun = normal_matrix * local_normal;
     float len = length(spun);
-    gl_Position = pc.view_proj * world;
-    v_pos = world.xyz;
+    gl_Position = scene_project(pc.view_proj, item.model, local_pos, v_pos);
     v_albedo = in_albedo * item.color.rgb;
     v_normal = len > 1e-6 ? spun / len : spun;
     v_shade = in_shade;

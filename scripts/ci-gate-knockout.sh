@@ -8,6 +8,7 @@ cd "$root"
 
 # binary:test:guard
 tests=(
+  "gate_presented:terrain_depth_separates_nearby_surfaces_far_from_the_origin:terrain_depth"
   "gate_presented:approaching_a_surface_keeps_its_normal_map:normal_distance"
   "gate_presented:mirroring_u_preserves_the_normal_along_v:normal_orientation"
   "gate_presented:the_direct_light_is_in_the_presented_frame:${DIRECT_GUARD:-direct_in_compose}"

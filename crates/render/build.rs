@@ -352,6 +352,7 @@ fn rerun_shader_pieces() {
         "pbr_brdf.glsl",
         "pbr_check.comp",
         "scene_data.glsl",
+        "scene_projection.glsl",
         "dither.glsl",
         "hdr_shoulder.glsl",
         "hdr_meter.comp",

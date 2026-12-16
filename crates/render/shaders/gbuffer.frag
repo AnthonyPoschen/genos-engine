@@ -77,7 +77,7 @@ vec3 terrain_grain(vec2 uv) {
     return a - b;
 }
 
-void terrain_material(inout vec3 albedo, inout vec3 n) {
+void terrain_material(vec3 world, inout vec3 albedo, inout vec3 n) {
     const mat3 turn = mat3(2, 2, 1, -2, 1, 2, 1, -2, 2) / 3.0;
     const float coarse_frequency = 0.29;
     const float frequency_ratio = 4.37;
@@ -100,7 +100,7 @@ void terrain_material(inout vec3 albedo, inout vec3 n) {
         if (fade == 0.0) {
             break;
         }
-        vec4 field = terrain_noise(basis * v_pos * frequency);
+        vec4 field = terrain_noise(basis * world * frequency);
         if (octave == 0) {
             warp = field.w * warp_metres;
         }
@@ -123,7 +123,7 @@ void terrain_material(inout vec3 albedo, inout vec3 n) {
     weight *= weight;
     weight = max(weight - axis_threshold, vec3(0));
     weight /= weight.x + weight.y + weight.z;
-    vec3 p = (v_pos + vec3(warp, -warp, warp)) / near_period;
+    vec3 p = (world + vec3(warp, -warp, warp)) / near_period;
     float texels = footprint * max(v_atlas.z, v_atlas.w) / near_period;
     vec3 detail = vec3(0);
     // Blend progressively larger grains instead of aliasing one fine map
@@ -226,7 +226,8 @@ void apply_finish(inout vec3 base, inout float rough, inout float metal) {
 }
 
 void main() {
-    if (terrain_back_face(v_mat) || scope_portal_cuts(v_pos, v_mat)) {
+    vec3 world = scene_world(v_pos);
+    if (terrain_back_face(v_mat) || scope_portal_cuts(world, v_mat)) {
         discard;
     }
     // Particle cards and unlit quads stay out of the G-buffer. A textured
@@ -250,12 +251,13 @@ void main() {
     // view ray: a smooth normal near a silhouette can point away from the
     // eye on a face that is seen from the front. A two-sided material keeps
     // its normal and its colour; its shade takes the light on either side.
+    vec3 from_eye = scene.relative_z != 0.0 ? v_pos : v_pos - scene.eye.xyz;
     bool inside_out = false;
     // Heightfields already passed the winding test. Derivatives of large world
     // coordinates can reverse the apparent face of a patch close to the eye.
     if ((v_mat & MAT_TERRAIN) == 0u && !(v_shade > 1.15)) {
         vec3 face = cross(dFdx(v_pos), dFdy(v_pos));
-        vec3 to_eye = scene.view_up.w > 0.0 ? -scene.view_forward.xyz : scene.eye.xyz - v_pos;
+        vec3 to_eye = scene.view_up.w > 0.0 ? -scene.view_forward.xyz : -from_eye;
         if (dot(face, to_eye) < 0.0) {
             face = -face;
         }
@@ -270,7 +272,7 @@ void main() {
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
     if (textured && (v_mat & MAT_TERRAIN) != 0u) {
         surface_normal = lighting_pack_surface_normal(n);
-        terrain_material(albedo, n);
+        terrain_material(world, albedo, n);
     } else if (textured) {
         vec4 texel = material_fetch(v_atlas, v_uv);
         if (v_cutoff > 0.0 && texel.a < v_cutoff) {
@@ -323,8 +325,8 @@ void main() {
     // Along the pixel's ray: from the eye, or in a parallel view
     // (scene.view_up.w > 0) from the plane through the eye.
     float dist = scene.view_up.w > 0.0
-        ? max(dot(v_pos - scene.eye.xyz, scene.view_forward.xyz), 1.0e-6)
-        : max(length(v_pos - scene.eye.xyz), 1.0e-6);
+        ? max(dot(from_eye, scene.view_forward.xyz), 1.0e-6)
+        : max(length(from_eye), 1.0e-6);
     uint dist_bits = floatBitsToUint(dist);
     // Elect the nearest fragment (positive floats order as uints). Object 0 and the
     // shading fields take atomicMin; object id must follow the same winner so a

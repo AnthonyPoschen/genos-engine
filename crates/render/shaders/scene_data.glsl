@@ -40,7 +40,8 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     // x is the roof underside height over the floor footprint (0 = no roof). yzw is its color.
     vec4 ceiling;
     // rgb is the sky's radiance (0 = no sky): what a ray that leaves the scene brings.
-    vec4 sky;
+    vec3 sky;
+    float relative_z; // Clip z translation for an eye-relative view. Zero selects world coordinates.
     // Sparse occluder box: origin x, origin z, cell size, origin y.
     vec4 occ_grid;
     // Lamp grid: low x, low z, cell size, unused.
@@ -55,6 +56,10 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     uvec4 grid_at;
     uvec4 tail[];
 } scene;
+
+vec3 scene_world(vec3 p) {
+    return scene.relative_z != 0.0 ? p + scene.eye.xyz : p;
+}
 
 Lamp scene_lamp(uint i) {
     uint at = scene.tail_at.x + i * 2u;

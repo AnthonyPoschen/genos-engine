@@ -304,3 +304,49 @@ fn mirroring_u_preserves_the_normal_along_v() {
         genos_render::NORMAL_ORIENTATION
     );
 }
+
+#[test]
+fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    world.terrain_horizon_m = 64_000.0;
+    let mut camera = Camera::new(-20_689.45, -20_965.316, 2.081_702);
+    camera.far = 65_000.0;
+    camera.pitch = -0.038;
+    let eye = camera.position;
+    let (sin, cos) = camera.yaw.sin_cos();
+    for (shade, height, span) in [(0.0, 0.0, 16.0), (1.0, 0.022, 2.0)] {
+        let mut panel = card::card(0, 0.0, 0.0, height, 2.0, 1.0);
+        panel.bounds = genos_render::Bounds {
+            center: [eye.x, height, eye.z],
+            half: [32.0, 2.0, 32.0],
+        };
+        if let genos_render::DrawKind::Mesh { vertices, color, surface, .. } = &mut panel.kind {
+            *surface = None;
+            *color = [shade; 3];
+            for p in vertices {
+                let side = p[0] * span;
+                let distance = (p[1] + 1.0) * 8.0;
+                *p = [eye.x + side * cos + distance * sin, height, eye.z + side * sin - distance * cos];
+            }
+        }
+        world.objects.push(panel);
+    }
+    let view = DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    };
+    let frame = settled(&mut owner.window, &mut owner.device, &world, &camera, view);
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let height = usize::try_from(owner.device.height()).expect("height");
+    let half = height / 16;
+    let gaps = (height * 2 / 3..height * 9 / 10)
+        .flat_map(|y| (width / 2 - half..width / 2 + half).map(move |x| y * width + x))
+        .filter(|i| frame.pixels[i * 4 + 1] < 200)
+        .count();
+    let verge = frame.pixels[(height * 2 / 3 * width + width / 8) * 4 + 1];
+    eprintln!("terrain depth gate: {gaps} paint gaps, unpainted road {verge}");
+    assert!(verge < 50, "the dark road must be visible next to the stripe");
+    assert_eq!(gaps, 0, "road visible through paint (guard {})", genos_render::TERRAIN_DEPTH);
+}

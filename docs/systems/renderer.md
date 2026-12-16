@@ -64,6 +64,10 @@ Lighting is described in [Lighting](lighting/README.md). The raster writes a G-b
 
 High viewpoints exposed speckles where nearby depth values rounded to the same number. For a perspective [terrain view](terrain.md#camera-residency), `World::projection` measures the clearance to the nearest visible object bounds. It advances the near plane only within that empty space, allowing for the longest corner ray. Other scenes and parallel projections keep their usual near plane.
 
+At ground level, a road stripe 22 mm above the pavement broke into triangles 21 km from each horizontal axis. The matrix lost the small depth difference when it combined large world coordinates. Both raster passes now [subtract the eye before projection](../../crates/render/shaders/scene_projection.glsl) for perspective terrain views. They project the offset as a direction and add the original perspective depth offset. The G-buffer uses the same small coordinates for distance and shading derivatives. Terrain textures stay fixed in world space.
+
+Run `cargo test -p genos-render --test gate_presented terrain_depth -- --nocapture` on a compositor. The test checks for dark gaps inside a white stripe and samples the dark road beside it. For the original failure, set `GENOS_KNOCKOUT=terrain_depth` and add `--features knockout` before `--test`. This check covers close surface separation. The scene still stores positions as `f32` pending [ADR 0048](../adr/0048-64-bit-world-positions-camera-relative-rendering.md).
+
 ## Code
 
 The crate is `crates/render`, package `genos-render`.
