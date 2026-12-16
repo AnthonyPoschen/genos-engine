@@ -75,6 +75,9 @@ pub const CONE_GRAZING_LAMP: &str = "cone_grazing_lamp";
 /// Filter the distance field along short rays to prevent stripes and jagged edges.
 pub const CONE_CONTACT_SHADOW: &str = "cone_contact_shadow";
 
+/// Extend a lamp shadow edge without extending the far surface behind it.
+pub const CONE_LAMP_EDGE: &str = "cone_lamp_edge";
+
 /// Let world probes use finer lamp map tiles already traced for the screen.
 pub const CONE_WORLD_LAMP_DETAIL: &str = "cone_world_lamp_detail";
 
@@ -211,6 +214,7 @@ mod tests {
         assert!(super::guard(super::CONE_GRAZING_LAMP));
         assert!(super::guard(super::CONE_FOLD_SHADOW));
         assert!(super::guard(super::CONE_CONTACT_SHADOW));
+        assert!(super::guard(super::CONE_LAMP_EDGE));
         assert!(super::guard(super::CONE_WORLD_LAMP_DETAIL));
         assert!(super::guard(super::CONE_WORLD_FADE));
         assert!(super::guard(super::CONE_SPECULAR));

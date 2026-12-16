@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_contact_shadow`, `cone_world_lamp_detail`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_contact_shadow`, `cone_lamp_edge`, `cone_world_lamp_detail`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_EDGE, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -499,6 +499,44 @@ fn the_room_corner_blocks_bounce_after_a_resize() {
         assert!(lit > 40.0, "missing bounce with the lamp inside");
         assert!(dark < 2.0, "wall leaked {dark:.2} display codes (guard {CONE_WALL_VISIBILITY})");
     }
+}
+
+/// The floor beyond the tip of the red box's shadow stays lit. A narrow
+/// field of view keeps the editor's pixel scale on the small proof window.
+#[test]
+fn the_red_box_casts_no_detached_shadow_lines() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai")).expect("room");
+    room.solid_mut(0).position.z = -0.058_828;
+    room.light_mut(0).position = Vec3::new(8.444_904, 4.275_947, 6.769_498);
+    room.lighting = LightingSettings::preset(LightingPreset::High);
+    room.lighting.cone.view = genos_scene::ConeView::Direct;
+    room.lighting.cone.bounce = false;
+    room.lighting.cone.sun = false;
+    room.hdr = genos_scene::HdrSettings::legacy_bytes();
+    let world = World::from_scene(room);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(-3.389_07, 18.738_69, -7.778_93), -2.938_606, -1.349_698);
+    eye.view_tan = 0.075_525;
+    resident(window, renderer, &world, &eye);
+    let luma = draw_for(window, renderer, &world, &eye, 0.25).luma();
+    let strip = |y: usize| luma[y * 320 + 90..y * 320 + 130].iter().sum::<f64>() / 40.0;
+    let shadow = strip(48);
+    let floor = strip(160);
+    let mut dips = 0;
+    for y in 120..150 {
+        for x in 60..230 {
+            let i = y * 320 + x;
+            if luma[i - 4].min(luma[i + 4]) > luma[i] + 2.5 {
+                dips += 1;
+            }
+        }
+    }
+    eprintln!("box shadow {shadow:.1}, floor {floor:.1}, {dips} isolated dark pixels");
+    assert!(floor > 12.0 && shadow < 0.5 * floor, "missing box shadow or lit floor");
+    assert!(dips < 5, "{dips} detached shadow pixels (guard {CONE_LAMP_EDGE})");
 }
 
 fn inner_bay(view: genos_scene::ConeView) -> (World, Camera) {

@@ -2061,7 +2061,7 @@ int cone_map_level(float far, vec3 pos) {
 // probe), and then a plane cell shows what its furthest corner shows.
 const float CONE_MAP_LEAN_LEAST = 0.1;
 float cone_map_lean = 0.0;
-float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bool back, float soft) {
+float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bool back, float soft, bool receiver_lit) {
     float held = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
     uint mode = (word >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
     if (mode == CONE_MAP_PLANE) {
@@ -2091,7 +2091,7 @@ float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bo
     if (there <= near_limit) {
         return back ? 0.0 : 1.0;
     }
-    if (back || there > fars.y + slack) {
+    if (back || (!receiver_lit && there > fars.y + slack)) {
         return 0.0;
     }
     float share = float(word >> CONE_MAP_OFFSET_SHIFT) / float(CONE_MAP_OFFSETS);
@@ -2112,6 +2112,7 @@ float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bo
 // Keep the penumbra at least a pixel wide and limit it to adjacent cells:
 // coarser map levels lose the silhouette, especially along an arch.
 const float CONE_MAP_WIDE_MOST = 0.5;
+const uint CONE_LAMP_EDGE_FLAG = 1u << 22u;
 float cone_map_wide = 0.0;
 float cone_map_penumbra(uint word, float far, int side) {
     float near = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
@@ -2146,7 +2147,7 @@ float cone_map_covered_blend(uint lamp, int level, ivec2 base, uint cells, int s
         uint cm = (cw >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
         float csoft = cm == CONE_MAP_EDGE ? max(soft, min(cone_map_penumbra(cw, far, side), CONE_MAP_WIDE_MOST)) : soft;
         vec2 local = clamp(at - vec2(c), vec2(0.0), vec2(1.0));
-        sum += wt * cone_map_shows(cw, cwork.w[idx + 1u], local, far, slack, back, csoft);
+        sum += wt * cone_map_shows(cw, cwork.w[idx + 1u], local, far, slack, back, csoft, false);
         wsum += wt;
     }
     return wsum > 0.0 ? sum / wsum : 0.0;
@@ -2189,10 +2190,11 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
                 if (away < reach && cone_map_current(lamp, level, base, t)) {
                     cone_map_wide = penumbra;
                     blocker = min(blocker, unpackHalf2x16(beside & CONE_MAP_HALF_BITS).x);
-                    // Continue the line at the pixel. Sampling at the cell border
-                    // made teeth. Limit the change so a corner cannot cast a spur.
-                    float there = cone_map_shows(beside, cwork.w[other + 1u], f - vec2(o), far, slack, back, reach);
-                    float own = cone_map_shows(word, cwork.w[first + 1u], f, far, slack, back, soft);
+                    // Extend the silhouette across the cell boundary. The neighbour's
+                    // far depth ends at that boundary and can cut a stripe across a lit floor.
+                    float own = cone_map_shows(word, cwork.w[first + 1u], f, far, slack, back, soft, false);
+                    bool receiver_lit = own > 0.0 && (pc.lamp.x & CONE_LAMP_EDGE_FLAG) != 0u;
+                    float there = cone_map_shows(beside, cwork.w[other + 1u], f - vec2(o), far, slack, back, reach, receiver_lit);
                     float limit = 1.0 - smoothstep(0.0, reach, away);
                     return clamp(there, own - limit, own + limit);
                 }
@@ -2211,7 +2213,7 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
         }
         return cone_map_covered_blend(lamp, level, base, cells, side, at, far, slack, back, soft);
     }
-    return cone_map_shows(word, cwork.w[first + 1u], f, far, slack, back, soft);
+    return cone_map_shows(word, cwork.w[first + 1u], f, far, slack, back, soft, false);
 }
 
 const uint CONE_FOLD_SHADOW_FLAG = 1u << 19u;
