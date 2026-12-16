@@ -1,37 +1,27 @@
-//! The viewport camera beyond a plain orbit: a smooth glide to a focus, the
-//! double click that asks for it, and the left drag in empty space.
-//!
-//! - A double click on a thing selects it, glides the orbit target onto it and
-//!   keeps orbiting around that point. A double click on the sun turns the
-//!   camera to face it.
-//! - A left press on empty space waits. A release without a move clears the
-//!   selection, as before. A drag past [`DRAG_START`] pixels orbits around the
-//!   focus point, and with Shift held it pans. No F key is involved.
-//! - Orbit and pan keep working while the pointer is locked: the window then
-//!   reports relative motion, and the editor uses it instead of the pointer.
+//! Free movement and orbit around a double-clicked object.
 
 use genos_ecs::SceneHandle;
 use genos_json::Value;
-use genos_scene::{look_direction, Vec3};
+use genos_scene::{Vec3, PITCH_LIMIT};
 
-use super::live::OrbitCamera;
+use super::live::{EditorInput, OrbitCamera};
 use super::Editor;
 
 /// Two presses this close, in milliseconds, are a double click.
 pub(super) const DOUBLE_MS: u64 = 400;
 /// Two presses this close, in pixels, are a double click.
 const DOUBLE_PX: f32 = 8.0;
-/// A left press on empty space becomes an orbit after this many pixels.
+/// A left press on empty space becomes a drag after this many pixels.
 pub(super) const DRAG_START: f32 = 4.0;
 /// Frames a glide takes.
 const GLIDE_FRAMES: u8 = 14;
-/// Radians of orbit per pixel dragged.
+/// Radians of rotation per pixel dragged.
 pub(super) const ORBIT_PER_PX: f32 = 0.008;
-/// Keyboard walk speed, in orbit distances per second: a far view crosses
-/// the scene as fast as a near one crosses a table.
-const WALK_PER_DISTANCE: f32 = 0.6;
-/// The slowest keyboard walk, in metres per second, so a close orbit still moves.
-const WALK_MIN: f32 = 1.0;
+const DEFAULT_SPEED: f32 = 8.0;
+const MIN_SPEED: f32 = 0.25;
+const MAX_SPEED: f32 = 8192.0;
+const SECONDS_PER_NOTCH: f32 = 0.125;
+const HINT_MS: u64 = 1800;
 /// The longest frame a walk step counts, in milliseconds. A stall does not jump.
 const WALK_MAX_MS: u64 = 100;
 
@@ -44,14 +34,55 @@ pub(super) struct Glide {
 }
 
 /// Camera state beside the orbit itself.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct CameraState {
-    pub(super) glide: Option<Glide>,
+    glide: Option<Glide>,
+    focus: Option<SceneHandle>,
+    speed_mps: f32,
+    multiplier: f32,
+    remainder: Vec3,
+    pub(super) hint_until: u64,
     /// When and where the last viewport press landed.
     pub(super) press: Option<(u64, [f32; 2])>,
 }
 
+impl Default for CameraState {
+    fn default() -> Self {
+        Self {
+            glide: None,
+            focus: None,
+            speed_mps: DEFAULT_SPEED,
+            multiplier: 1.0,
+            remainder: Vec3::ZERO,
+            hint_until: 0,
+            press: None,
+        }
+    }
+}
+
 impl CameraState {
+    pub(super) fn walk_mps(&self) -> f32 {
+        self.speed_mps * self.multiplier
+    }
+
+    pub(super) fn adjust_speed(&mut self, key: char, now_ms: u64) {
+        self.speed_mps = match key {
+            '+' | '=' => (self.speed_mps * 2.0).min(MAX_SPEED),
+            '-' => (self.speed_mps * 0.5).max(MIN_SPEED),
+            '0' => DEFAULT_SPEED,
+            _ => return,
+        };
+        self.hint_until = now_ms.saturating_add(HINT_MS);
+    }
+
+    pub(super) fn modifiers(&mut self, input: &EditorInput) {
+        self.multiplier = match (input.shift, input.ctrl) {
+            (true, false) => 4.0,
+            (false, true) => 0.25,
+            _ => 1.0,
+        };
+    }
+
     /// True when a press now would be the second of a double click.
     pub(super) fn is_double(&self, now_ms: u64, at: [f32; 2]) -> bool {
         self.press.is_some_and(|(then, was)| {
@@ -80,11 +111,15 @@ fn turn_between(from: f32, to: f32) -> f32 {
 impl Editor {
     /// Glide the orbit to `to`. An orbit or a pan in progress ends the glide.
     pub(super) fn glide_to(&mut self, to: OrbitCamera) {
+        self.live.cam.remainder = Vec3::ZERO;
         self.live.cam.glide = Some(Glide { from: self.live.camera, to, frame: 0 });
     }
 
     /// One frame of an open glide.
     pub(super) fn step_glide(&mut self) {
+        if self.live.cam.focus.is_some() && self.live.cam.focus != self.selection {
+            self.unfocus();
+        }
         let Some(mut glide) = self.live.cam.glide else {
             return;
         };
@@ -101,27 +136,55 @@ impl Editor {
         self.live.cam.glide = (glide.frame < GLIDE_FRAMES).then_some(glide);
     }
 
-    /// Move the orbit target: `walk` is `[right, forward, up]`. Right and
-    /// forward are on the ground plane as seen by the camera; up is world +Y.
-    /// It runs over `since_ms` of held keys. Yaw, pitch, and distance stay,
-    /// so the view slides without turning.
-    pub(super) fn walk(&mut self, walk: [f32; 3], since_ms: u64) {
-        if walk == [0.0, 0.0, 0.0] {
+    pub(super) fn orbiting(&self) -> bool {
+        self.live.cam.focus.is_some() && self.live.cam.focus == self.selection
+    }
+
+    pub(super) fn unfocus(&mut self) {
+        self.live.cam.focus = None;
+        self.live.cam.remainder = Vec3::ZERO;
+        self.stop_glide();
+    }
+
+    pub(super) fn navigate(&mut self, input: &EditorInput, wheel: f32, since_ms: u64) {
+        let [right, ahead, up] = input.walk;
+        let moving = input.walk.iter().any(|&axis| axis != 0.0) || wheel != 0.0;
+        if input.buttons[1] || moving {
+            self.live.cam.hint_until = input.now_ms.saturating_add(HINT_MS);
+        }
+        if !moving {
             return;
         }
         self.stop_glide();
-        let camera = &mut self.live.camera;
-        let ahead = look_direction(camera.yaw, 0.0);
-        let right = Vec3::new(-ahead.z, 0.0, ahead.x);
         let seconds = std::time::Duration::from_millis(since_ms.min(WALK_MAX_MS)).as_secs_f32();
-        let step = (camera.distance * WALK_PER_DISTANCE).max(WALK_MIN) * seconds;
-        let up = Vec3::new(0.0, 1.0, 0.0);
-        camera.target += (right * walk[0] + ahead * walk[1] + up * walk[2]) * step;
+        let speed = self.live.cam.walk_mps();
+        let step = speed * seconds;
+        if self.orbiting() {
+            let camera = &mut self.live.camera;
+            let angle = step / camera.distance;
+            camera.yaw -= right * angle;
+            camera.pitch = (camera.pitch - up * angle).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+            camera.distance = ((camera.distance - ahead * step) * 0.88_f32.powf(wheel)).clamp(0.5, 500.0);
+            return;
+        }
+        let camera = &mut self.live.camera;
+        let forward = camera.forward();
+        let vertical = Vec3::new(0.0, 1.0, 0.0);
+        let across = forward.cross(vertical).normalize();
+        let direction = (across * right + forward * ahead + vertical * up).normalize();
+        let delta = direction * step + forward * (wheel * speed * SECONDS_PER_NOTCH);
+        let before = camera.target;
+        let requested = delta + self.live.cam.remainder;
+        camera.target += requested;
+        self.live.cam.remainder = requested - (camera.target - before);
     }
 
-    /// Stop a glide where it is.
     pub(super) fn stop_glide(&mut self) {
-        self.live.cam.glide = None;
+        if let Some(glide) = self.live.cam.glide.take() {
+            if self.orbiting() {
+                self.live.camera = glide.to;
+            }
+        }
     }
 
     /// True while a glide is moving the camera.
@@ -137,7 +200,7 @@ impl Editor {
         if let Some(sun) = self.sun_world(handle) {
             let eye = now.eye();
             let forward = (sun - eye).normalize();
-            let pitch = forward.y.clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5);
+            let pitch = forward.y.clamp(-1.0, 1.0).asin().clamp(-PITCH_LIMIT, PITCH_LIMIT);
             let yaw = forward.x.atan2(-forward.z);
             return Some(OrbitCamera { target: eye + forward * now.distance, yaw, pitch, ..now });
         }
@@ -156,15 +219,22 @@ impl Editor {
         })
     }
 
-    /// Centre the camera on the selection with a glide and keep orbiting around it.
+    pub(super) fn frame_view(&mut self) -> Result<(), String> {
+        let handle = self.selection.ok_or("nothing selected")?;
+        let pose = self.focus_pose(handle).ok_or("scene handle is stale")?;
+        self.live.cam.focus = self.live.cam.focus.filter(|h| *h == handle);
+        self.glide_to(pose);
+        Ok(())
+    }
+
+    /// Centre the camera on the selection and orbit until the author clears focus.
     ///
     /// # Errors
     ///
     /// Nothing is selected, or the selection has no place in the scene.
     pub fn focus_selection(&mut self) -> Result<(), String> {
-        let handle = self.selection.ok_or("nothing selected")?;
-        let pose = self.focus_pose(handle).ok_or("scene handle is stale")?;
-        self.glide_to(pose);
+        self.frame_view()?;
+        self.live.cam.focus = self.selection.filter(|h| self.sun_world(*h).is_none());
         Ok(())
     }
 
@@ -177,11 +247,11 @@ impl Editor {
 
     /// Set the camera directly. Yaw and pitch are the look direction in radians.
     pub fn set_camera(&mut self, target: Vec3, yaw: f32, pitch: f32, distance: f32) {
-        self.stop_glide();
+        self.unfocus();
         let camera = &mut self.live.camera;
         camera.target = target;
         camera.yaw = yaw;
-        camera.pitch = pitch.clamp(-1.5, 1.5);
+        camera.pitch = pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
         camera.distance = distance.clamp(0.5, 500.0);
     }
 }
@@ -212,7 +282,14 @@ impl Editor {
                 Vec3::new(axis(0)?, axis(1)?, axis(2)?)
             }
         };
-        self.set_camera(target, number("yaw", now.yaw)?, number("pitch", now.pitch)?, number("distance", now.distance)?);
+        let speed = number("speed_mps", self.live.cam.speed_mps)?;
+        if !(MIN_SPEED..=MAX_SPEED).contains(&speed) {
+            return Err(format!("camera speed_mps must be between {MIN_SPEED} and {MAX_SPEED}"));
+        }
+        if ["target", "yaw", "pitch", "distance"].iter().any(|key| value.get(key).is_some()) {
+            self.set_camera(target, number("yaw", now.yaw)?, number("pitch", now.pitch)?, number("distance", now.distance)?);
+        }
+        self.live.cam.speed_mps = speed;
         Ok(())
     }
 
@@ -220,7 +297,12 @@ impl Editor {
     pub(super) fn camera_json(&self) -> Value {
         let camera = self.live.camera;
         let num = |value: f32| genos_json::float(f64::from(value));
+        let eye = camera.eye();
         genos_json::object([
+            ("mode", genos_json::string(if self.orbiting() { "orbit" } else { "free" })),
+            ("eye", genos_json::array(vec![num(eye.x), num(eye.y), num(eye.z)])),
+            ("speed_mps", num(self.live.cam.speed_mps)),
+            ("walk_mps", num(self.live.cam.walk_mps())),
             ("target", genos_json::array(vec![num(camera.target.x), num(camera.target.y), num(camera.target.z)])),
             ("yaw", num(camera.yaw)),
             ("pitch", num(camera.pitch)),

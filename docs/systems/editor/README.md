@@ -23,7 +23,7 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 
 `make editor` runs `genos-editor` (`editor/src/main.rs`). The scene fills the window. The editor uses a desktop TrueType font where available and falls back to the engine’s small font.
 
-- Press Ctrl+K or click Find. Type a name, kind or model path. Scene sorts matches by distance from the camera to the world position or model bounds centre. Switch to Best match to put exact names first. Click Any distance to cycle through 10, 50 and 250 metres and back. A sun has no location and drops out of a finite range.
+- Press Ctrl+F or click Find. Type a name, kind or model path. Scene sorts matches by distance from the camera to the world position or model bounds centre. Switch to Best match to put exact names first. Click Any distance to cycle through 10, 50 and 250 metres and back. A sun has no location and drops out of a finite range.
 - Switch to [Assets](../asset-browser.md#find-in-genos-editor) to search the project, including unused assets. Left and Right switch scope and retain the query. Up and Down move through results. Use the wheel or Prev and Next for pages. Enter or a click frames a scene object or inspects an asset. Find in the inspector returns to the list.
 - Select in the scene for Inspect, Move and Ask. The editor shows [agent tools](agent-inspection.md#contextual-tools) only on matching objects. Use the Back arrow or Escape to return one page. Back keeps slider adjustments. Use Discard to reverse a preview. Escape in the scene clears selection.
 - Click the pencil on a selection or in Inspect. Type to replace the name, or use the arrows to edit it. Enter or a click outside saves the [instance label](../scene.md#editor-overrides). Escape cancels. The pencil on a pinned panel works the same way. Renaming a placed model preserves its source name, asset path and sibling instances.
@@ -38,10 +38,10 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - The sliders icon opens Settings below the toolbar. Toggle **FPS counter** in the first row. Scene, Rendering and Performance open live controls. Joint limits appears when a skeleton provides per-bone controls. Meshes opens the viewer. Changes holds undo, redo and agent edit controls. Back or Escape returns one level. See [the menu and navigation proposal](settings-plan.md) and [how to add a Settings row](workspace-ui.md#add-a-settings-row).
 - [Workspace configuration](workspace-ui.md) controls the floating panels, colors and custom controls. `--ui-system FILE` and `--ui-project FILE` select the two files. Agents use `editor.ui` to discover bindings, test a layout and save it.
 
-- The camera orbits a target: right drag orbits, middle drag pans, the wheel zooms, `F` frames the selection. The arrow keys walk the target over the ground plane (Up ahead, Right to the side), and Shift with Up or Down lifts or lowers it, so a trackpad with no middle button can move the view. The walk keeps the yaw, pitch and distance; its speed is 0.6 orbit distances a second, at least 1 m/s, and a frame counts at most 100 ms.
+- [Move the camera](#move-the-camera) with WASD, IJKL or the arrows. Hold Shift for faster travel or Ctrl for slower travel.
 - The frame-rate plate appears at the bottom right of the viewport. Enable it under Settings → FPS counter or with `set_fps_counter`.
 - A left click picks through the camera the renderer draws with (`OrbitCamera::picture`). Shift or Control toggles membership in the selection.
-- Choose Move or press W, E or R to show [gizmos](gizmos.md) for translation, rotation or scale. Done hides the handles. Each drag is one undo step. Ctrl+Z undoes your last change. Ctrl+Shift+Z and Ctrl+Y redo it. Ctrl+D duplicates and Delete deletes.
+- Choose Move or press 1, 2 or 3 for the translation, rotation or scale [gizmos](gizmos.md). R also selects scale. Done hides the handles. Each drag is one undo step. Ctrl+Z undoes your last change. Ctrl+Shift+Z and Ctrl+Y redo it. Ctrl+Shift+D duplicates and Delete deletes.
 - Scroll Inspect with the wheel. Click a mesh link to open its viewer.
 - The editor opens the `room` scene by default. `--scene` picks another. A change of scene, or of a setting, goes through the same settings code the lighting program uses, and a new scene becomes the editor's document.
 - MCP listens on port 8765 by default. Pass `--mcp-port` or set `GENOS_MCP_PORT`. The editor processes scene edits and screenshot requests each frame.
@@ -50,6 +50,36 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - `--viewer-gpu` draws the mesh viewer with the full GPU path (the baked maps, lit, with ambient specular) on a software device too. Without it only a hardware GPU draws that path, and lavapipe gets the simpler CPU picture. Use it for headless review renders of baked materials: `genos-editor --headless --viewer-gpu --frames 40 --drive {"do":"open_file",...} --drive {"do":"viewer_view","target":[x,y,z],"distance":d}`.
 
 The separate `genos-mesh` binary (`make mesh`) opens mesh-workbench workspaces.
+
+### Move the camera
+
+The editor opens in **Free** mode. Right drag turns the camera in place.
+A left drag in empty space also turns the camera. Middle drag or Shift
+with a left drag pans the view. The window locks the pointer during a
+drag when the display server supports it.
+
+| Movement | WASD | IJKL | Arrows |
+| --- | --- | --- | --- |
+| Forward and back along the view | W and S | I and K | Up and Down |
+| Left and right | A and D | J and L | Left and Right |
+| Up and down in the world | Q and E | U and O | |
+
+The keys work without a mouse button. The wheel moves the camera along
+the view by ⅛ second of travel per notch. A held key counts up to 100 ms
+per frame. The camera keeps its speed as the view changes.
+
+- Hold Shift for 4 times the speed or Ctrl for ¼ of the speed.
+- Press `+` or `=` to double the base speed. Press `-` to halve it.
+- Press `0` to restore 8 m/s. The base speed ranges from 0.25 to 8192 m/s.
+- Check the bottom of the viewport for the current speed and mode.
+
+Double-click an object to focus it and enter **Orbit** mode. A drag
+rotates around the object. The wheel and the forward and back keys change
+the distance. The other movement keys orbit the object. Escape in the
+viewport or a click in empty space releases focus without moving the camera.
+A single click on a different object also releases focus. F and Find frame
+an object without starting an orbit. A double-click on the sun turns the
+camera toward it.
 
 ### What the editor saves
 
@@ -137,10 +167,19 @@ Run `cargo run -p genos-editor-debug -- --check` to pin a light, open Inspect, c
 
 Closing a lamp tool used to undo the adjustment. `cargo test -p genos-editor-dock --test workspace` checks actual slider releases, X, Escape, Before, Discard and save failures. `cargo test -p genos-scene-program scene_edits_survive` reloads a scratch file through the catalogue and checks the lamp color and solid position, a failed save and a return to the defaults.
 
+The camera used to orbit every time the author turned. Speed depended on
+zoom. `cargo test -p genos-editor-dock --test walk --test lamps` checks free
+turns, focus and release, wheel travel and 0.25 m/s movement at 40 km.
+`cargo test -p genos-editor --bin genos-editor navigation_tests` checks
+both keyboard layouts and the speed modifiers. In `editor.context`, read
+`camera.mode`, `eye`, `target`, `speed_mps` (base) and `walk_mps` (with modifiers).
+
 Use these repeatable `--drive` commands for screen checks.
 
 | Command | Result |
 | --- | --- |
+| `{"do":"camera","speed_mps":128}` | Set the base speed for this session without moving the camera. |
+| `{"do":"focus"}` and `{"do":"unfocus"}` | Orbit the selection or resume free movement. |
 | `{"do":"workspace","panel":"find"}` | Open a panel. Other values are `viewport`, `inspect`, `move`, `ask` and `settings`. |
 | `{"do":"find","query":"light","nearest":true,"radius":10}` | Filter the open scene by metres. Omit `radius` for all distances. |
 | `{"do":"find","scope":"assets","query":"wood","choose":0}` | Inspect the first project match. Omit the zero-based `choose` to leave the list open. |
@@ -183,4 +222,3 @@ The old Light settings shortcut took a second path to the same lamp. `cargo test
 - Each point lamp is a bulb icon in the viewport and each sun an icon with a ray arrow (in the top right corner when its place is off screen). A click within 16 px picks it; Settings → Sun, the `select_sun` drive and `select_name` pick the sun with no click.
 - A selected sun opens a tuning session with Azimuth, Altitude, Time, Latitude, Day and Clock rows. Drag a row, or set it with `tune_set` / `set_field`.
 - **Sun clock.** `Scene.sun_clock` (latitude, day of year, follow) and `lighting.time_of_day` place the sun with a simple solar model (`genos_scene::solar_angles`; azimuth 0 is -Z, growing toward +X). Setting the time of day, or the latitude or day while the sun follows, writes the sun's azimuth and elevation in the same recorded change, so undo and discard are exact. Writing an angle by hand detaches the sun (`follow_clock` 0) until the time of day is set again. Ambient and sky keep reading `lighting.time_of_day` only. The first sun carries scene overrides for the clock.
-- A double click on a thing centres the camera on it with a short glide and orbits round that point. A left drag in empty space orbits round the focus point; Shift and a left drag pans. During an orbit or pan the window locks the pointer, so the drag goes on past the screen edge; with no lock available it uses the pointer position.

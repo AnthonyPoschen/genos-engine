@@ -79,8 +79,7 @@ pub enum EditorKey {
     Move,
     Rotate,
     Scale,
-    /// A printable character typed this frame (no Control held). Only a
-    /// focused text box reads it.
+    /// A printable character. Text input takes priority over viewport shortcuts.
     Char(char),
     Backspace,
     Enter,
@@ -105,9 +104,7 @@ pub struct EditorInput {
     pub keys: Vec<EditorKey>,
     /// A clock in milliseconds. Only differences matter: a double click.
     pub now_ms: u64,
-    /// Keyboard walk held this frame: `[right, forward, up]`, each -1, 0, or 1.
-    /// The arrow keys, and Shift with Up or Down for `up`. The orbit target
-    /// moves, so the camera keeps its angle and distance.
+    /// Held travel axes `[right, forward, up]`, each -1, 0, or 1.
     pub walk: [f32; 3],
     /// Relative pointer motion this frame, in pixels, while the window holds
     /// the pointer locked. A drag then uses it and not the pointer position,
@@ -269,6 +266,7 @@ impl Editor {
 
     /// Open a built catalogue scene with its per-instance labels.
     pub fn open_scene_with_overrides(&mut self, scene: Scene, overrides: &Overrides) {
+        self.unfocus();
         self.mesh_load.cancel();
         self.tools = super::tools::Tools::default();
         self.workspace.reset();
@@ -329,11 +327,12 @@ impl Editor {
         }
     }
 
-    /// Move the orbit to look from `eye` along `yaw` and `pitch`, keeping its distance.
+    /// Start free movement from the given eye position and direction.
     pub fn look_from(&mut self, eye: Vec3, yaw: f32, pitch: f32) {
+        self.unfocus();
         let camera = &mut self.live.camera;
         camera.yaw = yaw;
-        camera.pitch = pitch.clamp(-1.5, 1.5);
+        camera.pitch = pitch.clamp(-genos_scene::PITCH_LIMIT, genos_scene::PITCH_LIMIT);
         camera.target = eye + camera.forward() * camera.distance;
     }
 
@@ -498,14 +497,14 @@ impl Editor {
                 EditorKey::Redo => self.run("redo")?,
                 EditorKey::Delete => self.run("delete")?,
                 EditorKey::Duplicate => self.run("duplicate")?,
-                EditorKey::Frame => self.focus_selection()?,
+                EditorKey::Frame => self.frame_view()?,
                 EditorKey::SelectParent => self.run("select_parent")?,
                 EditorKey::Clear => self.clear_selection(),
                 EditorKey::Move => self.live.gizmos.set_mode(Mode::Translate),
                 EditorKey::Rotate => self.live.gizmos.set_mode(Mode::Rotate),
                 EditorKey::Scale => self.live.gizmos.set_mode(Mode::Scale),
-                EditorKey::Char(_)
-                | EditorKey::Backspace
+                EditorKey::Char(c) => self.live.cam.adjust_speed(*c, self.live.now_ms),
+                EditorKey::Backspace
                 | EditorKey::Enter
                 | EditorKey::Up
                 | EditorKey::Down
@@ -530,7 +529,7 @@ impl Editor {
             Drag::None => Ok(false),
             Drag::Orbit => {
                 if input.buttons[1] {
-                    self.orbit_by(dx, dy);
+                    self.turn_by(dx, dy);
                 } else {
                     self.live.drag = Drag::None;
                 }
@@ -595,7 +594,10 @@ impl Editor {
         let viewport = view_rect(self.viewport);
         let (x, y) = (input.x, input.y);
         let (dx, dy) = input.motion.map_or((x - self.live.last[0], y - self.live.last[1]), |m| (m[0], m[1]));
-        self.step_glide();
+        if !input.keys.contains(&EditorKey::Clear) {
+            self.step_glide();
+        }
+        self.live.cam.modifiers(input);
         let since_ms = input.now_ms.saturating_sub(self.live.now_ms);
         let pressed = input.buttons[0] && !self.live.prev[0];
         let released = !input.buttons[0] && self.live.prev[0];
@@ -618,18 +620,16 @@ impl Editor {
             return Ok(());
         }
         self.keys(&input.keys)?;
-        self.walk(input.walk, since_ms);
-        if in_view && input.wheel != 0.0 {
-            let camera = &mut self.live.camera;
-            camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
-        }
+        self.navigate(input, if in_view { input.wheel } else { 0.0 }, since_ms);
         if matches!(self.live.drag, Drag::None) {
             if input.buttons[1] && !self.live.prev[1] && in_view {
                 self.live.drag = Drag::Orbit;
                 self.stop_glide();
+                return Ok(());
             } else if input.buttons[2] && !self.live.prev[2] && in_view {
                 self.live.drag = Drag::Pan;
                 self.stop_glide();
+                return Ok(());
             }
         }
         if self.continue_drag(input, dx, dy, released)? {
@@ -714,26 +714,35 @@ impl Editor {
         super::pick::pick_ray(&self.scene, ray.origin, ray.direction.normalize()).handle
     }
 
-    fn orbit_by(&mut self, dx: f32, dy: f32) {
+    fn turn_by(&mut self, dx: f32, dy: f32) {
         self.stop_glide();
+        let orbit = self.orbiting();
         let camera = &mut self.live.camera;
+        let eye = camera.eye();
         camera.yaw += dx * super::camera::ORBIT_PER_PX;
-        camera.pitch = (camera.pitch - dy * super::camera::ORBIT_PER_PX).clamp(-1.5, 1.5);
+        camera.pitch = (camera.pitch - dy * super::camera::ORBIT_PER_PX)
+            .clamp(-genos_scene::PITCH_LIMIT, genos_scene::PITCH_LIMIT);
+        if !orbit {
+            camera.target = eye + camera.forward() * camera.distance;
+        }
     }
 
     fn pan_by(&mut self, dx: f32, dy: f32) {
+        if self.orbiting() {
+            self.turn_by(dx, dy);
+            return;
+        }
         self.stop_glide();
         let picture = self.picture();
         let step = picture.world_per_pixel(self.live.camera.distance);
         self.live.camera.target = self.live.camera.target - picture.right * (dx * step) + picture.up * (dy * step);
     }
 
-    /// A left drag in empty space: orbit round the focus point, or pan with Shift.
     fn look_by(&mut self, input: &EditorInput, dx: f32, dy: f32) {
         if input.shift {
             self.pan_by(dx, dy);
         } else {
-            self.orbit_by(dx, dy);
+            self.turn_by(dx, dy);
         }
     }
 

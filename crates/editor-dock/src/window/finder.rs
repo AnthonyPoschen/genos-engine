@@ -64,7 +64,7 @@ impl Editor {
             Target::Object(handle) => {
                 self.select(handle)?;
                 self.frame_selection()?;
-                self.focus_selection()
+                self.frame_view()
             }
             Target::Asset(path) => self.select_asset_path(&path),
         }

@@ -145,7 +145,7 @@ impl Editor {
         ui.search_icon(x + 12.0, y + 9.0, TEXT, bg);
         ui.text(rect(x + 35.0, y, 38.0, 34.0), "Find", TEXT, bg);
         if !compact {
-            ui.text(rect(x + 76.0, y, 46.0, 34.0), "Ctrl K", MUTED, bg);
+            ui.text(rect(x + 76.0, y, 46.0, 34.0), "Ctrl F", MUTED, bg);
         }
         ui.hits.push((find, Act::Show("find")));
         let x = x + find_w;
@@ -677,19 +677,59 @@ impl Editor {
         } else if !self.pulse.is_empty() {
             &self.note
         } else {
+            self.draw_camera_hint(ui);
             return;
         };
         if text.is_empty() {
             return;
         }
+        if let Some(r) = self.note_rect(ui, ui.font.width(text) + 32.0) {
+            ui.panel(r);
+            ui.centered(rect(r.x + 8.0, r.y, r.w - 16.0, r.h), text, TEXT, BG);
+        }
+    }
+
+    fn draw_camera_hint(&self, ui: &mut Frame) {
+        let orbit = self.orbiting();
+        if !orbit && self.live.now_ms >= self.live.cam.hint_until {
+            return;
+        }
+        let mode = if orbit { "Orbit" } else { "Free" };
+        let label = format!("{mode}  {} m/s", self.live.cam.walk_mps());
+        let speed_width = ui.font.width("Orbit  0.0625 m/s") + 24.0;
+        let hints: &[&str] = if orbit {
+            &["Esc to unfocus", "Esc"]
+        } else {
+            &["Shift faster    Ctrl slower    +/- speed    0 reset", "Shift / Ctrl    +/-    0 reset", "+/-    0 reset"]
+        };
+        for hint in hints {
+            let width = speed_width + ui.font.width(hint) + 32.0;
+            if width > self.viewport[0] - 32.0 {
+                continue;
+            }
+            if let Some(r) = self.note_rect(ui, width) {
+                ui.round(r, 11.0, BG);
+                ui.centered(rect(r.x, r.y, speed_width, r.h), &label, MINT, BG);
+                ui.box_at(rect(r.x + speed_width, r.y + 9., 1., 19.), LINE);
+                ui.centered(rect(r.x + speed_width, r.y, width - speed_width, r.h), hint, TEXT, BG);
+                return;
+            }
+        }
+        if let Some(r) = self.note_rect(ui, speed_width) {
+            ui.round(r, 11.0, BG);
+            ui.centered(r, &label, MINT, BG);
+        }
+    }
+
+    fn note_rect(&self, ui: &Frame, width: f32) -> Option<Rect> {
         let [w, h] = self.viewport;
-        let width = (ui.font.width(text) + 32.0).min(w - 32.0);
+        let width = width.min(w - 32.0);
         let y = if self.workspace.surface == Surface::Move {
             h - 118.0
         } else {
             h - 54.0
         };
-        let Some(r) = [(w - width) / 2.0, w - GAP - width, GAP]
+        [(w - width) / 2.0, w - GAP - width, GAP]
             .map(|x| rect(x, y, width, 37.0))
             .into_iter()
             .find(|r| {
@@ -697,10 +737,5 @@ impl Editor {
                     .iter()
                     .any(|(b, _)| b.x < r.x + r.w && b.x + b.w > r.x && b.y < r.y + r.h && b.y + b.h > r.y)
             })
-        else {
-            return;
-        };
-        ui.panel(r);
-        ui.centered(rect(r.x + 8.0, r.y, width - 16.0, r.h), text, TEXT, BG);
     }
 }

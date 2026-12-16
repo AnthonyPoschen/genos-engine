@@ -1,9 +1,8 @@
-//! The arrow keys walk the orbit camera over the ground, and Shift with Up or
-//! Down lifts it: a trackpad has no middle button to pan with.
+//! Free camera movement, speed and precision in a large scene.
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
-use genos_editor_dock::{Editor, EditorInput, OrbitCamera};
+use genos_editor_dock::{Editor, EditorInput, EditorKey, OrbitCamera};
 use genos_scene::{look_direction, Vec3};
 
 fn walk(editor: &mut Editor, walk: [f32; 3], frames: &[u64]) {
@@ -23,19 +22,18 @@ fn start() -> (Editor, OrbitCamera) {
     (editor, before)
 }
 
-fn assert_only_target_moved(before: OrbitCamera, after: OrbitCamera) {
+fn assert_only_position_moved(before: OrbitCamera, after: OrbitCamera) {
     assert_eq!((after.yaw, after.pitch, after.distance), (before.yaw, before.pitch, before.distance));
-    assert!((after.target.y - before.target.y).abs() < 1e-6, "the walk stays on the ground plane");
 }
 
 #[test]
-fn up_walks_toward_where_the_camera_looks_on_the_ground() {
+fn forward_follows_pitch_and_yaw() {
     let (mut editor, before) = start();
     walk(&mut editor, [0.0, 1.0, 0.0], &[1050, 1100]);
     let after = editor.camera();
-    assert_only_target_moved(before, after);
+    assert_only_position_moved(before, after);
     let moved = after.target - before.target;
-    let ahead = look_direction(before.yaw, 0.0);
+    let ahead = before.forward();
     assert!(moved.length() > 0.1, "moved {moved:?}");
     assert!(moved.normalize().dot(ahead) > 0.999, "moved {moved:?} ahead {ahead:?}");
 }
@@ -54,7 +52,7 @@ fn right_walks_square_to_the_view_and_down_walks_back() {
     let mid = editor.camera().target;
     walk(&mut editor, [0.0, -1.0, 0.0], &[1100]);
     let back = editor.camera().target - mid;
-    assert!(back.normalize().dot(ahead) < -0.999, "back {back:?}");
+    assert!(back.normalize().dot(before.forward()) < -0.999, "back {back:?}");
 }
 
 #[test]
@@ -69,7 +67,7 @@ fn a_stalled_frame_does_not_jump_the_camera() {
 }
 
 #[test]
-fn up_with_shift_lifts_the_view_straight_up_and_down_lowers_it() {
+fn lift_is_vertical_even_when_looking_down() {
     let (mut editor, before) = start();
     walk(&mut editor, [0.0, 0.0, 1.0], &[1050]);
     let after = editor.camera();
@@ -79,4 +77,77 @@ fn up_with_shift_lifts_the_view_straight_up_and_down_lowers_it() {
     walk(&mut editor, [0.0, 0.0, -1.0], &[1100]);
     let back = editor.camera().target - after.target;
     assert!(back.y < 0.0 && back.x.abs() < 1e-6 && back.z.abs() < 1e-6, "back {back:?}");
+}
+
+#[test]
+fn wheel_travels_along_the_view_without_hitting_an_orbit_limit() -> Result<(), String> {
+    let (mut editor, before) = start();
+    editor.input(&EditorInput { keys: vec![EditorKey::Clear], ..EditorInput::default() })?;
+    let mut scroll = EditorInput { x: 120., y: 36., wheel: 1., now_ms: 1000, ..EditorInput::default() };
+    editor.input(&scroll)?;
+    assert_eq!(editor.camera(), before, "scroll on the toolbar moved the view");
+    scroll.y = 360.;
+    for _ in 0..30 {
+        editor.input(&scroll)?;
+    }
+    let after = editor.camera();
+    assert_only_position_moved(before, after);
+    let distance = (after.eye() - before.eye()).dot(before.forward());
+    assert!(distance > before.distance, "stopped after {distance} m");
+    scroll.wheel = -30.;
+    editor.input(&scroll)?;
+    assert!((editor.camera().eye() - before.eye()).length() < 0.001);
+    Ok(())
+}
+
+#[test]
+fn speed_changes_cover_the_map_and_keep_small_steps_at_40_km() -> Result<(), String> {
+    let (mut editor, _) = start();
+    editor.look_from(Vec3::new(40_000., 7., 0.), 0., 0.);
+    let mut input = EditorInput { now_ms: 1000, ..EditorInput::default() };
+    for c in ['=', '-'] {
+        input.keys = vec![EditorKey::Char(c)];
+        for _ in 0..24 {
+            editor.input(&input)?;
+        }
+        input.keys.clear();
+        input.walk = [1., 0., 0.];
+        let before = editor.camera().eye().x;
+        for _ in 0..200 {
+            input.now_ms += 5;
+            editor.input(&input)?;
+        }
+        let travelled = editor.camera().eye().x - before;
+        if c == '=' {
+            assert!(travelled >= 8000., "fastest speed moved {travelled} m");
+        } else {
+            assert!((travelled - 0.25).abs() < 0.004, "slowest speed moved {travelled} m");
+        }
+        input.walk = [0.; 3];
+    }
+    input.keys = vec![EditorKey::Char('0')];
+    input.walk = [0., 0., 1.];
+    input.now_ms += 100;
+    editor.input(&input)?;
+    assert!((editor.camera().eye().y - 7.8).abs() < 0.001);
+    assert!(editor.take_scene_edits().is_empty());
+    Ok(())
+}
+
+#[test]
+fn typing_in_find_preserves_the_camera_and_its_speed() -> Result<(), String> {
+    let (mut editor, before) = start();
+    editor.drive(r#"{"do":"camera","speed_mps":20}"#)?;
+    editor.input(&EditorInput { keys: vec![EditorKey::Find], ..EditorInput::default() })?;
+    editor.input(&EditorInput {
+        keys: "walk+0".chars().map(EditorKey::Char).collect(),
+        walk: [0., 1., 0.],
+        now_ms: 50,
+        ..EditorInput::default()
+    })?;
+    assert_eq!(editor.camera(), before);
+    editor.input(&EditorInput { keys: vec![EditorKey::Clear], now_ms: 60, ..EditorInput::default() })?;
+    walk(&mut editor, [0., 0., 1.], &[160]);
+    assert!((editor.camera().eye().y - before.eye().y - 2.).abs() < 0.001);
+    Ok(())
 }

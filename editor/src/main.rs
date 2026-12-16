@@ -151,7 +151,7 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     let shift = held(input, InputCode::key_shift_left, InputCode::key_shift_right);
     let mut out = Vec::new();
     let alt = held(input, InputCode::key_alt_left, InputCode::key_alt_right);
-    if control && key(InputCode::key_k) {
+    if control && key(InputCode::key_f) {
         out.push(EditorKey::Find);
     }
     if control && key(InputCode::key_z) {
@@ -164,7 +164,7 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     if control && key(InputCode::key_y) {
         out.push(EditorKey::Redo);
     }
-    if control && key(InputCode::key_d) {
+    if control && shift && key(InputCode::key_d) {
         out.push(EditorKey::Duplicate);
     }
     if key(InputCode::key_delete) {
@@ -177,16 +177,18 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
         for (code, action) in [
             (InputCode::key_f, EditorKey::Frame),
             (InputCode::key_p, EditorKey::SelectParent),
-            (InputCode::key_w, EditorKey::Move),
-            (InputCode::key_e, EditorKey::Rotate),
+            (InputCode::key_1, EditorKey::Move),
+            (InputCode::key_2, EditorKey::Rotate),
+            (InputCode::key_3, EditorKey::Scale),
             (InputCode::key_r, EditorKey::Scale),
+            (InputCode::key_equal, EditorKey::Char(if shift { '+' } else { '=' })),
+            (InputCode::key_minus, EditorKey::Char(if shift { '_' } else { '-' })),
         ] {
             if key(code) {
                 out.push(action);
             }
         }
     }
-    // Typing and list keys: only a focused text box or list reads them.
     out.extend(genos_ui::typed_char(input).map(EditorKey::Char));
     for (code, action) in [
         (InputCode::key_backspace, EditorKey::Backspace),
@@ -203,17 +205,23 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     out
 }
 
-/// The arrow keys held: `[right, forward, up]`, for a trackpad with no middle
-/// button. With Shift, Up and Down move up and down instead of ahead and back.
 fn walk(input: &InputSystem) -> [f32; 3] {
-    let axis = |minus, plus| f32::from(i8::from(input.keyboard.down(plus)) - i8::from(input.keyboard.down(minus)));
-    let right = axis(InputCode::key_left, InputCode::key_right);
-    let ahead = axis(InputCode::key_down, InputCode::key_up);
-    if held(input, InputCode::key_shift_left, InputCode::key_shift_right) {
-        [right, 0.0, ahead]
-    } else {
-        [right, ahead, 0.0]
-    }
+    use InputCode as K;
+    let down = |code| input.keyboard.down(code);
+    let duplicate = held(input, K::key_control_left, K::key_control_right)
+        && held(input, K::key_shift_left, K::key_shift_right);
+    let axis = |positive, negative| f32::from(i8::from(positive) - i8::from(negative));
+    [
+        axis(
+            (down(K::key_d) && !duplicate) || down(K::key_l) || down(K::key_right),
+            down(K::key_a) || down(K::key_j) || down(K::key_left),
+        ),
+        axis(
+            down(K::key_w) || down(K::key_i) || down(K::key_up),
+            down(K::key_s) || down(K::key_k) || down(K::key_down),
+        ),
+        axis(down(K::key_q) || down(K::key_u), down(K::key_e) || down(K::key_o)),
+    ]
 }
 
 fn held(input: &InputSystem, left: InputCode, right: InputCode) -> bool {
@@ -974,4 +982,47 @@ fn write_shot(out: &std::path::Path, renderer: &Renderer, pixels: Option<&[u8]>)
 
 fn f32_of(value: u32) -> f32 {
     u16::try_from(value).map_or(f32::from(u16::MAX), f32::from)
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::{editor_input, Editor, EditorKey, InputCode, InputSystem};
+    use genos_scene::Vec3;
+
+    fn travel(codes: &[InputCode]) -> Result<Vec3, String> {
+        let mut input = InputSystem::new();
+        let mut editor = Editor::new();
+        editor.open_demo();
+        editor.look_from(Vec3::ZERO, 0., 0.);
+        for code in codes {
+            input.set_key(*code, true);
+        }
+        let keys = editor_input([640., 360.], false, &genos_window::GatedInput::default(), &input, 100);
+        assert!(!keys.keys.iter().any(|key| matches!(key,
+            EditorKey::Move | EditorKey::Rotate | EditorKey::Find | EditorKey::Duplicate)));
+        editor.input(&keys)?;
+        Ok(editor.camera().eye())
+    }
+
+    #[test]
+    fn both_layouts_move_without_a_mouse_or_edit_shortcuts() -> Result<(), String> {
+        use InputCode as K;
+        for (key, other, direction) in [
+            (K::key_w, K::key_i, Vec3::new(0., 0., -0.8)),
+            (K::key_s, K::key_k, Vec3::new(0., 0., 0.8)),
+            (K::key_a, K::key_j, Vec3::new(-0.8, 0., 0.)),
+            (K::key_d, K::key_l, Vec3::new(0.8, 0., 0.)),
+            (K::key_q, K::key_u, Vec3::new(0., 0.8, 0.)),
+            (K::key_e, K::key_o, Vec3::new(0., -0.8, 0.)),
+        ] {
+            for code in [key, other] {
+                assert!((travel(&[code])? - direction).length() < 0.001, "{code:?}");
+                assert!((travel(&[K::key_control_left, code])? - direction * 0.25).length() < 0.001);
+                assert!((travel(&[code, K::key_shift_right])? - direction * 4.).length() < 0.001);
+            }
+        }
+        assert!((travel(&[K::key_control_right, K::key_k])?.z - 0.2).abs() < 0.001);
+        assert!((travel(&[K::key_shift_left, K::key_up])?.z + 3.2).abs() < 0.001);
+        Ok(())
+    }
 }

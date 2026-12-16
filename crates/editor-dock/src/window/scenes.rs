@@ -75,6 +75,7 @@ impl Editor {
         }
         self.workspace.reset();
         self.assets.clear_selection();
+        self.unfocus();
         self.swap_doc(index);
         self.docs[index].changed = false;
         Ok(())

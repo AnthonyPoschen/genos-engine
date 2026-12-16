@@ -61,7 +61,7 @@ pub const COMMANDS: [Command; 14] = [
     Command {
         id: "debug_next",
         label: "Next debug page",
-        key: "Ctrl+Shift+D",
+        key: "",
         tooltip: "",
     },
     Command {
@@ -97,7 +97,7 @@ pub const COMMANDS: [Command; 14] = [
     Command {
         id: "duplicate",
         label: "Duplicate",
-        key: "Ctrl+D",
+        key: "Ctrl+Shift+D",
         tooltip: "",
     },
     Command {

@@ -440,6 +440,7 @@ impl Editor {
             }
             "tune_open" | "tune_set" | "tune_lock" | "tune_discard" => self.drive_tune(action, value)?,
             "focus" => self.focus_selection()?,
+            "unfocus" => self.unfocus(),
             "select_sun" => self.select_sun()?,
             "camera" => self.drive_camera(value)?,
             "open" => {
@@ -814,6 +815,7 @@ impl Editor {
 
     /// Drop the selection.
     fn clear_selection(&mut self) {
+        self.unfocus();
         self.selection = None;
         self.extra.clear();
         self.assets.clear_selection();
