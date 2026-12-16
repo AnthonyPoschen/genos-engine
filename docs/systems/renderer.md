@@ -144,6 +144,10 @@ Use `world.batch_surfaces(|batch| { ... })` when loading multiple materials. The
 
 Previously each new material copied and hashed all prior rows. On a release CPU probe adding 16 pairs of 1024×512 colour and 512×512 normal images, the 256 MiB of final atlas data took 740 ms to assemble. The batch took 78 ms and produced identical content keys. This measures CPU assembly only. Run `cargo test -p genos-render --lib surface_batch` for the regression checks on allocation reuse, pixel layout, final keys and rejected images.
 
+The atlas upload runs on the graphics queue. Before an upload replaces a mip, it waits for fragment sampling and transfer reads of the previous atlas. The staging barrier covers the logical buffer with `VK_WHOLE_SIZE`. Driver allocation padding can extend past that buffer.
+
+For a validation check, open a scene with a 4096 × 512 RGBA atlas and a full mip chain. Run 140 frames with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Pass the log to `scripts/vk-validation-gate.py`. An earlier run reported an invalid read stage (02819) and a staging range four bytes past the buffer (01189).
+
 ## Texture detail per frame
 
 `material_stream::frame_views` converts the viewport dimensions once per frame. It samples up to 4,096 triangles per visible textured draw and shares the projected UV steps across textures. Each atlas scales those steps to its own rectangle. A standalone texture uses the original steps. The next frame measures the draw again so changes to the pose, visibility and camera take effect immediately.

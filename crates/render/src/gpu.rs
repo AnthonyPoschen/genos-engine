@@ -8238,14 +8238,14 @@ impl Gpu {
         }
         let old = self.sampled_layout[slot];
         if old != 7 {
-            let src_access = if old == 0 { 0 } else { 0x20 };
+            let src_access = if old == 0 { 0 } else { pass_sync::SHADER_READ | pass_sync::TRANSFER_READ };
             self.cmd_image_barrier(
                 self.transfer_cmd,
                 image,
                 old,
                 7,
-                0x1000,
-                0x1000,
+                pass_sync::FRAGMENT_SHADER | pass_sync::TRANSFER,
+                pass_sync::TRANSFER,
                 src_access,
                 0x1000,
             );
@@ -8435,20 +8435,15 @@ impl Gpu {
     fn staging_barrier(&self, src_stage: u32, dst_stage: u32, src_access: u32, dst_access: u32) {
         for source in &self.stream_sources {
             let buffer = source.staging.buffer;
-            let size = source.staging.size & !3;
-            if buffer.is_null() || size < 4 {
-                continue;
+            if !buffer.is_null() {
+                self.transfer_buffer_barrier(buffer, src_stage, dst_stage, src_access, dst_access);
             }
-            self.transfer_buffer_barrier(
-                buffer, size, src_stage, dst_stage, src_access, dst_access,
-            );
         }
     }
 
     fn transfer_buffer_barrier(
         &self,
         buffer: Handle,
-        size: u64,
         src_stage: u32,
         dst_stage: u32,
         src_access: u32,
@@ -8475,7 +8470,7 @@ impl Gpu {
             dst_queue: u32::MAX,
             buffer,
             offset: 0,
-            size,
+            size: u64::MAX, // VK_WHOLE_SIZE excludes allocation padding.
         };
         unsafe {
             (self.fns.cmd_barrier)(
