@@ -73,8 +73,9 @@ per frame. The camera keeps its speed as the view changes.
 - Press `0` to restore 8 m/s. The speed ranges from 0.25 to 8192 m/s.
 - Check the bottom of the viewport for the current speed and mode.
 
-Double-click an object to focus it and enter **Orbit** mode. A drag
-rotates around the object. The wheel and the forward and back keys change
+Double-click an object to focus it and enter **Orbit** mode. The camera
+aims at the centre of a solid and keeps its distance when already close.
+A drag rotates around the object. The wheel and the forward and back keys change
 the distance. The other movement keys orbit the object. Escape in the
 viewport or a click in empty space releases focus without moving the camera.
 A single click on a different object also releases focus. F and Find frame

@@ -178,7 +178,9 @@ fn a_point_lamp_has_no_sun_fields() {
 #[test]
 fn a_double_click_centres_the_camera_on_the_thing_and_orbits_round_it() {
     let mut editor = editor();
-    let solid = Vec3::new(3.0, 0.0, 2.0);
+    let solid = Vec3::new(3.0, 0.5, 2.0);
+    let eye = Vec3::new(3.0, 0.5, 6.0);
+    editor.look_from(eye, 0.0, 0.0);
     let at = editor.project(Vec3::new(3.0, 0.5, 2.0)).expect("solid on screen");
     click(&mut editor, at, 0);
     click(&mut editor, at, 150);
@@ -188,7 +190,8 @@ fn a_double_click_centres_the_camera_on_the_thing_and_orbits_round_it() {
     }
     assert!(!editor.gliding());
     let target = camera_target(&editor);
-    assert!((target - solid).length() < 1.0, "target {target:?} is on the solid");
+    assert!((editor.camera().eye() - eye).length() < 0.001, "focus backed away from a centered solid");
+    assert!((target - solid).length() < 0.001, "target {target:?} is on the solid");
     // Orbiting keeps the target.
     let yaw = editor.camera().yaw;
     editor

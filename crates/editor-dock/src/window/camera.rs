@@ -226,11 +226,19 @@ impl Editor {
             .models()
             .find(|(item, _)| *item == handle)
             .map(|(_, model)| (model.center, model.half))
+            .or_else(|| {
+                let solid = self.scene.solid_at(self.scene.solid_index(handle)?)?;
+                let mid = solid.position + Vec3::Y * (solid.height * 0.5);
+                let point = genos_scene::world_point(&self.scene, handle, mid);
+                Some(([point.x, point.y, point.z], [0.0; 3]))
+            })
             .or_else(|| self.world_of(handle).map(|at| (at, [0.0; 3])))?;
+        let target = Vec3::new(centre.0[0], centre.0[1], centre.0[2]);
         let extent = Vec3::new(centre.1[0], centre.1[1], centre.1[2]).length();
-        let distance = if extent > 0.0 { (extent * 2.6).clamp(1.5, 200.0) } else { now.distance.min(12.0) };
+        let framing = if extent > 0.0 { (extent * 2.6).clamp(1.5, 200.0) } else { 12.0 };
+        let distance = (now.eye() - target).length().clamp(0.5, framing);
         Some(OrbitCamera {
-            target: Vec3::new(centre.0[0], centre.0[1], centre.0[2]),
+            target,
             distance,
             ..now
         })
