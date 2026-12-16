@@ -695,12 +695,14 @@ impl Editor {
             return;
         }
         let mode = if orbit { "Orbit" } else { "Free" };
-        let label = format!("{mode}  {} m/s", self.live.cam.walk_mps());
-        let speed_width = ui.font.width("Orbit  0.0625 m/s") + 24.0;
+        let speed = self.live.cam.walk_mps();
+        let precision = usize::from(speed < 100.0) + usize::from(speed < 10.0);
+        let label = format!("{mode}  {speed:.precision$} m/s");
+        let speed_width = ui.font.width("Orbit  8888 m/s") + 28.0;
         let hints: &[&str] = if orbit {
             &["Esc to unfocus", "Esc"]
         } else {
-            &["Shift faster    Ctrl slower    +/- speed    0 reset", "Shift / Ctrl    +/-    0 reset", "+/-    0 reset"]
+            &["Hold Shift faster    Ctrl slower    +/- fine    0 reset", "Shift / Ctrl    +/-    0 reset", "+/-    0 reset"]
         };
         for hint in hints {
             let width = speed_width + ui.font.width(hint) + 32.0;

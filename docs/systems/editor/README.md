@@ -68,9 +68,9 @@ The keys work without a mouse button. The wheel moves the camera along
 the view by ⅛ second of travel per notch. A held key counts up to 100 ms
 per frame. The camera keeps its speed as the view changes.
 
-- Hold Shift for 4 times the speed or Ctrl for ¼ of the speed.
-- Press `+` or `=` to double the base speed. Press `-` to halve it.
-- Press `0` to restore 8 m/s. The base speed ranges from 0.25 to 8192 m/s.
+- Hold Shift to accelerate or Ctrl to slow down. Release the key to keep that speed. Every 0.5 s doubles or halves the speed.
+- Use `+` or `=` and `-` for fine steps. Eight presses double or halve the speed.
+- Press `0` to restore 8 m/s. The speed ranges from 0.25 to 8192 m/s.
 - Check the bottom of the viewport for the current speed and mode.
 
 Double-click an object to focus it and enter **Orbit** mode. A drag
@@ -172,13 +172,13 @@ zoom. `cargo test -p genos-editor-dock --test walk --test lamps` checks free
 turns, focus and release, wheel travel and 0.25 m/s movement at 40 km.
 `cargo test -p genos-editor --bin genos-editor navigation_tests` checks
 both keyboard layouts and the speed modifiers. In `editor.context`, read
-`camera.mode`, `eye`, `target`, `speed_mps` (base) and `walk_mps` (with modifiers).
+`camera.mode`, `eye`, `target`, `speed_mps` and its alias `walk_mps`.
 
 Use these repeatable `--drive` commands for screen checks.
 
 | Command | Result |
 | --- | --- |
-| `{"do":"camera","speed_mps":128}` | Set the base speed for this session without moving the camera. |
+| `{"do":"camera","speed_mps":128}` | Set the speed for this session without moving the camera. |
 | `{"do":"focus"}` and `{"do":"unfocus"}` | Orbit the selection or resume free movement. |
 | `{"do":"workspace","panel":"find"}` | Open a panel. Other values are `viewport`, `inspect`, `move`, `ask` and `settings`. |
 | `{"do":"find","query":"light","nearest":true,"radius":10}` | Filter the open scene by metres. Omit `radius` for all distances. |

@@ -105,12 +105,15 @@ fn speed_changes_cover_the_map_and_keep_small_steps_at_40_km() -> Result<(), Str
     let (mut editor, _) = start();
     editor.look_from(Vec3::new(40_000., 7., 0.), 0., 0.);
     let mut input = EditorInput { now_ms: 1000, ..EditorInput::default() };
-    for c in ['=', '-'] {
-        input.keys = vec![EditorKey::Char(c)];
-        for _ in 0..24 {
+    for faster in [true, false] {
+        input.shift = faster;
+        input.ctrl = !faster;
+        for _ in 0..100 {
+            input.now_ms += 100;
             editor.input(&input)?;
         }
-        input.keys.clear();
+        input.shift = false;
+        input.ctrl = false;
         input.walk = [1., 0., 0.];
         let before = editor.camera().eye().x;
         for _ in 0..200 {
@@ -118,7 +121,7 @@ fn speed_changes_cover_the_map_and_keep_small_steps_at_40_km() -> Result<(), Str
             editor.input(&input)?;
         }
         let travelled = editor.camera().eye().x - before;
-        if c == '=' {
+        if faster {
             assert!(travelled >= 8000., "fastest speed moved {travelled} m");
         } else {
             assert!((travelled - 0.25).abs() < 0.004, "slowest speed moved {travelled} m");
@@ -149,5 +152,30 @@ fn typing_in_find_preserves_the_camera_and_its_speed() -> Result<(), String> {
     editor.input(&EditorInput { keys: vec![EditorKey::Clear], now_ms: 60, ..EditorInput::default() })?;
     walk(&mut editor, [0., 0., 1.], &[160]);
     assert!((editor.camera().eye().y - before.eye().y - 2.).abs() < 0.001);
+    Ok(())
+}
+
+#[test]
+fn held_speed_changes_are_proportional_and_stick_on_release() -> Result<(), String> {
+    for (base, frame_ms) in [(8., 20), (512., 50)] {
+        let (mut editor, _) = start();
+        editor.drive(&format!(r#"{{"do":"camera","speed_mps":{base}}}"#))?;
+        let mut input = EditorInput { now_ms: 1000, walk: [0., 0., 1.], ..EditorInput::default() };
+        for (faster, expected) in [(true, base * 2.), (true, base * 4.), (false, base * 2.), (false, base)] {
+            input.shift = faster;
+            input.ctrl = !faster;
+            for _ in 0..500 / frame_ms {
+                input.now_ms += frame_ms;
+                editor.input(&input)?;
+            }
+            input.shift = false;
+            input.ctrl = false;
+            let y = editor.camera().eye().y;
+            input.now_ms += 100;
+            editor.input(&input)?;
+            let speed = (editor.camera().eye().y - y) * 10.;
+            assert!((speed - expected).abs() < expected * 0.001, "released at {speed} m/s, expected {expected}");
+        }
+    }
     Ok(())
 }

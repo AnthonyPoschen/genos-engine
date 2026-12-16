@@ -597,7 +597,6 @@ impl Editor {
         if !input.keys.contains(&EditorKey::Clear) {
             self.step_glide();
         }
-        self.live.cam.modifiers(input);
         let since_ms = input.now_ms.saturating_sub(self.live.now_ms);
         let pressed = input.buttons[0] && !self.live.prev[0];
         let released = !input.buttons[0] && self.live.prev[0];

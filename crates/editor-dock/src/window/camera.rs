@@ -20,6 +20,9 @@ pub(super) const ORBIT_PER_PX: f32 = 0.008;
 const DEFAULT_SPEED: f32 = 8.0;
 const MIN_SPEED: f32 = 0.25;
 const MAX_SPEED: f32 = 8192.0;
+const DOUBLINGS_PER_SECOND: f32 = 2.0;
+const SPEED_STEP: f32 = 1.0 / 8.0;
+const IDLE_HOLD_MS: u64 = 160;
 const SECONDS_PER_NOTCH: f32 = 0.125;
 const HINT_MS: u64 = 1800;
 /// The longest frame a walk step counts, in milliseconds. A stall does not jump.
@@ -39,7 +42,7 @@ pub(crate) struct CameraState {
     glide: Option<Glide>,
     focus: Option<SceneHandle>,
     speed_mps: f32,
-    multiplier: f32,
+    held_ms: u64,
     remainder: Vec3,
     pub(super) hint_until: u64,
     /// When and where the last viewport press landed.
@@ -52,7 +55,7 @@ impl Default for CameraState {
             glide: None,
             focus: None,
             speed_mps: DEFAULT_SPEED,
-            multiplier: 1.0,
+            held_ms: 0,
             remainder: Vec3::ZERO,
             hint_until: 0,
             press: None,
@@ -62,25 +65,36 @@ impl Default for CameraState {
 
 impl CameraState {
     pub(super) fn walk_mps(&self) -> f32 {
-        self.speed_mps * self.multiplier
+        self.speed_mps
     }
 
-    pub(super) fn adjust_speed(&mut self, key: char, now_ms: u64) {
-        self.speed_mps = match key {
-            '+' | '=' => (self.speed_mps * 2.0).min(MAX_SPEED),
-            '-' => (self.speed_mps * 0.5).max(MIN_SPEED),
-            '0' => DEFAULT_SPEED,
-            _ => return,
-        };
+    fn scale_speed(&mut self, doublings: f32, now_ms: u64) {
+        self.speed_mps = (self.speed_mps * doublings.exp2()).clamp(MIN_SPEED, MAX_SPEED);
         self.hint_until = now_ms.saturating_add(HINT_MS);
     }
 
-    pub(super) fn modifiers(&mut self, input: &EditorInput) {
-        self.multiplier = match (input.shift, input.ctrl) {
-            (true, false) => 4.0,
-            (false, true) => 0.25,
-            _ => 1.0,
-        };
+    pub(super) fn adjust_speed(&mut self, key: char, now_ms: u64) {
+        match key {
+            '+' | '=' => self.scale_speed(SPEED_STEP, now_ms),
+            '-' => self.scale_speed(-SPEED_STEP, now_ms),
+            '0' => {
+                self.speed_mps = DEFAULT_SPEED;
+                self.hint_until = now_ms.saturating_add(HINT_MS);
+            }
+            _ => {}
+        }
+    }
+
+    fn ramp_speed(&mut self, input: &EditorInput, elapsed_ms: u64, moving: bool) {
+        if input.shift == input.ctrl || input.buttons[0] || input.buttons[2] || (!moving && !input.keys.is_empty()) {
+            self.held_ms = 0;
+            return;
+        }
+        // Allow a short Ctrl or Shift chord for selection and shortcuts when stationary.
+        self.held_ms = self.held_ms.saturating_add(elapsed_ms);
+        let active = if moving { elapsed_ms } else { elapsed_ms.min(self.held_ms.saturating_sub(IDLE_HOLD_MS)) };
+        let change = std::time::Duration::from_millis(active).as_secs_f32() * DOUBLINGS_PER_SECOND;
+        self.scale_speed(if input.shift { change } else { -change }, input.now_ms);
     }
 
     /// True when a press now would be the second of a double click.
@@ -149,6 +163,9 @@ impl Editor {
     pub(super) fn navigate(&mut self, input: &EditorInput, wheel: f32, since_ms: u64) {
         let [right, ahead, up] = input.walk;
         let moving = input.walk.iter().any(|&axis| axis != 0.0) || wheel != 0.0;
+        let elapsed = since_ms.min(WALK_MAX_MS);
+        let previous = self.live.cam.speed_mps;
+        self.live.cam.ramp_speed(input, elapsed, moving);
         if input.buttons[1] || moving {
             self.live.cam.hint_until = input.now_ms.saturating_add(HINT_MS);
         }
@@ -156,9 +173,9 @@ impl Editor {
             return;
         }
         self.stop_glide();
-        let seconds = std::time::Duration::from_millis(since_ms.min(WALK_MAX_MS)).as_secs_f32();
+        let seconds = std::time::Duration::from_millis(elapsed).as_secs_f32();
         let speed = self.live.cam.walk_mps();
-        let step = speed * seconds;
+        let step = f32::midpoint(previous, speed) * seconds;
         if self.orbiting() {
             let camera = &mut self.live.camera;
             let angle = step / camera.distance;
