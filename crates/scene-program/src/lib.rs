@@ -1533,6 +1533,7 @@ struct App {
     root: PathBuf,
     log: std::fs::File,
     load: Option<LoadJob>,
+    load_epoch: u64,
     /// What the last "Save look to scene" did. The Output page shows it.
     look_note: String,
     /// How fast a still scene's suns turn (knob `sun_speed`): 0 keeps them
@@ -1713,6 +1714,7 @@ impl App {
             root,
             log,
             load: None,
+            load_epoch: 0,
             look_note: String::new(),
             still_sun_speed: 0.0,
             #[cfg(feature = "mesh")]
@@ -2135,6 +2137,13 @@ impl App {
     }
 
     fn install_show(&mut self, (show, authored, terrain): Loaded) {
+        // The editor pump and the debug host can each finish an async load.
+        // Publish the replacement here so both notify the same observers.
+        self.load_epoch += 1;
+        #[cfg(feature = "mesh")]
+        {
+            self.placements.replaced = true;
+        }
         self.terrain = terrain;
         self.authored = authored;
         let menu = self.scene().menu.clone();
@@ -2670,34 +2679,16 @@ impl Host for App {
 
     fn load_scene(&mut self, name: &str) -> Result<(), String> {
         let name = genos_scene_lib::canonical(name);
-        let menu = self.scene().menu.clone();
-        let fps = self.scene().fps_counter;
-        let debug = self.scene().debug.clone();
-        let event_loop = self.scene().event_loop;
         let index = self
             .entries
             .iter()
             .position(|e| e.name == name)
             .ok_or_else(|| format!("unknown scene {name}"))?;
-        let (show, authored, terrain) = build_entry(&self.root, &self.entries[index])?;
-        self.terrain = terrain;
-        self.authored = authored;
+        let loaded = build_entry(&self.root, &self.entries[index])?;
         self.index = index;
         self.checkpoint = 0;
         self.load = None;
-        self.show = show;
-        #[cfg(feature = "mesh")]
-        {
-            self.placements.replaced = true;
-        }
-        self.scene().menu = menu;
-        self.scene().fps_counter = fps;
-        self.scene().debug = debug;
-        self.scene().event_loop = event_loop;
-        adopt_show(&mut self.show, &self.entries[self.index]);
-        self.overlay_fog();
-        self.overlay_particles();
-        self.note(&format!("loaded {name}"));
+        self.install_show(loaded);
         Ok(())
     }
 

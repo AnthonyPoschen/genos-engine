@@ -69,6 +69,11 @@ Run `GENOS_SCENES="$PWD" genos-editor --scene terrain-example`. The first checkp
 | `terrain-spacing METERS` | Sets one positive horizontal spacing for the whole scene. The default is 1 m. |
 | `terrain-detail PATH` | Supplies one shared detail texture. The shader combines triplanar samples at several scales with world-space noise. |
 | `terrain-model PATH` | Adds a resident glTF model in world meters. Repeat for more models. Models stay visible across floor changes. |
+| `terrain-vehicle CHECKPOINT JSON` | Park one editor vehicle at the checkpoint's position and yaw, independently of the opening camera. |
+
+The JSON uses the [vehicle preview](../../editor/src/vehicle.rs) fields. Give `body` and `wheel` as paths relative to the scene, `wheelbase`, `track` and `radius` in metres and `driver` as a local XYZ point. The opening terrain must cover all four wheels. An explicit `--drive` vehicle with its own models overrides the parked one for that session. A vehicle command with only `view` starts the scene vehicle in `chase` or `cab`.
+
+To check a parked vehicle, open the scene without drive commands. Verify `editor.context` reports `camera.vehicle_available`, then press **V** and check for `chase`. Load a scene without a vehicle through `scene.load` and return. Check the flag and **V** again. Checking only a launch with explicit vehicle models missed a missing car on reopen.
 
 For a second floor, copy `plain.terrain` to `lower.terrain`. Replace the `terrain` line with these lines.
 

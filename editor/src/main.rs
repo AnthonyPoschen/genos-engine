@@ -339,7 +339,10 @@ impl Rig {
     fn follow_epoch(&mut self) {
         if self.live.epoch() != self.epoch {
             self.epoch = self.live.epoch();
-            self.vehicle = None;
+            self.vehicle = vehicle::Preview::parked(&mut self.live).unwrap_or_else(|err| {
+                eprintln!("genos-editor: cannot park vehicle: {err}");
+                None
+            });
             self.editor.show_drive(None);
             self.editor.open_scene_with_overrides(self.live.scene().clone(), self.live.editor_overrides());
             self.mirror = self.editor.scene().clone();
@@ -406,7 +409,10 @@ fn drive_opening(
             editor.set_ui_catalog(live.ui_bindings(tools, None), live.ui_unavailable(tools));
         }
     }
-    Ok(vehicle)
+    match vehicle {
+        Some(_) => Ok(vehicle),
+        None => vehicle::Preview::parked(live),
+    }
 }
 
 /// The window, the editor, and the debug pages, or `None` if the window closed
@@ -791,6 +797,7 @@ fn step(
     follow(&mut rig.editor, &rig.camera);
     place(&mut rig.camera, &rig.editor);
     rig.follow_epoch();
+    rig.editor.set_vehicle_available(rig.vehicle.is_some());
     Ok(())
 }
 
@@ -978,6 +985,7 @@ fn sync_scene(rig: &mut Rig, renderer: &mut Renderer) -> bool {
         camera: &mut rig.camera,
         host: rig.live.host(),
     });
+    rig.follow_epoch();
     rig.reconcile();
     // The debug host can move the eye after the regular input pass.
     if !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active) {

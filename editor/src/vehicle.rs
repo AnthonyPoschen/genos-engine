@@ -1,5 +1,5 @@
-//! A transient vehicle in the terrain editor. The game supplies the geometry,
-//! dimensions and driver's eye. No part of this preview is saved to the scene.
+//! A terrain scene can park a vehicle at a checkpoint. An explicit drive
+//! preview overrides that vehicle for this session. Motion stays transient.
 use super::road_motion::RoadCar;
 use genos_editor_dock::{Editor, EditorInput};
 use genos_input::{InputCode as Key, InputSystem};
@@ -8,6 +8,7 @@ use genos_math::f32_from_f64;
 use genos_render::{Bounds, DrawKind, Object, World};
 use genos_scene::{Mat4, Vec3};
 use genos_scene_program::LiveScene;
+use std::path::Path;
 use std::time::Duration;
 
 struct Part {
@@ -176,9 +177,44 @@ fn number(value: &Value) -> Option<f32> {
 }
 
 impl Preview {
+    pub(super) fn parked(live: &mut LiveScene) -> Result<Option<Self>, String> {
+        let Some((dir, checkpoint, setup)) = live.terrain_vehicle() else {
+            return Ok(None);
+        };
+        let [x, y, z] = checkpoint.eye;
+        let command = genos_json::parse(setup).map_err(|err| format!("terrain-vehicle: {err}"))?;
+        let dir = dir.to_owned();
+        let yaw = checkpoint.yaw;
+        Self::load(&command, &dir, Vec3::new(x, y, z), yaw, live).map(Some)
+    }
+
     pub(super) fn open(
         command: &Value,
         editor: &Editor,
+        live: &mut LiveScene,
+    ) -> Result<Self, String> {
+        let (active, cab) = match command.get("view").map(Value::as_str) {
+            Some(Some("cab")) => (true, true),
+            Some(Some("parked")) => (false, false),
+            None | Some(Some("chase")) => (true, false),
+            _ => return Err("vehicle view must be chase, cab or parked".into()),
+        };
+        let mut car = if command.get("body").is_none() && command.get("wheel").is_none() {
+            Self::parked(live)?.ok_or("no terrain-vehicle in this scene")?
+        } else {
+            let camera = editor.camera();
+            Self::load(command, Path::new("."), camera.eye(), camera.yaw, live)?
+        };
+        car.active = active;
+        car.cab = cab;
+        Ok(car)
+    }
+
+    fn load(
+        command: &Value,
+        dir: &Path,
+        eye: Vec3,
+        yaw: f32,
         live: &mut LiveScene,
     ) -> Result<Self, String> {
         let load = |field| {
@@ -186,7 +222,7 @@ impl Preview {
                 .get(field)
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("missing vehicle {field} path"))?;
-            genos_load::load_gltf_file(path).map_err(|e| format!("vehicle {field} {path}: {e}"))
+            genos_load::load_gltf_file(dir.join(path)).map_err(|e| format!("vehicle {field} {path}: {e}"))
         };
         let driver = match command.get("driver").and_then(Value::as_array) {
             Some([x, y, z]) => number(x)
@@ -196,20 +232,13 @@ impl Preview {
             _ => None,
         }
         .ok_or("vehicle driver must be [x,y,z]")?;
-        let (active, cab) = match command.get("view").map(Value::as_str) {
-            Some(Some("cab")) => (true, true),
-            Some(Some("parked")) => (false, false),
-            None | Some(Some("chase")) => (true, false),
-            _ => return Err("vehicle view must be chase, cab or parked".into()),
-        };
-        let camera = editor.camera();
         let track = positive(command, "track")?;
         let wheelbase = positive(command, "wheelbase")?;
         let radius = positive(command, "radius")?;
-        let car = RoadCar::new(camera.eye(), camera.yaw, wheelbase, track, radius, &|eye| {
+        let car = RoadCar::new(eye, yaw, wheelbase, track, radius, &|eye| {
             live.terrain_height(eye)
         })
-        .ok_or("vehicle needs resident terrain at the camera and all four wheels")?;
+        .ok_or("vehicle needs resident terrain at spawn and all four wheels")?;
         let mut body = load("body")?;
         let wheel = load("wheel")?;
         let world = live.terrain_world_mut().ok_or("vehicle requires terrain")?;
@@ -241,9 +270,9 @@ impl Preview {
             car,
             parts,
             driver,
-            active,
+            active: false,
             world_id: world.identity(),
-            cab,
+            cab: false,
             last_ms: 0,
             drag: None,
             look: [0.; 2],

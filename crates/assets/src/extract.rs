@@ -353,6 +353,19 @@ fn scene(text: &str, path: &str, root: &Path, known: &BTreeSet<String>) -> Vec<E
         if word.starts_with('#') {
             continue;
         }
+        if word == "terrain-vehicle" {
+            if let Some(start) = line.find('{') {
+                if let Ok(vehicle) = genos_json::parse(&line[start..]) {
+                    for part in ["body", "wheel"] {
+                        if let Some(name) = vehicle.get(part).and_then(Value::as_str) {
+                            let target = AssetRef::path(slash(&dir.join(name)));
+                            out.push(Edge::new(format!("line {} {word} {part}", n + 1), target).expecting(&[Kind::Model]));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         let terrain = match word {
             "terrain" | "terrain-inset" => Some((0, Kind::Terrain)),
             "terrain-level" => Some((3, Kind::Terrain)),

@@ -97,9 +97,10 @@ fn terrain_references_are_relative_to_the_scene_and_keep_spaces() {
         terrain-inset ./fine road.terrain\n\
         terrain-detail ../world/gravel.png\n\
         terrain-model old stone bridge.glb\n\
+        terrain-vehicle hill {\"body\":\"../cars/old  truck.glb\", \"wheel\":\"tire.glb\"}\n\
         # terrain missing.terrain\n");
     let terrain = "assets/world/valley floor.terrain";
-    let paths = [terrain, "assets/scenes/lower cave.terrain", "assets/scenes/fine road.terrain", "assets/world/gravel.png", "assets/scenes/old stone bridge.glb"];
+    let paths = [terrain, "assets/scenes/lower cave.terrain", "assets/scenes/fine road.terrain", "assets/world/gravel.png", "assets/scenes/old stone bridge.glb", "assets/cars/old  truck.glb", "assets/scenes/tire.glb"];
     for path in paths {
         write(&root, path, "fixture");
     }

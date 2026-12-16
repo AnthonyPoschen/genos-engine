@@ -715,8 +715,11 @@ impl Editor {
         } else {
             &["Hold Shift faster    Ctrl slower    +/- fine    0 reset", "Shift / Ctrl    +/-    0 reset", "+/-    0 reset"]
         };
+        let parked = drive.is_none() && self.live.cam.vehicle_available && self.viewport_keys();
+        let enter = if parked { "V drive    " } else { "" };
+        let enter_width = ui.font.width(enter);
         for hint in hints {
-            let width = speed_width + ui.font.width(hint) + 32.0;
+            let width = speed_width + enter_width + ui.font.width(hint) + 32.0;
             if width > self.viewport[0] - 32.0 {
                 continue;
             }
@@ -724,13 +727,25 @@ impl Editor {
                 ui.round(r, 11.0, BG);
                 ui.centered(rect(r.x, r.y, speed_width, r.h), &label, MINT, BG);
                 ui.box_at(rect(r.x + speed_width, r.y + 9., 1., 19.), LINE);
-                ui.centered(rect(r.x + speed_width, r.y, width - speed_width, r.h), hint, TEXT, BG);
+                let keys = rect(r.x + speed_width, r.y, width - speed_width, r.h);
+                if parked {
+                    ui.centered(keys, &format!("{enter}{hint}"), TEXT, BG);
+                } else {
+                    ui.centered(keys, hint, TEXT, BG);
+                }
                 return;
             }
         }
-        if let Some(r) = self.note_rect(ui, speed_width) {
+        let (compact, width) = if parked {
+            let keys = format!("{enter}{}", hints.last().copied().unwrap_or_default());
+            let width = ui.font.width(&keys) + 32.;
+            (keys, width)
+        } else {
+            (label, speed_width)
+        };
+        if let Some(r) = self.note_rect(ui, width) {
             ui.round(r, 11.0, BG);
-            ui.centered(r, &label, MINT, BG);
+            ui.centered(r, &compact, MINT, BG);
         }
     }
 

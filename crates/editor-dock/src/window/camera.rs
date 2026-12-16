@@ -54,6 +54,7 @@ pub(crate) struct CameraState {
     pub(super) ground: Option<f32>,
     /// Signed metres per second and whether the view is inside the cab.
     pub(super) drive: Option<(f32, bool)>,
+    pub(super) vehicle_available: bool,
     held_ms: u64,
     remainder: Vec3,
     pub(super) hint_until: u64,
@@ -70,6 +71,7 @@ impl Default for CameraState {
             walk_speed: WALK_SPEED,
             ground: None,
             drive: None,
+            vehicle_available: false,
             held_ms: 0,
             remainder: Vec3::ZERO,
             hint_until: 0,
@@ -447,8 +449,19 @@ impl Editor {
         !self.tools.active() && !self.workspace.typing() && self.viewer_state().is_none()
     }
 
+    /// A loaded vehicle can be entered from any camera position.
+    pub fn set_vehicle_available(&mut self, available: bool) {
+        if available && !self.live.cam.vehicle_available {
+            self.live.cam.hint_until = self.live.now_ms.saturating_add(HINT_MS);
+        }
+        self.live.cam.vehicle_available = available;
+    }
+
     /// Display the transient terrain vehicle preview in the viewport and context.
     pub fn show_drive(&mut self, state: Option<(f32, bool)>) {
+        if self.live.cam.drive.is_some() && state.is_none() && self.live.cam.vehicle_available {
+            self.live.cam.hint_until = self.live.now_ms.saturating_add(HINT_MS);
+        }
         self.live.cam.drive = state;
     }
 
@@ -466,6 +479,7 @@ impl Editor {
         let speed = self.live.cam.drive.map_or(self.live.cam.speed_mps(), |(speed, _)| speed);
         genos_json::object([
             ("mode", genos_json::string(mode)),
+            ("vehicle_available", genos_json::bool(self.live.cam.vehicle_available)),
             ("eye", genos_json::array(vec![num(eye.x), num(eye.y), num(eye.z)])),
             ("terrain_y", self.live.cam.ground.map_or(Value::Null, num)),
             ("speed_mps", num(speed)),

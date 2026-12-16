@@ -58,7 +58,6 @@ pub struct LiveScene {
     tracked_collapsed: Option<Vec<String>>,
     tracked_tab: Option<String>,
     load_world: World,
-    epoch: u64,
     pending_edits: Option<(usize, Overrides)>,
 }
 
@@ -106,7 +105,6 @@ impl LiveScene {
             tracked_collapsed: None,
             tracked_tab: None,
             load_world: loading_world(),
-            epoch: 0,
             pending_edits: None,
         })
     }
@@ -195,6 +193,18 @@ impl LiveScene {
         }
     }
 
+    /// The scene folder, parking checkpoint and vehicle settings, independent
+    /// of the current camera or the scene's opening view.
+    #[must_use]
+    pub fn terrain_vehicle(&self) -> Option<(&Path, &genos_scene_lib::Checkpoint, &str)> {
+        let entry = self.app.entry();
+        let Kind::Terrain { vehicle: Some(vehicle), .. } = &entry.kind else {
+            return None;
+        };
+        let dir = entry.path.as_deref().and_then(Path::parent).unwrap_or_else(|| Path::new("."));
+        Some((dir, entry.checkpoint(&vehicle.checkpoint)?, &vehicle.setup))
+    }
+
     /// Append or pose transient editor models after the streamed terrain slots.
     /// A scene reload or fixed topology change discards those models.
     pub fn terrain_world_mut(&mut self) -> Option<&mut World> {
@@ -218,7 +228,7 @@ impl LiveScene {
     /// model is out of date.
     #[must_use]
     pub fn epoch(&self) -> u64 {
-        self.epoch
+        self.app.load_epoch
     }
 
     /// The open catalog scene's name.
@@ -266,7 +276,6 @@ impl LiveScene {
         self.app.overlay_fog();
         self.app.overlay_particles();
         if self.app.loading() && matches!(self.app.take_load()?, LoadPace::Ready) {
-            self.epoch += 1;
             self.pending_edits = None;
             jump_camera(&mut self.app, None, camera)?;
             return Ok(true);
@@ -417,10 +426,19 @@ fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Resu
     let mut drag = Overrides::default();
     drag.update(&tuned, &moved)?;
     live.save_editor_edits("room", &moved, &drag)?;
+    let opening = live.epoch();
     live.host().load_scene("other")?;
+    assert_ne!(live.epoch(), opening);
     assert!(live.editor_overrides().instance_names(live.scene()).next().is_none());
     assert_eq!(live.scene().light(0).color, defaults.light(0).color);
-    live.host().load_scene("room")?;
+    let other = live.epoch();
+    live.host().begin_load("room")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while matches!(live.host().poll_load()?, LoadPace::Pending) {
+        assert!(std::time::Instant::now() < deadline, "scene load timed out");
+        std::thread::yield_now();
+    }
+    assert_ne!(live.epoch(), other);
     assert_eq!(live.scene().light(0).color, tuned.light(0).color);
     drop(live);
     let mut boot = open()?;

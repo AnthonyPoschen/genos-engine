@@ -65,6 +65,14 @@ pub struct TerrainSource {
     pub offset_y: f32,
 }
 
+/// An editor vehicle parked at a terrain checkpoint. The setup uses the
+/// vehicle preview's JSON fields with paths relative to the scene.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainVehicle {
+    pub checkpoint: String,
+    pub setup: String,
+}
+
 /// What the file asks the binary to build.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -86,6 +94,7 @@ pub enum Kind {
         spacing_m: f32,
         detail: Option<String>,
         models: Vec<String>,
+        vehicle: Option<TerrainVehicle>,
         sun: Option<Sun>,
         sky: Option<[f32; 3]>,
         lamps: Vec<Lamp>,
@@ -282,6 +291,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let mut terrain_spacing = None;
     let mut detail = None;
     let mut terrain_models = Vec::new();
+    let mut vehicle = None;
     let mut workspace = None;
     let mut sun = None;
     let mut sky = None;
@@ -358,6 +368,18 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                 }
                 terrain_spacing = Some(spacing);
             }
+            "terrain-vehicle" => {
+                let Some((checkpoint, setup)) = line[key.len()..].trim_start().split_once(char::is_whitespace) else {
+                    return Err(format!("line {}: expected terrain-vehicle CHECKPOINT JSON", number + 1));
+                };
+                if vehicle.is_some() {
+                    return Err(format!("line {}: only one terrain-vehicle is supported", number + 1));
+                }
+                vehicle = Some(TerrainVehicle {
+                    checkpoint: checkpoint.to_owned(),
+                    setup: setup.trim_start().to_owned(),
+                });
+            }
             "terrain-model" if !rest.is_empty() => terrain_models.push(join(&rest)),
             "terrain-detail" if !rest.is_empty() && detail.is_none() => detail = Some(join(&rest)),
             "gltf" => gltf = Some(join(&rest)),
@@ -397,14 +419,19 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
 
     let name = name.ok_or("scene has no name")?;
     if kind.as_deref() != Some("terrain")
-        && (!terrains.is_empty() || detail.is_some() || !terrain_models.is_empty() || terrain_spacing.is_some())
+        && (!terrains.is_empty() || detail.is_some() || !terrain_models.is_empty() || terrain_spacing.is_some() || vehicle.is_some())
     {
         return Err("terrain settings need kind terrain".into());
+    }
+    if let Some(car) = &vehicle {
+        if !checkpoints.iter().any(|view| view.name == car.checkpoint) {
+            return Err(format!("{name} terrain-vehicle names unknown checkpoint {}", car.checkpoint));
+        }
     }
     let kind = match kind.as_deref() {
         Some("terrain") if terrains.is_empty() => return Err("terrain scene needs a terrain path".into()),
         Some("terrain") => Kind::Terrain {
-            sources: terrains, spacing_m: terrain_spacing.unwrap_or(1.0), detail, models: terrain_models, sun, sky, lamps,
+            sources: terrains, spacing_m: terrain_spacing.unwrap_or(1.0), detail, models: terrain_models, vehicle, sun, sky, lamps,
         },
         Some("stress") => Kind::Stress(StressSpec {
             scale,
@@ -835,6 +862,9 @@ fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), St
     assert_eq!(detail.as_deref(), Some("gravel.png"));
     for invalid in [
         "kind terrain\nterrain-inset a\nterrain b",
+        "kind terrain\nterrain a\nterrain-vehicle missing {}",
+        "kind terrain\nterrain a\nterrain-vehicle hill {}\nterrain-vehicle hill {}",
+        "kind gltf\ngltf a\nterrain-vehicle hill {}",
         "kind terrain", "kind terrain\nterrain", "kind gltf\ngltf a\nterrain b",
         "kind gltf\ngltf a\nterrain-spacing 2",
         "kind terrain\nterrain-level 3 3 0 a", "kind terrain\nterrain-level -5 3 NaN a",
