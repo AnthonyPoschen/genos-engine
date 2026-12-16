@@ -28,6 +28,7 @@ tests=(
   "cone_stability:a_grazing_lamp_does_not_stripe_flat_stone:cone_contact_shadow"
   "cone_stability:a_straight_lip_casts_a_smooth_shadow:cone_contact_shadow"
   "cone_stability:the_red_box_casts_no_detached_shadow_lines:cone_lamp_edge"
+  "cone_stability:the_red_box_shadow_has_no_steps_or_spikes_at_its_corners:cone_lamp_corner"
   "cone_stability:a_moving_lamp_does_not_flash_bounce_on_the_pillar_base:cone_world_lamp_detail"
   "cone_stability:leaving_the_world_layer_does_not_switch_off_a_wall_at_once:${CONE_WORLD_FADE_GUARD:-cone_world_fade}"
   "cone_stability:a_clip_volume_swap_keeps_the_presented_frame_steady:${CONE_CLIP_STABLE_GUARD:-cone_clip_stable}"

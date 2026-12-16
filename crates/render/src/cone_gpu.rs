@@ -62,6 +62,7 @@ const CONE_FOLD_SHADOW_FLAG: u32 = 1 << 19;
 const CONE_CONTACT_SHADOW_FLAG: u32 = 1 << 20;
 const CONE_WORLD_LAMP_DETAIL_FLAG: u32 = 1 << 21;
 const CONE_LAMP_EDGE_FLAG: u32 = 1 << 22;
+const CONE_LAMP_CORNER_FLAG: u32 = 1 << 23;
 /// Active moving-solid AABBs in the work-buffer header (`cone_common.glsl`
 /// CONE_MOVER_COUNT / CONE_MOVER_DATA): count word, then up to
 /// [`CONE_MAX_MOVERS`] records of 12 f32 words (curr_min, curr_max, prev_min,
@@ -1346,6 +1347,7 @@ impl Gpu {
             | if crate::gate::guard(crate::gate::CONE_CORNER_BOUNCE) { CONE_CORNER_BOUNCE_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::CONE_GRAZING_LAMP) { CONE_GRAZING_LAMP_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::CONE_CONTACT_SHADOW) { CONE_CONTACT_SHADOW_FLAG } else { 0 }
+            | if crate::gate::guard(crate::gate::CONE_LAMP_CORNER) { CONE_LAMP_CORNER_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::CONE_LAMP_EDGE) { CONE_LAMP_EDGE_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::CONE_WORLD_LAMP_DETAIL) { CONE_WORLD_LAMP_DETAIL_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::CONE_FOLD_SHADOW) { CONE_FOLD_SHADOW_FLAG } else { 0 }

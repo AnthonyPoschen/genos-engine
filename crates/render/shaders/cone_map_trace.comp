@@ -17,7 +17,11 @@ const uint CONE_MAP_LIST_LAMP = 16u;
 const uint CONE_MAP_LIST_TILE = 0xffffu;
 const uint CONE_MAP_TILE_CELLS = CONE_MAP_TILE * CONE_MAP_TILE;
 const uint CORNER_SIDE = CONE_MAP_TILE + 1u;
-shared float corner_depth[CORNER_SIDE * CORNER_SIDE];
+struct MapSample {
+    float depth;
+    uint box_id;
+};
+shared MapSample corners[CORNER_SIDE * CORNER_SIDE];
 // The rays of a cell: one at each corner, then the rest spread
 // inside. A straight silhouette that crosses a cell parts its corners, so
 // the corner rays find every such cell, and two cells side by side agree
@@ -71,13 +75,14 @@ float map_reach;
 // Rays that go less than this far are the near surface's.
 float map_split;
 // How far the lamp's ray through `at` (in the cell, 0 to 1) goes.
-float map_cell_ray(ivec2 cell, vec2 at) {
+MapSample map_cell_ray(ivec2 cell, vec2 at) {
     vec3 dir = cone_oct_dir((vec2(cell) + at) / float(map_side));
     SceneHit hit;
     // From a finest voxel out: what the lamp hangs from is beside it.
-    return trace_ray(map_lamp.pos.xyz, dir, map_lift, map_reach, hit) ? min(hit.t, CONE_MAP_OPEN) : CONE_MAP_OPEN;
+    bool found = trace_ray(map_lamp.pos.xyz, dir, map_lift, map_reach, hit);
+    return MapSample(found ? min(hit.t, CONE_MAP_OPEN) : CONE_MAP_OPEN, hit.box_id);
 }
-float map_ray(vec2 at) {
+MapSample map_ray(vec2 at) {
     return map_cell_ray(map_cell, at);
 }
 // The furthest any ray the near surface stopped has gone.
@@ -196,7 +201,7 @@ MapEnd map_end(MapRing ring, int arc, bool rise, bool cheap) {
     float far_least = CONE_MAP_OPEN;
     for (int h = 0; h < (cheap ? CONE_MAP_HALVINGS_MOVING : CONE_MAP_HALVINGS); h++) {
         float m = CONE_HALF * (a + b);
-        float depth = map_cell_ray(ring.cell, ring.pivot + CONE_MAP_RING_WIDE * vec2(cos(m), sin(m)));
+        float depth = map_cell_ray(ring.cell, ring.pivot + CONE_MAP_RING_WIDE * vec2(cos(m), sin(m))).depth;
         bool is_near = depth < ring.split;
         if (is_near) {
             near_most = max(near_most, depth);
@@ -220,7 +225,7 @@ void map_edges(uint word, uint slot, bool cheap) {
     for (uint i = word; i < ring_count * uint(CONE_MAP_RING); i += CONE_MAP_TILE_CELLS) {
         MapRing ring = rings[i / uint(CONE_MAP_RING)];
         uint angle = (i % uint(CONE_MAP_RING)) * CONE_MAP_ANGLES / uint(CONE_MAP_RING);
-        ring_depth[i] = map_cell_ray(ring.cell, ring.pivot + CONE_MAP_RING_WIDE * cone_map_angle(angle));
+        ring_depth[i] = map_cell_ray(ring.cell, ring.pivot + CONE_MAP_RING_WIDE * cone_map_angle(angle)).depth;
     }
     barrier();
     if (slot < CONE_MAP_TILE_CELLS) {
@@ -329,18 +334,29 @@ void main() {
     // of tracing four identical corners per interior vertex. Coordinates
     // are integral, so each cell gets exactly the same ray as before.
     for (uint v = word; v < CORNER_SIDE * CORNER_SIDE; v += CONE_MAP_TILE_CELLS) {
-        corner_depth[v] = map_ray(vec2(v % CORNER_SIDE, v / CORNER_SIDE) - vec2(local));
+        corners[v] = map_ray(vec2(v % CORNER_SIDE, v / CORNER_SIDE) - vec2(local));
     }
     barrier();
     uint corner = uint(local.y) * CORNER_SIDE + uint(local.x);
     float sorted[CONE_MAP_RAYS];
+    uint box_id = ~0u;
+    float nearest_other = CONE_MAP_OPEN;
     float near = CONE_MAP_OPEN;
     float far = 0.0;
     for (int k = 0; k < rays; k++) {
-        map_depths[k] = k < CONE_MAP_CORNERS
-            ? corner_depth[corner + uint(k & 1) + uint(k >> 1) * CORNER_SIDE]
+        MapSample ray = k < CONE_MAP_CORNERS
+            ? corners[corner + uint(k & 1) + uint(k >> 1) * CORNER_SIDE]
             : map_ray(map_places[k]);
-        near = min(near, map_depths[k]);
+        // Keep the nearest box and the first depth that belongs to anything else.
+        // A single box can describe the silhouette only if it owns every near hit.
+        if (ray.box_id != box_id) {
+            nearest_other = min(nearest_other, max(near, ray.depth));
+            if (ray.depth < near) {
+                box_id = ray.box_id;
+            }
+        }
+        map_depths[k] = ray.depth;
+        near = min(near, ray.depth);
         far = max(far, map_depths[k]);
         // Kept in order, nearest first.
         int at = k;
@@ -471,8 +487,12 @@ void main() {
             }
             for (int h = 0; h < CONE_MAP_HALVINGS; h++) {
                 vec2 mid = CONE_HALF * (last_near + first_far);
-                float depth = map_ray(mid);
+                MapSample sample_mid = map_ray(mid);
+                float depth = sample_mid.depth;
                 if (depth < map_split) {
+                    if (sample_mid.box_id != box_id) {
+                        box_id = ~0u;
+                    }
                     last_near = mid;
                     near_depth = depth;
                     map_near_most = max(map_near_most, depth);
@@ -487,8 +507,13 @@ void main() {
             // lamp at a low angle does not, and the cell is all one
             // surface.
             if (far_depth - near_depth > cone_map_apart(near_depth)) {
-                slot = atomicAdd(ring_count, 1u);
-                rings[slot] = MapRing(map_cell, CONE_HALF * (last_near + first_far), map_split);
+                if (box_id != ~0u && nearest_other >= map_split && (pc.lamp.x & CONE_LAMP_CORNER_FLAG) != 0u) {
+                    packed = cone_map_half(map_near_most) | (CONE_MAP_EDGE << CONE_MAP_MODE_SHIFT)
+                        | CONE_MAP_BOX | (box_id << CONE_MAP_BOX_SHIFT);
+                } else {
+                    slot = atomicAdd(ring_count, 1u);
+                    rings[slot] = MapRing(map_cell, CONE_HALF * (last_near + first_far), map_split);
+                }
             } else {
                 packed = one;
                 two = false;

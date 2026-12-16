@@ -22,6 +22,7 @@
 // A ray that leaves the box misses.
 
 struct SceneHit {
+    uint box_id; // Index in scene_occ, or ~0u for any other hit.
     float t;
     vec3 normal;
     vec3 albedo;
@@ -144,8 +145,12 @@ vec2 occ_world(Occ occ, vec2 d) {
     return vec2(c * d.x + s * d.y, -s * d.x + c * d.y);
 }
 
+bool occ_is_box(Occ occ) {
+    return occ.center_shape.w < 0.5;
+}
+
 bool occ_turned(Occ occ) {
-    return occ.center_shape.w < 0.5 && occ.bounce.w != 0.0;
+    return occ_is_box(occ) && occ.bounce.w != 0.0;
 }
 
 bool occ_ray(Occ occ, vec3 origin, vec3 dir, out float t_in, out float t_out, out vec3 normal) {
@@ -344,13 +349,15 @@ bool scene_ray(vec3 origin, vec3 dir, float t0, float t1, out SceneHit hit);
 // Test the occluders of one stored cell against the ray, keeping the nearest hit.
 void occ_test_list(uint list, uint n, vec3 origin, vec3 dir, float t0, inout SceneHit hit, inout bool found) {
     [[dont_unroll]] for (uint k = 0u; k < n; k++) {
-        Occ occ = scene_occ(grid_word(list + k));
+        uint id = grid_word(list + k);
+        Occ occ = scene_occ(id);
         float t_in;
         float t_out;
         vec3 n;
         // Any part of the solid inside t0..t1 stops the ray, at t0 at the earliest. A
         // ray leaving the face it starts on has t_out at or before t0 and passes.
         if (occ_ray(occ, origin, dir, t_in, t_out, n) && t_out > t0 && max(t_in, t0) < hit.t) {
+            hit.box_id = occ_is_box(occ) ? id : ~0u;
             hit.t = max(t_in, t0);
             hit.normal = n;
             hit.albedo = occ.albedo.rgb;
@@ -456,6 +463,7 @@ void occ_walk(vec3 origin, vec3 dir, float t0, inout SceneHit hit, inout bool fo
 
 // scene_ray over the surfaces in mask (scene_candidates) only.
 bool scene_ray_masked(vec3 origin, vec3 dir, float t0, float t1, uint mask, out SceneHit hit) {
+    hit.box_id = ~0u;
     hit.t = t1;
     hit.normal = vec3(0.0, 1.0, 0.0);
     hit.albedo = vec3(1.0);
@@ -480,6 +488,7 @@ bool scene_ray_masked(vec3 origin, vec3 dir, float t0, float t1, uint mask, out 
         }
         float t = (height - origin.y) / dir.y;
         if (t >= t0 && t < hit.t && t > 0.0 && floor_span((origin + dir * t).xz)) {
+            hit.box_id = ~0u;
             hit.t = t;
             hit.normal = vec3(0.0, origin.y >= height ? 1.0 : -1.0, 0.0);
             hit.albedo = plane == 0 ? scene.floor_data.yzw : scene.ceiling.yzw;

@@ -39,6 +39,20 @@ for several frames. Capture with `capture.flicker` and the UI hidden.
 | Lamp, closer view | 2.68000, −1.16728, 19.37967 | X 6.32387 to 8.44490 | 7.69306 | 192 |
 | Lamp, small adjustments | 2.68000, −1.16728, 19.37967 | X 7.49799 to 7.69306 | 7.49799 | 92 |
 
+For a repeatable path, use the start of each drag as frame zero.
+Interpolate each interval linearly, rounding its duration to the
+nearest frame. Prepend 8 copies of the first position and append 25
+copies of the last. The wide drag ended just 20 ms after its held
+sample, so the release takes that frame. The last interpolated
+position before release was X = 8.264240.
+
+| Axis | Samples in metres at one-second intervals, including start | Release frame |
+|---|---|---:|
+| Box Z | −0.148813, −1.014598, −0.080415, −0.257807, −0.311784, −0.026048, −0.379677, −0.381908, −0.015613, −0.325077, 0.008998 | 214 |
+| Wide X | 8.608398, 8.246126 | 20 |
+| Closer X | 8.444904, 6.613632, 7.385111, 7.745320, 6.658507, 7.077243, 7.470547, 6.323872, 7.579801 | 172 |
+| Small X | 7.693057, 7.629312, 7.516591, 7.557753 | 72 |
+
 Both builds used the same paths. Capture began one frame apart for
 the box and two frames apart for the wide view. Align the first
 moving frame in each pair before comparing the pictures.
@@ -54,7 +68,8 @@ The scan flagged at least one run in 546 of 558 frames before the fix
 and 31 afterwards. All 31 remaining candidates were parts of short
 spikes attached to sharp corners. The scan can miss the faint connection
 to the main shadow. Check the pictures for a strip of lit floor.
-No detached lines were visible in the corrected replay.
+No detached lines were visible in the corrected replay. The
+[box corner test](ROOM-shadow-corners.md) covers the attached spikes.
 
 ## Regression test
 

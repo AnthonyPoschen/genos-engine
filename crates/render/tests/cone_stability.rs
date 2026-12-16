@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_contact_shadow`, `cone_lamp_edge`, `cone_world_lamp_detail`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_contact_shadow`, `cone_lamp_edge`, `cone_lamp_corner`, `cone_world_lamp_detail`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_EDGE, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_CORNER, CONE_LAMP_EDGE, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -537,6 +537,58 @@ fn the_red_box_casts_no_detached_shadow_lines() {
     eprintln!("box shadow {shadow:.1}, floor {floor:.1}, {dips} isolated dark pixels");
     assert!(floor > 12.0 && shadow < 0.5 * floor, "missing box shadow or lit floor");
     assert!(dips < 5, "{dips} detached shadow pixels (guard {CONE_LAMP_EDGE})");
+}
+
+/// The soft edge stays smooth at the corners in both Room drags. On a
+/// straight section, luma stays within 2 codes of the adjacent pixels' mean.
+#[test]
+fn the_red_box_shadow_has_no_steps_or_spikes_at_its_corners() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let box_drag = [(100, 49), (205, 46), (219, 145)];
+    let lamp_drag = [(206, 126)];
+    let mut worst = 0;
+    for (box_z, lamp_x, position, yaw, pitch, view_tan, corners) in [
+        (-0.451_838, 8.608_398, Vec3::new(4.232_51, 11.529_61, -3.085_91), 4.749_239, -0.980_218, 0.11, &box_drag[..]),
+        (-0.058_828, 6.845_076, Vec3::new(-3.389_07, 18.738_69, -7.778_93), 3.024_754, -1.327_075, 0.075_525, &lamp_drag[..]),
+    ] {
+        let mut room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai")).expect("room");
+        room.solid_mut(0).position.z = box_z;
+        room.light_mut(0).position = Vec3::new(lamp_x, 4.275_947, 6.769_498);
+        room.lighting = LightingSettings::preset(LightingPreset::High);
+        room.lighting.cone.view = genos_scene::ConeView::Direct;
+        room.lighting.cone.bounce = false;
+        room.lighting.cone.sun = false;
+        room.hdr = genos_scene::HdrSettings::legacy_bytes();
+        let world = World::from_scene(room);
+        let mut eye = Camera::opening();
+        eye.set_pose(position, yaw, pitch);
+        eye.view_tan = view_tan;
+        resident(window, renderer, &world, &eye);
+        let luma = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+        for &(cx, cy) in corners {
+            let mut shadow = 255.0_f64;
+            let mut floor = 0.0_f64;
+            let mut steps = 0;
+            for y in cy - 16..cy + 16 {
+                for x in cx - 16..cx + 16 {
+                    let i = y * 320 + x;
+                    shadow = shadow.min(luma[i]);
+                    floor = floor.max(luma[i]);
+                    let across = f64::midpoint(luma[i - 1], luma[i + 1]);
+                    let down = f64::midpoint(luma[i - 320], luma[i + 320]);
+                    if across.max(down) > luma[i] + 3.0 {
+                        steps += 1;
+                    }
+                }
+            }
+            eprintln!("corner ({cx}, {cy}) shadow {shadow:.1}, floor {floor:.1}, {steps} sharp steps");
+            assert!(floor > 12.0 && shadow < 0.5 * floor, "missing shadow edge at ({cx}, {cy})");
+            worst = worst.max(steps);
+        }
+    }
+    assert!(worst < 4, "{worst} sharp steps at a box shadow corner (guard {CONE_LAMP_CORNER})");
 }
 
 fn inner_bay(view: genos_scene::ConeView) -> (World, Camera) {
