@@ -798,6 +798,7 @@ fn step(
     place(&mut rig.camera, &rig.editor);
     rig.follow_epoch();
     rig.editor.set_vehicle_available(rig.vehicle.is_some());
+    rig.editor.set_hatch_opening(rig.vehicle.as_ref().and_then(vehicle::Preview::hatch_opening));
     Ok(())
 }
 

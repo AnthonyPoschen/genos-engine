@@ -55,6 +55,7 @@ pub(crate) struct CameraState {
     /// Signed metres per second and whether the view is inside the cab.
     pub(super) drive: Option<(f32, bool)>,
     pub(super) vehicle_available: bool,
+    pub(super) hatch_opening: Option<f32>,
     held_ms: u64,
     remainder: Vec3,
     pub(super) hint_until: u64,
@@ -72,6 +73,7 @@ impl Default for CameraState {
             ground: None,
             drive: None,
             vehicle_available: false,
+            hatch_opening: None,
             held_ms: 0,
             remainder: Vec3::ZERO,
             hint_until: 0,
@@ -457,6 +459,11 @@ impl Editor {
         self.live.cam.vehicle_available = available;
     }
 
+    /// Travel from closed to fully raised, absent for vehicles without a hatch.
+    pub fn set_hatch_opening(&mut self, fraction: Option<f32>) {
+        self.live.cam.hatch_opening = fraction;
+    }
+
     /// Display the transient terrain vehicle preview in the viewport and context.
     pub fn show_drive(&mut self, state: Option<(f32, bool)>) {
         if self.live.cam.drive.is_some() && state.is_none() && self.live.cam.vehicle_available {
@@ -480,6 +487,7 @@ impl Editor {
         genos_json::object([
             ("mode", genos_json::string(mode)),
             ("vehicle_available", genos_json::bool(self.live.cam.vehicle_available)),
+            ("hatch_opening", self.live.cam.hatch_opening.map_or(Value::Null, num)),
             ("eye", genos_json::array(vec![num(eye.x), num(eye.y), num(eye.z)])),
             ("terrain_y", self.live.cam.ground.map_or(Value::Null, num)),
             ("speed_mps", num(speed)),

@@ -716,7 +716,12 @@ impl Editor {
             &["Hold Shift faster    Ctrl slower    +/- fine    0 reset", "Shift / Ctrl    +/-    0 reset", "+/-    0 reset"]
         };
         let parked = drive.is_none() && self.live.cam.vehicle_available && self.viewport_keys();
-        let enter = if parked { "V drive    " } else { "" };
+        let enter = match (parked, drive.is_some(), self.live.cam.hatch_opening) {
+            (true, _, Some(_)) => "V drive    H hatch    ",
+            (true, _, None) => "V drive    ",
+            (_, true, Some(_)) => "H hatch    ",
+            _ => "",
+        };
         let enter_width = ui.font.width(enter);
         for hint in hints {
             let width = speed_width + enter_width + ui.font.width(hint) + 32.0;
@@ -728,10 +733,10 @@ impl Editor {
                 ui.centered(rect(r.x, r.y, speed_width, r.h), &label, MINT, BG);
                 ui.box_at(rect(r.x + speed_width, r.y + 9., 1., 19.), LINE);
                 let keys = rect(r.x + speed_width, r.y, width - speed_width, r.h);
-                if parked {
-                    ui.centered(keys, &format!("{enter}{hint}"), TEXT, BG);
-                } else {
+                if enter.is_empty() {
                     ui.centered(keys, hint, TEXT, BG);
+                } else {
+                    ui.centered(keys, &format!("{enter}{hint}"), TEXT, BG);
                 }
                 return;
             }

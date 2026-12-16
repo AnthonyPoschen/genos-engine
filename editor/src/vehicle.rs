@@ -88,13 +88,37 @@ impl Part {
     }
 }
 
-/// The authored node gives the rest pose and axis. The preview rotates
-/// its mesh clockwise about local Z as viewed from the driver's seat.
+/// The authored node supplies each pivot in the vehicle's local space.
 struct Control {
     parts: Vec<Part>,
     pivot: Mat4,
     radians: f32,
-    full_scale: Option<f32>,
+    motion: Motion,
+}
+
+enum Motion {
+    Steering,
+    Speedometer(f32),
+    Hatch { open: bool, travel: f32 },
+}
+
+impl Motion {
+    fn advance(&mut self, toggle: bool, dt: f32) {
+        if let Self::Hatch { open, travel } = self {
+            if toggle {
+                *open = !*open;
+            }
+            let step = dt / 1.1;
+            *travel = (*travel + if *open { step } else { -step }).clamp(0., 1.);
+        }
+    }
+
+    fn opening(&self) -> Option<f32> {
+        match *self {
+            Self::Hatch { travel: t, .. } => Some(t * t * (3. - 2. * t)),
+            Self::Steering | Self::Speedometer(_) => None,
+        }
+    }
 }
 
 fn positive(command: &Value, field: &str) -> Result<f32, String> {
@@ -115,6 +139,7 @@ impl Control {
         for (name, key) in [
             ("steering", "steering_degrees"),
             ("speedometer", "speedometer_degrees"),
+            ("hatch", "hatch_degrees"),
         ] {
             if command.get(key).is_none() {
                 continue;
@@ -132,25 +157,28 @@ impl Control {
             let rest = std::mem::replace(&mut body.instances, vec![node]);
             let parts = Part::load(world, body);
             body.instances = rest;
-            let full_scale = (name == "speedometer")
-                .then(|| positive(command, "speedometer_mps"))
-                .transpose()?;
+            let motion = match name {
+                "speedometer" => Motion::Speedometer(positive(command, "speedometer_mps")?),
+                "hatch" => Motion::Hatch { open: false, travel: 0. },
+                _ => Motion::Steering,
+            };
             controls.push(Control {
                 parts,
                 pivot,
                 radians: positive(command, key)?.to_radians(),
-                full_scale,
+                motion,
             });
         }
         Ok(controls)
     }
 
     fn place(&self, car: &RoadCar, world: &mut World) -> bool {
-        let fraction = self.full_scale.map_or_else(
-            || car.steering_lock(),
-            |speed| (car.speed().abs() / speed).min(1.0),
-        );
-        let rotation = Mat4::from_axis_angle(Vec3::Z, -fraction * self.radians);
+        let (axis, fraction) = match self.motion {
+            Motion::Steering => (Vec3::Z, car.steering_lock()),
+            Motion::Speedometer(full) => (Vec3::Z, (car.speed().abs() / full).min(1.)),
+            Motion::Hatch { .. } => (Vec3::X, self.motion.opening().unwrap_or_default()),
+        };
+        let rotation = Mat4::from_axis_angle(axis, -fraction * self.radians);
         let pose = Mat4::from_cols(car.body()) * self.pivot * rotation;
         self.parts
             .iter()
@@ -279,6 +307,10 @@ impl Preview {
         })
     }
 
+    pub(super) fn hatch_opening(&self) -> Option<f32> {
+        self.controls.iter().find_map(|control| control.motion.opening())
+    }
+
     pub(super) fn active(&self) -> bool {
         self.active
     }
@@ -362,6 +394,10 @@ impl Preview {
             .as_secs_f32();
         self.last_ms = pointer.now_ms;
         let press = |key| focused && input.keyboard.pressed(key);
+        let toggle = press(Key::key_h) && !pointer.ctrl && editor.viewport_keys();
+        for control in &mut self.controls {
+            control.motion.advance(toggle, dt);
+        }
         let leave = self.active && (press(Key::key_escape) || press(Key::key_v));
         if !self.active && (!press(Key::key_v) || pointer.ctrl || !editor.viewport_keys()) {
             // The camera can stream a more detailed patch under a parked model.
@@ -403,5 +439,23 @@ impl Preview {
         self.aim(live, editor);
         editor.show_drive(self.active.then_some((self.car.speed(), self.cab)));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Motion;
+
+    #[test]
+    fn hatch_reverses_mid_swing_and_stops_at_both_limits() {
+        let mut hatch = Motion::Hatch { open: false, travel: 0. };
+        hatch.advance(true, 0.55);
+        assert_eq!(hatch.opening(), Some(0.5));
+        hatch.advance(true, 0.1);
+        assert!(matches!(hatch.opening(), Some(f) if f > 0. && f < 0.5));
+        hatch.advance(false, 1.);
+        assert_eq!(hatch.opening(), Some(0.));
+        hatch.advance(true, 2.);
+        assert_eq!(hatch.opening(), Some(1.));
     }
 }

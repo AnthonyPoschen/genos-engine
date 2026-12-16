@@ -73,6 +73,8 @@ Run `GENOS_SCENES="$PWD" genos-editor --scene terrain-example`. The first checkp
 
 The JSON uses the [vehicle preview](../../editor/src/vehicle.rs) fields. Give `body` and `wheel` as paths relative to the scene, `wheelbase`, `track` and `radius` in metres and `driver` as a local XYZ point. The opening terrain must cover all four wheels. An explicit `--drive` vehicle with its own models overrides the parked one for that session. A vehicle command with only `view` starts the scene vehicle in `chase` or `cab`.
 
+For a liftgate, place the origin of a body node named `hatch` on its hinge. Set `hatch_degrees` to a positive angle about the node's negative X axis. Press **H** to open, close or reverse the hatch while parked or driving. The editor reports `camera.hatch_opening` in `editor.context` from 0 (closed) to 1 (open), or null for a vehicle without a hatch.
+
 To check a parked vehicle, open the scene without drive commands. Verify `editor.context` reports `camera.vehicle_available`, then press **V** and check for `chase`. Load a scene without a vehicle through `scene.load` and return. Check the flag and **V** again. Checking only a launch with explicit vehicle models missed a missing car on reopen.
 
 For a second floor, copy `plain.terrain` to `lower.terrain`. Replace the `terrain` line with these lines.
