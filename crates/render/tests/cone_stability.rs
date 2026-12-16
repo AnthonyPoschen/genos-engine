@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_contact_shadow`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -575,7 +575,7 @@ fn a_grazing_lamp_does_not_flash_below_the_wall_top() {
 }
 
 fn folded_curtain() -> (World, Camera) {
-    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_load::Primitive;
     const AMPLITUDE: f32 = 0.045;
     const WAVE_NUMBER: f32 = std::f32::consts::TAU / 0.4;
     let mut cloth = Primitive { material: Some(0), ..Primitive::default() };
@@ -593,9 +593,15 @@ fn folded_curtain() -> (World, Camera) {
             cloth.indices.extend([i - 2, i, i + 1, i - 2, i + 1, i - 1]);
         }
     }
+    let lamp = Light { position: Vec3::new(-5.0, 1.5, 2.1), color: [12.0; 3], direction: Vec3::ZERO };
+    lit_sheet(cloth, lamp)
+}
+
+fn lit_sheet(sheet: genos_load::Primitive, lamp: Light) -> (World, Camera) {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial};
     let pose = genos_render::identity_pose();
     let model = GltfScene {
-        meshes: vec![GltfMesh { primitives: vec![cloth], ..GltfMesh::default() }],
+        meshes: vec![GltfMesh { primitives: vec![sheet], ..GltfMesh::default() }],
         instances: vec![MeshInstance { mesh: 0, node_name: None, transform: pose, skin: None }],
         materials: vec![PbrMaterial { metallic: 0.0, double_sided: true, ..PbrMaterial::default() }],
         ..GltfScene::default()
@@ -604,7 +610,7 @@ fn folded_curtain() -> (World, Camera) {
         Floor { position: Vec3::ZERO, half_x: 2.0, half_z: 2.0, color: [0.0; 3] },
         Vec::new(),
         Vec::new(),
-        vec![Light { position: Vec3::new(-5.0, 1.5, 2.1), color: [12.0; 3], direction: Vec3::ZERO }],
+        vec![lamp],
     );
     scene.sky = None;
     scene.ceiling = None;
@@ -616,10 +622,10 @@ fn folded_curtain() -> (World, Camera) {
     let mut world = World::from_scene(scene);
     let bake = genos_bake::BakeSettings {
         mode: genos_bake::BakeMode::OnLoad,
-        cache_dir: std::env::temp_dir().join("genos-curtain-fold-test"),
+        cache_dir: std::env::temp_dir().join("genos-lit-sheet-test"),
         ..genos_bake::BakeSettings::default()
     };
-    world.add_gltf_level(&model, &pose, &bake).expect("curtain");
+    world.add_gltf_level(&model, &pose, &bake).expect("sheet");
     world.keep_gltf_surface(&model, &pose);
     let mut eye = Camera::opening();
     eye.set_pose(Vec3::new(0.0, 1.5, 1.5), 0.0, 0.0);
@@ -669,4 +675,82 @@ fn a_moving_lamp_does_not_flash_in_curtain_folds() {
     assert!(lit > 5_000 && dark > 5_000, "lost the lit or shadowed folds");
     assert!(changed > 500, "lamp motion changed only {changed} pixels");
     assert!(flashes < 10, "{flashes} curtain flashes (guard {CONE_FOLD_SHADOW})");
+}
+
+/// A flat surface under a grazing lamp has no blocker. A contact ray
+/// crossing its own distance field used to paint alternating black rows.
+#[test]
+fn a_grazing_lamp_does_not_stripe_flat_stone() {
+    use genos_load::Primitive;
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut stone = Primitive { material: Some(0), ..Primitive::default() };
+    let slope = 0.125_f32;
+    let length = slope.hypot(1.0);
+    for x in [-2.0, 2.0] {
+        for y in [0.25, 2.75] {
+            stone.positions.push([x, y, (y - 1.5) * slope]);
+            stone.normals.push([0.0, -slope / length, 1.0 / length]);
+        }
+    }
+    stone.indices.extend([0, 2, 3, 0, 3, 1]);
+    let lamp = Light { position: Vec3::new(-5.0, 1.5, 0.23), color: [38.0; 3], direction: Vec3::ZERO };
+    let (world, eye) = lit_sheet(stone, lamp);
+    resident(window, renderer, &world, &eye);
+    let image = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+    // Compare the middle 100 pixels of adjacent rows, away from the edges.
+    let mut lowest = f64::MAX;
+    let mut peak = 0.0_f64;
+    let row = |i: usize| image[i * 320 + 110..i * 320 + 210].iter().sum::<f64>() / 100.0;
+    for y in 30..150 {
+        lowest = lowest.min(row(y));
+        peak = peak.max((row(y) - row(y - 1)).abs());
+    }
+    eprintln!("grazing stone minimum {lowest:.1}, largest row step {peak:.1}");
+    assert!(peak < 8.0, "horizontal stripes on flat stone, row step {peak:.1} (guard {CONE_CONTACT_SHADOW})");
+    assert!(lowest > 100.0, "grazing lamp lost on clear stone, minimum {lowest:.1}");
+}
+
+/// A straight lip casts a straight shadow on a flat sheet. Its right
+/// edge should move left down the image, with no teeth pointing back.
+#[test]
+fn a_straight_lip_casts_a_smooth_shadow() {
+    use genos_load::Primitive;
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut stone = Primitive { material: Some(0), ..Primitive::default() };
+    for x in [-2.0, 2.0] {
+        for y in [0.25, 2.75] {
+            stone.positions.push([x, y, 0.0]);
+            stone.normals.push([0.0, 0.0, 1.0]);
+        }
+    }
+    let slope = 0.25_f32;
+    let length = slope.hypot(1.0);
+    for z in [0.0, 0.145] {
+        for y in [0.25, 2.75] {
+            stone.positions.push([-0.2 + (y - 1.5) * slope, y, z]);
+            stone.normals.push([-1.0 / length, slope / length, 0.0]);
+        }
+    }
+    stone.indices.extend([0, 2, 3, 0, 3, 1, 4, 6, 7, 4, 7, 5]);
+    let lamp = Light { position: Vec3::new(-4.0, 2.0, 2.3), color: [12.0; 3], direction: Vec3::ZERO };
+    let (world, eye) = lit_sheet(stone, lamp);
+    resident(window, renderer, &world, &eye);
+    let image = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+    let mut previous = 240;
+    let mut backwards = 0;
+    let mut dark = 0;
+    for y in 30..150 {
+        let row = &image[y * 320 + 80..=y * 320 + 240];
+        let edge = row.iter().rposition(|&value| value < 95.0).expect("missing shadow");
+        backwards += edge.saturating_sub(previous);
+        previous = edge;
+        dark += row.iter().filter(|&&value| value < 95.0).count();
+    }
+    eprintln!("lip shadow {dark} dark pixels, {backwards} pixels backwards");
+    assert!((1_000..4_000).contains(&dark), "lost the lip shadow or lit sheet, {dark} dark pixels");
+    assert!(backwards < 5, "shadow teeth on straight lip, {backwards} pixels backwards (guard {CONE_CONTACT_SHADOW})");
 }
