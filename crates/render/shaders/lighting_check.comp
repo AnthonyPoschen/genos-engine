@@ -6,6 +6,7 @@
 layout(local_size_x = 64) in;
 
 struct SceneHit {
+    uint box_id;
     float t;
     vec3 normal;
     vec3 albedo;

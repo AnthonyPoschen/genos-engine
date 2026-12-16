@@ -41,6 +41,26 @@ uvec2 cone_bound_bin(vec2 p) {
     return uvec2(clamp(bin, vec2(0.0), vec2(CONE_BOUND_BINS - 1u)));
 }
 
+// Project the box onto the plane perpendicular to the lamp ray. Each box
+// axis crossed with the ray gives a normal to two parallel outline edges.
+// Filtering their signed distances lets both edges meet at a soft corner.
+float cone_box_visibility(Occ box, vec3 lamp, vec3 ray, float width) {
+    vec3 center = box.center_shape.xyz - lamp;
+    if (occ_turned(box)) {
+        center.xz = occ_local(box, center.xz);
+        ray.xz = occ_local(box, ray.xz);
+    }
+    vec3 extent = box.extent.xyz;
+    extent.y *= CONE_HALF;
+    vec3 a = abs(ray);
+    vec3 gap = abs(cross(center, ray)) - extent.yzx * a.zxy - extent.zxy * a.yzx;
+    vec3 scale = sqrt(a.zxy * a.zxy + a.yzx * a.yzx);
+    vec3 distance_to_edge = gap / max(scale, vec3(CONE_TINY));
+    vec3 coverage = 1.0 - smoothstep(-width, width, distance_to_edge);
+    coverage = mix(vec3(1.0), coverage, greaterThan(scale, vec3(CONE_TINY)));
+    return 1.0 - coverage.x * coverage.y * coverage.z;
+}
+
 // With a positive radius, require a solid to cover the entire lamp.
 // Without the bounds table the centre ray can only prove point visibility.
 bool cone_segment_blocked(vec3 a, vec3 b, float radius) {

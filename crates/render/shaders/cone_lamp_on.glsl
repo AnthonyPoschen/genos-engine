@@ -1,7 +1,8 @@
 const uint CONE_GRAZING_LAMP_FLAG = 1u << 18u;
+const uint CONE_CONTACT_SHADOW_FLAG = 1u << 20u;
 
 // The contact ray resolves folds and narrow ledges over the first metre.
-float cone_contact_visibility(vec3 from, vec3 dir, float dist) {
+float cone_contact_visibility(vec3 from, vec3 dir, float dist, float facing) {
     float bias = cone_contact_bias();
     float reach = cone_contact_reach(dist);
     if (bias >= reach) {
@@ -9,12 +10,14 @@ float cone_contact_visibility(vec3 from, vec3 dir, float dist) {
     }
     SceneHit hit;
     hit.t = reach;
+    float fade_start = CONE_CONTACT_FADE_START * reach;
+    bool filter_contact = (pc.lamp.x & CONE_CONTACT_SHADOW_FLAG) != 0u && cone_resolve_folds();
     MfContact contact;
-    bool blocked = mf_trace(from, dir, bias, hit, contact);
+    bool blocked = mf_trace(from, dir, bias, hit, contact,
+                            filter_contact ? max(facing, 0.0) : -1.0, vec2(fade_start, reach));
     // The first step can cross fabric even if the rest is clear. Fade
     // that contact too when the lamp comes within the starting distance.
-    float fade_start = CONE_CONTACT_FADE_START * reach;
-    float visible = contact.start_visibility;
+    float visible = contact.visibility;
     if (bias > fade_start) {
         visible = max(visible, smoothstep(fade_start, reach, bias));
     }
@@ -55,7 +58,8 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, 
     float mapped = dot(n, dir);
     bool back = mapped < 0.0;
     cone_map_lean = 1.0 / max(facing, CONE_MAP_LEAN_LEAST);
-    float seen = cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(dist, from), blended);
+    int level = cone_map_level(dist, from);
+    float seen = cone_lamp_lit(lamp, light.pos.xyz, from, back, level, level, blended);
     // A tilted normal can see the lamp from under a ledge. Fade only
     // where it gets more than twice the light reaching the mesh face.
     if (!two_sided && mapped > 0.0 && facing < CONE_HALF * mapped) {
@@ -64,7 +68,7 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, 
     // Keep the map's soft shadows and its rule for the back of a curtain.
     // Only a lit front can lose light to a nearby mesh.
     if (seen > 0.0 && !back && mf_count() > 0u) {
-        seen *= cone_contact_visibility(from, dir, dist);
+        seen *= cone_contact_visibility(from, dir, dist, facing);
     }
     // At grazing incidence a lamp map cell can straddle a wall top
     // and light the face below. Preserve the map's soft edge whenever

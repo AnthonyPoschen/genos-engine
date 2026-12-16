@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_contact_shadow`, `cone_lamp_edge`, `cone_lamp_corner`, `cone_world_lamp_detail`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_CORNER, CONE_LAMP_EDGE, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -501,6 +501,96 @@ fn the_room_corner_blocks_bounce_after_a_resize() {
     }
 }
 
+/// The floor beyond the tip of the red box's shadow stays lit. A narrow
+/// field of view keeps the editor's pixel scale on the small proof window.
+#[test]
+fn the_red_box_casts_no_detached_shadow_lines() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai")).expect("room");
+    room.solid_mut(0).position.z = -0.058_828;
+    room.light_mut(0).position = Vec3::new(8.444_904, 4.275_947, 6.769_498);
+    room.lighting = LightingSettings::preset(LightingPreset::High);
+    room.lighting.cone.view = genos_scene::ConeView::Direct;
+    room.lighting.cone.bounce = false;
+    room.lighting.cone.sun = false;
+    room.hdr = genos_scene::HdrSettings::legacy_bytes();
+    let world = World::from_scene(room);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(-3.389_07, 18.738_69, -7.778_93), -2.938_606, -1.349_698);
+    eye.view_tan = 0.075_525;
+    resident(window, renderer, &world, &eye);
+    let luma = draw_for(window, renderer, &world, &eye, 0.25).luma();
+    let strip = |y: usize| luma[y * 320 + 90..y * 320 + 130].iter().sum::<f64>() / 40.0;
+    let shadow = strip(48);
+    let floor = strip(160);
+    let mut dips = 0;
+    for y in 120..150 {
+        for x in 60..230 {
+            let i = y * 320 + x;
+            if luma[i - 4].min(luma[i + 4]) > luma[i] + 2.5 {
+                dips += 1;
+            }
+        }
+    }
+    eprintln!("box shadow {shadow:.1}, floor {floor:.1}, {dips} isolated dark pixels");
+    assert!(floor > 12.0 && shadow < 0.5 * floor, "missing box shadow or lit floor");
+    assert!(dips < 5, "{dips} detached shadow pixels (guard {CONE_LAMP_EDGE})");
+}
+
+/// The soft edge stays smooth at the corners in both Room drags. On a
+/// straight section, luma stays within 2 codes of the adjacent pixels' mean.
+#[test]
+fn the_red_box_shadow_has_no_steps_or_spikes_at_its_corners() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let box_drag = [(100, 49), (205, 46), (219, 145)];
+    let lamp_drag = [(206, 126)];
+    let mut worst = 0;
+    for (box_z, lamp_x, position, yaw, pitch, view_tan, corners) in [
+        (-0.451_838, 8.608_398, Vec3::new(4.232_51, 11.529_61, -3.085_91), 4.749_239, -0.980_218, 0.11, &box_drag[..]),
+        (-0.058_828, 6.845_076, Vec3::new(-3.389_07, 18.738_69, -7.778_93), 3.024_754, -1.327_075, 0.075_525, &lamp_drag[..]),
+    ] {
+        let mut room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai")).expect("room");
+        room.solid_mut(0).position.z = box_z;
+        room.light_mut(0).position = Vec3::new(lamp_x, 4.275_947, 6.769_498);
+        room.lighting = LightingSettings::preset(LightingPreset::High);
+        room.lighting.cone.view = genos_scene::ConeView::Direct;
+        room.lighting.cone.bounce = false;
+        room.lighting.cone.sun = false;
+        room.hdr = genos_scene::HdrSettings::legacy_bytes();
+        let world = World::from_scene(room);
+        let mut eye = Camera::opening();
+        eye.set_pose(position, yaw, pitch);
+        eye.view_tan = view_tan;
+        resident(window, renderer, &world, &eye);
+        let luma = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+        for &(cx, cy) in corners {
+            let mut shadow = 255.0_f64;
+            let mut floor = 0.0_f64;
+            let mut steps = 0;
+            for y in cy - 16..cy + 16 {
+                for x in cx - 16..cx + 16 {
+                    let i = y * 320 + x;
+                    shadow = shadow.min(luma[i]);
+                    floor = floor.max(luma[i]);
+                    let across = f64::midpoint(luma[i - 1], luma[i + 1]);
+                    let down = f64::midpoint(luma[i - 320], luma[i + 320]);
+                    if across.max(down) > luma[i] + 3.0 {
+                        steps += 1;
+                    }
+                }
+            }
+            eprintln!("corner ({cx}, {cy}) shadow {shadow:.1}, floor {floor:.1}, {steps} sharp steps");
+            assert!(floor > 12.0 && shadow < 0.5 * floor, "missing shadow edge at ({cx}, {cy})");
+            worst = worst.max(steps);
+        }
+    }
+    assert!(worst < 4, "{worst} sharp steps at a box shadow corner (guard {CONE_LAMP_CORNER})");
+}
+
 fn inner_bay(view: genos_scene::ConeView) -> (World, Camera) {
     let mut room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai")).expect("room");
     room.lighting = LightingSettings::preset(LightingPreset::High);
@@ -575,7 +665,7 @@ fn a_grazing_lamp_does_not_flash_below_the_wall_top() {
 }
 
 fn folded_curtain() -> (World, Camera) {
-    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_load::Primitive;
     const AMPLITUDE: f32 = 0.045;
     const WAVE_NUMBER: f32 = std::f32::consts::TAU / 0.4;
     let mut cloth = Primitive { material: Some(0), ..Primitive::default() };
@@ -593,37 +683,49 @@ fn folded_curtain() -> (World, Camera) {
             cloth.indices.extend([i - 2, i, i + 1, i - 2, i + 1, i - 1]);
         }
     }
+    let lamp = Light { position: Vec3::new(-5.0, 1.5, 2.1), color: [12.0; 3], direction: Vec3::ZERO };
+    lit_sheet(cloth, lamp)
+}
+
+fn lit_sheet(sheet: genos_load::Primitive, lamp: Light) -> (World, Camera) {
+    let floor = Floor { position: Vec3::ZERO, half_x: 2.0, half_z: 2.0, color: [0.0; 3] };
+    let world = lit_mesh(sheet, lamp, floor, genos_scene::ConeView::Direct);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(0.0, 1.5, 1.5), 0.0, 0.0);
+    (world, eye)
+}
+
+fn lit_mesh(sheet: genos_load::Primitive, lamp: Light, floor: Floor, view: genos_scene::ConeView) -> World {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial};
     let pose = genos_render::identity_pose();
     let model = GltfScene {
-        meshes: vec![GltfMesh { primitives: vec![cloth], ..GltfMesh::default() }],
+        meshes: vec![GltfMesh { primitives: vec![sheet], ..GltfMesh::default() }],
         instances: vec![MeshInstance { mesh: 0, node_name: None, transform: pose, skin: None }],
         materials: vec![PbrMaterial { metallic: 0.0, double_sided: true, ..PbrMaterial::default() }],
         ..GltfScene::default()
     };
     let mut scene = Scene::from_lists(
-        Floor { position: Vec3::ZERO, half_x: 2.0, half_z: 2.0, color: [0.0; 3] },
+        floor,
         Vec::new(),
         Vec::new(),
-        vec![Light { position: Vec3::new(-5.0, 1.5, 2.1), color: [12.0; 3], direction: Vec3::ZERO }],
+        vec![lamp],
     );
     scene.sky = None;
     scene.ceiling = None;
     scene.lighting = LightingSettings::preset(LightingPreset::High);
-    scene.lighting.cone.view = genos_scene::ConeView::Direct;
+    scene.lighting.cone.view = view;
     scene.lighting.cone.sun = false;
-    scene.lighting.cone.bounce = false;
+    scene.lighting.cone.bounce = view == genos_scene::ConeView::Bounce;
     scene.hdr = genos_scene::HdrSettings::legacy_bytes();
     let mut world = World::from_scene(scene);
     let bake = genos_bake::BakeSettings {
         mode: genos_bake::BakeMode::OnLoad,
-        cache_dir: std::env::temp_dir().join("genos-curtain-fold-test"),
+        cache_dir: std::env::temp_dir().join("genos-lit-sheet-test"),
         ..genos_bake::BakeSettings::default()
     };
-    world.add_gltf_level(&model, &pose, &bake).expect("curtain");
+    world.add_gltf_level(&model, &pose, &bake).expect("lit mesh");
     world.keep_gltf_surface(&model, &pose);
-    let mut eye = Camera::opening();
-    eye.set_pose(Vec3::new(0.0, 1.5, 1.5), 0.0, 0.0);
-    (world, eye)
+    world
 }
 
 /// Move the lamp 5 mm per frame in one direction. The shadow can move
@@ -669,4 +771,149 @@ fn a_moving_lamp_does_not_flash_in_curtain_folds() {
     assert!(lit > 5_000 && dark > 5_000, "lost the lit or shadowed folds");
     assert!(changed > 500, "lamp motion changed only {changed} pixels");
     assert!(flashes < 10, "{flashes} curtain flashes (guard {CONE_FOLD_SHADOW})");
+}
+
+/// A flat surface under a grazing lamp has no blocker. A contact ray
+/// crossing its own distance field used to paint alternating black rows.
+#[test]
+fn a_grazing_lamp_does_not_stripe_flat_stone() {
+    use genos_load::Primitive;
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut stone = Primitive { material: Some(0), ..Primitive::default() };
+    let slope = 0.125_f32;
+    let length = slope.hypot(1.0);
+    for x in [-2.0, 2.0] {
+        for y in [0.25, 2.75] {
+            stone.positions.push([x, y, (y - 1.5) * slope]);
+            stone.normals.push([0.0, -slope / length, 1.0 / length]);
+        }
+    }
+    stone.indices.extend([0, 2, 3, 0, 3, 1]);
+    let lamp = Light { position: Vec3::new(-5.0, 1.5, 0.23), color: [38.0; 3], direction: Vec3::ZERO };
+    let (world, eye) = lit_sheet(stone, lamp);
+    resident(window, renderer, &world, &eye);
+    let image = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+    // Compare the middle 100 pixels of adjacent rows, away from the edges.
+    let mut lowest = f64::MAX;
+    let mut peak = 0.0_f64;
+    let row = |i: usize| image[i * 320 + 110..i * 320 + 210].iter().sum::<f64>() / 100.0;
+    for y in 30..150 {
+        lowest = lowest.min(row(y));
+        peak = peak.max((row(y) - row(y - 1)).abs());
+    }
+    eprintln!("grazing stone minimum {lowest:.1}, largest row step {peak:.1}");
+    assert!(peak < 8.0, "horizontal stripes on flat stone, row step {peak:.1} (guard {CONE_CONTACT_SHADOW})");
+    assert!(lowest > 100.0, "grazing lamp lost on clear stone, minimum {lowest:.1}");
+}
+
+/// A straight lip casts a straight shadow on a flat sheet. Its right
+/// edge should move left down the image, with no teeth pointing back.
+#[test]
+fn a_straight_lip_casts_a_smooth_shadow() {
+    use genos_load::Primitive;
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut stone = Primitive { material: Some(0), ..Primitive::default() };
+    for x in [-2.0, 2.0] {
+        for y in [0.25, 2.75] {
+            stone.positions.push([x, y, 0.0]);
+            stone.normals.push([0.0, 0.0, 1.0]);
+        }
+    }
+    let slope = 0.25_f32;
+    let length = slope.hypot(1.0);
+    for z in [0.0, 0.145] {
+        for y in [0.25, 2.75] {
+            stone.positions.push([-0.2 + (y - 1.5) * slope, y, z]);
+            stone.normals.push([-1.0 / length, slope / length, 0.0]);
+        }
+    }
+    stone.indices.extend([0, 2, 3, 0, 3, 1, 4, 6, 7, 4, 7, 5]);
+    let lamp = Light { position: Vec3::new(-4.0, 2.0, 2.3), color: [12.0; 3], direction: Vec3::ZERO };
+    let (world, eye) = lit_sheet(stone, lamp);
+    resident(window, renderer, &world, &eye);
+    let image = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+    let mut previous = 240;
+    let mut backwards = 0;
+    let mut dark = 0;
+    for y in 30..150 {
+        let row = &image[y * 320 + 80..=y * 320 + 240];
+        let edge = row.iter().rposition(|&value| value < 95.0).expect("missing shadow");
+        backwards += edge.saturating_sub(previous);
+        previous = edge;
+        dark += row.iter().filter(|&&value| value < 95.0).count();
+    }
+    eprintln!("lip shadow {dark} dark pixels, {backwards} pixels backwards");
+    assert!((1_000..4_000).contains(&dark), "lost the lip shadow or lit sheet, {dark} dark pixels");
+    assert!(backwards < 5, "shadow teeth on straight lip, {backwards} pixels backwards (guard {CONE_CONTACT_SHADOW})");
+}
+
+/// The floor reflects lamp light onto the shaded side of a pillar.
+/// Moving the lamp must not switch the whole patch of floor on and off.
+#[test]
+fn a_moving_lamp_does_not_flash_bounce_on_the_pillar_base() {
+    use genos_load::Primitive;
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut mesh = Primitive {
+        material: Some(0),
+        ..Primitive::default()
+    };
+    let mut quad = |points: [[f32; 3]; 4], normal| {
+        let i = u32::try_from(mesh.positions.len()).expect("vertex index");
+        mesh.positions.extend(points);
+        mesh.normals.extend([normal; 4]);
+        mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+    };
+    quad(
+        [[1., 0., -7.], [1., 0., 4.], [14., 0., 4.], [14., 0., -7.]],
+        [0., 1., 0.],
+    );
+    for ([x, z], [u, v], normal) in [
+        ([8.4, -2.25], [9.16, -2.25], [0., 0., 1.]),
+        ([9.16, -2.25], [9.16, -2.98], [1., 0., 0.]),
+        ([9.16, -2.98], [8.4, -2.98], [0., 0., -1.]),
+        ([8.4, -2.98], [8.4, -2.25], [-1., 0., 0.]),
+    ] {
+        quad([[x, 0., z], [u, 0., v], [u, 4., v], [x, 4., z]], normal);
+    }
+    let floor = Floor { position: Vec3::new(0.0, -2.0, 0.0), half_x: 1.0, half_z: 1.0, color: [0.0; 3] };
+    let lamp = Light { position: Vec3::new(5.0, 1.4, -1.2), color: [2.0; 3], direction: Vec3::ZERO };
+    let mut world = lit_mesh(mesh, lamp, floor, genos_scene::ConeView::Bounce);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(12.0576, 1.06543, -0.42557), 4.67479, -0.2);
+    resident(window, renderer, &world, &eye);
+    // Let the new field receive light before measuring the moving shadow.
+    for _ in 0..4 {
+        let _ = PresentedFrame::from_draw(window, renderer, &world, &eye);
+    }
+
+    // Average the shaded side at the foot of the pillar.
+    let mut previous = None;
+    let mut peak = 0.0_f64;
+    let mut lowest = f64::MAX;
+    for step in 0_u16..=10 {
+        world.scene.light_mut(0).position.y = 1.4 + f32::from(step) * 0.03;
+        let image = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+        if step < 4 {
+            continue;
+        }
+        let mut patch = 0.0;
+        for y in 114..120 {
+            patch += image[y * 320 + 270..y * 320 + 276].iter().sum::<f64>() / 36.0;
+        }
+        lowest = lowest.min(patch);
+        if let Some(last) = previous {
+            let change: f64 = patch - last;
+            peak = peak.max(change.abs());
+        }
+        previous = Some(patch);
+    }
+    eprintln!("pillar bounce minimum {lowest:.2}, peak step {peak:.2}");
+    assert!(lowest > 10.0, "lost bounce on the pillar");
+    assert!(peak < 10.0, "bounce on the pillar jumped by {peak:.2} (guard {CONE_WORLD_LAMP_DETAIL})");
 }

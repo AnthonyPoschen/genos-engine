@@ -183,13 +183,22 @@ const float MF_SURFACE_STEP = 3.0;
 // graze on the receiver itself still lets light through.
 const float MF_CONTACT_BLOCKED = 1.0 / 3.0;
 const float MF_CONTACT_CLEAR = 2.0 / 3.0;
+// In skin widths. Once the ray is clear of its own face, cover just
+// under a voxel on each side of the blocker. Two deep samples block it.
+const float MF_CONTACT_LIFT = 4.0 / 3.0;
+const float MF_CONTACT_WIDTH = 1.9;
+const float MF_CONTACT_WEIGHT = 2.0 / 3.0;
+const float MF_CONTACT_OVERLAP = 0.5;
 struct MfContact {
     float thin_step;
-    float start_visibility;
+    float visibility;
 };
 
-// Nearest hit of instance i with t0 <= t < hit.t (world metres); updates hit.
-bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit, inout MfContact contact) {
+// Ordinary rays (facing < 0) and closed meshes return the nearest hit.
+// On a thin mesh a contact ray updates visibility instead. The fade
+// interval belongs to the lamp ray, even if a mesh clips its bounds.
+bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit,
+                  inout MfContact contact, float facing, vec2 fade) {
     MfInst m = mf_inst(i);
     vec3 inv = 1.0 / max(abs(dir), vec3(1.0e-12)) * sign(dir + 1.0e-30);
     float wa = t0;
@@ -219,11 +228,29 @@ bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit, i
     uint steps = mesh_field.words[1];
     [[dont_unroll]] for (uint k = 0u; k < steps && t < tb; k++) {
         vec4 dg = mf_sample(m, o + d * t);
+        if (facing >= 0.0 && m.thin) {
+            // An unsigned field can oscillate around eps along a flat
+            // face. Widen the filter only as we leave the receiver's
+            // plane. At grazing angles a long step can still be on it.
+            float lift = (t - t0 * s) * facing;
+            float clear = smoothstep(0.0, MF_CONTACT_LIFT * eps, lift);
+            float width = mix(MF_CONTACT_CLEAR, MF_CONTACT_WIDTH, clear);
+            // Accumulate coverage through the shell instead of letting
+            // one sample decide the whole edge. Fade into the lamp map.
+            float cover = 1.0 - smoothstep(MF_CONTACT_BLOCKED, width, dg.x / eps);
+            float weight = 1.0 - smoothstep(fade.x * s, fade.y * s, t);
+            contact.visibility = max(0.0, contact.visibility - MF_CONTACT_WEIGHT * weight * cover);
+            if (contact.visibility <= 0.0) {
+                return false;
+            }
+            t += max(eps, dg.x - MF_CONTACT_OVERLAP * eps);
+            continue;
+        }
         if (dg.x < eps) {
             if (start && dg.x > -2.0 * eps && (m.thin || dot(dg.yzw, d) >= 0.0)) {
                 if (m.thin) {
                     float visible = smoothstep(MF_CONTACT_BLOCKED * eps, MF_CONTACT_CLEAR * eps, dg.x);
-                    contact.start_visibility = min(contact.start_visibility, visible);
+                    contact.visibility = min(contact.visibility, visible);
                 }
                 start = false;
                 t += MF_SURFACE_STEP * eps;
@@ -235,6 +262,7 @@ bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit, i
             if (m.thin && dot(nw, dir) > 0.0) {
                 nw = -nw;
             }
+            hit.box_id = ~0u;
             hit.t = t / s;
             // Report the winning mesh's step in world metres. A thick
             // shell elsewhere in the scene must not soften this hit.
@@ -261,12 +289,13 @@ bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit, i
     return false;
 }
 
-bool mf_trace(vec3 origin, vec3 dir, float t0, inout SceneHit hit, out MfContact contact) {
+bool mf_trace(vec3 origin, vec3 dir, float t0, inout SceneHit hit,
+              out MfContact contact, float facing, vec2 fade) {
     bool found = false;
     contact = MfContact(0.0, 1.0);
     uint n = mf_count();
     [[dont_unroll]] for (uint i = 0u; i < n; i++) {
-        if (mf_trace_one(i, origin, dir, t0, hit, contact)) {
+        if (mf_trace_one(i, origin, dir, t0, hit, contact, facing, fade)) {
             found = true;
         }
     }
@@ -275,7 +304,7 @@ bool mf_trace(vec3 origin, vec3 dir, float t0, inout SceneHit hit, out MfContact
 
 bool mf_trace(vec3 origin, vec3 dir, float t0, inout SceneHit hit) {
     MfContact unused;
-    return mf_trace(origin, dir, t0, hit, unused);
+    return mf_trace(origin, dir, t0, hit, unused, -1.0, vec2(0.0));
 }
 
 // Strictly inside a closed traced mesh.
