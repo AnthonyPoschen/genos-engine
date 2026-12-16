@@ -49,6 +49,19 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   capture before changing normals. On HDR10, the SDR capture missed a
   channel-width error in FXAA. Follow the [display check](../../docs/systems/renderer.md#checking-fxaa-on-hdr-displays).
 
+### Vehicles and roads
+
+- **A clear windscreen can hide a blocked mirror.** From the actual driver
+  eye, turn towards each mirror and capture the view. Cast segments to
+  the centre and points just inside its rim against the exported cabin.
+  Report visible and tested counts per side. One utility vehicle passed
+  the forward road check while a pillar blocked all 33 right mirror samples.
+- **Gravel disappears between vertices.** Compare the exported road surface
+  with the packed ground at triangle centres and edge midpoints. Use the
+  renderer's triangle diagonal. Sampling only the road vertices missed
+  19 mm of ground above the gravel where a drainage ditch began. Inspect
+  the shoulder with lane paint hidden as well.
+
 ### Body and head
 
 - **A shelf beside the neck.** With armour off, trace the top edge of
