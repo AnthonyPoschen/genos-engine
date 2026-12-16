@@ -266,7 +266,7 @@ impl Editor {
 
     /// Open a built catalogue scene with its per-instance labels.
     pub fn open_scene_with_overrides(&mut self, scene: Scene, overrides: &Overrides) {
-        self.unfocus();
+        self.free_camera();
         self.mesh_load.cancel();
         self.tools = super::tools::Tools::default();
         self.workspace.reset();
@@ -329,7 +329,7 @@ impl Editor {
 
     /// Start free movement from the given eye position and direction.
     pub fn look_from(&mut self, eye: Vec3, yaw: f32, pitch: f32) {
-        self.unfocus();
+        self.free_camera();
         let camera = &mut self.live.camera;
         camera.yaw = yaw;
         camera.pitch = pitch.clamp(-genos_scene::PITCH_LIMIT, genos_scene::PITCH_LIMIT);
@@ -478,8 +478,24 @@ impl Editor {
     ///
     /// An edit the pointer or a key asked for failed. The state stays usable.
     pub fn input(&mut self, input: &EditorInput) -> Result<(), String> {
+        self.input_on_terrain(input, &|_| None)
+    }
+
+    /// Process a frame with the height of the terrain at each camera position.
+    ///
+    /// # Errors
+    /// An edit the pointer or a key requested failed.
+    pub fn input_on_terrain(
+        &mut self,
+        input: &EditorInput,
+        height: &dyn Fn(Vec3) -> Option<f32>,
+    ) -> Result<(), String> {
         self.sync_gizmos();
-        let result = self.input_inner(input);
+        let before = self.live.camera;
+        let result = self.input_inner(input, height);
+        if !self.live.cam.walking() && before != self.live.camera {
+            self.update_ground(height);
+        }
         self.live.prev = input.buttons;
         self.live.last = [input.x, input.y];
         if let Err(err) = &result {
@@ -503,6 +519,7 @@ impl Editor {
                 EditorKey::Move => self.live.gizmos.set_mode(Mode::Translate),
                 EditorKey::Rotate => self.live.gizmos.set_mode(Mode::Rotate),
                 EditorKey::Scale => self.live.gizmos.set_mode(Mode::Scale),
+                EditorKey::Char('g' | 'G') => self.toggle_walk(),
                 EditorKey::Char(c) => self.live.cam.adjust_speed(*c, self.live.now_ms),
                 EditorKey::Backspace
                 | EditorKey::Enter
@@ -590,7 +607,7 @@ impl Editor {
         }
     }
 
-    fn input_inner(&mut self, input: &EditorInput) -> Result<(), String> {
+    fn input_inner(&mut self, input: &EditorInput, height: &dyn Fn(Vec3) -> Option<f32>) -> Result<(), String> {
         let viewport = view_rect(self.viewport);
         let (x, y) = (input.x, input.y);
         let (dx, dy) = input.motion.map_or((x - self.live.last[0], y - self.live.last[1]), |m| (m[0], m[1]));
@@ -602,6 +619,7 @@ impl Editor {
         let released = !input.buttons[0] && self.live.prev[0];
         let in_view = inside(viewport, x, y);
         self.live.now_ms = input.now_ms;
+        self.update_ground(height);
         // The mesh view takes the whole window. Escape closes it and restores the scene.
         if self.viewer.is_some() {
             if input.keys.iter().any(|key| matches!(key, EditorKey::Clear)) {
@@ -619,7 +637,7 @@ impl Editor {
             return Ok(());
         }
         self.keys(&input.keys)?;
-        self.navigate(input, if in_view { input.wheel } else { 0.0 }, since_ms);
+        self.navigate(input, if in_view { input.wheel } else { 0.0 }, since_ms, height);
         if matches!(self.live.drag, Drag::None) {
             if input.buttons[1] && !self.live.prev[1] && in_view {
                 self.live.drag = Drag::Orbit;
@@ -727,7 +745,7 @@ impl Editor {
     }
 
     fn pan_by(&mut self, dx: f32, dy: f32) {
-        if self.orbiting() {
+        if self.orbiting() || self.live.cam.walking() {
             self.turn_by(dx, dy);
             return;
         }

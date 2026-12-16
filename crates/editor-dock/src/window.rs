@@ -353,6 +353,14 @@ impl Editor {
     ///
     /// The object is not a known command, or the handle is not in the scene.
     pub fn drive(&mut self, text: &str) -> Result<(), String> {
+        self.drive_on_terrain(text, &|_| None)
+    }
+
+    /// Apply one JSON command with terrain under the scene camera.
+    ///
+    /// # Errors
+    /// The command is invalid or the requested walk position has no terrain.
+    pub fn drive_on_terrain(&mut self, text: &str, height: &dyn Fn(Vec3) -> Option<f32>) -> Result<(), String> {
         let value = genos_json::parse(text)?;
         let action = value
             .get("do")
@@ -361,7 +369,7 @@ impl Editor {
         // A scripted pointer stands in for a person's. Everything else is an agent's.
         let author = if action == "pointer" { Author::You } else { Author::Agent };
         self.batch = self.batch.saturating_add(1);
-        self.as_author(author, |editor| editor.drive_action(action, &value))
+        self.as_author(author, |editor| editor.drive_action(action, &value, height))
     }
 
     fn as_author<T>(&mut self, author: Author, edit: impl FnOnce(&mut Self) -> T) -> T {
@@ -371,7 +379,7 @@ impl Editor {
         result
     }
 
-    fn drive_action(&mut self, action: &str, value: &Value) -> Result<(), String> {
+    fn drive_action(&mut self, action: &str, value: &Value, height: &dyn Fn(Vec3) -> Option<f32>) -> Result<(), String> {
         // An edit that names another open scene lands there, and the view stays put.
         if let Some(scene) = value.get("scene").and_then(Value::as_str) {
             if scene != self.scene_name
@@ -380,7 +388,7 @@ impl Editor {
                     "set_field" | "rename" | "reparent" | "tune_open" | "tune_set" | "tune_lock" | "tune_discard"
                 )
             {
-                return self.edit_in(scene, |editor| editor.drive_action(action, value));
+                return self.edit_in(scene, |editor| editor.drive_action(action, value, height));
             }
         }
         match action {
@@ -434,7 +442,7 @@ impl Editor {
                     .ok_or("command needs id")?;
                 self.run(id)?;
             }
-            "pointer" => self.drive_pointer(value)?,
+            "pointer" => self.drive_pointer(value, height)?,
             "set_field" | "rename" | "reparent" | "pick" | "aim" => {
                 self.drive_edit(action, value)?;
             }
@@ -442,7 +450,7 @@ impl Editor {
             "focus" => self.focus_selection()?,
             "unfocus" => self.unfocus(),
             "select_sun" => self.select_sun()?,
-            "camera" => self.drive_camera(value)?,
+            "camera" => self.drive_camera(value, height)?,
             "open" => {
                 let label = value
                     .get("label")
@@ -554,7 +562,7 @@ impl Editor {
         self.select(handle)
     }
 
-    fn drive_pointer(&mut self, value: &Value) -> Result<(), String> {
+    fn drive_pointer(&mut self, value: &Value, height: &dyn Fn(Vec3) -> Option<f32>) -> Result<(), String> {
         let x = value
             .get("x")
             .and_then(Value::as_f64)
@@ -571,14 +579,14 @@ impl Editor {
                 return self.apply_pick(origin, direction, shift);
             }
         }
-        self.input(&EditorInput {
+        self.input_on_terrain(&EditorInput {
             x,
             y,
             buttons: [down, false, false],
             shift,
             now_ms: self.live.now_ms,
             ..EditorInput::default()
-        })
+        }, height)
     }
 
     /// Run one command by id.

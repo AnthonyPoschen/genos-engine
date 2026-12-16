@@ -68,9 +68,17 @@ The keys work without a mouse button. The wheel moves the camera along
 the view by ⅛ second of travel per notch. A held key counts up to 100 ms
 per frame. The camera keeps its speed as the view changes.
 
+Over [terrain](../terrain.md), press `G` to enter **Walk** mode. The eye
+moves to 1.7 m above the terrain. The keys and wheel follow the ground
+even when you look up or down. The vertical keys have no effect. Camera
+drags turn the view in place. The camera stops at the edge of the loaded
+terrain. Only terrain controls the height. The camera can pass through
+other objects. Press `G` again to fly from that position. Walk and Free
+each keep their last speed.
+
 - Hold Shift to accelerate or Ctrl to slow down. Release the key to keep that speed. Every 0.5 s doubles or halves the speed.
 - Use `+` or `=` and `-` for fine steps. Eight presses double or halve the speed.
-- Press `0` to restore 8 m/s. The speed ranges from 0.25 to 8192 m/s.
+- Press `0` to restore 1.6 m/s in Walk or 8 m/s in Free and Orbit. The speed ranges from 0.25 to 8192 m/s.
 - Check the bottom of the viewport for the current speed and mode.
 
 Double-click an object to focus it and enter **Orbit** mode. The camera
@@ -80,7 +88,8 @@ the distance. The other movement keys orbit the object. Escape in the
 viewport or a click in empty space releases focus without moving the camera.
 A single click on a different object also releases focus. F and Find frame
 an object without starting an orbit. A double-click on the sun turns the
-camera toward it.
+camera toward it. Framing an object or starting an orbit ends Walk.
+Releasing orbit returns to Free.
 
 ### What the editor saves
 
@@ -170,16 +179,22 @@ Closing a lamp tool used to undo the adjustment. `cargo test -p genos-editor-doc
 
 The camera used to orbit every time the author turned. Speed depended on
 zoom. `cargo test -p genos-editor-dock --test walk --test lamps` checks free
-turns, focus and release, wheel travel and 0.25 m/s movement at 40 km.
+turns, focus and release, wheel travel, slopes, terrain edges, changes to
+the terrain under a stationary camera and 0.25 m/s movement at 40 km.
 `cargo test -p genos-editor --bin genos-editor navigation_tests` checks
-both keyboard layouts and the speed modifiers. In `editor.context`, read
-`camera.mode`, `eye`, `target`, `speed_mps` and its alias `walk_mps`.
+both keyboard layouts, the speed modifiers and `G` in Find and the viewport.
+In `editor.context`, read `camera.mode`, `eye`, `target`, `speed_mps` and
+its alias `walk_mps`. When `camera.terrain_y` is null, the editor has no
+terrain sample at the eye. Walk requires a sample to start. In Walk,
+`camera.eye[1]` stays 1.7 m above `camera.terrain_y` while terrain is available.
 
 Use these repeatable `--drive` commands for screen checks.
 
 | Command | Result |
 | --- | --- |
 | `{"do":"camera","speed_mps":128}` | Set the speed for this session without moving the camera. |
+| `{"do":"camera","mode":"walk","speed_mps":20}` | Follow terrain at 20 m/s. Omit `speed_mps` to keep the last Walk speed. |
+| `{"do":"camera","mode":"free"}` | Resume flight at the last Free speed. |
 | `{"do":"focus"}` and `{"do":"unfocus"}` | Orbit the selection or resume free movement. |
 | `{"do":"workspace","panel":"find"}` | Open a panel. Other values are `viewport`, `inspect`, `move`, `ask` and `settings`. |
 | `{"do":"find","query":"light","nearest":true,"radius":10}` | Filter the open scene by metres. Omit `radius` for all distances. |

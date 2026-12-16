@@ -1,8 +1,8 @@
-//! Free movement and orbit around a double-clicked object.
+//! Free flight, walking on terrain and orbit around a double-clicked object.
 
 use genos_ecs::SceneHandle;
 use genos_json::Value;
-use genos_scene::{Vec3, PITCH_LIMIT};
+use genos_scene::{look_direction, Vec3, PITCH_LIMIT};
 
 use super::live::{EditorInput, OrbitCamera};
 use super::Editor;
@@ -18,6 +18,7 @@ const GLIDE_FRAMES: u8 = 14;
 /// Radians of rotation per pixel dragged.
 pub(super) const ORBIT_PER_PX: f32 = 0.008;
 const DEFAULT_SPEED: f32 = 8.0;
+const WALK_SPEED: f32 = 1.6;
 const MIN_SPEED: f32 = 0.25;
 const MAX_SPEED: f32 = 8192.0;
 const DOUBLINGS_PER_SECOND: f32 = 2.0;
@@ -36,12 +37,21 @@ pub(super) struct Glide {
     frame: u8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Free,
+    Walk,
+    Orbit(SceneHandle),
+}
+
 /// Camera state beside the orbit itself.
 #[derive(Clone, Debug)]
 pub(crate) struct CameraState {
     glide: Option<Glide>,
-    focus: Option<SceneHandle>,
-    speed_mps: f32,
+    mode: Mode,
+    free_speed: f32,
+    walk_speed: f32,
+    pub(super) ground: Option<f32>,
     held_ms: u64,
     remainder: Vec3,
     pub(super) hint_until: u64,
@@ -53,8 +63,10 @@ impl Default for CameraState {
     fn default() -> Self {
         Self {
             glide: None,
-            focus: None,
-            speed_mps: DEFAULT_SPEED,
+            mode: Mode::Free,
+            free_speed: DEFAULT_SPEED,
+            walk_speed: WALK_SPEED,
+            ground: None,
             held_ms: 0,
             remainder: Vec3::ZERO,
             hint_until: 0,
@@ -64,12 +76,28 @@ impl Default for CameraState {
 }
 
 impl CameraState {
-    pub(super) fn walk_mps(&self) -> f32 {
-        self.speed_mps
+    pub(super) fn walking(&self) -> bool {
+        self.mode == Mode::Walk
+    }
+
+    pub(super) fn speed_mps(&self) -> f32 {
+        self.speed_for(self.mode)
+    }
+
+    fn speed_for(&self, mode: Mode) -> f32 {
+        if mode == Mode::Walk { self.walk_speed } else { self.free_speed }
+    }
+
+    fn set_speed(&mut self, speed: f32) {
+        if self.walking() {
+            self.walk_speed = speed;
+        } else {
+            self.free_speed = speed;
+        }
     }
 
     fn scale_speed(&mut self, doublings: f32, now_ms: u64) {
-        self.speed_mps = (self.speed_mps * doublings.exp2()).clamp(MIN_SPEED, MAX_SPEED);
+        self.set_speed((self.speed_mps() * doublings.exp2()).clamp(MIN_SPEED, MAX_SPEED));
         self.hint_until = now_ms.saturating_add(HINT_MS);
     }
 
@@ -78,7 +106,7 @@ impl CameraState {
             '+' | '=' => self.scale_speed(SPEED_STEP, now_ms),
             '-' => self.scale_speed(-SPEED_STEP, now_ms),
             '0' => {
-                self.speed_mps = DEFAULT_SPEED;
+                self.set_speed(if self.walking() { WALK_SPEED } else { DEFAULT_SPEED });
                 self.hint_until = now_ms.saturating_add(HINT_MS);
             }
             _ => {}
@@ -131,7 +159,7 @@ impl Editor {
 
     /// One frame of an open glide.
     pub(super) fn step_glide(&mut self) {
-        if self.live.cam.focus.is_some() && self.live.cam.focus != self.selection {
+        if matches!(self.live.cam.mode, Mode::Orbit(h) if Some(h) != self.selection) {
             self.unfocus();
         }
         let Some(mut glide) = self.live.cam.glide else {
@@ -151,20 +179,69 @@ impl Editor {
     }
 
     pub(super) fn orbiting(&self) -> bool {
-        self.live.cam.focus.is_some() && self.live.cam.focus == self.selection
+        matches!(self.live.cam.mode, Mode::Orbit(h) if Some(h) == self.selection)
     }
 
     pub(super) fn unfocus(&mut self) {
-        self.live.cam.focus = None;
+        if !self.live.cam.walking() {
+            self.live.cam.mode = Mode::Free;
+        }
         self.live.cam.remainder = Vec3::ZERO;
         self.stop_glide();
     }
 
-    pub(super) fn navigate(&mut self, input: &EditorInput, wheel: f32, since_ms: u64) {
-        let [right, ahead, up] = input.walk;
-        let moving = input.walk.iter().any(|&axis| axis != 0.0) || wheel != 0.0;
+    pub(super) fn free_camera(&mut self) {
+        self.live.cam.mode = Mode::Free;
+        self.unfocus();
+        self.live.cam.ground = None;
+    }
+
+    pub(super) fn update_ground(&mut self, height: &dyn Fn(Vec3) -> Option<f32>) {
+        let ground = height(self.live.camera.eye());
+        if ground.is_some() && self.live.cam.ground.is_none() {
+            self.live.cam.hint_until = self.live.now_ms.saturating_add(HINT_MS);
+        }
+        self.live.cam.ground = ground;
+        if self.live.cam.walking() {
+            if let Some(y) = ground {
+                self.live.camera.stand_on(y);
+            }
+        }
+    }
+
+    pub(super) fn toggle_walk(&mut self) {
+        if self.live.cam.walking() {
+            self.change_mode(Mode::Free);
+        } else if let Some(y) = self.live.cam.ground {
+            self.change_mode(Mode::Walk);
+            self.live.camera.stand_on(y);
+        }
+    }
+
+    fn change_mode(&mut self, mode: Mode) {
+        let show_hint = self.live.cam.walking() || mode == Mode::Walk;
+        self.unfocus();
+        self.live.cam.mode = mode;
+        self.live.cam.held_ms = 0;
+        self.live.cam.press = None;
+        if show_hint {
+            self.live.cam.hint_until = self.live.now_ms.saturating_add(HINT_MS);
+        }
+    }
+
+    pub(super) fn navigate(
+        &mut self,
+        input: &EditorInput,
+        wheel: f32,
+        since_ms: u64,
+        height: &dyn Fn(Vec3) -> Option<f32>,
+    ) {
+        let walking = self.live.cam.walking();
+        let [right, ahead, lift] = input.walk;
+        let up = if walking { 0.0 } else { lift };
+        let moving = right != 0.0 || ahead != 0.0 || up != 0.0 || wheel != 0.0;
         let elapsed = since_ms.min(WALK_MAX_MS);
-        let previous = self.live.cam.speed_mps;
+        let previous = self.live.cam.speed_mps();
         self.live.cam.ramp_speed(input, elapsed, moving);
         if input.buttons[1] || moving {
             self.live.cam.hint_until = input.now_ms.saturating_add(HINT_MS);
@@ -174,7 +251,7 @@ impl Editor {
         }
         self.stop_glide();
         let seconds = std::time::Duration::from_millis(elapsed).as_secs_f32();
-        let speed = self.live.cam.walk_mps();
+        let speed = self.live.cam.speed_mps();
         let step = f32::midpoint(previous, speed) * seconds;
         if self.orbiting() {
             let camera = &mut self.live.camera;
@@ -185,7 +262,7 @@ impl Editor {
             return;
         }
         let camera = &mut self.live.camera;
-        let forward = camera.forward();
+        let forward = if walking { look_direction(camera.yaw, 0.0) } else { camera.forward() };
         let vertical = Vec3::new(0.0, 1.0, 0.0);
         let across = forward.cross(vertical).normalize();
         let direction = (across * right + forward * ahead + vertical * up).normalize();
@@ -194,6 +271,15 @@ impl Editor {
         let requested = delta + self.live.cam.remainder;
         camera.target += requested;
         self.live.cam.remainder = requested - (camera.target - before);
+        if walking {
+            if let Some(y) = height(camera.eye()) {
+                self.live.cam.ground = Some(y);
+                camera.stand_on(y);
+            } else {
+                camera.target = before;
+                self.live.cam.remainder = Vec3::ZERO;
+            }
+        }
     }
 
     pub(super) fn stop_glide(&mut self) {
@@ -247,7 +333,9 @@ impl Editor {
     pub(super) fn frame_view(&mut self) -> Result<(), String> {
         let handle = self.selection.ok_or("nothing selected")?;
         let pose = self.focus_pose(handle).ok_or("scene handle is stale")?;
-        self.live.cam.focus = self.live.cam.focus.filter(|h| *h == handle);
+        if !self.orbiting() {
+            self.live.cam.mode = Mode::Free;
+        }
         self.glide_to(pose);
         Ok(())
     }
@@ -259,7 +347,7 @@ impl Editor {
     /// Nothing is selected, or the selection has no place in the scene.
     pub fn focus_selection(&mut self) -> Result<(), String> {
         self.frame_view()?;
-        self.live.cam.focus = self.selection.filter(|h| self.sun_world(*h).is_none());
+        self.live.cam.mode = self.selection.filter(|h| self.sun_world(*h).is_none()).map_or(Mode::Free, Mode::Orbit);
         Ok(())
     }
 
@@ -272,19 +360,30 @@ impl Editor {
 
     /// Set the camera directly. Yaw and pitch are the look direction in radians.
     pub fn set_camera(&mut self, target: Vec3, yaw: f32, pitch: f32, distance: f32) {
-        self.unfocus();
-        let camera = &mut self.live.camera;
-        camera.target = target;
-        camera.yaw = yaw;
-        camera.pitch = pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
-        camera.distance = distance.clamp(0.5, 500.0);
+        self.free_camera();
+        self.live.camera = OrbitCamera::pose(target, yaw, pitch, distance);
+    }
+}
+
+impl OrbitCamera {
+    fn pose(target: Vec3, yaw: f32, pitch: f32, distance: f32) -> Self {
+        Self {
+            target,
+            yaw,
+            pitch: pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT),
+            distance: distance.clamp(0.5, 500.0),
+        }
+    }
+
+    fn stand_on(&mut self, ground: f32) {
+        self.target.y = ground + genos_scene::CAMERA_HEIGHT + self.forward().y * self.distance;
     }
 }
 
 impl Editor {
     /// `{"do":"camera", "target":[x,y,z], "yaw":.., "pitch":.., "distance":..}`:
     /// each part that is named replaces the camera's own.
-    pub(super) fn drive_camera(&mut self, value: &Value) -> Result<(), String> {
+    pub(super) fn drive_camera(&mut self, value: &Value, height: &dyn Fn(Vec3) -> Option<f32>) -> Result<(), String> {
         let now = self.live.camera;
         let number = |key: &str, old: f32| -> Result<f32, String> {
             match value.get(key) {
@@ -307,14 +406,34 @@ impl Editor {
                 Vec3::new(axis(0)?, axis(1)?, axis(2)?)
             }
         };
-        let speed = number("speed_mps", self.live.cam.speed_mps)?;
+        let pose = ["target", "yaw", "pitch", "distance"].iter().any(|key| value.get(key).is_some());
+        let mode = match value.get("mode").map(Value::as_str) {
+            Some(Some("walk")) => Mode::Walk,
+            Some(Some("free")) => Mode::Free,
+            Some(_) => return Err("camera mode must be walk or free. Use focus for orbit.".into()),
+            None if pose && !self.live.cam.walking() => Mode::Free,
+            None => self.live.cam.mode,
+        };
+        let speed = number("speed_mps", self.live.cam.speed_for(mode))?;
         if !(MIN_SPEED..=MAX_SPEED).contains(&speed) {
             return Err(format!("camera speed_mps must be between {MIN_SPEED} and {MAX_SPEED}"));
         }
-        if ["target", "yaw", "pitch", "distance"].iter().any(|key| value.get(key).is_some()) {
-            self.set_camera(target, number("yaw", now.yaw)?, number("pitch", now.pitch)?, number("distance", now.distance)?);
+        if pose || value.get("mode").is_some() {
+            let mut next = OrbitCamera::pose(
+                target,
+                number("yaw", now.yaw)?,
+                number("pitch", now.pitch)?,
+                number("distance", now.distance)?,
+            );
+            let ground = height(next.eye());
+            if mode == Mode::Walk {
+                next.stand_on(ground.ok_or("Walk needs terrain below the camera")?);
+            }
+            self.change_mode(mode);
+            self.live.cam.ground = ground;
+            self.live.camera = next;
         }
-        self.live.cam.speed_mps = speed;
+        self.live.cam.set_speed(speed);
         Ok(())
     }
 
@@ -323,11 +442,13 @@ impl Editor {
         let camera = self.live.camera;
         let num = |value: f32| genos_json::float(f64::from(value));
         let eye = camera.eye();
+        let mode = if self.orbiting() { "orbit" } else if self.live.cam.walking() { "walk" } else { "free" };
         genos_json::object([
-            ("mode", genos_json::string(if self.orbiting() { "orbit" } else { "free" })),
+            ("mode", genos_json::string(mode)),
             ("eye", genos_json::array(vec![num(eye.x), num(eye.y), num(eye.z)])),
-            ("speed_mps", num(self.live.cam.speed_mps)),
-            ("walk_mps", num(self.live.cam.walk_mps())),
+            ("terrain_y", self.live.cam.ground.map_or(Value::Null, num)),
+            ("speed_mps", num(self.live.cam.speed_mps())),
+            ("walk_mps", num(self.live.cam.speed_mps())),
             ("target", genos_json::array(vec![num(camera.target.x), num(camera.target.y), num(camera.target.z)])),
             ("yaw", num(camera.yaw)),
             ("pitch", num(camera.pitch)),

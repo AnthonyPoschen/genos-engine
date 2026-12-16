@@ -1,4 +1,4 @@
-//! Free camera movement, speed and precision in a large scene.
+//! Free flight, terrain walking, speed and precision in a large scene.
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
@@ -24,6 +24,91 @@ fn start() -> (Editor, OrbitCamera) {
 
 fn assert_only_position_moved(before: OrbitCamera, after: OrbitCamera) {
     assert_eq!((after.yaw, after.pitch, after.distance), (before.yaw, before.pitch, before.distance));
+}
+
+fn mode(editor: &Editor) -> String {
+    genos_json::parse(&editor.inspect()).expect("inspect")
+        .get("camera").and_then(|camera| camera.get("mode"))
+        .and_then(genos_json::Value::as_str).expect("camera.mode").to_owned()
+}
+
+#[test]
+fn walk_follows_the_slope_at_eye_height_and_stops_at_the_edge() -> Result<(), String> {
+    let (mut editor, _) = start();
+    editor.look_from(Vec3::new(0., 500., 0.), 0., -1.4);
+    let slope = |eye: Vec3| (eye.z >= -5.).then_some(12. - eye.z * 0.5);
+    editor.drive_on_terrain(r#"{"do":"camera","mode":"walk","speed_mps":20}"#, &slope)?;
+    assert_eq!(mode(&editor), "walk");
+    assert!((editor.camera().eye().y - 13.7).abs() < 0.001);
+    let mut input = EditorInput {
+        x: 640., y: 360., now_ms: 1100, walk: [0., 1., -1.], ..EditorInput::default()
+    };
+    editor.input_on_terrain(&input, &slope)?;
+    assert!((editor.camera().eye() - Vec3::new(0., 14.7, -2.)).length() < 0.001);
+    input.walk = [0.; 3];
+    input.wheel = 1.;
+    editor.input_on_terrain(&input, &slope)?;
+    let last = editor.camera().eye();
+    assert!((last - Vec3::new(0., 15.95, -4.5)).length() < 0.001);
+    editor.input_on_terrain(&input, &slope)?;
+    assert_eq!(editor.camera().eye(), last);
+    input.wheel = -1.;
+    editor.input_on_terrain(&input, &slope)?;
+    assert!((editor.camera().eye() - Vec3::new(0., 14.7, -2.)).length() < 0.001);
+    input.wheel = 0.;
+    editor.input_on_terrain(&input, &|_| Some(30.))?;
+    assert!((editor.camera().eye().y - 31.7).abs() < 0.001, "idle after a terrain update");
+    Ok(())
+}
+
+#[test]
+fn walk_requires_terrain_and_preserves_flight_speed() -> Result<(), String> {
+    let (mut editor, before) = start();
+    editor.drive(r#"{"do":"camera","speed_mps":128}"#)?;
+    let toggle = EditorInput { keys: vec![EditorKey::Char('g')], now_ms: 1000, ..EditorInput::default() };
+    editor.input(&toggle)?;
+    assert!(editor.drive(r#"{"do":"camera","mode":"walk","speed_mps":2,"pitch":1}"#).is_err());
+    assert_eq!(mode(&editor), "free");
+    assert_eq!(editor.camera(), before);
+    let ground = |_: Vec3| Some(5.);
+    editor.input_on_terrain(&toggle, &ground)?;
+    editor.drive(r#"{"do":"camera","speed_mps":20}"#)?;
+    let mut step = EditorInput { now_ms: 1100, walk: [1., 0., 0.], ..EditorInput::default() };
+    let start = editor.camera().eye();
+    editor.input_on_terrain(&step, &ground)?;
+    assert!(((editor.camera().eye() - start).length() - 2.).abs() < 0.001);
+    editor.drive_on_terrain(r#"{"do":"camera","mode":"free"}"#, &ground)?;
+    step.now_ms = 1200;
+    step.walk = [0., 0., -1.];
+    editor.input_on_terrain(&step, &ground)?;
+    assert!((editor.camera().eye().y + 6.1).abs() < 0.001);
+    Ok(())
+}
+
+#[test]
+fn only_a_double_click_leaves_walk_for_orbit() -> Result<(), String> {
+    let (mut editor, _) = start();
+    let ground = |_: Vec3| Some(0.);
+    editor.look_from(Vec3::new(-3., 8., 1.), std::f32::consts::FRAC_PI_2, -0.23);
+    editor.drive_on_terrain(r#"{"do":"camera","mode":"walk"}"#, &ground)?;
+    let handle = editor.scene().solid_handle(0).expect("demo solid");
+    let [x, y] = editor.project(Vec3::new(2., 0.5, 1.)).expect("solid visible");
+    for (now_ms, expected) in [(1100, "walk"), (1200, "orbit")] {
+        let mut input = EditorInput { now_ms, x, y, ..EditorInput::default() };
+        for down in [true, false] {
+            input.buttons[0] = down;
+            editor.input_on_terrain(&input, &ground)?;
+        }
+        assert_eq!(editor.selection(), vec![handle]);
+        assert_eq!(mode(&editor), expected);
+    }
+    editor.input_on_terrain(&EditorInput {
+        keys: vec![EditorKey::Char('g')], now_ms: 1250, ..EditorInput::default()
+    }, &ground)?;
+    assert_eq!(mode(&editor), "walk");
+    assert!(!editor.gliding());
+    assert!((editor.camera().eye().y - 1.7).abs() < 0.001);
+    Ok(())
 }
 
 #[test]

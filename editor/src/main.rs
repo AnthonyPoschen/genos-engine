@@ -380,7 +380,7 @@ fn drive_opening(
     renderer: &mut Renderer,
 ) -> Result<(), String> {
     for text in &opts.drive {
-        editor.drive(text)?;
+        editor.drive_on_terrain(text, &|eye| live.terrain_height(eye))?;
         save_edits(editor, live);
         let actions = editor.take_ui_actions();
         if !actions.is_empty() {
@@ -745,10 +745,11 @@ fn step(
     refresh_components(rig);
     let eye = rig.editor.camera().eye();
     // Locked camera motion is still physical input. Only --press synthesizes a click.
+    let height = |eye| rig.live.terrain_height(eye);
     let result = if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
-        rig.editor.window_input(&pointer)
+        rig.editor.window_input_on_terrain(&pointer, &height)
     } else {
-        rig.editor.input(&pointer)
+        rig.editor.input_on_terrain(&pointer, &height)
     };
     if let Err(err) = result {
         eprintln!("genos-editor: {err}");
@@ -1002,6 +1003,37 @@ mod navigation_tests {
             EditorKey::Move | EditorKey::Rotate | EditorKey::Find | EditorKey::Duplicate)));
         editor.input(&keys)?;
         Ok(editor.camera().eye())
+    }
+
+    #[test]
+    fn g_types_in_find_and_toggles_terrain_walk_in_the_viewport() -> Result<(), String> {
+        use InputCode as K;
+        let mut input = InputSystem::new();
+        let mut editor = Editor::new();
+        editor.open_demo();
+        editor.look_from(Vec3::new(0., 100., 0.), 0., -1.2);
+        editor.drive(r#"{"do":"workspace","panel":"find"}"#)?;
+        let mut now = 0;
+        let mut frame = |code, down| -> Result<_, String> {
+            now += 100;
+            input.begin_frame();
+            input.set_key(code, down);
+            let keys = editor_input([640., 360.], false, &genos_window::GatedInput::default(), &input, now);
+            editor.window_input_on_terrain(&keys, &|_| Some(10.))?;
+            Ok(editor.camera().eye())
+        };
+        assert!((frame(K::key_g, true)?.y - 100.).abs() < 0.001);
+        frame(K::key_g, false)?;
+        frame(K::key_escape, true)?;
+        frame(K::key_escape, false)?;
+        assert!((frame(K::key_g, true)?.y - 11.7).abs() < 0.001);
+        let moved = frame(K::key_i, true)?;
+        assert!((moved - Vec3::new(0., 11.7, -0.16)).length() < 0.001);
+        frame(K::key_i, false)?;
+        frame(K::key_g, false)?;
+        frame(K::key_g, true)?;
+        assert!((frame(K::key_q, true)?.y - 12.5).abs() < 0.001);
+        Ok(())
     }
 
     #[test]
