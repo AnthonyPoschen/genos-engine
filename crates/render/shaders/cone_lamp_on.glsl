@@ -58,7 +58,8 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, 
     float mapped = dot(n, dir);
     bool back = mapped < 0.0;
     cone_map_lean = 1.0 / max(facing, CONE_MAP_LEAN_LEAST);
-    float seen = cone_lamp_lit(lamp, light.pos.xyz, from, back, cone_map_level(dist, from), blended);
+    int level = cone_map_level(dist, from);
+    float seen = cone_lamp_lit(lamp, light.pos.xyz, from, back, level, level, blended);
     // A tilted normal can see the lamp from under a ledge. Fade only
     // where it gets more than twice the light reaching the mesh face.
     if (!two_sided && mapped > 0.0 && facing < CONE_HALF * mapped) {

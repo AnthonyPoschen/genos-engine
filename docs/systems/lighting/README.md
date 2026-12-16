@@ -138,6 +138,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [PILLAR](experiments/PILLAR-bounce.md) | 2026-12-16 | Let world probes read finer lamp map tiles already present | The base of the front-right pillar had 13 brightness jumps during a vertical sweep and none after the change. | [Pillar test](experiments/PILLAR-bounce.md#regression-test) |
 | [CONTACT](experiments/CONTACT-shadows.md) | 2026-12-16 | Filter the contact ray as it leaves a thin surface | The arch lost its dark stripes. The largest step in the ceiling shadow fell from 9.1 to 3.2 pixels. | [Stone and ledge tests](experiments/CONTACT-shadows.md#regression-tests) |
 | [FOLDS](experiments/FOLDS-shadows.md) | 2026-12-16 | Let the contact ray resolve nearby folds | Large one-frame reversals fell from 187 to zero during a short Sponza lamp drag. | [Curtain test](experiments/FOLDS-shadows.md#regression-test) |
 | [ARCH](experiments/ARCH-shadows.md) | 2026-12-15 | Use the mesh normal and the contact ray's first sample | Fewer dark dots and bright gaps. Some light remains under the lower fold. | [Arch](experiments/ARCH-shadows.md#repeat-the-check) and [banner](experiments/ARCH-shadows.md#light-leaking-through-the-green-banner) |

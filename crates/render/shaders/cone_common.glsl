@@ -2240,7 +2240,8 @@ float cone_contact_bias() {
 // The share of lamp `lamp` (at `from`) that reaches `pos`: the finest level
 // of its map, from `wanted` down, whose tile there is current, blended with
 // the next coarser one while it is new; `other` where no level is.
-float cone_lamp_lit(uint lamp, vec3 from, vec3 pos, bool back, int wanted, float other) {
+// Start at 'wanted'. Only a miss at 'request' may ask for a tile next frame.
+float cone_lamp_lit(uint lamp, vec3 from, vec3 pos, bool back, int wanted, int request, float other) {
     vec3 toward = pos - from;
     float far = length(toward);
     if (far <= CONE_TINY) {
@@ -2262,7 +2263,7 @@ float cone_lamp_lit(uint lamp, vec3 from, vec3 pos, bool back, int wanted, float
             // pixel wanted waited for a probe of another view to ask for
             // it, and the picture after turning away and back was sharper
             // than before (gate D).
-            if (k == wanted && version != 0u) {
+            if (k == request && version != 0u) {
                 // For the next frame: this frame's list has run. Guard against
                 // redundant writes so millions of pixels do not contend on the
                 // same tile header word in L2.

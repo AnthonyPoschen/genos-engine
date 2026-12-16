@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_contact_shadow`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_face_sight`, `cone_wall_visibility`, `cone_corner_bounce`, `cone_fold_shadow`, `cone_contact_shadow`, `cone_world_lamp_detail`, `cone_grazing_lamp`, `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -598,6 +598,14 @@ fn folded_curtain() -> (World, Camera) {
 }
 
 fn lit_sheet(sheet: genos_load::Primitive, lamp: Light) -> (World, Camera) {
+    let floor = Floor { position: Vec3::ZERO, half_x: 2.0, half_z: 2.0, color: [0.0; 3] };
+    let world = lit_mesh(sheet, lamp, floor, genos_scene::ConeView::Direct);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(0.0, 1.5, 1.5), 0.0, 0.0);
+    (world, eye)
+}
+
+fn lit_mesh(sheet: genos_load::Primitive, lamp: Light, floor: Floor, view: genos_scene::ConeView) -> World {
     use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial};
     let pose = genos_render::identity_pose();
     let model = GltfScene {
@@ -607,7 +615,7 @@ fn lit_sheet(sheet: genos_load::Primitive, lamp: Light) -> (World, Camera) {
         ..GltfScene::default()
     };
     let mut scene = Scene::from_lists(
-        Floor { position: Vec3::ZERO, half_x: 2.0, half_z: 2.0, color: [0.0; 3] },
+        floor,
         Vec::new(),
         Vec::new(),
         vec![lamp],
@@ -615,9 +623,9 @@ fn lit_sheet(sheet: genos_load::Primitive, lamp: Light) -> (World, Camera) {
     scene.sky = None;
     scene.ceiling = None;
     scene.lighting = LightingSettings::preset(LightingPreset::High);
-    scene.lighting.cone.view = genos_scene::ConeView::Direct;
+    scene.lighting.cone.view = view;
     scene.lighting.cone.sun = false;
-    scene.lighting.cone.bounce = false;
+    scene.lighting.cone.bounce = view == genos_scene::ConeView::Bounce;
     scene.hdr = genos_scene::HdrSettings::legacy_bytes();
     let mut world = World::from_scene(scene);
     let bake = genos_bake::BakeSettings {
@@ -625,11 +633,9 @@ fn lit_sheet(sheet: genos_load::Primitive, lamp: Light) -> (World, Camera) {
         cache_dir: std::env::temp_dir().join("genos-lit-sheet-test"),
         ..genos_bake::BakeSettings::default()
     };
-    world.add_gltf_level(&model, &pose, &bake).expect("sheet");
+    world.add_gltf_level(&model, &pose, &bake).expect("lit mesh");
     world.keep_gltf_surface(&model, &pose);
-    let mut eye = Camera::opening();
-    eye.set_pose(Vec3::new(0.0, 1.5, 1.5), 0.0, 0.0);
-    (world, eye)
+    world
 }
 
 /// Move the lamp 5 mm per frame in one direction. The shadow can move
@@ -753,4 +759,71 @@ fn a_straight_lip_casts_a_smooth_shadow() {
     eprintln!("lip shadow {dark} dark pixels, {backwards} pixels backwards");
     assert!((1_000..4_000).contains(&dark), "lost the lip shadow or lit sheet, {dark} dark pixels");
     assert!(backwards < 5, "shadow teeth on straight lip, {backwards} pixels backwards (guard {CONE_CONTACT_SHADOW})");
+}
+
+/// The floor reflects lamp light onto the shaded side of a pillar.
+/// Moving the lamp must not switch the whole patch of floor on and off.
+#[test]
+fn a_moving_lamp_does_not_flash_bounce_on_the_pillar_base() {
+    use genos_load::Primitive;
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut mesh = Primitive {
+        material: Some(0),
+        ..Primitive::default()
+    };
+    let mut quad = |points: [[f32; 3]; 4], normal| {
+        let i = u32::try_from(mesh.positions.len()).expect("vertex index");
+        mesh.positions.extend(points);
+        mesh.normals.extend([normal; 4]);
+        mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+    };
+    quad(
+        [[1., 0., -7.], [1., 0., 4.], [14., 0., 4.], [14., 0., -7.]],
+        [0., 1., 0.],
+    );
+    for ([x, z], [u, v], normal) in [
+        ([8.4, -2.25], [9.16, -2.25], [0., 0., 1.]),
+        ([9.16, -2.25], [9.16, -2.98], [1., 0., 0.]),
+        ([9.16, -2.98], [8.4, -2.98], [0., 0., -1.]),
+        ([8.4, -2.98], [8.4, -2.25], [-1., 0., 0.]),
+    ] {
+        quad([[x, 0., z], [u, 0., v], [u, 4., v], [x, 4., z]], normal);
+    }
+    let floor = Floor { position: Vec3::new(0.0, -2.0, 0.0), half_x: 1.0, half_z: 1.0, color: [0.0; 3] };
+    let lamp = Light { position: Vec3::new(5.0, 1.4, -1.2), color: [2.0; 3], direction: Vec3::ZERO };
+    let mut world = lit_mesh(mesh, lamp, floor, genos_scene::ConeView::Bounce);
+    let mut eye = Camera::opening();
+    eye.set_pose(Vec3::new(12.0576, 1.06543, -0.42557), 4.67479, -0.2);
+    resident(window, renderer, &world, &eye);
+    // Let the new field receive light before measuring the moving shadow.
+    for _ in 0..4 {
+        let _ = PresentedFrame::from_draw(window, renderer, &world, &eye);
+    }
+
+    // Average the shaded side at the foot of the pillar.
+    let mut previous = None;
+    let mut peak = 0.0_f64;
+    let mut lowest = f64::MAX;
+    for step in 0_u16..=10 {
+        world.scene.light_mut(0).position.y = 1.4 + f32::from(step) * 0.03;
+        let image = PresentedFrame::from_draw(window, renderer, &world, &eye).luma();
+        if step < 4 {
+            continue;
+        }
+        let mut patch = 0.0;
+        for y in 114..120 {
+            patch += image[y * 320 + 270..y * 320 + 276].iter().sum::<f64>() / 36.0;
+        }
+        lowest = lowest.min(patch);
+        if let Some(last) = previous {
+            let change: f64 = patch - last;
+            peak = peak.max(change.abs());
+        }
+        previous = Some(patch);
+    }
+    eprintln!("pillar bounce minimum {lowest:.2}, peak step {peak:.2}");
+    assert!(lowest > 10.0, "lost bounce on the pillar");
+    assert!(peak < 10.0, "bounce on the pillar jumped by {peak:.2} (guard {CONE_WORLD_LAMP_DETAIL})");
 }

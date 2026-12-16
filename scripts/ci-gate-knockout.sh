@@ -27,6 +27,7 @@ tests=(
   "cone_stability:a_moving_lamp_does_not_flash_in_curtain_folds:cone_fold_shadow"
   "cone_stability:a_grazing_lamp_does_not_stripe_flat_stone:cone_contact_shadow"
   "cone_stability:a_straight_lip_casts_a_smooth_shadow:cone_contact_shadow"
+  "cone_stability:a_moving_lamp_does_not_flash_bounce_on_the_pillar_base:cone_world_lamp_detail"
   "cone_stability:leaving_the_world_layer_does_not_switch_off_a_wall_at_once:${CONE_WORLD_FADE_GUARD:-cone_world_fade}"
   "cone_stability:a_clip_volume_swap_keeps_the_presented_frame_steady:${CONE_CLIP_STABLE_GUARD:-cone_clip_stable}"
   "cone_specular:a_metal_shows_what_it_reflects:${CONE_SPECULAR_GUARD:-cone_specular}"
