@@ -527,6 +527,14 @@ impl Renderer {
         f64::from(self.gpu.lighting.exposure_scale)
     }
 
+    /// Keep metering across a continuous move. A jump before or after
+    /// this move still goes through the normal camera cut check.
+    pub fn follow_camera_motion(&mut self, from: genos_scene::Vec3, to: genos_scene::Vec3) {
+        if self.gpu.lighting.exposure_eye == Some([from.x, from.y, from.z]) {
+            self.gpu.lighting.exposure_eye = Some([to.x, to.y, to.z]);
+        }
+    }
+
     /// Last eight exposure scales, oldest first.
     pub fn hdr_scales(&self) -> Vec<f64> {
         self.gpu.lighting.exposure_log.clone()

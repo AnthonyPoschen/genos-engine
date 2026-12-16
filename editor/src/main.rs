@@ -735,6 +735,7 @@ fn step(
     let mut pointer = editor_input(at, left, gated, input, now_ms);
     pointer.motion = rig.motion;
     refresh_components(rig);
+    let eye = rig.editor.camera().eye();
     // Locked camera motion is still physical input. Only --press synthesizes a click.
     let result = if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
         rig.editor.window_input(&pointer)
@@ -744,6 +745,7 @@ fn step(
     if let Err(err) = result {
         eprintln!("genos-editor: {err}");
     }
+    renderer.follow_camera_motion(eye, rig.editor.camera().eye());
     save_edits(&mut rig.editor, &mut rig.live);
     for open in rig.editor.take_opens() {
         eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
