@@ -1,0 +1,9 @@
+[package]
+name = "genos-terrain"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Pack and sample terrain heights by world cell."
+
+[lints]
+workspace = true

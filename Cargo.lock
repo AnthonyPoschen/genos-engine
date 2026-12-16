@@ -705,6 +705,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-terrain"
+version = "0.1.0"
+
+[[package]]
+name = "genos-terrain-view"
+version = "0.1.0"
+dependencies = [
+ "genos-terrain",
+]
+
+[[package]]
 name = "genos-ui"
 version = "0.1.0"
 dependencies = [
