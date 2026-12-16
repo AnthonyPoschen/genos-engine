@@ -262,7 +262,7 @@ bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit,
             if (m.thin && dot(nw, dir) > 0.0) {
                 nw = -nw;
             }
-            hit.box_id = ~0u;
+            hit.occ_id = ~0u;
             hit.t = t / s;
             // Report the winning mesh's step in world metres. A thick
             // shell elsewhere in the scene must not soften this hit.

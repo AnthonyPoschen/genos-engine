@@ -75,6 +75,9 @@ pub const CONE_GRAZING_LAMP: &str = "cone_grazing_lamp";
 /// Filter the distance field along short rays to prevent stripes and jagged edges.
 pub const CONE_CONTACT_SHADOW: &str = "cone_contact_shadow";
 
+/// Preserve floor contacts and intersections of analytic shadows.
+pub const CONE_LAMP_OUTLINE: &str = "cone_lamp_outline";
+
 /// Evaluate both edges of a box shadow at a corner.
 pub const CONE_LAMP_CORNER: &str = "cone_lamp_corner";
 
@@ -218,6 +221,7 @@ mod tests {
         assert!(super::guard(super::CONE_FOLD_SHADOW));
         assert!(super::guard(super::CONE_CONTACT_SHADOW));
         assert!(super::guard(super::CONE_LAMP_CORNER));
+        assert!(super::guard(super::CONE_LAMP_OUTLINE));
         assert!(super::guard(super::CONE_LAMP_EDGE));
         assert!(super::guard(super::CONE_WORLD_LAMP_DETAIL));
         assert!(super::guard(super::CONE_WORLD_FADE));

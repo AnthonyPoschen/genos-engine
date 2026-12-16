@@ -1928,10 +1928,15 @@ const uint CONE_MAP_SPAN_SHIFT = 18u;
 const uint CONE_MAP_SPANS = 16383u;
 // Two surfaces: the near one's furthest distance, the line's angle, and
 // its distance or the cover.
-// A box edge uses bit 18 and the 13-bit occluder index (MAX_OCCLUDERS = 8192)
-// in place of the fitted line. Both depth words keep the same meaning.
-const uint CONE_MAP_BOX = 1u << 18u;
-const uint CONE_MAP_BOX_SHIFT = 19u;
+// A shape edge uses bit 18 and the 13-bit occluder index (MAX_OCCLUDERS = 8192)
+// instead of a line. A set sign bit replaces the far minimum with a second ID.
+// One-surface cells can use the spare word for two one-based shape IDs.
+const uint CONE_MAP_SHAPE = 1u << 18u;
+const uint CONE_MAP_SHAPE_SHIFT = 19u;
+const uint CONE_MAP_SHAPE_BITS = 16u;
+const uint CONE_MAP_FLOOR = 1u << 15u;
+const uint CONE_LAMP_EDGE_FLAG = 1u << 22u;
+const uint CONE_LAMP_OUTLINE_FLAG = 1u << 24u;
 const uint CONE_LAMP_CORNER_FLAG = 1u << 23u;
 const uint CONE_MAP_ANGLE_SHIFT = 20u;
 const uint CONE_MAP_ANGLES = 64u;
@@ -2073,6 +2078,19 @@ struct ConeMapRay {
 // probe), and then a plane cell shows what its furthest corner shows.
 const float CONE_MAP_LEAN_LEAST = 0.1;
 float cone_map_lean = 0.0;
+bool cone_map_floor = false;
+
+float cone_floor_shadow(uint shape, ConeMapRay ray) {
+    if (shape == 0u || shape > scene.occ_count) {
+        return 1.0;
+    }
+    Occ occ = scene_occ(shape - 1u);
+    float t = clamp(dot(occ.center_shape.xyz - ray.origin, ray.direction), 0.0, ray.distance);
+    float radius = uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 8u]);
+    float width = max(CONE_HALF * CONE_MAP_EDGE_WIDE, min(CONE_HALF * ray.cell_angle * t, radius * (ray.distance - t) / ray.distance));
+    return cone_shape_visibility(occ, ray.origin, ray.direction, width);
+}
+
 float cone_map_shows(uint word, uint more, vec2 at, ConeMapRay ray, float slack, bool back, float soft, bool receiver_lit) {
     float there = ray.distance;
     float held = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
@@ -2099,7 +2117,14 @@ float cone_map_shows(uint word, uint more, vec2 at, ConeMapRay ray, float slack,
     // parts the two: something that stands a few centimetres off a wall
     // still shades it.
     vec2 fars = unpackHalf2x16(more);
-    float half_gap = CONE_HALF * (fars.x - held);
+    bool floor_edge = (more & CONE_MAP_FLOOR) != 0u;
+    // Even a dark neighbour needs both shapes when it borrows this edge.
+    if (cone_map_floor && floor_edge
+            && ((pc.lamp.x & CONE_LAMP_EDGE_FLAG) != 0u || all(equal(at, clamp(at, 0.0, 1.0))))) {
+        return min(cone_floor_shadow((word >> CONE_MAP_SHAPE_SHIFT) + 1u, ray),
+                   cone_floor_shadow(more & (CONE_MAP_FLOOR - 1u), ray));
+    }
+    float half_gap = CONE_HALF * ((floor_edge ? fars.y : fars.x) - held);
     float near_limit = held + min(slack, half_gap);
     if (there <= near_limit) {
         return back ? 0.0 : 1.0;
@@ -2111,12 +2136,12 @@ float cone_map_shows(uint word, uint more, vec2 at, ConeMapRay ray, float slack,
     if (mode == CONE_MAP_COVERED) {
         return 1.0 - share;
     }
-    if ((word & CONE_MAP_BOX) != 0u) {
-        uint id = word >> CONE_MAP_BOX_SHIFT;
+    if ((word & CONE_MAP_SHAPE) != 0u) {
+        uint id = word >> CONE_MAP_SHAPE_SHIFT;
         if (id >= scene.occ_count) {
             return 1.0;
         }
-        return cone_box_visibility(scene_occ(id), ray.origin, ray.direction, soft * ray.cell_angle * held);
+        return cone_shape_visibility(scene_occ(id), ray.origin, ray.direction, soft * ray.cell_angle * held);
     }
     float side = dot(cone_map_angle((word >> CONE_MAP_ANGLE_SHIFT) & (CONE_MAP_ANGLES - 1u)), at - CONE_HALF) - (share - CONE_HALF) / CONE_HALF;
     float edge = smoothstep(-soft, soft, side);
@@ -2132,7 +2157,6 @@ float cone_map_shows(uint word, uint more, vec2 at, ConeMapRay ray, float slack,
 // Keep the penumbra at least a pixel wide and limit it to adjacent cells:
 // coarser map levels lose the silhouette, especially along an arch.
 const float CONE_MAP_WIDE_MOST = 0.5;
-const uint CONE_LAMP_EDGE_FLAG = 1u << 22u;
 float cone_map_wide = 0.0;
 float cone_map_penumbra(uint word, float far, int side) {
     float near = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
@@ -2192,6 +2216,14 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
     blocker = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
     uint kind = (word >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
     cone_map_wide = 0.0;
+    if (kind == CONE_MAP_ONE && cone_map_floor) {
+        uint shapes = cwork.w[first + 1u];
+        if (shapes != 0u) {
+            // Either silhouette can block the floor.
+            return min(cone_floor_shadow(shapes & CONE_MAP_HALF_BITS, ray),
+                       cone_floor_shadow(shapes >> CONE_MAP_SHAPE_BITS, ray));
+        }
+    }
     if (kind == CONE_MAP_ONE || kind == CONE_MAP_PLANE) {
         // The cell is one surface: an edge in a cell beside it, where the
         // pixel is within that edge's width of the side between them.

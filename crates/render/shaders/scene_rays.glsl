@@ -21,8 +21,9 @@
 // repeat the same shapes. The floor plane and the roof plane stay single tests.
 // A ray that leaves the box misses.
 
+const uint SCENE_FLOOR_HIT = ~1u;
 struct SceneHit {
-    uint box_id; // Index in scene_occ, or ~0u for any other hit.
+    uint occ_id; // Index in scene_occ, SCENE_FLOOR_HIT, or ~0u for other hits.
     float t;
     vec3 normal;
     vec3 albedo;
@@ -357,7 +358,7 @@ void occ_test_list(uint list, uint n, vec3 origin, vec3 dir, float t0, inout Sce
         // Any part of the solid inside t0..t1 stops the ray, at t0 at the earliest. A
         // ray leaving the face it starts on has t_out at or before t0 and passes.
         if (occ_ray(occ, origin, dir, t_in, t_out, n) && t_out > t0 && max(t_in, t0) < hit.t) {
-            hit.box_id = occ_is_box(occ) ? id : ~0u;
+            hit.occ_id = id;
             hit.t = max(t_in, t0);
             hit.normal = n;
             hit.albedo = occ.albedo.rgb;
@@ -463,7 +464,7 @@ void occ_walk(vec3 origin, vec3 dir, float t0, inout SceneHit hit, inout bool fo
 
 // scene_ray over the surfaces in mask (scene_candidates) only.
 bool scene_ray_masked(vec3 origin, vec3 dir, float t0, float t1, uint mask, out SceneHit hit) {
-    hit.box_id = ~0u;
+    hit.occ_id = ~0u;
     hit.t = t1;
     hit.normal = vec3(0.0, 1.0, 0.0);
     hit.albedo = vec3(1.0);
@@ -488,7 +489,7 @@ bool scene_ray_masked(vec3 origin, vec3 dir, float t0, float t1, uint mask, out 
         }
         float t = (height - origin.y) / dir.y;
         if (t >= t0 && t < hit.t && t > 0.0 && floor_span((origin + dir * t).xz)) {
-            hit.box_id = ~0u;
+            hit.occ_id = plane == 0 ? SCENE_FLOOR_HIT : ~0u;
             hit.t = t;
             hit.normal = vec3(0.0, origin.y >= height ? 1.0 : -1.0, 0.0);
             hit.albedo = plane == 0 ? scene.floor_data.yzw : scene.ceiling.yzw;

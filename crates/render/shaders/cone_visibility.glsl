@@ -61,6 +61,27 @@ float cone_box_visibility(Occ box, vec3 lamp, vec3 ray, float width) {
     return 1.0 - coverage.x * coverage.y * coverage.z;
 }
 
+// A cylinder projects to a strip between two elliptical caps. Measure
+// the distance to the closer cap in its circular coordinates, then
+// convert it back to metres along the projected normal.
+float cone_shape_visibility(Occ occ, vec3 lamp, vec3 ray, float width) {
+    if (occ_is_box(occ)) {
+        return cone_box_visibility(occ, lamp, ray, width);
+    }
+    vec3 center = occ.center_shape.xyz - lamp;
+    float h = occ.extent.y * CONE_HALF;
+    float horizontal = length(ray.xz);
+    vec2 u = horizontal > CONE_TINY ? ray.xz / horizontal : vec2(1.0, 0.0);
+    float side = dot(center.xz, vec2(-u.y, u.x));
+    float rise = dot(center.xz, u) * ray.y - center.y * horizontal;
+    float cap = max(abs(rise) - h * horizontal, 0.0);
+    float slope = max(abs(ray.y), CONE_TINY);
+    vec2 q = vec2(side, cap / slope);
+    float r = length(q);
+    float gap = (r - occ.extent.w) * r / max(length(vec2(side, q.y / slope)), CONE_TINY);
+    return r < CONE_TINY ? 0.0 : smoothstep(-width, width, gap);
+}
+
 // With a positive radius, require a solid to cover the entire lamp.
 // Without the bounds table the centre ray can only prove point visibility.
 bool cone_segment_blocked(vec3 a, vec3 b, float radius) {
