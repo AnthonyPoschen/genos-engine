@@ -1,5 +1,8 @@
 //! A shared water column for the renderer and the physics step. All distances are in meters.
 
+use crate::buoyancy::prefetch::Queue;
+use std::sync::{Arc, Mutex, Weak};
+
 mod thread;
 mod wind;
 
@@ -80,30 +83,75 @@ enum Region {
     },
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Water {
+#[derive(Debug, Default)]
+struct Columns {
     regions: Vec<Region>,
+    live: Mutex<Weak<Queue>>,
+}
+
+impl Clone for Columns {
+    fn clone(&self) -> Self {
+        Self {
+            regions: self.regions.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Water {
+    columns: Option<Arc<Columns>>,
     appearances: Vec<WaterAppearance>,
+}
+
+impl PartialEq for Water {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_columns(other) && self.appearances == other.appearances
+    }
 }
 
 impl Water {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            regions: Vec::new(),
+            columns: None,
             appearances: Vec::new(),
         }
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.regions.is_empty()
+        self.columns.is_none()
     }
 
     /// Compare region geometry, flow and waves independently of appearance.
     #[must_use]
     pub fn same_columns(&self, other: &Self) -> bool {
-        self.regions == other.regions
+        self.shares_columns(other) || self.regions() == other.regions()
+    }
+
+    fn regions(&self) -> &[Region] {
+        self.columns.as_ref().map_or(&[], |c| &c.regions)
+    }
+
+    pub(crate) fn shares_columns(&self, other: &Self) -> bool {
+        match (&self.columns, &other.columns) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn bind(&self, queue: &Arc<Queue>) {
+        if let Some(columns) = &self.columns {
+            if let Ok(mut live) = columns.live.try_lock() {
+                *live = Arc::downgrade(queue);
+            }
+        }
+    }
+
+    pub(crate) fn queue(&self) -> Option<Arc<Queue>> {
+        self.columns.as_ref()?.live.try_lock().ok()?.upgrade()
     }
 
     /// Look up the appearance by the region index from a water sample.
@@ -135,7 +183,7 @@ impl Water {
     /// Any local override needs the normal bank and region queries.
     #[must_use]
     pub fn ocean_only(&self) -> Option<(f64, f32, &[GerstnerWave])> {
-        match self.regions.as_slice() {
+        match self.regions() {
             [Region::Ocean {
                 level,
                 depth,
@@ -156,7 +204,7 @@ impl Water {
         waves: Vec<GerstnerWave>,
     ) -> Result<usize, String> {
         if self
-            .regions
+            .regions()
             .iter()
             .any(|r| matches!(r, Region::Ocean { .. }))
         {
@@ -254,8 +302,9 @@ impl Water {
     }
 
     fn insert(&mut self, region: Region) -> usize {
-        let index = self.regions.len();
-        self.regions.push(region);
+        let columns = Arc::make_mut(self.columns.get_or_insert_with(Arc::default));
+        let index = columns.regions.len();
+        columns.regions.push(region);
         self.appearances.push(WaterAppearance::default());
         index
     }
@@ -280,7 +329,7 @@ impl Water {
             return None;
         }
         let mut ocean = None;
-        for (region, area) in self.regions.iter().enumerate().rev() {
+        for (region, area) in self.regions().iter().enumerate().rev() {
             match area {
                 Region::Lake {
                     polygon,

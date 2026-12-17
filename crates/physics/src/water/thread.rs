@@ -1,6 +1,7 @@
 //! Live client handoff. The simulation owns its world and never lends it to a draw.
 //! Replays and servers continue to step the world directly.
 
+use crate::buoyancy::prefetch::Queue;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::{self, JoinHandle};
@@ -46,6 +47,7 @@ pub struct WaterThread<I, F> {
     shared: Arc<Mutex<Mailbox<I, F>>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    columns: Arc<Queue>,
 }
 
 impl<I: Clone + PartialEq + Send + 'static, F: Send + 'static> WaterThread<I, F> {
@@ -66,15 +68,32 @@ impl<I: Clone + PartialEq + Send + 'static, F: Send + 'static> WaterThread<I, F>
         let stop = Arc::new(AtomicBool::new(false));
         let mailbox = Arc::clone(&shared);
         let stopping = Arc::clone(&stop);
+        let columns = Arc::new(Queue::default());
+        let queries = Arc::clone(&columns);
         let worker = thread::Builder::new()
             .name("genos-water".into())
-            .spawn(move || run(&mailbox, &stopping, initial, capture))
+            .spawn(move || run(&mailbox, &stopping, &queries, initial, capture))
             .map_err(|e| format!("starting water thread: {e}"))?;
         Ok(Self {
             shared,
             stop,
             worker: Some(worker),
+            columns,
         })
+    }
+
+    /// Attach a live water source. Worlds sharing these columns can prepare
+    /// their next set of buoyancy queries on this worker between draws.
+    pub fn serve(&self, water: &super::Water) {
+        if let Some(worker) = &self.worker {
+            self.columns.bind(water, worker.thread());
+        }
+    }
+
+    /// Completed and consumed batches of buoyancy queries.
+    #[must_use]
+    pub fn buoyancy_batches(&self) -> (u64, u64) {
+        self.columns.counts()
     }
 
     /// Offer the current controls on every frame. A busy mailbox returns
@@ -167,6 +186,7 @@ const BATCH_LIMIT: u32 = 4;
 fn run<I: Clone + PartialEq, F>(
     shared: &Mutex<Mailbox<I, F>>,
     stop: &AtomicBool,
+    columns: &Queue,
     mut request: WaterRequest<I>,
     mut capture: impl FnMut(&I, WaterBatch) -> Result<F, String>,
 ) {
@@ -175,6 +195,7 @@ fn run<I: Clone + PartialEq, F>(
     let mut next = Instant::now() + PERIOD;
     let mut first = true;
     while !stop.load(Ordering::Acquire) {
+        columns.process();
         let Ok(mail) = shared.lock() else { return };
         let changed = request != mail.request;
         let reset = request.generation != mail.request.generation;

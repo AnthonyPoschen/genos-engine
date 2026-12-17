@@ -225,3 +225,85 @@ fn two_afloat_hulls_exchange_momentum_then_settle() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn live_queries_match_serial_after_thrust_teleport_and_region_changes() -> Result<(), String> {
+    use genos_physics::water::{WaterRequest, WaterThread};
+    use std::time::{Duration, Instant};
+    let ocean = || -> Result<World, String> {
+        let mut world = boat()?;
+        world.water.add_ocean(
+            0.0,
+            8.0,
+            vec![GerstnerWave {
+                direction: [0.8, 0.6],
+                amplitude: 0.3,
+                wavelength: 8.0,
+                speed: 2.5,
+                steepness: 0.3,
+            }],
+        )?;
+        Ok(world)
+    };
+    let mut live = ocean()?;
+    let mut serial = ocean()?;
+    let source = live.water.clone();
+    let worker = WaterThread::start(
+        WaterRequest {
+            input: (),
+            generation: 0,
+            paused: true,
+            stop_at: None,
+        },
+        |(), _| Ok(()),
+    )?;
+    worker.serve(&source);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for tick in 0..32 {
+        if tick > 0 {
+            while worker.buoyancy_batches().0 < tick {
+                if Instant::now() > deadline {
+                    return Err(format!("no query batch at tick {tick}"));
+                }
+                std::thread::yield_now();
+            }
+        }
+        let before = worker.buoyancy_batches().1;
+        for world in [&mut live, &mut serial] {
+            world.bodies[0].velocity.x += 0.2;
+            match tick {
+                4 => world.set_position(0, Vec3::new(3.5, -0.1, 0.0)),
+                6 => world.origin.x += 0.25,
+                8 => world.water_seconds = 25.0,
+                10 => world.set_buoyancy(0, vec![FloatBox::new(Vec3::X * 0.15, HALF)])?,
+                12 => world.bodies[0].orientation = Quat::from_axis_angle(Vec3::Z, 0.12),
+                14 => {
+                    world.water.add_lake(
+                        vec![[-8., -8.], [8., -8.], [8., 8.], [-8., 8.]],
+                        0.3,
+                        1.0,
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        if tick == 14 {
+            assert!(!source.same_columns(&live.water));
+            worker.serve(&live.water);
+        }
+        step(&mut live, DT);
+        step(&mut serial, DT);
+        assert_eq!(live, serial, "tick {tick}");
+        let expected = !matches!(tick, 0 | 4 | 6 | 8 | 10 | 12 | 14);
+        assert_eq!(
+            worker.buoyancy_batches().1 - before,
+            u64::from(expected),
+            "tick {tick}"
+        );
+    }
+    drop(worker);
+    step(&mut live, DT);
+    step(&mut serial, DT);
+    assert_eq!(live, serial);
+    Ok(())
+}
