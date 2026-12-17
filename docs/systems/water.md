@@ -17,6 +17,43 @@ A game decides who can swim and how to steer a boat.
 - `crates/physics/src/buoyancy.rs` applies forces before integration. `contact.rs` checks loads that rest on floating bodies.
 - `debug/physics/src/scenes.rs` builds the example hull with `add_boat`.
 
+## Run the boat example
+
+Run from the repository root. The first two commands need no display. The others use the engine window.
+
+```sh
+cargo run -p genos-water -- --check
+cargo run -p genos-water -- --scene ocean --steps 480 --replay
+cargo run -p genos-water -- --scene river --play
+cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --play
+cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --thrust 6500 --steps 167 --screenshot
+cargo run -p genos-water -- --scene ocean --steps 195 --view under --screenshot
+```
+
+The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate rests loose on deck. The cabin and rails are visual details. Only the box hull and crate collide. The same [scene files](../../debug/scenes/water.scene) place water for the boat and the editor. The example adds the dynamic bodies when it launches.
+
+| Option | What to check |
+|---|---|
+| `--scene river` (default) | Let the boat drift. The channel drops 0.48 m over 160 m and widens from 16 to 24 m. The 2 m/s current carries the boat under the road. Try steering into a pier. |
+| `--scene lake` | Check the steady draft against the flat surface at Y = 3 m. |
+| `--scene ocean` | Two wave trains lift and pitch the hull. Watch the waterline move against the posts. |
+| `--cargo KG` and `--offset M` | Choose 0 to 10,000 kg and −0.75 to +0.75 m across the deck. Defaults are 400 kg and +0.55 m. Zero removes the crate. Try reversing the offset. |
+| `--second Z` | Add an empty hull 8 m ahead at Z between −5 and 5 m. A glancing hit transfers momentum and turns it. |
+| `--thrust N` and `--turn N` | Apply forward force up to ±10,000 N and a lateral force up to ±2,000 N at the stern while wet. Both default to zero. Positive turn steers toward +Z at launch. |
+| `--steps N`, `--replay` | Run 360 ticks by default at 60 Hz. Replay compares two copies after each tick and fails at the first unequal hash. It requires fixed inputs. |
+| `--play` | Drive with W/S and steer with A/D. Escape exits. Runs until exit or the requested tick count. |
+| `--view follow\|open\|deck\|under` | Follow the boat by default. The three fixed views show the bridge, the channel from the road and the hull from below. |
+| `--screenshot`, `--out DIR` | Write the last frame and JSON to `DIR/water/<scene>-<view>.{png,json}`. The default root is `./genos-debug`. Each run replaces the pair for that view. |
+| `--no-wake` | Compare a powered run in a second directory. The [wake](renderer.md#water-in-a-perspective-view) should vanish and the physics hash should match. |
+| `--check` | Run six fixed trials. Each line contains inputs, heave over the final four seconds, a verdict and the final state. A failed check exits nonzero. |
+| `-h`, `--help` | List options. |
+
+A normal run prints one JSON object. It includes position, velocity, heel, pitch, contact count, displaced volume, lift and the number of wet columns. The forces describe the last integration step. The water sample describes the final hull center. Its signed immersion can be negative while the keel is wet.
+
+## Place and inspect water
+
+Edit the [region rows](scene.md#water-regions) in `debug/scenes/water.scene` and reopen with `cargo run -p genos-editor --bin genos-editor -- --scene water`. The editor displays water over the static bridge fixture. Use [`scene.water_sample`](editor/agent-inspection.md#water-at-a-point) with `{"x":0,"y":9.6,"z":0}` to check the road. At that XZ the surface is at 3 m. The deck is 6.6 m above water. Change Y to 2 and the reported immersion is 1 m. Placement currently uses the scene file. The editor has no water handles.
+
 ## Game use
 
 Create regions with `add_ocean`, `add_lake` or `add_river`. Pass full widths in meters and speeds in m/s.
@@ -56,6 +93,7 @@ The water clock advances once per physics step. `World::origin` offsets the loca
 | Wrong draft, density, velocity, drag area, damping, attitude or contact | `cargo test -p genos-physics --test buoyancy` checks the ADR reference, recovery, unloading, current against a pier, dry limits and motion after sleep. |
 | Loose cargo freezes or slips | `cargo run -p genos-physics-debug -- --scene boat_load` reports pose height, displaced volume, force, heel, contacts and step time. At 480 ticks the 400 kg crate raised displacement from 2.0 to 2.400 m³. Heel settled at 7.97°. |
 | Wrong box placement or torque | `World::float_boxes(id)` gives the local centers, sizes, drag areas and damping. `physics_body` and `World::water_load(id)` give the last wet count, lift, drag and torque. |
+| Two boats meet | `cargo test -p genos-physics --test buoyancy two_afloat -- --nocapture` checks contact, momentum transfer, yaw and recovery after an offset hit. |
 | Divergent replay | Repeat the debug command with `--replay` and `--checkpoint 240`. Both paths compare the pose, velocities and water time each tick. |
 
 ## Limits

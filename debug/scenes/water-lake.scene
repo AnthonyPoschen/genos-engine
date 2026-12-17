@@ -1,0 +1,9 @@
+name water-lake
+kind rhai
+rhai debug/scenes/water.rhai
+water lake 3 3 -35 -10 28 -10 38 -3 38 10 -30 10 -35 3
+review Compare the level shore on each bank. The deck stays above water.
+checkpoint open -13 6.1 8 look -5 3.8 0
+checkpoint deck -2.2 11.4 2.8 look -6 3.6 0
+checkpoint under -6 1.4 2 look -6 3.3 0.8
+check open mean 12

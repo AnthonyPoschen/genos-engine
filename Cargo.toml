@@ -53,6 +53,7 @@ members = [
     "editor",
     "debug/particles",
     "debug/physics",
+    "debug/water",
     "debug/animation",
     "debug/ecs",
     "debug/input",

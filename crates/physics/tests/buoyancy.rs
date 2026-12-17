@@ -196,3 +196,32 @@ fn buoyancy_stops_at_the_bed_and_the_bank_and_when_detached() -> Result<(), Stri
     assert_eq!(world.bodies[0].velocity, GRAVITY * DT);
     Ok(())
 }
+
+#[test]
+fn two_afloat_hulls_exchange_momentum_then_settle() -> Result<(), String> {
+    let mut world = boat()?;
+    world.water.add_ocean(0.0, 10.0, vec![])?;
+    let second = world.insert(Body::cuboid(Vec3::new(5.0, 0.25, 0.6), 2_000.0, HALF));
+    world.set_buoyancy(second, vec![FloatBox::new(Vec3::ZERO, HALF)])?;
+    world.bodies[0].velocity.x = 4.0;
+    let mut impact = false;
+    let mut yaw_rate = 0.0_f32;
+    for _ in 0..90 {
+        step(&mut world, DT);
+        impact |= world.step_stats.contact_points > 0;
+        yaw_rate = yaw_rate.max(world.bodies[second].angular_velocity.y.abs());
+    }
+    let target = &world.bodies[second];
+    eprintln!(
+        "impact={impact}, target {:?}, yaw rate {yaw_rate}",
+        target.position
+    );
+    assert!(impact && target.position.x > 5.6 && target.velocity.x > 0.3);
+    assert!(yaw_rate > 0.03, "an offset hit should turn the second boat");
+    run(&mut world, 480);
+    for hull in &world.bodies {
+        assert!((hull.position.y - 0.25).abs() < 0.01);
+        assert!(hull.orientation.rotate(Vec3::Y).y > 0.999);
+    }
+    Ok(())
+}

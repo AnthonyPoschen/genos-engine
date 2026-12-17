@@ -750,6 +750,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-water"
+version = "0.1.0"
+dependencies = [
+ "genos-debug",
+ "genos-math",
+ "genos-physics",
+ "genos-physics-debug",
+ "genos-render",
+ "genos-scene",
+ "genos-scene-lib",
+ "genos-window",
+]
+
+[[package]]
 name = "genos-weapons"
 version = "0.1.0"
 dependencies = [
