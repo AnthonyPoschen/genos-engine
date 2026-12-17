@@ -230,11 +230,29 @@ Wheel torque blends from low to cruise up to `shift_mps`. Below 4 m/s
 the split moves toward the wheels carrying the load. At higher speeds
 `rear_share` controls the rear fraction. Surface factors multiply the base
 grip. Load sensitivity reduces the gain in grip as wheel load increases
-towards saturation. Slip builds side force up to the peak then reduces
-it toward the sliding ratio. The water film is uniform. Pressure, tread
-drainage and speed determine the estimated loss of grip to water lift.
-Run `cargo test -p genos-editor --bin genos-editor traction_tests` for
-split surfaces, load transfer, braking, wet grip and loss of support.
+towards saturation. The water film is uniform. Pressure, tread drainage
+and speed determine the estimated loss of grip to water lift.
+
+The [tyre contact model](../../../editor/src/road_motion/traction.rs)
+uses a curved rise in side force. Half of `peak_slip_rad` requests 75%
+of peak force. Beyond the peak, the force falls toward `sliding_ratio`.
+Slip angle also limits how much traction the motor can use. The contact
+still has to fit both forces within the load-dependent friction circle.
+
+A tyre takes distance to build or release force. The preview approximates
+that distance as one radius at small slip, falling to half a radius near
+the peak. Below 4 m/s it smoothly fades the previous force as the contact
+slows. Since all wheels read the same initial body motion, loaded wheels
+share the impulse needed to arrest sideways drift. This avoids repeatedly
+correcting the same velocity near rest.
+
+[Off-road tyre tests](https://vtechworks.lib.vt.edu/bitstream/handle/10919/36129/Hopkins_BM_T_2009.pdf#page=86)
+distinguish peak force from cornering stiffness. The
+[SIMON calculation manual](https://manuals.edccorp.com/programs/SIMON/04-calculation-method/)
+describes low-speed drift and jitter. The coefficients here are simulation
+approximations. Run `cargo test -p genos-editor --bin genos-editor traction_tests`
+to check a 40 km/h bend, powered steering release, reverse braking, low-speed
+drift, wet grip and high-speed breakaway on different surfaces.
 
 Add a `suspension` object to the vehicle command or scene entry to enable
 four sprung wheel stations. Omit it to fit the chassis directly to the road.

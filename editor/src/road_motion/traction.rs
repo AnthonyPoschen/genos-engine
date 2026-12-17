@@ -51,6 +51,32 @@ impl Default for Profile {
     }
 }
 
+impl Profile {
+    // Curve for the fraction of peak lateral force. The initial slope
+    // increases small-angle grip and falls to zero at peak slip.
+    fn lateral_fraction(self, slip: f32) -> f32 {
+        let angle = slip.abs();
+        let adhesion = (angle / self.slip_peak).min(1.);
+        let sliding = ((angle - self.slip_peak) / (1. - self.slip_peak)).clamp(0., 1.);
+        adhesion * (2. - adhesion) * (1. - (1. - self.slide) * sliding)
+    }
+}
+
+impl Patch {
+    fn lateral_force(self, profile: Profile, speed: f32, radius: f32, dt: f32) -> f32 {
+        let target = -self.limit * profile.lateral_fraction(self.slip).copysign(self.slip);
+        // Approximate relaxation length by one radius at small slip,
+        // shortening towards half a radius as more of the tread slides.
+        let slip_fraction = (self.slip.abs() / profile.slip_peak).min(1.);
+        let length = radius * (1. - 0.5 * slip_fraction);
+        // Fade out stored shear smoothly near rest. Distance alone would
+        // retain a stale force indefinitely when the wheel stops rolling.
+        let roll = (speed / 4.).min(1.);
+        let retained = (-dt * speed / length).exp() * roll * roll * (3. - 2. * roll);
+        target + (self.side - target) * retained
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Drive {
     low: f32,
@@ -176,6 +202,14 @@ impl RoadCar {
         let paths = self.axles.wheel_paths(self.rack_curvature());
         let start = body.velocity;
         let initial = *body;
+        // All patches sample the same body velocity before applying
+        // impulses. Share the stopping correction among loaded patches.
+        let contacts = ride
+            .loads
+            .iter()
+            .filter(|n| **n > 0.)
+            .fold(0_f32, |count, _| count + 1.)
+            .max(1.);
         for (i, path) in paths.into_iter().enumerate() {
             let mut p = ride.patches[i];
             let at = p.point;
@@ -196,33 +230,29 @@ impl RoadCar {
             let speed = velocity.dot(forward);
             let side = velocity.dot(lateral);
             let load = ride.loads[i];
-            let capacity = profile.tyre.capacity(
-                load,
-                ride.tune.grip * factor,
-                profile.film,
-                speed.hypot(side),
-            );
+            let patch_speed = speed.hypot(side);
+            let capacity =
+                profile
+                    .tyre
+                    .capacity(load, ride.tune.grip * factor, profile.film, patch_speed);
             p.limit = capacity.limit_n;
             p.lift = capacity.lift_fraction;
             p.slip = side.atan2(speed.abs().max(1.));
-            let excess =
-                ((p.slip.abs() - profile.slip_peak) / (1. - profile.slip_peak)).clamp(0., 1.);
-            let slip = (p.slip / profile.slip_peak).clamp(-1., 1.);
-            let target = -p.limit * slip * (1. - (1. - profile.slide) * excess);
-            // A deformable tyre takes a finite rolling distance to build side force.
-            let response = (dt * speed.abs().max(1.) / 0.75).min(1.);
-            let relax = if speed.abs() < 2. { 1. } else { response };
-            let stop = side.abs() / (dt * initial.inverse_effective_mass(p.arm, lateral));
-            p.side = (p.side + (target - p.side) * relax).clamp(-stop, stop);
-            p.drive = self.drive_demand(load, i, speed, dt, ride);
-            // Limit service braking to keep the fronts rolling near peak slip.
+            let stop =
+                side.abs() / (contacts * dt * initial.inverse_effective_mass(p.arm, lateral));
+            let lateral_demand = p.lateral_force(profile, patch_speed, self.axles.radius, dt);
+            // Project the peak force onto the rolling direction. Even
+            // under power a skidding tyre retains a lateral component.
+            let mut longitudinal_limit = p.limit * p.slip.cos().max(0.);
             if self.input.2 || self.input.0 * self.speed < -0.05 {
-                let braking = p.limit * (1. - 0.65 * slip.abs());
-                p.drive = p.drive.clamp(-braking, braking);
+                let slip = (p.slip.abs() / profile.slip_peak).min(1.);
+                longitudinal_limit = longitudinal_limit.min(p.limit * (1. - 0.65 * slip));
             }
-            p.drive = p.drive.clamp(-p.limit, p.limit);
-            let reserve = (p.limit.powi(2) - p.drive.powi(2)).max(0.).sqrt();
-            p.side = p.side.clamp(-reserve, reserve);
+            p.drive = self
+                .drive_demand(load, i, speed, dt, ride)
+                .clamp(-longitudinal_limit, longitudinal_limit);
+            let reserve = (p.limit.powi(2) - p.drive.powi(2)).max(0.).sqrt().min(stop);
+            p.side = lateral_demand.clamp(-reserve, reserve);
             let impulse = (forward * p.drive + lateral * p.side) * dt;
             body.apply_impulse(p.arm, impulse);
             p.impulse = impulse + p.normal * (load * dt);

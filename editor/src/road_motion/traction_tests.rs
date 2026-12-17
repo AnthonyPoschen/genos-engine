@@ -42,7 +42,7 @@ fn runway(left: &str, right: &str) -> Result<RoadCar, String> {
     car.set_tyres(&genos_json::parse(
         r#"{
         "reference_n":7357.5,"saturation_n":16500,"sensitivity":0.13,
-        "pavement":1.3,"dirt":0.8,"grass":0.73,"peak_slip_rad":0.115,
+        "pavement":1.3,"dirt":0.86,"grass":0.73,"peak_slip_rad":0.115,
         "sliding_ratio":0.83,"drainage_mm":5,"pressure_kpa":240,
         "wet_ratio":0.83,"water_mm":0
     }"#,
@@ -172,5 +172,112 @@ fn airborne_drive_and_brakes_cannot_cancel_gravity_or_redirect_the_body() -> Res
         .is_some_and(|r| r.loads.iter().all(|n| *n == 0.) && r.grip() == 0.));
     car.step(1., 0., 0., false, &FLAT);
     assert!(car.body()[13] < 0.2 && car.handling.last_flight > 0.5);
+    Ok(())
+}
+
+#[test]
+fn a_dirt_bend_at_forty_kmh_keeps_the_rear_tyres_in_adhesion() -> Result<(), String> {
+    for direction in [-1., 1.] {
+        let mut car = runway("dirt", "dirt")?;
+        let target = 40. / 3.6;
+        car.speed = target;
+        // Hold road speed on a roughly 20 m bend. Check actual turn rate
+        // as well as slip so steering less cannot make this pass.
+        for tick in 0..420 {
+            let throttle = ((target - car.speed) * 0.9 + 0.1).clamp(0., 1.);
+            car.step(DT, throttle, direction * 0.49, false, &FLAT);
+            if tick > 120 {
+                let radius = car.speed / car.handling.angular.y.abs();
+                assert!((18. ..22.).contains(&radius), "radius {radius}");
+                assert!((car.speed - target).abs() < 0.3);
+                for patch in &car.ride.ok_or("springs")?.patches[2..] {
+                    assert!(patch.slip.abs().to_degrees() < 5.5);
+                }
+            }
+        }
+        assert!(car.yaw() * direction > 1.6);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_powered_dirt_turn_at_forty_kmh_recovers_when_the_wheel_centres() -> Result<(), String> {
+    let mut car = runway("dirt", "dirt")?;
+    car.speed = 40. / 3.6;
+    let mut peak = 0_f32;
+    for tick in 0..300 {
+        let steer = if tick < 78 { 1. } else { 0. };
+        let throttle = if tick < 122 { 1. } else { 0. };
+        car.step(DT, throttle, steer, false, &FLAT);
+        peak = peak.max(car.slide.length());
+        if tick >= 78 + 78 {
+            assert!(
+                car.slide.length() < 0.2,
+                "residual drift {}",
+                car.slide.length()
+            );
+        }
+    }
+    assert!(
+        car.yaw() > 0.23 && peak < 0.8,
+        "yaw {} peak {peak}",
+        car.yaw()
+    );
+    Ok(())
+}
+
+#[test]
+fn braking_after_a_reverse_flick_allows_rotation_then_recovers_grip() -> Result<(), String> {
+    let recovery = |surface| -> Result<f32, String> {
+        let mut car = runway(surface, surface)?;
+        car.speed = -30. / 3.6;
+        let mut peak = 0_f32;
+        let mut last_slide = 0_f32;
+        for tick in 0_i16..360 {
+            let steer = if tick < 88 { 1. } else { 0. };
+            let brake = tick >= 56;
+            car.step(DT, if brake { 0. } else { -1. }, steer, brake, &FLAT);
+            let side = car.slide.length();
+            peak = peak.max(side);
+            if tick >= 88 && side > 0.25 {
+                last_slide = f32::from(tick - 88) * DT;
+            }
+        }
+        assert!(
+            peak > 1. && car.yaw() < -0.35,
+            "swing {} peak {peak}",
+            car.yaw()
+        );
+        assert!(car.velocity().length() < 0.02 && car.handling.angular.length() < 0.02);
+        Ok(last_slide)
+    };
+    let dirt = recovery("dirt")?;
+    let pavement = recovery("pavement")?;
+    assert!(
+        pavement + 0.15 < dirt && dirt < 0.9,
+        "dirt {dirt} pavement {pavement}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_small_sideways_drift_cannot_oscillate_under_braking_at_walking_speed() -> Result<(), String> {
+    for surface in ["dirt", "pavement"] {
+        for side in [-0.15, 0.15] {
+            let mut car = runway(surface, surface)?;
+            car.speed = 1.;
+            car.slide = Vec3::X * side;
+            for tick in 0..240 {
+                car.step(DT, 0., 0., true, &FLAT);
+                if tick > 60 {
+                    assert!(
+                        car.slide.length() < 0.04,
+                        "{surface} {tick} {:?}",
+                        car.slide
+                    );
+                }
+            }
+        }
+    }
     Ok(())
 }
