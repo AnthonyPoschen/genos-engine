@@ -1,6 +1,6 @@
 # Mesh checks
 
-Status: the numbers are built as a library and a command line (`crates/meshcheck`, `genos-meshcheck`). The pictures are not built. Not yet wired to MCP.
+Status: the numbers are built as a library and a command line (`crates/meshcheck`, `genos-meshcheck`). The offline [animation probe](#animated-surface-deformation) adds wireframe heat maps. Neither tool requires MCP.
 
 A mesh an agent edits needs a way to say what is wrong with it, in ids the agent can act on. The checks read a mesh-workbench workspace (`project.json`) and report compact numbers that name the failure, not a score. The rule is to measure, then compare against a limit.
 
@@ -18,6 +18,70 @@ A mesh an agent edits needs a way to say what is wrong with it, in ids the agent
 ## Command line
 
 `genos-meshcheck [--json] [--triangle-budget N] [--texture-size PIXELS] [--uv-stretch LIMIT] [--density-ratio LIMIT] [--pose-stretch LIMIT] [--pose-volume LIMIT] [--pose-twist LIMIT] DIR|project.json` prints one line per check and one line per failure, each failure starting with the check that found it. `--json` prints the whole report, with the first 20 ids of each list. Exit 0 when nothing failed, 1 when a check failed, 2 on a usage or read error.
+
+## Animated surface deformation
+
+Run [human_deform.py](../../tools/character/human_deform.py) from a
+game root with NumPy, the release `mesh_do` example and Pillow for PNG
+output. These examples assume a sibling engine checkout. Set `model`
+and `clips` to the character's document and external clip set.
+
+```sh
+probe=../genos-engine/tools/character/human_deform.py
+python3 "$probe" "$model" --part body --rest --heatmap --out genos-debug/bind
+python3 "$probe" "$model" --part body --clips "$clips" --clip sprint \
+  --bounds -.24 .63 -.19 .24 1.05 .19 --fps 120 \
+  --limit compression=3 --limit bend_deg=60 --heatmap --peak bend_deg
+```
+
+- Pass a native `.gmesh` or JSON document. Override the default release
+  executable with `--mesh-do PATH`. The tool saves a temporary copy and
+  reads the kernel's `sample_clip` positions, including pose correctives.
+- Choose `--rest` for the bind pose or `--clip NAME` for all keys and
+  both endpoints. Omit `--clips FILE` for an inline clip. Add a regular
+  grid with `--fps RATE` or restrict the run to one or more `--time SECONDS`.
+  The output covers the sampled times of that clip. Check runtime blends
+  and intermediate frames separately.
+- Narrow the selection with `--part NAME`, repeated `--bone NAME` for
+  influences and `--bounds XMIN YMIN ZMIN XMAX YMAX ZMAX` in bind metres.
+  Every vertex of a face must match all filters and have positive weight
+  on at least one listed bone when that filter is set. Include skin on
+  both sides of seams. A tight box cuts the neighbourhood at its edge.
+- Standard output is JSON. Each metric records its worst time, value,
+  face and vertex IDs, strongest summed bone influence and bind centre.
+  The 95th percentile is over valid triangle entries at that time.
+  `--limit METRIC=MAX` is repeatable. `over_limit` counts failing poses,
+  `faces_over_limit` counts distinct affected faces in the peak pose.
+  Exit 1 means a requested bound failed or the metric had no samples.
+  Invalid input and collapsed geometry exit 2. Choose bounds for the
+  region and motion. The example values are local review thresholds.
+- `--heatmap` writes one `deformation.png` in `genos-debug/deformation`
+  or `--out DIR`. Choose the worst frame with `--peak METRIC` (default
+  `stretch`). Use `--view YAW PITCH` in degrees (default −58 −10). Try
+  0 0 for the front, −90 0 for profile or −15 −60 under a raised leg.
+  The depth buffer shows the nearest selected surfaces. Counts include
+  hidden faces. An ID marked hidden received no visible pixels. Change
+  the view to inspect it. Colour ranges stay fixed. Caption guides
+  change with explicit limits and never fail a run on their own.
+
+| Metric | Meaning at the worst triangle or quad |
+| --- | --- |
+| `stretch`, `compression` | Largest principal stretch and reciprocal smallest principal stretch relative to bind. A diagonal pinch can leave all boundary edges long. |
+| `area_gain`, `area_loss` | Posed triangle area divided by bind area and its inverse. |
+| `crowding` | Largest bind-to-posed area ratio over the triangle's three incident vertex neighbourhoods. Each neighbourhood sums selected triangles touching that vertex. |
+| `shear_deg` | Largest absolute change of a triangle corner angle. |
+| `fold_deg` | Largest angle between adjacent triangle normals, including internal diagonals. |
+| `bend_deg` | Angle between the two triangle normals within a quad, split on its first diagonal. |
+| `twist_deg` | Largest change from bind in rotation of opposite quad edges about the line joining their midpoints. |
+| `aspect` | Condition number of the quad's centre Jacobian. A square gives 1. |
+| `corner_deg` | 90° minus the smallest included corner of a quad. A limit of 70 flags corners below 20°. |
+
+Use [DeformationScan](../../tools/character/deformation.py) with a mesh
+and call `measure(sample, limits)` on each native reply when embedding
+checks. The last four metrics need quads. Triangles use a fan from the
+first vertex of each face. A nearby surface can cross the patch without
+stretching it. Check self-intersections, silhouette and
+[hinge contact](#humanoid-bends) independently.
 
 ## Humanoid bends
 
@@ -59,6 +123,9 @@ mouth gap and dental travel. For limb checks use these functions.
 
 - `finger_bend(sample, proximal, distal)` takes a native sample and two
   bone names. It returns the unsigned angle in degrees.
+- `toe_bend(mesh, sample, foot, toes)` returns the absolute change in
+  the included angle from bind. It measures alignment independent of
+  foot pitch. Use local keys to distinguish the direction of rotation.
 - `edge_ratios(rest, posed, a, b)` compares indexed edge lengths.
   `max_fold_deg(points, faces)` finds the largest adjacent face turn.
 - `limb_profile(points, faces, pivot, proximal, view, heights)` returns
@@ -74,11 +141,12 @@ zero-based array rows for posed faces. Supply positions in a common
 head frame to isolate the expressions. Keep clip choices, expected
 parts and acceptance thresholds in the game. Run the fixture tests
 with `python3 -m unittest discover -s tools/character -p 'test_human*.py'`
+and `python3 -m unittest discover -s tools/character -p 'test_deformation*.py'`
 from the engine root.
 
 ## Choices
 
 - The crate reads `project.json` with `genos-json`. It does not link `gpt-mesh`, so ADR 0042 holds: only `genos-meshbench` names it. It reads the fields it needs and ignores the rest.
 - The poses use the rest pivots of the bones and euler angles, as mesh-workbench poses a clip. They are a stress test, not the game's animation runtime.
-- Nothing here draws. A check that needs a picture (fixed-view renders, the bone overlay, per-bone weight heatmaps) is the next layer on the engine's renderer, on a GPU, and says so when it is not run.
+- The Rust checks produce numbers. The animation probe projects measured fields on the CPU. Inspect the lit skin and bone overlay in the GPU viewer.
 - `evaluate` is the one score for a document: it runs the checks above, plus detail (median edge over the bounding diagonal; a crude blockout fails), an optional front-view silhouette against a reference mask, optional clothing poke-through between an inner and an outer part, and a face/head region check (the part exists and has UVs; a front shot that reads as a face is not scored yet).

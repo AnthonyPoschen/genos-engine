@@ -61,7 +61,9 @@ class CharacterTests(unittest.TestCase):
             hc.edge_ratios(rest, folded, [0], [3])
 
     def test_finger_angle_and_contact(self):
-        bones = [{"name": k, "position": [0, 0, 0], "tail": v} for k, v in (("a", [0, 1, 0]), ("b", [0, 1, 1]))]
+        bones = [
+            {"name": k, "position": [0, 0, 0], "tail": v} for k, v in (("a", [0, 1, 0]), ("b", [0, 1, 1]))
+        ]
         self.assertAlmostEqual(hc.finger_bend({"bones": bones}, "a", "b"), 45)
         p = np.array([[0, 1, 0], [0, 0, 0], [0, 3, 0]])
         np.testing.assert_allclose(hc.ground_clearances(p, [[0, 1], [2]], 1), [-1, 2])
@@ -76,3 +78,18 @@ class CharacterTests(unittest.TestCase):
             hc.limb_profile(*args, [0, 1, 0], [1])
         with self.assertRaisesRegex(ValueError, "No limb"):
             hc.limb_profile(*args, [0, 0, 1], [3])
+
+    def test_toe_bend_excludes_bind_angle_and_ankle_pitch(self):
+        def foot(a, b):
+            return {
+                "bones": [
+                    {"name": "foot", "position": [0, 0, 0], "tail": a},
+                    {"name": "toe", "position": a, "tail": np.add(a, b)},
+                ]
+            }
+
+        bind = foot([1, 0, 0], [1, 1, 0])
+        swing = foot([0, 0, -1], [0, 1, -1])
+        push = foot([0, 0, -1], [0, 1, 0])
+        self.assertAlmostEqual(hc.toe_bend(bind, swing, "foot", "toe"), 0)
+        self.assertAlmostEqual(hc.toe_bend(bind, push, "foot", "toe"), 45)

@@ -143,15 +143,25 @@ def eye_exposure(points, faces, globe, skin, *, pitch, slope):
     return np.count_nonzero(eye > frontmost(on_skin))
 
 
-def finger_bend(sample, proximal, distal):
-    """Unsigned angle between proximal and distal phalanges in a native sample, in degrees."""
+def bone_angle(sample, proximal, distal):
+    """Unsigned angle between two bone directions in a mesh or native pose, in degrees."""
     bones = {b["name"]: b for b in sample["bones"]}
     vectors = np.array([np.subtract(bones[k]["tail"], bones[k]["position"]) for k in (proximal, distal)])
     lengths = np.linalg.norm(vectors, axis=1)
     if not np.isfinite(lengths).all() or min(lengths) < 1e-9:
-        raise ValueError("Invalid finger bone length")
+        raise ValueError("Invalid bone length")
     a, b = vectors / lengths[:, None]
     return np.degrees(np.arccos(np.clip(a @ b, -1, 1)))
+
+
+def finger_bend(sample, proximal, distal):
+    """Unsigned angle between proximal and distal phalanges in a native sample, in degrees."""
+    return bone_angle(sample, proximal, distal)
+
+
+def toe_bend(mesh, sample, foot, toes):
+    """Absolute change in the included angle, independent of foot pitch and bind offset."""
+    return abs(bone_angle(sample, foot, toes) - bone_angle(mesh, foot, toes))
 
 
 def edge_ratios(rest, posed, a, b):

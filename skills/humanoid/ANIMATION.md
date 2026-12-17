@@ -40,6 +40,18 @@ A sine-wave swing of the thigh and shin slides the feet: the soldier's gate meas
 - **Plant curves.** `foot_l_plant` and `foot_r_plant` are 1 while the foot is on the ground and 0 in the air, with a short ramp at contact and lift (plan stage 6). Foot IK only works where the curve is 1. A clip in a clip set carries them as `"curves": {"foot_l_plant": [[time, value], ...]}`. Make them from the ankle height: 1 within 4 cm of the ankle's lowest point in the cycle, 0 from 6 cm. A tighter threshold (1 cm) planted the soldier's walk for only 14 % of the cycle, because the heel lifts before the toe leaves the ground; a real walk is planted about 60 % (the v2 soldier: walk 57 %, run 25 to 33 %, sprint 20 %).
 - **The weapon bone holds one grip in every clip.** An upper-body layer's mask includes `weapon`; where a locomotion clip leaves it at rest, the weapon turns in the hand as the layer blends. The soldier's locomotion keys the grip that the upper-body clips key.
 
+### Release the toes after push-off
+
+Follow each foot from toe contact through flight, including the cycle
+seam. Measure pad height on the posed skin and compare foot and toe
+directions with their bind angle using [toe_bend](../../docs/systems/mesh-checks.md#humanoid-bends).
+A steep ankle pitch can persist into flight. Release the toe extension
+smoothly after the last loaded key so the toes follow the airborne
+foot. In one sprint the toes were still extended 47° at 182 mm of
+clearance. Verify both feet, the last push, the next plant, and the
+lowest intervening sample. A low crawl needs its own support timing.
+Use ball height during transitions where there is no gait phase.
+
 ## Directions
 
 - **A soldier side-steps; the feet never cross.** The hips and the rifle face forward and the feet stay apart, so the weapon platform is stable. Each foot moves speed × cycle in its one swing. In a walk (no flight) the gap between the feet opens and closes by speed × cycle × the sideways share, so a side-step is slower or quicker than the forward walk: the soldier's `walk_l` takes short quick steps, 0.8 m/s at a 0.55 s cycle (the feet 12 to 58 cm apart; at the walk's 1.0 s cycle the same feet allow only 0.5 m/s). A run has flights: across the hips the airborne foot keeps pace with the planted one and both move together in the flights (`pair` 0.85), so the gap changes by 0.15 of a free swing's and `run_l` moves 2.4 m/s (the feet 19 to 41 cm apart). The crouch side-step moves 0.45 m/s. The generator widens the stance until the feet are 12 cm apart at the narrowest. Each direction's speed goes in the animator's `[angle, speed, clip]` samples: the animator blends each direction at its own speeds. The gate `cross` holds every clip to 6 cm across the hips; the first A1 strafes crossed over (walk_l -14.6 cm, run_l -19.3) and fail it.

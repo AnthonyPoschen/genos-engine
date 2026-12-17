@@ -138,6 +138,32 @@ Every bone of `assets/rigs/humanoid.skeleton` has a `limit`, and the skeleton ha
 
 ### Catch compression in motion
 
+Start with a [bind and clip heat map](../../docs/systems/mesh-checks.md#animated-surface-deformation).
+Sweep the keys and a regular grid, then replay the reported time and
+its neighbours with the same faces and colours. Rotate underneath for
+a hidden inner seam. Record the peak **and** how many faces cross the
+limit. Check both halves of a stride. One lift fit lowered the visible
+fold while moving the worst stretch to the opposite inner thigh.
+
+1. If elongated quads cluster at rest, redistribute the rows around
+   the poles before tuning weights. Check the other diagonal as well
+   when fitting the surface. Keep IDs stable for comparison.
+2. If they narrow only in motion, check bone lengths and roll, then
+   inspect weight gradients. Compare principal stretch and compression,
+   area, corner angles, internal bend and neighbourhood crowding.
+   A sprint quad kept 97% of its area while bending 84° across itself.
+3. Trace the bare contour above and below a garment edge from the
+   knee towards the hip at three quarters and in profile. A high spot
+   can be a hollow on its pelvis side. Check the signed widths either
+   side of the peak before shaving down the muscle. Compare with a
+   photo at a matching stride phase and inspect the skin in clay.
+4. For a high step, carry the front of the thigh towards the pelvis.
+   Fit broad offsets with a fixed boundary, penalising both principal
+   stretches and their reciprocals as well as normal changes. Check
+   when both drivers act together in crouch, then release the support
+   as the trunk closes over the leg. Keep the back of the lower thigh
+   clear of the hip correction. Rerun the [knee contact check](#measure-the-inside-of-a-closing-joint).
+
 Sample the saved skin with `sample_clip` at foot plants, full reach, deep
 flexion and **during** stance changes. Use the same vertex IDs and face
 edges at rest and in pose. Reject zero-length edges. For each joint report

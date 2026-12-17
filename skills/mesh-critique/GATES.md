@@ -223,6 +223,14 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Poses and animation
 
+- **Pinch across a single quad.** A sprint passed the edge and average
+  face normal checks while a quad folded 87° across its diagonal.
+  [Sweep the clip and save the peak heat map](../../docs/systems/mesh-checks.md#animated-surface-deformation).
+  Compare bind and posed wireframes, then check the [silhouette](../humanoid/RIG.md#catch-compression-in-motion)
+  without texture. A smooth-looking heat map can still hide a broad hip dent.
+- **Toes still extended in flight.** Check the [loaded and airborne feet](../humanoid/ANIMATION.md#release-the-toes-after-push-off)
+  independently. A valid plant on one side says nothing about the other.
+
 - **Gap at the hinge, crossing farther up the limb.** A knee retained
   98.3% of its measured volume while the surfaces crossed by 16.8 mm.
   [Measure the continuous contact strip and signed gap](../humanoid/RIG.md#measure-the-inside-of-a-closing-joint)
