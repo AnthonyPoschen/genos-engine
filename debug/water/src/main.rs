@@ -19,7 +19,8 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --offset M                  Crate offset across the deck, ±0.75 (default 0.55)
   --thrust N                  Forward thrust at the stern, ±10000 (default 0)
   --turn N                    Side force at the stern, ±2000 (default 0)
-  --view follow|open|deck|under|dive|bed   Camera (default follow)
+  --view follow|open|deck|under|dive|bed|surface   Camera (default follow)
+  --eye-height M              Height above local waves in surface view (-1.5 to 1.5, default 0)
   --play                      Drive W/S, steer A/D, Esc exits, F1 hides controls
                               1/2/3 river/lake/ocean, R reset, P pause, V view
   --crest-foam                Add foam along compressed ocean crests
@@ -46,6 +47,7 @@ struct Options {
     scene: String,
     wind: Option<WindSea>,
     view: String,
+    eye_height: f32,
     steps: Option<u32>,
     cargo: f32,
     offset: f32,
@@ -73,6 +75,7 @@ impl Default for Options {
             scene: "river".into(),
             wind: None,
             view: "follow".into(),
+            eye_height: 0.0,
             steps: None,
             cargo: 400.0,
             offset: 0.55,
@@ -116,6 +119,7 @@ fn run() -> Result<(), String> {
             }
             "--scene" => options.scene = value()?,
             "--view" => options.view = value()?,
+            "--eye-height" => options.eye_height = number(&value()?, -1.5, 1.5)?,
             "--wind" => {
                 options.wind = Some(WindSea {
                     speed: number(&value()?, 0.0, 40.0)?,
@@ -207,12 +211,12 @@ impl Trial {
             other => return Err(format!("unknown water scene {other}")),
         };
         let entry = parse_path(&scenes_dir().join(path))?;
-        let preset = if options.view == "follow" {
-            "open"
-        } else {
-            &options.view
-        };
-        let view = entry.checkpoint(preset).ok_or("unknown view")?;
+        if options.view != "follow" && entry.checkpoint(&options.view).is_none() {
+            return Err("unknown view".into());
+        }
+        // The physics hash includes the disabled camera capsule. Spawn it in
+        // one place for all views. Set the visible camera after launch.
+        let view = entry.checkpoint("open").ok_or("missing open view")?;
         let mut camera = Camera::new(view.eye[0], view.eye[2], view.yaw);
         camera.pitch = view.pitch;
         camera.position.y = view.eye[1];
@@ -265,7 +269,7 @@ impl Trial {
             .second
             .map(|z| launch(1.0, z, 0.0, 0.0))
             .transpose()?;
-        Ok(Self {
+        let mut trial = Self {
             scene,
             camera,
             views: entry.checkpoints,
@@ -273,7 +277,25 @@ impl Trial {
             second,
             ticks: 0,
             wind,
-        })
+        };
+        trial.set_view(options);
+        Ok(trial)
+    }
+
+    fn set_view(&mut self, options: &Options) {
+        let camera = &mut self.camera;
+        if let Some(view) = self.views.iter().find(|p| p.name == options.view) {
+            camera.position = Vec3::new(view.eye[0], view.eye[1], view.eye[2]);
+            camera.yaw = view.yaw;
+            camera.pitch = view.pitch;
+            if options.view == "surface" {
+                let [x, y, z] = view.eye.map(f64::from);
+                let point = genos_physics::WidePos::new(x, y, z);
+                if let Some(sample) = self.scene.water.sample(point, self.scene.water_seconds) {
+                    camera.position.y = f32_from_f64(sample.surface_y) + options.eye_height;
+                }
+            }
+        }
     }
 
     fn tick(&mut self, thrust: f32, turn: f32) {

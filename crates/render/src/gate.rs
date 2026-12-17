@@ -190,6 +190,8 @@ pub const WATER_APPEARANCE: &str = "water_appearance";
 pub const WATER_REFLECTIONS: &str = "water_reflections";
 /// Focus sunlight on submerged receivers.
 pub const WATER_CAUSTICS: &str = "water_caustics";
+/// Resolve the waterline on the near plane when the eye crosses the surface.
+pub const WATERLINE: &str = "waterline";
 /// Add wakes when a moving body cuts across the surface.
 pub const WATER_WAKE: &str = "water_wake";
 
@@ -273,6 +275,7 @@ mod tests {
         assert!(super::guard(super::CREST_FOAM));
         assert!(super::guard(super::WATER_LIGHT));
         assert!(super::guard(super::WATER_CAUSTICS));
+        assert!(super::guard(super::WATERLINE));
         assert!(super::guard(super::WATER_REFLECTIONS));
         assert!(super::guard(super::WATER_APPEARANCE));
         assert!(super::guard(super::WATER_WAKE));

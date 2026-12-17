@@ -7,7 +7,7 @@ use genos_ui::{button_panel, Action, PanelButton, PanelRow, PanelSlider, Pointer
 use genos_window::{FocusGate, Frame, Window};
 
 const SCENES: [&str; 3] = ["river", "lake", "ocean"];
-const VIEWS: [&str; 6] = ["follow", "open", "deck", "under", "dive", "bed"];
+const VIEWS: [&str; 7] = ["follow", "open", "deck", "under", "dive", "bed", "surface"];
 const RESET: u32 = 10;
 const PAUSE: u32 = 11;
 const VIEW: u32 = 12;
@@ -31,6 +31,7 @@ const ROUGH: u32 = 29;
 const WIND: u32 = 30;
 const HEADING: u32 = 31;
 const FETCH: u32 = 32;
+const EYE: u32 = 33;
 const SEAS: [(u32, &str, f32, f32); 3] = [
     (CALM, "Calm", 0.0, 5000.0),
     (CHOP, "Chop", 9.0, 2500.0),
@@ -174,6 +175,7 @@ impl Controls {
                 MASS => options.cargo = value,
                 OFFSET => options.offset = value,
                 POWER => options.thrust = value,
+                EYE => options.eye_height = value,
                 WIND | HEADING | FETCH => {
                     if let Some(wind) = &mut options.wind {
                         match id {
@@ -265,6 +267,9 @@ impl Controls {
         if options.scene == "ocean" {
             sea_controls(&mut rows, options.wind);
         }
+        if options.view == "surface" {
+            rows.push(eye_height(options.eye_height));
+        }
         rows.extend([
             optics,
             tint(RED, "Red", look.color[0]),
@@ -284,6 +289,19 @@ impl Controls {
             self.pointer,
         )
     }
+}
+
+fn eye_height(height: f32) -> PanelRow {
+    let mut eye = row("Eye");
+    eye.slider = Some(PanelSlider::range(
+        EYE,
+        f64::from(height),
+        -1.5,
+        1.5,
+        0.01,
+        format!("{height:+.2} m"),
+    ));
+    eye
 }
 
 fn boat_controls(options: &Options) -> [PanelRow; 3] {

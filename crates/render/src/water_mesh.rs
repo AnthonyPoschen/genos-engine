@@ -1,5 +1,6 @@
 use crate::gate::{
-    guard, CREST_FOAM, OCEAN_WAVES, WATER_APPEARANCE, WATER_CLOCK, WATER_LIGHT, WATER_WAKE,
+    guard, CREST_FOAM, OCEAN_WAVES, WATERLINE, WATER_APPEARANCE, WATER_CLOCK, WATER_LIGHT,
+    WATER_WAKE,
 };
 use crate::pack::GpuVertex;
 use genos_math::f32_from_f64;
@@ -74,6 +75,8 @@ pub(crate) struct WaterDraw {
     pub first: u32,
     pub count: u32,
     pub immersion: f32,
+    /// Local surface normal and near distance while the water crosses the lens.
+    pub lens: [f32; 4],
     pub view_tan: f32,
     pub seconds: f32,
     pub relative_z: f32,
@@ -118,7 +121,11 @@ impl WaterLight {
 
 impl WaterDraw {
     pub fn active(&self) -> bool {
-        self.count != 0 || self.immersion > 0.0
+        self.count != 0 || self.overlay()
+    }
+
+    pub fn overlay(&self) -> bool {
+        self.immersion > 0.0 || self.lens[3] > 0.0
     }
 }
 
@@ -127,6 +134,7 @@ pub(crate) fn append(
     world: &crate::World,
     camera: &Camera,
     relative_z: f32,
+    aspect: f32,
 ) -> WaterDraw {
     let scene = &world.scene;
     if scene.water.is_empty()
@@ -146,10 +154,23 @@ pub(crate) fn append(
         },
         eye: WidePos::new(f64::from(eye.x), f64::from(eye.y), f64::from(eye.z)),
     };
-    let submerged = grid
+    let relative_z = if relative_z == 0.0 {
+        camera.far * CAMERA_NEAR / (CAMERA_NEAR - camera.far)
+    } else {
+        relative_z
+    };
+    let near = -relative_z / (1.0 - relative_z / camera.far);
+    let column = grid
         .water
         .sample(grid.eye, grid.seconds)
-        .filter(|s| s.immersion > 0.0 && s.immersion <= s.depth);
+        .filter(|s| s.immersion <= s.depth);
+    // A surface farther from the eye than a near-plane corner cannot cross the lens.
+    let radius = near * (1.0 + camera.view_tan.powi(2) * (1.0 + aspect * aspect)).sqrt();
+    let lens = column
+        .filter(|s| guard(WATERLINE) && s.immersion.abs() * s.normal.y <= radius)
+        .map_or([0.0; 4], |s| [s.normal.x, s.normal.y, s.normal.z, near]);
+    let split = lens[3] > 0.0;
+    let submerged = column.filter(|s| s.immersion > 0.0 || split);
     if let Some(sample) = submerged {
         let (weights, clarity) = grid.appearance(sample.region);
         vertices.extend(
@@ -165,8 +186,8 @@ pub(crate) fn append(
         );
     }
     let first = vertices.len();
-    let xs = axis(grid.eye.x, camera.far);
-    let zs = axis(grid.eye.z, camera.far);
+    let xs = axis(grid.eye.x, camera.far, lens[3]);
+    let zs = axis(grid.eye.z, camera.far, lens[3]);
     let ocean = grid.ocean(&xs, &zs);
     if ocean.is_some() {
         let (weights, clarity) = grid.appearance(0);
@@ -206,16 +227,13 @@ pub(crate) fn append(
         immersion: submerged.map_or(0.0, |sample| sample.immersion),
         view_tan: camera.view_tan,
         seconds: grid.seconds,
-        relative_z: if relative_z == 0.0 {
-            camera.far * CAMERA_NEAR / (CAMERA_NEAR - camera.far)
-        } else {
-            relative_z
-        },
+        lens,
+        relative_z,
         far: camera.far,
     }
 }
 
-fn axis(eye: f64, far: f32) -> Vec<f64> {
+fn axis(eye: f64, far: f32, lens: f32) -> Vec<f64> {
     let mut points = Vec::new();
     let mut step = 0.5;
     for _ in 0..10 {
@@ -230,6 +248,12 @@ fn axis(eye: f64, far: f32) -> Vec<f64> {
             break;
         }
         step *= 2.0;
+    }
+    // Anchor the near triangles to the sampled eye height. Without this,
+    // interpolation across a 50 cm cell can miss a crest by several cm.
+    if lens > 0.0 && points.len() + 3 <= AXIS_CAP {
+        let offset = f64::from(lens);
+        points.extend([eye - offset, eye, eye + offset]);
     }
     points.sort_unstable_by(f64::total_cmp);
     points.dedup();
@@ -424,7 +448,7 @@ mod tests {
             vertices.clear();
             world.scene.water = Water::new();
             world.scene.water.add_ocean(0.0, 4.0, vec![wave; count])?;
-            let draw = append(&mut vertices, &world, &camera, 0.0);
+            let draw = append(&mut vertices, &world, &camera, 0.0, 1.0);
             if count <= WAVE_CAP {
                 assert_eq!(vertices.len(), 6);
                 let cells = draw.ocean.ok_or("missing instanced ocean")?.cells;

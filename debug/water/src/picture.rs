@@ -109,12 +109,8 @@ fn update(world: &mut World, first: usize, trial: &mut Trial, options: &Options)
         genos_scene::Caustics::Off
     };
     world.scene.reflections.water_reflections = options.effects.reflections;
+    trial.set_view(options);
     let camera = &mut trial.camera;
-    if let Some(view) = trial.views.iter().find(|p| p.name == options.view) {
-        camera.position = Vec3::new(view.eye[0], view.eye[1], view.eye[2]);
-        camera.yaw = view.yaw;
-        camera.pitch = view.pitch;
-    }
     let bodies = &camera.physics.bodies[trial.hull..];
     if options.wake {
         world.water_motions.clear();
@@ -221,5 +217,42 @@ fn model(half: Vec3, hull: bool, second: bool) -> Object {
             normals: vec![],
             texcoords: vec![],
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_surface_camera_tracks_the_wave_without_changing_replay() -> Result<(), String> {
+        let mut options = Options {
+            scene: "ocean".into(),
+            ..Options::default()
+        };
+        let mut chase = Trial::new(&options)?;
+        options.view = "surface".into();
+        let mut eye = Trial::new(&options)?;
+        let (mut world, first) = models(&eye)?;
+        for height in [-0.01, 0.0, 0.01] {
+            options.eye_height = height;
+            for _ in 0..30 {
+                chase.tick(4500.0, 120.0);
+                eye.tick(4500.0, 120.0);
+                update(&mut world, first, &mut eye, &options);
+            }
+            let p = eye.camera.position;
+            let column = world
+                .scene
+                .water
+                .sample(
+                    genos_physics::WidePos::new(p.x.into(), p.y.into(), p.z.into()),
+                    world.scene.water_seconds,
+                )
+                .ok_or("missing waves")?;
+            assert!((column.immersion + height).abs() < 1.0e-5);
+            assert_eq!(chase.metrics()?, eye.metrics()?);
+        }
+        Ok(())
     }
 }

@@ -29,6 +29,7 @@ cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --play
 cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --thrust 6500 --steps 167 --screenshot
 cargo run -p genos-water -- --scene ocean --steps 195 --view under --screenshot
 cargo run -p genos-water -- --scene ocean --steps 195 --view dive --screenshot
+cargo run -p genos-water -- --scene ocean --play --view surface --eye-height 0
 cargo run -p genos-water -- --scene ocean --steps 195 --view bed --clarity 3 --water-color 0.12 0.54 0.60 --screenshot
 cargo run --release -p genos-water -- --scene ocean --play --crest-foam
 cargo run --release -p genos-water -- --scene ocean --wind 19 90 6500 --play --crest-foam
@@ -47,7 +48,8 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | `--thrust N` and `--turn N` | Apply forward force up to ±10,000 N and a lateral force up to ±2,000 N at the stern while wet. Both default to zero. Positive turn steers toward +Z at launch. |
 | `--steps N`, `--replay` | Run 360 ticks by default at 60 Hz. Replay compares two copies after each tick and fails at the first unequal hash. It requires fixed inputs. |
 | `--play` | Drive with W/S and steer with A/D. Escape exits. Runs until exit or the requested tick count. |
-| `--view follow\|open\|deck\|under\|dive\|bed` | Follow the boat by default. The fixed views show the bridge, the channel from the road, a close view under the hull, a wider submerged view across the channel and the sunlit bed. |
+| `--view follow\|open\|deck\|under\|dive\|bed\|surface` | Follow the boat by default. The fixed views show the bridge, the channel from the road, a close view under the hull, a wider submerged view across the channel and the sunlit bed. |
+| `--eye-height M` | In **Surface**, move the eye from 1.5 m below to 1.5 m above the local wave. Zero, the default, puts the lens at the waterline. |
 | `--screenshot`, `--out DIR` | Write the last frame and JSON to `DIR/water/<scene>-<view>.{png,json}`. The default root is `./genos-debug`. Each run replaces the pair for that view. |
 | `--no-water-reflections` | Hide reflections of visible geometry. In play, use **Reflect** to compare the hull and posts against the same water. |
 | `--caustics off\|image` | Toggle moving sunlight patterns on submerged surfaces. Defaults to `image`. In play, press **Caustics** to compare at a fixed tick while paused. |
@@ -81,6 +83,12 @@ To measure the effect on the hull, run `cargo test -p genos-water switching_seas
 [`WindSea::waves`](../../crates/physics/src/water/wind.rs) generates up to six Gerstner components at load time. The [JONSWAP equations](https://geo.libretexts.org/Bookshelves/Oceanography/Introduction_to_Physical_Oceanography_(Stewart)/16%3A_Ocean_Waves/16.4%3A_Ocean-Wave_Spectra) give the peak frequency, variance and relative energy in each band. The fully developed sea limits the variance and peak period. The six directions and frequency bands are fixed approximations. Genos solves the [finite-depth dispersion relation](https://web.mit.edu/13.012/www/handouts/2003/waves.pdf#page=7) for each wave. Both the renderer and the hull receive the resulting list.
 
 The trial discards wavelengths below 2 m to keep four near-field grid cells per wave. Light winds can produce a flat surface. It limits the summed height to the shore cap and the summed horizontal compression to 0.65. The generated sea has a single depth and wind direction. There is no changing weather, wind force on the hull or local wave shelter behind obstacles. Use explicit wave components to specify swell independently of the wind.
+
+### Surface and dive
+
+Choose **Surface** with **V**. The camera holds its horizontal position and follows the local wave height. Drag **Eye** through zero to surface or dive. Pause on the lake to compare −0.01 m, zero and +0.01 m. At zero the hull crosses the [waterline](renderer.md#water-in-a-perspective-view). The visible part above it keeps its colour and the submerged part fades with distance. Try the same view in beam seas and watch the line tilt.
+
+Run `cargo test -p genos-water the_surface_camera` to check the measured eye depth and identical physics reports against the follow view. The disabled camera capsule used to start at a different position for each view, which changed the replay hash even when the boats matched. All views now start the physics world from the same checkpoint.
 
 ### Water colour
 

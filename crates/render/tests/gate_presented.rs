@@ -997,3 +997,43 @@ fn caustics_light_submerged_surfaces_only_in_sunlight() {
     world.scene.reflections.rays = 0;
     assert_eq!(changes(&base, &draw(&mut world, &camera, Caustics::Image, 0.0)), 0);
 }
+
+#[test]
+fn surfacing_splits_the_view_at_the_waterline() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    let mut world = river_bed_and_deck();
+    world.scene.water = genos_scene::water::Water::new();
+    world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("ocean");
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 0.0;
+    let mut bands = |pitch| {
+        camera.pitch = pitch;
+        world.scene.reflections.water = false;
+        let dry = PresentedFrame::from_draw(window, renderer, &world, &camera);
+        world.scene.reflections.water = true;
+        let wet = PresentedFrame::from_draw(window, renderer, &world, &camera);
+        [1, 2, 3].map(|quarter| {
+            let row = (height * quarter / 4) * width;
+            (width / 4..3 * width / 4).filter(|&x| {
+                let i = 4 * (row + x);
+                (i..i + 3).any(|c| dry.pixels[c].abs_diff(wet.pixels[c]) > 10)
+            }).count()
+        })
+    };
+    let flat = bands(0.0);
+    let up = bands(0.15);
+    let down = bands(-0.15);
+    eprintln!("waterline changes at three heights, level {flat:?}, up {up:?}, down {down:?}");
+    assert!(
+        flat[0] == 0 && flat[2] > width / 3 && up[1] == 0 && down[1] > width / 3,
+        "the waterline must cross the image (guard {})", genos_render::WATERLINE
+    );
+}
