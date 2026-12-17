@@ -92,6 +92,10 @@ an object without starting an orbit. A double-click on the sun turns the
 camera toward it. Framing an object or starting an orbit ends Walk.
 Releasing orbit returns to Free.
 
+### Paint grass on terrain
+
+Press B over a terrain viewport or launch with `--grass-brush`. Drag to paint, hold Shift to erase and use Ctrl+Z for the last drag. The wheel changes the radius and Ctrl+wheel changes the length. The [terrain record](../terrain.md#paint-grass-and-place-trees) explains the export path and how to reuse a brush history.
+
 ### Preview a vehicle over terrain
 
 Pass an opening `--drive` command after positioning the camera over resident

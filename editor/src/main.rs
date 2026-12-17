@@ -18,6 +18,7 @@ use genos_scene::{Camera, Scene};
 use genos_scene_program::{LiveScene, Program};
 
 mod docs;
+mod grass_brush;
 mod road_motion;
 mod startup;
 mod vehicle;
@@ -44,6 +45,8 @@ genos-editor: the scene editor
   --ui-project FILE project UI file (default .genos/editor.json in the working directory)
   --press X,Y       a left click at that window pixel, one per ten frames after the
                     first thirty (repeatable). Pointer edits save to the scene file.
+  --grass-brush     start with terrain painting active (B toggles). Wheel sets radius,
+                    Ctrl+wheel sets length, Shift erases. Drags save <out>/foliage/grass.json.
   --headless        open the proof window (no focus, for checks)
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
@@ -61,6 +64,7 @@ struct Options {
     mcp_port: Option<u16>,
     frames: Option<u32>,
     headless: bool,
+    grass_brush: bool,
     viewer_gpu: bool,
     out: PathBuf,
     scene: String,
@@ -78,6 +82,7 @@ fn options() -> Result<Option<Options>, String> {
         mcp_port: None,
         frames: None,
         headless: false,
+        grass_brush: false,
         viewer_gpu: false,
         out: PathBuf::from("genos-debug").join("editor"),
         scene: DEFAULT_SCENE.to_string(),
@@ -128,6 +133,7 @@ fn options() -> Result<Option<Options>, String> {
                     y.parse().map_err(|_| "--press y is not a number")?,
                 ]);
             }
+            "--grass-brush" => opts.grass_brush = true,
             "--headless" => opts.headless = true,
             "--viewer-gpu" => opts.viewer_gpu = true,
             "--out" => opts.out = PathBuf::from(value("--out")?),
@@ -254,6 +260,7 @@ fn follow(editor: &mut Editor, camera: &Camera) {
 
 /// The editor, the scene it edits, and the debug pages around it.
 struct Rig {
+    brush: grass_brush::Brush,
     editor: Editor,
     vehicle: Option<vehicle::Preview>,
     live: LiveScene,
@@ -339,6 +346,7 @@ impl Rig {
     fn follow_epoch(&mut self) {
         if self.live.epoch() != self.epoch {
             self.epoch = self.live.epoch();
+            self.brush.close();
             self.vehicle = vehicle::Preview::parked(&mut self.live).unwrap_or_else(|err| {
                 eprintln!("genos-editor: cannot park vehicle: {err}");
                 None
@@ -486,6 +494,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let size = (renderer.width(), renderer.height());
     let initial_pipelines = renderer.pipeline_times().len();
     let mut rig = Rig {
+        brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out),
         editor,
         vehicle,
         live,
@@ -642,7 +651,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         settings: session.rig.live.scene().fps_counter.effective(),
         frame_seconds,
     };
-    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, renderer, plate);
+    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate);
     session.drawn = session.drawn.saturating_add(1);
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
@@ -785,6 +794,15 @@ fn step(
         rig.vehicle.as_ref().and_then(vehicle::Preview::parked_hull),
         rig.vehicle.as_ref().and_then(vehicle::Preview::driving_hit),
     );
+    let can_paint = rig.live.terrain_grass().is_some() && rig.editor.viewport_keys()
+        && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
+        && rig.motion.is_none() && (frame.focused || scripted.is_some());
+    if can_paint && input.keyboard.pressed(InputCode::key_b) && !pointer.ctrl {
+        rig.brush.active ^= true;
+        pointer.keys.retain(|k| !matches!(k, EditorKey::Char('b' | 'B')));
+    }
+    let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
+    rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
     let height = |eye| rig.live.terrain_height(eye);
     let result = if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
         rig.editor.window_input_on_terrain(&pointer, &height)
@@ -948,6 +966,7 @@ struct FpsPlate<'a> {
 fn paint_frame(
     editor: &mut Editor,
     tools: &genos_debug::Tools,
+    brush: &grass_brush::Brush,
     renderer: &mut Renderer,
     plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {
@@ -971,11 +990,12 @@ fn paint_frame(
             color: p.color,
         }));
     }
-    let lines: Vec<ScreenLine> = paint
+    let mut lines: Vec<ScreenLine> = paint
         .strokes
         .iter()
         .map(|s| ScreenLine { a: s.a, b: s.b, width: s.width, color: s.color })
         .collect();
+    brush.overlay(&mut overlay, &mut lines, [view.w, view.h]);
     renderer.set_overlay_lines(&lines);
     overlay
 }

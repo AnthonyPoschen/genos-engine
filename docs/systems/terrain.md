@@ -114,6 +114,11 @@ Density sets the number of candidates per square meter. A density of zero erases
 Keep each center coordinate within ±32,768 m. The maximum radius is 128 m. A stroke permits up to 4 million candidates across its bounding square.
 The [foliage system](foliage.md) owns the brush format and simulation.
 
+Press **B** in the editor viewport to toggle the [grass brush](../../editor/src/grass_brush.rs), or start `genos-editor --scene terrain-example --grass-brush`.
+Aim at resident terrain within 256 m. Drag with the left button to paint and hold Shift to erase. The wheel changes radius. Ctrl+wheel changes maximum length. Ctrl+Z in brush mode undoes the last drag. Press B again to return to object selection.
+
+Releasing the button exports the current history to `<out>/foliage/grass.json`. The editor defaults to `./genos-debug/editor`. Each export replaces that copy. To keep the result, copy it beside the scene and point `terrain-grass` at it. Reopen the scene and compare both edges of the stroke. To exercise a click in the example above, add `--size 1024x660 --press 470,423 --frames 36` to the brush command.
+
 Use these MCP commands on the open terrain scene. The example hit breaks the trunk.
 
 | Command | Arguments and result |
