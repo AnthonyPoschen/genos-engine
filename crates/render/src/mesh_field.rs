@@ -24,7 +24,8 @@
 //! ```text
 //! [0]  instance count   [1] max march steps   [2] emission table word (0: none)
 //! [3] thin skin, world metres (f32)
-//! per instance, 32 words from word 4:
+//! [4] landscape sun tree offset (0: none)
+//! per instance, 32 words from word 5:
 //!   0..12  world -> object rows (3 x vec4: m0 m1 m2 t)
 //!   12..15 world bounds low, 15 distance scale (object metres -> world metres)
 //!   16..19 world bounds high, 19 albedo (unpackUnorm4x8; a = 1 when two-sided)
@@ -45,7 +46,7 @@ use genos_bake::{MeshSdf, BRICK};
 /// Words per instance record.
 pub const FIELD_RECORD: usize = 32;
 /// Header words before the first record.
-pub const FIELD_HEADER: usize = 4;
+pub const FIELD_HEADER: usize = 5;
 /// Most sphere-trace steps one instance takes per ray.
 pub const FIELD_STEPS: u32 = 96;
 /// Reserve all byte values for coarse distances. Matches `MF_BRICK_BIAS` in `mesh_field.glsl`.

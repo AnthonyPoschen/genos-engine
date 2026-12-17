@@ -352,6 +352,186 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
 }
 
 #[test]
+fn landscape_props_block_the_sun_until_hidden() {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.terrain_horizon_m = 64_000.0;
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.scene.hdr = HdrSettings::legacy_bytes();
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.0, -1.0, -1.0),
+        color: [3.0; 3],
+    });
+    let centre = Vec3::new(-12_230.0, 207.25, -16_440.0);
+    let mut camera = Camera::opening();
+    camera.set_pose(centre + Vec3::new(0.0, 0.0, 3.0), 0.0, 0.0);
+    camera.far = 65_000.0;
+
+    let panel = |x: f32, y: f32, z: f32, half: f32| {
+        [
+            [x - half, y - half, z],
+            [x + half, y - half, z],
+            [x + half, y + half, z],
+            [x - half, y + half, z],
+        ]
+    };
+    let mesh = |positions: Vec<[f32; 3]>, indices| GltfMesh {
+        primitives: vec![Primitive {
+            normals: vec![[0.0, 0.0, 1.0]; positions.len()],
+            positions,
+            indices,
+            material: Some(0),
+            ..Primitive::default()
+        }],
+        ..GltfMesh::default()
+    };
+    let instance = |mesh, at: Vec3| {
+        let mut transform = genos_render::identity_pose();
+        transform[12..15].copy_from_slice(&[at.x, at.y, at.z]);
+        MeshInstance {
+            mesh,
+            transform,
+            node_name: None,
+            skin: None,
+        }
+    };
+    let mut receiver = panel(0.0, 0.0, 0.0, 2.5).to_vec();
+    receiver.extend(panel(-1.5, 1.8, 1.8, 0.4));
+    let above_view = centre + Vec3::new(0.0, 1.8, 1.8);
+    let model = GltfScene {
+        meshes: vec![
+            mesh(receiver, vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]),
+            mesh(panel(0.0, 0.0, 0.0, 0.4).to_vec(), vec![0, 1, 2, 0, 2, 3]),
+        ],
+        instances: vec![instance(0, centre), instance(1, above_view)],
+        materials: vec![PbrMaterial {
+            metallic: 0.0,
+            ..PbrMaterial::default()
+        }],
+        ..GltfScene::default()
+    };
+    let caster = world
+        .add_landscape_instances(&model)
+        .find_map(|(instance, object)| (instance == 1).then_some(object))
+        .expect("offscreen panel");
+
+    let mut sample = |world: &World| {
+        let view = DebugView {
+            mode: ViewMode::Direct,
+            ..DebugView::default()
+        };
+        let frame = settled(&mut owner.window, &mut owner.device, world, &camera, view);
+        let width = usize::try_from(owner.device.width()).expect("width");
+        let height = usize::try_from(owner.device.height()).expect("height");
+        let mid = (height / 2) * width + width / 2;
+        let light = frame.luma();
+        [light[mid - width / 4], light[mid], light[mid + width / 4]]
+    };
+    let [self_shadow, shadow, lit] = sample(&world);
+    world.objects[caster].hidden = true;
+    let [remaining, clear, reference] = sample(&world);
+    eprintln!(
+        "landscape sun gate [self, neighbour, lit] before [{self_shadow}, {shadow}, {lit}] \
+         hidden [{remaining}, {clear}, {reference}]"
+    );
+    assert!(
+        lit > 80.0
+            && self_shadow.max(shadow).max(remaining) < lit * 0.25
+            && (clear - lit).abs() < 3.0
+            && (reference - lit).abs() < 3.0,
+        "offscreen shadow or removal failed (guard {})",
+        genos_render::LANDSCAPE_SUN
+    );
+}
+
+#[test]
+fn a_landscape_occlusion_map_only_attenuates_bounce() {
+    use genos_load::{
+        GltfMesh, GltfScene, Image, MeshInstance, PbrMaterial, Primitive, Sampler, TextureSlot,
+    };
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Sky, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.scene.hdr = HdrSettings::legacy_bytes();
+    world.scene.sky = Some(Sky { color: [0.6; 3] });
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.0, -1.0, -1.0),
+        color: [2.0; 3],
+    });
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0.0, 2.0, 3.0), 0.0, 0.0);
+    let uv = vec![[0.75, 0.5]; 4];
+    let chart = vec![[0.0, 0.5], [1.0, 0.5], [1.0, 0.5], [0.0, 0.5]];
+    world.add_landscape(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![[-3., 0., 0.], [3., 0., 0.], [3., 4., 0.], [-3., 4., 0.]],
+                normals: vec![[0.0, 0.0, 1.0]; 4],
+                texcoord_sets: vec![uv.clone(), chart],
+                texcoords: uv,
+                indices: vec![0, 1, 2, 0, 2, 3],
+                material: Some(0),
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances: vec![MeshInstance {
+            mesh: 0,
+            transform: genos_render::identity_pose(),
+            node_name: None,
+            skin: None,
+        }],
+        images: vec![Image {
+            width: 2,
+            height: 1,
+            pixels: vec![0, 255, 255, 255, 255, 255, 255, 255],
+        }],
+        materials: vec![PbrMaterial {
+            metallic: 0.0,
+            occlusion_texture: Some(TextureSlot {
+                image: 0,
+                texcoord: 1,
+                scale: 1.0,
+                sampler: Sampler::default(),
+            }),
+            ..PbrMaterial::default()
+        }],
+        ..GltfScene::default()
+    });
+    let mut sample = |mode| {
+        let view = DebugView {
+            mode,
+            ..DebugView::default()
+        };
+        let frame = settled(&mut owner.window, &mut owner.device, &world, &camera, view);
+        let width = usize::try_from(owner.device.width()).expect("width");
+        let height = usize::try_from(owner.device.height()).expect("height");
+        let mid = (height / 2) * width + width / 2;
+        let light = frame.luma();
+        [light[mid - width / 4], light[mid + width / 4]]
+    };
+    let [dark, open] = sample(ViewMode::Bounce);
+    let [left, right] = sample(ViewMode::Direct);
+    eprintln!("landscape AO gate bounce [{dark}, {open}], direct [{left}, {right}]");
+    assert!(
+        open > 20.0 && dark < open * 0.25,
+        "missing occlusion (guard {})",
+        genos_render::GLTF_OCCLUSION
+    );
+    assert!(
+        right > 50.0 && (left - right).abs() < 4.0,
+        "occlusion changed direct light"
+    );
+}
+
+#[test]
 fn terrain_morph_moves_the_surface_and_blends_its_material() {
     use genos_render::{Bounds, DrawKind, Object, Surface, TerrainPatch, TerrainSample, TerrainVertex};
     let (_gpu, mut owner) = open();

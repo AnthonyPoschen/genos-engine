@@ -29,6 +29,8 @@ layout(location = 10) flat out float v_metal;
 layout(location = 11) flat out uint v_mat;
 layout(location = 12) flat out uint v_object_id;
 layout(location = 13) flat out uint v_grass_cover;
+layout(location = 14) out vec2 v_occlusion_uv;
+layout(location = 15) flat out vec4 v_occlusion_rect;
 invariant gl_Position;
 // Below this determinant the model matrix has no inverse: normals keep mat3(model).
 const float SINGULAR_DET = 1.0e-12;
@@ -70,6 +72,13 @@ void main() {
     v_rough = rough;
     v_metal = item.extra.z;
     v_mat = floatBitsToUint(item.extra.w);
+    const uint MAT_OCCLUSION = 1u << 26u;
+    v_occlusion_rect = vec4(0.0);
+    v_occlusion_uv = vec2(0.0);
+    if ((v_mat & MAT_OCCLUSION) != 0u) {
+        v_occlusion_rect = vec4(in_joints);
+        v_occlusion_uv = uintBitsToFloat(uvec2(packUnorm2x16(in_weights.xy), packUnorm2x16(in_weights.zw)));
+    }
     v_grass_cover = item.ids.w == 0u ? item.ids.z : 0u;
     // Object id 0 = not a mover (compose uses world cells). A non-zero id must
     // match MoverCache (occluder index + 1). Never fall back to instance index:

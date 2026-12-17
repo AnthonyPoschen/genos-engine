@@ -370,13 +370,8 @@ impl Stream {
         new.terrain_horizon_m = old.terrain_horizon_m;
         let start = self.base;
         self.base = new.objects.len() + self.models;
-        new.objects.extend(
-            old.objects
-                .drain(start - self.models..start + slot_start(self.slots.len(), self.near_slots)),
-        );
-        std::mem::swap(&mut old.surfaces, &mut new.surfaces);
-        std::mem::swap(&mut old.color_atlas, &mut new.color_atlas);
-        std::mem::swap(&mut old.normal_atlas, &mut new.normal_atlas);
+        let end = start + slot_start(self.slots.len(), self.near_slots);
+        new.move_landscape_from(old, start - self.models..end);
         self.foliage.rebind(new);
     }
 

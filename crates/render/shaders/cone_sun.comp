@@ -11,6 +11,7 @@ layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
 #include "cone_specular.glsl"
+#include "landscape_sun.glsl"
 
 void main() {
     uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
@@ -28,6 +29,7 @@ void main() {
     }
     bool edge;
     vec3 sun = cone_sun(pos, n, two_sided, true, edge);
+    sun = landscape_sun(sun, p, lighting_surface_normal(gbuf_word(pixel, 4u), n));
     // Its metal's highlight of that sun, as the resolve adds it.
     ConeMetal metal;
     vec3 specular = vec3(0.0);

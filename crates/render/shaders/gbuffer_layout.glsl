@@ -1,7 +1,7 @@
 // G-buffer record. header, then GBUF_STRIDE uints per pixel:
 //   0 distance (float bits; all ones = nothing)
 //   1 octahedral normal
-//   2 albedo rgb and a flags byte (bit 0 two-sided)
+//   2 albedo rgb and a flags byte (bit 0 two-sided, bits 1..7 ambient occlusion)
 //   3 emission, then the direct pass overwrites it with direct light
 //   4 roughness and metallic (unorm8), material flags in bits 24-25,
 //     mesh normal for mapped surfaces in bits 16-23 and 26-31. Flag bit 0:
@@ -21,6 +21,15 @@ layout(std430, set = 0, binding = 6) buffer GBuffer {
 
 uint gbuf_word(uint pixel, uint comp) {
     return gbuf.words[pixel * GBUF_STRIDE + comp];
+}
+
+const float GBUF_OCCLUSION_MAX = 127.0;
+uint gbuf_pack_occlusion(float blocked) {
+    return uint(round(blocked * GBUF_OCCLUSION_MAX)) << 25u;
+}
+
+float gbuf_ambient_visibility(uint pixel) {
+    return 1.0 - float(gbuf_word(pixel, 2u) >> 25u) / GBUF_OCCLUSION_MAX;
 }
 
 uvec4 gbuf_load4(uint pixel) {

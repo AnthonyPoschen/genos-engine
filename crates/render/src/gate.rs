@@ -175,6 +175,8 @@ pub const SHAPE_GROWTH: &str = "shape_growth";
 pub const TERRAIN_DEPTH: &str = "terrain_depth";
 /// Blend terrain height, normal and albedo toward the next level.
 pub const TERRAIN_MORPH: &str = "terrain_morph";
+/// Let resident landscape meshes block direct sunlight.
+pub const LANDSCAPE_SUN: &str = "landscape_sun";
 
 /// Sample and draw moving water at the simulation time.
 pub const WATER_CLOCK: &str = "water_clock";
@@ -201,6 +203,9 @@ pub const WATER_WAKE: &str = "water_wake";
 pub const STRAND_BEND: &str = "strand_bend";
 pub const GRASS_COVER: &str = "grass_cover";
 pub const GRASS_LOD: &str = "grass_lod";
+
+/// Apply source glTF occlusion to indirect light.
+pub const GLTF_OCCLUSION: &str = "gltf_occlusion";
 
 /// True when the named production guard is in force.
 #[must_use]
@@ -277,6 +282,8 @@ mod tests {
         assert!(super::guard(super::RUNTIME_FINISH));
         assert!(super::guard(super::TERRAIN_DEPTH));
         assert!(super::guard(super::TERRAIN_MORPH));
+        assert!(super::guard(super::GLTF_OCCLUSION));
+        assert!(super::guard(super::LANDSCAPE_SUN));
         assert!(super::guard(super::WATER_CLOCK));
         assert!(super::guard(super::OCEAN_WAVES));
         assert!(super::guard(super::CREST_FOAM));

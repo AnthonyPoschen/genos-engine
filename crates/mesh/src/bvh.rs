@@ -69,20 +69,35 @@ pub struct RayHit {
 impl Bvh {
     pub fn build(triangles: &[MeshTriangle]) -> Bvh {
         let bounds: Vec<Aabb> = triangles.iter().map(MeshTriangle::bounds).collect();
+        Self::from_bounds(&bounds)
+    }
+
+    /// Build the same hierarchy for an indexed list of boxes, such as mesh instances.
+    pub fn from_bounds(bounds: &[Aabb]) -> Bvh {
         let centres: Vec<[f32; 3]> = bounds.iter().map(Aabb::centre).collect();
-        let mut order: Vec<u32> = (0..triangles.len() as u32).collect();
-        let mut nodes = Vec::with_capacity(triangles.len().max(1) * 2);
-        if !triangles.is_empty() {
-            build_node(
-                &mut nodes,
-                &mut order,
-                0,
-                triangles.len(),
-                &bounds,
-                &centres,
-            );
+        let mut order: Vec<u32> = (0..bounds.len() as u32).collect();
+        let mut nodes = Vec::with_capacity(bounds.len().max(1) * 2);
+        if !bounds.is_empty() {
+            build_node(&mut nodes, &mut order, 0, bounds.len(), bounds, &centres);
         }
         Bvh { nodes, order }
+    }
+
+    /// Depth-first boxes, index past each subtree and original item indices
+    /// (empty on branches). A stackless ray skips the subtree on a miss.
+    pub fn preorder(&self) -> impl Iterator<Item = (Aabb, usize, &[u32])> {
+        let mut ends = vec![self.nodes.len()];
+        self.nodes.iter().map(move |n| {
+            let end = ends.pop().unwrap_or(self.nodes.len());
+            let first = n.first as usize;
+            let items = if n.count == 0 {
+                ends.extend([end, first]);
+                &[][..]
+            } else {
+                &self.order[first..first + n.count as usize]
+            };
+            (n.bounds, end, items)
+        })
     }
 
     pub fn bounds(&self) -> Aabb {

@@ -54,5 +54,6 @@ void main() {
         light += scene.sky.rgb * (1.0 - covered);
     }
     vec3 lit = lighting_unpack_rgb9e5(gbuf_word(pixel, 3u));
-    gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(lit + cone_metal_env(m) * cone_specular_share(m.rough) * light);
+    vec3 reflected = cone_metal_env(m) * cone_specular_share(m.rough) * light;
+    gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(lit + reflected * gbuf_ambient_visibility(pixel));
 }

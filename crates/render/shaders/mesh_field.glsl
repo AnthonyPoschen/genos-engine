@@ -19,7 +19,7 @@ layout(std430, set = 0, binding = 5) readonly buffer MeshField {
     uint words[];
 } mesh_field;
 
-const uint MF_HEADER = 4u;
+const uint MF_HEADER = 5u;
 const uint MF_RECORD = 32u;
 // A table entry is a distance byte or a biased absolute word offset (mesh_field.rs).
 const uint MF_BRICK_BIAS = 256u;

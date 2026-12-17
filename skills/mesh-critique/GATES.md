@@ -186,6 +186,13 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Weapons and materials
 
+- **Shadows on the floor but flat props.** At Long Rise the yard tint
+  contained shelter shadows while a brace left the crate fully lit.
+  Reverse the sun and check both the brace and a neighbouring receiver.
+  Inspect the edge close up at the actual world coordinates. Compare
+  indirect light with and without the occlusion map on the same UVs.
+  [Run both landscape checks](../../docs/systems/lighting/README.md#terrain-model-shadows).
+
 - **Overlapping UVs.** Coverage and stretch passed on Dunlin while a
   4096 bake reused 196,238 texel interiors. Follow [Read the maps](../pbr-materials/SKILL.md#4-read-the-maps)
   on the exported mesh. The count fell to zero after splitting the charts.
