@@ -232,6 +232,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-audio-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-audio",
+ "genos-debug",
+ "genos-json",
+ "genos-load",
+ "genos-scene",
+ "genos-ui",
+]
+
+[[package]]
 name = "genos-bake"
 version = "0.1.0"
 dependencies = [

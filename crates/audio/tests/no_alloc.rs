@@ -157,6 +157,25 @@ fn the_quantum_callback_does_not_allocate() {
         bus: Bus::Music,
         gain: BusGain::SILENT,
     }));
+    let paths = genos_audio::AcousticScene::new(&[])
+        .unwrap()
+        .trace(
+            Vec3::X * 0.1,
+            &Listener {
+                position: Vec3::ZERO,
+                facing: -Vec3::Z,
+                velocity: Vec3::ZERO,
+            },
+        )
+        .unwrap();
+    assert!(stream.push(Command::PlayPropagated {
+        voice: 1,
+        clip: 0,
+        looping: true,
+        gain: 0.5,
+        paths
+    }));
+    assert!(stream.push(Command::SetPaths { voice: 1, paths }));
     PANICKED.store(false, Ordering::SeqCst);
     assert!(
         capture.worker() != 0,

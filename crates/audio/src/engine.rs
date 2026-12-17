@@ -30,6 +30,7 @@ struct Voice {
     velocity: Vec3,
     transmission: Option<f32>,
     cursor: f64,
+    propagation: Option<crate::Propagation>,
     fade: u16,
     last: f32,
 }
@@ -47,6 +48,7 @@ impl Voice {
             velocity: Vec3::new(0.0, 0.0, 0.0),
             transmission: None,
             cursor: 0.0,
+            propagation: None,
             fade: 64,
             last: 0.0,
         }
@@ -171,7 +173,7 @@ impl Stream {
     /// Enqueue one command. A full ring drops it and counts `audio_command_drop`.
     #[must_use]
     pub fn push(&self, command: Command) -> bool {
-        self.commands.push(command)
+        self.commands.push(&command)
     }
 
     #[must_use]
@@ -417,21 +419,16 @@ fn run_device<D: DevicePath>(
         channels: clips.disk_channels.max(1),
         samples: vec![0; frames.saturating_mul(2)],
     };
-    let mut voices = [Voice::silent(); VOICES];
+    let mut voices = vec![Voice::silent(); VOICES];
     let mut bus_gains = BusGains::UNITY;
     while !stop.load(Ordering::Acquire) {
         if !device.ready() {
             std::hint::spin_loop();
             continue;
         }
-        while let Some(command) = commands.pop() {
-            apply(
-                command,
-                &mut voices,
-                clip_count(clips),
-                counters,
-                &mut bus_gains,
-            );
+        for _ in 0..crate::ring::CAPACITY {
+            let Some(command) = commands.pop() else { break };
+            apply(&command, &mut voices, clips, counters, &mut bus_gains);
         }
         let ear = listener.load();
         acc.fill(0.0);
@@ -482,6 +479,11 @@ fn render_voice(voice: &mut Voice, clips: &Library, mix: &mut MixIn<'_>, gains: 
         voice.active = false;
         return;
     };
+    let gain = output_gain(voice, gains);
+    if let Some(playback) = &mut voice.propagation {
+        voice.active = playback.mix_into(mix.acc, clip, voice.looping, gain, mix.rate);
+        return;
+    }
     let source = Source {
         pcm: clip,
         position: voice.position,
@@ -497,7 +499,7 @@ fn render_voice(voice: &mut Voice, clips: &Library, mix: &mut MixIn<'_>, gains: 
         mix.listener,
         mix.barriers,
         mix.rate,
-        output_gain(voice, gains),
+        gain,
         voice.cursor,
     );
 }
@@ -579,13 +581,13 @@ fn publish_gain(counters: &Counters, bus: Bus, gain: BusGain) {
 }
 
 fn apply(
-    command: Command,
-    voices: &mut [Voice; VOICES],
-    clips: usize,
+    command: &Command,
+    voices: &mut [Voice],
+    clips: &Library,
     counters: &Counters,
     gains: &mut BusGains,
 ) {
-    match command {
+    match *command {
         Command::Play {
             voice,
             clip,
@@ -600,7 +602,7 @@ fn apply(
                 counters.voice_drop.fetch_add(1, Ordering::Relaxed);
                 return;
             };
-            if usize::from(clip) >= clips {
+            if usize::from(clip) >= clip_count(clips) {
                 counters.voice_drop.fetch_add(1, Ordering::Relaxed);
                 return;
             }
@@ -615,9 +617,43 @@ fn apply(
                 velocity,
                 transmission: None,
                 cursor: 0.0,
+                propagation: None,
                 fade: 64,
                 last: 0.0,
             };
+        }
+        Command::PlayPropagated {
+            voice,
+            clip,
+            looping,
+            gain,
+            paths,
+        } => {
+            let Some(slot) = voices
+                .get_mut(usize::from(voice))
+                .filter(|_| usize::from(clip) < clips.resident.len())
+            else {
+                counters.voice_drop.fetch_add(1, Ordering::Relaxed);
+                return;
+            };
+            *slot = Voice {
+                active: true,
+                clip,
+                looping,
+                gain,
+                bus: Bus::World,
+                propagation: Some(crate::Propagation::new(&paths)),
+                ..Voice::silent()
+            };
+        }
+        Command::SetPaths { voice, paths } => {
+            if let Some(state) = voices
+                .get_mut(usize::from(voice))
+                .filter(|slot| slot.active)
+                .and_then(|slot| slot.propagation.as_mut())
+            {
+                state.update(&paths);
+            }
         }
         Command::Stop { voice } => {
             if let Some(slot) = voices.get_mut(usize::from(voice)) {

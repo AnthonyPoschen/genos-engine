@@ -52,7 +52,7 @@ Each record uses these headings:
 - [Slot hides and slot shapes](slot-hides-and-shapes.md): what an equipped slot option does to the wearer: the regions it hides and the shapes it drives, in the checks, the viewer and the skinned draw.
 - [Mesh asset](mesh-asset.md) is the bundled mesh asset: parts, levels of detail, material slots, rig, clips and collision shapes in one document an agent edits, with checks, as the library `genos-meshasset`.
 - [Material recipes](material-recipes.md) are the `.recipe` files a mesh part names, and the mesh build's material pass: base colour, ORM, material ID and tint mask maps, with build-time parameters and a runtime tint.
-- [Audio](audio.md) owns playback, Doppler, stereo image, and direct-path transmission. The plan for one mix and device-output-only writes is [audio-design.md](audio-design.md) ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
+- [Audio](audio.md) owns playback, Doppler, stereo image, transmission and delayed echoes. The plan for one mix and device-output-only writes is [audio-design.md](audio-design.md) ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
 - [Scripting](scripting.md) owns Rhai for games and mods.
 - [Debugging](debugging.md) owns the shared debug scaffolding, the per-system binaries under `debug/<system>/`, the probes, the commands, the scripts, the captures, and the ground-truth reference.
 - [World streaming](world-streaming.md) owns the world cells, the shared reference-counted residency, the residency cache, the budgets, and the load priority (design stub, [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md), proposed).
@@ -82,7 +82,7 @@ These are plans. They are not system records. A step edits the matching record w
 - [UI plan](ui/plan.md): retained elements, text, input, and binding an element to replicated state. Steps that read `DamageTracker` require PR #5.
 - [Lamp layering](lamp-layering-design.md): optional baked GI layer for a static point lamp, and fast-blend settling for the shared live layer ([ADR 0017](../adr/0017-lamp-layering.md), proposed).
 - [ReSTIR DI plan](lighting/restir-di-plan.md): CPU reference first, then small GPU stages. The 4070 check is one batched run at the end ([ADR 0022](../adr/0022-lighting-v3-compute-architecture.md) stage C).
-- [Audio design](audio-design.md): one mix in `genos-audio`, device outputs that only write that mix, disk-fed clips, reverb zones, a later mix of propagation paths, and a bit-identical offline hash ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
+- [Audio design](audio-design.md): one mix in `genos-audio`, device outputs that only write that mix, disk-fed clips, reverb zones, a mix of propagation paths, and a bit-identical offline hash ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
 - [Navigation](navigation.md): tiled navigation meshes, a sparse volume graph, and several planners behind one trait ([ADR 0043](../adr/0043-navigation-planners.md)). Proposed. Stages N1 and N2 bake tiles and search them with A* and a funnel in `genos-nav`.
 - [Character pipeline roadmap](../plans/character-pipeline-roadmap.md): high-poly master to low-poly LOD0 pipeline, binary mesh storage, high-to-low normal/AO/curvature baking, PBR mesh viewer, clean quad head and hand templates, Dual Quaternion Skinning, and Laplacian bone heat.
 

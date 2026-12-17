@@ -39,6 +39,7 @@ members = [
     "crates/cook",
     "crates/audio",
     "crates/audio-check",
+    "debug/audio",
     "crates/fog-check",
     "crates/weapons",
     "debug/scopes",

@@ -52,6 +52,7 @@ crates/debug/       package genos-debug
 debug/scene-lib/    package genos-scene-lib
 debug/terrain/      package genos-terrain-view
 debug/water/        package genos-water
+debug/audio/        package genos-audio-debug
 debug/lighting/     package genos-lighting
 debug/ecs/          package genos-ecs-debug
 debug/jobs/         package genos-jobs-debug
