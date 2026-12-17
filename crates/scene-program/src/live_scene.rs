@@ -21,6 +21,14 @@ use super::{
 
 mod bindings;
 
+/// Keep a released preview's trail moving with the editor clock.
+pub(super) fn advance_water(scene: &mut Scene, dt: f32) {
+    if !scene.water.is_empty() {
+        scene.water_seconds += dt;
+        scene.water.age_wakes(scene.water_seconds);
+    }
+}
+
 /// The scene catalog: the scene files, then a game's own (`GENOS_SCENES`).
 /// A name the list already has keeps its first file.
 pub(crate) fn scene_entries() -> Result<Vec<genos_scene_lib::Entry>, String> {
@@ -158,6 +166,7 @@ impl LiveScene {
     /// Put `scene` in the open world, keeping the catalog entry.
     pub fn replace_scene(&mut self, mut scene: Scene) {
         if scene.water.same_columns(&self.scene().water) {
+            scene.water.sync_wakes(&self.scene().water);
             scene.water_seconds = self.scene().water_seconds;
         }
         // Imported meshes, textures and baked fields belong to the render world.

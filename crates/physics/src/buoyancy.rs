@@ -140,6 +140,24 @@ pub(crate) fn holds_awake(floaters: &[Floater], index: usize) -> bool {
     !floaters.is_empty() && lookup(floaters, index).is_ok_and(|i| floaters[i].wet())
 }
 
+pub(crate) fn record_wakes(world: &mut World, dt: f32) {
+    let hulls = world
+        .buoyancy
+        .iter()
+        .filter(|floater| floater.wet())
+        .filter_map(|floater| {
+            let body = world.bodies.get(floater.body)?;
+            let volume = floater.volumes.first()?;
+            let point = Immersion::point(
+                world.origin,
+                body.position,
+                body.orientation.rotate(volume.center),
+            );
+            Some((point, body.velocity, volume.half_extents))
+        });
+    world.water.record_wakes(world.water_seconds, dt, hulls);
+}
+
 pub(crate) fn apply(world: &mut World, dt: f32) {
     let seconds = f32_from_f64(world.water_seconds);
     if !world.water.is_empty() {

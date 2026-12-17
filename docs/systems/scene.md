@@ -57,6 +57,12 @@ water lake 8 3   50 10   60 10   60 20   50 20
 water ocean 2 80   1 0 0.5 8 2 0
 ```
 
+Use `water motion REGION [X Z RADIUS]...` after a river to enable
+[ripples and physical wakes](water.md#river-motion). For example,
+`water motion 0 110 3 0.8` places a disturbance beside a pier in the
+example river. Each of up to 64 pier centres must be inside that river.
+Radii range from 0.1 to 10 m. Place the collision shapes separately.
+
 Use an optional `water appearance REGION R G B CLARITY` row after the region.
 Count only ocean, lake and river rows from zero in file order.
 In this example the river is region 0, the lake is 1 and the ocean is 2.

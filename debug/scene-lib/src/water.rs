@@ -61,6 +61,16 @@ pub(super) fn add(water: &mut Water, words: &[&str]) -> Result<(), String> {
             }
             water.add_river(points)?;
         }
+        ["motion", region, rest @ ..] => {
+            let (rows, []) = rest.as_chunks::<3>() else {
+                return Err("each river pier needs x z radius".into());
+            };
+            let mut piers = Vec::with_capacity(rows.len());
+            for [x, z, radius] in rows {
+                piers.push([number(x)?, number(z)?, number(radius)?]);
+            }
+            water.enable_river_motion(number(region)?, &piers)?;
+        }
         ["appearance", region, r, g, b, clarity] => {
             water.set_appearance(
                 number(region)?,
@@ -72,7 +82,7 @@ pub(super) fn add(water: &mut Water, words: &[&str]) -> Result<(), String> {
         }
         ["appearance", ..] => return Err("water appearance needs region r g b clarity".into()),
         ["ocean" | "lake", ..] => return Err("water needs a surface level and depth".into()),
-        _ => return Err("water needs ocean, lake, river or appearance".into()),
+        _ => return Err("water needs ocean, lake, river, motion or appearance".into()),
     }
     Ok(())
 }
@@ -80,6 +90,24 @@ pub(super) fn add(water: &mut Water, words: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn river_motion_uses_existing_regions_and_wet_piers() -> Result<(), String> {
+        let source = "water river 0 10 0 12 3 1 100 9 0 12 3 1\n";
+        let scene = crate::parse_str(&format!(
+            "{source}water motion 0 40 2 1 40 -2 1\nname pass\nkind stress\n\
+             checkpoint open 0 1 0 yaw 0\ncheck open mean 1\n"
+        ))?;
+        assert_eq!(
+            scene.water.river_motion(0).ok_or("missing motion")?,
+            [[40., 2., 1.], [40., -2., 1.]]
+        );
+        for args in ["1", "0 40 2", "0 40 -2 -1", "0 40 20 1"] {
+            let row = format!("{source}water motion {args}\n");
+            assert!(crate::parse_str(&row).unwrap_err().starts_with("line 2:"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn wind_generates_a_playable_ocean_without_replacing_the_local_lake() -> Result<(), String> {

@@ -1775,10 +1775,7 @@ impl App {
     }
 
     fn advance(&mut self, dt: f32) {
-        let scene = self.scene();
-        if !scene.water.is_empty() {
-            scene.water_seconds += dt;
-        }
+        live_scene::advance_water(self.scene(), dt);
         match &mut self.show {
             Show::Stress(stage) => stage.advance(dt),
             Show::Still(world) => turn_still_suns(&mut world.scene, self.still_sun_speed * f64::from(dt)),

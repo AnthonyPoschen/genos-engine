@@ -119,6 +119,7 @@ fn save(
 
 pub(super) fn update(world: &mut World, first: usize, trial: &mut Trial, options: &Options) {
     world.scene.water_seconds = trial.scene.water_seconds;
+    world.scene.water.sync_wakes(&trial.scene.water);
     world.scene.reflections.crest_foam = options.crest_foam;
     world.scene.reflections.caustics = if options.effects.caustics {
         genos_scene::Caustics::Image
