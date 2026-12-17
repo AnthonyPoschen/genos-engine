@@ -217,11 +217,18 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Poses and animation
 
-- **The closing side of a knee or elbow caves in.** Check
-  [band volume and local folds](../humanoid/RIG.md#measure-the-inside-of-a-closing-joint)
-  through deep bends. A low edge ratio once hid ten folds at a knee.
+- **Gap at the hinge, crossing farther up the limb.** A knee retained
+  98.3% of its measured volume while the surfaces crossed by 16.8 mm.
+  [Measure the continuous contact strip and signed gap](../humanoid/RIG.md#measure-the-inside-of-a-closing-joint)
+  through both sides of the motion. Reject a second pivot or inflated
+  outer contour in clay even if strain and contact pass.
   For a [low crawl](../humanoid/ANIMATION.md#low-crawl) inspect opposite
   arm and knee contacts after the final skin corrections.
+- **A lump travels along the upper arm or thigh.** A walking hip
+  passed its edge check while adjacent faces turned through 178°.
+  [Check local turns and the outline](../humanoid/RIG.md#catch-compression-in-motion)
+  in a view anchored to the limb. Include idle, the stride extremes
+  and the frame between them.
 - **Fingers look plugged into a flat palm.** Dunlin passed connectivity
   and fold checks with three short, sharp notches. Look across the
   knuckles in an open hand from both sides. Measure how far each web

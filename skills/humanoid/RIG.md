@@ -149,41 +149,102 @@ weight can displace the fourth bone and produce a sharp seam.
 - Follow the skin around the arm socket when blending into the chest.
   Straight-line distance crosses the armpit. Preserve each leg's ownership
   across the inner thigh where the surfaces nearly touch.
-- A single blend across an elbow or knee can collapse its inner crease.
-  Try two narrower blends either side of the crease, with one broad blend
-  over the outside of the joint. In a prone test this reduced peak elbow
-  compression from 23.06× to 2.54×. In a rise from prone the corresponding
-  knee figure fell from 9.07× to 1.81×. Recheck the other side and adjacent
-  joints through the cycle.
+- Check the front of the armpit as the arm drops. If adjacent rows
+  reverse direction, even at idle, bring their upper-arm weights toward
+  a common value while keeping the relative shares of the remaining
+  influences. Taper this adjustment into the existing socket. Check the
+  inner thigh the same way when the legs pass each other. Smooth the
+  weights along the direction of skin travel and preserve a stable
+  strip under the pelvis. Recheck both legs at full stride.
+- Measure the relaxed biceps in a frame attached to the upper arm.
+  Compare matched elbow angles at opposite ends of the shoulder swing.
+  If the peak jumps along the shaft, inspect chest and clavicle weights
+  there. Let elbow flexion lift the muscle belly gradually. Fade the
+  lift before the skin touches the forearm and recheck the signed gap.
+- At a reported bump, sample the projected outline up the bone with
+  [`limb_profile`](../../docs/systems/mesh-checks.md#humanoid-bends).
+  Compare the middle sample with the line joining two flanking samples.
+  Save the angle, side, pose, sample spacing and adjacent frames.
+  One walking thigh protruded 4.9 mm over a 60 mm span even though the
+  edge lengths passed. After correction the same span measured 1.9 mm.
+  Use a separate span across the dip above the kneecap.
 - Run the isolated joint stress poses as well. Record their warnings
   separately from the motion results. Inspect silhouette, volume and
   contact even if no single edge exceeds the chosen bounds.
 
 ### Measure the inside of a closing joint
 
-A knee passed a 2.5× edge check with only 1.86× compression. A shelf
-of skin still connected calf to thigh. The joint lost 14.4% of its
-volume at maximum bend. Check both sides in profile and three-quarter
-clay, with a second wireframe view looking into the fold.
+A bent knee retained 98.3% of its band volume with no adjacent face
+turn over 100°. In profile it had two apparent pivots. A slice showed
+a cavity at the hinge and 16.8 mm of penetration farther up the thigh.
+Adding width around the whole band made the outside look like a ball.
+Keep the failed pose, camera, mesh and clip to test the repair.
 
-- Select a band of quads in the rest pose. Keep the same IDs in every
-  `sample_clip` pose. For one 1.8 m adult we used 132 mm each way along
-  the knee and 87 mm along the elbow. Close each end of the band with
-  triangles to its centroid for measurement only. Divide the posed
-  signed volume by the rest value. Compare cross sections in a frame
-  aligned to the joint bisector. Count sharp turns between neighbouring
-  face normals, including on the inside.
-- Give the inside a shorter path around the hinge. Blend by angle from
-  the pivot, allowing for the tissue depth. Keep the outer kneecap or
-  elbow point supported. If the crease still caves in, apply a bone-driven
-  corrective to spread the compressed tissue and restore depth. Genos
-  adds offsets in the driver's parent frame after skinning. Mirror the
-  rotation axis as an axial vector and displacements as ordinary vectors.
-- Sample intermediate bends as well as the trigger angle. Recheck contact
-  after changing the falloff. In the example, retained knee volume went
-  from 85.6% to 97.9% at the deepest bend. Ten turns over 100° fell to
-  zero while local compression rose to 2.49×. Compare both measures.
-  A volume check alone can miss intersections or a sharp ridge.
+1. **Find one pivot.** Mark the shoulder, elbow and wrist or the hip,
+   knee and ankle in the same rest and bent views. Aim the camera down
+   the bend axis. Hold the upper segment upright. Match the angle
+   between the actual segments in the reference. The local rotation
+   key omits the bend already present in the bind. Inspect the outer
+   point, inner crease and both shafts in clay and in section. Repeat
+   from the other side and at an oblique angle.
+2. **Separate flexion and roll.** Follow the [hinge solve](ANIMATION.md#keep-roll-out-of-the-hinge)
+   before fitting skin. Keep enough rings to turn into the fold, lie
+   alongside the opposing surface for several rows and turn back out.
+   Blend the outside over more rows. Inspect the four normalized
+   influences that survive export. Correct distant shoulder and pelvis
+   influences before sculpting a muscle to compensate.
+3. **Shape both surfaces together.** Centre the rest coordinates on
+   the pivot. Use a unit rotation axis, a perpendicular direction down
+   the limb and their cross product pointing into the closing side.
+   Let `s` be signed distance down the limb, `d` depth into that side,
+   and `h` half the positive local bend in radians. In the frame turned
+   by `h`, a rigid half has these coordinates.
+
+   ```text
+   g = abs(s) * cos(h) - d * sin(h)
+   along = sign(s) * g
+   depth = abs(s) * sin(h) + d * cos(h)
+   ```
+
+   Where `g` becomes negative the halves would cross. Flatten the
+   opposing rows onto either side of a common slightly curved surface.
+   Keep the depth progression along each half. Put a short rounded
+   return between the nearest two rows and ease out the crease at
+   its lateral ends. For example, in units of local radius one fit
+   used `tanh(s / 0.155) * (rim + 0.083 * softplus(g / 0.083))` for
+   the inner along coordinate, with `rim = 0.009 + 0.142 * exp(-(s / 0.26)^2)`.
+   Here `softplus(x) = log(1 + exp(x))`. Round the absolute depth term
+   near zero and tune the rim to the ring spacing. Shift both faces
+   together to curve the seam. Check for a pocket at its root. Blend
+   into a separate outer contour. Taper the arm to one elbow point.
+   Support a broader patellar face and a flatter shin. Limit sideways
+   displacement to the compressed tissue.
+4. **Fit offsets to actual skinning.** Turn the target out of the
+   half-angle frame into parent space. Subtract the uncorrected posed
+   positions in that same frame. Genos adds the deltas after skinning.
+   For each sampled angle and positive driver, build a column with
+   `u = clamp((angle - trigger + falloff) / falloff, 0, 1)` and
+   `weight = u*u*(3 - 2*u)`. Solve the sampled weights against the
+   residuals by least squares per coordinate. These shapes accumulate.
+   Storing the entire residual at every trigger overcorrects the bend.
+   One fit sampled every 2° from 36° to 140° and overlapped windows
+   from knot i to i+2 at 36, 53, 67, 78, 88, 98, 108, 118, 128, 138
+   and 148°. Calibrate to the actor and verify between knots. Use
+   metres for saved deltas. For a reflection M, mirror displacements
+   with M and the rotation axis with −M.
+5. **Measure the saved result.** Run the [Genos bend probe](../../docs/systems/mesh-checks.md#humanoid-bends)
+   at both sides of the deepest movement and during entry and release.
+   Look for a continuous strip of near contact across the width of a
+   closed fold. Negative gaps indicate penetration. At a partial bend
+   allow the surfaces to open. Check the outer contour, strain and
+   normal turns independently. Repeat in motion with the hand or foot
+   planted. A clean centre slice can hide a lateral intersection.
+
+In the measured example the longest centre run within 3 mm grew from
+4 to 68 mm at a 126° elbow and from 20 to 137 mm at a 132° knee.
+The minimum signed gaps changed from −4.7 to +0.7 mm and from −16.8
+to +1.5 mm. Those distances describe one adult. Set expectations
+from the character's reference, body size and pose.
 
 ## The root and the weapon
 

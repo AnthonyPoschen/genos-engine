@@ -57,6 +57,60 @@ A sine-wave swing of the thigh and shin slides the feet: the soldier's gate meas
 - The heel strikes first and the foot rolls to the toe; the knee is never locked straight in contact.
 - Weight shifts over the planted foot. A turn starts in the eyes and head, then the chest, then the hips and feet.
 
+### Check the hand in the palm frame
+
+The bind may already curl the fingers. Adding a little rotation at
+each joint once left a relaxed hand curled by 44° to 53°. Use the
+wrist, middle knuckle and line across the palm as a frame. Set each
+segment's desired direction in that frame. Rotate its bind direction
+onto that target, then remove the accumulated parent rotation before
+writing the local key. Keep the thumb web clear. Check the fingertip
+arcs, stagger and spacing from the side and palm as the hand swings.
+
+Use [`finger_bend`](../../docs/systems/mesh-checks.md#humanoid-bends)
+on the exported proximal and distal bones of each finger on both sides.
+This measures net bend. Inspect middle joints for a kink or a reversed
+bend and check contact again where the hand supports the body.
+
+### Keep roll out of the hinge
+
+When the palm is planted, turning the whole forearm to aim the hand
+can rotate the fold off the elbow. One crawl had 40° of residual roll
+at peak flexion. Check the relative rotation against the hinge before
+[fitting contact shapes](RIG.md#measure-the-inside-of-a-closing-joint).
+For local unit quaternion `(v,w)` with nonnegative w and unit hinge
+axis n, Genos drives the shape with `2 atan2(dot(v,n), w)` in degrees.
+
+For a two-bone solution with a pole, let u and v be unit bind directions
+down the upper and lower segments. Let a and b be the desired directions
+after solving the elbow or knee position. For a positive bend, solve
+the projected angle using radians.
+
+```text
+m = dot(u,n) * dot(v,n)
+x = dot(u,v) - m
+y = dot(u,cross(n,v))
+theta = atan2(y,x) + acos(clamp((dot(a,b)-m) / hypot(x,y), -1, 1))
+H = rotation(n, theta)
+upper = frame(a,b) * transpose(frame(u,H*v))
+lower = upper * H
+```
+
+Build each frame from its first unit vector, the second projected
+perpendicular to the first and their cross product. Keep the pole or
+previous frame near extension where the cross product vanishes.
+Check reach and limits. Choose the continuous branch for the bind
+direction. A vanishing projection needs a different hinge axis.
+
+Transform these rotations into the hierarchy's local frames. Put
+the residual wrist roll on the forearm twist bone, weighted toward
+the wrist. Derive hand orientation relative to its actual parent.
+Verify the palm target, forearm contour and thumb side. For a deep
+knee, turn the thigh into the bend plane and preserve the world foot
+orientation. Ease into the constraint. Forcing it during a shallow
+sideways crawl once produced an 11.6° thigh jump in one key. Compare
+adjacent frames at the planted end and through the loop seam.
+
 ### Low crawl
 
 Pair the advancing forearm with the opposite knee. Swing that knee
