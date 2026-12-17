@@ -456,7 +456,7 @@ impl World {
                         normals,
                         texcoords: if has_uv { texcoords } else { Vec::new() },
                         color: draw_color,
-                        colors: Vec::new(),
+                        colors: vertex_colors(primitive, draw_color),
                         pose,
                         emission: glow,
                         surface,
@@ -485,6 +485,18 @@ impl World {
         }
         added
     }
+}
+
+fn vertex_colors(primitive: &Primitive, factor: [f32; 3]) -> Vec<[f32; 3]> {
+    if primitive.colors.is_empty() || primitive.colors.len() != primitive.positions.len() {
+        return Vec::new();
+    }
+    primitive
+        .indices
+        .iter()
+        .filter_map(|&index| primitive.colors.get(usize::try_from(index).ok()?))
+        .map(|rgb| std::array::from_fn(|channel| rgb[channel] * factor[channel]))
+        .collect()
 }
 
 fn expand(primitive: &Primitive) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>) {
@@ -1238,6 +1250,35 @@ mod tests {
             skin: None,
         });
         scene
+    }
+
+    #[test]
+    fn landscape_vertex_color_modulates_the_material_in_corner_order() -> Result<(), genos_load::LoadError> {
+        let doc = br#"{
+            "asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            "buffers":[{"uri":"yard.bin","byteLength":51}],
+            "bufferViews":[{"buffer":0,"byteLength":36},
+                {"buffer":0,"byteOffset":36,"byteLength":12},
+                {"buffer":0,"byteOffset":48,"byteLength":3}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+                {"bufferView":1,"componentType":5121,"normalized":true,"count":3,"type":"VEC4"},
+                {"bufferView":2,"componentType":5121,"count":3,"type":"SCALAR"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":1},"indices":2,"material":0}]}],
+            "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.25,1,1],"metallicFactor":0}}]
+        }"#;
+        let mut bytes: Vec<_> = [0_f32, 0., 0., 1., 0., 0., 0., 1., 0.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        bytes.extend([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 51, 255, 2, 0, 1]);
+        let scene = genos_load::load_gltf(&genos_load::MemorySource::new(doc), &|_| Ok(bytes.clone()))?;
+        let mut world = empty_world();
+        world.add_landscape(&scene);
+        let Some(DrawKind::Mesh { colors, .. }) = world.objects.last().map(|object| &object.kind) else {
+            panic!("not a mesh");
+        };
+        assert_eq!(colors.as_slice(), [[0., 0., 0.2], [0.5, 0., 0.], [0., 0.25, 0.]]);
+        Ok(())
     }
 
     #[test]

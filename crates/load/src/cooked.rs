@@ -527,6 +527,7 @@ impl<'a> R<'a> {
             normals,
             texcoords,
             texcoord_sets,
+            colors: Vec::new(),
             tangents,
             indices,
             material: (material != NONE)
