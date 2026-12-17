@@ -1,6 +1,5 @@
 // Mirror and portal views, composited into the lit frame, then water.
-// Included from `gpu.rs`. An empty reflector list returns before any of this
-// runs, so a Lambert frame does not bind these pipelines.
+// Included from `gpu.rs`.
 //
 // A mirror camera is `mirror_view_proj` (Rust oblique clip). A portal camera
 // is `reflections_portal.vert`, which calls `reflection_portal_point`. Water
@@ -10,12 +9,12 @@ use genos_math::Vec3;
 use genos_scene::look_direction;
 
 use crate::reflections::{self, mirror_view_proj, GRADE_BYTES};
+use crate::water_mesh::WaterDraw;
 use crate::world::{Reflector, ReflectorKind, ShadePlane};
 
 /// Reflectors and shade planes share [`crate::reflections::REFLECTOR_CAP`].
 const PLANES: usize = crate::reflections::REFLECTOR_CAP;
-const WATER_BYTES: u64 = 96 + 12 * 80;
-const _: () = assert!(WATER_BYTES == 96 + (PLANES as u64) * 80);
+const WATER_BYTES: u64 = 7 * 16 + (PLANES as u64) * 80;
 const LINK_BYTES: u64 = 13 * 16;
 const GGX_BYTES: u64 = 6 * std::mem::size_of::<GpuVertex>() as u64;
 
@@ -26,8 +25,6 @@ struct ReflectionGpu {
     shade_count: u32,
     sky: [f32; 3],
     swatch: bool,
-    /// Kept null. `raster_scene` still reads it for the main picture.
-    pass_override: Handle,
     preset: u32,
     rays: u32,
     eye: [f32; 3],
@@ -37,6 +34,7 @@ struct ReflectionGpu {
     aspect: f32,
     enabled: bool,
     water_on: bool,
+    water: WaterDraw,
     view_cap: u32,
     quad_first: u32,
     ran: bool,
@@ -51,7 +49,6 @@ struct ReflectionGpu {
     depth_copy: Image,
     fb: Handle,
     clear_pass: Handle,
-    composite_pass: Handle,
     grade: Buffer,
     water_buf: Buffer,
     link_buf: Buffer,
@@ -76,6 +73,7 @@ struct ReflectionGpu {
     composite_pool: Handle,
     composite_set: Handle,
     water_pipe: Handle,
+    surface_pipe: Handle,
     water_layout: Handle,
     water_set_layout: Handle,
     water_pool: Handle,
@@ -96,7 +94,6 @@ impl ReflectionGpu {
             shade_count: 0,
             sky: [0.45, 0.58, 0.72],
             swatch: false,
-            pass_override: std::ptr::null_mut(),
             preset: 3,
             rays: 0,
             eye: [0.0; 3],
@@ -106,6 +103,7 @@ impl ReflectionGpu {
             aspect: 1.0,
             enabled: false,
             water_on: false,
+            water: WaterDraw::default(),
             view_cap: 0,
             quad_first: 0,
             ran: false,
@@ -120,7 +118,6 @@ impl ReflectionGpu {
             depth_copy: Image::empty(),
             fb: std::ptr::null_mut(),
             clear_pass: std::ptr::null_mut(),
-            composite_pass: std::ptr::null_mut(),
             grade: Buffer::empty(),
             water_buf: Buffer::empty(),
             link_buf: Buffer::empty(),
@@ -143,6 +140,7 @@ impl ReflectionGpu {
             composite_pool: std::ptr::null_mut(),
             composite_set: std::ptr::null_mut(),
             water_pipe: std::ptr::null_mut(),
+            surface_pipe: std::ptr::null_mut(),
             water_layout: std::ptr::null_mut(),
             water_set_layout: std::ptr::null_mut(),
             water_pool: std::ptr::null_mut(),
@@ -212,7 +210,7 @@ impl Gpu {
         camera: &genos_scene::Camera,
         aspect: f32,
         quad_first: u32,
-        _quad_count: u32,
+        surface: WaterDraw,
     ) {
         let mut settings = world.scene.reflections;
         // The mirror views are built for a perspective eye. A parallel view
@@ -253,7 +251,7 @@ impl Gpu {
         } else {
             0
         };
-        let active = settings.enabled
+        let active = surface.active() || settings.enabled
             && reflections::reflection_frame_active(
                 u32::try_from(mirrors).unwrap_or(0),
                 u32::try_from(portals).unwrap_or(0),
@@ -276,7 +274,8 @@ impl Gpu {
         self.reflection.up = up;
         self.reflection.aspect = aspect;
         self.reflection.enabled = active;
-        self.reflection.water_on = settings.water;
+        self.reflection.water = surface;
+        self.reflection.water_on = water > 0 || surface.active();
         // The budget is the reflection settings, not the lighting preset.
         self.reflection.view_cap = settings.mirror_views;
         self.reflection.quad_first = quad_first;
@@ -314,6 +313,10 @@ impl Gpu {
         }
         self.reflection.views_drawn = drawn;
         if self.reflection.water_on {
+            self.prepare_reflection_target();
+            if self.reflection.water.active() {
+                self.copy_water_background();
+            }
             self.draw_water_surfaces(matrix);
         }
         if self.reflection.swatch {
@@ -410,7 +413,7 @@ impl Gpu {
     fn composite_reflector(&self, matrix: &[f32; 16], index: u32, sample: f32) {
         let slot = usize::try_from(index).unwrap_or(0);
         let plane = self.reflection.planes[slot];
-        self.begin_target_pass(self.reflection.composite_pass, self.framebuffer, false);
+        self.begin_target_pass(self.keep_pass_store, self.framebuffer, false);
         unsafe {
             (self.fns.cmd_bind_pipe)(self.cmd, 0, self.reflection.composite_pipe);
             (self.fns.cmd_bind_set)(
@@ -433,7 +436,7 @@ impl Gpu {
             (self.fns.cmd_push)(
                 self.cmd,
                 self.reflection.composite_layout,
-                1,
+                0x11,
                 0,
                 64,
                 matrix.as_ptr() as *const c_void,
@@ -442,7 +445,7 @@ impl Gpu {
             (self.fns.cmd_push)(
                 self.cmd,
                 self.reflection.composite_layout,
-                0x10,
+                0x11,
                 64,
                 16,
                 params.as_ptr() as *const c_void,
@@ -453,62 +456,62 @@ impl Gpu {
         }
     }
 
+    fn copy_water_background(&self) {
+        use pass_sync::{FRAGMENT_SHADER, SHADER_READ, TRANSFER, TRANSFER_WRITE};
+        let target = self.reflection.color.image;
+        self.barrier_aspect(target, 1, 5, 7, FRAGMENT_SHADER, TRANSFER, SHADER_READ, TRANSFER_WRITE);
+        self.copy_color_to(target);
+        self.barrier_aspect(target, 1, 7, 5, TRANSFER, FRAGMENT_SHADER, TRANSFER_WRITE, SHADER_READ);
+    }
+
     fn draw_water_surfaces(&self, matrix: &[f32; 16]) {
-        let count = self.reflection.plane_count;
-        let mut opened = false;
-        for index in 0..count {
-            let slot = usize::try_from(index).unwrap_or(0);
-            let plane = self.reflection.planes[slot];
-            if plane.kind != ReflectorKind::Water {
-                continue;
-            }
-            if !opened {
-                self.begin_target_pass(self.reflection.composite_pass, self.framebuffer, false);
-                unsafe {
-                    (self.fns.cmd_bind_pipe)(self.cmd, 0, self.reflection.water_pipe);
-                    (self.fns.cmd_bind_set)(
-                        self.cmd,
-                        0,
-                        self.reflection.water_layout,
-                        0,
-                        1,
-                        &self.reflection.water_set,
-                        0,
-                        std::ptr::null(),
-                    );
-                    self.set_viewport(self.extent_w, self.extent_h);
-                    (self.fns.cmd_push)(
-                        self.cmd,
-                        self.reflection.water_layout,
-                        1,
-                        0,
-                        64,
-                        matrix.as_ptr() as *const c_void,
-                    );
-                    self.bind_dynamic_verts();
+        let r = &self.reflection;
+        self.begin_target_pass(self.keep_pass_store, self.framebuffer, false);
+        unsafe {
+            (self.fns.cmd_bind_pipe)(self.cmd, 0, r.water_pipe);
+            (self.fns.cmd_bind_set)(
+                self.cmd, 0, r.water_layout, 0, 1, &r.water_set, 0, std::ptr::null(),
+            );
+            self.set_viewport(self.extent_w, self.extent_h);
+            let project = |view: &[f32; 16]| {
+                (self.fns.cmd_push)(
+                    self.cmd, r.water_layout, 1, 0, 64, view.as_ptr() as *const c_void,
+                );
+            };
+            self.bind_dynamic_verts();
+            project(matrix);
+            for index in 0..r.plane_count {
+                let plane = r.planes[usize::try_from(index).unwrap_or(0)];
+                if plane.kind != ReflectorKind::Water {
+                    continue;
                 }
-                opened = true;
+                let [x, y, width, height] = plane.scissor;
+                if width == 0 || height == 0 {
+                    self.set_scissor(0, 0, self.extent_w, self.extent_h);
+                } else {
+                    self.set_scissor(x, y, width, height);
+                }
+                (self.fns.cmd_draw)(self.cmd, 6, 1, r.quad_first + index * 6, 0);
             }
-            let scissor = plane.scissor;
-            if scissor[2] == 0 || scissor[3] == 0 {
-                self.set_scissor(0, 0, self.extent_w, self.extent_h);
-            } else {
-                self.set_scissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+            self.set_scissor(0, 0, self.extent_w, self.extent_h);
+            if r.water.immersion > 0.0 {
+                project(&crate::world::identity_pose());
+                (self.fns.cmd_draw)(self.cmd, 3, 1, r.water.first - 3, 0);
             }
-            unsafe {
-                (self.fns.cmd_draw)(self.cmd, 6, 1, self.reflection.quad_first + index * 6, 0);
+            if r.water.count > 0 {
+                let mut relative = *matrix;
+                relative[12..].copy_from_slice(&[0.0, 0.0, r.water.relative_z, 0.0]);
+                project(&relative);
+                (self.fns.cmd_bind_pipe)(self.cmd, 0, r.surface_pipe);
+                (self.fns.cmd_draw)(self.cmd, r.water.count, 1, r.water.first, 0);
             }
-        }
-        if opened {
-            unsafe {
-                (self.fns.cmd_end_rp)(self.cmd);
-            }
+            (self.fns.cmd_end_rp)(self.cmd);
         }
     }
 
     fn draw_ggx_swatch(&mut self) -> Result<(), String> {
         self.upload_ggx_quad()?;
-        self.begin_target_pass(self.reflection.composite_pass, self.framebuffer, false);
+        self.begin_target_pass(self.keep_pass_store, self.framebuffer, false);
         let identity = crate::world::identity_pose();
         unsafe {
             (self.fns.cmd_bind_pipe)(self.cmd, 0, self.reflection.ggx_pipe);
@@ -594,7 +597,7 @@ impl Gpu {
                 self.reflection.eye[0],
                 self.reflection.eye[1],
                 self.reflection.eye[2],
-                0.0,
+                self.reflection.water.view_tan,
             ],
         );
         push4(
@@ -642,6 +645,12 @@ impl Gpu {
                 self.reflection.sky[2],
                 self.reflection.shade_count as f32,
             ],
+        );
+        let surface = self.reflection.water;
+        push4(
+            &mut bytes,
+            &mut at,
+            [surface.seconds, surface.far, surface.relative_z, surface.immersion],
         );
         for index in 0..PLANES {
             let plane = self.reflection.shade[index];
@@ -1144,6 +1153,16 @@ impl Gpu {
         if self.reflection.pipe.is_null() {
             self.make_reflection_pipes()?;
         }
+        if self.reflection.water.count > 0 && self.reflection.surface_pipe.is_null() {
+            self.reflection.surface_pipe = self.make_reflect_raster(
+                self.reflection.water_layout,
+                self.keep_pass_store,
+                Some(REFLECTION_QUAD_SPV),
+                Some(REFLECTION_WATER_SPV),
+                true,
+                true,
+            )?;
+        }
         let pixels = u64::from(self.extent_w) * u64::from(self.extent_h);
         self.reflection.vram_bytes =
             pixels * 4 * 3 + GRADE_BYTES as u64 + WATER_BYTES + LINK_BYTES + GGX_BYTES;
@@ -1184,12 +1203,12 @@ impl Gpu {
             1,
             self.reflection.depth_copy.view,
         );
+        self.write_combined(self.reflection.water_set, 2, self.reflection.color.view);
         Ok(())
     }
 
     fn make_reflection_pipes(&mut self) -> Result<(), String> {
         self.reflection.clear_pass = self.make_reflect_pass(1, 5, 1, 5, 0)?;
-        self.reflection.composite_pass = self.make_reflect_pass(0, 6, 0, 3, 0)?;
         self.reflection.grade =
             self.make_buffer(GRADE_BYTES as u64, 0x20 | 0x2, Memory::Readback)?;
         self.reflection.water_buf = self.make_buffer(WATER_BYTES, 0x20 | 0x2, Memory::Device)?;
@@ -1340,7 +1359,7 @@ impl Gpu {
         )?;
         self.reflection.composite_pipe = self.make_reflect_raster(
             self.reflection.composite_layout,
-            self.reflection.composite_pass,
+            self.keep_pass_store,
             Some(REFLECTION_QUAD_SPV),
             Some(REFLECTION_COMPOSITE_SPV),
             false,
@@ -1358,7 +1377,7 @@ impl Gpu {
             self.alloc_one(self.reflection.water_pool, self.reflection.water_set_layout)?;
         self.reflection.water_pipe = self.make_reflect_raster(
             self.reflection.water_layout,
-            self.reflection.composite_pass,
+            self.keep_pass_store,
             Some(REFLECTION_QUAD_SPV),
             Some(REFLECTION_WATER_SPV),
             false,
@@ -1371,7 +1390,7 @@ impl Gpu {
         self.reflection.ggx_layout = self.push_only_layout(1, 64)?;
         self.reflection.ggx_pipe = self.make_reflect_raster(
             self.reflection.ggx_layout,
-            self.reflection.composite_pass,
+            self.keep_pass_store,
             Some(REFLECTION_QUAD_SPV),
             Some(REFLECTION_GGX_SPV),
             false,
@@ -1458,7 +1477,7 @@ impl Gpu {
     }
 
     fn storage_sampler_layout(&self) -> Result<Handle, String> {
-        self.binding_layout(&[(0, 7, 0x10), (1, 1, 0x10)])
+        self.binding_layout(&[(0, 7, 0x10), (1, 1, 0x10), (2, 1, 0x10)])
     }
 
     fn binding_layout(&self, bindings: &[(u32, u32, u32)]) -> Result<Handle, String> {
@@ -1746,7 +1765,7 @@ impl Gpu {
             size_count: u32,
             sizes: *const Size,
         }
-        let sizes = [Size { kind: 7, count: 1 }, Size { kind: 1, count: 1 }];
+        let sizes = [Size { kind: 7, count: 1 }, Size { kind: 1, count: 2 }];
         let pool = PoolInfo {
             s_type: 33,
             next: std::ptr::null(),
@@ -1998,12 +2017,6 @@ impl Gpu {
             preserve_count: 0,
             preserve: std::ptr::null(),
         };
-        // The composite pass begins on the scene framebuffer, so the
-        // attachments stay compatible with `Gpu::make_render_pass`
-        // (VUID-VkRenderPassBeginInfo-renderPass-00904). Compatibility is
-        // formats, samples, and layouts. These masks are the reflection
-        // helpers: they wait on the fragment-shader sample of the lit color,
-        // which the scene pass's transfer masks do not name.
         let into = pass_sync::reflect_pass_in();
         let out = pass_sync::reflect_pass_out();
         let deps = [
@@ -2145,6 +2158,7 @@ impl Gpu {
         self.destroy_reflection_targets();
         let pipes = [
             self.reflection.water_pipe,
+            self.reflection.surface_pipe,
             self.reflection.pipe,
             self.reflection.albedo_pipe,
             self.reflection.portal_pipe,
@@ -2191,10 +2205,8 @@ impl Gpu {
                     (self.fns.destroy_desc_layout)(self.device, layout, std::ptr::null());
                 }
             }
-            for pass in [self.reflection.clear_pass, self.reflection.composite_pass] {
-                if !pass.is_null() {
-                    (self.fns.destroy_render_pass)(self.device, pass, std::ptr::null());
-                }
+            if !self.reflection.clear_pass.is_null() {
+                (self.fns.destroy_render_pass)(self.device, self.reflection.clear_pass, std::ptr::null());
             }
             if !self.reflection.query_pool.is_null() {
                 (self.fns.destroy_query_pool)(

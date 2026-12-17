@@ -176,6 +176,9 @@ pub const TERRAIN_DEPTH: &str = "terrain_depth";
 /// Blend terrain height, normal and albedo toward the next level.
 pub const TERRAIN_MORPH: &str = "terrain_morph";
 
+/// Sample and draw moving water at the simulation time.
+pub const WATER_CLOCK: &str = "water_clock";
+
 /// True when the named production guard is in force.
 #[must_use]
 #[inline]
@@ -251,6 +254,7 @@ mod tests {
         assert!(super::guard(super::RUNTIME_FINISH));
         assert!(super::guard(super::TERRAIN_DEPTH));
         assert!(super::guard(super::TERRAIN_MORPH));
+        assert!(super::guard(super::WATER_CLOCK));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));
         assert!(super::guard("unknown_guard"));

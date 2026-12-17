@@ -72,7 +72,7 @@ impl Gpu {
                 // The draw list is empty. This uses the normal raster pass and
                 // the same overlay shader as the next frame, without lighting.
                 self.raster_scene(self.framebuffer, self.extent_w, self.extent_h, &crate::identity_pose(), true);
-                self.copy_color_to_swapchain(swap);
+                self.copy_color_to(swap);
                 self.note_overlay_count(0);
             }
             self.image_barrier(swap, 7, 1000001002, 0x1000, 0x2000, 0x1000, 0);

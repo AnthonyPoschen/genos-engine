@@ -1251,9 +1251,8 @@ impl Renderer {
         let mut dynamic = dynamic;
         dynamic.extend(overlay_verts);
         let quad_first = u32::try_from(dynamic.len()).unwrap_or(0);
-        let quads = crate::reflections::reflector_quads(&world.reflectors);
-        let quad_count = u32::try_from(quads.len()).unwrap_or(0);
-        dynamic.extend(quads);
+        dynamic.extend(crate::reflections::reflector_quads(&world.reflectors));
+        let water = crate::water_mesh::append(&mut dynamic, &world.scene, camera, relative_z);
         if !dynamic.is_empty() {
             self.gpu.upload(&dynamic)?;
         }
@@ -1309,7 +1308,7 @@ impl Renderer {
         self.gpu.set_draws(draws);
         self.gpu.note_overlay_count(overlay_count);
         self.gpu
-            .note_reflections(world, camera, aspect, quad_first, quad_count);
+            .note_reflections(world, camera, aspect, quad_first, water);
         self.gpu
             .note_particles(&world.scene.particles, camera, aspect);
         self.gpu.wire_on = wireframe;
@@ -2264,8 +2263,7 @@ struct Gpu {
     aa_fxaa: Handle,
     aa_pool: Handle,
     aa_sets: [Handle; 2],
-    /// Mirror views, the water quad, and the grade buffer. Idle when the scene
-    /// has no reflector.
+    /// Mirror views, water surfaces and the grade buffer.
     reflection: ReflectionGpu,
     fns: Fns,
     memory_props: MemProps,
@@ -4454,7 +4452,7 @@ impl Gpu {
                 self.record_particle_draw();
             }
             self.frame_stamp(slot, FrameStamp::Overlay);
-            self.copy_color_to_swapchain(swap);
+            self.copy_color_to(swap);
             // The host copy is a whole picture over the bus; only a readback pays it.
             if self.copy_picture {
                 self.ensure_picture_host()?;
@@ -9308,7 +9306,7 @@ impl Gpu {
         }
     }
 
-    fn copy_color_to_swapchain(&self, swap: Handle) {
+    fn copy_color_to(&self, target: Handle) {
         #[repr(C)]
         #[derive(Clone, Copy)]
         struct Layers {
@@ -9359,7 +9357,7 @@ impl Gpu {
                 self.cmd,
                 self.color.image,
                 6,
-                swap,
+                target,
                 7,
                 1,
                 &region as *const Region as *const u8,

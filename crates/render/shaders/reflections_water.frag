@@ -27,10 +27,12 @@ layout(std430, set = 0, binding = 0) readonly buffer WaterData {
     vec4 up;
     vec4 params;
     vec4 sky;
+    vec4 surface;
     Plane planes[PLANE_CAP];
 } water;
 
 layout(set = 0, binding = 1) uniform sampler2D scene_depth;
+layout(set = 0, binding = 2) uniform sampler2D scene_color;
 
 const float HIT_DENOM_EPS = 1.0e-6;
 const float HIT_MIN_T = 0.01;
@@ -41,6 +43,18 @@ const float DEPTH_ALONG_EPS = 1.0e-4;
 const float NORMAL_EPS = 1.0e-8;
 const float CLEAR_DEPTH = 0.9995;
 const float COS_T_FLOOR = 0.05;
+
+const vec3 DEEP_COLOR = vec3(0.023, 0.33, 0.42);
+const vec3 EXTINCTION = vec3(0.53, 0.25, 0.22);
+const float SUBMERGE_FADE = 0.12;
+const float FLOW_PERIOD = 3.0;
+const float RIPPLE_NEAR = 9.0;
+const float RIPPLE_FAR = 42.0;
+const float RIPPLE_TILT = 0.12;
+const float SURFACE_FOAM = 0.26;
+const float REFRACTION_LIMIT = 0.65;
+const float SKY_LOW = 0.64;
+const float SKY_HIGH = 1.18;
 
 bool hit_plane(vec3 origin, vec3 dir, Plane p, out float travel, out vec3 color) {
     vec3 normal = p.normal_hv.xyz;
@@ -98,7 +112,98 @@ vec3 reconstruct(float depth, vec2 frag) {
     return water.eye.xyz + dir * (dist_fwd / along);
 }
 
+float forward_distance(float depth) {
+    float offset = water.surface.z;
+    float far = water.surface.y;
+    return offset / (depth - 1.0 + offset / far);
+}
+
+vec3 through_water(vec3 background, float distance) {
+    return mix(DEEP_COLOR, background, exp(-EXTINCTION * distance));
+}
+
+vec3 ripples(vec2 p) {
+    const vec2 a = vec2(3.2, 5.1);
+    const vec2 b = vec2(7.4, -2.9);
+    const vec2 c = vec2(-9.6, 13.3);
+    const vec2 d = vec2(6.6, 17.7);
+    const float fine = 0.35;
+    const float crest_low = 1.25;
+    const mat2 bend = mat2(0.72, 0.45, -0.37, 1.8);
+    const mat2 bend_fine = mat2(2.74, 1.5, -2.37, 2.1);
+    const float amplitude = 0.42;
+    const float small_amplitude = 0.17;
+    const float crest_high = 2.45;
+    p += amplitude * sin(bend * p) + small_amplitude * cos(bend_fine * p);
+    float phase = sin(dot(p, a));
+    float first = sin(dot(p, b) + phase);
+    float second = sin(dot(p, c) + first + phase);
+    float third = sin(dot(p, d) + second);
+    return vec3(first + fine * second, phase + fine * third,
+                smoothstep(crest_low, crest_high, phase + second + third));
+}
+
+vec3 flow_detail(vec2 position, vec2 velocity) {
+    float phase = fract(water.surface.x / FLOW_PERIOD);
+    float alternate = fract(phase + GRADE_HALF);
+    vec2 shift = velocity * FLOW_PERIOD;
+    return mix(ripples(position - phase * shift), ripples(position - alternate * shift),
+               abs(NDC_SCALE * phase - 1.0));
+}
+
+vec3 sampled_surface(vec2 uv, float depth) {
+    vec3 incident = normalize(v_pos);
+    float range = length(v_pos);
+    float strength = (1.0 - smoothstep(RIPPLE_NEAR, RIPPLE_FAR, range))
+                   * min(1.0, length(v_albedo.xy));
+    vec3 detail = strength * flow_detail(v_uv, v_albedo.xy);
+    vec3 normal = normalize(v_normal + RIPPLE_TILT * vec3(detail.x, 0.0, detail.y));
+    bool below = water.surface.w > 0.0;
+    vec3 facing = below ? -normal : normal;
+    float ratio = below ? 1.0 / WATER_IOR : WATER_IOR;
+    float fresnel = reflection_fresnel(ratio, max(0.0, dot(facing, -incident)));
+    vec3 reflected = reflection_mirror_dir(incident, facing);
+    vec3 sky = water.sky.rgb * mix(SKY_LOW, SKY_HIGH, clamp(reflected.y, 0.0, 1.0));
+    vec3 reflection = nearest_plane(water.eye.xyz + v_pos, reflected, below ? DEEP_COLOR : sky);
+    vec3 transmitted;
+    vec3 result = reflection;
+    if (reflection_refract(incident, facing, 1.0 / ratio, transmitted)) {
+        float to_opaque = max(0.0, forward_distance(depth) * gl_FragCoord.w - 1.0) * range;
+        float column = min(v_albedo.z, abs(incident.y) * to_opaque);
+        float path = column / max(COS_T_FLOOR, abs(dot(transmitted, facing)));
+        vec3 hit = v_pos + transmitted * min(REFRACTION_LIMIT, path);
+        vec3 right = normalize(cross(water.forward.xyz, vec3(0.0, 1.0, 0.0)));
+        vec3 up = cross(right, water.forward.xyz);
+        vec2 offset = vec2(dot(hit, right) / water.up.w, -dot(hit, up));
+        float ahead = dot(hit, water.forward.xyz);
+        vec2 bent = GRADE_HALF + GRADE_HALF * offset / (max(ahead, DEPTH_ALONG_EPS) * water.eye.w);
+        if (ahead <= 0.0 || any(lessThan(bent, vec2(0.0))) || any(greaterThan(bent, vec2(1.0)))
+            || texture(scene_depth, bent).r <= gl_FragCoord.z) {
+            bent = uv;
+        }
+        vec3 background = texture(scene_color, bent).rgb;
+        vec3 transmission = below ? background : through_water(background, path);
+        result = mix(transmission, reflection, fresnel);
+    }
+    return below ? through_water(result, range) : mix(result, vec3(1.0), SURFACE_FOAM * detail.z);
+}
+
 void main() {
+    vec2 frag = gl_FragCoord.xy;
+    vec2 uv = frag / max(water.params.zw, vec2(1.0));
+    float depth = texture(scene_depth, uv).r;
+    if (v_shade == 0.0) {
+        vec3 background = texture(scene_color, uv).rgb;
+        float submerged = smoothstep(0.0, SUBMERGE_FADE, water.surface.w);
+        vec2 screen = (uv * NDC_SCALE - 1.0) * vec2(water.up.w, 1.0) * water.eye.w;
+        float distance = length(vec3(screen, 1.0)) * forward_distance(depth);
+        out_color = vec4(mix(background, through_water(background, distance), submerged), 1.0);
+        return;
+    }
+    if (v_shade < 0.0) {
+        out_color = vec4(sampled_surface(uv, depth), 1.0);
+        return;
+    }
     vec3 eye = water.eye.xyz;
     vec3 incident = normalize(v_pos - eye);
     vec3 geom = dot(v_normal, v_normal) > NORMAL_EPS ? normalize(v_normal) : vec3(0.0, 1.0, 0.0);
@@ -119,9 +224,6 @@ void main() {
         transmitted = nearest_plane(v_pos, transmitted_dir, v_albedo);
     }
     float beer_dist = 0.0;
-    vec2 frag = gl_FragCoord.xy;
-    vec2 uv = frag / max(water.params.zw, vec2(1.0));
-    float depth = texture(scene_depth, uv).r;
     if (depth < CLEAR_DEPTH) {
         vec3 hit = reconstruct(depth, frag);
         float thickness = abs(dot(hit - v_pos, facing));

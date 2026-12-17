@@ -473,3 +473,155 @@ fn shape_growth_preserves_the_previous_draw() {
     assert!(counts[0].0 > 100 && counts[0].1 == 0 && counts[1].1 > 100);
     assert_eq!(counts[0].0, counts[1].0, "lost resident shape (guard {})", genos_render::SHAPE_GROWTH);
 }
+
+fn river_bed_and_deck() -> World {
+    use genos_scene::{Floor, Vec3};
+
+    let mut scene = Scene::empty(Floor {
+        position: Vec3::new(0.0, -2.0, 0.0),
+        half_x: 50.0,
+        half_z: 50.0,
+        color: [0.6, 0.45, 0.22],
+    });
+    scene.lighting.cone.enabled = false;
+    let mut world = World::from_scene(scene);
+    let mut deck = card::card(0, 0.0, 0.0, 0.0, 2.0, 1.0);
+    deck.bounds = genos_render::Bounds {
+        center: [0.0, 1.2, 0.0],
+        half: [5.0, 0.01, 0.8],
+    };
+    if let genos_render::DrawKind::Mesh {
+        vertices, surface, ..
+    } = &mut deck.kind
+    {
+        *surface = None;
+        for point in vertices {
+            *point = [point[0] * 5.0, 1.2, -point[1] * 0.8];
+        }
+    }
+    world.objects.push(deck);
+    let river = |z: f64| genos_scene::water::RiverPoint {
+        center: genos_scene::water::WidePos::new(0.0, 0.01 * z, z),
+        width: 5.0,
+        depth: 2.0,
+        speed: 1.5,
+    };
+    world
+        .scene
+        .water
+        .add_river(vec![river(20.0), river(-20.0)])
+        .expect("river");
+    world
+}
+
+fn ocean_swell() -> genos_scene::water::Water {
+    use genos_scene::water::{GerstnerWave, Water};
+    let mut water = Water::new();
+    water
+        .add_ocean(
+            0.0,
+            2.0,
+            vec![GerstnerWave {
+                direction: [0.2, 1.0],
+                amplitude: 0.28,
+                wavelength: 6.0,
+                speed: 1.0,
+                steepness: 0.5,
+            }],
+        )
+        .expect("ocean");
+    water
+}
+
+#[test]
+fn water_flows_below_a_dry_deck() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let mut world = river_bed_and_deck();
+    world.scene.reflections.water = false;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut draw =
+        |world: &World, camera: &Camera| PresentedFrame::from_draw(window, renderer, world, camera);
+    let dry = draw(&world, &camera);
+    world.scene.reflections.water = true;
+    let wet = draw(&world, &camera);
+    world.scene.water_seconds = 0.25;
+    let moved = draw(&world, &camera);
+    let frozen = draw(&world, &camera);
+    let sample = |frame: &PresentedFrame, x: usize, y: usize| {
+        let at = (y * width + x) * 4;
+        [frame.pixels[at], frame.pixels[at + 1], frame.pixels[at + 2]]
+    };
+    let deck = |frame: &PresentedFrame| sample(frame, width / 2, height * 7 / 20);
+    let bank = |frame: &PresentedFrame| sample(frame, width / 8, height * 3 / 4);
+    let channel = |frame: &PresentedFrame| sample(frame, width / 2, height * 3 / 4);
+    let changes = |before: &PresentedFrame, after: &PresentedFrame| {
+        (height * 2 / 3..height * 5 / 6)
+            .flat_map(|y| (width * 2 / 5..width * 3 / 5).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                sample(before, x, y)
+                    .into_iter()
+                    .zip(sample(after, x, y))
+                    .any(|(a, b)| a.abs_diff(b) > 3)
+            })
+            .count()
+    };
+    let river_change = changes(&wet, &moved);
+    let still = changes(&moved, &frozen);
+    eprintln!(
+        "water gate deck {:?} -> {:?} bank {:?} -> {:?} channel {:?} -> {:?} changed {river_change} frozen {still}",
+        deck(&dry), deck(&wet), bank(&dry), bank(&wet), channel(&dry), channel(&wet)
+    );
+
+    camera.position.y = -0.45;
+    camera.pitch = 0.0;
+    let below = draw(&world, &camera);
+    world.scene.reflections.water = false;
+    let clear = draw(&world, &camera);
+    world.scene.reflections.water = true;
+    world.scene.water = ocean_swell();
+    camera.position.y = 1.0;
+    camera.pitch = -0.18;
+    let ocean = draw(&world, &camera);
+    world.scene.water_seconds += 1.0;
+    let swell = draw(&world, &camera);
+    let ocean_change = changes(&ocean, &swell);
+    eprintln!(
+        "water gate ocean {ocean_change} submerged {:?} -> {:?}",
+        channel(&clear),
+        channel(&below)
+    );
+    assert!(
+        deck(&dry)[0] > 200 && deck(&wet) == deck(&dry),
+        "the water covered the deck"
+    );
+    assert_eq!(bank(&dry), bank(&wet), "water spilled onto the bank");
+    assert!(
+        channel(&dry)[2].saturating_sub(channel(&wet)[2]) > 20,
+        "background visible without water absorption"
+    );
+    assert!(
+        channel(&clear)[2].saturating_sub(channel(&below)[2]) > 20,
+        "missing underwater absorption"
+    );
+    assert_eq!(still, 0, "current moved while the clock was paused");
+    assert!(
+        river_change > width,
+        "no visible current (guard {})",
+        genos_render::WATER_CLOCK
+    );
+    assert!(
+        ocean_change > width,
+        "no visible swell (guard {})",
+        genos_render::WATER_CLOCK
+    );
+}

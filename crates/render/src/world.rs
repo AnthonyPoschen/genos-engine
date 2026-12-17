@@ -514,7 +514,7 @@ pub struct World {
     pub objects: Vec<Object>,
     /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
     pub moving_occluders: Vec<MovingOccluder>,
-    /// Planar mirrors, portals, and water. Empty skips the reflection passes.
+    /// Planar mirrors, portals, and flat water. Scene water uses the same pass.
     pub reflectors: Vec<Reflector>,
     /// Planes the water shader raycasts, and meshes the reflection views draw.
     pub shade_planes: Vec<ShadePlane>,

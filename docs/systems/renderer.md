@@ -249,6 +249,22 @@ The presented-frame gate `the_runtime_finish_changes_the_presented_surface` chec
 
 A weapon optic is a screen-space lens on the one 1x frame ([Scopes](scopes.md), ADR 0052). `Renderer::set_scope` takes a `scope::ScopeView` for the next draws; `None` draws no lens. The caller keeps the camera's tangent at `ScopeView::render_tan` (the base tangent) and passes the weapon's pose through `scope::viewmodel_pose` (the near plane). A surface with `MAT_VIEWMODEL` is cut by the scope portal in the depth prepass (`depth_mask.frag`) and the G-buffer (`gbuffer.frag`): the raster layout's second push range (fragment, 64 bytes at offset 64, `scope_portal.glsl`). The display pass (`hdr_agx.comp`) draws the lens from 80 more push bytes (`scope_lens.glsl`) before the exposure; the lighting layout's push range is 128 bytes. At high quality with `temporal` on, the renderer jitters the raster by a sub-pixel step (`scope::LensHistory`, `scope::jitter_view_proj`) and the lens keeps a history in one storage buffer (binding 21 of the lighting set, 16 bytes a pixel, made on first use, freed on a resize; `scope_gpu.rs`). The lens adds no image (`scope_picture.rs`). The vertex shaders transform normals by the inverse transpose of the model matrix, so a scaled mesh keeps its true normals. With `legacy_bytes` there is no display pass and no lens.
 
+## Water in a perspective view
+
+Place [water regions](scene.md#water-regions) in the scene. Set `Scene.water_seconds` to the time of the physics step. The renderer samples `Scene.water` at that time. The `enabled` and `water` fields in `ReflectionSettings` control the draw. Neither setting changes buoyancy.
+
+`water_mesh.rs` samples world positions on a grid and sends camera-relative triangles to the reflection pass. The spacing starts at 0.5 m and doubles with distance. At a region boundary, the renderer searches along each crossing edge. Separate triangles keep a high lake from sloping down to the ocean. A narrow channel or island can disappear between samples. The grid spans about 3 km from the camera at its largest setting.
+
+The mesh tests depth against the opaque scene, so a deck hides the water below. The shader uses the sampled normals and carries ripple detail along the sampled horizontal velocity. It reuses the mirror target for a copy of the lit frame. A short offset along the refracted ray samples this copy. The [reflection design](reflections-design.md#water) supplies the dielectric Fresnel and Snell equations. The shader approximates scatter with a fixed deep color and applies Beer–Lambert absorption per channel. Reflections see the sky and explicit shade planes. The surface does not yet write the G-buffer or feed the light cache. The ripple detail adds no forces, wake simulation or caustics.
+
+When the eye enters a water column, absorption fades in over 0.12 m. It uses the distance to opaque geometry. A ray that leaves the side of a finite region can show too much absorption. The camera check uses the same immersion and depth as [`scene.water_sample`](editor/agent-inspection.md#water-at-a-point).
+
+Run `cargo test -p genos-render --test gate_presented water_flows_below_a_dry_deck -- --nocapture` on a compositor. The check compares the presented deck, bank, river, submerged view and ocean. With `--features knockout` and `GENOS_KNOCKOUT=water_clock`, both motion counts fall to zero and the check fails.
+
+Run that check and `cargo test -p genos-render --test reflections_frame` with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Check the logs with `scripts/vk-validation-gate.py`. The old composite pass used incompatible dependencies on the scene framebuffer (00904). It also omitted a shader stage in each push (01796). The composite now uses the scene pass that keeps depth and pushes both stages.
+
+Also capture the editor with an overlay above water. Run `genos-editor --headless --scene water --frames 6` with the same validation layer. Check the log with `scripts/vk-validation-gate.py <log>`. The overlay used to inherit the water descriptor set (08600). It now binds the raster set before drawing the controls.
+
 ## Networking
 
 - **Replicated state:** `HdrSettings` only. The scene image, the pyramid, the histogram, and the swapchain stay on the client that presents.
