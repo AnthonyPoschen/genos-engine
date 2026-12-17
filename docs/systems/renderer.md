@@ -37,6 +37,8 @@ One Vulkan path serves Linux, Windows, and macOS. macOS uses MoltenVK. The rende
 
 A level keeps one shape pool on the GPU. Identical shapes share one block and the same pointers. The draw uploads a new block once. A later frame reuses that block. A shape with no users returns to the free list. Particles and the overlay stay in a separate patch.
 
+When the pool grows, the GPU copies the previous vertices into the new buffer before the draw uploads changed spans. A span may reuse a hole in the copied range. Uploading the entire pool on a terrain descent moved 319 MB through staging for a 6.7 MB change. Run `cargo test --release -p genos-render --test gate_presented shape_growth -- --nocapture` to check the existing and new shapes in the same frame after growth.
+
 Particle image pixels stay in one resident buffer. The draw uploads those pixels when the image is first admitted or when the pixels change. A later frame can move particles, age them, or select another frame of the same image. That frame does not upload the pixels again. The per-frame write is the positions, the ages, or the frame selection.
 
 Shape blocks and particle images share one byte budget. Required in-view geometry outranks unused blocks and optional particle images. A new admit that would pass the budget drops unused blocks first. It then shrinks or drops the particle image. Geometry that fits on its own stays resident.

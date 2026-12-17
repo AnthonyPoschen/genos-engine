@@ -3928,13 +3928,16 @@ impl Gpu {
             self.wait_all_inflight()?;
         }
         if grow {
-            let next = self.make_buffer(
+            // A later growth copies this buffer directly into its successor.
+            let mut next = self.make_buffer(
                 bytes.max(self.shapes.size.saturating_mul(2)).max(4096),
-                0x80 | 0x2,
+                0x80 | 0x2 | 0x1,
                 Memory::Device,
             )?;
-            let count = u32::try_from(verts.len()).unwrap_or(u32::MAX);
-            self.upload_verts_to_device(&next, verts, &[(0, count)])?;
+            if let Err(err) = self.upload_verts_to_device(&next, verts, dirty) {
+                self.destroy_buffer(&mut next);
+                return Err(err);
+            }
             let mut old = std::mem::replace(&mut self.shapes, next);
             self.destroy_buffer(&mut old);
         } else {
@@ -4011,6 +4014,30 @@ impl Gpu {
                     return Err(err);
                 }
             };
+            if dst.buffer != self.shapes.buffer
+                && self.shapes_submitted > 0
+                && crate::gate::guard(crate::gate::SHAPE_GROWTH)
+            {
+                // Retain the prefix on the device. Dirty ranges can include
+                // newly reused holes in that prefix, so write them second.
+                use pass_sync::{TRANSFER, TRANSFER_READ, TRANSFER_WRITE};
+                let prefix = BufferCopy {
+                    src: 0,
+                    dst: 0,
+                    size: u64::from(self.shapes_submitted) * stride,
+                };
+                self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_READ);
+                unsafe {
+                    (self.fns.cmd_copy_buffer)(
+                        cmd,
+                        self.shapes.buffer,
+                        dst.buffer,
+                        1,
+                        std::ptr::from_ref(&prefix).cast::<u8>(),
+                    );
+                }
+                self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_WRITE);
+            }
             self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
             unsafe {
                 (self.fns.cmd_copy_buffer)(

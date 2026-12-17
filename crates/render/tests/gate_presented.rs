@@ -445,3 +445,31 @@ fn minified_stripes_stay_stable_with_a_sharp_atlas_neighbour() {
     eprintln!("minified stripes {low}..{high}, largest change {shift}");
     assert!(low > 20 && high - low < 12 && shift < 8, "subpixel stripes flicker or vanish (guard {})", genos_render::ATLAS_MINIFY);
 }
+
+#[test]
+fn shape_growth_preserves_the_previous_draw() {
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let camera = Camera::new(0.0, 0.0, 0.0);
+    owner.device.set_debug_view(DebugView { mode: ViewMode::Albedo, ..DebugView::default() });
+    let mut counts = Vec::new();
+    // The second card exceeds the initial 4 KiB vertex allocation.
+    for (x, copies, rgb) in [(-1.0, 1, [0.0, 1.0, 0.0]), (1.0, 32, [1.0, 0.0, 1.0])] {
+        let mut panel = card::card(0, x, camera.position.y, -4.0, 1.5, 1.0);
+        if let genos_render::DrawKind::Mesh { vertices, texcoords, color, surface, .. } = &mut panel.kind {
+            *surface = None;
+            *color = rgb;
+            *vertices = vertices.repeat(copies);
+            texcoords.clear();
+        }
+        world.objects.push(panel);
+        let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let green = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[1] > 220 && c[0] < 30).count();
+        let magenta = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[1] < 30 && c[0] > 220).count();
+        counts.push((green, magenta));
+    }
+    eprintln!("shape growth (resident, added): {counts:?}");
+    assert!(counts[0].0 > 100 && counts[0].1 == 0 && counts[1].1 > 100);
+    assert_eq!(counts[0].0, counts[1].0, "lost resident shape (guard {})", genos_render::SHAPE_GROWTH);
+}

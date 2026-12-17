@@ -9,6 +9,7 @@ cd "$root"
 # binary:test:guard
 tests=(
   "gate_presented:minified_stripes_stay_stable_with_a_sharp_atlas_neighbour:atlas_minify"
+  "gate_presented:shape_growth_preserves_the_previous_draw:shape_growth"
   "gate_presented:terrain_morph_moves_the_surface_and_blends_its_material:terrain_morph"
   "gate_presented:terrain_depth_separates_nearby_surfaces_far_from_the_origin:terrain_depth"
   "gate_presented:approaching_a_surface_keeps_its_normal_map:normal_distance"

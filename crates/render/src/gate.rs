@@ -168,6 +168,9 @@ pub const NORMAL_ORIENTATION: &str = "normal_orientation";
 /// the baked appearance in place for every setting.
 pub const RUNTIME_FINISH: &str = "runtime_finish";
 
+/// Preserve resident vertices when the device buffer grows.
+pub const SHAPE_GROWTH: &str = "shape_growth";
+
 /// Project close terrain surfaces relative to the eye.
 pub const TERRAIN_DEPTH: &str = "terrain_depth";
 /// Blend terrain height, normal and albedo toward the next level.
@@ -248,6 +251,7 @@ mod tests {
         assert!(super::guard(super::RUNTIME_FINISH));
         assert!(super::guard(super::TERRAIN_DEPTH));
         assert!(super::guard(super::TERRAIN_MORPH));
+        assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));
         assert!(super::guard("unknown_guard"));
     }
