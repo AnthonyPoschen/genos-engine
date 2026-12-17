@@ -119,7 +119,11 @@ def _column(image, pos, title, name, values, visibility, limits, ids):
     tile[faces < 0] = [35, 45, 57]
     image.paste(Image.fromarray(tile).resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS), (x, y + 32))
     draw = ImageDraw.Draw(image)
-    draw.text((x, y), f"{title}   /   {label}", font=_font(18, True), fill="white")
+    heading = f"{title}   /   {label}"
+    font = _font(18, True)
+    if draw.textlength(heading, font=font) > 260:
+        font = _font(15, True)
+    draw.text((x, y), heading, font=font, fill="white")
     if name == "corner_deg":
         low, high = 90 - low, 90 - high
         desc = f"with a corner < {90 - cutoff:g}°"
@@ -147,7 +151,7 @@ def _column(image, pos, title, name, values, visibility, limits, ids):
     return result
 
 
-def save_map(scan, posed, path, *, clip, time, metric, view, limits):
+def save_map(scan, posed, path, *, clip, time, metric, view, limits, peaks=None):
     """Write one image. Count and color a face by its worst triangle, including hidden faces."""
     poses = [scan.rest] if time is None else [scan.rest, posed]
     has_quads = len(scan.quads) > 0
@@ -155,11 +159,13 @@ def save_map(scan, posed, path, *, clip, time, metric, view, limits):
     if metric not in (*TOPOLOGY, "stretch", "compression"):
         last = metric
     strain = ("stretch", "compression", last)
-    rows = [(0, TOPOLOGY if has_quads else strain)]
+    rows = [("bind", TOPOLOGY if has_quads else strain)]
     if time is not None:
         if has_quads:
-            rows.append((1, TOPOLOGY))
-        rows.append((1, strain))
+            rows.append(("posed", TOPOLOGY))
+        rows.append(("posed", strain))
+        if peaks is not None:
+            rows.append(("clip", strain))
     image = Image.new("RGB", (WIDTH * 3 + 4 * PAD, 88 + STRIDE * len(rows)), "#141b24")
     draw = ImageDraw.Draw(image)
     subject = "Bind pose" if time is None else f"{clip}    /    {time:.6g} s"
@@ -179,20 +185,21 @@ def save_map(scan, posed, path, *, clip, time, metric, view, limits):
     ids = np.fromiter(scan.faces, dtype=int)
     parents = np.repeat(np.arange(len(ids)), [len(loop) - 2 for loop in scan.faces.values()])
     counts = {}
-    for index, projected in enumerate(_project(poses, view)):
-        fields = scan.fields(poses[index])
-        visibility = _visible(projected, scan.triangles, parents)
-        key = "posed" if index else "bind"
-        counts[key] = {}
-        for row, (source, names) in enumerate(rows):
-            if source != index:
-                continue
-            for column, name in enumerate(names):
-                values = np.full(len(scan.faces), np.nan)
-                np.fmax.at(values, parents, fields[name])
-                pos = (PAD + column * (WIDTH + PAD), 84 + row * STRIDE)
-                title = "Posed" if index else "Bind"
-                counts[key][name] = _column(image, pos, title, name, values, visibility, limits, ids)
+    views = [_visible(projection, scan.triangles, parents) for projection in _project(poses, view)]
+    fields = {"bind": scan.fields(scan.rest), "clip": peaks}
+    if time is not None:
+        fields["posed"] = scan.fields(posed)
+    for row, (key, names) in enumerate(rows):
+        # Every face can peak at a different time. Show the combined values
+        # on the bind surface so they cannot be mistaken for a single pose.
+        visibility = views[1 if key == "posed" else 0]
+        title = "Clip max on bind" if key == "clip" else key.capitalize()
+        panels = counts.setdefault(key, {})
+        for column, name in enumerate(names):
+            values = np.full(len(scan.faces), np.nan)
+            np.fmax.at(values, parents, fields[key][name])
+            pos = (PAD + column * (WIDTH + PAD), 84 + row * STRIDE)
+            panels[name] = _column(image, pos, title, name, values, visibility, limits, ids)
     path.parent.mkdir(parents=True, exist_ok=True)
     image.save(path)
     return {"path": str(path), "time": time, "peak": metric, "view": view, "counts": counts}

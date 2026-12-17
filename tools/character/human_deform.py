@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Measure the bind surface or find the worst skin deformations across a native Genos clip."""
+"""Measure the bind surface or find the worst skin deformations in native Genos clips."""
 
 import argparse
 import heapq
 import itertools
 import json
 import math
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -38,7 +39,7 @@ def schedule(clip, times, fps):
     duration = clip["duration"]
     if times:
         if min(times) < 0 or max(times) > duration:
-            raise ValueError(f"Choose times from 0 to {duration} seconds")
+            raise ValueError(f"Choose times from 0 to {duration} seconds for {clip['name']}")
         return iter(sorted(set(times)))
     frames = {0.0, duration}
     frames.update(k["time"] for track in clip["tracks"] for k in track["keys"])
@@ -63,34 +64,55 @@ def native(tool, path, commands):
     return json.loads(reply.stdout.splitlines()[0])["replies"]
 
 
+def select_clips(clips, name):
+    if not isinstance(clips, list):
+        raise TypeError("Expected a list of clips")
+    if name is not None:
+        matches = [c for c in clips if c["name"] == name]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one clip named {name}. Use --clips for an external set.")
+        return matches
+    if not clips:
+        raise ValueError("No clips to inspect. Use --clips for an external set.")
+    seen = set()
+    for clip in clips:
+        name = clip.get("name") if isinstance(clip, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Each clip needs a name")
+        if name in seen:
+            raise ValueError(f"Duplicate clip name {name}")
+        seen.add(name)
+    return clips
+
+
 def load(args, temp):
     if not args.document.is_file():
         raise ValueError(f"Missing mesh {args.document}")
     commands = []
     if args.clips:
-        clips = json.loads(args.clips.read_text())["clips"]
-        chosen = find_clip(clips, args.clip)
-        commands.append(
-            {
-                "command": "set_clip",
-                "name": args.clip,
-                "tracks": chosen["tracks"],
-                "duration": chosen["duration"],
-            }
-        )
+        external = select_clips(json.loads(args.clips.read_text())["clips"], args.clip)
+        for clip in external:
+            commands.append(
+                {
+                    "command": "set_clip",
+                    "name": clip["name"],
+                    "tracks": clip["tracks"],
+                    "duration": clip["duration"],
+                }
+            )
     commands.append({"command": "save", "path": str(temp)})
     native(args.mesh_do, args.document, commands)
-    return json.loads(temp.read_text())
+    doc = json.loads(temp.read_text())
+    mesh = doc["mesh"]
+    if args.clips:
+        by_name = {c["name"]: c for c in mesh["clips"]}
+        mesh["clips"] = [by_name[c["name"]] for c in external]
+    elif not args.rest:
+        mesh["clips"] = select_clips(mesh["clips"], args.clip)
+    return doc
 
 
-def find_clip(clips, name):
-    matches = [c for c in clips if c["name"] == name]
-    if len(matches) != 1:
-        raise ValueError(f"Expected one clip named {name}. Use --clips for an external set.")
-    return matches[0]
-
-
-def sampling_copy(doc, clip, ids):
+def sampling_copy(doc, ids):
     """Skin only the selected vertices, keeping the original IDs and all driving bones."""
     mesh = doc["mesh"]
     # Active clothing shapes can alter the bind surface before skinning.
@@ -101,7 +123,7 @@ def sampling_copy(doc, clip, ids):
         "vertices": [v for v in mesh["vertices"] if v[0] in keep],
         "weights": [w for w in mesh["weights"] if w[0] in keep],
         "bones": mesh["bones"],
-        "clips": [clip],
+        "clips": mesh["clips"],
         "correctives": [
             dict(c, deltas=deltas)
             for c in mesh["correctives"]
@@ -119,12 +141,15 @@ def sampling_copy(doc, clip, ids):
     return {"format": doc["format"], "version": doc["version"], "mesh": subset}
 
 
-def samples(args, path, times, vertices):
+def samples(args, path, clips, vertices):
     # Bound the total vertex replies held by mesh_do and Python at once.
     batch = min(64, max(1, 150_000 // vertices))
-    while chunk := list(itertools.islice(times, batch)):
-        jobs = [{"command": "sample_clip", "name": args.clip, "time": t} for t in chunk]
-        yield from zip(chunk, native(args.mesh_do, path, jobs), strict=True)
+    schedules = [(c["name"], schedule(c, args.time, args.fps)) for c in clips]
+    frames = ((name, t) for name, times in schedules for t in times)
+    while chunk := list(itertools.islice(frames, batch)):
+        jobs = [{"command": "sample_clip", "name": name, "time": t} for name, t in chunk]
+        for (name, time), reply in zip(chunk, native(args.mesh_do, path, jobs), strict=True):
+            yield name, time, reply
 
 
 def screen(args, temp):
@@ -134,25 +159,34 @@ def screen(args, temp):
     scan = DeformationScan(mesh, part=args.part, bones=args.bone, bounds=args.bounds)
     if args.rest:
         sample = {"vertices": [{"id": i, "position": point} for i, *point in mesh["vertices"]]}
-        poses = [(None, sample)]
+        frames = [(None, None, sample)]
     else:
-        clip = find_clip(mesh["clips"], args.clip)
-        times = schedule(clip, args.time, args.fps)
-        subset = sampling_copy(doc, clip, scan.vertex_ids)
+        subset = sampling_copy(doc, scan.vertex_ids)
         if subset is not doc:
             temp.write_text(json.dumps(subset, separators=(",", ":")))
-        poses = samples(args, temp, times, len(subset["mesh"]["vertices"]))
+        frames = samples(args, temp, mesh["clips"], len(subset["mesh"]["vertices"]))
         del subset
     del doc, mesh
+    reports = []
+    groups = itertools.groupby(frames, key=lambda frame: frame[0])
+    for index, (name, poses) in enumerate(groups, 1):
+        reports.append(measure(args, scan, thresholds, name, poses, index))
+    if not args.all_clips:
+        return reports[0]
+    return {"clips": reports, "failures": [r["clip"] for r in reports if r["failures"]]}
+
+
+def measure(args, scan, thresholds, clip, poses, index):
     metrics = {}
     count = 0
     peak_sample = None
-    for time, sample in poses:
+    peaks = {} if args.heatmap and not args.rest else None
+    for _, time, sample in poses:
         count += 1
         try:
-            measured = scan.measure(sample, thresholds)
+            measured = scan.measure(sample, thresholds, peaks=peaks)
         except ValueError as err:
-            where = "Bind pose" if args.rest else f"{args.clip} at {time} s"
+            where = "Bind pose" if args.rest else f"{clip} at {time} s"
             raise ValueError(f"{where}, {err}") from err
         unknown = thresholds.keys() - measured.keys()
         if unknown:
@@ -173,7 +207,7 @@ def screen(args, temp):
                     peak_sample = sample
     failures = [name for name in thresholds if metrics[name]["over_limit"] or not metrics[name]["measured"]]
     report = {
-        "clip": args.clip,
+        "clip": clip,
         "samples": count,
         "vertices": len(scan.vertex_ids),
         "limits": thresholds,
@@ -185,16 +219,20 @@ def screen(args, temp):
             raise ValueError(f"No measurements for --peak {args.peak}")
         from deformation_map import save_map
 
-        path = (args.out or Path("genos-debug/deformation")) / "deformation.png"
+        directory = args.out or Path("genos-debug/deformation")
+        if args.all_clips:
+            slug = re.sub(r"[^A-Za-z0-9_-]+", "-", clip).strip("-")[:80] or "clip"
+            directory /= f"{index:03d}-{slug}"
         report["heatmap"] = save_map(
             scan,
             scan.points(peak_sample),
-            path,
-            clip=args.clip,
+            directory / "deformation.png",
+            clip=clip,
             time=metrics[args.peak]["time"],
             metric=args.peak,
             view=args.view or [-58, -10],
             limits=thresholds,
+            peaks=peaks if count > 1 else None,
         )
     return report
 
@@ -211,6 +249,11 @@ def main():
     parser.add_argument("--clips", type=Path, help="external .clips file instead of inline clips")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--clip", help="name of the clip to inspect")
+    source.add_argument(
+        "--all-clips",
+        action="store_true",
+        help="report each clip in the selected set and list failed clips",
+    )
     source.add_argument(
         "--rest", action="store_true", help="inspect the unposed bind surface once, without a clip"
     )
@@ -245,7 +288,7 @@ def main():
     parser.add_argument(
         "--heatmap",
         action="store_true",
-        help="save one wireframe PNG for the bind pose and peak sample (requires Pillow)",
+        help="save bind, peak pose and per-face maxima as a wireframe PNG per clip (requires Pillow)",
     )
     parser.add_argument(
         "--peak", metavar="METRIC", help="choose the peak sample for --heatmap (default stretch)"

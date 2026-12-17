@@ -24,11 +24,14 @@ A mesh an agent edits needs a way to say what is wrong with it, in ids the agent
 Run [human_deform.py](../../tools/character/human_deform.py) from a
 game root with NumPy, the release `mesh_do` example and Pillow for PNG
 output. These examples assume a sibling engine checkout. Set `model`
-and `clips` to the character's document and external clip set.
+and `clips` to the object's document and external clip set. The probe
+works on deforming meshes without requiring a humanoid skeleton.
 
 ```sh
 probe=../genos-engine/tools/character/human_deform.py
 python3 "$probe" "$model" --part body --rest --heatmap --out genos-debug/bind
+python3 "$probe" "$model" --clips "$clips" --all-clips --fps 30 \
+  --heatmap --view 0 0 --out genos-debug/front > genos-debug/clips.json
 python3 "$probe" "$model" --part body --clips "$clips" --clip sprint \
   --bounds -.24 .63 -.19 .24 1.05 .19 --fps 120 \
   --limit compression=3 --limit bend_deg=60 --heatmap --peak bend_deg
@@ -37,11 +40,12 @@ python3 "$probe" "$model" --part body --clips "$clips" --clip sprint \
 - Pass a native `.gmesh` or JSON document. Override the default release
   executable with `--mesh-do PATH`. The tool saves a temporary copy and
   reads the kernel's `sample_clip` positions, including pose correctives.
-- Choose `--rest` for the bind pose or `--clip NAME` for all keys and
-  both endpoints. Omit `--clips FILE` for an inline clip. Add a regular
-  grid with `--fps RATE` or restrict the run to one or more `--time SECONDS`.
-  The output covers the sampled times of that clip. Check runtime blends
-  and intermediate frames separately.
+- Choose `--rest` for the bind pose, `--clip NAME` for a single animation
+  or `--all-clips` for the entire set. Supply `--clips FILE` to replace
+  the inline selection with an external set. Each clip includes its
+  keys and both endpoints. Add regular samples with `--fps RATE` or
+  restrict the run to repeated `--time SECONDS` values. Each time must
+  be valid for every selected clip. Check runtime blends separately.
 - Narrow the selection with `--part NAME`, repeated `--bone NAME` for
   influences and `--bounds XMIN YMIN ZMIN XMAX YMAX ZMAX` in bind metres.
   Every vertex of a face must match all filters and have positive weight
@@ -55,6 +59,11 @@ python3 "$probe" "$model" --part body --clips "$clips" --clip sprint \
   Exit 1 means a requested bound failed or the metric had no samples.
   Invalid input and collapsed geometry exit 2. Choose bounds for the
   region and motion. The example values are local review thresholds.
+- With `--all-clips`, the JSON contains a `clips` array of individual
+  reports and a `failures` list of clip names. The tool finishes all
+  clips before exiting 1 for failed limits. Each map has its own
+  numbered subdirectory under the output directory. The report gives
+  its exact path. A new run using the same directory can overwrite maps.
 - `--heatmap` writes one `deformation.png` in `genos-debug/deformation`
   or `--out DIR`. Choose the worst frame with `--peak METRIC` (default
   `stretch`). Use `--view YAW PITCH` in degrees (default −58 −10). Try
@@ -63,6 +72,12 @@ python3 "$probe" "$model" --part body --clips "$clips" --clip sprint \
   hidden faces. An ID marked hidden received no visible pixels. Change
   the view to inspect it. Colour ranges stay fixed. Caption guides
   change with explicit limits and never fail a run on their own.
+- For multiple samples the last row maps every face's maximum over
+  the clip onto the bind mesh. Each face counts once even if both
+  triangles exceeded the guide in several poses. The row combines times.
+  Read `heatmap.counts.clip` for these counts and `heatmap.counts.posed`
+  for the single frame selected by `--peak`. For a secondary hot patch,
+  narrow the region and rescan to locate its own worst time.
 
 | Metric | Meaning at the worst triangle or quad |
 | --- | --- |
@@ -82,6 +97,14 @@ checks. The last four metrics need quads. Triangles use a fan from the
 first vertex of each face. A nearby surface can cross the patch without
 stretching it. Check self-intersections, silhouette and
 [hinge contact](#humanoid-bends) independently.
+
+For a broad crease, call `chord_deviation(profile)` from the same module
+with at least three ordered 3D positions along a surface section. Select
+landmarks in bind and follow their IDs into the pose. The function
+returns the greatest distance to the segment joining the two endpoints,
+in the input units. Rotation and translation leave it unchanged. Inspect
+the clay section to distinguish a hollow from a ridge. See the
+[soft-body review](../../skills/mesh-critique/GATES.md#soft-bodies-in-motion).
 
 ## Humanoid bends
 

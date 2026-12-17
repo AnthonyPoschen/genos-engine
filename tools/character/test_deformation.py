@@ -3,7 +3,7 @@
 import unittest
 
 import numpy as np
-from deformation import DeformationScan
+from deformation import DeformationScan, chord_deviation
 
 SQUARE = np.array([[0.0, 0, 0], [1.0, 0, 0], [1.0, 1, 0], [0.0, 1, 0]])
 IDS = [11, 29, 33, 80]
@@ -28,6 +28,15 @@ def pose(points):
 
 
 class DeformationTests(unittest.TestCase):
+    def test_crease_spanning_several_faces_ignores_rigid_motion(self):
+        profile = np.array([[0, 0, 0], [1, 1, 0], [2, 3, 4], [4, 0, 0]])
+        self.assertAlmostEqual(chord_deviation(profile), 5)
+        self.assertAlmostEqual(chord_deviation(profile[::-1, [2, 0, 1]] + 27), 5)
+        self.assertAlmostEqual(chord_deviation([[0, 0, 0], [4, 0, 0], [3, 0, 0]]), 1)
+        for invalid in (profile[:2], profile[:, :2], profile * 0, profile * np.nan):
+            with self.assertRaises(ValueError):
+                chord_deviation(invalid)
+
     def test_rigid_transform_and_shuffled_ids(self):
         m = scan().measure(pose(SQUARE[:, [1, 2, 0]] + 2))
         for key in ("stretch", "compression", "area_loss", "area_gain", "crowding", "aspect"):

@@ -44,7 +44,7 @@ class ScreenTest(unittest.TestCase):
         self.clips.write_text(json.dumps({"clips": [self.clip]}))
 
     def run_screen(self, *args, code=0):
-        source = [] if "--rest" in args else ["--clip", "reach"]
+        source = [] if "--rest" in args or "--all-clips" in args else ["--clip", "reach"]
         cmd = [sys.executable, str(TOOL), str(self.path), *source, *args]
         result = subprocess.run(cmd, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, code, result.stderr or result.stdout)
@@ -100,6 +100,72 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(panel["face"], 48)
         self.assertEqual(panel["faces_above"], 1)
         self.assertEqual(report["metrics"]["stretch"]["faces_over_limit"], 1)
+
+    def test_clip_map_includes_a_pinch_away_from_the_peak_stretch(self):
+        self.clip["tracks"][0]["keys"].insert(
+            2, {"time": 0.7, "rotation": [0, 0, 0], "offset": [-0.75, 0, 0]}
+        )
+        self.doc["mesh"]["clips"] = [self.clip]
+        self.path.write_text(json.dumps(self.doc))
+        report = self.run_screen("--heatmap", "--out", self.path.parent / "maps")
+        counts = report["heatmap"]["counts"]
+        self.assertAlmostEqual(report["heatmap"]["time"], 0.4)
+        self.assertEqual(counts["posed"]["compression"]["faces_above"], 0)
+        self.assertEqual(counts["clip"]["compression"]["faces_above"], 1)
+        self.assertEqual(counts["clip"]["compression"]["face"], 48)
+
+    def test_external_batch_keeps_separate_peaks_and_reports_every_clip_after_failure(self):
+        self.doc["mesh"]["clips"] = [self.clip]
+        self.path.write_text(json.dumps(self.doc))
+        clips = [
+            dict(self.clip, name="../reach"),
+            {"name": "..@reach", "duration": 0.5, "tracks": []},
+        ]
+        self.clips.write_text(json.dumps({"clips": clips}))
+        directory = self.path.parent / "output"
+        result = self.run_screen(
+            "--all-clips",
+            "--clips",
+            self.clips,
+            "--limit",
+            "stretch=1.8",
+            "--heatmap",
+            "--out",
+            directory,
+            code=1,
+        )
+        self.assertEqual(result["failures"], ["../reach"])
+        reach, still = result["clips"]
+        self.assertEqual((reach["clip"], reach["samples"]), ("../reach", 3))
+        self.assertEqual(reach["failures"], ["stretch"])
+        self.assertEqual((still["clip"], still["samples"], still["failures"]), ("..@reach", 2, []))
+        self.assertAlmostEqual(reach["heatmap"]["time"], 0.4)
+        self.assertEqual(still["heatmap"]["time"], 0)
+        self.assertEqual(reach["heatmap"]["counts"]["clip"]["stretch"]["faces_above"], 1)
+        self.assertEqual(still["heatmap"]["counts"]["clip"]["stretch"]["faces_above"], 0)
+        maps = [Path(report["heatmap"]["path"]).resolve() for report in (reach, still)]
+        self.assertCountEqual(maps, directory.resolve().glob("*/deformation.png"))
+        self.assertNotEqual(maps[0].read_bytes(), maps[1].read_bytes())
+
+    def test_inline_batch_applies_times_to_each_clip(self):
+        self.doc["mesh"]["clips"] = [self.clip, {"name": "still", "duration": 0.5, "tracks": []}]
+        self.path.write_text(json.dumps(self.doc))
+        result = self.run_screen("--all-clips", "--time", "0.4")
+        self.assertEqual(result["failures"], [])
+        peaks = {r["clip"]: r["metrics"]["stretch"]["value"] for r in result["clips"]}
+        self.assertEqual(peaks, {"reach": 2, "still": 1})
+        directory = self.path.parent / "output"
+        error = self.run_screen("--all-clips", "--time", "1", "--heatmap", "--out", directory, code=2)
+        self.assertIn("still", error)
+        self.assertFalse(directory.exists())
+
+    def test_batch_rejects_empty_and_ambiguous_clip_sets(self):
+        self.assertIn("No clips", self.run_screen("--all-clips", code=2))
+        self.clips.write_text(json.dumps({"clips": [self.clip, self.clip]}))
+        error = self.run_screen("--all-clips", "--clips", self.clips, code=2)
+        self.assertIn("reach", error)
+        self.run_screen("--all-clips", "--rest", code=2)
+        self.run_screen("--all-clips", "--clip", "reach", code=2)
 
     def test_bad_inputs_do_not_silently_pass(self):
         for args in (

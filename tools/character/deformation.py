@@ -10,6 +10,24 @@ from collections import Counter
 import numpy as np
 
 
+def chord_deviation(profile):
+    """Largest 3D distance from an interior sample to the span between the ends.
+
+    Follow the same surface landmarks across a crease in each pose. The
+    unsigned result includes both dents and ridges, in the input units.
+    """
+    points = np.asarray(profile, dtype=float)
+    if points.ndim != 2 or points.shape[1] != 3 or len(points) < 3 or not np.isfinite(points).all():
+        raise ValueError("Expected at least three finite 3D positions")
+    chord = points[-1] - points[0]
+    length_sq = chord @ chord
+    if length_sq == 0:
+        raise ValueError("Profile endpoints must be distinct")
+    offsets = points[1:-1] - points[0]
+    along = np.clip(offsets @ chord / length_sq, 0, 1)
+    return float(np.linalg.norm(offsets - along[:, None] * chord, axis=1).max())
+
+
 def _dot(a, b):
     return np.einsum("ij,ij->i", a, b)
 
@@ -179,10 +197,15 @@ class DeformationScan:
         except KeyError as err:
             raise ValueError(f"Missing posed vertex {err.args[0]}") from err
 
-    def measure(self, sample, limits=None):
-        """Report a reproducible worst location and regional distribution per metric."""
+    def measure(self, sample, limits=None, *, peaks=None):
+        """Report the worst locations. Optionally accumulate each triangle's maxima in a clip."""
         result = {}
         for name, field in self.fields(self.points(sample)).items():
+            if peaks is not None:
+                if name in peaks:
+                    np.fmax(peaks[name], field, out=peaks[name])
+                else:
+                    peaks[name] = field.copy()
             valid = field[np.isfinite(field)]
             if not len(valid):
                 result[name] = {"value": None}

@@ -30,6 +30,10 @@ Connected features: edit inside the group, then `group op: stitch` (or `select_s
 
 A sculpt mask and `selection_save` still exist (session or one scalar). They do not enforce a lock on other commands; groups do.
 
+For a soft body, [review the deformation across all animations](../mesh-critique/GATES.md#soft-bodies-in-motion)
+after changing topology, weights, shapes or motion. Save a baseline before
+editing so you can tell a moving crease from a fault in the bind mesh.
+
 ## Thin attached features: ears, flaps
 
 Recipe proven on the ear1 benchmark (`/workspace/ge-live/ear/RESULT.md`):

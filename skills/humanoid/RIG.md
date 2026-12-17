@@ -138,6 +138,9 @@ Every bone of `assets/rigs/humanoid.skeleton` has a `limit`, and the skeleton ha
 
 ### Catch compression in motion
 
+Run the [soft-body review](../mesh-critique/GATES.md#soft-bodies-in-motion)
+across the whole character first. Include the facial layers and transitions.
+
 Start with a [bind and clip heat map](../../docs/systems/mesh-checks.md#animated-surface-deformation).
 Sweep the keys and a regular grid, then replay the reported time and
 its neighbours with the same faces and colours. Rotate underneath for
@@ -163,6 +166,13 @@ fold while moving the worst stretch to the opposite inner thigh.
    when both drivers act together in crouch, then release the support
    as the trunk closes over the leg. Keep the back of the lower thigh
    clear of the hip correction. Rerun the [knee contact check](#measure-the-inside-of-a-closing-joint).
+5. Under the pelvis, trace a diagonal across the inner thigh from the
+   pelvis through the hollow to the projecting ridge. Include faces
+   crossing the midline. Track those same face centres in 3D on both
+   lifts. A deep pocket here can pass the upper contour check. Ease the
+   projecting rows back as you bring the trough out. Fit both unilateral
+   poses and their summed displacement in a squat together. Review the
+   release into deep flexion, the trailing leg and the abducted crawl.
 
 Sample the saved skin with `sample_clip` at foot plants, full reach, deep
 flexion and **during** stance changes. Use the same vertex IDs and face

@@ -221,6 +221,47 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Black under the kit:** an AO bake against the whole outfit makes the cloth under the carrier, the belt and the pouches black (no light, and full cavity dirt). It shows as soon as that slot is off. Bake the hidden regions (`*_under_*` parts) against the garment and the body only, and render each top with the armour slot off.
 - **Square blocks on a character that the map does not have:** the soldier's camo drew as flat blocks the size of a face while the atlas was sharp. The streamer kept a coarse mip because it read the mip demand from one triangle (fixed: it reads the finest of many). Compare a crop of the atlas with the render before you judge the map.
 
+### Soft bodies in motion
+
+Do this for every deforming surface, including skin, fabric, flexible
+gear and soft props. Repeat after changing the surface or its motion.
+
+1. Freeze a baseline. Save the mesh, bind wireframe, clip list and
+   cameras. Run the [deformation probe](../../docs/systems/mesh-checks.md#animated-surface-deformation)
+   with `--rest --heatmap`, then `--all-clips --fps 30 --heatmap` on
+   the saved asset. Include transitions, short actions and secondary
+   layers. Check that the reported clip names match the intended set.
+   Use separate output directories for each set and view.
+2. Start with the whole surface. Compare the **Clip max on bind** rows
+   from front and back. They show each face at its own worst sample.
+   A single worst frame can hide a second fault elsewhere. Compare
+   compression and stretch, then use `--peak` for twist, shear, crowding
+   or a fold. Distinguish elongated faces already in bind from new
+   clumps, narrow corners and bends across a quad's diagonal.
+3. Keep the face IDs, affected count, clip and time. Include the rows
+   on both sides of each hot patch. Replay the peak and neighbouring
+   frames in wireframe and clay, with the same view, scale and colours.
+   Rotate under overhangs and inside seams. Inspect contact separately
+   for gaps and crossings. A bright pixel inside a closing fold and a
+   wide band of visible strain deserve different priorities.
+4. Look for dents that span many faces even when individual faces pass.
+   Trace stable landmarks across the fold, measure their
+   [deviation from the chord](../../docs/systems/mesh-checks.md#animated-surface-deformation)
+   and inspect the section from the side. Calibrate a local limit on a
+   known bad pose and a reviewed improvement. Check the silhouette too.
+5. Recheck the exported surface at the same times and at higher sample
+   density around short events. Inspect the full set again for strain
+   transferred to a neighbour, the other side or a transition. Review
+   overlapping drivers, blends and loops in playback. Record which
+   motions, layers and sample times you actually covered.
+
+For simulated or procedural motion, capture evaluated positions with
+stable IDs and call `DeformationScan.fields` in bind vertex order for the
+selected region. Keep a per-face maximum across samples. Validate contact
+and the rendered shape separately. If the surface remeshes, establish
+correspondence before comparing strain. A clip scan alone cannot check
+simulation, runtime blending or collisions.
+
 ### Poses and animation
 
 - **Pinch across a single quad.** A sprint passed the edge and average
