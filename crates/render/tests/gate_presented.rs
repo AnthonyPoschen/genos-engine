@@ -625,3 +625,42 @@ fn water_flows_below_a_dry_deck() {
         genos_render::WATER_CLOCK
     );
 }
+
+#[test]
+fn a_wake_requires_motion_through_water() {
+    use genos_render::WaterMotion;
+    use genos_scene::Vec3;
+
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let mut world = river_bed_and_deck();
+    let mut draw = |world: &World| PresentedFrame::from_draw(window, renderer, world, &camera);
+    let base = draw(&world);
+    let changes = |other: &PresentedFrame| {
+        base.pixels.as_chunks::<4>().0.iter().zip(other.pixels.as_chunks::<4>().0)
+            .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 3))
+            .count()
+    };
+    world.water_motions.push(WaterMotion {
+        center: Vec3::new(0.0, 0.0, 2.5),
+        velocity: Vec3::new(0.0, -0.015, -1.5),
+        half_width: 0.55,
+        half_height: 0.3,
+    });
+    assert_eq!(changes(&draw(&world)), 0, "drifting with the river");
+    world.water_motions[0].velocity = Vec3::Z * 2.0;
+    world.water_motions[0].center.y = 2.0;
+    assert_eq!(changes(&draw(&world)), 0, "airborne above the water");
+    world.water_motions[0].center.y = 0.0;
+    let count = changes(&draw(&world));
+    eprintln!("wake changed {count} pixels against the current");
+    assert!(count > 100, "missing wake (guard {})", genos_render::WATER_WAKE);
+}

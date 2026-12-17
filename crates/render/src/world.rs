@@ -516,6 +516,8 @@ pub struct World {
     pub moving_occluders: Vec<MovingOccluder>,
     /// Planar mirrors, portals, and flat water. Scene water uses the same pass.
     pub reflectors: Vec<Reflector>,
+    /// Submit each frame in priority order. Up to six surface crossings form wakes.
+    pub water_motions: Vec<crate::WaterMotion>,
     /// Planes the water shader raycasts, and meshes the reflection views draw.
     pub shade_planes: Vec<ShadePlane>,
     /// Draw the GGX energy swatch in the corner of the presented frame.
@@ -601,6 +603,7 @@ impl World {
             objects,
             moving_occluders: Vec::new(),
             reflectors: Vec::new(),
+            water_motions: Vec::new(),
             shade_planes: Vec::new(),
             reflection_swatch: false,
             reflection_sky: [0.45, 0.58, 0.72],

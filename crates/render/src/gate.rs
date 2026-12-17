@@ -178,6 +178,8 @@ pub const TERRAIN_MORPH: &str = "terrain_morph";
 
 /// Sample and draw moving water at the simulation time.
 pub const WATER_CLOCK: &str = "water_clock";
+/// Add wakes when a moving body cuts across the surface.
+pub const WATER_WAKE: &str = "water_wake";
 
 /// True when the named production guard is in force.
 #[must_use]
@@ -255,6 +257,7 @@ mod tests {
         assert!(super::guard(super::TERRAIN_DEPTH));
         assert!(super::guard(super::TERRAIN_MORPH));
         assert!(super::guard(super::WATER_CLOCK));
+        assert!(super::guard(super::WATER_WAKE));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));
         assert!(super::guard("unknown_guard"));

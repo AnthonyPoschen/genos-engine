@@ -11,6 +11,12 @@ layout(location = 0) out vec4 out_color;
 
 // Same count as REFLECTOR_CAP in crates/render/src/reflections.rs.
 const int PLANE_CAP = 12;
+const int WAKE_CAP = 6;
+
+struct Wake {
+    vec4 origin; // camera-relative XZ, half beam, region
+    vec4 motion; // relative heading XZ, speed, overlap
+};
 
 struct Plane {
     vec4 origin_hu;
@@ -29,6 +35,7 @@ layout(std430, set = 0, binding = 0) readonly buffer WaterData {
     vec4 sky;
     vec4 surface;
     Plane planes[PLANE_CAP];
+    Wake wakes[WAKE_CAP];
 } water;
 
 layout(set = 0, binding = 1) uniform sampler2D scene_depth;
@@ -151,13 +158,55 @@ vec3 flow_detail(vec2 position, vec2 velocity) {
                abs(NDC_SCALE * phase - 1.0));
 }
 
+// A pair of diverging crests and a turbulent center line. Coordinates follow
+// velocity through the water, so a boat at anchor faces the incoming flow.
+vec3 wake_detail() {
+    const float spread = 0.32;
+    const float crest_width = 0.44;
+    const float crest_spacing = 0.86;
+    const float chop = 0.12;
+    const float run = 4.0;
+    const float max_run = 18.0;
+    const float full_speed = 3.0;
+    const float secondary = 0.46;
+    const float churn = 0.65;
+    const float tilt = 0.21;
+    const float uv_scale = 1.4;
+    vec3 total = vec3(0.0);
+    for (int i = 0; i < WAKE_CAP; i++) {
+        Wake w = water.wakes[i];
+        if (w.origin.z == 0.0) break;
+        if (abs(-v_shade - 1.0 - w.origin.w) > GRADE_HALF) continue;
+        vec2 axis = w.motion.xy;
+        vec2 side = vec2(-axis.y, axis.x);
+        vec2 rel = (v_pos.xz - w.origin.xy) / w.origin.z;
+        float aft = -dot(rel, axis);
+        float beam = dot(rel, side);
+        float reach = min(max_run, run * w.motion.z);
+        if (aft < -1.0 || aft > reach || abs(beam) > spread * aft + NDC_SCALE) continue;
+        float gain = min(1.0, w.motion.z / full_speed) * sqrt(w.motion.w)
+                   * smoothstep(-1.0, 0.0, aft) * (1.0 - smoothstep(0.0, reach, aft));
+        vec3 noise = ripples(uv_scale * vec2(aft - w.motion.z * water.surface.x, beam));
+        float edge = abs(beam) - 1.0 - spread * aft + chop * noise.x;
+        float crest = 1.0 - smoothstep(0.0, crest_width, abs(edge));
+        crest += secondary * (1.0 - smoothstep(0.0, crest_width, abs(edge + crest_spacing)));
+        float trail = 1.0 - smoothstep(0.0, 1.0 + chop * aft, abs(beam));
+        vec2 slope = side * (sign(beam) * sign(edge) * crest + trail * noise.y);
+        float foam = (crest + churn * trail) * mix(GRADE_HALF, 1.0, noise.z);
+        total += gain * vec3(tilt * slope, foam);
+    }
+    return total;
+}
+
 vec3 sampled_surface(vec2 uv, float depth) {
     vec3 incident = normalize(v_pos);
     float range = length(v_pos);
     float strength = (1.0 - smoothstep(RIPPLE_NEAR, RIPPLE_FAR, range))
                    * min(1.0, length(v_albedo.xy));
     vec3 detail = strength * flow_detail(v_uv, v_albedo.xy);
-    vec3 normal = normalize(v_normal + RIPPLE_TILT * vec3(detail.x, 0.0, detail.y));
+    vec3 wake = wake_detail();
+    vec2 slope = RIPPLE_TILT * detail.xy + wake.xy;
+    vec3 normal = normalize(v_normal + vec3(slope.x, 0.0, slope.y));
     bool below = water.surface.w > 0.0;
     vec3 facing = below ? -normal : normal;
     float ratio = below ? 1.0 / WATER_IOR : WATER_IOR;
@@ -185,7 +234,8 @@ vec3 sampled_surface(vec2 uv, float depth) {
         vec3 transmission = below ? background : through_water(background, path);
         result = mix(transmission, reflection, fresnel);
     }
-    return below ? through_water(result, range) : mix(result, vec3(1.0), SURFACE_FOAM * detail.z);
+    float foam = min(1.0, SURFACE_FOAM * detail.z + wake.z);
+    return below ? through_water(result, range) : mix(result, vec3(1.0), foam);
 }
 
 void main() {

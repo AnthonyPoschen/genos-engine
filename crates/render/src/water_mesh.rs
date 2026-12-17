@@ -1,11 +1,62 @@
-use crate::gate::{guard, WATER_CLOCK};
+use crate::gate::{guard, WATER_CLOCK, WATER_WAKE};
 use crate::pack::GpuVertex;
 use genos_math::f32_from_f64;
 use genos_scene::water::{Water, WidePos};
-use genos_scene::{Camera, Scene, CAMERA_NEAR};
+use genos_scene::{Camera, Vec3, CAMERA_NEAR};
+
+/// A body crossing the surface, in the same world coordinates as the camera.
+/// The renderer subtracts the sampled current from the body's velocity.
+#[derive(Clone, Copy, Debug)]
+pub struct WaterMotion {
+    pub center: Vec3,
+    pub velocity: Vec3,
+    /// Half the beam in meters.
+    pub half_width: f32,
+    /// Vertical extent on either side of the center in meters.
+    pub half_height: f32,
+}
+
+// Match WAKE_CAP and Wake in reflections_water.frag.
+pub(crate) const WAKE_CAP: usize = 6;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Wake {
+    pub origin: [f32; 4],
+    pub motion: [f32; 4],
+}
+
+impl WaterMotion {
+    fn wake(&self, grid: &Grid<'_>) -> Option<Wake> {
+        let p = self.center;
+        let point = WidePos::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
+        let sample = grid.water.sample(point, grid.seconds)?;
+        let relative = self.velocity - sample.velocity;
+        let speed = relative.x.hypot(relative.z);
+        if !self.half_width.is_finite()
+            || self.half_width <= 0.0
+            || !self.half_height.is_finite()
+            || sample.immersion.abs() >= self.half_height
+            || !speed.is_finite()
+            || speed < 0.15
+        {
+            return None;
+        }
+        let overlap = 1.0 - sample.immersion.abs() / self.half_height;
+        Some(Wake {
+            origin: [
+                f32_from_f64(point.x - grid.eye.x),
+                f32_from_f64(point.z - grid.eye.z),
+                self.half_width,
+                f32::from(u16::try_from(sample.region).ok()?),
+            ],
+            motion: [relative.x / speed, relative.z / speed, speed, overlap],
+        })
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct WaterDraw {
+    pub wakes: [Wake; WAKE_CAP],
     pub first: u32,
     pub count: u32,
     pub immersion: f32,
@@ -16,17 +67,18 @@ pub(crate) struct WaterDraw {
 }
 
 impl WaterDraw {
-    pub fn active(self) -> bool {
+    pub fn active(&self) -> bool {
         self.count != 0 || self.immersion > 0.0
     }
 }
 
 pub(crate) fn append(
     vertices: &mut Vec<GpuVertex>,
-    scene: &Scene,
+    world: &crate::World,
     camera: &Camera,
     relative_z: f32,
 ) -> WaterDraw {
+    let scene = &world.scene;
     if scene.water.is_empty()
         || !scene.reflections.enabled
         || !scene.reflections.water
@@ -79,7 +131,17 @@ pub(crate) fn append(
     let (Ok(first), Ok(end)) = (u32::try_from(first), u32::try_from(vertices.len())) else {
         return WaterDraw::default();
     };
+    let mut wakes = [Wake::default(); WAKE_CAP];
+    if guard(WATER_WAKE) {
+        for (slot, wake) in wakes
+            .iter_mut()
+            .zip(world.water_motions.iter().filter_map(|m| m.wake(&grid)))
+        {
+            *slot = wake;
+        }
+    }
     WaterDraw {
+        wakes,
         first,
         count: end - first,
         immersion,
@@ -140,7 +202,8 @@ impl Grid<'_> {
                 ],
                 albedo: [s.velocity.x, s.velocity.z, s.depth],
                 normal: [s.normal.x, s.normal.y, s.normal.z],
-                shade: -1.0,
+                // Negative values distinguish region triangles from legacy quads.
+                shade: -1.0 - u16::try_from(s.region).map_or(65_536.0, f32::from),
                 uv: [f32_from_f64(x), f32_from_f64(z)],
                 joints: [0; 4],
                 weights: [0; 4],

@@ -1252,7 +1252,7 @@ impl Renderer {
         dynamic.extend(overlay_verts);
         let quad_first = u32::try_from(dynamic.len()).unwrap_or(0);
         dynamic.extend(crate::reflections::reflector_quads(&world.reflectors));
-        let water = crate::water_mesh::append(&mut dynamic, &world.scene, camera, relative_z);
+        let water = crate::water_mesh::append(&mut dynamic, world, camera, relative_z);
         if !dynamic.is_empty() {
             self.gpu.upload(&dynamic)?;
         }
