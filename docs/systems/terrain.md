@@ -105,6 +105,14 @@ around the fixed chassis parts. It checks each steering step of at most
 1/120 s and stops at contact. Wheels and moving parts have no separate
 colliders. These checks run locally in the editor.
 
+Near a wall 16 km from the origin, the first fraction of a millimetre
+driven away could round to zero. Body pitch alone pushed the rear into
+contact, so each attempt to move stopped immediately. If the springs
+cause a contact while stationary or pulling away, hold their previous
+attitude for that step and sweep again with the new position, steering
+and grade. Run `cargo test -p genos-editor --bin genos-editor the_body_can_settle`
+to check 120 combinations of approach distance and settling time.
+
 Use `genos-terrain-view sweep MODEL.glb X Y Z END_X END_Y END_Z` to
 probe a straight segment between two foot positions in world metres.
 It reports `solid_triangles` and the first `hit_fraction` from 0 to 1,

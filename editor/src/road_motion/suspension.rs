@@ -130,7 +130,19 @@ impl Suspension {
             force.z / roll_inertia,
         ) * dt;
         self.offset += self.velocity * dt;
-        let attitude = road.plane + self.offset;
+        self.place(axles, pose, yaw);
+    }
+
+    /// Hold the last clear attitude while the tyres pull away from a contact.
+    pub(super) fn constrain(&mut self, previous: &Self, axles: &Axles, pose: &mut Pose, yaw: f32) {
+        self.offset = previous.offset;
+        self.velocity = Vec3::ZERO;
+        self.place(axles, pose, yaw);
+    }
+
+    fn place(&mut self, axles: &Axles, pose: &mut Pose, yaw: f32) {
+        let t = self.tune;
+        let attitude = self.road.plane + self.offset;
         let hub_height = Vec3::Y * axles.radius;
         let mut pivot = pose.road.transform_point(hub_height);
         pivot.y = attitude.x;

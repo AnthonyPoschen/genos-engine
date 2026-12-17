@@ -333,11 +333,22 @@ impl RoadCar {
         }
         // Resolve before publishing a pose or rolling the wheels. Retry only the
         // clear part of a hit step, refitting pitch, steering and contact heights.
-        if travel != 0. {
+        if travel != 0. || self.blocked {
             if let (Some(index), Some((center, half))) = (&self.obstacles, self.bounds) {
                 let start = Hull::new(self.pose.body, center, half);
-                let end = Hull::new(pose.body, center, half);
-                if let Some(hit) = index.sweep(start, end) {
+                let sweep = |body| index.sweep(start, Hull::new(body, center, half));
+                let mut contact = sweep(pose.body);
+                // The first sub-millimetre of travel can round to zero on a
+                // regional map. Squat can then push the tail into the wall
+                // even when driving away. Hold the springs for that step and
+                // sweep again, including the change of heading and grade.
+                if contact.is_some_and(|hit| hit.normal.dot(back) * travel <= 0.) {
+                    if let (Some(ride), Some(previous)) = (&mut suspension, &self.ride) {
+                        ride.constrain(previous, &self.axles, &mut pose, yaw);
+                        contact = sweep(pose.body);
+                    }
+                }
+                if let Some(hit) = contact {
                     let safe = travel.abs() * hit.time - 0.012;
                     if !self.blocked && safe > 0. {
                         self.blocked = true;

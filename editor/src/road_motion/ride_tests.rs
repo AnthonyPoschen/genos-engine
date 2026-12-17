@@ -4,7 +4,11 @@ use genos_scene::Mat4;
 const FLAT: fn(Vec3) -> Option<f32> = |_| Some(0.);
 
 fn truck() -> Result<RoadCar, &'static str> {
-    let mut car = RoadCar::new(Vec3::ZERO, 0., 3.3, 1.82, 0.47, &FLAT).ok_or("level road")?;
+    truck_at(Vec3::ZERO)
+}
+
+fn truck_at(eye: Vec3) -> Result<RoadCar, &'static str> {
+    let mut car = RoadCar::new(eye, 0., 3.3, 1.82, 0.47, &FLAT).ok_or("level road")?;
     car.set_steering(super::Steering {
         inner_degrees: 43.,
         lock_seconds: 0.84,
@@ -134,6 +138,65 @@ fn braking_at_full_lock_slows_the_car_and_keeps_it_turning() -> Result<(), &'sta
             }
             assert_eq!(car.speed, 0.);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_body_can_settle_at_a_wall_and_drive_away() -> Result<(), String> {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, Primitive};
+    use genos_terrain::collision::Obstacles;
+    use std::sync::Arc;
+
+    let mut index = Obstacles::default();
+    index.add_model(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![[-8., 0., 16_396.], [8., 0., 16_396.], [0., 6., 16_396.]],
+                indices: vec![0, 1, 2],
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances: vec![MeshInstance {
+            node_name: Some("wall.solid".to_owned()),
+            transform: Mat4::IDENTITY.cols,
+            mesh: 0,
+            skin: None,
+        }],
+        ..GltfScene::default()
+    })?;
+    index.build();
+    let index = Arc::new(index);
+    // One float step here is about 2 mm. Vary the stopping gap and how
+    // long the springs settle before the driver pulls away.
+    for n in 0_i16..120 {
+        let pause = f32::from(n % 24) / 120.;
+        let z = 16_384. + f32::from(n / 24) * 0.006;
+        let mut car = truck_at(Vec3::Z * z)?;
+        car.set_body(
+            Vec3::Y * 1.108,
+            Vec3::new(1., 0.782, 2.5),
+            Some(index.clone()),
+        );
+        for _ in 0..180 {
+            car.step(1. / 60., -1., 0., false, &FLAT);
+        }
+        assert!(car.blocked && car.speed().abs() < 1e-5);
+        car.step(pause, 0., 0., false, &FLAT);
+        let stopped = car.body()[14];
+        assert!(
+            (16_393.3..16_393.55).contains(&stopped),
+            "stopped at {stopped}"
+        );
+        for _ in 0..45 {
+            car.step(1. / 60., 1., 0., false, &FLAT);
+        }
+        assert!(
+            !car.blocked && car.speed() > 3. && car.body()[14] < stopped - 1.,
+            "stuck after {pause}s at {stopped}, speed {}",
+            car.speed()
+        );
     }
     Ok(())
 }
