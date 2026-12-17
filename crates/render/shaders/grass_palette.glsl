@@ -9,3 +9,16 @@ vec3 grass_palette(float dry) {
     vec3 grass = mix(fescue, rye, smoothstep(green_range.x, green_range.y, dry));
     return mix(grass, oats, smoothstep(ripe_range.x, ripe_range.y, dry));
 }
+
+// Wide stands share a tint across the clumps and the ground between them.
+// Reduce the tint when the projected area spans several stands.
+vec3 grass_stand(vec2 p, float dry, float footprint) {
+    const vec2 colour_scale = vec2(0.045, 0.064);
+    const vec2 colour_curl = vec2(1.74, 2.31);
+    const vec2 broad = vec2(0.016, 0.009);
+    const float drift = 2.7;
+    const float ripeness = 0.125;
+    const vec2 fade = vec2(3., 20.);
+    vec2 band = sin(p * colour_scale + colour_curl * cos(p.yx * colour_scale + drift * sin(p * broad)));
+    return grass_palette(dry + ripeness * (band.x + band.y) * (1. - smoothstep(fade.x, fade.y, footprint)));
+}

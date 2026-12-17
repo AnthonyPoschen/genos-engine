@@ -8,34 +8,9 @@ use genos_foliage::{
 };
 use genos_math::Vec3;
 
-fn tuft_layout(side: u16) -> (u16, f32, f32) {
-    match side {
-        0 | 1 => (1_u16, 0.5, 0.),
-        4 => (9, 0.23, 0.18),
-        8 => (7, 0.15, 0.29),
-        16 => (7, 0.10, 0.29),
-        64 => (4, 0.10, 0.5),
-        _ => (2, 0.135, 0.66),
-    }
-}
-
-// Reserve all six vertex streams once when a patch enters the view. Allow
-// for occasional spikelets up close and seed heads on the smaller tufts.
 pub(super) fn vertex_estimate(batch: &Batch) -> usize {
-    let side = batch.spacing();
-    let per_blade = match side {
-        0 | 1 => 10,
-        4 | 8 => 4,
-        _ => 3,
-    };
-    batch.roots().len() * usize::from(tuft_layout(side).0) * per_blade
-}
-
-// Include the tallest stem and the full splay in the patch culling bounds.
-pub(super) fn radius(root: &Root, side: u16) -> f32 {
-    let (_, _, spread) = tuft_layout(side);
-    let tallest = if side <= 1 { 1. } else { 0.87 + 0.15 + 0.12 };
-    root.length * tallest + spread + root.width
+    let vertices = if batch.spacing() <= 1 { 10 } else { 3 };
+    batch.roots().len() * vertices
 }
 
 pub(super) fn grow(mesh: &mut Geometry, batch: &Batch, base: u16, tint: Option<[f32; 3]>) {
@@ -46,8 +21,7 @@ pub(super) fn grow(mesh: &mut Geometry, batch: &Batch, base: u16, tint: Option<[
     } else {
         0
     };
-    let (blades, width, spread) = tuft_layout(side);
-    for root in batch.roots() {
+    for (index, root) in batch.roots().iter().enumerate() {
         let [u, v] = root.uv;
         let (species, dryness) = stand(root.position);
         // Preserve two bits for species. The remaining bits encode the
@@ -62,50 +36,54 @@ pub(super) fn grow(mesh: &mut Geometry, batch: &Batch, base: u16, tint: Option<[
             Species::Ryegrass => (2, 1., 0.36, [0.147, 0.304, 0.085], [0.392, 0.469, 0.157]),
             Species::WildOat => (3, 0.74, 0.4, [0.135, 0.258, 0.082], [0.471, 0.456, 0.174]),
         };
-        for i in 0..blades {
-            let (sin, cos) = (u * 168. + v * 241. + f32::from(i) * 2.4).sin_cos();
-            let phase = (u * 17.31 + v * 241. + f32::from(i) * 0.618).fract();
-            let heading = Vec3::new(cos, 0., sin);
-            let axis = (root.direction
-                + heading * (splay + if side > 4 { 0.34 } else { 0. }) * (0.75 + 0.25 * sin))
-                .normalize();
-            let length = if side <= 1 {
-                root.length
-            } else {
-                root.length * (0.87 + 0.15 * sin + 0.12 * phase)
-            };
-            let warm = (0.46 + cos * 0.32 + sin * 0.2) * (1. - 0.45 * phase);
-            let blade = Blade {
-                root,
-                base_color: tint.unwrap_or_else(|| {
-                    std::array::from_fn(|j| green[j] + (ripe[j] - green[j]) * warm)
-                }),
-                joints: [base, spacing, (canopy << 2) | kind, unorm16(phase)],
-                axis,
-                length,
-                half_width: Vec3::new(sin, 0., -cos) * (root.width * width * breadth),
-                offset: heading * (spread * (0.7 + 0.3 * cos)),
-            };
-            let flower = tint.is_none()
-                && match species {
-                    Species::WildOat => phase < 0.09,
-                    Species::Ryegrass => phase < 0.014,
-                    Species::Fescue => false,
-                };
-            if side <= 8 && flower {
-                blade.seed_head(mesh);
-            } else if side <= 1 {
-                blade.leaf(
-                    mesh,
-                    if species == Species::Fescue {
-                        0.48
-                    } else {
-                        0.79
-                    },
-                );
-            } else {
-                blade.tuft(mesh, side);
+        let seed = (u * 17.31 + v * 241.).fract();
+        let packed = (canopy << 2) | kind;
+        if side >= 4 {
+            // The three coincident vertices hold the root, slope, fan radius
+            // and blade dimensions. grass_tuft.glsl builds the actual geometry.
+            let fan = batch.footprints()[index];
+            let metres = f32::from(side);
+            for edge in [-1., 1., 0.] {
+                mesh.vertices.push(xyz(root.position));
+                mesh.normals.push([fan.slope[0], 1., fan.slope[1]]);
+                mesh.texcoords.push([edge, root.length]);
+                mesh.colors.push(tint.unwrap_or(green));
+                mesh.joints
+                    .push([u16::from(spacing > 0), side, packed, unorm16(seed)]);
+                mesh.weights
+                    .push([u, v, fan.radius / metres, root.width / metres]);
             }
+            continue;
+        }
+        let (sin, cos) = (u * 168. + v * 241.).sin_cos();
+        let heading = Vec3::new(cos, 0., sin);
+        let axis = (root.direction + heading * splay * (0.75 + 0.25 * sin)).normalize();
+        let warm = (0.46 + cos * 0.32 + sin * 0.2) * (1. - 0.45 * seed);
+        let blade = Blade {
+            root,
+            base_color: tint
+                .unwrap_or_else(|| std::array::from_fn(|j| green[j] + (ripe[j] - green[j]) * warm)),
+            joints: [base, spacing, packed, unorm16(seed)],
+            axis,
+            half_width: Vec3::new(sin, 0., -cos) * (root.width * 0.5 * breadth),
+        };
+        let flower = tint.is_none()
+            && match species {
+                Species::WildOat => seed < 0.09,
+                Species::Ryegrass => seed < 0.014,
+                Species::Fescue => false,
+            };
+        if flower {
+            blade.seed_head(mesh);
+        } else {
+            blade.leaf(
+                mesh,
+                if species == Species::Fescue {
+                    0.48
+                } else {
+                    0.79
+                },
+            );
         }
     }
 }
@@ -115,18 +93,16 @@ struct Blade<'a> {
     base_color: [f32; 3],
     joints: [u16; 4],
     axis: Vec3,
-    length: f32,
     half_width: Vec3,
-    offset: Vec3,
 }
 
 impl Blade<'_> {
     fn vertex(&self, mesh: &mut Geometry, t: f32, edge: f32, color: [f32; 3]) {
-        let offset = self.offset + self.half_width * edge;
+        let offset = self.half_width * edge;
         let [u, v] = self.root.uv;
         mesh.vertices.push(xyz(self.root.position));
         mesh.normals.push(xyz(self.axis));
-        mesh.texcoords.push([t, self.length]);
+        mesh.texcoords.push([t, self.root.length]);
         mesh.colors.push(color);
         mesh.joints.push(self.joints);
         mesh.weights
@@ -155,26 +131,6 @@ impl Blade<'_> {
         }
     }
 
-    fn tuft(&self, mesh: &mut Geometry, side: u16) {
-        // The upper, sunlit part of a leaf covers less of the triangle
-        // than it does on an arched ribbon. Keep its mean colour as
-        // the small tufts merge into the surrounding field.
-        let (mean, contrast) = match side {
-            4 => (0.77, 0.48),
-            8 => (0.86, 0.30),
-            16 => (0.90, 0.20),
-            _ => (0.85, 0.16),
-        };
-        for (t, edge) in [(0., -1.), (0., 1.), (1., 0.)] {
-            self.vertex(
-                mesh,
-                t,
-                edge,
-                self.base_color.map(|c| c * (mean + contrast * (t - 0.44))),
-            );
-        }
-    }
-
     fn seed_head(&self, mesh: &mut Geometry) {
         let oat = self.joints[2] & 3 == 3;
         let neck = if oat { 0.81 } else { 0.87 };
@@ -192,7 +148,7 @@ impl Blade<'_> {
                 self.base_color.map(|c| c * (0.35 + 0.66 * t)),
             );
         }
-        if oat && self.joints[1] <= 1 {
+        if oat {
             // Stagger the hanging spikelets to either side of the panicle.
             for (at, end, lateral) in [(0.86, 0.79, 1.9), (0.91, 0.84, -1.7), (0.95, 0.9, 1.48)] {
                 self.vertex(mesh, at, 0., ear);

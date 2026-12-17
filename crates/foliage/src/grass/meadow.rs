@@ -55,6 +55,22 @@ pub fn stand(p: Vec3) -> (Species, f32) {
     (species, dryness)
 }
 
+/// Number of stems the vertex shader grows per landscape anchor.
+/// A near root already contains the full blade.
+#[must_use]
+pub fn stems(spacing: u16) -> u16 {
+    match spacing {
+        4 => 14,
+        8 => 24,
+        16 => 36,
+        32 => 64,
+        64 => 92,
+        128 => 104,
+        256 => 80,
+        _ => 1,
+    }
+}
+
 impl Stroke {
     /// Place small bunches of blades around a common crown. Leave some
     /// solitary blades in the gaps. Reflect at the square edge to avoid

@@ -1,23 +1,14 @@
 #include "grass_palette.glsl"
+#include "grass_tuft.glsl"
 // One translation record per guide. Grass stores the exact root in the
 // position attribute, the guide coordinates in weights.xy and the cross
 // section in weights.zw. Plain strand ribbons keep their own bind pose.
 vec2 grass_fade(float d, float phase, uint grid) {
     if (grid == 0u) return vec2(1);
-    // Let the next grid reach full height early. Thin the previous grid
-    // over a longer interval, keeping seed heads above the canopy. Reach is
-    // six patch widths, including stagger, as in grass/landscape.rs.
-    const vec2 enter_range = vec2(0.32, 0.93);
-    const vec2 exit_range = vec2(1.85, 4.25);
-    const vec2 jitter = vec2(0.41, 1.75);
-    const float tuft_onset = 0.28;
-    float onset = grid == 4u ? d + tuft_onset : d;
-    float enter = grid == 1u ? 1.0 : smoothstep(enter_range.x, enter_range.y, onset - jitter.x * phase);
+    // Stagger the last few metres of full-detail leaves.
     const vec2 blade_exit = vec2(3.0, 4.75);
     const float blade_jitter = 1.25;
-    float exit = grid == 1u ? 1.0 - smoothstep(blade_exit.x, blade_exit.y, d - blade_jitter * phase)
-                           : 1.0 - smoothstep(exit_range.x, exit_range.y, d - jitter.y * phase);
-    float area = enter * exit;
+    float area = 1. - smoothstep(blade_exit.x, blade_exit.y, d - blade_jitter * phase);
     float height = sqrt(sqrt(area));
     return vec2(height, height * height * height);
 }
@@ -34,6 +25,10 @@ void deform_vertex(Instance item, vec2 uv, uvec4 joints, vec4 weights,
     const float lower_bend = 0.35;
     const float upper_bend = 1.35;
     bool grass = joints.z != 0u;
+    if (grass && joints.y >= 4u) {
+        grass_tuft(item, uv, joints, weights, position, normal, albedo);
+        return;
+    }
     float height = uv.y;
     float distance_m = 0.0;
     if (grass) {

@@ -75,7 +75,16 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
     const float min_cell_size = 0.001;
     const vec2 detail_levels = vec2(-8.0, 5.0);
     const float octave_ratio = 2.0;
-    float level = clamp(-log2(max(footprint * detail_scale, min_cell_size)), detail_levels.x, detail_levels.y);
+    // At a grazing angle one pixel can straddle a hillside and the next
+    // valley. Keep the horizontal texture of the last visible clumps.
+    const float max_stretch = 1.65;
+    const vec2 distant = vec2(320., 1050.);
+    const vec2 aerial = vec2(2., 7.);
+    float narrow = min(span.x, span.y);
+    float clumps = smoothstep(distant.x, distant.y, length(from_eye))
+                 * (1. - smoothstep(aerial.x, aerial.y, narrow));
+    float cell_span = mix(footprint, min(footprint, narrow * max_stretch), clumps);
+    float level = clamp(-log2(max(cell_span * detail_scale, min_cell_size)), detail_levels.x, detail_levels.y);
     vec3 cell = turn * world * exp2(floor(level));
     float detail = mix(terrain_noise(cell).w, terrain_noise(cell * octave_ratio).w, fract(level));
 
@@ -89,10 +98,11 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
         float fade = 1.0 - smoothstep(octave_fade.x, octave_fade.y, habitat_span * rates[i]);
         dry += fade * amounts[i] * terrain_noise(vec3(world.xz * rates[i], 0)).w;
     }
-    vec3 grass = grass_palette(dry);
+    vec3 grass = grass_stand(world.xz, dry, habitat_span);
     const float variation_contrast = 0.085;
     const float stalk_contrast = 0.24;
-    const float detail_contrast = 0.27;
+    const vec2 contrast = vec2(0.27, 0.38);
+    float detail_contrast = mix(contrast.x, contrast.y, clumps);
     const float near_fill = 0.83;
     const float full_fill_distance = 4.5;
     grass *= 1.0 + variation * variation_contrast + fine * stalks * stalk_contrast + detail * detail_contrast;

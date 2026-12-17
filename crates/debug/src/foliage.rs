@@ -63,7 +63,7 @@ fn species(batch: &genos_foliage::strand::Batch) -> Value {
 
 fn tiers(grass: &Grass) -> Value {
     array(
-        [0, 1, 4, 8, 16, 64, 256]
+        [0, 1, 4, 8, 16, 32, 64, 128, 256]
             .into_iter()
             .filter_map(|width| {
                 let mut patches = 0;
@@ -79,6 +79,10 @@ fn tiers(grass: &Grass) -> Value {
                 (patches > 0).then(|| {
                     object([
                         ("spacing_m", count(usize::from(width))),
+                        (
+                            "stems_per_root",
+                            count(usize::from(genos_foliage::grass::meadow::stems(width))),
+                        ),
                         ("patches", count(patches)),
                         ("roots", count(roots)),
                         ("guides", count(guides)),

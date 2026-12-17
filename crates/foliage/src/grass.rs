@@ -28,6 +28,7 @@ pub struct Stroke {
 #[derive(Clone, Debug, Default)]
 pub struct Grass {
     strokes: Vec<Stroke>,
+    air: (Wind, f32),
     planar: BTreeMap<[u32; 2], Arc<[Root]>>,
     batches: BTreeMap<[u32; 3], Batch>,
     focus: Option<Vec3>,
@@ -165,7 +166,16 @@ impl Grass {
         }
     }
 
+    /// The last wind sample for rendering blades beyond the physical guides.
+    #[must_use]
+    pub fn air(&self) -> (Wind, f32) {
+        self.air
+    }
+
     pub fn step(&mut self, dt_s: f32, time_s: f32, wind: &Wind, contacts: &[Contact]) {
+        if dt_s.is_finite() && dt_s > 0. && time_s.is_finite() {
+            self.air = (*wind, time_s);
+        }
         for batch in self.batches.values_mut().take_while(|b| b.simulated()) {
             batch.step(dt_s, time_s, wind, contacts);
         }

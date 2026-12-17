@@ -3,7 +3,8 @@
 ## Goal
 
 Paint grass on the same triangles a player walks on. Let wind, moving bodies
-and fallen branches bend it. A blow can shake a tree, shear one fork or fell
+and fallen branches bend it. Keep clumps visible on distant slopes as
+the camera climbs. A blow can shake a tree, shear one fork or fell
 the whole trunk. Games can reuse the strand simulation on other surfaces.
 
 ## Try it
@@ -101,24 +102,32 @@ cargo run --release -p genos-foliage-view -- --flight --steps 16 --screenshot --
 ```
 
 [Landscape grids](../../crates/foliage/src/grass/landscape.rs) measure
-distance from each root to the eye in three dimensions. Each level grows
-in while the finer level thins. Staggering the fade per blade and retaining
-height longer than width keeps the tops from dropping out together.
-A guard band keeps patches resident before and after the fade.
+three-dimensional distance to the eye. The closest grid draws individual
+leaves. On the coarser grids the CPU stores a terrain anchor and a local
+slope. The [vertex shader](../../crates/render/shaders/grass_tuft.glsl)
+grows groups of stems around shared crowns. Each stand has its own
+height and fade distance, with additional variation per crown. Width
+fades faster than height. The distances below are upper bounds including
+the stagger. Patches remain resident on both sides of the fade.
 
-| Patch side | Maximum roots per patch | Last possible geometry | Active guides per patch |
-| --- | ---: | ---: | ---: |
-| 1 m | 248 | 6 m | 4 |
-| 4 m | 112 | 24 m | 4 |
-| 8 m | 72 | 48 m | 0 |
-| 16 m | 64 | 96 m | 0 |
-| 64 m | 32 | 384 m | 0 |
-| 256 m | 16 | 1,536 m | 0 |
+| Patch side | Maximum anchors per patch | Stems per anchor | Last possible geometry | Guides per patch |
+| --- | ---: | ---: | ---: | ---: |
+| 1 m | 248 | 1 | 6 m | 4 |
+| 4 m | 104 | 14 | 24 m | 4 |
+| 8 m | 58 | 24 | 48 m | 0 |
+| 16 m | 48 | 36 | 96 m | 0 |
+| 32 m | 36 | 64 | 192 m | 0 |
+| 64 m | 28 | 92 | 384 m | 0 |
+| 128 m | 24 | 104 | 768 m | 0 |
+| 256 m | 16 | 80 | 1,536 m | 0 |
 
 A 4 m patch simulates one sixteenth as many guides per square metre as
-the finest grid. More distant tufts use static geometry. On descent the
-guides start responding to wind and passing bodies before their blades
-grow into view. The [ground cover](../../crates/render/shaders/grass_cover.glsl)
+the finest grid. Beyond those two grids the GPU samples the same wind
+waves from one shared record. Their amplitude fades from 85 m to zero at
+320 m. More distant clumps keep their shape. On descent the guides start
+responding to passing bodies before their blades grow into view.
+
+The [ground cover](../../crates/render/shaders/grass_cover.glsl)
 continues to the visible terrain horizon. Density, blade area and the
 most recent brush at that point determine coverage, including erased
 regions. Altitude alone never removes paint on the active terrain floor.
@@ -169,7 +178,9 @@ parents, damage, point impulse and chassis energy thresholds (`break_j`),
 offsets. `roots` counts resident roots before frustum culling and fades.
 Each patch reports root counts by `species` under `fescue`, `ryegrass` and
 `wild_oat`. One distant root represents a whole tuft.
-Each `tiers` row reports `spacing_m`, patches, roots and simulated guides.
+Each `tiers` row reports `spacing_m`, patches, roots, simulated guides and
+`stems_per_root`. Multiplying the last value by `roots` gives the number
+of candidate stems before culling and fading.
 A spacing of zero marks the fixed field. In flight,
 `cpu_follow_step_sync_p95_ms` covers grid updates, simulation and draw
 preparation. It excludes rendering and image readback.
@@ -183,7 +194,9 @@ Snapshot before experimenting, then restore to compare the same tick.
 | Painting over unloaded terrain breaks the next load | The grass tests cover an over-budget stroke on absent ground and count height queries after repainting. |
 | Thinly scattered grass consumes all draw slots | `cargo test -p genos-render --lib a_sparse_field` fits a 64 m radius disc at one blade per square metre, checks every guide and checks hidden draws upload none. |
 | Guides move in a dump while the screen stays still | `cargo test -p genos-render --test gate_presented --features knockout strand_guides -- --nocapture` reads the presented tips and roots. With `GENOS_KNOCKOUT=strand_bend` the same command must fail. |
-| The field has a horizontal seam at eye height even with full ground coverage | `cargo test -p genos-render --test gate_presented --features knockout waist_high_grass -- --nocapture` looks across the blades at 1.7 m. It checks for foreground detail and limits jumps in brightness or texture shared by nine of twelve strips to 28% of foreground contrast. Set `GENOS_KNOCKOUT=grass_canopy` to disable colour matching and see the check fail. |
+| The field has a horizontal seam at eye height even with full ground coverage | `cargo test -p genos-render --test gate_presented --features knockout waist_high_grass -- --nocapture` looks across the blades at 1.7 m. It checks for foreground detail and limits jumps shared by nine of twelve strips to 28% of foreground contrast for brightness and 19% for texture. Set `GENOS_KNOCKOUT=grass_canopy` to disable colour matching and see the check fail. |
+| The hill turns into flat colour when viewed from 4 m | `cargo test -p genos-render --features knockout --test gate_presented grass_clumps -- --nocapture` uses red ground under a slope from 100 to 500 m. Stems must cover over half of each sampled band, move on the near slope and stay still at the ridge. `GENOS_KNOCKOUT=grass_clumps` leaves only one stem per distant anchor. |
+| Distant stems increase CPU mesh or spring work | `cargo test -p genos-render --lib far_grass` checks one triangle per anchor and a single shared wind record across visible distant patches. Hiding the grass removes the upload. |
 | Grass vanishes on a climb or turns to soil | `cargo test -p genos-render --features knockout --test gate_presented grass_ -- --nocapture` counts tuft pixels through the fade and tests paint, erase and repaint at 2.3 km. It checks that coverage stays above 99% on descent through the grid boundaries to 4 m. Set `GENOS_KNOCKOUT=grass_lod` or `grass_cover` to see the matching check fail. |
 | Climbing within one loaded tile leaves physics running | `cargo test --release -p genos-scene-program terrain_foliage` descends and climbs within a 16,384 m survey tile, comparing resident guides and uploaded palettes. |
 | A car tunnels through wood or breaks a trunk at a joint | `cargo test -p genos-editor --bin genos-editor terrain_foliage` checks a 10 m/s impact at 10, 30, 60 and 120 frames/s, stump height, stopping, reversing, sliding, wall order and two trunks within one step at 34 m/s. |
@@ -195,8 +208,12 @@ up to 32 patches per draw. It limits brush radius to 128 m and work per
 stroke to four million candidates. Terrain and flight store the brush
 history for the whole field. Each resident patch has a reusable draw slot.
 Missing height samples suppress geometry. Cover still follows painted
-terrain in the distance. Geometry, overdraw and memory scale with root count
-and share the scene's draw and shape budgets. A tree has its own mesh.
+terrain in the distance. The closest blades use exact root heights.
+Distant stems follow a plane around each anchor. The brush limits the
+spread of their crowns at paint and erase boundaries. On sharp ridges or
+steps the local plane can diverge from the ground. Mesh memory scales
+with anchors, while GPU work and overdraw scale with the stems drawn.
+The grass shares the scene's draw and shape budgets. A tree has its own mesh.
 Foliage receives lighting and currently contributes no traced occlusion.
 Terrain changes reproject paint on the frame thread. A fallen assembly
 rests on a horizontal plane at the tree base. The [editor car](editor/README.md#vehicle-contacts)

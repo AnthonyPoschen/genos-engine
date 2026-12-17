@@ -306,6 +306,7 @@ fn rerun_shader_pieces() {
         "cone_lamp_on.glsl",
         "skin_dqs.glsl",
         "strands.glsl",
+        "grass_tuft.glsl",
         "grass_cover.glsl",
         "grass_palette.glsl",
         "terrain_morph.glsl",

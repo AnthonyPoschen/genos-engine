@@ -1934,8 +1934,68 @@ fn waist_high_grass_keeps_texture_without_a_horizontal_seam() {
     let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
     let (light, texture, near) = grass_bands(&frame);
     eprintln!("grass bands brightness {light:.2} detail {texture:.2} foreground {near:.2}");
-    // Keep foreground leaves legible. A band across most of the field
-    // should have less than 28% of that local contrast.
+    // Retain foreground leaves. Nearby slopes can change brightness
+    // across a band, but the fine leaf texture must continue through it.
     assert!(near > 8., "lost the foreground blades");
-    assert!(light.max(texture) < 0.28 * near, "visible grass transition");
+    assert!(light < 0.28 * near, "visible grass brightness transition");
+    assert!(texture < 0.19 * near, "visible grass texture transition");
+}
+
+#[test]
+fn grass_clumps_cover_a_distant_hill_and_settle_towards_the_ridge() {
+    use genos_foliage::{
+        grass::{Grass, Stroke},
+        Wind,
+    };
+    use genos_render::foliage::GrassDraw;
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open_size(1104, 680);
+    // Leave the terrain red. Only geometry on the slope can supply green
+    // pixels. No roots are closer than 100 m or beyond the 500 m ridge.
+    let mut world = grass_terrain();
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 4.;
+    camera.far = 2000.;
+    let mut field = Grass::landscape(camera.position);
+    field
+        .apply(
+            Stroke {
+                length: [0.75, 1.25],
+                density: 225,
+                seed: 733,
+                ..grass_paint()
+            },
+            |_, z| (-500. ..=-100.).contains(&z).then_some((-z - 100.) * 0.12),
+        )
+        .expect("paint the hill");
+    assert_eq!(field.guide_count(), 0);
+    let mut grass = GrassDraw::new(&mut world, &field);
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let still = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    field.step(0.1, 1., &Wind::new(Vec3::X * 6., 0.5, 47), &[]);
+    grass.sync(&mut world, &field);
+    let windy = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    // At this pitch and focal length the slope projects onto row
+    // 340 + 589 * (16 / depth - 0.12). Sample well inside both regions.
+    let measure = |start, end| {
+        let range = start * 1104..end * 1104;
+        let total = range.len();
+        let still = &still.pixels.as_chunks::<4>().0[range.clone()];
+        let windy = &windy.pixels.as_chunks::<4>().0[range];
+        let green = still.iter().filter(|p| p[1] > p[0] && p[1] > p[2]).count();
+        let changed = still.iter().zip(windy).filter(|(a, b)| a != b).count();
+        eprintln!("grass rows {start} to {end}: {green}/{total} green, {changed} moved");
+        (green, changed, total)
+    };
+    let (near, moving, close_pixels) = measure(322_usize, 351_usize);
+    let (far, settled, ridge_pixels) = measure(290, 293);
+    assert!(
+        near * 2 > close_pixels && far * 2 > ridge_pixels,
+        "distant slope lost its tufts"
+    );
+    assert!(moving * 10 > close_pixels, "no wind at 100 m");
+    assert_eq!(settled, 0, "the far ridge should be still");
 }

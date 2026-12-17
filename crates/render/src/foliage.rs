@@ -12,7 +12,23 @@ use std::sync::{Arc, Weak};
 
 // Keep even one-root patches under the draw limit for a full field.
 const PATCHES_PER_DRAW: usize = 32;
-const MAT_STRAND: u32 = 1 << 25;
+pub(crate) const MAT_STRAND: u32 = 1 << 25;
+
+/// One template triangle per landscape anchor. The first instance selects
+/// the patch, each following instance grows another stem at every anchor.
+pub(crate) fn copies(flags: u32, object: Option<&Object>) -> u32 {
+    if flags & MAT_STRAND == 0 {
+        return 1;
+    }
+    let Some(DrawKind::SkinnedMesh { joints, .. }) = object.map(|o| &o.kind) else {
+        return 1;
+    };
+    let side = joints.first().map_or(0, |j| j[1]);
+    if side >= 8 && !crate::gate::guard(crate::gate::GRASS_CLUMPS) {
+        return 1;
+    }
+    u32::from(genos_foliage::grass::meadow::stems(side))
+}
 
 fn xyz(v: Vec3) -> [f32; 3] {
     [v.x, v.y, v.z]
@@ -166,10 +182,13 @@ impl StrandDraw {
     ) -> Self {
         let rest = bounds(batches.iter().flat_map(|batch| {
             let side = batch.spacing();
-            batch
-                .roots()
-                .iter()
-                .map(move |r| (r.position, meadow::radius(r, side)))
+            batch.roots().iter().enumerate().map(move |(i, r)| {
+                let reach = batch.footprints().get(i).map_or(0., |f| {
+                    f.radius * (1. + f.slope[0].abs() + f.slope[1].abs())
+                });
+                let length = if side <= 1 { r.length } else { 1.3 * r.length };
+                (r.position, length + r.width + reach)
+            })
         }));
         let skin = slot.map_or_else(
             || {
@@ -304,6 +323,11 @@ impl GrassDraw {
     }
 
     pub fn sync(&mut self, world: &mut World, grass: &Grass) {
+        let (wind, time) = grass.air();
+        world.grass_cover.air = (wind.velocity != Vec3::ZERO).then(|| BoneDualQuat {
+            real: [wind.velocity.x, wind.velocity.y, wind.velocity.z, time],
+            dual: [wind.gust, wind.phase(), 0., 0.],
+        });
         let mut batches = grass.batches();
         for draw in &self.slots[..self.active] {
             if world.skins[draw.skin].is_empty() {
@@ -385,6 +409,57 @@ mod tests {
         draw.replant(&mut world, &grass);
         assert_eq!(world.objects.len(), slots);
         assert_eq!(frame(&world).bones.len(), 4 * patches);
+        Ok(())
+    }
+
+    #[test]
+    fn far_grass_uploads_one_wind_record_and_one_triangle_per_anchor() -> Result<(), String> {
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 2000.,
+            half_z: 2000.,
+            color: [0.; 3],
+        }));
+        let eye = Vec3::Y * 100.;
+        let mut field = Grass::landscape(eye);
+        field.apply(
+            Stroke {
+                center: [0.; 2],
+                radius: 2000.,
+                density: 225,
+                length: [0.75, 1.25],
+                width: 0.025,
+                seed: 733,
+            },
+            |_, _| Some(0.),
+        )?;
+        assert_eq!(field.guide_count(), 0);
+        field.step(0.1, 2., &Wind::new(Vec3::X * 5., 0.5, 42), &[]);
+        let grass = GrassDraw::new(&mut world, &field);
+        let mut matrix = identity_pose();
+        matrix[0] = 1. / 2000.;
+        matrix[5] = 1. / 2000.;
+        matrix[10] = 1. / 4000.;
+        matrix[14] = 0.5;
+        let mut memory = FrameMemory::default();
+        let mut capture = |world: &World| pack_frame(world, &matrix, xyz(eye), &mut memory);
+        let frame = capture(&world);
+        assert_eq!(frame.bones.len(), 1);
+        assert_eq!(frame.bones[0].real, [5., 0., 0., 2.]);
+        let mut anchors = 0;
+        let mut stems = 0;
+        for &index in &frame.draw_object {
+            let obj = &world.objects[index];
+            if let DrawKind::SkinnedMesh { vertices, .. } = &obj.kind {
+                anchors += vertices.len() / 3;
+                stems += vertices.len() / 3
+                    * usize::try_from(copies(MAT_STRAND, Some(obj))).unwrap_or_default();
+            }
+        }
+        assert_eq!(anchors, field.root_count());
+        assert!(stems > 40 * anchors);
+        grass.set_hidden(&mut world, true);
+        assert_eq!(capture(&world).bones.len(), 0);
         Ok(())
     }
 }

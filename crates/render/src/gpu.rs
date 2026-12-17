@@ -1243,6 +1243,7 @@ impl Renderer {
                     };
                     for (first, count) in pack::shown_spans(block.offset, block.count, hidden) {
                         draws.push(DrawSpan {
+                            copies: crate::foliage::copies(*material_flags, obj.and_then(|i| world.objects.get(i))),
                             shapes: true,
                             first,
                             count,
@@ -1257,6 +1258,7 @@ impl Renderer {
                     let first = dynamic.len() as u32;
                     dynamic.extend_from_slice(verts);
                     draws.push(DrawSpan {
+                        copies: 1,
                         shapes: false,
                         first,
                         count: verts.len() as u32,
@@ -1279,6 +1281,7 @@ impl Renderer {
                 Vec::new()
             } else {
                 vec![DrawSpan {
+                    copies: 1,
                     shapes: false,
                     first: 0,
                     count,
@@ -1891,6 +1894,7 @@ pub struct ScreenLine {
 }
 
 struct DrawSpan {
+    copies: u32,
     shapes: bool,
     first: u32,
     count: u32,

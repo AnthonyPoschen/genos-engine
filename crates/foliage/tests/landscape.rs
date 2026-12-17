@@ -123,3 +123,33 @@ fn waist_high_grass_grows_in_mixed_bunches_within_the_brush_length_range() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn distant_clumps_follow_the_hill_and_keep_the_erased_path_clear() -> Result<(), String> {
+    let mut field = Grass::landscape(Vec3::Y * 60.);
+    let ground = |x: f32, z: f32| Some(x * 0.25 - z * 0.125);
+    field.apply(FIELD, ground)?;
+    let path = Stroke {
+        center: [101., 93.],
+        radius: 35.,
+        density: 0,
+        ..FIELD
+    };
+    field.apply(path, ground)?;
+    let mut wide = 0;
+    for batch in field.batches().filter(|b| b.spacing() >= 32) {
+        assert_eq!(batch.roots().len(), batch.footprints().len());
+        for (root, fan) in batch.roots().iter().zip(batch.footprints()) {
+            let dx = root.position.x - path.center[0];
+            let dz = root.position.z - path.center[1];
+            assert!(dx.hypot(dz) + 0.001 >= fan.radius + path.radius);
+            if fan.radius > 3. {
+                assert!((fan.slope[0] - 0.25).abs() < 0.001);
+                assert!((fan.slope[1] + 0.125).abs() < 0.001);
+                wide += 1;
+            }
+        }
+    }
+    assert!(wide > 1000, "only {wide} wide clumps on the hill");
+    Ok(())
+}

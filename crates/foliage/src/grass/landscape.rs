@@ -8,7 +8,16 @@ use std::collections::BTreeMap;
 // Side in metres and maximum roots per patch. Larger patches use broader tufts.
 // The outer edge is six patch widths in strands.glsl. The selection includes
 // the cell diagonal and half a snap interval, padded for wide blade edges.
-const GRIDS: [(u16, u16); 6] = [(1, 248), (4, 112), (8, 72), (16, 64), (64, 32), (256, 16)];
+const GRIDS: [(u16, u16); 8] = [
+    (1, 248),
+    (4, 104),
+    (8, 58),
+    (16, 48),
+    (32, 36),
+    (64, 28),
+    (128, 24),
+    (256, 16),
+];
 const REACH: f32 = 6.0;
 const PAD: f32 = 1.4;
 
@@ -108,7 +117,7 @@ impl Grass {
                     let touches = |s: &Stroke| {
                         let dx = s.center[0] - s.center[0].clamp(x, x + size);
                         let dz = s.center[1] - s.center[1].clamp(z, z + size);
-                        dx * dx + dz * dz <= s.radius * s.radius
+                        dx * dx + dz * dz <= (s.radius + size * 0.18).powi(2)
                     };
                     let prev = self.batches.get(&key);
                     let mut batch = if let Some(b) =
@@ -183,6 +192,7 @@ fn scatter(
         return Ok(None);
     }
     let mut roots = Vec::new();
+    let mut footprints = Vec::new();
     // Last stroke wins, including erasures. For each seed the candidate prefix
     // is stable as density changes. Avoid visiting paint hidden by later discs.
     for (index, stroke) in paint.iter().enumerate().rev() {
@@ -206,6 +216,16 @@ fn scatter(
             };
             root.position.y = elevation;
             root.width *= width_scale;
+            if width_m > 1 {
+                footprints.push(footprint(
+                    root.position,
+                    size,
+                    stroke,
+                    &paint[index + 1..],
+                    heights,
+                    ground,
+                ));
+            }
             roots.push(root);
             if roots.len() == usize::from(cap) {
                 break;
@@ -228,5 +248,42 @@ fn scatter(
         )
     });
     let length = roots.iter().map(|r| r.length).fold(0., f32::max);
-    Batch::new(guides, Vec3::Y, length, roots).map(Some)
+    let mut batch = Batch::new(guides, Vec3::Y, length, roots)?;
+    batch.footprints = footprints.into();
+    Ok(Some(batch))
+}
+
+// A long-range tuft covers several metres. Clip its centre scatter to the
+// painted area and follow the slope instead of spreading out horizontally
+// above a hillside. Only terrain residency changes sample the ground.
+fn footprint(
+    point: Vec3,
+    size: f32,
+    stroke: &Stroke,
+    later: &[&Stroke],
+    heights: [Option<f32>; 4],
+    ground: &impl Fn(f32, f32) -> Option<f32>,
+) -> crate::strand::Footprint {
+    let distance = |s: &Stroke| (point.x - s.center[0]).hypot(point.z - s.center[1]);
+    let mut radius = (size * 0.18).min(stroke.radius - distance(stroke));
+    for s in later {
+        radius = radius.min(distance(s) - s.radius);
+    }
+    let slope = if size >= 32. && radius > 0.1 {
+        let sample = |dx, dz| ground(point.x + dx, point.z + dz).filter(|v| v.is_finite());
+        let r = radius * 0.65;
+        if let (Some(x), Some(z)) = (sample(r, 0.), sample(0., r)) {
+            [(x - point.y) / r, (z - point.y) / r]
+        } else {
+            radius = 0.;
+            [0.; 2]
+        }
+    } else {
+        let [a, b, c, d] = heights.map(|h| h.unwrap_or(point.y));
+        [(b - a + d - c) / (2. * size), (c - a + d - b) / (2. * size)]
+    };
+    crate::strand::Footprint {
+        radius: radius.max(0.),
+        slope,
+    }
 }
