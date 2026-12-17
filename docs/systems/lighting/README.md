@@ -386,6 +386,32 @@ so direct shadows still use the pixel position.
 - Coverage fades over the outer 6 m. The [terrain sky light](#terrain-sky-light)
   supplies the distant estimate. The heightfield itself still casts no sun shadow.
 
+In a field with sides or undersides, the [landscape pass](../../../crates/render/shaders/cone_landscape.comp)
+also computes diffuse light at the individual surfaces. Nearby faces can
+share a voxel even when one faces outside and one faces inside. Each sample
+traces 128 cosine-weighted directions, eight per frame for the first 16
+frames of a field. A ray stops at the nearest opaque triangle, a nearer
+streamed tile or a solid blocker. The triangle normal selects the face toward
+the origin. A hit with no matching reflector absorbs the ray. A flat apron
+that continues beyond the grid can use a coplanar sample on the border.
+
+Only directions that escape reach the [environment](#terrain-sky-light).
+Sun and point lamps have their own shadow checks at the reflector. Seven
+passes exchange diffuse radiance along the saved paths. Changing the lights,
+sky or horizon reuses the paths. Moving a landscape model rebuilds them with
+the field. The final [gather](../../../crates/render/shaders/cone_gather.glsl)
+uses the geometric normal and distance from the plane. Four short rays
+along the plane locate barriers to interpolation, such as a wall cutting
+across a continuous slab. Ambient occlusion still acts on the received
+light at the pixel.
+
+The directory and paths cost about 448 KiB plus 328 bytes per sample.
+The renderer uses the existing voxel estimate for fields with more than
+65,532 samples, for surfaces without local coverage and across the outer
+fade. Expect less reliable enclosure there. Thin trim and very small
+openings can fall between samples. The paths describe the static field.
+Moving objects retain their separate visibility pass.
+
 At the default `cone_cascades.theta=2` the nearest cascade has eight
 direction bins. One stacked case could block an entire bin and leave a
 sharp rectangle on the canvas. In terrain scenes the [trace pass](../../../crates/render/shaders/cone_trace.comp)
@@ -399,21 +425,24 @@ On Wayland run the following checks with the same neutral wall. They average
 6,240 pixels of the presented indirect view.
 
 ```sh
-cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_under_a_roof landscape_side --nocapture --test-threads=1
+cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_under_a_roof landscape_side landscape_walls --nocapture --test-threads=1
 ```
 
 - `terrain_bounces` switches the UVs between red and blue gravel and blends a
   streamed patch to its parent colour. The downward-facing canopy intercepts
   skylight too, so the sun-off control keeps the canopy in place.
-- `terrain_under_a_roof` tests the upward-facing roof. The wall must follow
+- `terrain_under_a_roof` adds the roof top over the same underside. The wall must follow
   the floor colour in shade. Lowering the sun lets light in through the opening.
 - `landscape_side` puts a textured panel behind the camera. Its two sides
   are 10 cm apart. Before side capture, red, blue and sun off all gave
   RGB (48, 47, 47). The wall must follow both the colour of the face toward
-  it and the sunlight on that face. On lavapipe, the wall reads (71, 54, 53)
-  for red, (54, 53, 69) for blue and (39, 36, 35) with the sun off.
-  The `landscape_faces` knockout reproduces the failure. At Long Rise the
-  symptom was one dark stripe per lid behind a stack of cases.
+  it and the sunlight on that face. The `landscape_faces` knockout removes
+  the side reflection.
+- `landscape_walls` rotates a hangar 45 degrees. Its walls are 7.5 cm thick.
+  With the door sealed, the old field gave RGB (28, 8, 8) from the sun
+  and (12, 7, 9) from the sky. The same wall now reads (0, 0, 0) in each
+  control and admits both sources when open. Run with `--features knockout`
+  and `GENOS_KNOCKOUT=landscape_visibility` to reproduce the leak.
 
 See [the lighting probes](debug-standard.md#terrain-bounce) to inspect a scene.
 

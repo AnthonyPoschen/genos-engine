@@ -23,7 +23,9 @@ struct Vertex {
 #[derive(Default)]
 pub(crate) struct Ground {
     pub(super) omit_floor: bool,
+    origin: V3,
     samples: Vec<FieldPoint>,
+    terrain: Vec<bool>,
     pub(crate) lower_samples: usize,
     pub(crate) side_samples: usize,
     pub(crate) underside_samples: usize,
@@ -33,7 +35,7 @@ pub(crate) struct Ground {
 pub(crate) struct GroundRaster {
     omit_floor: bool,
     origin: V3,
-    hits: Vec<(Column, FieldPoint)>,
+    hits: Vec<(Column, FieldPoint, bool)>,
 }
 
 // Keep opposing faces in different columns, even on a thin sheet. The
@@ -227,14 +229,14 @@ impl GroundRaster {
                     negative: facing < 0.,
                     cell: row * SIDE + column,
                 };
-                self.hits.push((key, (at, normal, area, color)));
+                self.hits.push((key, (at, normal, area, color), !all_faces));
                 if all_faces && texture.is_some_and(|t| t.surface.two_sided) {
                     let opposite = Column {
                         negative: !key.negative,
                         ..key
                     };
                     self.hits
-                        .push((opposite, (at, normal.map(|n| -n), area, color)));
+                        .push((opposite, (at, normal.map(|n| -n), area, color), false));
                 }
             }
         }
@@ -245,16 +247,17 @@ impl GroundRaster {
     pub(crate) fn resolve(mut self) -> Ground {
         let layers = crate::gate::guard(crate::TERRAIN_OVERHANG);
         // Stable sort and reverse iteration give the last draw an exact tie.
-        self.hits.sort_by(|(a, (p, ..)), (b, (q, ..))| {
+        self.hits.sort_by(|(a, (p, ..), _), (b, (q, ..), _)| {
             a.cmp(b).then_with(|| a.depth(*p).total_cmp(&b.depth(*q)))
         });
         let mut ground = Ground {
+            origin: self.origin,
             omit_floor: self.omit_floor,
             samples: Vec::with_capacity(self.hits.len().min(usize::from(SIDE).pow(2))),
             ..Ground::default()
         };
         let mut previous = None;
-        for (column, point) in self.hits.into_iter().rev() {
+        for (column, point, terrain) in self.hits.into_iter().rev() {
             let depth = column.depth(point.0);
             if let Some((last, outer)) = previous {
                 if last == column {
@@ -271,12 +274,64 @@ impl GroundRaster {
                 ground.underside_samples += 1;
             }
             ground.samples.push(point);
+            ground.terrain.push(terrain);
         }
         ground
     }
 }
 
 impl Ground {
+    // The coarse buffer ends with a directory of oriented surface columns.
+    // Two 16-bit first hits per word, with zero for a blocked ray and
+    // reserved codes above the sample range. Never upload a partial enclosure.
+    pub(crate) fn append_visibility(&self, bytes: &mut Vec<u8>) -> u32 {
+        let count = u32::try_from(self.samples.len()).unwrap_or(u32::MAX);
+        if !crate::gate::guard(crate::LANDSCAPE_VISIBILITY)
+            || self.side_samples + self.underside_samples == 0
+            || count > 65532
+        {
+            return 0;
+        }
+        let plane = usize::from(SIDE).pow(2);
+        let mut words = Vec::with_capacity(6 + plane * 7 + self.samples.len() * 10);
+        words.extend(self.origin.map(f32::to_bits));
+        words.push(count);
+        // The seventh grid is the streamed terrain, absent from the mesh
+        // tree. Bound traversal to the vertical span of its sloping cells.
+        let mut low = f32::MAX;
+        let mut high = f32::MIN;
+        words.resize(6 + 7 * plane, 0);
+        for (id, (&(at, normal, _, color), &terrain)) in (1..=count).zip(self.samples.iter().zip(&self.terrain)) {
+            let [u, axis, v] = projection(normal);
+            let cell = |i: usize| {
+                usize::try_from(floor_i32((at[i] - self.origin[i]) / STEP))
+                    .unwrap_or(0).min(usize::from(SIDE) - 1)
+            };
+            let side = 2 * axis + usize::from(normal[axis] < 0.);
+            let offset = cell(v) * usize::from(SIDE) + cell(u);
+            let column = 6 + plane * side + offset;
+            if terrain {
+                words[6 + 6 * plane + offset] = id;
+                let half = 0.5 * STEP * (normal[0].abs() + normal[2].abs()) / normal[1];
+                low = low.min(at[1] - half);
+                high = high.max(at[1] + half);
+            }
+            let prev = words[column];
+            words[column] = id;
+            words.extend(at.map(f32::to_bits));
+            words.extend(normal.map(f32::to_bits));
+            words.extend(color.map(f32::to_bits));
+            words.push(prev);
+        }
+        words[4] = low.to_bits();
+        words[5] = high.to_bits();
+        bytes.extend(words.into_iter().flat_map(u32::to_le_bytes));
+        // Four clipping planes, direct and exchanged light, irradiance and
+        // 128 packed first hits per sample (cone_landscape.glsl).
+        bytes.resize(bytes.len() + self.samples.len() * (8 + 64) * 4, 0);
+        count
+    }
+
     pub(crate) fn count(&self) -> usize {
         self.samples.len() - self.side_samples - self.underside_samples
     }

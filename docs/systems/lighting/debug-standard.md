@@ -105,7 +105,11 @@ count covers upward faces before refinement. The number `below other surfaces`
 counts those below the top of each column. Expect some under a solid roof.
 The separate `side samples` and `underside samples` count steep faces
 and downward faces on opaque landscape models. A stack of closed cases
-should contribute to all three counts. These numbers measure geometry.
+should contribute to all three counts. The `visibility samples` count gives
+the number of surfaces with their own diffuse paths. Zero means the voxel
+estimate is active. Check for a field with only upward faces or more than
+65,532 samples. Allow 16 rendered frames after the last field swap for
+all directions to settle. These numbers measure geometry.
 To check the light itself, change only the face toward a neutral wall and
 measure that wall in the bounce view. A lid stripe that ignores the side
 colour can indicate missing faces. For a solid rectangular shadow,
@@ -117,6 +121,16 @@ direct and bounce views at a fixed camera. With `cone_cascades.sun` off,
 the sun contribution should disappear from the receiver. The sky can
 still light the ground. Use [the wall test](README.md#terrain-bounce) to
 distinguish missing colour from missing shadowing.
+
+To test an enclosure, keep the camera and exposure fixed. Capture the same
+wall with the door open and temporarily blocked by an opaque, dark box.
+Repeat with the sky black and then with the sun black. An interior patch
+that stays bright with the door blocked can reveal a leak. A patch that
+stays black with the door open can reveal missed sky directions. Check
+both the wall and the floor at its base. A continuous slab can carry light
+across the wall during interpolation even when a ray stops at the wall.
+The `landscape_walls` picture test isolates the two sources without the
+game's exposure changes.
 
 ## MCP debug endpoints
 

@@ -148,6 +148,10 @@ The source atlas scales images larger than 4096 on either axis to fit.
    has no effect, check winding and the [side samples](../../docs/systems/lighting/debug-standard.md#terrain-bounce).
    A single-sided lid cannot represent a closed case. Model the sides and
    bottom, and reserve double-sided materials for sheets.
+9. If a shaded room looks too orange, run the [doorway test](../../docs/systems/lighting/debug-standard.md#terrain-bounce)
+   before changing the material. Save the open and blocked exposures for
+   sun alone and sky alone. Check the wall behind the cases and the narrow
+   strip where the floor passes under it. Keep AO and the texture fixed.
 
 ## Prove the change in the game
 

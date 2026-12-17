@@ -186,6 +186,8 @@ pub const TERRAIN_BOUNCE: &str = "terrain_bounce";
 pub const TERRAIN_OVERHANG: &str = "terrain_overhang";
 /// Include the sides and undersides of opaque landscape models in the cone field.
 pub const LANDSCAPE_FACES: &str = "landscape_faces";
+/// Resolve nearby diffuse visibility on the actual landscape triangles.
+pub const LANDSCAPE_VISIBILITY: &str = "landscape_visibility";
 /// Let resident landscape meshes block direct sunlight.
 pub const LANDSCAPE_SUN: &str = "landscape_sun";
 
@@ -299,6 +301,7 @@ mod tests {
         assert!(super::guard(super::TERRAIN_BOUNCE));
         assert!(super::guard(super::TERRAIN_OVERHANG));
         assert!(super::guard(super::LANDSCAPE_FACES));
+        assert!(super::guard(super::LANDSCAPE_VISIBILITY));
         assert!(super::guard(super::LANDSCAPE_SUN));
         assert!(super::guard(super::WATER_CLOCK));
         assert!(super::guard(super::OCEAN_WAVES));

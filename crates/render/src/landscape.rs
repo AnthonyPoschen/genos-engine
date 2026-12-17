@@ -144,8 +144,9 @@ impl<'a> Landscape<'a> {
     pub fn new(world: &'a World) -> Self {
         let enabled = !world.landscape.is_empty()
             && world.scene.lighting.cone.enabled
-            && world.scene.lighting.cone.sun
-            && (0..world.scene.light_len()).any(|i| genos_scene::is_sun(world.scene.light(i)))
+            && (world.scene.lighting.cone.bounce
+                || (world.scene.lighting.cone.sun
+                    && (0..world.scene.light_len()).any(|i| genos_scene::is_sun(world.scene.light(i)))))
             && crate::gate::guard(crate::LANDSCAPE_SUN);
         Self {
             world,
