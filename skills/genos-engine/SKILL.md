@@ -1,6 +1,6 @@
 ---
 name: genos-engine
-description: Load first for any work with the Genos Engine, in a game project or in the engine repository - building or editing meshes, characters, weapons, materials, rigs, animations, scenes or assets through the Genos editor's MCP tools or its command-line tools. It says how to connect, how a project's assets are laid out, which Genos skill to load for each task, and the checks every piece of work ends with.
+description: Load first for any work with the Genos Engine, in a game project or in the engine repository - building or editing terrain, ground textures, meshes, characters, weapons, materials, rigs, animations, scenes or assets through the Genos editor's MCP tools or its command-line tools. It says how to connect, how a project's assets are laid out, which Genos skill to load for each task, and the checks every piece of work ends with.
 ---
 
 # Genos Engine
@@ -52,7 +52,8 @@ Assets are organised by thing, not by file type. A **family** folder holds what 
 | Any mesh edit through the editor's `mesh.doc_*` tools | `mesh-editing` (load before the first edit) |
 | A humanoid: body, rig, weights, clips, animator | `humanoid` (with `mesh-editing`) |
 | A firearm, weapon attachment or other machined prop | `hard-surface-weapons` (with `mesh-editing`) |
-| Materials, wear, tint, baking PBR maps | `pbr-materials` |
+| Terrain textures, ground detail, blurry or repeating roads and yards | `pbr-materials` → [ground workflow](../pbr-materials/TERRAIN.md) |
+| AI textures, material creation, scans, wear, tint, baking and troubleshooting PBR maps | [pbr-materials](../pbr-materials/SKILL.md) |
 | Reference images: find, license, align | `mesh-references` |
 | Improving a mesh in scored rounds against references | `mesh-hill-climb` |
 | Judging your own renders, and the end of every art stage | `mesh-critique` and its `GATES.md` |

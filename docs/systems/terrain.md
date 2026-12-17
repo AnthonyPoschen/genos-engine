@@ -74,6 +74,8 @@ Run `GENOS_SCENES="$PWD" genos-editor --scene terrain-example`. The first checkp
 | `terrain-tree X Z HEIGHT SEED` | Plants a tree at X and Z. Use meters, a height of at least 0.1 m and an unsigned 32-bit seed. Repeat for more trees. |
 | `terrain-wind VX VY VZ GUST SEED` | Sets the wind (±100 m/s per axis), gust fraction (0 to 1) and an unsigned 32-bit seed. The default is calm. |
 
+A model can cover the heightfield. For a gravel yard on a `terrain-model`, set the repeat in meters on `TEXCOORD_0` and use linear `COLOR_0` for site-specific wear. The direct glTF renderer multiplies this tint into the material. Changing `terrain-detail` only affects the exposed heightfield. See [ground material checks](../../skills/pbr-materials/TERRAIN.md) for a texture budget and a camera test.
+
 The `terrain-vehicle` JSON uses the [vehicle preview](../../editor/src/vehicle.rs) fields. Give `body` and `wheel` as paths relative to the scene, `wheelbase`, `track` and `radius` in metres and `driver` as a local XYZ point. The opening terrain must cover all four wheels. An explicit `--drive` vehicle with its own models overrides the parked one for that session. A vehicle command with only `view` starts the scene vehicle in `chase` or `cab`.
 
 For a liftgate, place the origin of a body node named `hatch` on its hinge. Set `hatch_degrees` to a positive angle about the node's negative X axis. Press **H** to open, close or reverse the hatch while parked or driving. The editor reports `camera.hatch_opening` in `editor.context` from 0 (closed) to 1 (open), or null for a vehicle without a hatch.

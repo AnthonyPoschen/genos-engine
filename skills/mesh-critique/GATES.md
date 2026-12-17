@@ -51,6 +51,10 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Vehicles and roads
 
+- **A yard stays blurry at mip 0.** Check the [visible surface and its texels per meter](../pbr-materials/TERRAIN.md#budget-detail-in-meters).
+  A 2080 px yard image covered 208 m. Each 20 mm stone occupied just 0.2 texels.
+  Measure the exported UVs, inspect the same walk view and check the site marks from above.
+
 - **A clear windscreen can hide a blocked mirror.** From the actual driver
   eye, turn towards each mirror and capture the view. Cast segments to
   the centre and points just inside its rim against the exported cabin.
