@@ -37,6 +37,7 @@ pub struct WaterUpdate<F> {
 struct Mailbox<I, F> {
     request: WaterRequest<I>,
     latest: Option<Result<WaterUpdate<F>, String>>,
+    retired: Option<WaterUpdate<F>>,
 }
 
 /// One named, long-lived CPU thread. Input and output each occupy one slot.
@@ -60,6 +61,7 @@ impl<I: Clone + PartialEq + Send + 'static, F: Send + 'static> WaterThread<I, F>
         let shared = Arc::new(Mutex::new(Mailbox {
             request: initial.clone(),
             latest: None,
+            retired: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mailbox = Arc::clone(&shared);
@@ -81,9 +83,41 @@ impl<I: Clone + PartialEq + Send + 'static, F: Send + 'static> WaterThread<I, F>
     /// # Errors
     /// Reports a failed simulation, a poisoned mailbox or a worker that exited.
     pub fn poll(&self, request: &WaterRequest<I>) -> Result<Option<WaterUpdate<F>>, String> {
+        let mut current = None;
+        self.refresh(request, &mut current)?;
+        Ok(current)
+    }
+
+    /// Swap in a newer frame if available. The worker reclaims the old one,
+    /// including large vertex buffers, outside the mailbox lock.
+    ///
+    /// # Errors
+    /// Reports the same errors as [`Self::poll`].
+    pub fn refresh(
+        &self,
+        request: &WaterRequest<I>,
+        current: &mut Option<WaterUpdate<F>>,
+    ) -> Result<bool, String> {
+        self.exchange(request, Some(current))
+    }
+
+    /// Forward controls collected after `refresh` without taking another
+    /// picture. Retry via the next refresh if the mailbox was busy.
+    ///
+    /// # Errors
+    /// Reports a poisoned mailbox. The next refresh reports worker failures.
+    pub fn submit(&self, request: &WaterRequest<I>) -> Result<(), String> {
+        self.exchange(request, None).map(|_| ())
+    }
+
+    fn exchange(
+        &self,
+        request: &WaterRequest<I>,
+        current: Option<&mut Option<WaterUpdate<F>>>,
+    ) -> Result<bool, String> {
         let mut mail = match self.shared.try_lock() {
             Ok(mail) => mail,
-            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::WouldBlock) => return Ok(false),
             Err(TryLockError::Poisoned(_)) => return Err("water mailbox poisoned".into()),
         };
         let worker = self.worker.as_ref().ok_or("water thread stopped")?;
@@ -91,17 +125,29 @@ impl<I: Clone + PartialEq + Send + 'static, F: Send + 'static> WaterThread<I, F>
         if changed {
             mail.request.clone_from(request);
         }
-        let finished = worker.is_finished();
-        let ready = mail.latest.take();
+        let mut updated = false;
+        if let Some(current) = current {
+            let ready = mail.latest.take().transpose()?;
+            if worker.is_finished() {
+                return Err("water thread exited unexpectedly".into());
+            }
+            if let Some(frame) = ready {
+                // Publication always empties the retirement slot before replacing
+                // the ready slot, including when the consumer skips a generation.
+                debug_assert!(mail.retired.is_none());
+                if frame.generation == request.generation {
+                    mail.retired = current.replace(frame);
+                    updated = true;
+                } else {
+                    mail.retired = Some(frame);
+                }
+            }
+        }
         drop(mail);
         if changed {
             worker.thread().unpark();
         }
-        let update = ready.transpose()?;
-        if finished {
-            return Err("water thread exited unexpectedly".into());
-        }
-        Ok(update.filter(|u| u.generation == request.generation))
+        Ok(updated)
     }
 }
 
@@ -147,7 +193,7 @@ fn run<I: Clone + PartialEq, F>(
         }
         let limit = request.stop_at.unwrap_or(u32::MAX);
         let mut steps = 0;
-        if !request.paused {
+        if !first && !request.paused {
             // Keep time debt on slow ticks. Recheck controls and shutdown
             // between batches even if the worker falls behind.
             while now >= next && tick < limit && steps < BATCH_LIMIT {
@@ -166,6 +212,7 @@ fn run<I: Clone + PartialEq, F>(
             let failed = frame.is_err();
             let Ok(mut mail) = shared.lock() else { return };
             let old = mail.latest.take();
+            let retired = mail.retired.take();
             replaced += u64::from(old.is_some());
             mail.latest = Some(frame.map(|frame| WaterUpdate {
                 frame,
@@ -176,6 +223,7 @@ fn run<I: Clone + PartialEq, F>(
             }));
             drop(mail);
             drop(old);
+            drop(retired);
             if failed {
                 return;
             }

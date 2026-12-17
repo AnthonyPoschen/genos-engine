@@ -92,3 +92,39 @@ fn failed_capture_surfaces_on_the_next_poll() -> Result<(), String> {
     }
     Err("missed the worker error".into())
 }
+
+#[test]
+fn refresh_retires_presented_frames_on_the_worker() -> Result<(), String> {
+    struct Frame(u32, mpsc::Sender<(u32, String)>);
+    impl Drop for Frame {
+        fn drop(&mut self) {
+            let owner = std::thread::current();
+            let _ = self
+                .1
+                .send((self.0, owner.name().unwrap_or_default().into()));
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let mut control = request();
+    control.paused = true;
+    let worker = WaterThread::start(control.clone(), move |input, _| {
+        Ok(Frame(*input, tx.clone()))
+    })?;
+    let mut current = None;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for input in 1..=3 {
+        control.input = input;
+        while !worker.refresh(&control, &mut current)? {
+            if Instant::now() >= deadline {
+                return Err("no replacement frame".into());
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(current.as_ref().map(|f| f.frame.0), Some(input));
+    }
+    let dropped = rx
+        .recv_timeout(Duration::from_secs(3))
+        .map_err(|e| e.to_string())?;
+    assert_eq!(dropped, (1, "genos-water".into()));
+    Ok(())
+}
