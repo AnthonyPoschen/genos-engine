@@ -234,6 +234,14 @@ const uint CONE_MOVING_OCCLUDERS = 1364u;
 const uint CONE_MOVING_STRIDE = 13u;
 
 float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun) {
+    const float sun_limit_r2 = 1.5;
+    const float sun_min_width = 0.035;
+    const float sun_spread = 0.045;
+    const float sun_max_width = 0.16;
+    const float gap_weight = 3.0;
+    const float fade_start_r2 = 6.0;
+    const float fade_end_r2 = 12.0;
+    const float diffuse_strength = 0.88;
     uint count = cwork.w[CONE_MOVING_OCCLUDERS];
     float visibility = 1.0;
     for (uint i = 0u; i < count; i++) {
@@ -247,7 +255,8 @@ float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun) {
         float r2 = dot(half_size, half_size);
         float d2 = dot(delta, delta);
         float along = dot(delta, toward);
-        if (sun ? (along <= 0.0 || d2 - along * along > 1.5 * r2) : d2 > 12.0 * r2) {
+        if (sun ? (along <= 0.0 || d2 - along * along > sun_limit_r2 * r2)
+                : d2 > fade_end_r2 * r2) {
             continue;
         }
         vec3 x = cone_word3(at + 3u);
@@ -259,10 +268,11 @@ float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun) {
             vec3 ray = toward * frame;
             Occ occ;
             occ.center_shape = vec4(cylinder ? local.yxz : local, cylinder ? 1.0 : 0.0);
-            occ.extent = cylinder ? vec4(half_size.y, 2.0 * half_size.x, half_size.y, half_size.y)
-                : vec4(half_size.x, 2.0 * half_size.y, half_size.z, 0.0);
+            occ.extent = cylinder ? vec4(half_size.y, CONE_HALVES * half_size.x, half_size.y, half_size.y)
+                : vec4(half_size.x, CONE_HALVES * half_size.y, half_size.z, 0.0);
             occ.bounce = vec4(0.0, 0.0, 1.0, 0.0);
-            float width = clamp(0.035 + 0.045 * along, 0.035, 0.16);
+            float width = clamp(sun_min_width + sun_spread * along,
+                                sun_min_width, sun_max_width);
             visibility = min(visibility, cone_shape_visibility(occ, vec3(0.0), cylinder ? ray.yxz : ray, width));
         } else {
             // Approximate the projected solid angle of the nearest face.
@@ -271,10 +281,10 @@ float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun) {
                 : abs(local) - half_size;
             gap = max(gap, vec3(0.0));
             float area = half_size.x * half_size.z;
-            float coverage = area / (area + 3.0 * dot(gap, gap));
+            float coverage = area / (area + gap_weight * dot(gap, gap));
             float cosine = above * inversesqrt(max(d2, CONE_TINY));
-            float fade = 1.0 - smoothstep(6.0 * r2, 12.0 * r2, d2);
-            visibility = min(visibility, 1.0 - 0.88 * coverage * cosine * fade);
+            float fade = 1.0 - smoothstep(fade_start_r2 * r2, fade_end_r2 * r2, d2);
+            visibility = min(visibility, 1.0 - diffuse_strength * coverage * cosine * fade);
         }
     }
     return visibility;

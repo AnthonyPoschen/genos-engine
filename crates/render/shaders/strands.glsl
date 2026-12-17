@@ -15,14 +15,22 @@ void deform_vertex(Instance item, vec2 uv, uvec4 joints, vec4 weights,
     if (joints.y != 0u) {
         // The bind position is the exact root, shared by every vertex.
         // Collapse both width and height, including on sloped ground.
+        const vec2 phase_scale = vec2(17.31, 241.0);
+        const vec2 exit_range = vec2(2.8, 5.0);
+        const float exit_start_jitter = 1.8;
+        const vec2 enter_range = vec2(0.28, 0.8);
+        const vec2 enter_jitter = vec2(0.28, 0.25);
+        const float offset_bias = 0.5;
+        const float offset_scale = 4.0;
         float d = distance(position, scene.eye.xyz) / float(joints.y);
-        float phase = fract(weights.x * 17.31 + weights.y * 241.0);
-        float exit = smoothstep(2.8 + 1.8 * phase, 5.0 + phase, d);
-        float enter = joints.y == 1u ? 1.0 : smoothstep(0.28 + 0.28 * phase, 0.8 + 0.25 * phase, d);
+        float phase = fract(weights.x * phase_scale.x + weights.y * phase_scale.y);
+        float exit = smoothstep(exit_range.x + exit_start_jitter * phase, exit_range.y + phase, d);
+        float enter = joints.y == 1u ? 1.0 : smoothstep(enter_range.x + enter_jitter.x * phase,
+                                                     enter_range.y + enter_jitter.y * phase, d);
         // Scale area linearly, since height and width both change.
         float blend = sqrt(enter * (1.0 - exit));
         height *= blend;
-        position.xz += (weights.zw - 0.5) * (4.0 * blend);
+        position.xz += (weights.zw - offset_bias) * (offset_scale * blend);
         position += normal * (uv.x * height);
         vec2 q = weights.xy;
         weights = vec4((1.0 - q.x) * (1.0 - q.y), q.x * (1.0 - q.y),
@@ -38,11 +46,14 @@ void deform_vertex(Instance item, vec2 uv, uvec4 joints, vec4 weights,
               + bones.items[base + 2u].dual.xyz * weights.z
               + bones.items[base + 3u].dual.xyz * weights.w;
     bend -= normal * dot(normal, bend);
-    vec3 lower = normalize(normal + 0.35 * bend);
-    vec3 upper = normalize(normal + 1.35 * bend);
-    position += (lower - normal) * (0.5 * height);
-    if (uv.x > 0.5) {
-        position += (upper - normal) * (0.5 * height);
+    const float lower_bend = 0.35;
+    const float upper_bend = 1.35;
+    const float midpoint = 0.5;
+    vec3 lower = normalize(normal + lower_bend * bend);
+    vec3 upper = normalize(normal + upper_bend * bend);
+    position += (lower - normal) * (midpoint * height);
+    if (uv.x > midpoint) {
+        position += (upper - normal) * (midpoint * height);
     }
-    normal = uv.x > 0.5 ? upper : normalize(lower + upper);
+    normal = uv.x > midpoint ? upper : normalize(lower + upper);
 }

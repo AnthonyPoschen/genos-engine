@@ -35,8 +35,9 @@ float grass_coverage(uint base, vec2 point) {
 
 void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
     // At grazing angles preserve detail across the short axis of a pixel.
+    const float min_axis_ratio = 0.15;
     vec2 span = vec2(length(dFdx(v_pos)), length(dFdy(v_pos)));
-    float footprint = max(min(span.x, span.y), max(span.x, span.y) * 0.15);
+    float footprint = max(min(span.x, span.y), max(span.x, span.y) * min_axis_ratio);
     float cover = grass_coverage(base, world.xz);
     if (cover <= 0.0) {
         return;
@@ -44,31 +45,51 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
     // Filter away each octave before it becomes smaller than the pixel.
     // The broadest variation survives the approach from helicopter altitude.
     const mat3 turn = mat3(2, 2, 1, -2, 1, 2, 1, -2, 2) / 3.0;
+    const float coarse_frequency = 0.008;
+    const float frequency_ratio = 3.0;
+    const vec2 octave_fade = vec2(0.12, 1.05);
+    const float grain_strength = 0.68;
     vec3 p = turn * world;
     float variation = 0.0;
-    float frequency = 0.008;
+    float frequency = coarse_frequency;
     for (int i = 0; i < 9; ++i) {
-        float fade = 1.0 - smoothstep(0.12, 1.05, footprint * frequency);
+        float fade = 1.0 - smoothstep(octave_fade.x, octave_fade.y, footprint * frequency);
         if (fade == 0.0) {
             break;
         }
         float grain = terrain_noise(p * frequency).w;
-        variation += fade * grain * 0.68;
+        variation += fade * grain * grain_strength;
         p = turn * p;
-        frequency *= 3.0;
+        frequency *= frequency_ratio;
     }
     // Short, slightly inclined strokes break up the soil between blades.
-    float fine = 1.0 - smoothstep(0.016, 0.11, footprint);
-    vec3 fibre = vec3(world.x * 32.0, world.z * 7.0, world.z * 14.0);
+    const vec2 stalk_fade = vec2(0.016, 0.11);
+    const vec3 fibre_scale = vec3(32.0, 7.0, 14.0);
+    float fine = 1.0 - smoothstep(stalk_fade.x, stalk_fade.y, footprint);
+    vec3 fibre = vec3(world.x * fibre_scale.x, world.z * fibre_scale.y, world.z * fibre_scale.z);
     float stalks = terrain_noise(fibre).w;
     // Keep the finest resolved detail visible between increasingly sparse
     // clusters. Adjacent powers of two share an octave as the eye moves.
-    float level = clamp(-log2(max(footprint * 1.7, 0.001)), -8.0, 5.0);
+    const float detail_scale = 1.7;
+    const float min_cell_size = 0.001;
+    const vec2 detail_levels = vec2(-8.0, 5.0);
+    const float octave_ratio = 2.0;
+    float level = clamp(-log2(max(footprint * detail_scale, min_cell_size)), detail_levels.x, detail_levels.y);
     vec3 cell = turn * world * exp2(floor(level));
-    float detail = mix(terrain_noise(cell).w, terrain_noise(cell * 2.0).w, fract(level));
-    float dryness = smoothstep(-1.3, 2.0, variation + stalks * fine * 0.55);
-    vec3 grass = mix(vec3(0.098, 0.20, 0.037), vec3(0.24, 0.34, 0.072), dryness);
-    grass *= 1.0 + variation * 0.065 + fine * stalks * 0.26 + detail * 0.24;
-    float fill = mix(0.70, 1.0, smoothstep(0.0, 5.5, length(from_eye)));
+    float detail = mix(terrain_noise(cell).w, terrain_noise(cell * octave_ratio).w, fract(level));
+
+    const vec2 dryness_range = vec2(-1.3, 2.0);
+    const float stalk_dryness = 0.55;
+    const vec3 green_grass = vec3(0.098, 0.20, 0.037);
+    const vec3 dry_grass = vec3(0.24, 0.34, 0.072);
+    const float variation_contrast = 0.065;
+    const float stalk_contrast = 0.26;
+    const float detail_contrast = 0.24;
+    const float near_fill = 0.70;
+    const float full_fill_distance = 5.5;
+    float dryness = smoothstep(dryness_range.x, dryness_range.y, variation + stalks * fine * stalk_dryness);
+    vec3 grass = mix(green_grass, dry_grass, dryness);
+    grass *= 1.0 + variation * variation_contrast + fine * stalks * stalk_contrast + detail * detail_contrast;
+    float fill = mix(near_fill, 1.0, smoothstep(0.0, full_fill_distance, length(from_eye)));
     albedo = mix(albedo, grass, cover * fill);
 }

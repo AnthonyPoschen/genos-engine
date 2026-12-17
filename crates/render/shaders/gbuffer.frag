@@ -239,8 +239,10 @@ vec4 color_levels(vec4 rect, vec2 uv, float level) {
 // footprint separately. At a grazing angle, take more samples along its
 // longer axis to preserve detail across the shorter one.
 vec4 opaque_color(vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
+    const float inverse_min_mip_texels = 1.0 / 4.0;
+    const float midpoint = 0.5;
     float last = min(float(atlas_mode.color_last_lod),
-                     floor(log2(max(1.0, min(rect.z, rect.w) * 0.25))));
+                     floor(log2(max(1.0, min(rect.z, rect.w) * inverse_min_mip_texels))));
     vec2 span = vec2(length(dx * rect.zw), length(dy * rect.zw));
     float major = max(span.x, span.y);
     float minor = min(span.x, span.y);
@@ -253,7 +255,7 @@ vec4 opaque_color(vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
     vec2 axis = span.x > span.y ? dx : dy;
     vec4 sum = vec4(0.0);
     for (int i = 0; i < taps; ++i) {
-        float t = (float(i) + 0.5) / float(taps) - 0.5;
+        float t = (float(i) + midpoint) / float(taps) - midpoint;
         sum += color_levels(rect, uv + t * axis, level);
     }
     return sum / float(taps);

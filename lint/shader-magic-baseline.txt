@@ -3,7 +3,7 @@
 # See docs/LINT_RULES.md.
 crates/gpuref/shaders/path.comp 19
 crates/render/shaders/dither.glsl 4
-crates/render/shaders/fxaa.comp 30
+crates/render/shaders/fxaa.comp 22
 crates/render/shaders/gbuffer.frag 14
 crates/render/shaders/lighting_cache.comp 89
 crates/render/shaders/lighting_cache.glsl 303
