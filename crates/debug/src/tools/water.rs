@@ -39,6 +39,16 @@ pub(super) fn sample(viewed: &Scene, eye: Vec3, args: &Args) -> Result<Value, St
             ("color", vec3(appearance.color)),
             ("clarity", num(f64::from(appearance.clarity))),
             ("surface_y", json::float(water.surface_y)),
+            ("displacement_m", num(f64::from(water.displacement))),
+            ("foam", num(f64::from(water.foam))),
+            (
+                "wake_packets",
+                json::int(i64::try_from(scene.water.wake_count()).unwrap_or_default()),
+            ),
+            (
+                "river_motion",
+                Value::Bool(scene.water.river_motion(water.region).is_some()),
+            ),
             ("depth", json::float(f64::from(water.depth))),
             ("immersion", json::float(f64::from(water.immersion))),
             (

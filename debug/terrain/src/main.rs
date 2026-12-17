@@ -1,4 +1,5 @@
 mod trace;
+use genos_terrain::collision::{Hull, Obstacles, Surface};
 use genos_terrain::{pack, pack_with_albedo, Terrain, CELL_M, PAYLOAD_OFFSET, SPACING_M, VERSION};
 use std::path::Path;
 use std::process::ExitCode;
@@ -11,6 +12,7 @@ const HELP: &str = "genos-terrain-view
   lod INSET.terrain BASE_SPACING OFFSET_Y EYE_X EYE_Y EYE_Z
   dump FILE.terrain X Z
   sample FILE.terrain X Z LOCAL_X LOCAL_Z
+  support MODEL.glb X Y Z TERRAIN_Y
   sweep MODEL.glb X Y Z END_X END_Y END_Z
   trace MODEL.glb RULES.json CLASS X Y Z END_X END_Y END_Z
   -h, --help
@@ -26,8 +28,11 @@ Metrics reads the header and checks the file length.
 LOD reports each inset cell's sample stride and blend on arrival.
 Use the regional sample spacing, vertical offset and camera position in metres. Dump reads one cell.
 Sample returns a bilinear height at local coordinates from 0 to 256 metres.
-It reports the nearest sRGB sample or null. Sweep tests a walker against the
-model's .solid nodes and reports the .ground triangle count and hit index. Supply start and end at the feet in world metres.
+It reports the nearest sRGB sample or null.
+Support reports the walking or driving height and tyre surface on a model.
+Supply the eye, body or wheel hub X Y Z and the bare terrain height in world metres.
+Sweep tests a walker against the model's .solid nodes and reports the
+.ground triangle count and hit index. Supply start and end at the feet in world metres.
 Trace follows a read-only effect through named pieces using game rules for CLASS.
 It reports the remaining fraction, direction and any blocking surface.
 Results go to stdout as JSON.";
@@ -41,6 +46,21 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn obstacles(path: &str) -> Result<Obstacles, String> {
+    let mut index = Obstacles::default();
+    index.add_model(&genos_load::load_gltf_file(path).map_err(|e| e.to_string())?)?;
+    index.build();
+    Ok(index)
+}
+
+fn metres(value: &str) -> Result<f32, String> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| format!("invalid metre value {value}"))
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     match args {
         [flag] if flag == "--help" || flag == "-h" => println!("{HELP}"),
@@ -51,8 +71,24 @@ fn run(args: &[String]) -> Result<(), String> {
         [cmd, path, rules, class, xyz @ ..] if cmd == "trace" && xyz.len() == 6 => {
             trace::run(path, rules, class, xyz)?;
         }
+        [cmd, path, x, y, z, terrain] if cmd == "support" => {
+            let mut at = genos_math::Vec3::new(metres(x)?, metres(y)?, metres(z)?);
+            let terrain = metres(terrain)?;
+            let index = obstacles(path)?;
+            at.y = index.support_height(at, terrain);
+            let surface = match index.surface_at(at) {
+                Some(Surface::Pavement) => r#""pavement""#,
+                Some(Surface::Dirt) => r#""dirt""#,
+                Some(Surface::Grass) => r#""grass""#,
+                None => "null",
+            };
+            println!(
+                r#"{{"deck_triangles":{},"support_y":{},"surface":{surface}}}"#,
+                index.deck_triangles(),
+                at.y
+            );
+        }
         [cmd, path, coordinates @ ..] if cmd == "sweep" && coordinates.len() == 6 => {
-            use genos_terrain::collision::{Hull, Obstacles};
             let point = |start: usize| -> Result<Hull, String> {
                 let [x, y] = pair(&coordinates[start], &coordinates[start + 1], "position")?;
                 let z = coordinates[start + 2]
@@ -60,10 +96,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     .map_err(|_| "invalid Z position")?;
                 Ok(Hull::walker(genos_math::Vec3::new(x, y, z)))
             };
-            let mut index = Obstacles::default();
-            let model = genos_load::load_gltf_file(path).map_err(|e| e.to_string())?;
-            index.add_model(&model)?;
-            index.build();
+            let index = obstacles(path)?;
             let hit = index.sweep(point(0)?, point(3)?);
             let time = hit.map_or_else(|| "null".to_owned(), |hit| hit.time.to_string());
             let face = hit
@@ -76,8 +109,7 @@ fn run(args: &[String]) -> Result<(), String> {
             );
         }
         [cmd, path, args @ ..] if cmd == "lod" && args.len() == 5 => {
-            let read = |i: usize| args[i].parse::<f32>().ok().filter(|v| v.is_finite())
-                .ok_or_else(|| format!("invalid metre value {}", args[i]));
+            let read = |i: usize| metres(&args[i]);
             let data = Terrain::open(Path::new(path))?;
             let lod = genos_terrain::InsetLod::new(&data, read(0)?, read(1)?)?;
             let eye = [read(2)?, read(3)?, read(4)?];

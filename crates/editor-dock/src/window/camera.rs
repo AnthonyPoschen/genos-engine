@@ -93,6 +93,7 @@ pub(crate) struct CameraState {
     pub(super) drive: Option<(f32, bool)>,
     pub(super) condition: Option<[f32; 2]>,
     pub(super) rear_condition: Option<[f32; 2]>,
+    pub(super) preview: Option<String>,
     pub(super) vehicle_available: bool,
     pub(super) hatch_opening: Option<f32>,
     held_ms: u64,
@@ -117,6 +118,7 @@ impl Default for CameraState {
             drive: None,
             condition: None,
             rear_condition: None,
+            preview: None,
             vehicle_available: false,
             hatch_opening: None,
             held_ms: 0,
@@ -508,6 +510,10 @@ impl Editor {
         !self.tools.active() && !self.workspace.typing() && self.viewer_state().is_none()
     }
 
+    pub fn show_preview(&mut self, hint: Option<String>) {
+        self.live.cam.preview = hint;
+    }
+
     /// A loaded vehicle can be entered from any camera position.
     pub fn set_vehicle_available(&mut self, available: bool) {
         if available && !self.live.cam.vehicle_available {
@@ -566,6 +572,7 @@ impl Editor {
         let mode = match self.live.cam.drive {
             Some((_, true)) => "cab",
             Some((_, false)) => "chase",
+            None if self.live.cam.preview.is_some() => "preview",
             None if self.orbiting() => "orbit",
             None if self.live.cam.walking() => "walk",
             None => "free",

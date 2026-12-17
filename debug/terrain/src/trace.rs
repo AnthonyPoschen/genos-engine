@@ -1,5 +1,4 @@
 use genos_json::{array, float, object, Value};
-use genos_terrain::collision::Obstacles;
 
 pub(super) fn run(path: &str, rules: &str, class: &str, xyz: &[String]) -> Result<(), String> {
     let rules = genos_json::parse(&std::fs::read_to_string(rules).map_err(|e| e.to_string())?)?;
@@ -17,9 +16,7 @@ pub(super) fn run(path: &str, rules: &str, class: &str, xyz: &[String]) -> Resul
         ("to", position(&xyz[3..])?),
         ("profile", profile.clone()),
     ]);
-    let mut scene = Obstacles::default();
-    scene.add_model(&genos_load::load_gltf_file(path).map_err(|e| e.to_string())?)?;
-    scene.build();
+    let scene = super::obstacles(path)?;
     println!("{}", genos_json::encode(&scene.trace_query(&query)?));
     Ok(())
 }

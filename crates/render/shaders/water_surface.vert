@@ -10,6 +10,7 @@ layout(location = 3) in float in_shade;
 layout(location = 4) in vec2 in_uv;
 layout(location = 6) in vec4 in_weights;
 layout(location = 5) flat out vec4 v_appearance;
+layout(location = 6) out vec2 v_river;
 layout(location = 0) out vec3 v_pos;
 layout(location = 1) out vec3 v_albedo;
 layout(location = 2) out vec3 v_normal;
@@ -26,6 +27,7 @@ OceanWave ocean_wave(int i) {
 void main() {
     int columns = int(water.grid.x);
     v_shade = in_shade;
+    v_river = vec2(in_weights.w, in_weights.w * in_uv.x);
     v_appearance = vec4(in_weights.rgb, in_uv.y);
     // The underwater triangle and legacy planar reflectors share the pass.
     if (columns == 0 || in_shade >= 0.0) {

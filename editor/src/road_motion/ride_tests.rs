@@ -204,6 +204,52 @@ pub(super) fn named_obstacle(
 }
 
 #[test]
+fn a_sprung_truck_crosses_the_deck_and_drives_underneath() -> Result<(), String> {
+    use genos_terrain::collision::Surface;
+    use std::f32::consts::FRAC_PI_2;
+
+    let bridge = named_obstacle(
+        [[-12., 8., 14.], [12., 8., 14.], [0., 8., -32.]],
+        "bridge.asphalt.deck",
+    )?;
+    let ground = |p: Vec3| {
+        let terrain = if p.z.abs() > 14. { 8. } else { 0. };
+        Some(bridge.support_height(p, terrain))
+    };
+    let tune = truck()?.suspension().ok_or("suspension")?.tune;
+    for (eye, yaw, level, surface) in [
+        (Vec3::new(0., 9.7, 20.), 0., 8., Surface::Pavement),
+        (Vec3::new(-20., 1.7, 0.), FRAC_PI_2, 0., Surface::Dirt),
+    ] {
+        let mut car = RoadCar::new(eye, yaw, 3.3, 1.82, 0.47, &ground).ok_or("approach")?;
+        car.set_body(Vec3::Y * 1.1, Vec3::new(1., 0.8, 2.5), Some(bridge.clone()));
+        car.suspend(tune);
+        car.speed = 16.;
+        let mut midpoint = None;
+        for _ in 0..360 {
+            car.step(1. / 120., 0., 0., false, &ground);
+            let pose = car.body();
+            assert!(
+                (pose[13] - level).abs() < 0.05,
+                "vehicle left the road at {:?}",
+                &pose[12..15]
+            );
+            if pose[12].hypot(pose[14]) < 1. {
+                midpoint = Some(
+                    car.suspension()
+                        .ok_or("suspension")?
+                        .patches
+                        .map(|p| p.surface),
+                );
+            }
+        }
+        assert_eq!(midpoint, Some([surface; 4]));
+        assert!((car.body()[12] - eye.x).hypot(car.body()[14] - eye.z) > 37.);
+    }
+    Ok(())
+}
+
+#[test]
 fn the_body_can_settle_at_a_wall_and_drive_away() -> Result<(), String> {
     let index = obstacle([[-8., 0., 16_396.], [8., 0., 16_396.], [0., 6., 16_396.]])?;
     // One float step here is about 2 mm. Vary the stopping gap and how
