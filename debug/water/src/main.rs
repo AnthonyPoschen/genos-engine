@@ -19,6 +19,7 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --view follow|open|under|deck   Camera (default follow)
   --play                      Drive W/S, steer A/D, Esc exits, F1 hides controls
                               1/2/3 river/lake/ocean, R reset, P pause, V view
+  --crest-foam                Add foam along compressed ocean crests
   --no-wake                   Hide the visual wake for comparison
   --screenshot                Write the last frame and metrics to <out>/water
   --out DIR                   Output root (default ./genos-debug)
@@ -45,6 +46,7 @@ struct Options {
     second: Option<f32>,
     mode: Mode,
     wake: bool,
+    crest_foam: bool,
     screenshot: bool,
     out: String,
 }
@@ -62,6 +64,7 @@ impl Default for Options {
             second: None,
             mode: Mode::Fixed,
             wake: true,
+            crest_foam: false,
             screenshot: false,
             out: "genos-debug".into(),
         }
@@ -96,6 +99,7 @@ fn run() -> Result<(), String> {
             "--thrust" => options.thrust = number(&value()?, -10_000.0, 10_000.0)?,
             "--turn" => options.turn = number(&value()?, -2000.0, 2000.0)?,
             "--out" => options.out = value()?,
+            "--crest-foam" => options.crest_foam = true,
             "--no-wake" => options.wake = false,
             "--second" => options.second = Some(number(&value()?, -5.0, 5.0)?),
             "--play" | "--replay" if options.mode != Mode::Fixed => {

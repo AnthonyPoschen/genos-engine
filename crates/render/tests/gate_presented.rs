@@ -711,6 +711,7 @@ fn the_gpu_ocean_matches_the_sampled_waterline() {
             .expect("ocean");
         world.scene.water = water;
         world.scene.water_seconds = time;
+        world.scene.reflections.crest_foam = depth < 1.0 || time > 8000.0;
         let ocean = PresentedFrame::from_draw(window, renderer, &world, &camera);
         // A distant local override forces bank clipping and the CPU water sampler.
         world
@@ -738,5 +739,47 @@ fn the_gpu_ocean_matches_the_sampled_waterline() {
             "ocean diverged from CPU water (guard {})",
             genos_render::OCEAN_WAVES
         );
+    }
+}
+
+#[test]
+fn crest_foam_tracks_compressed_waves() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let mut world = river_bed_and_deck();
+    let mut draw = |world: &World| PresentedFrame::from_draw(window, renderer, world, &camera);
+    for waves in [false, true] {
+        if waves {
+            world.scene.water = ocean_swell();
+        } else {
+            world.scene.water = genos_scene::water::Water::new();
+            world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("flat sea");
+        }
+        world.scene.reflections.crest_foam = false;
+        let base = draw(&world);
+        world.scene.reflections.crest_foam = true;
+        let foamy = draw(&world);
+        let deck = (height * 7 / 20) * width + width / 2;
+        let a = base.pixels.as_chunks::<4>().0;
+        let b = foamy.pixels.as_chunks::<4>().0;
+        assert_eq!(a[deck], b[deck]);
+        if waves {
+            let brighter = a.iter().zip(b).filter(|(x, y)| y[1].saturating_sub(x[1]) > 8).count();
+            eprintln!("foam brightened {brighter} pixels");
+            assert!(brighter > 100 && brighter < a.len() / 2,
+                "compressed crests must brighten locally (guard {})", genos_render::CREST_FOAM);
+        } else {
+            assert_eq!(a.iter().zip(b).filter(|(x,y)| x != y).count(), 0);
+        }
     }
 }

@@ -206,6 +206,18 @@ impl Water {
     /// The point's Y determines immersion only. A dry XZ or invalid query returns `None`.
     #[must_use]
     pub fn sample(&self, point: WidePos, seconds: f32) -> Option<WaterSample> {
+        self.sample_with_compression(point, seconds)
+            .map(|(hit, _)| hit)
+    }
+
+    /// Sample the same surface and its fractional horizontal area loss for crest shading.
+    /// The non-wave regions have zero compression.
+    #[must_use]
+    pub fn sample_with_compression(
+        &self,
+        point: WidePos,
+        seconds: f32,
+    ) -> Option<(WaterSample, f32)> {
         if !finite(point) || !seconds.is_finite() {
             return None;
         }
@@ -218,12 +230,12 @@ impl Water {
                     depth,
                 } => {
                     if inside(polygon, point) {
-                        return Some(WaterSample::still(region, point, *level, *depth));
+                        return Some((WaterSample::still(region, point, *level, *depth), 0.0));
                     }
                 }
                 Region::River(points) => {
                     if let Some(hit) = channel(points, point, region) {
-                        return Some(hit);
+                        return Some((hit, 0.0));
                     }
                 }
                 Region::Ocean {
@@ -235,20 +247,23 @@ impl Water {
         }
         let (region, level, depth, waves) = ocean?;
         if waves.is_empty() {
-            return Some(WaterSample::still(region, point, level, depth));
+            return Some((WaterSample::still(region, point, level, depth), 0.0));
         }
-        let (height, mut normal, mut velocity) =
-            optics::gerstner_motion(waves, [point.x, point.z], seconds);
+        let (height, mut normal, mut velocity, compression) =
+            optics::gerstner_surface(waves, [point.x, point.z], seconds);
         let offset = optics::shoreline_height(height, depth, optics::SHORE_CAP);
         if height.abs() > offset.abs() {
             normal = Vec3::Y;
             velocity.y = 0.0;
         }
-        Some(WaterSample {
-            normal,
-            velocity,
-            ..WaterSample::still(region, point, level + f64::from(offset), depth + offset)
-        })
+        Some((
+            WaterSample {
+                normal,
+                velocity,
+                ..WaterSample::still(region, point, level + f64::from(offset), depth + offset)
+            },
+            compression,
+        ))
     }
 }
 

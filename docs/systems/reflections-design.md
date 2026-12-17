@@ -301,7 +301,13 @@ The presented frame grades the mirror, the portal, Fresnel, F0, Snell, Beer, GGX
 
 `debug/reflections` is the binary, on the scaffolding in [the debug standard](lighting/debug-standard.md): scene picker, checkpoints, reset, replay, screenshots, metrics, sliders, a guided-review panel, and a headless CLI. It is not in this change. This change's tool is `reflections-check`.
 
-The debug menu edits `ReflectionSettings` through `set_key`. Rows are the keys. There is no help text. Sliders: `rough_cutoff`, `mirror_cutoff`, `mirror_views`, `rays`, `shore_cap`. Dropdowns: `caustics` (`off`, `image`, `cache`), `tracer` (`off`, `software`, `ray_query`). Checkboxes: `enabled`, `water`.
+The Reflections tab in `genos-lighting` edits `ReflectionSettings` through `set_key`.
+Sliders control `rough_cutoff`, `mirror_cutoff`, `mirror_views`, `rays` and `shore_cap`.
+Dropdowns select `caustics` (`off`, `image`, `cache`) and `tracer` (`off`, `software`, `ray_query`).
+Checkboxes control `enabled`, `water` and **Crest foam** (`crest_foam`).
+
+Crest foam starts off in every preset. To show foam on wave crests, select **Crest foam** or send `{"crest_foam":true}` to `render.set_reflection_settings`.
+`render.get_reflection_settings` then returns `true` for `crest_foam` and includes `crest_foam=on` in `text`. The setting affects only the picture. It leaves buoyancy and the wave clock unchanged.
 
 Arguments, each with an environment mirror that applies only when the argument was omitted:
 

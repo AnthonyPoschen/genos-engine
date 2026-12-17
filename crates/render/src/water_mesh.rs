@@ -1,4 +1,4 @@
-use crate::gate::{guard, OCEAN_WAVES, WATER_CLOCK, WATER_WAKE};
+use crate::gate::{guard, CREST_FOAM, OCEAN_WAVES, WATER_CLOCK, WATER_WAKE};
 use crate::pack::GpuVertex;
 use genos_math::f32_from_f64;
 use genos_scene::water::{Water, WidePos};
@@ -100,6 +100,7 @@ pub(crate) fn append(
     let eye = camera.position;
     let grid = Grid {
         water: &scene.water,
+        foam: f32::from(u8::from(scene.reflections.crest_foam && guard(CREST_FOAM))),
         seconds: if guard(WATER_CLOCK) {
             scene.water_seconds
         } else {
@@ -197,6 +198,7 @@ fn axis(eye: f64, far: f32) -> Vec<f64> {
 
 struct Grid<'a> {
     water: &'a Water,
+    foam: f32,
     seconds: f32,
     eye: WidePos,
 }
@@ -227,7 +229,7 @@ impl Grid<'_> {
             f32::from(components),
             genos_math::optics::SHORE_CAP,
         ];
-        blocks[1] = [f32_from_f64(level - self.eye.y), depth, 0.0, 0.0];
+        blocks[1] = [f32_from_f64(level - self.eye.y), depth, self.foam, 0.0];
         for (i, wave) in waves.iter().enumerate() {
             let ([dx, dz], k, phase) = wave.phase_at([self.eye.x, self.eye.z], self.seconds);
             blocks[2 + 2 * i] = [dx, dz, k, phase % std::f64::consts::TAU].map(f32_from_f64);
@@ -263,23 +265,26 @@ impl Grid<'_> {
     fn sample(&self, xz: [f64; 2]) -> Node {
         let [x, z] = xz;
         let point = WidePos::new(x, self.eye.y, z);
-        let hit = self.water.sample(point, self.seconds).map(|s| {
-            let vertex = GpuVertex {
-                pos: [
-                    f32_from_f64(x - self.eye.x),
-                    f32_from_f64(s.surface_y - self.eye.y),
-                    f32_from_f64(z - self.eye.z),
-                ],
-                albedo: [s.velocity.x, s.velocity.z, s.depth],
-                normal: [s.normal.x, s.normal.y, s.normal.z],
-                // Negative values distinguish region triangles from legacy quads.
-                shade: -1.0 - u16::try_from(s.region).map_or(65_536.0, f32::from),
-                uv: [f32_from_f64(x), f32_from_f64(z)],
-                joints: [0; 4],
-                weights: [0; 4],
-            };
-            (s.region, vertex)
-        });
+        let hit =
+            self.water
+                .sample_with_compression(point, self.seconds)
+                .map(|(s, compression)| {
+                    let vertex = GpuVertex {
+                        pos: [
+                            f32_from_f64(x - self.eye.x),
+                            f32_from_f64(s.surface_y - self.eye.y),
+                            f32_from_f64(z - self.eye.z),
+                        ],
+                        albedo: [s.velocity.x, s.velocity.z, s.depth],
+                        normal: [s.normal.x, s.normal.y, s.normal.z],
+                        // Negative values distinguish region triangles from legacy quads.
+                        shade: -1.0 - u16::try_from(s.region).map_or(65_536.0, f32::from),
+                        uv: [self.foam * compression, 0.0],
+                        joints: [0; 4],
+                        weights: [0; 4],
+                    };
+                    (s.region, vertex)
+                });
         Node { xz, hit }
     }
 

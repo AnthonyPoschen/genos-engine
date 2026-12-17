@@ -250,10 +250,18 @@ pub fn gerstner(waves: &[GerstnerWave], xz: [f32; 2], time: f32) -> (Vec3, Vec3)
 /// The sum of steepness times amplitude times wave number must stay below 1.
 #[must_use]
 pub fn gerstner_motion(waves: &[GerstnerWave], xz: [f64; 2], time: f32) -> (f32, Vec3, Vec3) {
+    let (height, normal, velocity, _) = gerstner_surface(waves, xz, time);
+    (height, normal, velocity)
+}
+
+/// As [`gerstner_motion`], plus the fraction of horizontal area lost to compression.
+/// This is positive near a crest, zero in still water and negative in a trough.
+#[must_use]
+pub fn gerstner_surface(waves: &[GerstnerWave], xz: [f64; 2], time: f32) -> (f32, Vec3, Vec3, f32) {
     let mut source = xz;
     let mut accepted = xz;
     let mut residual = f64::INFINITY;
-    let mut best = (0.0, Vec3::Y, Vec3::ZERO);
+    let mut best = (0.0, Vec3::Y, Vec3::ZERO, 0.0);
     for _ in 0..16 {
         let motion = wave_motion(waves, source, time);
         let dx = source[0] - xz[0] + f64::from(motion.offset.x);
@@ -266,14 +274,19 @@ pub fn gerstner_motion(waves: &[GerstnerWave], xz: [f64; 2], time: f32) -> (f32,
             ];
             continue;
         }
-        best = (motion.offset.y, motion.normal, motion.velocity);
+        let [xx, cross, zz] = motion.jacobian;
+        let determinant = xx * zz - cross * cross;
+        best = (
+            motion.offset.y,
+            motion.normal,
+            motion.velocity,
+            f32_from_f64(1.0 - determinant),
+        );
         if error < 1.0e-14 {
             break;
         }
         accepted = source;
         residual = error;
-        let [xx, cross, zz] = motion.jacobian;
-        let determinant = xx * zz - cross * cross;
         source[0] -= (zz * dx - cross * dz) / determinant;
         source[1] -= (xx * dz - cross * dx) / determinant;
     }

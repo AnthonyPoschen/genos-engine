@@ -225,6 +225,7 @@ mod tests {
         let keys = [
             "fog_on",
             "reflections_enabled",
+            "crest_foam",
             "bloom",
             "hdr_bloom_intensity",
             "fps_enabled",
@@ -235,12 +236,19 @@ mod tests {
         ]
         .map(str::to_owned);
         let before: BTreeMap<_, _> = live.ui_bindings(&tools, Some(&keys)).into_iter().collect();
-        assert_eq!(before.len(), 6);
+        assert_eq!(before.len(), 7);
         let fog = !before["fog_on"].checks[0].on;
         let reflections = before["reflections_enabled"].checks[0].on;
+        let foam = &before["crest_foam"].checks[0];
+        assert_eq!(foam.text, "Crest foam");
+        assert!(!foam.on);
         let bloom = !before["bloom"].checks[0].on;
         let fps = !before["fps_enabled"].checks[0].on;
         let actions = [
+            Action::Toggle {
+                id: foam.id,
+                on: true,
+            },
             Action::Toggle {
                 id: before["fog_on"].checks[0].id,
                 on: fog,
@@ -270,12 +278,14 @@ mod tests {
         let scene = live.scene();
         assert_eq!(scene.fog.enabled, fog);
         assert_eq!(scene.reflections.enabled, reflections);
+        assert!(scene.reflections.crest_foam);
         assert_eq!(scene.hdr.bloom, bloom);
         assert!((scene.hdr.bloom_intensity - 0.75).abs() < f64::EPSILON);
         assert_eq!(scene.fps_counter.enabled, fps);
         assert!((scene.fps_counter.rate_hz - 12.0).abs() < f32::EPSILON);
         let after: BTreeMap<_, _> = live.ui_bindings(&tools, Some(&keys)).into_iter().collect();
         assert_eq!(after["fog_on"].checks[0].on, fog);
+        assert!(after["crest_foam"].checks[0].on);
         assert_eq!(after["bloom"].checks[0].on, bloom);
         assert_eq!(after["fps_enabled"].checks[0].on, fps);
         let rate = after["fps_rate_hz"].slider.as_ref().ok_or("rate")?;

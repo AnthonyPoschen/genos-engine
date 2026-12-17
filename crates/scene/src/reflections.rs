@@ -48,6 +48,7 @@ pub struct ReflectionSettings {
     pub caustics: Caustics,
     pub tracer: ReflectionTracer,
     pub water: bool,
+    pub crest_foam: bool,
 }
 
 /// Arguments present on the command line. `None` means the flag was omitted.
@@ -83,7 +84,7 @@ impl ReflectionSettings {
     pub const MIRROR_CUTOFF: f32 = optics::MIRROR_FRESNEL_CUTOFF;
     pub const SHORE_CAP: f32 = optics::SHORE_CAP;
 
-    /// High caps, water on, caustics and the tracer off.
+    /// Preset caps with water on. Crest foam, caustics and the tracer start off.
     #[must_use]
     pub fn for_preset(preset: ReflectionPreset) -> Self {
         Self {
@@ -96,6 +97,7 @@ impl ReflectionSettings {
             caustics: Caustics::Off,
             tracer: ReflectionTracer::Off,
             water: true,
+            crest_foam: false,
         }
     }
 
@@ -188,14 +190,11 @@ impl ReflectionSettings {
                 .enabled
                 .or_else(|| env_flag(env.enabled))
                 .unwrap_or(self.enabled),
-            rough_cutoff: self.rough_cutoff,
-            mirror_cutoff: self.mirror_cutoff,
             mirror_views: cli
                 .mirror_views
                 .or_else(|| env_views(env.mirror_views))
                 .unwrap_or(self.mirror_views),
             rays: cli.rays.or_else(|| env_rays(env.rays)).unwrap_or(self.rays),
-            shore_cap: self.shore_cap,
             caustics: cli
                 .caustics
                 .or_else(|| env_caustics(env.caustics))
@@ -208,12 +207,13 @@ impl ReflectionSettings {
                 .water
                 .or_else(|| env_flag(env.water))
                 .unwrap_or(self.water),
+            ..*self
         }
     }
 
     pub fn to_text(&self) -> String {
         format!(
-            "enabled={}\nrough_cutoff={}\nmirror_cutoff={}\nmirror_views={}\nrays={}\nshore_cap={}\ncaustics={}\ntracer={}\nwater={}\n",
+            "enabled={}\nrough_cutoff={}\nmirror_cutoff={}\nmirror_views={}\nrays={}\nshore_cap={}\ncaustics={}\ntracer={}\nwater={}\ncrest_foam={}\n",
             flag(self.enabled),
             num_text(self.rough_cutoff),
             num_text(self.mirror_cutoff),
@@ -223,6 +223,7 @@ impl ReflectionSettings {
             self.caustics.as_str(),
             self.tracer.as_str(),
             flag(self.water),
+            flag(self.crest_foam),
         )
     }
 
@@ -254,6 +255,7 @@ impl ReflectionSettings {
             "caustics" => self.caustics = parse_caustics(value)?,
             "tracer" | "reflection_tracer" => self.tracer = parse_tracer(value)?,
             "water" => self.water = parse_enabled(value)?,
+            "crest_foam" => self.crest_foam = parse_enabled(value)?,
             _ => return Err(format!("unknown reflection setting {key}")),
         }
         Ok(())
@@ -502,7 +504,19 @@ mod tests {
         let mut settings = ReflectionSettings::for_preset(ReflectionPreset::Low);
         settings.tracer = ReflectionTracer::RayQuery;
         settings.caustics = Caustics::Cache;
+        settings.crest_foam = true;
         let parsed = ReflectionSettings::parse(&settings.to_text()).expect("parse");
         assert_eq!(parsed, settings);
+    }
+
+    #[test]
+    fn existing_water_settings_leave_crest_foam_off() -> Result<(), String> {
+        let mut settings = ReflectionSettings::parse("water=on")?;
+        assert!(!settings.crest_foam);
+        settings.set_key("crest_foam", "on")?;
+        assert!(settings.crest_foam);
+        assert!(settings.set_key("crest_foam", "high").is_err());
+        assert!(settings.crest_foam);
+        Ok(())
     }
 }

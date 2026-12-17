@@ -231,6 +231,21 @@ fn a_capture_leaves_the_ui_out_unless_asked() {
 }
 
 #[test]
+fn reflection_updates_report_crest_foam_in_json_and_text() -> Result<(), String> {
+    let mut settings = genos_scene::ReflectionSettings::default();
+    let args = genos_mcp::json::parse(r#"{"crest_foam":true}"#)?;
+    apply_reflection_update(&mut settings, &args)?;
+    let reply = reflection_value(&settings.effective());
+    assert_eq!(reply.get("crest_foam"), Some(&Value::Bool(true)));
+    let text = reply.get("text").and_then(Value::as_str).ok_or("missing settings text")?;
+    assert!(text.lines().any(|line| line == "crest_foam=on"));
+    let args = genos_mcp::json::parse(r#"{"text":"crest_foam=off"}"#)?;
+    apply_reflection_update(&mut settings, &args)?;
+    assert_eq!(reflection_value(&settings).get("crest_foam"), Some(&Value::Bool(false)));
+    Ok(())
+}
+
+#[test]
 fn a_fold_sent_with_a_tab_stays_in_collapsed() {
     let mut settings = MenuSettings::default();
     let args = genos_mcp::json::parse(r#"{"fold":"direct","tab":"GI"}"#).expect("json");

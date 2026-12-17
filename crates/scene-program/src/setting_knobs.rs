@@ -1,9 +1,12 @@
 //! Engine settings as debug-menu rows: the weapon optic (`docs/systems/scopes.md`)
-//! and the reflection sliders' keys.
+//! and the reflection settings.
 
 use genos_debug::Knob;
 
-use crate::{ID_REFL_MIRROR, ID_REFL_RAYS, ID_REFL_ROUGH, ID_REFL_SHORE, ID_REFL_VIEWS};
+use crate::{
+    ID_REFL_CREST_FOAM, ID_REFL_ENABLED, ID_REFL_MIRROR, ID_REFL_RAYS, ID_REFL_ROUGH, ID_REFL_SHORE,
+    ID_REFL_VIEWS, ID_REFL_WATER,
+};
 
 /// The weapon optic settings as debug-menu rows (`docs/systems/scopes.md`):
 /// each calls `ScopeSettings::set_key` through `set_knob`.
@@ -29,6 +32,15 @@ pub(crate) fn value_text(key: &str, value: f64) -> String {
         "enabled" | "exit_pupil" | "temporal" | "parallax" => (if value >= 0.5 { "on" } else { "off" }).to_owned(),
         "quality" => (if value >= 0.5 { "high" } else { "low" }).to_owned(),
         _ => format!("{value}"),
+    }
+}
+
+pub(crate) fn reflection_check_key(id: u32) -> Option<&'static str> {
+    match id {
+        ID_REFL_ENABLED => Some("enabled"),
+        ID_REFL_WATER => Some("water"),
+        ID_REFL_CREST_FOAM => Some("crest_foam"),
+        _ => None,
     }
 }
 

@@ -10,6 +10,7 @@ cd "$root"
 tests=(
   "gate_presented:water_flows_below_a_dry_deck:water_clock"
   "gate_presented:the_gpu_ocean_matches_the_sampled_waterline:ocean_waves"
+  "gate_presented:crest_foam_tracks_compressed_waves:crest_foam"
   "gate_presented:a_wake_requires_motion_through_water:water_wake"
   "gate_presented:minified_stripes_stay_stable_with_a_sharp_atlas_neighbour:atlas_minify"
   "gate_presented:shape_growth_preserves_the_previous_draw:shape_growth"

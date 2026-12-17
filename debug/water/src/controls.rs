@@ -15,6 +15,7 @@ const MASS: u32 = 14;
 const OFFSET: u32 = 15;
 const POWER: u32 = 16;
 const LOOP: u32 = 17;
+const FOAM: u32 = 18;
 
 pub(super) struct Controls {
     state: State,
@@ -118,6 +119,7 @@ impl Controls {
                 RESET => return true,
                 PAUSE => self.paused = !self.paused,
                 VIEW => cycle_view(options),
+                FOAM => options.crest_foam = !options.crest_foam,
                 WAKE => options.wake = !options.wake,
                 LOOP => self.repeat = !self.repeat,
                 _ => {}
@@ -166,6 +168,9 @@ impl Controls {
             button(VIEW, "View", false),
             button(WAKE, "Wake", options.wake),
         ];
+        if options.scene == "ocean" {
+            run.buttons.push(button(FOAM, "Foam", options.crest_foam));
+        }
         let mut power = row("Thrust");
         power.slider = Some(PanelSlider::range(
             POWER,
@@ -277,6 +282,22 @@ mod tests {
         controls.input.set_key(InputCode::key_v, true);
         assert!(!controls.keys(&mut options));
         assert!(controls.paused && options.view == "open");
+        Ok(())
+    }
+
+    #[test]
+    fn toggle_foam_during_an_ocean_run_without_restarting() -> Result<(), String> {
+        let mut controls = Controls::default();
+        let mut options = Options {
+            scene: "ocean".into(),
+            ..Options::default()
+        };
+        let trial = Trial::new(&options)?;
+        let ui = controls.layout(&trial, &options, [1152.0, 648.0]);
+        assert!(ui.shown.iter().any(|s| s.id == FOAM));
+        assert!(!options.crest_foam);
+        assert!(!controls.apply(&mut options, Action::Press(FOAM)));
+        assert!(options.crest_foam);
         Ok(())
     }
 

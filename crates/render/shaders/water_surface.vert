@@ -37,7 +37,7 @@ void main() {
         v_pos = vec3(xz.x, water.sea.x + wave.height, xz.y);
         v_normal = wave.normal;
         v_albedo = vec3(wave.velocity, water.sea.y + wave.height);
-        v_uv = water.eye.xz + xz;
+        v_uv = vec2(wave.compression * water.sea.z, 0.0);
     }
     gl_Position = pc.view_proj * vec4(v_pos, 1.0);
 }

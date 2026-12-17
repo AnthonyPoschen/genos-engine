@@ -52,11 +52,11 @@ OceanSample ocean_sample(vec2 relative_xz, int wave_count, float depth, float sh
             delta = (delta + accepted) * half_step;
             continue;
         }
-        best = OceanSample(height, normal, velocity, 1.0 - normal.y);
+        float det = jacobian.x * jacobian.z - jacobian.y * jacobian.y;
+        best = OceanSample(height, normal, velocity, 1.0 - det);
         best_error = error;
         if (error < residual_limit) break;
         accepted = delta;
-        float det = jacobian.x * jacobian.z - jacobian.y * jacobian.y;
         if (abs(det) < determinant_floor) break;
         delta -= (jacobian.zx * residual - jacobian.y * residual.yx) / det;
     }

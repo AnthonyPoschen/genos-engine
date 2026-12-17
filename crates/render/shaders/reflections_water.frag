@@ -174,10 +174,11 @@ vec3 wake_detail() {
 vec3 sampled_surface(vec2 uv, float depth) {
     vec3 incident = normalize(v_pos);
     float range = length(v_pos);
-    float strength = (1.0 - smoothstep(RIPPLE_NEAR, RIPPLE_FAR, range))
-                   * min(1.0, length(v_albedo.xy));
+    float fade = 1.0 - smoothstep(RIPPLE_NEAR, RIPPLE_FAR, range);
+    float strength = fade * min(1.0, length(v_albedo.xy));
     // Interpolate small offsets before restoring world XZ to avoid distant ripple jitter.
-    vec3 detail = strength * flow_detail(v_pos.xz + water.eye.xz, v_albedo.xy);
+    vec3 flow = flow_detail(v_pos.xz + water.eye.xz, v_albedo.xy);
+    vec3 detail = strength * flow;
     vec3 wake = wake_detail();
     vec2 slope = RIPPLE_TILT * detail.xy + wake.xy;
     vec3 normal = normalize(v_normal + vec3(slope.x, 0.0, slope.y));
@@ -208,7 +209,16 @@ vec3 sampled_surface(vec2 uv, float depth) {
         vec3 transmission = below ? background : through_water(background, path);
         result = mix(transmission, reflection, fresnel);
     }
-    float foam = min(1.0, SURFACE_FOAM * detail.z + wake.z);
+    // The surface draw carries signed horizontal area loss in the spare UV slot.
+    // Break up the compressed band with the same advected texture as the ripples.
+    const float crest_start = 0.032;
+    const float crest_full = 0.082;
+    const float crest_gain = 0.78;
+    const vec3 flecks = vec3(0.25, 0.17, 0.55);
+    const float haze = 0.08;
+    float crest = smoothstep(crest_start, crest_full, v_uv.x);
+    float white = clamp(haze + dot(flecks, flow), 0.0, 1.0);
+    float foam = min(1.0, SURFACE_FOAM * detail.z + wake.z + crest_gain * crest * fade * white);
     return below ? through_water(result, range) : mix(result, vec3(1.0), foam);
 }
 

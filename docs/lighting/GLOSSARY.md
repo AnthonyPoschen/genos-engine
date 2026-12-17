@@ -539,6 +539,9 @@ Role: LIGHTS · Literature: Shah, Konttinen, and Pattanaik, IEEE TVCG 13(2), 200
 **Shoreline**: the shallow band where wave height is clamped by depth and foam coverage comes from that clamp and the displacement Jacobian.
 Role: OUT · Literature: McCowan, Philosophical Magazine 32, 1891 (H/d = 0.78; our cap is 0.75); Tessendorf, SIGGRAPH 2001 (Jacobian foam) · More detail: [reflections design, water](../systems/reflections-design.md#water)
 
+**Crest foam** appears in patches where horizontal wave displacement compresses the surface.
+Role: OUT · Literature: Tessendorf, SIGGRAPH 2001 (Jacobian foam) · More detail: [water in a perspective view](../systems/renderer.md#water-in-a-perspective-view)
+
 **Reflection budget**: the per-preset ceiling on reflection milliseconds, VRAM, rays, and mirror views.
 Role: SCHED · Literature: ADR 0013 work cap; Lumen reflection scalability · More detail: [reflections design, budgets](../systems/reflections-design.md#budgets)
 
