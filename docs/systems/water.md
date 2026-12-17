@@ -27,12 +27,23 @@ Each update reports its tick, generation, elapsed compute time and count of unco
 
 Run `cargo test -p genos-physics --test water_thread`. The tests block the worker while polling, reset into a paused generation, leave the renderer idle for eight ticks, check which thread frees displayed frames and check that a failed capture reaches the client. Keep servers and replays on direct serial steps as in [ADR 0031](../adr/0031-job-system.md). No water thread calls Vulkan.
 
+The boat example uses this path in `--play`. The worker owns the whole interacting physics world, including both boats and their cargo. After a batch it updates the camera and visible bodies, then calls [`WaterFrame::prepare`](renderer.md#water-in-a-perspective-view) for the same tick. The window thread draws the latest frame with the current controls. A slow worker can leave the last picture on screen for several draws. A slow renderer can miss pictures while physics keeps running with the last accepted inputs. There is no interpolation between ticks.
+
+The example copies a small world into each snapshot. Budget for the size of those snapshots when integrating a larger scene. Other clients must opt in to this handoff. A direct physics step and a regular renderer draw still run synchronously.
+
+### Check a stalled frame
+
+Run `cargo run --release -p genos-water -- --thread-check`. This headless check stops reading pictures for 250 ms on each scene with two boats, steering, cargo and a camera at the waterline. The old play loop advanced physics only when it drew and capped elapsed time at 100 ms. The worker should advance about 15 ticks during the pause. It may replace unconsumed pictures. Every received pose, contact state, water clock and camera position must match a serial run at the same tick through tick 36.
+
+Each JSON line reports `ticks_during_stall`, `replaced`, the number of updates received, median successful refresh time (`handoff_median_ns`) and median time inside the worker callback (`worker_median_ns`). These measure CPU work. They exclude GPU upload, draw and presentation. Run `cargo test -p genos-water live::` to also check a paused scene switch, wake toggle, colour, camera and resize.
+
 ## Run the boat example
 
 Run from the repository root. The first two commands need no display. The others use the engine window.
 
 ```sh
 cargo run -p genos-water -- --check
+cargo run --release -p genos-water -- --thread-check
 cargo run -p genos-water -- --scene ocean --steps 480 --replay
 cargo run -p genos-water -- --scene river --play
 cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --play
@@ -68,6 +79,7 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | `--crest-foam` | Brighten compressed wave crests on the ocean. Off by default. The **Foam** button toggles it during play without restarting the trial. |
 | `--no-wake` | Compare a powered run in a second directory. The [wake](renderer.md#water-in-a-perspective-view) should vanish and the physics hash should match. |
 | `--check` | Run six fixed trials. Each line contains inputs, heave over the final four seconds, a verdict and the final state. A failed check exits nonzero. |
+| `--thread-check` | [Pause the frame consumer](#check-a-stalled-frame) on the river, lake and ocean. Compare each received state with serial physics and report worker and handoff times. |
 | `-h`, `--help` | List options. |
 
 A normal run prints one JSON object. It includes position, velocity, heel, pitch, contact count, displaced volume, lift and the number of wet columns. The forces describe the last integration step. The water sample describes the final hull center. Its signed immersion can be negative while the keel is wet.

@@ -1,4 +1,5 @@
 mod controls;
+mod live;
 mod picture;
 
 use genos_math::{f32_from_f64, Vec3};
@@ -31,6 +32,7 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --no-wake                   Hide the visual wake for comparison
   --screenshot                Write the last frame and metrics to <out>/water
   --out DIR                   Output root (default ./genos-debug)
+  --thread-check              Pause frame consumption for 250 ms and compare with serial ticks
   --check                     Test flotation, loads, current, waves, steering and contact
   --replay                    Compare two headless runs tick by tick
   -h, --help                  Show this help
@@ -43,6 +45,7 @@ enum Mode {
     Replay,
 }
 
+#[derive(Clone, PartialEq)]
 struct Options {
     scene: String,
     wind: Option<WindSea>,
@@ -64,6 +67,7 @@ struct Options {
     out: String,
 }
 
+#[derive(Clone, Copy, PartialEq)]
 struct Effects {
     reflections: bool,
     caustics: bool,
@@ -155,6 +159,7 @@ fn run() -> Result<(), String> {
             "--play" => options.mode = Mode::Play,
             "--screenshot" => options.screenshot = true,
             "--replay" => options.mode = Mode::Replay,
+            "--thread-check" => return live::check(),
             "--check" => return check(),
             _ => return Err(format!("unknown option {arg}\n{USAGE}")),
         }
@@ -176,7 +181,7 @@ fn run() -> Result<(), String> {
         }
     }
     if options.screenshot || options.mode == Mode::Play {
-        picture::show(&mut trial, &mut options)?;
+        picture::show(&mut trial, &options)?;
     }
     println!("{}", trial.metrics()?);
     Ok(())
@@ -192,6 +197,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Clone)]
 struct Trial {
     scene: Scene,
     camera: Camera,

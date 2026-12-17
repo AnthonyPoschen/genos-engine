@@ -89,8 +89,16 @@ impl Controls {
         )
     }
 
-    pub fn appearance(&self, trial: &Trial, options: &Options) -> WaterAppearance {
+    pub fn override_look(&self, options: &Options) -> Option<WaterAppearance> {
         self.looks[scene_index(options)]
+    }
+
+    pub fn repeat(&self) -> bool {
+        self.repeat
+    }
+
+    pub fn appearance(&self, trial: &Trial, options: &Options) -> WaterAppearance {
+        self.override_look(options)
             .or_else(|| trial.scene.water.appearance(0))
             .unwrap_or_default()
     }
@@ -102,7 +110,7 @@ impl Controls {
         frame: &Frame,
         overlay: &mut Vec<ScreenRect>,
     ) -> bool {
-        let mut restart = self.keys(options) || (self.repeat && trial.ticks >= 480);
+        let mut restart = self.keys(options);
         if !self.hidden {
             let viewport = [frame.width, frame.height].map(|n| f32_from_f64(f64::from(n)));
             let ui = self.layout(trial, options, viewport);
