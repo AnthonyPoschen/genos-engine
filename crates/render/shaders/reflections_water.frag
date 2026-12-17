@@ -8,6 +8,7 @@ layout(location = 2) in vec3 v_normal;
 layout(location = 3) in float v_shade;
 layout(location = 4) in vec2 v_uv;
 layout(location = 5) flat in vec4 v_appearance; // scattering RGB, relative clarity
+layout(location = 6) in vec2 v_river;
 layout(location = 0) out vec4 out_color;
 
 #include "water_data.glsl"
@@ -95,6 +96,98 @@ float forward_distance(float depth) {
     return offset / (depth - 1.0 + offset / far);
 }
 
+const vec4 RIVER_KX = vec4(1.08, -0.58, 7.83, -3.59);
+const vec4 RIVER_KZ = vec4(0.52, 1.45, -1.64, 13.22);
+const vec4 RIVER_K2 = RIVER_KX * RIVER_KX + RIVER_KZ * RIVER_KZ;
+const vec4 RIVER_HEIGHT = vec4(0.013, 0.012, 0.0054, 0.0036);
+
+vec4 river_ripples(vec2 p, float phase_offset) {
+    const mat2 bend = mat2(0.74, 1.56, -1.16, 0.83);
+    const mat2 eddy = mat2(3.53, -3.92, 2.51, 1.89);
+    const mat2 short_waves = mat2(8.1, -11.6, 9.2, 4.74);
+    const vec2 drift = vec2(0.94, -0.67);
+    const vec2 swirl = vec2(-1.53, 2.34);
+    const vec2 chop = vec2(3.25, -3.71);
+    const float bend_radius = 0.42;
+    const float eddy_radius = 0.165;
+    const float chop_radius = 0.058;
+    const vec4 frequency = vec4(0.87, -1.17, 2.6, -4.87);
+    const vec4 periods = vec4(5.13, 4.27, 2.61, 1.93);
+    const vec4 offsets = vec4(0.13, 0.52, 0.77, 0.31);
+    float t = water.surface.x;
+    p += bend_radius * sin(bend * p - drift * t);
+    p += eddy_radius * sin(eddy * p - swirl * t);
+    p += chop_radius * sin(short_waves * p - chop * t);
+    vec4 phase = RIVER_KX * p.x + RIVER_KZ * p.y - frequency * t + phase_offset;
+    // Bound the travel of each layer so velocity gradients at bends cannot stretch it indefinitely.
+    vec4 shift = periods * (RIVER_KX * v_albedo.x + RIVER_KZ * v_albedo.y);
+    vec4 age = fract(t / periods + offsets);
+    vec4 weight = smoothstep(0.0, 1.0, abs(NDC_SCALE * age - 1.0));
+    return mix(sin(phase - shift * age), sin(phase - shift * fract(age + GRADE_HALF)), weight);
+}
+
+// Interpolate the four corners in water coordinates. Using a separate
+// pattern for foam keeps the short optical waves from printing stripes.
+float froth_noise(vec2 p) {
+    const uvec2 stride = uvec2(0x9e3779b9u, 0x85ebca6bu);
+    const uint avalanche = 0x7feb352du;
+    const float unit = 1.0 / 4294967296.0;
+    uvec2 base = uvec2(ivec2(floor(p))) * stride;
+    uvec4 corners = base.x + base.y + uvec4(0u, stride, stride.x + stride.y);
+    corners = (corners ^ (corners >> 16u)) * avalanche;
+    corners = (corners ^ (corners >> 15u)) * avalanche;
+    vec4 values = vec4(corners) * unit;
+    vec2 w = smoothstep(vec2(0.0), vec2(1.0), fract(p));
+    vec2 rows = mix(values.xz, values.yw, w.x);
+    return mix(rows.x, rows.y, w.y);
+}
+
+vec2 froth_patch(vec2 p) {
+    const float clumps = 2.85;
+    const float bubbles = 17.8;
+    return vec2(froth_noise(clumps * p), froth_noise(bubbles * p));
+}
+
+vec3 river_detail(vec3 incident, float pixel, float footprint) {
+    const float clear = 0.7;
+    const float cutoff = 3.8;
+    const float burst = 0.27;
+    vec4 along = RIVER_KX * incident.x + RIVER_KZ * incident.z;
+    vec4 phase_width = pixel * sqrt(RIVER_K2) + footprint * abs(along);
+    vec4 resolved = 1.0 - smoothstep(clear, cutoff, phase_width);
+    if (!any(greaterThan(resolved, vec4(0.0)))) return vec3(0.0);
+    vec4 ripples = river_ripples(v_pos.xz + water.eye.xz, 0.0) * resolved;
+    vec4 height = RIVER_HEIGHT * ripples;
+    vec2 slope = vec2(dot(height, RIVER_KX), dot(height, RIVER_KZ));
+    float foam = v_river.y * burst;
+    const float filter_end = 0.36;
+    if (foam > 0.0 && footprint < filter_end) {
+        const float cycle = 5.3;
+        const float swirl = 0.15;
+        const float fine = 0.065;
+        const float full = 0.012;
+        const float low = 0.23;
+        const float high = 0.86;
+        const float spread = 1.55;
+        const float onset = 0.35;
+        const float peak = 0.91;
+        const float chop = 0.085;
+        vec2 p = v_pos.xz + water.eye.xz + swirl * ripples.zw;
+        vec2 shift = cycle * v_albedo.xy;
+        float age = fract(water.surface.x / cycle);
+        float blend = smoothstep(0.0, 1.0, abs(NDC_SCALE * age - 1.0));
+        vec2 f = mix(froth_patch(p - shift * age),
+                     froth_patch(p - shift * fract(age + GRADE_HALF)), blend);
+        float resolved_fine = 1.0 - smoothstep(full, fine, footprint);
+        float clumps = smoothstep(low, high, f.x);
+        float froth = smoothstep(onset, peak, mix(clumps, f.y, GRADE_HALF * resolved_fine));
+        float visible = 1.0 - smoothstep(fine, filter_end, footprint);
+        foam *= mix(1.0, spread * froth, visible);
+        slope += chop * v_river.y * visible * (f - GRADE_HALF);
+    }
+    return vec3(slope, min(foam, 1.0));
+}
+
 #include "water_reflection.glsl"
 #include "water_caustics.glsl"
 
@@ -176,21 +269,40 @@ float lens_depth(vec3 view) {
 vec3 sampled_surface(vec2 uv, float depth) {
     vec3 incident = normalize(v_pos);
     float range = length(v_pos);
-    float fade = 1.0 - smoothstep(RIPPLE_NEAR, RIPPLE_FAR, range);
-    float strength = fade * min(1.0, length(v_albedo.xy));
-    // Interpolate small offsets before restoring world XZ to avoid distant ripple jitter.
-    vec3 flow = flow_detail(v_pos.xz + water.eye.xz, v_albedo.xy);
-    vec3 detail = strength * flow;
-    vec3 wake = wake_detail();
-    vec2 slope = RIPPLE_TILT * detail.xy + wake.xy;
+    vec2 slope;
+    float foam;
+    float unresolved;
+    if (v_river.x > GRADE_HALF) {
+        const float min_cos = 0.015;
+        const float grid_scale = 0.24;
+        float pixel = NDC_SCALE * water.eye.w * range / water.params.w;
+        float footprint = pixel / max(min_cos, abs(incident.y));
+        vec3 detail = river_detail(incident, pixel, footprint);
+        slope = detail.xy;
+        foam = detail.z;
+        unresolved = 1.0 - inversesqrt(1.0 + grid_scale * grid_scale * footprint * footprint);
+    } else {
+        const float filter_start = 16.0;
+        const float filter_end = 62.0;
+        const float crest_start = 0.032;
+        const float crest_full = 0.082;
+        const float crest_gain = 0.78;
+        const vec3 flecks = vec3(0.25, 0.17, 0.55);
+        const float haze = 0.08;
+        float fade = 1.0 - smoothstep(RIPPLE_NEAR, RIPPLE_FAR, range);
+        float strength = fade * min(1.0, length(v_albedo.xy));
+        vec3 flow = flow_detail(v_pos.xz + water.eye.xz, v_albedo.xy);
+        vec3 detail = strength * flow;
+        vec3 wake = wake_detail();
+        slope = RIPPLE_TILT * detail.xy + wake.xy;
+        float crest = water.ambient.w * smoothstep(crest_start, crest_full, v_uv.x);
+        float white = clamp(haze + dot(flecks, flow), 0.0, 1.0);
+        foam = min(1.0, SURFACE_FOAM * detail.z + wake.z + crest_gain * crest * fade * white);
+        unresolved = smoothstep(filter_start, filter_end, range);
+    }
     vec3 normal = normalize(v_normal + vec3(slope.x, 0.0, slope.y));
     bool below = water.lens.w > 0.0 ? lens_depth(v_pos * gl_FragCoord.w) > 0.0
                                       : water.surface.w > 0.0;
-    // Grid cells outgrow the short waves in the distance. Fade their lighting
-    // normals toward the mean before they turn into bright horizon stripes.
-    const float filter_start = 16.0;
-    const float filter_end = 62.0;
-    float unresolved = smoothstep(filter_start, filter_end, range);
     vec3 horizon = normalize(mix(normal, vec3(0.0, 1.0, 0.0), unresolved));
     vec3 facing = below ? -normal : horizon;
     float ratio = below ? 1.0 / WATER_IOR : WATER_IOR;
@@ -210,7 +322,7 @@ vec3 sampled_surface(vec2 uv, float depth) {
         float roughness = smoothstep(ripple_filter_near, ripple_filter_far, range);
         vec3 smooth_normal = normalize(mix(horizon, normalize(v_normal), roughness));
         vec3 scene_ray = reflection_mirror_dir(incident, smooth_normal);
-        environment = reflect_scene(uv, scene_ray, sky_reflection(reflected));
+        environment = reflect_scene(uv, scene_ray, sky_reflection(reflected), range);
     }
     vec3 reflection = nearest_plane(water.eye.xyz + v_pos, reflected, environment);
     vec3 transmitted;
@@ -232,22 +344,17 @@ vec3 sampled_surface(vec2 uv, float depth) {
         if (below && texture(scene_depth, bent).r >= 1.0) {
             transmission = sky_reflection(transmitted);
         } else if (!below) {
-            vec3 light = water_light(transmitted) + (1.0 - unresolved) * crest_light(incident, normal);
+            vec3 light = water_light(transmitted);
+            if (v_river.x <= GRADE_HALF) light += (1.0 - unresolved) * crest_light(incident, normal);
             background = caustic_receiver(background, bent, v_pos.y);
             transmission = through_water(background, path, 0.0, transmitted, light);
         }
+        if (v_river.x > GRADE_HALF && !below) {
+            const float shoreline = 0.09;
+            fresnel *= smoothstep(0.0, shoreline, column);
+        }
         result = mix(transmission, reflection, fresnel);
     }
-    // The surface draw carries signed horizontal area loss in the spare UV slot.
-    // Break up the compressed band with the same advected texture as the ripples.
-    const float crest_start = 0.032;
-    const float crest_full = 0.082;
-    const float crest_gain = 0.78;
-    const vec3 flecks = vec3(0.25, 0.17, 0.55);
-    const float haze = 0.08;
-    float crest = water.ambient.w * smoothstep(crest_start, crest_full, v_uv.x);
-    float white = clamp(haze + dot(flecks, flow), 0.0, 1.0);
-    float foam = min(1.0, SURFACE_FOAM * detail.z + wake.z + crest_gain * crest * fade * white);
     return below ? through_water(result, range, max(0.0, water.surface.w), incident, water_light(incident))
                  : mix(result, vec3(1.0), foam);
 }
