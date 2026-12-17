@@ -158,6 +158,9 @@ pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
 /// Filter small opaque details from a pyramid of the published colour atlas.
 pub const ATLAS_MINIFY: &str = "atlas_minify";
 
+/// Shift opaque texture coordinates according to the mapped surface height.
+pub const DETAIL_HEIGHT: &str = "detail_height";
+
 /// Preserve small but valid tangent axes as the eye approaches a mesh.
 pub const NORMAL_DISTANCE: &str = "normal_distance";
 
@@ -277,6 +280,7 @@ mod tests {
         assert!(super::guard(super::SCOPE_LENS_ACCUMULATES));
         assert!(super::guard(super::SCOPE_ONE_VIEW));
         assert!(super::guard(super::RETICLE_AT_INFINITY));
+        assert!(super::guard(super::DETAIL_HEIGHT));
         assert!(super::guard(super::NORMAL_DISTANCE));
         assert!(super::guard(super::NORMAL_ORIENTATION));
         assert!(super::guard(super::RUNTIME_FINISH));

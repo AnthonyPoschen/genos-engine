@@ -51,6 +51,20 @@ A useful starting goal for its 20 mm chips was four texels across.
 The last two rows allow a small shape and an edge. Finer powder can affect roughness.
 A grazing pixel can still cover several stones. Check the filtered result in motion.
 
+## Author detail height
+
+Include height with new ground textures. Keep a linear master, preferably 16-bit, and use the same periodic relief for normals and cavities.
+Measure relief in millimeters relative to the ground plane. In Genos, encode `round(85 + mm × 255 / 16)` in the 8-bit alpha channel, clamped to 0–255.
+Byte 85 means level ground. White sits about 10.7 mm above it. Black lies about 5.3 mm below.
+Keep RGB unpremultiplied. Check for clipped plateaus at both endpoints.
+For a grayscale AI depth estimate, locate the compacted soil first. Scale its difference from the soil value before encoding.
+A PNG stored beside the material is useful for editing. It takes an explicit packing step for the shader to read it.
+
+- For a heightfield, use RGB grain plus height in the `terrain-detail` PNG. Varying alpha activates relief on the first band. Constant alpha keeps it flat.
+- For a mapped ground mesh, use the RGBA base texture with the material declaration below. Keep the normal and ORM maps aligned. Leave the extra field out for cutouts, metal and flat materials. This path requires direct glTF loading.
+- Check a close oblique view with height on and off. Move sideways a few centimeters. Stone crowns should shift against the soil while the large track stays in place. Inspect the join between tiles. The shift fades between 3 and 8 m. Silhouettes, shadows and collision still need geometry.
+- On AI images, compare several stone contours across the color and height outputs. Do this again after tiling. Choose one overlap cut using both images and carry the cut through every channel. Recompute gradients after rotation. A sharp seam in height can survive seamless color.
+
 ## Make a heightfield tile
 
 1. Keep height, large color regions and the shared detail image separate.
@@ -92,6 +106,7 @@ Separate noise affects the normals. Adjacent normal and ORM files have no effect
 
 ```json
 {
+  "extras": {"genosHeightInBaseAlpha": true},
   "pbrMetallicRoughness": {
     "baseColorFactor": [1, 1, 1, 1],
     "baseColorTexture": {"index": 0},
@@ -104,9 +119,10 @@ Separate noise affects the normals. Adjacent normal and ORM files have no effect
 }
 ```
 
-Use sRGB base color, linear tangent normals and linear ORM. Keep all three on `TEXCOORD_0`.
-The current source raster uses the normal and the green and blue material channels.
-Keep red AO for compatible readers. The glTF raster does not apply it as a separate ambient shadow.
+Use sRGB base color with [linear height in alpha](#author-detail-height), linear tangent normals and linear ORM. Keep all three on `TEXCOORD_0`.
+Static glTF models use [occlusion red for indirect light](../../docs/systems/lighting/README.md#terrain-model-shadows).
+When the site has a unique contact bake, bind that image as `occlusionTexture` with its own UV set instead of repeating the contact marks.
+The normal and roughness follow the shifted base color. The site bake stays fixed.
 The source atlas scales images larger than 4096 on either axis to fit.
 
 5. For broad wear, write linear RGB multipliers to `COLOR_0`. White preserves the material.

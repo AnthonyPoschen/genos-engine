@@ -552,6 +552,7 @@ impl R<'_> {
             name,
             base_color,
             base_color_texture,
+            height_in_base_alpha: false,
             metallic,
             roughness,
             metallic_roughness_texture,

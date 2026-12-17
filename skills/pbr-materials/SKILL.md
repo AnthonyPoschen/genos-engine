@@ -9,7 +9,7 @@ description: Use for game PBR textures, AI material generation, high-detail grou
 
 | Request | Start here |
 |---|---|
-| Ground looks stretched, noisy or flat. A road or yard needs detail. | [Find the surface and budget texels per meter](TERRAIN.md). Check whether a model covers the heightfield. |
+| Ground looks stretched, noisy or flat. A road or yard needs detail. | [Find the surface and budget texels per meter](TERRAIN.md). Check whether a model covers the heightfield. Include [detail height](TERRAIN.md#author-detail-height). |
 | Make a PBR set with AI, a scan, a photo or a master mesh. | [Choose a source and build aligned maps](WORKFLOW.md). The worked example uses a 2 m soil tile. |
 | Choose convincing features for a material or blend two surfaces. | [Surface recipes and transitions](SURFACES.md). |
 | Diagnose seams, lost detail, shimmer, wrong highlights or map packing. | [Trace the signal from the map to the renderer](MAPS.md). |

@@ -699,6 +699,14 @@ pub(crate) fn shape_vertex_bytes(world: &World, source: &ShapeSource) -> u64 {
     (build_shape(world, source).len() * std::mem::size_of::<GpuVertex>()) as u64
 }
 
+fn packed_material_flags(flags: u32) -> u32 {
+    if flags & crate::MAT_DETAIL_HEIGHT == 0 || crate::gate::guard(crate::gate::DETAIL_HEIGHT) {
+        flags
+    } else {
+        flags & !crate::MAT_DETAIL_HEIGHT
+    }
+}
+
 fn pack_draw(
     world: &World,
     object_index: usize,
@@ -903,7 +911,7 @@ fn pack_draw(
                 cutoff,
                 roughness,
                 metallic,
-                material_flags,
+                material_flags: packed_material_flags(material_flags),
                 source: ShapeSource::MeshRef {
                     object_index,
                     shade,
@@ -927,7 +935,7 @@ fn pack_draw(
                 cutoff: 0.0,
                 roughness: material.roughness,
                 metallic: material.metallic,
-                material_flags: material.material_flags | crate::MAT_TERRAIN,
+                material_flags: packed_material_flags(material.material_flags) | crate::MAT_TERRAIN,
                 source: ShapeSource::MeshRef { object_index, shade: 1.0 },
             })
         }

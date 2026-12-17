@@ -13,7 +13,7 @@ The external links describe CraftPBR authoring methods. Generation, photo correc
    Pick a reference with a known dimension. Use [surface examples](SURFACES.md) to decide what needs geometry.
 3. Choose [how the game will reuse it](https://craftpbr.com/guides/ai-game-textures).
    Use a repeating map set on a mesh for broad coverage. Use a unique bake for wear tied to a part.
-   For a heightfield, follow [terrain](TERRAIN.md). Its shared detail image supplies color variation.
+   For a heightfield, follow [terrain](TERRAIN.md). Its shared detail image supplies color variation and near-field height.
    A normal or ORM file beside that image has no effect.
 
 | Available evidence | Use it this way |
@@ -97,6 +97,9 @@ A damp patch with AO 0.8 reads **(204, 133, 0)**.
 Reopen the PNG and check each channel against its source.
 In the native mesh preview, separate `_ao.png`, `_roughness.png` or `_metallic.png` siblings can override the corresponding ORM channel.
 Use a clean export folder to test the packed set.
+
+For terrain, save the matching height master. Export a second base color PNG with [Genos height in alpha](TERRAIN.md#author-detail-height) for the ground material.
+The native grid below checks the RGB, UV layout and lighting. Check parallax on the actual terrain model in a game scene.
 
 For a trial, put the three PNGs under `genos-debug/soil/` in the editor’s working directory.
 Load [mesh-editing](../mesh-editing/SKILL.md) before editing.

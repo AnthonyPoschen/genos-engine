@@ -27,6 +27,46 @@ fn close(a: [f64; 3], b: [f64; 3]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
 }
 
+fn load_materials(materials: &str) -> Result<GltfScene, genos_load::LoadError> {
+    let doc = format!(
+        r#"{{"asset":{{"version":"2.0"}},"materials":[{materials}],
+            "textures":[{{"source":0}}],"images":[{{"uri":"quad.png"}}]}}"#
+    );
+    genos_load::load_gltf(&genos_load::MemorySource::new(doc.as_bytes()), &|_| {
+        Ok(include_bytes!("../fixtures/quad.png").to_vec())
+    })
+}
+
+#[test]
+fn height_in_base_alpha_is_opt_in_per_material() {
+    let scene = load_materials(r#"
+        {"pbrMetallicRoughness":{"metallicFactor":0,"baseColorTexture":{"index":0}}},
+        {"extras":{"genosHeightInBaseAlpha":true},
+         "pbrMetallicRoughness":{"metallicFactor":0,"baseColorTexture":{"index":0}}},
+        {"extras":{"genosHeightInBaseAlpha":false},"alphaMode":"MASK"}
+    "#).unwrap();
+    assert!(!scene.materials[0].height_in_base_alpha);
+    assert!(scene.materials[1].height_in_base_alpha);
+    assert!(!scene.materials[2].height_in_base_alpha);
+}
+
+#[test]
+fn height_in_base_alpha_requires_opaque_textured_dielectrics() {
+    for (fields, reason) in [
+        (r#""alphaMode":"MASK","pbrMetallicRoughness":{"metallicFactor":0,"baseColorTexture":{"index":0}}"#, "OPAQUE"),
+        (r#""alphaMode":"BLEND","pbrMetallicRoughness":{"metallicFactor":0,"baseColorTexture":{"index":0}}"#, "OPAQUE"),
+        (r#""pbrMetallicRoughness":{"metallicFactor":0.25,"baseColorTexture":{"index":0}}"#, "metallicFactor"),
+        (r#""pbrMetallicRoughness":{"baseColorTexture":{"index":0}}"#, "metallicFactor"),
+        (r#""pbrMetallicRoughness":{"metallicFactor":0}"#, "baseColorTexture"),
+    ] {
+        let material = format!(r#"{{}},{{"extras":{{"genosHeightInBaseAlpha":true}},{fields}}}"#);
+        let error = load_materials(&material).unwrap_err().to_string();
+        assert!(error.contains("materials[1].extras.genosHeightInBaseAlpha") && error.contains(reason), "{error}");
+    }
+    let error = load_materials(r#"{"extras":{"genosHeightInBaseAlpha":"true"}}"#).unwrap_err();
+    assert!(error.to_string().contains("boolean"));
+}
+
 #[test]
 fn all_six_materials_load_in_order() {
     let names: Vec<_> = scene()

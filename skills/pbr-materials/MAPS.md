@@ -37,7 +37,7 @@ Check the editor's `terrain:` log for installed cells and `refined` insets after
 If the road outline changes with the grid, inspect the [terrain samples](TERRAIN.md).
 The texture probe alone cannot establish which geometry arrived.
 
-Genos uses one shared `terrain-detail` color tile. The shader subtracts two samples
+Genos uses one shared `terrain-detail` tile with [linear height in alpha](TERRAIN.md#author-detail-height). The shader subtracts two samples
 of that tile and adds procedural variation. A constant tile cancels the image grain
 while the procedural relief remains. Use a constant tile of the same size in a
 scratch scene to isolate the image. Keep broad soil colors in the heightfield albedo.
