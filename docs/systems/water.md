@@ -28,6 +28,8 @@ cargo run -p genos-water -- --scene river --play
 cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --play
 cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --thrust 6500 --steps 167 --screenshot
 cargo run -p genos-water -- --scene ocean --steps 195 --view under --screenshot
+cargo run -p genos-water -- --scene ocean --steps 195 --view dive --screenshot
+cargo run --release -p genos-water -- --scene ocean --play --crest-foam
 ```
 
 The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate rests loose on deck. The cabin and rails are visual details. Only the box hull and crate collide. The same [scene files](../../debug/scenes/water.scene) place water for the boat and the editor. The example adds the dynamic bodies when it launches.
@@ -42,7 +44,7 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | `--thrust N` and `--turn N` | Apply forward force up to ±10,000 N and a lateral force up to ±2,000 N at the stern while wet. Both default to zero. Positive turn steers toward +Z at launch. |
 | `--steps N`, `--replay` | Run 360 ticks by default at 60 Hz. Replay compares two copies after each tick and fails at the first unequal hash. It requires fixed inputs. |
 | `--play` | Drive with W/S and steer with A/D. Escape exits. Runs until exit or the requested tick count. |
-| `--view follow\|open\|deck\|under` | Follow the boat by default. The three fixed views show the bridge, the channel from the road and the hull from below. |
+| `--view follow\|open\|deck\|under\|dive` | Follow the boat by default. The fixed views show the bridge, the channel from the road, a close view under the hull and a wider submerged view across the channel. |
 | `--screenshot`, `--out DIR` | Write the last frame and JSON to `DIR/water/<scene>-<view>.{png,json}`. The default root is `./genos-debug`. Each run replaces the pair for that view. |
 | `--crest-foam` | Brighten compressed wave crests on the ocean. Off by default. The **Foam** button toggles it during play without restarting the trial. |
 | `--no-wake` | Compare a powered run in a second directory. The [wake](renderer.md#water-in-a-perspective-view) should vanish and the physics hash should match. |
@@ -62,6 +64,10 @@ Run `cargo test -p genos-water controls` to check steering, pause, view and scen
 ### Ocean geometry
 
 The [renderer](renderer.md#water-in-a-perspective-view) evaluates a lone ocean of up to eight waves on the GPU. Boats, wakes and the camera still query water on the CPU at the same simulation time. Run `cargo test -p genos-render --lib water_mesh` to check that zero and eight waves upload six vertices and a ninth wave keeps the full sampled surface.
+
+### Water colour
+
+Press **V** to compare **Under** with **Dive**. Look for a brighter patch of sky overhead and a dimmer, bluer view through deeper water. The same [water lighting](renderer.md#water-colour) applies to the ocean, river and lake. Light changes leave the surface positions, clock, currents and hull forces alone.
 
 ## Place and inspect water
 

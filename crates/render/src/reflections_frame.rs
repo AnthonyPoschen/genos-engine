@@ -15,7 +15,7 @@ use crate::world::{Reflector, ReflectorKind, ShadePlane};
 /// Reflectors and shade planes share [`crate::reflections::REFLECTOR_CAP`].
 const PLANES: usize = crate::reflections::REFLECTOR_CAP;
 const WATER_BYTES: u64 =
-    7 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
+    10 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
     + (OCEAN_BLOCKS as u64) * 16;
 const LINK_BYTES: u64 = 13 * 16;
 const GGX_BYTES: u64 = 6 * std::mem::size_of::<GpuVertex>() as u64;
@@ -702,6 +702,9 @@ impl Gpu {
             push4(&mut bytes, &mut at, wake.origin);
             push4(&mut bytes, &mut at, wake.motion);
         }
+        push4(&mut bytes, &mut at, surface.light.sun);
+        push4(&mut bytes, &mut at, surface.light.sunlight);
+        push4(&mut bytes, &mut at, surface.light.ambient);
         debug_assert_eq!(at + OCEAN_BLOCKS * 16, bytes.len());
         if let Some(grid) = &surface.ocean {
             for &block in grid.blocks.as_ref() {

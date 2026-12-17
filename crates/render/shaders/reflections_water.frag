@@ -24,8 +24,7 @@ const float NORMAL_EPS = 1.0e-8;
 const float CLEAR_DEPTH = 0.9995;
 const float COS_T_FLOOR = 0.05;
 
-const vec3 DEEP_COLOR = vec3(0.023, 0.33, 0.42);
-const vec3 EXTINCTION = vec3(0.53, 0.25, 0.22);
+#include "water_light.glsl"
 const float SUBMERGE_FADE = 0.12;
 const float FLOW_PERIOD = 3.0;
 const float RIPPLE_NEAR = 9.0;
@@ -33,8 +32,6 @@ const float RIPPLE_FAR = 42.0;
 const float RIPPLE_TILT = 0.12;
 const float SURFACE_FOAM = 0.26;
 const float REFRACTION_LIMIT = 0.65;
-const float SKY_LOW = 0.64;
-const float SKY_HIGH = 1.18;
 
 bool hit_plane(vec3 origin, vec3 dir, Plane p, out float travel, out vec3 color) {
     vec3 normal = p.normal_hv.xyz;
@@ -96,10 +93,6 @@ float forward_distance(float depth) {
     float offset = water.surface.z;
     float far = water.surface.y;
     return offset / (depth - 1.0 + offset / far);
-}
-
-vec3 through_water(vec3 background, float distance) {
-    return mix(DEEP_COLOR, background, exp(-EXTINCTION * distance));
 }
 
 vec3 ripples(vec2 p) {
@@ -183,12 +176,26 @@ vec3 sampled_surface(vec2 uv, float depth) {
     vec2 slope = RIPPLE_TILT * detail.xy + wake.xy;
     vec3 normal = normalize(v_normal + vec3(slope.x, 0.0, slope.y));
     bool below = water.surface.w > 0.0;
-    vec3 facing = below ? -normal : normal;
+    // Grid cells outgrow the short waves in the distance. Fade their lighting
+    // normals toward the mean before they turn into bright horizon stripes.
+    const float filter_start = 16.0;
+    const float filter_end = 62.0;
+    float unresolved = smoothstep(filter_start, filter_end, range);
+    vec3 horizon = normalize(mix(normal, vec3(0.0, 1.0, 0.0), unresolved));
+    vec3 facing = below ? -normal : horizon;
     float ratio = below ? 1.0 / WATER_IOR : WATER_IOR;
     float fresnel = reflection_fresnel(ratio, max(0.0, dot(facing, -incident)));
     vec3 reflected = reflection_mirror_dir(incident, facing);
-    vec3 sky = water.sky.rgb * mix(SKY_LOW, SKY_HIGH, clamp(reflected.y, 0.0, 1.0));
-    vec3 reflection = nearest_plane(water.eye.xyz + v_pos, reflected, below ? DEEP_COLOR : sky);
+    // Under total internal reflection the ray turns back into the column.
+    // Approximate its return light down to the bed without inventing scenery.
+    vec3 environment;
+    if (below) {
+        float bed = v_albedo.z / max(COS_T_FLOOR, -reflected.y);
+        environment = through_water(vec3(0.0), bed, 0.0, reflected, water_light(reflected));
+    } else {
+        environment = sky_reflection(reflected);
+    }
+    vec3 reflection = nearest_plane(water.eye.xyz + v_pos, reflected, environment);
     vec3 transmitted;
     vec3 result = reflection;
     if (reflection_refract(incident, facing, 1.0 / ratio, transmitted)) {
@@ -206,7 +213,13 @@ vec3 sampled_surface(vec2 uv, float depth) {
             bent = uv;
         }
         vec3 background = texture(scene_color, bent).rgb;
-        vec3 transmission = below ? background : through_water(background, path);
+        vec3 transmission = background;
+        if (below && texture(scene_depth, bent).r >= 1.0) {
+            transmission = sky_reflection(transmitted);
+        } else if (!below) {
+            vec3 light = water_light(transmitted) + (1.0 - unresolved) * crest_light(incident, normal);
+            transmission = through_water(background, path, 0.0, transmitted, light);
+        }
         result = mix(transmission, reflection, fresnel);
     }
     // The surface draw carries signed horizontal area loss in the spare UV slot.
@@ -216,10 +229,11 @@ vec3 sampled_surface(vec2 uv, float depth) {
     const float crest_gain = 0.78;
     const vec3 flecks = vec3(0.25, 0.17, 0.55);
     const float haze = 0.08;
-    float crest = smoothstep(crest_start, crest_full, v_uv.x);
+    float crest = v_uv.y * smoothstep(crest_start, crest_full, v_uv.x);
     float white = clamp(haze + dot(flecks, flow), 0.0, 1.0);
     float foam = min(1.0, SURFACE_FOAM * detail.z + wake.z + crest_gain * crest * fade * white);
-    return below ? through_water(result, range) : mix(result, vec3(1.0), foam);
+    return below ? through_water(result, range, water.surface.w, incident, water_light(incident))
+                 : mix(result, vec3(1.0), foam);
 }
 
 void main() {
@@ -231,7 +245,10 @@ void main() {
         float submerged = smoothstep(0.0, SUBMERGE_FADE, water.surface.w);
         vec2 screen = (uv * NDC_SCALE - 1.0) * vec2(water.up.w, 1.0) * water.eye.w;
         float distance = length(vec3(screen, 1.0)) * forward_distance(depth);
-        out_color = vec4(mix(background, through_water(background, distance), submerged), 1.0);
+        vec3 ray = normalize(water.forward.xyz + screen.x * water.right.xyz
+                             - screen.y * water.up.xyz);
+        vec3 immersed = through_water(background, distance, water.surface.w, ray, water_light(ray));
+        out_color = vec4(mix(background, immersed, submerged), 1.0);
         return;
     }
     if (v_shade < 0.0) {

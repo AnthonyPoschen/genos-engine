@@ -350,6 +350,7 @@ fn rerun_shader_pieces() {
         "water_surface.vert",
         "ocean_motion.glsl",
         "water_data.glsl",
+        "water_light.glsl",
         "reflections_portal.vert",
         "reflections_composite.frag",
         "reflections_ggx.frag",

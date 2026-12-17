@@ -1,4 +1,4 @@
-use crate::gate::{guard, CREST_FOAM, OCEAN_WAVES, WATER_CLOCK, WATER_WAKE};
+use crate::gate::{guard, CREST_FOAM, OCEAN_WAVES, WATER_CLOCK, WATER_LIGHT, WATER_WAKE};
 use crate::pack::GpuVertex;
 use genos_math::f32_from_f64;
 use genos_scene::water::{Water, WidePos};
@@ -67,6 +67,7 @@ pub(crate) struct OceanGrid {
 #[derive(Default)]
 pub(crate) struct WaterDraw {
     pub ocean: Option<OceanGrid>,
+    pub light: WaterLight,
     pub wakes: [Wake; WAKE_CAP],
     pub first: u32,
     pub count: u32,
@@ -75,6 +76,41 @@ pub(crate) struct WaterDraw {
     pub seconds: f32,
     pub relative_z: f32,
     pub far: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct WaterLight {
+    pub sun: [f32; 4],
+    pub sunlight: [f32; 4],
+    pub ambient: [f32; 4],
+}
+
+impl WaterLight {
+    fn from_world(world: &crate::World) -> Self {
+        let scene = &world.scene;
+        let scale = scene.lighting.sky_ambient_scale();
+        let sky = scene
+            .sky
+            .as_ref()
+            .map_or(world.reflection_sky, |sky| sky.color);
+        let mut light = Self::default();
+        for (i, color) in sky.into_iter().enumerate() {
+            light.ambient[i] = color.max(0.0) * scale[i];
+        }
+        if guard(WATER_LIGHT) {
+            if let Some(sun) = (0..scene.light_len())
+                .map(|i| scene.light(i))
+                .find(|light| genos_scene::is_sun(light))
+            {
+                let dir = -sun.direction.normalize();
+                light.sun = [dir.x, dir.y, dir.z, 0.0];
+                for (i, color) in sun.color.iter().enumerate() {
+                    light.sunlight[i] = color.max(0.0) * dir.y.max(0.0);
+                }
+            }
+        }
+        light
+    }
 }
 
 impl WaterDraw {
@@ -160,6 +196,7 @@ pub(crate) fn append(
     }
     WaterDraw {
         ocean,
+        light: WaterLight::from_world(world),
         wakes,
         first,
         count: end - first,
@@ -279,7 +316,7 @@ impl Grid<'_> {
                         normal: [s.normal.x, s.normal.y, s.normal.z],
                         // Negative values distinguish region triangles from legacy quads.
                         shade: -1.0 - u16::try_from(s.region).map_or(65_536.0, f32::from),
-                        uv: [self.foam * compression, 0.0],
+                        uv: [compression, self.foam],
                         joints: [0; 4],
                         weights: [0; 4],
                     };

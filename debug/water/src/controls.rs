@@ -6,7 +6,7 @@ use genos_ui::{button_panel, Action, PanelButton, PanelRow, PanelSlider, Pointer
 use genos_window::{FocusGate, Frame, Window};
 
 const SCENES: [&str; 3] = ["river", "lake", "ocean"];
-const VIEWS: [&str; 4] = ["follow", "open", "deck", "under"];
+const VIEWS: [&str; 5] = ["follow", "open", "deck", "under", "dive"];
 const RESET: u32 = 10;
 const PAUSE: u32 = 11;
 const VIEW: u32 = 12;
@@ -282,6 +282,25 @@ mod tests {
         controls.input.set_key(InputCode::key_v, true);
         assert!(!controls.keys(&mut options));
         assert!(controls.paused && options.view == "open");
+        Ok(())
+    }
+
+    #[test]
+    fn the_dive_view_starts_in_the_water_on_all_three_scenes() -> Result<(), String> {
+        let mut options = Options {
+            view: "under".into(),
+            ..Options::default()
+        };
+        cycle_view(&mut options);
+        assert_eq!(options.view, "dive");
+        for scene in SCENES {
+            options.scene = scene.into();
+            let trial = Trial::new(&options)?;
+            let eye = trial.camera.position;
+            let point = genos_scene::water::WidePos::new(eye.x.into(), eye.y.into(), eye.z.into());
+            let water = trial.scene.water.sample(point, 0.0).ok_or("dry camera")?;
+            assert!(water.immersion > 0.0 && water.immersion < water.depth);
+        }
         Ok(())
     }
 

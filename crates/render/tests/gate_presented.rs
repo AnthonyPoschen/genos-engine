@@ -783,3 +783,56 @@ fn crest_foam_tracks_compressed_waves() {
         }
     }
 }
+
+#[test]
+fn water_colour_follows_daylight_and_submerged_depth() {
+    use genos_scene::{Light, Vec3};
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    // Albedo keeps the underlying scene independent of the directional light.
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = river_bed_and_deck();
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let mut draw = |world: &World, camera: &Camera| {
+        let frame = PresentedFrame::from_draw(window, renderer, world, camera);
+        let sample = |y: usize| frame.pixels.as_chunks::<4>().0[y * width + width / 2];
+        (sample(height * 7 / 20), sample(height * 3 / 4))
+    };
+    let sky = draw(&world, &camera);
+    world.scene.set_lights(vec![Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.0, -1.0, 0.0),
+        color: [2.4, 2.27, 2.08],
+    }]);
+    let sun = draw(&world, &camera);
+    assert_eq!(sky.0, sun.0, "the dry deck changed");
+    eprintln!("water BGRA sky {:?} sun {:?}", sky.1, sun.1);
+    assert!(
+        sun.1[1] > sky.1[1].saturating_add(8),
+        "the sun did not light the water (guard {})",
+        genos_render::WATER_LIGHT
+    );
+
+    // Same camera, floor, view distance and light. Only the water above them changes.
+    camera.position.y = -0.5;
+    camera.pitch = -0.9;
+    let mut submerged = |level: f64, depth: f32| {
+        world.scene.water = genos_scene::water::Water::new();
+        world.scene.water.add_ocean(level, depth, vec![]).expect("water");
+        draw(&world, &camera).1
+    };
+    let shallow = submerged(0.0, 2.0);
+    let deep = submerged(4.0, 6.0);
+    eprintln!("submerged BGRA shallow {shallow:?} deep {deep:?}");
+    assert!(shallow[2] > deep[2].saturating_add(8), "no red attenuation with depth");
+    assert!(u32::from(deep[0]) * u32::from(shallow[2])
+        > u32::from(shallow[0]) * u32::from(deep[2]), "red must fall off faster than blue");
+}

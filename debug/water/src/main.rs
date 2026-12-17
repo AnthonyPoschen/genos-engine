@@ -16,7 +16,7 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --offset M                  Crate offset across the deck, ±0.75 (default 0.55)
   --thrust N                  Forward thrust at the stern, ±10000 (default 0)
   --turn N                    Side force at the stern, ±2000 (default 0)
-  --view follow|open|under|deck   Camera (default follow)
+  --view follow|open|deck|under|dive   Camera (default follow)
   --play                      Drive W/S, steer A/D, Esc exits, F1 hides controls
                               1/2/3 river/lake/ocean, R reset, P pause, V view
   --crest-foam                Add foam along compressed ocean crests
