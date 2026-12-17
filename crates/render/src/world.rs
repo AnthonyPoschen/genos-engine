@@ -147,6 +147,8 @@ pub const MAT_PBR: u32 = 16;
 pub const MAT_VIEWMODEL: u32 = 32;
 /// Upward-wound heightfield with an optional repeating detail map over its vertex albedo.
 pub const MAT_TERRAIN: u32 = 1 << 24;
+/// Opaque material with 0–16 mm of linear relief in the colour texture's alpha.
+pub const MAT_DETAIL_HEIGHT: u32 = 1 << 27;
 
 /// A rectangle in a [`MaterialAtlas`], in texels. `w == 0` means no texture.
 #[derive(Clone, Copy, Debug, Default)]

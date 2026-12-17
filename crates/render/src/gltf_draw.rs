@@ -87,7 +87,7 @@ use genos_load::{shade_sets, shade_uv, AlphaMode, GltfScene, Image, PbrMaterial,
 
 use crate::world::{
     transform_pose, Bounds, DrawKind, MaterialAtlas, MeshOcclusion, Object, Surface, World,
-    MAT_ALPHA_METAL, MAT_BASE, MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH, MAT_PBR,
+    MAT_ALPHA_METAL, MAT_BASE, MAT_DETAIL_HEIGHT, MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH, MAT_PBR,
 };
 
 /// Materials and objects being added to one world. Atlas keys are final
@@ -714,14 +714,18 @@ fn build_surface(
     color: &mut Shelf,
     normal: &mut Shelf,
 ) -> Surface {
-    let store_metal =
-        matches!(m.alpha_mode, AlphaMode::Opaque) && m.metallic_roughness_texture.is_some();
+    let opaque = matches!(m.alpha_mode, AlphaMode::Opaque);
+    let store_height = opaque && m.height_in_base_alpha && m.metallic == 0.0;
+    let store_metal = opaque && !store_height && m.metallic_roughness_texture.is_some();
     let color_rect = place_image(color, bake_diffuse(m, images, store_metal));
     let (normal_image, flat_normal, rough_in_alpha) = bake_normal_rough(m, images);
     let normal_rect = place_image(normal, normal_image);
     let mut flags = MAT_PBR;
     if color_rect[2] > 0 {
         flags |= MAT_BASE;
+        if store_height {
+            flags |= MAT_DETAIL_HEIGHT;
+        }
     }
     if store_metal {
         flags |= MAT_ALPHA_METAL;
@@ -738,7 +742,7 @@ fn build_surface(
         cutoff: alpha_cutoff(m.alpha_mode),
         two_sided: m.double_sided,
         roughness: m.roughness,
-        metallic: if flags & MAT_BASE == 0 {
+        metallic: if flags & MAT_BASE == 0 || store_height {
             0.0
         } else if !store_metal && m.metallic_roughness_texture.is_some() {
             mean_metallic(m, images)
@@ -808,9 +812,8 @@ fn fit_shelf(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
 }
 
 /// sRGB bytes of linear base colour. The base-colour factor is the instance
-/// colour, not baked here. Opaque materials with a metallic-roughness texture
-/// store metallic in alpha; every other material keeps the base texture's alpha
-/// for the cutoff test.
+/// colour, not baked here. Preserve source alpha for height or cutoff tests.
+/// Other opaque materials can use that channel for per-texel metallic.
 fn bake_diffuse(
     m: &PbrMaterial,
     images: &[Image],
@@ -1402,6 +1405,39 @@ mod tests {
             panic!("expected a mesh");
         };
         assert_eq!(color, [0.625, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn direct_gltf_preserves_height_in_base_alpha_only_when_requested() {
+        let mut scene = textured_quad(0.0, AlphaMode::Opaque);
+        scene.images.push(Image {
+            width: 1,
+            height: 1,
+            pixels: vec![255, 93, 191, 255],
+        });
+        let rough = genos_load::TextureSlot { image: 1, ..scene.materials[0].base_color_texture.unwrap() };
+        for (height, with_roughness, expected_flag, expected_alpha) in [
+            (false, true, MAT_ALPHA_METAL, [0, 0]),
+            (true, true, MAT_DETAIL_HEIGHT, [255, 128]),
+            (true, false, MAT_DETAIL_HEIGHT, [255, 128]),
+        ] {
+            scene.materials[0].height_in_base_alpha = height;
+            scene.materials[0].metallic_roughness_texture = with_roughness.then_some(rough);
+            let mut world = empty_world();
+            let added = world.add_gltf(&scene, &identity_pose(), false);
+            let DrawKind::Mesh { surface: Some(id), .. } = world.objects[added[0]].kind else {
+                panic!("missing textured surface");
+            };
+            let surface = world.surfaces[id];
+            let rgba = &world.color_atlas.rgba;
+            assert_eq!([rgba[3], rgba[7]], expected_alpha);
+            assert_eq!(surface.material_flags & (MAT_DETAIL_HEIGHT | MAT_ALPHA_METAL), expected_flag);
+            assert_eq!(surface.metallic, 0.0);
+            if with_roughness {
+                assert_ne!(surface.material_flags & MAT_NORMAL_ROUGH, 0);
+                assert_eq!(world.normal_atlas.rgba[3], 93);
+            }
+        }
     }
 
     #[test]

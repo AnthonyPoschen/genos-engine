@@ -224,6 +224,46 @@ fn the_runtime_finish_changes_the_presented_surface() {
     );
 }
 
+/// From the left, the raised half of a vertical edge projects to the right.
+/// The recessed half projects to the left. Both share identical colour UVs.
+#[test]
+fn detail_height_shifts_raised_and_recessed_edges() {
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let camera = Camera::new(-0.2, 0.2, std::f32::consts::FRAC_PI_4);
+    let mut rgba = vec![0; 128 * 128 * 4];
+    for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        pixel[..3].fill(if i % 128 < 64 { 0 } else { 255 });
+        pixel[3] = if i / 128 < 64 { 255 } else { 0 };
+    }
+    let surface = world.add_color_surface(128, 128, rgba).expect("height map");
+    world.objects.push(card::card(surface, 0.0, camera.position.y, 0.0, 0.4, 1.0));
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let mid = usize::try_from(owner.device.height() / 2).expect("middle row");
+    let edges = |frame: PresentedFrame| {
+        [mid - 20, mid + 20].map(|row| {
+            (width / 2 - 24..width / 2 + 24)
+                .find(|&x| frame.pixels[(row * width + x) * 4] > 127)
+                .expect("white half of the card")
+        })
+    };
+    let view = DebugView { mode: ViewMode::Albedo, ..DebugView::default() };
+    let flat = edges(settled(&mut owner.window, &mut owner.device, &world, &camera, view));
+    world.surfaces[surface].material_flags |= genos_render::MAT_DETAIL_HEIGHT;
+    let relief = edges(PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera));
+    world.surfaces[surface].material_flags &= !genos_render::MAT_DETAIL_HEIGHT;
+    let restored = edges(PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera));
+    eprintln!("detail height edge columns: flat {flat:?}, relief {relief:?}, restored {restored:?}");
+    assert!(flat.iter().all(|x| x.abs_diff(width / 2) <= 1), "off-centre reference: {flat:?}");
+    assert!(
+        relief[0] >= flat[0] + 2 && relief[1] < flat[1],
+        "expected opposite shifts (guard {}): flat {flat:?}, relief {relief:?}",
+        genos_render::DETAIL_HEIGHT
+    );
+    assert_eq!(restored, flat, "disabling height left a displaced edge");
+}
+
 /// Tilt the normal along V. Mirroring U leaves that direction unchanged.
 /// The centre card has ordinary UVs. The left one mirrors U, and the
 /// right one has no UV extent, so its geometric normal is the reference.

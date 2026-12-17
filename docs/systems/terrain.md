@@ -78,6 +78,10 @@ A model can cover the heightfield. For a gravel yard on a `terrain-model`, set t
 
 Use a separate UV set for site-specific `occlusionTexture` when the colour tiles. Keep directional shadows out of the vertex tint. Visible opaque model triangles [block the sun](lighting/README.md#terrain-model-shadows) even within one draw. Hiding the model removes its shadow. Keep baked contacts on removable geometry so they leave with it.
 
+For near-surface parallax, encode linear detail height in alpha. Black to white spans 16 mm and byte 85 is the mesh plane. A `terrain-detail` image with varying alpha supplies height to the nearest 4 m band on each projection. Constant alpha keeps the legacy color-only path. On a direct glTF ground model, opt in per material with [the base color alpha convention](loading.md#limits).
+
+The [G-buffer](../../crates/render/shaders/gbuffer.frag) traces eight intervals, interpolates the first crossing and limits the angle at grazing views. It fades the effect from 3 to 8 m. Depth, silhouettes, collision, grass placement and network state stay unchanged. Follow the [height checks](../../skills/pbr-materials/TERRAIN.md#author-detail-height) and run `cargo test -p genos-render --test gate_presented detail_height_shifts_raised_and_recessed_edges` to verify the direction and reversibility of the visible shift.
+
 The `terrain-vehicle` JSON uses the [vehicle preview](../../editor/src/vehicle.rs) fields. Give `body` and `wheel` as paths relative to the scene, `wheelbase`, `track` and `radius` in metres and `driver` as a local XYZ point. The opening terrain must cover all four wheels. An explicit `--drive` vehicle with its own models overrides the parked one for that session. A vehicle command with only `view` starts the scene vehicle in `chase` or `cab`.
 
 For a liftgate, place the origin of a body node named `hatch` on its hinge. Set `hatch_degrees` to a positive angle about the node's negative X axis. Press **H** to open, close or reverse the hatch while parked or driving. The editor reports `camera.hatch_opening` in `editor.context` from 0 (closed) to 1 (open), or null for a vehicle without a hatch.

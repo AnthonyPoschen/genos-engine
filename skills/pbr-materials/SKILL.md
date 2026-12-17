@@ -1,17 +1,31 @@
 ---
 name: pbr-materials
-description: Use when a mesh needs materials, colours, wear or dirt, or a full PBR map set (base colour, normal, ORM). Assign a material recipe to each part, tune recipe parameters, bake with genos-mesh-build, read the maps and the legend, and set runtime tints on the mesh asset.
+description: Use for game PBR textures, AI material generation, high-detail ground, terrain textures, gravel, stretched UVs, visible tiling, blurry surfaces, mesh recipes, wear, baking, map validation and runtime tints.
 ---
 
 # PBR materials
+
+## Choose the workflow
+
+| Request | Start here |
+|---|---|
+| Ground looks stretched, noisy or flat. A road or yard needs detail. | [Find the surface and budget texels per meter](TERRAIN.md). Check whether a model covers the heightfield. Include [detail height](TERRAIN.md#author-detail-height). |
+| Make a PBR set with AI, a scan, a photo or a master mesh. | [Choose a source and build aligned maps](WORKFLOW.md). The worked example uses a 2 m soil tile. |
+| Choose convincing features for a material or blend two surfaces. | [Surface recipes and transitions](SURFACES.md). |
+| Diagnose seams, lost detail, shimmer, wrong highlights or map packing. | [Trace the signal from the map to the renderer](MAPS.md). |
+| Change one color on a bundled mesh asset. | [Check its runtime tint and preserve the rest of the slot](#5-runtime-tint). |
+| Apply a project finish to a mesh part. | Continue below with the recipe library. |
+
+The three authoring references link all 120 articles in the [CraftPBR guide index](https://craftpbr.com/guides) reviewed on 18 December 2026.
+Use the Genos steps to check which channels and effects reach the game.
 
 Use **material recipes** for repeatable finishes. Each part names a material. The mesh build bakes the recipes into maps. For a unique face, a portrait projection can add colour detail to the skin recipe. Keep the source and the steps to reproduce the bake. The record is `docs/systems/material-recipes.md`.
 
 ## 1. Assign a material to each part
 
-Use the document command `set_part_material`:
+Run one `set_part_material` command per part. Each line below is a separate example.
 
-```json
+```jsonl
 {"command": "set_part_material", "name": "stock", "material": "test_dielectric"}
 {"command": "set_part_material", "name": "receiver", "material": {"path": "assets/test/materials/test_metal.recipe"}}
 {"command": "set_part_material", "name": "lid", "material": null}
@@ -211,6 +225,14 @@ For removable gear, bake the mount and the accessory in separate passes even whe
 ## 5. Runtime tint
 
 Check `mesh.docs` for `kind: "asset"` before using the material slot below. Open a bundled mesh asset with `mesh.doc_open` and `asset: {}` for a new asset. On a native document, `set_slot` controls worn options and rejects `maps` and `tints`.
+
+For an existing asset, run `{"command":"read"}` and match `parts[].slot` to `slots[].name`.
+Check every part using that slot. The tint mask must match the base image dimensions, and the chosen channel must isolate the intended area.
+If it also covers other parts, fix the mask before tinting.
+**`set_slot` replaces the whole slot.** Copy its name, material, all maps (including normal) and all tints.
+Change just the selected tint and read back the slot. Compare the part and a neighbor in the same view.
+
+This example creates a new slot.
 
 ```json
 {"command": "set_slot", "name": "gear", "maps": {"albedo": "assets/built/<asset>/<asset>_albedo.png", "orm": "assets/built/<asset>/<asset>_orm.png", "tint_mask": "assets/built/<asset>/<asset>_tint_mask.png"}, "tints": [[0.6, 0.65, 0.5], [1, 1, 1]]}
