@@ -1,0 +1,68 @@
+// Ground::append_visibility appends the surface directory and the diffuse
+// transfer data to the coarse field. IDs start at one. Zero is a black hit.
+const uint LAND_SKY = 65535u;
+const uint LAND_GROUND = 65534u;
+const uint LAND_SIDE = 128u;
+const uint LAND_LINK_PAIRS = 64u;
+const float LAND_STEP = 0.25;
+
+uint land_base() {
+    return ctab.head.x * ctab.head.y * ctab.head.z * CONE_VOXEL;
+}
+vec3 land_vec(uint i) {
+    return uintBitsToFloat(uvec3(ccoarse.cw[i], ccoarse.cw[i+1u], ccoarse.cw[i+2u]));
+}
+uint land_point(uint id) {
+    return land_base() + 6u + 7u * LAND_SIDE * LAND_SIDE + (id - 1u) * 10u;
+}
+uint land_count() {
+    return ccoarse.cw[land_base()+3u];
+}
+uint land_values(uint id) {
+    return land_point(land_count()+1u) + (id-1u) * 8u;
+}
+uint land_links(uint id) {
+    return land_values(land_count()+1u) + (id-1u) * LAND_LINK_PAIRS;
+}
+int land_axis(vec3 n) {
+    return abs(n.y) >= 0.5 ? 1 : (abs(n.x) >= abs(n.z) ? 0 : 2);
+}
+// Quantized receiver normals and the original triangles can fall on
+// opposite sides of a projection boundary.
+int land_alternate(vec3 n, int axis) {
+    if (abs(abs(n.y)-0.5) < 0.05) return axis == 1 ? (abs(n.x)>=abs(n.z) ? 0 : 2) : 1;
+    if (axis != 1 && abs(abs(n.x)-abs(n.z)) < 0.08) return 2-axis;
+    return axis;
+}
+vec2 land_uv(vec3 p, int ax) {
+    return vec2(p[(ax+2)%3], p[(ax+1)%3]);
+}
+// The four tangent rays at a sample find nearby edges, e.g. a wall
+// crossing an otherwise continuous floor. Reject interpolation through it.
+bool land_connected(uint id, vec3 delta) {
+    uint at = land_values(id)+4u;
+    for (uint i=0u; i<4u; ++i) {
+        vec4 plane = unpackSnorm4x8(ccoarse.cw[at+i]);
+        if (dot(plane.xyz,delta) + 0.5*plane.w < -0.003) return false;
+    }
+    return true;
+}
+uint land_column(ivec2 uv, uint side) {
+    if (any(lessThan(uv,ivec2(0))) || any(greaterThanEqual(uv,ivec2(LAND_SIDE)))) return 0u;
+    uint column = (side * LAND_SIDE + uint(uv.y))*LAND_SIDE + uint(uv.x);
+    return ccoarse.cw[land_base()+6u+column];
+}
+// Test distance from the actual plane. A parallel surface just behind a
+// thin sheet cannot lend it light, even if both share a voxel.
+uint land_match(ivec2 uv, int ax, vec3 pos, vec3 n) {
+    uint id = land_column(uv, uint(ax*2) + uint(n[ax] < 0.0));
+    while (id != 0u) {
+        uint t = land_point(id);
+        vec3 normal = land_vec(t+3u);
+        vec3 delta = pos-land_vec(t);
+        if (dot(n,normal) > 0.90 && abs(dot(delta,normal)) < 0.06 &&
+            land_connected(id,delta)) return id;
+        id = ccoarse.cw[t+9u];
+    }
+    return 0u;
+}

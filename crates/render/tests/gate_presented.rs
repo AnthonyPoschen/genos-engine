@@ -465,22 +465,52 @@ enum BounceScene {
     Panel,
     Canopy,
     Roof,
+    Hangar { closed: bool },
 }
 
-fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
-    use genos_load::{
-        GltfMesh, GltfScene, Image, MeshInstance, PbrMaterial, Primitive, TextureSlot,
-    };
-    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Sky, Vec3};
-
-    let quad = |positions, normal, material| Primitive {
+fn bounce_quad(positions: Vec<[f32; 3]>, normal: [f32; 3], material: usize) -> genos_load::Primitive {
+    genos_load::Primitive {
         positions,
         normals: vec![normal; 4],
         texcoords: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
         indices: vec![0, 1, 2, 0, 2, 3],
         material: Some(material),
-        ..Primitive::default()
+        ..genos_load::Primitive::default()
+    }
+}
+
+fn enclose_hangar(primitives: &mut Vec<genos_load::Primitive>, closed: bool) {
+    primitives[1].positions = vec![[-8., 0., 11.], [8., 0., 11.], [8., 0., 0.], [-8., 0., 0.]];
+    primitives.extend([
+        bounce_quad(vec![[-3., 0., 4.], [-3., 0., 0.], [-3., 4., 0.], [-3., 4., 4.]], [1., 0., 0.], 0),
+        bounce_quad(vec![[3., 0., 0.], [3., 0., 4.], [3., 4., 4.], [3., 4., 0.]], [-1., 0., 0.], 0),
+        bounce_quad(vec![[-3., 4., 0.], [3., 4., 0.], [3., 4., 4.], [-3., 4., 4.]], [0., -1., 0.], 0),
+    ]);
+    if closed {
+        primitives.push(bounce_quad(
+            vec![[3., 0., 4.], [-3., 0., 4.], [-3., 4., 4.], [3., 4., 4.]],
+            [0., 0., -1.],
+            0,
+        ));
+    }
+    // Thin canvas has an interior and an exterior.
+    for mut face in primitives.clone() {
+        let normal = face.normals[0];
+        for p in &mut face.positions {
+            *p = std::array::from_fn(|i| p[i] - normal[i] * 0.075);
+        }
+        face.normals.fill(normal.map(|v| -v));
+        face.indices.reverse();
+        primitives.push(face);
+    }
+}
+
+fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
+    use genos_load::{
+        GltfMesh, GltfScene, Image, MeshInstance, PbrMaterial, TextureSlot,
     };
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Sky, Vec3};
+
     let mut world = card::empty_world();
     world.scene.lighting = LightingSettings::preset(LightingPreset::High);
     world.scene.hdr = HdrSettings::legacy_bytes();
@@ -492,12 +522,12 @@ fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
         color: [sun; 3],
     });
     let mut primitives = vec![
-        quad(
+        bounce_quad(
             vec![[-3., 0., 0.], [3., 0., 0.], [3., 4., 0.], [-3., 4., 0.]],
             [0., 0., 1.],
             0,
         ),
-        quad(
+        bounce_quad(
             vec![[-5., 0., 2.8], [5., 0., 2.8], [5., 0., 0.], [-5., 0., 0.]],
             [0., 1., 0.],
             1,
@@ -507,12 +537,12 @@ fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
         // The camera faces -Z at Z=3. Only the neutral wall is in the measured
         // pixels. Both sides of the 10 cm panel are behind the camera.
         world.scene.light_mut(0).direction = Vec3::new(0., -1., 0.65);
-        primitives[1] = quad(
+        primitives[1] = bounce_quad(
             vec![[-4., 0., 3.25], [-4., 4., 3.25], [4., 4., 3.25], [4., 0., 3.25]],
             [0., 0., -1.],
             1,
         );
-        primitives.push(quad(
+        primitives.push(bounce_quad(
             vec![[-4., 0., 3.35], [4., 0., 3.35], [4., 4., 3.35], [-4., 4., 3.35]],
             [0., 0., 1.],
             0,
@@ -526,11 +556,26 @@ fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
         // Both cast the same shadow. Only the top of a solid roof also
         // competes with the floor for a sample in each ground column.
         let mut face = vec![[-6., 5., 0.], [6., 5., 0.], [6., 5., 5.], [-6., 5., 5.]];
-        let up = matches!(scene, BounceScene::Roof);
-        if up {
+        primitives.push(bounce_quad(face.clone(), [0., -1., 0.], 0));
+        if matches!(scene, BounceScene::Roof) {
+            // Keep the same reflective underside in both setups. A top
+            // face alone would absorb every ray arriving from below.
             face.reverse();
+            for vertex in &mut face {
+                vertex[1] += 0.075;
+            }
+            primitives.push(bounce_quad(face, [0., 1., 0.], 0));
         }
-        primitives.push(quad(face, [0., if up { 1. } else { -1. }, 0.], 0));
+    }
+    let mut transform = genos_render::identity_pose();
+    if let BounceScene::Hangar { closed } = scene {
+        // The Long Rise sun strikes the outside of the hangar and the
+        // textured apron beyond the door, behind the camera.
+        world.scene.light_mut(0).direction = Vec3::new(0.78, -1., 0.57);
+        enclose_hangar(&mut primitives, closed);
+        // Place the camera one metre inside a room diagonal to the world grid.
+        let rotation = genos_scene::Mat4::from_axis_angle(Vec3::Y, -std::f32::consts::FRAC_PI_4);
+        transform = (rotation * genos_scene::Mat4::from_translation(Vec3::new(0., 0., -3.))).cols;
     }
     world.add_landscape(&GltfScene {
         meshes: vec![GltfMesh {
@@ -539,7 +584,7 @@ fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
         }],
         instances: vec![MeshInstance {
             mesh: 0,
-            transform: genos_render::identity_pose(),
+            transform,
             node_name: None,
             skin: None,
         }],
@@ -575,6 +620,13 @@ fn wall_bounce(owner: &mut genos_window::Lifecycle<Renderer>) -> impl FnMut(&Wor
     use genos_scene::Vec3;
     let mut camera = Camera::opening();
     camera.set_pose(Vec3::new(0.0, 1.0, 3.0), 0.0, -0.27);
+    wall_bounce_from(owner, camera)
+}
+
+fn wall_bounce_from(
+    owner: &mut genos_window::Lifecycle<Renderer>,
+    camera: Camera,
+) -> impl FnMut(&World) -> [u32; 3] + '_ {
     move |world: &World| {
         let frame = settled(
             &mut owner.window,
@@ -596,6 +648,29 @@ fn wall_bounce(owner: &mut genos_window::Lifecycle<Renderer>) -> impl FnMut(&Wor
             }
         }
         sum.map(|s| s / (39 * 160))
+    }
+}
+
+#[test]
+fn landscape_walls_stop_sun_and_sky_bounce_when_closed() {
+    let (_gpu, mut owner) = open();
+    let mut camera = Camera::opening();
+    camera.set_pose(genos_scene::Vec3::new(0., 1., 0.), std::f32::consts::FRAC_PI_4, -0.27);
+    let mut wall = wall_bounce_from(&mut owner, camera);
+    let mut sample = |closed, sun, sky| {
+        let mut world = ground_bounce_scene(0., sun, BounceScene::Hangar { closed });
+        world.scene.sky = Some(genos_scene::Sky { color: sky });
+        wall(&world)
+    };
+    let sun = [false, true].map(|closed| sample(closed, 5., [0.; 3]));
+    let sky = [false, true].map(|closed| sample(closed, 0., [0.37, 0.48, 0.62]));
+    eprintln!("hangar indirect RGB [open, shut]: sun {sun:?}, sky {sky:?}");
+    for [open_door, closed_door] in [sun, sky] {
+        assert!(
+            open_door.iter().any(|&level| level > 10) && closed_door.iter().all(|&level| level <= 2),
+            "a closed hangar must block exterior light and an open one must admit it (guard {})",
+            genos_render::LANDSCAPE_VISIBILITY
+        );
     }
 }
 

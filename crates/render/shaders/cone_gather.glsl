@@ -207,6 +207,65 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
     return weight > 0.0 ? sum * (CONE_PI / weight) : vec3(0.0);
 }
 
+#include "cone_landscape.glsl"
+
+vec4 land_read(vec3 local, vec3 pos, vec3 n, int ax) {
+    vec2 uv = land_uv(local,ax) / LAND_STEP - 0.5;
+    ivec2 base = ivec2(floor(uv));
+    vec2 f = fract(uv);
+    vec3 sum = vec3(0.0);
+    float weight = 0.0;
+    for (int i=0;i<4;i++) {
+        ivec2 offset = ivec2(i&1,i>>1);
+        uint id = land_match(base+offset,ax,pos,n);
+        if (id != 0u) {
+            vec2 w = mix(1.0-f,f,vec2(offset));
+            weight += w.x*w.y;
+            sum += w.x*w.y*lighting_unpack_rgb9e5(ccoarse.cw[land_values(id)+3u]);
+        }
+    }
+    return vec4(sum,weight);
+}
+
+// A narrow trim may not cover a sample centre. Look up the light on
+// surfaces bordering the same patch of air. A sample facing away from
+// that point or separated by a clipping plane cannot contribute.
+vec4 land_detail(vec3 local, vec3 pos, vec3 n) {
+    vec3 lift = n * (0.25*LAND_STEP);
+    vec4 light = vec4(0.0);
+    for (uint side=0u; side<6u; ++side) {
+        vec2 cell = land_uv(local+lift,int(side/2u))/LAND_STEP;
+        uint id = land_column(ivec2(floor(cell)),side);
+        while (id != 0u) {
+            uint point = land_point(id);
+            vec3 d = pos-land_vec(point)+lift;
+            vec3 face = land_vec(point+3u);
+            float weight = 1.0 - dot(d,d)/(2.0*LAND_STEP*LAND_STEP);
+            if (weight > 0.0 && dot(d,face) > 0.0 && land_connected(id,d)) {
+                float align = max(dot(n,face),0.0);
+                vec3 incident = lighting_unpack_rgb9e5(ccoarse.cw[land_values(id)+3u]);
+                light += vec4(incident,1.0)*weight*(0.25+align);
+            }
+            id = ccoarse.cw[point+9u];
+        }
+    }
+    return light;
+}
+
+vec3 landscape_irradiance(vec3 pos, vec3 n, vec3 fallback) {
+    if ((pc.lamp.x & (1u << 25u)) == 0u || !cone_bounce_on()) return fallback;
+    vec3 local = pos - land_vec(land_base());
+    vec3 edge = min(local,vec3(float(LAND_SIDE)*LAND_STEP)-local);
+    float fade = smoothstep(0.0,6.0,min(edge.x,min(edge.y,edge.z)));
+    if (fade == 0.0) return fallback;
+    int ax = land_axis(n);
+    vec4 light = land_read(local,pos,n,ax);
+    int alternate = land_alternate(n,ax);
+    if (alternate != ax && light.w == 0.0) light = land_read(local,pos,n,alternate);
+    if (light.w == 0.0) light = land_detail(local,pos,n);
+    return light.w > 0.0 ? mix(fallback,light.rgb/light.w,fade) : fallback;
+}
+
 // The probe light of the surface at `pixel` (`pos`, facing `n`): the
 // irradiance of the voxel-layer probes about it, at its level and, in a
 // blend band, the one under it; or, with a debug view on
@@ -248,6 +307,7 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
         dark = mix(shade_dark, dark, w_hi);
         sight_ratio = mix(shade_sight_ratio, sight_ratio, w_hi);
     }
+    irradiance = landscape_irradiance(pos, lighting_surface_normal(gbuf_word(pixel, 4u), n), irradiance);
     cone_pick_at = 0u;
     if (picked) {
         cone_put3(CONE_PICK + 12u, irradiance);
