@@ -97,6 +97,7 @@ float forward_distance(float depth) {
 }
 
 #include "water_reflection.glsl"
+#include "water_caustics.glsl"
 
 vec3 ripples(vec2 p) {
     const vec2 a = vec2(3.2, 5.1);
@@ -226,6 +227,7 @@ vec3 sampled_surface(vec2 uv, float depth) {
             transmission = sky_reflection(transmitted);
         } else if (!below) {
             vec3 light = water_light(transmitted) + (1.0 - unresolved) * crest_light(incident, normal);
+            background = caustic_receiver(background, bent, v_pos.y);
             transmission = through_water(background, path, 0.0, transmitted, light);
         }
         result = mix(transmission, reflection, fresnel);
@@ -255,6 +257,7 @@ void main() {
         float distance = length(vec3(screen, 1.0)) * forward_distance(depth);
         vec3 ray = normalize(water.forward.xyz + screen.x * water.right.xyz
                              - screen.y * water.up.xyz);
+        background = caustic_receiver(background, uv, water.surface.w);
         vec3 immersed = through_water(background, distance, water.surface.w, ray, water_light(ray));
         out_color = vec4(mix(background, immersed, submerged), 1.0);
         return;

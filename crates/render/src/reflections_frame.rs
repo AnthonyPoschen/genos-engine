@@ -37,6 +37,7 @@ struct ReflectionGpu {
     enabled: bool,
     water_on: bool,
     water_steps: f32,
+    caustics: f32,
     water: WaterDraw,
     view_cap: u32,
     quad_first: u32,
@@ -107,6 +108,7 @@ impl ReflectionGpu {
             enabled: false,
             water_on: false,
             water_steps: 0.0,
+            caustics: 0.0,
             water: WaterDraw::default(),
             view_cap: 0,
             quad_first: 0,
@@ -283,6 +285,11 @@ impl Gpu {
         } else {
             0.0
         };
+        self.reflection.caustics = f32::from(u8::from(
+            self.reflection.preset >= 2
+                && settings.caustics != genos_scene::Caustics::Off
+                && crate::gate::guard(crate::gate::WATER_CAUSTICS),
+        ));
         self.reflection.rays = settings.rays;
         self.reflection.eye = [camera.position.x, camera.position.y, camera.position.z];
         self.reflection.forward = forward;
@@ -634,7 +641,7 @@ impl Gpu {
                 self.reflection.right[0],
                 self.reflection.right[1],
                 self.reflection.right[2],
-                0.0,
+                self.reflection.caustics,
             ],
         );
         push4(

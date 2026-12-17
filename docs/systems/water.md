@@ -29,6 +29,7 @@ cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --play
 cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --thrust 6500 --steps 167 --screenshot
 cargo run -p genos-water -- --scene ocean --steps 195 --view under --screenshot
 cargo run -p genos-water -- --scene ocean --steps 195 --view dive --screenshot
+cargo run -p genos-water -- --scene ocean --steps 195 --view bed --clarity 3 --water-color 0.12 0.54 0.60 --screenshot
 cargo run --release -p genos-water -- --scene ocean --play --crest-foam
 ```
 
@@ -44,9 +45,10 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | `--thrust N` and `--turn N` | Apply forward force up to ±10,000 N and a lateral force up to ±2,000 N at the stern while wet. Both default to zero. Positive turn steers toward +Z at launch. |
 | `--steps N`, `--replay` | Run 360 ticks by default at 60 Hz. Replay compares two copies after each tick and fails at the first unequal hash. It requires fixed inputs. |
 | `--play` | Drive with W/S and steer with A/D. Escape exits. Runs until exit or the requested tick count. |
-| `--view follow\|open\|deck\|under\|dive` | Follow the boat by default. The fixed views show the bridge, the channel from the road, a close view under the hull and a wider submerged view across the channel. |
+| `--view follow\|open\|deck\|under\|dive\|bed` | Follow the boat by default. The fixed views show the bridge, the channel from the road, a close view under the hull, a wider submerged view across the channel and the sunlit bed. |
 | `--screenshot`, `--out DIR` | Write the last frame and JSON to `DIR/water/<scene>-<view>.{png,json}`. The default root is `./genos-debug`. Each run replaces the pair for that view. |
 | `--no-water-reflections` | Hide reflections of visible geometry. In play, use **Reflect** to compare the hull and posts against the same water. |
+| `--caustics off\|image` | Toggle moving sunlight patterns on submerged surfaces. Defaults to `image`. In play, press **Caustics** to compare at a fixed tick while paused. |
 | `--water-color R G B` | Override the scene's linear RGB scattering colour. Each channel ranges from 0 to 1. |
 | `--clarity X` | Scale visibility distance from 0.05 to 20 times the default. At 2 the same light loss takes twice the distance. |
 | `--crest-foam` | Brighten compressed wave crests on the ocean. Off by default. The **Foam** button toggles it during play without restarting the trial. |
@@ -70,9 +72,9 @@ The [renderer](renderer.md#water-in-a-perspective-view) evaluates a lone ocean o
 
 ### Water colour
 
-Set the [appearance of each region](scene.md#water-regions) in the scene file. The river example has a murkier green tint. The lake has clearer water. The ocean keeps the original defaults. In **Play**, drag **Red**, **Green**, **Blue** or **Clarity** to preview the change without resetting the boat. **Reset colour** restores the scene or command-line values. Each of the three trial scenes remembers its own changes for this session.
+Set the [appearance of each region](scene.md#water-regions) in the scene file. The river example has a murkier green tint. The lake has clearer water. The ocean keeps the original defaults. In **Play**, drag **Red**, **Green**, **Blue** or **Clarity** to preview the change without resetting the boat. **Restore** restores the scene or command-line values. Each of the three trial scenes remembers its own changes for this session.
 
-Press **V** to compare **Under** with **Dive**. Look for a brighter patch of sky overhead and a dimmer, bluer view through deeper water. The same [water lighting](renderer.md#water-colour) applies to the ocean, river and lake. Light changes leave the surface positions, clock, currents and hull forces alone.
+Press **V** to cycle through **Under**, **Dive** and **Bed**. On the bed, look for moving lines of concentrated sunlight. Turn up clarity to see them at greater distances. Look for a brighter patch of sky overhead and a dimmer, bluer view through deeper water. The same [water lighting](renderer.md#water-colour) applies to the ocean, river and lake. Light changes leave the surface positions, clock, currents and hull forces alone.
 
 ## Place and inspect water
 

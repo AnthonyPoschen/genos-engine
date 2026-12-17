@@ -16,13 +16,14 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --offset M                  Crate offset across the deck, ±0.75 (default 0.55)
   --thrust N                  Forward thrust at the stern, ±10000 (default 0)
   --turn N                    Side force at the stern, ±2000 (default 0)
-  --view follow|open|deck|under|dive   Camera (default follow)
+  --view follow|open|deck|under|dive|bed   Camera (default follow)
   --play                      Drive W/S, steer A/D, Esc exits, F1 hides controls
                               1/2/3 river/lake/ocean, R reset, P pause, V view
   --crest-foam                Add foam along compressed ocean crests
   --water-color R G B         Override linear RGB scattering (each 0 to 1)
   --clarity X                 Visibility multiplier (0.05 to 20, scene default)
   --no-water-reflections      Hide reflections of visible geometry
+  --caustics off|image        Focus sunlight on submerged surfaces (default image)
   --no-wake                   Hide the visual wake for comparison
   --screenshot                Write the last frame and metrics to <out>/water
   --out DIR                   Output root (default ./genos-debug)
@@ -59,6 +60,7 @@ struct Options {
 
 struct Effects {
     reflections: bool,
+    caustics: bool,
 }
 
 impl Default for Options {
@@ -73,7 +75,10 @@ impl Default for Options {
             turn: 0.0,
             second: None,
             mode: Mode::Fixed,
-            effects: Effects { reflections: true },
+            effects: Effects {
+                reflections: true,
+                caustics: true,
+            },
             water_color: None,
             clarity: None,
             wake: true,
@@ -119,6 +124,13 @@ fn run() -> Result<(), String> {
             }
             "--clarity" => options.clarity = Some(number(&value()?, 0.05, 20.0)?),
             "--no-water-reflections" => options.effects.reflections = false,
+            "--caustics" => {
+                options.effects.caustics = match value()?.as_str() {
+                    "off" => false,
+                    "image" => true,
+                    _ => return Err("expected --caustics off or image".into()),
+                }
+            }
             "--no-wake" => options.wake = false,
             "--second" => options.second = Some(number(&value()?, -5.0, 5.0)?),
             "--play" | "--replay" if options.mode != Mode::Fixed => {

@@ -533,7 +533,7 @@ Role: OUT · Literature: Finch, GPU Gems ch. 1, 2004 · More detail: [reflection
 **Refraction**: the bent transmitted direction through a surface, from Snell's law.
 Role: SAMPLE · Literature: Snell's law; Walter et al., EGSR 2007 (the BTDF we do not stochastic-sample) · More detail: [reflections design, optics](../systems/reflections-design.md#optics)
 
-**Caustic**: light focused onto a receiver by refraction. The image-space map is written into the surface cache.
+**Caustic**: light focused onto a receiver by refraction. The water pass estimates the focus of sunlight at visible submerged points.
 Role: LIGHTS · Literature: Shah, Konttinen, and Pattanaik, IEEE TVCG 13(2), 2007 · More detail: [reflections design, water](../systems/reflections-design.md#water)
 
 **Shoreline**: the shallow band where wave height is clamped by depth and foam coverage comes from that clamp and the displacement Jacobian.

@@ -7,7 +7,7 @@ use genos_ui::{button_panel, Action, PanelButton, PanelRow, PanelSlider, Pointer
 use genos_window::{FocusGate, Frame, Window};
 
 const SCENES: [&str; 3] = ["river", "lake", "ocean"];
-const VIEWS: [&str; 5] = ["follow", "open", "deck", "under", "dive"];
+const VIEWS: [&str; 6] = ["follow", "open", "deck", "under", "dive", "bed"];
 const RESET: u32 = 10;
 const PAUSE: u32 = 11;
 const VIEW: u32 = 12;
@@ -23,6 +23,7 @@ const BLUE: u32 = 21;
 const CLARITY: u32 = 22;
 const RESTORE: u32 = 23;
 const REFLECT: u32 = 24;
+const CAUSTICS: u32 = 25;
 
 pub(super) struct Controls {
     state: State,
@@ -133,6 +134,7 @@ impl Controls {
                     return true;
                 }
                 RESET => return true,
+                CAUSTICS => options.effects.caustics = !options.effects.caustics,
                 REFLECT => options.effects.reflections = !options.effects.reflections,
                 RESTORE => self.looks[scene_index(options)] = None,
                 PAUSE => self.paused = !self.paused,
@@ -233,10 +235,13 @@ impl Controls {
         };
         let look = self.appearance(trial, options);
         let mut optics = row("");
-        optics.buttons.push(button(RESTORE, "Reset colour", false));
+        optics.buttons.push(button(RESTORE, "Restore", false));
         optics
             .buttons
             .push(button(REFLECT, "Reflect", options.effects.reflections));
+        optics
+            .buttons
+            .push(button(CAUSTICS, "Caustics", options.effects.caustics));
         let rows = [
             water,
             run,
@@ -394,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn toggle_foam_during_an_ocean_run_without_restarting() -> Result<(), String> {
+    fn toggle_surface_effects_during_an_ocean_run_without_restarting() -> Result<(), String> {
         let mut controls = Controls::default();
         let mut options = Options {
             scene: "ocean".into(),
@@ -402,10 +407,15 @@ mod tests {
         };
         let trial = Trial::new(&options)?;
         let ui = controls.layout(&trial, &options, [1152.0, 648.0]);
-        assert!(ui.shown.iter().any(|s| s.id == FOAM));
         assert!(!options.crest_foam);
-        assert!(!controls.apply(&trial, &mut options, Action::Press(FOAM)));
+        assert!(options.effects.reflections && options.effects.caustics);
+        for id in [FOAM, REFLECT, CAUSTICS] {
+            assert!(ui.shown.iter().any(|s| s.id == id));
+            assert!(!controls.apply(&trial, &mut options, Action::Press(id)));
+        }
         assert!(options.crest_foam);
+        assert!(!options.effects.reflections);
+        assert!(!options.effects.caustics);
         Ok(())
     }
 

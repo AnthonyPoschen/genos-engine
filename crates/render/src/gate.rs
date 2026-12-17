@@ -188,6 +188,8 @@ pub const WATER_LIGHT: &str = "water_light";
 pub const WATER_APPEARANCE: &str = "water_appearance";
 /// Trace visible opaque geometry in the water reflection.
 pub const WATER_REFLECTIONS: &str = "water_reflections";
+/// Focus sunlight on submerged receivers.
+pub const WATER_CAUSTICS: &str = "water_caustics";
 /// Add wakes when a moving body cuts across the surface.
 pub const WATER_WAKE: &str = "water_wake";
 
@@ -270,6 +272,7 @@ mod tests {
         assert!(super::guard(super::OCEAN_WAVES));
         assert!(super::guard(super::CREST_FOAM));
         assert!(super::guard(super::WATER_LIGHT));
+        assert!(super::guard(super::WATER_CAUSTICS));
         assert!(super::guard(super::WATER_REFLECTIONS));
         assert!(super::guard(super::WATER_APPEARANCE));
         assert!(super::guard(super::WATER_WAKE));

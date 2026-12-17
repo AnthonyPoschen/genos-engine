@@ -20,7 +20,7 @@ use genos_math::optics::{self, ReflectionPreset};
 use crate::fps_counter::parse_enabled;
 use crate::EngineSettings;
 
-/// Where a caustic map is written. The map itself waits.
+/// Water receiver lighting. Cache currently uses the image-space approximation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Caustics {
     Off,
@@ -86,7 +86,7 @@ impl ReflectionSettings {
     pub const MIRROR_CUTOFF: f32 = optics::MIRROR_FRESNEL_CUTOFF;
     pub const SHORE_CAP: f32 = optics::SHORE_CAP;
 
-    /// Water and water reflections start on. Crest foam, caustics and the tracer start off.
+    /// Medium and High add image-space caustics. Crest foam and the tracer start off.
     #[must_use]
     pub fn for_preset(preset: ReflectionPreset) -> Self {
         Self {
@@ -96,7 +96,10 @@ impl ReflectionSettings {
             mirror_views: optics::reflection_view_cap(preset),
             rays: optics::reflection_ray_cap(preset),
             shore_cap: Self::SHORE_CAP,
-            caustics: Caustics::Off,
+            caustics: match preset {
+                ReflectionPreset::Fallback | ReflectionPreset::Low => Caustics::Off,
+                ReflectionPreset::Medium | ReflectionPreset::High => Caustics::Image,
+            },
             tracer: ReflectionTracer::Off,
             water: true,
             water_reflections: true,

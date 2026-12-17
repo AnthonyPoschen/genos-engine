@@ -941,3 +941,59 @@ fn a_visible_object_colours_its_water_reflection() {
     eprintln!("water reflection followed the panel on {hits} pixels");
     assert!(hits > 200, "no reflected object (guard {})", genos_render::WATER_REFLECTIONS);
 }
+
+#[test]
+fn caustics_light_submerged_surfaces_only_in_sunlight() {
+    use genos_scene::{Caustics, Light, Vec3};
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = river_bed_and_deck();
+    world.scene.water = genos_scene::water::Water::new();
+    world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("ocean");
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let mut draw = |world: &mut World, camera: &Camera, mode, time| {
+        world.scene.reflections.caustics = mode;
+        world.scene.water_seconds = time;
+        PresentedFrame::from_draw(window, renderer, world, camera)
+    };
+    let changes = |a: &PresentedFrame, b: &PresentedFrame| {
+        a.pixels.as_chunks::<4>().0.iter().zip(b.pixels.as_chunks::<4>().0)
+            .filter(|(left, right)| left[1].abs_diff(right[1]) > 5).count()
+    };
+    let unlit = draw(&mut world, &camera, Caustics::Off, 0.0);
+    assert!(unlit.pixels == draw(&mut world, &camera, Caustics::Image, 0.0).pixels);
+    world.scene.set_lights(vec![Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.3, -1.0, 0.1),
+        color: [1.3; 3],
+    }]);
+    let base = draw(&mut world, &camera, Caustics::Off, 0.0);
+    let lit = draw(&mut world, &camera, Caustics::Image, 0.0);
+    let deck = (height * 7 / 20 * width + width / 2) * 4;
+    assert_eq!(base.pixels[deck..deck + 4], lit.pixels[deck..deck + 4]);
+    let above = changes(&base, &lit);
+    camera.position.y = -0.45;
+    camera.pitch = -0.8;
+    let base = draw(&mut world, &camera, Caustics::Off, 0.0);
+    let first = draw(&mut world, &camera, Caustics::Image, 0.0);
+    let next = draw(&mut world, &camera, Caustics::Image, 0.5);
+    let still = draw(&mut world, &camera, Caustics::Image, 0.5);
+    let below = changes(&base, &first);
+    let moving = changes(&first, &next);
+    eprintln!("caustic pixels from above {above} below {below} moving {moving}");
+    assert!(above > 100 && below > 100 && moving > 100,
+        "sunlight should focus on the moving pattern (guard {})", genos_render::WATER_CAUSTICS);
+    assert_eq!(changes(&still, &next), 0);
+    world.scene.reflections.mirror_views = 1;
+    world.scene.reflections.rays = 0;
+    assert_eq!(changes(&base, &draw(&mut world, &camera, Caustics::Image, 0.0)), 0);
+}

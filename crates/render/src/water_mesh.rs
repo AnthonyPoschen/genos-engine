@@ -155,7 +155,7 @@ pub(crate) fn append(
         vertices.extend(
             [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]].map(|[x, y]| GpuVertex {
                 pos: [x, y, 0.0],
-                albedo: [0.0; 3],
+                albedo: [sample.velocity.x, sample.velocity.z, sample.depth],
                 normal: [0.0, 1.0, 0.0],
                 shade: 0.0,
                 uv: [0.0, clarity],
