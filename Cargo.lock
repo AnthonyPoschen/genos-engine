@@ -754,12 +754,14 @@ name = "genos-water"
 version = "0.1.0"
 dependencies = [
  "genos-debug",
+ "genos-input",
  "genos-math",
  "genos-physics",
  "genos-physics-debug",
  "genos-render",
  "genos-scene",
  "genos-scene-lib",
+ "genos-ui",
  "genos-window",
 ]
 

@@ -50,6 +50,14 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 
 A normal run prints one JSON object. It includes position, velocity, heel, pitch, contact count, displaced volume, lift and the number of wet columns. The forces describe the last integration step. The water sample describes the final hull center. Its signed immersion can be negative while the keel is wet.
 
+### Live controls
+
+In `--play`, use 1, 2 or 3 to relaunch on the river, lake or ocean. Press R to restart, P to pause, V to cycle cameras and F1 to hide or show the panel. With no step limit, **Loop** repeats an eight-second run with the current controls. **Wake** changes only the picture.
+
+The panel shows horizontal speed over ground in m/s, volume displaced in m³ and heel in degrees. The thrust slider sets a steady force. W/S and A/D add drive and steering up to the same force limits as the command line. Changing the load or offset relaunches the hull. To check balance, pick the lake, let the crate settle and reverse its offset. The heel should change sign. Compare with an empty deck.
+
+Run `cargo test -p genos-water controls` to check steering, pause, view and scene keys, a pointer press on Lake and a load change through the slider. The test steps the new hull and checks its displacement. For the overlay and draw together, run `genos-water --play --scene lake --second 0.6 --cargo 0 --thrust 6500 --steps 110 --screenshot`. The JSON should match the same fixed run with `--replay` in place of `--play` and no keyboard input.
+
 ## Place and inspect water
 
 Edit the [region rows](scene.md#water-regions) in `debug/scenes/water.scene` and reopen with `cargo run -p genos-editor --bin genos-editor -- --scene water`. The editor displays water over the static bridge fixture. Use [`scene.water_sample`](editor/agent-inspection.md#water-at-a-point) with `{"x":0,"y":9.6,"z":0}` to check the road. At that XZ the surface is at 3 m. The deck is 6.6 m above water. Change Y to 2 and the reported immersion is 1 m. Placement currently uses the scene file. The editor has no water handles.

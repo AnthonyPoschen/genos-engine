@@ -1,0 +1,328 @@
+use super::{Options, Trial};
+use genos_input::{character_controller, ActionMap, InputCode, InputSystem};
+use genos_math::{f32_from_f64, Vec3};
+use genos_render::ScreenRect;
+use genos_ui::{button_panel, Action, PanelButton, PanelRow, PanelSlider, Pointer, State};
+use genos_window::{FocusGate, Frame, Window};
+
+const SCENES: [&str; 3] = ["river", "lake", "ocean"];
+const VIEWS: [&str; 4] = ["follow", "open", "deck", "under"];
+const RESET: u32 = 10;
+const PAUSE: u32 = 11;
+const VIEW: u32 = 12;
+const WAKE: u32 = 13;
+const MASS: u32 = 14;
+const OFFSET: u32 = 15;
+const POWER: u32 = 16;
+const LOOP: u32 = 17;
+
+pub(super) struct Controls {
+    state: State,
+    focus: FocusGate,
+    input: InputSystem,
+    movement: ActionMap,
+    pointer: Pointer,
+    pub paused: bool,
+    hidden: bool,
+    repeat: bool,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            state: State::default(),
+            focus: FocusGate::default(),
+            input: InputSystem::new(),
+            movement: character_controller(),
+            pointer: Pointer::default(),
+            paused: false,
+            hidden: false,
+            repeat: false,
+        }
+    }
+}
+
+impl Controls {
+    pub fn read(&mut self, window: &Window, frame: &Frame) {
+        let gated = self.focus.gate(frame);
+        self.input.begin_frame();
+        window.write_devices(&mut self.input, &gated);
+        self.pointer = Pointer {
+            x: frame.pointer_x,
+            y: frame.pointer_y,
+            down: gated.mouse_left || gated.capture_click,
+            wheel_y: gated.wheel_y,
+            ..Pointer::default()
+        };
+    }
+
+    pub fn forces(&self, options: &Options) -> (f32, f32) {
+        let axis = self.movement.axis_2d(&self.input, "move");
+        (
+            (options.thrust + axis.y * 6500.0).clamp(-10_000.0, 10_000.0),
+            (options.turn + axis.x * 900.0).clamp(-2_000.0, 2_000.0),
+        )
+    }
+
+    pub fn panel(
+        &mut self,
+        trial: &Trial,
+        options: &mut Options,
+        frame: &Frame,
+        overlay: &mut Vec<ScreenRect>,
+    ) -> bool {
+        let mut restart = self.keys(options) || (self.repeat && trial.ticks >= 480);
+        if !self.hidden {
+            let viewport = [frame.width, frame.height].map(|n| f32_from_f64(f64::from(n)));
+            let ui = self.layout(trial, options, viewport);
+            overlay.extend(ui.paints.into_iter().map(|p| ScreenRect {
+                x: p.x,
+                y: p.y,
+                w: p.w,
+                h: p.h,
+                color: p.color,
+            }));
+            for action in ui.actions {
+                restart |= self.apply(options, action);
+            }
+        }
+        restart
+    }
+
+    fn keys(&mut self, options: &mut Options) -> bool {
+        let keyboard = &self.input.keyboard;
+        self.hidden ^= keyboard.pressed(InputCode::key_f1);
+        self.paused ^= keyboard.pressed(InputCode::key_p);
+        if keyboard.pressed(InputCode::key_v) {
+            cycle_view(options);
+        }
+        for (key, scene) in [InputCode::key_1, InputCode::key_2, InputCode::key_3]
+            .into_iter()
+            .zip(SCENES)
+        {
+            if keyboard.pressed(key) {
+                options.scene = scene.into();
+                return true;
+            }
+        }
+        keyboard.pressed(InputCode::key_r)
+    }
+
+    fn apply(&mut self, options: &mut Options, action: Action) -> bool {
+        if let Action::Press(id) = action {
+            match id {
+                0..=2 => {
+                    options.scene = SCENES[usize::try_from(id).unwrap_or_default()].into();
+                    return true;
+                }
+                RESET => return true,
+                PAUSE => self.paused = !self.paused,
+                VIEW => cycle_view(options),
+                WAKE => options.wake = !options.wake,
+                LOOP => self.repeat = !self.repeat,
+                _ => {}
+            }
+        }
+        if let Action::Slide { id, value } = action {
+            let value = f32_from_f64(value);
+            match id {
+                MASS => options.cargo = value,
+                OFFSET => options.offset = value,
+                POWER => options.thrust = value,
+                _ => {}
+            }
+            return id == MASS || id == OFFSET;
+        }
+        false
+    }
+
+    fn layout(&mut self, trial: &Trial, options: &Options, viewport: [f32; 2]) -> genos_ui::Frame {
+        let physics = &trial.camera.physics;
+        let hull = &physics.bodies[trial.hull];
+        let speed = hull.velocity.x.hypot(hull.velocity.z);
+        let up = hull.orientation.rotate(Vec3::Y);
+        let heel = (-hull.orientation.rotate(Vec3::Z).y)
+            .atan2(up.y)
+            .to_degrees();
+        let volume = physics
+            .water_load(trial.hull)
+            .map_or(0.0, |load| load.volume_m3);
+        let mut water = row("");
+        water.buttons = (0..)
+            .zip(SCENES)
+            .map(|(id, name)| button(id, name, options.scene == name))
+            .collect();
+        if options.steps.is_none() {
+            water.buttons.push(button(LOOP, "Loop", self.repeat));
+        }
+        let mut run = row("");
+        run.buttons = vec![
+            button(RESET, "Reset", false),
+            button(
+                PAUSE,
+                if self.paused { "Run" } else { "Pause" },
+                self.paused,
+            ),
+            button(VIEW, "View", false),
+            button(WAKE, "Wake", options.wake),
+        ];
+        let mut power = row("Thrust");
+        power.slider = Some(PanelSlider::range(
+            POWER,
+            f64::from(options.thrust),
+            -10000.0,
+            10000.0,
+            250.0,
+            format!("{:.0} N", options.thrust),
+        ));
+        let mut mass = row("Load");
+        mass.slider = Some(PanelSlider::range(
+            MASS,
+            f64::from(options.cargo),
+            0.0,
+            f64::from(options.cargo.max(1000.0)),
+            25.0,
+            format!("{:.0} kg", options.cargo),
+        ));
+        let mut offset = row("Offset");
+        offset.slider = Some(PanelSlider::range(
+            OFFSET,
+            f64::from(options.offset),
+            -0.75,
+            0.75,
+            0.05,
+            format!("{:+.2} m", options.offset),
+        ));
+        let hint = match options.scene.as_str() {
+            "lake" => "Compare heel with no load.",
+            "river" => "Drift beneath the road.",
+            _ => "Watch pitch at the posts.",
+        };
+        let rows = [
+            water,
+            run,
+            row(&format!("{speed:.1} m/s   {volume:.2} m3   {heel:+.1} deg")),
+            power,
+            row("Load changes restart"),
+            mass,
+            offset,
+            row(hint),
+            row("W/S drive   A/D steer"),
+            row("F1 hide   V view   R reset"),
+        ];
+        button_panel(
+            &mut self.state,
+            "Boat trial",
+            &rows,
+            viewport,
+            &trial.camera,
+            self.pointer,
+        )
+    }
+}
+
+fn row(label: &str) -> PanelRow {
+    PanelRow {
+        label: label.into(),
+        buttons: Vec::new(),
+        slider: None,
+        dropdown: None,
+        checks: Vec::new(),
+    }
+}
+
+fn button(id: u32, text: &str, selected: bool) -> PanelButton {
+    PanelButton {
+        id,
+        text: text.into(),
+        selected,
+    }
+}
+
+fn cycle_view(options: &mut Options) {
+    let index = VIEWS
+        .iter()
+        .position(|&name| name == options.view)
+        .unwrap_or_default();
+    options.view = VIEWS[(index + 1) % VIEWS.len()].into();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_and_restart_on_a_different_surface() -> Result<(), String> {
+        let mut controls = Controls::default();
+        let mut options = Options::default();
+        let mut trial = Trial::new(&options)?;
+        controls.input.begin_frame();
+        controls.input.set_key(InputCode::key_w, true);
+        controls.input.set_key(InputCode::key_d, true);
+        let (power, turn) = controls.forces(&options);
+        for _ in 0..90 {
+            trial.tick(power, turn);
+        }
+        let hull = &trial.camera.physics.bodies[trial.hull];
+        assert!(hull.position.x > -4.0 && hull.orientation.rotate(Vec3::X).z > 0.1);
+        controls.input.begin_frame();
+        controls.input.set_key(InputCode::key_2, true);
+        assert!(controls.keys(&mut options));
+        let fresh = Trial::new(&options)?;
+        assert_eq!(fresh.ticks, 0);
+        assert_eq!(options.scene, "lake");
+        assert_ne!(fresh.scene.water, trial.scene.water);
+        controls.input.begin_frame();
+        controls.input.set_key(InputCode::key_p, true);
+        controls.input.set_key(InputCode::key_v, true);
+        assert!(!controls.keys(&mut options));
+        assert!(controls.paused && options.view == "open");
+        Ok(())
+    }
+
+    #[test]
+    fn clicking_a_scene_and_dragging_the_load_changes_flotation() -> Result<(), String> {
+        let mut controls = Controls::default();
+        let mut options = Options::default();
+        let trial = Trial::new(&options)?;
+        let viewport = [1152.0, 648.0];
+        for (id, fraction) in [(1, 0.5), (MASS, 0.77)] {
+            controls.pointer = Pointer::default();
+            let ui = controls.layout(&trial, &options, viewport);
+            let rect = ui
+                .shown
+                .iter()
+                .find(|s| s.id == id)
+                .ok_or("missing control")?
+                .rect;
+            controls.pointer = Pointer {
+                x: rect.x + rect.w * fraction,
+                y: rect.y + rect.h * 0.5,
+                down: true,
+                ..Pointer::default()
+            };
+            let click = controls.layout(&trial, &options, viewport);
+            assert!(
+                click
+                    .actions
+                    .into_iter()
+                    .any(|action| controls.apply(&mut options, action)),
+                "control {id}"
+            );
+        }
+        assert_eq!(options.scene, "lake");
+        assert!(options.cargo > 500.0);
+        options.offset = 0.0;
+        let mut loaded = Trial::new(&options)?;
+        for _ in 0..300 {
+            loaded.tick(0.0, 0.0);
+        }
+        let load = loaded
+            .camera
+            .physics
+            .water_load(loaded.hull)
+            .ok_or("missing water load")?;
+        assert!((load.volume_m3 - (2.0 + options.cargo / 1000.0)).abs() < 0.01);
+        Ok(())
+    }
+}

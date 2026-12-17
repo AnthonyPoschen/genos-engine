@@ -1,3 +1,4 @@
+mod controls;
 mod picture;
 
 use genos_math::{f32_from_f64, Vec3};
@@ -16,7 +17,8 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --thrust N                  Forward thrust at the stern, ±10000 (default 0)
   --turn N                    Side force at the stern, ±2000 (default 0)
   --view follow|open|under|deck   Camera (default follow)
-  --play                      Drive with W/S, turn with A/D, Esc exits
+  --play                      Drive W/S, steer A/D, Esc exits, F1 hides controls
+                              1/2/3 river/lake/ocean, R reset, P pause, V view
   --no-wake                   Hide the visual wake for comparison
   --screenshot                Write the last frame and metrics to <out>/water
   --out DIR                   Output root (default ./genos-debug)
@@ -120,7 +122,7 @@ fn run() -> Result<(), String> {
         }
     }
     if options.screenshot || options.mode == Mode::Play {
-        picture::show(&mut trial, &options)?;
+        picture::show(&mut trial, &mut options)?;
     }
     println!("{}", trial.metrics()?);
     Ok(())
@@ -139,6 +141,7 @@ fn main() -> ExitCode {
 struct Trial {
     scene: Scene,
     camera: Camera,
+    views: Vec<genos_scene_lib::Checkpoint>,
     hull: usize,
     second: Option<usize>,
     ticks: u32,
@@ -200,6 +203,7 @@ impl Trial {
         Ok(Self {
             scene,
             camera,
+            views: entry.checkpoints,
             hull,
             second,
             ticks: 0,

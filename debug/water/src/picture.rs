@@ -1,4 +1,4 @@
-use super::{Mode, Options, Trial, DT};
+use super::{controls::Controls, Mode, Options, Trial, DT};
 use genos_math::{Mat4, Vec3};
 use genos_physics::Shape;
 use genos_physics_debug::scenes::box_hull;
@@ -6,7 +6,7 @@ use genos_render::{Bounds, DrawKind, Object, Renderer, WaterMotion, World};
 use genos_window::{Lifecycle, Window};
 use std::time::Instant;
 
-pub(super) fn show(trial: &mut Trial, options: &Options) -> Result<(), String> {
+fn models(trial: &Trial) -> Result<(World, usize), String> {
     let mut world = World::from_scene(trial.scene.clone());
     let first = world.objects.len();
     for (i, body) in trial.camera.physics.bodies[trial.hull..].iter().enumerate() {
@@ -18,9 +18,17 @@ pub(super) fn show(trial: &mut Trial, options: &Options) -> Result<(), String> {
             .objects
             .push(model(half_extents, i == 0 || second, second));
     }
+    Ok((world, first))
+}
+
+pub(super) fn show(trial: &mut Trial, options: &mut Options) -> Result<(), String> {
+    let (mut world, mut first) = models(trial)?;
+    let mut controls = Controls::default();
+    let playing = options.mode == Mode::Play;
+    let (width, height) = if playing { (1152, 648) } else { (768, 432) };
     let mut window = Window::open_named(
-        768,
-        432,
+        width,
+        height,
         "genos-water",
         "Genos Water    W/S thrust    A/D steer    Esc close",
     )?;
@@ -38,30 +46,35 @@ pub(super) fn show(trial: &mut Trial, options: &Options) -> Result<(), String> {
         if frame.resized {
             life.device.resize(frame.width, frame.height)?;
         }
-        if options.mode == Mode::Play && !frame.escape {
-            elapsed += last.elapsed().as_secs_f32().min(0.1);
-            last = Instant::now();
-            let keys = |pos: bool, neg: bool| {
-                f32::from(u8::from(pos && frame.focused))
-                    - f32::from(u8::from(neg && frame.focused))
-            };
-            while elapsed >= DT && options.steps.is_none_or(|max| trial.ticks < max) {
-                trial.tick(
-                    (options.thrust + keys(frame.key_w, frame.key_s) * 6500.0)
-                        .clamp(-10_000.0, 10_000.0),
-                    (options.turn + keys(frame.key_d, frame.key_a) * 900.0)
-                        .clamp(-2_000.0, 2_000.0),
-                );
-                elapsed -= DT;
+        let mut overlay = Vec::new();
+        if playing && !frame.escape {
+            controls.read(&life.window, &frame);
+            if !controls.paused {
+                elapsed += last.elapsed().as_secs_f32().min(0.1);
+                let (thrust, turn) = controls.forces(options);
+                while elapsed >= DT && options.steps.is_none_or(|max| trial.ticks < max) {
+                    trial.tick(thrust, turn);
+                    elapsed -= DT;
+                }
             }
+            if controls.panel(trial, options, &frame, &mut overlay) {
+                *trial = Trial::new(options)?;
+                (world, first) = models(trial)?;
+                elapsed = 0.0;
+            }
+            last = Instant::now();
         }
         let done = frame.escape
             || options.mode != Mode::Play
             || options.steps.is_some_and(|max| trial.ticks >= max);
         update(&mut world, first, trial, options);
-        let image = life
-            .device
-            .draw(&world, &trial.camera, done && options.screenshot)?;
+        let image = life.device.draw_with_overlay(
+            &world,
+            &trial.camera,
+            &overlay,
+            done && options.screenshot,
+            false,
+        )?;
         if done {
             if options.screenshot {
                 let pixels = image.ok_or("missing frame readback")?;
@@ -86,6 +99,11 @@ pub(super) fn show(trial: &mut Trial, options: &Options) -> Result<(), String> {
 fn update(world: &mut World, first: usize, trial: &mut Trial, options: &Options) {
     world.scene.water_seconds = trial.scene.water_seconds;
     let camera = &mut trial.camera;
+    if let Some(view) = trial.views.iter().find(|p| p.name == options.view) {
+        camera.position = Vec3::new(view.eye[0], view.eye[1], view.eye[2]);
+        camera.yaw = view.yaw;
+        camera.pitch = view.pitch;
+    }
     let bodies = &camera.physics.bodies[trial.hull..];
     if options.wake {
         world.water_motions.clear();
