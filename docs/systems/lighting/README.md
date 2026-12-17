@@ -353,15 +353,45 @@ The [cone shader](../../../crates/render/shaders/cone_common.glsl) can address p
 
 The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.eye.w`. A zero value disables the fade. Both full composition paths blend lit surfaces toward the sky at the horizon. The [direct and bounce checks](../terrain.md#check-the-horizon) show the unfaded contributions. The larger probe range leaves shadow tracing distances and terrain casting unchanged.
 
+## Terrain bounce
+
+The cone renderer samples nearby ground in world space. A wall can pick up
+the colour of sunlit gravel even when the gravel is outside the view. The
+[ground samples](../../../crates/render/src/cone_field/ground.rs) enter
+the same voxel field as other diffuse surfaces. The [light pass](../../../crates/render/shaders/cone_light.comp)
+uses the incident light, the orientation of each voxel face and the linear
+diffuse reflectance. A change in sun direction refreshes the stored sun
+visibility. Opaque landscape triangles can block the sun at the reflector.
+Their shadow bits stay separate from the sun shares used for direct light,
+so direct shadows still use the pixel position.
+
+- A terrain model samples its repeating base colour through the mesh UVs.
+  The material factor, vertex tint and metallic fraction determine the
+  diffuse colour. Height in alpha leaves that colour intact.
+- A heightfield uses the linear colours of the terrain samples. Refined
+  patches blend colour and height toward the parent. Fine grain, mapped
+  normals and parallax stay in the visible material.
+- The 32 m box around the field centre has 128 × 128 columns at 25 cm
+  spacing. Each column keeps the highest opaque face with an upward normal
+  component of at least 0.5. Overhangs can therefore replace the surface
+  below. Coverage fades over the outer 6 m. The [terrain sky light](#terrain-sky-light)
+  supplies the distant estimate. The heightfield itself still casts no sun shadow.
+
+On Wayland run `cargo test -p genos-render --test gate_presented terrain_bounces -- --nocapture`.
+The test measures 6,240 pixels of a neutral wall in the indirect view.
+The old renderer returned RGB (48, 47, 47) over both halves of a red and
+blue texture. On lavapipe the wall now reads (122, 44, 44) over red and
+(44, 44, 123) over blue. A canopy and a disabled sun both give (64, 42, 42)
+over red. The same test switches a streamed patch to its parent colour.
+See [the lighting probes](debug-standard.md#terrain-bounce) to inspect a scene.
+
 ## Terrain sky light
 
-The streamed heightfield is absent from the voxel field. With a terrain
-horizon, a cone that escapes below the horizontal plane sees sky radiance
-multiplied by `ambient_ground` (linear RGB clamped to 0–1). This estimates
-diffuse reflection from level ground. It ignores local slopes, ground
-textures and sunlight reflected by the ground. Glossy cones blend across
-the horizon according to their width. Cones that hit geometry keep that
-contribution. In open space, the sky still surrounds the scene.
+With a terrain horizon, the uncovered part of a cone that escapes below
+the horizontal plane sees sky radiance multiplied by `ambient_ground`
+(linear RGB clamped to 0–1). This estimates distant ground reflection.
+Glossy cones blend across the horizon according to their width. In open
+space without a terrain horizon, the sky surrounds the scene.
 
 Run `cargo test -p genos-render --test gate_presented terrain_sky -- --nocapture`
 on Wayland. The test compares indirect light on the lid and side of a case

@@ -387,6 +387,7 @@ struct ConeGpu {
     building: Option<(u64, [f32; 3], std::thread::JoinHandle<ConeBuilt>)>,
     /// The eye the resident field's clip volumes are about.
     clip_eye: [f32; 3],
+    ground_key: u64,
     /// The resident field has its fine levels (not the coarse levels alone).
     has_fine: bool,
     /// Bytes still to upload: (buffer 0..3, bytes, cursor).
@@ -501,6 +502,7 @@ impl ConeGpu {
             key: 0,
             building: None,
             clip_eye: [0.0; 3],
+            ground_key: 0,
             has_fine: false,
             pending: Vec::new(),
             next: Vec::new(),
@@ -772,13 +774,14 @@ fn cone_without_solids(scene: &genos_scene::Scene, drop: &std::collections::BTre
     scene.replace_parts(walls, solids, scene.lights_cloned())
 }
 
-fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::GltfSurface>, eye: [f32; 3], fine: bool) -> ConeBuilt {
+fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::GltfSurface>, eye: [f32; 3], fine: bool, ground: &crate::cone_field::Ground) -> ConeBuilt {
     let started = std::time::Instant::now();
-    let field = crate::cone_field::FieldVoxels::around_eye(scene, gltf, eye, fine).brick();
+    let field = crate::cone_field::FieldVoxels::with_ground(scene, gltf, eye, fine, ground).brick();
     let (bytes, dispatch) = cone_field_bytes(&field);
     let report = format!(
-        "{} points, {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} light voxels, {} MiB, {} brick table bytes, {} paged levels, built in {:.2} s",
+        "{} points, {} ground samples, {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} light voxels, {} MiB, {} brick table bytes, {} paged levels, built in {:.2} s",
         field.points,
+        ground.count(),
         field.voxels,
         field.fine_bricks.len() / crate::cone_field::FINE_HEADER,
         field.fine_voxels.len() / crate::cone_field::FINE_RECORD,
@@ -1017,15 +1020,19 @@ impl Gpu {
         let ahead = cone_eye_ahead(eye, self.cone.eye_velocity, self.cone.build_seconds);
         let stale = new_world || mover_held || !self.cone.has_fine || cone_clip_stale(self.cone.clip_eye, ahead);
         let eye = ahead;
-        if stale && self.cone.building.is_none() {
+        if self.cone.building.is_none()
+            && (stale || self.cone.ground_key != crate::cone_field::ground_key(world, self.cone.clip_eye))
+        {
             self.cone.build_started = Some(now);
             let scene = cone_without_solids(&world.scene, &movers);
             self.cone.building_movers = movers;
             let gltf = world.gltf_surface.clone();
             let fine = !new_world;
+            self.cone.ground_key = crate::cone_field::ground_key(world, eye);
+            let ground = crate::cone_field::Ground::capture(world, eye);
             let handle = std::thread::Builder::new()
                 .name("cone-field".into())
-                .spawn(move || cone_build(&scene, gltf.as_deref(), eye, fine))
+                .spawn(move || cone_build(&scene, gltf.as_deref(), eye, fine, &ground))
                 .map_err(|e| format!("cone field thread: {e}"))?;
             self.cone.building = Some((key, eye, handle));
         }
@@ -1051,7 +1058,7 @@ impl Gpu {
             })
             .and_then(|i| u32::try_from(i).ok())
             .unwrap_or(u32::MAX);
-        let sun_key = cone_sun_key(&world.scene);
+        let sun_key = if cone.sun { cone_sun_key(&world.scene) } else { 0 };
         if sun_key != self.cone.sun_key {
             self.cone.sun_key = sun_key;
             self.cone.sun_turns = CONE_SUN_SHARE;
@@ -1990,7 +1997,7 @@ mod cone_field_tests {
     #[test]
     fn room_field_fits_in_one_upload() -> Result<(), String> {
         let room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai"))?;
-        let field = cone_build(&room, None, [0.0, 6.0, -10.0], true);
+        let field = cone_build(&room, None, [0.0, 6.0, -10.0], true, &crate::cone_field::Ground::default());
         let bytes = field.bytes.iter().map(Vec::len).sum::<usize>();
         assert!(field.dispatch.light_voxels > 0 && field.dispatch.coarse_bricks > 0);
         assert_eq!(directory_widths(&field.bytes[0]), [0; FIELD_LEVELS]);
@@ -2008,7 +2015,7 @@ mod cone_field_tests {
             }
         }
         let scene = genos_scene::load_str(&script)?;
-        let field = cone_build(&scene, None, [0.0, 6.0, -10.0], true);
+        let field = cone_build(&scene, None, [0.0, 6.0, -10.0], true, &crate::cone_field::Ground::default());
         let bytes = field.bytes.iter().map(Vec::len).sum::<usize>();
         assert_eq!(field.dispatch.coarse_bricks, 484, "{}", field.report);
         let widths = directory_widths(&field.bytes[0]);

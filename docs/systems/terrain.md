@@ -78,6 +78,8 @@ A model can cover the heightfield. For a gravel yard on a `terrain-model`, set t
 
 Use a separate UV set for site-specific `occlusionTexture` when the colour tiles. Keep directional shadows out of the vertex tint. Visible opaque model triangles [block the sun](lighting/README.md#terrain-model-shadows) even within one draw. Hiding the model removes its shadow. Keep baked contacts on removable geometry so they leave with it.
 
+For [terrain bounce](lighting/README.md#terrain-bounce), keep the base colour free of baked sunlight. The cone renderer reads the local texture and tint on opaque models. On streamed heightfields it reads the colour of the ground samples. Check a shaded wall beside sunlit ground in the bounce view. A direct view alone cannot show the reflected colour.
+
 For ground parallax, encode linear detail height in alpha. Black to white spans 16 mm and byte 85 is the mesh plane. A `terrain-detail` image with varying alpha supplies height across the grain bands. Each coarser band scales the texture offset down with its UVs so the relief stays the same size in millimeters. Constant alpha keeps the color-only path. On a direct glTF ground model, opt in per material with [the base color alpha convention](loading.md#limits).
 
 The [G-buffer](../../crates/render/shaders/gbuffer.frag) traces eight intervals, interpolates the first crossing and limits the offset at grazing angles. The distance factor stays at full strength through 64 m and fades smoothly to zero at 192 m. The shader skips offsets below an eighth of a texel. Depth, silhouettes, collision, grass placement and network state stay unchanged.

@@ -13,8 +13,8 @@ const INSTANCE_WORDS: usize = 13;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Caster {
-    object: usize,
-    key: u64,
+    pub(crate) object: usize,
+    pub(crate) key: u64,
     triangles: Arc<[u32]>,
     roots: Arc<[(usize, Aabb)]>,
 }
@@ -72,7 +72,7 @@ fn encode(
 impl World {
     pub(crate) fn register_landscape(&mut self, object: usize) {
         let DrawKind::Mesh {
-            vertices, surface, ..
+            vertices, surface, texcoords, colors, ..
         } = &self.objects[object].kind
         else {
             return;
@@ -101,6 +101,8 @@ impl World {
         });
         let mut hash = DefaultHasher::new();
         triangles.hash(&mut hash);
+        for uv in texcoords { uv.map(f32::to_bits).hash(&mut hash); }
+        for tint in colors { tint.map(f32::to_bits).hash(&mut hash); }
         self.landscape.push(Caster {
             object,
             key: hash.finish(),
