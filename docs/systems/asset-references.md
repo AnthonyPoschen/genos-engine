@@ -48,6 +48,14 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
 
 A reference in JSON is `{"path", "key"}`. A plain string is a path with no key.
 
+## Open a project mesh
+
+Start the editor in the game root. Give `editor.viewer` the command `{"do":"open_file","path":"assets/characters/pilot/body.gmesh"}`. The viewer checks the working directory first, then the engine checkout. It also accepts an absolute mesh path.
+
+For a mesh under `assets/` or `genos-debug/`, the viewer resolves its links from the parent of that directory. Keep skeletons, clip sets, animators and textures relative to that project root. For example, use `assets/rigs/pilot.skeleton`. The viewer does not search the engine for a missing link in a game mesh.
+
+Check the returned `clips` list. Use `{"do":"viewer_view","clip":"walk","time":0.5,"play":false}` to inspect a pose. Run `cargo test -p genos-scene-program --features mesh --test project_mesh` to check the project fixture.
+
 ## Working with the registry
 
 - After adding, moving or editing assets, run `genos-assets sync` and commit `asset-registry.jsonl` with them. It exits 1 when a line is lost.

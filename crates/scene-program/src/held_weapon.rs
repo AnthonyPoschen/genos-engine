@@ -999,7 +999,7 @@ pub fn set_extra(name: &str, extra: Vec<Extra>) {
 /// option of slot `weapon` (when a mechanism drives it) on its joint, with
 /// the human clips of the clip sets. Commands sent before carry over.
 pub fn begin(name: &str, mesh: &Mesh, rig: &crate::rig_bridge::Rig, worn: &BTreeMap<String, String>) {
-    let root = genos_scene_lib::repo_root();
+    let root = crate::mesh_snapshot::document_root(name);
     let found = crate::held::held_meshes(mesh, &root).0.into_iter().find(|h| h.slot == crate::held::HOLD_SOCKET && crate::held::worn(name, mesh, &h.slot).as_deref() == Some(h.option.as_str()));
     let made = found.and_then(|held| {
         let key = held.mesh.links.key.as_ref()?.as_str().to_owned();
