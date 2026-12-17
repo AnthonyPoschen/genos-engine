@@ -16,6 +16,7 @@ tests=(
   "gate_presented:a_visible_object_colours_its_water_reflection:water_reflections"
   "gate_presented:caustics_light_submerged_surfaces_only_in_sunlight:water_caustics"
   "gate_presented:surfacing_splits_the_view_at_the_waterline:waterline"
+  "gate_presented:prepared_water_matches_a_serial_draw_with_a_changing_overlay:prepared_water"
   "gate_presented:a_wake_requires_motion_through_water:water_wake"
   "gate_presented:minified_stripes_stay_stable_with_a_sharp_atlas_neighbour:atlas_minify"
   "gate_presented:shape_growth_preserves_the_previous_draw:shape_growth"

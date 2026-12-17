@@ -1037,3 +1037,40 @@ fn surfacing_splits_the_view_at_the_waterline() {
         "the waterline must cross the image (guard {})", genos_render::WATERLINE
     );
 }
+
+#[test]
+fn prepared_water_matches_a_serial_draw_with_a_changing_overlay() {
+    use genos_render::{ScreenRect, WaterFrame};
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = river_bed_and_deck();
+    let extent = [renderer.width(), renderer.height()];
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    for (ocean, y, pitch) in [(false, 4.0, -0.6), (true, -0.45, 0.2), (true, 2.0, -0.6)] {
+        if ocean {
+            world.scene.water = ocean_swell();
+        }
+        world.scene.water_seconds = 0.75;
+        camera.position.y = y;
+        camera.pitch = pitch;
+        let expected = PresentedFrame::from_draw(window, renderer, &world, &camera);
+        let snapshot = WaterFrame::prepare(world.clone(), camera.clone(), extent);
+        world.scene.water_seconds = 2.0;
+        let overlay = [ScreenRect { x: 8.0, y: 8.0, w: 16.0, h: 12.0, color: [1.0, 0.0, 0.0] }];
+        for ui in [&overlay[..], &[]] {
+            let _ = window.pump();
+            let pixels = renderer.draw_water_frame(&snapshot, ui, true, false)
+                .expect("draw prepared water").expect("readback");
+            let skip = usize::try_from(extent[0]).expect("width") * 4 * 24;
+            let changed = expected.pixels[skip..].iter().zip(&pixels[skip..])
+                .filter(|(a,b)| a.abs_diff(**b) > 1).count();
+            assert_eq!(changed, 0, "prepared draw diverged at Y {y} (guard {})",
+                genos_render::PREPARED_WATER);
+        }
+    }
+}

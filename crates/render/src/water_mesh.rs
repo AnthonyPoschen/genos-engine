@@ -62,12 +62,13 @@ const AXIS_CAP: usize = 152;
 const WAVE_CAP: usize = 8;
 pub(crate) const OCEAN_BLOCKS: usize = 2 + WAVE_CAP * 2 + AXIS_CAP / 2;
 
+#[derive(Clone)]
 pub(crate) struct OceanGrid {
     pub blocks: Box<[[f32; 4]; OCEAN_BLOCKS]>,
     pub cells: u32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct WaterDraw {
     pub ocean: Option<OceanGrid>,
     pub light: WaterLight,
@@ -83,7 +84,7 @@ pub(crate) struct WaterDraw {
     pub far: f32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct WaterLight {
     pub sun: [f32; 4],
     pub sunlight: [f32; 4],

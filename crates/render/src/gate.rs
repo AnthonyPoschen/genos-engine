@@ -192,6 +192,8 @@ pub const WATER_REFLECTIONS: &str = "water_reflections";
 pub const WATER_CAUSTICS: &str = "water_caustics";
 /// Resolve the waterline on the near plane when the eye crosses the surface.
 pub const WATERLINE: &str = "waterline";
+/// Attach the water geometry prepared by the simulation thread.
+pub const PREPARED_WATER: &str = "prepared_water";
 /// Add wakes when a moving body cuts across the surface.
 pub const WATER_WAKE: &str = "water_wake";
 
@@ -276,6 +278,7 @@ mod tests {
         assert!(super::guard(super::WATER_LIGHT));
         assert!(super::guard(super::WATER_CAUSTICS));
         assert!(super::guard(super::WATERLINE));
+        assert!(super::guard(super::PREPARED_WATER));
         assert!(super::guard(super::WATER_REFLECTIONS));
         assert!(super::guard(super::WATER_APPEARANCE));
         assert!(super::guard(super::WATER_WAKE));
