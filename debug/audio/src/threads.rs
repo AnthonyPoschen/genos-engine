@@ -5,8 +5,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use genos_audio::{
-    calling_thread, start_spatial, Bus, Command, DevicePath, FakeDevice, Listener, OpenedDevice,
-    SpatialFrame, Surface, Vec3,
+    calling_thread, start_audio, Bus, DevicePath, FakeDevice, Listener, OpenedDevice, SpatialFrame,
+    Surface, Vec3,
 };
 use genos_json::{float, int, object, Value};
 use genos_load::Pcm;
@@ -64,7 +64,7 @@ fn wait(done: impl Fn() -> bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run() -> Result<Value, String> {
+fn device() -> (Paced, genos_audio::FakeCapture) {
     let (inner, capture) = FakeDevice::new(FRAMES, (UPDATES + STALL_PERIODS) * FRAMES);
     capture.hold();
     let device = Paced {
@@ -72,44 +72,54 @@ pub fn run() -> Result<Value, String> {
         written: 0,
         deadline: None,
     };
+    (device, capture)
+}
+
+pub fn run() -> Result<Value, String> {
+    let (device, capture) = device();
     let clip = Pcm {
         sample_rate: RATE,
         channels: 1,
         samples: (0..480_i16).map(|i| 80 * (i - 240)).collect(),
     };
-    let mut stream = start_spatial(device, vec![clip])?;
+    let mut stream = start_audio(device, vec![clip], &[("effects", Bus::World)])?;
     let walls: Arc<[Surface]> = echo_walls().into();
     let listener = Listener {
         position: Vec3::ZERO,
         facing: -Vec3::Z,
         velocity: Vec3::ZERO,
     };
-    let mut commands = (0..32_u8)
-        .map(|voice| Command::Play {
-            voice,
-            clip: 0,
-            bus: Bus::World,
-            positional: true,
-            looping: true,
-            gain: 1.0 / 32.0,
-            position: Vec3::new(2.5 + f32::from(voice) * 0.025, 0.0, -4.0),
-            velocity: Vec3::ZERO,
-        })
-        .collect();
+    let bucket = stream.bucket("effects").ok_or("missing effects bucket")?;
+    let voices = (0..32_u8)
+        .map(|n| bucket.play_loop_at(0, Vec3::new(2.5 + f32::from(n) * 0.025, 0.0, -4.0)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     let mut submit = Vec::new();
+    let mut controls = Vec::new();
     let mut trace = Vec::new();
+    let mut mix = Vec::new();
     for n in 1..=u64::from(UPDATES) {
+        let pitch = 1.0 + f32::from(u16::try_from(n).map_err(|e| e.to_string())?) * 0.005;
         let start = Instant::now();
-        let frame = SpatialFrame::new(listener, Arc::clone(&walls), std::mem::take(&mut commands));
-        stream.try_submit(frame).map_err(|e| e.to_string())?;
+        for voice in &voices {
+            voice
+                .set_mix(1.0 / 32.0, pitch)
+                .map_err(|e| e.to_string())?;
+        }
+        controls.push(elapsed(start));
+        let start = Instant::now();
+        let frame = SpatialFrame::new(listener, Arc::clone(&walls), vec![]);
+        stream.update(frame).map_err(|e| e.to_string())?;
         submit.push(elapsed(start));
         // Synchronize only in this harness to measure each update in isolation.
         wait(|| stream.stats().published == n)?;
         trace.push(
             f64::from(u32::try_from(stream.stats().last_trace_ns).unwrap_or(u32::MAX)) / 1000.0,
         );
+        let start = Instant::now();
         capture.release(1);
         wait(|| stream.stats().audio.periods_written == n)?;
+        mix.push(elapsed(start));
     }
 
     let start = Instant::now();
@@ -122,7 +132,7 @@ pub fn run() -> Result<Value, String> {
     let during = stream.stats().audio.periods_written - u64::from(UPDATES);
     wait(|| stream.stats().audio.periods_written == u64::from(UPDATES + STALL_PERIODS))?;
     let stats = stream.stats();
-    stream.stop();
+    drop(stream);
 
     let frame = calling_thread();
     let mixer = capture.worker();
@@ -152,7 +162,13 @@ pub fn run() -> Result<Value, String> {
         ("frame_thread", counter(frame)),
         ("paths_thread", counter(paths)),
         ("mixer_thread", counter(mixer)),
+        ("controls_us", summary(controls)),
         ("submit_us", summary(submit)),
+        ("device_round_trip_us", summary(mix)),
+        (
+            "pitch_history_misses",
+            counter(stats.audio.audio_pitch_history_misses),
+        ),
         ("trace_us", summary(trace)),
         ("frame_stall_ms", float(stall_ms)),
         ("periods_at_resume", counter(during)),

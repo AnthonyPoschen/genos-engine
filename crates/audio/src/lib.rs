@@ -16,7 +16,12 @@ mod bus;
 mod device;
 mod disk;
 mod engine;
+mod game;
+pub use game::{
+    start_audio, AudioBucket, AudioError, GameAudio, PlaybackState, VoiceHandle, Volume,
+};
 mod mix;
+mod modulation;
 mod path;
 mod poly;
 pub mod propagation;

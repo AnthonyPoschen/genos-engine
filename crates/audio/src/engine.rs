@@ -13,6 +13,7 @@ use genos_math::Vec3;
 use crate::bus::{Bus, BusGain, BusGains};
 use crate::disk::{spawn_reader, SampleRing};
 use crate::mix::{quantize_into, render_source, Barrier, Listener, Source};
+use crate::modulation::{Modulation, PitchHistory};
 use crate::path::DevicePath;
 use crate::ring::{Command, CommandRing};
 
@@ -30,6 +31,7 @@ struct Voice {
     velocity: Vec3,
     transmission: Option<f32>,
     cursor: f64,
+    modulation: Modulation,
     propagation: Option<crate::Propagation>,
     fade: u16,
     last: f32,
@@ -48,6 +50,7 @@ impl Voice {
             velocity: Vec3::new(0.0, 0.0, 0.0),
             transmission: None,
             cursor: 0.0,
+            modulation: Modulation::new(),
             propagation: None,
             fade: 64,
             last: 0.0,
@@ -124,6 +127,7 @@ struct Counters {
     voice_drop: AtomicU64,
     underrun: AtomicU64,
     listener_reuse: AtomicU64,
+    history_misses: AtomicU64,
     world_gain: AtomicU32,
     music_gain: AtomicU32,
     ui_gain: AtomicU32,
@@ -141,6 +145,8 @@ pub struct AudioStats {
     pub audio_underrun: u64,
     /// Quanta that kept the previous pose while the frame thread published a new one.
     pub audio_listener_reuse: u64,
+    /// Voice buffers with a delay longer than the available pitch automation history.
+    pub audio_pitch_history_misses: u64,
     pub disk_queued: u64,
     /// World bus amplitude. The probe for `SetBusGain` on World.
     pub world_gain: f32,
@@ -184,6 +190,7 @@ impl Stream {
             audio_voice_drop: self.counters.voice_drop.load(Ordering::Relaxed),
             audio_underrun: self.counters.underrun.load(Ordering::Relaxed),
             audio_listener_reuse: self.counters.listener_reuse.load(Ordering::Relaxed),
+            audio_pitch_history_misses: self.counters.history_misses.load(Ordering::Relaxed),
             disk_queued: self
                 .disk
                 .as_ref()
@@ -217,6 +224,7 @@ impl Drop for Stream {
 }
 
 struct Library {
+    live: Option<Arc<crate::game::Live>>,
     resident: Vec<Pcm>,
     disk: Option<Arc<SampleRing>>,
     disk_rate: u32,
@@ -241,9 +249,19 @@ pub fn start_with<D: DevicePath + 'static>(
     clips: Vec<Pcm>,
     barriers: &[Barrier],
 ) -> Result<Stream, String> {
+    start_resident(device, clips, barriers, None)
+}
+
+pub(crate) fn start_resident<D: DevicePath + 'static>(
+    device: D,
+    clips: Vec<Pcm>,
+    barriers: &[Barrier],
+    live: Option<Arc<crate::game::Live>>,
+) -> Result<Stream, String> {
     start_inner(
         device,
         Library {
+            live,
             resident: clips,
             disk: None,
             disk_rate: 48_000,
@@ -273,6 +291,7 @@ pub fn start_disk<D: DevicePath + 'static>(
     start_inner(
         device,
         Library {
+            live: None,
             resident: Vec::new(),
             disk: Some(Arc::clone(&ring)),
             disk_rate: cooked.rate(),
@@ -299,6 +318,7 @@ fn start_inner<D: DevicePath + 'static>(
         voice_drop: AtomicU64::new(0),
         underrun: AtomicU64::new(0),
         listener_reuse: AtomicU64::new(0),
+        history_misses: AtomicU64::new(0),
         world_gain: AtomicU32::new(1.0f32.to_bits()),
         music_gain: AtomicU32::new(1.0f32.to_bits()),
         ui_gain: AtomicU32::new(1.0f32.to_bits()),
@@ -419,6 +439,7 @@ fn run_device<D: DevicePath>(
         samples: vec![0; frames.saturating_mul(2)],
     };
     let mut voices = vec![Voice::silent(); VOICES];
+    let mut histories = vec![PitchHistory::new(); VOICES];
     let mut bus_gains = BusGains::UNITY;
     let mut ear = INITIAL_LISTENER;
     while !stop.load(Ordering::Acquire) {
@@ -436,11 +457,15 @@ fn run_device<D: DevicePath>(
             counters.listener_reuse.fetch_add(1, Ordering::Relaxed);
         }
         acc.fill(0.0);
-        for voice in &mut voices {
+        let mut levels = clips.live.as_ref().map(|live| live.levels());
+        for (index, voice) in voices.iter_mut().enumerate() {
             render_voice(
+                index,
                 voice,
                 clips,
                 &mut MixIn {
+                    history: &mut histories[index],
+                    levels: levels.as_mut(),
                     listener: &ear,
                     barriers,
                     rate: format.rate,
@@ -461,6 +486,8 @@ fn run_device<D: DevicePath>(
 }
 
 struct MixIn<'a> {
+    history: &'a mut PitchHistory,
+    levels: Option<&'a mut crate::game::Levels>,
     listener: &'a Listener,
     barriers: &'a [Barrier],
     rate: u32,
@@ -469,7 +496,13 @@ struct MixIn<'a> {
     counters: &'a Counters,
 }
 
-fn render_voice(voice: &mut Voice, clips: &Library, mix: &mut MixIn<'_>, gains: BusGains) {
+fn render_voice(
+    index: usize,
+    voice: &mut Voice,
+    clips: &Library,
+    mix: &mut MixIn<'_>,
+    gains: BusGains,
+) {
     if !voice.active {
         return;
     }
@@ -483,6 +516,49 @@ fn render_voice(voice: &mut Voice, clips: &Library, mix: &mut MixIn<'_>, gains: 
         voice.active = false;
         return;
     };
+    if let (Some(live), Some(levels)) = (&clips.live, &mut mix.levels) {
+        let (volume, pitch, stopping) = live.parameters(index, levels);
+        voice.modulation.target(volume, pitch, mix.rate);
+        let active = if let Some(playback) = &mut voice.propagation {
+            let (active, missed) = playback.mix_modulated(
+                mix.acc,
+                clip,
+                voice.looping,
+                &mut voice.modulation,
+                mix.history,
+                mix.rate,
+            );
+            if missed {
+                mix.counters.history_misses.fetch_add(1, Ordering::Relaxed);
+            }
+            active
+        } else {
+            let source = Source {
+                pcm: clip,
+                position: voice.position,
+                velocity: voice.velocity,
+                looping: voice.looping,
+                positional: false,
+                bus: voice.bus,
+                transmission: None,
+            };
+            let next = crate::mix::render_modulated(
+                mix.acc,
+                &source,
+                mix.listener,
+                mix.rate,
+                &mut voice.modulation,
+                voice.cursor,
+            );
+            voice.cursor = next.unwrap_or_default();
+            next.is_some()
+        };
+        voice.active = active && !(stopping && voice.modulation.silent());
+        if !voice.active {
+            live.finish(index);
+        }
+        return;
+    }
     let gain = output_gain(voice, gains);
     if let Some(playback) = &mut voice.propagation {
         voice.active = playback.mix_into(mix.acc, clip, voice.looping, gain, mix.rate);
@@ -621,6 +697,7 @@ fn apply(
                 velocity,
                 transmission: None,
                 cursor: 0.0,
+                modulation: Modulation::new(),
                 propagation: None,
                 fade: 64,
                 last: 0.0,

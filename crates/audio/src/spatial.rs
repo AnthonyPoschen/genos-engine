@@ -10,8 +10,8 @@ use genos_physics::{water::Water, WidePos};
 
 use crate::engine::VOICES;
 use crate::{
-    calling_thread, start_with, AcousticScene, AudioStats, Bus, Command, DevicePath, Listener,
-    Stream, Surface, Vec3,
+    calling_thread, AcousticScene, AudioStats, Bus, Command, DevicePath, Listener, Stream, Surface,
+    Vec3,
 };
 
 const COMMANDS_PER_FRAME: usize = 2 * VOICES;
@@ -162,9 +162,11 @@ pub struct SpatialStats {
     pub last_trace_ns: u64,
 }
 
+type Work = (SpatialFrame, Option<crate::game::Snapshot>);
+
 pub struct SpatialStream {
     stream: Arc<Stream>,
-    sender: Option<mpsc::SyncSender<SpatialFrame>>,
+    sender: Option<mpsc::SyncSender<Work>>,
     counters: Arc<Counters>,
     worker: Option<JoinHandle<()>>,
 }
@@ -177,8 +179,16 @@ pub fn start_spatial<D: DevicePath + 'static>(
     device: D,
     clips: Vec<Pcm>,
 ) -> Result<SpatialStream, String> {
+    start(device, clips, None)
+}
+
+pub(crate) fn start<D: DevicePath + 'static>(
+    device: D,
+    clips: Vec<Pcm>,
+    live: Option<Arc<crate::game::Live>>,
+) -> Result<SpatialStream, String> {
     let count = clips.len();
-    let stream = Arc::new(start_with(device, clips, &[])?);
+    let stream = Arc::new(crate::engine::start_resident(device, clips, &[], live)?);
     let counters = Arc::new(Counters::default());
     let (sender, receiver) = mpsc::sync_channel(1);
     let output = Arc::clone(&stream);
@@ -204,6 +214,14 @@ impl SpatialStream {
         &mut self,
         frame: SpatialFrame,
     ) -> Result<(), mpsc::TrySendError<SpatialFrame>> {
+        self.try_submit_with(frame, None)
+    }
+
+    pub(crate) fn try_submit_with(
+        &mut self,
+        frame: SpatialFrame,
+        snapshot: Option<crate::game::Snapshot>,
+    ) -> Result<(), mpsc::TrySendError<SpatialFrame>> {
         let Some(sender) = &self.sender else {
             return Err(mpsc::TrySendError::Disconnected(frame));
         };
@@ -212,7 +230,12 @@ impl SpatialStream {
             if self.stream.commands.ready() > crate::ring::CAPACITY - 3 * COMMANDS_PER_FRAME {
                 Err(mpsc::TrySendError::Full(frame))
             } else {
-                sender.try_send(frame)
+                sender.try_send((frame, snapshot)).map_err(|e| match e {
+                    mpsc::TrySendError::Full((frame, _)) => mpsc::TrySendError::Full(frame),
+                    mpsc::TrySendError::Disconnected((frame, _)) => {
+                        mpsc::TrySendError::Disconnected(frame)
+                    }
+                })
             };
         if matches!(result, Err(mpsc::TrySendError::Full(_))) {
             self.counters.busy.fetch_add(1, Ordering::Relaxed);
@@ -249,29 +272,32 @@ impl Drop for SpatialStream {
     }
 }
 
-fn run(
-    receiver: &mpsc::Receiver<SpatialFrame>,
-    stream: &Stream,
-    counters: &Counters,
-    clips: usize,
-) {
+fn run(receiver: &mpsc::Receiver<Work>, stream: &Stream, counters: &Counters, clips: usize) {
     counters.worker.store(calling_thread(), Ordering::Relaxed);
     let mut loops = [None; VOICES];
-    while let Ok(mut frame) = receiver.recv() {
+    while let Ok((mut frame, mut batch)) = receiver.recv() {
         if counters.stop.load(Ordering::Acquire) {
             return;
         }
         let mut next = loops;
         let start = Instant::now();
+        if let Some(snapshot) = &batch {
+            next = snapshot.commands(&mut frame.commands);
+        }
         if frame.prepare(&mut next, clips).is_err() {
+            drop(batch);
             counters.rejected.fetch_add(1, Ordering::Release);
             continue;
         }
         let ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         stream.set_listener(frame.listener);
         if !stream.commands.try_publish(&frame.commands) {
+            drop(batch);
             counters.rejected.fetch_add(1, Ordering::Release);
             continue;
+        }
+        if let Some(snapshot) = &mut batch {
+            snapshot.published = true;
         }
         loops = next;
         counters.last_trace_ns.store(ns, Ordering::Relaxed);

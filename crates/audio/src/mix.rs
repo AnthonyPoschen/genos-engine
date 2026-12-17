@@ -30,6 +30,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use genos_load::Pcm;
 use genos_math::Vec3;
 
+use crate::modulation::Modulation;
+
 static ALLOCATING_MIX_ENTRIES: AtomicU64 = AtomicU64::new(0);
 
 /// How many times [`mix`] has run. The device thread must not move this.
@@ -287,6 +289,36 @@ pub(crate) fn render_source(
         produced = frame + 1;
     }
     cursor0 + f64_from_usize(produced) * step
+}
+
+pub(crate) fn render_modulated(
+    acc: &mut [f32],
+    source: &Source<'_>,
+    listener: &Listener,
+    rate: u32,
+    modulation: &mut Modulation,
+    mut cursor: f64,
+) -> Option<f64> {
+    if rate == 0 || source.pcm.sample_rate == 0 || !matches!(source.pcm.channels, 1 | 2) {
+        return None;
+    }
+    let frames = source.pcm.samples.len() / usize::from(source.pcm.channels);
+    if frames == 0 {
+        return None;
+    }
+    let end = f64_from_usize(frames);
+    let (left, right, step) = levels(source, listener, &[], rate);
+    for pair in acc.as_chunks_mut::<2>().0 {
+        if !source.looping && cursor >= end {
+            return None;
+        }
+        let (volume, pitch) = modulation.next();
+        let (l, r) = read_pair(source, cursor, frames);
+        pair[0] += l * left * volume;
+        pair[1] += r * right * volume;
+        cursor += step * pitch;
+    }
+    (source.looping || cursor < end).then_some(cursor)
 }
 
 fn levels(

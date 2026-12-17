@@ -509,12 +509,16 @@ One playing clip. The mix type is `Source`.
 _Avoid_: Channel
 
 **Voice**:
-The pool slot that keeps one sound source playing across quanta. `VoiceId` names it.
+The pool slot that keeps one sound source playing across quanta. A voice handle identifies one play. A later play in the same slot has its own handle.
 _Avoid_: Channel, track
 
 **Listener**:
 The pose the mix hears from. The camera supplies the position, the facing, and the velocity.
 _Avoid_: Ear, audio listener object
+
+**Audio bucket**
+
+A game-defined group of sounds that share a volume and mute control. Each play belongs to one bucket. The master volume applies to every bucket.
 
 **Audio bus**:
 A named sum of sound sources. World, music, and UI sum into the master output.

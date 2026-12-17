@@ -1,6 +1,7 @@
 mod benchmark;
 mod boat;
 mod compare;
+mod controls;
 mod output;
 mod passage;
 mod threads;
@@ -17,6 +18,7 @@ const RATE: u32 = 48_000;
 const HELP: &str = "genos-audio-debug [--scene NAME] [--view NAME] [--out DIR]
   --scene NAME   echo (default) plays three bursts. river, lake and ocean run a six-second boat passage.
   --view NAME    For a boat, use dip (default), open, deck, under or dive.
+  --controls FILE Run one looping WAV through pitch, volume, bucket, master and stop controls.
   --compare FILE Compare dry, echo, wall and water using the same 16-bit PCM WAV (up to 10 s).
   --threads      Measure 32 voices and a 120 ms frame stall on a paced fake device.
   --bench        Benchmark 32 voices in the echo scene and print timings without writing files.
@@ -37,6 +39,7 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut scene = None;
     let mut compare = None;
+    let mut controls = None;
     let mut bench = false;
     let mut threads = false;
     let mut view = None;
@@ -45,6 +48,7 @@ fn run() -> Result<(), String> {
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--bench" => bench = true,
+            "--controls" => controls = Some(args.next().ok_or("missing loop WAV")?),
             "--compare" => compare = Some(args.next().ok_or("missing input WAV")?),
             "--threads" => threads = true,
             "--view" => view = Some(args.next().ok_or("missing view")?),
@@ -56,6 +60,13 @@ fn run() -> Result<(), String> {
             }
             _ => return Err(format!("unknown argument {flag}\n{HELP}")),
         }
+    }
+    if let Some(path) = controls {
+        if scene.is_some() || threads || bench || view.is_some() || compare.is_some() {
+            return Err("--controls takes a loop WAV and optional --out directory".into());
+        }
+        let (samples, metrics) = controls::run(&path)?;
+        return save(&output.out, "controls", &samples, metrics);
     }
     if let Some(path) = compare {
         if scene.is_some() || threads || bench || view.is_some() {

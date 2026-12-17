@@ -37,15 +37,82 @@ The crate is `crates/audio`, package `genos-audio`.
 
 ## Game use
 
+### Game controls
+
+Register the game's buckets once with `start_audio`. Each bucket belongs to a World, Music or UI bus.
+Each play needs one registered bucket. Empty lists, blank names and duplicate names fail at startup.
+Use `audio.buckets()` to populate a game's mixer and clone an `AudioBucket` for each system that uses it.
+Game systems never have to allocate numeric voice ids.
+
+```rust
+let mut audio = start_audio(device, clips, &[
+    ("vehicles", Bus::World), ("speech", Bus::World), ("menu", Bus::Ui),
+])?;
+let vehicles = audio.bucket("vehicles").ok_or("missing vehicles")?;
+let engine = vehicles.play_loop_at(0, vehicle_position)?;
+engine.set_mix(0.6, 1.0)?;
+audio.update(SpatialFrame::new(listener, surfaces, vec![]))?;
+
+// On a later simulation tick
+engine.set_position(vehicle_position)?;
+engine.set_mix(0.85, 1.4)?;
+vehicles.volume().set(0.7)?;
+audio.master().set(0.8)?;
+audio.update(SpatialFrame::new(listener, next_surfaces, vec![]))?;
+
+// When the vehicle shuts down
+let stopped = engine.stop();
+```
+
+Call `update` once each simulation tick after gameplay has issued its requests. Rendering can run at a different rate.
+This captures pending plays and loop positions with the listener and geometry for that tick.
+Use `with_water` as described below. The path worker traces the captured state. No game system has to wait for an audio buffer.
+Passing raw commands into `GameAudio::update` fails with `RawCommands`.
+If submission returns `Busy` or tracing rejects a frame, submit a fresh scene on the next tick. The original play stays queued.
+Concurrently edited controls can return `Busy`. Retry the desired value on the next tick.
+A request that arrives during capture can wait one tick.
+
+Use `play` for a one-shot and `play_loop` for a repeating clip. These preserve stereo.
+For World sounds, `play_at` and `play_loop_at` place a mono source in the scene.
+Keep the returned `VoiceHandle` to call `set_volume`, `set_pitch`, `set_mix(volume, pitch)`, `set_position` or `stop`.
+Dropping the handle lets playback continue. A stopped or finished handle cannot affect the next occupant of the slot.
+`state()` reports Queued, Playing, Stopping or Finished. Playing includes muted sounds and travel time.
+`settings()` returns the target volume and pitch. `bucket()`, `clip()`, `looping()` and `is_playing()` identify what is running.
+
+Volume, pitch and stop reach the device even when simulation pauses.
+The volume multiplier is voice × bucket × master. Each ranges from 0 to 1 in linear amplitude.
+`level()` reads the dial. `mute(true)` preserves its setting and the playhead. `muted()` reads that switch.
+The device samples the master once and each active bucket once per buffer.
+A pitch ratio of 2 plays the loop twice as fast and one octave higher. The accepted range is 0.125 to 8.
+Playback uses linear interpolation. Choose a loop whose end joins its start cleanly.
+A new sound uses its initial settings immediately. Later changes and stops ramp for 5 ms.
+Volume controls affect the current output. Each echo reads pitch at the emission time.
+A voice retains 128 pitch targets including its initial speed. Older arrivals interpolate between known playback positions.
+
+| Failure | Probe |
+|---|---|
+| Unknown sound or missing bucket | `bucket` returns `None` for unknown names. `UnknownClip` rejects an invalid resident index. |
+| Busy or stale voice | `NoFreeVoice` means all 32 slots were unavailable. `Finished` rejects stale edits. `stop` returns false for a repeated stop. |
+| Clocks or level changes disturb playback | Run `cargo test -p genos-audio --test game` for cancellation, simultaneous sounds, slot reuse, movement, pitch and volume. |
+| A delay spans too many pitch edits | `audio_pitch_history_misses` counts affected voices per buffer. The impulse pair test checks that later edits leave earlier echoes intact. |
+
+Run `cargo run --release -p genos-audio-debug -- --controls loop.wav` with a 16-bit PCM WAV.
+Open `genos-debug/audio/controls.wav`. The game starts one loop at 1×, raises pitch and volume from 1.5 to 3.5 s, then drops from 1.8× to 0.9× between 4.5 and 5.5 s.
+The bucket turns down at 5.5 s, the master mutes at 6 s and playback resumes at 6.5 s. The handle stops at 7.5 s.
+Check `controls.json` for the target values and states, and `controls.png` for silence during mute and after stop.
+This probe uses the live threads with a stepped fake device. Pass `--out DIR` to change the output root.
+
+### Low-level mixing
+
 Load PCM with `genos-load`. Build a `Listener` and one `Source` per clip. Call `mix` with the barriers, the device rate, and the frame count. A realtime caller keeps the stereo buffer and calls `mix_into`.
 
 Set `positional` to false for music and UI. Set `bus` with `Bus::for_positional`, or set `Bus::Ui` for a click. `Command::SetBusGain` changes one bus. Set `looping` to keep a clip playing. Set `transmission` when `Renderer::transmission_gains` already computed that source.
 
-A running game calls `start_with` and `Stream::push`. After the camera step it copies `listener_state` into `Listener` and calls `Stream::set_listener`. It does not open the device per buffer. Open one `Renderer`. Call `retain_scene` when the solids change and the frame will not draw. A draw also refreshes that same resident scene when the light data changes. Call `transmission_gains` with the listener and the source positions.
+The lower-level API uses `start_with` and `Stream::push`. After the camera step it copies `listener_state` into `Listener` and calls `Stream::set_listener`. It does not open the device per buffer. Open one `Renderer`. Call `retain_scene` when the solids change and the frame will not draw. A draw also refreshes that same resident scene when the light data changes. Call `transmission_gains` with the listener and the source positions.
 
 ## Propagation
 
-### Live playback
+### Low-level spatial playback
 
 Call `start_spatial(device, clips)` once for resident clips. The game supplies a `SpatialFrame` after the camera and physics step.
 Use `SpatialFrame::new(listener, surfaces, commands)` and share unchanged surfaces through `Arc<[Surface]>`.
@@ -69,7 +136,10 @@ It prints three thread ids, 100 timings and the number of 10 ms device buffers c
 The fake output starts halfway through one period. `periods_at_resume` counts completed writes when the frame wakes.
 `silent_periods` checks all 12 captured buffers. This measures thread separation and excludes a physical sound device.
 Three release runs on the Ryzen 7 9800X3D each completed 12 buffers during the pause, with zero silent buffers and drops.
-Median submission took 0.54–0.59 µs with shared geometry and prebuilt commands. Worker preparation took 17.20–17.28 µs.
+This probe uses the game API and changes pitch on all 32 handles before each submission.
+The 32 control updates took 0.41 µs at the median. Submission with shared geometry took 0.95–1.03 µs.
+Worker preparation took 17.22–17.32 µs. The median time from releasing the fake device to observing its completed 10 ms buffer was 1.17 ms.
+The first 100 buffers run unpaced for these measurements. The real-time pause follows them.
 
 | Failure | Probe |
 |---|---|
