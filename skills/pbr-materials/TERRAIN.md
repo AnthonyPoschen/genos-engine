@@ -60,9 +60,10 @@ Keep RGB unpremultiplied. Check for clipped plateaus at both endpoints.
 For a grayscale AI depth estimate, locate the compacted soil first. Scale its difference from the soil value before encoding.
 A PNG stored beside the material is useful for editing. It takes an explicit packing step for the shader to read it.
 
-- For a heightfield, use RGB grain plus height in the `terrain-detail` PNG. Varying alpha activates relief on the first band. Constant alpha keeps it flat.
+- For a heightfield, use RGB grain plus height in the `terrain-detail` PNG. Varying alpha carries relief across the [grain bands](MAPS.md#separate-terrain-color-from-terrain-grain). Constant alpha keeps it flat.
 - For a mapped ground mesh, use the RGBA base texture with the material declaration below. Keep the normal and ORM maps aligned. Leave the extra field out for cutouts, metal and flat materials. This path requires direct glTF loading.
-- Check a close oblique view with height on and off. Move sideways a few centimeters. Stone crowns should shift against the soil while the large track stays in place. Inspect the join between tiles. The shift fades between 3 and 8 m. Silhouettes, shadows and collision still need geometry.
+- Check a close oblique view with height on and off. Move sideways a few centimeters. Stone crowns should shift against the soil while the large track stays in place. Inspect the join between tiles. Silhouettes, shadows and collision still need geometry.
+- Walk across an open patch and watch for a ring that follows the camera. Check the same ground from above. The [distance fade](../../docs/systems/terrain.md#game-use) starts at 64 m and ends at 192 m. If relief vanishes earlier, check the texture scale and displayed mip. Use a longer lens to distinguish a small projected stone from a missing height signal.
 - On AI images, compare several stone contours across the color and height outputs. Do this again after tiling. Choose one overlap cut using both images and carry the cut through every channel. Recompute gradients after rotation. A sharp seam in height can survive seamless color.
 
 ## Make a heightfield tile

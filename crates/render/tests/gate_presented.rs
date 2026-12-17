@@ -262,6 +262,67 @@ fn detail_height_shifts_raised_and_recessed_edges() {
         genos_render::DETAIL_HEIGHT
     );
     assert_eq!(restored, flat, "disabling height left a displaced edge");
+
+    // Hold the card's apparent size fixed with a long lens so that subpixel
+    // relief in a walking view remains measurable out to the end of the fade.
+    world.surfaces[surface].material_flags |= genos_render::MAT_DETAIL_HEIGHT;
+    let [yard, full, halfway, end] = [8.0, 64.0, 128.0, 192.0].map(|distance| {
+        let offset = distance * std::f32::consts::FRAC_1_SQRT_2;
+        let mut lens = Camera::new(-offset, offset, camera.yaw);
+        lens.view_tan = camera.view_tan * 0.2 / offset;
+        edges(PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &lens))
+    });
+    eprintln!("relief at 8, 64, 128, 192 m: {yard:?}, {full:?}, {halfway:?}, {end:?}");
+    for pair in [yard, full] {
+        assert!(pair[0] >= flat[0] + 2 && pair[1] < flat[1], "gravel flattened early: {pair:?}");
+    }
+    assert!(flat[0] < halfway[0] && halfway[0] < full[0], "missing gradual fade: {halfway:?}");
+    assert_eq!(end, flat, "relief still visible beyond the fade");
+}
+
+/// At a shallow angle, each pixel covers more than one fine grain. The
+/// coarser bands must still respond to the relief of the shared tile.
+#[test]
+fn terrain_height_survives_the_change_to_coarser_grain() {
+    use genos_render::{Bounds, DrawKind, Object, TerrainPatch, TerrainSample, TerrainVertex};
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let mut camera = Camera::new(0.0, 0.0, 0.0);
+    camera.pitch = -0.15;
+    // Aim at 12 m with a narrow lens. The pixel footprint along the
+    // ground spans about seven fine texels and one second-band texel.
+    camera.view_tan = 0.13;
+    let ground = TerrainSample {
+        height: camera.position.y - 1.8,
+        normal: [0.0, 1.0, 0.0],
+        color: [0.5; 3],
+    };
+    let corners = [[-5.0, -20.0], [-5.0, -6.0], [5.0, -20.0], [5.0, -6.0]];
+    let vertices = [0, 1, 2, 2, 1, 3].map(|i| TerrainVertex::new(corners[i], ground, ground));
+    let mut tile = vec![0; 256 * 256 * 4];
+    for (i, pixel) in tile.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let raised = (i / 256) % 8 < 4;
+        pixel[..3].fill(if raised { 200 } else { 128 });
+        pixel[3] = if raised { 255 } else { 0 };
+    }
+    let surface = world.add_color_surface(256, 256, tile).expect("striped gravel");
+    world.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds { center: [0.0, ground.height, -13.0], half: [5.0, 0.1, 7.0] },
+        kind: DrawKind::Terrain { patch: TerrainPatch::new(vertices.to_vec()), surface, blend: 0.0 },
+    });
+    let view = DebugView { mode: ViewMode::Albedo, ..DebugView::default() };
+    let flat = settled(&mut owner.window, &mut owner.device, &world, &camera, view);
+    world.surfaces[surface].material_flags |= genos_render::MAT_DETAIL_HEIGHT;
+    let raised = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let middle = usize::try_from(owner.device.height() / 2).expect("height") * width * 4;
+    let region = middle - width * 32..middle + width * 32;
+    let moved = region.step_by(4).filter(|&i| flat.pixels[i].abs_diff(raised.pixels[i]) > 3).count();
+    eprintln!("coarse terrain height changed {moved} pixels");
+    assert!(moved > width, "coarse relief vanished (guard {}): {moved}", genos_render::DETAIL_HEIGHT);
 }
 
 /// Tilt the normal along V. Mirroring U leaves that direction unchanged.

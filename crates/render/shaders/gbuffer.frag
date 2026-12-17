@@ -76,8 +76,10 @@ const float detail_height_span = 0.016;
 const float detail_plane = 1.0 / 3.0;
 
 vec3 detail_ray(vec3 from_eye, vec3 n) {
-    const float fade_from = 3.0;
-    const float fade_to = 8.0;
+    // Keep the walkable foreground at full relief. Spread the transition
+    // over the far ground so it cannot form a ring around the player.
+    const float fade_from = 64.0;
+    const float fade_to = 192.0;
     const float minimum_cosine = 0.24;
     float distance_m = length(from_eye);
     if (distance_m == 0.0 || distance_m >= fade_to) return vec3(0);
@@ -189,15 +191,15 @@ void terrain_material(vec3 world, vec3 from_eye, inout vec3 albedo, inout vec3 n
     for (int band = 0; band < 4; ++band) {
         float amount = remaining * (1.0 - smoothstep(grain_begin, grain_end, texels));
         if (amount > 0.0) {
-            // Only the first band represents physical relief. Trace each
-            // projection independently so slopes cannot skew one another.
+            // Trace each projection independently so slopes cannot skew one another.
             if (weight.x > 0.0) detail += amount * weight.x * terrain_grain(detail_uv(p.zy, ray.zy));
             if (weight.y > 0.0) detail += amount * weight.y * terrain_grain(detail_uv(p.xz, ray.xz));
             if (weight.z > 0.0) detail += amount * weight.z * terrain_grain(detail_uv(p.xy, ray.xy));
             remaining -= amount;
         }
         if (remaining == 0.0) break;
-        ray = vec3(0);
+        // Preserve the same millimetres of relief across the band blend.
+        ray /= band_scale;
         p /= band_scale;
         texels /= band_scale;
     }
