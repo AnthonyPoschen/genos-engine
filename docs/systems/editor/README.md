@@ -113,6 +113,16 @@ textures. Specify the driver's eye relative to the body origin. Choose
 `chase` (default), `cab` or `parked`. A second `camera` command after a parked
 vehicle gives a repeatable inspection angle.
 
+The interactive preview uses the [project audio bank](../audio.md#project-audio-banks).
+Supply `assets/audio.json` in the project or pass `--audio-bank FILE`.
+Without a bank the preview stays silent.
+Entering a stationary vehicle starts it. Changing the view preserves the same
+engine. Leaving shuts it down. The cab adds road rattle and air buffeting the
+windscreen. The preview estimates hood position from wheel radius and wheelbase.
+Wind comes from the terrain at that point. The listener follows the camera.
+The preview has no acoustic walls. Focus loss or minimization mutes the output.
+Headless and frame-limited runs keep the device closed.
+
 To animate the cab, give the glTF nodes `steering` and `speedometer` a pivot
 at their respective centres, with local Z facing the driver. Add
 `steering_degrees` for the clockwise rotation at full right lock. Add

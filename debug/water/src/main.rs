@@ -1,6 +1,7 @@
 mod controls;
 mod live;
 mod picture;
+mod sound;
 
 use genos_math::{f32_from_f64, Vec3};
 use genos_physics::{step, WidePos};
@@ -8,6 +9,8 @@ use genos_physics_debug::{scenes::add_boat, state_hash, DT};
 use genos_scene::{water::WindSea, Camera, Scene, Sky};
 use genos_scene_lib::{parse_path, repo_root, scenes_dir, Kind};
 use std::process::ExitCode;
+
+const MAX_THRUST: f32 = 10_000.0;
 
 const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --scene river|lake|ocean    Current, calm water or waves (default river)
@@ -24,13 +27,15 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --eye-height M              Height above local waves in surface view (-1.5 to 1.5, default 0)
   --play                      Drive W/S, steer A/D, Esc exits, F1 hides controls
                               1/2/3 river/lake/ocean, R reset, P pause, V view
+                              Hear the motor, wake and water from the camera
   --crest-foam                Add foam along compressed ocean crests
   --water-color R G B         Override linear RGB scattering (each 0 to 1)
   --clarity X                 Visibility multiplier (0.05 to 20, scene default)
   --no-water-reflections      Hide reflections of visible geometry
   --caustics off|image        Focus sunlight on submerged surfaces (default image)
   --no-wake                   Hide the visual wake for comparison
-  --screenshot                Write the last frame and metrics to <out>/water
+  --screenshot                Write the last frame and metrics to <out>/water without sound
+  --audio-bank FILE           Project sound bank (default assets/audio.json if present)
   --out DIR                   Output root (default ./genos-debug)
   --game-check                Check ordinary game draws and buoyancy on all scenes (needs Vulkan)
   --thread-check              Pause frame consumption for 250 ms and compare with serial ticks
@@ -66,6 +71,7 @@ struct Options {
     crest_foam: bool,
     screenshot: bool,
     out: String,
+    audio_bank: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -97,6 +103,7 @@ impl Default for Options {
             wake: true,
             crest_foam: false,
             screenshot: false,
+            audio_bank: None,
             out: "genos-debug".into(),
         }
     }
@@ -135,8 +142,9 @@ fn run() -> Result<(), String> {
             "--steps" => options.steps = Some(value()?.parse().map_err(|_| "invalid step count")?),
             "--cargo" => options.cargo = number(&value()?, 0.0, 10_000.0)?,
             "--offset" => options.offset = number(&value()?, -0.75, 0.75)?,
-            "--thrust" => options.thrust = number(&value()?, -10_000.0, 10_000.0)?,
+            "--thrust" => options.thrust = number(&value()?, -MAX_THRUST, MAX_THRUST)?,
             "--turn" => options.turn = number(&value()?, -2000.0, 2000.0)?,
+            "--audio-bank" => options.audio_bank = Some(value()?.into()),
             "--out" => options.out = value()?,
             "--crest-foam" => options.crest_foam = true,
             "--water-color" => {
@@ -290,8 +298,15 @@ impl Trial {
         Ok(trial)
     }
 
-    fn set_view(&mut self, options: &Options) {
+    fn set_view(&mut self, options: &Options) -> Vec3 {
         let camera = &mut self.camera;
+        if options.view == "follow" {
+            let hull = &camera.physics.bodies[self.hull];
+            let offset = [-5.0, 2.75, 5.8];
+            camera.position = hull.position + Vec3::new(offset[0], offset[1], offset[2]);
+            (camera.yaw, camera.pitch) = genos_scene_lib::look_yaw_pitch(offset, [0.0, 0.4, 0.0]);
+            return hull.velocity;
+        }
         if let Some(view) = self.views.iter().find(|p| p.name == options.view) {
             camera.position = Vec3::new(view.eye[0], view.eye[1], view.eye[2]);
             camera.yaw = view.yaw;
@@ -301,9 +316,11 @@ impl Trial {
                 let point = genos_physics::WidePos::new(x, y, z);
                 if let Some(sample) = self.scene.water.sample(point, self.scene.water_seconds) {
                     camera.position.y = f32_from_f64(sample.surface_y) + options.eye_height;
+                    return Vec3::Y * (sample.velocity.dot(sample.normal) / sample.normal.y);
                 }
             }
         }
+        Vec3::ZERO
     }
 
     fn tick(&mut self, thrust: f32, turn: f32) {

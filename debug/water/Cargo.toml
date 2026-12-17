@@ -12,6 +12,7 @@ genos-debug = { path = "../../crates/debug" }
 genos-input = { path = "../../crates/input" }
 genos-ui = { path = "../../crates/ui" }
 genos-math = { path = "../../crates/math" }
+genos-audio = { path = "../../crates/audio" }
 genos-physics = { path = "../../crates/physics" }
 genos-physics-debug = { path = "../physics" }
 genos-render = { path = "../../crates/render" }

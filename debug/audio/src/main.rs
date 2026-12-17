@@ -2,6 +2,7 @@ mod benchmark;
 mod boat;
 mod compare;
 mod controls;
+mod field;
 mod output;
 mod passage;
 mod threads;
@@ -17,7 +18,11 @@ use genos_scene::DebugSettings;
 const RATE: u32 = 48_000;
 const HELP: &str = "genos-audio-debug [--scene NAME] [--view NAME] [--out DIR]
   --scene NAME   echo (default) plays three bursts. river, lake and ocean run a six-second boat passage.
-  --view NAME    For a boat, use dip (default), open, deck, under or dive.
+                 start, cold, drive, grove and boat run the field sounds through the game mixer.
+                 revs plays the running engine alone at idle, light revs and climbing load.
+  --view NAME    dip, open, deck, under, dive or aboard (default for boat, otherwise dip).
+  --audio-bank FILE   Read project clips and loop speeds for a field scene (default assets/audio.json).
+  --solo NAME    Isolate engine, cab, wind, trees, water, outboard or propeller in a field scene.
   --controls FILE Run one looping WAV through pitch, volume, bucket, master and stop controls.
   --compare FILE Compare dry, echo, wall and water using the same 16-bit PCM WAV (up to 10 s).
   --threads      Measure 32 voices and a 120 ms frame stall on a paced fake device.
@@ -38,6 +43,8 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut scene = None;
+    let mut solo = None;
+    let mut bank = None;
     let mut compare = None;
     let mut controls = None;
     let mut bench = false;
@@ -47,6 +54,8 @@ fn run() -> Result<(), String> {
     output.set_key("out", "genos-debug")?;
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--audio-bank" => bank = Some(args.next().ok_or("missing audio bank")?),
+            "--solo" => solo = Some(args.next().ok_or("missing bucket")?),
             "--bench" => bench = true,
             "--controls" => controls = Some(args.next().ok_or("missing loop WAV")?),
             "--compare" => compare = Some(args.next().ok_or("missing input WAV")?),
@@ -60,6 +69,32 @@ fn run() -> Result<(), String> {
             }
             _ => return Err(format!("unknown argument {flag}\n{HELP}")),
         }
+    }
+    if let Some(name @ ("revs" | "start" | "cold" | "drive" | "grove" | "boat")) = scene.as_deref()
+    {
+        if controls.is_some()
+            || threads
+            || bench
+            || compare.is_some()
+            || (view.is_some() && name != "boat")
+        {
+            return Err(
+                "field scenes take --audio-bank, --solo, --out and (for boat) --view".into(),
+            );
+        }
+        return field_capture(
+            &output.out,
+            name,
+            view.as_deref().unwrap_or("aboard"),
+            solo.as_deref(),
+            bank.as_deref(),
+        );
+    }
+    if bank.is_some() {
+        return Err("--audio-bank needs a field scene".into());
+    }
+    if solo.is_some() {
+        return Err("--solo needs a field scene".into());
     }
     if let Some(path) = controls {
         if scene.is_some() || threads || bench || view.is_some() || compare.is_some() {
@@ -101,6 +136,27 @@ fn run() -> Result<(), String> {
     };
     let (samples, metrics) = capture.finish(&name);
     save(&output.out, &name, &samples, metrics)
+}
+
+fn field_capture(
+    root: &str,
+    name: &str,
+    view: &str,
+    solo: Option<&str>,
+    bank: Option<&str>,
+) -> Result<(), String> {
+    let path = std::path::Path::new(bank.unwrap_or(genos_audio::environment::DEFAULT_BANK));
+    let (samples, metrics) = field::render(name, view, solo, path)?;
+    let mut file = if name == "boat" {
+        format!("boat-{view}")
+    } else {
+        name.to_owned()
+    };
+    if let Some(bucket) = solo {
+        file.push('-');
+        file.push_str(bucket);
+    }
+    save(root, &file, &samples, metrics)
 }
 
 fn save(root: &str, name: &str, samples: &[i16], mut metrics: Value) -> Result<(), String> {

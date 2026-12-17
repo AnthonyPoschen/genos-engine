@@ -96,6 +96,22 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 
 A normal run prints one JSON object. It includes position, velocity, heel, pitch, contact count, displaced volume, lift and the number of wet columns. The forces describe the last integration step. The water sample describes the final hull center. Its signed immersion can be negative while the keel is wet.
 
+### Boat sound
+
+Run `--play` from a project with `assets/audio.json` or select a bank with
+`--audio-bank FILE`. Without a bank the trial stays silent.
+The physics worker submits the listener, current, waves, hull and
+motor position after every tick. The audio threads play the [outboard, propeller
+and water](audio.md#vehicle-and-environment-playback) independently of drawing.
+Change view to hear the bridge return and the waterline. The optional second
+hull reflects and blocks sound but has no motor. The wall defaults estimate
+material from dimensions and respect a positive authored absorption value.
+The visual wake, tint and clarity have no effect on audio.
+
+Pause mutes the mix. Restart or change scenes to cancel sounds from the old
+generation. `--screenshot` and headless runs keep the device closed. Use
+`genos-audio-debug --scene boat --solo water` to capture the water layer.
+
 ### Live controls
 
 In `--play`, use 1, 2 or 3 to relaunch on the river, lake or ocean. Press R to restart, P to pause, V to cycle cameras and F1 to hide or show the panel. With no step limit, **Loop** repeats an eight-second run with the current controls. **Wake** changes only the picture.

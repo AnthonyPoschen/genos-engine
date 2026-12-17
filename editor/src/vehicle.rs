@@ -3,6 +3,7 @@
 mod linkages;
 mod poses;
 use super::road_motion::{RoadCar, Steering, Tuning};
+use genos_audio::environment::Drive;
 use genos_editor_dock::{Editor, EditorInput};
 use genos_input::{InputCode as Key, InputSystem};
 use genos_json::Value;
@@ -294,6 +295,8 @@ pub(super) struct Preview {
     linkages: Vec<Linkage>,
     shadows: [MovingOccluder; 7],
     driver: Vec3,
+    engine: Vec3,
+    throttle: f32,
     active: bool,
     cab: bool,
     last_ms: u64,
@@ -457,6 +460,8 @@ impl Preview {
             car,
             parts,
             driver,
+            engine: Vec3::new(0., 2. * radius, -0.45 * wheelbase),
+            throttle: 0.,
             active: false,
             world_id: world.identity(),
             cab: false,
@@ -519,6 +524,23 @@ impl Preview {
 
     pub(super) fn active(&self) -> bool {
         self.active
+    }
+
+    pub(super) fn drive_sound(&self, live: &LiveScene) -> Option<Drive> {
+        if !self.active {
+            return None;
+        }
+        let body = Mat4::from_cols(self.car.body());
+        let engine = body.transform_point(self.engine);
+        Some(Drive {
+            engine,
+            forward: body.transform_vector(-Vec3::Z),
+            speed_mps: self.car.speed(),
+            throttle: self.throttle,
+            wind: live.terrain_wind_at(engine),
+            cab: self.cab,
+            rpm: None,
+        })
     }
 
     pub(super) fn looking(&self) -> bool {
@@ -671,11 +693,15 @@ impl Preview {
             self.car = self.spawn.clone();
         }
         let [steer, throttle, _] = pointer.walk;
+        self.throttle = 0.;
         if focused && !leave {
             let brake = input.keyboard.down(Key::key_space);
             live.with_terrain_physics(|ground, trees| {
                 self.car.step_with_trees(dt, throttle, steer, brake, ground, trees);
             });
+            if !brake && self.car.speed() * throttle >= 0. {
+                self.throttle = throttle.abs();
+            }
         } else {
             self.car.stationary_contacts(dt);
         }

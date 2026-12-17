@@ -8,7 +8,7 @@ use genos_load::{load_pcm, FileSource};
 
 use crate::{output, RATE};
 
-fn wait(done: impl Fn() -> bool) -> Result<(), String> {
+pub(super) fn wait(done: impl Fn() -> bool) -> Result<(), String> {
     let start = Instant::now();
     while !done() {
         if start.elapsed() > Duration::from_secs(3) {

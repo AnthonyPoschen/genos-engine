@@ -1,5 +1,6 @@
 //! The water worker owns the interacting bodies. It never touches the window or Vulkan.
-use super::{picture, Options, Trial};
+use super::{picture, sound::Acoustics, Mode, Options, Trial, DT};
+use genos_audio::environment::LiveAudio;
 use genos_physics::water::{WaterAppearance, WaterRequest, WaterThread};
 use genos_render::WaterFrame;
 
@@ -9,6 +10,8 @@ pub(super) struct Input {
     pub extent: [u32; 2],
     pub look: Option<WaterAppearance>,
     pub forces: (f32, f32),
+    audio_generation: u64,
+    audio_paused: bool,
 }
 
 pub(super) struct Snapshot {
@@ -23,6 +26,8 @@ pub(super) fn request(options: &Options, extent: [u32; 2]) -> WaterRequest<Input
             extent,
             look: None,
             forces: (options.thrust, options.turn),
+            audio_generation: 0,
+            audio_paused: false,
         },
         generation: 0,
         paused: false,
@@ -30,19 +35,55 @@ pub(super) fn request(options: &Options, extent: [u32; 2]) -> WaterRequest<Input
     }
 }
 
+pub(super) fn playback(request: &mut WaterRequest<Input>, restart: bool, paused: bool) {
+    if restart {
+        request.generation += 1;
+    }
+    request.paused = paused;
+    request.input.audio_generation = request.generation;
+    request.input.audio_paused = paused;
+}
+
 pub(super) fn start(
     mut trial: Trial,
     request: WaterRequest<Input>,
 ) -> Result<WaterThread<Input, Box<Snapshot>>, String> {
     let mut models = None;
+    let options = &request.input.options;
+    let mut sound = (options.mode == Mode::Play && !options.screenshot)
+        .then(|| LiveAudio::project(options.audio_bank.as_deref()))
+        .flatten()
+        .map(|output| (output, Acoustics::new(&trial)));
     WaterThread::start(request, move |input, batch| {
         let opts = &input.options;
         if batch.reset {
             trial = Trial::new(opts)?;
             models = None;
+            if let Some((_, scene)) = &mut sound {
+                *scene = Acoustics::new(&trial);
+            }
+        }
+        let mut capture = |trial: &mut Trial, dt| {
+            let velocity = trial.set_view(opts);
+            if let Some((output, scene)) = &mut sound {
+                let (frame, env) = scene.sample(trial, velocity, input.forces.0);
+                output.update(input.audio_generation, dt, frame, env);
+            }
+        };
+        if batch.reset {
+            capture(&mut trial, 0.0);
+        } else if batch.steps == 0 {
+            trial.set_view(opts);
         }
         for _ in 0..batch.steps {
             trial.tick(input.forces.0, input.forces.1);
+            capture(&mut trial, DT);
+        }
+        if let Some((output, _)) = &sound {
+            let silent = input.audio_paused || opts.steps == Some(batch.tick);
+            if silent || batch.steps > 0 {
+                output.mute(silent);
+            }
         }
         debug_assert_eq!(trial.ticks, batch.tick);
         let (world, first) = match &mut models {
@@ -54,7 +95,7 @@ pub(super) fn start(
             .or_else(|| trial.scene.water.appearance(0))
             .ok_or("missing water region")?;
         world.scene.water.set_appearance(0, look)?;
-        picture::update(world, *first, &mut trial, opts);
+        picture::update(world, *first, &trial, opts);
         Ok(Box::new(Snapshot {
             picture: WaterFrame::prepare(world.clone(), trial.camera.clone(), input.extent),
             trial: trial.clone(),
@@ -158,7 +199,7 @@ fn boat_and_camera_match_serial_after_a_render_stall() -> Result<(), String> {
 fn paused_changes_rebuild_the_picture_without_advancing_the_hull() -> Result<(), String> {
     use std::time::{Duration, Instant};
     let mut req = request(&Options::default(), [1152, 648]);
-    req.paused = true;
+    playback(&mut req, false, true);
     let worker = start(Trial::new(&req.input.options)?, req.clone())?;
     let mut current = None;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -188,7 +229,7 @@ fn paused_changes_rebuild_the_picture_without_advancing_the_hull() -> Result<(),
         Err("timed out waiting for updated view".into())
     };
     next(&req, 0)?;
-    req.generation += 1;
+    playback(&mut req, true, true);
     req.input.options.scene = "ocean".into();
     req.input.options.wind = Some(super::WindSea {
         speed: 19.0,
@@ -197,10 +238,10 @@ fn paused_changes_rebuild_the_picture_without_advancing_the_hull() -> Result<(),
     });
     req.input.forces = (4500.0, 230.0);
     next(&req, 0)?;
-    req.paused = false;
+    playback(&mut req, false, false);
     req.stop_at = Some(16);
     let moving = next(&req, 16)?;
-    req.paused = true;
+    playback(&mut req, false, true);
     req.input.extent = [800, 600];
     req.input.options.view = "surface".into();
     req.input.options.wake = false;

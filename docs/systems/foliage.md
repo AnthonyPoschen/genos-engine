@@ -25,6 +25,13 @@ It uses the same stroke format as the viewer's Save button. The example
 [meadow](../../debug/scenes/foliage-grass.json) has 18,201 roots across
 88 square-metre patches. Its 352 guides occupy three draws when fully visible.
 
+With a [project audio bank](audio.md#project-audio-banks), the interactive terrain
+editor samples the nearest standing crown within 30 m.
+A gust raises the rustle and a large bend can trigger a creak. The editor
+uses the resident tree list and samples wind on the foliage clock. Evicting
+the tile or detaching the tip removes the source. The stand-alone foliage
+viewer remains silent. To check the mix, use the [grove replay](audio.md#compare-the-recordings).
+
 ## Intent and code
 
 - [Wind](../../crates/foliage/src/lib.rs) samples an advected pair of waves

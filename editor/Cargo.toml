@@ -34,6 +34,7 @@ genos-ui = { path = "../crates/ui" }
 genos-window = { path = "../crates/window" }
 genos-weapons = { path = "../crates/weapons" }
 genos-math = { path = "../crates/math" }
+genos-audio = { path = "../crates/audio" }
 genos-physics = { path = "../crates/physics" }
 genos-terrain = { path = "../crates/terrain" }
 genos-workbench = { path = "../crates/workbench" }

@@ -16,6 +16,7 @@ mod bus;
 mod device;
 mod disk;
 mod engine;
+pub mod environment;
 mod game;
 pub use game::{
     start_audio, AudioBucket, AudioError, AudioTick, GameAudio, PlaybackState, VoiceHandle, Volume,
