@@ -48,6 +48,24 @@ The context call rejects blank kinds and duplicate ids across objects.
 Run `cargo test -p genos-editor-dock --test exposure` to check field selection,
 changes to the live objects and invalid input.
 
+## Water at a point
+
+Call `scene.water_sample` with `{}` for the camera position, or supply
+`x`, `y` and `z` together in world meters. For another open editor scene,
+also supply `scene`. The optional `seconds` argument samples a specific
+wave phase without moving the clock. The Rhai command is `water_sample`.
+
+For the [example river](../scene.md#water-regions), check the deck with
+`{"x":110,"y":18,"z":0}`. The reply gives `surface_y` of 11 and
+`immersion` of −7. At the same XZ position, a point at Y = 10 has
+1 m of immersion.
+
+The reply includes `point`, `seconds` and `hit`. A hit means that a water
+column exists at XZ. It includes the zero-based `region` in file order,
+`surface_y`, `depth`, `immersion`, the surface `normal` and the water
+`velocity` in meters per second. Positive immersion places the point below
+the surface. Immersion greater than depth places it below the bed.
+
 ## Contextual tools
 
 The default [light inspector](workspace-ui.md#customize-inspect-by-object-kind) offers Brightness in both modes, Warmth in White and a Color picker in RGB. Query `editor.ui` for the effective rows before adding controls. In `editor.context`, `light_mode` reports the primary light’s mode. Each light in `pinned_panels` has its own `light_mode`. An open `color_picker` reports the object `id`, display `hex` and `dragging` flag. The scene stores linear RGB.

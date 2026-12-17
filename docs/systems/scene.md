@@ -34,6 +34,52 @@ The floor, each wall, and each square solid are boxes. The circle solid is a cyl
 
 The scene crate does not call Vulkan. It keeps the lights and the objects. The renderer lighting engine decides which light reaches which surface. See [Lighting](lighting/README.md).
 
+### Water regions
+
+Place one region per `.scene` line. The catalogue loads the rows into
+`Scene.water` for both terrain and scripted scenes. Use world coordinates in
+meters, with Y up. Speed is in meters per second.
+
+| Row | Geometry |
+|---|---|
+| `water ocean LEVEL DEPTH [DX DZ AMPLITUDE WAVELENGTH SPEED STEEPNESS]...` | One sea at its mean level. Omit all waves for a flat surface. Each group adds a Gerstner wave along the given XZ direction. |
+| `water lake LEVEL DEPTH X Z X Z X Z ...` | At least three vertices outline a polygon at a constant level. The last vertex connects to the first. |
+| `water river X Y Z WIDTH DEPTH SPEED X Y Z WIDTH DEPTH SPEED ...` | At least two surface points in downstream order. Each segment interpolates the level, full width, depth and speed. Ends are round. |
+
+For example, this river flows east. Its surface drops 2 m in 20 m.
+At X = 110 and Z = 0, the surface lies 7 m below a deck at Y = 18.
+
+```text
+water river 100 12 0 10 2 1   120 10 0 14 4 3
+water lake 8 3   50 10   60 10   60 20   50 20
+water ocean 2 80   1 0 0.5 8 2 0
+```
+
+At each XZ position, the last matching lake or river wins. The ocean covers
+the rest of the world. Depth measures the distance to an authored bed.
+Neither a terrain triangle nor a road deck changes that bed.
+The loader reports the file and line for a malformed region.
+
+Open the scene with `genos-editor --scene NAME`. Restart after changing the
+rows on disk. The editor preserves the rows when it saves object edits.
+Water regions have no drag handles. Use
+[`scene.water_sample`](editor/agent-inspection.md#water-at-a-point) to check
+the result. The Water switch controls the picture only.
+
+For a game, call `scene.water.sample(point, scene.water_seconds)` with a
+`genos_scene::water::WidePos`. The scene program advances that clock.
+The clock starts at zero on load and survives editor adjustments.
+
+`Camera::attach_scene` copies the regions and clock to `camera.physics`.
+`update` copies the solver time back after fixed steps while the regions
+match. Replacing the water on only one side breaks this link. Attach the
+new scene before adding game bodies. A game with its own loop supplies
+the same time to the draw and the physics step.
+
+Run `cargo test -p genos-scene --test physics_step attaching_a_scene` to
+check that the current moves a floating box after attachment. The test
+also catches a stale physics clock that overwrites a different scene.
+
 ### Editor overrides
 
 The catalogue builds a scene from its source and then applies `override KIND ORDINAL FIELD VALUE...` rows from its `.scene` file. Each row replaces one property. For example, the following lines tune the first lamp's color and the second solid's local X position.

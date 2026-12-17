@@ -180,9 +180,11 @@ impl Camera {
         true
     }
 
-    /// Replace the world with the room colliders and one capsule at the current eye.
+    /// Build the room colliders, copy the water regions and clock, and place the view capsule.
     pub fn attach_scene(&mut self, scene: &Scene) {
         let mut physics = World::new(GRAVITY);
+        physics.water = scene.water.clone();
+        physics.water_seconds = f64::from(scene.water_seconds);
         let floor = &scene.floor;
         let place = scene.floor_translation();
         let floor_center = if same_point(place, floor.position) {
@@ -520,11 +522,19 @@ pub fn update(camera: &mut Camera, scene: &mut Scene, actions: &Actions, dt: f32
 
     const STEP: f32 = 1.0 / 60.0;
     camera.step_left += dt;
+    let stepped = camera.step_left >= STEP;
     while camera.step_left >= STEP {
         drive_codimations(camera, scene, STEP);
         step(&mut camera.physics, STEP);
         write_codimations(camera, scene);
         camera.step_left -= STEP;
+    }
+    if stepped
+        && camera.solid_origin.is_some()
+        && !scene.water.is_empty()
+        && camera.physics.water == scene.water
+    {
+        scene.water_seconds = genos_math::f32_from_f64(camera.physics.water_seconds);
     }
     if let Some(body) = camera.physics.bodies.get(camera.view) {
         camera.position = body.position + Vec3::Y * EYE_ABOVE_CENTER;

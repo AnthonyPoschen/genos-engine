@@ -57,6 +57,7 @@ pub use fps_counter::{parse_enabled, parse_rate, FpsCli, FpsCounterSettings};
 pub use scope::{ScopeQuality, ScopeSettings};
 pub use genos_ecs::SceneHandle;
 pub use genos_math::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
+pub use genos_physics::water;
 pub use hdr::{
     hdr_flag_needs_value, DisplayTransform, ExposureMode, HdrCli, HdrEnv, HdrSettings, OutputMode,
     HDR_ENV_MIRRORS, HDR_LOOK_KEYS,
