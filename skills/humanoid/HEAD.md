@@ -16,6 +16,88 @@ Use this file when you build or change a human head. For the `base_head` templat
 - The old head looked wrong because of numbers you can see: face height 99 mm (norm 121), interpupillary 52 mm (64), glabella only 9.5 mm ahead of the cornea (13 to 24), no eyeball, no alar groove, no philtrum, a nasofrontal angle of 154 (115 to 145). A short face under a full cranium reads as a child or a mask.
 - A check can pass for the wrong reason. The first alar-groove probe gave 0.93 mm on a nose with no ala; the probe that gates now (a 2.5 mm second difference, 1.3 mm or more) fails it. The first fissure probe read the visible eyeball and missed the canthi; it now reads the lid margin part.
 
+## Measure a face in two views
+
+Turn off albedo and normal maps. A projected portrait can make a flat mask
+convincing from the front. Save front, profile and low three-quarter clay
+renders of the finished surface. Keep projection, scale and light fixed
+between revisions. Overlay the front and side contours on the reference.
+Check the surfaces inside those contours separately.
+
+1. Register the two views independently. Work in original pixels, origin at
+   top left. Mark the frontal centre line and the eye line in each view.
+   Set each scale from a known span and cross-check the brow, chin and ear.
+   For the profile, use a visible ear landmark at a known model depth.
+   Record the facing direction. Check for head tilt, yaw and perspective
+   before treating a turnaround as orthographic.
+2. Pick the **same anatomical point** in both views. Front horizontal
+   position gives X, front height gives Y and the profile gives Z.
+   Compare the two heights before changing the mesh. Trace the midline at
+   brow, bridge, tip, underside of the nose, lips, chin crease and chin turn.
+   Then pair the eye surface, lid corners, nasal wing, fold behind the wing,
+   lip corners and ear. Each width needs its own depth. A nose tip within
+   1 mm of its target once hid a fold 15 mm too far forward.
+3. Save the registration beside the reference. Each row holds a name,
+   front U and V, profile U and V, then the kind. Use `outline` for visible
+   frontal points, `rear` for the nape, `paired` for points you can identify
+   from both directions and `estimate` for uncertain or hidden landmarks.
+
+```json
+{
+  "front": {"centre_u": 270.4, "eye_v": 1548, "px_per_mm": 1.084},
+  "side": {"ear_u": 678, "eye_v": 1548, "px_per_mm": 1.06, "facing": "right"},
+  "eye_height_mm": 1669,
+  "ear_depth_mm": 38,
+  "landmarks": [
+    ["tip", 270, 1590, 823, 1590, "outline"],
+    ["alar wing", 286, 1590, 802, 1591, "paired"],
+    ["alar fold", 290, 1589, 792, 1589, "paired"]
+  ]
+}
+```
+
+Run [portrait_depth.py](portrait_depth.py) on the saved mesh in metres,
+facing +Z with its centre line at X = 0. Hide anything covering the points.
+The script batches Genos `probe` commands without changing the document.
+
+```sh
+python3 skills/humanoid/portrait_depth.py human.gmesh portrait.json \
+  --mesh-do target/release/examples/mesh_do --limit 4
+```
+
+- `dy` is profile height minus front height in mm. Positive `delta` means
+  the hit projects too far forward. Use `"facing": "left"` for a left-facing
+  profile. The script reverses the horizontal depth direction for that view.
+- `sideDX` compares the visible half-width from the side at the target Z
+  with the width marked in front. Inspect the hit part and the near surface.
+  A jaw estimate once missed by 29 mm from the front and 4.5 mm from the
+  side. The front ray met the cheek first. Check an oblique view and a
+  horizontal section before carving into a cheek to reach a hidden jaw.
+- `--limit` checks both height and depth for observed points. Choose it from
+  source resolution and registration uncertainty. The example allows 4 mm.
+  Estimates and side widths are diagnostic. A missed primary ray always
+  fails. Save `--json` before and after edits to compare like points.
+
+Change the cross sections and the relief between them. Check curvature and
+silhouette again after subdivision. Inspect the planes between landmarks
+under side light before restoring the material. Two views constrain the
+surface but leave parts of the cheek, jaw and back of the skull uncertain.
+
+## Leave room for hair
+
+Fit a complete shaved skull first. At the temples, crown and back, estimate
+the skin surface inside the visible hair contour. Take more height out under
+a swept fringe than under clipped sides. Preserve the brow, ears, facial
+width and neck anchors. Keep the exposed scalp free of hair colour.
+
+Put the cut in an optional slot. Fit roots to the scalp, taper their lift
+towards the hairline and add height and forward sweep independently. Measure
+the colour fade from the final rim on the mesh. A height-only fade cuts
+straight through a sloping temple or a fringe that overhangs the brow. Check
+the reference outline **with** the style enabled. Hide it and inspect the
+whole skull, temples, behind the ears and the nape again. Look up and down
+in pose to catch a floating rim or scalp breaking through the cut.
+
 ## A head built from cross sections
 
 The engine checkout includes Dunlin's [original front and profile portrait](../../assets/source/dunlin/portrait.png).

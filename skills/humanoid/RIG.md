@@ -136,6 +136,29 @@ Every bone of `assets/rigs/humanoid.skeleton` has a `limit`, and the skeleton ha
 - **The seat stretch is geometry, and a lift corrective does not pay.** Hip flexion stretches the back of the trousers between the pelvis and the thigh rows by about the hip's radius times the angle (2.5 times over 2 cm rows at 90 degrees); a weight field cannot spread that. `soldier_rig6/seat_spec.py` writes a `hand_fix.py` shape on each thigh's flexion (axis -x, full at 90 degrees) that lifts the lower seat rows towards the waist. 12 mm gave the gate's worst pose 12 more tear patches (more, smaller ones above the lifted rows) and 4 more exposed faces; with the crotch fade at 5 cm the fields alone already took the worst seat change to 31 mm; 20 mm bared 36 more hidden faces. It is not in the asset (`run.sh --seat` adds it). Count the gate, not only the worst change, before you keep a corrective.
 - **Tried, not kept (rig round 6).** The carrier's cummerbund on the waist field (the shirt stops coming through it) moved the twist into the carrier: its tear patches went up 7 times. The tops and the skin under the carrier on the carrier's weights lifted the shirt off the hidden trousers waist (gate exposed 109 -> 213); stopped above the hem, it changed nothing. The shoulder pads' outer edge on the arm under them tore the pads (to 181 mm); half of it, smoothed, still doubled their patches. A 3 cm field at the armpit moved the worst shirt patch, it did not lower it: the shirt's side and its sleeve root meet across one 4 cm edge, which needs more edge rings.
 
+### Catch compression in motion
+
+Sample the saved skin with `sample_clip` at foot plants, full reach, deep
+flexion and **during** stance changes. Use the same vertex IDs and face
+edges at rest and in pose. Reject zero-length edges. For each joint report
+both the largest posed/rest length and the largest rest/posed length.
+Keep the clip, time and edge IDs so you can replay the worst frame in clay.
+Use the four normalized influences that survive export. A small change in
+weight can displace the fourth bone and produce a sharp seam.
+
+- Follow the skin around the arm socket when blending into the chest.
+  Straight-line distance crosses the armpit. Preserve each leg's ownership
+  across the inner thigh where the surfaces nearly touch.
+- A single blend across an elbow or knee can collapse its inner crease.
+  Try two narrower blends either side of the crease, with one broad blend
+  over the outside of the joint. In a prone test this reduced peak elbow
+  compression from 23.06× to 2.54×. In a rise from prone the corresponding
+  knee figure fell from 9.07× to 1.81×. Recheck the other side and adjacent
+  joints through the cycle.
+- Run the isolated joint stress poses as well. Record their warnings
+  separately from the motion results. Inspect silhouette, volume and
+  contact even if no single edge exceeds the chosen bounds.
+
 ## The root and the weapon
 
 - **Clips turn bones, and a key's `offset` moves one** (metres in the parent's frame, after the turn). The locomotion clips key `offset` on `pelvis` for the bob and the side sway. Before keys could move a bone, the `root` of the test skeleton (copied from the first soldier) sat about 1 m behind the hips: a rotation about it, cancelled in the pelvis, moved the body. A new rig puts `root` on the floor. `assets/rigs/humanoid.skeleton` has its `root` on the floor; the test clip sets (which key `root`) still pass the mannequin animator, IK and held-weapon tests on it (`tools/character/soldier_s3a/scene_tests.sh`, 17 of 17).

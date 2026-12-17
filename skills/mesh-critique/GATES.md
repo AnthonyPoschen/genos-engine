@@ -75,6 +75,13 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **A convincing front and a flat profile.** Compare untextured front,
+  profile and three-quarter views at the same scale. Use [paired depth
+  measurements](../humanoid/HEAD.md#measure-a-face-in-two-views) for the
+  eyelids, nose wings, grooves and mouth corners as well as the centre
+  line. Compare the skull with hair hidden, then check the silhouette
+  against the reference with the style enabled.
+
 - **A shelf beside the neck.** With armour off, trace the top edge of
   each outfit from outside the ear to the outer shoulder. Look for a
   notch where the sleeve rises again. Dunlin's old blouse dropped only
