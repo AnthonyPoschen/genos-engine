@@ -353,6 +353,21 @@ The [cone shader](../../../crates/render/shaders/cone_common.glsl) can address p
 
 The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.eye.w`. A zero value disables the fade. Both full composition paths blend lit surfaces toward the sky at the horizon. The [direct and bounce checks](../terrain.md#check-the-horizon) show the unfaded contributions. The larger probe range leaves shadow tracing distances and terrain casting unchanged.
 
+## Terrain sky light
+
+The streamed heightfield is absent from the voxel field. With a terrain
+horizon, a cone that escapes below the horizontal plane sees sky radiance
+multiplied by `ambient_ground` (linear RGB clamped to 0–1). This estimates
+diffuse reflection from level ground. It ignores local slopes, ground
+textures and sunlight reflected by the ground. Glossy cones blend across
+the horizon according to their width. Cones that hit geometry keep that
+contribution. In open space, the sky still surrounds the scene.
+
+Run `cargo test -p genos-render --test gate_presented terrain_sky -- --nocapture`
+on Wayland. The test compares indirect light on the lid and side of a case
+with open sky, terrain and white ground. The direct view checks that the
+sun lights only the lid.
+
 ## Terrain model shadows
 
 The cone renderer tests sunlight against visible opaque `terrain-model`

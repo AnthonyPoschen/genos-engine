@@ -193,6 +193,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   indirect light with and without the occlusion map on the same UVs.
   [Run both landscape checks](../../docs/systems/lighting/README.md#terrain-model-shadows).
 
+- **Equally bright sides.** Check the face normals against the sun, then
+  orbit to include the sunlit side. At Long Rise the sun grazed the case
+  handle and missed the visible end. With the sun off, both sides were
+  as bright as the lid because [sky light reached them from below the
+  terrain](../../docs/systems/lighting/README.md#terrain-sky-light).
+
 - **Overlapping UVs.** Coverage and stretch passed on Dunlin while a
   4096 bake reused 196,238 texel interiors. Follow [Read the maps](../pbr-materials/SKILL.md#4-read-the-maps)
   on the exported mesh. The count fell to zero after splitting the charts.

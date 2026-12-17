@@ -27,6 +27,7 @@ tests=(
   "gate_presented:terrain_morph_moves_the_surface_and_blends_its_material:terrain_morph"
   "gate_presented:terrain_depth_separates_nearby_surfaces_far_from_the_origin:terrain_depth"
   "gate_presented:a_landscape_occlusion_map_only_attenuates_bounce:gltf_occlusion"
+  "gate_presented:terrain_sky_lights_a_lid_more_than_its_shaded_side:terrain_sky"
   "gate_presented:landscape_props_block_the_sun_until_hidden:landscape_sun"
   "gate_presented:approaching_a_surface_keeps_its_normal_map:normal_distance"
   "gate_presented:mirroring_u_preserves_the_normal_along_v:normal_orientation"

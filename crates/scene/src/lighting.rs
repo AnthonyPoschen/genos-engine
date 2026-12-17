@@ -679,13 +679,15 @@ impl DenoiserSettings {
     }
 }
 
-/// Flat or hemisphere fill used when GI is off.
+/// Flat or hemisphere fill when GI is off. Terrain also uses the ground
+/// colour for sky light in the cone renderer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AmbientSettings {
     pub mode: AmbientMode,
     pub color: [f32; 3],
     pub intensity: f32,
-    /// Hemisphere ground colour. Zenith uses [`Self::color`].
+    /// Hemisphere ground colour. Zenith uses [`Self::color`]. Terrain cones
+    /// use each channel clamped to 0..1 as diffuse ground reflectance.
     pub ground: [f32; 3],
     /// Night end of the day curve (sun below the horizon).
     pub night_color: [f32; 3],
