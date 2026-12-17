@@ -1200,6 +1200,7 @@ fn target_indices(index_count: usize, eighths: usize) -> usize {
 fn compact(src: &Primitive, indices: &[u32]) -> Option<Primitive> {
     let verts = src.positions.len();
     let copy_normals = present(&src.normals, verts)?;
+    let copy_colors = present(&src.colors, verts)?;
     let copy_uv = present(&src.texcoords, verts)?;
     let copy_tangents = present(&src.tangents, verts)?;
     let copy_joints = present(&src.joints, verts)?;
@@ -1210,6 +1211,7 @@ fn compact(src: &Primitive, indices: &[u32]) -> Option<Primitive> {
     let mut remap = vec![u32::MAX; verts];
     let mut positions = Vec::new();
     let mut normals = Vec::new();
+    let mut colors = Vec::new();
     let mut texcoords = Vec::new();
     let mut tangents = Vec::new();
     let mut joints = Vec::new();
@@ -1229,6 +1231,9 @@ fn compact(src: &Primitive, indices: &[u32]) -> Option<Primitive> {
             positions.push(*src.positions.get(source)?);
             if copy_normals {
                 normals.push(*src.normals.get(source)?);
+            }
+            if copy_colors {
+                colors.push(*src.colors.get(source)?);
             }
             if copy_uv {
                 texcoords.push(*src.texcoords.get(source)?);
@@ -1255,6 +1260,7 @@ fn compact(src: &Primitive, indices: &[u32]) -> Option<Primitive> {
     Some(Primitive {
         positions,
         normals,
+        colors,
         texcoords,
         texcoord_sets,
         tangents,

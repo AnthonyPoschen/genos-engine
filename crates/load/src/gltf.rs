@@ -128,6 +128,8 @@ pub struct GltfMesh {
 pub struct Primitive {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// Linear RGB from source `COLOR_0`. Vertex alpha is unused.
+    pub colors: Vec<[f32; 3]>,
     /// `TEXCOORD_0`, or empty. Set 0 of [`Self::texcoord_sets`] when that set is present.
     pub texcoords: Vec<[f32; 2]>,
     /// `TEXCOORD_0` through `TEXCOORD_7`, indexed by set number.
@@ -1045,6 +1047,25 @@ impl Reader<'_> {
             .map(|a| self.floats(a))
             .transpose()?
             .unwrap_or_default();
+        let colors = if let Some(index) = attr("COLOR_0")? {
+            let accessor = list(self.doc, "accessors")
+                .get(index)
+                .ok_or(LoadError::Unrecognized)?;
+            if usize_of(accessor, "count")? != n {
+                return Err(LoadError::Unrecognized);
+            }
+            match accessor.get("type").and_then(Value::as_str) {
+                Some("VEC3") => self.floats(index)?,
+                Some("VEC4") => self
+                    .floats::<4>(index)?
+                    .into_iter()
+                    .map(|[r, g, b, _]| [r, g, b])
+                    .collect(),
+                _ => return Err(LoadError::Unrecognized),
+            }
+        } else {
+            Vec::new()
+        };
         for len in [normals.len(), tangents.len()] {
             if len != 0 && len != n {
                 return Err(LoadError::Unrecognized);
@@ -1104,6 +1125,7 @@ impl Reader<'_> {
         let mut primitive = Primitive {
             positions,
             normals: Vec::new(),
+            colors,
             texcoords,
             texcoord_sets,
             tangents,
@@ -1617,6 +1639,9 @@ fn flat_shaded(p: Primitive) -> Primitive {
             out.indices.push(out.positions.len() as u32);
             out.positions.push(p.positions[i as usize]);
             out.normals.push(n);
+            if !p.colors.is_empty() {
+                out.colors.push(p.colors[usize::try_from(i).unwrap_or(0)]);
+            }
             if !p.texcoords.is_empty() {
                 out.texcoords.push(p.texcoords[i as usize]);
             }
