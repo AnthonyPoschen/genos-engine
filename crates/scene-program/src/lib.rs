@@ -340,6 +340,7 @@ const ID_REFL_SHORE: u32 = 2906;
 const ID_REFL_CAUSTICS: u32 = 2907;
 const ID_REFL_TRACER: u32 = 2908;
 const ID_REFL_CREST_FOAM: u32 = 2909;
+const ID_REFL_WATER_REFLECTIONS: u32 = 2910;
 const ID_MENU_WHEEL: u32 = 2820;
 const ID_MENU_KEYS: u32 = 2821;
 const ID_KNOB: u32 = 3000;
@@ -3625,6 +3626,7 @@ fn setting_piece(
             ID_REFL_WATER,
             reflections(app).water,
         ))),
+        "water_reflections" => Some(feature_check("Water SSR", ID_REFL_WATER_REFLECTIONS, reflections(app).water_reflections)),
         "crest_foam" => Some(feature_check("Crest foam", ID_REFL_CREST_FOAM, reflections(app).crest_foam)),
         "rough_cutoff" => Some(Piece::Row(reflection_slider(
             "rough_cutoff",

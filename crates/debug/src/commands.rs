@@ -404,11 +404,11 @@ fn reflection_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "get_reflection_settings",
-            "Read the effective reflection settings as JSON and text. Fields include enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics, tracer, water and crest_foam. --reflections, --reflection-rays, --mirror-views, --water, --caustics, and --reflection-tracer win over GENOS_REFLECTIONS, GENOS_REFLECTION_RAYS, GENOS_MIRROR_VIEWS, GENOS_WATER, GENOS_CAUSTICS, and GENOS_REFLECTION_TRACER, which win over the scene value.",
+            "Read the effective reflection settings as JSON and text. Fields include enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics, tracer, water, water_reflections and crest_foam. --reflections, --reflection-rays, --mirror-views, --water, --caustics, and --reflection-tracer win over GENOS_REFLECTIONS, GENOS_REFLECTION_RAYS, GENOS_MIRROR_VIEWS, GENOS_WATER, GENOS_CAUSTICS, and GENOS_REFLECTION_TRACER, which win over the scene value.",
         ),
         spec(
             "set_reflection_settings",
-            "Update the scene's reflection settings. Keys are enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics (off, image, cache), tracer (off, software, ray_query), water and crest_foam (boolean, default false). A text field overlays key=value lines. Command-line arguments and their environment mirrors still override the corresponding scene values.",
+            "Update the scene's reflection settings. Keys include enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics (off, image, cache), tracer (off, software, ray_query) and water. Use water_reflections (boolean, default true) for reflections of nearby geometry and crest_foam (boolean, default false) for wave crests. A text field overlays key=value lines. Command-line arguments and their environment mirrors still override the corresponding scene values.",
         ),
         spec(
             "get_reflection_stats",

@@ -891,3 +891,53 @@ fn water_appearance_follows_the_region_and_the_eye() {
     let clear = sample(&world, &camera, width / 2);
     assert!(clear[1] > other[1].saturating_add(15));
 }
+
+#[test]
+fn a_visible_object_colours_its_water_reflection() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = card::empty_world();
+    world.scene.water.add_ocean(0.0, 5.0, vec![]).expect("ocean");
+    let mut camera = Camera::new(0.0, 5.0, 0.0);
+    camera.position.y = 1.4;
+    camera.pitch = -0.13;
+    let mut draw = |rgb, enabled| {
+        let mut panel = card::card(0, 0.0, 1.5, -4.0, 2.0, 1.0);
+        if let genos_render::DrawKind::Mesh { color, surface, .. } = &mut panel.kind {
+            *surface = None;
+            *color = rgb;
+        }
+        world.objects = vec![panel];
+        world.scene.reflections.water_reflections = enabled;
+        PresentedFrame::from_draw(window, renderer, &world, &camera)
+    };
+    let red = draw([1.0, 0.0, 0.0], true);
+    let green = draw([0.0, 1.0, 0.0], true);
+    let off_red = draw([1.0, 0.0, 0.0], false);
+    let off_green = draw([0.0, 1.0, 0.0], false);
+    let pixels = |frame: &PresentedFrame, x: usize, y: usize| {
+        frame.pixels.as_chunks::<4>().0[y * width + x]
+    };
+    let object = (width / 2, height * 3 / 8);
+    assert_eq!(pixels(&red, object.0, object.1), pixels(&off_red, object.0, object.1));
+    let mut hits = 0;
+    for y in height * 3 / 5..height {
+        for x in width / 3..width * 2 / 3 {
+            assert_eq!(pixels(&off_red, x, y), pixels(&off_green, x, y));
+            let a = pixels(&red, x, y);
+            let b = pixels(&green, x, y);
+            if a[2] > b[2].saturating_add(6) && b[1] > a[1].saturating_add(6) {
+                hits += 1;
+            }
+        }
+    }
+    eprintln!("water reflection followed the panel on {hits} pixels");
+    assert!(hits > 200, "no reflected object (guard {})", genos_render::WATER_REFLECTIONS);
+}

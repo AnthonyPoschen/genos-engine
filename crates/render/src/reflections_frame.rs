@@ -36,6 +36,7 @@ struct ReflectionGpu {
     aspect: f32,
     enabled: bool,
     water_on: bool,
+    water_steps: f32,
     water: WaterDraw,
     view_cap: u32,
     quad_first: u32,
@@ -105,6 +106,7 @@ impl ReflectionGpu {
             aspect: 1.0,
             enabled: false,
             water_on: false,
+            water_steps: 0.0,
             water: WaterDraw::default(),
             view_cap: 0,
             quad_first: 0,
@@ -178,7 +180,7 @@ fn preset_index(views: u32, rays: u32) -> u32 {
 }
 
 fn camera_axes(forward: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    let helper = if forward[1].abs() < 0.9 {
+    let helper = if forward[0].abs() + forward[2].abs() > 1.0e-6 {
         [0.0, 1.0, 0.0]
     } else {
         [1.0, 0.0, 0.0]
@@ -269,6 +271,18 @@ impl Gpu {
         self.reflection.sky = world.reflection_sky;
         self.reflection.swatch = world.reflection_swatch;
         self.reflection.preset = preset_index(settings.mirror_views, settings.rays);
+        self.reflection.water_steps = if settings.water_reflections
+            && crate::gate::guard(crate::gate::WATER_REFLECTIONS)
+        {
+            match self.reflection.preset {
+                0 => 0.0,
+                1 => 16.0,
+                2 => 32.0,
+                _ => 48.0,
+            }
+        } else {
+            0.0
+        };
         self.reflection.rays = settings.rays;
         self.reflection.eye = [camera.position.x, camera.position.y, camera.position.z];
         self.reflection.forward = forward;
@@ -610,7 +624,7 @@ impl Gpu {
                 self.reflection.forward[0],
                 self.reflection.forward[1],
                 self.reflection.forward[2],
-                0.0,
+                self.reflection.water_steps,
             ],
         );
         push4(

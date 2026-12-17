@@ -22,6 +22,7 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --crest-foam                Add foam along compressed ocean crests
   --water-color R G B         Override linear RGB scattering (each 0 to 1)
   --clarity X                 Visibility multiplier (0.05 to 20, scene default)
+  --no-water-reflections      Hide reflections of visible geometry
   --no-wake                   Hide the visual wake for comparison
   --screenshot                Write the last frame and metrics to <out>/water
   --out DIR                   Output root (default ./genos-debug)
@@ -47,12 +48,17 @@ struct Options {
     turn: f32,
     second: Option<f32>,
     mode: Mode,
+    effects: Effects,
     water_color: Option<[f32; 3]>,
     clarity: Option<f32>,
     wake: bool,
     crest_foam: bool,
     screenshot: bool,
     out: String,
+}
+
+struct Effects {
+    reflections: bool,
 }
 
 impl Default for Options {
@@ -67,6 +73,7 @@ impl Default for Options {
             turn: 0.0,
             second: None,
             mode: Mode::Fixed,
+            effects: Effects { reflections: true },
             water_color: None,
             clarity: None,
             wake: true,
@@ -111,6 +118,7 @@ fn run() -> Result<(), String> {
                 options.water_color = Some([channel()?, channel()?, channel()?]);
             }
             "--clarity" => options.clarity = Some(number(&value()?, 0.05, 20.0)?),
+            "--no-water-reflections" => options.effects.reflections = false,
             "--no-wake" => options.wake = false,
             "--second" => options.second = Some(number(&value()?, -5.0, 5.0)?),
             "--play" | "--replay" if options.mode != Mode::Fixed => {

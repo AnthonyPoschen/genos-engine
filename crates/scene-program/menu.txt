@@ -5,8 +5,8 @@
 # The same section key stays one fold. The first line sets the title and open or closed.
 # GENOS_MENU_LAYOUT points at another file of this shape.
 # Setting names are the config keys, plus review, scene, checkpoint, view, fps,
-# stall, gi_passes, gi_work, enabled, water, crest_foam, rough_cutoff, mirror_cutoff,
-# mirror_views, rays, shore_cap, caustics, and tracer.
+# stall, gi_passes, gi_work, enabled, water, water_reflections, crest_foam,
+# rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics, and tracer.
 # gi_passes and gi_work are numbers.
 # hdr_save is a button. It writes the Output page's look into the scene file.
 # lighting_cone_reset is a button. It resets cone-traced cascade settings to the active preset's defaults.
@@ -62,6 +62,7 @@ Cascades | fallback | Fallback | closed | lighting_ambient_specular
 Perf | - | - | open | lighting_full_effort
 Reflections | - | - | open | enabled
 Reflections | - | - | open | water
+Reflections | - | - | open | water_reflections
 Reflections | - | - | open | crest_foam
 Reflections | - | - | open | rough_cutoff
 Reflections | - | - | open | mirror_cutoff

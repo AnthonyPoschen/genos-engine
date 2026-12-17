@@ -17,7 +17,7 @@ struct Plane {
 
 layout(std430, set = 0, binding = 0) readonly buffer WaterData {
     vec4 eye;
-    vec4 forward;
+    vec4 forward;  // unit forward, screen-space reflection step budget
     vec4 right;
     vec4 up;
     vec4 params;

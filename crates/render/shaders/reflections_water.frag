@@ -96,6 +96,8 @@ float forward_distance(float depth) {
     return offset / (depth - 1.0 + offset / far);
 }
 
+#include "water_reflection.glsl"
+
 vec3 ripples(vec2 p) {
     const vec2 a = vec2(3.2, 5.1);
     const vec2 b = vec2(7.4, -2.9);
@@ -194,7 +196,14 @@ vec3 sampled_surface(vec2 uv, float depth) {
         float bed = v_albedo.z / max(COS_T_FLOOR, -reflected.y);
         environment = through_water(vec3(0.0), bed, 0.0, reflected, water_light(reflected));
     } else {
-        environment = sky_reflection(reflected);
+        // Distant subpixel ripples still catch sunlight. Filter their slope
+        // for the single geometry ray so that thin silhouettes stay coherent.
+        const float ripple_filter_near = 3.0;
+        const float ripple_filter_far = 18.0;
+        float roughness = smoothstep(ripple_filter_near, ripple_filter_far, range);
+        vec3 smooth_normal = normalize(mix(horizon, normalize(v_normal), roughness));
+        vec3 scene_ray = reflection_mirror_dir(incident, smooth_normal);
+        environment = reflect_scene(uv, scene_ray, sky_reflection(reflected));
     }
     vec3 reflection = nearest_plane(water.eye.xyz + v_pos, reflected, environment);
     vec3 transmitted;
@@ -204,9 +213,7 @@ vec3 sampled_surface(vec2 uv, float depth) {
         float column = min(v_albedo.z, abs(incident.y) * to_opaque);
         float path = column / max(COS_T_FLOOR, abs(dot(transmitted, facing)));
         vec3 hit = v_pos + transmitted * min(REFRACTION_LIMIT, path);
-        vec3 right = normalize(cross(water.forward.xyz, vec3(0.0, 1.0, 0.0)));
-        vec3 up = cross(right, water.forward.xyz);
-        vec2 offset = vec2(dot(hit, right) / water.up.w, -dot(hit, up));
+        vec2 offset = vec2(dot(hit, water.right.xyz) / water.up.w, -dot(hit, water.up.xyz));
         float ahead = dot(hit, water.forward.xyz);
         vec2 bent = GRADE_HALF + GRADE_HALF * offset / (max(ahead, DEPTH_ALONG_EPS) * water.eye.w);
         if (ahead <= 0.0 || any(lessThan(bent, vec2(0.0))) || any(greaterThan(bent, vec2(1.0)))

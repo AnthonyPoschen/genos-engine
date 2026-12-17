@@ -103,6 +103,7 @@ pub(super) fn show(trial: &mut Trial, options: &mut Options) -> Result<(), Strin
 fn update(world: &mut World, first: usize, trial: &mut Trial, options: &Options) {
     world.scene.water_seconds = trial.scene.water_seconds;
     world.scene.reflections.crest_foam = options.crest_foam;
+    world.scene.reflections.water_reflections = options.effects.reflections;
     let camera = &mut trial.camera;
     if let Some(view) = trial.views.iter().find(|p| p.name == options.view) {
         camera.position = Vec3::new(view.eye[0], view.eye[1], view.eye[2]);

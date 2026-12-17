@@ -306,7 +306,9 @@ The presented frame grades the mirror, the portal, Fresnel, F0, Snell, Beer, GGX
 The Reflections tab in `genos-lighting` edits `ReflectionSettings` through `set_key`.
 Sliders control `rough_cutoff`, `mirror_cutoff`, `mirror_views`, `rays` and `shore_cap`.
 Dropdowns select `caustics` (`off`, `image`, `cache`) and `tracer` (`off`, `software`, `ray_query`).
-Checkboxes control `enabled`, `water` and **Crest foam** (`crest_foam`).
+Checkboxes control `enabled`, `water`, **Water SSR** (`water_reflections`) and **Crest foam** (`crest_foam`).
+
+Water reflections start on. Send `{"water_reflections":false}` to `render.set_reflection_settings` to skip the [screen-space water ray](renderer.md#water-in-a-perspective-view). The ray reads the opaque depth directly at full resolution. It uses the step ceilings above, without a depth pyramid, world-cache lookup or secondary tracing. The fallback preset has zero steps.
 
 Crest foam starts off in every preset. To show foam on wave crests, select **Crest foam** or send `{"crest_foam":true}` to `render.set_reflection_settings`.
 `render.get_reflection_settings` then returns `true` for `crest_foam` and includes `crest_foam=on` in `text`. The setting affects only the picture. It leaves buoyancy and the wave clock unchanged.

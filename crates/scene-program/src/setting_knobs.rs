@@ -5,7 +5,7 @@ use genos_debug::Knob;
 
 use crate::{
     ID_REFL_CREST_FOAM, ID_REFL_ENABLED, ID_REFL_MIRROR, ID_REFL_RAYS, ID_REFL_ROUGH, ID_REFL_SHORE,
-    ID_REFL_VIEWS, ID_REFL_WATER,
+    ID_REFL_VIEWS, ID_REFL_WATER, ID_REFL_WATER_REFLECTIONS,
 };
 
 /// The weapon optic settings as debug-menu rows (`docs/systems/scopes.md`):
@@ -39,6 +39,7 @@ pub(crate) fn reflection_check_key(id: u32) -> Option<&'static str> {
     match id {
         ID_REFL_ENABLED => Some("enabled"),
         ID_REFL_WATER => Some("water"),
+        ID_REFL_WATER_REFLECTIONS => Some("water_reflections"),
         ID_REFL_CREST_FOAM => Some("crest_foam"),
         _ => None,
     }

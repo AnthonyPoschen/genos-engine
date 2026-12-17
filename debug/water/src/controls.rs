@@ -22,6 +22,7 @@ const GREEN: u32 = 20;
 const BLUE: u32 = 21;
 const CLARITY: u32 = 22;
 const RESTORE: u32 = 23;
+const REFLECT: u32 = 24;
 
 pub(super) struct Controls {
     state: State,
@@ -132,6 +133,7 @@ impl Controls {
                     return true;
                 }
                 RESET => return true,
+                REFLECT => options.effects.reflections = !options.effects.reflections,
                 RESTORE => self.looks[scene_index(options)] = None,
                 PAUSE => self.paused = !self.paused,
                 VIEW => cycle_view(options),
@@ -232,6 +234,9 @@ impl Controls {
         let look = self.appearance(trial, options);
         let mut optics = row("");
         optics.buttons.push(button(RESTORE, "Reset colour", false));
+        optics
+            .buttons
+            .push(button(REFLECT, "Reflect", options.effects.reflections));
         let rows = [
             water,
             run,

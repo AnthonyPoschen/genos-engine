@@ -46,6 +46,7 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | `--play` | Drive with W/S and steer with A/D. Escape exits. Runs until exit or the requested tick count. |
 | `--view follow\|open\|deck\|under\|dive` | Follow the boat by default. The fixed views show the bridge, the channel from the road, a close view under the hull and a wider submerged view across the channel. |
 | `--screenshot`, `--out DIR` | Write the last frame and JSON to `DIR/water/<scene>-<view>.{png,json}`. The default root is `./genos-debug`. Each run replaces the pair for that view. |
+| `--no-water-reflections` | Hide reflections of visible geometry. In play, use **Reflect** to compare the hull and posts against the same water. |
 | `--water-color R G B` | Override the scene's linear RGB scattering colour. Each channel ranges from 0 to 1. |
 | `--clarity X` | Scale visibility distance from 0.05 to 20 times the default. At 2 the same light loss takes twice the distance. |
 | `--crest-foam` | Brighten compressed wave crests on the ocean. Off by default. The **Foam** button toggles it during play without restarting the trial. |
