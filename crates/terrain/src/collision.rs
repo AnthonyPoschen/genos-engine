@@ -2,6 +2,15 @@
 //! movement. Nodes ending in `.ground` supply heights above the terrain.
 
 mod damage;
+mod strength;
+pub use strength::{Fatigue, Strength};
+mod fracture;
+pub use fracture::{Fracture, Load, Strike};
+pub mod debris;
+mod shards;
+pub use shards::prepare_model;
+mod patch;
+pub use patch::Surface;
 mod query;
 mod trace;
 use damage::Damage;
@@ -50,12 +59,32 @@ impl Hull {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hit {
+    /// Contact on the obstacle in world metres.
+    pub point: Vec3,
     /// First contact as a fraction of the requested step.
     pub time: f32,
     /// Outward unit normal, pointing back towards the moving box.
     pub normal: Vec3,
     /// Zero-based triangle in solid import order. A parked hull has no source triangle.
     pub triangle: Option<usize>,
+}
+
+fn nearest(center: Vec3, face: Face) -> Vec3 {
+    let [a, b, c] = face.map(|p| p - center);
+    let normal = (b - a).cross(c - a).normalize();
+    let projected = normal * a.dot(normal);
+    let mut inside = normal != Vec3::ZERO;
+    let mut best = a;
+    for (start, end) in [(a, b), (b, c), (c, a)] {
+        let edge = end - start;
+        inside &= edge.cross(projected - start).dot(normal) >= 0.;
+        let fraction = -start.dot(edge) / edge.length_squared().max(1e-12);
+        let on_edge = start + edge * fraction.clamp(0., 1.);
+        if on_edge.length_squared() < best.length_squared() {
+            best = on_edge;
+        }
+    }
+    center + if inside { projected } else { best }
 }
 
 struct Sweep {
@@ -116,7 +145,9 @@ impl Sweep {
         }
         // A camera placed inside an object in Free mode must be able to leave.
         if enter >= 0. && leave > 0. {
+            let center = self.start.center + self.delta * enter;
             self.hit = Some(Hit {
+                point: nearest(center, face),
                 time: enter,
                 normal: normal.normalize(),
                 triangle,
@@ -175,8 +206,11 @@ struct Index {
 pub struct Obstacles {
     solid: Index,
     ground: Index,
+    patches: patch::Patches,
     pieces: Vec<(Range<usize>, Piece)>,
     damage: RwLock<Damage>,
+    fracture: fracture::Panels,
+    rubble: RwLock<debris::Rubble>,
 }
 
 impl Obstacles {
@@ -185,38 +219,49 @@ impl Obstacles {
     /// # Errors
     /// Reports invalid mesh or vertex references in collision geometry.
     pub fn add_model(&mut self, model: &genos_load::GltfScene) -> Result<(), String> {
+        let split = fracture::source_names(model);
         for instance in &model.instances {
-            let Some(name) = instance.node_name.as_deref() else {
+            let name = instance.node_name.as_deref().unwrap_or_default();
+            if split.contains(name) {
                 continue;
-            };
-            let faces = match name.rsplit_once('.') {
-                Some((_, "solid")) => &mut self.solid.faces,
-                Some((_, "ground")) => &mut self.ground.faces,
-                _ => continue,
-            };
-            let first = faces.len();
+            }
             let transform = Mat4::from_cols(instance.transform);
             let mesh = model
                 .meshes
                 .get(instance.mesh)
                 .ok_or("missing collision mesh")?;
-            for part in &mesh.primitives {
-                for indices in part.indices.as_chunks::<3>().0 {
-                    let mut face = [Vec3::ZERO; 3];
-                    for (point, &index) in face.iter_mut().zip(indices) {
-                        let [x, y, z] = *usize::try_from(index)
-                            .ok()
-                            .and_then(|i| part.positions.get(i))
-                            .ok_or("missing collision vertex")?;
-                        *point = transform.transform_point(Vec3::new(x, y, z));
-                    }
-                    faces.push(Triangle {
-                        id: faces.len(),
-                        points: face,
-                    });
+            if name.starts_with("loose.") {
+                if !name.contains('~') {
+                    self.rubble
+                        .get_mut()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .add_loose(name, mesh, transform)?;
                 }
+                continue;
             }
-            if let Some(piece) = Piece::from_node(name) {
+            let index = match name.rsplit_once('.') {
+                Some((_, "solid" | "shard")) => &mut self.solid,
+                Some((_, "debris" | "rubble")) => continue,
+                _ => {
+                    self.patches
+                        .add_mesh(name, mesh, &model.materials, transform)?;
+                    if !name.ends_with(".ground") {
+                        continue;
+                    }
+                    &mut self.ground
+                }
+            };
+            let first = index.faces.len();
+            for part in &mesh.primitives {
+                index.add_part(part, transform)?;
+            }
+            let faces = &index.faces;
+            if let Some(piece) =
+                self.fracture
+                    .register(name, first..faces.len(), &faces[first..], mesh)
+            {
+                self.pieces.push((first..faces.len(), piece));
+            } else if let Some(piece) = Piece::from_node(name) {
                 self.pieces.push((first..faces.len(), piece));
             }
         }
@@ -227,6 +272,7 @@ impl Obstacles {
     pub fn build(&mut self) {
         self.solid.build();
         self.ground.build();
+        self.patches.build();
     }
 
     /// Number of triangles that can block a sweep.
@@ -249,15 +295,9 @@ impl Obstacles {
         };
         let mut height = None;
         self.ground.visit(0, bounds, &mut |face| {
-            let [a, b, c] = face.points.map(|point| point - at);
-            let wa = b.cross(c).y;
-            let wb = c.cross(a).y;
-            let wc = a.cross(b).y;
-            let area = wa + wb + wc;
-            if area == 0. || (wa.min(wb).min(wc) < 0. && wa.max(wb).max(wc) > 0.) {
+            let Some(y) = face.height_at(at) else {
                 return;
-            }
-            let y = at.y + a.y + ((b.y - a.y) * wb + (c.y - a.y) * wc) / area;
+            };
             if (height.unwrap_or(at.y)..=bounds.hi.y).contains(&y) {
                 height = Some(y);
             }
@@ -267,6 +307,24 @@ impl Obstacles {
 }
 
 impl Index {
+    fn add_part(&mut self, part: &genos_load::Primitive, transform: Mat4) -> Result<(), String> {
+        for indices in part.indices.as_chunks::<3>().0 {
+            let mut face = [Vec3::ZERO; 3];
+            for (point, &index) in face.iter_mut().zip(indices) {
+                let [x, y, z] = *usize::try_from(index)
+                    .ok()
+                    .and_then(|i| part.positions.get(i))
+                    .ok_or("missing collision vertex")?;
+                *point = transform.transform_point(Vec3::new(x, y, z));
+            }
+            self.faces.push(Triangle {
+                id: self.faces.len(),
+                points: face,
+            });
+        }
+        Ok(())
+    }
+
     fn build(&mut self) {
         self.tree.clear();
         if !self.faces.is_empty() {

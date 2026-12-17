@@ -1,8 +1,12 @@
 //! Vehicle preview on the editor's resident heightfield.
 mod contact;
+mod handling;
 mod impact;
 mod suspension;
 mod telemetry;
+mod traction;
+#[cfg(test)]
+mod tumble;
 mod tyre;
 use suspension::Suspension;
 pub(super) use suspension::Tuning;
@@ -99,6 +103,10 @@ pub(super) struct RoadCar {
     impact: Option<impact::Damage>,
     input: (f32, f32, bool),
     missing_ground: bool,
+    tyres: traction::Profile,
+    drive: traction::Drive,
+    handling: handling::Handling,
+    pending_s: f32,
 }
 
 impl RoadCar {
@@ -141,6 +149,10 @@ impl RoadCar {
             impact: None,
             input: (0., 0., false),
             missing_ground: false,
+            tyres: traction::Profile::default(),
+            drive: traction::Drive::default(),
+            handling: handling::Handling::default(),
+            pending_s: 0.,
         })
     }
 
@@ -161,6 +173,10 @@ impl RoadCar {
         self.obstacles = obstacles;
     }
 
+    pub(super) fn roof_height(&self) -> Option<f32> {
+        self.bounds.map(|(center, half)| center.y + half.y)
+    }
+
     pub(super) fn hull(&self) -> Option<Hull> {
         self.bounds
             .map(|(center, half)| Hull::new(self.pose.body, center, half))
@@ -177,7 +193,7 @@ impl RoadCar {
         let time = if target == 0. || reversing {
             self.rack.return_seconds
         } else {
-            self.rack.lock_seconds * (1. + 0.7 * (self.speed.abs() / 23.).min(1.))
+            self.rack.lock_seconds * (1. + 0.3 * (self.speed.abs() / 23.).min(1.))
         };
         let step = dt / time;
         let goal = if reversing { 0. } else { target };
@@ -233,65 +249,57 @@ impl RoadCar {
         })
     }
 
-    fn curvature(&self, braking: bool) -> f32 {
-        // At full steering lock split saturated grip equally between the two
-        // axes while braking. Gentler turns leave more grip for slowing down.
-        let limit = self.ride.as_ref().map_or(8., |ride| {
-            if braking {
-                ride.grip() * std::f32::consts::FRAC_1_SQRT_2
+    // Model-only previews without suspension follow the authoring surface.
+    fn preview(&mut self, dt: f32, ground: &Ground<'_>) {
+        let (throttle, _, brake) = self.input;
+        let drag = 0.0035 * self.speed.powi(2);
+        let speed = if brake || throttle == 0. || self.speed * throttle < 0. {
+            let rate = if brake {
+                9.
+            } else if throttle == 0. {
+                1.25 + drag
             } else {
-                ride.grip()
-            }
-        });
-        if limit == 0. {
-            return 0.;
-        }
-        // The wheels can reach lock even when available lateral grip cannot
-        // turn the vehicle that tightly. Preserve tight circles at low speed.
-        let requested = self.rack_curvature();
-        let demand = self.speed.powi(2) * requested;
-        requested * limit / limit.hypot(demand)
-    }
-
-    fn next_speed(&self, dt: f32, throttle: f32, brake: bool, curvature: f32) -> f32 {
-        if self.ride.as_ref().is_some_and(|s| s.grip() == 0.) {
-            // No tyre force or grade acceleration while in free flight.
-            return self.speed;
-        }
-        let drag = 0.0035 * self.speed * self.speed;
-        let (grip, grade) = self.ride.as_ref().map_or((f32::INFINITY, 0.), |ride| {
-            let lateral = self.speed.powi(2) * curvature;
-            (
-                (ride.grip().powi(2) - lateral.powi(2)).max(0.).sqrt(),
-                ride.grade(),
-            )
-        });
-        let deceleration = if brake {
-            9.0
-        } else if throttle * self.speed < 0.0 {
-            7.0
-        } else if throttle == 0.0 {
-            1.25 + drag
+                7.
+            };
+            self.speed - self.speed.clamp(-rate * dt, rate * dt)
         } else {
-            let power = self.impact.as_ref().map_or(1., impact::Damage::power);
-            // Low gear adds uphill torque near a standing start, still
-            // bounded by the loaded tyres' share of available friction.
-            let low = (grade * throttle).clamp(0., 2.) * (1. - self.speed.abs() / 8.).max(0.);
-            let acceleration = ((4.5 + low) * throttle * power).clamp(-grip, grip)
-                - drag.copysign(self.speed)
-                - grade;
-            return (self.speed + acceleration * dt).clamp(-9.0, 34.0);
+            (self.speed + (4.5 * throttle - drag.copysign(self.speed)) * dt).clamp(-9., 34.)
         };
-        let change = deceleration.min(grip) * dt;
-        let rolling = self.speed - grade * dt;
-        if self.speed == 0. {
-            return 0.;
+        let travel = f32::midpoint(self.speed, speed) * dt;
+        let turn = self.rack_curvature() * travel;
+        let (sin, cos) = (self.yaw + 0.5 * turn).sin_cos();
+        let lateral = 0.5 * self.axles.wheelbase * turn;
+        let x = self.x + f64::from(travel * sin + lateral * cos);
+        let z = self.z + f64::from(-travel * cos + lateral * sin);
+        let eye = Vec3::new(f32_from_f64(x), self.pose.body.cols[13], f32_from_f64(z));
+        let Some(pose) = self.axles.place(eye, self.yaw + turn, ground) else {
+            self.missing_ground = true;
+            self.speed = 0.;
+            return;
+        };
+        if let (Some(index), Some(start), Some((center, half))) =
+            (&self.obstacles, self.hull(), self.bounds)
+        {
+            if let Some(hit) = index.sweep(start, Hull::new(pose.body, center, half)) {
+                let fraction = (hit.time - 0.0001 / travel.abs().max(0.0001)).max(0.);
+                self.x += (x - self.x) * f64::from(fraction);
+                self.z += (z - self.z) * f64::from(fraction);
+                self.pose.body.cols[12] = f32_from_f64(self.x);
+                self.pose.body.cols[14] = f32_from_f64(self.z);
+                self.speed = 0.;
+                self.blocked = true;
+                self.hit = Some(hit);
+                return;
+            }
         }
-        let next = rolling - rolling.clamp(-change, change);
-        if next * self.speed < 0. {
-            0.
-        } else {
-            next.clamp(-9., 34.)
+        self.pose = pose;
+        self.x = x;
+        self.z = z;
+        self.yaw += turn;
+        self.speed = speed;
+        let paths = self.axles.wheel_paths(self.rack_curvature());
+        for (roll, path) in self.roll.iter_mut().zip(paths) {
+            *roll = (*roll + travel * path.length() / self.axles.radius) % TAU;
         }
     }
 
@@ -305,65 +313,46 @@ impl RoadCar {
         ground: &Ground<'_>,
     ) {
         self.input = (throttle, steer, brake);
-        let mut remaining = dt.min(1.0);
+        self.handling.rubble_delta = Vec3::ZERO;
+        if let Some(impact) = self.impact.as_mut() {
+            impact.force_n = 0.;
+        }
+        let obstacles = self.obstacles.clone();
+        let surface = |p: Vec3| {
+            let y = ground(p)?;
+            Some(
+                obstacles
+                    .as_ref()
+                    .and_then(|i| i.rubble_height(Vec3::new(p.x, y, p.z), p.y))
+                    .unwrap_or(y),
+            )
+        };
+        // Contact impulses, damping and traction use the same step at every frame rate.
+        let mut remaining = dt.min(1.0) + self.pending_s;
+        if self.ride.is_some() && remaining < 1. / 120. - 1e-6 {
+            self.pending_s = remaining;
+            return;
+        }
         self.blocked = false;
         self.hit = None;
         while remaining > 1e-6 {
+            if self.ride.is_some() && remaining < 1. / 120. - 1e-6 {
+                break;
+            }
             let tick = remaining.min(1.0 / 120.0);
             remaining -= tick;
             self.steer(steer, tick);
-            let curvature = self.curvature(brake || throttle * self.speed < 0.);
-            let speed = self.next_speed(tick, throttle, brake, curvature);
-            let travel = f32::midpoint(self.speed, speed) * tick;
-            let acceleration = (speed - self.speed) / tick;
-            self.speed = speed;
-
-            if !self.advance(travel, tick, acceleration, curvature, ground) {
-                self.speed = 0.0;
-                self.slide = Vec3::ZERO;
+            self.missing_ground = false;
+            if let Some(ride) = self.ride {
+                if self.integrate(tick, ride, ground, &surface).is_none() {
+                    self.missing_ground = true;
+                    self.park();
+                }
+            } else {
+                self.preview(tick, ground);
             }
         }
-    }
-
-    fn advance(
-        &mut self,
-        travel: f32,
-        dt: f32,
-        acceleration: f32,
-        curvature: f32,
-        ground: &Ground<'_>,
-    ) -> bool {
-        let turn = travel * curvature;
-        let (sin, cos) = (self.yaw + 0.5 * turn).sin_cos();
-        let lateral = 0.5 * self.axles.wheelbase * turn;
-        let back = self.pose.road.transform_vector(Vec3::Z);
-        let forward = travel * back.x.hypot(back.z);
-        let delta = Vec3::new(
-            forward * sin + lateral * cos,
-            0.,
-            -forward * cos + lateral * sin,
-        );
-        let yaw = (self.yaw + turn) % TAU;
-        let step = contact::Step {
-            yaw,
-            dt,
-            acceleration,
-            lateral: self.speed.powi(2) * curvature,
-        };
-        let Some((delta, pose, suspension)) = self.resolve(step, delta, ground) else {
-            return false;
-        };
-        let x = self.x + f64::from(delta.x);
-        let z = self.z + f64::from(delta.z);
-        self.ride = suspension;
-        self.pose = pose;
-        self.x = x;
-        self.z = z;
-        self.yaw = yaw;
-        for (roll, path) in self.roll.iter_mut().zip(self.axles.wheel_paths(curvature)) {
-            *roll = (*roll + travel * path.length() / self.axles.radius) % TAU;
-        }
-        true
+        self.pending_s = remaining;
     }
 }
 
@@ -517,3 +506,6 @@ mod tests {
 
 #[cfg(test)]
 mod ride_tests;
+
+#[cfg(test)]
+mod traction_tests;

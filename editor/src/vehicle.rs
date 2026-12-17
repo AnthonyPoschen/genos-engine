@@ -1,7 +1,6 @@
 //! A terrain scene can park a vehicle at a checkpoint. An explicit drive
 //! preview overrides that vehicle for this session. Motion stays transient.
 mod linkages;
-use linkages::Linkage;
 use super::road_motion::{RoadCar, Steering, Tuning};
 use genos_editor_dock::{Editor, EditorInput};
 use genos_input::{InputCode as Key, InputSystem};
@@ -11,6 +10,7 @@ use genos_render::{Bounds, DrawKind, MovingOccluder, World};
 use genos_scene::{Mat4, Vec3};
 use genos_scene_program::LiveScene;
 use genos_terrain::collision::Hull;
+use linkages::Linkage;
 use std::path::Path;
 use std::time::Duration;
 
@@ -22,8 +22,11 @@ struct Part {
 
 impl Part {
     fn load(world: &mut World, model: &genos_load::GltfScene) -> Vec<Self> {
-        world.add_gltf(model, &Mat4::IDENTITY.cols, false)
-            .into_iter().filter_map(|index| Self::get(world, index)).collect()
+        world
+            .add_gltf(model, &Mat4::IDENTITY.cols, false)
+            .into_iter()
+            .filter_map(|index| Self::get(world, index))
+            .collect()
     }
 
     fn get(world: &World, index: usize) -> Option<Self> {
@@ -31,7 +34,11 @@ impl Part {
         let DrawKind::Mesh { pose, .. } = &object.kind else {
             return None;
         };
-        Some(Self { index, rest: Mat4::from_cols(*pose), bounds: object.bounds })
+        Some(Self {
+            index,
+            rest: Mat4::from_cols(*pose),
+            bounds: object.bounds,
+        })
     }
 
     // Wheel instances can share the first import's material atlas regions.
@@ -101,8 +108,51 @@ fn positive(command: &Value, field: &str) -> Result<f32, String> {
 }
 
 fn setting(config: &Value, key: &str, low: f32, high: f32) -> Result<f32, String> {
-    config.get(key).and_then(number).filter(|n| (low..=high).contains(n))
+    config
+        .get(key)
+        .and_then(number)
+        .filter(|n| (low..=high).contains(n))
         .ok_or_else(|| format!("vehicle {key} must be in {low}..={high}"))
+}
+
+fn chassis_bounds(chassis: &[Part], command: &Value, track: f32) -> Result<(Vec3, Vec3), String> {
+    // The game may exclude projecting mirrors from the rigid chassis.
+    // Body coordinates are relative to the axle midpoint.
+    let extent = |axis: usize| {
+        let (low, high) =
+            chassis
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), part| {
+                    let mid = part.bounds.center[axis];
+                    let half = part.bounds.half[axis];
+                    (lo.min(mid - half), hi.max(mid + half))
+                });
+        (f32::midpoint(low, high), 0.5 * (high - low))
+    };
+    let [(x, width), (y, height), (z, depth)] = [0, 1, 2].map(extent);
+    let (x, width) = if command.get("collision_width_m").is_some() {
+        (
+            0.,
+            0.5 * setting(command, "collision_width_m", track, 2. * width)?,
+        )
+    } else {
+        (x, width)
+    };
+    // A narrow differential or linkage must not create a full-width
+    // skid plate below the sills. Keep the top of the box fixed.
+    let (y, height) = if command.get("collision_clearance_m").is_some() {
+        let top = y + height;
+        let bottom = setting(
+            command,
+            "collision_clearance_m",
+            (y - height).max(0.),
+            top - 0.01,
+        )?;
+        (f32::midpoint(top, bottom), (top - bottom) * 0.5)
+    } else {
+        (y, height)
+    };
+    Ok((Vec3::new(x, y, z), Vec3::new(width, height, depth)))
 }
 
 fn vehicle_shadows(track: f32, wheelbase: f32, radius: f32) -> [MovingOccluder; 7] {
@@ -186,7 +236,10 @@ impl Control {
             body.instances = rest;
             let motion = match name {
                 "speedometer" => Motion::Speedometer(positive(command, "speedometer_mps")?),
-                "hatch" => Motion::Hatch { open: false, travel: 0. },
+                "hatch" => Motion::Hatch {
+                    open: false,
+                    travel: 0.,
+                },
                 _ => Motion::Steering,
             };
             controls.push(Control {
@@ -295,8 +348,11 @@ impl Preview {
                 "radius",
                 "steering",
                 "suspension",
+                "tyres",
+                "drivetrain",
                 "impact",
                 "collision_width_m",
+                "collision_clearance_m",
             ]
             .into_iter()
             .filter_map(|key| command.get(key).map(|v| (key.to_owned(), v.clone())))
@@ -345,6 +401,12 @@ impl Preview {
         if let Some(settings) = command.get("suspension") {
             car.suspend(suspension(settings, track)?);
         }
+        if let Some(config) = command.get("drivetrain") {
+            car.set_drive(config)?;
+        }
+        if let Some(config) = command.get("tyres") {
+            car.set_tyres(config)?;
+        }
         let (exposure, tuning) = Self::inspection(command)?;
         if let Some(impact) = command.get("impact") {
             car.enable_impacts(impact)?;
@@ -359,33 +421,8 @@ impl Preview {
         if chassis.is_empty() || tire.is_empty() {
             return Err("vehicle body and wheel must contain triangles".into());
         }
-        // The game may exclude projecting mirrors from the rigid chassis.
-        // Body coordinates are relative to the axle midpoint.
-        let extent = |axis: usize| {
-            let (low, high) =
-                chassis
-                    .iter()
-                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), part| {
-                        let mid = part.bounds.center[axis];
-                        let half = part.bounds.half[axis];
-                        (lo.min(mid - half), hi.max(mid + half))
-                    });
-            (f32::midpoint(low, high), 0.5 * (high - low))
-        };
-        let [(x, width), (y, height), (z, depth)] = [0, 1, 2].map(extent);
-        let (x, width) = if command.get("collision_width_m").is_some() {
-            (
-                0.,
-                0.5 * setting(command, "collision_width_m", track, 2. * width)?,
-            )
-        } else {
-            (x, width)
-        };
-        car.set_body(
-            Vec3::new(x, y, z),
-            Vec3::new(width, height, depth),
-            obstacles,
-        );
+        let (center, half) = chassis_bounds(&chassis, command, track)?;
+        car.set_body(center, half, obstacles);
         let shadows = vehicle_shadows(track, wheelbase, radius);
         let [fr, rl, rr] =
             std::array::from_fn(|_| tire.iter().map(|part| part.instance(world)).collect());
@@ -422,7 +459,9 @@ impl Preview {
     }
 
     pub(super) fn hatch_opening(&self) -> Option<f32> {
-        self.controls.iter().find_map(|control| control.motion.opening())
+        self.controls
+            .iter()
+            .find_map(|control| control.motion.opening())
     }
 
     pub(super) fn parked_hull(&self) -> Option<Hull> {
@@ -478,6 +517,13 @@ impl Preview {
 
     fn aim(&self, live: &LiveScene, editor: &mut Editor) {
         let body = Mat4::from_cols(self.car.body());
+        let body = if self.car.tumbling() && !self.in_cab() {
+            let center = body.transform_point(Vec3::Y);
+            Mat4::from_translation(center - Vec3::Y)
+                * Mat4::from_axis_angle(Vec3::Y, -self.car.yaw())
+        } else {
+            body
+        };
         let [turn, tilt] = self.look;
         let yaw = self.car.yaw() + turn;
         let (eye, direction) = if self.in_cab() {
@@ -494,16 +540,21 @@ impl Preview {
             }
             // Keep the chase eye on the vehicle side of walls, including
             // when the driver backs in or swings the view around a corner.
+            let mut aim_height = 1.15;
             if let Some(index) = live.terrain_obstacles() {
-                let pivot = body.transform_point(Vec3::Y * 1.85);
+                // At a rear wall the lens can be pulled all the way to
+                // the pivot. Keep its view clear of the roof at that limit.
+                let roof = self.car.roof_height().unwrap_or(1.85);
+                let pivot = body.transform_point(Vec3::Y * (roof + 0.26));
                 let lens = |at| Hull::new(Mat4::IDENTITY, at, Vec3::new(0.14, 0.14, 0.14));
                 if let Some(hit) = index.sweep(lens(pivot), lens(eye)) {
                     eye = pivot.lerp(eye, hit.time);
+                    aim_height += (roof - aim_height) * (1. - 2. * hit.time).max(0.);
                 }
             }
             (
                 eye,
-                body.transform_point(Vec3::new(2.6 * sin, 1.15, -2.6 * cos)) - eye,
+                body.transform_point(Vec3::new(2.6 * sin, aim_height, -2.6 * cos)) - eye,
             )
         };
         let pitch = direction.y.atan2(direction.z.hypot(direction.x));
@@ -537,8 +588,13 @@ impl Preview {
                 return false;
             }
         }
-        self.linkages.iter().all(|link| link.place(&self.car, world))
-            && self.controls.iter().all(|control| control.place(&self.car, world))
+        self.linkages
+            .iter()
+            .all(|link| link.place(&self.car, world))
+            && self
+                .controls
+                .iter()
+                .all(|control| control.place(&self.car, world))
     }
 
     pub(super) fn update(
@@ -601,6 +657,7 @@ impl Preview {
         self.aim(live, editor);
         editor.show_drive(self.active.then_some((self.car.speed(), self.cab)));
         editor.show_condition(self.car.condition());
+        editor.show_rear_condition(self.car.rear_condition());
         true
     }
 }
@@ -611,7 +668,10 @@ mod tests {
 
     #[test]
     fn hatch_reverses_mid_swing_and_stops_at_both_limits() {
-        let mut hatch = Motion::Hatch { open: false, travel: 0. };
+        let mut hatch = Motion::Hatch {
+            open: false,
+            travel: 0.,
+        };
         hatch.advance(true, 0.55);
         assert_eq!(hatch.opening(), Some(0.5));
         hatch.advance(true, 0.1);

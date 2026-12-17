@@ -325,6 +325,7 @@ dependencies = [
  "genos-math",
  "genos-mcp",
  "genos-meshbench",
+ "genos-physics",
  "genos-render",
  "genos-scene",
  "genos-scene-program",
@@ -711,9 +712,11 @@ dependencies = [
 name = "genos-terrain"
 version = "0.1.0"
 dependencies = [
+ "genos-fracture",
  "genos-json",
  "genos-load",
  "genos-math",
+ "genos-physics",
 ]
 
 [[package]]

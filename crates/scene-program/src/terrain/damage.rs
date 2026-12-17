@@ -8,6 +8,46 @@ pub(super) struct Damage {
     structures: BTreeMap<String, Structure>,
     revision: u64,
     moving: bool,
+    fragments: Vec<Fragment>,
+}
+
+struct Fragment {
+    index: usize,
+    id: usize,
+    structure: String,
+    panel: String,
+    center: [f32; 3],
+    half: [f32; 3],
+}
+
+impl Fragment {
+    fn update(&self, object: &mut Object, obstacles: &Obstacles, changed: bool) {
+        if changed && !self.structure.is_empty() {
+            object.hidden = !obstacles.split_panel(&self.structure, &self.panel);
+        }
+        if object.hidden {
+            return;
+        }
+        let DrawKind::Mesh { pose, .. } = &mut object.kind else {
+            return;
+        };
+        match obstacles.fragment_pose(self.id) {
+            Some(matrix) => *pose = matrix.cols,
+            None if changed => *pose = genos_scene::Mat4::IDENTITY.cols,
+            None => return,
+        }
+        let mut center = [0.; 3];
+        let mut half = [0.; 3];
+        for axis in 0..3 {
+            center[axis] = pose[12 + axis];
+            for i in 0..3 {
+                center[axis] += pose[4 * i + axis] * self.center[i];
+                half[axis] += pose[4 * i + axis].abs() * self.half[i];
+            }
+        }
+        object.bounds.center = center;
+        object.bounds.half = half;
+    }
 }
 
 enum Stage {
@@ -63,8 +103,40 @@ impl Damage {
         world: &mut World,
         model: &genos_load::GltfScene,
         first: usize,
+        obstacles: &Obstacles,
     ) {
         for (instance, index) in world.add_landscape_instances(model) {
+            let name = model.instances[instance]
+                .node_name
+                .as_deref()
+                .unwrap_or_default();
+            let loose = name.starts_with("loose.");
+            if loose && !name.contains('~') {
+                world.objects[index].hidden = true;
+                continue;
+            }
+            if let Some(id) = obstacles.fragment_id(name) {
+                let mut keys = name.split('.');
+                let structure = keys.nth(1).unwrap_or_default().to_owned();
+                let panel = keys
+                    .next()
+                    .unwrap_or_default()
+                    .split('~')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                let obj = &mut world.objects[index];
+                obj.hidden = !loose;
+                self.fragments.push(Fragment {
+                    index: index - first,
+                    id,
+                    structure: if loose { String::new() } else { structure },
+                    panel,
+                    center: obj.bounds.center,
+                    half: obj.bounds.half,
+                });
+                continue;
+            }
             let Some((structure, stage)) = model.instances[instance]
                 .node_name
                 .as_deref()
@@ -104,16 +176,20 @@ impl Damage {
     }
 
     pub(super) fn sync(&mut self, obstacles: &Obstacles, scenery: &mut [Object], dt: f32) {
-        if self.structures.is_empty() {
+        if self.structures.is_empty() && self.fragments.is_empty() {
             return;
         }
         let revision = obstacles.damage_revision();
         let changed = revision != self.revision;
-        if !changed && !self.moving {
+        let active = obstacles.loose_stats().1 > 0;
+        if !active && !changed && !self.moving {
             return;
         }
         self.revision = revision;
-        self.moving = false;
+        self.moving = active || obstacles.rubble_stats().1 > 0;
+        for fragment in &self.fragments {
+            fragment.update(&mut scenery[fragment.index], obstacles, changed);
+        }
         for (name, group) in &mut self.structures {
             if changed {
                 group.refresh(name, obstacles, scenery);
@@ -134,9 +210,13 @@ impl Structure {
         for draw in &self.draws {
             let object = &mut scenery[draw.index];
             object.hidden = match &draw.stage {
-                Stage::Intact(id) => obstacles.was_broken(name, id),
-                Stage::Debris(id) => collapsed || !obstacles.was_broken(name, id),
-                Stage::Rubble => !collapsed,
+                Stage::Intact(id) => {
+                    obstacles.was_broken(name, id) || obstacles.split_panel(name, id)
+                }
+                Stage::Debris(id) => {
+                    collapsed || !obstacles.was_broken(name, id) || obstacles.split_panel(name, id)
+                }
+                Stage::Rubble => !collapsed || obstacles.has_fragments(name),
             };
             if !collapsed {
                 draw.lower(object, 0.);

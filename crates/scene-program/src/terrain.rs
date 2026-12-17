@@ -232,12 +232,13 @@ impl Stream {
         let mut obstacles = Obstacles::default();
         let mut damage = Damage::default();
         for path in models {
-            let model = genos_load::load_gltf_file(dir.join(path))
+            let mut model = genos_load::load_gltf_file(dir.join(path))
                 .map_err(|e| format!("terrain model {path}: {e}"))?;
+            genos_terrain::collision::prepare_model(&mut model)?;
             obstacles
                 .add_model(&model)
                 .map_err(|err| format!("terrain model {path}: {err}"))?;
-            damage.add_model(world, &model, fixed);
+            damage.add_model(world, &model, fixed, &obstacles);
         }
         obstacles.build();
         let id = if let Some(path) = detail {

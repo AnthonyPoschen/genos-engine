@@ -123,19 +123,19 @@ In `editor.context`, `camera.mode` reports `chase` or `cab` and `speed_mps`
 reports signed velocity. The viewport shows km/h.
 
 [RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain below
-each wheel. A missing contact stops travel. The body follows grade and
-crossfall. The chase camera pulls in near walls and overhangs. The
-preview follows a steering curve plus lateral slip. Pitch and roll are
-bounded by the four-corner suspension. It cannot simulate a rollover.
+each wheel. Missing ground stops travel. With suspension enabled, a 120 Hz
+step integrates linear and angular velocity, including during flight and
+rollovers. The chase camera pulls in near walls and overhangs.
 
 #### Vehicle contacts
 
 Set `collision_width_m` between track and full model width to centre the
-chassis box and exclude mirrors. With suspension enabled, tyres sample
-their rolling arc over `.ground` edges. An airborne collision used to
-freeze the vehicle above a slope with all four wheels unloaded. The
-solver now keeps the tangent velocity, advances gravity and refits tyre
-contacts after each correction. Loaded tyres scrub sideways speed.
+chassis box and exclude mirrors. Use `collision_clearance_m` to put its
+bottom at the height of the broad lower bodywork above the road. A narrow
+part below that level would otherwise act like a full-width skid plate.
+The box keeps its original top. Wheels sweep separately against walls and
+sample their rolling arc over stair edges and reachable rubble. When the
+chassis carries the weight, the tyres lose drive.
 
 A game can opt into [terrain damage](../terrain.md#static-scenery) by
 adding fields like these to the vehicle command.
@@ -144,7 +144,12 @@ adding fields like these to the vehicle command.
 {
   "impact": {
     "restitution": 0.2, "guard_kj": 110, "engine_kj": 260,
-    "pieces": {"timber": 14, "wall": 90, "support": 140}, "collapse_after": 2
+    "rear_bumper_kj": 48, "rear_drive_kj": 180,
+    "pieces": {"timber": 2, "wall": 90, "support": 140}, "collapse_after": 2,
+    "materials": {
+      "timber": {"endurance_kj": 1.8, "yield_n": 2800, "yield_seconds": 0.14,
+                 "restitution": 0.08, "crush_ratio": 0}
+    }
   },
   "expose": {
     "id": "rover",
@@ -153,18 +158,31 @@ adding fields like these to the vehicle command.
 }
 ```
 
-The impact model requires the suspension mass. It ignores wear below
-1.5 m/s of closing speed. A break consumes the role's energy plus half
-that much in crush work. Otherwise a fixed surface uses the configured
-restitution and a structural piece uses a quarter of that value. Only
-front impacts spend the guard and then engine capacity. Engine condition
-scales drive power. **R** restores the spawn and scene damage together.
+The contact point, its normal and effective mass determine the impulse.
+Each listed role has a fracture energy in kJ. Optional material settings
+accumulate work from blows at 1.5 m/s or faster and overload from sustained
+contact. Pressure damage starts above `yield_n` and reaches its maximum
+rate at twice that force, breaking a fresh piece in `yield_seconds`.
+The first step closing a gap is excluded from sustained force.
+`crush_ratio` sets vehicle wear per unit of fracture work. Slower pushes
+can break a fastener without consuming vehicle capacity.
+
+The contact normal relative to the body selects the protected end, even
+while sliding. Front damage consumes the guard before the engine and rear
+damage consumes the bumper before the rear drive. The engine scales all
+drive torque and the rear drive scales the rear axle's share. Rear capacities
+default to the corresponding front capacities. **R** restores the spawn,
+standing pieces, fatigue and loose objects together.
 
 Inspect `editor.context` → [objects](agent-inspection.md) → `details`.
 Compare each corner's gap, travel, load, spring and damper force with
-the available grip and the current contact. `damage.last_impact` retains
-the last significant hit, its normal, impulse, energy split and the
-current support count for that structure. Run
+the available grip and the current contact. Inspect `wheels[].surface`,
+`grip_limit_n`, `lateral_n`, `longitudinal_n`, `slip_rad` and
+`water_lift_fraction` for tyre response. Check `collision.surface.fatigue`
+and `damage.press_force_n` during a push. `damage.last_impact` keeps the
+normal, speed, impulse, energy split, end struck and number of released
+bodies. `motion.rubble_delta_mps` measures the velocity change from contact
+with moving pieces during the last update. Run
 `cargo test --release -p genos-editor --bin genos-editor road_motion` for
 the stair restart, airborne contact, rebound and breakage regressions.
 
@@ -184,13 +202,39 @@ The editor now follows that pose after processing debug commands.
 
 The optional `steering` object sets `inner_degrees`, `lock_seconds`
 and `return_seconds`. A short key press makes a small correction. Holding
-the key reaches full lock at any speed. The input takes up to 70% longer
-at speed. The front wheels follow separate arcs. Lateral and longitudinal
-acceleration share the available tyre grip. While braking, a saturated
-turn splits the grip equally between turning and slowing down. A gentle
-turn leaves more grip for the brakes. Run
-`cargo test -p genos-editor --bin genos-editor braking_at_full_lock`
-to check both Space and reverse input from 25 m/s.
+the key reaches full lock at any speed. The input takes up to 30% longer
+at speed. The front wheels follow separate arcs. Acceleration and
+cornering share the friction available at each wheel. Braking reserves
+some force for steering. Compare Space and reverse input from 25 m/s with
+`cargo test -p genos-editor --bin genos-editor braking_at_full_lock`.
+
+For a sprung vehicle, the optional `drivetrain` and `tyres` objects
+take complete sets of values. Omit either object to use its defaults.
+
+```json
+{
+  "drivetrain": {
+    "low_torque_nm": 8700, "cruise_torque_nm": 6345, "shift_mps": 6,
+    "forward_mps": 34, "reverse_mps": 9, "rear_share": 0.5
+  },
+  "tyres": {
+    "reference_n": 7357.5, "saturation_n": 16500, "sensitivity": 0.13,
+    "pavement": 1, "dirt": 1, "grass": 1, "peak_slip_rad": 0.12,
+    "sliding_ratio": 0.85, "drainage_mm": 5, "pressure_kpa": 240,
+    "wet_ratio": 0.82, "water_mm": 0
+  }
+}
+```
+
+Wheel torque blends from low to cruise up to `shift_mps`. Below 4 m/s
+the split moves toward the wheels carrying the load. At higher speeds
+`rear_share` controls the rear fraction. Surface factors multiply the base
+grip. Load sensitivity reduces the gain in grip as wheel load increases
+towards saturation. Slip builds side force up to the peak then reduces
+it toward the sliding ratio. The water film is uniform. Pressure, tread
+drainage and speed determine the estimated loss of grip to water lift.
+Run `cargo test -p genos-editor --bin genos-editor traction_tests` for
+split surfaces, load transfer, braking, wet grip and loss of support.
 
 Add a `suspension` object to the vehicle command or scene entry to enable
 four sprung wheel stations. Omit it to fit the chassis directly to the road.
@@ -204,7 +248,7 @@ All rates refer to displacement at the wheel.
 | `bump_damping_ns_m` | Extra compression damping at the stop, rising quadratically from 60% travel |
 | `bump_m`, `droop_m` | Upward and downward hub limits from loaded ride height |
 | `anti_roll_nm_rad` | Roll stiffness per axle in N·m/rad |
-| `roll_arm_m`, `cg_height_m` | Vertical moment arms for cornering and longitudinal acceleration |
+| `roll_arm_m`, `cg_height_m` | Roll inertia adjustment and centre of gravity height |
 | `grip` | Tyre friction coefficient |
 
 Read `editor.context` → `camera.suspension` for steering angle, lateral

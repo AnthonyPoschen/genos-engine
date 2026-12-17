@@ -21,7 +21,7 @@ impl Piece {
         let (structure, piece, role) = (fields.next()?, fields.next()?, fields.next()?);
         if structure.is_empty()
             || piece.is_empty()
-            || !matches!(role, "timber" | "wall" | "support" | "shell")
+            || !matches!(role, "timber" | "door" | "wall" | "support" | "shell")
             || fields.next().is_some()
         {
             return None;
@@ -35,17 +35,20 @@ impl Piece {
 }
 
 #[derive(Debug, Default)]
-struct Losses {
-    broken: BTreeSet<String>,
-    supports: usize,
-    collapsed: bool,
+pub(super) struct Losses {
+    pub(super) split: BTreeSet<String>,
+    pub(super) broken: BTreeSet<String>,
+    pub(super) supports: usize,
+    pub(super) collapsed: bool,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Damage {
-    structures: BTreeMap<String, Losses>,
-    disabled: Vec<bool>,
-    revision: u64,
+    pub(super) fatigue: BTreeMap<(String, String), super::Fatigue>,
+    pub(super) structures: BTreeMap<String, Losses>,
+    pub(super) disabled: Vec<bool>,
+    pub(super) revision: u64,
+    pub(super) detached: BTreeSet<usize>,
 }
 
 impl Damage {
@@ -138,10 +141,34 @@ impl Obstacles {
     /// Restore the original scenery without a reload or a new spatial index.
     pub fn reset_damage(&self) {
         let mut state = self.damage.write().unwrap_or_else(PoisonError::into_inner);
-        if !state.structures.is_empty() {
+        if !state.structures.is_empty()
+            || !state.fatigue.is_empty()
+            || self
+                .rubble
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .loose_changed()
+        {
             state.structures.clear();
+            state.detached.clear();
+            state.fatigue.clear();
+            self.rubble
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .reset();
             state.disabled.clear();
             state.revision += 1;
         }
+    }
+
+    #[must_use]
+    pub fn fatigue(&self, triangle: usize) -> f32 {
+        let Some(piece) = self.piece(triangle) else {
+            return 0.;
+        };
+        self.read_damage()
+            .fatigue
+            .get(&(piece.structure.clone(), piece.piece.clone()))
+            .map_or(0., super::Fatigue::fraction)
     }
 }

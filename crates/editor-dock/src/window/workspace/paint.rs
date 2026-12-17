@@ -722,13 +722,23 @@ impl Editor {
             (_, true, Some(_)) => "H hatch    ",
             _ => "",
         };
-        let condition;
-        let enter = if let (Some(_), Some([guard, engine])) = (drive, self.live.cam.condition) {
-            if guard < 1. || engine < 1. {
-                condition = format!("Guard {:.0}%    Engine {:.0}%    {enter}", guard * 100., engine * 100.);
-                &condition
-            } else { enter }
-        } else { enter };
+        let mut condition = String::new();
+        if drive.is_some() {
+            for (pair, labels) in [
+                (self.live.cam.condition, ["Guard", "Engine"]),
+                (self.live.cam.rear_condition, ["Rear bumper", "Rear drive"]),
+            ] {
+                if let Some([a, b]) = pair.filter(|v| v[0] < 1. || v[1] < 1.) {
+                    use std::fmt::Write;
+                    let _ = write!(
+                        condition, "{} {:.0}%    {} {:.0}%    ",
+                        labels[0], a * 100., labels[1], b * 100.
+                    );
+                }
+            }
+        }
+        condition.push_str(enter);
+        let enter = condition.as_str();
         let enter_width = ui.font.width(enter);
         for hint in hints {
             let width = speed_width + enter_width + ui.font.width(hint) + 32.0;

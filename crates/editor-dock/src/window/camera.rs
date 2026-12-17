@@ -92,6 +92,7 @@ pub(crate) struct CameraState {
     /// Signed metres per second and whether the view is inside the cab.
     pub(super) drive: Option<(f32, bool)>,
     pub(super) condition: Option<[f32; 2]>,
+    pub(super) rear_condition: Option<[f32; 2]>,
     pub(super) vehicle_available: bool,
     pub(super) hatch_opening: Option<f32>,
     held_ms: u64,
@@ -115,6 +116,7 @@ impl Default for CameraState {
             ground: None,
             drive: None,
             condition: None,
+            rear_condition: None,
             vehicle_available: false,
             hatch_opening: None,
             held_ms: 0,
@@ -543,12 +545,18 @@ impl Editor {
         self.live.cam.drive = state;
         if state.is_none() {
             self.live.cam.condition = None;
+            self.live.cam.rear_condition = None;
         }
     }
 
     /// Remaining front protection and powerplant capacity, as fractions.
     pub fn show_condition(&mut self, condition: Option<[f32; 2]>) {
         self.live.cam.condition = condition;
+    }
+
+    /// Remaining rear bumper and rear drivetrain capacity, as fractions.
+    pub fn show_rear_condition(&mut self, condition: Option<[f32; 2]>) {
+        self.live.cam.rear_condition = condition;
     }
 
     pub(super) fn camera_json(&self) -> Value {

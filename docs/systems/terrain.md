@@ -102,18 +102,17 @@ across changes of terrain detail.
 The [sweep](../../crates/terrain/src/collision.rs) checks both faces of
 each triangle along the whole move. The walker has a 0.6 m × 0.6 m footprint
 and extends from 0.24 to 1.84 m above ground.
-It slides along obstacles and the parked vehicle. The vehicle uses one box
-around the fixed chassis parts. It checks each steering step of at most
-1/120 s and refits the suspension after a slide or rebound. Wheels and
-moving parts have no separate colliders. These checks run locally in
+It slides along obstacles and the parked vehicle. The sprung vehicle
+sweeps the box around the chassis and a box at each wheel at 120 Hz.
+It resolves the first contact and continues after a breach. The wheels
+also sample the rolling surface along the tread. These checks run locally in
 the [editor](editor/README.md#vehicle-contacts).
 
-Near a wall 16 km from the origin, the first fraction of a millimetre
-driven away could round to zero. Body pitch alone pushed the rear into
-contact, so each attempt to move stopped immediately. If the springs
-cause a contact while stationary or pulling away, hold their previous
-attitude for that step and sweep again with the new position, steering
-and grade. Run `cargo test -p genos-editor --bin genos-editor the_body_can_settle`
+Near a wall 16 km from the origin, steady thrust can move less than
+one floating-point unit per step. Keep the horizontal position in double
+precision and recheck the previous contact plane while closing. This
+prevents intermittent force spikes against a stationary wall.
+Run `cargo test -p genos-editor --bin genos-editor the_body_can_settle`
 to check 120 combinations of approach distance and settling time.
 
 Use `genos-terrain-view sweep MODEL.glb X Y Z END_X END_Y END_Z` to
@@ -124,19 +123,42 @@ hit fields are null for a clear segment. It tests only the supplied model. In
 `editor.context`, check `camera.solid_triangles` for the whole scene and
 `camera.collision` for contact on the last attempted move.
 
-A **breakable piece** uses `damage.STRUCTURE.PIECE.ROLE.solid`. Identifiers
-must be nonempty and contain no dots. Reuse a piece id for all primitives
-of one section. Roles are `timber`, `wall`, `support` and `shell`. The game
-chooses resistance per role. Unlisted roles stay fixed until collapse.
-Use `damage.STRUCTURE.PIECE.debris` for a broken section and
-`damage.STRUCTURE.pile.rubble` for the collapsed state.
+**Tyre surfaces** use the last node suffix or the first word of the
+glTF material name. A suffix takes priority. Use `asphalt` or `pavement`,
+`gravel` or `dirt`, and `grass`. The nearest labelled triangle within
+0.5 m vertically supplies the surface at the contact. The editor uses
+dirt where no triangle matches.
 
-`Obstacles::destroy_piece` disables a section for walkers, vehicles and
-surface queries together. Each distinct lost support counts once. At the
-game's threshold the whole structure clears. `LiveScene::sync_terrain_damage`
-advances the visible fall, then leaves a rubble mesh. Debris has no collision.
-`reset_damage` restores the scene. The state belongs to one local preview.
-The damage revision changes once per successful break or nonempty reset.
+A **breakable piece** uses `damage.STRUCTURE.PIECE.ROLE.solid`. Identifiers
+must be nonempty and contain no dots. Reserve `~` for generated part ids.
+Reuse a piece id for the primitives of one section. Roles are `timber`,
+`door`, `wall`, `support` and `shell`. The game sets
+[resistance by role](editor/README.md#vehicle-contacts). Unlisted roles
+stay fixed until collapse.
+
+`prepare_model` reads authored boxes in groups of 36 triangle indices.
+Wall panels and supports become closed Voronoi cells. Their fittings
+follow the cut. Roof slabs use coarser cells. The contact footprint,
+remaining shared edges and attachment to the top or bottom of the panel
+determine which cells detach. Successive impacts and sustained pressure
+accumulate per piece. Losing a third of a support by weight counts it
+once. At the game's threshold, the rest of that structure falls.
+
+A door made from one box detaches as a slab. Timber releases the original
+posts and rails separately. Use `loose.STRUCTURE.NAME.wood` for free
+furniture. Each assembly starts as a sleeping rigid body and separates
+into its authored boxes under enough impulse. Loose bodies exchange
+impulses with each other and with the vehicle. Their oriented boxes
+approximate the render meshes. The tyres can climb supported pieces below
+the hub. Loose debris does not add new static triangles to walking or
+surface traces.
+
+`LiveScene::sync_terrain_damage` follows the rigid bodies. Older scenery
+without generated cells can still use `damage.STRUCTURE.PIECE.debris`
+and `damage.STRUCTURE.pile.rubble` for the visible change.
+`reset_damage` restores the local preview. Run
+`cargo test -p genos-terrain collision` for support loss, pressure,
+timber, furniture, rubble and reset checks.
 
 For **non-structural hits**, `Obstacles::trace` accepts a finite segment
 and a game callback giving a `Passage` per piece. The read-only probe
