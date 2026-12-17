@@ -212,11 +212,10 @@ pub struct Ceiling {
 /// floor open under it takes pi × `color` as irradiance; a sun at `Light::color` c
 /// gives a face turned to it c × 72 / 49 (the sun is one unit lamp 7 m away).
 ///
-/// The sky is one radiance in every direction, below the horizon too: a scene that
-/// wants ground out to the horizon gives its floor that reach. Gain: the picture's
-/// background and the light agree, and the sky costs one clear colour plus a ray past
-/// the end of each probe ray that met nothing. Cost: no sun disc, no horizon glow,
-/// no blue-to-white gradient.
+/// The sky has one radiance in every direction. In open space this includes
+/// the lower hemisphere. With a streamed terrain horizon the cone renderer
+/// uses the ground colour to estimate reflected sky light from below.
+/// There is no sun disc, horizon glow or blue-to-white gradient.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sky {
     pub color: [f32; 3],

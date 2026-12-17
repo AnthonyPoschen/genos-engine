@@ -11,6 +11,7 @@
 layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
+#include "cone_environment.glsl"
 #include "cone_specular.glsl"
 
 const float CONE_SPECULAR_WIDTH_MIN = 0.08;
@@ -51,7 +52,7 @@ void main() {
     cone_march_least(pos + m.n * (CONE_LIFT * finest), dir, max(width, CONE_SPECULAR_WIDTH_MIN), spec_least, CONE_START_GAP * finest, CONE_REACH, covered, light);
     cone_horizon_on = false;
     if (cone_sky_on()) {
-        light += scene.sky.rgb * (1.0 - covered);
+        light += cone_environment(dir.y, width * CONE_HALF) * (1.0 - covered);
     }
     vec3 lit = lighting_unpack_rgb9e5(gbuf_word(pixel, 3u));
     vec3 reflected = cone_metal_env(m) * cone_specular_share(m.rough) * light;

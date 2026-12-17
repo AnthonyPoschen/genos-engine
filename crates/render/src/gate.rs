@@ -178,6 +178,8 @@ pub const SHAPE_GROWTH: &str = "shape_growth";
 pub const TERRAIN_DEPTH: &str = "terrain_depth";
 /// Blend terrain height, normal and albedo toward the next level.
 pub const TERRAIN_MORPH: &str = "terrain_morph";
+/// Replace below-horizon sky with terrain reflection for escaping cones.
+pub const TERRAIN_SKY: &str = "terrain_sky";
 /// Let resident landscape meshes block direct sunlight.
 pub const LANDSCAPE_SUN: &str = "landscape_sun";
 
@@ -287,6 +289,7 @@ mod tests {
         assert!(super::guard(super::TERRAIN_DEPTH));
         assert!(super::guard(super::TERRAIN_MORPH));
         assert!(super::guard(super::GLTF_OCCLUSION));
+        assert!(super::guard(super::TERRAIN_SKY));
         assert!(super::guard(super::LANDSCAPE_SUN));
         assert!(super::guard(super::WATER_CLOCK));
         assert!(super::guard(super::OCEAN_WAVES));

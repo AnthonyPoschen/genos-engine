@@ -484,6 +484,74 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
 }
 
 #[test]
+fn terrain_sky_lights_a_lid_more_than_its_shaded_side() {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Sky, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.scene.hdr = HdrSettings::legacy_bytes();
+    world.scene.sky = Some(Sky { color: [0.5; 3] });
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.0, -1.0, 1.0),
+        color: [2.0; 3],
+    });
+    // Two faces of one case share the same finish. Only the lid faces the sun.
+    world.add_landscape(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![
+                    [-2., 0., 0.], [2., 0., 0.], [2., 2., 0.], [-2., 2., 0.],
+                    [-2., 2., 0.], [2., 2., 0.], [2., 2., -3.], [-2., 2., -3.],
+                ],
+                normals: [[0., 0., 1.]; 4].into_iter().chain([[0., 1., 0.]; 4]).collect(),
+                indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+                material: Some(0),
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances: vec![MeshInstance {
+            mesh: 0,
+            transform: genos_render::identity_pose(),
+            node_name: None,
+            skin: None,
+        }],
+        materials: vec![PbrMaterial { metallic: 0.0, ..PbrMaterial::default() }],
+        ..GltfScene::default()
+    });
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0.0, 4.0, 4.0), 0.0, -0.5_f32.atan());
+    let mut sample = |world: &World, mode| {
+        let view = DebugView { mode, ..DebugView::default() };
+        let frame = settled(&mut owner.window, &mut owner.device, world, &camera, view);
+        let width = usize::try_from(owner.device.width()).expect("width");
+        let height = usize::try_from(owner.device.height()).expect("height");
+        let mid = (height / 2) * width + width / 2;
+        let light = frame.luma();
+        [light[mid - 16 * width], light[mid + 16 * width]]
+    };
+    let open = sample(&world, ViewMode::Bounce);
+    world.terrain_horizon_m = 64_000.0;
+    let [lid, side] = sample(&world, ViewMode::Bounce);
+    let [sun, shade] = sample(&world, ViewMode::Direct);
+    // A perfectly reflecting ground should restore the open-sky reading.
+    world.scene.lighting.ambient.ground = [1.0; 3];
+    let white = sample(&world, ViewMode::Bounce);
+    eprintln!("case [lid, side] open {open:?}, terrain [{lid}, {side}], white {white:?}, direct [{sun}, {shade}]");
+    assert!(sun > 80.0 && shade < 3.0, "sun reached the back of the case");
+    assert!(
+        (lid - open[0]).abs() < 5.0 && side < lid
+            && side > 0.5 * open[1] && side < 0.9 * open[1]
+            && (white[1] - open[1]).abs() < 5.0,
+        "terrain must replace sky below the horizon (guard {})",
+        genos_render::TERRAIN_SKY
+    );
+}
+
+#[test]
 fn landscape_props_block_the_sun_until_hidden() {
     use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
     use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Vec3};
