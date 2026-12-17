@@ -181,8 +181,7 @@ impl Ground {
             if let Some(grid) = self.tiles.get(&(source, cell)) {
                 let [ox, oz] = cell.map(|v| v as f32 * f32::from(CELL_M));
                 let terrain = s.spec.offset_y + grid.surface(x / spacing - ox, z / spacing - oz);
-                let at = Vec3::new(x, terrain, z);
-                return Some(self.obstacles.ground_height(at).unwrap_or(terrain));
+                return Some(self.obstacles.support_height(Vec3::new(x, y, z), terrain));
             }
         }
         None

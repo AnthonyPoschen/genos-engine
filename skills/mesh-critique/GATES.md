@@ -44,6 +44,13 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Display
 
+- **A dry river in an HDR capture.** Compare the window with the saved
+  image at the same eye. On an HDR output the editor PNG can omit both
+  the water pass and the toolbar. For a repeatable capture, launch the
+  same view with `GENOS_HDR_OUTPUT=sdr`. Check the waterline against a
+  pier or bank and the wake against a moving hull before editing the bed.
+  This checks the SDR frame. Use the compositor to check the live window.
+
 - **Blue noise on unrelated surfaces.** If the road, vehicle and terrain
   all show saturated speckles, compare the visible window with the editor
   capture before changing normals. On HDR10, the SDR capture missed a
@@ -51,6 +58,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Vehicles and roads
 
+- **A driveable bridge can dam the river.** A raised roadbed carried the
+  wheels but filled the space between the piers. Inspect the span from
+  water level. Check depth across the channel and clearance under the
+  beams. At the same X and Z, probe the [support height](../../docs/systems/terrain.md#static-scenery)
+  above and below the deck. Drive across both joins and check tyre contact.
 - **A clear windscreen can hide a blocked mirror.** From the actual driver
   eye, turn towards each mirror and capture the view. Cast segments to
   the centre and points just inside its rim against the exported cabin.
@@ -170,6 +182,8 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Eyewear:** the lens wraps along the brow curve, and the glasses rest on the nose bridge, with the arms over the ears. A flat rectangle is a fault.
 
 ### Weapons and materials
+
+- **Water motion.** Compare fixed views at two time offsets, including the suspected loop length. Inspect a strip near the far bank as well as the foreground. A near-field picture check passed while the last 19 m of a 61 m channel stayed still. Check the waterline at a fixed post and compare `scene.water_sample` at that point. A moving reflection alone can leave a boat level. See the [river checks](../../docs/systems/renderer.md#moving-rivers).
 
 - **Overlapping UVs.** Coverage and stretch passed on Dunlin while a
   4096 bake reused 196,238 texel interiors. Follow [Read the maps](../pbr-materials/SKILL.md#4-read-the-maps)

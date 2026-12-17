@@ -16,7 +16,14 @@ pub(super) struct Sound {
 }
 
 impl Sound {
-    pub(super) fn project(bank: Option<&std::path::Path>) -> Option<Self> {
+    pub(super) fn for_session(opts: &super::Options) -> Option<Self> {
+        if cfg!(test) || opts.headless || opts.frames.is_some() {
+            return None;
+        }
+        Self::project(opts.audio_bank.as_deref())
+    }
+
+    fn project(bank: Option<&std::path::Path>) -> Option<Self> {
         Some(Self {
             output: LiveAudio::project(bank)?,
             water: Arc::default(),
@@ -26,11 +33,14 @@ impl Sound {
 
     pub(super) fn update(&mut self, rig: &Rig, dt: f32) {
         let visible = !rig.live.loading() && rig.editor.viewer_document().is_none();
-        let (frame, environment) = self.sample(
+        let (frame, mut environment) = self.sample(
             &rig.camera,
             visible.then_some(&rig.live),
             rig.vehicle.as_ref(),
         );
+        if visible {
+            environment.boat = rig.preview.as_ref().and_then(|preview| preview.motorboat());
+        }
         self.output.update(rig.live.epoch(), dt, frame, environment);
     }
 
@@ -52,7 +62,10 @@ impl Sound {
             environment.drive = vehicle.and_then(|car| car.drive_sound(live));
             environment.tree = canopy(live.terrain_trees(), position, |p| live.terrain_wind_at(p));
             let scene = live.scene();
-            if !self.water.same_columns(&scene.water) {
+            if !self.water.same_columns(&scene.water)
+                || self.water.wake_count() != 0
+                || scene.water.wake_count() != 0
+            {
                 self.water = Arc::new(scene.water.clone());
             }
             if !self.water.is_empty() {

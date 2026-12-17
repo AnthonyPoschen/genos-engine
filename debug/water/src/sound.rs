@@ -31,7 +31,7 @@ impl Acoustics {
     }
 
     pub fn sample(
-        &self,
+        &mut self,
         trial: &Trial,
         velocity: Vec3,
         thrust: f32,
@@ -39,6 +39,9 @@ impl Acoustics {
         let camera = &trial.camera;
         let world = &camera.physics;
         let seconds = trial.scene.water_seconds;
+        if self.water.wake_count() != 0 || world.water.wake_count() != 0 {
+            self.water = Arc::new(world.water.clone());
+        }
         let listener = Listener {
             position: camera.position,
             facing: genos_scene::look_direction(camera.yaw, camera.pitch),
@@ -75,7 +78,7 @@ fn the_boat_passes_below_the_road_while_the_listener_changes_views() -> Result<(
         ..Options::default()
     };
     let mut trial = Trial::new(&options)?;
-    let scene = Acoustics::new(&trial);
+    let mut scene = Acoustics::new(&trial);
     for _ in 0..167 {
         trial.tick(options.thrust, 0.0);
     }

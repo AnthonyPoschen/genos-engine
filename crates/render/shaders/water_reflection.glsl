@@ -1,6 +1,6 @@
 // Perspective projection of P + t*R anchored at the water pixel. Both the
 // opaque depth copy and this draw use the same jittered projection.
-vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss) {
+vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss, float range) {
     const float min_rise = 0.005;
     const float near_step = 0.07;
     const float step_growth = 0.25;
@@ -12,10 +12,9 @@ vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss) {
     const float far_field = 36.0;
     const int refine = 5;
     int cap = int(water.forward.w);
-    if (cap == 0 || ray.y <= min_rise) return miss;
+    if (cap == 0 || ray.y <= min_rise || range >= far_field) return miss;
 
     float start = 1.0 / gl_FragCoord.w;
-    if (start >= far_field) return miss;
     float travel = dot(ray, water.forward.xyz);
     vec2 projected = vec2(dot(ray, water.right.xyz) / water.up.w, -dot(ray, water.up.xyz));
     vec2 slope = GRADE_HALF * projected / water.eye.w - travel * (uv - GRADE_HALF);
@@ -55,7 +54,7 @@ vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss) {
             vec2 border = min(at, vec2(1.0) - at);
             float weight = smoothstep(0.0, edge_fade, min(border.x, border.y))
                          * (1.0 - smoothstep(last_full, far_limit, hi))
-                         * (1.0 - smoothstep(near_field, far_field, start));
+                         * (1.0 - smoothstep(near_field, far_field, range));
             return mix(miss, textureLod(scene_color, at, 0.0).rgb, weight);
         }
         lo = t;

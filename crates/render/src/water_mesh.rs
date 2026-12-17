@@ -229,8 +229,9 @@ impl MeshInput {
             );
         }
         let first = vertices.len();
-        let xs = axis(grid.eye.x, self.far, lens[3]);
-        let zs = axis(grid.eye.z, self.far, lens[3]);
+        let moving = grid.water.has_river_motion();
+        let xs = axis(grid.eye.x, self.far, lens[3], moving);
+        let zs = axis(grid.eye.z, self.far, lens[3], moving);
         let ocean = grid.ocean(&xs, &zs);
         if ocean.is_some() {
             let (weights, clarity) = grid.appearance(0);
@@ -279,13 +280,25 @@ impl MeshInput {
     }
 }
 
-fn axis(eye: f64, far: f32, lens: f32) -> Vec<f64> {
+fn axis(eye: f64, far: f32, lens: f32, moving: bool) -> Vec<f64> {
     let mut points = Vec::new();
     let mut step = 0.5;
-    for _ in 0..10 {
+    if moving {
+        for (spacing, lo, hi) in [(0.5, 0, 16), (1., 9, 21), (2., 11, 28)] {
+            let centre = (eye / spacing).round() * spacing;
+            for index in lo..=hi {
+                let offset = f64::from(index) * spacing;
+                points.push(centre - offset);
+                points.push(centre + offset);
+            }
+        }
+        step = 8.;
+    }
+    for level in 0..10 {
+        let inner = if moving && level == 0 { 7 } else { 6 };
         let center = (eye / step).round() * step;
         for index in -12..=12 {
-            if step > 0.5 && i32::abs(index) < 6 {
+            if step > 0.5 && i32::abs(index) < inner {
                 continue;
             }
             points.push(center + f64::from(index) * step);
@@ -297,7 +310,8 @@ fn axis(eye: f64, far: f32, lens: f32) -> Vec<f64> {
     }
     // Anchor the near triangles to the sampled eye height. Without this,
     // interpolation across a 50 cm cell can miss a crest by several cm.
-    if lens > 0.0 && points.len() + 3 <= AXIS_CAP {
+    // Only the single-ocean GPU path has a fixed upload capacity.
+    if lens > 0.0 && (moving || points.len() + 3 <= AXIS_CAP) {
         let offset = f64::from(lens);
         points.extend([eye - offset, eye, eye + offset]);
     }
@@ -328,7 +342,12 @@ impl Grid<'_> {
             genos_scene::water::WaterAppearance::default()
         };
         let [r, g, b] = appearance.color.map(crate::pack::unorm16);
-        ([r, g, b, 0], appearance.clarity)
+        let river = if self.water.river_motion(region).is_some() {
+            u16::MAX
+        } else {
+            0
+        };
+        ([r, g, b, river], appearance.clarity)
     }
 
     fn ocean(&self, xs: &[f64], zs: &[f64]) -> Option<OceanGrid> {
@@ -401,7 +420,7 @@ impl Grid<'_> {
                         normal: [s.normal.x, s.normal.y, s.normal.z],
                         // Negative values distinguish region triangles from legacy quads.
                         shade: -1.0 - u16::try_from(s.region).map_or(65_536.0, f32::from),
-                        uv: [compression, clarity],
+                        uv: [if weights[3] > 0 { s.foam } else { compression }, clarity],
                         joints: [0; 4],
                         weights,
                     };
@@ -470,6 +489,52 @@ mod tests {
     use super::*;
     use genos_scene::water::GerstnerWave;
     use genos_scene::{Floor, Scene};
+
+    #[test]
+    fn river_vertices_follow_physics_at_the_eye_and_across_the_channel() -> Result<(), String> {
+        let mut scene = Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 100.0,
+            half_z: 100.0,
+            color: [1.0; 3],
+        });
+        let points = [-100., 100.].map(|x| genos_scene::water::RiverPoint {
+            center: WidePos::new(x, 0., 0.),
+            width: 140.,
+            depth: 3.,
+            speed: 1.,
+        });
+        scene.water.add_river(points.to_vec())?;
+        scene.water.enable_river_motion(0, &[])?;
+        let mut world = crate::World::from_scene(scene);
+        let mut camera = Camera::new(0., 0., 0.);
+        camera.position = Vec3::new(0., 1.7, 0.);
+        camera.far = 65_000.;
+        let mut vertices = Vec::new();
+        let mut first = [0.; 2];
+        for time in [0., 1.] {
+            world.scene.water_seconds = time;
+            vertices.clear();
+            append(&mut vertices, &world, &camera, 0., 1.);
+            for (slot, z) in first.iter_mut().zip([0_f32, 50.]) {
+                let point = WidePos::new(0., 0., z.into());
+                let expected = world.scene.water.sample(point, time).ok_or("dry")?;
+                let v = vertices
+                    .iter()
+                    .find(|v| v.pos[0].abs() < 1e-6 && (v.pos[2] - z).abs() < 1e-6)
+                    .ok_or("missing river vertex")?;
+                let height = v.pos[1] + camera.position.y;
+                assert!((height - f32_from_f64(expected.surface_y)).abs() < 1e-5);
+                if time > 0. {
+                    assert!((height - *slot).abs() > 1e-5);
+                }
+                *slot = height;
+            }
+        }
+        // Even a long view needs a node at a submerged camera's exact XZ.
+        assert!(axis(0.123, camera.far, 0.05, true).contains(&0.123));
+        Ok(())
+    }
 
     #[test]
     fn an_ocean_uploads_one_quad_and_falls_back_without_dropping_waves() -> Result<(), String> {

@@ -658,6 +658,51 @@ fn water_flows_below_a_dry_deck() {
 }
 
 #[test]
+fn river_motion_reaches_the_far_bank() {
+    use genos_scene::water::{RiverPoint, Water, WidePos};
+    let (_gpu, mut owner) = open();
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let height = usize::try_from(owner.device.height()).expect("height");
+    let mut world = river_bed_and_deck();
+    world.objects.clear();
+    world.scene.water = Water::new();
+    world.scene.water.add_river([-200., 200.].map(|x| RiverPoint {
+        center: WidePos::new(x, 0., 0.),
+        width: 62.,
+        depth: 3.,
+        speed: 1.3,
+    }).to_vec()).expect("channel");
+    let mut camera = Camera::new(0., 30., 0.);
+    camera.position.y = 7.;
+    camera.pitch = -(7_f32 / 53.).atan();
+    owner.device.set_debug_view(DebugView { mode: ViewMode::Albedo, ..DebugView::default() });
+    // At this angle the centre rows land beyond the old 42 m ripple cutoff.
+    let mut strip = |world: &mut World, seconds| {
+        world.scene.water_seconds = seconds;
+        let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+        let offset = (height / 2 - 1) * width * 4;
+        frame.pixels[offset..offset + 2 * width * 4].to_vec()
+    };
+    let old = strip(&mut world, 0.);
+    let changes = |a: &[u8], b: &[u8]| {
+        a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 2).count()
+    };
+    let quiet = changes(&old, &strip(&mut world, 1.5));
+    world.scene.water.enable_river_motion(0, &[]).expect("moving water");
+    let first = strip(&mut world, 0.);
+    let later = strip(&mut world, 1.5);
+    let moved = changes(&first, &later);
+    let frozen = changes(&later, &strip(&mut world, 1.5));
+    eprintln!("53 m across the river, changed channels: quiet {quiet}, moving {moved}, frozen {frozen}");
+    assert_eq!(frozen, 0, "the far bank moved while the clock was paused");
+    assert!(
+        moved > quiet + width / 4,
+        "no visible river motion at the far bank (guard {})",
+        genos_render::WATER_CLOCK
+    );
+}
+
+#[test]
 fn a_wake_requires_motion_through_water() {
     use genos_render::WaterMotion;
     use genos_scene::Vec3;

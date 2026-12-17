@@ -17,6 +17,37 @@ A game decides who can swim and how to steer a boat.
 - `crates/physics/src/buoyancy.rs` applies forces before integration. `contact.rs` checks loads that rest on floating bodies.
 - `debug/physics/src/scenes.rs` builds the example hull with `add_boat`.
 
+## River motion
+
+Add [`water motion`](scene.md#water-regions) to a river or call
+`Water::enable_river_motion(region, &piers)`. An empty pier list works.
+Three small waves add up to 2.5 cm on a flowing reach. Each pier creates
+a local disturbance that depends on the current and passing waves.
+Sampling gives the displaced height, normal, vertical velocity and foam.
+Depth changes by the same amount as height, keeping the bed in place.
+
+Each wet body emits from the stern at 8 Hz when its speed through the
+water is 1.5–100 m/s and the current is at most 25 m/s. The first
+displacement box sets the beam and length. Waves drift with the current
+at emission, spread to both sides at 2.35 m/s and die out over eight
+seconds. Foam lasts four seconds. The solver keeps the newest 512
+emissions across all rivers. A spatial index limits work near each query.
+Combined displacement stays below 22 cm and 33% of local depth.
+Added vertical speed stays within 1 m/s.
+
+Keep interacting hulls in one physics world. For a separate display
+scene, clone its water into the physics world once. After stepping,
+call `scene.water.sync_wakes(&physics.water)` and copy the physics clock
+to `scene.water_seconds`. If the display keeps running on its own after
+the simulation stops, call `scene.water.age_wakes(scene.water_seconds)`.
+Camera position and drawing settings have no part in the forces.
+
+Run `cargo test -p genos-physics --test river_motion`. Removing a powered
+hull must leave a delayed, smaller wave at 9 m than at 3 m. Eleven hulls
+must stay stable and leave no stored waves after they disappear.
+Use [`scene.water_sample`](editor/agent-inspection.md#water-at-a-point)
+to check the same point at successive times.
+
 ## Live simulation thread
 
 Ordinary game draws start one dedicated `genos-water` CPU thread per renderer on the first scene with water. No game setting or startup call is required. Dry-only renderers start no worker. The thread parks between requests and joins at shutdown. The [renderer](renderer.md#water-in-a-perspective-view) submits the water geometry before packing the rest of the scene and uses only an exact match at upload.
@@ -55,6 +86,7 @@ Run from the repository root. The first three commands need no display. The othe
 cargo run -p genos-water -- --check
 cargo run --release -p genos-water -- --thread-check
 cargo run -p genos-water -- --scene ocean --steps 480 --replay
+cargo run --release -p genos-water -- --scene river --river-motion --thrust 6000 --second 5 --steps 340 --replay
 cargo run --release -p genos-water -- --game-check
 cargo run -p genos-water -- --scene river --play
 cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --play
@@ -72,6 +104,7 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | Option | What to check |
 |---|---|
 | `--scene river` (default) | Let the boat drift. The channel drops 0.48 m over 160 m and widens from 16 to 24 m. The 2 m/s current carries the boat under the road. Try steering into a pier. |
+| `--river-motion` | Enable river ripples, pier disturbances and physical wakes. Inspect `water.displacement_m`, `water.foam` and `water.wake_packets` in the JSON. |
 | `--scene lake` | Check the steady draft against the flat surface at Y = 3 m. |
 | `--scene ocean` | Two wave trains lift and pitch the hull. Watch the waterline move against the posts. |
 | `--wind MPS DEG FETCH` | Replace the ocean waves at launch. Set wind speed at 10 m above the sea (0–40 m/s), travel direction (0–360° from +X toward +Z) and distance over open water (1–1,000,000 m). Omit the flag to use the scene waves. |
@@ -88,7 +121,7 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | `--water-color R G B` | Override the scene's linear RGB scattering colour. Each channel ranges from 0 to 1. |
 | `--clarity X` | Scale visibility distance from 0.05 to 20 times the default. At 2 the same light loss takes twice the distance. |
 | `--crest-foam` | Brighten compressed wave crests on the ocean. Off by default. The **Foam** button toggles it during play without restarting the trial. |
-| `--no-wake` | Compare a powered run in a second directory. The [wake](renderer.md#water-in-a-perspective-view) should vanish and the physics hash should match. |
+| `--no-wake` | Hide the [visual wake](renderer.md#water-in-a-perspective-view) on the original surfaces. This leaves physical river waves and their foam intact. |
 | `--check` | Run six fixed trials. Each line contains inputs, heave over the final four seconds, a verdict and the final state. A failed check exits nonzero. |
 | `--game-check` | Test the default water thread with ordinary draws in a Vulkan window. Compare every tick with serial physics and print worker counts and median frame time. |
 | `--thread-check` | [Pause the frame consumer](#check-a-stalled-frame) on the river, lake and ocean. Compare each received state with serial physics and report worker and handoff times. |
@@ -198,13 +231,15 @@ River sections are straight with round ends. The direction can change abruptly a
 Lakes use an even-odd polygon. Depth is authored. There is no terrain query or world-cell cook.
 The sampler searches resident regions and river segments in order. One box uses 16 queries per tick.
 The force model ignores variation across the width of a column and along its tilted axis.
-It transfers momentum to the body. The current and waves remain prescribed.
+The current and ambient waves remain prescribed. River wakes follow the
+emission velocity through bends. Pier effects approximate local interference.
+The solver does not trace reflections or propagate around solid obstacles.
 
 ## Networking
 
-- Replicated state: water regions, resolved wave components and displacement boxes are content. Dynamic bodies use the usual pose and velocity. The server tick sets wave time.
-- Authority: the server steps the hull and cargo. The game supplies control inputs.
-- Prediction / rollback: interpolate remote bodies. A checkpoint restores the water clock, poses, velocities and contact state together.
+- Replicated state includes river pier locations in content and live wake history alongside body poses, velocities and the simulation tick.
+- The server steps the hulls, cargo and wakes from game inputs.
+- For prediction and rollback, restore the water snapshot and clock with the bodies and contacts. Interpolate remote bodies.
 - Determinism: use identical content, box order, input and 60 Hz ticks in one process. Cross-platform bit equality remains untested.
 - Headless server: the same physics crate samples water and steps bodies without a window or Vulkan. The wire codec remains future work.
 

@@ -29,6 +29,7 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
                               1/2/3 river/lake/ocean, R reset, P pause, V view
                               Hear the motor, wake and water from the camera
   --crest-foam                Add foam along compressed ocean crests
+  --river-motion              Enable river ripples, pier disturbance and hull waves
   --water-color R G B         Override linear RGB scattering (each 0 to 1)
   --clarity X                 Visibility multiplier (0.05 to 20, scene default)
   --no-water-reflections      Hide reflections of visible geometry
@@ -76,6 +77,7 @@ struct Options {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Effects {
+    river_motion: bool,
     reflections: bool,
     caustics: bool,
 }
@@ -95,6 +97,7 @@ impl Default for Options {
             second: None,
             mode: Mode::Fixed,
             effects: Effects {
+                river_motion: false,
                 reflections: true,
                 caustics: true,
             },
@@ -147,6 +150,7 @@ fn run() -> Result<(), String> {
             "--audio-bank" => options.audio_bank = Some(value()?.into()),
             "--out" => options.out = value()?,
             "--crest-foam" => options.crest_foam = true,
+            "--river-motion" => options.effects.river_motion = true,
             "--water-color" => {
                 let mut channel = || number(&value()?, 0.0, 1.0);
                 options.water_color = Some([channel()?, channel()?, channel()?]);
@@ -245,6 +249,11 @@ impl Trial {
             color: [0.44, 0.68, 0.87],
         });
         scene.water = entry.water;
+        if options.effects.river_motion && options.scene == "river" {
+            scene
+                .water
+                .enable_river_motion(0, &[[0., 7., 0.85], [0., -7., 0.85]])?;
+        }
         let mut look = scene.water.appearance(0).ok_or("missing water region")?;
         let wind = options.wind.filter(|_| options.scene == "ocean");
         if let Some(sea) = wind {
@@ -326,6 +335,7 @@ impl Trial {
     fn tick(&mut self, thrust: f32, turn: f32) {
         drive(&mut self.camera.physics, self.hull, thrust, turn);
         self.scene.water_seconds = f32_from_f64(self.camera.physics.water_seconds);
+        self.scene.water.sync_wakes(&self.camera.physics.water);
         self.ticks += 1;
     }
 
@@ -346,8 +356,8 @@ impl Trial {
             || "null".into(),
             |s| {
                 format!(
-                    r#"{{"surface_y":{},"depth":{},"immersion":{},"velocity":[{},{},{}]}}"#,
-                    s.surface_y, s.depth, s.immersion, s.velocity.x, s.velocity.y, s.velocity.z
+                    r#"{{"surface_y":{},"depth":{},"immersion":{},"displacement_m":{},"foam":{},"wake_packets":{},"velocity":[{},{},{}]}}"#,
+                    s.surface_y, s.depth, s.immersion,s.displacement,s.foam,world.water.wake_count(), s.velocity.x, s.velocity.y, s.velocity.z
                 )
             },
         );

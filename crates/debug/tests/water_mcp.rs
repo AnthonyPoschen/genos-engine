@@ -47,6 +47,10 @@ fn water_sample_uses_the_camera_or_an_explicit_point_in_an_open_scene() -> Resul
         assert_eq!(eye.get("seconds"), Some(&json::float(8.0)));
         assert_eq!(eye.get("color"), Some(&json::parse("[0.046,0.39,0.49]")?));
         assert_eq!(eye.get("clarity"), Some(&json::float(1.0)));
+        assert_eq!(eye.get("river_motion"), Some(&json::bool(false)));
+        assert_eq!(eye.get("displacement_m"), Some(&json::float(0.0)));
+        assert_eq!(eye.get("wake_packets"), Some(&json::int(0)));
+        assert_eq!(eye.get("foam"), Some(&json::float(0.0)));
         let shore = request(r#"{"x":9,"y":1,"z":9}"#)?;
         assert_eq!(shore.get("hit"), Some(&json::bool(false)));
         assert!(shore.get("color").is_none() && shore.get("clarity").is_none());

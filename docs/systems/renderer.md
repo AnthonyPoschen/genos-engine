@@ -287,7 +287,17 @@ Enable [Crest foam](reflections-design.md#debug-and-tests) to brighten compresse
 
 Run `cargo test -p genos-render --test gate_presented crest_foam_tracks_compressed_waves -- --nocapture`. The foam must brighten part of the moving surface, leave the deck alone and have no effect on a flat sea. With `--features knockout` and `GENOS_KNOCKOUT=crest_foam`, no pixels brighten and the check fails.
 
-Submit moving bodies to `World.water_motions` each frame. For each `WaterMotion` set the center, velocity, half width and half height in world axes. The first six bodies that cross the surface and move at least 0.15 m/s through the water produce wakes. Only regions 0 to 65,535 support wakes. The shader draws two diverging crests and foam behind each body in its own region. It uses velocity relative to the current and the fraction of the body that intersects the surface. The effect has no history and exerts no force.
+### Moving rivers
+
+For a river with [physical waves](water.md#river-motion), each vertex samples the same surface as the hulls. The grid uses 0.5 m steps near the eye, 1 m out to 21 m and 2 m out to 56 m along each axis. Beyond this it uses 8 m steps and doubles the spacing with distance. Distant vertices still follow the water height. Interpolation can miss narrow crests between vertices.
+
+Four layers of fine ripples move with the current. Each fades according to the area a pixel covers. The shader breaks up foam separately so the short waves leave no regular stripes across a wake. Screen reflections fade with radial distance from 12 to 36 m. The riverbed receives a weaker light pattern from the same ripple phases. These shading effects leave the physics samples unchanged.
+
+Run `cargo test -p genos-render --test gate_presented river_motion_reaches_the_far_bank -- --nocapture`. Water used to stop changing past 42 m and repeat after 1.5 s. The check compares the same strip at 53 m, both after 1.5 s and at a fixed time. With `--features knockout` and `GENOS_KNOCKOUT=water_clock` the strip stays still and the check fails. Run `cargo test -p genos-render --lib water_mesh` for a separate comparison of vertex and physics heights.
+
+### Visual wakes on other surfaces
+
+Submit moving bodies to `World.water_motions` each frame. For each `WaterMotion` set the center, velocity, half width and half height in world axes. The first six bodies that cross the surface and move at least 0.15 m/s through the water produce wakes. Only regions 0 to 65,535 support wakes. The shader draws two diverging crests and foam behind each body in its own region. It uses velocity relative to the current and the fraction of the body that intersects the surface. The effect has no history and exerts no force. Rivers with physical wakes ignore this overlay.
 
 Run `cargo test -p genos-render --test gate_presented a_wake_requires_motion_through_water -- --nocapture`. A body in the air or drifting with the current must leave the frame unchanged. A body moving upstream must change more than 100 pixels. With `--features knockout` and `GENOS_KNOCKOUT=water_wake` that count drops to zero.
 

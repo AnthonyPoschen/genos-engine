@@ -1768,10 +1768,7 @@ impl App {
     }
 
     fn advance<'a>(&mut self, dt: f32, physics: impl IntoIterator<Item = (f32, &'a [genos_foliage::Contact])>) {
-        let scene = self.scene();
-        if !scene.water.is_empty() {
-            scene.water_seconds += dt;
-        }
+        live_scene::advance_water(self.scene(), dt);
         match &mut self.show {
             Show::Stress(stage) => stage.advance(dt),
             Show::Still(world) => {

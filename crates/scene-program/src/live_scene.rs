@@ -22,6 +22,14 @@ use super::{
 
 mod bindings;
 
+/// Keep a released preview's trail moving with the editor clock.
+pub(super) fn advance_water(scene: &mut Scene, dt: f32) {
+    if !scene.water.is_empty() {
+        scene.water_seconds += dt;
+        scene.water.age_wakes(scene.water_seconds);
+    }
+}
+
 /// The scene catalog: the scene files, then a game's own (`GENOS_SCENES`).
 /// A name the list already has keeps its first file.
 pub(crate) fn scene_entries() -> Result<Vec<genos_scene_lib::Entry>, String> {
@@ -159,6 +167,7 @@ impl LiveScene {
     /// Put `scene` in the open world, keeping the catalog entry.
     pub fn replace_scene(&mut self, mut scene: Scene) {
         if scene.water.same_columns(&self.scene().water) {
+            scene.water.sync_wakes(&self.scene().water);
             scene.water_seconds = self.scene().water_seconds;
         }
         // Imported meshes, textures and baked fields belong to the render world.
@@ -247,8 +256,8 @@ impl LiveScene {
         }
     }
 
-    /// Height of the resident terrain triangle below or above this position.
-    /// The eye's height selects the active floor. No disk access or extrapolation.
+    /// Height of the resident terrain, step or deck at this position.
+    /// The eye or vehicle height selects the active floor and reachable decks.
     #[must_use]
     pub fn terrain_height(&self, eye: genos_scene::Vec3) -> Option<f32> {
         self.app.terrain.as_ref()?.ground.height([eye.x, eye.y, eye.z])
@@ -826,6 +835,72 @@ mod terrain_tests {
         assert_eq!(counts[2].1, 0);
         assert!(counts[3].1 > 0 && counts[3].1 < counts[4].1);
         assert_eq!(counts[5..], [counts[3], counts[1], counts[0]]);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_deck_supports_walkers_and_wheels_above_another_path() -> Result<(), Box<dyn std::error::Error>> {
+        use genos_scene::Vec3;
+        use genos_terrain::collision::Surface;
+
+        let dir = std::env::temp_dir().join(format!("genos-deck-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("flat.r16");
+        fs::write(&raw, vec![0; 257 * 257 * 2])?;
+        for (file, cell, range) in [("flat", [-1, -1], [125., 126.]), ("bed", [-3, -2], [123., 124.])] {
+            let terrain = dir.join(format!("{file}.terrain"));
+            if terrain.exists() {
+                fs::remove_file(&terrain)?;
+            }
+            genos_terrain::pack(&raw, &terrain, cell, [1, 1], range)?;
+        }
+        let vertices = [0_f32, 0., 0., 0., 0., 4., 4., 0., 0.];
+        fs::write(dir.join("deck.bin"), vertices.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>())?;
+        fs::write(dir.join("deck.gltf"), r#"{
+            "asset":{"version":"2.0"},
+            "buffers":[{"uri":"deck.bin","byteLength":36}],
+            "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+            "materials":[{"name":"Asphalt worn"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+            "nodes":[
+                {"mesh":0,"name":"Bridge.deck","translation":[-132,133,-128]},
+                {"mesh":0,"name":"Gravel shoulder.dirt.deck","translation":[-128,133,-128]},
+                {"mesh":0,"name":"Step.ground","translation":[-132,125.25,-128]},
+                {"mesh":0,"name":"Landing.ground","translation":[-132,129,-128]}
+            ]
+        }"#)?;
+        fs::write(dir.join("deck.scene"),
+            "name deck\nkind terrain\nterrain-level 0 400 0 flat.terrain\nterrain-inset bed.terrain\n\
+             terrain-model deck.gltf\ncheckpoint top -131 390 -127 yaw 0\ncheck top mean 1\n")?;
+        let mut live = LiveScene::open_catalog(&dir, "deck", genos_scene_lib::load_dir(&dir)?)?;
+        let height = |y| live.terrain_height(Vec3::new(-131., y, -127.));
+        assert_eq!(height(134.7), Some(133.), "walking eye");
+        assert_eq!(height(133.47), Some(133.), "wheel hub");
+        assert_eq!(height(132.75), Some(133.), "vehicle origin on the approach");
+        assert_eq!(height(126.95), Some(125.25), "steps beneath the deck");
+        assert_eq!(height(130.), Some(125.25), "a high .ground face is still out of reach");
+        assert_eq!(height(401.), None, "inactive terrain floor");
+        assert_eq!(live.terrain_height(Vec3::new(-126., 134.7, -125.)), Some(125.), "beside the shoulder");
+        let surfaces = live.terrain_obstacles().ok_or("missing deck")?;
+        assert_eq!(surfaces.surface_at(Vec3::new(-131., 133., -127.)), Some(Surface::Pavement));
+        assert_eq!(surfaces.surface_at(Vec3::new(-127., 133., -127.)), Some(Surface::Dirt));
+
+        let mut camera = Camera::new(-131., -127., 0.);
+        camera.position.y = 134.7;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            live.poll_load(&mut camera)?;
+            assert_eq!(live.terrain_height(camera.position), Some(133.));
+            if live.terrain_height(Vec3::new(-131., 125., -127.)) == Some(123.) {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err("the fine bed never replaced the path under the deck".into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
         fs::remove_dir_all(dir)?;
         Ok(())
     }
