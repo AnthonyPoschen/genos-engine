@@ -8,6 +8,7 @@ use genos_math::f32_from_f64;
 use genos_render::{Bounds, DrawKind, Object, World};
 use genos_scene::{Mat4, Vec3};
 use genos_scene_program::LiveScene;
+use genos_terrain::collision::Hull;
 use std::path::Path;
 use std::time::Duration;
 
@@ -263,12 +264,13 @@ impl Preview {
         let track = positive(command, "track")?;
         let wheelbase = positive(command, "wheelbase")?;
         let radius = positive(command, "radius")?;
-        let car = RoadCar::new(eye, yaw, wheelbase, track, radius, &|eye| {
+        let mut car = RoadCar::new(eye, yaw, wheelbase, track, radius, &|eye| {
             live.terrain_height(eye)
         })
         .ok_or("vehicle needs resident terrain at spawn and all four wheels")?;
         let mut body = load("body")?;
         let wheel = load("wheel")?;
+        let obstacles = live.terrain_obstacles().cloned();
         let world = live.terrain_world_mut().ok_or("vehicle requires terrain")?;
         let controls = Control::load(command, &mut body, world)?;
         let mut chassis = Part::load(world, &body);
@@ -276,6 +278,25 @@ impl Preview {
         if chassis.is_empty() || tire.is_empty() {
             return Err("vehicle body and wheel must contain triangles".into());
         }
+        // Bound only real stationary body parts, before adding hidden shadow
+        // boxes. The body coordinates are relative to the axle midpoint.
+        let extent = |axis: usize| {
+            let (low, high) =
+                chassis
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), part| {
+                        let mid = part.bounds.center[axis];
+                        let half = part.bounds.half[axis];
+                        (lo.min(mid - half), hi.max(mid + half))
+                    });
+            (f32::midpoint(low, high), 0.5 * (high - low))
+        };
+        let [(x, width), (y, height), (z, depth)] = [0, 1, 2].map(extent);
+        car.set_body(
+            Vec3::new(x, y, z),
+            Vec3::new(width, height, depth),
+            obstacles,
+        );
         for i in -2_i16..=2 {
             let z = wheelbase * 0.25 * f32::from(i);
             chassis.push(Part::shade(
@@ -309,6 +330,18 @@ impl Preview {
 
     pub(super) fn hatch_opening(&self) -> Option<f32> {
         self.controls.iter().find_map(|control| control.motion.opening())
+    }
+
+    pub(super) fn parked_hull(&self) -> Option<Hull> {
+        if self.active {
+            None
+        } else {
+            self.car.hull()
+        }
+    }
+
+    pub(super) fn driving_hit(&self) -> Option<bool> {
+        self.active.then_some(self.car.blocked)
     }
 
     pub(super) fn active(&self) -> bool {
@@ -351,6 +384,15 @@ impl Preview {
                 body.transform_point(Vec3::new(-7.35 * sin, 3.45 - 5. * tilt, 7.35 * cos));
             if let Some(ground) = live.terrain_height(eye) {
                 eye.y = eye.y.max(ground + 1.0);
+            }
+            // Keep the chase eye on the vehicle side of walls, including
+            // when the driver backs in or swings the view around a corner.
+            if let Some(index) = live.terrain_obstacles() {
+                let pivot = body.transform_point(Vec3::Y * 1.85);
+                let lens = |at| Hull::new(Mat4::IDENTITY, at, Vec3::new(0.14, 0.14, 0.14));
+                if let Some(hit) = index.sweep(lens(pivot), lens(eye)) {
+                    eye = pivot.lerp(eye, hit.time);
+                }
             }
             (
                 eye,

@@ -9,3 +9,5 @@ workspace = true
 
 [dependencies]
 genos-terrain = { path = "../../crates/terrain" }
+genos-load = { path = "../../crates/load" }
+genos-math = { path = "../../crates/math" }

@@ -3,6 +3,7 @@
 mod inset;
 use genos_render::{identity_pose, Bounds, DrawKind, Object, World};
 use genos_scene_lib::TerrainSource;
+use genos_terrain::collision::Obstacles;
 use genos_terrain::{Terrain, CELL_M};
 use inset::{Grid, Inset};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +63,7 @@ struct TerrainSurface {
 }
 
 pub(super) struct Stream {
+    pub(super) obstacles: Arc<Obstacles>,
     sources: Arc<Vec<Source>>,
     spacing_m: f32,
     base: usize,
@@ -185,11 +187,14 @@ impl Stream {
         // A full fine cell has 256² × 6 vertices, plus headroom for scenery.
         world.frame_budget_bytes += extra as u64 * 32 * 1024 * 1024;
         let fixed = world.objects.len();
+        let mut obstacles = Obstacles::default();
         for path in models {
             let model = genos_load::load_gltf_file(dir.join(path))
                 .map_err(|e| format!("terrain model {path}: {e}"))?;
+            obstacles.add_model(&model).map_err(|err| format!("terrain model {path}: {err}"))?;
             world.add_landscape(&model);
         }
+        obstacles.build();
         let id = if let Some(path) = detail {
             let bytes = std::fs::read(dir.join(path)).map_err(|e| format!("{path}: {e}"))?;
             let image = genos_load::decode_image(&bytes).map_err(|e| format!("{path}: {e:?}"))?;
@@ -210,6 +215,7 @@ impl Stream {
             textured: detail.is_some(),
         };
         let mut stream = Self {
+            obstacles: Arc::new(obstacles),
             sources: Arc::new(sources),
             spacing_m,
             base: world.objects.len(),

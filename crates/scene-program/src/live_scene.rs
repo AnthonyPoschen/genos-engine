@@ -237,6 +237,12 @@ impl LiveScene {
         &self.app.entry().name
     }
 
+    /// Fixed scenery for this terrain scene, shared across streaming updates.
+    #[must_use]
+    pub fn terrain_obstacles(&self) -> Option<&std::sync::Arc<genos_terrain::collision::Obstacles>> {
+        self.app.terrain.as_ref().map(|stream| &stream.obstacles)
+    }
+
     /// Height of the resident terrain triangle below or above this position.
     /// The eye's height selects the active floor. No disk access or extrapolation.
     #[must_use]

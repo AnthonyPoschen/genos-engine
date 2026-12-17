@@ -1,5 +1,7 @@
 //! Free flight, walking on terrain and orbit around a double-clicked object.
 
+use std::sync::Arc;
+use genos_terrain::collision::{Hull, Obstacles};
 use genos_ecs::SceneHandle;
 use genos_json::Value;
 use genos_scene::{look_direction, Vec3, PITCH_LIMIT};
@@ -51,6 +53,9 @@ pub(crate) struct CameraState {
     mode: Mode,
     free_speed: f32,
     walk_speed: f32,
+    obstacles: Option<Arc<Obstacles>>,
+    parked: Option<Hull>,
+    blocked: bool,
     pub(super) ground: Option<f32>,
     /// Signed metres per second and whether the view is inside the cab.
     pub(super) drive: Option<(f32, bool)>,
@@ -70,6 +75,9 @@ impl Default for CameraState {
             mode: Mode::Free,
             free_speed: DEFAULT_SPEED,
             walk_speed: WALK_SPEED,
+            obstacles: None,
+            parked: None,
+            blocked: false,
             ground: None,
             drive: None,
             vehicle_available: false,
@@ -229,6 +237,7 @@ impl Editor {
         let show_hint = self.live.cam.walking() || mode == Mode::Walk;
         self.unfocus();
         self.live.cam.mode = mode;
+        self.live.cam.blocked = false;
         self.live.cam.held_ms = 0;
         self.live.cam.press = None;
         if show_hint {
@@ -275,7 +284,18 @@ impl Editor {
         let direction = (across * right + forward * ahead + vertical * up).normalize();
         let delta = direction * step + forward * (wheel * speed * SECONDS_PER_NOTCH);
         let before = camera.target;
-        let requested = delta + self.live.cam.remainder;
+        let mut requested = delta + self.live.cam.remainder;
+        if walking {
+            if let Some(solids) = &self.live.cam.obstacles {
+                let lift = Vec3::Y * genos_scene::CAMERA_HEIGHT;
+                (requested, self.live.cam.blocked) = solids.walk(
+                    camera.eye() - lift,
+                    requested,
+                    self.live.cam.parked,
+                    &|foot| height(foot + lift),
+                );
+            }
+        }
         camera.target += requested;
         self.live.cam.remainder = requested - (camera.target - before);
         if walking {
@@ -464,6 +484,18 @@ impl Editor {
         self.live.cam.hatch_opening = fraction;
     }
 
+    /// Supply this scene's fixed obstacles and the current parked vehicle.
+    /// The contact flag describes the last movement, independent of speed settings.
+    pub fn set_obstacles(&mut self, obstacles: Option<&Arc<Obstacles>>, parked: Option<Hull>, driving_hit: Option<bool>) {
+        self.live.cam.obstacles = obstacles.cloned();
+        self.live.cam.parked = parked;
+        if let Some(hit) = driving_hit {
+            self.live.cam.blocked = hit;
+        } else if !self.live.cam.walking() {
+            self.live.cam.blocked = false;
+        }
+    }
+
     /// Display the transient terrain vehicle preview in the viewport and context.
     pub fn show_drive(&mut self, state: Option<(f32, bool)>) {
         if self.live.cam.drive.is_some() && state.is_none() && self.live.cam.vehicle_available {
@@ -486,6 +518,9 @@ impl Editor {
         let speed = self.live.cam.drive.map_or(self.live.cam.speed_mps(), |(speed, _)| speed);
         genos_json::object([
             ("mode", genos_json::string(mode)),
+            ("collision", genos_json::bool(self.live.cam.blocked)),
+            ("solid_triangles", genos_json::int(self.live.cam.obstacles.as_ref()
+                .and_then(|index| i64::try_from(index.triangles()).ok()).unwrap_or(0))),
             ("vehicle_available", genos_json::bool(self.live.cam.vehicle_available)),
             ("hatch_opening", self.live.cam.hatch_opening.map_or(Value::Null, num)),
             ("eye", genos_json::array(vec![num(eye.x), num(eye.y), num(eye.z)])),

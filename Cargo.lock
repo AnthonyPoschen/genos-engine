@@ -328,6 +328,7 @@ dependencies = [
  "genos-render",
  "genos-scene",
  "genos-scene-program",
+ "genos-terrain",
  "genos-ui",
  "genos-weapons",
  "genos-window",
@@ -709,11 +710,17 @@ dependencies = [
 [[package]]
 name = "genos-terrain"
 version = "0.1.0"
+dependencies = [
+ "genos-load",
+ "genos-math",
+]
 
 [[package]]
 name = "genos-terrain-view"
 version = "0.1.0"
 dependencies = [
+ "genos-load",
+ "genos-math",
  "genos-terrain",
 ]
 

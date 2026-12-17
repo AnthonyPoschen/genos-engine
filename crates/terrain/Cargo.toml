@@ -7,3 +7,7 @@ description = "Pack and sample terrain heights by world cell."
 
 [lints]
 workspace = true
+
+[dependencies]
+genos-math = { path = "../math" }
+genos-load = { path = "../load" }

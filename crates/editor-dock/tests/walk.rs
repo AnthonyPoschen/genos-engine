@@ -62,6 +62,33 @@ fn walk_follows_the_slope_at_eye_height_and_stops_at_the_edge() -> Result<(), St
 }
 
 #[test]
+fn both_walking_and_scrolling_stop_at_a_parked_vehicle() -> Result<(), String> {
+    use genos_scene::Mat4;
+    use genos_terrain::collision::{Hull, Obstacles};
+    use std::sync::Arc;
+
+    let ground = |_: Vec3| Some(0.);
+    let parked = Hull::new(Mat4::IDENTITY, Vec3::new(0., 1., -4.), Vec3::new(1., 0.9, 2.));
+    for (wheel, forward) in [(1., 0.), (0., 1.)] {
+        let (mut editor, _) = start();
+        editor.look_from(Vec3::new(0., 2., 0.), 0., 0.);
+        editor.set_obstacles(Some(&Arc::new(Obstacles::default())), Some(parked), None);
+        editor.drive_on_terrain(r#"{"do":"camera","mode":"walk","speed_mps":40}"#, &ground)?;
+        let mut input = EditorInput {
+            x: 640., y: 360., now_ms: 1100, walk: [0., forward, 0.], wheel, ..EditorInput::default()
+        };
+        editor.input_on_terrain(&input, &ground)?;
+        assert!((editor.camera().eye().z + 1.688).abs() < 0.002, "wheel {wheel}, eye {:?}", editor.camera().eye());
+        input.now_ms += 100;
+        input.walk[1] = -forward;
+        input.wheel = -wheel;
+        editor.input_on_terrain(&input, &ground)?;
+        assert!(editor.camera().eye().z > 2.);
+    }
+    Ok(())
+}
+
+#[test]
 fn walk_requires_terrain_and_preserves_flight_speed() -> Result<(), String> {
     let (mut editor, before) = start();
     editor.drive(r#"{"do":"camera","speed_mps":128}"#)?;

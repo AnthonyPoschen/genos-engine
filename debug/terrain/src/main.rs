@@ -9,6 +9,7 @@ const HELP: &str = "genos-terrain-view
   metrics FILE.terrain
   dump FILE.terrain X Z
   sample FILE.terrain X Z LOCAL_X LOCAL_Z
+  sweep MODEL.glb X Y Z END_X END_Y END_Z
   -h, --help
 
 Pack a little-endian grid of unsigned 16-bit samples into a new file.
@@ -20,7 +21,9 @@ Albedo uses the same grid, with three sRGB bytes per sample in RGB order.
 
 Metrics reads the header and checks the file length. Dump reads one cell.
 Sample returns a bilinear height at local coordinates from 0 to 256 metres.
-It reports the nearest sRGB sample or null. Results go to stdout as JSON.";
+It reports the nearest sRGB sample or null. Sweep tests a walker against the
+model's .solid nodes. Supply start and end at the feet in world metres.
+Results go to stdout as JSON.";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -37,6 +40,26 @@ fn run(args: &[String]) -> Result<(), String> {
         [cmd, input, output, options @ ..] if cmd == "pack" => {
             pack_grid(Path::new(input), Path::new(output), options)?;
             metrics(&Terrain::open(Path::new(output))?);
+        }
+        [cmd, path, coordinates @ ..] if cmd == "sweep" && coordinates.len() == 6 => {
+            use genos_terrain::collision::{Hull, Obstacles};
+            let point = |start: usize| -> Result<Hull, String> {
+                let [x, y] = pair(&coordinates[start], &coordinates[start + 1], "position")?;
+                let z = coordinates[start + 2]
+                    .parse()
+                    .map_err(|_| "invalid Z position")?;
+                Ok(Hull::walker(genos_math::Vec3::new(x, y, z)))
+            };
+            let mut index = Obstacles::default();
+            let model = genos_load::load_gltf_file(path).map_err(|e| e.to_string())?;
+            index.add_model(&model)?;
+            index.build();
+            let hit = index.sweep(point(0)?, point(3)?);
+            let time = hit.map_or_else(|| "null".to_owned(), |hit| hit.time.to_string());
+            println!(
+                r#"{{"solid_triangles":{},"hit_fraction":{time}}}"#,
+                index.triangles()
+            );
         }
         [cmd, path] if cmd == "metrics" => metrics(&Terrain::open(Path::new(path))?),
         [cmd, path, x, z] if cmd == "dump" => {

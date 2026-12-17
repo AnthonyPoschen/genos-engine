@@ -2,7 +2,9 @@
 
 use genos_math::f32_from_f64;
 use genos_scene::{Mat4, Vec2, Vec3};
+use genos_terrain::collision::{Hull, Obstacles};
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 
 type Ground<'a> = dyn Fn(Vec3) -> Option<f32> + 'a;
 
@@ -68,6 +70,9 @@ pub(super) struct RoadCar {
     speed: f32,
     steering: f32,
     roll: [f32; 4],
+    bounds: Option<(Vec3, Vec3)>,
+    obstacles: Option<Arc<Obstacles>>,
+    pub(super) blocked: bool,
 }
 
 impl RoadCar {
@@ -96,7 +101,20 @@ impl RoadCar {
             speed: 0.0,
             steering: 0.0,
             roll: [0.0; 4],
+            bounds: None,
+            obstacles: None,
+            blocked: false,
         })
+    }
+
+    pub(super) fn set_body(&mut self, center: Vec3, half: Vec3, obstacles: Option<Arc<Obstacles>>) {
+        self.bounds = Some((center, half));
+        self.obstacles = obstacles;
+    }
+
+    pub(super) fn hull(&self) -> Option<Hull> {
+        self.bounds
+            .map(|(center, half)| Hull::new(self.pose.body, center, half))
     }
 
     pub(super) fn park(&mut self) {
@@ -178,6 +196,9 @@ impl RoadCar {
             let speed = self.next_speed(tick, throttle, brake);
             let travel = f32::midpoint(self.speed, speed) * tick;
             self.speed = speed;
+            if travel != 0. {
+                self.blocked = false;
+            }
             if !self.advance(travel, ground) {
                 self.speed = 0.0;
                 break;
@@ -199,6 +220,23 @@ impl RoadCar {
         let Some(pose) = self.axles.place(eye, yaw, ground) else {
             return false;
         };
+        // Resolve before publishing a pose or rolling the wheels. Retry only the
+        // clear part of a hit step, refitting pitch, steering and contact heights.
+        if travel != 0. {
+            if let (Some(index), Some((center, half))) = (&self.obstacles, self.bounds) {
+                let start = Hull::new(self.pose.body, center, half);
+                let end = Hull::new(pose.body, center, half);
+                if let Some(hit) = index.sweep(start, end) {
+                    let safe = travel.abs() * hit.time - 0.012;
+                    if !self.blocked && safe > 0. {
+                        self.blocked = true;
+                        self.advance(safe.copysign(travel), ground);
+                    }
+                    self.blocked = true;
+                    return false;
+                }
+            }
+        }
         self.pose = pose;
         self.x = x;
         self.z = z;
@@ -215,6 +253,45 @@ mod tests {
     use super::RoadCar;
     use genos_scene::{Mat4, Vec3};
     use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn the_bumper_stops_at_a_thin_rail_and_can_back_out() -> Result<(), String> {
+        use genos_load::{GltfMesh, GltfScene, MeshInstance, Primitive};
+        use genos_terrain::collision::Obstacles;
+        use std::sync::Arc;
+
+        let mut index = Obstacles::default();
+        index.add_model(&GltfScene {
+            meshes: vec![GltfMesh {
+                primitives: vec![Primitive {
+                    positions: vec![[-8., 0.6, -8.], [8., 0.6, -8.], [0., 0.8, -8.]],
+                    indices: vec![0, 1, 2],
+                    ..Primitive::default()
+                }],
+                ..GltfMesh::default()
+            }],
+            instances: vec![MeshInstance {
+                node_name: Some("rail.solid".to_owned()),
+                transform: Mat4::IDENTITY.cols,
+                mesh: 0,
+                skin: None,
+            }],
+            ..GltfScene::default()
+        })?;
+        index.build();
+        let flat = |_: Vec3| Some(0.);
+        let mut car = RoadCar::new(Vec3::ZERO, 0., 3., 2., 0.5, &flat).ok_or("flat ground")?;
+        car.set_body(Vec3::Y, Vec3::new(1., 0.8, 2.), Some(Arc::new(index)));
+        car.speed = 34.;
+        for _ in 0..3 {
+            car.step(0.4, 1., 0., false, &flat);
+            assert!(car.blocked && car.speed().abs() < 1e-5);
+            assert!((-6.0..-5.98).contains(&car.body()[14]));
+        }
+        car.step(0.5, -1., 0., false, &flat);
+        assert!(!car.blocked && car.speed() < 0. && car.body()[14] > -5.5);
+        Ok(())
+    }
 
     #[test]
     fn a_right_angle_faces_east_and_keeps_the_wheel_faces_outside() -> Result<(), &'static str> {

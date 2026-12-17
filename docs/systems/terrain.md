@@ -88,6 +88,35 @@ At camera Y = −50 m the editor selects the upper floor at 12 m. At camera Y = 
 
 For a coarse survey, `terrain-spacing 19.53125` makes each cell 5 km wide. A 16 × 16 grid then spans 80 × 80 km. The CLI reads file units. Divide a world distance from the cell corner by the scene spacing before a local sample query.
 
+### Static scenery
+
+Give a mesh **node** in a `terrain-model` file a name ending in `.solid`
+to block Walk and the vehicle preview. Split solid and passable faces into
+separate nodes when they share a material. Keep ground surfaces, stairs and
+leaves passable. Terrain samples still set the height. The loader transforms
+the solid triangles into world metres once and shares their spatial index
+across changes of terrain detail.
+
+The [sweep](../../crates/terrain/src/collision.rs) checks both faces of
+each triangle along the whole move. The walker has a 0.6 m × 0.6 m footprint
+and extends from 0.24 to 1.84 m above ground.
+It slides along obstacles and the parked vehicle. The vehicle uses one box
+around the fixed chassis parts. It checks each steering step of at most
+1/60 s and stops at contact. Wheels and moving parts have no separate
+colliders. These checks run locally in the editor.
+
+Use `genos-terrain-view sweep MODEL.glb X Y Z END_X END_Y END_Z` to
+probe a straight segment between two foot positions in world metres.
+It reports `solid_triangles` and the first `hit_fraction` from 0 to 1,
+or null for a clear segment. It tests only the supplied model. In
+`editor.context`, check `camera.solid_triangles` for the whole scene and
+`camera.collision` for contact on the last attempted move.
+
+A fast wheel step could cross a thin rail with both endpoints clear.
+Run `cargo test -p genos-terrain --test collision` to check the crossing,
+the gap beside the rail and sliding into a corner. Run
+`cargo test -p genos-editor road_motion` to check stopping and reversing.
+
 ## Code
 
 [genos-terrain](../../crates/terrain/src/lib.rs) exposes `pack`, `pack_with_albedo`, `Terrain::open`, `Terrain::offset` and `Terrain::load_cell`. The [debug binary](../../debug/terrain/src/main.rs) calls the same functions. The [scene parser](../../debug/scene-lib/src/lib.rs) reads the source list and spacing.

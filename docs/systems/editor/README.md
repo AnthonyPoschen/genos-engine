@@ -72,8 +72,9 @@ Over [terrain](../terrain.md), press `G` to enter **Walk** mode. The eye
 moves to 1.7 m above the terrain. The keys and wheel follow the ground
 even when you look up or down. The vertical keys have no effect. Camera
 drags turn the view in place. The camera stops at the edge of the loaded
-terrain. Only terrain controls the height. The camera can pass through
-other objects. Press `G` again to fly from that position. Walk and Free
+terrain. Only terrain controls the height. Walk slides along
+[solid scenery](../terrain.md#static-scenery) and the parked vehicle.
+Press `G` again to fly through objects from that position. Walk and Free
 each keep their last speed.
 
 - Hold Shift to accelerate or Ctrl to slow down. Release the key to keep that speed. Every 0.5 s doubles or halves the speed.
@@ -122,8 +123,10 @@ In `editor.context`, `camera.mode` reports `chase` or `cab` and `speed_mps`
 reports signed velocity. The viewport shows km/h.
 
 [RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain below
-each wheel. A missing contact stops travel. It follows grade and crossfall,
-with no rigid body, suspension forces or obstacle collisions. The
+each wheel. A missing contact stops travel. The body follows grade and
+crossfall and stops at solid scenery. The chase camera pulls in when a
+wall or overhang blocks the view. The preview omits rigid body dynamics
+and suspension forces. The
 [preview](../../../editor/src/vehicle.rs) uses small shadow boxes inside the
 chassis and hubs. Using one box per material used to darken the whole cab.
 Check the lower door panels and the back seats in side light. Reloading the
