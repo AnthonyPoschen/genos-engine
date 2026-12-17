@@ -24,6 +24,7 @@ struct Guide {
 #[derive(Clone, Debug)]
 pub struct Batch {
     roots: Arc<[Root]>,
+    pub(crate) spacing: u16,
     corners: [Vec3; 4],
     direction: Vec3,
     length: f32,
@@ -64,6 +65,7 @@ impl Batch {
             0.5 * diagonal(corners[3] - corners[0]).max(diagonal(corners[2] - corners[1]));
         Ok(Self {
             roots: roots.into(),
+            spacing: 0,
             corners,
             direction,
             length,
@@ -80,6 +82,18 @@ impl Batch {
     #[must_use]
     pub fn roots(&self) -> &[Root] {
         &self.roots
+    }
+
+    /// Width in metres of a camera-selected patch. Zero for a standalone patch.
+    #[must_use]
+    pub fn spacing(&self) -> u16 {
+        self.spacing
+    }
+
+    /// The two nearest resolutions follow physics. Coarser clumps have no palette.
+    #[must_use]
+    pub fn simulated(&self) -> bool {
+        self.spacing <= 4
     }
 
     /// Unchanged bind data keeps the same allocation across edits and terrain reloads.

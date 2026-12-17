@@ -111,7 +111,8 @@ Save this brush history as `paint.json` beside the scene. Open the scene in the 
 The tree stands 4 m tall at (32, 12, 32). The grass varies from 25 to 65 cm.
 Each stroke replaces grass in a disc. The center uses world X and Z. Radius, length and width use meters.
 Density sets the number of candidates per square meter. A density of zero erases grass.
-Keep each center coordinate within ±32,768 m. The maximum radius is 128 m. A stroke permits up to 4 million candidates across its bounding square.
+Keep each center coordinate within ±32,768 m. Terrain brushes accept radii up to 32,768 m. The [camera grids](foliage.md#flight-over-a-painted-landscape) cap roots locally.
+Choose a terrain level whose active height range covers the whole flight.
 The [foliage system](foliage.md) owns the brush format and simulation.
 
 Press **B** in the editor viewport to toggle the [grass brush](../../editor/src/grass_brush.rs), or start `genos-editor --scene terrain-example --grass-brush`.
@@ -132,7 +133,7 @@ Use these MCP commands on the open terrain scene. The example hit breaks the tru
 
 Tree indices start at zero in file order. The first checkpoint selects one floor for foliage.
 The [terrain stream](../../crates/scene-program/src/terrain/foliage.rs) places roots on the same surface as Walk.
-When the ground leaves memory, the stream releases the draw geometry. Returning projects the saved roots back onto the surface and preserves tree damage.
+When the ground leaves memory, the stream releases the draw geometry. Returning regenerates the roots from paint and preserves tree damage. Camera height changes guide density even inside one tile.
 The `resident` field refers to the selected tree. `trees` counts all placements. `step_us` covers the last foliage step and draw updates.
 
 `LiveScene` exposes `paint_grass`, `terrain_grass`, `restore_grass`, `plant_tree`, `terrain_tree`, `hit_tree` and `terrain_wind_mut`.
@@ -329,7 +330,7 @@ Ground checks need a second pose. Sample a vertex more than 20 km from the origi
 
 The ground query places the camera. Physics has no heightfield collider yet. The editor lacks shared [world streaming](world-streaming.md), distant tile pyramid, terrain brush or runtime deformation. The cascade reference cannot trace terrain. Separate files need matching edge samples. A large camera jump can expose missing ground until the worker finishes.
 
-The [world plan](world/plan.md) covers terrain tools in W5 and W9. Planned work includes a heightfield collider, deterministic erosion, undoable edits, material layers and biome rules. Foliage currently needs resident height samples. Grass projection runs on the frame thread when those samples change. The [rendering plan](rendering/extras-plan.md) describes distant detail. Use meshes for caves and overhangs.
+The [world plan](world/plan.md) covers terrain tools in W5 and W9. Planned work includes a heightfield collider, deterministic erosion, undoable edits, material layers and biome rules. Blades need resident height samples. Grass projection runs on the frame thread as the camera moves or samples change. The material covers painted terrain beyond the blade range. The [rendering plan](rendering/extras-plan.md) describes distant detail. Use meshes for caves and overhangs.
 
 ## Networking
 

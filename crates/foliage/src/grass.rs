@@ -1,5 +1,6 @@
 //! World-space paint strokes that regenerate static roots on resident ground.
 
+mod landscape;
 mod replay;
 
 use crate::strand::{Batch, Root};
@@ -27,7 +28,8 @@ pub struct Stroke {
 pub struct Grass {
     strokes: Vec<Stroke>,
     planar: BTreeMap<[u32; 2], Arc<[Root]>>,
-    batches: BTreeMap<[u32; 2], Batch>,
+    batches: BTreeMap<[u32; 3], Batch>,
+    focus: Option<Vec3>,
 }
 
 impl Grass {
@@ -41,6 +43,16 @@ impl Grass {
         height_at: impl Fn(f32, f32) -> Option<f32>,
     ) -> Result<(), String> {
         stroke.validate()?;
+        if let Some(eye) = self.focus {
+            self.strokes.push(stroke);
+            // Invalidate the footprint only. Paint away from the camera is just history.
+            if let Err(e) = self.refresh(eye, &height_at, Some(stroke), false) {
+                self.strokes.pop();
+                return Err(e);
+            }
+            return Ok(());
+        }
+        stroke.validate_static()?;
         let replaced = stroke
             .squares()
             .filter_map(|origin| self.planar.get(&origin.map(f32::to_bits)))
@@ -76,6 +88,7 @@ impl Grass {
             } else {
                 self.planar.insert(key, roots.into());
             }
+            let key = [0, key[0], key[1]];
             if let Some(mut batch) = replacement {
                 if let Some(old) = self.batches.get(&key) {
                     batch.resume(old);
@@ -95,9 +108,14 @@ impl Grass {
     /// # Errors
     /// Returns an error without changing the grass if projection fails.
     pub fn reproject(&mut self, height_at: impl Fn(f32, f32) -> Option<f32>) -> Result<(), String> {
+        if let Some(eye) = self.focus {
+            self.refresh(eye, &height_at, None, true)?;
+            return Ok(());
+        }
         let mut next = BTreeMap::new();
         for (&key, roots) in &self.planar {
             if let Some(mut batch) = patch(key.map(f32::from_bits), roots, &height_at)? {
+                let key = [0, key[0], key[1]];
                 if let Some(old) = self.batches.get(&key) {
                     batch.resume(old);
                 }
@@ -147,7 +165,7 @@ impl Grass {
     }
 
     pub fn step(&mut self, dt_s: f32, time_s: f32, wind: &Wind, contacts: &[Contact]) {
-        for batch in self.batches.values_mut() {
+        for batch in self.batches.values_mut().take_while(|b| b.simulated()) {
             batch.step(dt_s, time_s, wind, contacts);
         }
     }
@@ -158,12 +176,8 @@ impl Stroke {
         if !self.center.into_iter().all(|v| v.abs() <= 32_768.0) {
             return Err("grass center must be within 32768 m of the origin on both axes".into());
         }
-        if !(self.radius > 0.0 && self.radius <= 128.0) {
-            return Err("grass radius must be positive and at most 128 m".into());
-        }
-        let side = (2.0 * f64::from(self.radius)).ceil() + 1.0;
-        if side * side * f64::from(self.density) > 4_000_000.0 {
-            return Err("grass stroke exceeds 4000000 candidate roots".into());
+        if !(self.radius > 0.0 && self.radius <= 32768.0) {
+            return Err("grass radius must be positive and at most 32768 m".into());
         }
         let [min, max] = self.length;
         if !(min > 0.0
@@ -176,6 +190,17 @@ impl Stroke {
                 "grass needs a positive length range in ascending order and a positive width"
                     .into(),
             );
+        }
+        Ok(())
+    }
+
+    fn validate_static(self) -> Result<(), String> {
+        if !(self.radius > 0.0 && self.radius <= 128.0) {
+            return Err("grass radius must be positive and at most 128 m".into());
+        }
+        let side = (2.0 * f64::from(self.radius)).ceil() + 1.0;
+        if side * side * f64::from(self.density) > 4_000_000.0 {
+            return Err("grass stroke exceeds 4000000 candidate roots".into());
         }
         Ok(())
     }

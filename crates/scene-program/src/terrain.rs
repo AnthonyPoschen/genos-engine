@@ -338,7 +338,7 @@ impl Stream {
         stream.install(&wanted, initial, world)?;
         stream
             .foliage
-            .load(dir, foliage, eye[1], &stream.ground, world)?;
+            .load(dir, foliage, eye, &stream.ground, world)?;
         stream.blend(eye, world);
         Ok(Some(stream))
     }
@@ -516,6 +516,7 @@ impl Stream {
 
     pub(super) fn update(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
         self.advance(eye, world)?;
+        self.foliage.follow(eye, &self.ground, world)?;
         self.blend(eye, world);
         Ok(())
     }

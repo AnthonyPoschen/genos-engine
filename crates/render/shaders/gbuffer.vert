@@ -28,6 +28,7 @@ layout(location = 9) flat out float v_rough;
 layout(location = 10) flat out float v_metal;
 layout(location = 11) flat out uint v_mat;
 layout(location = 12) flat out uint v_object_id;
+layout(location = 13) flat out uint v_grass_cover;
 invariant gl_Position;
 // Below this determinant the model matrix has no inverse: normals keep mat3(model).
 const float SINGULAR_DET = 1.0e-12;
@@ -69,6 +70,7 @@ void main() {
     v_rough = rough;
     v_metal = item.extra.z;
     v_mat = floatBitsToUint(item.extra.w);
+    v_grass_cover = item.ids.w == 0u ? item.ids.z : 0u;
     // Object id 0 = not a mover (compose uses world cells). A non-zero id must
     // match MoverCache (occluder index + 1). Never fall back to instance index:
     // that collided with mover keys and painted static geometry from the pool.

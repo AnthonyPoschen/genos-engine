@@ -1,4 +1,5 @@
 mod field;
+mod flight;
 mod view;
 
 use field::{Field, Trial};
@@ -9,6 +10,9 @@ use genos_scene::EngineSettings;
 use std::{path::PathBuf, process::ExitCode};
 
 const HELP: &str = "genos-foliage-view   Step a tree and a painted field at 60 Hz.
+  --flight                Cross a 16 km grassland at nine heights. --steps sets
+                          ticks per leg, --play draws every tick, --screenshot
+                          saves each waypoint and metrics to <out>/foliage.
   --scene meadow|bare     Default meadow. Bare starts without paint.
   --view tree|grass|paint Select the opening checkpoint (default tree)
   --load-paint FILE       Replace the initial paint with a terrain grass file
@@ -40,6 +44,7 @@ enum Mode {
 
 #[derive(Default)]
 struct Options {
+    flight: bool,
     scene: String,
     view: String,
     load: Option<PathBuf>,
@@ -82,6 +87,7 @@ impl Options {
             };
             match arg.as_str() {
                 "-h" | "--help" => return Ok(None),
+                "--flight" => options.flight = true,
                 "--scene" => options.scene = value()?,
                 "--view" => options.view = value()?,
                 "--load-paint" => options.load = Some(value()?.into()),
@@ -154,6 +160,9 @@ fn run() -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     };
+    if options.flight {
+        return flight::run(&options);
+    }
     let mut trial = Trial::new(&options)?;
     if options.mode != Mode::Play {
         let mut other = (options.mode == Mode::Replay)

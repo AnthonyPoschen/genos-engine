@@ -24,6 +24,7 @@ layout(location = 9) flat in float v_rough;
 layout(location = 10) flat in float v_metal;
 layout(location = 11) flat in uint v_mat;
 layout(location = 12) flat in uint v_object_id;
+layout(location = 13) flat in uint v_grass_cover;
 layout(location = 0) out vec4 out_color;
 
 #include "scene_data.glsl"
@@ -62,6 +63,8 @@ vec4 terrain_noise(vec3 p) {
     const float cubic_derivative = 6.0;
     return vec4(gradient * cubic_derivative * f * (1.0 - f), mix(row.x, row.y, t.y));
 }
+
+#include "grass_cover.glsl"
 
 // Subtract a second, rotated sample to isolate detail without changing
 // the average vertex colour. Both samples wrap inside the atlas rectangle.
@@ -345,6 +348,9 @@ void main() {
                 }
             }
         }
+    }
+    if (v_grass_cover != 0u && (v_mat & MAT_TERRAIN) != 0u) {
+        grass_cover(v_grass_cover - 1u, world, from_eye, albedo);
     }
     bool two_sided = v_shade > 1.15;
     uvec2 p = uvec2(gl_FragCoord.xy);

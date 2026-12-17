@@ -5660,12 +5660,12 @@ impl Gpu {
                 stages: 0x10,
                 samplers: std::ptr::null(),
             },
-            // Per-frame bone dual-quaternion palette for GPU skinning. Vertex only.
+            // Vertex skin palettes and fragment terrain cover share the upload.
             Binding {
                 binding: 8,
                 kind: 7,
                 count: 1,
-                stages: 0x1,
+                stages: 0x1 | 0x10,
                 samplers: std::ptr::null(),
             },
         ];

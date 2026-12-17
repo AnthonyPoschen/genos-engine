@@ -6,6 +6,7 @@ pub use trees::TreeDraw;
 use crate::world::{identity_pose, BoneDualQuat, Bounds, DrawKind, Object, Surface, World};
 use genos_foliage::{grass::Grass, strand::Batch};
 use genos_math::Vec3;
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 // Keep even one-root patches under the draw limit for a full field.
@@ -98,26 +99,91 @@ impl Geometry {
     }
 }
 
+// A mid-distance point carries a fan of short blades. More distant tufts
+// lose contrast as the filtered grass material takes over.
+fn tuft(
+    mesh: &mut Geometry,
+    root: &genos_foliage::strand::Root,
+    base: u16,
+    spacing: u16,
+    color: [f32; 3],
+) {
+    let [u, v] = root.uv;
+    let blades = match spacing {
+        4 => 7_u16,
+        16 => 3,
+        _ => 1,
+    };
+    for i in 0..blades {
+        let (sin, cos) = (u * 168. + v * 241. + f32::from(i) * 2.4).sin_cos();
+        let lean =
+            root.direction + Vec3::new(cos, 0., sin) * if spacing == 4 { 0.46 } else { 0.19 };
+        let axis = lean.normalize();
+        let width = root.width * if spacing == 4 { 0.225 } else { 0.145 };
+        let length = root.length * (0.94 + 0.24 * cos);
+        let spread = if spacing == 4 { 0.15 } else { 0.098 };
+        for (t, edge) in [(0., -1.), (0., 1.), (1., 0.)] {
+            let across = width * edge;
+            let offset = Vec3::new(cos * spread + sin * across, 0., sin * spread - cos * across);
+            mesh.vertices.push(xyz(root.position));
+            mesh.normals.push(xyz(axis));
+            mesh.texcoords.push([t, length]);
+            let shade = if spacing == 4 {
+                (0.39 + 0.6 * t) * (0.9 + 0.18 * sin)
+            } else {
+                0.57 + 0.14 * t + 0.04 * sin
+            };
+            mesh.colors.push(color.map(|c| c * shade));
+            mesh.joints.push([base, spacing, 0, 0]);
+            mesh.weights
+                .push([u, v, 0.5 + offset.x * 0.25, 0.5 + offset.z * 0.25]);
+        }
+    }
+}
+
 fn ribbons(mesh: &mut Geometry, batch: &Batch, color: [f32; 3], base: u16) {
+    let spacing = if crate::gate::guard(crate::gate::GRASS_LOD) {
+        batch.spacing()
+    } else {
+        0
+    };
     for root in batch.roots() {
         let [u, v] = root.uv;
-        let weights = [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v];
+        if spacing >= 4 {
+            tuft(mesh, root, base, spacing, color);
+            continue;
+        }
         let axis = root.direction.normalize();
         let side = perpendicular(axis);
         let (sin, cos) = (u * 77.0 + v * 39.0).sin_cos();
         let width = (side * cos + axis.cross(side) * sin) * (0.5 * root.width);
         let mut vertex = |t: f32, edge: f32| {
             let p = root.position + axis * (t * root.length) + width * edge;
-            mesh.vertices.push(xyz(p));
+            let weights = if spacing == 0 {
+                mesh.vertices.push(xyz(p));
+                [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v]
+            } else {
+                mesh.vertices.push(xyz(root.position));
+                [
+                    u,
+                    v,
+                    0.5 + width.x * edge * 0.25,
+                    0.5 + width.z * edge * 0.25,
+                ]
+            };
             mesh.normals.push(xyz(axis));
             mesh.texcoords.push([t, root.length]);
             mesh.colors
                 .push(color.map(|c| c * (0.25 + t * 0.85) * (0.87 + 0.2 * sin)));
-            mesh.joints.push([base, 0, 0, 0]);
+            mesh.joints.push([base, spacing, 0, 0]);
             mesh.weights.push(weights);
         };
         vertex(0.0, -1.0);
         vertex(0.0, 1.0);
+        if !batch.simulated() {
+            vertex(1.0, 0.0);
+            continue;
+        }
         vertex(0.5, -0.68);
         vertex(0.5, -0.68);
         vertex(0.0, 1.0);
@@ -165,7 +231,8 @@ impl StrandDraw {
             },
             |s| s.skin,
         );
-        world.skins[skin].resize(batches.len() * 4, BoneDualQuat::IDENTITY);
+        let records = batches.iter().filter(|b| b.simulated()).count() * 4;
+        world.skins[skin].resize(records, BoneDualQuat::IDENTITY);
         let mut geometry = Geometry::default();
         for (i, batch) in batches.iter().enumerate() {
             ribbons(
@@ -237,31 +304,58 @@ impl GrassDraw {
     /// Call after edits or changes to terrain residency. Reuse vacated draw slots.
     pub fn replant(&mut self, world: &mut World, grass: &Grass) {
         let batches: Vec<_> = grass.batches().collect();
-        let groups = batches.chunks(PATCHES_PER_DRAW);
+        // A moving landscape keeps each patch in its own resident slot. A new
+        // strip only uploads its own geometry, independent of the sort order.
+        let span = if batches.first().is_some_and(|b| b.spacing() > 0) {
+            1
+        } else {
+            PATCHES_PER_DRAW
+        };
+        let groups = batches.chunks(span);
         let active = groups.len();
-        for (index, group) in groups.enumerate() {
-            let slot = self.slots.get(index);
-            // Weak handles keep the allocation identity valid after an edit.
-            if slot.is_some_and(|s| {
-                s.roots.len() == group.len()
-                    && s.roots.iter().zip(group).all(|(roots, batch)| {
+        let lookup: HashMap<_, _> = self
+            .slots
+            .iter()
+            .take(self.active)
+            .enumerate()
+            .map(|(i, slot)| (slot.roots[0].as_ptr().addr(), i))
+            .collect();
+        let mut old: Vec<_> = self.slots.drain(..).map(Some).collect();
+        let keep: Vec<_> = groups
+            .clone()
+            .map(|group| {
+                let i = *lookup.get(&group[0].roots().as_ptr().addr())?;
+                let slot = old[i].as_ref()?;
+                if slot.roots.len() != group.len()
+                    || !slot.roots.iter().zip(group).all(|(roots, batch)| {
                         std::ptr::addr_eq(roots.as_ptr(), batch.roots().as_ptr())
                     })
-            }) {
-                continue;
-            }
-            let draw = StrandDraw::bind(world, group, GRASS_COLOR, self.material, slot);
-            if index < self.slots.len() {
-                self.slots[index] = draw;
-            } else {
-                self.slots.push(draw);
-            }
+                {
+                    return None;
+                }
+                old[i].take()
+            })
+            .collect();
+        let mut spare = old.into_iter().flatten();
+        for (group, slot) in groups.zip(keep) {
+            self.slots.push(slot.unwrap_or_else(|| {
+                StrandDraw::bind(
+                    world,
+                    group,
+                    GRASS_COLOR,
+                    self.material,
+                    spare.next().as_ref(),
+                )
+            }));
         }
-        for slot in self.slots[..self.active].iter_mut().skip(active) {
-            world.objects[slot.object] =
-                Geometry::default().object(slot.rest, self.material, slot.skin);
-            world.skins[slot.skin] = Vec::new();
-            slot.roots.clear();
+        for mut slot in spare {
+            if !slot.roots.is_empty() {
+                world.objects[slot.object] =
+                    Geometry::default().object(slot.rest, self.material, slot.skin);
+                world.skins[slot.skin] = Vec::new();
+                slot.roots.clear();
+            }
+            self.slots.push(slot);
         }
         self.active = active;
         self.sync(world, grass);
@@ -270,6 +364,9 @@ impl GrassDraw {
     pub fn sync(&mut self, world: &mut World, grass: &Grass) {
         let mut batches = grass.batches();
         for draw in &self.slots[..self.active] {
+            if world.skins[draw.skin].is_empty() {
+                break;
+            }
             for (records, batch) in world.skins[draw.skin]
                 .as_chunks_mut::<4>()
                 .0

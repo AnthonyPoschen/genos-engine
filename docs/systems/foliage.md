@@ -59,10 +59,10 @@ It uses the same stroke format as the viewer's Save button. The example
   A previously broken fork stays separate.
 - [Grass](../../crates/foliage/src/grass.rs) records ordered discs.
   A stroke replaces the grass in its footprint. A seed and integer XZ
-  patch coordinates determine root position, lean and length. The field
-  caches planar roots. Streaming projects them onto resident triangles
-  and keeps the spring state of surviving patches. Save the history with
-  `Grass::to_json` and rebuild it with `Grass::from_json`.
+  patch coordinates determine root position, lean and length. Save with
+  `Grass::to_json`. Load a local field with `Grass::from_json` or a moving
+  field with `Grass::landscape_from_json`. The latter regenerates roots
+  on resident triangles and retains the springs of surviving patches.
 - [Batch](../../crates/foliage/src/strand.rs) owns four critically damped
   guides. Each responds to relative air velocity, contact pressure and
   slip. Contact support extends into the patch so a small body can part
@@ -70,6 +70,41 @@ It uses the same stroke format as the viewer's Save button. The example
   The [vertex shader](../../crates/render/shaders/strands.glsl) interpolates
   those offsets with bilinear weights and bends two half-lengths along
   their tangents. Roots stay fixed. Depth and colour use the same function.
+
+## Flight over a painted landscape
+
+```sh
+cargo run --release -p genos-foliage-view -- --flight --play --steps 120 --screenshot
+```
+
+The route descends from 2,300 m to 1.7 m while crossing 16.26 km of a
+16 × 16 km hilly test field. Inspect `genos-debug/foliage/flight-0.png`
+through `flight-8.png` and compare the `tiers` in `flight.json`. With 120
+ticks per leg this renders 961 frames. Omit `--play` to draw just the nine
+captures. Omit both window options to exercise selection, simulation and
+draw preparation headlessly. The fixture supplies its own terrain samples.
+The survey tile test below exercises the scene loader separately.
+
+[Landscape grids](../../crates/foliage/src/grass/landscape.rs) measure
+distance from each root to the eye in three dimensions. Each level grows
+in while the finer level shrinks. A stable per-root offset staggers the
+transition. A guard band keeps patches resident before and after the fade.
+
+| Patch side | Maximum roots per patch | Last possible geometry | Active guides per patch |
+| --- | ---: | ---: | ---: |
+| 1 m | 248 | 6 m | 4 |
+| 4 m | 112 | 24 m | 4 |
+| 16 m | 64 | 96 m | 0 |
+| 64 m | 32 | 384 m | 0 |
+| 256 m | 16 | 1,536 m | 0 |
+
+A 4 m patch simulates one sixteenth as many guides per square metre as
+the finest grid. More distant tufts use static geometry. On descent the
+guides start responding to wind and passing bodies before their blades
+grow into view. The [ground cover](../../crates/render/shaders/grass_cover.glsl)
+continues to the visible terrain horizon. Density, blade area and the
+most recent brush at that point determine coverage, including erased
+regions. Altitude alone never removes paint on the active terrain floor.
 
 ## Game use
 
@@ -90,6 +125,7 @@ skin, rotational following and strand self-collision remain future work.
 
 | Argument | Effect |
 | --- | --- |
+| `--flight` | Fly the [survey route](#flight-over-a-painted-landscape). Use `--steps` for ticks per leg from 1 to 100,000. Default 16, or 600 with `--play`. Accepts paint, wind, dump and output options. |
 | `--scene meadow` or `--scene bare` | Start painted or empty. Meadow is the default. |
 | `--view tree`, `--view grass`, `--view paint` | Start at the tree, near the blades or overhead. |
 | `--load-paint FILE` | Replace the opening brush history with this JSON file. |
@@ -113,7 +149,11 @@ skin, rotational following and strand self-collision remain future work.
 Use `scene.foliage_stats` with `{"dump":true}` to read segment endpoints,
 parents, damage, point impulse and chassis energy thresholds (`break_j`),
 `stump`, `cut_from`, the wind sample, patch corners and guide
-offsets. `roots` counts visible-ground roots before frustum culling.
+offsets. `roots` counts resident roots before frustum culling and fades.
+Each `tiers` row reports `spacing_m`, patches, roots and simulated guides.
+A spacing of zero marks the fixed field. In flight,
+`cpu_follow_step_sync_p95_ms` covers grid updates, simulation and draw
+preparation. It excludes rendering and image readback.
 `max_bend` is a fraction of rest length. `step_us` times the last CPU step.
 The viewer excludes drawing from that time. A missed hit returns an error.
 Snapshot before experimenting, then restore to compare the same tick.
@@ -124,20 +164,25 @@ Snapshot before experimenting, then restore to compare the same tick.
 | Painting over unloaded terrain breaks the next load | The grass tests cover an over-budget stroke on absent ground and count height queries after repainting. |
 | Thinly scattered grass consumes all draw slots | `cargo test -p genos-render --lib a_sparse_field` fits a 64 m radius disc at one blade per square metre, checks every guide and checks hidden draws upload none. |
 | Guides move in a dump while the screen stays still | `cargo test -p genos-render --test gate_presented --features knockout strand_guides -- --nocapture` reads the presented tips and roots. With `GENOS_KNOCKOUT=strand_bend` the same command must fail. |
+| Grass vanishes on a climb or turns to soil | `cargo test -p genos-render --features knockout --test gate_presented grass_ -- --nocapture` counts tuft pixels through the fade and tests paint, erase and repaint at 2.3 km. It checks that coverage stays above 99% on descent through the grid boundaries to 4 m. Set `GENOS_KNOCKOUT=grass_lod` or `grass_cover` to see the matching check fail. |
+| Climbing within one loaded tile leaves physics running | `cargo test --release -p genos-scene-program terrain_foliage` descends and climbs within a 16,384 m survey tile, comparing resident guides and uploaded palettes. |
 | A car tunnels through wood or breaks a trunk at a joint | `cargo test -p genos-editor --bin genos-editor terrain_foliage` checks a 10 m/s impact at 10, 30, 60 and 120 frames/s, stump height, stopping, reversing, sliding, wall order and two trunks within one step at 34 m/s. |
 
 ## Limits and decisions
 
-A field reserves at most 100,000 painted roots including unloaded ground.
-The renderer groups up to 32 patches per draw. Each blade uses nine
-resident vertices. Geometry, overdraw and memory still scale with root count
+The standalone viewer reserves at most 100,000 painted roots and groups
+up to 32 patches per draw. It limits brush radius to 128 m and work per
+stroke to four million candidates. Terrain and flight store the brush
+history for the whole field. Each resident patch has a reusable draw slot.
+Missing height samples suppress geometry. Cover still follows painted
+terrain in the distance. Geometry, overdraw and memory scale with root count
 and share the scene's draw and shape budgets. A tree has its own mesh.
 Foliage receives lighting and currently contributes no traced occlusion.
 Terrain changes reproject paint on the frame thread. A fallen assembly
 rests on a horizontal plane at the tree base. The [editor car](editor/README.md#vehicle-contacts)
 uses two-way contact with standing wood. Cut stumps and fallen assemblies
 do not block vehicles. A plain sphere `Contact` only drives vegetation. The [world plan](world/plan.md) still covers
-biome scatter, masks, distant impostors and large-world streaming.
+biome scatter, masks, tree impostors and large-world streaming.
 
 ## Networking
 
@@ -146,5 +191,5 @@ The following contract is planned. The current implementation runs locally.
 - Replicated state includes wind velocity, gust, seed and tree breaks with the segment ID, cut fraction, impulse and tick. Terrain paint and tree placements are scene content.
 - Authority belongs to the server for wind, breaks and vehicle impulses.
 - Clients interpolate the vehicle and replay confirmed breaks. Prediction and rollback exclude cosmetic guide and branch motion.
-- Determinism relies on seeded placement and explicit time. Network peers need no bitwise pose agreement.
+- Determinism relies on seeded placement and explicit time. Each camera selects local grass detail. Network peers need no bitwise pose agreement.
 - A headless server can step tree contacts without a renderer and omit grass. The debug viewer can also replay both systems without a window.

@@ -15,6 +15,8 @@
 //! A shader is either a mesh-space grid, optionally displaced by a height map,
 //! or a screen-space pass.
 
+mod grass_cover;
+
 use genos_math::Mat4;
 use genos_scene::{Scene, SceneHandle, Shape, Solid, Vec3};
 
@@ -510,6 +512,7 @@ pub struct World {
     pub frame_budget_bytes: u64,
     /// Terrain fades into the sky at this distance. Zero leaves other scenes unchanged.
     pub terrain_horizon_m: f32,
+    pub(crate) grass_cover: grass_cover::GrassCover,
     pub scene: Scene,
     pub objects: Vec<Object>,
     /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
@@ -599,6 +602,7 @@ impl World {
         Self {
             frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
             terrain_horizon_m: 0.0,
+            grass_cover: grass_cover::GrassCover::default(),
             scene,
             objects,
             moving_occluders: Vec::new(),

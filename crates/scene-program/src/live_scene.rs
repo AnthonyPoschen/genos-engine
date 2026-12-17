@@ -776,6 +776,40 @@ mod terrain_tests {
     }
 
     #[test]
+    fn terrain_foliage_tracks_a_descent_inside_a_single_survey_tile() -> Result<(), Box<dyn std::error::Error>> {
+        // Changing altitude without streaming new ground must still update the guides.
+        let dir = std::env::temp_dir().join(format!("genos-flight-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("flat.r16");
+        let packed = dir.join("flat.terrain");
+        fs::write(&raw, vec![0; 257 * 257 * 2])?;
+        genos_terrain::pack(&raw, &packed, [0, 0], [1, 1], [0., 1.])?;
+        fs::write(dir.join("field.json"),
+            r#"{"strokes":[{"center":[8192,8192],"radius":12000,"density":240,"length":[0.2,0.5],"width":0.03,"seed":7}]}"#)?;
+        fs::write(dir.join("survey.scene"),
+            "name survey\nkind terrain\nterrain flat.terrain\nterrain-spacing 64\nterrain-grass field.json\n\
+             checkpoint sky 8192 2300 8192 yaw 0\ncheck sky mean 1\n")?;
+        let mut live = LiveScene::open_catalog(&dir, "survey", genos_scene_lib::load_dir(&dir)?)?;
+        let mut camera = Camera::new(8192., 8192., 0.);
+        let mut counts = Vec::new();
+        for height in [2300., 1200., 100., 18., 1.7, 18., 1200., 2300.] {
+            camera.position.y = height;
+            live.poll_load(&mut camera)?;
+            live.advance(1. / 60.);
+            let grass = live.terrain_grass().ok_or("missing field")?;
+            assert_eq!(grass.guide_count(), live.world().skins.iter().map(Vec::len).sum::<usize>());
+            counts.push((grass.root_count(), grass.guide_count()));
+        }
+        assert_eq!(counts[0], (0, 0));
+        assert!(counts[1].0 > 0 && counts[2].0 > counts[1].0);
+        assert_eq!(counts[2].1, 0);
+        assert!(counts[3].1 > 0 && counts[3].1 < counts[4].1);
+        assert_eq!(counts[5..], [counts[3], counts[1], counts[0]]);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn walking_uses_the_visible_triangles_as_detail_arrives_and_leaves() -> Result<(), Box<dyn std::error::Error>> {
         use genos_scene::Vec3;
         let dir = std::env::temp_dir().join(format!("genos-inset-{}", std::process::id()));

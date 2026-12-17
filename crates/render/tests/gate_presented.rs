@@ -1186,3 +1186,154 @@ fn strand_guides_move_the_tips_but_leave_roots_planted() {
     assert!(bent.1 > tip.1 + 12 && bent.0 > tip.0 + 3, "tips must bend downwind");
     assert!(planted.0.abs_diff(root.0) <= 1 && planted.1.abs_diff(root.1) <= 2, "root slipped");
 }
+
+fn grass_paint() -> genos_foliage::grass::Stroke {
+    genos_foliage::grass::Stroke {
+        center: [0.; 2],
+        radius: 12_000.,
+        density: 240,
+        length: [0.3, 0.6],
+        width: 0.027,
+        seed: 37,
+    }
+}
+
+#[test]
+fn grass_cover_survives_above_the_last_blades_and_respects_erasure() {
+    use genos_render::{
+        Bounds, DrawKind, Object, Surface, TerrainPatch, TerrainSample, TerrainVertex,
+    };
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    world.terrain_horizon_m = 12000.;
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 2300.;
+    camera.pitch = -genos_scene::PITCH_LIMIT;
+    camera.far = 20000.;
+    let tile = TerrainSample {
+        height: 0.,
+        normal: [0., 1., 0.],
+        color: [0.49, 0.09, 0.04],
+    };
+    let corners = [
+        [-8000., -8000.],
+        [-8000., 8000.],
+        [8000., -8000.],
+        [8000., 8000.],
+    ];
+    let vertices = [0, 1, 2, 2, 1, 3].map(|i| TerrainVertex::new(corners[i], tile, tile));
+    let surface = world.surfaces.len();
+    world.surfaces.push(Surface {
+        material_flags: genos_render::MAT_TERRAIN,
+        ..Surface::default()
+    });
+    world.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds {
+            center: [0.; 3],
+            half: [8000., 0.1, 8000.],
+        },
+        kind: DrawKind::Terrain {
+            patch: TerrainPatch::new(vertices.to_vec()),
+            surface,
+            blend: 0.,
+        },
+    });
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let paint = grass_paint();
+    let erased = genos_foliage::grass::Stroke {
+        radius: 420.,
+        density: 0,
+        ..paint
+    };
+    let mut count = |strokes: &[_]| {
+        world.set_grass_cover(strokes);
+        let shot = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        shot.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[1] > p[0] && p[1] > p[2])
+            .count()
+    };
+    let bare = count(&[]);
+    let covered = count(&[paint]);
+    let cut = count(&[paint, erased]);
+    let restored = count(&[paint, erased, paint]);
+    eprintln!("grass cover pixels at 2.3 km: {bare} -> {covered} -> {cut} -> {restored}");
+    assert!(covered > bare + 50000 && covered > cut + 200 && cut > bare + 42000);
+    assert_eq!(covered, restored);
+
+    // A transition must not expose a band of red soil between the live
+    // blades and static clumps. Exercise the same moving field throughout.
+    let mut field = genos_foliage::grass::Grass::landscape(camera.position);
+    field.apply(paint, |_, _| Some(0.)).expect("paint flight");
+    let mut draw = genos_render::foliage::GrassDraw::new(&mut world, &field);
+    for altitude in [1536., 1200., 384., 96., 24., 18., 6., 4.] {
+        camera.position.y = altitude;
+        if field
+            .follow(camera.position, |_, _| Some(0.))
+            .expect("follow flight")
+        {
+            draw.replant(&mut world, &field);
+        }
+        let shot = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        let green = shot
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[1] > p[0] && p[1] > p[2])
+            .count();
+        eprintln!("grass cover at {altitude} m: {green}/{covered}");
+        assert!(
+            green * 100 >= covered * 99,
+            "ground exposed at {altitude} m"
+        );
+    }
+}
+
+#[test]
+fn grass_lod_fades_a_tuft_before_evicting_its_patch() {
+    use genos_foliage::grass::Grass;
+    use genos_render::foliage::StrandDraw;
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let mut grass = Grass::landscape(Vec3::ZERO);
+    grass
+        .apply(grass_paint(), |_, _| Some(0.))
+        .expect("paint field");
+    let patch = grass
+        .batches()
+        .find(|b| b.spacing() == 4 && b.corners()[0] == Vec3::ZERO)
+        .expect("coarse patch");
+    StrandDraw::new(&mut world, patch, [0., 1., 0.]);
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let samples = [10., 16., 21., 24., 27.].map(|distance| {
+        let mut camera = Camera::new(2., 2. + distance, 0.);
+        camera.position.y = 1.;
+        // Keep angular coverage almost constant to isolate the LOD transition.
+        camera.view_tan = 1.7 / distance;
+        camera.pitch = -(0.8 / distance).atan();
+        let shot = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        shot.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[1] > 55 && p[0] < 20 && p[2] < 20)
+            .count()
+    });
+    eprintln!("grass LOD tuft coverage: {samples:?}");
+    let [full, mid, last, edge, gone] = samples;
+    assert!(full > 500 && full > mid && mid > last && last > edge && gone == 0);
+}

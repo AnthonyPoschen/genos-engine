@@ -42,6 +42,34 @@ pub fn update_wind(wind: &mut Wind, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn tiers(grass: &Grass) -> Value {
+    array(
+        [0, 1, 4, 16, 64, 256]
+            .into_iter()
+            .filter_map(|width| {
+                let mut patches = 0;
+                let mut roots = 0;
+                let mut guides = 0;
+                for b in grass.batches().filter(|b| b.spacing() == width) {
+                    patches += 1;
+                    roots += b.roots().len();
+                    if b.simulated() {
+                        guides += 4;
+                    }
+                }
+                (patches > 0).then(|| {
+                    object([
+                        ("spacing_m", count(usize::from(width))),
+                        ("patches", count(patches)),
+                        ("roots", count(roots)),
+                        ("guides", count(guides)),
+                    ])
+                })
+            })
+            .collect(),
+    )
+}
+
 #[must_use]
 pub fn stats(grass: &Grass, tree: Option<&Tree>, wind: &Wind, time_s: f32, dump: bool) -> Value {
     let parts = tree.map_or(&[][..], Tree::segments);
@@ -58,7 +86,8 @@ pub fn stats(grass: &Grass, tree: Option<&Tree>, wind: &Wind, time_s: f32, dump:
         ("strokes", count(grass.strokes().len())),
         ("roots", count(grass.root_count())),
         ("patches", count(patches)),
-        ("guides", count(4 * patches)),
+        ("guides", count(grass.guide_count())),
+        ("tiers", tiers(grass)),
         ("max_bend", float(bend.into())),
         ("segments", count(parts.len())),
         ("breaks", count(parts.iter().filter(|p| p.broken).count())),
@@ -103,6 +132,8 @@ pub fn stats(grass: &Grass, tree: Option<&Tree>, wind: &Wind, time_s: f32, dump:
                     .map(|batch| {
                         object([
                             ("roots", count(batch.roots().len())),
+                            ("spacing_m", count(usize::from(batch.spacing()))),
+                            ("simulated", bool(batch.simulated())),
                             ("corners", array(batch.corners().map(vector).to_vec())),
                             ("offsets", array(batch.offsets().map(vector).to_vec())),
                         ])

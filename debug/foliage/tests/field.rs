@@ -33,3 +33,30 @@ fn replay_separates_a_body_from_wind_and_counts_only_broken_links() -> Result<()
     assert_eq!(swept.get("roots"), calm.get("roots"));
     Ok(())
 }
+
+#[test]
+fn flight_adds_detail_before_starting_the_guides() -> Result<(), String> {
+    let report = run(&["--flight", "--steps", "2"])?;
+    assert_eq!(report.get("width_m").and_then(Value::as_u64), Some(16000));
+    assert_eq!(report.get("frames").and_then(Value::as_u64), Some(17));
+    let samples = report
+        .get("samples")
+        .and_then(Value::as_array)
+        .ok_or("no flight samples")?;
+    let count = |i: usize, key| {
+        samples[i]
+            .get("state")
+            .and_then(|s| s.get(key))
+            .and_then(Value::as_u64)
+            .ok_or("no counter")
+    };
+    assert_eq!(samples.len(), 9);
+    assert_eq!(count(0, "roots")?, 0);
+    assert!(count(1, "roots")? > 0);
+    assert_eq!(count(4, "guides")?, 0);
+    for i in 5..9 {
+        assert!(count(i, "guides")? > count(i - 1, "guides")?);
+        assert!(count(i, "roots")? < 100_000);
+    }
+    Ok(())
+}

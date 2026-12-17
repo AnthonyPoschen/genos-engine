@@ -54,6 +54,8 @@ impl Planted {
 #[derive(Default)]
 pub(crate) struct Foliage {
     floor: f32,
+    eye: [f32; 3],
+    on_floor: bool,
     pub(crate) wind: Wind,
     time_s: f32,
     step_us: f64,
@@ -69,11 +71,14 @@ impl Foliage {
         &mut self,
         dir: &Path,
         spec: &TerrainFoliage,
-        floor: f32,
+        eye: [f32; 3],
         ground: &Ground,
         world: &mut World,
     ) -> Result<(), String> {
-        self.floor = floor;
+        self.floor = eye[1];
+        self.eye = eye;
+        self.on_floor = true;
+        self.grass = Grass::landscape(Vec3::new(eye[0], eye[1], eye[2]));
         self.wind = spec.wind.unwrap_or_default();
         if let Some(path) = &spec.grass {
             let text = std::fs::read_to_string(dir.join(path))
@@ -128,7 +133,42 @@ impl Foliage {
         }
     }
 
+    pub(super) fn follow(
+        &mut self,
+        eye: [f32; 3],
+        ground: &Ground,
+        world: &mut World,
+    ) -> Result<(), String> {
+        self.eye = eye;
+        let on_floor = ground
+            .sources
+            .iter()
+            .any(|s| s.spec.active_y.contains(&self.floor) && s.spec.active_y.contains(&eye[1]));
+        if on_floor != self.on_floor {
+            self.on_floor = on_floor;
+            world.set_grass_cover(if on_floor { self.grass.strokes() } else { &[] });
+        }
+        if self
+            .grass
+            .follow(Vec3::new(self.eye[0], self.eye[1], self.eye[2]), |x, z| {
+                ground.height([x, self.floor, z])
+            })?
+        {
+            self.bind_grass(world);
+        }
+        Ok(())
+    }
+
     fn replant(&mut self, world: &mut World) {
+        world.set_grass_cover(if self.on_floor {
+            self.grass.strokes()
+        } else {
+            &[]
+        });
+        self.bind_grass(world);
+    }
+
+    fn bind_grass(&mut self, world: &mut World) {
         if let Some(draw) = &mut self.draw {
             draw.replant(world, &self.grass);
         } else if self.grass.batches().len() > 0 {
@@ -142,7 +182,11 @@ impl Foliage {
         world: &mut World,
         json: &Value,
     ) -> Result<(), String> {
-        self.grass = Grass::from_json(json, |x, z| ground.height([x, self.floor, z]))?;
+        self.grass = Grass::landscape_from_json(
+            json,
+            Vec3::new(self.eye[0], self.eye[1], self.eye[2]),
+            |x, z| ground.height([x, self.floor, z]),
+        )?;
         self.replant(world);
         Ok(())
     }
@@ -274,6 +318,9 @@ impl Foliage {
         let saved = self.snapshot.as_ref().ok_or("no foliage snapshot")?;
         let mut grass = saved.grass.clone();
         grass.reproject(|x, z| ground.height([x, self.floor, z]))?;
+        grass.follow(Vec3::new(self.eye[0], self.eye[1], self.eye[2]), |x, z| {
+            ground.height([x, self.floor, z])
+        })?;
         self.grass = grass;
         self.wind = saved.wind;
         self.time_s = saved.time_s;

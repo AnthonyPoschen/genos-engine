@@ -222,9 +222,10 @@ pub struct Pack {
     pub draw_object: Vec<usize>,
     /// Parallel to `draws`: occluder index in `occs` when the object affects light.
     pub draw_occluder: Vec<Option<u32>>,
-    /// Parallel to `draws`: `(base, count)` range into `bones` for GPU-skinned draws (`(0, 0)` for static).
+    /// Parallel to `draws`. Skins use (base, count). Painted terrain uses
+    /// (base + 1, 0) so both vertex passes leave morph weights alone.
     pub draw_skin: Vec<(u32, u32)>,
-    /// Flattened dual-quaternion bone palette for all skinned meshes in this frame.
+    /// Binding 8 stores the visible skin palettes and the shared grass cover index.
     pub bones: Vec<crate::world::BoneDualQuat>,
     /// Cells over the occluders and the lamps the light passes walk.
     pub grid: SceneGrid,
@@ -538,6 +539,7 @@ pub fn pack_frame(
     let places = resident_atlas(memory, world, view_proj);
     let mut bones = Vec::new();
     let mut skin_ranges = vec![None; world.skins.len()];
+    let mut cover_base = None;
     let mut draws = Vec::new();
     let mut draw_object = Vec::new();
     let mut draw_occluder = Vec::new();
@@ -566,6 +568,15 @@ pub fn pack_frame(
                                 (base, count)
                             })
                         })
+                    }
+                    Some(_) if matches!(&draw, PackedDraw::Shape { material_flags, .. } if material_flags & crate::MAT_TERRAIN != 0) => {
+                        let patch = world.grass_cover.for_patch(&world.objects[object_index].bounds);
+                        let offset = patch.map_or(0, |records| *cover_base.get_or_insert_with(|| {
+                            let offset = u32::try_from(bones.len() + 1).unwrap_or(0);
+                            bones.extend_from_slice(records);
+                            offset
+                        }));
+                        (offset, 0)
                     }
                     _ => (0, 0),
                 };
