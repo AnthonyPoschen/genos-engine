@@ -183,7 +183,7 @@ and `damage.press_force_n` during a push. `damage.last_impact` keeps the
 normal, speed, impulse, energy split, end struck and number of released
 bodies. `motion.rubble_delta_mps` measures the velocity change from contact
 with moving pieces during the last update. Run
-`cargo test --release -p genos-editor --bin genos-editor road_motion` for
+`cargo test --release -p genos-editor --lib road_motion` for
 the stair restart, airborne contact, rebound and breakage regressions.
 
 The [preview](../../../editor/src/vehicle.rs) moves three boxes with the
@@ -206,7 +206,7 @@ the key reaches full lock at any speed. The input takes up to 30% longer
 at speed. The front wheels follow separate arcs. Acceleration and
 cornering share the friction available at each wheel. Braking reserves
 some force for steering. Compare Space and reverse input from 25 m/s with
-`cargo test -p genos-editor --bin genos-editor braking_at_full_lock`.
+`cargo test -p genos-editor --lib braking_at_full_lock`.
 
 For a sprung vehicle, the optional `drivetrain` and `tyres` objects
 take complete sets of values. Omit either object to use its defaults.
@@ -250,7 +250,7 @@ correcting the same velocity near rest.
 distinguish peak force from cornering stiffness. The
 [SIMON calculation manual](https://manuals.edccorp.com/programs/SIMON/04-calculation-method/)
 describes low-speed drift and jitter. The coefficients here are simulation
-approximations. Run `cargo test -p genos-editor --bin genos-editor traction_tests`
+approximations. Run `cargo test -p genos-editor --lib traction_tests`
 to check a 40 km/h bend, powered steering release, reverse braking, low-speed
 drift, wet grip and high-speed breakaway on different surfaces.
 
@@ -280,7 +280,7 @@ Each corner (`fl`, `fr`, `rl`, `rr`) uses five anchors. Place `hub` at the
 outer joint, `arm` and `shaft` at their inner pivots, `coil` at the
 upper spring seat and `seat` at the lower seat. The X positions set
 the leverage. Test the real wheel transforms on a diagonal ledge with
-`cargo test -p genos-editor --bin genos-editor ride_tests`. A travel
+`cargo test -p genos-editor --lib ride_tests`. A travel
 readout alone missed a hub shifting sideways relative to the body.
 
 ### What the editor saves
@@ -306,7 +306,33 @@ The crate is `crates/editor-dock`, package `genos-editor-dock`.
 
 ## Game use
 
-A game does not link this crate. The editor calls `Scene::from_lists`, `set_parent`, `set_field`, `world_point`, and `world_matrix`.
+Keep editor dependencies out of the game runtime. The editor calls `Scene::from_lists`, `set_parent`, `set_field`, `world_point`, and `world_matrix`.
+
+### Preview project controls
+
+A project's development binary can depend on `genos-editor` and call
+`genos_editor::launch(Some(open))`. The regular editor calls `launch(None)`.
+Both run the [same host](../../../editor/src/lib.rs) with the same command
+line, scene directory, viewport and tools. The callback receives the
+opening `LiveScene` and returns a boxed [Preview](../../../editor/src/preview.rs)
+or a launch error. Check the scene name and required assets there.
+An active vehicle drive and a project preview cannot share the controls.
+
+Use `PreviewModel::load` once for a rigid model in the terrain world and
+`place` each update to move its meshes and culling bounds together.
+`Controls` supplies elapsed seconds capped at 0.1 per frame, movement
+axes and keyboard presses and holds. The simulation can keep running
+with neutral input during text entry, Control shortcuts or loss of focus.
+Return the camera eye in world metres, yaw and pitch in radians and a
+short control hint. Escape calls `leave` and releases the viewport.
+Models stay at their last pose for inspection. Changing scenes discards
+the preview with the old world.
+
+Check `camera.mode` in `editor.context` for `preview`. Implement
+`Preview::exposed` to report project motion, contacts or other selected
+fields alongside the editor's objects. Keep game rules and simulation
+tests in the project. Run `cargo test -p genos-editor --lib preview::tests`
+to check held movement, single presses and muted controls.
 
 ## Limits
 
@@ -373,7 +399,7 @@ The camera used to orbit every time the author turned. Speed depended on
 zoom. `cargo test -p genos-editor-dock --test walk --test lamps` checks free
 turns, focus and release, wheel travel, slopes, terrain edges, changes to
 the terrain under a stationary camera and 0.25 m/s movement at 40 km.
-`cargo test -p genos-editor --bin genos-editor navigation_tests` checks
+`cargo test -p genos-editor --lib navigation_tests` checks
 both keyboard layouts, the speed modifiers and `G` in Find and the viewport.
 In `editor.context`, read `camera.mode`, `eye`, `target`, `speed_mps` and
 its alias `walk_mps`. When `camera.terrain_y` is null, the editor has no

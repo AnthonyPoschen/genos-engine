@@ -676,6 +676,8 @@ impl Editor {
             &self.workspace.notice
         } else if !self.pulse.is_empty() {
             &self.note
+        } else if let Some(preview) = &self.live.cam.preview {
+            preview
         } else {
             self.draw_camera_hint(ui);
             return;

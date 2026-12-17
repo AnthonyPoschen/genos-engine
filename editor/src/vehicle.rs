@@ -14,6 +14,30 @@ use linkages::Linkage;
 use std::path::Path;
 use std::time::Duration;
 
+/// A rigid glTF model with the same transform and culling bounds as vehicle parts.
+pub struct PreviewModel(Vec<Part>);
+
+impl PreviewModel {
+    /// # Errors
+    /// The model is empty or has no mesh objects.
+    pub fn load(world: &mut World, model: &genos_load::GltfScene) -> Result<Self, String> {
+        let parts = Part::load(world, model);
+        if parts.is_empty() {
+            return Err("preview model contains no mesh".into());
+        }
+        Ok(Self(parts))
+    }
+
+    /// # Errors
+    /// The scene discarded a transient object.
+    pub fn place(&self, world: &mut World, pose: Mat4) -> Result<(), String> {
+        for part in &self.0 {
+            part.place(world, pose).ok_or("preview mesh is no longer resident")?;
+        }
+        Ok(())
+    }
+}
+
 struct Part {
     index: usize,
     rest: Mat4,

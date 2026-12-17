@@ -120,7 +120,7 @@ The live scene test places a 133 m deck above a 125.25 m step.
 Previously the editor selected the step on both paths. The test also
 checks that the deck stays at 133 m as a finer bed replaces the step.
 Run `cargo test -p genos-scene-program a_deck_supports` to check this case.
-Run `cargo test -p genos-editor --bin genos-editor a_sprung_truck_crosses`
+Run `cargo test -p genos-editor --lib a_sprung_truck_crosses`
 to check wheel contact on both routes.
 
 The [sweep](../../crates/terrain/src/collision.rs) checks both faces of
@@ -136,7 +136,7 @@ Near a wall 16 km from the origin, steady thrust can move less than
 one floating-point unit per step. Keep the horizontal position in double
 precision and recheck the previous contact plane while closing. This
 prevents intermittent force spikes against a stationary wall.
-Run `cargo test -p genos-editor --bin genos-editor the_body_can_settle`
+Run `cargo test -p genos-editor --lib the_body_can_settle`
 to check 120 combinations of approach distance and settling time.
 
 Use `genos-terrain-view sweep MODEL.glb X Y Z END_X END_Y END_Z` to

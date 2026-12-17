@@ -33,8 +33,8 @@ For a scene capture, check for `loaded mesh` before the shot in `logs/run.log`. 
 Run these with the LFS assets present in separate release processes. The viewer probe compares the default outfit's geometry and atlas keys with a spawned instance. The game probe measures first preload and 11 resident CPU spawns. The ordinary test suite also removes a source after preload and spawns twice.
 
 ```sh
-cargo test --release -p genos-editor --bin genos-editor native_viewer_load -- --ignored --nocapture
-cargo test --release -p genos-editor --bin genos-editor native_game_load -- --ignored --nocapture
+cargo test --release -p genos-editor --lib native_viewer_load -- --ignored --nocapture
+cargo test --release -p genos-editor --lib native_game_load -- --ignored --nocapture
 ```
 
 ## 3. Pipeline: import → cook → runtime load
