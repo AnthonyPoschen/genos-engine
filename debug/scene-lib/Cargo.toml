@@ -8,4 +8,5 @@ publish = false
 workspace = true
 
 [dependencies]
+genos-foliage = { path = "../../crates/foliage" }
 genos-scene = { path = "../../crates/scene" }

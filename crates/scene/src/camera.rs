@@ -74,6 +74,8 @@ pub struct Camera {
     /// The picture, the lighting's position rebuild and the frame fog follow
     /// it; reflections and the reference tracer assume the default.
     pub view_tan: f32,
+    /// Distance to the far plane of the raster view in metres.
+    pub far: f32,
     /// Above 0 the view is a parallel (orthographic) projection and this is
     /// half the picture's height in metres. 0 is a perspective view. The
     /// eye still has a place: the picture is what lies in front of the plane
@@ -117,6 +119,7 @@ impl Camera {
         physics.insert(view_capsule(position));
         Self {
             view_tan: DEFAULT_VIEW_TAN,
+            far: CAMERA_FAR,
             parallel_half: 0.0,
             position,
             yaw,
@@ -177,9 +180,11 @@ impl Camera {
         true
     }
 
-    /// Replace the world with the room colliders and one capsule at the current eye.
+    /// Build the room colliders, copy the water regions and clock, and place the view capsule.
     pub fn attach_scene(&mut self, scene: &Scene) {
         let mut physics = World::new(GRAVITY);
+        physics.water = scene.water.clone();
+        physics.water_seconds = f64::from(scene.water_seconds);
         let floor = &scene.floor;
         let place = scene.floor_translation();
         let floor_center = if same_point(place, floor.position) {
@@ -517,11 +522,19 @@ pub fn update(camera: &mut Camera, scene: &mut Scene, actions: &Actions, dt: f32
 
     const STEP: f32 = 1.0 / 60.0;
     camera.step_left += dt;
+    let stepped = camera.step_left >= STEP;
     while camera.step_left >= STEP {
         drive_codimations(camera, scene, STEP);
         step(&mut camera.physics, STEP);
         write_codimations(camera, scene);
         camera.step_left -= STEP;
+    }
+    if stepped
+        && camera.solid_origin.is_some()
+        && !scene.water.is_empty()
+        && camera.physics.water.same_columns(&scene.water)
+    {
+        scene.water_seconds = genos_math::f32_from_f64(camera.physics.water_seconds);
     }
     if let Some(body) = camera.physics.bodies.get(camera.view) {
         camera.position = body.position + Vec3::Y * EYE_ABOVE_CENTER;
@@ -530,20 +543,25 @@ pub fn update(camera: &mut Camera, scene: &mut Scene, actions: &Actions, dt: f32
 
 /// Column-major view-projection for a Vulkan clip space with Y flipped.
 pub fn view_proj(camera: &Camera, aspect: f32) -> [f32; 16] {
+    view_proj_with_near(camera, aspect, CAMERA_NEAR)
+}
+
+/// Use the empty space in front of a perspective camera for depth precision.
+pub fn view_proj_with_near(camera: &Camera, aspect: f32, near: f32) -> [f32; 16] {
     let view = view_matrix(camera);
     let proj = if camera.parallel_half > 0.0 {
         parallel(
             camera.parallel_half,
             aspect.max(0.01),
             CAMERA_NEAR,
-            CAMERA_FAR,
+            camera.far,
         )
     } else {
         perspective(
             camera.view_tan.max(1.0e-4),
             aspect.max(0.01),
-            CAMERA_NEAR,
-            CAMERA_FAR,
+            near,
+            camera.far,
         )
     };
     (proj * view).cols

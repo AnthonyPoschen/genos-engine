@@ -88,6 +88,32 @@ fn codes(index: &Index, path: Option<&str>) -> Vec<String> {
 }
 
 #[test]
+fn terrain_references_are_relative_to_the_scene_and_keep_spaces() {
+    let root = scratch::unique_temp_dir();
+    let scene = "assets/scenes/river.scene";
+    write(&root, scene, "name river\nkind terrain\n\
+        terrain ../world/valley floor.terrain\n\
+        terrain-level -40 8 -2 ./lower cave.terrain\n\
+        terrain-inset ./fine road.terrain\n\
+        terrain-detail ../world/gravel.png\n\
+        terrain-model old stone bridge.glb\n\
+        terrain-vehicle hill {\"body\":\"../cars/old  truck.glb\", \"wheel\":\"tire.glb\"}\n\
+        # terrain missing.terrain\n");
+    let terrain = "assets/world/valley floor.terrain";
+    let paths = [terrain, "assets/scenes/lower cave.terrain", "assets/scenes/fine road.terrain", "assets/world/gravel.png", "assets/scenes/old stone bridge.glb", "assets/cars/old  truck.glb", "assets/scenes/tire.glb"];
+    for path in paths {
+        write(&root, path, "fixture");
+    }
+    let index = Index::build(&root);
+    assert_eq!(codes(&index, None), Vec::<String>::new());
+    assert_eq!(index.reach(scene).expect("references"), paths.map(str::to_owned).into());
+    let catalogue = genos_assets::Catalogue::build(&index);
+    assert_eq!(catalogue.owner_of(terrain).expect("heightfield").role, "terrain");
+    std::fs::remove_file(root.join(terrain)).expect("remove terrain");
+    assert_eq!(codes(&Index::build(&root), Some(scene)), ["ref_missing assets/scenes/river.scene line 3 terrain"]);
+}
+
+#[test]
 fn a_texture_lists_the_meshes_that_use_it_and_a_mesh_lists_its_references() {
     let root = project();
     let index = Index::build(&root);

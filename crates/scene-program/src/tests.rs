@@ -22,6 +22,7 @@ fn a_missing_gltf_is_skipped_and_a_bad_scene_is_not() {
         hdr: Vec::new(),
         path: None,
         saved: genos_scene::saved::SavedObjects::default(),
+        water: genos_scene::water::Water::new(),
         overrides: genos_scene::saved::Overrides::default(),
     }];
     assert!(gltf_scene(&entries, "sponza"));

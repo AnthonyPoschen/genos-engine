@@ -16,6 +16,63 @@ To take work, [register as a listener](agent-presence.md), poll and claim a requ
 
 Use [`editor.ui`](workspace-ui.md) to discover available bindings, create controls in the viewport and save them in the author's system or project configuration. Use `editor.tool` for a temporary preview on specific targets.
 
+## Game object details
+
+Call `editor.context` with `{}` to read the current scene's `objects` array.
+The game chooses which objects and fields to expose. The array is empty
+when the game exposes none. Each entry has a game-defined `id`, a `kind`
+and read-only `details`. Use the scene name and object id together.
+The id does not grant a scene handle for edits.
+
+For example, a [terrain vehicle](README.md#preview-a-vehicle-over-terrain)
+can include this option in its JSON.
+
+```json
+{"expose":{"id":"rover","fields":["suspension","collision"]}}
+```
+
+Read the entry with `id` equal to `rover` for `details.suspension` and
+`details.collision`. The camera keeps its own fields, including
+`camera.suspension` and `camera.collision`.
+
+For another object type, call [`ObjectExposure::parse`](../../../crates/editor-dock/src/exposure.rs)
+with the `expose` value and the field names that the type supports.
+Omit the object when its configuration has no `expose` option.
+On each context request, call `snapshot(kind, read)` on the result.
+The callback returns a JSON value for each selected field, including any nested data.
+Pass the live snapshots to `Editor::agent_context_with_objects`.
+The editor keeps none of them between requests. Audio and event reads return their own pages.
+
+The parser rejects blank ids, empty lists, unsupported or repeated fields and extra keys.
+The context call rejects blank kinds and duplicate ids across objects.
+Run `cargo test -p genos-editor-dock --test exposure` to check field selection,
+changes to the live objects and invalid input.
+
+## Water at a point
+
+Call `scene.water_sample` with `{}` for the camera position, or supply
+`x`, `y` and `z` together in world meters. For another open editor scene,
+also supply `scene`. The optional `seconds` argument samples a specific
+wave phase without moving the clock. The Rhai command is `water_sample`.
+
+For the [example river](../scene.md#water-regions), check the deck with
+`{"x":110,"y":18,"z":0}`. The reply gives `surface_y` of 11 and
+`immersion` of −7. At the same XZ position, a point at Y = 10 has
+1 m of immersion.
+
+The reply includes `point`, `seconds` and `hit`. A hit means that a water
+column exists at XZ. It includes the zero-based `region` in file order,
+`surface_y`, `depth`, `immersion`, the surface `normal` and the water
+`velocity` in meters per second. Positive immersion places the point below
+the surface. Immersion greater than depth places it below the bed.
+
+A hit also includes the region's `color` in linear RGB and its relative
+`clarity`. The example river returns `[0.25, 0.35, 0.12]` and `0.5`,
+even at deck height. A dry XZ position returns `hit: false` and omits both
+fields. The command is read-only. Edit the [appearance row](../scene.md#water-regions)
+to change these values. Run `cargo test -p genos-debug --test water_mcp`
+to check the camera, a dry point and another open scene.
+
 ## Contextual tools
 
 The default [light inspector](workspace-ui.md#customize-inspect-by-object-kind) offers Brightness in both modes, Warmth in White and a Color picker in RGB. Query `editor.ui` for the effective rows before adding controls. In `editor.context`, `light_mode` reports the primary light’s mode. Each light in `pinned_panels` has its own `light_mode`. An open `color_picker` reports the object `id`, display `hex` and `dragging` flag. The scene stores linear RGB.

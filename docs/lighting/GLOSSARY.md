@@ -216,6 +216,9 @@ Role: LIGHTS · Literature: point light source, angular discretisation of incide
 **Lamp map** (cone-traced cascades, `cone_cascades.lamp_map_tiles`): for each point lamp, how far its light goes in each direction before it meets the scene (the old path's GPU tracer: the analytic shapes and the mesh distance fields), kept as an octahedral square at five sizes (32 to 512 cells a side) in tiles of 8 by 8 cells. A cell looking at one surface holds its plane or depth range. A cell looking at two holds the near surface's furthest distance and the far surface's nearest and furthest distances. Where one box or cylinder accounts for all the near hits at an edge, the pixel filters its projected outline. This keeps [box corners](../systems/lighting/experiments/ROOM-shadow-corners.md) smooth and cylinder ends round. At [floor contacts and crossings](../systems/lighting/experiments/ROOM-shadow-contacts.md) the cell can keep up to two shape indices so either shadow can block the lamp. Other silhouettes use a fitted **edge line** or the share of rays the near surface stopped. The lamp's penumbra grows with distance past the blocker up to half a cell. A pixel reads the map at the level whose cell is a pixel wide there and no finer than 6.25 cm. It can borrow an edge from a neighbour without borrowing its [far depth](../systems/lighting/experiments/ROOM-shadow-lines.md). A cascade-0 probe **asks** for the tiles about its place in each lamp's map; a tile asked for and not current is traced (64 cells of 21 samples sharing 81 corner rays per tile, plus a 40-ray border for analytic shapes and extra rays in a cell that holds an edge; `cone_cascades.moving_rays` while its lamp is on the move, 21 on High and 13 on Medium and 5 on Low, then again in full when it is fewer than 21). During a drag the new edge is usable immediately. Newly requested edges of a stationary lamp fade in over 150 ms. A still lamp's tiles are traced once; a change of colour or strength traces nothing. `cone_stats` reports `map_tiles_asked` and `map_tiles_traced`, a level.
 Role: LIGHTS · Literature: cached shadow maps; virtual shadow maps (tiles traced on the screen's demand); octahedral shadow maps · More detail: [cone-traced cascades plan](../systems/lighting/cone-traced-cascades-plan.md) section 21
 
+**Moving occluder** (cone-traced cascades) is a rigid box or cylinder that casts a filtered sun shadow and attenuates nearby diffuse light using its current pose.
+Role: VIS · Literature: analytic soft shadows and ambient occlusion proxies · More detail: [moving occluders](../systems/lighting/README.md#moving-occluders)
+
 **Contact shadow** (cone-traced cascades) uses the mesh distance field along a short segment from a front face toward a mapped lamp. It resolves nearby folds and catches narrow ledges the lamp map misses.
 Role: LIGHTS · Literature: distance field shadows, contact shadows · More detail: [Sponza ledge](../systems/lighting/experiments/STEADY-lighting.md#a-small-shadow-changed-sides-each-frame), [curtain folds](../systems/lighting/experiments/FOLDS-shadows.md) and [arch and ceiling](../systems/lighting/experiments/CONTACT-shadows.md)
 
@@ -524,17 +527,26 @@ Role: OUT · Literature: Luebke and Georges, I3D 1995 · More detail: [reflectio
 **Portal transform**: the rigid map from a point on the source side of a portal to the linked side.
 Role: VIS · Literature: Luebke and Georges, I3D 1995 (the opening); the rigid map is ours · More detail: [reflections design, mirrors](../systems/reflections-design.md#mirrors)
 
-**Water surface**: the mesh that shades reflection, refraction, and absorption from a Gerstner displacement.
+The **Water surface** mesh shades reflection, refraction, absorption and in-scattering. The ocean uses Gerstner displacement.
 Role: OUT · Literature: Finch, GPU Gems ch. 1, 2004 · More detail: [reflections design, water](../systems/reflections-design.md#water)
 
 **Refraction**: the bent transmitted direction through a surface, from Snell's law.
 Role: SAMPLE · Literature: Snell's law; Walter et al., EGSR 2007 (the BTDF we do not stochastic-sample) · More detail: [reflections design, optics](../systems/reflections-design.md#optics)
 
-**Caustic**: light focused onto a receiver by refraction. The image-space map is written into the surface cache.
+**Caustic**: light focused onto a receiver by refraction. The water pass estimates the focus of sunlight at visible submerged points.
 Role: LIGHTS · Literature: Shah, Konttinen, and Pattanaik, IEEE TVCG 13(2), 2007 · More detail: [reflections design, water](../systems/reflections-design.md#water)
 
 **Shoreline**: the shallow band where wave height is clamped by depth and foam coverage comes from that clamp and the displacement Jacobian.
 Role: OUT · Literature: McCowan, Philosophical Magazine 32, 1891 (H/d = 0.78; our cap is 0.75); Tessendorf, SIGGRAPH 2001 (Jacobian foam) · More detail: [reflections design, water](../systems/reflections-design.md#water)
+
+**Crest foam** appears in patches where horizontal wave displacement compresses the surface.
+Role: OUT · Literature: Tessendorf, SIGGRAPH 2001 (Jacobian foam) · More detail: [water in a perspective view](../systems/renderer.md#water-in-a-perspective-view)
+
+**Water clarity** scales the distance for the same loss of light along both the incoming and viewing paths.
+Role: OUT · Literature: attenuation length · More detail: [water colour](../systems/renderer.md#water-colour)
+
+**Downwelling attenuation** describes how quickly the light arriving from above fades with depth. Genos approximates it with three RGB coefficients per metre.
+Role: LIGHTS · Literature: [Real-Time Underwater Spectral Rendering](https://zaguan.unizar.es/record/135350/files/texto_completo.pdf) · More detail: [water colour](../systems/renderer.md#water-colour)
 
 **Reflection budget**: the per-preset ceiling on reflection milliseconds, VRAM, rays, and mirror views.
 Role: SCHED · Literature: ADR 0013 work cap; Lumen reflection scalability · More detail: [reflections design, budgets](../systems/reflections-design.md#budgets)

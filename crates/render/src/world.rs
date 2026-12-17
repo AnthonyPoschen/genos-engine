@@ -15,6 +15,8 @@
 //! A shader is either a mesh-space grid, optionally displaced by a height map,
 //! or a screen-space pass.
 
+mod grass_cover;
+
 use genos_math::Mat4;
 use genos_scene::{Scene, SceneHandle, Shape, Solid, Vec3};
 
@@ -143,6 +145,8 @@ pub const MAT_PBR: u32 = 16;
 /// A weapon or an attachment the firer holds: a scope's portal cuts it
 /// (`scope_portal.glsl`).
 pub const MAT_VIEWMODEL: u32 = 32;
+/// Upward-wound heightfield with an optional repeating detail map over its vertex albedo.
+pub const MAT_TERRAIN: u32 = 1 << 24;
 
 /// A rectangle in a [`MaterialAtlas`], in texels. `w == 0` means no texture.
 #[derive(Clone, Copy, Debug, Default)]
@@ -156,7 +160,7 @@ pub struct Surface {
     pub roughness: f32,
     /// Metallic factor used when the colour atlas alpha is not metallic.
     pub metallic: f32,
-    /// [`MAT_BASE`], [`MAT_ALPHA_METAL`], [`MAT_NORMAL_ROUGH`], [`MAT_FLAT_NORMAL`], [`MAT_PBR`].
+    /// [`MAT_BASE`], [`MAT_ALPHA_METAL`], [`MAT_NORMAL_ROUGH`], [`MAT_FLAT_NORMAL`], [`MAT_PBR`], [`MAT_TERRAIN`].
     pub material_flags: u32,
 }
 
@@ -180,6 +184,12 @@ impl BoneDualQuat {
 #[derive(Clone, Debug)]
 pub enum DrawKind {
     Fixed(FixedPart),
+    Terrain {
+        patch: crate::TerrainPatch,
+        surface: usize,
+        /// Zero selects the fine surface. One selects the coarse surface.
+        blend: f32,
+    },
     Mesh {
         vertices: Vec<[f32; 3]>,
         /// Object-space normals, one per vertex. Empty means a flat face normal.
@@ -486,12 +496,31 @@ fn scene_identity(scene: &Scene) -> u64 {
     h.finish().max(1)
 }
 
+/// Rigid proxy for a moving mesh. The cylinder axis is local X, with
+/// half[1] and half[2] equal to the radius. Pose axes must have unit length.
+#[derive(Clone, Copy, Debug)]
+pub struct MovingOccluder {
+    pub pose: [f32; 16],
+    pub half: [f32; 3],
+    pub cylinder: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct World {
+    /// Upper bound on resident shape blocks and particle images. This is
+    /// an admission limit, not an up-front allocation.
+    pub frame_budget_bytes: u64,
+    /// Terrain fades into the sky at this distance. Zero leaves other scenes unchanged.
+    pub terrain_horizon_m: f32,
+    pub(crate) grass_cover: grass_cover::GrassCover,
     pub scene: Scene,
     pub objects: Vec<Object>,
-    /// Planar mirrors, portals, and water. Empty skips the reflection passes.
+    /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
+    pub moving_occluders: Vec<MovingOccluder>,
+    /// Planar mirrors, portals, and flat water. Scene water uses the same pass.
     pub reflectors: Vec<Reflector>,
+    /// Submit each frame in priority order. Up to six surface crossings form wakes.
+    pub water_motions: Vec<crate::WaterMotion>,
     /// Planes the water shader raycasts, and meshes the reflection views draw.
     pub shade_planes: Vec<ShadePlane>,
     /// Draw the GGX energy swatch in the corner of the presented frame.
@@ -529,6 +558,26 @@ pub struct StreamedTexture {
 }
 
 impl World {
+    pub(crate) fn projection(&self, camera: &genos_scene::Camera, aspect: f32) -> ([f32; 16], f32) {
+        if self.terrain_horizon_m <= 0.0 || camera.parallel_half > 0.0 {
+            return (genos_scene::view_proj(camera, aspect), 0.0);
+        }
+        let eye = [camera.position.x, camera.position.y, camera.position.z];
+        let mut clearance = camera.far;
+        for object in self.objects.iter().filter(|o| !o.hidden) {
+            let Bounds { center, half } = object.bounds;
+            let gap = (0..3)
+                .map(|i| (center[i] - eye[i]).abs() - half[i])
+                .fold(0.0, f32::max);
+            clearance = clearance.min(gap);
+        }
+        // The corner ray reaches the empty box before the centre ray can.
+        let corner = (1.0 + camera.view_tan.powi(2) * (1.0 + aspect.powi(2))).sqrt();
+        let near = (0.5 * clearance / corner).max(genos_scene::CAMERA_NEAR);
+        let relative_z = (camera.far * near) / (near - camera.far);
+        (genos_scene::view_proj_with_near(camera, aspect, near), relative_z)
+    }
+
     pub fn from_scene(mut scene: Scene) -> Self {
         scene.sync_floor();
         let identity = scene_identity(&scene);
@@ -551,9 +600,14 @@ impl World {
             })
             .collect();
         Self {
+            frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
+            terrain_horizon_m: 0.0,
+            grass_cover: grass_cover::GrassCover::default(),
             scene,
             objects,
+            moving_occluders: Vec::new(),
             reflectors: Vec::new(),
+            water_motions: Vec::new(),
             shade_planes: Vec::new(),
             reflection_swatch: false,
             reflection_sky: [0.45, 0.58, 0.72],
@@ -623,7 +677,7 @@ fn stand_in(object: &Object) -> Solid {
         | DrawKind::SkinnedMesh { color, .. }
         | DrawKind::Particles { color, .. }
         | DrawKind::Shader { color, .. } => *color,
-        DrawKind::Fixed(_) => [1.0, 1.0, 1.0],
+        DrawKind::Fixed(_) | DrawKind::Terrain { .. } => [1.0, 1.0, 1.0],
     };
     let half = object.bounds.half[0].max(object.bounds.half[2]).max(0.05);
     Solid {

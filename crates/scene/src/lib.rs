@@ -42,7 +42,7 @@ pub use animation::{
     SKIN_BUDGET_BYTES, VERTEX_BYTES,
 };
 pub use camera::{
-    listener_state, look_direction, transform_point, update, view_proj, viewport_uv, Actions,
+    listener_state, look_direction, transform_point, update, view_proj, view_proj_with_near, viewport_uv, Actions,
     Camera, CAMERA_FAR, CAMERA_HEIGHT, CAMERA_NEAR, DEFAULT_VIEW_TAN, PITCH_LIMIT,
 };
 pub use codimation::{Codimation, Easing};
@@ -57,6 +57,7 @@ pub use fps_counter::{parse_enabled, parse_rate, FpsCli, FpsCounterSettings};
 pub use scope::{ScopeQuality, ScopeSettings};
 pub use genos_ecs::SceneHandle;
 pub use genos_math::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
+pub use genos_physics::water;
 pub use hdr::{
     hdr_flag_needs_value, DisplayTransform, ExposureMode, HdrCli, HdrEnv, HdrSettings, OutputMode,
     HDR_ENV_MIRRORS, HDR_LOOK_KEYS,

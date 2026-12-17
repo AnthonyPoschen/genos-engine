@@ -121,16 +121,10 @@ pub(crate) fn solve_pair(
         return false;
     }
     let normal = unit(normal);
-    let restitution = a.restitution.max(b.restitution).clamp(0.0, 1.0);
     for point in points.iter_mut() {
         let ra = point.position - a.position;
         let rb = point.position - b.position;
-        let vn = (point_velocity(a, ra) - point_velocity(b, rb)).dot(normal);
-        point.bias = if vn < -RESTITUTION_SPEED {
-            -restitution * vn
-        } else {
-            0.0
-        };
+        point.bias = rebound(a, b, ra, rb, normal);
     }
     let (t1, t2) = tangents(normal);
     let mut twist = 0.0_f32;
@@ -194,6 +188,15 @@ fn moving(body: &Body) -> bool {
         && (body.velocity.length() > 0.25 || body.angular_velocity.length() > 0.4)
 }
 
+pub(crate) fn rebound(a: &Body, b: &Body, ra: Vec3, rb: Vec3, normal: Vec3) -> f32 {
+    let vn = (a.velocity_at(ra) - b.velocity_at(rb)).dot(normal);
+    if vn < -RESTITUTION_SPEED {
+        -a.restitution.max(b.restitution).clamp(0.0, 1.0) * vn
+    } else {
+        0.0
+    }
+}
+
 fn prepare_bias(bodies: &[Body], manifolds: &mut [Manifold]) {
     for manifold in manifolds.iter_mut() {
         let (Some(a), Some(b)) = (
@@ -202,21 +205,11 @@ fn prepare_bias(bodies: &[Body], manifolds: &mut [Manifold]) {
         ) else {
             continue;
         };
-        let restitution = if a.inverse_mass > 0.0 || b.inverse_mass > 0.0 {
-            a.restitution.max(b.restitution).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
         let count = usize_from_u8(manifold.count);
         for point in &mut manifold.points[..count] {
             let ra = point.position - a.position;
             let rb = point.position - b.position;
-            let vn = (point_velocity(a, ra) - point_velocity(b, rb)).dot(manifold.normal);
-            point.bias = if vn < -RESTITUTION_SPEED {
-                -restitution * vn
-            } else {
-                0.0
-            };
+            point.bias = rebound(a, b, ra, rb, manifold.normal);
         }
     }
 }
@@ -248,10 +241,10 @@ fn warm_start(bodies: &mut [Body], manifolds: &mut [Manifold], warm: &[Manifold]
             point.tangent = cached.tangent;
             let ra = point.position - a.position;
             let rb = point.position - b.position;
-            apply(a, b, ra, rb, manifold.normal * point.normal_impulse, true);
+            apply(a, b, ra, rb, manifold.normal * point.normal_impulse);
             let (t1, t2) = (manifold.tangent_axis[0], manifold.tangent_axis[1]);
-            apply(a, b, ra, rb, t1 * point.tangent[0], true);
-            apply(a, b, ra, rb, t2 * point.tangent[1], true);
+            apply(a, b, ra, rb, t1 * point.tangent[0]);
+            apply(a, b, ra, rb, t2 * point.tangent[1]);
         }
         apply_twist(a, b, manifold.normal, manifold.twist);
     }
@@ -341,7 +334,7 @@ fn solve_normal_block(a: &mut Body, b: &mut Body, normal: Vec3, points: &mut [Co
     for index in 0..count {
         ra[index] = points[index].position - a.position;
         rb[index] = points[index].position - b.position;
-        let vn = (point_velocity(a, ra[index]) - point_velocity(b, rb[index])).dot(normal);
+        let vn = (a.velocity_at(ra[index]) - b.velocity_at(rb[index])).dot(normal);
         rhs[index] = -(vn - points[index].bias);
     }
     for row in 0..count {
@@ -405,7 +398,7 @@ fn solve_normal_block(a: &mut Body, b: &mut Body, normal: Vec3, points: &mut [Co
         if feasible {
             for index in 0..count {
                 let applied = normal * delta[index];
-                apply(a, b, ra[index], rb[index], applied, true);
+                apply(a, b, ra[index], rb[index], applied);
                 if delta[index] != 0.0 {
                     let magnitude = delta[index].abs();
                     a.normal_impulse += magnitude;
@@ -494,6 +487,10 @@ fn solve_dense(mass: &[[f32; 4]; 4], rhs: &[f32; 4], rows: usize) -> Option<[f32
     Some(solved)
 }
 
+pub(crate) fn friction(a: &Body, b: &Body) -> f32 {
+    a.friction.max(b.friction).max(0.0)
+}
+
 fn solve_twist(
     a: &mut Body,
     b: &mut Body,
@@ -517,8 +514,7 @@ fn solve_twist(
         radius = radius.max(tangential.length());
     }
     radius = radius.max(1.0e-3);
-    let friction = a.friction.max(b.friction).max(0.0);
-    let limit = friction * total_normal * radius;
+    let limit = friction(a, b) * total_normal * radius;
     let rel = (a.angular_velocity - b.angular_velocity).dot(normal);
     let inertia = normal.dot(inv_inertia(a, normal)) + normal.dot(inv_inertia(b, normal));
     if inertia <= 1.0e-8 {
@@ -541,8 +537,8 @@ fn apply_twist(a: &mut Body, b: &mut Body, normal: Vec3, impulse: f32) {
 fn normal_at_point(a: &mut Body, b: &mut Body, normal: Vec3, point: &mut ContactPoint) {
     let ra = point.position - a.position;
     let rb = point.position - b.position;
-    let normal_impulse = normal_delta(a, b, normal, ra, rb, point);
-    apply(a, b, ra, rb, normal_impulse, true);
+    let normal_impulse = normal_delta(a, b, normal, ra, rb, point.bias, &mut point.normal_impulse);
+    apply(a, b, ra, rb, normal_impulse);
     if normal_impulse != Vec3::ZERO {
         let magnitude = normal_impulse.length();
         a.normal_impulse += magnitude;
@@ -553,88 +549,77 @@ fn normal_at_point(a: &mut Body, b: &mut Body, normal: Vec3, point: &mut Contact
 fn friction_at_point(a: &mut Body, b: &mut Body, t1: Vec3, t2: Vec3, point: &mut ContactPoint) {
     let ra = point.position - a.position;
     let rb = point.position - b.position;
-    let friction = friction_delta(a, b, t1, t2, ra, rb, point);
-    apply(a, b, ra, rb, friction, true);
+    let limit = friction(a, b) * point.normal_impulse;
+    let friction = friction_delta(a, b, [t1, t2], ra, rb, limit, &mut point.tangent);
+    apply(a, b, ra, rb, friction);
 }
 
-fn normal_delta(
+pub(crate) fn normal_delta(
     a: &Body,
     b: &Body,
     normal: Vec3,
     ra: Vec3,
     rb: Vec3,
-    point: &mut ContactPoint,
+    bias: f32,
+    normal_impulse: &mut f32,
 ) -> Vec3 {
-    let rel = point_velocity(a, ra) - point_velocity(b, rb);
+    let rel = a.velocity_at(ra) - b.velocity_at(rb);
     let vn = rel.dot(normal);
     let k = mass_along(a, b, ra, rb, normal);
     if k <= 1.0e-8 {
         return Vec3::ZERO;
     }
-    let j = -(vn - point.bias) / k;
-    let old = point.normal_impulse;
-    point.normal_impulse = (old + j).max(0.0);
-    normal * (point.normal_impulse - old)
+    let j = -(vn - bias) / k;
+    let old = *normal_impulse;
+    *normal_impulse = (old + j).max(0.0);
+    normal * (*normal_impulse - old)
 }
 
-fn friction_delta(
+pub(crate) fn friction_delta(
     a: &Body,
     b: &Body,
-    t1: Vec3,
-    t2: Vec3,
+    tangents: [Vec3; 2],
     ra: Vec3,
     rb: Vec3,
-    point: &mut ContactPoint,
+    limit: f32,
+    accumulated: &mut [f32; 2],
 ) -> Vec3 {
-    let friction = a.friction.max(b.friction).max(0.0);
-    let limit = (friction * point.normal_impulse).max(0.0);
+    let limit = limit.max(0.0);
     let mut impulse = Vec3::ZERO;
-    for (slot, axis) in [t1, t2].into_iter().enumerate() {
-        let rel = point_velocity(a, ra) - point_velocity(b, rb);
+    let rel = a.velocity_at(ra) - b.velocity_at(rb);
+    for (sum, axis) in accumulated.iter_mut().zip(tangents) {
         let vt = rel.dot(axis);
         let kt = mass_along(a, b, ra, rb, axis);
         if kt <= 1.0e-8 {
             continue;
         }
         let jt = -vt / kt;
-        let old = point.tangent[slot];
-        point.tangent[slot] = (old + jt).clamp(-limit, limit);
-        impulse += axis * (point.tangent[slot] - old);
+        let old = *sum;
+        *sum = (old + jt).clamp(-limit, limit);
+        impulse += axis * (*sum - old);
     }
     impulse
 }
 
-fn apply(a: &mut Body, b: &mut Body, ra: Vec3, rb: Vec3, impulse: Vec3, torque: bool) {
-    a.velocity += impulse * inv_mass(a);
-    b.velocity -= impulse * inv_mass(b);
-    if torque {
-        a.angular_velocity += inv_inertia(a, ra.cross(impulse));
-        b.angular_velocity -= inv_inertia(b, rb.cross(impulse));
-    }
+pub(crate) fn apply(a: &mut Body, b: &mut Body, ra: Vec3, rb: Vec3, impulse: Vec3) {
+    a.apply_impulse(ra, impulse);
+    b.apply_impulse(rb, -impulse);
 }
 
-fn point_velocity(body: &Body, r: Vec3) -> Vec3 {
-    if inv_mass(body) == 0.0 {
-        Vec3::ZERO
+pub(crate) fn angular_inverse_mass(body: &Body, arm: Vec3, dir: Vec3) -> f32 {
+    let lever = arm.cross(dir);
+    if lever.length_squared() > 1.0e-12 {
+        lever.dot(inv_inertia(body, lever))
     } else {
-        body.velocity + body.angular_velocity.cross(r)
+        0.0
     }
 }
 
 fn mass_along(a: &Body, b: &Body, ra: Vec3, rb: Vec3, dir: Vec3) -> f32 {
-    let mut mass = inv_mass(a) + inv_mass(b);
-    let crossed_a = ra.cross(dir);
-    if crossed_a.length_squared() > 1.0e-12 {
-        mass += crossed_a.dot(inv_inertia(a, crossed_a));
-    }
-    let crossed_b = rb.cross(dir);
-    if crossed_b.length_squared() > 1.0e-12 {
-        mass += crossed_b.dot(inv_inertia(b, crossed_b));
-    }
-    mass
+    inv_mass(a) + inv_mass(b) + angular_inverse_mass(a, ra, dir) + angular_inverse_mass(b, rb, dir)
 }
 
-fn inv_mass(body: &Body) -> f32 {
+pub(crate) fn inv_mass(body: &Body) -> f32 {
     if body.sleeping || body.presence != Presence::Live {
         0.0
     } else {

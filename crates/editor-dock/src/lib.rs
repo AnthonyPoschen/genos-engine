@@ -19,6 +19,7 @@
 
 mod checks;
 mod debug_panel;
+mod exposure;
 mod pages;
 mod pick;
 mod ui_layers;
@@ -30,9 +31,10 @@ pub use checks::{
     COMMANDS, LABEL_LIMIT, MENUS,
 };
 pub use debug_panel::{DebugEvent, DebugWidget};
+pub use exposure::{ExposedObject, ObjectExposure};
 pub use pages::{parse_menu, setting_keys, DebugPage, DebugRow};
 pub use pick::{pick_ray, Pick, LIGHT_RADIUS};
 pub use window::{
     prove, AssetKind, Editor, EditorInput, EditorKey, EditorPaint, MeshSource, Open, OrbitCamera,
-    PreviewMaterial, ViewChannel, ViewerState, AdsView,
+    PreviewMaterial, SuspensionReadout, ViewChannel, ViewerState, AdsView,
 };

@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 genos-load = { path = "../load" }
 genos-math = { path = "../math" }
+genos-physics = { path = "../physics" }
 
 [dev-dependencies]
 genos-window = { path = "../window" }

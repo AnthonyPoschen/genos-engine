@@ -60,6 +60,8 @@ impl Scene {
             menu: MenuSettings::default(),
             event_loop: EventLoopSettings::default(),
             reflections: ReflectionSettings::default(),
+            water: crate::water::Water::new(),
+            water_seconds: 0.0,
             hdr: HdrSettings::default(),
             fog: FogSettings::default(),
             particles: ParticleSettings::default(),
@@ -96,6 +98,8 @@ impl Scene {
         scene.menu.clone_from(&self.menu);
         scene.event_loop = self.event_loop;
         scene.reflections = self.reflections;
+        scene.water.clone_from(&self.water);
+        scene.water_seconds = self.water_seconds;
         scene.hdr.clone_from(&self.hdr);
         scene.fog.clone_from(&self.fog);
         scene.particles.clone_from(&self.particles);
@@ -504,6 +508,7 @@ impl PartialEq for Scene {
             && self.menu == other.menu
             && self.event_loop == other.event_loop
             && self.reflections == other.reflections
+            && self.water == other.water
             && self.hdr == other.hdr
             && self.fog == other.fog
             && self.particles == other.particles
@@ -547,6 +552,8 @@ impl std::fmt::Debug for Scene {
             .field("menu", &self.menu)
             .field("event_loop", &self.event_loop)
             .field("reflections", &self.reflections)
+            .field("water", &self.water)
+            .field("water_seconds", &self.water_seconds)
             .field("hdr", &self.hdr)
             .field("fog", &self.fog)
             .field("particles", &self.particles)

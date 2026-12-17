@@ -1,0 +1,786 @@
+//! Camera residency for height fields. Keep the object indices of placed
+//! meshes stable when a row of terrain leaves the view.
+mod damage;
+mod foliage;
+mod inset;
+mod refinement;
+mod tessellation;
+use super::Show;
+use damage::Damage;
+use foliage::Foliage;
+use genos_render::{identity_pose, Bounds, DrawKind, Object, World};
+use genos_scene_lib::{Entry, Kind, TerrainSource};
+use genos_terrain::collision::Obstacles;
+use genos_terrain::{Terrain, CELL_M};
+use inset::{Grid, Inset};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::{mpsc, Arc};
+use tessellation::triangles;
+
+type Cell = [i32; 2];
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    source: usize,
+    cell: Cell,
+    step: u16,
+}
+impl Key {
+    fn nearby(self, sources: &[Source]) -> bool {
+        self.step <= 4 || sources[self.source].inset.is_some()
+    }
+}
+struct Source {
+    data: Terrain,
+    spec: Arc<TerrainSource>,
+    inset: Option<Inset>,
+}
+type Tiles = BTreeMap<(usize, Cell), Arc<Grid>>;
+#[derive(Default)]
+struct Batch {
+    tiles: Tiles,
+    draws: Vec<(Key, Vec<Object>)>,
+}
+const PATCH: u16 = 64;
+const SIDE: u16 = CELL_M / PATCH;
+const PATCHES: usize = (SIDE * SIDE) as usize;
+const NEAR_RADIUS: u32 = 2;
+const NEAR_SLOTS: usize = (2 * NEAR_RADIUS + 1).pow(2) as usize;
+const NEAR_BUDGET: u64 = 384 * 1024 * 1024;
+const DISTANT_CELL_BUDGET: u64 = 384 * 1024;
+const RADIUS: i32 = 14;
+const WINDOW: usize = (2 * RADIUS + 1).pow(2) as usize;
+const VIEW_SAMPLES: f32 = (RADIUS - 1) as f32 * CELL_M as f32;
+// Level 15 covers 128 cells of 512 m per axis. Reserve the edge for neighbours.
+const MAX_HORIZON_M: f32 = 125.0 * 512.0;
+type Wanted = BTreeSet<Key>;
+
+fn slot_start(i: usize, near: usize) -> usize {
+    i.min(near) * PATCHES + i.saturating_sub(near)
+}
+
+struct Job {
+    wanted: Wanted,
+    rx: mpsc::Receiver<Result<Batch, String>>,
+}
+
+#[derive(Clone, Copy)]
+struct TerrainSurface {
+    id: usize,
+    textured: bool,
+}
+
+pub(super) struct Ground {
+    pub(super) obstacles: Arc<Obstacles>,
+    sources: Arc<Vec<Source>>,
+    spacing_m: f32,
+    tiles: Tiles,
+}
+
+pub(super) struct Stream {
+    pub(super) ground: Ground,
+    pub(super) foliage: Foliage,
+    damage: Damage,
+    base: usize,
+    models: usize,
+    surface: TerrainSurface,
+    slots: Vec<Option<Key>>,
+    near_slots: usize,
+    eye: [f32; 3],
+    pending: Option<Job>,
+    detail: Vec<Key>,
+    next: Vec<Key>,
+    base_budget: u64,
+}
+
+fn cell_at(eye: [f32; 2], spacing_m: f32) -> Cell {
+    // A point just west of 0 belongs to cell -1.
+    eye.map(|m| genos_math::floor_i32(f64::from(m / (f32::from(CELL_M) * spacing_m))))
+}
+
+#[test]
+fn terrain_cells_start_on_the_boundary_and_extend_east_and_south() {
+    let width = f32::from(CELL_M) * 0.5;
+    assert_eq!(cell_at([-0.01, 0.0], 0.5), [-1, 0]);
+    assert_eq!(cell_at([-width, width], 0.5), [-1, 1]);
+    assert_eq!(cell_at([-width - 0.01, width - 0.01], 0.5), [-2, 0]);
+}
+
+fn overlaps(a: &Source, b: &Source) -> bool {
+    if a.spec.active_y.end <= b.spec.active_y.start || b.spec.active_y.end <= a.spec.active_y.start
+    {
+        return false;
+    }
+    let (a, b) = (&a.data, &b.data);
+    (0..2).all(|i| {
+        let first = i64::from(a.origin()[i]);
+        let second = i64::from(b.origin()[i]);
+        first < second + i64::from(b.cells()[i]) && second < first + i64::from(a.cells()[i])
+    })
+}
+
+const VERTEX_BYTES: u64 = std::mem::size_of::<genos_render::TerrainVertex>() as u64;
+// Give the first four mip levels wrapped texels for bilinear sampling at a repeat.
+const DETAIL_GUTTER: u32 = 16;
+
+fn vertices(object: &Object) -> u64 {
+    let count = match &object.kind {
+        DrawKind::Mesh { vertices, .. } => vertices.len(),
+        DrawKind::Terrain { patch, .. } => patch.len(),
+        _ => 0,
+    };
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+fn detail_surface(world: &mut World, image: &genos_load::Image) -> Option<usize> {
+    let (width, height) = (image.width, image.height);
+    let gutter = DETAIL_GUTTER.min(width).min(height);
+    let (w, h) = (width + 2 * gutter, height + 2 * gutter);
+    let mut pixels = Vec::with_capacity(usize::try_from(u64::from(w) * u64::from(h) * 4).ok()?);
+    for y in 0..h {
+        for x in 0..w {
+            let col = (x + width - gutter) % width;
+            let row = (y + height - gutter) % height;
+            pixels.extend_from_slice(&image.pixel(col, row)?);
+        }
+    }
+    let id = world.add_color_surface(w, h, pixels)?;
+    let rect = &mut world.surfaces[id].color;
+    for i in 0..2 {
+        let size = rect[i + 2];
+        let pad = size * gutter / [w, h][i];
+        rect[i] += pad;
+        rect[i + 2] -= pad * 2;
+    }
+    Some(id)
+}
+
+fn vacant() -> Object {
+    Object {
+        hidden: true,
+        affects_light: false,
+        bounds: Bounds {
+            center: [0.0; 3],
+            half: [0.0; 3],
+        },
+        kind: DrawKind::Mesh {
+            vertices: Vec::new(),
+            normals: Vec::new(),
+            texcoords: Vec::new(),
+            colors: Vec::new(),
+            color: [1.0; 3],
+            pose: identity_pose(),
+            emission: [0.0; 3],
+            surface: None,
+        },
+    }
+}
+
+impl super::App {
+    pub(super) fn stream_terrain(&mut self, camera: &genos_scene::Camera) -> Result<(), String> {
+        if let (Some(stream), Show::Still(world)) = (&mut self.terrain, &mut self.show) {
+            stream.update(
+                [camera.position.x, camera.position.y, camera.position.z],
+                world,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn terrain_mut(&mut self) -> Result<(&mut Stream, &mut World), String> {
+        if self.loading() {
+            return Err("scene is loading".into());
+        }
+        match (&mut self.terrain, &mut self.show) {
+            (Some(stream), Show::Still(world)) => Ok((stream, world)),
+            _ => Err("operation needs a terrain scene".into()),
+        }
+    }
+}
+
+impl Stream {
+    pub(super) fn view_m(&self) -> f32 {
+        VIEW_SAMPLES * self.ground.spacing_m
+    }
+
+    pub(super) fn open(
+        root: &Path,
+        entry: &Entry,
+        world: &mut World,
+    ) -> Result<Option<Self>, String> {
+        let Kind::Terrain {
+            sources: specs,
+            spacing_m,
+            detail,
+            models,
+            foliage,
+            ..
+        } = &entry.kind
+        else {
+            return Ok(None);
+        };
+        let dir = entry.path.as_deref().and_then(Path::parent).unwrap_or(root);
+        let eye = entry.checkpoints[0].eye;
+        let spacing_m = *spacing_m;
+        let max_position_m = i32::MAX as f32 * f32::from(CELL_M) * spacing_m;
+        if VIEW_SAMPLES * spacing_m <= genos_scene::CAMERA_NEAR || !max_position_m.is_finite() {
+            return Err(format!(
+                "terrain-spacing {spacing_m} is outside the camera range"
+            ));
+        }
+        let mut sources: Vec<Source> = Vec::new();
+        for spec in specs {
+            let full = dir.join(&spec.path);
+            let source = Source {
+                data: Terrain::open(&full)?,
+                spec: Arc::new(spec.clone()),
+                inset: None,
+            };
+            if let Some(other) = sources.iter().find(|other| overlaps(&source, other)) {
+                return Err(format!(
+                    "overlapping terrain cells in {} and {}",
+                    spec.path, other.spec.path
+                ));
+            }
+            sources.push(source);
+        }
+        let cells = sources
+            .iter()
+            .map(|source| {
+                let [x, z] = source.data.cells();
+                u64::from(x) * u64::from(z)
+            })
+            .fold(0_u64, u64::saturating_add);
+        let slots = usize::try_from(cells)
+            .unwrap_or(WINDOW)
+            .saturating_add(NEAR_SLOTS)
+            .min(WINDOW);
+        world.frame_budget_bytes = NEAR_BUDGET + (slots - NEAR_SLOTS) as u64 * DISTANT_CELL_BUDGET;
+        let mut patches = BTreeSet::new();
+        let mut extra = 0;
+        for (parent, spec) in specs.iter().enumerate() {
+            for path in &spec.insets {
+                let data = Terrain::open(&dir.join(path))?;
+                let inset = Inset::new(parent, &sources[parent], &data, spacing_m)
+                    .map_err(|err| format!("terrain-inset {path}: {err}"))?;
+                if !patches.insert((parent, inset.cell, inset.patch)) {
+                    return Err(format!("overlapping terrain-inset {path}"));
+                }
+                let [nx, nz] = data.cells();
+                extra += (nx * nz) as usize;
+                sources.push(Source {
+                    data,
+                    spec: Arc::clone(&sources[parent].spec),
+                    inset: Some(inset),
+                });
+            }
+        }
+        let near_slots = NEAR_SLOTS + extra;
+        let slots = slots + extra;
+        let fixed = world.objects.len();
+        let mut obstacles = Obstacles::default();
+        let mut damage = Damage::default();
+        for path in models {
+            let mut model = genos_load::load_gltf_file(dir.join(path))
+                .map_err(|e| format!("terrain model {path}: {e}"))?;
+            genos_terrain::collision::prepare_model(&mut model)?;
+            obstacles
+                .add_model(&model)
+                .map_err(|err| format!("terrain model {path}: {err}"))?;
+            damage.add_model(world, &model, fixed, &obstacles);
+        }
+        obstacles.build();
+        let id = if let Some(path) = detail {
+            let bytes = std::fs::read(dir.join(path)).map_err(|e| format!("{path}: {e}"))?;
+            let image = genos_load::decode_image(&bytes).map_err(|e| format!("{path}: {e:?}"))?;
+            detail_surface(world, &image)
+                .ok_or_else(|| format!("cannot add terrain detail {path}"))?
+        } else {
+            let id = world.surfaces.len();
+            world.surfaces.push(genos_render::Surface {
+                roughness: 1.0,
+                ..Default::default()
+            });
+            id
+        };
+        world.surfaces[id].material_flags |= genos_render::MAT_TERRAIN;
+        let surface = TerrainSurface {
+            id,
+            textured: detail.is_some(),
+        };
+        let scenery = world.objects[fixed..].iter().map(vertices).sum::<u64>();
+        let mut stream = Self {
+            ground: Ground {
+                obstacles: Arc::new(obstacles),
+                sources: Arc::new(sources),
+                spacing_m,
+                tiles: Tiles::new(),
+            },
+            foliage: Foliage::default(),
+            damage,
+            base: world.objects.len(),
+            models: world.objects.len() - fixed,
+            surface,
+            slots: vec![None; slots],
+            near_slots,
+            eye,
+            pending: None,
+            detail: Vec::new(),
+            next: Vec::new(),
+            base_budget: world.frame_budget_bytes + scenery * VERTEX_BYTES,
+        };
+        for (index, s) in stream.ground.sources.iter().enumerate() {
+            s.request(index, eye, &[], &mut stream.detail);
+        }
+        let wanted = stream.wanted(eye);
+        let initial = load(
+            &stream.ground.sources,
+            &stream.missing(&wanted),
+            spacing_m,
+            surface,
+            Tiles::new(),
+        )?;
+        world
+            .objects
+            .resize_with(stream.base + slot_start(slots, near_slots), vacant);
+        world.terrain_horizon_m = stream.view_m().min(MAX_HORIZON_M);
+        stream.install(&wanted, initial, world)?;
+        stream
+            .foliage
+            .load(dir, foliage, eye, &stream.ground, world)?;
+        stream.blend(eye, world);
+        Ok(Some(stream))
+    }
+
+    pub(super) fn sync_damage(&mut self, world: &mut World, dt: f32) {
+        let scenery = &mut world.objects[self.base - self.models..self.base];
+        self.damage.sync(&self.ground.obstacles, scenery, dt);
+    }
+
+    /// A topology edit rebuilds the fixed scene, changing the starting
+    /// index of the streamed draws. Move their storage without reloading.
+    pub(super) fn move_to(&mut self, old: &mut World, new: &mut World) {
+        for object in &mut new.objects {
+            if matches!(object.kind, DrawKind::Fixed(genos_render::FixedPart::Floor)) {
+                object.hidden = true;
+                object.affects_light = false;
+            }
+        }
+        new.frame_budget_bytes = old.frame_budget_bytes;
+        new.terrain_horizon_m = old.terrain_horizon_m;
+        let start = self.base;
+        self.base = new.objects.len() + self.models;
+        new.objects.extend(
+            old.objects
+                .drain(start - self.models..start + slot_start(self.slots.len(), self.near_slots)),
+        );
+        std::mem::swap(&mut old.surfaces, &mut new.surfaces);
+        std::mem::swap(&mut old.color_atlas, &mut new.color_atlas);
+        std::mem::swap(&mut old.normal_atlas, &mut new.normal_atlas);
+        self.foliage.rebind(new);
+    }
+
+    fn wanted(&self, [x, y, z]: [f32; 3]) -> Wanted {
+        let [cx, cz] = cell_at([x, z], self.ground.spacing_m);
+        let mut wanted = Wanted::new();
+        for z in cz.saturating_sub(RADIUS)..=cz.saturating_add(RADIUS) {
+            for x in cx.saturating_sub(RADIUS)..=cx.saturating_add(RADIUS) {
+                let cell = [x, z];
+                if let Some(source) = self
+                    .ground
+                    .sources
+                    .iter()
+                    .take_while(|s| s.inset.is_none())
+                    .position(|s| s.spec.active_y.contains(&y) && s.data.contains(cell))
+                {
+                    let step = match x.abs_diff(cx).max(z.abs_diff(cz)) {
+                        0 | 1 => 1,
+                        NEAR_RADIUS => 4,
+                        3..=5 => 8,
+                        _ => 16,
+                    };
+                    wanted.insert(Key { source, cell, step });
+                }
+            }
+        }
+        wanted.extend(self.detail.iter().copied());
+        wanted
+    }
+
+    fn missing(&self, wanted: &Wanted) -> Vec<Key> {
+        let held = self.slots.iter().flatten().copied().collect();
+        wanted.difference(&held).copied().collect()
+    }
+
+    fn install(&mut self, wanted: &Wanted, batch: Batch, world: &mut World) -> Result<(), String> {
+        let loaded = batch.draws.len();
+        let mut evicted = 0;
+        let mut near = Vec::new();
+        let mut distant = Vec::new();
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if slot.is_some_and(|key| !wanted.contains(&key)) {
+                let start = self.base + slot_start(i, self.near_slots);
+                world.objects[start..self.base + slot_start(i + 1, self.near_slots)]
+                    .fill_with(vacant);
+                evicted += 1;
+                *slot = None;
+            }
+            if slot.is_none() {
+                if i < self.near_slots {
+                    near.push(i);
+                } else {
+                    distant.push(i);
+                }
+            }
+        }
+        for (key, patches) in batch.draws {
+            let free = if key.nearby(&self.ground.sources) {
+                &mut near
+            } else {
+                &mut distant
+            };
+            let Some(i) = free.pop() else {
+                unreachable!("each cell in the terrain window has a slot")
+            };
+            self.slots[i] = Some(key);
+            let start = self.base + slot_start(i, self.near_slots);
+            for (target, patch) in world.objects
+                [start..self.base + slot_start(i + 1, self.near_slots)]
+                .iter_mut()
+                .zip(patches)
+            {
+                *target = patch;
+            }
+        }
+        let added = !batch.tiles.is_empty();
+        let previous = self.ground.tiles.len();
+        self.ground.tiles.extend(batch.tiles);
+        self.ground.tiles.retain(|&(source, cell), _| {
+            self.slots[..self.near_slots]
+                .iter()
+                .flatten()
+                .any(|k| k.source == source && k.cell == cell)
+        });
+        if added || previous != self.ground.tiles.len() {
+            self.foliage.reproject(&self.ground, world)?;
+        }
+        // Switch the parent and all of its children in the same frame.
+        let mut refined = 0;
+        for (source, s) in self.ground.sources.iter().enumerate() {
+            let Some(parent) = s.inset else { continue };
+            let active = self.ground.tiles.contains_key(&(source, s.data.origin()));
+            if let Some(i) = self.slots[..self.near_slots].iter().position(|slot| {
+                slot.is_some_and(|k| k.source == parent.parent && k.cell == parent.cell)
+            }) {
+                world.objects[self.base + i * PATCHES + parent.patch].hidden = active;
+                refined += usize::from(active);
+            }
+        }
+        let mut lod = [0_u32; 4];
+        for key in self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|k| self.ground.sources[k.source].inset.is_some())
+        {
+            lod[key.step.trailing_zeros() as usize] += 1;
+        }
+        let mut inset = 0;
+        let mut total = 0;
+        for obj in world.objects
+            [self.base..self.base + slot_start(self.slots.len(), self.near_slots)]
+            .iter()
+            .filter(|o| !o.hidden)
+        {
+            let count = vertices(obj);
+            if matches!(obj.kind, DrawKind::Terrain { .. }) {
+                inset += count;
+            }
+            total += count;
+        }
+        world.frame_budget_bytes = self.base_budget + inset * VERTEX_BYTES;
+        eprintln!(
+            "terrain: loaded {loaded}, evicted {evicted}, resident {}, nearby {}, refined {refined}, view {:.0} m, inset cells at strides 1/2/4/8 {lod:?}, terrain bytes {}, inset bytes {}, budget {}",
+            wanted.len(),
+            self.ground.tiles.len(),
+            self.view_m(), total * VERTEX_BYTES, inset * VERTEX_BYTES, world.frame_budget_bytes
+        );
+        Ok(())
+    }
+
+    fn blend(&self, eye: [f32; 3], world: &mut World) {
+        for (i, slot) in self.slots[..self.near_slots].iter().enumerate() {
+            let Some(k) = slot else { continue };
+            let source = &self.ground.sources[k.source];
+            let Some(inset) = source.inset else { continue };
+            let weight = inset.lod.blend(eye, source.local(k.cell), k.step);
+            let start = self.base + i * PATCHES;
+            for obj in &mut world.objects[start..start + PATCHES] {
+                if let DrawKind::Terrain { blend, .. } = &mut obj.kind {
+                    *blend = weight;
+                }
+            }
+        }
+    }
+
+    pub(super) fn update(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
+        self.advance(eye, world)?;
+        self.foliage.follow(eye, &self.ground, world)?;
+        self.blend(eye, world);
+        Ok(())
+    }
+
+    fn advance(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
+        self.next.clear();
+        for (index, s) in self.ground.sources.iter().enumerate() {
+            s.request(index, eye, &self.detail, &mut self.next);
+        }
+        let [x, y, z] = self.eye;
+        let same_region = cell_at([x, z], self.ground.spacing_m)
+            == cell_at([eye[0], eye[2]], self.ground.spacing_m)
+            && self
+                .ground
+                .sources
+                .iter()
+                .take_while(|s| s.inset.is_none())
+                .all(|s| s.spec.active_y.contains(&y) == s.spec.active_y.contains(&eye[1]));
+        let same_window = same_region && self.detail == self.next;
+        if let Some(job) = self.pending.take() {
+            let result = match job.rx.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.pending = Some(job);
+                    return Ok(());
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err("terrain worker stopped".into())
+                }
+            };
+            // During a fast approach the next stride may change before a
+            // worker finishes. Publish the complete intermediate surface and
+            // keep refining, but discard jobs for another floor or region.
+            if same_region {
+                self.install(&job.wanted, result?, world)?;
+            }
+        }
+        if same_window {
+            return Ok(());
+        }
+        std::mem::swap(&mut self.detail, &mut self.next);
+        let wanted = self.wanted(eye);
+        let missing = self.missing(&wanted);
+        if !missing.is_empty() || self.slots.iter().flatten().count() != wanted.len() {
+            if missing.is_empty() {
+                self.install(&wanted, Batch::default(), world)?;
+            } else {
+                let sources = Arc::clone(&self.ground.sources);
+                let retained = self.ground.tiles.clone();
+                let surface = self.surface;
+                let spacing_m = self.ground.spacing_m;
+                let (tx, rx) = mpsc::channel();
+                std::thread::Builder::new()
+                    .name("terrain".into())
+                    .spawn(move || {
+                        let _ = tx.send(load(&sources, &missing, spacing_m, surface, retained));
+                    })
+                    .map_err(|e| format!("terrain worker: {e}"))?;
+                self.pending = Some(Job { wanted, rx });
+            }
+        }
+        self.eye = eye;
+        Ok(())
+    }
+}
+
+fn neighbours(tiles: &Tiles, source: usize, [x, z]: Cell) -> [Option<&Grid>; 4] {
+    let neighbour = |dx, dz| {
+        let cell = [x.checked_add(dx)?, z.checked_add(dz)?];
+        tiles.get(&(source, cell)).map(AsRef::as_ref)
+    };
+    [
+        neighbour(-1, 0),
+        neighbour(1, 0),
+        neighbour(0, -1),
+        neighbour(0, 1),
+    ]
+}
+
+fn load(
+    sources: &[Source],
+    missing: &[Key],
+    spacing_m: f32,
+    surface: TerrainSurface,
+    mut retained: Tiles,
+) -> Result<Batch, String> {
+    let mut batch = Batch::default();
+    for &Key { source, cell, .. } in missing.iter().filter(|k| k.nearby(sources)) {
+        if !retained.contains_key(&(source, cell)) {
+            let tile = Grid::load(&sources[source], cell, &retained)
+                .map_err(|e| format!("cell {cell:?}: {e}"))?;
+            let grid = Arc::new(tile);
+            batch.tiles.insert((source, cell), Arc::clone(&grid));
+            retained.insert((source, cell), grid);
+        }
+    }
+    for &key in missing {
+        let spacing_m = sources[key.source].spacing(spacing_m);
+        let [ox, oz] = key.cell.map(|v| v as f32 * f32::from(CELL_M));
+        let origin = [ox, sources[key.source].spec.offset_y, oz];
+        let distant;
+        let tile = if key.nearby(sources) {
+            retained[&(key.source, key.cell)].as_ref()
+        } else {
+            distant = Grid::load(&sources[key.source], key.cell, &retained)?;
+            &distant
+        };
+        let sides = neighbours(&retained, key.source, key.cell);
+        if let Some(inset) = sources[key.source].inset {
+            let parent_sides = neighbours(&retained, inset.parent, inset.cell);
+            let draws = refinement::build(
+                tile,
+                sides,
+                parent_sides,
+                origin,
+                spacing_m,
+                surface.id,
+                key.step,
+            );
+            batch.draws.push((key, draws));
+            continue;
+        }
+        let side = if key.nearby(sources) { SIDE } else { 1 };
+        let mut patches = Vec::with_capacity(usize::from(side * side));
+        for z in 0..side {
+            for x in 0..side {
+                patches.push(mesh(
+                    tile,
+                    sides,
+                    origin,
+                    [x * PATCH, z * PATCH],
+                    spacing_m,
+                    surface,
+                    key,
+                ));
+            }
+        }
+        batch.draws.push((key, patches));
+    }
+    Ok(batch)
+}
+
+fn linear(byte: u8) -> f32 {
+    let v = f32::from(byte) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+// Take the central difference across a shared edge. At the very edge
+// of the loaded data fall back to a one-sided derivative.
+fn normal(
+    tile: &Grid,
+    [west, east, north, south]: [Option<&Grid>; 4],
+    x: u16,
+    z: u16,
+    spacing_m: f32,
+) -> [f32; 3] {
+    let dx = gradient(x, |i| tile.height(i, z), west, east, |t, i| t.height(i, z));
+    let dz = gradient(
+        z,
+        |i| tile.height(x, i),
+        north,
+        south,
+        |t, i| t.height(x, i),
+    );
+    super::unit([-dx / spacing_m, 1.0, -dz / spacing_m])
+}
+
+fn gradient(
+    at: u16,
+    local: impl Fn(u16) -> f32,
+    before: Option<&Grid>,
+    after: Option<&Grid>,
+    adjacent: impl Fn(&Grid, u16) -> f32,
+) -> f32 {
+    match at {
+        0 => before.map_or_else(
+            || local(1) - local(0),
+            |t| (local(1) - adjacent(t, CELL_M - 1)) * 0.5,
+        ),
+        CELL_M => after.map_or_else(
+            || local(CELL_M) - local(CELL_M - 1),
+            |t| (adjacent(t, 1) - local(CELL_M - 1)) * 0.5,
+        ),
+        _ => (local(at + 1) - local(at - 1)) * 0.5,
+    }
+}
+
+// Split each cell into smaller draws for frustum culling.
+fn mesh(
+    tile: &Grid,
+    sides: [Option<&Grid>; 4],
+    [ox, oy, oz]: [f32; 3],
+    [sx, sz]: [u16; 2],
+    spacing_m: f32,
+    surface: TerrainSurface,
+    key: Key,
+) -> Object {
+    let width = if key.step <= 4 { PATCH } else { CELL_M };
+    let row = usize::from(width + 1);
+    let world_x = |x| (ox + f32::from(x)) * spacing_m;
+    let world_z = |z| (oz + f32::from(z)) * spacing_m;
+    let mut samples = vec![None; row * row];
+    let mut low = f32::INFINITY;
+    let mut high = f32::NEG_INFINITY;
+    let count = 6 * usize::from(width / key.step).pow(2) + 12 * usize::from(width);
+    let mut vertices = Vec::with_capacity(count);
+    let mut normals = Vec::with_capacity(count);
+    let mut colors = Vec::with_capacity(count);
+    let mut texcoords = Vec::with_capacity(if surface.textured { count } else { 0 });
+    triangles(row, usize::from(key.step), [1; 4], |triangle| {
+        for index in triangle {
+            let (position, n, color, uv) = *samples[index].get_or_insert_with(|| {
+                let x = sx + u16::try_from(index % row).unwrap_or(0);
+                let z = sz + u16::try_from(index / row).unwrap_or(0);
+                let y = oy + tile.height(x, z);
+                low = low.min(y);
+                high = high.max(y);
+                let rgb = tile.tile.albedo(x, z).map_or([0.4; 3], |v| v.map(linear));
+                let uv = [f32::from(x) / 4.0, f32::from(z) / 4.0];
+                (
+                    [world_x(x), y, world_z(z)],
+                    normal(tile, sides, x, z, spacing_m),
+                    rgb,
+                    uv,
+                )
+            });
+            vertices.push(position);
+            normals.push(n);
+            colors.push(color);
+            if surface.textured {
+                texcoords.push(uv);
+            }
+        }
+    });
+    let r = f32::from(width) * spacing_m * 0.5;
+    Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds {
+            center: [world_x(sx) + r, f32::midpoint(low, high), world_z(sz) + r],
+            half: [r, (high - low) * 0.5, r],
+        },
+        kind: DrawKind::Mesh {
+            vertices,
+            normals,
+            texcoords,
+            color: [1.0; 3],
+            colors,
+            pose: identity_pose(),
+            emission: [0.0; 3],
+            surface: Some(surface.id),
+        },
+    }
+}

@@ -1,9 +1,10 @@
 //! Specular optics the reflection passes call.
 //!
 //! `crates/render/shaders/reflections.glsl` is the same formulas in GLSL.
-//! Inputs are `f32`. Directions passed to [`refract_dir`] are unit length.
+//! World positions use `f64`. Directions passed to [`refract_dir`] are unit length.
 //! Portal bases are orthonormal, so the inverse basis is the transpose.
 
+use crate::f32_from_f64;
 use crate::mat::{Mat3, Mat4};
 use crate::vec::{Vec3, Vec4};
 
@@ -27,13 +28,25 @@ pub enum ReflectionPreset {
 }
 
 /// One Gerstner component. `direction` is the horizontal travel axis.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GerstnerWave {
     pub direction: [f32; 2],
     pub amplitude: f32,
     pub wavelength: f32,
     pub speed: f32,
     pub steepness: f32,
+}
+
+impl GerstnerWave {
+    /// Unit travel axis, wave number and phase in radians at a world point.
+    /// Keep world coordinates in double precision until the renderer has rebased the phase.
+    #[must_use]
+    pub fn phase_at(self, xz: [f64; 2], time: f32) -> ([f64; 2], f64, f64) {
+        let [dx, dz] = wave_axis(self);
+        let k = std::f64::consts::TAU / f64::from(self.wavelength.max(1.0e-4));
+        let phase = k * (dx * xz[0] + dz * xz[1] - f64::from(self.speed) * f64::from(time));
+        ([dx, dz], k, phase)
+    }
 }
 
 /// One portal and the opening it draws.
@@ -228,25 +241,92 @@ pub fn oblique_draws(projection: Mat4, plane: Vec4, view_point: Vec3) -> bool {
 /// The returned point is the displacement added to `(xz.0, 0, xz.1)`.
 #[must_use]
 pub fn gerstner(waves: &[GerstnerWave], xz: [f32; 2], time: f32) -> (Vec3, Vec3) {
-    let mut point = Vec3::new(xz[0], 0.0, xz[1]);
+    let motion = wave_motion(waves, xz.map(f64::from), time);
+    (Vec3::new(xz[0], 0.0, xz[1]) + motion.offset, motion.normal)
+}
+
+/// Height above sea level, unit normal and water velocity at a fixed world XZ.
+/// Damped Newton steps recover the point before horizontal displacement.
+/// The sum of steepness times amplitude times wave number must stay below 1.
+#[must_use]
+pub fn gerstner_motion(waves: &[GerstnerWave], xz: [f64; 2], time: f32) -> (f32, Vec3, Vec3) {
+    let (height, normal, velocity, _) = gerstner_surface(waves, xz, time);
+    (height, normal, velocity)
+}
+
+/// As [`gerstner_motion`], plus the fraction of horizontal area lost to compression.
+/// This is positive near a crest, zero in still water and negative in a trough.
+#[must_use]
+pub fn gerstner_surface(waves: &[GerstnerWave], xz: [f64; 2], time: f32) -> (f32, Vec3, Vec3, f32) {
+    let mut source = xz;
+    let mut accepted = xz;
+    let mut residual = f64::INFINITY;
+    let mut best = (0.0, Vec3::Y, Vec3::ZERO, 0.0);
+    for _ in 0..16 {
+        let motion = wave_motion(waves, source, time);
+        let dx = source[0] - xz[0] + f64::from(motion.offset.x);
+        let dz = source[1] - xz[1] + f64::from(motion.offset.z);
+        let error = dx * dx + dz * dz;
+        if error >= residual {
+            source = [
+                source[0].midpoint(accepted[0]),
+                source[1].midpoint(accepted[1]),
+            ];
+            continue;
+        }
+        let [xx, cross, zz] = motion.jacobian;
+        let determinant = xx * zz - cross * cross;
+        best = (
+            motion.offset.y,
+            motion.normal,
+            motion.velocity,
+            f32_from_f64(1.0 - determinant),
+        );
+        if error < 1.0e-14 {
+            break;
+        }
+        accepted = source;
+        residual = error;
+        source[0] -= (zz * dx - cross * dz) / determinant;
+        source[1] -= (xx * dz - cross * dx) / determinant;
+    }
+    best
+}
+
+struct WaveMotion {
+    offset: Vec3,
+    normal: Vec3,
+    velocity: Vec3,
+    jacobian: [f64; 3],
+}
+
+fn wave_motion(waves: &[GerstnerWave], xz: [f64; 2], time: f32) -> WaveMotion {
+    let mut offset = Vec3::ZERO;
     let mut normal = Vec3::Y;
+    let mut velocity = Vec3::ZERO;
+    let mut jacobian = [1.0, 0.0, 1.0];
     for wave in waves {
-        let axis = wave_axis(*wave);
-        let wave_number = std::f32::consts::TAU / wave.wavelength.max(1.0e-4);
-        let phase = wave_number * (axis[0] * xz[0] + axis[1] * xz[1] - wave.speed * time);
-        let sine = phase.sin();
-        let cosine = phase.cos();
+        let ([dx, dz], k, phase) = wave.phase_at(xz, time);
+        let (sine, cosine) = phase.sin_cos();
+        let compression = f64::from(wave.steepness) * f64::from(wave.amplitude) * k * sine;
+        jacobian[0] -= compression * dx * dx;
+        jacobian[1] -= compression * dx * dz;
+        jacobian[2] -= compression * dz * dz;
+        let (sine, cosine) = (f32_from_f64(sine), f32_from_f64(cosine));
+        let axis = Vec3::new(f32_from_f64(dx), 0.0, f32_from_f64(dz));
         let steep = wave.steepness;
         let amplitude = wave.amplitude;
-        point.x += steep * amplitude * axis[0] * cosine;
-        point.y += amplitude * sine;
-        point.z += steep * amplitude * axis[1] * cosine;
-        let slope = wave_number * amplitude;
-        normal.x -= axis[0] * slope * cosine;
-        normal.y -= steep * slope * sine;
-        normal.z -= axis[1] * slope * cosine;
+        let slope = f32_from_f64(k) * amplitude;
+        offset += amplitude * (axis * (steep * cosine) + Vec3::Y * sine);
+        normal -= slope * (axis * cosine + Vec3::Y * (steep * sine));
+        velocity += wave.speed * slope * (axis * (steep * sine) - Vec3::Y * cosine);
     }
-    (point, normal.normalize())
+    WaveMotion {
+        offset,
+        normal: normal.normalize(),
+        velocity,
+        jacobian,
+    }
 }
 
 /// `min(|deep|, cap * depth)`, with the sign of `deep`.
@@ -276,13 +356,13 @@ pub fn portal_dir(link: PortalLink, direction: Vec3) -> Vec3 {
     portal_point(link, direction) - portal_point(link, Vec3::ZERO)
 }
 
-fn wave_axis(wave: GerstnerWave) -> [f32; 2] {
-    let len =
-        (wave.direction[0] * wave.direction[0] + wave.direction[1] * wave.direction[1]).sqrt();
+fn wave_axis(wave: GerstnerWave) -> [f64; 2] {
+    let [x, z] = wave.direction.map(f64::from);
+    let len = (x * x + z * z).sqrt();
     if len <= 1.0e-8 {
         return [1.0, 0.0];
     }
-    [wave.direction[0] / len, wave.direction[1] / len]
+    [x / len, z / len]
 }
 
 fn sgn(value: f32) -> f32 {

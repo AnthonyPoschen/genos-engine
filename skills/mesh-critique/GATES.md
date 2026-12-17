@@ -42,6 +42,37 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ## 4. Check this list of faults seen before
 
+### Display
+
+- **Blue noise on unrelated surfaces.** If the road, vehicle and terrain
+  all show saturated speckles, compare the visible window with the editor
+  capture before changing normals. On HDR10, the SDR capture missed a
+  channel-width error in FXAA. Follow the [display check](../../docs/systems/renderer.md#checking-fxaa-on-hdr-displays).
+
+### Vehicles and roads
+
+- **A clear windscreen can hide a blocked mirror.** From the actual driver
+  eye, turn towards each mirror and capture the view. Cast segments to
+  the centre and points just inside its rim against the exported cabin.
+  Report visible and tested counts per side. One utility vehicle passed
+  the forward road check while a pillar blocked all 33 right mirror samples.
+- **A spinning tyre can change its shadow without moving the hub.** Hold
+  the camera and hub fixed and compare the ground at 0° and 45° of spin.
+  Move the wheel and check both footprints on the next frame. A world-aligned
+  box grew as the tyre rolled, and sparse lighting missed the new contact.
+  See the [sun and sky checks](../../docs/systems/lighting/README.md#moving-occluders).
+- **Road markings flicker from the air.** At a fixed angle, compare
+  two nearby camera heights over the same straight section. Check the
+  change in brightness on the pavement and inspect the road at eye
+  level too. A separate paint layer can compete for depth. Paint baked
+  into the pavement still flickers if a sharp atlas neighbour keeps
+  subpixel lines unfiltered. Run the [stripe check](../../docs/systems/renderer.md#distant-texture-detail).
+- **Gravel disappears between vertices.** Compare the exported road surface
+  with the packed ground at triangle centres and edge midpoints. Use the
+  renderer's triangle diagonal. Sampling only the road vertices missed
+  19 mm of ground above the gravel where a drainage ditch began. Inspect
+  the shoulder with lane paint hidden as well.
+
 ### Body and head
 
 - **A shelf beside the neck.** With armour off, trace the top edge of

@@ -8,6 +8,24 @@ cd "$root"
 
 # binary:test:guard
 tests=(
+  "gate_presented:water_flows_below_a_dry_deck:water_clock"
+  "gate_presented:the_gpu_ocean_matches_the_sampled_waterline:ocean_waves"
+  "gate_presented:crest_foam_tracks_compressed_waves:crest_foam"
+  "gate_presented:water_colour_follows_daylight_and_submerged_depth:water_light"
+  "gate_presented:water_appearance_follows_the_region_and_the_eye:water_appearance"
+  "gate_presented:a_visible_object_colours_its_water_reflection:water_reflections"
+  "gate_presented:caustics_light_submerged_surfaces_only_in_sunlight:water_caustics"
+  "gate_presented:surfacing_splits_the_view_at_the_waterline:waterline"
+  "gate_presented:ordinary_draws_start_water_only_for_wet_worlds:water_worker"
+  "gate_presented:prepared_water_matches_a_serial_draw_with_a_changing_overlay:prepared_water"
+  "gate_presented:a_wake_requires_motion_through_water:water_wake"
+  "gate_presented:minified_stripes_stay_stable_with_a_sharp_atlas_neighbour:atlas_minify"
+  "gate_presented:shape_growth_preserves_the_previous_draw:shape_growth"
+  "gate_presented:strand_guides_move_the_tips_but_leave_roots_planted:strand_bend"
+  "gate_presented:grass_cover_survives_above_the_last_blades_and_respects_erasure:grass_cover"
+  "gate_presented:grass_lod_fades_a_tuft_before_evicting_its_patch:grass_lod"
+  "gate_presented:terrain_morph_moves_the_surface_and_blends_its_material:terrain_morph"
+  "gate_presented:terrain_depth_separates_nearby_surfaces_far_from_the_origin:terrain_depth"
   "gate_presented:approaching_a_surface_keeps_its_normal_map:normal_distance"
   "gate_presented:mirroring_u_preserves_the_normal_along_v:normal_orientation"
   "gate_presented:the_direct_light_is_in_the_presented_frame:${DIRECT_GUARD:-direct_in_compose}"
@@ -20,6 +38,7 @@ tests=(
   "cone_stability:a_turn_of_the_head_does_not_move_a_cone_probe:${CONE_SEAT_GUARD:-cone_field_seat}"
   "cone_stability:a_moved_lamp_lights_from_its_new_place_in_the_next_frame:${CONE_LAMP_GUARD:-cone_lamp_follow}"
   "cone_moving_shadow:a_lamp_drag_after_a_pause_uses_the_current_shadow:${CONE_DRAG_GUARD:-cone_drag_shadow}"
+  "cone_moving_shadow:a_rolling_wheel_keeps_its_shadow_and_leaves_no_trail:cone_moving_occluders"
   "cone_stability:a_wall_blocks_lamp_and_bounce_at_eight_kilometres:${CONE_FACE_SIGHT_GUARD:-cone_face_sight}"
   "cone_stability:the_room_corner_blocks_bounce_after_a_resize:cone_wall_visibility"
   "cone_stability:raising_a_lamp_past_the_wall_does_not_flash_the_inner_bay:cone_corner_bounce"
@@ -68,6 +87,7 @@ cargo test -p genos-render --test restir_moving_grain -- --test-threads=1 --noca
 cargo test -p genos-render --test penumbra the_penumbra_is_in_the_presented_frame -- --test-threads=1 --exact --nocapture
 cargo test -p genos-render --test cone_stability -- --test-threads=1 --nocapture
 cargo test -p genos-render --test cone_moving_shadow a_lamp_drag_after_a_pause_uses_the_current_shadow -- --exact --nocapture
+cargo test -p genos-render --test cone_moving_shadow a_rolling_wheel_keeps_its_shadow_and_leaves_no_trail -- --exact --nocapture
 cargo test -p genos-render --test cone_specular -- --test-threads=1 --nocapture
 cargo test -p genos-render --test scope_picture -- --test-threads=1 --nocapture
 cargo test -p genos-render --test atlas_stream -- --test-threads=1 --nocapture

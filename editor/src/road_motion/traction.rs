@@ -1,0 +1,286 @@
+//! The contact frame follows the steered wheel. Acceleration and cornering
+//! spend the same finite friction budget in that frame.
+use super::{RoadCar, Suspension, Vec3};
+use genos_json::Value;
+use genos_physics::{tyre::Tyre, Body};
+use genos_terrain::collision::Surface;
+
+#[derive(Clone, Copy)]
+pub(super) struct Patch {
+    pub arm: Vec3,
+    pub point: Vec3,
+    pub impulse: Vec3,
+    pub normal: Vec3,
+    pub surface: Surface,
+    pub limit: f32,
+    pub lift: f32,
+    pub slip: f32,
+    pub side: f32,
+    pub drive: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Profile {
+    pub tyre: Tyre,
+    pub pavement: f32,
+    pub dirt: f32,
+    pub grass: f32,
+    pub slip_peak: f32,
+    pub slide: f32,
+    pub film: f32,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            tyre: Tyre {
+                reference_n: 7357.5,
+                sensitivity: 0.13,
+                saturation_n: 16500.,
+                drainage_mm: 5.,
+                pressure_kpa: 240.,
+                wet_ratio: 0.82,
+            },
+            pavement: 1.,
+            dirt: 1.,
+            grass: 1.,
+            slip_peak: 0.12,
+            slide: 0.85,
+            film: 0.,
+        }
+    }
+}
+
+impl Profile {
+    // Curve for the fraction of peak lateral force. The initial slope
+    // increases small-angle grip and falls to zero at peak slip.
+    fn lateral_fraction(self, slip: f32) -> f32 {
+        let angle = slip.abs();
+        let adhesion = (angle / self.slip_peak).min(1.);
+        let sliding = ((angle - self.slip_peak) / (1. - self.slip_peak)).clamp(0., 1.);
+        adhesion * (2. - adhesion) * (1. - (1. - self.slide) * sliding)
+    }
+}
+
+impl Patch {
+    fn lateral_force(self, profile: Profile, speed: f32, radius: f32, dt: f32) -> f32 {
+        let target = -self.limit * profile.lateral_fraction(self.slip).copysign(self.slip);
+        // Approximate relaxation length by one radius at small slip,
+        // shortening towards half a radius as more of the tread slides.
+        let slip_fraction = (self.slip.abs() / profile.slip_peak).min(1.);
+        let length = radius * (1. - 0.5 * slip_fraction);
+        // Fade out stored shear smoothly near rest. Distance alone would
+        // retain a stale force indefinitely when the wheel stops rolling.
+        let roll = (speed / 4.).min(1.);
+        let retained = (-dt * speed / length).exp() * roll * roll * (3. - 2. * roll);
+        target + (self.side - target) * retained
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Drive {
+    low: f32,
+    cruise: f32,
+    shift: f32,
+    forward: f32,
+    reverse: f32,
+    pub rear: f32,
+}
+
+impl Default for Drive {
+    fn default() -> Self {
+        Self {
+            low: 8700.,
+            cruise: 6345.,
+            shift: 6.,
+            forward: 34.,
+            reverse: 9.,
+            rear: 0.5,
+        }
+    }
+}
+
+impl RoadCar {
+    pub(crate) fn set_drive(&mut self, config: &Value) -> Result<(), String> {
+        let field = |key: &str, low: f32, high: f32| {
+            config
+                .get(key)
+                .and_then(Value::as_f64)
+                .map(super::f32_from_f64)
+                .filter(|v| (low..=high).contains(v))
+                .ok_or_else(|| format!("drivetrain needs {key} in {low}..={high}"))
+        };
+        self.drive = Drive {
+            low: field("low_torque_nm", 0., 1e7)?,
+            cruise: field("cruise_torque_nm", 0., 1e7)?,
+            shift: field("shift_mps", 0.01, 100.)?,
+            forward: field("forward_mps", 0.01, 500.)?,
+            reverse: field("reverse_mps", 0.01, 500.)?,
+            rear: field("rear_share", 0., 1.)?,
+        };
+        Ok(())
+    }
+
+    pub(crate) fn set_tyres(&mut self, config: &Value) -> Result<(), String> {
+        let field = |key: &str, low: f32, high: f32| {
+            config
+                .get(key)
+                .and_then(Value::as_f64)
+                .map(super::f32_from_f64)
+                .filter(|v| (low..=high).contains(v))
+                .ok_or_else(|| format!("tyres need {key} in {low}..={high}"))
+        };
+        let reference_n = field("reference_n", 1., 1e6)?;
+        self.tyres = Profile {
+            tyre: Tyre {
+                reference_n,
+                saturation_n: field("saturation_n", reference_n, 4e6)?,
+                sensitivity: field("sensitivity", 0., 0.8)?,
+                pressure_kpa: field("pressure_kpa", 1., 2000.)?,
+                drainage_mm: field("drainage_mm", 0., 100.)?,
+                wet_ratio: field("wet_ratio", 0., 1.)?,
+            },
+            pavement: field("pavement", 0., 4.)?,
+            dirt: field("dirt", 0., 4.)?,
+            grass: field("grass", 0., 4.)?,
+            slip_peak: field("peak_slip_rad", 0.01, 0.9)?,
+            slide: field("sliding_ratio", 0., 1.)?,
+            film: field("water_mm", 0., 100.)?,
+        };
+        Ok(())
+    }
+
+    fn drive_demand(&self, load: f32, index: usize, v: f32, dt: f32, ride: &Suspension) -> f32 {
+        let (throttle, _, brake) = self.input;
+        let t = ride.tune;
+        let drag = 0.0035 * self.speed.powi(2);
+        if brake || throttle * self.speed < -0.05 || throttle == 0. {
+            let rate = if brake {
+                9.
+            } else if throttle == 0. {
+                1.25 + drag
+            } else {
+                7.
+            };
+            let stop = -v * t.mass_kg * 0.25 / dt;
+            let max = load * rate / 9.81;
+            return stop.clamp(-max, max);
+        }
+        let share = if index < 2 {
+            1. - self.drive.rear
+        } else {
+            self.drive.rear
+        };
+        let power = self
+            .impact
+            .as_ref()
+            .map_or(1., super::impact::Damage::power);
+        let limit = if throttle < 0. {
+            self.drive.reverse
+        } else {
+            self.drive.forward
+        };
+        let taper = ((limit - self.speed.abs()) / 2.).clamp(0., 1.);
+        let low = (1. - self.speed.abs() / self.drive.shift).clamp(0., 1.);
+        let torque = self.drive.cruise + (self.drive.low - self.drive.cruise) * low;
+        let axle = if index >= 2 {
+            self.impact.as_ref().map_or(1., |d| d.rear_condition()[1])
+        } else {
+            1.
+        };
+        let engine = torque * power * taper * throttle * axle / self.axles.radius;
+        // In low range a coupled axle can send torque to whichever
+        // wheel is carrying load. Above walking speed use the centre split.
+        let carried = load / ride.loads.iter().sum::<f32>().max(1.);
+        let coupling = (1. - self.speed.abs() / 4.).clamp(0., 1.);
+        let split = 0.5 * share * (1. - coupling) + carried * coupling;
+        split * engine - t.mass_kg * 0.25 * drag.copysign(self.speed)
+    }
+
+    pub(super) fn traction(&mut self, body: &mut Body, ride: &mut Suspension, dt: f32) {
+        let profile = self.tyres;
+        let paths = self.axles.wheel_paths(self.rack_curvature());
+        let start = body.velocity;
+        let initial = *body;
+        // All patches sample the same body velocity before applying
+        // impulses. Share the stopping correction among loaded patches.
+        let contacts = ride
+            .loads
+            .iter()
+            .filter(|n| **n > 0.)
+            .fold(0_f32, |count, _| count + 1.)
+            .max(1.);
+        for (i, path) in paths.into_iter().enumerate() {
+            let mut p = ride.patches[i];
+            let at = p.point;
+            p.surface = self
+                .obstacles
+                .as_ref()
+                .and_then(|o| o.surface_at(at))
+                .unwrap_or_default();
+            let factor = match p.surface {
+                Surface::Pavement => profile.pavement,
+                Surface::Dirt => profile.dirt,
+                Surface::Grass => profile.grass,
+            };
+            let heading = body.orientation.rotate(Vec3::new(path.y, 0., -path.x));
+            let lateral = heading.cross(p.normal).normalize();
+            let forward = p.normal.cross(lateral);
+            let velocity = initial.velocity_at(p.arm);
+            let speed = velocity.dot(forward);
+            let side = velocity.dot(lateral);
+            let load = ride.loads[i];
+            let patch_speed = speed.hypot(side);
+            let capacity =
+                profile
+                    .tyre
+                    .capacity(load, ride.tune.grip * factor, profile.film, patch_speed);
+            p.limit = capacity.limit_n;
+            p.lift = capacity.lift_fraction;
+            p.slip = side.atan2(speed.abs().max(1.));
+            let stop =
+                side.abs() / (contacts * dt * initial.inverse_effective_mass(p.arm, lateral));
+            let lateral_demand = p.lateral_force(profile, patch_speed, self.axles.radius, dt);
+            // Project the peak force onto the rolling direction. Even
+            // under power a skidding tyre retains a lateral component.
+            let mut longitudinal_limit = p.limit * p.slip.cos().max(0.);
+            if self.input.2 || self.input.0 * self.speed < -0.05 {
+                let slip = (p.slip.abs() / profile.slip_peak).min(1.);
+                longitudinal_limit = longitudinal_limit.min(p.limit * (1. - 0.65 * slip));
+            }
+            p.drive = self
+                .drive_demand(load, i, speed, dt, ride)
+                .clamp(-longitudinal_limit, longitudinal_limit);
+            let reserve = (p.limit.powi(2) - p.drive.powi(2)).max(0.).sqrt().min(stop);
+            p.side = lateral_demand.clamp(-reserve, reserve);
+            let impulse = (forward * p.drive + lateral * p.side) * dt;
+            body.apply_impulse(p.arm, impulse);
+            p.impulse = impulse + p.normal * (load * dt);
+            if load > 0. {
+                self.roll[i] = (self.roll[i] + speed * dt / self.axles.radius) % super::TAU;
+            }
+            ride.patches[i] = p;
+        }
+        let accel = (body.velocity - start) / dt;
+        let (forward, right) = self.axes();
+        ride.lateral = accel.dot(right);
+        ride.longitudinal = accel.dot(forward);
+    }
+}
+
+impl Default for Patch {
+    fn default() -> Self {
+        Self {
+            arm: Vec3::ZERO,
+            point: Vec3::ZERO,
+            impulse: Vec3::ZERO,
+            normal: Vec3::Y,
+            surface: Surface::default(),
+            limit: 0.,
+            lift: 0.,
+            slip: 0.,
+            side: 0.,
+            drive: 0.,
+        }
+    }
+}

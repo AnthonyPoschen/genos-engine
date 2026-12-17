@@ -111,7 +111,7 @@ pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracte
                 out.edges.push(Edge::new("skeleton", skeleton).expecting(&[Kind::Skeleton]));
             }
         }),
-        Kind::Scene => text(&file).map(|t| out.edges = scene(&t, root, known)),
+        Kind::Scene => text(&file).map(|t| out.edges = scene(&t, &asset.path, root, known)),
         Kind::Script => text(&file).map(|t| out.edges = script(&t, &asset.path, known)),
         Kind::Material => text(&file).map(|t| out.edges = material(&t, &asset.path)),
         Kind::MaterialRecipe => text(&file).and_then(|t| crate::recipe::Recipe::parse(&t)).map(|_| ()),
@@ -126,7 +126,7 @@ pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracte
             out.facts = Facts::Manifest(m);
         }),
         Kind::Model if is_ext(&asset.path, "gltf") => json(&file).map(|v| out.edges = gltf(&v, &asset.path)),
-        Kind::Model | Kind::Mesh | Kind::Texture | Kind::Source | Kind::Sound => Ok(()),
+        Kind::Model | Kind::Mesh | Kind::Texture | Kind::Source | Kind::Sound | Kind::Terrain => Ok(()),
     };
     if let Err(err) = result {
         out.errors.push(err);
@@ -342,16 +342,46 @@ fn looks_like_path(token: &str, root: &Path, known: &BTreeSet<String>) -> bool {
     listed || root.join(token).exists()
 }
 
-/// A scene's references: each token outside a `#` line that names a path. The
-/// field is the line number and the line's first word.
-fn scene(text: &str, root: &Path, known: &BTreeSet<String>) -> Vec<Edge> {
+/// Terrain paths start at the scene's folder and can include spaces.
+/// Other scene fields name individual paths from the project root.
+fn scene(text: &str, path: &str, root: &Path, known: &BTreeSet<String>) -> Vec<Edge> {
+    let dir = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
-        if line.trim_start().starts_with('#') {
+        let mut words = line.split_whitespace();
+        let Some(word) = words.next() else { continue };
+        if word.starts_with('#') {
             continue;
         }
-        let word = line.split_whitespace().next().unwrap_or("");
-        for token in line.split_whitespace().skip(1) {
+        if word == "terrain-vehicle" {
+            if let Some(start) = line.find('{') {
+                if let Ok(vehicle) = genos_json::parse(&line[start..]) {
+                    for part in ["body", "wheel"] {
+                        if let Some(name) = vehicle.get(part).and_then(Value::as_str) {
+                            let target = AssetRef::path(slash(&dir.join(name)));
+                            out.push(Edge::new(format!("line {} {word} {part}", n + 1), target).expecting(&[Kind::Model]));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let terrain = match word {
+            "terrain" | "terrain-inset" => Some((0, Kind::Terrain)),
+            "terrain-level" => Some((3, Kind::Terrain)),
+            "terrain-detail" => Some((0, Kind::Texture)),
+            "terrain-model" => Some((0, Kind::Model)),
+            _ => None,
+        };
+        if let Some((skip, kind)) = terrain {
+            let name = words.skip(skip).collect::<Vec<_>>().join(" ");
+            if !name.is_empty() {
+                let target = AssetRef::path(slash(&dir.join(name)));
+                out.push(Edge::new(format!("line {} {word}", n + 1), target).expecting(&[kind]));
+            }
+            continue;
+        }
+        for token in words {
             if looks_like_path(token, root, known) {
                 out.push(Edge::new(format!("line {} {word}", n + 1), AssetRef::path(token)));
             }

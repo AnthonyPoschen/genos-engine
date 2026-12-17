@@ -182,3 +182,55 @@ fn wall() -> Barrier {
         absorption: 1.5,
     }
 }
+
+#[test]
+fn a_delayed_one_shot_survives_period_boundaries_and_obeys_world_gain() -> Result<(), String> {
+    use genos_audio::{AcousticScene, BusGain, Surface};
+    let _guard = lock_test();
+    let pcm = Pcm {
+        sample_rate: 48_000,
+        channels: 1,
+        samples: vec![24_000],
+    };
+    let (device, capture) = FakeDevice::new(64, 1024);
+    capture.hold();
+    let stream = start_with(device, vec![pcm], &[])?;
+    assert!(wait_parked(&capture));
+    let reflector = Surface {
+        id: 1,
+        barrier: Barrier {
+            min: Vec3::new(-2.0, 0.0, -1.0),
+            max: Vec3::new(-1.0, 3.0, 1.0),
+            absorption: 2.0,
+        },
+        reflection: 0.5,
+        cutoff_hz: 550.0,
+        reflection_hz: 0.0,
+    };
+    let paths = AcousticScene::new(&[reflector])?.trace(Vec3::new(2.0, 1.7, 0.0), &listener())?;
+    assert!(stream.push(Command::PlayPropagated {
+        voice: 0,
+        clip: 0,
+        looping: false,
+        gain: 0.5,
+        paths
+    }));
+    capture.release(6);
+    assert!(wait_until(&capture, 768));
+    assert!(stream.push(Command::SetPaths { voice: 0, paths }));
+    assert!(stream.push(Command::SetBusGain {
+        bus: Bus::World,
+        gain: BusGain::new(0.5)
+    }));
+    capture.release(10);
+    assert!(wait_until(&capture, 2048));
+    stream.stop();
+    let nonzero: Vec<_> = capture
+        .samples()
+        .iter()
+        .enumerate()
+        .filter(|(_, sample)| **sample != 0)
+        .collect();
+    assert_eq!(nonzero, [(561, &6000), (1120, &750)]);
+    Ok(())
+}

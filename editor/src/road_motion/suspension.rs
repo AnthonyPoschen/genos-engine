@@ -1,0 +1,163 @@
+//! Vertical, pitch and roll dynamics for the terrain preview. The terrain
+//! supplies four moving supports. Each wheel rate is measured at the tyre.
+use super::{Axles, Ground, Pose};
+use genos_scene::Vec3;
+
+const G: f32 = 9.81;
+#[derive(Clone, Copy)]
+pub(crate) struct Tuning {
+    pub mass_kg: f32,
+    pub spring_n_m: f32,
+    pub compression_ns_m: f32,
+    pub rebound_ns_m: f32,
+    pub bump_damping_ns_m: f32,
+    pub anti_roll_nm_rad: f32,
+    pub roll_arm_m: f32,
+    pub cg_height_m: f32,
+    pub bump_m: f32,
+    pub droop_m: f32,
+    pub grip: f32,
+}
+
+use super::traction::Patch;
+use genos_physics::Body;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Suspension {
+    pub tune: Tuning,
+    pub offset: Vec3,
+    pub travel: [f32; 4],
+    pub loads: [f32; 4],
+    pub(super) spring: [f32; 4],
+    pub(super) damper: [f32; 4],
+    pub(super) compression_rate: [f32; 4],
+    pub(super) patches: [Patch; 4],
+    pub lateral: f32,
+    pub longitudinal: f32,
+}
+
+impl Suspension {
+    pub(super) fn new(tune: Tuning, pose: &Pose) -> Self {
+        let preload = tune.mass_kg * G * 0.25;
+        let [fl, fr, rl, rr] = pose.hubs.map(|h| h.y);
+        let warp = (fl - fr - rl + rr) * 0.25;
+        Self {
+            tune,
+            offset: Vec3::ZERO,
+            travel: [warp, -warp, -warp, warp].map(|d| d.clamp(-tune.droop_m, tune.bump_m)),
+            loads: [preload; 4],
+            spring: [preload; 4],
+            damper: [0.; 4],
+            compression_rate: [0.; 4],
+            patches: [Patch::default(); 4],
+            lateral: 0.,
+            longitudinal: 0.,
+        }
+    }
+
+    pub(super) fn grip(&self) -> f32 {
+        self.patches.iter().map(|p| p.limit).sum::<f32>() / self.tune.mass_kg
+    }
+
+    pub(super) fn support(
+        &mut self,
+        axles: &Axles,
+        pose: &mut Pose,
+        body: &mut Body,
+        ground: &Ground<'_>,
+        dt: f32,
+    ) -> Option<()> {
+        let t = self.tune;
+        let up = body.orientation.rotate(Vec3::Y);
+        let nose = body.orientation.rotate(-Vec3::Z);
+        let forward = Vec3::new(nose.x, 0., nose.z).normalize();
+        let old = self.travel;
+        let mut compression = [0.; 4];
+        let mut arms = axles.offsets();
+        let right = body.orientation.rotate(Vec3::X);
+        let rim = (right * right.y - Vec3::Y).normalize() * axles.radius;
+        let mut depth = 0_f32;
+        for (i, arm) in arms.iter_mut().enumerate() {
+            let mount = body
+                .orientation
+                .rotate(*arm + Vec3::Y * (axles.radius - t.cg_height_m));
+            let mut hub = body.position + mount;
+            let (mut level, mut point) = axles.rolling_contact(hub, forward, ground)?;
+            let width = right * axles.radius * 0.31;
+            for side in [width, -width] {
+                if let Some((h, at)) = axles.rolling_contact(hub + side, forward, ground) {
+                    if h - side.y > level {
+                        level = h - side.y;
+                        point = at;
+                    }
+                }
+            }
+            self.patches[i].point = point;
+            let height = level - axles.radius - rim.y;
+            let gap = height - hub.y;
+            hub.y = height;
+            pose.hubs[i] = hub;
+            let x = if up.y > 0. {
+                gap / up.y.max(0.1)
+            } else {
+                -t.droop_m - 1.
+            };
+            compression[i] = x;
+            self.travel[i] = x.clamp(-t.droop_m, t.bump_m);
+            *arm = mount + up * self.travel[i] + rim;
+            if up.y > 0. {
+                depth = depth.max(gap - t.bump_m * up.y);
+            }
+        }
+        let [fl, fr, rl, rr] = pose.hubs.map(|p| p.y);
+        let grade = (fl - fr + rl - rr) / (2. * axles.track);
+        let pitch = (fl + fr - rl - rr) / (2. * axles.wheelbase);
+        self.offset = Vec3::new(
+            body.position.y + (axles.radius - t.cg_height_m) * up.y - (fl + fr + rl + rr) * 0.25,
+            nose.y.clamp(-1., 1.).asin() - pitch.clamp(-1., 1.).asin(),
+            right.y.atan2(up.y) - grade.clamp(-1., 1.).asin(),
+        );
+        let weight = t.mass_kg * G;
+        for (i, arm) in arms.into_iter().enumerate() {
+            let x = self.travel[i];
+            let speed = (x - old[i]) / dt;
+            let stop = ((x / t.bump_m - 0.6) / 0.4).clamp(0., 1.);
+            let damping = if speed > 0. {
+                t.compression_ns_m + t.bump_damping_ns_m * stop.powi(2)
+            } else {
+                t.rebound_ns_m
+            };
+            let bar = t.anti_roll_nm_rad * (x - self.travel[i ^ 1]) / axles.track.powi(2);
+            self.spring[i] = 0.25 * weight + t.spring_n_m * (x + 2. * t.bump_m * stop.powi(3));
+            self.damper[i] = (speed * damping).clamp(-weight, weight);
+            self.compression_rate[i] = speed;
+            self.loads[i] = if compression[i] < -t.droop_m {
+                0.
+            } else {
+                (self.spring[i] + self.damper[i] + bar).max(0.)
+            };
+            let at = body.position + arm;
+            let normal = super::contact::normal_at(at, ground, axles.radius);
+            self.patches[i].arm = arm;
+            self.patches[i].normal = normal;
+            body.apply_impulse(arm, normal * (self.loads[i] * dt));
+        }
+        // At full compression the remaining load goes through the stop.
+        // Resolve relative velocity at the mount, including body rotation.
+        if depth > 0. {
+            for _ in 0..4 {
+                for (i, p) in self.patches.iter().enumerate() {
+                    if compression[i] < t.bump_m {
+                        continue;
+                    }
+                    let closing = (-body.velocity_at(p.arm).dot(p.normal)).max(0.);
+                    let impulse = closing / body.inverse_effective_mass(p.arm, p.normal);
+                    self.loads[i] += impulse / dt;
+                    body.apply_impulse(p.arm, p.normal * impulse);
+                }
+            }
+            body.position.y += depth;
+        }
+        Some(())
+    }
+}

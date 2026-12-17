@@ -54,12 +54,33 @@ impl Editor {
         input: &EditorInput,
         source: fn() -> Command,
     ) -> Result<(), String> {
+        self.record_input(input, source, &|_| None)
+    }
+
+    /// Process physical input with the terrain under the scene camera.
+    ///
+    /// # Errors
+    /// The requested action failed.
+    pub fn window_input_on_terrain(
+        &mut self,
+        input: &EditorInput,
+        height: &dyn Fn(genos_scene::Vec3) -> Option<f32>,
+    ) -> Result<(), String> {
+        self.record_input(input, microphone, height)
+    }
+
+    fn record_input(
+        &mut self,
+        input: &EditorInput,
+        source: fn() -> Command,
+        height: &dyn Fn(genos_scene::Vec3) -> Option<f32>,
+    ) -> Result<(), String> {
         if self.viewer.is_some() {
             self.cancel_recording();
         }
         let before = self.walkthrough_input(input);
         self.workspace.microphone = Some(source);
-        let result = self.input(input);
+        let result = self.input_on_terrain(input, height);
         self.workspace.microphone = None;
         if self.viewer.is_some() {
             self.cancel_recording();

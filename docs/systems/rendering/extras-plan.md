@@ -377,6 +377,8 @@ Commit: `render: Hillaire sky LUTs fill Scene::sky`.
 
 ### Step 13: Water
 
+**Progress.** The [renderer](../renderer.md#water-in-a-perspective-view) uses the reflection pass and a sampled surface mesh in place of the planned draw kind below. The [boat example](../water.md#run-the-boat-example) exercises the shared physics clock, waves, current, wakes and underwater view. The presented-frame tests cover motion, occlusion and absorption. Light-cache proxies and a separate G-buffer check remain open.
+
 Files: `DrawKind::Water` in `world.rs`, a pass after the opaque compose.
 
 The pass samples the lit image, tints it, and does not write the G-buffer. An optional proxy is a normal baked mesh from the asset plan, attached by the caller with `add_gltf_traced`. Time displacement is a uniform. Frozen time does not change the scene key.

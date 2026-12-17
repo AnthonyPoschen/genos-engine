@@ -1,6 +1,8 @@
 # World streaming
 
-Status: design stub (11 Dec 2026). Nothing is built. Plan: [world plan](world/plan.md) phase W2. 256 m cells and the shared name "world cell" were accepted by Anthony on 11 Dec 2026. Decision: [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) (proposed).
+Shared world streaming remains planned for [phase W2](world/plan.md). [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) proposes the residency model. Anthony accepted the 256 m world cell on 11 Dec 2026.
+
+[Terrain](terrain.md#camera-residency) already streams heightfields through a separate camera window. Scene spacing changes only the terrain grid. Placed models stay resident.
 
 ## Goal
 

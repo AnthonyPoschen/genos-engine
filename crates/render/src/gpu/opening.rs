@@ -48,7 +48,8 @@ impl Gpu {
             check((self.fns.reset_fences)(self.device, 1, fences.as_ptr()), "reset fence")?;
             check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
             self.begin_reused(self.cmd)?;
-            self.image_barrier(swap, 0, 7, 0x1, 0x1000, 0, 0x1000);
+            // Match the acquire wait stage before transitioning the first image.
+            self.image_barrier(swap, 0, 7, super::pass_sync::TRANSFER, 0x1000, 0, 0x1000);
             if overlay.is_empty() {
                 let color = [0.04f32, 0.04, 0.05, 1.0];
                 #[repr(C)]
@@ -71,7 +72,7 @@ impl Gpu {
                 // The draw list is empty. This uses the normal raster pass and
                 // the same overlay shader as the next frame, without lighting.
                 self.raster_scene(self.framebuffer, self.extent_w, self.extent_h, &crate::identity_pose(), true);
-                self.copy_color_to_swapchain(swap);
+                self.copy_color_to(swap);
                 self.note_overlay_count(0);
             }
             self.image_barrier(swap, 7, 1000001002, 0x1000, 0x2000, 0x1000, 0);

@@ -5,6 +5,7 @@ mod cascade;
 pub mod cone_field;
 mod cooked_load;
 mod finish;
+pub mod foliage;
 mod fog;
 mod fog_budget;
 mod fog_pass;
@@ -30,8 +31,12 @@ mod restir_live;
 mod scene_mesh;
 pub mod scope;
 mod shown_age;
+mod terrain;
 mod trace;
 mod unfilled;
+mod water_frame;
+mod water_mesh;
+mod water_worker;
 mod wire;
 mod world;
 
@@ -64,9 +69,11 @@ pub use fog_pass::{
     FOG_SKIP_EXTINCTION, FOG_SKIP_SHADOW, YAW_FRAMES,
 };
 pub use finish::FinishTexel;
+pub use terrain::{TerrainPatch, TerrainSample, TerrainVertex};
 pub use gate::{
-    guard as gate_guard, ATLAS_FINEST_DRAW, ATLAS_LINEAR_STRETCH, BOUNCE_IN_COMPOSE, CACHE_FILL, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_DRAG_SHADOW, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_CORNER, CONE_LAMP_EDGE, CONE_LAMP_FOLLOW, CONE_LAMP_OUTLINE, CONE_SPECULAR, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL, DIRECT_IN_COMPOSE, LAMP_DISC,
-    MOVING_LAMP_WALL, NORMAL_DISTANCE, NORMAL_ORIENTATION, RETICLE_AT_INFINITY, RUNTIME_FINISH, SCOPE_EXIT_PUPIL, SCOPE_LENS_ACCUMULATES, SCOPE_ONE_VIEW, SCOPE_SCREEN_LENS,
+    GRASS_COVER, GRASS_LOD, STRAND_BEND,
+    guard as gate_guard, ATLAS_FINEST_DRAW, ATLAS_LINEAR_STRETCH, ATLAS_MINIFY, BOUNCE_IN_COMPOSE, CACHE_FILL, CONE_CLIP_STABLE, CONE_CONTACT_SHADOW, CONE_CORNER_BOUNCE, CONE_DRAG_SHADOW, CONE_FACE_SIGHT, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_FOLD_SHADOW, CONE_GRAZING_LAMP, CONE_LAMP_CORNER, CONE_LAMP_EDGE, CONE_LAMP_FOLLOW, CONE_LAMP_OUTLINE, CONE_MOVING_OCCLUDERS, CONE_SPECULAR, CONE_TABLE_CAP, CONE_WALL_VISIBILITY, CONE_WORLD_FADE, CONE_WORLD_LAMP_DETAIL, DIRECT_IN_COMPOSE, LAMP_DISC,
+    MOVING_LAMP_WALL, NORMAL_DISTANCE, NORMAL_ORIENTATION, RETICLE_AT_INFINITY, RUNTIME_FINISH, SCOPE_EXIT_PUPIL, SCOPE_LENS_ACCUMULATES, SCOPE_ONE_VIEW, SCOPE_SCREEN_LENS, SHAPE_GROWTH, TERRAIN_DEPTH, TERRAIN_MORPH, CREST_FOAM, OCEAN_WAVES, WATER_CLOCK, WATER_APPEARANCE, WATER_REFLECTIONS, WATER_CAUSTICS, WATERLINE, PREPARED_WATER, WATER_WORKER, WATER_LIGHT, WATER_WAKE,
 };
 pub use genos_bake as bake;
 pub use genos_scene::{EngineSettings, LightingPreset, LightingSettings};
@@ -129,12 +136,15 @@ pub use trace::{
     solid_contains, solid_contains_at, trace as trace_ray, Hit as TraceHit, Surfaces, SUN_DISC,
 };
 pub use unfilled::{check_unfilled_arg, unfilled_flag_needs_value};
+pub use water_frame::WaterFrame;
+pub use water_mesh::WaterMotion;
+pub use water_worker::WaterWorkerStats;
 pub use world::{
     fixed_bounds, identity_pose, in_view, solid_reach, BoneDualQuat, Bounds, Displacement,
     DrawKind, FixedPart,
-    MaterialAtlas, Object, ParticleFrame, ParticleImage, Reflector, ReflectorKind, ShadePlane,
+    MaterialAtlas, MovingOccluder, Object, ParticleFrame, ParticleImage, Reflector, ReflectorKind, ShadePlane,
     ShaderSpace, StreamedTexture, Surface, World, MAT_ALPHA_METAL, MAT_BASE, MAT_FLAT_NORMAL,
-    MAT_NORMAL_ROUGH, MAT_PBR, MAT_VIEWMODEL,
+    MAT_NORMAL_ROUGH, MAT_PBR, MAT_TERRAIN, MAT_VIEWMODEL,
 };
 
 /// `GENOS_SCENE_DELTA=1`: print each frame's resident scene update (S70C).

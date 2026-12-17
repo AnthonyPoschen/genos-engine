@@ -371,6 +371,8 @@ The near band is already close to its budget. The phase must find savings there 
 
 ### W10. Water, roads, and weather hooks
 
+**Progress.** The [water trial](../water.md) already loads scene regions, floats rigid bodies and renders the surface. It uses straight river segments. Cell storage, streaming, spline sampling and terrain rules remain open.
+
 **Goal.** Reserve the data now. Implement later.
 
 - **Water.** A `water` section in the cell file: an ocean level for the world, lakes as polygons with a surface height, rivers as splines with width and flow speed. Terrain layers reserve a `wet` and a `shore` rule. The water draw is the [reflections design](../reflections-design.md) path ([ADR 0019](../../adr/0019-reflections.md)).
@@ -384,7 +386,7 @@ The near band is already close to its budget. The phase must find savings there 
 - Determinism: content hashes for water and splines.
 - Headless server: water levels for buoyancy and splines for navigation cost.
 
-**Debug and probes.** `debug/world` reads and lists the reserved sections (`cell_dump` shows them). No runtime yet.
+**Debug and probes.** `debug/world` reads and lists the reserved sections (`cell_dump` shows them). Use `debug/water` for the runtime trial.
 
 **Settings.** `WeatherSettings` (reserved keys, no effect until implemented).
 

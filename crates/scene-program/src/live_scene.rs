@@ -7,9 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use genos_debug::{Host, LoadPace};
+use genos_foliage::{grass::{Grass, Stroke}, tree::Tree, Contact, Wind};
 use genos_render::{Renderer, World};
-use genos_scene::{saved::Overrides, Camera, Scene};
-use genos_scene_lib::Kind;
+use genos_scene::{saved::Overrides, Camera, Scene, Vec3};
+use genos_scene_lib::{Kind, TerrainTree};
 use genos_ui::{Action, PanelBlock};
 
 use super::panel_actions::apply_setting;
@@ -58,7 +59,6 @@ pub struct LiveScene {
     tracked_collapsed: Option<Vec<String>>,
     tracked_tab: Option<String>,
     load_world: World,
-    epoch: u64,
     pending_edits: Option<(usize, Overrides)>,
 }
 
@@ -106,7 +106,6 @@ impl LiveScene {
             tracked_collapsed: None,
             tracked_tab: None,
             load_world: loading_world(),
-            epoch: 0,
             pending_edits: None,
         })
     }
@@ -159,11 +158,14 @@ impl LiveScene {
 
     /// Put `scene` in the open world, keeping the catalog entry.
     pub fn replace_scene(&mut self, mut scene: Scene) {
+        if scene.water.same_columns(&self.scene().water) {
+            scene.water_seconds = self.scene().water_seconds;
+        }
         // Imported meshes, textures and baked fields belong to the render world.
         // Copying the editor's scene back on startup or during a preview must
         // preserve them. Fixed draws address walls and solids by index.
         if let Show::Still(world) = &mut self.app.show {
-            if world.gltf_surface.is_some()
+            if (world.gltf_surface.is_some() || self.app.terrain.is_some())
                 && world.scene.wall_len() == scene.wall_len()
                 && world.scene.solid_len() == scene.solid_len()
                 && world.scene.ceiling.is_some() == scene.ceiling.is_some()
@@ -173,7 +175,11 @@ impl LiveScene {
                 return;
             }
         }
-        self.app.show = Show::Still(World::from_scene(scene));
+        let mut next = World::from_scene(scene);
+        if let (Some(stream), Show::Still(previous)) = (&mut self.app.terrain, &mut self.app.show) {
+            stream.move_to(previous, &mut next);
+        }
+        self.app.show = Show::Still(next);
         // The placed meshes' rows came with the scene; their drawings did not.
         #[cfg(feature = "mesh")]
         {
@@ -191,6 +197,24 @@ impl LiveScene {
         }
     }
 
+    /// The scene folder, parking checkpoint and vehicle settings, independent
+    /// of the current camera or the scene's opening view.
+    #[must_use]
+    pub fn terrain_vehicle(&self) -> Option<(&Path, &genos_scene_lib::Checkpoint, &str)> {
+        let entry = self.app.entry();
+        let Kind::Terrain { vehicle: Some(vehicle), .. } = &entry.kind else {
+            return None;
+        };
+        let dir = entry.path.as_deref().and_then(Path::parent).unwrap_or_else(|| Path::new("."));
+        Some((dir, entry.checkpoint(&vehicle.checkpoint)?, &vehicle.setup))
+    }
+
+    /// Append or pose transient editor models after the streamed terrain slots.
+    /// A scene reload or fixed topology change discards those models.
+    pub fn terrain_world_mut(&mut self) -> Option<&mut World> {
+        self.app.terrain_mut().ok().map(|(_, world)| world)
+    }
+
     /// True while a scene is being read.
     #[must_use]
     pub fn loading(&self) -> bool {
@@ -201,13 +225,84 @@ impl LiveScene {
     /// model is out of date.
     #[must_use]
     pub fn epoch(&self) -> u64 {
-        self.epoch
+        self.app.load_epoch
     }
 
     /// The open catalog scene's name.
     #[must_use]
     pub fn scene_name(&self) -> &str {
         &self.app.entry().name
+    }
+
+    /// Fixed scenery for this terrain scene, shared across streaming updates.
+    #[must_use]
+    pub fn terrain_obstacles(&self) -> Option<&std::sync::Arc<genos_terrain::collision::Obstacles>> {
+        self.app.terrain.as_ref().map(|stream| &stream.ground.obstacles)
+    }
+
+    /// Apply changes to terrain obstacles and advance visible collapses by `dt` seconds.
+    pub fn sync_terrain_damage(&mut self, dt: f32) {
+        if let (Some(stream), Show::Still(world)) = (&mut self.app.terrain, &mut self.app.show) {
+            stream.sync_damage(world, dt);
+        }
+    }
+
+    /// Height of the resident terrain triangle below or above this position.
+    /// The eye's height selects the active floor. No disk access or extrapolation.
+    #[must_use]
+    pub fn terrain_height(&self, eye: genos_scene::Vec3) -> Option<f32> {
+        self.app.terrain.as_ref()?.ground.height([eye.x, eye.y, eye.z])
+    }
+
+    /// Resident patches and full brush history. Use `Grass::to_json` to save the paint.
+    #[must_use]
+    pub fn terrain_grass(&self) -> Option<&Grass> {
+        Some(&self.app.terrain.as_ref()?.foliage.grass)
+    }
+
+    /// Paint on the opening checkpoint's terrain floor.
+    ///
+    /// # Errors
+    /// The brush is invalid or its center has no resident terrain.
+    pub fn paint_grass(&mut self, stroke: Stroke) -> Result<(), String> {
+        let (stream, world) = self.app.terrain_mut()?;
+        stream.foliage.paint(&stream.ground, world, stroke)
+    }
+
+    /// Replace the paint with a saved brush history, including strokes outside the current view.
+    ///
+    /// # Errors
+    /// The scene has no terrain or the history is invalid. Previous paint stays intact.
+    pub fn restore_grass(&mut self, history: &genos_json::Value) -> Result<(), String> {
+        let (stream, world) = self.app.terrain_mut()?;
+        stream.foliage.restore(&stream.ground, world, history)
+    }
+
+    /// Return a stable scene index after the trees from the scene file.
+    ///
+    /// # Errors
+    /// The height is invalid or the opening floor has no resident ground at (x, z).
+    pub fn plant_tree(&mut self, x: f32, z: f32, height: f32, seed: u32) -> Result<usize, String> {
+        let (stream, world) = self.app.terrain_mut()?;
+        stream.foliage.plant(&stream.ground, world, TerrainTree::new(x, z, height, seed)?)
+    }
+
+    /// The current pose and damage of a resident tree. Indices start at zero in file order.
+    #[must_use]
+    pub fn terrain_tree(&self, index: usize) -> Option<&Tree> {
+        self.app.terrain.as_ref()?.foliage.tree(index)
+    }
+
+    /// Return the struck segment, or `None` if the point misses or the tree is absent.
+    pub fn hit_tree(&mut self, index: usize, point: Vec3, impulse: Vec3) -> Option<usize> {
+        let (stream, world) = self.app.terrain_mut().ok()?;
+        stream.foliage.hit(world, index, point, impulse)
+    }
+
+    /// Edit the wind that the grass and trees sample on the next step.
+    pub fn terrain_wind_mut(&mut self) -> Option<&mut Wind> {
+        let (stream, _) = self.app.terrain_mut().ok()?;
+        Some(&mut stream.foliage.wind)
     }
 
     /// The editor loads instance labels from the same entry as the scene.
@@ -242,18 +337,51 @@ impl LiveScene {
         self.app.overlay_fog();
         self.app.overlay_particles();
         if self.app.loading() && matches!(self.app.take_load()?, LoadPace::Ready) {
-            self.epoch += 1;
             self.pending_edits = None;
             jump_camera(&mut self.app, None, camera)?;
             return Ok(true);
         }
+        if !self.app.loading() {
+            self.app.stream_terrain(camera)?;
+        }
         Ok(false)
     }
 
-    /// Turn the scene's suns at the speed the Debug page sets.
+    /// Resolve each swept chassis against the resident trees while sampling
+    /// ground at the same simulation tick. Finish with `advance_with_wheels`.
+    pub fn with_terrain_physics(
+        &mut self,
+        drive: impl FnOnce(&dyn Fn(Vec3) -> Option<f32>, &mut [&mut Tree]),
+    ) {
+        if let Ok((stream, _)) = self.app.terrain_mut() {
+            let height = |p: Vec3| stream.ground.height([p.x, p.y, p.z]);
+            drive(&height, &mut stream.foliage.resident_trees());
+        }
+    }
+
+    /// Advance wind and loose wood after chassis contacts. Wheels displace
+    /// grass without applying a second impact to the tree.
+    pub fn advance_with_wheels<'a>(&mut self, dt: f32, steps: impl IntoIterator<Item = (f32, &'a [Contact])>) {
+        self.advance_with_physics(dt, []);
+        if let Ok((stream, world)) = self.app.terrain_mut() {
+            stream.foliage.step_wheels(world, steps);
+        }
+    }
+
+    /// Advance water, sunlight and foliage without moving bodies.
     pub fn advance(&mut self, dt: f32) {
+        self.advance_with_contacts(dt, &[]);
+    }
+
+    /// Advance the scene once. Sample each body's contact for both grass and trees.
+    pub fn advance_with_contacts(&mut self, dt: f32, contacts: &[Contact]) {
+        self.advance_with_physics(dt, [(dt, contacts)]);
+    }
+
+    /// Advance water and sunlight by `dt`, sampling foliage at each physics tick.
+    pub fn advance_with_physics<'a>(&mut self, dt: f32, steps: impl IntoIterator<Item = (f32, &'a [Contact])>) {
         if !self.app.loading() && matches!(self.app.show, Show::Still(_)) {
-            self.app.advance(dt);
+            self.app.advance(dt, steps);
         }
     }
 
@@ -382,7 +510,7 @@ fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Resu
     write(&wrong)?;
     assert!(live.save_editor_edits("room", &tuned, &lamp).is_err());
     assert_eq!(fs::read_to_string(&path).map_err(|err| err.to_string())?, wrong);
-    let edited_source = format!("{source}# keep this\n");
+    let edited_source = format!("{source}# keep this\nwater lake 2 1 0 0 8 0 8 8 0 8\n");
     write(&edited_source)?;
     let mut moved = tuned.clone();
     let solid = moved.solid_handle(0).ok_or("missing solid")?;
@@ -390,10 +518,19 @@ fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Resu
     let mut drag = Overrides::default();
     drag.update(&tuned, &moved)?;
     live.save_editor_edits("room", &moved, &drag)?;
+    let opening = live.epoch();
     live.host().load_scene("other")?;
+    assert_ne!(live.epoch(), opening);
     assert!(live.editor_overrides().instance_names(live.scene()).next().is_none());
     assert_eq!(live.scene().light(0).color, defaults.light(0).color);
-    live.host().load_scene("room")?;
+    let other = live.epoch();
+    live.host().begin_load("room")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while matches!(live.host().poll_load()?, LoadPace::Pending) {
+        assert!(std::time::Instant::now() < deadline, "scene load timed out");
+        std::thread::yield_now();
+    }
+    assert_ne!(live.epoch(), other);
     assert_eq!(live.scene().light(0).color, tuned.light(0).color);
     drop(live);
     let mut boot = open()?;
@@ -403,6 +540,9 @@ fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Resu
     );
     assert_eq!(boot.scene().light(0).color, tuned.light(0).color);
     assert_eq!(boot.scene().local_transform(solid), moved.local_transform(solid));
+    let point = genos_scene::water::WidePos::new(4.0, 1.5, 4.0);
+    let lake = boot.scene().water.sample(point, 0.0).ok_or("editor save lost the lake")?;
+    assert!((lake.immersion - 0.5).abs() < 1e-6);
     let mut undo = Overrides::default();
     undo.update(boot.scene(), &defaults)?;
     undo.rename(boot.scene(), handle, "Light 1")?;
@@ -410,6 +550,43 @@ fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Resu
     assert_eq!(fs::read_to_string(&path).map_err(|err| err.to_string())?, edited_source);
     assert_eq!(open()?.scene().light(0).color, defaults.light(0).color);
     fs::remove_dir_all(out).map_err(|err| err.to_string())
+}
+
+#[test]
+fn water_in_the_open_world_keeps_its_clock_across_editor_edits() -> Result<(), String> {
+    use genos_scene::water::WidePos;
+    let out = std::env::temp_dir().join(format!("genos-water-clock-{}", std::process::id()));
+    let entry = genos_scene_lib::parse_str(
+        "name water\nkind rhai\nrhai examples/stress/scenes/room.rhai\n\
+         checkpoint open 0 1.7 8 look 0 1 0\ncheck open mean 8\n\
+         water ocean 2 80 1 0 0.5 8 2 0\n\
+         water river 100 12 0 10 2 1 120 10 0 14 4 3\n",
+    )?;
+    let mut live = LiveScene::open_catalog(&out, "water", vec![entry])?;
+    let mut edited = live.scene().clone();
+    let deck = WidePos::new(110.0, 18.0, 0.0);
+    let river = live.world().scene.water.sample(deck, 0.0).ok_or("missing river")?;
+    assert!((river.immersion + 7.0).abs() < 1e-5);
+    assert!((river.depth - 3.0).abs() < 1e-5);
+    assert!(river.velocity.x > 1.9);
+    live.advance(1.0);
+    live.advance(0.0);
+    assert_eq!(live.scene(), &edited, "a water tick counted as an editor change");
+    edited.light_mut(0).color = [0.5; 3];
+    let mut appearance = edited.water.appearance(0).ok_or("missing ocean")?;
+    appearance.clarity = 0.4;
+    edited.water.set_appearance(0, appearance)?;
+    live.replace_scene(edited);
+    assert_eq!(live.scene().water.appearance(0), Some(appearance));
+    let scene = &live.world().scene;
+    let wave = scene.water.sample(WidePos::ZERO, scene.water_seconds).ok_or("missing ocean")?;
+    assert!((wave.surface_y - 1.5).abs() < 1e-5);
+    let mut other = scene.clone();
+    other.water = genos_scene::water::Water::new();
+    other.water_seconds = 0.0;
+    live.replace_scene(other);
+    assert!(live.scene().water_seconds.abs() < 1e-6, "water time leaked across scenes");
+    std::fs::remove_dir_all(out).map_err(|err| err.to_string())
 }
 
 #[test]
@@ -434,4 +611,371 @@ fn an_editor_light_edit_keeps_the_imported_draws() -> Result<(), String> {
     assert!(live.world().gltf_surface.is_some());
     assert_eq!(live.scene().light_at(0).map(|l| l.color), Some(color));
     std::fs::remove_dir_all(out).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod terrain_damage;
+
+#[cfg(test)]
+mod terrain_tests {
+    use super::LiveScene;
+    use genos_render::DrawKind;
+    use genos_scene::{Camera, Ceiling};
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    fn bounds(live: &LiveScene) -> Option<[f32; 3]> {
+        let mut bounds: Option<[f32; 3]> = None;
+        for object in &live.world().objects {
+            if !object.hidden && matches!(object.kind, DrawKind::Mesh { .. }) {
+                let b = &object.bounds;
+                let min = b.center[0] - b.half[0];
+                let max = b.center[0] + b.half[0];
+                let span = bounds.get_or_insert([min, max, b.center[1]]);
+                span[0] = span[0].min(min);
+                span[1] = span[1].max(max);
+                if (span[2] - b.center[1]).abs() > 0.01 {
+                    return None;
+                }
+            }
+        }
+        bounds
+    }
+
+    fn travel(live: &mut LiveScene, x: f32, y: f32, expected: Option<[f32; 3]>) -> Result<(), String> {
+        let mut camera = Camera::new(x, 32.0, 0.0);
+        camera.position.y = y;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            live.poll_load(&mut camera)?;
+            if bounds(live) == expected {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(format!("view ({x}, {y}) {:?} expected {expected:?}", bounds(live)));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn terrain_foliage_follows_residency_and_keeps_damage_across_edits() -> Result<(), Box<dyn std::error::Error>> {
+        use genos_foliage::{grass::Stroke, Contact};
+        use genos_scene::Vec3;
+
+        let dir = std::env::temp_dir().join(format!("genos-meadow-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("flat.r16");
+        let packed = dir.join("flat.terrain");
+        fs::write(&raw, vec![0; 257 * 257 * 2])?;
+        if packed.exists() {
+            fs::remove_file(&packed)?;
+        }
+        genos_terrain::pack(&raw, &packed, [0, 0], [1, 1], [7.0, 24.0])?;
+        let scene = dir.join("meadow.scene");
+        let text = "name meadow\nkind terrain\ncheckpoint hill 32 16 32 yaw 0\ncheck hill mean 1\n\
+                    terrain-level 0 500 5 flat.terrain\nterrain-level -100 0 -95 flat.terrain\n";
+        fs::write(&scene, text)?;
+        let open = || LiveScene::open_catalog(&dir, "meadow", genos_scene_lib::load_dir(&dir)?);
+        let visible = |live: &LiveScene| live.world().objects.iter().filter(|object| {
+            !object.hidden && matches!(object.kind, DrawKind::SkinnedMesh { .. })
+        }).count();
+        let brush = Stroke {
+            center: [32., 32.], radius: 1., seed: 13, length: [0.25, 0.65], width: 0.025, density: 64,
+        };
+        let mut live = open()?;
+        assert!(live.plant_tree(-4., 32., 5., 1).is_err());
+        live.paint_grass(brush)?;
+        let grass = live.terrain_grass().ok_or("missing paint")?;
+        let count = grass.root_count();
+        assert!(count > 0);
+        assert!(grass.batches().flat_map(genos_foliage::strand::Batch::roots)
+            .all(|root| (root.position.y - 12.).abs() < 0.001));
+        let saved = grass.to_json();
+        fs::write(dir.join("paint.json"), genos_json::encode(&saved))?;
+        assert!(live.restore_grass(&genos_json::Value::Null).is_err());
+        assert_eq!(live.terrain_grass().ok_or("lost paint")?.root_count(), count);
+        let slots = live.world().objects.len();
+        live.paint_grass(Stroke { density: 0, ..brush })?;
+        assert_eq!(visible(&live), 0);
+        live.restore_grass(&saved)?;
+        assert!(visible(&live) > 0);
+        assert_eq!(live.world().objects.len(), slots);
+
+        fs::write(&scene, format!("{text}terrain-grass paint.json\nterrain-tree 32 32 5 7\nterrain-wind 8 0 0 0 11\n"))?;
+        let mut live = open()?;
+        assert_eq!(live.terrain_grass().ok_or("missing sidecar")?.root_count(), count);
+        let root = Vec3::new(32., 12., 32.);
+        let tree = live.terrain_tree(0).ok_or("missing tree")?;
+        assert_eq!(tree.segments()[0].start, root);
+        let tip = tree.segments()[3].end;
+        let rest = live.world().skins.clone();
+        live.advance(0.25);
+        assert_ne!(live.world().skins, rest);
+        assert!(live.terrain_tree(0).ok_or("missing tree")?.segments()[3].end.x > tip.x);
+        assert!(live.terrain_grass().ok_or("grass")?.batches().any(|p| p.offsets()[0].x > 0.));
+        let second = live.plant_tree(36., 32., 5., 8)?;
+        let command = |live: &mut LiveScene, name, args: &str| {
+            let mut camera = Camera::opening();
+            live.host().scene_command(name, &genos_json::parse(args)?, &mut camera, 1.)
+                .ok_or("missing terrain command")?
+        };
+        let report = command(&mut live, "foliage_snapshot", r#"{"dump":true}"#)?;
+        assert_eq!(report.get("paint"), Some(&saved));
+        command(&mut live, "foliage_wind", r#"{"x":-3}"#)?;
+        let erase = genos_json::encode(&Stroke { density: 0, ..brush }.to_json());
+        let erased = command(&mut live, "foliage_paint", &erase)?;
+        assert_eq!(erased.get("roots"), Some(&genos_json::int(0)));
+        let hit = command(&mut live, "foliage_hit", r#"{"tree":1,"point":[36,13,32],"impulse":[500,0,0]}"#)?;
+        assert_eq!(hit.get("joint"), Some(&genos_json::int(0)));
+        assert!(live.terrain_tree(second).ok_or("missing tree")?.segments()[0].broken);
+        command(&mut live, "foliage_restore", "{}")?;
+        let restored = command(&mut live, "foliage_stats", r#"{"tree":1,"dump":true}"#)?;
+        assert_eq!(restored.get("paint"), Some(&saved));
+        assert_eq!(restored.get("wind"), report.get("wind"));
+        assert_eq!(restored.get("breaks"), Some(&genos_json::int(0)));
+        let point = root + Vec3::Y;
+        assert_eq!(live.hit_tree(0, point, Vec3::X * 500.), Some(0));
+        let contact = Contact { center: Vec3::new(35.8, 13., 32.), velocity: Vec3::X * 20., radius: 0.5, mass: 1000. };
+        let mut sampled = false;
+        live.with_terrain_physics(|height, trees| {
+            sampled = true;
+            assert_eq!(height(root), Some(root.y));
+            assert_eq!(trees.len(), 2);
+            assert!(trees[0].segments()[0].broken);
+        });
+        assert!(sampled);
+        // Even a wheel overlapping a trunk cannot reapply a chassis impact.
+        live.advance_with_wheels(0.1, [(0.1, &[contact][..])]);
+        assert!(!live.terrain_tree(second).ok_or("missing second tree")?.segments()[0].broken);
+        live.advance_with_physics(0.1, []);
+        assert!(!live.terrain_tree(second).ok_or("missing second tree")?.segments()[0].broken);
+        live.advance_with_physics(0., [(0.1, &[contact][..]), (0.1, &[][..])]);
+        assert!(live.terrain_tree(second).ok_or("missing second tree")?.segments()[0].broken);
+        let draws = visible(&live);
+        let mut changed = live.scene().clone();
+        changed.ceiling = Some(Ceiling { height: 100., color: [1.; 3] });
+        live.replace_scene(changed);
+        live.advance(0.1);
+        assert_eq!(visible(&live), draws);
+        let slots = live.world().skins.len();
+        travel(&mut live, 32., -10., Some([0., 256., -88.]))?;
+        assert_eq!(visible(&live), 0);
+        assert!(live.terrain_tree(0).is_none());
+        assert!(live.world().skins.iter().all(Vec::is_empty));
+        assert!(live.world().objects.iter().all(|object| match &object.kind {
+            DrawKind::SkinnedMesh { vertices, .. } => vertices.is_empty(),
+            _ => true,
+        }));
+        travel(&mut live, 32., 16., Some([0., 256., 12.]))?;
+        assert_eq!(live.world().skins.len(), slots);
+        assert_eq!(visible(&live), draws);
+        assert!(live.terrain_tree(0).ok_or("lost tree")?.segments()[0].broken);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn terrain_foliage_tracks_a_descent_inside_a_single_survey_tile() -> Result<(), Box<dyn std::error::Error>> {
+        // Changing altitude without streaming new ground must still update the guides.
+        let dir = std::env::temp_dir().join(format!("genos-flight-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("flat.r16");
+        let packed = dir.join("flat.terrain");
+        fs::write(&raw, vec![0; 257 * 257 * 2])?;
+        genos_terrain::pack(&raw, &packed, [0, 0], [1, 1], [0., 1.])?;
+        fs::write(dir.join("field.json"),
+            r#"{"strokes":[{"center":[8192,8192],"radius":12000,"density":240,"length":[0.2,0.5],"width":0.03,"seed":7}]}"#)?;
+        fs::write(dir.join("survey.scene"),
+            "name survey\nkind terrain\nterrain flat.terrain\nterrain-spacing 64\nterrain-grass field.json\n\
+             checkpoint sky 8192 2300 8192 yaw 0\ncheck sky mean 1\n")?;
+        let mut live = LiveScene::open_catalog(&dir, "survey", genos_scene_lib::load_dir(&dir)?)?;
+        let mut camera = Camera::new(8192., 8192., 0.);
+        let mut counts = Vec::new();
+        for height in [2300., 1200., 100., 18., 1.7, 18., 1200., 2300.] {
+            camera.position.y = height;
+            live.poll_load(&mut camera)?;
+            live.advance(1. / 60.);
+            let grass = live.terrain_grass().ok_or("missing field")?;
+            assert_eq!(grass.guide_count(), live.world().skins.iter().map(Vec::len).sum::<usize>());
+            counts.push((grass.root_count(), grass.guide_count()));
+        }
+        assert_eq!(counts[0], (0, 0));
+        assert!(counts[1].0 > 0 && counts[2].0 > counts[1].0);
+        assert_eq!(counts[2].1, 0);
+        assert!(counts[3].1 > 0 && counts[3].1 < counts[4].1);
+        assert_eq!(counts[5..], [counts[3], counts[1], counts[0]]);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn walking_uses_the_visible_triangles_as_detail_arrives_and_leaves() -> Result<(), Box<dyn std::error::Error>> {
+        use genos_scene::Vec3;
+        let dir = std::env::temp_dir().join(format!("genos-inset-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("grid.r16");
+        let mut data = vec![0_u16; 257 * 257];
+        for (name, origin, range) in [("base", -1, [3., 4.]), ("road", -3, [7., 15.])] {
+            if name == "road" {
+                data[129 * 257 + 129] = u16::MAX;
+            }
+            fs::write(&raw, data.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>())?;
+            let path = dir.join(format!("{name}.terrain"));
+            if path.exists() {
+                fs::remove_file(&path)?;
+            }
+            genos_terrain::pack(&raw, &path, [origin; 2], [1, 1], range)?;
+        }
+        let file = dir.join("hill.scene");
+        let text = "name hill\nkind terrain\ncheckpoint top -160 200 -160 yaw 0\ncheck top mean 1\n\
+                    terrain-level -10 300 2 base.terrain\nterrain-inset road.terrain\n";
+        fs::write(&file, text)?;
+        let open = || LiveScene::open_catalog(&dir, "hill", genos_scene_lib::load_dir(&dir)?);
+        let mut live = open()?;
+        let mut camera = Camera::new(-160., -160., 0.);
+        let height = |live: &LiveScene, x, z| live.terrain_height(Vec3::new(x, 12., z));
+        assert_eq!(height(&live, -160., -160.), Some(9.), "aerial terrain lost its grade");
+        assert_eq!(height(&live, 1., -160.), None);
+        assert_eq!(live.terrain_height(Vec3::new(-160., 301., -160.)), None);
+        // Each of the four outer edges joins 64 parent intervals. Collapsing
+        // the intermediate rim nodes removes one triangle per omitted node.
+        let full = 256 * 256 * 6 - 4 * (256 - 64) * 3;
+        let count = |live: &LiveScene| {
+            live.world().objects.iter().filter(|o| !o.hidden).map(|o| match &o.kind {
+                DrawKind::Terrain { patch, .. } => patch.len(),
+                _ => 0,
+            }).sum::<usize>()
+        };
+        let aerial = count(&live);
+        assert!(aerial > 0 && aerial < full / 2, "unexpected aerial vertex count {aerial}");
+        for (altitude, expected) in [(12_u16, full), (96, full), (200, aerial), (285, 0), (12, full)] {
+            camera.position.y = f32::from(altitude);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                live.poll_load(&mut camera)?;
+                let detail = count(&live);
+                let regional = live.world().objects.iter().filter(|o| {
+                    !o.hidden && matches!(o.kind, DrawKind::Mesh { .. })
+                }).count();
+                assert_eq!(regional, if detail == 0 { 16 } else { 15 });
+                assert_eq!(height(&live, -160., -160.), Some(if detail == 0 { 5. } else { 9. }));
+                if detail == expected {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("at {altitude} m, expected {expected} inset vertices, saw {detail}").into());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if altitude == 96 {
+                for obj in &live.world().objects {
+                    if let DrawKind::Terrain { blend, .. } = obj.kind {
+                        assert!(blend > 0. && blend < 1., "no intermediate surface at {altitude} m");
+                    }
+                }
+            }
+        }
+        // One raised corner. Bilinear sampling would miss the flat triangle.
+        assert_eq!(height(&live, -159.9375, -159.9375), Some(9.));
+        assert_eq!(height(&live, -159.8125, -159.8125), Some(13.));
+        assert_eq!(height(&live, -192., -160.), Some(5.));
+        assert_eq!(height(&live, -191.875, -160.), Some(7.));
+        assert_eq!(height(&live, -128., -160.), Some(5.));
+        fs::write(&file, format!("{text}terrain-inset road.terrain\n"))?;
+        assert!(open().is_err_and(|msg| msg.contains("overlapping terrain-inset")));
+        fs::write(&file, text.replace("inset road", "inset base").replace("2 base", "2 road"))?;
+        assert!(open().is_err_and(|msg| msg.contains("outside its parent")));
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn terrain_spacing_preserves_heights_and_scales_the_view_and_slopes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("genos-hills-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("slope.r16");
+        let row: Vec<_> = (0_u16..=256).flat_map(|x| (x * 128).to_le_bytes()).collect();
+        fs::write(&raw, row.repeat(257))?;
+        let path = dir.join("slope.terrain");
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        genos_terrain::pack(&raw, &path, [7, -8], [1, 1], [0.0, 5000.0])?;
+        fs::write(dir.join("hills.scene"),
+            "name hills\nkind terrain\nterrain slope.terrain\nterrain-spacing 19.53125\n\
+             checkpoint top 37500 3000 -37500 yaw 0\ncheck top mean 1\n")?;
+        let mut live = LiveScene::open_catalog(&dir, "hills", genos_scene_lib::load_dir(&dir)?)?;
+        let mut camera = Camera::new(0.0, 0.0, 0.0);
+        live.opening_view(&mut camera)?;
+        assert!(camera.far > 60_000.0, "survey horizon clipped at {} m", camera.far);
+        let mut points = 0;
+        let mut first = [f32::MAX; 3];
+        let mut last = [f32::MIN; 3];
+        for object in &live.world().objects {
+            if object.hidden {
+                continue;
+            }
+            if let DrawKind::Mesh { vertices, normals, .. } = &object.kind {
+                for (vertex, n) in vertices.iter().zip(normals) {
+                    for axis in 0..3 {
+                        first[axis] = first[axis].min(vertex[axis]);
+                        last[axis] = last[axis].max(vertex[axis]);
+                        assert!((vertex[axis] - object.bounds.center[axis]).abs() <= object.bounds.half[axis] + 0.001);
+                    }
+                    assert!((n[0] + 0.4472).abs() < 0.001 && (n[1] - 0.8944).abs() < 0.001);
+                    points += 1;
+                }
+            }
+        }
+        assert!(points > 0);
+        assert_eq!(first, [35000.0, 0.0, -40000.0]);
+        assert_eq!([last[0], last[2]], [40000.0, -35000.0]);
+        assert!((last[1] - 2500.0).abs() < 0.05);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn camera_streams_across_files_and_down_to_a_second_floor() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("genos-valley-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let raw = dir.join("flat.r16");
+        fs::write(&raw, vec![0; 257 * 257 * 2])?;
+        for (name, x) in [("west", -1), ("east", 8), ("lower", -1)] {
+            let path = dir.join(format!("{name}.terrain"));
+            if path.exists() {
+                fs::remove_file(&path)?;
+            }
+            genos_terrain::pack(&raw, &path, [x, 0], [1, 1], [2.0, 24.0])?;
+        }
+        let scene = dir.join("valley.scene");
+        let text = "name valley\nkind terrain\ncheckpoint top -0.5 12 32 yaw 0\ncheck top mean 1\n\
+                    terrain-level -10 500 0 west.terrain\nterrain-level -10 500 0 east.terrain\n\
+                    terrain-level -200 -10 -100 lower.terrain\n";
+        fs::write(&scene, text)?;
+        let open = || LiveScene::open_catalog(&dir, "valley", genos_scene_lib::load_dir(&dir)?);
+        let mut live = open()?;
+        let both = Some([-256.0, 2304.0, 2.0]);
+        assert_eq!(bounds(&live), both);
+        let mut scene_edit = live.scene().clone();
+        scene_edit.ceiling = Some(Ceiling { height: 57.0, color: [0.6; 3] });
+        live.replace_scene(scene_edit);
+        assert_eq!(bounds(&live), both);
+        travel(&mut live, -0.5, -10.0, both)?;
+        travel(&mut live, -0.5, -10.1, Some([-256.0, 0.0, -98.0]))?;
+        travel(&mut live, -0.5, 12.0, both)?;
+        travel(&mut live, 2.0, 12.0, both)?;
+        travel(&mut live, 2060.0, 12.0, both)?;
+        travel(&mut live, 5000.0, 12.0, Some([2048.0, 2304.0, 2.0]))?;
+        travel(&mut live, 8192.0, 12.0, None)?;
+        // Reverse a request while it is in flight.
+        live.poll_load(&mut Camera::new(2060.0, 32.0, 0.0))?;
+        travel(&mut live, -0.5, 12.0, both)?;
+        fs::write(scene, text.replace("-200 -10", "-200 0"))?;
+        assert!(open().is_err_and(|e| e.contains("overlapping terrain")));
+        drop(live);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 }

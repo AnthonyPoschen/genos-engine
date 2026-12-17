@@ -53,6 +53,15 @@ const float LIGHTING_SKY_DEPTH = 1000.0;
 
 #include "hdr_shoulder.glsl"
 
+vec3 terrain_horizon(vec3 light, float distance_m) {
+    const float fade_start = 0.6;
+    float end = scene.eye.w;
+    if (end <= 0.0) {
+        return light;
+    }
+    return mix(light, scene.sky.rgb, smoothstep(fade_start * end, end, distance_m));
+}
+
 uint pack_rgb(vec3 rgb) {
     uvec3 c = uvec3(clamp(rgb, 0.0, 1.0) * 255.0 + 0.5);
     if ((pc.params.z & 1u) == 1u) {
@@ -107,7 +116,8 @@ void main() {
             : lighting_unpack_rgb9e5(emitted);
         gbuf_clear_pixel(index);
         c = froxel_compose(c, p, pc.dims.xy);
-        scene_store(index, vec4(c, uintBitsToFloat(d)));
+        float dist = uintBitsToFloat(d);
+        scene_store(index, vec4(terrain_horizon(c, dist), dist));
         return;
     }
 #endif
@@ -266,8 +276,12 @@ void main() {
     // is off, so this is the pixel's own column and not a reprojection.
     // A zero fog header leaves the radiance alone. The scene image stores that result.
     c = froxel_compose(c, p, pc.dims.xy);
+    float dist = length(pos - scene.eye.xyz);
+    if (mode == 0u) {
+        c = terrain_horizon(c, dist);
+    }
 #ifdef GENOS_HDR_COMPOSE
-    scene_store(index, vec4(c, length(pos - scene.eye.xyz)));
+    scene_store(index, vec4(c, dist));
     if ((pc.lamp.y & LIGHTING_AGX_NEXT) != 0u) {
         return;
     }

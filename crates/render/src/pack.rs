@@ -3,10 +3,6 @@
     reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md"
 )]
 #![expect(
-    clippy::assigning_clones,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
     clippy::cast_lossless,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
@@ -106,19 +102,24 @@ const LAMP_CELL: f32 = 4.0;
 /// Most lamp grid cells along one axis.
 const LAMP_CELLS: f32 = 128.0;
 
+pub(crate) fn unorm16(value: f32) -> u16 {
+    let biased = value.clamp(0.0, 1.0) * 65535.0 + 8_388_608.0;
+    u16::try_from(biased.to_bits() & 0xFFFF).unwrap_or(u16::MAX)
+}
+
 /// One stored triangle corner. `shade` is 1 when the GPU lights the vertex.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct GpuVertex {
     pub pos: [f32; 3],
     pub albedo: [f32; 3],
     pub normal: [f32; 3],
     pub shade: f32,
-    /// Atlas coordinates. A negative x means the fragment keeps the albedo.
+    /// Atlas coordinates. Terrain stores the coarse height in y.
     pub uv: [f32; 2],
-    /// Up to 4 bone indices into the frame bone palette (`[0; 4]` for static meshes).
+    /// Up to 4 bone indices, or the encoded coarse normal on terrain.
     pub joints: [u16; 4],
-    /// Up to 4 normalized bone weights (`u16` UNORM, `[0; 4]` for static meshes).
+    /// Up to 4 normalized bone weights, or the coarse linear RGB on terrain.
     pub weights: [u16; 4],
 }
 
@@ -194,6 +195,8 @@ pub struct Pack {
     pub lamps: Vec<GpuLamp>,
     pub occs: Vec<GpuOcc>,
     pub eye: [f32; 3],
+    pub(crate) terrain_horizon_m: f32,
+    pub(crate) relative_z: f32,
     pub floor_center: [f32; 3],
     pub floor_half_x: f32,
     pub floor_half_z: f32,
@@ -219,9 +222,10 @@ pub struct Pack {
     pub draw_object: Vec<usize>,
     /// Parallel to `draws`: occluder index in `occs` when the object affects light.
     pub draw_occluder: Vec<Option<u32>>,
-    /// Parallel to `draws`: `(base, count)` range into `bones` for GPU-skinned draws (`(0, 0)` for static).
+    /// Parallel to `draws`. Skins use (base, count). Painted terrain uses
+    /// (base + 1, 0) so both vertex passes leave morph weights alone.
     pub draw_skin: Vec<(u32, u32)>,
-    /// Flattened dual-quaternion bone palette for all skinned meshes in this frame.
+    /// Binding 8 stores the visible skin palettes and the shared grass cover index.
     pub bones: Vec<crate::world::BoneDualQuat>,
     /// Cells over the occluders and the lamps the light passes walk.
     pub grid: SceneGrid,
@@ -384,7 +388,7 @@ pub enum ShapeSource {
     Baked(Vec<GpuVertex>),
 }
 
-pub(crate) fn build_shape(world: &World, source: &ShapeSource) -> Vec<GpuVertex> {
+pub(crate) fn build_shape<'a>(world: &'a World, source: &'a ShapeSource) -> std::borrow::Cow<'a, [GpuVertex]> {
     let white = [1.0, 1.0, 1.0];
     let mut verts = Vec::new();
     match source {
@@ -404,6 +408,7 @@ pub(crate) fn build_shape(world: &World, source: &ShapeSource) -> Vec<GpuVertex>
             object_index,
             shade,
         } => match world.objects.get(*object_index).map(|o| &o.kind) {
+            Some(DrawKind::Terrain { patch, .. }) => return patch.vertices.as_slice().into(),
             Some(DrawKind::Mesh {
                 vertices,
                 normals,
@@ -434,9 +439,9 @@ pub(crate) fn build_shape(world: &World, source: &ShapeSource) -> Vec<GpuVertex>
             }
             _ => {}
         },
-        ShapeSource::Baked(verts_in) => verts = verts_in.clone(),
+        ShapeSource::Baked(verts_in) => return verts_in.as_slice().into(),
     }
-    verts
+    verts.into()
 }
 
 fn spin_y(direction: Vec3, yaw: f32) -> Vec3 {
@@ -533,13 +538,8 @@ pub fn pack_frame(
     memory.admit_shapes(&shape_bytes);
     let places = resident_atlas(memory, world, view_proj);
     let mut bones = Vec::new();
-    let mut skin_ranges: Vec<(u32, u32)> = Vec::with_capacity(world.skins.len());
-    for palette in &world.skins {
-        let base = u32::try_from(bones.len()).unwrap_or(u32::MAX);
-        let count = u32::try_from(palette.len()).unwrap_or(0);
-        bones.extend_from_slice(palette);
-        skin_ranges.push((base, count));
-    }
+    let mut skin_ranges = vec![None; world.skins.len()];
+    let mut cover_base = None;
     let mut draws = Vec::new();
     let mut draw_object = Vec::new();
     let mut draw_occluder = Vec::new();
@@ -559,7 +559,24 @@ pub fn pack_frame(
                 }
                 let skin_range = match world.objects.get(object_index).map(|o| &o.kind) {
                     Some(DrawKind::SkinnedMesh { skin, .. }) => {
-                        skin_ranges.get(*skin).copied().unwrap_or((0, 0))
+                        skin_ranges.get_mut(*skin).map_or((0, 0), |range| {
+                            *range.get_or_insert_with(|| {
+                                let palette = &world.skins[*skin];
+                                let base = u32::try_from(bones.len()).unwrap_or(u32::MAX);
+                                let count = u32::try_from(palette.len()).unwrap_or(0);
+                                bones.extend_from_slice(palette);
+                                (base, count)
+                            })
+                        })
+                    }
+                    Some(_) if matches!(&draw, PackedDraw::Shape { material_flags, .. } if material_flags & crate::MAT_TERRAIN != 0) => {
+                        let patch = world.grass_cover.for_patch(&world.objects[object_index].bounds);
+                        let offset = patch.map_or(0, |records| *cover_base.get_or_insert_with(|| {
+                            let offset = u32::try_from(bones.len() + 1).unwrap_or(0);
+                            bones.extend_from_slice(records);
+                            offset
+                        }));
+                        (offset, 0)
                     }
                     _ => (0, 0),
                 };
@@ -603,6 +620,8 @@ pub fn pack_frame(
         lamps,
         occs,
         eye,
+        terrain_horizon_m: world.terrain_horizon_m,
+        relative_z: 0.0,
         floor_center: floor_center_of(&world.scene),
         floor_half_x: world.scene.floor.half_x,
         floor_half_z: world.scene.floor.half_z,
@@ -653,6 +672,9 @@ fn gpu_object(color: [f32; 3]) -> GpuObject {
 
 pub(crate) fn shape_vertex_bytes(world: &World, source: &ShapeSource) -> u64 {
     if let ShapeSource::MeshRef { object_index, .. } = source {
+        if let Some(DrawKind::Terrain { patch, .. }) = world.objects.get(*object_index).map(|o| &o.kind) {
+            return std::mem::size_of_val(patch.vertices.as_slice()) as u64;
+        }
         if let Some(
             DrawKind::Mesh { vertices, .. } | DrawKind::SkinnedMesh { vertices, .. },
         ) = world.objects.get(*object_index).map(|o| &o.kind)
@@ -837,7 +859,7 @@ fn pack_draw(
                     shade,
                     morph,
                 },
-                || shape_key_mesh(tag, vertices, texcoords, colors, shade, morph),
+                || shape_key_mesh(tag, vertices, texcoords, colors, shade, morph, &object.kind),
             );
             // The shape's vertices carry the colours, so the draw does not tint them.
             let color = if colors.is_empty() { color } else { [1.0; 3] };
@@ -870,6 +892,27 @@ fn pack_draw(
                     object_index,
                     shade,
                 },
+            })
+        }
+        DrawKind::Terrain { patch, surface, blend } => {
+            let material = world.surfaces.get(*surface)?;
+            let weight = if crate::gate::guard(crate::gate::TERRAIN_MORPH) {
+                blend.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            Some(PackedDraw::Shape {
+                key: patch.key,
+                model: crate::world::identity_pose(),
+                color: [1.0; 3],
+                emission: [0.0; 3],
+                color_rect: material.color.map(|v| v as f32),
+                normal_rect: [0.0, 0.0, 0.0, -weight],
+                cutoff: 0.0,
+                roughness: material.roughness,
+                metallic: material.metallic,
+                material_flags: material.material_flags | crate::MAT_TERRAIN,
+                source: ShapeSource::MeshRef { object_index, shade: 1.0 },
             })
         }
         DrawKind::Particles { .. } => {
@@ -928,12 +971,22 @@ fn shape_key_mesh(
     colors: &[[f32; 3]],
     shade: f32,
     morph: &[[f32; 3]],
+    kind: &DrawKind,
 ) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     tag.hash(&mut hasher);
     shade.to_bits().hash(&mut hasher);
+    if let DrawKind::SkinnedMesh { normals, joints, weights, .. } = kind {
+        joints.hash(&mut hasher);
+        for normal in normals {
+            normal.map(f32::to_bits).hash(&mut hasher);
+        }
+        for blend in weights {
+            blend.map(unorm16).hash(&mut hasher);
+        }
+    }
     for position in positions {
         for value in position {
             value.to_bits().hash(&mut hasher);
@@ -1082,7 +1135,7 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     push_f32(&mut bytes, pack.eye[0]);
     push_f32(&mut bytes, pack.eye[1]);
     push_f32(&mut bytes, pack.eye[2]);
-    push_f32(&mut bytes, 0.0);
+    push_f32(&mut bytes, pack.terrain_horizon_m);
     push_f32(&mut bytes, pack.fire.position[0]);
     push_f32(&mut bytes, pack.fire.position[1]);
     push_f32(&mut bytes, pack.fire.position[2]);
@@ -1117,7 +1170,7 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     for value in pack.sky {
         push_f32(&mut bytes, value);
     }
-    push_f32(&mut bytes, 0.0);
+    push_f32(&mut bytes, pack.relative_z);
     for value in grid.occ.into_iter().chain(grid.lamp) {
         push_f32(&mut bytes, value);
     }
@@ -1323,6 +1376,7 @@ fn solid_occ(solid: &genos_scene::Solid) -> GpuOcc {
 
 fn object_color(world: &World, object: &crate::world::Object) -> [f32; 3] {
     match &object.kind {
+        DrawKind::Terrain { .. } => [1.0; 3],
         DrawKind::Fixed(FixedPart::Floor) => world.scene.floor.color,
         DrawKind::Fixed(FixedPart::Ceiling) => world
             .scene
@@ -1490,7 +1544,7 @@ fn push_object(
             displacement: Some(map),
             color,
         } => push_height(out, map, *color),
-        DrawKind::Shader { .. } => {}
+        DrawKind::Shader { .. } | DrawKind::Terrain { .. } => {}
     }
 }
 
@@ -1712,12 +1766,6 @@ fn push_skinned_mesh(
     weights: &[[f32; 4]],
     pose: &[f32; 16],
 ) {
-    let quant = |w: [f32; 4]| {
-        w.map(|v| {
-            let biased = v.clamp(0.0, 1.0) * 65535.0 + 8_388_608.0;
-            u16::try_from(biased.to_bits() & 0xFFFF).unwrap_or(u16::MAX)
-        })
-    };
     for (index, tri) in vertices.chunks(3).enumerate() {
         if tri.len() < 3 {
             continue;
@@ -1758,7 +1806,7 @@ fn push_skinned_mesh(
                 shade,
                 uv: uv(k),
                 joints: joints.get(vi).copied().unwrap_or([0; 4]),
-                weights: quant(weights.get(vi).copied().unwrap_or([0.0; 4])),
+                weights: weights.get(vi).copied().unwrap_or([0.0; 4]).map(unorm16),
             });
         }
     }

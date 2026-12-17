@@ -339,6 +339,8 @@ const ID_REFL_RAYS: u32 = 2905;
 const ID_REFL_SHORE: u32 = 2906;
 const ID_REFL_CAUSTICS: u32 = 2907;
 const ID_REFL_TRACER: u32 = 2908;
+const ID_REFL_CREST_FOAM: u32 = 2909;
+const ID_REFL_WATER_REFLECTIONS: u32 = 2910;
 const ID_MENU_WHEEL: u32 = 2820;
 const ID_MENU_KEYS: u32 = 2821;
 const ID_KNOB: u32 = 3000;
@@ -417,6 +419,7 @@ pub use mesh_snapshot::{
 };
 #[cfg(feature = "mesh")]
 mod placed;
+mod terrain;
 mod menu_layout;
 #[cfg(test)]
 mod editor_menu;
@@ -1128,7 +1131,8 @@ fn run() -> Result<i32, String> {
         }));
         let loading = app.loading();
         if !loading {
-            app.advance(dt);
+            app.stream_terrain(&camera)?;
+            app.advance(dt, [(dt, &[][..])]);
         }
         // A mesh scene is looked at, not walked through: the pointer orbits
         // and picks, and the fly camera stays out of it.
@@ -1451,7 +1455,8 @@ fn check_all(app: &mut App, opts: &Options, log: &mut std::fs::File) -> Result<(
         let mut pixels = None;
         for frame in 0..4 {
             let _ = window.pump();
-            app.advance(STEP);
+            app.stream_terrain(&camera)?;
+            app.advance(STEP, [(STEP, &[][..])]);
             let read = frame == 3;
             renderer.set_particle_dt(STEP);
             pixels = renderer.draw(app.world(), &camera, read)?;
@@ -1525,10 +1530,12 @@ struct App {
     index: usize,
     checkpoint: usize,
     show: Show,
+    terrain: Option<terrain::Stream>,
     authored: Box<Scene>,
     root: PathBuf,
     log: std::fs::File,
     load: Option<LoadJob>,
+    load_epoch: u64,
     /// What the last "Save look to scene" did. The Output page shows it.
     look_note: String,
     /// How fast a still scene's suns turn (knob `sun_speed`): 0 keeps them
@@ -1565,7 +1572,7 @@ struct App {
     particle_env: ParticleEnv,
 }
 
-type Loaded = (Show, Box<Scene>);
+type Loaded = (Show, Box<Scene>, Option<terrain::Stream>);
 
 enum Show {
     Stress(Stage),
@@ -1697,17 +1704,19 @@ fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lam
 
 impl App {
     fn open(entries: Vec<Entry>, root: PathBuf, log: std::fs::File) -> Result<Self, String> {
-        let (mut show, authored) = build_entry(&root, &entries[0])?;
+        let (mut show, authored, terrain) = build_entry(&root, &entries[0])?;
         adopt_show(&mut show, &entries[0]);
         Ok(Self {
             entries,
             index: 0,
             checkpoint: 0,
             show,
+            terrain,
             authored,
             root,
             log,
             load: None,
+            load_epoch: 0,
             look_note: String::new(),
             still_sun_speed: 0.0,
             #[cfg(feature = "mesh")]
@@ -1758,10 +1767,19 @@ impl App {
         }
     }
 
-    fn advance(&mut self, dt: f32) {
+    fn advance<'a>(&mut self, dt: f32, physics: impl IntoIterator<Item = (f32, &'a [genos_foliage::Contact])>) {
+        let scene = self.scene();
+        if !scene.water.is_empty() {
+            scene.water_seconds += dt;
+        }
         match &mut self.show {
             Show::Stress(stage) => stage.advance(dt),
-            Show::Still(world) => turn_still_suns(&mut world.scene, self.still_sun_speed * f64::from(dt)),
+            Show::Still(world) => {
+                turn_still_suns(&mut world.scene, self.still_sun_speed * f64::from(dt));
+                if let Some(stream) = &mut self.terrain {
+                    stream.foliage.step(world, physics);
+                }
+            }
         }
         self.follow_mesh();
         #[cfg(feature = "mesh")]
@@ -1849,8 +1867,9 @@ impl App {
         }
         let index = self.index;
         match build_entry(&self.root, &self.entries[index]) {
-            Ok((mut show, authored)) => {
+            Ok((mut show, authored, terrain)) => {
                 let from = self.scene().clone();
+                self.terrain = terrain;
                 self.authored = authored;
                 adopt_show(&mut show, &self.entries[index]);
                 self.show = show;
@@ -2121,7 +2140,15 @@ impl App {
         Ok(LoadPace::Ready)
     }
 
-    fn install_show(&mut self, (show, authored): Loaded) {
+    fn install_show(&mut self, (show, authored, terrain): Loaded) {
+        // The editor pump and the debug host can each finish an async load.
+        // Publish the replacement here so both notify the same observers.
+        self.load_epoch += 1;
+        #[cfg(feature = "mesh")]
+        {
+            self.placements.replaced = true;
+        }
+        self.terrain = terrain;
         self.authored = authored;
         let menu = self.scene().menu.clone();
         let fps = self.scene().fps_counter;
@@ -2656,33 +2683,16 @@ impl Host for App {
 
     fn load_scene(&mut self, name: &str) -> Result<(), String> {
         let name = genos_scene_lib::canonical(name);
-        let menu = self.scene().menu.clone();
-        let fps = self.scene().fps_counter;
-        let debug = self.scene().debug.clone();
-        let event_loop = self.scene().event_loop;
         let index = self
             .entries
             .iter()
             .position(|e| e.name == name)
             .ok_or_else(|| format!("unknown scene {name}"))?;
-        let (show, authored) = build_entry(&self.root, &self.entries[index])?;
-        self.authored = authored;
+        let loaded = build_entry(&self.root, &self.entries[index])?;
         self.index = index;
         self.checkpoint = 0;
         self.load = None;
-        self.show = show;
-        #[cfg(feature = "mesh")]
-        {
-            self.placements.replaced = true;
-        }
-        self.scene().menu = menu;
-        self.scene().fps_counter = fps;
-        self.scene().debug = debug;
-        self.scene().event_loop = event_loop;
-        adopt_show(&mut self.show, &self.entries[self.index]);
-        self.overlay_fog();
-        self.overlay_particles();
-        self.note(&format!("loaded {name}"));
+        self.install_show(loaded);
         Ok(())
     }
 
@@ -2701,7 +2711,6 @@ impl Host for App {
         self.take_load()
     }
 
-    #[cfg(feature = "mesh")]
     fn scene_command(
         &mut self,
         name: &str,
@@ -2709,29 +2718,37 @@ impl Host for App {
         camera: &mut Camera,
         aspect: f32,
     ) -> Option<Result<genos_mcp::json::Value, String>> {
-        if let Some(done) = self.place_command(name, args) {
-            return Some(done);
+        if name.starts_with("foliage_") {
+            return Some(self.terrain_mut().and_then(|(s, world)| s.foliage.command(&s.ground, world, name, args)));
         }
-        if let Some(done) = mesh_documents::run(program().mesh_documents, name, args) {
-            return Some(done);
+        #[cfg(not(feature = "mesh"))]
+        {
+            let _ = (camera, aspect);
+            None
         }
-        if let Some(done) = asset_tools::run(name, args, &self.entry().name) {
-            return Some(done);
+        #[cfg(feature = "mesh")]
+        {
+            if let Some(done) = self.place_command(name, args) {
+                return Some(done);
+            }
+            if let Some(done) = mesh_documents::run(program().mesh_documents, name, args) {
+                return Some(done);
+            }
+            if let Some(done) = asset_tools::run(name, args, &self.entry().name) {
+                return Some(done);
+            }
+            self.follow_mesh();
+            let mut result = self.mesh.as_mut()?.command(name, args, camera, aspect);
+            let rebuilt = self.mesh.as_ref().is_some_and(|view| view.rebuild);
+            self.follow_mesh();
+            // Refresh the report after a replay rebuild. Never repeat the edit.
+            if rebuilt && result.is_ok() && name == "mesh_view" {
+                let none = genos_mcp::json::Value::Object(Vec::new());
+                result = self.mesh.as_mut()?.command(name, &none, camera, aspect);
+            }
+            self.refresh_mesh_overlay();
+            Some(result)
         }
-        self.follow_mesh();
-        let mut result = self.mesh.as_mut()?.command(name, args, camera, aspect);
-        // A replay step or a return to the live mesh rebuilds the picture now,
-        // and the reply reports the mesh that is then on show.
-        let rebuilt = self.mesh.as_ref().is_some_and(|view| view.rebuild);
-        self.follow_mesh();
-        // Only the view's own report is asked for again: an edit or a preview
-        // keeps the reply mesh-workbench gave.
-        if rebuilt && result.is_ok() && name == "mesh_view" {
-            let none = genos_mcp::json::Value::Object(Vec::new());
-            result = self.mesh.as_mut()?.command(name, &none, camera, aspect);
-        }
-        self.refresh_mesh_overlay();
-        Some(result)
     }
 
     #[cfg(feature = "mesh")]
@@ -2828,10 +2845,41 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Loaded, String> {
         Show::Stress(stage) => &mut stage.world.scene,
         Show::Still(world) => &mut world.scene,
     };
+    scene.water.clone_from(&entry.water);
     let authored = Box::new(scene.clone());
     entry.overrides.apply(scene).map_err(|err| format!("scene {}: {err}", entry.name))?;
     scene.sync_floor();
-    Ok((show, authored))
+    let terrain = match &mut show {
+        Show::Still(world) => terrain::Stream::open(root, entry, world)
+            .map_err(|err| format!("scene {}: {err}", entry.name))?,
+        Show::Stress(_) => None,
+    };
+    Ok((show, authored, terrain))
+}
+
+fn outdoor_world(sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lamp]) -> World {
+    let mut scene = Scene::empty(Floor {
+        position: Vec3::new(1000.0, 0.0, 0.0),
+        half_x: 0.01,
+        half_z: 0.01,
+        color: [0.2, 0.2, 0.2],
+    });
+    scene.sky = sky.map(|color| Sky { color });
+    scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+    if let Some(sun) = sun {
+        scene.push_light(sun_light(sun));
+    }
+    for lamp in lamps {
+        scene.push_light(point_light(lamp));
+    }
+    let mut world = World::from_scene(scene);
+    for object in &mut world.objects {
+        if let DrawKind::Fixed(FixedPart::Floor) = object.kind {
+            object.hidden = true;
+            object.affects_light = false;
+        }
+    }
+    world
 }
 
 fn build_defaults(root: &Path, entry: &Entry) -> Result<Show, String> {
@@ -2871,6 +2919,9 @@ fn build_defaults(root: &Path, entry: &Entry) -> Result<Show, String> {
             sky,
             lamps,
         } => mesh_show(root, workspace, sun.as_ref(), *sky, lamps),
+        Kind::Terrain { sun, sky, lamps, .. } => {
+            Ok(Show::Still(outdoor_world(sun.as_ref(), *sky, lamps)))
+        }
         Kind::Gltf {
             path,
             sun,
@@ -2884,44 +2935,7 @@ fn build_defaults(root: &Path, entry: &Entry) -> Result<Show, String> {
                 | genos_load::LoadError::NotFound { .. } => err.to_string(),
                 _ => format!("{}: {err}", full.display()),
             })?;
-            let mut scene = {
-                let mut __scene = Scene::from_lists(
-                    Floor {
-                        position: Vec3::new(1000.0, 0.0, 0.0),
-                        half_x: 0.01,
-                        half_z: 0.01,
-                        color: [0.2, 0.2, 0.2],
-                    },
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                );
-                __scene.ceiling = None;
-                __scene.sky = sky.map(|color| Sky { color });
-                __scene.lighting = genos_scene::LightingSettings::default();
-                __scene.debug = DebugSettings::default();
-                __scene.fps_counter = FpsCounterSettings::default();
-                __scene.event_loop = EventLoopSettings::default();
-                __scene.reflections = ReflectionSettings::default();
-                __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
-                __scene.fog = FogSettings::default();
-                __scene.particles = ParticleSettings::default();
-                __scene.menu = MenuSettings::default();
-                __scene
-            };
-            if let Some(sun) = sun {
-                scene.push_light(sun_light(sun));
-            }
-            for lamp in lamps {
-                scene.push_light(point_light(lamp));
-            }
-            let mut world = World::from_scene(scene);
-            for object in &mut world.objects {
-                if let DrawKind::Fixed(FixedPart::Floor) = object.kind {
-                    object.hidden = true;
-                    object.affects_light = false;
-                }
-            }
+            let mut world = outdoor_world(sun.as_ref(), *sky, lamps);
             let mut bake = genos_render::bake::BakeSettings::default();
             if std::env::var_os("GENOS_BAKE").is_none() {
                 bake.mode = genos_render::bake::BakeMode::OnLoad;
@@ -3037,6 +3051,7 @@ fn jump_camera(app: &mut App, name: Option<&str>, camera: &mut Camera) -> Result
         return Ok(());
     }
     let pose = app.jump_checkpoint(&chosen)?;
+    camera.far = app.terrain.as_ref().map_or(genos_scene::CAMERA_FAR, terrain::Stream::view_m);
     camera.set_pose(
         Vec3::new(pose.position[0], pose.position[1], pose.position[2]),
         pose.yaw,
@@ -3613,6 +3628,8 @@ fn setting_piece(
             ID_REFL_WATER,
             reflections(app).water,
         ))),
+        "water_reflections" => Some(feature_check("Water SSR", ID_REFL_WATER_REFLECTIONS, reflections(app).water_reflections)),
+        "crest_foam" => Some(feature_check("Crest foam", ID_REFL_CREST_FOAM, reflections(app).crest_foam)),
         "rough_cutoff" => Some(Piece::Row(reflection_slider(
             "rough_cutoff",
             ID_REFL_ROUGH,
@@ -4611,12 +4628,7 @@ fn toggle(app: &mut App, id: u32, on: bool) -> Result<(), String> {
         app.scene().debug.light_gizmos = on;
         return Ok(());
     }
-    if id == ID_REFL_ENABLED || id == ID_REFL_WATER {
-        let key = if id == ID_REFL_ENABLED {
-            "enabled"
-        } else {
-            "water"
-        };
+    if let Some(key) = setting_knobs::reflection_check_key(id) {
         app.scene()
             .reflections
             .set_key(key, if on { "on" } else { "off" })?;

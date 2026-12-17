@@ -58,7 +58,7 @@ G-buffer
   → exposed image                 (scene + bloom) × exposure
   → display transform             AgX, ACES, or the legacy shoulder
   → swapchain encode              SDR UNORM, HDR10 PQ, or scRGB linear
-  → FXAA on the 8-bit image       skipped on 10-bit and on 16-bit until that shader is widened
+  → FXAA on packed pixels         8-bit SDR or 10-bit HDR10, skipped for scRGB
   → overlay                       not graded, not bloomed
 ```
 
@@ -226,7 +226,9 @@ HDR10 and scRGB output (`hdr_agx.comp`, `nits_of_colour`) scale a display colour
 
 ### Camera cut
 
-Auto exposure starts again at a camera cut. A cut is a camera move of more than 2 m in one frame (`EXPOSURE_CUT_DISTANCE`): a checkpoint jump, a teleport, a scene load. For 4 frames (`EXPOSURE_CUT_FRAMES`, the meter's delay) the scale is a quarter of the scale before the cut. Then it is half the new view's target, one stop under, and the usual adaptation brings it up. Until 23 Nov 2026 a cut kept the old scale: a jump from Sponza's dark corner to the atrium started at 3.9 times the atrium's exposure, with the bloom that goes with it, and fell for 40 frames. Now the peak after that jump is 1.0 times the settled value. Fixed and camera modes are not changed. The three numbers are constants, not settings. Failure modes: a fast vehicle that covers 2 m in a frame reads as a cut and dips, and a cut shorter than 2 m keeps the old scale. Probe: `render.get_hdr` returns the exposure scale each frame; the `jump` line of `make sponza-gate` grades it; `a_camera_cut_starts_exposure_under_the_new_view_and_never_over_it` is the unit test. Replicated state: none. Authority: the machine that shades. Prediction / rollback: none. Determinism: the same camera path and meter readings give the same scale. Headless server: a server that does not shade has no exposure.
+The editor calls `Renderer::follow_camera_motion` for continuous navigation. Zoom, drag, glide and travel keep the meter active at any speed. To check this, alternate wheel directions with steps over 2 m and inspect `render.get_hdr` → `scales`. Repeated steps used to multiply the exposure by 0.25 until the screen went black.
+
+Auto exposure starts again at a camera cut. A cut is an untracked camera move of more than 2 m in one frame (`EXPOSURE_CUT_DISTANCE`): a checkpoint jump, a teleport, a scene load. For 4 frames (`EXPOSURE_CUT_FRAMES`, the meter's delay) the scale is a quarter of the scale before the cut. Then it is half the new view's target, one stop under, and the usual adaptation brings it up. Until 23 Nov 2026 a cut kept the old scale: a jump from Sponza's dark corner to the atrium started at 3.9 times the atrium's exposure, with the bloom that goes with it, and fell for 40 frames. Now the peak after that jump is 1.0 times the settled value. Fixed and camera modes are not changed. The three numbers are constants, not settings. Failure modes: a fast vehicle that covers 2 m in a frame reads as a cut and dips, and a cut shorter than 2 m keeps the old scale. Probe: `render.get_hdr` returns the exposure scale each frame; the `jump` line of `make sponza-gate` grades it; `a_camera_cut_starts_exposure_under_the_new_view_and_never_over_it` is the unit test. Replicated state: none. Authority: the machine that shades. Prediction / rollback: none. Determinism: the same camera path and meter readings give the same scale. Headless server: a server that does not shade has no exposure.
 
 ### Look transition
 
@@ -281,7 +283,7 @@ Passes, in order, each skipped when its inputs are off:
 3. **Highlight check.** The top occupied bin. If it moved by half a stop or less and the scene key matches, the pyramid is not dispatched.
 4. **Downsample**, then **upsample**, adding onto the finer level with `bloom_intensity`.
 5. **Expose and display.** `(scene + bloom) × exposure`, then AgX, ACES, or the legacy shoulder, then the swapchain encoding. SDR applies `dither8`. HDR10 applies PQ. scRGB writes linear nits.
-6. **FXAA** when the picture mode is FXAA and the swapchain is 8-bit.
+6. **FXAA** when enabled on packed SDR or HDR10. The filter uses the channel widths and order of the selected swapchain. See [display verification](renderer.md#checking-fxaa-on-hdr-displays).
 7. **Overlay.**
 
 Adaptation is exponential on the exposure scale:
@@ -522,7 +524,7 @@ P2 is before P5 on purpose. AgX is not invertible. Shipping it before the linear
 1. On the owner's NVIDIA driver, does Hyprland list HDR color spaces without `VK_hdr_layer`? Phase 6 records the list. A missing list is SDR. We do not vendor the layer in this design.
 2. Desktop and Deck LCD Low stay on SDR, including scRGB. ADR 0027 lets Deck OLED Low take HDR10 when the compositor lists that pair. The frozen ceilings do not move for that exception.
 3. The HDR peak is the fixed 1000 nits, including `vkSetHdrMetadataEXT`. A display that reports 400 nits should win. That read is not in this implementation. ADR 0015 records it as a phase-6 departure.
-4. FXAA's shader is 8-bit. Phase 6 skips it on HDR10 and on scRGB rather than widening it in the same change.
+4. FXAA skips scRGB. Its two-word pixels need a different buffer layout.
 5. ADR 0013's 8 ms lighting cap is 1080p. The stress sum at 1440p is unmeasured. Post stays at 1.20 ms on High either way.
 6. Whether `display=aces` ships in phase 5 or in a later phase depends on the Academy transform fitting in the display pass without a LUT asset. A LUT under `assets/` is a last resort and needs the asset record. A fit that is not the Academy's code does not ship under the name ACES.
 

@@ -86,10 +86,6 @@
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
 #![expect(
-    clippy::manual_slice_size_calculation,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
     clippy::many_single_char_names,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
@@ -291,6 +287,7 @@ impl MaterialStats {
 
 pub struct Renderer {
     gpu: Gpu,
+    water_worker: crate::water_worker::WaterWorker,
     /// The world identity drawn last (0 before the first draw).
     world_identity: u64,
     width: u32,
@@ -355,6 +352,7 @@ impl Renderer {
                 height,
                 wire_on: false,
                 world_identity: 0,
+                water_worker: crate::water_worker::WaterWorker::default(),
                 memory: FrameMemory::default(),
                 shapes: crate::pool::MeshPool::default(),
                 overlay_rects: Vec::new(),
@@ -525,6 +523,14 @@ impl Renderer {
     /// Exposure scale written into the compose params. Legacy bytes stay at 1.
     pub fn hdr_exposure(&self) -> f64 {
         f64::from(self.gpu.lighting.exposure_scale)
+    }
+
+    /// Keep metering across a continuous move. A jump before or after
+    /// this move still goes through the normal camera cut check.
+    pub fn follow_camera_motion(&mut self, from: genos_scene::Vec3, to: genos_scene::Vec3) {
+        if self.gpu.lighting.exposure_eye == Some([from.x, from.y, from.z]) {
+            self.gpu.lighting.exposure_eye = Some([to.x, to.y, to.z]);
+        }
     }
 
     /// Last eight exposure scales, oldest first.
@@ -1050,13 +1056,46 @@ impl Renderer {
         readback: bool,
         wireframe: bool,
     ) -> Result<Option<Vec<u8>>, String> {
+        self.timed_draw(world, camera, overlay, readback, wireframe, None)
+    }
+
+    /// Work performed by the automatic water path on this renderer.
+    #[must_use]
+    pub fn water_worker_stats(&self) -> crate::WaterWorkerStats {
+        self.water_worker.stats()
+    }
+
+    /// Present a complete worker snapshot. No water sampling, grid generation
+    /// or worker wait occurs during this call. The overlay can change each draw.
+    ///
+    /// # Errors
+    /// Returns the same upload, draw and presentation errors as `draw_with_overlay`.
+    pub fn draw_water_frame(
+        &mut self,
+        frame: &crate::WaterFrame,
+        overlay: &[ScreenRect],
+        readback: bool,
+        wireframe: bool,
+    ) -> Result<Option<Vec<u8>>, String> {
+        self.timed_draw(frame.world(), frame.camera(), overlay, readback, wireframe, Some(frame))
+    }
+
+    fn timed_draw(
+        &mut self,
+        world: &World,
+        camera: &Camera,
+        overlay: &[ScreenRect],
+        readback: bool,
+        wireframe: bool,
+        prepared: Option<&crate::WaterFrame>,
+    ) -> Result<Option<Vec<u8>>, String> {
         // The texture streamer admits new mips from the time this call leaves
         // under the frame budget. The time between two calls is not that
         // time: a 60 Hz display paces them 16.7 ms apart however short the
         // draw was, the leftover under 16 ms was always zero, and no texture
         // ever left its coarsest mip (Sponza stayed at mip 12 of its atlas).
         let began = Instant::now();
-        let result = self.draw_frame(world, camera, overlay, readback, wireframe);
+        let result = self.draw_frame(world, camera, overlay, readback, wireframe, prepared);
         self.gpu.draw_ms = Some(began.elapsed().as_secs_f32() * 1000.0);
         if result.is_ok() {
             self.gpu.checkpoint_pipeline_cache();
@@ -1071,6 +1110,7 @@ impl Renderer {
         overlay: &[ScreenRect],
         readback: bool,
         wireframe: bool,
+        prepared: Option<&crate::WaterFrame>,
     ) -> Result<Option<Vec<u8>>, String> {
         // A different world is a scene switch: the cached texels belong to the
         // old one (docs/systems/lighting/surface-cache-wall-leak.md).
@@ -1085,14 +1125,23 @@ impl Renderer {
         // the old bounce), not by dropping the cache: a reset showed the frame
         // after a power step with no bounce at all, a pop below both levels.
         self.gpu.sync_materials(world)?;
-        let aspect = self.width as f32 / self.height.max(1) as f32;
+        // A resize may arrive before the next snapshot. Keep the projection
+        // and the worker's near-plane waterline on the same aspect meanwhile.
+        let [width, height] = prepared.map_or([self.width, self.height], crate::WaterFrame::extent);
+        let aspect = width as f32 / height.max(1) as f32;
         let mut fresh = false;
         if self.scope.as_ref().is_some_and(crate::scope::ScopeView::temporal) {
             fresh = self.gpu.ensure_lens_history()?;
         }
         let ready = self.gpu.lens_history_ready();
         let lens = self.lens_history.advance(self.scope.as_ref().filter(|_| ready), camera, (self.width, self.height), fresh);
-        let matrix = crate::scope::jitter_view_proj(view_proj(camera, aspect), camera, lens.jitter, self.width, self.height);
+        let (projection, relative_z) = world.projection(camera, aspect);
+        let request = if prepared.is_none() {
+            self.water_worker.begin(world, camera, relative_z, aspect)?
+        } else {
+            None
+        };
+        let matrix = crate::scope::jitter_view_proj(projection, camera, lens.jitter, self.width, self.height);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         if let Some(view) = &self.scope {
             self.gpu.scope_portal = view.portal_words(camera);
@@ -1101,6 +1150,7 @@ impl Renderer {
             self.gpu.scope_portal = [0; crate::scope::PORTAL_WORDS];
             self.gpu.scope_lens = [0; crate::scope::LENS_WORDS];
         }
+        self.memory.set_limit(world.frame_budget_bytes);
         self.memory.begin_frame();
         self.shapes.begin_frame();
         let pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
@@ -1241,12 +1291,15 @@ impl Renderer {
         let mut dynamic = dynamic;
         dynamic.extend(overlay_verts);
         let quad_first = u32::try_from(dynamic.len()).unwrap_or(0);
-        let quads = crate::reflections::reflector_quads(&world.reflectors);
-        let quad_count = u32::try_from(quads.len()).unwrap_or(0);
-        dynamic.extend(quads);
-        if !dynamic.is_empty() {
-            self.gpu.upload(&dynamic)?;
-        }
+        dynamic.extend(crate::reflections::reflector_quads(&world.reflectors));
+        let (water, tail) = if let Some(frame) = prepared {
+            frame.shifted(dynamic.len())?
+        } else if let Some(request) = &request {
+            self.water_worker.finish(request, &mut dynamic)?
+        } else {
+            (crate::water_mesh::WaterDraw::default(), &[][..])
+        };
+        self.gpu.upload_parts(&dynamic, tail)?;
         self.gpu.write_instances(&instances)?;
         self.gpu.write_bones(&pack.bones)?;
         if self.memory.image_uploaded() {
@@ -1261,6 +1314,9 @@ impl Renderer {
             self.memory.clear_image_upload();
         }
         let mut pack = pack;
+        if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
+            pack.relative_z = relative_z;
+        }
         pack::apply_view(&mut pack, camera, aspect);
         self.gpu.unfilled_eye = [camera.position.x, camera.position.y, camera.position.z];
         self.gpu.unfilled_yaw = camera.yaw;
@@ -1296,7 +1352,7 @@ impl Renderer {
         self.gpu.set_draws(draws);
         self.gpu.note_overlay_count(overlay_count);
         self.gpu
-            .note_reflections(world, camera, aspect, quad_first, quad_count);
+            .note_reflections(world, camera, aspect, quad_first, water);
         self.gpu
             .note_particles(&world.scene.particles, camera, aspect);
         self.gpu.wire_on = wireframe;
@@ -1380,6 +1436,7 @@ impl Renderer {
         let camera = Camera::opening();
         let matrix = view_proj(&camera, 1.0);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
+        self.memory.set_limit(world.frame_budget_bytes);
         self.memory.begin_frame();
         let mut pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
         let aspect = self.width as f32 / self.height.max(1) as f32;
@@ -2047,7 +2104,7 @@ struct Gpu {
     sampled_mips: [u32; 2],
     /// Nearest sampler for texelFetch of the atlases.
     atlas_sampler: Handle,
-    /// `color_linear`, `color_lod`, `normal_lod`, pad. Host uniform, binding 1.
+    /// `color_linear`, `color_lod`, `normal_lod`, `color_last_lod`. Host uniform, binding 1.
     atlas_mode: Buffer,
     atlas_linear: u32,
     atlas_lod: [u32; 2],
@@ -2250,8 +2307,7 @@ struct Gpu {
     aa_fxaa: Handle,
     aa_pool: Handle,
     aa_sets: [Handle; 2],
-    /// Mirror views, the water quad, and the grade buffer. Idle when the scene
-    /// has no reflector.
+    /// Mirror views, water surfaces and the grade buffer.
     reflection: ReflectionGpu,
     fns: Fns,
     memory_props: MemProps,
@@ -3859,10 +3915,16 @@ impl Gpu {
     }
 
     fn upload(&mut self, verts: &[GpuVertex]) -> Result<(), String> {
-        if verts.is_empty() {
+        self.upload_parts(verts, &[])
+    }
+
+    fn upload_parts(&mut self, verts: &[GpuVertex], water: &[GpuVertex]) -> Result<(), String> {
+        let prefix = std::mem::size_of_val(verts);
+        let tail = std::mem::size_of_val(water);
+        let bytes = (prefix + tail) as u64;
+        if bytes == 0 {
             return Ok(());
         }
-        let bytes = (verts.len() * std::mem::size_of::<GpuVertex>()) as u64;
         if self.vertex.size < bytes {
             unsafe {
                 if !self.vertex.buffer.is_null() {
@@ -3879,11 +3941,13 @@ impl Gpu {
                 (self.fns.map_mem)(self.device, self.vertex.memory, 0, bytes, 0, &mut mapped),
                 "map vertices",
             )?;
-            copy_to_mapped(
-                mapped as *mut u8,
-                verts.as_ptr() as *const u8,
-                bytes as usize,
-            );
+            // Map once. The water slice follows the dynamic and overlay vertices
+            // directly, without another frame-sized temporary on the CPU.
+            let dst = mapped as *mut u8;
+            copy_to_mapped(dst, verts.as_ptr().cast(), prefix);
+            if tail != 0 {
+                copy_to_mapped(dst.add(prefix), water.as_ptr().cast(), tail);
+            }
             (self.fns.unmap_mem)(self.device, self.vertex.memory);
         }
         Ok(())
@@ -3914,13 +3978,16 @@ impl Gpu {
             self.wait_all_inflight()?;
         }
         if grow {
-            let next = self.make_buffer(
+            // A later growth copies this buffer directly into its successor.
+            let mut next = self.make_buffer(
                 bytes.max(self.shapes.size.saturating_mul(2)).max(4096),
-                0x80 | 0x2,
+                0x80 | 0x2 | 0x1,
                 Memory::Device,
             )?;
-            let count = u32::try_from(verts.len()).unwrap_or(u32::MAX);
-            self.upload_verts_to_device(&next, verts, &[(0, count)])?;
+            if let Err(err) = self.upload_verts_to_device(&next, verts, dirty) {
+                self.destroy_buffer(&mut next);
+                return Err(err);
+            }
             let mut old = std::mem::replace(&mut self.shapes, next);
             self.destroy_buffer(&mut old);
         } else {
@@ -3997,6 +4064,30 @@ impl Gpu {
                     return Err(err);
                 }
             };
+            if dst.buffer != self.shapes.buffer
+                && self.shapes_submitted > 0
+                && crate::gate::guard(crate::gate::SHAPE_GROWTH)
+            {
+                // Retain the prefix on the device. Dirty ranges can include
+                // newly reused holes in that prefix, so write them second.
+                use pass_sync::{TRANSFER, TRANSFER_READ, TRANSFER_WRITE};
+                let prefix = BufferCopy {
+                    src: 0,
+                    dst: 0,
+                    size: u64::from(self.shapes_submitted) * stride,
+                };
+                self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_READ);
+                unsafe {
+                    (self.fns.cmd_copy_buffer)(
+                        cmd,
+                        self.shapes.buffer,
+                        dst.buffer,
+                        1,
+                        std::ptr::from_ref(&prefix).cast::<u8>(),
+                    );
+                }
+                self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_WRITE);
+            }
             self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
             unsafe {
                 (self.fns.cmd_copy_buffer)(
@@ -4364,7 +4455,8 @@ impl Gpu {
             // transition has to happen in that stage, or it races the
             // presentation engine's read of this image.
             self.image_barrier(swap, 0, 7, 0x400, 0x1000, 0, 0x1000);
-            let filtering = self.antialias != Antialias::Off;
+            let fxaa = self.antialias.fxaa_layout(self.format);
+            let filtering = fxaa.is_some();
             {
                 let lighting = self.lighting_active();
                 if lighting {
@@ -4400,8 +4492,8 @@ impl Gpu {
                     self.record_particle_draw();
                 }
                 self.frame_stamp(slot, FrameStamp::EarlyOverlay);
-                if self.antialias == Antialias::Fxaa {
-                    self.resolve_fxaa(slot)?;
+                if let Some(layout) = fxaa {
+                    self.resolve_fxaa(slot, layout)?;
                 }
             }
             self.frame_stamp(slot, FrameStamp::Resolve);
@@ -4412,7 +4504,7 @@ impl Gpu {
                 self.record_particle_draw();
             }
             self.frame_stamp(slot, FrameStamp::Overlay);
-            self.copy_color_to_swapchain(swap);
+            self.copy_color_to(swap);
             // The host copy is a whole picture over the bus; only a readback pays it.
             if self.copy_picture {
                 self.ensure_picture_host()?;
@@ -5512,7 +5604,7 @@ impl Gpu {
                 binding: 0,
                 kind: 7,
                 count: 1,
-                stages: 0x10 | 0x20,
+                stages: 0x1 | 0x10 | 0x20,
                 samplers: std::ptr::null(),
             },
             Binding {
@@ -5568,12 +5660,12 @@ impl Gpu {
                 stages: 0x10,
                 samplers: std::ptr::null(),
             },
-            // Per-frame bone dual-quaternion palette for GPU skinning. Vertex only.
+            // Vertex skin palettes and fragment terrain cover share the upload.
             Binding {
                 binding: 8,
                 kind: 7,
                 count: 1,
-                stages: 0x1,
+                stages: 0x1 | 0x10,
                 samplers: std::ptr::null(),
             },
         ];
@@ -8073,6 +8165,9 @@ impl Gpu {
             }
         }
         self.finish_atlas_draw(true, true);
+        if last_page.is_some() {
+            self.filter_color_atlas();
+        }
         self.finish_atlas_draw(false, false);
         unsafe {
             check((self.fns.end_cmd)(self.transfer_cmd), "transfer end")?;
@@ -8224,14 +8319,14 @@ impl Gpu {
         }
         let old = self.sampled_layout[slot];
         if old != 7 {
-            let src_access = if old == 0 { 0 } else { 0x20 };
+            let src_access = if old == 0 { 0 } else { pass_sync::SHADER_READ | pass_sync::TRANSFER_READ };
             self.cmd_image_barrier(
                 self.transfer_cmd,
                 image,
                 old,
                 7,
-                0x1000,
-                0x1000,
+                pass_sync::FRAGMENT_SHADER | pass_sync::TRANSFER,
+                pass_sync::TRANSFER,
                 src_access,
                 0x1000,
             );
@@ -8240,6 +8335,11 @@ impl Gpu {
         if !self.sampled_cleared[slot] {
             if !block_texel(self.sampled_format[slot]) {
                 self.clear_color(self.transfer_cmd, image, 7);
+                self.cmd_image_barrier(
+                    self.transfer_cmd, image, 7, 7,
+                    pass_sync::TRANSFER, pass_sync::TRANSFER,
+                    pass_sync::TRANSFER_WRITE, pass_sync::TRANSFER_WRITE,
+                );
             }
             self.sampled_cleared[slot] = true;
         }
@@ -8285,10 +8385,9 @@ impl Gpu {
             0x1000,
             0x1000,
             0x1000,
-            // Transfer read for the texel readback. The fragment read waits on
-            // this submit; a shader read is not a transfer-stage access
-            // (VUID-vkCmdPipelineBarrier-pImageMemoryBarriers-02820).
-            0x800,
+            // The readback reads mip zero. Each following blit reads
+            // one level and writes the next. Fragment reads wait on the submit.
+            pass_sync::TRANSFER_READ | pass_sync::TRANSFER_WRITE,
         );
         self.sampled_layout[slot] = 1;
         if readback && !block_texel(self.sampled_format[0]) {
@@ -8344,13 +8443,10 @@ impl Gpu {
         if block_texel(self.sampled_format[slot]) {
             self.copy_same_size(page.image, atlas, page.width, page.height, level);
         } else {
-            self.blit_stretch(
-                page.image,
-                atlas,
-                page.width,
-                page.height,
-                atlas_w.max(1),
-                atlas_h.max(1),
+            self.blit_atlas(
+                (page.image, 6, 0, page.width, page.height),
+                (atlas, 7, 0, atlas_w.max(1), atlas_h.max(1)),
+                u32::from(crate::gate::guard(crate::gate::ATLAS_LINEAR_STRETCH)),
             );
         }
     }
@@ -8421,20 +8517,15 @@ impl Gpu {
     fn staging_barrier(&self, src_stage: u32, dst_stage: u32, src_access: u32, dst_access: u32) {
         for source in &self.stream_sources {
             let buffer = source.staging.buffer;
-            let size = source.staging.size & !3;
-            if buffer.is_null() || size < 4 {
-                continue;
+            if !buffer.is_null() {
+                self.transfer_buffer_barrier(buffer, src_stage, dst_stage, src_access, dst_access);
             }
-            self.transfer_buffer_barrier(
-                buffer, size, src_stage, dst_stage, src_access, dst_access,
-            );
         }
     }
 
     fn transfer_buffer_barrier(
         &self,
         buffer: Handle,
-        size: u64,
         src_stage: u32,
         dst_stage: u32,
         src_access: u32,
@@ -8461,7 +8552,7 @@ impl Gpu {
             dst_queue: u32::MAX,
             buffer,
             offset: 0,
-            size,
+            size: u64::MAX, // VK_WHOLE_SIZE excludes allocation padding.
         };
         unsafe {
             (self.fns.cmd_barrier)(
@@ -8513,6 +8604,7 @@ impl Gpu {
         bytes[0..4].copy_from_slice(&self.atlas_linear.to_le_bytes());
         bytes[4..8].copy_from_slice(&self.atlas_lod[0].to_le_bytes());
         bytes[8..12].copy_from_slice(&self.atlas_lod[1].to_le_bytes());
+        bytes[12..16].copy_from_slice(&self.color_last_lod().to_le_bytes());
         self.write_buffer(&self.atlas_mode, &bytes)
     }
 
@@ -8636,18 +8728,46 @@ impl Gpu {
         }
     }
 
-    /// Stretch a resident page over the whole sampled image. Linear filtering:
-    /// a nearest stretch drew a coarse mip as square blocks.
-    fn blit_stretch(
+    // Block-compressed images only have their resident level. RGBA atlases
+    // have storage for all levels, but a new atlas starts empty.
+    fn color_last_lod(&self) -> u32 {
+        if self.sampled_format[0] == 37
+            && crate::gate::guard(crate::gate::ATLAS_MINIFY)
+            && self.stream_sources.iter().any(|s| s.sampled && s.color && s.shown.is_some())
+        {
+            self.sampled_mips[0].saturating_sub(1)
+        } else {
+            0
+        }
+    }
+
+    // The atlas is in GENERAL after publication. Read and write distinct
+    // subresources, ordering every level before using it as a blit source.
+    fn filter_color_atlas(&self) {
+        let image = self.sampled_color.image;
+        let (mut width, mut height) = self.sampled_size[0];
+        for level in 1..=self.color_last_lod() {
+            let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+            self.blit_atlas(
+                (image, 1, level - 1, width, height),
+                (image, 1, level, w, h),
+                1,
+            );
+            self.cmd_image_barrier(
+                self.transfer_cmd, image, 1, 1,
+                pass_sync::TRANSFER, pass_sync::TRANSFER,
+                pass_sync::TRANSFER_WRITE, pass_sync::TRANSFER_READ | pass_sync::TRANSFER_WRITE,
+            );
+            (width, height) = (w, h);
+        }
+    }
+
+    fn blit_atlas(
         &self,
-        src: Handle,
-        dst: Handle,
-        src_w: u32,
-        src_h: u32,
-        dst_w: u32,
-        dst_h: u32,
+        (src, src_layout, src_mip, src_w, src_h): (Handle, i32, u32, u32, u32),
+        (dst, dst_layout, dst_mip, dst_w, dst_h): (Handle, i32, u32, u32, u32),
+        filter: u32,
     ) {
-        let filter = u32::from(crate::gate::guard(crate::gate::ATLAS_LINEAR_STRETCH));
         #[repr(C)]
         #[derive(Clone, Copy)]
         struct Layers {
@@ -8676,7 +8796,7 @@ impl Gpu {
             count: 1,
         };
         let blit = Blit {
-            src_layers: layers,
+            src_layers: Layers { mip: src_mip, ..layers },
             src_off: [
                 Offset { x: 0, y: 0, z: 0 },
                 Offset {
@@ -8685,7 +8805,7 @@ impl Gpu {
                     z: 1,
                 },
             ],
-            dst_layers: layers,
+            dst_layers: Layers { mip: dst_mip, ..layers },
             dst_off: [
                 Offset { x: 0, y: 0, z: 0 },
                 Offset {
@@ -8699,9 +8819,9 @@ impl Gpu {
             (self.fns.cmd_blit)(
                 self.transfer_cmd,
                 src,
-                6,
+                src_layout,
                 dst,
-                7,
+                dst_layout,
                 1,
                 &blit as *const Blit as *const u8,
                 filter,
@@ -9238,7 +9358,7 @@ impl Gpu {
         }
     }
 
-    fn copy_color_to_swapchain(&self, swap: Handle) {
+    fn copy_color_to(&self, target: Handle) {
         #[repr(C)]
         #[derive(Clone, Copy)]
         struct Layers {
@@ -9289,7 +9409,7 @@ impl Gpu {
                 self.cmd,
                 self.color.image,
                 6,
-                swap,
+                target,
                 7,
                 1,
                 &region as *const Region as *const u8,

@@ -1,0 +1,203 @@
+//! One spatial index over the paint history, shared by all visible terrain
+//! draws. New paint wins even where discs on opposite sides of a split overlap.
+
+use super::{BoneDualQuat, Bounds, World};
+use genos_foliage::grass::Stroke;
+use genos_math::f32_from_f64;
+use std::{collections::HashSet, sync::Arc};
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GrassCover {
+    nodes: Arc<[BoneDualQuat]>,
+    extent: [f32; 4],
+}
+
+impl World {
+    /// Replace the ground cover on every terrain surface. Pass an empty
+    /// history to clear it, for example when switching floors.
+    pub fn set_grass_cover(&mut self, strokes: &[Stroke]) {
+        self.grass_cover = if crate::gate::guard(crate::gate::GRASS_COVER) {
+            GrassCover::new(strokes)
+        } else {
+            GrassCover::default()
+        };
+    }
+}
+
+impl GrassCover {
+    fn new(strokes: &[Stroke]) -> Self {
+        let mut seen = HashSet::new();
+        let mut discs: Vec<_> = strokes
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, s)| seen.insert([s.center[0], s.center[1], s.radius].map(f32::to_bits)))
+            .map(|(i, stroke)| Disc {
+                rank: index(i + 1),
+                stroke,
+            })
+            .collect();
+        if !discs.iter().any(|d| d.stroke.density > 0) {
+            return Self::default();
+        }
+        let mut nodes = Vec::with_capacity(discs.len() * 2 - 1);
+        let extent = write_tree(&mut discs, &mut nodes);
+        Self {
+            extent,
+            nodes: nodes.into(),
+        }
+    }
+
+    pub(crate) fn for_patch(&self, bounds: &Bounds) -> Option<&[BoneDualQuat]> {
+        let [left, back, right, front] = self.extent;
+        let [x, _, z] = bounds.center;
+        let [w, _, h] = bounds.half;
+        (!self.nodes.is_empty()
+            && x + w >= left
+            && x - w <= right
+            && z + h >= back
+            && z - h <= front)
+            .then_some(&self.nodes)
+    }
+}
+
+struct Disc<'a> {
+    rank: u32,
+    stroke: &'a Stroke,
+}
+
+fn index(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+// Binding 8 has a pair of vec4s per record. The first holds bounds or one
+// brush. The second stores the index after this subtree and its latest
+// stroke, as raw u32 bits. The shader can skip a whole region without a stack.
+fn write_tree(discs: &mut [Disc<'_>], nodes: &mut Vec<BoneDualQuat>) -> [f32; 4] {
+    let mut extent = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let mut latest = 0;
+    for disc in discs.iter() {
+        latest = latest.max(disc.rank);
+        let s = disc.stroke;
+        for axis in 0..2 {
+            extent[axis] = extent[axis].min(s.center[axis] - s.radius);
+            extent[axis + 2] = extent[axis + 2].max(s.center[axis] + s.radius);
+        }
+    }
+    let start = nodes.len();
+    nodes.push(BoneDualQuat::IDENTITY);
+    let real = if discs.len() == 1 {
+        let s = discs[0].stroke;
+        let area = s.width * f32::midpoint(s.length[0], s.length[1]);
+        let density = f32_from_f64(f64::from(s.density));
+        let cover = 1.0 - (-2.0 * density * area).exp();
+        [s.center[0], s.center[1], s.radius * s.radius, cover]
+    } else {
+        let axis = usize::from(extent[3] - extent[1] > extent[2] - extent[0]);
+        let mid = discs.len() / 2;
+        discs.select_nth_unstable_by(mid, |a, b| {
+            a.stroke.center[axis]
+                .total_cmp(&b.stroke.center[axis])
+                .then(a.rank.cmp(&b.rank))
+        });
+        let (left, right) = discs.split_at_mut(mid);
+        // Visit the newest disc's side first. Once a point matches, older
+        // subtrees can no longer affect it, including an erased point.
+        let (first, second) = if left.iter().any(|d| d.rank == latest) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        write_tree(first, nodes);
+        write_tree(second, nodes);
+        extent
+    };
+    nodes[start] = BoneDualQuat {
+        real,
+        dual: [
+            f32::from_bits(index(nodes.len())),
+            f32::from_bits(latest),
+            0.0,
+            0.0,
+        ],
+    };
+    extent
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::FrameMemory;
+    use crate::pack::pack_frame;
+    use crate::world::{identity_pose, DrawKind, Object, Surface};
+    use crate::{TerrainPatch, TerrainSample, TerrainVertex};
+    use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn neighbouring_tiles_share_paint_and_only_visible_terrain_uploads_it() {
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 100.0,
+            half_z: 100.0,
+            color: [0.0; 3],
+        }));
+        let surface = world.surfaces.len();
+        world.surfaces.push(Surface::default());
+        let sample = TerrainSample {
+            height: 0.0,
+            normal: [0., 1., 0.],
+            color: [1.; 3],
+        };
+        let eye = [0.0; 3];
+        let mut memory = FrameMemory::default();
+        let mut upload = |world: &World| {
+            let pack = pack_frame(world, &identity_pose(), eye, &mut memory);
+            assert!(
+                pack.draw_skin.iter().all(|&(_, count)| count == 0),
+                "terrain must never use skinning"
+            );
+            pack.bones.len()
+        };
+        let brush = Stroke {
+            center: [0., 0.5],
+            radius: 0.4,
+            density: 180,
+            length: [0.14, 0.5],
+            width: 0.028,
+            seed: 1,
+        };
+        world.set_grass_cover(&[brush; 128]);
+        assert_eq!(upload(&world), 0);
+        for x in [-0.25, 0.25] {
+            let vertices = [[x - 0.25, 0.25], [x, 0.75], [x + 0.25, 0.25]]
+                .map(|point| TerrainVertex::new(point, sample, sample));
+            world.objects.push(Object {
+                hidden: false,
+                affects_light: false,
+                bounds: Bounds {
+                    center: [x, 0., 0.5],
+                    half: [0.25, 0.1, 0.25],
+                },
+                kind: DrawKind::Terrain {
+                    patch: TerrainPatch::new(vertices.to_vec()),
+                    surface,
+                    blend: 0.5,
+                },
+            });
+            assert_eq!(upload(&world), 1);
+        }
+        world.set_grass_cover(&[Stroke {
+            center: [8000.; 2],
+            ..brush
+        }]);
+        assert_eq!(upload(&world), 0);
+        world.set_grass_cover(&[
+            brush,
+            Stroke {
+                density: 0,
+                ..brush
+            },
+        ]);
+        assert_eq!(upload(&world), 0);
+    }
+}

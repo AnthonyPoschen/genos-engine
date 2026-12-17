@@ -40,7 +40,16 @@ const SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reflections_check.c
 const ROWS: usize = 4;
 const STRIDE: usize = 19;
 const TRAILER: usize = 16;
-const WORDS: usize = ROWS * STRIDE + TRAILER;
+const STEEP_FACE_X: f64 = 1.0 + 1.2 * std::f64::consts::FRAC_1_SQRT_2;
+const OCEAN_INPUTS: [([f64; 2], usize, f32); 5] = [
+    ([0.0, 0.0], 0, 4.0),
+    ([STEEP_FACE_X, 0.0], 1, 4.0),
+    ([3.5, -0.75], 2, 4.0),
+    ([STEEP_FACE_X, 0.0], 1, 0.125),
+    ([-1.5, 1.25], 2, 0.125),
+];
+const OCEAN_STRIDE: usize = 6;
+const WORDS: usize = ROWS * STRIDE + TRAILER + OCEAN_INPUTS.len() * OCEAN_STRIDE;
 const LIMIT: f32 = 1.0e-5;
 
 #[derive(Clone, Copy)]
@@ -152,6 +161,43 @@ fn inputs() -> [Inputs; ROWS] {
     ]
 }
 
+fn ocean_words(out: &mut [f32]) {
+    let waves = [
+        GerstnerWave {
+            direction: [1.0, 0.0],
+            amplitude: 1.2,
+            wavelength: 8.0,
+            speed: 2.0,
+            steepness: 1.0,
+        },
+        GerstnerWave {
+            direction: [-3.0, 4.0],
+            amplitude: 0.125,
+            wavelength: 4.0,
+            speed: 1.0,
+            steepness: 0.2,
+        },
+    ];
+    let origin = [24_001.0, -23_998.0];
+    let seconds = 0.5;
+    for (row, ([x, z], count, depth)) in out
+        .as_chunks_mut::<OCEAN_STRIDE>()
+        .0
+        .iter_mut()
+        .zip(OCEAN_INPUTS)
+    {
+        let world = [origin[0] + x, origin[1] + z];
+        let (height, normal, velocity) = optics::gerstner_motion(&waves[..count], world, seconds);
+        let offset = optics::shoreline_height(height, depth, optics::SHORE_CAP);
+        let normal = if height.abs() > offset.abs() {
+            Vec3::Y
+        } else {
+            normal
+        };
+        row.copy_from_slice(&[offset, normal.x, normal.y, normal.z, velocity.x, velocity.z]);
+    }
+}
+
 fn cpu_words(broken: bool) -> [f32; WORDS] {
     let mut out = [0.0; WORDS];
     let to_origin = Vec3::new(10.0, 0.0, 0.0);
@@ -243,6 +289,7 @@ fn cpu_words(broken: bool) -> [f32; WORDS] {
     out[tail + 13] = shaded.z;
     out[tail + 14] = optics::reflection_ray_cap(ReflectionPreset::Low) as f32;
     out[tail + 15] = optics::reflection_view_cap(ReflectionPreset::Low) as f32;
+    ocean_words(&mut out[tail + TRAILER..]);
     out
 }
 
@@ -659,8 +706,8 @@ fn dispatch(broken: u32) -> Result<(String, Vec<f32>), String> {
             map_mem(device, memory, 0, alloc_size, 0, &mut mapped),
             "map",
         )?;
-        let bytes = usize::try_from(alloc_size).unwrap();
-        std::ptr::write_bytes(mapped, 0, bytes);
+        const UNWRITTEN_NAN_BYTE: u8 = 0xff;
+        std::ptr::write_bytes(mapped.cast::<f32>(), UNWRITTEN_NAN_BYTE, WORDS);
 
         #[repr(C)]
         struct DescBinding {
@@ -1064,6 +1111,11 @@ fn dispatch(broken: u32) -> Result<(String, Vec<f32>), String> {
         free_mem(device, memory, std::ptr::null());
         destroy_device(device, std::ptr::null());
         destroy_instance(instance, std::ptr::null());
+        if let Some(index) = words.iter().position(|word| !word.is_finite()) {
+            return Err(format!(
+                "unwritten or non-finite optics output at word {index}"
+            ));
+        }
         Ok((name, words))
     }
 }
@@ -1076,11 +1128,18 @@ unsafe extern "C" {
 #[test]
 fn lavapipe_matches_optics_and_a_broken_fresnel_fails() {
     let cpu = cpu_words(false);
+    assert!(
+        cpu.iter().all(|word| word.is_finite()),
+        "non-finite CPU optics output"
+    );
     let (name, gpu) = dispatch(0).unwrap_or_else(|err| panic!("{err}"));
     assert!(
         name.to_ascii_lowercase().contains("llvmpipe"),
         "dispatched on {name}"
     );
+    let ocean = ROWS * STRIDE + TRAILER;
+    let ocean_err = max_abs(&gpu[ocean..], &cpu[ocean..]);
+    eprintln!("ocean height, normal and horizontal velocity max absolute error {ocean_err:.3e}");
     let err = max_abs(&gpu, &cpu);
     assert!(
         err <= LIMIT,

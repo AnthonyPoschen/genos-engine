@@ -78,6 +78,10 @@ that system's features. The agent rubric scores this.
 
 ## Running
 
+For trees and grass, run `cargo run -p genos-foliage-view -- --play`.
+The [foliage record](foliage.md#viewer-arguments) covers headless replay,
+interactive painting, contact probes and captures.
+
 Interactive, then drive it over HTTP (any MCP client sees the same tools):
 
 ```sh
@@ -117,6 +121,8 @@ The lighting binary is `debug/lighting`, package `genos-lighting`. It loads
 `debug/scenes/` (parsed by `debug/scene-lib`, package `genos-scene-lib`).
 Arguments choose the run. An environment variable applies only when the matching
 argument was omitted.
+
+For `kind terrain`, see [Terrain](terrain.md#game-use). Use `genos-terrain-view` to check the file size, inspect a cell or sample a height before opening the scene.
 
 A scene file stores its HDR look as `hdr KEY VALUE` lines, one per key of
 `HdrSettings::set_key` (`hdr compensation -1`). They lie over the lighting

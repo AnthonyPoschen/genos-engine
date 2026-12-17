@@ -1,0 +1,14 @@
+[package]
+name = "genos-terrain-view"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-json = { path = "../../crates/json" }
+genos-terrain = { path = "../../crates/terrain" }
+genos-load = { path = "../../crates/load" }
+genos-math = { path = "../../crates/math" }

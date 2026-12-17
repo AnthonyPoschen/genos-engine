@@ -51,6 +51,29 @@ fn panel(editor: &mut Editor, name: &str) {
 }
 
 #[test]
+fn a_parked_vehicle_prompts_once_and_stays_available_after_the_hint_fades() -> Result<(), String> {
+    let mut editor = demo();
+    let hint = |editor: &mut Editor| editor.paint().rects.iter().any(|r| r.y > 640.);
+    let available = |editor: &mut Editor| {
+        state(editor).get("camera").and_then(|c| c.get("vehicle_available")).and_then(Value::as_bool)
+    };
+    assert_eq!(available(&mut editor), Some(false));
+    assert!(!hint(&mut editor));
+    editor.set_vehicle_available(true);
+    assert!(hint(&mut editor));
+    editor.input(&EditorInput { now_ms: 8000, ..EditorInput::default() })?;
+    editor.set_vehicle_available(true);
+    assert!(!hint(&mut editor));
+    assert_eq!(available(&mut editor), Some(true));
+    editor.show_drive(Some((0., false)));
+    editor.show_drive(None);
+    assert!(hint(&mut editor));
+    editor.set_vehicle_available(false);
+    assert_eq!(available(&mut editor), Some(false));
+    Ok(())
+}
+
+#[test]
 fn select_inspect_drag_and_return_to_a_clear_view() -> Result<(), String> {
     let mut editor = demo();
     let window = editor.paint().viewport;

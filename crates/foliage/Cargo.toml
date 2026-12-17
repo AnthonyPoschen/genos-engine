@@ -1,0 +1,18 @@
+[package]
+name = "genos-foliage"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Tree dynamics, sparse strand guides and terrain paint."
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-json = { path = "../json" }
+genos-math = { path = "../math" }
+genos-physics = { path = "../physics" }
+genos-scene = { path = "../scene" }
+
+[dev-dependencies]
+genos-terrain = { path = "../terrain" }

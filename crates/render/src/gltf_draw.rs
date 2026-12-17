@@ -201,10 +201,22 @@ impl World {
         place: &[f32; 16],
         affects_light: bool,
     ) -> Vec<usize> {
+        self.add_gltf_instances(scene, place, affects_light)
+            .map(|(_, object)| object)
+            .collect()
+    }
+
+    /// Return (source instance, draw object) for each imported primitive.
+    /// This keeps animated nodes separate while sharing one material import.
+    pub fn add_gltf_instances(
+        &mut self,
+        scene: &GltfScene,
+        place: &[f32; 16],
+        affects_light: bool,
+    ) -> impl Iterator<Item = (usize, usize)> {
         self.add_gltf_parts(scene, place, affects_light, None)
             .into_iter()
-            .map(|p| p.object)
-            .collect()
+            .map(|part| (part.instance, part.object))
     }
 
     /// Add the scene as [`World::add_gltf`] does, and give every mesh instance its
@@ -314,12 +326,40 @@ impl World {
             .collect()
     }
 
+    /// Place scenery already authored in world metres. The room importer's
+    /// 80 m unit check does not apply to a landscape spanning several cells.
+    pub fn add_landscape(&mut self, scene: &GltfScene) {
+        let _ = self.add_landscape_instances(scene);
+    }
+
+    /// Place scenery as [`World::add_landscape`] does and return
+    /// (source instance, draw object) for each imported primitive.
+    pub fn add_landscape_instances(
+        &mut self,
+        scene: &GltfScene,
+    ) -> impl Iterator<Item = (usize, usize)> {
+        self.import_parts(scene, &crate::world::identity_pose(), false, None, None)
+            .into_iter()
+            .map(|part| (part.instance, part.object))
+    }
+
     fn add_gltf_parts(
         &mut self,
         scene: &GltfScene,
         place: &[f32; 16],
         affects_light: bool,
         cooked: Option<&[genos_load::CookedImage]>,
+    ) -> Vec<GltfPart> {
+        self.import_parts(scene, place, affects_light, cooked, Some(80.0))
+    }
+
+    fn import_parts(
+        &mut self,
+        scene: &GltfScene,
+        place: &[f32; 16],
+        affects_light: bool,
+        cooked: Option<&[genos_load::CookedImage]>,
+        max_extent: Option<f32>,
     ) -> Vec<GltfPart> {
         let mut color_shelf = Shelf::from_atlas(&self.color_atlas);
         let mut normal_shelf = Shelf::from_atlas(&self.normal_atlas);
@@ -424,13 +464,13 @@ impl World {
                 });
             }
         }
-        if scene_lo[0].is_finite() {
+        if let Some(limit) = max_extent.filter(|_| scene_lo[0].is_finite()) {
             let side = (0..3)
                 .map(|a| scene_hi[a] - scene_lo[a])
                 .fold(0.0_f32, f32::max);
             assert!(
-                side <= 80.0,
-                "glTF world extent {side} m exceeds 80 m; the mesh is probably still in centimetres"
+                side <= limit,
+                "glTF world extent {side} m exceeds {limit} m; the mesh is probably still in centimetres"
             );
         }
         if let Some(shelf) = block_color {

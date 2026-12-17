@@ -1,0 +1,81 @@
+use genos_foliage::{
+    grass::{Grass, Stroke, MAX_RESIDENT_ROOTS},
+    Wind,
+};
+use genos_math::Vec3;
+const FIELD: Stroke = Stroke {
+    center: [0., 0.],
+    radius: 12_000.,
+    density: 240,
+    length: [0.18, 0.47],
+    width: 0.028,
+    seed: 53,
+};
+
+#[test]
+fn a_helicopter_descends_through_coarse_grass_before_physics_starts() -> Result<(), String> {
+    let flat = |_, _| Some(0.);
+    let mut grass = Grass::landscape(Vec3::Y * 2400.);
+    grass.apply(FIELD, flat)?;
+    assert_eq!(grass.root_count(), 0);
+    let mut counts = Vec::new();
+    for height in [1200., 450., 90., 18., 5., 1.] {
+        grass.follow(Vec3::Y * height, flat)?;
+        assert!(grass.root_count() > 0 && grass.root_count() < MAX_RESIDENT_ROOTS);
+        grass.step(0.1, 0., &Wind::new(Vec3::X * 6., 0.2, 0), &[]);
+        for batch in grass.batches() {
+            assert_eq!(batch.offsets()[0].x > 0., batch.simulated());
+        }
+        counts.push(grass.guide_count());
+    }
+    assert_eq!(counts[..3], [0; 3]);
+    assert!(counts[3] > 0 && counts[3] < counts[4] && counts[4] < counts[5]);
+    Ok(())
+}
+
+#[test]
+fn crossing_sixteen_kilometres_reuses_stationary_patches_and_preserves_erased_areas(
+) -> Result<(), String> {
+    let west = Vec3::new(-7990., 1., 0.);
+    let east = Vec3::new(7990., 1., 0.);
+    let flat = |_, _| Some(0.);
+    let mut grass = Grass::landscape(west);
+    grass.apply(FIELD, flat)?;
+    let old = grass
+        .batches()
+        .find(|p| p.spacing() == 1)
+        .ok_or("no near patches")?
+        .shared_roots()
+        .clone();
+    let queries = std::cell::Cell::new(0);
+    assert!(!grass.follow(west + Vec3::X * 0.01, |_, _| {
+        queries.set(queries.get() + 1);
+        Some(0.)
+    })?);
+    assert_eq!(queries.get(), 0);
+    grass.apply(
+        Stroke {
+            center: [east.x, 0.],
+            density: 0,
+            radius: 2.,
+            ..FIELD
+        },
+        flat,
+    )?;
+    assert!(grass
+        .batches()
+        .any(|p| std::sync::Arc::ptr_eq(p.shared_roots(), &old)));
+    grass.follow(east, flat)?;
+    assert!(grass
+        .batches()
+        .flat_map(genos_foliage::strand::Batch::roots)
+        .all(|r| (r.position.x - east.x).hypot(r.position.z) > 2.));
+    let loaded = Grass::landscape_from_json(&grass.to_json(), east, flat)?;
+    assert_eq!(loaded.root_count(), grass.root_count());
+    grass.follow(west, flat)?;
+    assert_eq!(
+        grass.batches().next().ok_or("missing roots")?.roots(),
+        old.as_ref()
+    );
+    Ok(())
+}

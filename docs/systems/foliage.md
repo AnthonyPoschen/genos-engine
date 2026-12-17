@@ -1,43 +1,195 @@
 # Foliage and wind
 
-Status: design stub (11 Dec 2026). Nothing is built. Plan: [world plan](world/plan.md) phase W7. Earlier design: [rendering extras plan](rendering/extras-plan.md) Foliage and instancing, step 8.
-
 ## Goal
 
-A game can fill a 16 km world with trees and grass. Trees sway branch by branch, and grass bends, in one wind field. There is no keyframed foliage animation.
+Paint grass on the same triangles a player walks on. Let wind, moving bodies
+and fallen branches bend it. A blow can shake a tree, shear one fork or fell
+the whole trunk. Games can reuse the strand simulation on other surfaces.
 
-## Intent
+## Try it
 
-- Trees are GPU instances placed by biome scatter rules in the cook. They are world cell content.
-- Grass is not stored. A compute pass makes grass instances per visible terrain tile from density and layer weights, with a stable seed per tile.
-- The **wind field** is a world-anchored 3D grid of wind velocity around the camera: the global wind (direction, speed, gust noise) plus local emitters. It steps by real frame `dt`.
-- A near tree has up to 32 bones. Each bone is a damped angular spring driven by the wind sample at the bone, parent to child. A mid-distance tree updates its bones less often. A far tree is an octahedral impostor with a vertex sway.
-- Grass bends by a vertex function of the wind sample and a trample map.
-- Trees are in the lighting tracer at their rest pose. This is a deviation: sway is not in the bounce. Grass is not in the tracer. It uses the sun cascade for untraced casters (extras plan step 15).
-- This extends the extras plan's "wind is a vertex function of time": grass keeps a vertex function (of the wind field), and trees gain bones.
+```sh
+cargo run -p genos-foliage-view -- --play
+cargo run -p genos-foliage-view -- --wind 0 --sweep --replay --steps 90
+cargo run -p genos-foliage-view -- --wind 0 --hit 0 160 --steps 162 --screenshot
+```
 
-## Code
+In the viewer, choose **Bare**, switch to **Paint** with V and drag over
+the ground. Change Length and Radius, then erase a strip. Undo restores the
+last drag or hit. Set Wind X to zero and use Tap to watch the trunk settle.
+Fork severs a branch, Fell drops the trunk. Guides shows the bones and the
+four corners of each patch. Damage and large bends turn red.
 
-Not built. Planned: `crates/foliage` (`genos-foliage`): scatter rules, the wind field, the bone step. Instancing bins and skinned foliage in `crates/render`. Scatter, tree rigs, and impostors in `crates/cook`. The debug binary is `debug/foliage` (`genos-foliage-view`).
+For a game scene use the [terrain editor brush](terrain.md#paint-grass-and-place-trees).
+It uses the same stroke format as the viewer's Save button. The example
+[meadow](../../debug/scenes/foliage-grass.json) has 18,201 roots across
+88 square-metre patches. Its 352 guides occupy three draws when fully visible.
+
+## Intent and code
+
+- [Wind](../../crates/foliage/src/lib.rs) samples an advected pair of waves
+  in world metres. The base velocity, gust fraction and seed are public
+  `EngineSettings` values. The same place and time give the same wind for
+  trees and strands. `Contact::from_body` approximates a moving body by
+  a sphere. Supply smaller spheres for wheels or limbs.
+- [Tree](../../crates/foliage/src/tree.rs) grows four trunk segments and
+  nine forked branches from a seed. Damped angular springs update the
+  31 segments from parent to child at 120 Hz. A call accepts up to one
+  second of elapsed time. A point hit targets the nearest attached capsule
+  containing that point. Impulses accumulate at that link. The break
+  threshold in N·s is 4,000 times the squared radius in metres.
+- [Vehicle contacts](../../crates/foliage/src/tree/collision.rs) sweep an
+  oriented chassis box against attached wood. Compare the first contact
+  time with other obstacles, then call `Tree::resolve` with the contact
+  velocity and effective mass. Apply the returned impulse at the hit point.
+  Normal kinetic energy below `3,000,000 × radius² × (1 − damage)` joules
+  bends the trunk and stops inward travel. Repeated pressure adds no
+  damage. A stronger hit spends that energy shearing the wood and the car
+  continues with the remaining speed. Tangential velocity is preserved
+  at a sliding contact. This threshold is a gameplay estimate.
+- Project the hit onto the segment axis to find the cut. On a broad, flat
+  contact use the middle of the bumper where possible. The crown keeps
+  its segment ID. The lower piece stays on the parent and gets a new ID
+  with `cut_from` pointing to the original. A hit at the base can leave no
+  stump. A tip hit reserves a millimetre for the falling piece.
+- A [severed assembly](../../crates/foliage/src/tree/fallen.rs) keeps
+  its connected descendants on one rigid body. The impact applies a
+  torque, gravity pulls the wood down and the lowest endpoint supplies
+  a ground contact. The same point presses on the grass even after sleep.
+  A previously broken fork stays separate.
+- [Grass](../../crates/foliage/src/grass.rs) records ordered discs.
+  A stroke replaces the grass in its footprint. A seed and integer XZ
+  patch coordinates determine root position, lean and length. Save with
+  `Grass::to_json`. Load a local field with `Grass::from_json` or a moving
+  field with `Grass::landscape_from_json`. The latter regenerates roots
+  on resident triangles and retains the springs of surviving patches.
+- [Batch](../../crates/foliage/src/strand.rs) owns four critically damped
+  guides. Each responds to relative air velocity, contact pressure and
+  slip. Contact support extends into the patch so a small body can part
+  the strands between guides. The CPU steps the guides once per patch.
+  The [vertex shader](../../crates/render/shaders/strands.glsl) interpolates
+  those offsets with bilinear weights and bends two half-lengths along
+  their tangents. Roots stay fixed. Depth and colour use the same function.
+
+## Flight over a painted landscape
+
+```sh
+cargo run --release -p genos-foliage-view -- --flight --play --steps 120 --screenshot
+```
+
+The route descends from 2,300 m to 1.7 m while crossing 16.26 km of a
+16 × 16 km hilly test field. Inspect `genos-debug/foliage/flight-0.png`
+through `flight-8.png` and compare the `tiers` in `flight.json`. With 120
+ticks per leg this renders 961 frames. Omit `--play` to draw just the nine
+captures. Omit both window options to exercise selection, simulation and
+draw preparation headlessly. The fixture supplies its own terrain samples.
+The survey tile test below exercises the scene loader separately.
+
+[Landscape grids](../../crates/foliage/src/grass/landscape.rs) measure
+distance from each root to the eye in three dimensions. Each level grows
+in while the finer level shrinks. A stable per-root offset staggers the
+transition. A guard band keeps patches resident before and after the fade.
+
+| Patch side | Maximum roots per patch | Last possible geometry | Active guides per patch |
+| --- | ---: | ---: | ---: |
+| 1 m | 248 | 6 m | 4 |
+| 4 m | 112 | 24 m | 4 |
+| 16 m | 64 | 96 m | 0 |
+| 64 m | 32 | 384 m | 0 |
+| 256 m | 16 | 1,536 m | 0 |
+
+A 4 m patch simulates one sixteenth as many guides per square metre as
+the finest grid. More distant tufts use static geometry. On descent the
+guides start responding to wind and passing bodies before their blades
+grow into view. The [ground cover](../../crates/render/shaders/grass_cover.glsl)
+continues to the visible terrain horizon. Density, blade area and the
+most recent brush at that point determine coverage, including erased
+regions. Altitude alone never removes paint on the active terrain floor.
 
 ## Game use
 
-Planned: `Wind::set_global(direction, speed, gust)`, `Wind::add_emitter(position, strength, radius, duration)`, `Wind::sample(position)`, `Foliage::cut_tree(id)`. MCP: `get_foliage_settings`, `set_foliage_settings`, `get_wind_settings`, `set_wind_settings`, `wind_sample`.
+Open a terrain scene with `terrain-grass`, `terrain-tree` and `terrain-wind`.
+The [terrain record](terrain.md#paint-grass-and-place-trees) gives a complete
+example, the six `scene.foliage_*` commands and the `LiveScene` calls.
 
-## Limits
+For hair, fur or fibres construct a `strand::Batch` with four corners in
+00, 10, 01, 11 order, a rest direction, a guide length and a list of
+`Root` values. Supply a position, direction, width, length and patch UV for
+each root. Use `genos_render::foliage::StrandDraw::new` once. Call
+`Batch::translate` with the patch displacement, `Batch::step` with the
+time and contacts, then `StrandDraw::sync` to send the four guide offsets.
+Each patch can have its own orientation. Attachment to deforming character
+skin, rotational following and strand self-collision remain future work.
 
-Everything. Open: leaf overdraw cost, tree destruction, and bending under bodies for trees.
+## Viewer arguments
+
+| Argument | Effect |
+| --- | --- |
+| `--flight` | Fly the [survey route](#flight-over-a-painted-landscape). Use `--steps` for ticks per leg from 1 to 100,000. Default 16, or 600 with `--play`. Accepts paint, wind, dump and output options. |
+| `--scene meadow` or `--scene bare` | Start painted or empty. Meadow is the default. |
+| `--view tree`, `--view grass`, `--view paint` | Start at the tree, near the blades or overhead. |
+| `--load-paint FILE` | Replace the opening brush history with this JSON file. |
+| `--stroke JSON` | Apply one [stroke](terrain.md#paint-grass-and-place-trees). Repeat in order. Zero density erases. |
+| `--wind MPS`, `--gust FRACTION` | Set X velocity from −100 to 100 m/s and gust from 0 to 1. |
+| `--hit JOINT NS` | Strike the middle of a connected segment along X. Repeat for cumulative damage. |
+| `--sweep` | Move a 40 kg sphere across the field for three seconds. |
+| `--steps N` | Run N ticks at 60 Hz. Default 90, continuous in play. |
+| `--replay` | Compare all segment poses, damage and guide offsets on two runs after every tick. |
+| `--dump` | Include the paint, segments and patch guides in the JSON report. |
+| `--play` | Open the window. Use 1 and 2 for scenes, P for pause, V for view, R for reset and H for the panel. Loop repeats five seconds. |
+| `--mcp-port PORT` | Serve MCP during play. The default 0 chooses a free port. Read the URL on stderr. |
+| `--guides` | Draw bone and guide lines on screen or in the saved picture. |
+| `--screenshot` | Write the final frame and metrics to `foliage/field.png` and `foliage/field.json`. |
+| `--save-paint` | Write `foliage/grass.json`. |
+| `--out DIR` | Select the output root. The default is `./genos-debug`. |
+| `-h`, `--help` | Print usage. |
+
+## Probes and checks
+
+Use `scene.foliage_stats` with `{"dump":true}` to read segment endpoints,
+parents, damage, point impulse and chassis energy thresholds (`break_j`),
+`stump`, `cut_from`, the wind sample, patch corners and guide
+offsets. `roots` counts resident roots before frustum culling and fades.
+Each `tiers` row reports `spacing_m`, patches, roots and simulated guides.
+A spacing of zero marks the fixed field. In flight,
+`cpu_follow_step_sync_p95_ms` covers grid updates, simulation and draw
+preparation. It excludes rendering and image readback.
+`max_bend` is a fraction of rest length. `step_us` times the last CPU step.
+The viewer excludes drawing from that time. A missed hit returns an error.
+Snapshot before experimenting, then restore to compare the same tick.
+
+| Failure to check | Reproduction and evidence |
+| --- | --- |
+| A body between guides has no effect, or work scales with strand count | `cargo test -p genos-foliage` checks local pressure, recovery and matching offsets with 1 and 10,000 roots. It also checks isolated fork breaks, fallen wood and frame-rate changes. |
+| Painting over unloaded terrain breaks the next load | The grass tests cover an over-budget stroke on absent ground and count height queries after repainting. |
+| Thinly scattered grass consumes all draw slots | `cargo test -p genos-render --lib a_sparse_field` fits a 64 m radius disc at one blade per square metre, checks every guide and checks hidden draws upload none. |
+| Guides move in a dump while the screen stays still | `cargo test -p genos-render --test gate_presented --features knockout strand_guides -- --nocapture` reads the presented tips and roots. With `GENOS_KNOCKOUT=strand_bend` the same command must fail. |
+| Grass vanishes on a climb or turns to soil | `cargo test -p genos-render --features knockout --test gate_presented grass_ -- --nocapture` counts tuft pixels through the fade and tests paint, erase and repaint at 2.3 km. It checks that coverage stays above 99% on descent through the grid boundaries to 4 m. Set `GENOS_KNOCKOUT=grass_lod` or `grass_cover` to see the matching check fail. |
+| Climbing within one loaded tile leaves physics running | `cargo test --release -p genos-scene-program terrain_foliage` descends and climbs within a 16,384 m survey tile, comparing resident guides and uploaded palettes. |
+| A car tunnels through wood or breaks a trunk at a joint | `cargo test -p genos-editor --bin genos-editor terrain_foliage` checks a 10 m/s impact at 10, 30, 60 and 120 frames/s, stump height, stopping, reversing, sliding, wall order and two trunks within one step at 34 m/s. |
+
+## Limits and decisions
+
+The standalone viewer reserves at most 100,000 painted roots and groups
+up to 32 patches per draw. It limits brush radius to 128 m and work per
+stroke to four million candidates. Terrain and flight store the brush
+history for the whole field. Each resident patch has a reusable draw slot.
+Missing height samples suppress geometry. Cover still follows painted
+terrain in the distance. Geometry, overdraw and memory scale with root count
+and share the scene's draw and shape budgets. A tree has its own mesh.
+Foliage receives lighting and currently contributes no traced occlusion.
+Terrain changes reproject paint on the frame thread. A fallen assembly
+rests on a horizontal plane at the tree base. The [editor car](editor/README.md#vehicle-contacts)
+uses two-way contact with standing wood. Cut stumps and fallen assemblies
+do not block vehicles. A plain sphere `Contact` only drives vegetation. The [world plan](world/plan.md) still covers
+biome scatter, masks, tree impostors and large-world streaming.
 
 ## Networking
 
-- Replicated state: the global wind (direction, speed, gust seed). Tree instances are content. A cut tree is a notice.
-- Authority: the server for the global wind and for a cut tree.
-- Prediction / rollback: none.
-- Determinism: the wind field is a function of the replicated values, the seed, and time. It is cosmetic and is not compared.
-- Headless server: no wind field and no grass. Trunk colliders load with cells.
+The following contract is planned. The current implementation runs locally.
 
-## Decisions
-
-- [ADR 0050](../adr/0050-gpu-driven-rendering.md) (proposed): instancing, bins, impostors.
-- [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) (proposed): tree instances are cell content.
-- [ADR 0012](../adr/0012-gi.md): the tracer and its rest-pose deviation.
+- Replicated state includes wind velocity, gust, seed and tree breaks with the segment ID, cut fraction, impulse and tick. Terrain paint and tree placements are scene content.
+- Authority belongs to the server for wind, breaks and vehicle impulses.
+- Clients interpolate the vehicle and replay confirmed breaks. Prediction and rollback exclude cosmetic guide and branch motion.
+- Determinism relies on seeded placement and explicit time. Each camera selects local grass detail. Network peers need no bitwise pose agreement.
+- A headless server can step tree contacts without a renderer and omit grass. The debug viewer can also replay both systems without a window.

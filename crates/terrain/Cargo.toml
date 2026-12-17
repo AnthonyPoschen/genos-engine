@@ -1,0 +1,16 @@
+[package]
+name = "genos-terrain"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Pack and sample terrain heights by world cell."
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-fracture = { path = "../fracture" }
+genos-json = { path = "../json" }
+genos-math = { path = "../math" }
+genos-physics = { path = "../physics" }
+genos-load = { path = "../load" }

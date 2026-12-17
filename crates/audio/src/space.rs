@@ -11,7 +11,7 @@ use crate::Barrier;
 pub const SPEED_OF_SOUND: f32 = 343.0;
 
 /// Distance at which a positional source is full scale. Closer stays at this gain.
-const REFERENCE_DISTANCE: f32 = 1.0;
+pub(crate) const REFERENCE_DISTANCE: f32 = 1.0;
 
 /// Pitch ratio for still air.
 ///
@@ -91,16 +91,19 @@ pub(crate) fn segment_thickness(source: Vec3, listener: Vec3, min: Vec3, max: Ve
     let lo = Vec3::new(min.x.min(max.x), min.y.min(max.y), min.z.min(max.z));
     let hi = Vec3::new(min.x.max(max.x), min.y.max(max.y), min.z.max(max.z));
     let origin = [source.x, source.y, source.z];
+    let target = [listener.x, listener.y, listener.z];
     let step = [delta.x, delta.y, delta.z];
     let lower = [lo.x, lo.y, lo.z];
     let upper = [hi.x, hi.y, hi.z];
     let mut enter = 0.0f32;
     let mut exit = 1.0f32;
     for axis in 0..3 {
+        if origin[axis].max(target[axis]) <= lower[axis]
+            || origin[axis].min(target[axis]) >= upper[axis]
+        {
+            return 0.0;
+        }
         if step[axis].abs() < 1.0e-8 {
-            if origin[axis] < lower[axis] || origin[axis] > upper[axis] {
-                return 0.0;
-            }
             continue;
         }
         let inv = 1.0 / step[axis];

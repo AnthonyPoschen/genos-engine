@@ -30,6 +30,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use genos_load::Pcm;
 use genos_math::Vec3;
 
+use crate::modulation::Modulation;
+
 static ALLOCATING_MIX_ENTRIES: AtomicU64 = AtomicU64::new(0);
 
 /// How many times [`mix`] has run. The device thread must not move this.
@@ -249,7 +251,7 @@ fn render_all(
 }
 
 /// Quantize a `mix_into` buffer into interleaved `i16`.
-pub(crate) fn quantize_into(acc: &[f32], out: &mut [i16]) {
+pub fn quantize_into(acc: &[f32], out: &mut [i16]) {
     let count = acc.len().min(out.len());
     for index in 0..count {
         out[index] = acc[index].round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
@@ -289,6 +291,36 @@ pub(crate) fn render_source(
     cursor0 + f64_from_usize(produced) * step
 }
 
+pub(crate) fn render_modulated(
+    acc: &mut [f32],
+    source: &Source<'_>,
+    listener: &Listener,
+    rate: u32,
+    modulation: &mut Modulation,
+    mut cursor: f64,
+) -> Option<f64> {
+    if rate == 0 || source.pcm.sample_rate == 0 || !matches!(source.pcm.channels, 1 | 2) {
+        return None;
+    }
+    let frames = source.pcm.samples.len() / usize::from(source.pcm.channels);
+    if frames == 0 {
+        return None;
+    }
+    let end = f64_from_usize(frames);
+    let (left, right, step) = levels(source, listener, &[], rate);
+    for pair in acc.as_chunks_mut::<2>().0 {
+        if !source.looping && cursor >= end {
+            return None;
+        }
+        let (volume, pitch) = modulation.next();
+        let (l, r) = read_pair(source, cursor, frames);
+        pair[0] += l * left * volume;
+        pair[1] += r * right * volume;
+        cursor += step * pitch;
+    }
+    (source.looping || cursor < end).then_some(cursor)
+}
+
 fn levels(
     source: &Source<'_>,
     listener: &Listener,
@@ -319,7 +351,7 @@ fn levels(
     )
 }
 
-fn read_pair(source: &Source<'_>, cursor: f64, source_frames: usize) -> (f32, f32) {
+pub(crate) fn read_pair(source: &Source<'_>, cursor: f64, source_frames: usize) -> (f32, f32) {
     let channels = source.pcm.channels as usize;
     if source.positional {
         let mono = if channels == 1 {
@@ -372,7 +404,7 @@ fn interp(source: &Source<'_>, cursor: f64, channel: usize, source_frames: usize
     first + (second - first) * frac
 }
 
-fn f64_from_usize(value: usize) -> f64 {
+pub(crate) fn f64_from_usize(value: usize) -> f64 {
     f64::from(u32::try_from(value).unwrap_or(u32::MAX))
 }
 
@@ -422,7 +454,7 @@ fn floor_f64(value: f64) -> f64 {
     }
 }
 
-fn usize_from_f64(value: f64) -> usize {
+pub(crate) fn usize_from_f64(value: f64) -> usize {
     if value <= 0.0 || !value.is_finite() {
         return 0;
     }

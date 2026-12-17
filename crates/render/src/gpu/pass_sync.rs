@@ -38,6 +38,8 @@ pub(crate) const DEPTH_READ: u32 = 0x0200;
 pub(crate) const DEPTH_WRITE: u32 = 0x0400;
 /// `VK_ACCESS_TRANSFER_READ_BIT`.
 pub(crate) const TRANSFER_READ: u32 = 0x0800;
+/// `VK_ACCESS_TRANSFER_WRITE_BIT`.
+pub(crate) const TRANSFER_WRITE: u32 = 0x1000;
 
 /// External → subpass 0, including the depth clear.
 ///

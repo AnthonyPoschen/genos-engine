@@ -120,7 +120,7 @@ impl ViewerWorld {
         for object in self.world.objects.iter_mut().skip(1) {
             match &mut object.kind {
                 DrawKind::Mesh { pose: p, .. } | DrawKind::SkinnedMesh { pose: p, .. } => *p = pose,
-                DrawKind::Fixed(_) | DrawKind::Particles { .. } | DrawKind::Shader { .. } => {}
+                DrawKind::Fixed(_) | DrawKind::Terrain { .. } | DrawKind::Particles { .. } | DrawKind::Shader { .. } => {}
             }
             object.bounds = Bounds { center: [eye[0], eye[1], eye[2]], half: [4.0; 3] };
         }

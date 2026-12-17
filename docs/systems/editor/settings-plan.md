@@ -26,25 +26,18 @@ previous selection for each action moved.
 
 ## Editor controls and navigation
 
-This is planned work. Today right drag orbits a target, the wheel changes
-its distance and the arrow keys move the target. Shift with Up or Down moves
-vertically. [Walk speed](../../../crates/editor-dock/src/window/camera.rs)
-depends on orbit distance, which explains the slowdown after zooming in.
+[Free movement and orbit](README.md#move-the-camera) support both
+keyboard layouts and the arrow keys. Personal bindings remain planned.
 
 1. Add **Editor controls** to Settings. Show a searchable list of actions,
    current bindings and where they apply. Support capture, clear, conflict
    detection and reset per action. Escape cancels capture. Persist personal
    bindings in the system layer. Show their origin when another layer
    supplies a value.
-2. Offer **Orbit** for inspection and **Free look** for travel. In free look,
-   right drag rotates around the eye. Movement speed uses world units per
-   second independently of orbit distance. Preserve eye position and look
-   direction when switching. Frame selection returns to a predictable pivot.
-3. Offer WASD, IJKL and the existing arrows as configurable starting points.
-   Keep movement limited to navigation so W can still select Move outside
-   it. Typing in Find, Ask or a name field takes priority. Cancel movement on
-   focus loss and avoid replaying held shortcuts on return.
-4. Separate **Open Ask** from an optional **Hold to talk** binding. A
+2. Keep the existing navigation keys as defaults. Give text input in Find,
+   Ask or a name field priority. Cancel movement on focus loss and avoid
+   replay of held shortcuts on return.
+3. Separate **Open Ask** from an optional **Hold to talk** binding. A
    deliberate local press starts recording, shows the active microphone
    and captures the current view and pins. Release stops for review.
    Sending remains a separate action. Losing focus cancels capture.

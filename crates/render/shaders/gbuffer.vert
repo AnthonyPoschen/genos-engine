@@ -1,7 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "instance_ssbo.glsl"
+#include "scene_projection.glsl"
 #include "skin_dqs.glsl"
+#include "strands.glsl"
+#include "terrain_morph.glsl"
 // GI G-buffer vertices (lighting_gpu.rs): scene.vert's positions, colour and normal,
 // computed the same way so the depth prepass's depth holds, plus the instance's
 // emitted light (instance colour w, shared-exponent RGB bits; 0 for none).
@@ -25,6 +28,7 @@ layout(location = 9) flat out float v_rough;
 layout(location = 10) flat out float v_metal;
 layout(location = 11) flat out uint v_mat;
 layout(location = 12) flat out uint v_object_id;
+layout(location = 13) flat out uint v_grass_cover;
 invariant gl_Position;
 // Below this determinant the model matrix has no inverse: normals keep mat3(model).
 const float SINGULAR_DET = 1.0e-12;
@@ -38,17 +42,17 @@ void main() {
     Instance item = instances.items[gl_InstanceIndex];
     vec3 local_pos = in_pos;
     vec3 local_normal = in_normal;
-    skin_dqs(item.ids.z, item.ids.w, in_joints, in_weights, local_pos, local_normal);
-    vec4 world = item.model * vec4(local_pos, 1.0);
+    vec3 local_albedo = in_albedo;
+    terrain_morph(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
+    deform_vertex(item, in_uv, in_joints, in_weights, local_pos, local_normal);
     // The inverse transpose: a weapon squeezed for a zoomed optic (scope.rs
     // viewmodel_pose) keeps its true normals.
     mat3 linear = mat3(item.model);
     mat3 normal_matrix = abs(determinant(linear)) > SINGULAR_DET ? transpose(inverse(linear)) : linear;
     vec3 spun = normal_matrix * local_normal;
     float len = length(spun);
-    gl_Position = pc.view_proj * world;
-    v_pos = world.xyz;
-    v_albedo = in_albedo * item.color.rgb;
+    gl_Position = scene_project(pc.view_proj, item.model, local_pos, v_pos);
+    v_albedo = local_albedo * item.color.rgb;
     v_normal = len > 1e-6 ? spun / len : spun;
     v_shade = in_shade;
     v_uv = in_uv;
@@ -66,6 +70,7 @@ void main() {
     v_rough = rough;
     v_metal = item.extra.z;
     v_mat = floatBitsToUint(item.extra.w);
+    v_grass_cover = item.ids.w == 0u ? item.ids.z : 0u;
     // Object id 0 = not a mover (compose uses world cells). A non-zero id must
     // match MoverCache (occluder index + 1). Never fall back to instance index:
     // that collided with mover keys and painted static geometry from the pool.

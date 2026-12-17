@@ -14,6 +14,8 @@ mod assets;
 mod net;
 #[path = "commands_scope.rs"]
 mod scope;
+#[path = "commands_foliage.rs"]
+mod foliage;
 
 pub(crate) fn spec(name: &str, description: &str) -> CommandSpec {
     CommandSpec {
@@ -93,6 +95,7 @@ pub fn public_names() -> Vec<(String, String)> {
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
     specs.extend(scope::specs());
+    specs.extend(foliage::specs());
     specs.extend(net::specs());
     specs.extend(genos_mcp::inspect::command_specs());
     specs.extend(assets::specs());
@@ -121,6 +124,22 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
         return json::parse(text).ok();
     }
     let text = match name {
+        "water_sample" => r#"{
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},
+                "seconds":{"type":"number"},"scene":{"type":"string"}
+            },
+            "dependentRequired":{"x":["y","z"],"y":["x","z"],"z":["x","y"]}
+        }"#,
+        "editor_surface_trace" => r#"{
+            "type":"object","additionalProperties":false,"required":["from","to","profile"],
+            "properties":{
+                "from":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+                "to":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+                "profile":{"type":"object","description":"Game-selected surface roles with retain and deflection fractions. Unlisted surfaces stop the trace."}
+            }
+        }"#,
         "editor_context" => r#"{
             "type":"object","additionalProperties":false,
             "properties":{
@@ -304,8 +323,12 @@ fn plain_specs() -> Vec<CommandSpec> {
 fn editor_specs() -> Vec<CommandSpec> {
     vec![
         spec(
+            "editor_surface_trace",
+            "Read the current terrain solids along a segment in world metres in genos-editor. Returns the remaining fraction, direction, endpoint, blocking role and damage revision without changing scenery.",
+        ),
+        spec(
             "editor_context",
-            "Read scene, camera, selection, tools, agents and pending Ask requests in genos-editor. Register a name, poll with agent, claim an id before work. Fetch audio and any timeline via separate audio and events reads before ack. Use editor.ui for custom controls.",
+            "Read scene, camera, selection, tools, agents and pending Ask requests in genos-editor. The objects array gives each game object's id, kind and live details that the game chose to expose. The camera reports collision on the last move, solid_triangles, suspension travel, wheel loads, roll and pitch. Register a name, poll with agent, claim an id before work. Fetch audio and any timeline via separate audio and events reads before ack. Use editor.ui for custom controls.",
         ),
         spec(
             "editor_ui",
@@ -379,12 +402,16 @@ fn under_trusted_specs() -> Vec<CommandSpec> {
 fn reflection_specs() -> Vec<CommandSpec> {
     vec![
         spec(
+            "water_sample",
+            "Sample a water column at x, y, z in world metres or omit all three for the camera. Optional seconds overrides the water clock. A different open editor scene needs scene and coordinates. A hit returns region, surface_y, depth, signed immersion (positive below the surface), normal, velocity in m/s, linear RGB color and relative clarity.",
+        ),
+        spec(
             "get_reflection_settings",
-            "The reflection settings in force (text form): enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics, tracer, and water. --reflections, --reflection-rays, --mirror-views, --water, --caustics, and --reflection-tracer win over GENOS_REFLECTIONS, GENOS_REFLECTION_RAYS, GENOS_MIRROR_VIEWS, GENOS_WATER, GENOS_CAUSTICS, and GENOS_REFLECTION_TRACER, which win over the scene value.",
+            "Read the effective reflection settings as JSON and text. Fields include enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics, tracer, water, water_reflections and crest_foam. --reflections, --reflection-rays, --mirror-views, --water, --caustics, and --reflection-tracer win over GENOS_REFLECTIONS, GENOS_REFLECTION_RAYS, GENOS_MIRROR_VIEWS, GENOS_WATER, GENOS_CAUSTICS, and GENOS_REFLECTION_TRACER, which win over the scene value.",
         ),
         spec(
             "set_reflection_settings",
-            "Partial reflection update. Keys are enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics (off, image, cache), tracer (off, software, ray_query), and water. A text field overlays key=value lines. Writes the scene. The command-line arguments and GENOS_REFLECTION_* mirrors still overlay the value the picture uses.",
+            "Update the scene's reflection settings. Keys include enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics (off, image, cache), tracer (off, software, ray_query) and water. Use water_reflections (boolean, default true) for reflections of nearby geometry and crest_foam (boolean, default false) for wave crests. A text field overlays key=value lines. Command-line arguments and their environment mirrors still override the corresponding scene values.",
         ),
         spec(
             "get_reflection_stats",

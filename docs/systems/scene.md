@@ -22,6 +22,8 @@ A later time is still on the path. A wall or another solid keeps the moving soli
 
 The viewport origin is the top-left `(0, 0)`. The bottom-right is `(1, 1)`. Vulkan NDC +Y is the lower half. A floor point in front of the camera and below the eye has NDC y greater than `0`. A point to the camera's right has NDC x greater than `0`.
 
+`view_proj` uses `CAMERA_NEAR`. The [terrain renderer](renderer.md#terrain-depth) can pass a larger near distance to `view_proj_with_near` for a perspective view. The projection preserves the camera's far distance and screen coordinates.
+
 `Camera::opening` is the first pose: `x = -6`, `z = 6`, yaw = π/4. `attach_scene` builds the room colliders and places the capsule under the eye.
 
 The running camera serves that scene on a loopback MCP endpoint. An agent can read the floor, the walls, the solids, the lights, and the camera. An agent can change a stored field, add an object, or remove an object. The picture and the colliders use that same scene. The script file stays unchanged.
@@ -31,6 +33,69 @@ The first script is `examples/camera/scene.rhai`. `floor` and `wall` take ground
 The floor, each wall, and each square solid are boxes. The circle solid is a cylinder mesh reduced to a convex hull. Lights have no collider.
 
 The scene crate does not call Vulkan. It keeps the lights and the objects. The renderer lighting engine decides which light reaches which surface. See [Lighting](lighting/README.md).
+
+### Water regions
+
+Place one region per `.scene` line. The catalogue loads the rows into
+`Scene.water` for both terrain and scripted scenes. Use world coordinates in
+meters, with Y up. Speed is in meters per second.
+
+| Row | Geometry |
+|---|---|
+| `water ocean LEVEL DEPTH [DX DZ AMPLITUDE WAVELENGTH SPEED STEEPNESS]...` | One sea at its mean level. Omit all waves for a flat surface. Each group adds a Gerstner wave along the given XZ direction. |
+| `water ocean LEVEL DEPTH wind MPS DEG FETCH` | Generate [wind waves](water.md#wind-at-sea) instead of listing components. For example, `water ocean 3 3 wind 19 90 6500` blows toward +Z at 19 m/s over 6,500 m of open water. |
+| `water lake LEVEL DEPTH X Z X Z X Z ...` | At least three vertices outline a polygon at a constant level. The last vertex connects to the first. |
+| `water river X Y Z WIDTH DEPTH SPEED X Y Z WIDTH DEPTH SPEED ...` | At least two surface points in downstream order. Each segment interpolates the level, full width, depth and speed. Ends are round. |
+
+For example, this river flows east. Its surface drops 2 m in 20 m.
+At X = 110 and Z = 0, the surface lies 7 m below a deck at Y = 18.
+
+```text
+water river 100 12 0 10 2 1   120 10 0 14 4 3
+water appearance 0 0.25 0.35 0.12 0.5
+water lake 8 3   50 10   60 10   60 20   50 20
+water ocean 2 80   1 0 0.5 8 2 0
+```
+
+Use an optional `water appearance REGION R G B CLARITY` row after the region.
+Count only ocean, lake and river rows from zero in file order.
+In this example the river is region 0, the lake is 1 and the ocean is 2.
+If you repeat an appearance row for a region, the last row sets both values.
+
+| Field | Range and default |
+|---|---|
+| `R G B` | Scattering color in linear RGB. Each channel accepts 0 to 1. The default is `0.046 0.39 0.49`. |
+| `CLARITY` | Visibility relative to the default. Values range from 0.05 to 20. The default is 1. Larger values let you see farther through water. |
+
+At each XZ position, the last matching lake or river wins. The ocean covers
+the rest of the world. Depth measures the distance to an authored bed.
+Neither a terrain triangle nor a road deck changes that bed.
+The loader reports the file and line for a malformed region, an unknown
+index or an invalid appearance. Run `cargo test -p genos-scene-lib --lib water`
+to check overlaps and load errors.
+
+Open the scene with `genos-editor --scene NAME`. Restart after changing the
+rows on disk. The editor preserves the rows when it saves object edits.
+Water regions have no drag handles. Use
+[`scene.water_sample`](editor/agent-inspection.md#water-at-a-point) to check
+the result. The Water switch controls the picture only.
+
+For a game, call `scene.water.sample(point, scene.water_seconds)` with a
+`genos_scene::water::WidePos`. The scene program advances that clock.
+The clock starts at zero on load and survives editor adjustments.
+
+`Camera::attach_scene` shares the regions and copies the clock to `camera.physics`.
+Ordinary renderer draws start the [water worker](water.md#live-simulation-thread)
+automatically. The physics step can use its samples even when water drawing is off.
+`update` copies the solver time back after fixed steps while the geometry,
+flow and waves match. Changing only the appearance preserves this link.
+Replacing a region on only one side can break the link. Attach the
+new scene before adding game bodies. A game with its own loop supplies
+the same time to the draw and the physics step.
+
+Run `cargo test -p genos-scene --test physics_step attaching_a_scene` to
+check that the current moves a floating box after attachment. The test
+also catches a stale physics clock that overwrites a different scene.
 
 ### Editor overrides
 

@@ -64,7 +64,7 @@ impl Editor {
             Target::Object(handle) => {
                 self.select(handle)?;
                 self.frame_selection()?;
-                self.focus_selection()
+                self.frame_view()
             }
             Target::Asset(path) => self.select_asset_path(&path),
         }
@@ -187,7 +187,8 @@ mod tests {
         for _ in 0..60 {
             editor.step_glide();
         }
-        assert_eq!(editor.camera().target, Vec3::new(2.0, 0.0, 2.0));
+        // Find measures to the base. The camera aims halfway up the scaled solid.
+        assert_eq!(editor.camera().target, Vec3::new(2.0, 1.0, 2.0));
         Ok(())
     }
 

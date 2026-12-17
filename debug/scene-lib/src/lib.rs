@@ -17,6 +17,11 @@
 
 use std::path::{Path, PathBuf};
 
+use genos_foliage::Wind;
+use genos_scene::EngineSettings;
+
+mod water;
+
 /// Where a checkpoint stands, in metres, and where it looks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checkpoint {
@@ -54,6 +59,50 @@ pub struct StressSpec {
     pub sky: bool,
 }
 
+/// One height field. Its vertical interval selects the active floor at
+/// the camera's world height. The translation applies to decoded heights.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainSource {
+    pub path: String,
+    /// Each packed square refines one patch of this source.
+    pub insets: Vec<String>,
+    pub active_y: std::ops::Range<f32>,
+    pub offset_y: f32,
+}
+
+/// An editor vehicle parked at a terrain checkpoint. The setup uses the
+/// vehicle preview's JSON fields with paths relative to the scene.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainVehicle {
+    pub checkpoint: String,
+    pub setup: String,
+}
+
+/// Placement in world meters. The terrain supplies the root elevation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerrainTree {
+    pub x: f32,
+    pub z: f32,
+    pub height: f32,
+    pub seed: u32,
+}
+
+impl TerrainTree {
+    pub fn new(x: f32, z: f32, height: f32, seed: u32) -> Result<Self, String> {
+        if !x.is_finite() || !z.is_finite() || !height.is_finite() || height < 0.1 {
+            return Err("expected finite tree coordinates and a height of at least 0.1 m".into());
+        }
+        Ok(Self { x, z, height, seed })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TerrainFoliage {
+    pub grass: Option<String>,
+    pub trees: Vec<TerrainTree>,
+    pub wind: Option<Wind>,
+}
+
 /// What the file asks the binary to build.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -64,6 +113,19 @@ pub enum Kind {
     /// unless it is absolute, on a ground plane under the lamps the file names.
     Mesh {
         workspace: String,
+        sun: Option<Sun>,
+        sky: Option<[f32; 3]>,
+        lamps: Vec<Lamp>,
+    },
+    /// Height fields in world cells. Data and the optional repeating
+    /// detail texture are relative to the declaring scene file.
+    Terrain {
+        sources: Vec<TerrainSource>,
+        spacing_m: f32,
+        detail: Option<String>,
+        models: Vec<String>,
+        vehicle: Option<TerrainVehicle>,
+        foliage: TerrainFoliage,
         sun: Option<Sun>,
         sky: Option<[f32; 3]>,
         lamps: Vec<Lamp>,
@@ -104,6 +166,8 @@ pub struct Entry {
     /// `slot` and `solid` lines). They are read and checked; a load does not
     /// place them yet.
     pub saved: genos_scene::saved::SavedObjects,
+    /// Water regions in file order, in world metres.
+    pub water: genos_scene::water::Water,
     /// Field edits to apply after the scene builds its objects.
     pub overrides: genos_scene::saved::Overrides,
 }
@@ -256,6 +320,12 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let mut sky_on = true;
     let mut rhai = None;
     let mut gltf = None;
+    let mut terrains = Vec::new();
+    let mut terrain_spacing = None;
+    let mut detail = None;
+    let mut terrain_models = Vec::new();
+    let mut vehicle = None;
+    let mut foliage = TerrainFoliage::default();
     let mut workspace = None;
     let mut sun = None;
     let mut sky = None;
@@ -266,6 +336,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     // refused here, with its line.
     let mut hdr_scratch = genos_scene::HdrSettings::legacy_bytes();
     let mut saved = genos_scene::saved::SavedObjects::default();
+    let mut water = genos_scene::water::Water::new();
     let mut overrides = genos_scene::saved::Overrides::default();
 
     for (number, raw) in text.lines().enumerate() {
@@ -301,6 +372,76 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
             "still-lamps" => still_lamps = true,
             "no-sky" => sky_on = false,
             "rhai" => rhai = Some(join(&rest)),
+            "terrain" if !rest.is_empty() => terrains.push(TerrainSource {
+                path: join(&rest),
+                insets: Vec::new(),
+                active_y: f32::MIN..f32::MAX,
+                offset_y: 0.0,
+            }),
+            "terrain-level" if rest.len() >= 4 => {
+                let (low, high, offset_y) = (at(0)?, at(1)?, at(2)?);
+                if ![low, high, offset_y].iter().all(|v| v.is_finite()) || low >= high {
+                    return Err(format!("line {}: invalid terrain-level bounds or offset", number + 1));
+                }
+                terrains.push(TerrainSource {
+                    path: join(&rest[3..]),
+                    insets: Vec::new(),
+                    active_y: low..high,
+                    offset_y,
+                });
+            }
+            "terrain-inset" if !rest.is_empty() => {
+                let source = terrains.last_mut().ok_or_else(|| {
+                    format!("line {}: terrain-inset needs a preceding terrain or terrain-level", number + 1)
+                })?;
+                source.insets.push(join(&rest));
+            }
+            "terrain-spacing" => {
+                let spacing = at(0)?;
+                if terrain_spacing.is_some() || rest.len() != 1 || !spacing.is_finite() || spacing <= 0.0 {
+                    return Err(format!("line {}: specify terrain-spacing once in positive metres", number + 1));
+                }
+                terrain_spacing = Some(spacing);
+            }
+            "terrain-vehicle" => {
+                let Some((checkpoint, setup)) = line[key.len()..].trim_start().split_once(char::is_whitespace) else {
+                    return Err(format!("line {}: expected terrain-vehicle CHECKPOINT JSON", number + 1));
+                };
+                if vehicle.is_some() {
+                    return Err(format!("line {}: only one terrain-vehicle is supported", number + 1));
+                }
+                vehicle = Some(TerrainVehicle {
+                    checkpoint: checkpoint.to_owned(),
+                    setup: setup.trim_start().to_owned(),
+                });
+            }
+            "terrain-model" if !rest.is_empty() => terrain_models.push(join(&rest)),
+            "terrain-grass" => {
+                if rest.is_empty() || foliage.grass.is_some() {
+                    return Err(format!("line {}: expected one terrain-grass PATH", number + 1));
+                }
+                foliage.grass = Some(join(&rest));
+            }
+            "terrain-tree" => {
+                let [_, _, _, seed] = rest[..] else {
+                    return Err(format!("line {}: expected terrain-tree X Z HEIGHT SEED", number + 1));
+                };
+                let seed = seed.parse().map_err(|_| format!("line {}: invalid tree seed", number + 1))?;
+                let tree = TerrainTree::new(at(0)?, at(1)?, at(2)?, seed)
+                    .map_err(|err| format!("line {}: {err}", number + 1))?;
+                foliage.trees.push(tree);
+            }
+            "terrain-wind" => {
+                if foliage.wind.is_some() || rest.len() != 5 {
+                    return Err(format!("line {}: expected one terrain-wind VX VY VZ GUST SEED", number + 1));
+                }
+                let mut wind = Wind::default();
+                for (field, value) in ["x", "y", "z", "gust", "seed"].into_iter().zip(rest) {
+                    wind.set_key(field, value).map_err(|err| format!("line {}: {err}", number + 1))?;
+                }
+                foliage.wind = Some(wind);
+            }
+            "terrain-detail" if !rest.is_empty() && detail.is_none() => detail = Some(join(&rest)),
             "gltf" => gltf = Some(join(&rest)),
             "workspace" => workspace = Some(join(&rest)),
             "checkpoint" => checkpoints.push(parse_checkpoint(number + 1, &rest)?),
@@ -330,6 +471,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                     .map_err(|err| format!("line {}: {err}", number + 1))?;
                 hdr.push((key.to_string(), value.to_string()));
             }
+            "water" => water::add(&mut water, &rest).map_err(|err| format!("line {}: {err}", number + 1))?,
             "override" => overrides.push(&rest).map_err(|err| format!("line {}: {err}", number + 1))?,
             key if genos_scene::saved::KEYS.contains(&key) => saved.push(key, &rest).map_err(|err| format!("line {}: {err}", number + 1))?,
             other => return Err(format!("line {}: unknown key {other}", number + 1)),
@@ -337,7 +479,22 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     }
 
     let name = name.ok_or("scene has no name")?;
+    if kind.as_deref() != Some("terrain")
+        && (!terrains.is_empty() || detail.is_some() || !terrain_models.is_empty() || terrain_spacing.is_some()
+            || vehicle.is_some() || foliage != TerrainFoliage::default())
+    {
+        return Err("terrain settings need kind terrain".into());
+    }
+    if let Some(car) = &vehicle {
+        if !checkpoints.iter().any(|view| view.name == car.checkpoint) {
+            return Err(format!("{name} terrain-vehicle names unknown checkpoint {}", car.checkpoint));
+        }
+    }
     let kind = match kind.as_deref() {
+        Some("terrain") if terrains.is_empty() => return Err("terrain scene needs a terrain path".into()),
+        Some("terrain") => Kind::Terrain {
+            sources: terrains, spacing_m: terrain_spacing.unwrap_or(1.0), detail, models: terrain_models, vehicle, foliage, sun, sky, lamps,
+        },
         Some("stress") => Kind::Stress(StressSpec {
             scale,
             lights,
@@ -386,6 +543,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
         hdr,
         path: None,
         saved,
+        water,
         overrides,
     })
 }
@@ -470,6 +628,78 @@ pub fn look_yaw_pitch(eye: [f32; 3], target: [f32; 3]) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_or_invalid_water_reports_the_scene_line() {
+        for row in [
+            "water appearance 0 0.4 0.6 0.2 1\nwater ocean 0 10",
+            "water ocean 2 50 0 1 0.1 8 1",
+            "water lake 8 3 0 0 5 0 5 5 2",
+            "water lake 8 3 0 0 5 0 NaN 5",
+            "water river 0 8 0 10 3 2 20 7 0 8 3",
+            "water river 0 8 0 10 3 2 20 7 0 -8 3 2",
+        ] {
+            let error = parse_str(&format!("name valley\n{row}\nkind stress\ncheckpoint open 0 1 0 yaw 0\ncheck open mean 1\n"))
+                .unwrap_err();
+            assert!(error.starts_with("line 2:"), "{row}: {error}");
+        }
+    }
+
+    #[test]
+    fn water_appearance_follows_the_river_over_the_lake_and_ocean() -> Result<(), String> {
+        use genos_scene::water::{WaterAppearance, WidePos};
+
+        let entry = parse_str(
+            "name valley\nkind stress\n\
+             water lake 6 3 0 0 10 0 10 10 0 10\n\
+             water appearance 0 0.1 0.2 0.3 2\n\
+             water river 0 6 5 2 2 1 10 5 5 2 2 1\n\
+             water appearance 1 0.8 0.6 0.2 1\n\
+             water ocean 0 10\n\
+             water appearance 1 0.4 0.3 0.1 0.5\n\
+             checkpoint open 0 1 0 yaw 0\ncheck open mean 1\n",
+        )?;
+        let at = |z| {
+            entry
+                .water
+                .sample(WidePos::new(5.0, 10.0, z), 0.0)
+                .and_then(|hit| entry.water.appearance(hit.region))
+        };
+        assert_eq!(
+            at(5.0),
+            Some(WaterAppearance {
+                color: [0.4, 0.3, 0.1],
+                clarity: 0.5,
+            })
+        );
+        assert_eq!(
+            at(8.0),
+            Some(WaterAppearance {
+                color: [0.1, 0.2, 0.3],
+                clarity: 2.0,
+            })
+        );
+        assert_eq!(at(11.0), Some(WaterAppearance::default()));
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_water_appearance_reports_the_field_and_scene_line() {
+        for (values, field) in [
+            ("1 0 0 0 1", "region"),
+            ("0 0 0 0", "appearance"),
+            ("0 0 0 0 1 2", "appearance"),
+            ("0 0 NaN 0 1", "color"),
+            ("0 0 0 0 0", "clarity"),
+        ] {
+            let text = format!("name valley\nwater ocean 0 10\nwater appearance {values}\n");
+            let error = parse_str(&text).unwrap_err();
+            assert!(
+                error.starts_with("line 3:") && error.contains(field),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn a_stress_file_keeps_its_checkpoints_and_a_look_at_pose() {
@@ -750,4 +980,41 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), String> {
+    let base = "name valley\ncheckpoint hill 0 8 0 yaw 0\ncheck hill mean 5\n";
+    let text = format!("{base}kind terrain\nterrain west.terrain\nterrain ../east.terrain\nterrain-inset road surface.terrain\nterrain-detail gravel.png");
+    let Kind::Terrain { sources, detail, .. } = parse_str(&text)?.kind else {
+        return Err("expected terrain".into());
+    };
+    assert_eq!(sources[0].path, "west.terrain");
+    assert_eq!(sources[1].path, "../east.terrain");
+    assert_eq!(sources[0].insets, Vec::<String>::new());
+    assert_eq!(sources[1].insets, ["road surface.terrain"]);
+    assert_eq!(sources.len(), 2);
+    assert_eq!(detail.as_deref(), Some("gravel.png"));
+    for invalid in [
+        "kind terrain\nterrain-inset a\nterrain b",
+        "kind terrain\nterrain a\nterrain-vehicle missing {}",
+        "kind terrain\nterrain a\nterrain-vehicle hill {}\nterrain-vehicle hill {}",
+        "kind gltf\ngltf a\nterrain-vehicle hill {}",
+        "kind gltf\ngltf a\nterrain-grass brush.json",
+        "kind terrain\nterrain a\nterrain-grass a.json\nterrain-grass b.json",
+        "kind terrain\nterrain a\nterrain-tree 0 1 2 -1",
+        "kind terrain\nterrain a\nterrain-tree inf 0 1 2",
+        "kind terrain\nterrain a\nterrain-tree 1 2 -3 4",
+        "kind terrain\nterrain a\nterrain-wind 1 0 1 2 3",
+        "kind terrain\nterrain a\nterrain-wind 1 0 0 0 1\nterrain-wind 0 1 0 0 1",
+        "kind terrain", "kind terrain\nterrain", "kind gltf\ngltf a\nterrain b",
+        "kind gltf\ngltf a\nterrain-spacing 2",
+        "kind terrain\nterrain-level 3 3 0 a", "kind terrain\nterrain-level -5 3 NaN a",
+    ] {
+        assert!(parse_str(&format!("{base}{invalid}")).is_err());
+    }
+    for bad in ["0", "-1", "inf", "NaN", "2 3", "2\nterrain-spacing 2"] {
+        assert!(parse_str(&format!("{text}\nterrain-spacing {bad}")).is_err());
+    }
+    Ok(())
 }

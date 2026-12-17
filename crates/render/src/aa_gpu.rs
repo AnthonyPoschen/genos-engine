@@ -337,9 +337,7 @@ impl Gpu {
             clear_count: u32,
             clears: *const f32,
         }
-        let pass = if !self.reflection.pass_override.is_null() {
-            self.reflection.pass_override
-        } else if self.store_scene_depth && !self.render_pass_store.is_null() {
+        let pass = if (self.store_scene_depth || self.reflection.enabled) && !self.render_pass_store.is_null() {
             self.render_pass_store
         } else {
             self.render_pass
@@ -370,16 +368,7 @@ impl Gpu {
             };
             let depth_first = !self.wire_on && !self.depth_pipeline.is_null();
             (self.fns.cmd_bind_pipe)(self.cmd, 0, if depth_first { self.depth_pipeline } else { world_pipe });
-            (self.fns.cmd_bind_set)(
-                self.cmd,
-                0,
-                self.layout,
-                0,
-                1,
-                &self.desc_set,
-                0,
-                std::ptr::null(),
-            );
+            self.bind_raster_set();
             let viewport = [0.0f32, 0.0, width as f32, height as f32, 0.0, 1.0];
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
             let scissor = [0i32, 0, width as i32, height as i32];
@@ -494,9 +483,26 @@ impl Gpu {
         }
     }
 
+    fn bind_raster_set(&self) {
+        // SAFETY: the current flight owns the raster descriptor and its command buffer.
+        unsafe {
+            (self.fns.cmd_bind_set)(
+                self.cmd,
+                0,
+                self.layout,
+                0,
+                1,
+                &self.desc_set,
+                0,
+                std::ptr::null(),
+            );
+        }
+    }
+
     fn draw_overlay_quads(&self, width: u32, height: u32) {
         unsafe {
             (self.fns.cmd_bind_pipe)(self.cmd, 0, self.overlay_pipeline);
+            self.bind_raster_set();
             let viewport = [0.0f32, 0.0, width as f32, height as f32, 0.0, 1.0];
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
             let scissor = [0i32, 0, width as i32, height as i32];
@@ -517,7 +523,7 @@ impl Gpu {
         }
     }
 
-    fn resolve_fxaa(&mut self, slot: usize) -> Result<(), String> {
+    fn resolve_fxaa(&mut self, slot: usize, layout: [u32; 2]) -> Result<(), String> {
         let image = self.color.image;
         self.copy_image_buffer(
             image,
@@ -529,13 +535,7 @@ impl Gpu {
             0,
         );
         self.buffer_barrier(self.aa_src[slot].buffer, 0x1000, 0x800, 0x1000, 0x20);
-        self.dispatch_aa(
-            self.aa_fxaa,
-            self.aa_sets[slot],
-            self.extent_w,
-            self.extent_h,
-            self.extent_w,
-        );
+        self.dispatch_aa(slot, layout);
         self.buffer_barrier(self.aa_dst[slot].buffer, 0x800, 0x1000, 0x40, 0x800);
         self.image_barrier(image, 6, 7, 0x1000, 0x1000, 0x800, 0x1000);
         self.copy_image_buffer(
@@ -552,11 +552,12 @@ impl Gpu {
         Ok(())
     }
 
-    fn dispatch_aa(&self, pipe: Handle, set: Handle, width: u32, height: u32, src_width: u32) {
-        let bgra = if self.format == 44 { 1u32 } else { 0 };
-        let pc = [width, height, src_width, bgra];
-        let groups_x = width.div_ceil(8);
-        let groups_y = height.div_ceil(8);
+    fn dispatch_aa(&self, slot: usize, [bits, red_shift]: [u32; 2]) {
+        let pipe = self.aa_fxaa;
+        let set = self.aa_sets[slot];
+        let pc = [self.extent_w, self.extent_h, bits, red_shift];
+        let groups_x = self.extent_w.div_ceil(8);
+        let groups_y = self.extent_h.div_ceil(8);
         unsafe {
             (self.fns.cmd_bind_pipe)(self.cmd, 1, pipe);
             (self.fns.cmd_bind_set)(self.cmd, 1, self.aa_layout, 0, 1, &set, 0, std::ptr::null());

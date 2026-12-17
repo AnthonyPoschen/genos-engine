@@ -60,6 +60,9 @@ pub const CONE_FIRST_FRAME: &str = "cone_first_frame";
 /// Use the current lamp map immediately when a drag resumes after a pause.
 pub const CONE_DRAG_SHADOW: &str = "cone_drag_shadow";
 
+/// Apply rigid moving occluders at the receiver on the current frame.
+pub const CONE_MOVING_OCCLUDERS: &str = "cone_moving_occluders";
+
 /// Check visibility to the probes used for voxel lighting, merging and pixel gathering.
 pub const CONE_FACE_SIGHT: &str = "cone_face_sight";
 
@@ -152,6 +155,8 @@ pub const ATLAS_FINEST_DRAW: &str = "atlas_finest_draw";
 /// Knocking this out stretches it with nearest filtering, as before: a coarse
 /// resident mip draws as square blocks.
 pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
+/// Filter small opaque details from a pyramid of the published colour atlas.
+pub const ATLAS_MINIFY: &str = "atlas_minify";
 
 /// Preserve small but valid tangent axes as the eye approaches a mesh.
 pub const NORMAL_DISTANCE: &str = "normal_distance";
@@ -162,6 +167,40 @@ pub const NORMAL_ORIENTATION: &str = "normal_orientation";
 /// Apply wear and dirt to a surface at draw time. Knocking this out leaves
 /// the baked appearance in place for every setting.
 pub const RUNTIME_FINISH: &str = "runtime_finish";
+
+/// Preserve resident vertices when the device buffer grows.
+pub const SHAPE_GROWTH: &str = "shape_growth";
+
+/// Project close terrain surfaces relative to the eye.
+pub const TERRAIN_DEPTH: &str = "terrain_depth";
+/// Blend terrain height, normal and albedo toward the next level.
+pub const TERRAIN_MORPH: &str = "terrain_morph";
+
+/// Sample and draw moving water at the simulation time.
+pub const WATER_CLOCK: &str = "water_clock";
+/// Send the wave train to the procedural ocean draw.
+pub const OCEAN_WAVES: &str = "ocean_waves";
+/// Whiten compressed wave crests when the reflection setting is on.
+pub const CREST_FOAM: &str = "crest_foam";
+/// Illuminate water from the scene sun above the horizon.
+pub const WATER_LIGHT: &str = "water_light";
+/// Shade each water region with its own scattering color and clarity.
+pub const WATER_APPEARANCE: &str = "water_appearance";
+/// Trace visible opaque geometry in the water reflection.
+pub const WATER_REFLECTIONS: &str = "water_reflections";
+/// Focus sunlight on submerged receivers.
+pub const WATER_CAUSTICS: &str = "water_caustics";
+/// Resolve the waterline on the near plane when the eye crosses the surface.
+pub const WATERLINE: &str = "waterline";
+/// Attach the water geometry prepared by the simulation thread.
+pub const PREPARED_WATER: &str = "prepared_water";
+/// Upload the automatic worker's vertices in an ordinary draw.
+pub const WATER_WORKER: &str = "water_worker";
+/// Add wakes when a moving body cuts across the surface.
+pub const WATER_WAKE: &str = "water_wake";
+pub const STRAND_BEND: &str = "strand_bend";
+pub const GRASS_COVER: &str = "grass_cover";
+pub const GRASS_LOD: &str = "grass_lod";
 
 /// True when the named production guard is in force.
 #[must_use]
@@ -214,6 +253,7 @@ mod tests {
         assert!(super::guard(super::CONE_FIELD_SEAT));
         assert!(super::guard(super::CONE_LAMP_FOLLOW));
         assert!(super::guard(super::CONE_DRAG_SHADOW));
+        assert!(super::guard(super::CONE_MOVING_OCCLUDERS));
         assert!(super::guard(super::CONE_FACE_SIGHT));
         assert!(super::guard(super::CONE_WALL_VISIBILITY));
         assert!(super::guard(super::CONE_CORNER_BOUNCE));
@@ -235,6 +275,24 @@ mod tests {
         assert!(super::guard(super::NORMAL_DISTANCE));
         assert!(super::guard(super::NORMAL_ORIENTATION));
         assert!(super::guard(super::RUNTIME_FINISH));
+        assert!(super::guard(super::TERRAIN_DEPTH));
+        assert!(super::guard(super::TERRAIN_MORPH));
+        assert!(super::guard(super::WATER_CLOCK));
+        assert!(super::guard(super::OCEAN_WAVES));
+        assert!(super::guard(super::CREST_FOAM));
+        assert!(super::guard(super::WATER_LIGHT));
+        assert!(super::guard(super::WATER_CAUSTICS));
+        assert!(super::guard(super::WATERLINE));
+        assert!(super::guard(super::PREPARED_WATER));
+        assert!(super::guard(super::WATER_WORKER));
+        assert!(super::guard(super::WATER_REFLECTIONS));
+        assert!(super::guard(super::WATER_APPEARANCE));
+        assert!(super::guard(super::WATER_WAKE));
+        assert!(super::guard(super::STRAND_BEND));
+        assert!(super::guard(super::GRASS_COVER));
+        assert!(super::guard(super::GRASS_LOD));
+        assert!(super::guard(super::SHAPE_GROWTH));
+        assert!(super::guard(super::ATLAS_MINIFY));
         assert!(super::guard("unknown_guard"));
     }
 }

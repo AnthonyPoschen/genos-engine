@@ -145,7 +145,7 @@ impl Editor {
         ui.search_icon(x + 12.0, y + 9.0, TEXT, bg);
         ui.text(rect(x + 35.0, y, 38.0, 34.0), "Find", TEXT, bg);
         if !compact {
-            ui.text(rect(x + 76.0, y, 46.0, 34.0), "Ctrl K", MUTED, bg);
+            ui.text(rect(x + 76.0, y, 46.0, 34.0), "Ctrl F", MUTED, bg);
         }
         ui.hits.push((find, Act::Show("find")));
         let x = x + find_w;
@@ -677,19 +677,109 @@ impl Editor {
         } else if !self.pulse.is_empty() {
             &self.note
         } else {
+            self.draw_camera_hint(ui);
             return;
         };
         if text.is_empty() {
             return;
         }
+        if let Some(r) = self.note_rect(ui, ui.font.width(text) + 32.0) {
+            ui.panel(r);
+            ui.centered(rect(r.x + 8.0, r.y, r.w - 16.0, r.h), text, TEXT, BG);
+        }
+    }
+
+    fn draw_camera_hint(&self, ui: &mut Frame) {
+        let orbit = self.orbiting();
+        let walking = self.live.cam.walking();
+        let drive = self.live.cam.drive;
+        if drive.is_none() && !orbit && !walking && self.live.now_ms >= self.live.cam.hint_until {
+            return;
+        }
+        let mode = if orbit { "Orbit" } else if walking { "Walk" } else { "Free" };
+        let speed = self.live.cam.speed_mps();
+        let precision = usize::from(speed < 100.0) + usize::from(speed < 10.0);
+        let label = match drive {
+            Some((speed, _)) => format!("Drive  {:.0} km/h", speed * 3.6),
+            None => format!("{mode}  {speed:.precision$} m/s"),
+        };
+        let speed_width = ui.font.width("Orbit  8888 m/s") + 28.0;
+        let hints: &[&str] = if drive.is_some() {
+            &["WASD / IJKL    Space brake    C camera    R reset    V exit", "Space brake    C view    R reset    V exit", "C view    V exit"]
+        } else if orbit {
+            &["Esc to unfocus", "Esc"]
+        } else if walking {
+            &["G fly    Hold Shift faster    Ctrl slower    +/- fine    0 reset", "G fly    Shift / Ctrl    +/-    0 reset", "G fly"]
+        } else if self.live.cam.ground.is_some() {
+            &["G walk    Hold Shift faster    Ctrl slower    +/- fine    0 reset", "G walk    Shift / Ctrl    +/-    0 reset", "G walk"]
+        } else {
+            &["Hold Shift faster    Ctrl slower    +/- fine    0 reset", "Shift / Ctrl    +/-    0 reset", "+/-    0 reset"]
+        };
+        let parked = drive.is_none() && self.live.cam.vehicle_available && self.viewport_keys();
+        let enter = match (parked, drive.is_some(), self.live.cam.hatch_opening) {
+            (true, _, Some(_)) => "V drive    H hatch    ",
+            (true, _, None) => "V drive    ",
+            (_, true, Some(_)) => "H hatch    ",
+            _ => "",
+        };
+        let mut condition = String::new();
+        if drive.is_some() {
+            for (pair, labels) in [
+                (self.live.cam.condition, ["Guard", "Engine"]),
+                (self.live.cam.rear_condition, ["Rear bumper", "Rear drive"]),
+            ] {
+                if let Some([a, b]) = pair.filter(|v| v[0] < 1. || v[1] < 1.) {
+                    use std::fmt::Write;
+                    let _ = write!(
+                        condition, "{} {:.0}%    {} {:.0}%    ",
+                        labels[0], a * 100., labels[1], b * 100.
+                    );
+                }
+            }
+        }
+        condition.push_str(enter);
+        let enter = condition.as_str();
+        let enter_width = ui.font.width(enter);
+        for hint in hints {
+            let width = speed_width + enter_width + ui.font.width(hint) + 32.0;
+            if width > self.viewport[0] - 32.0 {
+                continue;
+            }
+            if let Some(r) = self.note_rect(ui, width) {
+                ui.round(r, 11.0, BG);
+                ui.centered(rect(r.x, r.y, speed_width, r.h), &label, MINT, BG);
+                ui.box_at(rect(r.x + speed_width, r.y + 9., 1., 19.), LINE);
+                let keys = rect(r.x + speed_width, r.y, width - speed_width, r.h);
+                if enter.is_empty() {
+                    ui.centered(keys, hint, TEXT, BG);
+                } else {
+                    ui.centered(keys, &format!("{enter}{hint}"), TEXT, BG);
+                }
+                return;
+            }
+        }
+        let (compact, width) = if parked {
+            let keys = format!("{enter}{}", hints.last().copied().unwrap_or_default());
+            let width = ui.font.width(&keys) + 32.;
+            (keys, width)
+        } else {
+            (label, speed_width)
+        };
+        if let Some(r) = self.note_rect(ui, width) {
+            ui.round(r, 11.0, BG);
+            ui.centered(r, &compact, MINT, BG);
+        }
+    }
+
+    fn note_rect(&self, ui: &Frame, width: f32) -> Option<Rect> {
         let [w, h] = self.viewport;
-        let width = (ui.font.width(text) + 32.0).min(w - 32.0);
+        let width = width.min(w - 32.0);
         let y = if self.workspace.surface == Surface::Move {
             h - 118.0
         } else {
             h - 54.0
         };
-        let Some(r) = [(w - width) / 2.0, w - GAP - width, GAP]
+        [(w - width) / 2.0, w - GAP - width, GAP]
             .map(|x| rect(x, y, width, 37.0))
             .into_iter()
             .find(|r| {
@@ -697,10 +787,5 @@ impl Editor {
                     .iter()
                     .any(|(b, _)| b.x < r.x + r.w && b.x + b.w > r.x && b.y < r.y + r.h && b.y + b.h > r.y)
             })
-        else {
-            return;
-        };
-        ui.panel(r);
-        ui.centered(rect(r.x + 8.0, r.y, width - 16.0, r.h), text, TEXT, BG);
     }
 }

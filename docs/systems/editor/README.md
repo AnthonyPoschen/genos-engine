@@ -23,7 +23,7 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 
 `make editor` runs `genos-editor` (`editor/src/main.rs`). The scene fills the window. The editor uses a desktop TrueType font where available and falls back to the engine’s small font.
 
-- Press Ctrl+K or click Find. Type a name, kind or model path. Scene sorts matches by distance from the camera to the world position or model bounds centre. Switch to Best match to put exact names first. Click Any distance to cycle through 10, 50 and 250 metres and back. A sun has no location and drops out of a finite range.
+- Press Ctrl+F or click Find. Type a name, kind or model path. Scene sorts matches by distance from the camera to the world position or model bounds centre. Switch to Best match to put exact names first. Click Any distance to cycle through 10, 50 and 250 metres and back. A sun has no location and drops out of a finite range.
 - Switch to [Assets](../asset-browser.md#find-in-genos-editor) to search the project, including unused assets. Left and Right switch scope and retain the query. Up and Down move through results. Use the wheel or Prev and Next for pages. Enter or a click frames a scene object or inspects an asset. Find in the inspector returns to the list.
 - Select in the scene for Inspect, Move and Ask. The editor shows [agent tools](agent-inspection.md#contextual-tools) only on matching objects. Use the Back arrow or Escape to return one page. Back keeps slider adjustments. Use Discard to reverse a preview. Escape in the scene clears selection.
 - Click the pencil on a selection or in Inspect. Type to replace the name, or use the arrows to edit it. Enter or a click outside saves the [instance label](../scene.md#editor-overrides). Escape cancels. The pencil on a pinned panel works the same way. Renaming a placed model preserves its source name, asset path and sibling instances.
@@ -38,10 +38,10 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - The sliders icon opens Settings below the toolbar. Toggle **FPS counter** in the first row. Scene, Rendering and Performance open live controls. Joint limits appears when a skeleton provides per-bone controls. Meshes opens the viewer. Changes holds undo, redo and agent edit controls. Back or Escape returns one level. See [the menu and navigation proposal](settings-plan.md) and [how to add a Settings row](workspace-ui.md#add-a-settings-row).
 - [Workspace configuration](workspace-ui.md) controls the floating panels, colors and custom controls. `--ui-system FILE` and `--ui-project FILE` select the two files. Agents use `editor.ui` to discover bindings, test a layout and save it.
 
-- The camera orbits a target: right drag orbits, middle drag pans, the wheel zooms, `F` frames the selection. The arrow keys walk the target over the ground plane (Up ahead, Right to the side), and Shift with Up or Down lifts or lowers it, so a trackpad with no middle button can move the view. The walk keeps the yaw, pitch and distance; its speed is 0.6 orbit distances a second, at least 1 m/s, and a frame counts at most 100 ms.
+- [Move the camera](#move-the-camera) with WASD, IJKL or the arrows. Hold Shift for faster travel or Ctrl for slower travel.
 - The frame-rate plate appears at the bottom right of the viewport. Enable it under Settings → FPS counter or with `set_fps_counter`.
 - A left click picks through the camera the renderer draws with (`OrbitCamera::picture`). Shift or Control toggles membership in the selection.
-- Choose Move or press W, E or R to show [gizmos](gizmos.md) for translation, rotation or scale. Done hides the handles. Each drag is one undo step. Ctrl+Z undoes your last change. Ctrl+Shift+Z and Ctrl+Y redo it. Ctrl+D duplicates and Delete deletes.
+- Choose Move or press 1, 2 or 3 for the translation, rotation or scale [gizmos](gizmos.md). R also selects scale. Done hides the handles. Each drag is one undo step. Ctrl+Z undoes your last change. Ctrl+Shift+Z and Ctrl+Y redo it. Ctrl+Shift+D duplicates and Delete deletes.
 - Scroll Inspect with the wheel. Click a mesh link to open its viewer.
 - The editor opens the `room` scene by default. `--scene` picks another. A change of scene, or of a setting, goes through the same settings code the lighting program uses, and a new scene becomes the editor's document.
 - MCP listens on port 8765 by default. Pass `--mcp-port` or set `GENOS_MCP_PORT`. The editor processes scene edits and screenshot requests each frame.
@@ -50,6 +50,310 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - `--viewer-gpu` draws the mesh viewer with the full GPU path (the baked maps, lit, with ambient specular) on a software device too. Without it only a hardware GPU draws that path, and lavapipe gets the simpler CPU picture. Use it for headless review renders of baked materials: `genos-editor --headless --viewer-gpu --frames 40 --drive {"do":"open_file",...} --drive {"do":"viewer_view","target":[x,y,z],"distance":d}`.
 
 The separate `genos-mesh` binary (`make mesh`) opens mesh-workbench workspaces.
+
+### Move the camera
+
+The editor opens in **Free** mode. Right drag turns the camera in place.
+A left drag in empty space also turns the camera. Middle drag or Shift
+with a left drag pans the view. The window locks the pointer during a
+drag when the display server supports it.
+
+| Movement | WASD | IJKL | Arrows |
+| --- | --- | --- | --- |
+| Forward and back along the view | W and S | I and K | Up and Down |
+| Left and right | A and D | J and L | Left and Right |
+| Up and down in the world | Q and E | U and O | |
+
+The keys work without a mouse button. The wheel moves the camera along
+the view by ⅛ second of travel per notch. A held key counts up to 100 ms
+per frame. The camera keeps its speed as the view changes.
+
+Over [terrain](../terrain.md), press `G` to enter **Walk** mode. The eye
+moves to 1.7 m above the terrain. The keys and wheel follow the ground
+even when you look up or down. The vertical keys have no effect. Camera
+drags turn the view in place. The camera stops at the edge of the loaded
+terrain. Only terrain controls the height. Walk slides along
+[solid scenery](../terrain.md#static-scenery) and the parked vehicle.
+Press `G` again to fly through objects from that position. Walk and Free
+each keep their last speed.
+
+- Hold Shift to accelerate or Ctrl to slow down. Release the key to keep that speed. Every 0.5 s doubles or halves the speed.
+- Use `+` or `=` and `-` for fine steps. Eight presses double or halve the speed.
+- Press `0` to restore 1.6 m/s in Walk or 8 m/s in Free and Orbit. The speed ranges from 0.25 to 8192 m/s.
+- Check the bottom of the viewport for the current speed and mode.
+
+Double-click an object to focus it and enter **Orbit** mode. The camera
+aims at the centre of a solid and keeps its distance when already close.
+A drag rotates around the object. The wheel and the forward and back keys change
+the distance. The other movement keys orbit the object. Escape in the
+viewport or a click in empty space releases focus without moving the camera.
+A single click on a different object also releases focus. F and Find frame
+an object without starting an orbit. A double-click on the sun turns the
+camera toward it. Framing an object or starting an orbit ends Walk.
+Releasing orbit returns to Free.
+
+### Paint grass on terrain
+
+Press B over a terrain viewport or launch with `--grass-brush`. Drag to paint, hold Shift to erase and use Ctrl+Z for the last drag. The wheel changes the radius and Ctrl+wheel changes the length. The [terrain record](../terrain.md#paint-grass-and-place-trees) explains the export path and how to reuse a brush history.
+
+### Preview a vehicle over terrain
+
+Pass an opening `--drive` command after positioning the camera over resident
+ground. One preview fits in a scene. Paths resolve from the launch directory.
+This example uses illustrative file names and dimensions in metres.
+
+```json
+{"do":"vehicle","body":"body.glb","wheel":"wheel.glb","wheelbase":3.3,"track":1.82,"radius":0.47,"driver":[-0.634,1.55,-0.23],"view":"chase"}
+```
+
+The vehicle takes the camera's horizontal position and yaw. Model the body
+at ground level between the axles, forward along −Z and up along +Y. Centre
+the wheel at its hub with the outer face along +X. Four instances share its
+textures. Specify the driver's eye relative to the body origin. Choose
+`chase` (default), `cab` or `parked`. A second `camera` command after a parked
+vehicle gives a repeatable inspection angle.
+
+To animate the cab, give the glTF nodes `steering` and `speedometer` a pivot
+at their respective centres, with local Z facing the driver. Add
+`steering_degrees` for the clockwise rotation at full right lock. Add
+`speedometer_degrees` for the sweep from zero to full scale and
+`speedometer_mps` for the speed at the end of that sweep. Positive rotation
+is clockwise as seen by the driver. Omit these fields to keep the body static.
+
+WASD, IJKL and arrow keys steer and drive. Hold back to brake then reverse.
+Space stops, C changes camera and R resets. Hold right drag to look around.
+V or Escape parks the vehicle and releases the camera. V resumes driving.
+In `editor.context`, `camera.mode` reports `chase` or `cab` and `speed_mps`
+reports signed velocity. The viewport shows km/h.
+
+[RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain below
+each wheel. Missing ground stops travel. With suspension enabled, a 120 Hz
+step integrates linear and angular velocity, including during flight and
+rollovers. The chase camera pulls in near walls and overhangs.
+
+#### Vehicle contacts
+
+Set `collision_width_m` between track and full model width to centre the
+chassis box and exclude mirrors. Use `collision_clearance_m` to put its
+bottom at the height of the broad lower bodywork above the road. A narrow
+part below that level would otherwise act like a full-width skid plate.
+The box keeps its original top. Wheels sweep separately against walls and
+sample their rolling arc over stair edges and reachable rubble. When the
+chassis carries the weight, the tyres lose drive.
+
+The same box sweeps [standing trees](../foliage.md#intent-and-code) in
+both driving modes. The nearer of a wall or tree takes the first hit.
+A head-on strike stops the car or shears the trunk at contact height
+and slows the car. A glancing strike can deflect it. Check
+`collision.last_tree_impact` for the segment, point, normal, incoming
+normal speed, impulse and whether the wood broke. A car can reverse away
+from an intact trunk. Driving over a cut stump or loose branch is free.
+
+A game can opt into [terrain damage](../terrain.md#static-scenery) by
+adding fields like these to the vehicle command.
+
+```json
+{
+  "impact": {
+    "restitution": 0.2, "guard_kj": 110, "engine_kj": 260,
+    "rear_bumper_kj": 48, "rear_drive_kj": 180,
+    "pieces": {"timber": 2, "wall": 90, "support": 140}, "collapse_after": 2,
+    "materials": {
+      "timber": {"endurance_kj": 1.8, "yield_n": 2800, "yield_seconds": 0.14,
+                 "restitution": 0.08, "crush_ratio": 0}
+    }
+  },
+  "expose": {
+    "id": "rover",
+    "fields": ["motion", "suspension", "wheels", "collision", "damage", "tuning"]
+  }
+}
+```
+
+The contact point, its normal and effective mass determine the impulse.
+Each listed role has a fracture energy in kJ. Optional material settings
+accumulate work from blows at 1.5 m/s or faster and overload from sustained
+contact. Pressure damage starts above `yield_n` and reaches its maximum
+rate at twice that force, breaking a fresh piece in `yield_seconds`.
+The first step closing a gap is excluded from sustained force.
+`crush_ratio` sets vehicle wear per unit of fracture work. Slower pushes
+can break a fastener without consuming vehicle capacity.
+
+The contact normal relative to the body selects the protected end, even
+while sliding. Front damage consumes the guard before the engine and rear
+damage consumes the bumper before the rear drive. The engine scales all
+drive torque and the rear drive scales the rear axle's share. Rear capacities
+default to the corresponding front capacities. **R** restores the spawn,
+standing pieces, fatigue and loose objects together.
+
+Inspect `editor.context` → [objects](agent-inspection.md) → `details`.
+Compare each corner's gap, travel, load, spring and damper force with
+the available grip and the current contact. Inspect `wheels[].surface`,
+`grip_limit_n`, `lateral_n`, `longitudinal_n`, `slip_rad` and
+`water_lift_fraction` for tyre response. Check `collision.surface.fatigue`
+and `damage.press_force_n` during a push. `damage.last_impact` keeps the
+normal, speed, impulse, energy split, end struck and number of released
+bodies. `motion.rubble_delta_mps` measures the velocity change from contact
+with moving pieces during the last update. Run
+`cargo test --release -p genos-editor --bin genos-editor road_motion` for
+the stair restart, airborne contact, rebound and breakage regressions.
+
+The [preview](../../../editor/src/vehicle.rs) moves three boxes with the
+body and one cylinder with each wheel. These [moving occluders](../lighting/README.md#moving-occluders)
+approximate the vehicle silhouette using the track, wheelbase and tyre radius.
+Check the ground in side light while driving and inspect the cab for false
+shadows. Reloading the scene or rebuilding its fixed geometry clears the preview.
+
+Run `cargo test -p genos-editor road_motion` for steering, reverse, tyre
+contact, ground changes and the terrain boundary. For a visual check, start
+parked, press V, drive on a bend and press C. Check the dashboard sightline
+and wheel contact. Park and use `scene.camera` to inspect the opposite side.
+The editor now follows that pose after processing debug commands.
+
+#### Parked equipment previews
+
+Use `pose_groups` in the vehicle command to compare equipment on one
+parked vehicle. Each group cycles independently. Press its key to advance
+or hold Shift and press the key to step back. The chosen poses follow the
+vehicle when driving. Use `hatch_open: true` with `hatch_degrees` to start
+with the hatch open.
+
+```json
+{"pose_groups":[{"key":"key_n","start":0,"parts":[
+  {"node":"seat","degrees_z":[0,90]},
+  {"model":"case.glb","at":[0,0.95,0.6],"degrees_z":[null,0]}
+]}]}
+```
+
+A named body node swings about its authored local Z axis at 180 degrees
+per second. A separate glTF model mounts at an XYZ offset in body metres.
+A null angle hides the part. Newly visible parts wait for the hinges to
+finish. Each part needs the same number of poses within a group, at least
+two. The zero-based `start` defaults to 0. Use distinct keyboard keys
+that are free in the viewport. Missing nodes, invalid models, angles outside
+±360°, repeated group keys and invalid steps fail the opening command.
+
+Include `poses` in the vehicle's exposed fields to read each key, selected
+step and current angles through `editor.context`. Reuse the step as `start`
+for a headless `--drive` capture. Run
+`cargo test -p genos-editor --bin genos-editor vehicle::poses` to check
+wraparound, reversal, visibility timing and invalid tracks.
+
+Add a `clip` to a model to animate its named nodes independently of
+the group. For example, this attachment mounts facing backwards and
+spins its roller twice while lowering it one metre.
+
+```json
+{"model":"awning.glb","at":[0,1,0],"yaw_degrees":180,"degrees_z":[null,0],
+ "clip":{"key":"key_left_bracket","seconds":1.4,"start":0,"nodes":{
+   "roll":{"samples":[[0,0,0,0,1,1,1],[0,-1,0,-720,0.5,0.5,1]]},
+   "sheet":{"show_from":0.5}
+ }}}
+```
+
+Press the clip key to play or reverse from the current position.
+Each instance needs its own key, distinct from the group keys. A hidden
+attachment pauses and ignores input until it appears again. To test this,
+hide a moving model, press its key, then refit it. In `editor.context`,
+check that its entry under `poses[].clips` keeps its normalized `time` and
+`target` while hidden and resumes toward that target when visible.
+
+`seconds` must be positive. `start` sets the initial time from 0 to 1
+and defaults to 0. Motion eases in and out. Supply at least two samples
+evenly spaced along the eased `travel`. Each sample gives XYZ translation
+in metres, rotation about Z in degrees and three positive scale factors
+in attachment space. For visibility alone, use `show_from` to reveal
+a node once travel reaches that fraction. Unknown node names fail to load.
+
+These are local editor controls. The author supplies the poses and owns
+the selected step. No state is replicated, predicted or rolled back.
+The headless editor can restore a step without input. The preview does
+not run on a game server. Accessories have no mass or collision hull.
+
+#### Steering and suspension
+
+The optional `steering` object sets `inner_degrees`, `lock_seconds`
+and `return_seconds`. A short key press makes a small correction. Holding
+the key reaches full lock at any speed. The input takes up to 30% longer
+at speed. The front wheels follow separate arcs. Acceleration and
+cornering share the friction available at each wheel. Braking reserves
+some force for steering. Compare Space and reverse input from 25 m/s with
+`cargo test -p genos-editor --bin genos-editor braking_at_full_lock`.
+
+For a sprung vehicle, the optional `drivetrain` and `tyres` objects
+take complete sets of values. Omit either object to use its defaults.
+
+```json
+{
+  "drivetrain": {
+    "low_torque_nm": 8700, "cruise_torque_nm": 6345, "shift_mps": 6,
+    "forward_mps": 34, "reverse_mps": 9, "rear_share": 0.5
+  },
+  "tyres": {
+    "reference_n": 7357.5, "saturation_n": 16500, "sensitivity": 0.13,
+    "pavement": 1, "dirt": 1, "grass": 1, "peak_slip_rad": 0.12,
+    "sliding_ratio": 0.85, "drainage_mm": 5, "pressure_kpa": 240,
+    "wet_ratio": 0.82, "water_mm": 0
+  }
+}
+```
+
+Wheel torque blends from low to cruise up to `shift_mps`. Below 4 m/s
+the split moves toward the wheels carrying the load. At higher speeds
+`rear_share` controls the rear fraction. Surface factors multiply the base
+grip. Load sensitivity reduces the gain in grip as wheel load increases
+towards saturation. The water film is uniform. Pressure, tread drainage
+and speed determine the estimated loss of grip to water lift.
+
+The [tyre contact model](../../../editor/src/road_motion/traction.rs)
+uses a curved rise in side force. Half of `peak_slip_rad` requests 75%
+of peak force. Beyond the peak, the force falls toward `sliding_ratio`.
+Slip angle also limits how much traction the motor can use. The contact
+still has to fit both forces within the load-dependent friction circle.
+
+A tyre takes distance to build or release force. The preview approximates
+that distance as one radius at small slip, falling to half a radius near
+the peak. Below 4 m/s it smoothly fades the previous force as the contact
+slows. Since all wheels read the same initial body motion, loaded wheels
+share the impulse needed to arrest sideways drift. This avoids repeatedly
+correcting the same velocity near rest.
+
+[Off-road tyre tests](https://vtechworks.lib.vt.edu/bitstream/handle/10919/36129/Hopkins_BM_T_2009.pdf#page=86)
+distinguish peak force from cornering stiffness. The
+[SIMON calculation manual](https://manuals.edccorp.com/programs/SIMON/04-calculation-method/)
+describes low-speed drift and jitter. The coefficients here are simulation
+approximations. Run `cargo test -p genos-editor --bin genos-editor traction_tests`
+to check a 40 km/h bend, powered steering release, reverse braking, low-speed
+drift, wet grip and high-speed breakaway on different surfaces.
+
+Add a `suspension` object to the vehicle command or scene entry to enable
+four sprung wheel stations. Omit it to fit the chassis directly to the road.
+All rates refer to displacement at the wheel.
+
+| Field | Meaning |
+| --- | --- |
+| `mass_kg` | Sprung mass with equal static loads |
+| `spring_n_m` | Spring rate per wheel in N/m |
+| `compression_ns_m`, `rebound_ns_m` | Damping in N·s/m on compression and extension |
+| `bump_damping_ns_m` | Extra compression damping at the stop, rising quadratically from 60% travel |
+| `bump_m`, `droop_m` | Upward and downward hub limits from loaded ride height |
+| `anti_roll_nm_rad` | Roll stiffness per axle in N·m/rad |
+| `roll_arm_m`, `cg_height_m` | Roll inertia adjustment and centre of gravity height |
+| `grip` | Tyre friction coefficient |
+
+Read `editor.context` → `camera.suspension` for steering angle, lateral
+and longitudinal acceleration, heave and road-relative pitch and roll.
+Positive roll lifts the right side. Positive pitch lifts the nose.
+The `load_n` and `travel_m` arrays give front left, front right, rear
+left and rear right values. Positive travel means compression.
+
+For moving links, use mesh nodes named `suspension.<corner>.<part>`.
+Each corner (`fl`, `fr`, `rl`, `rr`) uses five anchors. Place `hub` at the
+outer joint, `arm` and `shaft` at their inner pivots, `coil` at the
+upper spring seat and `seat` at the lower seat. The X positions set
+the leverage. Test the real wheel transforms on a diagonal ledge with
+`cargo test -p genos-editor --bin genos-editor ride_tests`. A travel
+readout alone missed a hub shifting sideways relative to the body.
 
 ### What the editor saves
 
@@ -137,10 +441,25 @@ Run `cargo run -p genos-editor-debug -- --check` to pin a light, open Inspect, c
 
 Closing a lamp tool used to undo the adjustment. `cargo test -p genos-editor-dock --test workspace` checks actual slider releases, X, Escape, Before, Discard and save failures. `cargo test -p genos-scene-program scene_edits_survive` reloads a scratch file through the catalogue and checks the lamp color and solid position, a failed save and a return to the defaults.
 
+The camera used to orbit every time the author turned. Speed depended on
+zoom. `cargo test -p genos-editor-dock --test walk --test lamps` checks free
+turns, focus and release, wheel travel, slopes, terrain edges, changes to
+the terrain under a stationary camera and 0.25 m/s movement at 40 km.
+`cargo test -p genos-editor --bin genos-editor navigation_tests` checks
+both keyboard layouts, the speed modifiers and `G` in Find and the viewport.
+In `editor.context`, read `camera.mode`, `eye`, `target`, `speed_mps` and
+its alias `walk_mps`. When `camera.terrain_y` is null, the editor has no
+terrain sample at the eye. Walk requires a sample to start. In Walk,
+`camera.eye[1]` stays 1.7 m above `camera.terrain_y` while terrain is available.
+
 Use these repeatable `--drive` commands for screen checks.
 
 | Command | Result |
 | --- | --- |
+| `{"do":"camera","speed_mps":128}` | Set the speed for this session without moving the camera. |
+| `{"do":"camera","mode":"walk","speed_mps":20}` | Follow terrain at 20 m/s. Omit `speed_mps` to keep the last Walk speed. |
+| `{"do":"camera","mode":"free"}` | Resume flight at the last Free speed. |
+| `{"do":"focus"}` and `{"do":"unfocus"}` | Orbit the selection or resume free movement. |
 | `{"do":"workspace","panel":"find"}` | Open a panel. Other values are `viewport`, `inspect`, `move`, `ask` and `settings`. |
 | `{"do":"find","query":"light","nearest":true,"radius":10}` | Filter the open scene by metres. Omit `radius` for all distances. |
 | `{"do":"find","scope":"assets","query":"wood","choose":0}` | Inspect the first project match. Omit the zero-based `choose` to leave the list open. |
@@ -183,4 +502,3 @@ The old Light settings shortcut took a second path to the same lamp. `cargo test
 - Each point lamp is a bulb icon in the viewport and each sun an icon with a ray arrow (in the top right corner when its place is off screen). A click within 16 px picks it; Settings → Sun, the `select_sun` drive and `select_name` pick the sun with no click.
 - A selected sun opens a tuning session with Azimuth, Altitude, Time, Latitude, Day and Clock rows. Drag a row, or set it with `tune_set` / `set_field`.
 - **Sun clock.** `Scene.sun_clock` (latitude, day of year, follow) and `lighting.time_of_day` place the sun with a simple solar model (`genos_scene::solar_angles`; azimuth 0 is -Z, growing toward +X). Setting the time of day, or the latitude or day while the sun follows, writes the sun's azimuth and elevation in the same recorded change, so undo and discard are exact. Writing an angle by hand detaches the sun (`follow_clock` 0) until the time of day is set again. Ambient and sky keep reading `lighting.time_of_day` only. The first sun carries scene overrides for the clock.
-- A double click on a thing centres the camera on it with a short glide and orbits round that point. A left drag in empty space orbits round the focus point; Shift and a left drag pans. During an orbit or pan the window locks the pointer, so the drag goes on past the screen edge; with no lock available it uses the pointer position.

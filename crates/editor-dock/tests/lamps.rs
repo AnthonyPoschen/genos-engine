@@ -3,7 +3,7 @@
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
-use genos_editor_dock::{Editor, EditorInput};
+use genos_editor_dock::{Editor, EditorInput, EditorKey};
 use genos_scene::{sun_angles, Floor, Light, Scene, Shape, Solid, Vec3};
 
 const VIEW: [f32; 2] = [1280.0, 720.0];
@@ -178,7 +178,9 @@ fn a_point_lamp_has_no_sun_fields() {
 #[test]
 fn a_double_click_centres_the_camera_on_the_thing_and_orbits_round_it() {
     let mut editor = editor();
-    let solid = Vec3::new(3.0, 0.0, 2.0);
+    let solid = Vec3::new(3.0, 0.5, 2.0);
+    let eye = Vec3::new(3.0, 0.5, 6.0);
+    editor.look_from(eye, 0.0, 0.0);
     let at = editor.project(Vec3::new(3.0, 0.5, 2.0)).expect("solid on screen");
     click(&mut editor, at, 0);
     click(&mut editor, at, 150);
@@ -188,7 +190,8 @@ fn a_double_click_centres_the_camera_on_the_thing_and_orbits_round_it() {
     }
     assert!(!editor.gliding());
     let target = camera_target(&editor);
-    assert!((target - solid).length() < 1.0, "target {target:?} is on the solid");
+    assert!((editor.camera().eye() - eye).length() < 0.001, "focus backed away from a centered solid");
+    assert!((target - solid).length() < 0.001, "target {target:?} is on the solid");
     // Orbiting keeps the target.
     let yaw = editor.camera().yaw;
     editor
@@ -213,18 +216,20 @@ fn a_single_click_does_not_move_the_camera() {
 }
 
 #[test]
-fn a_left_drag_in_empty_space_orbits_and_keeps_the_selection() {
+fn a_left_drag_in_empty_space_turns_in_place_and_keeps_the_selection() {
     let mut editor = editor();
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#).expect("select");
     let vp = editor.paint().viewport;
     let start = [vp.x + 20.0, vp.y + vp.h * 0.65];
+    let eye = editor.camera().eye();
     let yaw = editor.camera().yaw;
     frame(&mut editor, start, true, 0);
     assert_eq!(editor.selection().len(), 1, "a press alone does not clear");
     frame(&mut editor, [start[0] + 30.0, start[1]], true, 16);
     frame(&mut editor, [start[0] + 60.0, start[1]], true, 32);
     frame(&mut editor, [start[0] + 60.0, start[1]], false, 48);
-    assert!(editor.camera().yaw > yaw, "the drag orbited");
+    assert!(editor.camera().yaw > yaw, "the drag turned the view");
+    assert!((editor.camera().eye() - eye).length() < 1e-5);
     assert_eq!(editor.selection().len(), 1, "a drag keeps the selection");
     click(&mut editor, start, 500);
     assert!(editor.selection().is_empty(), "a click on nothing clears it");
@@ -269,4 +274,61 @@ fn a_locked_pointer_drags_by_relative_motion_and_does_not_jump_at_the_edge() {
     editor.input(&release).expect("release");
     assert!((editor.camera().yaw - yaw - turned).abs() < 1.0e-6);
     assert!(!editor.wants_pointer_lock());
+}
+
+#[test]
+fn escape_releases_orbit_in_place() -> Result<(), String> {
+    let mut editor = editor();
+    let at = editor.project(Vec3::new(3., 0.5, 2.)).expect("solid on screen");
+    click(&mut editor, at, 0);
+    click(&mut editor, at, 150);
+    for _ in 0..20 {
+        frame(&mut editor, [10., 700.], false, 1000);
+    }
+    let before = editor.camera();
+    let mut input = EditorInput { x: 100., y: 460., wheel: 1., now_ms: 1200, ..EditorInput::default() };
+    editor.input(&input)?;
+    let orbit = editor.camera();
+    assert!(orbit.distance < before.distance);
+    assert_eq!(orbit.target, before.target);
+    editor.drive(r#"{"do":"camera","speed_mps":20}"#)?;
+    input.wheel = 0.;
+    input.walk = [1., 0., 0.];
+    input.now_ms += 50;
+    editor.input(&input)?;
+    assert_eq!(editor.camera().target, orbit.target);
+    assert!(editor.camera().yaw < orbit.yaw);
+    let orbit = editor.camera();
+    input.walk = [0.; 3];
+    input.keys.push(EditorKey::Clear);
+    editor.input(&input)?;
+    assert_eq!(editor.camera(), orbit);
+    input.keys.clear();
+    input.buttons[1] = true;
+    editor.input(&input)?;
+    input.x += 90.;
+    editor.input(&input)?;
+    assert!(editor.camera().yaw > orbit.yaw);
+    assert!((editor.camera().eye() - orbit.eye()).length() < 1e-5);
+    Ok(())
+}
+
+#[test]
+fn frame_key_and_a_single_click_leave_free_look_enabled() -> Result<(), String> {
+    let mut editor = editor();
+    let at = editor.project(Vec3::new(3., 0.5, 2.)).expect("solid on screen");
+    click(&mut editor, at, 0);
+    editor.input(&EditorInput { keys: vec![EditorKey::Frame], ..EditorInput::default() })?;
+    assert!(editor.gliding());
+    for _ in 0..20 {
+        frame(&mut editor, [10., 700.], false, 1000);
+    }
+    let before = editor.camera();
+    let mut drag = EditorInput { x: 92., y: 460., buttons: [false, true, false], ..EditorInput::default() };
+    editor.input(&drag)?;
+    drag.x += 50.;
+    editor.input(&drag)?;
+    assert!(editor.camera().yaw > before.yaw);
+    assert!((editor.camera().eye() - before.eye()).length() < 1e-5);
+    Ok(())
 }

@@ -1,0 +1,8 @@
+name foliage
+kind rhai
+rhai debug/scenes/foliage.rhai
+review Compare the planted roots with the moving tips. Hit a fork, then the trunk.
+checkpoint tree 3.9 2.1 8.3 look 0 2.5 0
+checkpoint grass 0.8 0.67 4.9 look 0 0.25 1.45
+checkpoint paint 0 9.5 3.8 look 0 0 0
+check tree mean 10

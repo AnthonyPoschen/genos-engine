@@ -1,0 +1,120 @@
+//! One rigid body from stationary suspension through free flight and back.
+//! Coordinates accumulate in f64 since a regional position can be 20 km out.
+use super::{f32_from_f64, Ground, Hull, Mat4, RoadCar, Suspension, Vec3};
+use genos_physics::Body;
+
+#[derive(Clone, Copy)]
+pub(super) struct Handling {
+    pub touch: Option<Vec3>,
+    pub angular: Vec3,
+    pub vertical: f32,
+    pub airtime: f32,
+    pub last_flight: f32,
+    pub peak_gap: f32,
+    pub rubble_delta: Vec3,
+}
+
+impl RoadCar {
+    pub(super) fn axes(&self) -> (Vec3, Vec3) {
+        let (sin, cos) = self.yaw.sin_cos();
+        (Vec3::new(sin, 0., -cos), Vec3::new(cos, 0., sin))
+    }
+
+    pub(super) fn velocity(&self) -> Vec3 {
+        self.axes().0 * self.speed + self.slide + Vec3::Y * self.handling.vertical
+    }
+
+    pub(crate) fn tumbling(&self) -> bool {
+        self.pose.body.cols[5] < 0.7
+    }
+
+    fn flight(&mut self, dt: f32, ride: &Suspension) {
+        let h = &mut self.handling;
+        if ride.loads.iter().all(|n| *n == 0.) && self.pose.body.cols[5] > 0. {
+            h.airtime += dt;
+            h.peak_gap = h.peak_gap.max(ride.offset.x);
+        } else if h.airtime > 0. {
+            h.last_flight = h.airtime;
+            h.airtime = 0.;
+        }
+    }
+
+    pub(super) fn translate_body(&mut self, delta: Vec3) {
+        self.x += f64::from(delta.x);
+        self.z += f64::from(delta.z);
+        self.pose.body.cols[12] = f32_from_f64(self.x);
+        self.pose.body.cols[13] += delta.y;
+        self.pose.body.cols[14] = f32_from_f64(self.z);
+    }
+
+    pub(super) fn integrate(
+        &mut self,
+        dt: f32,
+        mut ride: Suspension,
+        base: &Ground<'_>,
+        ground: &Ground<'_>,
+        trees: &mut [&mut super::Tree],
+    ) -> Option<()> {
+        let t = ride.tune;
+        let cg = Vec3::Y * t.cg_height_m;
+        let start = self.pose.body;
+        let half = self.bounds.map_or(
+            Vec3::new(
+                self.axles.track * 0.6,
+                t.cg_height_m,
+                self.axles.wheelbase * 0.75,
+            ),
+            |b| b.1,
+        );
+        let inertia = Vec3::new(half.x, half.y.hypot(t.roll_arm_m), half.z);
+        let mut body = Body::cuboid(start.transform_point(cg), t.mass_kg, inertia);
+        body.orientation = Hull::new(start, Vec3::ZERO, half).orientation();
+        body.velocity = self.velocity();
+        body.angular_velocity = self.handling.angular;
+        body.restitution = self.impact.as_ref().map_or(0.15, |d| d.restitution);
+        body.friction = 0.23;
+        let origin = body.position;
+        body.velocity.y -= 9.81 * dt;
+        ride.support(&self.axles, &mut self.pose, &mut body, ground, dt)?;
+        self.traction(&mut body, &mut ride, dt);
+        if let (Some(index), Some(hull)) = (&self.obstacles, self.hull()) {
+            let before = body.velocity;
+            let reactions = ride.patches.map(|patch| (patch.point, -patch.impulse));
+            index.step_with_body(dt, base, hull, &mut body, &reactions);
+            self.handling.rubble_delta += body.velocity - before;
+        }
+        body.friction = 0.55;
+        body.advance_rotation(dt);
+        let delta = body.position - origin + body.velocity * dt + start.transform_vector(cg)
+            - body.orientation.rotate(cg);
+        self.pose.body = Mat4::from_translation(start.transform_point(Vec3::ZERO))
+            * Mat4::from_quat(body.orientation);
+        self.translate_body(delta);
+        self.terrain_contacts(&mut body, base, cg);
+        self.solid_contacts(&mut body, start, cg, &ride, dt, trees);
+        let nose = body.orientation.rotate(-Vec3::Z);
+        self.yaw = nose.x.atan2(-nose.z);
+        let (forward, right) = self.axes();
+        self.speed = body.velocity.dot(forward);
+        self.slide = right * body.velocity.dot(right);
+        self.handling.angular = body.angular_velocity;
+        self.handling.vertical = body.velocity.y;
+        self.flight(dt, &ride);
+        self.ride = Some(ride);
+        Some(())
+    }
+}
+
+impl Default for Handling {
+    fn default() -> Self {
+        Self {
+            touch: None,
+            angular: Vec3::ZERO,
+            vertical: 0.,
+            airtime: 0.,
+            last_flight: 0.,
+            peak_gap: 0.,
+            rubble_delta: Vec3::ZERO,
+        }
+    }
+}

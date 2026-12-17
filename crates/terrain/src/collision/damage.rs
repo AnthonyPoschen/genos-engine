@@ -1,0 +1,174 @@
+//! A scene shares one record of broken pieces across movement and rendering.
+use super::Obstacles;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{PoisonError, RwLockReadGuard};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Piece {
+    pub structure: String,
+    pub piece: String,
+    pub role: String,
+}
+
+impl Piece {
+    /// Parse `damage.<structure>.<piece>.<role>.solid`. Other solids stay fixed.
+    #[must_use]
+    pub fn from_node(name: &str) -> Option<Self> {
+        let mut fields = name
+            .strip_prefix("damage.")?
+            .strip_suffix(".solid")?
+            .split('.');
+        let (structure, piece, role) = (fields.next()?, fields.next()?, fields.next()?);
+        if structure.is_empty()
+            || piece.is_empty()
+            || !matches!(role, "timber" | "door" | "wall" | "support" | "shell")
+            || fields.next().is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            structure: structure.into(),
+            piece: piece.into(),
+            role: role.into(),
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Losses {
+    pub(super) split: BTreeSet<String>,
+    pub(super) broken: BTreeSet<String>,
+    pub(super) supports: usize,
+    pub(super) collapsed: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Damage {
+    pub(super) fatigue: BTreeMap<(String, String), super::Fatigue>,
+    pub(super) structures: BTreeMap<String, Losses>,
+    pub(super) disabled: Vec<bool>,
+    pub(super) revision: u64,
+    pub(super) detached: BTreeSet<usize>,
+}
+
+impl Damage {
+    pub(super) fn disabled(&self, triangle: usize) -> bool {
+        self.disabled.get(triangle).copied().unwrap_or(false)
+    }
+}
+
+impl Obstacles {
+    pub(super) fn read_damage(&self) -> RwLockReadGuard<'_, Damage> {
+        self.damage.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Identify a breakable piece from a solid hit, even after it breaks.
+    #[must_use]
+    pub fn piece(&self, triangle: usize) -> Option<&Piece> {
+        let i = self
+            .pieces
+            .partition_point(|(range, _)| range.end <= triangle);
+        let (range, piece) = self.pieces.get(i)?;
+        range.contains(&triangle).then_some(piece)
+    }
+
+    /// Changes once per break, including any collapse, and once per nonempty reset.
+    #[must_use]
+    pub fn damage_revision(&self) -> u64 {
+        self.read_damage().revision
+    }
+
+    /// True only for pieces hit directly, including the last support to break.
+    #[must_use]
+    pub fn was_broken(&self, structure: &str, piece: &str) -> bool {
+        self.read_damage()
+            .structures
+            .get(structure)
+            .is_some_and(|s| s.broken.contains(piece))
+    }
+
+    /// A collapse removes every piece from movement queries.
+    #[must_use]
+    pub fn is_destroyed(&self, structure: &str, piece: &str) -> bool {
+        self.read_damage()
+            .structures
+            .get(structure)
+            .is_some_and(|s| s.collapsed || s.broken.contains(piece))
+    }
+
+    #[must_use]
+    pub fn is_collapsed(&self, structure: &str) -> bool {
+        self.read_damage()
+            .structures
+            .get(structure)
+            .is_some_and(|s| s.collapsed)
+    }
+
+    #[must_use]
+    pub fn lost_supports(&self, structure: &str) -> usize {
+        self.read_damage()
+            .structures
+            .get(structure)
+            .map_or(0, |s| s.supports)
+    }
+
+    /// Break the hit piece once. Only distinct support losses count toward collapse.
+    /// Returns false for fixed surfaces and pieces already lost.
+    pub fn destroy_piece(&self, triangle: usize, collapse_threshold: usize) -> bool {
+        let Some(hit) = self.piece(triangle) else {
+            return false;
+        };
+        let mut state = self.damage.write().unwrap_or_else(PoisonError::into_inner);
+        let losses = state.structures.entry(hit.structure.clone()).or_default();
+        if losses.collapsed || !losses.broken.insert(hit.piece.clone()) {
+            return false;
+        }
+        if hit.role == "support" {
+            losses.supports += 1;
+            losses.collapsed = losses.supports >= collapse_threshold;
+        }
+        let collapsed = losses.collapsed;
+        state.disabled.resize(self.triangles(), false);
+        for (range, part) in &self.pieces {
+            if part.structure == hit.structure && (collapsed || part.piece == hit.piece) {
+                state.disabled[range.clone()].fill(true);
+            }
+        }
+        state.revision += 1;
+        true
+    }
+
+    /// Restore the original scenery without a reload or a new spatial index.
+    pub fn reset_damage(&self) {
+        let mut state = self.damage.write().unwrap_or_else(PoisonError::into_inner);
+        if !state.structures.is_empty()
+            || !state.fatigue.is_empty()
+            || self
+                .rubble
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .loose_changed()
+        {
+            state.structures.clear();
+            state.detached.clear();
+            state.fatigue.clear();
+            self.rubble
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .reset();
+            state.disabled.clear();
+            state.revision += 1;
+        }
+    }
+
+    #[must_use]
+    pub fn fatigue(&self, triangle: usize) -> f32 {
+        let Some(piece) = self.piece(triangle) else {
+            return 0.;
+        };
+        self.read_damage()
+            .fatigue
+            .get(&(piece.structure.clone(), piece.piece.clone()))
+            .map_or(0., super::Fatigue::fraction)
+    }
+}

@@ -18,7 +18,10 @@ use genos_scene::{Camera, Scene};
 use genos_scene_program::{LiveScene, Program};
 
 mod docs;
+mod grass_brush;
+mod road_motion;
 mod startup;
+mod vehicle;
 mod viewer_ads;
 mod viewer_world;
 use genos_window::{extent_changed, FocusGate, Window};
@@ -35,11 +38,15 @@ genos-editor: the scene editor
   --frames N        draw N frames, write a screenshot, and quit
   --scene NAME      the scene to open (default room). Settings lists the rest
   --drive JSON      an editor command run once the scene is open (repeatable)
+                    {\"do\":\"vehicle\",...} starts a terrain drive preview.
+                    See docs/systems/editor/README.md for the model and axle fields.
   --ui-system FILE  machine UI file (default $XDG_CONFIG_HOME/genos/editor.json
                     or ~/.config/genos/editor.json)
   --ui-project FILE project UI file (default .genos/editor.json in the working directory)
   --press X,Y       a left click at that window pixel, one per ten frames after the
                     first thirty (repeatable). Pointer edits save to the scene file.
+  --grass-brush     start with terrain painting active (B toggles). Wheel sets radius,
+                    Ctrl+wheel sets length, Shift erases. Drags save <out>/foliage/grass.json.
   --headless        open the proof window (no focus, for checks)
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
@@ -57,6 +64,7 @@ struct Options {
     mcp_port: Option<u16>,
     frames: Option<u32>,
     headless: bool,
+    grass_brush: bool,
     viewer_gpu: bool,
     out: PathBuf,
     scene: String,
@@ -74,6 +82,7 @@ fn options() -> Result<Option<Options>, String> {
         mcp_port: None,
         frames: None,
         headless: false,
+        grass_brush: false,
         viewer_gpu: false,
         out: PathBuf::from("genos-debug").join("editor"),
         scene: DEFAULT_SCENE.to_string(),
@@ -124,6 +133,7 @@ fn options() -> Result<Option<Options>, String> {
                     y.parse().map_err(|_| "--press y is not a number")?,
                 ]);
             }
+            "--grass-brush" => opts.grass_brush = true,
             "--headless" => opts.headless = true,
             "--viewer-gpu" => opts.viewer_gpu = true,
             "--out" => opts.out = PathBuf::from(value("--out")?),
@@ -151,7 +161,7 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     let shift = held(input, InputCode::key_shift_left, InputCode::key_shift_right);
     let mut out = Vec::new();
     let alt = held(input, InputCode::key_alt_left, InputCode::key_alt_right);
-    if control && key(InputCode::key_k) {
+    if control && key(InputCode::key_f) {
         out.push(EditorKey::Find);
     }
     if control && key(InputCode::key_z) {
@@ -164,7 +174,7 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     if control && key(InputCode::key_y) {
         out.push(EditorKey::Redo);
     }
-    if control && key(InputCode::key_d) {
+    if control && shift && key(InputCode::key_d) {
         out.push(EditorKey::Duplicate);
     }
     if key(InputCode::key_delete) {
@@ -177,16 +187,18 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
         for (code, action) in [
             (InputCode::key_f, EditorKey::Frame),
             (InputCode::key_p, EditorKey::SelectParent),
-            (InputCode::key_w, EditorKey::Move),
-            (InputCode::key_e, EditorKey::Rotate),
+            (InputCode::key_1, EditorKey::Move),
+            (InputCode::key_2, EditorKey::Rotate),
+            (InputCode::key_3, EditorKey::Scale),
             (InputCode::key_r, EditorKey::Scale),
+            (InputCode::key_equal, EditorKey::Char(if shift { '+' } else { '=' })),
+            (InputCode::key_minus, EditorKey::Char(if shift { '_' } else { '-' })),
         ] {
             if key(code) {
                 out.push(action);
             }
         }
     }
-    // Typing and list keys: only a focused text box or list reads them.
     out.extend(genos_ui::typed_char(input).map(EditorKey::Char));
     for (code, action) in [
         (InputCode::key_backspace, EditorKey::Backspace),
@@ -203,17 +215,23 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     out
 }
 
-/// The arrow keys held: `[right, forward, up]`, for a trackpad with no middle
-/// button. With Shift, Up and Down move up and down instead of ahead and back.
 fn walk(input: &InputSystem) -> [f32; 3] {
-    let axis = |minus, plus| f32::from(i8::from(input.keyboard.down(plus)) - i8::from(input.keyboard.down(minus)));
-    let right = axis(InputCode::key_left, InputCode::key_right);
-    let ahead = axis(InputCode::key_down, InputCode::key_up);
-    if held(input, InputCode::key_shift_left, InputCode::key_shift_right) {
-        [right, 0.0, ahead]
-    } else {
-        [right, ahead, 0.0]
-    }
+    use InputCode as K;
+    let down = |code| input.keyboard.down(code);
+    let duplicate = held(input, K::key_control_left, K::key_control_right)
+        && held(input, K::key_shift_left, K::key_shift_right);
+    let axis = |positive, negative| f32::from(i8::from(positive) - i8::from(negative));
+    [
+        axis(
+            (down(K::key_d) && !duplicate) || down(K::key_l) || down(K::key_right),
+            down(K::key_a) || down(K::key_j) || down(K::key_left),
+        ),
+        axis(
+            down(K::key_w) || down(K::key_i) || down(K::key_up),
+            down(K::key_s) || down(K::key_k) || down(K::key_down),
+        ),
+        axis(down(K::key_q) || down(K::key_u), down(K::key_e) || down(K::key_o)),
+    ]
 }
 
 fn held(input: &InputSystem, left: InputCode, right: InputCode) -> bool {
@@ -242,7 +260,9 @@ fn follow(editor: &mut Editor, camera: &Camera) {
 
 /// The editor, the scene it edits, and the debug pages around it.
 struct Rig {
+    brush: grass_brush::Brush,
     editor: Editor,
+    vehicle: Option<vehicle::Preview>,
     live: LiveScene,
     tools: genos_debug::Tools,
     camera: Camera,
@@ -326,6 +346,12 @@ impl Rig {
     fn follow_epoch(&mut self) {
         if self.live.epoch() != self.epoch {
             self.epoch = self.live.epoch();
+            self.brush.close();
+            self.vehicle = vehicle::Preview::parked(&mut self.live).unwrap_or_else(|err| {
+                eprintln!("genos-editor: cannot park vehicle: {err}");
+                None
+            });
+            self.editor.show_drive(None);
             self.editor.open_scene_with_overrides(self.live.scene().clone(), self.live.editor_overrides());
             self.mirror = self.editor.scene().clone();
             follow(&mut self.editor, &self.camera);
@@ -370,9 +396,18 @@ fn drive_opening(
     camera: &mut Camera,
     tools: &mut genos_debug::Tools,
     renderer: &mut Renderer,
-) -> Result<(), String> {
+) -> Result<Option<vehicle::Preview>, String> {
+    let mut vehicle = None;
     for text in &opts.drive {
-        editor.drive(text)?;
+        let command = genos_json::parse(text)?;
+        if command.get("do").and_then(Value::as_str) == Some("vehicle") {
+            if vehicle.is_some() {
+                return Err("only one vehicle preview can run at a time".into());
+            }
+            vehicle = Some(vehicle::Preview::open(&command, editor, live)?);
+            continue;
+        }
+        editor.drive_on_terrain(text, &|eye| live.terrain_height(eye))?;
         save_edits(editor, live);
         let actions = editor.take_ui_actions();
         if !actions.is_empty() {
@@ -382,7 +417,10 @@ fn drive_opening(
             editor.set_ui_catalog(live.ui_bindings(tools, None), live.ui_unavailable(tools));
         }
     }
-    Ok(())
+    match vehicle {
+        Some(_) => Ok(vehicle),
+        None => vehicle::Preview::parked(live),
+    }
 }
 
 /// The window, the editor, and the debug pages, or `None` if the window closed
@@ -412,7 +450,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     editor.open_scene_with_overrides(live.scene().clone(), live.editor_overrides());
     editor.set_viewport([f32_of(first.width), f32_of(first.height)]);
     let mut tools = genos_debug::Tools::new();
-    genos_mcp::command::reserve(&["select", "editor_viewer", "editor_asset_tree", "editor_context", "editor_tool", "editor_ui"]);
+    genos_mcp::command::reserve(&["select", "editor_viewer", "editor_asset_tree", "editor_context", "editor_surface_trace", "editor_tool", "editor_ui"]);
     tools.set_out_dir(opts.out.join("shots"));
     editor.set_scene_name(live.scene_name());
     editor.set_ui_catalog(live.ui_bindings(&tools, None), live.ui_unavailable(&tools));
@@ -443,7 +481,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
     follow(&mut editor, &camera);
     place(&mut camera, &editor);
-    drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;
+    let vehicle = drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;
     // The runtime still has the unedited opening scene. Put the driven
     // scene there before the first reconcile, or that step would take
     // the runtime copy as a change and wipe the drives.
@@ -456,7 +494,9 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let size = (renderer.width(), renderer.height());
     let initial_pipelines = renderer.pipeline_times().len();
     let mut rig = Rig {
+        brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out),
         editor,
+        vehicle,
         live,
         tools,
         camera,
@@ -569,7 +609,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.rig.editor.cancel_recording();
     }
     if frame.minimized {
-        apply_context_calls(&mut session.rig.editor);
+        apply_context_calls(&mut session.rig);
         wait_deadline(std::time::Duration::from_millis(16));
         return Ok(None);
     }
@@ -580,7 +620,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
     apply_selects(&mut session.rig.editor);
     apply_ui_calls(&mut session.rig, renderer);
-    apply_context_calls(&mut session.rig.editor);
+    apply_context_calls(&mut session.rig);
     apply_viewer_calls(&mut session.rig.editor);
     apply_asset_tree_calls(&mut session.rig.editor);
     let gated = session.focus.gate(&frame);
@@ -599,7 +639,8 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     session.rig.motion = if clicks.is_some() { None } else { motion };
     step(&mut session.rig, &frame, &gated, &session.input, renderer, scripted, now_ms)?;
     if clicks.is_none() {
-        session.lock.follow(window, session.rig.editor.wants_pointer_lock(), at);
+        let looking = session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::looking);
+        session.lock.follow(window, looking || session.rig.editor.wants_pointer_lock(), at);
     }
     let read = sync_scene(&mut session.rig, renderer);
     let now = Instant::now();
@@ -610,7 +651,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         settings: session.rig.live.scene().fps_counter.effective(),
         frame_seconds,
     };
-    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, renderer, plate);
+    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate);
     session.drawn = session.drawn.saturating_add(1);
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
@@ -621,7 +662,11 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         }
         eprintln!("genos-startup editor first scene: {:.1} ms", session.born.elapsed().as_secs_f64() * 1000.0);
     }
-    session.rig.live.advance(1.0 / 60.0);
+    if let Some(car) = &session.rig.vehicle {
+        session.rig.live.advance_with_wheels(1.0 / 60.0, car.foliage_steps());
+    } else {
+        session.rig.live.advance(1.0 / 60.0);
+    }
     if last {
         write_shot(&opts.out, renderer, pixels.as_deref())?;
         println!("genos-editor frames={}", session.drawn);
@@ -687,7 +732,7 @@ fn draw_frame(
         }
     } else {
         renderer.set_scope(None);
-        renderer.set_antialias(Antialias::Off);
+        renderer.set_antialias(if rig.vehicle.is_some() { Antialias::Fxaa } else { Antialias::Off });
         renderer.draw_with_overlay(rig.live.world(), &rig.camera, overlay, want, false)?
     };
     if shot {
@@ -735,15 +780,39 @@ fn step(
     let mut pointer = editor_input(at, left, gated, input, now_ms);
     pointer.motion = rig.motion;
     refresh_components(rig);
+    let eye = rig.editor.camera().eye();
+    if let Some(car) = &mut rig.vehicle {
+        if !car.update(&mut rig.live, &mut rig.editor, &mut pointer, input, frame.focused) {
+            rig.vehicle = None;
+            rig.editor.show_drive(None);
+        }
+    }
     // Locked camera motion is still physical input. Only --press synthesizes a click.
+    rig.editor.show_suspension(rig.vehicle.as_ref().and_then(vehicle::Preview::suspension));
+    rig.editor.set_obstacles(
+        rig.live.terrain_obstacles(),
+        rig.vehicle.as_ref().and_then(vehicle::Preview::parked_hull),
+        rig.vehicle.as_ref().and_then(vehicle::Preview::driving_hit),
+    );
+    let can_paint = rig.live.terrain_grass().is_some() && rig.editor.viewport_keys()
+        && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
+        && rig.motion.is_none() && (frame.focused || scripted.is_some());
+    if can_paint && input.keyboard.pressed(InputCode::key_b) && !pointer.ctrl {
+        rig.brush.active ^= true;
+        pointer.keys.retain(|k| !matches!(k, EditorKey::Char('b' | 'B')));
+    }
+    let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
+    rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
+    let height = |eye| rig.live.terrain_height(eye);
     let result = if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
-        rig.editor.window_input(&pointer)
+        rig.editor.window_input_on_terrain(&pointer, &height)
     } else {
-        rig.editor.input(&pointer)
+        rig.editor.input_on_terrain(&pointer, &height)
     };
     if let Err(err) = result {
         eprintln!("genos-editor: {err}");
     }
+    renderer.follow_camera_motion(eye, rig.editor.camera().eye());
     save_edits(&mut rig.editor, &mut rig.live);
     for open in rig.editor.take_opens() {
         eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
@@ -756,6 +825,8 @@ fn step(
     follow(&mut rig.editor, &rig.camera);
     place(&mut rig.camera, &rig.editor);
     rig.follow_epoch();
+    rig.editor.set_vehicle_available(rig.vehicle.is_some());
+    rig.editor.set_hatch_opening(rig.vehicle.as_ref().and_then(vehicle::Preview::hatch_opening));
     Ok(())
 }
 
@@ -842,12 +913,17 @@ fn apply_ui_calls(rig: &mut Rig, renderer: &mut Renderer) {
     }
 }
 
-fn apply_context_calls(editor: &mut Editor) {
-    for pending in genos_mcp::command::take_named(&["editor_context", "editor_tool"]) {
+fn apply_context_calls(rig: &mut Rig) {
+    for pending in genos_mcp::command::take_named(&["editor_context", "editor_surface_trace", "editor_tool"]) {
         let result = if pending.name == "editor_context" {
-            editor.agent_context(&pending.args)
+            let objects = rig.vehicle.iter().filter_map(vehicle::Preview::exposed);
+            rig.editor.agent_context_with_objects(&pending.args, objects)
+        } else if pending.name == "editor_surface_trace" {
+            rig.live.terrain_obstacles()
+                .ok_or_else(|| "a surface trace needs terrain".to_owned())
+                .and_then(|index| index.trace_query(&pending.args))
         } else {
-            editor.agent_tool(&pending.args)
+            rig.editor.agent_tool(&pending.args)
         };
         genos_mcp::command::reply(pending.id, result);
     }
@@ -890,6 +966,7 @@ struct FpsPlate<'a> {
 fn paint_frame(
     editor: &mut Editor,
     tools: &genos_debug::Tools,
+    brush: &grass_brush::Brush,
     renderer: &mut Renderer,
     plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {
@@ -913,11 +990,12 @@ fn paint_frame(
             color: p.color,
         }));
     }
-    let lines: Vec<ScreenLine> = paint
+    let mut lines: Vec<ScreenLine> = paint
         .strokes
         .iter()
         .map(|s| ScreenLine { a: s.a, b: s.b, width: s.width, color: s.color })
         .collect();
+    brush.overlay(&mut overlay, &mut lines, [view.w, view.h]);
     renderer.set_overlay_lines(&lines);
     overlay
 }
@@ -943,8 +1021,16 @@ fn sync_scene(rig: &mut Rig, renderer: &mut Renderer) -> bool {
         camera: &mut rig.camera,
         host: rig.live.host(),
     });
+    rig.follow_epoch();
     rig.reconcile();
+    // The debug host can move the eye after the regular input pass.
+    if !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active) {
+        follow(&mut rig.editor, &rig.camera);
+    }
     place(&mut rig.camera, &rig.editor);
+    if rig.vehicle.as_ref().is_some_and(vehicle::Preview::in_cab) {
+        rig.camera.view_tan = 37.5_f32.to_radians().tan();
+    }
     read
 }
 
@@ -972,4 +1058,81 @@ fn write_shot(out: &std::path::Path, renderer: &Renderer, pixels: Option<&[u8]>)
 
 fn f32_of(value: u32) -> f32 {
     u16::try_from(value).map_or(f32::from(u16::MAX), f32::from)
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::{editor_input, Editor, EditorKey, InputCode, InputSystem};
+    use genos_scene::Vec3;
+
+    fn travel(codes: &[InputCode]) -> Result<Vec3, String> {
+        let mut input = InputSystem::new();
+        let mut editor = Editor::new();
+        editor.open_demo();
+        editor.look_from(Vec3::ZERO, 0., 0.);
+        for code in codes {
+            input.set_key(*code, true);
+        }
+        let keys = editor_input([640., 360.], false, &genos_window::GatedInput::default(), &input, 100);
+        assert!(!keys.keys.iter().any(|key| matches!(key,
+            EditorKey::Move | EditorKey::Rotate | EditorKey::Find | EditorKey::Duplicate)));
+        editor.input(&keys)?;
+        Ok(editor.camera().eye())
+    }
+
+    #[test]
+    fn g_types_in_find_and_toggles_terrain_walk_in_the_viewport() -> Result<(), String> {
+        use InputCode as K;
+        let mut input = InputSystem::new();
+        let mut editor = Editor::new();
+        editor.open_demo();
+        editor.look_from(Vec3::new(0., 100., 0.), 0., -1.2);
+        editor.drive(r#"{"do":"workspace","panel":"find"}"#)?;
+        let mut now = 0;
+        let mut frame = |code, down| -> Result<_, String> {
+            now += 100;
+            input.begin_frame();
+            input.set_key(code, down);
+            let keys = editor_input([640., 360.], false, &genos_window::GatedInput::default(), &input, now);
+            editor.window_input_on_terrain(&keys, &|_| Some(10.))?;
+            Ok(editor.camera().eye())
+        };
+        assert!((frame(K::key_g, true)?.y - 100.).abs() < 0.001);
+        frame(K::key_g, false)?;
+        frame(K::key_escape, true)?;
+        frame(K::key_escape, false)?;
+        assert!((frame(K::key_g, true)?.y - 11.7).abs() < 0.001);
+        let moved = frame(K::key_i, true)?;
+        assert!((moved - Vec3::new(0., 11.7, -0.16)).length() < 0.001);
+        frame(K::key_i, false)?;
+        frame(K::key_g, false)?;
+        frame(K::key_g, true)?;
+        assert!((frame(K::key_q, true)?.y - 12.5).abs() < 0.001);
+        Ok(())
+    }
+
+    #[test]
+    fn both_layouts_move_without_a_mouse_or_edit_shortcuts() -> Result<(), String> {
+        use InputCode as K;
+        for (key, other, direction) in [
+            (K::key_w, K::key_i, Vec3::new(0., 0., -0.8)),
+            (K::key_s, K::key_k, Vec3::new(0., 0., 0.8)),
+            (K::key_a, K::key_j, Vec3::new(-0.8, 0., 0.)),
+            (K::key_d, K::key_l, Vec3::new(0.8, 0., 0.)),
+            (K::key_q, K::key_u, Vec3::new(0., 0.8, 0.)),
+            (K::key_e, K::key_o, Vec3::new(0., -0.8, 0.)),
+        ] {
+            for code in [key, other] {
+                assert!((travel(&[code])? - direction).length() < 0.001, "{code:?}");
+                let heading = direction.normalize();
+                let slow = travel(&[K::key_control_left, code])?.dot(heading);
+                let fast = travel(&[code, K::key_shift_right])?.dot(heading);
+                assert!((0.7..0.8).contains(&slow), "{code:?}: {slow}");
+                assert!((0.8..0.9).contains(&fast), "{code:?}: {fast}");
+            }
+        }
+        assert!((0.7..0.8).contains(&travel(&[K::key_control_right, K::key_k])?.z));
+        assert!((-0.9..-0.8).contains(&travel(&[K::key_shift_left, K::key_up])?.z));
+        Ok(())
+    }
 }

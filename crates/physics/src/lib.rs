@@ -37,14 +37,19 @@
 //! linear pose after the gyroscopic step and again after contact.
 
 mod broadphase;
+mod buoyancy;
 mod ccd;
 mod contact;
 mod destruction;
 mod island;
 mod mesh;
+pub mod point;
 mod solver;
+pub mod tyre;
 mod vehicle;
+pub mod water;
 
+pub use buoyancy::{FloatBox, WaterLoad};
 pub use vehicle::{
     aero_trim_world, chassis_rest_world, circular_orbit_world, first_gear_world, gear_miss_world,
     gear_plane_world, locked_wheel_world, thruster_world, Aircraft, Drive, GroundContact, Orbit,
@@ -473,17 +478,24 @@ pub struct World {
     ccd_scratch: ccd::CcdScratch,
     broadphase: broadphase::Broadphase,
     islands: island::Islands,
+    pub water: water::Water,
+    /// Time at the current pose. The next step samples this time before integration.
+    pub water_seconds: f64,
+    buoyancy: Vec<buoyancy::Floater>,
     /// Chassis payloads. Empty from [`World::new`]. A wheel is not a body.
     pub vehicles: Vec<vehicle::Vehicle>,
     /// Frame subtracted from a wide orbit position to make the `f32` pose.
     pub origin: vehicle::WidePos,
 }
 
-/// Two worlds are equal when their bodies, gravity, vehicles, and origin are.
+/// Compare simulation state without the solver's work lists.
 impl PartialEq for World {
     fn eq(&self, other: &Self) -> bool {
         self.bodies == other.bodies
             && self.gravity == other.gravity
+            && self.water == other.water
+            && self.water_seconds == other.water_seconds
+            && self.buoyancy == other.buoyancy
             && self.vehicles == other.vehicles
             && self.origin == other.origin
     }
@@ -508,6 +520,9 @@ impl World {
             ccd_scratch: ccd::CcdScratch::new(),
             broadphase: broadphase::Broadphase::new(),
             islands: island::Islands::new(),
+            water: water::Water::new(),
+            water_seconds: 0.0,
+            buoyancy: Vec::new(),
             vehicles: Vec::new(),
             origin: vehicle::WidePos::ZERO,
         }
@@ -595,6 +610,7 @@ impl World {
         };
         body.presence = Presence::Culled;
         self.broadphase.forget(index);
+        self.detach_buoyancy(index);
     }
 
     #[must_use]
@@ -632,16 +648,13 @@ impl World {
     }
 }
 
-/// Advance every body by `dt` seconds.
-pub fn step(world: &mut World, dt: f32) {
-    if !(dt > 0.0) {
-        return;
-    }
-    world.change_records.clear();
-    world.islands.bind(world.broadphase.dynamic_ids());
+fn apply_world_forces(world: &mut World, dt: f32) {
     if !world.vehicles.is_empty() {
         vehicle::wake_sleeping_aircraft(world);
         vehicle::wake_sleeping_thrusters(world);
+    }
+    if !world.water.is_empty() || !world.buoyancy.is_empty() {
+        buoyancy::apply(world, dt);
     }
     let gravity = world.gravity;
     let dynamic_count = world.broadphase.dynamic_count();
@@ -670,6 +683,23 @@ pub fn step(world: &mut World, dt: f32) {
     if !world.vehicles.is_empty() {
         vehicle::apply(world, dt);
     }
+    if world.buoyancy.iter().any(buoyancy::Floater::wet) {
+        world.step_stats.dynamic_pair_impulses = world.pairs.support_loads(
+            &mut world.bodies,
+            &world.layer_pairs,
+            |id| buoyancy::holds_awake(&world.buoyancy, id),
+        );
+    }
+}
+
+/// Advance every body by `dt` seconds.
+pub fn step(world: &mut World, dt: f32) {
+    if !(dt > 0.0) {
+        return;
+    }
+    world.change_records.clear();
+    world.islands.bind(world.broadphase.dynamic_ids());
+    apply_world_forces(world, dt);
     let (speculative, swept) = motion_flags(world);
     world.step_stats.ccd_applied = speculative || swept;
     ccd::prepare_swept(
@@ -735,6 +765,9 @@ pub fn step(world: &mut World, dt: f32) {
     }
     // Destruction can move the chassis. Write the wide pose again.
     publish_orbits(world);
+    if !world.buoyancy.is_empty() {
+        buoyancy::prefetch::submit(world);
+    }
 }
 
 fn publish_orbits(world: &mut World) {
@@ -750,7 +783,13 @@ fn close_step(world: &mut World, hits: u32, dt: f32) {
     world.islands.store_pairs(world.pairs.pair_list());
     world.islands.assign_and_sleep(
         &mut world.bodies,
-        &world.vehicles,
+        |body, index| {
+            let vehicles = &world.vehicles;
+            (!vehicles.is_empty()
+                && (vehicle::holds_awake(vehicles, body, index)
+                    || vehicle::actuator_holds_awake(vehicles, index)))
+                || buoyancy::holds_awake(&world.buoyancy, index)
+        },
         dt,
         world.sleep_linear,
         world.sleep_angular,
@@ -817,17 +856,11 @@ fn awake_dynamics(world: &World) -> u32 {
 }
 
 pub(crate) fn integrate_body(body: &mut Body, dt: f32) {
-    if body.presence != Presence::Live || body.inverse_mass == 0.0 || body.sleeping || !(dt > 0.0) {
+    if solver::inv_mass(body) == 0.0 || !(dt > 0.0) {
         return;
     }
     body.position += body.velocity * dt;
-    if body.angular_velocity.length_squared() <= 0.0 {
-        return;
-    }
-    let local = conjugate(body.orientation).rotate(body.angular_velocity);
-    let stepped = solver::implicit_gyroscopic(local, inertia_diagonal(*body), dt);
-    body.angular_velocity = body.orientation.rotate(stepped);
-    body.orientation = solver::integrate_orientation(body.orientation, body.angular_velocity, dt);
+    body.advance_rotation(dt);
 }
 
 fn conjugate(q: Quat) -> Quat {

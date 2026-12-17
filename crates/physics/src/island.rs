@@ -123,7 +123,7 @@ impl Islands {
     pub fn assign_and_sleep(
         &mut self,
         bodies: &mut [Body],
-        vehicles: &[crate::vehicle::Vehicle],
+        holds_awake: impl Fn(&Body, usize) -> bool,
         dt: f32,
         linear: f32,
         angular: f32,
@@ -170,9 +170,7 @@ impl Islands {
             if !dynamic_live(body) || body.sleeping {
                 continue;
             }
-            let held = !vehicles.is_empty()
-                && (crate::vehicle::holds_awake(vehicles, body, index)
-                    || crate::vehicle::actuator_holds_awake(vehicles, index));
+            let held = holds_awake(body, index);
             let Some(body) = bodies.get_mut(index) else {
                 continue;
             };

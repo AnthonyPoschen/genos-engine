@@ -24,6 +24,7 @@ layout(location = 9) flat in float v_rough;
 layout(location = 10) flat in float v_metal;
 layout(location = 11) flat in uint v_mat;
 layout(location = 12) flat in uint v_object_id;
+layout(location = 13) flat in uint v_grass_cover;
 layout(location = 0) out vec4 out_color;
 
 #include "scene_data.glsl"
@@ -34,6 +35,118 @@ layout(location = 0) out vec4 out_color;
 
 const float kSnormToSigned = 2.0;
 const float kSignedToSnorm = 0.5;
+
+// Four corners of one horizontal slice of a 3D value-noise lattice.
+vec4 terrain_corners(uint cell) {
+    uvec4 h = cell + uvec4(0u, 1u, 0x9e3779b9u, 0x9e3779bau);
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    const float signed_scale = 1.0 / 2147483648.0;
+    return vec4(h ^ (h >> 16u)) * signed_scale - 1.0;
+}
+
+// xyz is the analytic gradient. Its projection onto the ground gives a
+// normal perturbation independent of pixel size, even along a silhouette.
+vec4 terrain_noise(vec3 p) {
+    uvec3 cell = uvec3(ivec3(floor(p)));
+    const uint slice = 0x85ebca6bu;
+    uint key = cell.x + cell.y * 0x9e3779b9u + cell.z * slice;
+    vec4 lo = terrain_corners(key);
+    vec4 hi = terrain_corners(key + slice);
+    vec3 f = fract(p);
+    vec3 t = smoothstep(vec3(0), vec3(1), f);
+    vec4 xy = mix(lo, hi, t.z);
+    vec2 row = mix(xy.xz, xy.yw, t.x);
+    vec2 dz = mix(hi.xz - lo.xz, hi.yw - lo.yw, t.x);
+    vec3 gradient = vec3(mix(xy.y - xy.x, xy.w - xy.z, t.y),
+                         row.y - row.x, mix(dz.x, dz.y, t.y));
+    const float cubic_derivative = 6.0;
+    return vec4(gradient * cubic_derivative * f * (1.0 - f), mix(row.x, row.y, t.y));
+}
+
+#include "grass_cover.glsl"
+
+// Subtract a second, rotated sample to isolate detail without changing
+// the average vertex colour. Both samples wrap inside the atlas rectangle.
+vec3 terrain_grain(vec2 uv) {
+    const mat2 second = mat2(0.61, 0.43, -0.43, 0.61);
+    const vec2 shift = vec2(0.32, 0.79);
+    vec3 a = material_fetch(v_atlas, fract(uv)).rgb;
+    vec3 b = material_fetch(v_atlas, fract(second * uv + shift)).rgb;
+    if (atlas_mode.color_linear == 0u) {
+        a = vec3(material_linear(a.r), material_linear(a.g), material_linear(a.b));
+        b = vec3(material_linear(b.r), material_linear(b.g), material_linear(b.b));
+    }
+    return a - b;
+}
+
+void terrain_material(vec3 world, inout vec3 albedo, inout vec3 n) {
+    const mat3 turn = mat3(2, 2, 1, -2, 1, 2, 1, -2, 2) / 3.0;
+    const float coarse_frequency = 0.29;
+    const float frequency_ratio = 4.37;
+    const float filter_start = 0.19;
+    const float filter_end = 0.65;
+    const float flat_contrast = 0.15;
+    const float rock_contrast = 0.35;
+    const float normal_strength = 0.095;
+    const float warp_metres = 0.48;
+    float footprint = max(length(dFdx(v_pos)), length(dFdy(v_pos)));
+    float slope = 1.0 - abs(n.y);
+    float contrast = mix(flat_contrast, rock_contrast, slope);
+    vec3 relief = vec3(0);
+    float variation = 0.0;
+    float warp = 0.0;
+    mat3 basis = turn;
+    float frequency = coarse_frequency;
+    for (int octave = 0; octave < 4; ++octave) {
+        float fade = 1.0 - smoothstep(filter_start, filter_end, footprint * frequency);
+        if (fade == 0.0) {
+            break;
+        }
+        vec4 field = terrain_noise(basis * world * frequency);
+        if (octave == 0) {
+            warp = field.w * warp_metres;
+        }
+        variation += fade * field.w;
+        relief += fade * (field.xyz * basis);
+        basis *= turn;
+        frequency *= frequency_ratio;
+    }
+    albedo *= max(vec3(0), vec3(1.0 + contrast * variation));
+
+    // Only one atlas mip is resident. Suppress grain as a pixel grows
+    // beyond its texels. Broader bands above keep their own footprint.
+    const float near_period = 4.0;
+    const float band_scale = 5.3;
+    const float grain_begin = 0.65;
+    const float grain_end = 3.0;
+    const float axis_threshold = 0.01;
+    const float grain_strength = 1.2;
+    vec3 weight = n * n;
+    weight *= weight;
+    weight = max(weight - axis_threshold, vec3(0));
+    weight /= weight.x + weight.y + weight.z;
+    vec3 p = (world + vec3(warp, -warp, warp)) / near_period;
+    float texels = footprint * max(v_atlas.z, v_atlas.w) / near_period;
+    vec3 detail = vec3(0);
+    // Blend progressively larger grains instead of aliasing one fine map
+    // or leaving the horizon with only the interpolated vertex colours.
+    float remaining = 1.0;
+    for (int band = 0; band < 4; ++band) {
+        float amount = remaining * (1.0 - smoothstep(grain_begin, grain_end, texels));
+        if (amount > 0.0) {
+            if (weight.x > 0.0) detail += amount * weight.x * terrain_grain(p.zy);
+            if (weight.y > 0.0) detail += amount * weight.y * terrain_grain(p.xz);
+            if (weight.z > 0.0) detail += amount * weight.z * terrain_grain(p.xy);
+            remaining -= amount;
+        }
+        if (remaining == 0.0) break;
+        p /= band_scale;
+        texels /= band_scale;
+    }
+    albedo *= max(vec3(0), 1.0 + grain_strength * detail);
+    n = normalize(n - normal_strength * (relief - n * dot(n, relief)));
+}
 
 // Screen-space tangent from the position and the uv. No stored tangents.
 vec3 material_perturb(vec3 n, vec3 pos, vec2 uv, vec3 mapped) {
@@ -115,8 +228,44 @@ void apply_finish(inout vec3 base, inout float rough, inout float metal) {
     }
 }
 
+vec4 color_levels(vec4 rect, vec2 uv, float level) {
+    int lower = int(floor(level));
+    vec4 a = material_bilinear_color(rect, uv, lower);
+    if (fract(level) == 0.0) return a;
+    return mix(a, material_bilinear_color(rect, uv, lower + 1), fract(level));
+}
+
+// A close surface can keep the entire atlas sharp. Filter each opaque
+// footprint separately. At a grazing angle, take more samples along its
+// longer axis to preserve detail across the shorter one.
+vec4 opaque_color(vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
+    const float inverse_min_mip_texels = 1.0 / 4.0;
+    const float midpoint = 0.5;
+    float last = min(float(atlas_mode.color_last_lod),
+                     floor(log2(max(1.0, min(rect.z, rect.w) * inverse_min_mip_texels))));
+    vec2 span = vec2(length(dx * rect.zw), length(dy * rect.zw));
+    float major = max(span.x, span.y);
+    float minor = min(span.x, span.y);
+    if (last <= 0.0 || major <= 1.0) return material_fetch(rect, uv);
+    const float max_taps = 8.0;
+    float width = max(max(1.0, minor), major / max_taps);
+    float level = min(last, log2(width));
+    int taps = int(round(major / width));
+    if (taps <= 1) return color_levels(rect, uv, min(last, log2(major)));
+    vec2 axis = span.x > span.y ? dx : dy;
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < taps; ++i) {
+        float t = (float(i) + midpoint) / float(taps) - midpoint;
+        sum += color_levels(rect, uv + t * axis, level);
+    }
+    return sum / float(taps);
+}
+
 void main() {
-    if (scope_portal_cuts(v_pos, v_mat)) {
+    vec2 uv_dx = dFdx(v_uv);
+    vec2 uv_dy = dFdy(v_uv);
+    vec3 world = scene_world(v_pos);
+    if (terrain_back_face(v_mat) || scope_portal_cuts(world, v_mat)) {
         discard;
     }
     // Particle cards and unlit quads stay out of the G-buffer. A textured
@@ -140,10 +289,13 @@ void main() {
     // view ray: a smooth normal near a silhouette can point away from the
     // eye on a face that is seen from the front. A two-sided material keeps
     // its normal and its colour; its shade takes the light on either side.
+    vec3 from_eye = scene.relative_z != 0.0 ? v_pos : v_pos - scene.eye.xyz;
     bool inside_out = false;
-    if (!(v_shade > 1.15)) {
+    // Heightfields already passed the winding test. Derivatives of large world
+    // coordinates can reverse the apparent face of a patch close to the eye.
+    if ((v_mat & MAT_TERRAIN) == 0u && !(v_shade > 1.15)) {
         vec3 face = cross(dFdx(v_pos), dFdy(v_pos));
-        vec3 to_eye = scene.view_up.w > 0.0 ? -scene.view_forward.xyz : scene.eye.xyz - v_pos;
+        vec3 to_eye = scene.view_up.w > 0.0 ? -scene.view_forward.xyz : -from_eye;
         if (dot(face, to_eye) < 0.0) {
             face = -face;
         }
@@ -156,8 +308,13 @@ void main() {
     float rough = v_rough;
     float metal = v_metal;
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
-    if (textured) {
-        vec4 texel = material_fetch(v_atlas, v_uv);
+    if (textured && (v_mat & MAT_TERRAIN) != 0u) {
+        surface_normal = lighting_pack_surface_normal(n);
+        terrain_material(world, albedo, n);
+    } else if (textured) {
+        // Alpha-tested coverage must match the depth prepass.
+        vec4 texel = v_cutoff > 0.0 ? material_fetch(v_atlas, v_uv)
+            : opaque_color(v_atlas, v_uv, uv_dx, uv_dy);
         if (v_cutoff > 0.0 && texel.a < v_cutoff) {
             discard;
         }
@@ -194,6 +351,9 @@ void main() {
             }
         }
     }
+    if (v_grass_cover != 0u && (v_mat & MAT_TERRAIN) != 0u) {
+        grass_cover(v_grass_cover - 1u, world, from_eye, albedo);
+    }
     bool two_sided = v_shade > 1.15;
     uvec2 p = uvec2(gl_FragCoord.xy);
     if (p.x >= gbuf.header.x || p.y >= gbuf.header.y) {
@@ -208,8 +368,8 @@ void main() {
     // Along the pixel's ray: from the eye, or in a parallel view
     // (scene.view_up.w > 0) from the plane through the eye.
     float dist = scene.view_up.w > 0.0
-        ? max(dot(v_pos - scene.eye.xyz, scene.view_forward.xyz), 1.0e-6)
-        : max(length(v_pos - scene.eye.xyz), 1.0e-6);
+        ? max(dot(from_eye, scene.view_forward.xyz), 1.0e-6)
+        : max(length(from_eye), 1.0e-6);
     uint dist_bits = floatBitsToUint(dist);
     // Elect the nearest fragment (positive floats order as uints). Object 0 and the
     // shading fields take atomicMin; object id must follow the same winner so a

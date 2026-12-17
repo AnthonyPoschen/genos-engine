@@ -1,42 +1,349 @@
 # Terrain
 
-Status: design stub (11 Dec 2026). Nothing is built. Plan: [world plan](world/plan.md) phase W5 (runtime and MCP tools) and W9 (editor surfaces). Earlier design: [rendering extras plan](rendering/extras-plan.md) Terrain and step 11.
-
 ## Goal
 
-A game can have a 16 km × 16 km terrain that an agent or an author sculpts, erodes, and paints. It streams with the world cells, draws with LOD to the horizon, collides as a heightfield, and blends PBR layers by rules and biomes.
+A scene can display several heightfields. The editor streams the ground near the camera and can switch floors at the same horizontal position. Games supply the height, color and scenery data.
 
 ## Intent
 
-- Heights are 16-bit. The spacing starts at one sample per metre; W5's first step measures 0.5 m, 1 m, and 2 m and keeps the winner (Anthony, 11 Dec 2026: try 1 m and measure). At 1 m, there is one 257 × 257 tile per world cell with a shared border row, plus a mip pyramid of tiles for far levels.
-- LOD is a world-anchored quadtree of cooked levels with locked borders. The camera selects levels and residency. It does not move vertices or change texel size (lighting rule S57; the extras plan keeps clipmaps as a deviation).
-- A terrain layer is a PBR material (base colour, normal, ORM, height). A texel stores 4 to 8 layer weights. Rules (slope, height, curvature, noise, biome mask) make the weights. Painted overrides win over rules. The blend is height-based, triplanar on steep slopes, with stochastic tiling.
-- A biome is a named rule set: layers, foliage scatter, wind exposure, and an audio reverb preset.
-- Every edit (a brush, erosion, a paint stroke, a rule change) is a journaled, undoable command on the source tiles. Erosion is deterministic for its seed.
-- Caves and overhangs are meshes placed in cells, not terrain.
-
-## Code
-
-Not built. Planned: `crates/terrain` (`genos-terrain`): tiles, LOD selection, rules, brushes, erosion. A heightfield shape in `crates/physics`. A terrain draw and material blend in `crates/render`. A tile cook in `crates/cook`. The debug binary is `debug/terrain` (`genos-terrain-view`).
+A terrain cell contains 256 intervals on each horizontal axis. Each cell stores its own copy of the shared edge. The editor can read any cell with one seek. The scene controls the distance between samples. Height values stay in meters.
 
 ## Game use
 
-Planned: `Terrain::height_at(x, z)`, `normal_at`, `layer_weights_at`, `biome_at`, and a crater notice (`deform(centre, radius, depth)`) that the server sends. Runtime deformation is supported in the code paths and the data format, but it is **not a tested or committed feature** yet (Anthony, 11 Dec 2026). MCP: `terrain.sculpt`, `terrain.erode`, `terrain.paint_layer`, `terrain.set_rule`, `terrain.sample`, `get_terrain_settings`, `set_terrain_settings`.
+### Pack and inspect a grid
+
+Build the tools from the engine root.
+
+```sh
+cargo build --release --locked -p genos-terrain-view -p genos-editor
+export PATH="$PWD/target/release:$PATH"
+```
+
+Use a raw grid of `(256 × NX + 1)` columns and `(256 × NZ + 1)` rows. X increases across each row. Rows follow increasing Z. The height input contains unsigned little-endian 16-bit values. The optional albedo input contains one sRGB triple per sample in RGB order.
+
+Run this example in an empty directory. It creates two adjacent cells with a level surface at 12 m.
+
+```sh
+python3 - <<'PY'
+from pathlib import Path
+Path("grid.r16").write_bytes(bytes(2 * 513 * 257))
+row = bytes([165, 136, 89]) * 257 + bytes([111, 133, 79]) * 256
+Path("grid.rgb").write_bytes(row * 257)
+PY
+genos-terrain-view pack grid.r16 plain.terrain --cells 2 1 --origin -1 0 \
+  --height-m 12 120 --albedo grid.rgb
+genos-terrain-view metrics plain.terrain
+genos-terrain-view dump plain.terrain 0 0
+genos-terrain-view sample plain.terrain -1 0 255.5 40
+```
+
+`pack` requires a new output path. The origin identifies the first cell. The two heights map sample values 0 and 65535 to meters.
+
+| Probe | Result for this example |
+| --- | --- |
+| `metrics FILE` validates the header and file length. | 660554 bytes, including two cells of 330245 bytes each. |
+| `dump FILE X Z` reports the cell offset, size, hash and height range. | Cell (0, 0) starts at byte 330309. |
+| `sample FILE X Z LOCAL_X LOCAL_Z` accepts local coordinates from 0 through 256. | Bilinear height 12 m and nearest color `[165, 136, 89]`. Without albedo the color is `null`. |
+
+### Open the terrain in the editor
+
+Save this file as `plain.scene` beside `plain.terrain`.
+
+```text
+name terrain-example
+kind terrain
+terrain plain.terrain
+checkpoint start 0 95 190 look 0 12 128
+check start mean 5
+sun 1 -0.68 -0.5 3.8 3.25 2.75
+sky 0.38 0.58 0.89
+```
+
+Run `GENOS_SCENES="$PWD" genos-editor --scene terrain-example`. The first checkpoint shows brown ground on the left and green ground on the right. Terrain paths resolve from the directory of the scene file.
+
+| Scene line | Effect |
+| --- | --- |
+| `terrain PATH` | Loads a source at all camera heights. Repeat for adjacent sources. |
+| `terrain-level LOW HIGH OFFSET PATH` | Selects the source when `LOW ≤ camera Y < HIGH`. Adds `OFFSET` to decoded heights. All three values use meters. |
+| `terrain-inset PATH` | Replaces one patch in the preceding terrain source with a finer square. It inherits the source's floor and vertical offset. |
+| `terrain-spacing METERS` | Sets one positive horizontal spacing for the whole scene. The default is 1 m. |
+| `terrain-detail PATH` | Supplies one shared detail texture. The shader combines triplanar samples at several scales with world-space noise. |
+| `terrain-model PATH` | Adds a resident glTF model in world meters. Repeat for more models. Models stay visible across floor changes. |
+| `terrain-vehicle CHECKPOINT JSON` | Park one editor vehicle at the checkpoint's position and yaw, independently of the opening camera. |
+| `terrain-grass PATH` | Loads a [grass brush history](#paint-grass-and-place-trees) relative to the scene. |
+| `terrain-tree X Z HEIGHT SEED` | Plants a tree at X and Z. Use meters, a height of at least 0.1 m and an unsigned 32-bit seed. Repeat for more trees. |
+| `terrain-wind VX VY VZ GUST SEED` | Sets the wind (±100 m/s per axis), gust fraction (0 to 1) and an unsigned 32-bit seed. The default is calm. |
+
+The `terrain-vehicle` JSON uses the [vehicle preview](../../editor/src/vehicle.rs) fields. Give `body` and `wheel` as paths relative to the scene, `wheelbase`, `track` and `radius` in metres and `driver` as a local XYZ point. The opening terrain must cover all four wheels. An explicit `--drive` vehicle with its own models overrides the parked one for that session. A vehicle command with only `view` starts the scene vehicle in `chase` or `cab`.
+
+For a liftgate, place the origin of a body node named `hatch` on its hinge. Set `hatch_degrees` to a positive angle about the node's negative X axis. Press **H** to open, close or reverse the hatch while parked or driving. The editor reports `camera.hatch_opening` in `editor.context` from 0 (closed) to 1 (open), or null for a vehicle without a hatch.
+
+To check a parked vehicle, open the scene without drive commands. Verify `editor.context` reports `camera.vehicle_available`, then press **V** and check for `chase`. Load a scene without a vehicle through `scene.load` and return. Check the flag and **V** again. Checking only a launch with explicit vehicle models missed a missing car on reopen.
+
+For a second floor, copy `plain.terrain` to `lower.terrain`. Replace the `terrain` line with these lines.
+
+```text
+terrain-level -50 10000 0 plain.terrain
+terrain-level -500 -50 -120 lower.terrain
+```
+
+At camera Y = −50 m the editor selects the upper floor at 12 m. At camera Y = −51 m it selects the lower floor at −108 m. The loader rejects sources that overlap in both cell coordinates and camera height.
+
+For a coarse survey, `terrain-spacing 19.53125` makes each cell 5 km wide. A 16 × 16 grid then spans 80 × 80 km. The CLI reads file units. Divide a world distance from the cell corner by the scene spacing before a local sample query.
+
+### Paint grass and place trees
+
+Replace the checkpoint in `plain.scene` with the first line below. Add the other three lines.
+
+```text
+checkpoint start 32 14 40 look 32 13.45 32
+terrain-grass paint.json
+terrain-tree 32 32 4 22
+terrain-wind 5 0 1 0.5 11
+```
+
+Save this brush history as `paint.json` beside the scene. Open the scene in the editor.
+
+```json
+{"strokes":[{"center":[32,32],"radius":4.8,"length":[0.25,0.65],"density":130,"width":0.035,"seed":42}]}
+```
+
+The tree stands 4 m tall at (32, 12, 32). The grass varies from 25 to 65 cm.
+Each stroke replaces grass in a disc. The center uses world X and Z. Radius, length and width use meters.
+Density sets the number of candidates per square meter. A density of zero erases grass.
+Keep each center coordinate within ±32,768 m. Terrain brushes accept radii up to 32,768 m. The [camera grids](foliage.md#flight-over-a-painted-landscape) cap roots locally.
+Choose a terrain level whose active height range covers the whole flight.
+The [foliage system](foliage.md) owns the brush format and simulation.
+
+Press **B** in the editor viewport to toggle the [grass brush](../../editor/src/grass_brush.rs), or start `genos-editor --scene terrain-example --grass-brush`.
+Aim at resident terrain within 256 m. Drag with the left button to paint and hold Shift to erase. The wheel changes radius. Ctrl+wheel changes maximum length. Ctrl+Z in brush mode undoes the last drag. Press B again to return to object selection.
+
+Releasing the button exports the current history to `<out>/foliage/grass.json`. The editor defaults to `./genos-debug/editor`. Each export replaces that copy. To keep the result, copy it beside the scene and point `terrain-grass` at it. Reopen the scene and compare both edges of the stroke. To exercise a click in the example above, add `--size 1024x660 --press 470,423 --frames 36` to the brush command.
+
+Use these MCP commands on the open terrain scene. The example hit breaks the trunk.
+
+| Command | Arguments and result |
+| --- | --- |
+| `scene.foliage_stats` | `{"tree":0,"dump":true}` includes the tree segments, grass patches and a `paint` object. Save that object as `paint.json` to keep a live edit. |
+| `scene.foliage_snapshot` | `{}` saves the current paint, motion, wind, time and tree damage in memory. |
+| `scene.foliage_wind` | `{"x":0,"z":0}` stops the example wind. Omit fields to keep their values. |
+| `scene.foliage_paint` | Pass one stroke from `strokes`. Its center must have resident ground. Check `roots`, `patches` and `guides` in the reply. |
+| `scene.foliage_hit` | `{"tree":0,"point":[32,13,32],"impulse":[500,0,0]}` returns the struck joint and the new state. Impulse uses N·s. |
+| `scene.foliage_restore` | `{}` restores the latest snapshot against the current ground. Reopening the scene or planting another tree clears the snapshot. |
+
+Tree indices start at zero in file order. The first checkpoint selects one floor for foliage.
+The [terrain stream](../../crates/scene-program/src/terrain/foliage.rs) places roots on the same surface as Walk.
+When the ground leaves memory, the stream releases the draw geometry. Returning regenerates the roots from paint and preserves tree damage. Camera height changes guide density even inside one tile.
+The `resident` field refers to the selected tree. `trees` counts all placements. `step_us` covers the last foliage step and draw updates.
+
+`LiveScene` exposes `paint_grass`, `terrain_grass`, `restore_grass`, `plant_tree`, `terrain_tree`, `hit_tree` and `terrain_wind_mut`.
+Use `advance_with_contacts` for one step or `advance_with_physics` for a sequence of timed contact samples. `advance` supplies no external contacts.
+For two-way contact, use `with_terrain_physics` to sweep the chassis against resident trees and apply the [tree response](foliage.md#intent-and-code) before advancing the car.
+Then call `advance_with_wheels` to step the wind and loose wood. Wheel samples bend the grass without striking the tree twice.
+Run `cargo test -p genos-scene-program terrain_foliage` to check paint replay, floor changes, tree damage, snapshots and scene edits.
+Run `cargo test -p genos-editor --bin genos-editor terrain_foliage` to check bumper impacts between the wheels, sliding and reversing.
+
+### Static scenery
+
+Give a mesh **node** in a `terrain-model` file a name ending in `.solid`
+to block Walk and the vehicle preview. Split solid and passable faces into
+separate nodes when they share a material. A second index holds `.ground`
+triangles such as tread tops and landings. The highest surface between the
+resident terrain and 0.5 m above it supplies the foot or tyre height.
+Without resident terrain there is no sample. The loader transforms both
+sets of triangles into world metres once and keeps their spatial indices
+across changes of terrain detail.
+
+The [sweep](../../crates/terrain/src/collision.rs) checks both faces of
+each triangle along the whole move. The walker has a 0.6 m × 0.6 m footprint
+and extends from 0.24 to 1.84 m above ground.
+It slides along obstacles and the parked vehicle. The sprung vehicle
+sweeps the box around the chassis and a box at each wheel at 120 Hz.
+It resolves the first contact and continues after a breach. The wheels
+also sample the rolling surface along the tread. These checks run locally in
+the [editor](editor/README.md#vehicle-contacts).
+
+Near a wall 16 km from the origin, steady thrust can move less than
+one floating-point unit per step. Keep the horizontal position in double
+precision and recheck the previous contact plane while closing. This
+prevents intermittent force spikes against a stationary wall.
+Run `cargo test -p genos-editor --bin genos-editor the_body_can_settle`
+to check 120 combinations of approach distance and settling time.
+
+Use `genos-terrain-view sweep MODEL.glb X Y Z END_X END_Y END_Z` to
+probe a straight segment between two foot positions in world metres.
+It reports `solid_triangles`, `ground_triangles`, the first `hit_fraction`
+from 0 to 1 and the zero-based solid `triangle` in import order. Both
+hit fields are null for a clear segment. It tests only the supplied model. In
+`editor.context`, check `camera.solid_triangles` for the whole scene and
+`camera.collision` for contact on the last attempted move.
+
+**Tyre surfaces** use the last node suffix or the first word of the
+glTF material name. A suffix takes priority. Use `asphalt` or `pavement`,
+`gravel` or `dirt`, and `grass`. The nearest labelled triangle within
+0.5 m vertically supplies the surface at the contact. The editor uses
+dirt where no triangle matches.
+
+A **breakable piece** uses `damage.STRUCTURE.PIECE.ROLE.solid`. Identifiers
+must be nonempty and contain no dots. Reserve `~` for generated part ids.
+Reuse a piece id for the primitives of one section. Roles are `timber`,
+`door`, `wall`, `support` and `shell`. The game sets
+[resistance by role](editor/README.md#vehicle-contacts). Unlisted roles
+stay fixed until collapse.
+
+`prepare_model` reads authored boxes in groups of 36 triangle indices.
+Wall panels and supports become closed Voronoi cells. Their fittings
+follow the cut. Roof slabs use coarser cells. The contact footprint,
+remaining shared edges and attachment to the top or bottom of the panel
+determine which cells detach. Successive impacts and sustained pressure
+accumulate per piece. Losing a third of a support by weight counts it
+once. At the game's threshold, the rest of that structure falls.
+
+A door made from one box detaches as a slab. Timber releases the original
+posts and rails separately. Use `loose.STRUCTURE.NAME.wood` for free
+furniture. Each assembly starts as a sleeping rigid body and separates
+into its authored boxes under enough impulse. Loose bodies exchange
+impulses with each other and with the vehicle. Their oriented boxes
+approximate the render meshes. The tyres can climb supported pieces below
+the hub. Loose debris does not add new static triangles to walking or
+surface traces.
+
+`LiveScene::sync_terrain_damage` follows the rigid bodies. Older scenery
+without generated cells can still use `damage.STRUCTURE.PIECE.debris`
+and `damage.STRUCTURE.pile.rubble` for the visible change.
+`reset_damage` restores the local preview. Run
+`cargo test -p genos-terrain collision` for support loss, pressure,
+timber, furniture, rubble and reset checks.
+
+For **non-structural hits**, `Obstacles::trace` accepts a finite segment
+and a game callback giving a `Passage` per piece. The read-only probe
+`genos-terrain-view trace MODEL.glb RULES.json CLASS X Y Z END_X END_Y END_Z`
+selects one class from a file such as the following.
+
+```json
+{"example":{"timber":{"retain":0.5,"deflection":0.2}}}
+```
+
+Each named piece scales the remaining effect once, even across multiple
+faces. `retain` lies strictly between zero and one. `deflection` ranges
+from zero up to but excluding one, with higher values bending the path
+further towards the surface tangent. Fixed or unlisted surfaces stop it.
+The report includes the endpoint, direction, remaining fraction, number of
+pieces passed, blocking role and damage revision. The probe loads a fresh
+model. In the editor, call `editor.surface_trace` with `from` and `to`
+as XYZ arrays in world metres. Pass the selected class's rule object
+as `profile`, for example `{"timber":{"retain":0.5,"deflection":0.2}}`.
+The command and probe use `Obstacles::trace_query`. The command reads
+the current index, so a removed panel clears the path until reset.
+Run `cargo test -p genos-terrain --test collision` to exercise 1,000
+passes through the same pieces, then remove a panel and query again.
+
+A fast wheel step could cross a thin rail with both endpoints clear.
+Run `cargo test -p genos-terrain --test collision` to check the crossing,
+the gap beside the rail and sliding into a corner. Run
+`cargo test -p genos-editor road_motion` to check stopping and reversing.
+
+## Code
+
+[genos-terrain](../../crates/terrain/src/lib.rs) exposes `pack`, `pack_with_albedo`, `Terrain::open`, `Terrain::offset` and `Terrain::load_cell`. The [debug binary](../../debug/terrain/src/main.rs) calls the same functions. The [scene parser](../../debug/scene-lib/src/lib.rs) reads the source list and spacing.
+
+### Version 1 file layout
+
+The [header](../../crates/terrain/src/header.rs) occupies 64 bytes. All numeric fields use little-endian order.
+
+| Byte offset | Type | Meaning |
+| --- | --- | --- |
+| 0 | 8 bytes | Magic `GENTERR` followed by a zero byte |
+| 8, 12 | u32 each | Version 1, payload offset 64 |
+| 16, 20 | i32 each | First cell X and Z (`ox`, `oz`) |
+| 24, 28 | u32 each | Cell counts `nx` and `nz` |
+| 32, 36 | u32 each | File cell width 256 m, sample spacing 1 m |
+| 40, 44 | f32 each | Minimum and maximum heights in meters |
+| 48 | u32 | Height encoding 1, unsigned normalized 16-bit |
+| 52 | u32 | Cell stride in bytes, 132098 without albedo or 330245 with albedo |
+| 56 | u32 | Albedo encoding 0 for absent or 1 for RGB8 sRGB |
+| 60 | u32 | Reserved, zero |
+
+Each cell starts with a 257 × 257 height plane. The optional RGB plane follows it. Both cells and samples use X as the fastest axis. For an in-range cell, the reader uses 64-bit file offsets.
+
+```text
+index = (z - oz) * nx + (x - ox)
+offset = 64 + index * stride
+file_bytes = 64 + nx * nz * stride
+```
+
+### Camera residency
+
+The [scene program](../../crates/scene-program/src/terrain.rs) loads the first window synchronously. One background worker handles subsequent requests. The editor keeps the previous view until a matching batch arrives. It discards stale batches and reuses resident samples when detail changes. The log reports loaded, evicted and resident counts.
+
+The camera keeps up to 29 × 29 cells in view. Distance in the table counts cells along the longer horizontal axis from the camera cell. Each patch retains every sample on its border to prevent cracks between levels.
+
+| Distance in cells | Interior sample stride | Draws per cell |
+| --- | --- | --- |
+| 0–1 | 1 | 16 |
+| 2 | 4 | 16 |
+| 3–5 | 8 | 1 |
+| 6–14 | 16 | 1 |
+
+For the regional grid, only the nearest 5 × 5 cells keep their source samples after meshing. The [renderer budget](../../crates/render/src/budget.rs) allows 384 MiB for nearby geometry and 384 KiB per distant slot, up to 690 MiB for that grid. The stream adds the placed model vertices and the current inset geometry to the frame allowance. The renderer allocates on demand.
+
+The far plane spans 3328 sample intervals. At 1 m spacing it reaches 3328 m. At 19.53125 m spacing it reaches 65 km. The full view fades into the sky over the last 40% of the [lighting range](lighting/README.md#terrain-range), which ends at the closer of the far plane and 64 km. This leaves room for the stream to advance one cell. A heightfield can end closer to the camera.
+
+### Stream a detailed patch
+
+Pack a square of 1, 2 or 4 cells per side. The square covers 64 base intervals, so divide the base spacing by 4, 8 or 16 respectively. Specify the origin in fine cells. Each coordinate must be a multiple of the number of cells per side. For example, at 19.53125 m base spacing, a 4 × 4 inset with origin `-68 -68` covers 1250 m on each axis starting at −21,250 m. Use 1025 × 1025 samples at 1.220703125 m spacing. Two insets cannot replace the same patch.
+
+The camera refines an inset in stages. Distance includes height above or below the file's elevation range, with the floor offset applied. The outer stage measures distance to the square. Inside it each cell chooses its own level using distance to the cell bounds.
+
+| Sample stride | When a 4 × 4 inset enters this level on approach | Spacing at 19.53125 m regional spacing |
+| --- | --- | --- |
+| 8 | Within 3.6 patch widths of the square | 9.77 m |
+| 4 | Within 6 cell widths of the cell | 4.88 m |
+| 2 | Within 3 cell widths | 2.44 m |
+| 1 | Within 1.5 cell widths | 1.22 m |
+
+A 2 × 2 inset starts at stride 4 and a single cell starts at stride 2. Both use the same outer distance. Each level holds for another 10% on departure. Even at 3.96 patch widths the parent cell remains at full resolution.
+
+Between 70% and 95% of a level's entry distance, the [renderer](renderer.md#terrain-transitions) blends height, normal and linear colour into the next surface. The outermost level blends into the regional triangles. Triangle fans retain every sample along internal cell edges. The outside edge uses the exact parent segments. Extra vertices along those segments can expose sky pixels when the rasteriser rounds projected coordinates. Parent shading fades into the inset over one regional interval. The worker reuses resident samples across level changes. A complete square replaces its parent in one frame and returns it the same way.
+
+Grade the regional grid from the detailed samples under buildings and roads. A mismatch can bury a building when the camera climbs. A model placed with `terrain-model` stays resident across these changes. Walk mode calls `LiveScene::terrain_height` on the finest installed source triangles at the eye's horizontal position. The eye's elevation selects the active floor. Outside the loaded ground the query returns `None`.
+
+### Check a descent
+
+Run `genos-terrain-view lod INSET.terrain BASE_SPACING OFFSET_Y EYE_X EYE_Y EYE_Z` with distances in metres. For the example above, try `genos-terrain-view lod road.terrain 19.53125 0 -20689 1458 -20965`. It reports local cell coordinates, stride and blend on a cold approach. An empty list means the regional mesh suffices. The live stream can hold a finer level on departure.
+
+Wait for the editor's `terrain:` line after a large move. A fixed number of frames can end before the worker finishes. Check `refined` for installed squares and the four stride counts for installed cells. The byte counts measure triangle vertices before frustum culling. The budget is the frame allowance. Use a device monitor to check actual VRAM usage.
+
+Capture the same view just above and below the former one-patch cutoff. Check roofs, road widths and field colours. If a line repeats across unrelated fields, compare `albedo` and `normal` at the same pose. Repeating detail textures need wrapped atlas padding so filtered samples stay on the texture.
+
+Run `cargo test -p genos-terrain a_flight_over_an_inset` for entry, departure and jitter. Run `cargo test --release -p genos-scene-program terrain` for triangle coverage, negative origins, ground queries and the handoff to the regional grid. The [presented-frame check](renderer.md#terrain-transitions) exercises the GPU blend.
+
+### Check the horizon
+
+At 19.53125 m spacing the former 448-interval clip plane cut through the ground at 8750 m. Run `cargo test -p genos-scene-program terrain` to check range, cell borders, streaming across files and floor changes.
+
+For a visual check, use a sunlit survey scene with a continuous heightfield. Start 5 km above the ground and turn from a downward view to a nearly horizontal one. Call `capture.captures` with `{"prefix":"range","modes":["full","direct","bounce"]}`. Check that the full view fades smoothly, with no missing patches or speckled ground. Check that direct light and sky bounce reach the distant ground in their separate views. Cell counts alone cannot show a rejected draw or a lighting seam.
+
+Ground checks need a second pose. Sample a vertex more than 20 km from the origin and move the eye 1.7 m above it. Look along a valley toward overlapping ridges. Capture `albedo` and `normal` at the same position. Black freckles on coloured ground with inverted normals used to appear when the renderer estimated triangle orientation from adjacent pixels. Both the depth and colour passes now use the upward winding of the terrain triangles. They skip the underside, including on cells without a detail texture.
 
 ## Limits
 
-Everything. Open: the runtime virtual texture fallback, the 0.25 m detail layer, the tracer's heightfield path (world plan W6), and water and road interaction (W10).
+The ground query places the camera. Physics has no heightfield collider yet. The editor lacks shared [world streaming](world-streaming.md), distant tile pyramid, terrain brush or runtime deformation. The cascade reference cannot trace terrain. Separate files need matching edge samples. A large camera jump can expose missing ground until the worker finishes.
+
+The [world plan](world/plan.md) covers terrain tools in W5 and W9. Planned work includes a heightfield collider, deterministic erosion, undoable edits, material layers and biome rules. Blades need resident height samples. Grass projection runs on the frame thread as the camera moves or samples change. The material covers painted terrain beyond the blade range. The [rendering plan](rendering/extras-plan.md) describes distant detail. Use meshes for caves and overhangs.
 
 ## Networking
 
-- Replicated state: the terrain content hash per cell. A runtime deformation is a notice (centre, radius, depth, tick); supported in the format, not a committed feature.
-- Authority: the server.
-- Prediction / rollback: none.
-- Determinism: brushes and erosion are deterministic in one process for the same inputs and seed. The cooked tile hash is the shared check.
-- Headless server: height tiles and colliders for resident cells. No materials.
+The current stream runs locally. The [networking plan](core-networking/plan.md) guides future game use.
+
+- **Replicated state.** Peers will compare terrain content hashes per cell.
+- **Authority.** The server will own terrain changes.
+- **Prediction and rollback.** Neither applies to the local display.
+- **Determinism.** Peers will compare cooked data. Camera residency can differ.
+- **Headless server.** The server will need height samples and colliders for resident cells. It can omit materials.
 
 ## Decisions
 
-- [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) (proposed): tiles stream with world cells.
-- [ADR 0050](../adr/0050-gpu-driven-rendering.md) (proposed): GPU culling and, later, the cluster DAG for tiles.
-- [ADR 0012](../adr/0012-gi.md): stored light does not depend on the camera.
+- [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) proposes shared world cells. The scene spacing affects terrain only.
+- [ADR 0050](../adr/0050-gpu-driven-rendering.md) proposes GPU culling.
+- [ADR 0012](../adr/0012-gi.md) keeps stored light independent of the camera.

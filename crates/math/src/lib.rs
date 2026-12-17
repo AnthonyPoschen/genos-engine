@@ -8,6 +8,7 @@
 
 pub mod bloom;
 pub mod brdf;
+mod floor;
 pub mod joint_limit;
 mod mat;
 mod media;
@@ -16,6 +17,7 @@ mod quat;
 pub mod tonemap;
 mod vec;
 
+pub use floor::floor_i32;
 pub use mat::{Mat3, Mat4};
 pub use media::{
     f32_from_f64, height_fog_density, height_fog_density_f32, height_optical_depth, height_optical_depth_f32,

@@ -23,4 +23,38 @@ impl Antialias {
             _ => Self::Off,
         }
     }
+
+    /// Bits per channel and red's bit offset in each packed display pixel.
+    /// The FXAA buffers hold one u32 per pixel, so skip floating-point scRGB.
+    pub(crate) fn fxaa_layout(self, format: i32) -> Option<[u32; 2]> {
+        use crate::hdr_output::{FORMAT_A2B10, FORMAT_A2R10, FORMAT_BGRA8, FORMAT_RGBA8};
+
+        if self == Self::Off {
+            return None;
+        }
+        match format {
+            FORMAT_RGBA8 => Some([8, 0]),
+            FORMAT_BGRA8 => Some([8, 16]),
+            FORMAT_A2B10 => Some([10, 0]),
+            FORMAT_A2R10 => Some([10, 20]),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Antialias::{Fxaa, Off};
+    use crate::hdr_output::{FORMAT_A2B10, FORMAT_A2R10, FORMAT_BGRA8, FORMAT_R16F, FORMAT_RGBA8};
+
+    #[test]
+    fn fxaa_uses_the_display_channels_and_skips_unsupported_pixels() {
+        assert_eq!(Fxaa.fxaa_layout(FORMAT_A2B10), Some([10, 0]));
+        assert_eq!(Fxaa.fxaa_layout(FORMAT_A2R10), Some([10, 20]));
+        assert_eq!(Fxaa.fxaa_layout(FORMAT_RGBA8), Some([8, 0]));
+        assert_eq!(Fxaa.fxaa_layout(FORMAT_BGRA8), Some([8, 16]));
+        assert_eq!(Fxaa.fxaa_layout(FORMAT_R16F), None);
+        assert_eq!(Fxaa.fxaa_layout(0), None);
+        assert_eq!(Off.fxaa_layout(FORMAT_A2B10), None);
+    }
 }
