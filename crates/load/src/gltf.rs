@@ -128,6 +128,8 @@ pub struct GltfMesh {
 pub struct Primitive {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// Linear RGB from source `COLOR_0`. Vertex alpha is unused.
+    pub colors: Vec<[f32; 3]>,
     /// `TEXCOORD_0`, or empty. Set 0 of [`Self::texcoord_sets`] when that set is present.
     pub texcoords: Vec<[f32; 2]>,
     /// `TEXCOORD_0` through `TEXCOORD_7`, indexed by set number.
@@ -205,6 +207,8 @@ pub struct PbrMaterial {
     pub base_color: [f32; 4],
     /// sRGB-encoded.
     pub base_color_texture: Option<TextureSlot>,
+    /// Direct glTF only. Opaque dielectrics can store linear height in base color alpha.
+    pub height_in_base_alpha: bool,
     pub metallic: f32,
     pub roughness: f32,
     /// Roughness in G, metallic in B (linear).
@@ -225,6 +229,7 @@ impl Default for PbrMaterial {
             name: None,
             base_color: [1.0; 4],
             base_color_texture: None,
+            height_in_base_alpha: false,
             metallic: 1.0,
             roughness: 1.0,
             metallic_roughness_texture: None,
@@ -404,7 +409,8 @@ pub(crate) fn decode_gltf_phased(
     lap(&mut phases.decode);
     let materials = list(&doc, "materials")
         .iter()
-        .map(|m| material(&doc, m, images.len()))
+        .enumerate()
+        .map(|(index, m)| material(&doc, index, m, images.len()))
         .collect::<Result<Vec<_>, _>>()?;
     let mut skin_notes = Vec::new();
     let mut meshes = Vec::new();
@@ -845,9 +851,29 @@ fn texture_slot(
     }))
 }
 
-fn material(doc: &Value, m: &Value, images: usize) -> Result<PbrMaterial, LoadError> {
+fn material(doc: &Value, index: usize, m: &Value, images: usize) -> Result<PbrMaterial, LoadError> {
     let default_pbr = Value::Object(Vec::new());
     let pbr = m.get("pbrMetallicRoughness").unwrap_or(&default_pbr);
+    let invalid_height = |reason| LoadError::InvalidHeightInBaseAlpha { material: index, reason };
+    let height_in_base_alpha = match m.get("extras").and_then(|e| e.get("genosHeightInBaseAlpha")) {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return Err(invalid_height("must be a boolean")),
+    };
+    if height_in_base_alpha {
+        if m.get("alphaMode").is_some_and(|mode| mode.as_str() != Some("OPAQUE")) {
+            return Err(invalid_height("requires alphaMode OPAQUE"));
+        }
+        if pbr.get("metallicFactor").and_then(Value::as_f64) != Some(0.0) {
+            return Err(invalid_height("requires metallicFactor 0"));
+        }
+    }
+    let base_color_texture = match texture_slot(doc, pbr.get("baseColorTexture"), images, "") {
+        Ok(None) | Err(_) if height_in_base_alpha => {
+            return Err(invalid_height("requires a valid baseColorTexture"));
+        }
+        slot => slot?,
+    };
     let alpha_mode = match m
         .get("alphaMode")
         .and_then(Value::as_str)
@@ -868,7 +894,8 @@ fn material(doc: &Value, m: &Value, images: usize) -> Result<PbrMaterial, LoadEr
     Ok(PbrMaterial {
         name: m.get("name").and_then(Value::as_str).map(str::to_string),
         base_color: floats(pbr, "baseColorFactor", [1.0; 4])?,
-        base_color_texture: texture_slot(doc, pbr.get("baseColorTexture"), images, "")?,
+        base_color_texture,
+        height_in_base_alpha,
         metallic: f32_of(pbr, "metallicFactor", 1.0)?,
         roughness: f32_of(pbr, "roughnessFactor", 1.0)?,
         metallic_roughness_texture: texture_slot(
@@ -1045,6 +1072,25 @@ impl Reader<'_> {
             .map(|a| self.floats(a))
             .transpose()?
             .unwrap_or_default();
+        let colors = if let Some(index) = attr("COLOR_0")? {
+            let accessor = list(self.doc, "accessors")
+                .get(index)
+                .ok_or(LoadError::Unrecognized)?;
+            if usize_of(accessor, "count")? != n {
+                return Err(LoadError::Unrecognized);
+            }
+            match accessor.get("type").and_then(Value::as_str) {
+                Some("VEC3") => self.floats(index)?,
+                Some("VEC4") => self
+                    .floats::<4>(index)?
+                    .into_iter()
+                    .map(|[r, g, b, _]| [r, g, b])
+                    .collect(),
+                _ => return Err(LoadError::Unrecognized),
+            }
+        } else {
+            Vec::new()
+        };
         for len in [normals.len(), tangents.len()] {
             if len != 0 && len != n {
                 return Err(LoadError::Unrecognized);
@@ -1104,6 +1150,7 @@ impl Reader<'_> {
         let mut primitive = Primitive {
             positions,
             normals: Vec::new(),
+            colors,
             texcoords,
             texcoord_sets,
             tangents,
@@ -1617,6 +1664,9 @@ fn flat_shaded(p: Primitive) -> Primitive {
             out.indices.push(out.positions.len() as u32);
             out.positions.push(p.positions[i as usize]);
             out.normals.push(n);
+            if !p.colors.is_empty() {
+                out.colors.push(p.colors[usize::try_from(i).unwrap_or(0)]);
+            }
             if !p.texcoords.is_empty() {
                 out.texcoords.push(p.texcoords[i as usize]);
             }

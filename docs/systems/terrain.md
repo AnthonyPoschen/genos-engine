@@ -74,6 +74,16 @@ Run `GENOS_SCENES="$PWD" genos-editor --scene terrain-example`. The first checkp
 | `terrain-tree X Z HEIGHT SEED` | Plants a tree at X and Z. Use meters, a height of at least 0.1 m and an unsigned 32-bit seed. Repeat for more trees. |
 | `terrain-wind VX VY VZ GUST SEED` | Sets the wind (±100 m/s per axis), gust fraction (0 to 1) and an unsigned 32-bit seed. The default is calm. |
 
+A model can cover the heightfield. For a gravel yard on a `terrain-model`, set the repeat in meters on `TEXCOORD_0` and use linear `COLOR_0` for site-specific wear. The direct glTF renderer multiplies this tint into the material. Changing `terrain-detail` only affects the exposed heightfield. See [ground material checks](../../skills/pbr-materials/TERRAIN.md) for a texture budget and a camera test.
+
+Use a separate UV set for site-specific `occlusionTexture` when the colour tiles. Keep directional shadows out of the vertex tint. Visible opaque model triangles [block the sun](lighting/README.md#terrain-model-shadows) even within one draw. Hiding the model removes its shadow. Keep baked contacts on removable geometry so they leave with it.
+
+For ground parallax, encode linear detail height in alpha. Black to white spans 16 mm and byte 85 is the mesh plane. A `terrain-detail` image with varying alpha supplies height across the grain bands. Each coarser band scales the texture offset down with its UVs so the relief stays the same size in millimeters. Constant alpha keeps the color-only path. On a direct glTF ground model, opt in per material with [the base color alpha convention](loading.md#limits).
+
+The [G-buffer](../../crates/render/shaders/gbuffer.frag) traces eight intervals, interpolates the first crossing and limits the offset at grazing angles. The distance factor stays at full strength through 64 m and fades smoothly to zero at 192 m. The shader skips offsets below an eighth of a texel. Depth, silhouettes, collision, grass placement and network state stay unchanged.
+
+The former 8 m cutoff left a visible transition in an open yard. Follow the [height checks](../../skills/pbr-materials/TERRAIN.md#author-detail-height). Run `cargo test -p genos-render --test gate_presented height -- --test-threads=1 --nocapture` on Wayland. The long lens keeps raised and recessed edges measurable at 8, 64, 128 and 192 m. The second check compares the ground with and without height at an angle where the finest grain has disappeared.
+
 The `terrain-vehicle` JSON uses the [vehicle preview](../../editor/src/vehicle.rs) fields. Give `body` and `wheel` as paths relative to the scene, `wheelbase`, `track` and `radius` in metres and `driver` as a local XYZ point. The opening terrain must cover all four wheels. An explicit `--drive` vehicle with its own models overrides the parked one for that session. A vehicle command with only `view` starts the scene vehicle in `chase` or `cab`.
 
 For a liftgate, place the origin of a body node named `hatch` on its hinge. Set `hatch_degrees` to a positive angle about the node's negative X axis. Press **H** to open, close or reverse the hatch while parked or driving. The editor reports `camera.hatch_opening` in `editor.context` from 0 (closed) to 1 (open), or null for a vehicle without a hatch.

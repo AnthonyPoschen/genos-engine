@@ -1377,6 +1377,14 @@ impl Gpu {
             | if crate::gate::guard(crate::gate::CONE_WORLD_LAMP_DETAIL) { CONE_WORLD_LAMP_DETAIL_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::CONE_FOLD_SHADOW) { CONE_FOLD_SHADOW_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::CONE_CLIP_STABLE) { CONE_CLIP_STABLE_FLAG } else { 0 };
+        // Trace and specular use lamp.z for the ground reflectance instead
+        // of the lamp radius. White restores sky from every direction.
+        let ground = if crate::gate::guard(crate::TERRAIN_SKY) {
+            let [r, g, b] = self.lighting.settings.ambient.ground.map(crate::gltf_draw::quantize_u8);
+            u32::from_le_bytes([r, g, b, 255])
+        } else {
+            u32::MAX
+        };
         let push = |c: u32| [w, h, finest, 0, c, theta, count, cone.probe_px, flags, CONE_T0.to_bits(), radius, 0];
         if !self.cone.ready {
             self.cone.prev_eye = None;
@@ -1608,6 +1616,7 @@ impl Gpu {
                 if same_geometry {
                     trace_push[8] |= CONE_REUSE_VISIBILITY;
                 }
+                trace_push[10] = ground;
                 trace_push[11] = period;
                 self.cone_dispatch_indirect(trace, trace_push, CONE_IND_CONES_AT + u64::from(c) * 3);
                 compute(self);
@@ -1694,7 +1703,9 @@ impl Gpu {
         // The metal pixels the resolve listed: one specular cone each. With
         // the specular light off none is listed and the pass is not run.
         if specular {
-            self.cone_dispatch_indirect(18, push(0), CONE_IND_SPECULAR_AT);
+            let mut specular_push = push(0);
+            specular_push[10] = ground;
+            self.cone_dispatch_indirect(18, specular_push, CONE_IND_SPECULAR_AT);
             compute(self);
         }
         self.cone_stamp(19);

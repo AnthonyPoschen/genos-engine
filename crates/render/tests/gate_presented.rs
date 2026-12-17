@@ -224,6 +224,107 @@ fn the_runtime_finish_changes_the_presented_surface() {
     );
 }
 
+/// From the left, the raised half of a vertical edge projects to the right.
+/// The recessed half projects to the left. Both share identical colour UVs.
+#[test]
+fn detail_height_shifts_raised_and_recessed_edges() {
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let camera = Camera::new(-0.2, 0.2, std::f32::consts::FRAC_PI_4);
+    let mut rgba = vec![0; 128 * 128 * 4];
+    for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        pixel[..3].fill(if i % 128 < 64 { 0 } else { 255 });
+        pixel[3] = if i / 128 < 64 { 255 } else { 0 };
+    }
+    let surface = world.add_color_surface(128, 128, rgba).expect("height map");
+    world.objects.push(card::card(surface, 0.0, camera.position.y, 0.0, 0.4, 1.0));
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let mid = usize::try_from(owner.device.height() / 2).expect("middle row");
+    let edges = |frame: PresentedFrame| {
+        [mid - 20, mid + 20].map(|row| {
+            (width / 2 - 24..width / 2 + 24)
+                .find(|&x| frame.pixels[(row * width + x) * 4] > 127)
+                .expect("white half of the card")
+        })
+    };
+    let view = DebugView { mode: ViewMode::Albedo, ..DebugView::default() };
+    let flat = edges(settled(&mut owner.window, &mut owner.device, &world, &camera, view));
+    world.surfaces[surface].material_flags |= genos_render::MAT_DETAIL_HEIGHT;
+    let relief = edges(PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera));
+    world.surfaces[surface].material_flags &= !genos_render::MAT_DETAIL_HEIGHT;
+    let restored = edges(PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera));
+    eprintln!("detail height edge columns: flat {flat:?}, relief {relief:?}, restored {restored:?}");
+    assert!(flat.iter().all(|x| x.abs_diff(width / 2) <= 1), "off-centre reference: {flat:?}");
+    assert!(
+        relief[0] >= flat[0] + 2 && relief[1] < flat[1],
+        "expected opposite shifts (guard {}): flat {flat:?}, relief {relief:?}",
+        genos_render::DETAIL_HEIGHT
+    );
+    assert_eq!(restored, flat, "disabling height left a displaced edge");
+
+    // Hold the card's apparent size fixed with a long lens so that subpixel
+    // relief in a walking view remains measurable out to the end of the fade.
+    world.surfaces[surface].material_flags |= genos_render::MAT_DETAIL_HEIGHT;
+    let [yard, full, halfway, end] = [8.0, 64.0, 128.0, 192.0].map(|distance| {
+        let offset = distance * std::f32::consts::FRAC_1_SQRT_2;
+        let mut lens = Camera::new(-offset, offset, camera.yaw);
+        lens.view_tan = camera.view_tan * 0.2 / offset;
+        edges(PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &lens))
+    });
+    eprintln!("relief at 8, 64, 128, 192 m: {yard:?}, {full:?}, {halfway:?}, {end:?}");
+    for pair in [yard, full] {
+        assert!(pair[0] >= flat[0] + 2 && pair[1] < flat[1], "gravel flattened early: {pair:?}");
+    }
+    assert!(flat[0] < halfway[0] && halfway[0] < full[0], "missing gradual fade: {halfway:?}");
+    assert_eq!(end, flat, "relief still visible beyond the fade");
+}
+
+/// At a shallow angle, each pixel covers more than one fine grain. The
+/// coarser bands must still respond to the relief of the shared tile.
+#[test]
+fn terrain_height_survives_the_change_to_coarser_grain() {
+    use genos_render::{Bounds, DrawKind, Object, TerrainPatch, TerrainSample, TerrainVertex};
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let mut camera = Camera::new(0.0, 0.0, 0.0);
+    camera.pitch = -0.15;
+    // Aim at 12 m with a narrow lens. The pixel footprint along the
+    // ground spans about seven fine texels and one second-band texel.
+    camera.view_tan = 0.13;
+    let ground = TerrainSample {
+        height: camera.position.y - 1.8,
+        normal: [0.0, 1.0, 0.0],
+        color: [0.5; 3],
+    };
+    let corners = [[-5.0, -20.0], [-5.0, -6.0], [5.0, -20.0], [5.0, -6.0]];
+    let vertices = [0, 1, 2, 2, 1, 3].map(|i| TerrainVertex::new(corners[i], ground, ground));
+    let mut tile = vec![0; 256 * 256 * 4];
+    for (i, pixel) in tile.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let raised = (i / 256) % 8 < 4;
+        pixel[..3].fill(if raised { 200 } else { 128 });
+        pixel[3] = if raised { 255 } else { 0 };
+    }
+    let surface = world.add_color_surface(256, 256, tile).expect("striped gravel");
+    world.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds { center: [0.0, ground.height, -13.0], half: [5.0, 0.1, 7.0] },
+        kind: DrawKind::Terrain { patch: TerrainPatch::new(vertices.to_vec()), surface, blend: 0.0 },
+    });
+    let view = DebugView { mode: ViewMode::Albedo, ..DebugView::default() };
+    let flat = settled(&mut owner.window, &mut owner.device, &world, &camera, view);
+    world.surfaces[surface].material_flags |= genos_render::MAT_DETAIL_HEIGHT;
+    let raised = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let middle = usize::try_from(owner.device.height() / 2).expect("height") * width * 4;
+    let region = middle - width * 32..middle + width * 32;
+    let moved = region.step_by(4).filter(|&i| flat.pixels[i].abs_diff(raised.pixels[i]) > 3).count();
+    eprintln!("coarse terrain height changed {moved} pixels");
+    assert!(moved > width, "coarse relief vanished (guard {}): {moved}", genos_render::DETAIL_HEIGHT);
+}
+
 /// Tilt the normal along V. Mirroring U leaves that direction unchanged.
 /// The centre card has ordinary UVs. The left one mirrors U, and the
 /// right one has no UV extent, so its geometric normal is the reference.
@@ -380,6 +481,254 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
         genos_render::TERRAIN_DEPTH
     );
     assert_eq!(gaps, 0, "road visible through paint (guard {})", genos_render::TERRAIN_DEPTH);
+}
+
+#[test]
+fn terrain_sky_lights_a_lid_more_than_its_shaded_side() {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Sky, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.scene.hdr = HdrSettings::legacy_bytes();
+    world.scene.sky = Some(Sky { color: [0.5; 3] });
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.0, -1.0, 1.0),
+        color: [2.0; 3],
+    });
+    // Two faces of one case share the same finish. Only the lid faces the sun.
+    world.add_landscape(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![
+                    [-2., 0., 0.], [2., 0., 0.], [2., 2., 0.], [-2., 2., 0.],
+                    [-2., 2., 0.], [2., 2., 0.], [2., 2., -3.], [-2., 2., -3.],
+                ],
+                normals: [[0., 0., 1.]; 4].into_iter().chain([[0., 1., 0.]; 4]).collect(),
+                indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+                material: Some(0),
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances: vec![MeshInstance {
+            mesh: 0,
+            transform: genos_render::identity_pose(),
+            node_name: None,
+            skin: None,
+        }],
+        materials: vec![PbrMaterial { metallic: 0.0, ..PbrMaterial::default() }],
+        ..GltfScene::default()
+    });
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0.0, 4.0, 4.0), 0.0, -0.5_f32.atan());
+    let mut sample = |world: &World, mode| {
+        let view = DebugView { mode, ..DebugView::default() };
+        let frame = settled(&mut owner.window, &mut owner.device, world, &camera, view);
+        let width = usize::try_from(owner.device.width()).expect("width");
+        let height = usize::try_from(owner.device.height()).expect("height");
+        let mid = (height / 2) * width + width / 2;
+        let light = frame.luma();
+        [light[mid - 16 * width], light[mid + 16 * width]]
+    };
+    let open = sample(&world, ViewMode::Bounce);
+    world.terrain_horizon_m = 64_000.0;
+    let [lid, side] = sample(&world, ViewMode::Bounce);
+    let [sun, shade] = sample(&world, ViewMode::Direct);
+    // A perfectly reflecting ground should restore the open-sky reading.
+    world.scene.lighting.ambient.ground = [1.0; 3];
+    let white = sample(&world, ViewMode::Bounce);
+    eprintln!("case [lid, side] open {open:?}, terrain [{lid}, {side}], white {white:?}, direct [{sun}, {shade}]");
+    assert!(sun > 80.0 && shade < 3.0, "sun reached the back of the case");
+    assert!(
+        (lid - open[0]).abs() < 5.0 && side < lid
+            && side > 0.5 * open[1] && side < 0.9 * open[1]
+            && (white[1] - open[1]).abs() < 5.0,
+        "terrain must replace sky below the horizon (guard {})",
+        genos_render::TERRAIN_SKY
+    );
+}
+
+#[test]
+fn landscape_props_block_the_sun_until_hidden() {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.terrain_horizon_m = 64_000.0;
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.scene.hdr = HdrSettings::legacy_bytes();
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.0, -1.0, -1.0),
+        color: [3.0; 3],
+    });
+    let centre = Vec3::new(-12_230.0, 207.25, -16_440.0);
+    let mut camera = Camera::opening();
+    camera.set_pose(centre + Vec3::new(0.0, 0.0, 3.0), 0.0, 0.0);
+    camera.far = 65_000.0;
+
+    let panel = |x: f32, y: f32, z: f32, half: f32| {
+        [
+            [x - half, y - half, z],
+            [x + half, y - half, z],
+            [x + half, y + half, z],
+            [x - half, y + half, z],
+        ]
+    };
+    let mesh = |positions: Vec<[f32; 3]>, indices| GltfMesh {
+        primitives: vec![Primitive {
+            normals: vec![[0.0, 0.0, 1.0]; positions.len()],
+            positions,
+            indices,
+            material: Some(0),
+            ..Primitive::default()
+        }],
+        ..GltfMesh::default()
+    };
+    let instance = |mesh, at: Vec3| {
+        let mut transform = genos_render::identity_pose();
+        transform[12..15].copy_from_slice(&[at.x, at.y, at.z]);
+        MeshInstance {
+            mesh,
+            transform,
+            node_name: None,
+            skin: None,
+        }
+    };
+    let mut receiver = panel(0.0, 0.0, 0.0, 2.5).to_vec();
+    receiver.extend(panel(-1.5, 1.8, 1.8, 0.4));
+    let above_view = centre + Vec3::new(0.0, 1.8, 1.8);
+    let model = GltfScene {
+        meshes: vec![
+            mesh(receiver, vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]),
+            mesh(panel(0.0, 0.0, 0.0, 0.4).to_vec(), vec![0, 1, 2, 0, 2, 3]),
+        ],
+        instances: vec![instance(0, centre), instance(1, above_view)],
+        materials: vec![PbrMaterial {
+            metallic: 0.0,
+            ..PbrMaterial::default()
+        }],
+        ..GltfScene::default()
+    };
+    let caster = world
+        .add_landscape_instances(&model)
+        .find_map(|(instance, object)| (instance == 1).then_some(object))
+        .expect("offscreen panel");
+
+    let mut sample = |world: &World| {
+        let view = DebugView {
+            mode: ViewMode::Direct,
+            ..DebugView::default()
+        };
+        let frame = settled(&mut owner.window, &mut owner.device, world, &camera, view);
+        let width = usize::try_from(owner.device.width()).expect("width");
+        let height = usize::try_from(owner.device.height()).expect("height");
+        let mid = (height / 2) * width + width / 2;
+        let light = frame.luma();
+        [light[mid - width / 4], light[mid], light[mid + width / 4]]
+    };
+    let [self_shadow, shadow, lit] = sample(&world);
+    world.objects[caster].hidden = true;
+    let [remaining, clear, reference] = sample(&world);
+    eprintln!(
+        "landscape sun gate [self, neighbour, lit] before [{self_shadow}, {shadow}, {lit}] \
+         hidden [{remaining}, {clear}, {reference}]"
+    );
+    assert!(
+        lit > 80.0
+            && self_shadow.max(shadow).max(remaining) < lit * 0.25
+            && (clear - lit).abs() < 3.0
+            && (reference - lit).abs() < 3.0,
+        "offscreen shadow or removal failed (guard {})",
+        genos_render::LANDSCAPE_SUN
+    );
+}
+
+#[test]
+fn a_landscape_occlusion_map_only_attenuates_bounce() {
+    use genos_load::{
+        GltfMesh, GltfScene, Image, MeshInstance, PbrMaterial, Primitive, Sampler, TextureSlot,
+    };
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Sky, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.scene.hdr = HdrSettings::legacy_bytes();
+    world.scene.sky = Some(Sky { color: [0.6; 3] });
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.0, -1.0, -1.0),
+        color: [2.0; 3],
+    });
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0.0, 2.0, 3.0), 0.0, 0.0);
+    let uv = vec![[0.75, 0.5]; 4];
+    let chart = vec![[0.0, 0.5], [1.0, 0.5], [1.0, 0.5], [0.0, 0.5]];
+    world.add_landscape(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![[-3., 0., 0.], [3., 0., 0.], [3., 4., 0.], [-3., 4., 0.]],
+                normals: vec![[0.0, 0.0, 1.0]; 4],
+                texcoord_sets: vec![uv.clone(), chart],
+                texcoords: uv,
+                indices: vec![0, 1, 2, 0, 2, 3],
+                material: Some(0),
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances: vec![MeshInstance {
+            mesh: 0,
+            transform: genos_render::identity_pose(),
+            node_name: None,
+            skin: None,
+        }],
+        images: vec![Image {
+            width: 2,
+            height: 1,
+            pixels: vec![0, 255, 255, 255, 255, 255, 255, 255],
+        }],
+        materials: vec![PbrMaterial {
+            metallic: 0.0,
+            occlusion_texture: Some(TextureSlot {
+                image: 0,
+                texcoord: 1,
+                scale: 1.0,
+                sampler: Sampler::default(),
+            }),
+            ..PbrMaterial::default()
+        }],
+        ..GltfScene::default()
+    });
+    let mut sample = |mode| {
+        let view = DebugView {
+            mode,
+            ..DebugView::default()
+        };
+        let frame = settled(&mut owner.window, &mut owner.device, &world, &camera, view);
+        let width = usize::try_from(owner.device.width()).expect("width");
+        let height = usize::try_from(owner.device.height()).expect("height");
+        let mid = (height / 2) * width + width / 2;
+        let light = frame.luma();
+        [light[mid - width / 4], light[mid + width / 4]]
+    };
+    let [dark, open] = sample(ViewMode::Bounce);
+    let [left, right] = sample(ViewMode::Direct);
+    eprintln!("landscape AO gate bounce [{dark}, {open}], direct [{left}, {right}]");
+    assert!(
+        open > 20.0 && dark < open * 0.25,
+        "missing occlusion (guard {})",
+        genos_render::GLTF_OCCLUSION
+    );
+    assert!(
+        right > 50.0 && (left - right).abs() < 4.0,
+        "occlusion changed direct light"
+    );
 }
 
 #[test]

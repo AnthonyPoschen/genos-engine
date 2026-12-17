@@ -81,12 +81,13 @@
 //! tracer (`World::light_scene`). `add_gltf_traced` also stores the baked SDF.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use genos_load::{shade_sets, shade_uv, AlphaMode, GltfScene, Image, PbrMaterial, Primitive};
 
 use crate::world::{
-    transform_pose, Bounds, DrawKind, MaterialAtlas, Object, Surface, World, MAT_ALPHA_METAL,
-    MAT_BASE, MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH, MAT_PBR,
+    transform_pose, Bounds, DrawKind, MaterialAtlas, MeshOcclusion, Object, Surface, World,
+    MAT_ALPHA_METAL, MAT_BASE, MAT_DETAIL_HEIGHT, MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH, MAT_PBR,
 };
 
 /// Materials and objects being added to one world. Atlas keys are final
@@ -338,8 +339,11 @@ impl World {
         &mut self,
         scene: &GltfScene,
     ) -> impl Iterator<Item = (usize, usize)> {
-        self.import_parts(scene, &crate::world::identity_pose(), false, None, None)
-            .into_iter()
+        let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None);
+        for part in &parts {
+            self.register_landscape(part.object);
+        }
+        parts.into_iter()
             .map(|part| (part.instance, part.object))
     }
 
@@ -367,7 +371,9 @@ impl World {
         let mut block_normal = None;
         let mut color_changed = false;
         let mut normal_changed = false;
-        let mut ready: HashMap<usize, Option<usize>> = HashMap::new();
+        let mut ready = HashMap::new();
+        let mut surfaces = HashMap::new();
+        let mut occlusion_rects = HashMap::new();
         let mut added = Vec::new();
         let (mut scene_lo, mut scene_hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for (instance_index, instance) in scene.instances.iter().enumerate() {
@@ -375,7 +381,7 @@ impl World {
             let Some(mesh) = scene.meshes.get(instance.mesh) else {
                 continue;
             };
-            for primitive in &mesh.primitives {
+            for (part, primitive) in mesh.primitives.iter().enumerate() {
                 let (vertices, normals, texcoords) = expand(primitive);
                 if vertices.is_empty() {
                     continue;
@@ -385,8 +391,8 @@ impl World {
                     surface_mean(m, &scene.images, primitive)
                 });
                 let surface = primitive.material.and_then(|index| {
-                    *ready.entry(index).or_insert_with(|| {
-                        let m = scene.materials.get(index)?;
+                    let m = scene.materials.get(index)?;
+                    let built = *ready.entry(index).or_insert_with(|| {
                         let built = if let Some(images) = cooked {
                             crate::cooked_load::block_surface(
                                 scene,
@@ -404,17 +410,33 @@ impl World {
                         if built.normal[2] > 0 {
                             normal_changed = true;
                         }
+                        built
+                    });
+                    let slot = m.occlusion_texture.filter(|s| cooked.is_none() && s.scale > 0.0);
+                    let chart = slot.map(|_| (instance.mesh, part));
+                    *surfaces.entry((index, chart)).or_insert_with(|| {
+                        let at = self.surfaces.len();
+                        let map = slot.and_then(|slot| {
+                            mesh_occlusion(
+                                primitive, slot, &scene.images, &mut normal_shelf, &mut occlusion_rects,
+                            )
+                        });
                         if built.color[2] > 0
                             || built.normal[2] > 0
                             || built.cutoff > 0.0
                             || built.two_sided
                         {
-                            let at = self.surfaces.len();
                             self.surfaces.push(built);
-                            Some(at)
+                        } else if map.is_some() {
+                            self.surfaces.push(Surface { roughness: 1.0, ..Surface::default() });
                         } else {
-                            None
+                            return None;
                         }
+                        if let Some(map) = map {
+                            normal_changed = true;
+                            self.occlusion.insert(at, map);
+                        }
+                        Some(at)
                     })
                 });
                 let has_uv = texcoords.len() == vertices.len() && !texcoords.is_empty();
@@ -456,7 +478,7 @@ impl World {
                         normals,
                         texcoords: if has_uv { texcoords } else { Vec::new() },
                         color: draw_color,
-                        colors: Vec::new(),
+                        colors: vertex_colors(primitive, draw_color),
                         pose,
                         emission: glow,
                         surface,
@@ -485,6 +507,67 @@ impl World {
         }
         added
     }
+}
+
+fn mesh_occlusion(
+    primitive: &Primitive,
+    slot: genos_load::TextureSlot,
+    images: &[Image],
+    normal: &mut Shelf,
+    rects: &mut HashMap<usize, [u16; 4]>,
+) -> Option<MeshOcclusion> {
+    if !crate::gate::guard(crate::GLTF_OCCLUSION) {
+        return None;
+    }
+    let secondary = primitive.texcoord_sets.get(usize::try_from(slot.texcoord).ok()?)
+        .filter(|set| slot.texcoord != 0 && set.len() == primitive.positions.len());
+    if secondary.is_none() && primitive.texcoords.len() != primitive.positions.len() {
+        return None;
+    }
+    let image = images.get(slot.image)?;
+    let pixels = usize::try_from(u64::from(image.width) * u64::from(image.height)).ok()?;
+    if pixels == 0 || pixels.checked_mul(4)? > image.pixels.len() {
+        return None;
+    }
+    let rect = *rects.entry(slot.image).or_insert_with(|| {
+        let (w, h) = (image.width, image.height);
+        let rect = if w <= SHELF_WIDTH && h <= SHELF_WIDTH {
+            let (x, y) = normal.place(w, h);
+            normal.blit(x, y, w, h, &image.pixels);
+            [x, y, w, h]
+        } else {
+            place_image(normal, Some((w, h, image.pixels.clone())))
+        };
+        rect.map(|value| u16::try_from(value).unwrap_or(u16::MAX))
+    });
+    let mut key = DefaultHasher::new();
+    rect.hash(&mut key);
+    let texcoords = if let Some(set) = secondary {
+        primitive.indices.iter()
+            .filter_map(|&i| set.get(usize::try_from(i).ok()?).copied())
+            .inspect(|uv| uv.map(f32::to_bits).hash(&mut key))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(MeshOcclusion {
+        rect,
+        texcoords,
+        strength: quantize_u8(slot.scale),
+        vertex_key: key.finish(),
+    })
+}
+
+fn vertex_colors(primitive: &Primitive, factor: [f32; 3]) -> Vec<[f32; 3]> {
+    if primitive.colors.is_empty() || primitive.colors.len() != primitive.positions.len() {
+        return Vec::new();
+    }
+    primitive
+        .indices
+        .iter()
+        .filter_map(|&index| primitive.colors.get(usize::try_from(index).ok()?))
+        .map(|rgb| std::array::from_fn(|channel| rgb[channel] * factor[channel]))
+        .collect()
 }
 
 fn expand(primitive: &Primitive) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>) {
@@ -631,14 +714,18 @@ fn build_surface(
     color: &mut Shelf,
     normal: &mut Shelf,
 ) -> Surface {
-    let store_metal =
-        matches!(m.alpha_mode, AlphaMode::Opaque) && m.metallic_roughness_texture.is_some();
+    let opaque = matches!(m.alpha_mode, AlphaMode::Opaque);
+    let store_height = opaque && m.height_in_base_alpha && m.metallic == 0.0;
+    let store_metal = opaque && !store_height && m.metallic_roughness_texture.is_some();
     let color_rect = place_image(color, bake_diffuse(m, images, store_metal));
     let (normal_image, flat_normal, rough_in_alpha) = bake_normal_rough(m, images);
     let normal_rect = place_image(normal, normal_image);
     let mut flags = MAT_PBR;
     if color_rect[2] > 0 {
         flags |= MAT_BASE;
+        if store_height {
+            flags |= MAT_DETAIL_HEIGHT;
+        }
     }
     if store_metal {
         flags |= MAT_ALPHA_METAL;
@@ -655,7 +742,7 @@ fn build_surface(
         cutoff: alpha_cutoff(m.alpha_mode),
         two_sided: m.double_sided,
         roughness: m.roughness,
-        metallic: if flags & MAT_BASE == 0 {
+        metallic: if flags & MAT_BASE == 0 || store_height {
             0.0
         } else if !store_metal && m.metallic_roughness_texture.is_some() {
             mean_metallic(m, images)
@@ -725,9 +812,8 @@ fn fit_shelf(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
 }
 
 /// sRGB bytes of linear base colour. The base-colour factor is the instance
-/// colour, not baked here. Opaque materials with a metallic-roughness texture
-/// store metallic in alpha; every other material keeps the base texture's alpha
-/// for the cutoff test.
+/// colour, not baked here. Preserve source alpha for height or cutoff tests.
+/// Other opaque materials can use that channel for per-texel metallic.
 fn bake_diffuse(
     m: &PbrMaterial,
     images: &[Image],
@@ -858,7 +944,7 @@ struct GltfPart {
 /// and emission with strength, at that slot's `texCoord`. A metal's Lambert
 /// picture is darker than a specular reference until that lobe exists.
 /// Painting the metal with its base colour fails `metal_diffuse`. The raster
-/// still fetches the atlas with `TEXCOORD_0` only.
+/// fetches colour and normals with `TEXCOORD_0`. Occlusion uses its own set.
 pub fn surface_mean(m: &PbrMaterial, images: &[Image], prim: &Primitive) -> ([f32; 3], [f32; 3]) {
     let textured = m.base_color_texture.is_some()
         || m.metallic_roughness_texture.is_some()
@@ -1238,6 +1324,120 @@ mod tests {
             skin: None,
         });
         scene
+    }
+
+    #[test]
+    fn landscape_vertex_color_modulates_the_material_in_corner_order() -> Result<(), genos_load::LoadError> {
+        let doc = br#"{
+            "asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            "buffers":[{"uri":"yard.bin","byteLength":51}],
+            "bufferViews":[{"buffer":0,"byteLength":36},
+                {"buffer":0,"byteOffset":36,"byteLength":12},
+                {"buffer":0,"byteOffset":48,"byteLength":3}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+                {"bufferView":1,"componentType":5121,"normalized":true,"count":3,"type":"VEC4"},
+                {"bufferView":2,"componentType":5121,"count":3,"type":"SCALAR"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":1},"indices":2,"material":0}]}],
+            "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.25,1,1],"metallicFactor":0}}]
+        }"#;
+        let mut bytes: Vec<_> = [0_f32, 0., 0., 1., 0., 0., 0., 1., 0.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        bytes.extend([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 51, 255, 2, 0, 1]);
+        let scene = genos_load::load_gltf(&genos_load::MemorySource::new(doc), &|_| Ok(bytes.clone()))?;
+        let mut world = empty_world();
+        world.add_landscape(&scene);
+        let Some(DrawKind::Mesh { colors, .. }) = world.objects.last().map(|object| &object.kind) else {
+            panic!("not a mesh");
+        };
+        assert_eq!(colors.as_slice(), [[0., 0., 0.2], [0.5, 0., 0.], [0., 0.25, 0.]]);
+        Ok(())
+    }
+
+    #[test]
+    fn landscape_streams_one_occlusion_image_at_each_primitives_uv_scale() {
+        let mut scene = textured_quad(0.0, AlphaMode::Opaque);
+        scene.images.push(Image {
+            width: 2,
+            height: 1,
+            pixels: vec![73, 0, 0, 255, 157, 0, 0, 255],
+        });
+        let slot = genos_load::TextureSlot {
+            image: 1,
+            texcoord: 1,
+            sampler: genos_load::Sampler::default(),
+            scale: 0.5,
+        };
+        scene.materials[0].occlusion_texture = Some(slot);
+        scene.materials.push(PbrMaterial {
+            metallic: 0.0,
+            base_color: [0.625, 0.25, 0.5, 1.0],
+            occlusion_texture: Some(genos_load::TextureSlot { texcoord: 0, scale: 1.0, ..slot }),
+            ..PbrMaterial::default()
+        });
+        let primitives = &mut scene.meshes[0].primitives;
+        let mut plain = primitives[0].clone();
+        plain.material = Some(1);
+        primitives[0].texcoord_sets = vec![
+            plain.texcoords.clone(),
+            vec![[0.0, 0.0], [0.25, 0.0], [0.0, 0.25]],
+        ];
+        primitives.push(plain);
+        let mut next = primitives[0].clone();
+        next.texcoord_sets[1] = vec![[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]];
+        primitives.push(next);
+        let mut world = empty_world();
+        let objects: Vec<_> = world.add_landscape_instances(&scene).map(|(_, i)| i).collect();
+        let red: Vec<_> = world.normal_atlas.rgba.chunks_exact(4)
+            .map(|pixel| pixel[0]).filter(|&r| r != 0).collect();
+        assert_eq!(red, [73, 157], "one linear page shared across both draws");
+        let camera = genos_scene::Camera::new(0.0, 0.0, 0.0);
+        let demand = crate::material_stream::frame_views(&world, &camera, 8, 4, &identity_pose());
+        let step = |texture, object| demand.parts.iter()
+            .find(|part| part.texture == texture && part.object == object)
+            .and_then(|part| part.derivatives).map(|d| d.dvdy);
+        assert_eq!(step(0, objects[0]), Some(0.5));
+        assert_eq!(step(1, objects[0]), Some(0.125));
+        assert_eq!(step(1, objects[1]), Some(0.5));
+        assert_eq!(step(1, objects[2]), Some(0.25));
+        let DrawKind::Mesh { color, .. } = world.objects[objects[1]].kind else {
+            panic!("expected a mesh");
+        };
+        assert_eq!(color, [0.625, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn direct_gltf_preserves_height_in_base_alpha_only_when_requested() {
+        let mut scene = textured_quad(0.0, AlphaMode::Opaque);
+        scene.images.push(Image {
+            width: 1,
+            height: 1,
+            pixels: vec![255, 93, 191, 255],
+        });
+        let rough = genos_load::TextureSlot { image: 1, ..scene.materials[0].base_color_texture.unwrap() };
+        for (height, with_roughness, expected_flag, expected_alpha) in [
+            (false, true, MAT_ALPHA_METAL, [0, 0]),
+            (true, true, MAT_DETAIL_HEIGHT, [255, 128]),
+            (true, false, MAT_DETAIL_HEIGHT, [255, 128]),
+        ] {
+            scene.materials[0].height_in_base_alpha = height;
+            scene.materials[0].metallic_roughness_texture = with_roughness.then_some(rough);
+            let mut world = empty_world();
+            let added = world.add_gltf(&scene, &identity_pose(), false);
+            let DrawKind::Mesh { surface: Some(id), .. } = world.objects[added[0]].kind else {
+                panic!("missing textured surface");
+            };
+            let surface = world.surfaces[id];
+            let rgba = &world.color_atlas.rgba;
+            assert_eq!([rgba[3], rgba[7]], expected_alpha);
+            assert_eq!(surface.material_flags & (MAT_DETAIL_HEIGHT | MAT_ALPHA_METAL), expected_flag);
+            assert_eq!(surface.metallic, 0.0);
+            if with_roughness {
+                assert_ne!(surface.material_flags & MAT_NORMAL_ROUGH, 0);
+                assert_eq!(world.normal_atlas.rgba[3], 93);
+            }
+        }
     }
 
     #[test]

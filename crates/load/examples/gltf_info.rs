@@ -10,13 +10,19 @@ fn main() {
         match genos_load::load_gltf_file(&path) {
             Ok(scene) => {
                 let prims: usize = scene.meshes.iter().map(|m| m.primitives.len()).sum();
+                let colored_vertices: usize = scene
+                    .meshes
+                    .iter()
+                    .flat_map(|mesh| &mesh.primitives)
+                    .map(|primitive| primitive.colors.len())
+                    .sum();
                 let texels: u64 = scene
                     .images
                     .iter()
                     .map(|i| i.width as u64 * i.height as u64)
                     .sum();
                 println!(
-                    "{path}: {} meshes, {prims} primitives, {} instances, {} world triangles, {} materials, {} images ({:.1} Mtexels), {:.0} ms",
+                    "{path}: {} meshes, {prims} primitives, {colored_vertices} colored vertices, {} instances, {} world triangles, {} materials, {} images ({:.1} Mtexels), {:.0} ms",
                     scene.meshes.len(),
                     scene.instances.len(),
                     scene.world_triangles().len(),

@@ -8,7 +8,8 @@
 // lamp.x flags (bit 0 visibility in the merge, bit 1 visibility in the shade,
 // bit 2 seats on the pixels' mean: the gate knockout of the field seat),
 // lamp.y the first reach t0 in probe spacings, as float bits; lamp.z the
-// lamps' sphere radius in metres, as float bits; lamp.w, in the light pass
+// lamps' sphere radius in metres, as float bits (unorm8 ground reflectance
+// in the trace and specular passes); lamp.w, in the light pass
 // only, the share of the way a voxel's light moves this frame (float bits).
 
 // head holds atlas dimensions and coarse count. Level k + 2 uses lv[2k]
@@ -253,9 +254,6 @@ bool cone_bounce_on() {
 }
 bool cone_sight_light_on() {
     return (pc.lamp.x & CONE_SIGHT_LIGHT_FLAG) != 0u;
-}
-bool cone_sky_on() {
-    return (pc.lamp.x & CONE_SKY_FLAG) != 0u && any(greaterThan(scene.sky.rgb, vec3(0.0)));
 }
 bool cone_world_layer_on() {
     return (pc.lamp.x & CONE_WORLD_LAYER_FLAG) != 0u;

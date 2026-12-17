@@ -145,6 +145,12 @@ fn detail_surface(world: &mut World, image: &genos_load::Image) -> Option<usize>
         }
     }
     let id = world.add_color_surface(w, h, pixels)?;
+    // A legacy RGB detail image decodes with constant alpha. Only varying
+    // alpha supplies relief, so ordinary grain keeps the cheaper path.
+    let first = image.pixel(0, 0)?[3];
+    if image.pixels.chunks_exact(4).any(|rgba| rgba[3] != first) {
+        world.surfaces[id].material_flags |= genos_render::MAT_DETAIL_HEIGHT;
+    }
     let rect = &mut world.surfaces[id].color;
     for i in 0..2 {
         let size = rect[i + 2];
@@ -153,6 +159,24 @@ fn detail_surface(world: &mut World, image: &genos_load::Image) -> Option<usize>
         rect[i + 2] -= pad * 2;
     }
     Some(id)
+}
+
+#[test]
+fn terrain_detail_uses_varying_alpha_for_relief_and_keeps_the_gutter_out_of_the_tile() {
+    let mut world = super::loading_world();
+    for (right, height) in [(255, false), (85, true)] {
+        let image = genos_load::Image {
+            width: 2,
+            height: 1,
+            pixels: vec![128, 128, 128, 255, 128, 128, 128, right],
+        };
+        let Some(id) = detail_surface(&mut world, &image) else {
+            panic!("valid terrain detail");
+        };
+        let surface = world.surfaces[id];
+        assert_eq!(surface.material_flags & genos_render::MAT_DETAIL_HEIGHT != 0, height);
+        assert_eq!(surface.color[2..], [2, 1]);
+    }
 }
 
 fn vacant() -> Object {
@@ -370,13 +394,8 @@ impl Stream {
         new.terrain_horizon_m = old.terrain_horizon_m;
         let start = self.base;
         self.base = new.objects.len() + self.models;
-        new.objects.extend(
-            old.objects
-                .drain(start - self.models..start + slot_start(self.slots.len(), self.near_slots)),
-        );
-        std::mem::swap(&mut old.surfaces, &mut new.surfaces);
-        std::mem::swap(&mut old.color_atlas, &mut new.color_atlas);
-        std::mem::swap(&mut old.normal_atlas, &mut new.normal_atlas);
+        let end = start + slot_start(self.slots.len(), self.near_slots);
+        new.move_landscape_from(old, start - self.models..end);
         self.foliage.rebind(new);
     }
 

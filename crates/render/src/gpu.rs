@@ -1428,7 +1428,7 @@ impl Renderer {
         let live = crate::mesh_field::live_instances(world);
         self.gpu.note_field_movers(&live);
         let key = crate::mesh_field::field_key(&live);
-        self.gpu.sync_fields(key, &live)
+        self.gpu.sync_fields(key, &live, crate::landscape::Landscape::new(world))
     }
 
     /// Write the world into the resident scene buffer. This does not present.
@@ -5725,8 +5725,9 @@ impl Gpu {
             self.make_buffer_queues(self.mesh_field_cap, 0x20 | 0x2, Memory::Device, &share)?;
         // The empty set, recorded by the first frame.
         self.mesh_field_layout = 0;
-        self.mesh_field_shadow = vec![0u8; 16];
-        self.mesh_field_dirty = vec![(0, 16)];
+        let header = crate::mesh_field::FIELD_HEADER * 4;
+        self.mesh_field_shadow = vec![0u8; header];
+        self.mesh_field_dirty = vec![(0, header)];
         #[repr(C)]
         struct Size {
             kind: u32,
@@ -6314,23 +6315,32 @@ impl Gpu {
         &mut self,
         key: u64,
         live: &[&crate::mesh_field::FieldInstance],
+        landscape: crate::landscape::Landscape<'_>,
     ) -> Result<(), String> {
+        let (key, geometry) = landscape.keys(key);
         if key == self.mesh_field_key {
             return Ok(());
         }
-        let quick = crate::mesh_field::field_parts(live, false);
-        let head = crate::mesh_field::words_bytes(&quick.head);
-        let tail_at = (quick.head.len() + quick.data_len) * 4;
-        let tail = crate::mesh_field::words_bytes(&quick.emission);
-        if quick.layout == self.mesh_field_layout
-            && self.mesh_field_shadow.len() == tail_at + tail.len()
-        {
-            self.mark_field(0, &head);
-            self.mark_field(tail_at, &tail);
+        let mut parts = crate::mesh_field::field_parts(live, false);
+        let layout = parts.layout ^ geometry;
+        let tail_at = parts.head.len() + parts.data_len;
+        if geometry != 0 {
+            parts.head[4] = u32::try_from(tail_at + parts.emission.len())
+                .map_err(|_| "mesh field exceeds the device address range")?;
+        }
+        let repack = layout != self.mesh_field_layout;
+        if !repack {
+            landscape.append(&mut parts.emission, false);
+            self.mark_field(0, &crate::mesh_field::words_bytes(&parts.head));
+            self.mark_field(tail_at * 4, &crate::mesh_field::words_bytes(&parts.emission));
             self.mesh_field_key = key;
             return Ok(());
         }
-        let bytes = crate::mesh_field::words_bytes(&crate::mesh_field::field_words(live));
+        let mut words = parts.head;
+        words.extend(crate::mesh_field::field_parts(live, true).data);
+        words.extend(parts.emission);
+        landscape.append(&mut words, true);
+        let bytes = crate::mesh_field::words_bytes(&words);
         if bytes.len() as u64 > self.mesh_field_cap {
             // The old buffer may be in use by frames in flight.
             self.idle_device();
@@ -6348,7 +6358,7 @@ impl Gpu {
         }
         self.mark_field(0, &bytes);
         self.mesh_field_shadow.truncate(bytes.len());
-        self.mesh_field_layout = quick.layout;
+        self.mesh_field_layout = layout;
         self.mesh_field_key = key;
         Ok(())
     }

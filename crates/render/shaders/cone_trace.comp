@@ -8,6 +8,7 @@
 layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
+#include "cone_environment.glsl"
 
 // The second trace pipeline removes the local grid walk when the frame
 // has no analytic occluders. Both pipelines use the same probe schedule.
@@ -143,7 +144,7 @@ void main() {
     float through = 1.0 - covered;
     if (last) {
         if (cone_sky_on()) {
-            light += scene.sky.rgb * through;
+            light += cone_environment(dir.y, 0.0) * through;
         }
         through = 0.0;
     }

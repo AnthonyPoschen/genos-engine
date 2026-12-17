@@ -4,7 +4,7 @@
 // depth tests so only the surface the pixel shows writes its record.
 //
 // Record (6 uints, gbuffer_layout.glsl): distance, octahedral normal, albedo plus
-// a two-sided flag, emission (the light pass overwrites it with direct light),
+// occlusion and a two-sided flag, emission (the light pass overwrites it with direct light),
 // roughness/metallic/material flags, then object / bone id.
 //
 // Particle cards, fog cards and unlit quads are not in GI yet: they discard.
@@ -25,6 +25,8 @@ layout(location = 10) flat in float v_metal;
 layout(location = 11) flat in uint v_mat;
 layout(location = 12) flat in uint v_object_id;
 layout(location = 13) flat in uint v_grass_cover;
+layout(location = 14) in vec2 v_occlusion_uv;
+layout(location = 15) flat in vec4 v_occlusion_rect;
 layout(location = 0) out vec4 out_color;
 
 #include "scene_data.glsl"
@@ -66,6 +68,58 @@ vec4 terrain_noise(vec3 p) {
 
 #include "grass_cover.glsl"
 
+// Linear alpha covers 16 mm. The authored surface passes through byte 85.
+// Only move texture coordinates: the depth prepass, contacts and silhouettes
+// all continue to use the surface the game supplied.
+const uint MAT_DETAIL_HEIGHT = 1u << 27u;
+const float detail_height_span = 0.016;
+const float detail_plane = 1.0 / 3.0;
+
+vec3 detail_ray(vec3 from_eye, vec3 n) {
+    // Keep the walkable foreground at full relief. Spread the transition
+    // over the far ground so it cannot form a ring around the player.
+    const float fade_from = 64.0;
+    const float fade_to = 192.0;
+    const float minimum_cosine = 0.24;
+    float distance_m = length(from_eye);
+    if (distance_m == 0.0 || distance_m >= fade_to) return vec3(0);
+    vec3 eye = scene.view_up.w > 0.0 ? -scene.view_forward.xyz : -from_eye / distance_m;
+    float cosine = dot(eye, n);
+    if (cosine <= 0.0) return vec3(0);
+    float fade = 1.0 - smoothstep(fade_from, fade_to, distance_m);
+    return (eye - cosine * n) * (detail_height_span * fade / max(cosine, minimum_cosine));
+}
+
+// Intersect the view ray with the first raised layer, then interpolate the
+// crossing. Bound the trace at grazing angles and wrap before atlas lookup.
+vec2 detail_uv(vec2 uv, vec2 ray) {
+    const float min_texels = 0.125;
+    const int layers = 8;
+    float span = length(ray * v_atlas.zw);
+    if (!(span > min_texels)) return uv;
+    float before = 0.0;
+    for (int i = 0; i <= layers; ++i) {
+        float layer = 1.0 - float(i) / float(layers);
+        vec2 at = uv + (layer - detail_plane) * ray;
+        float gap = layer - material_fetch(v_atlas, fract(at)).a;
+        if (gap <= 0.0) {
+            float mix_to_previous = before > 0.0 ? -gap / (before - gap) : 0.0;
+            return at + ray * (mix_to_previous / float(layers));
+        }
+        before = gap;
+    }
+    return uv;
+}
+
+// Resolve a world-space offset in the triangle's UV basis. The original UV
+// derivatives still determine the filter footprint and normal orientation.
+vec2 detail_mesh_uv(vec3 ray, vec3 n, vec3 dx, vec3 dy, vec2 du, vec2 dv) {
+    float det = dot(cross(dx, dy), n);
+    if (det == 0.0) return v_uv;
+    vec2 delta = (du * dot(cross(ray, dy), n) + dv * dot(cross(dx, ray), n)) / det;
+    return fract(detail_uv(v_uv, delta));
+}
+
 // Subtract a second, rotated sample to isolate detail without changing
 // the average vertex colour. Both samples wrap inside the atlas rectangle.
 vec3 terrain_grain(vec2 uv) {
@@ -80,7 +134,7 @@ vec3 terrain_grain(vec2 uv) {
     return a - b;
 }
 
-void terrain_material(vec3 world, inout vec3 albedo, inout vec3 n) {
+void terrain_material(vec3 world, vec3 from_eye, inout vec3 albedo, inout vec3 n) {
     const mat3 turn = mat3(2, 2, 1, -2, 1, 2, 1, -2, 2) / 3.0;
     const float coarse_frequency = 0.29;
     const float frequency_ratio = 4.37;
@@ -127,6 +181,8 @@ void terrain_material(vec3 world, inout vec3 albedo, inout vec3 n) {
     weight = max(weight - axis_threshold, vec3(0));
     weight /= weight.x + weight.y + weight.z;
     vec3 p = (world + vec3(warp, -warp, warp)) / near_period;
+    vec3 ray = (v_mat & MAT_DETAIL_HEIGHT) != 0u
+        ? detail_ray(from_eye, n) / near_period : vec3(0);
     float texels = footprint * max(v_atlas.z, v_atlas.w) / near_period;
     vec3 detail = vec3(0);
     // Blend progressively larger grains instead of aliasing one fine map
@@ -135,12 +191,15 @@ void terrain_material(vec3 world, inout vec3 albedo, inout vec3 n) {
     for (int band = 0; band < 4; ++band) {
         float amount = remaining * (1.0 - smoothstep(grain_begin, grain_end, texels));
         if (amount > 0.0) {
-            if (weight.x > 0.0) detail += amount * weight.x * terrain_grain(p.zy);
-            if (weight.y > 0.0) detail += amount * weight.y * terrain_grain(p.xz);
-            if (weight.z > 0.0) detail += amount * weight.z * terrain_grain(p.xy);
+            // Trace each projection independently so slopes cannot skew one another.
+            if (weight.x > 0.0) detail += amount * weight.x * terrain_grain(detail_uv(p.zy, ray.zy));
+            if (weight.y > 0.0) detail += amount * weight.y * terrain_grain(detail_uv(p.xz, ray.xz));
+            if (weight.z > 0.0) detail += amount * weight.z * terrain_grain(detail_uv(p.xy, ray.xy));
             remaining -= amount;
         }
         if (remaining == 0.0) break;
+        // Preserve the same millimetres of relief across the band blend.
+        ray /= band_scale;
         p /= band_scale;
         texels /= band_scale;
     }
@@ -264,6 +323,8 @@ vec4 opaque_color(vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
 void main() {
     vec2 uv_dx = dFdx(v_uv);
     vec2 uv_dy = dFdy(v_uv);
+    vec3 pos_dx = dFdx(v_pos);
+    vec3 pos_dy = dFdy(v_pos);
     vec3 world = scene_world(v_pos);
     if (terrain_back_face(v_mat) || scope_portal_cuts(world, v_mat)) {
         discard;
@@ -310,11 +371,15 @@ void main() {
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
     if (textured && (v_mat & MAT_TERRAIN) != 0u) {
         surface_normal = lighting_pack_surface_normal(n);
-        terrain_material(world, albedo, n);
+        terrain_material(world, from_eye, albedo, n);
     } else if (textured) {
+        vec2 uv = v_uv;
+        if ((v_mat & MAT_DETAIL_HEIGHT) != 0u && v_cutoff == 0.0) {
+            uv = detail_mesh_uv(detail_ray(from_eye, n), n, pos_dx, pos_dy, uv_dx, uv_dy);
+        }
         // Alpha-tested coverage must match the depth prepass.
         vec4 texel = v_cutoff > 0.0 ? material_fetch(v_atlas, v_uv)
-            : opaque_color(v_atlas, v_uv, uv_dx, uv_dy);
+            : opaque_color(v_atlas, uv, uv_dx, uv_dy);
         if (v_cutoff > 0.0 && texel.a < v_cutoff) {
             discard;
         }
@@ -330,7 +395,7 @@ void main() {
             bool want_normal = (v_mat & 8u) == 0u;
             bool want_rough = (v_mat & 4u) != 0u;
             if (want_normal || want_rough) {
-                vec4 norm_tex = material_normal_fetch(v_normal_atlas, v_uv);
+                vec4 norm_tex = material_normal_fetch(v_normal_atlas, uv);
                 if (want_normal) {
                     // ADR 0035: Z is rebuilt from RG on the RGBA8 path and the BC5 path.
                     vec2 xy = norm_tex.xy * kSnormToSigned - 1.0;
@@ -387,7 +452,13 @@ void main() {
     if (inside_out) {
         stored_albedo = vec3(0.0);
     }
-    atomicMin(gbuf.words[i * GBUF_STRIDE + 2u], packUnorm4x8(vec4(stored_albedo, two_sided ? 1.0 / 255.0 : 0.0)));
+    uint color = packUnorm4x8(vec4(stored_albedo, two_sided ? 1.0 / 255.0 : 0.0));
+    if (v_occlusion_rect.z > 0.0) {
+        float visibility = material_normal_fetch(v_occlusion_rect, fract(v_occlusion_uv)).r;
+        float strength = float((v_mat >> 8u) & 255u) / GBUF_UNORM_BYTE;
+        color |= gbuf_pack_occlusion(strength * (1.0 - visibility));
+    }
+    atomicMin(gbuf.words[i * GBUF_STRIDE + 2u], color);
     const uint gbuf_mat_pbr = 16u;
     uint flags = ((v_mat & 1u) != 0u ? GBUF_FLAG_BASE : 0u) | ((v_mat & gbuf_mat_pbr) != 0u ? GBUF_FLAG_PBR : 0u);
     const float gbuf_flag_byte = 255.0;

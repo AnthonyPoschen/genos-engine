@@ -432,6 +432,7 @@ pub fn to_scene(asset: &SourceAsset) -> Result<GltfScene, SourceError> {
                 normals: primitive.normals.clone(),
                 texcoords,
                 texcoord_sets: primitive.uvs.clone(),
+                colors: Vec::new(),
                 tangents: primitive.tangents.clone(),
                 indices: primitive.indices.clone(),
                 material: match &primitive.material {

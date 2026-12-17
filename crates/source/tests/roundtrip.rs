@@ -197,6 +197,7 @@ fn packed_material() -> PbrMaterial {
         alpha_mode: AlphaMode::Blend,
         double_sided: false,
         base_color_texture: Some(slot(0, 1.0)),
+        height_in_base_alpha: false,
         normal_texture: Some(slot(1, 1.5)),
         metallic_roughness_texture: Some(slot(2, 1.0)),
         occlusion_texture: Some(slot(2, 1.0)),
