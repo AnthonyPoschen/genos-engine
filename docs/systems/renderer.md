@@ -45,12 +45,13 @@ Texture mips use a second, shared account: `VramBudget` in `genos-load`, filled 
 
 A profiled draw writes Vulkan timestamp queries around the GPU draw. The GPU time is that timestamp span. A fence wait is not the GPU time. `Renderer::draw` does not write timestamp queries. A stage with no GPU work has GPU time 0.
 
-`World::from_scene` makes one object for the floor, one for each wall, and one for each solid. Extra objects are meshes, particles, or shaders.
+`World::from_scene` makes one object for the floor, one for each wall, and one for each solid. Extra objects include meshes, terrain, particles and shaders.
 
 `DrawKind` is the set of draws:
 
 - `Fixed` is the floor, a wall, or a solid from the scene.
 - `Mesh` is a triangle list plus a column-major pose. Optional object-space normals and texture coordinates ride with the vertices. `surface` indexes a material in `World::surfaces` (colour and normal atlas rectangles, and an alpha cutoff). Empty texcoords and `surface: None` keep the vertex albedo. Replace the pose each frame to move the mesh.
+- `Terrain` holds a triangle patch, a surface index and a blend weight. Its bounds must cover both levels.
 - `Particles` are cards. A card can face the camera or yaw by an angle. `lit` multiplies the base albedo by world light. `emission` adds that card to the one ground fire term. An image is a loaded texture or one texture-map frame chosen from the particle age. Density above zero is still one fog card.
 - `Shader` is `ShaderSpace::Mesh` or `ShaderSpace::Screen`. A mesh-space shader can carry a `Displacement` height map. The map builds a grid. A screen-space shader is recorded and is not drawn over the scene yet.
 
@@ -68,6 +69,29 @@ uses the mapping to switch every material of a broken piece together and
 move the visible bounds with the falling shell. Run
 `cargo test --release -p genos-scene-program terrain_damage` to check the
 packed draws before and after a break, collapse and reset.
+
+### Terrain transitions
+
+A [terrain patch](terrain.md) carries two samples per corner at the same X and Z.
+The depth and G-buffer passes share `shaders/terrain_morph.glsl`.
+At blend 0 the patch shows its fine height, normal and linear color.
+At 1 it shows the coarse surface. Both samples fit in one 64-byte vertex.
+The coarse height uses a float. The other coarse channels use 16 bits each.
+A weight change updates only the instance. The resident shape keeps its key.
+
+The terrain shader projects a shared detail map in world space.
+The four grain bands start at a 4 m repeat and increase by a factor of 5.3.
+Both the regional mesh and its insets request the mip for the widest band
+at the nearest patch bound. Using only the shortest repeat blurred the atlas
+into patches and left diagonal stripes in aerial views.
+This avoids a triangle scan. The estimate ignores slope and foreshortening.
+Use `render.get_material_stats` to compare the requested and visible mip.
+The texture budget excludes the terrain vertex buffer.
+
+Run `cargo test -p genos-render --test gate_presented terrain_morph -- --nocapture` on a compositor.
+The gate reads the silhouette, color and normal at both ends and halfway through the blend.
+On a 320 × 180 lavapipe frame, the upper edge moved from row 94 through 76 to 57.
+The blue channel rose from 0 through 128 to 255. The encoded normal Y fell from 255 through 242 to 204.
 
 ### Terrain depth
 

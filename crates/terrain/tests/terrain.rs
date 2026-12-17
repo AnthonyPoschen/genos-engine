@@ -193,3 +193,43 @@ fn albedo_follows_height_samples_and_repeats_the_same_border() -> Test {
     assert_eq!(right.albedo(257, 0), None);
     Ok(())
 }
+
+#[test]
+fn a_flight_over_an_inset_refines_in_stages_and_holds_through_jitter() -> Test {
+    let grid = Grid::new("flight")?;
+    File::create(&grid.raw)?.set_len(1025 * 1025 * 2)?;
+    pack(&grid.raw, &grid.packed, [-4, -4], [4, 4], [0., 10.])?;
+    let data = Terrain::open(&grid.packed)?;
+    // 64 m square with its top at 110 m. Approach over the north-west cell.
+    let lod = genos_terrain::InsetLod::new(&data, 1., 100.)?;
+    let eye = |above: f32| [-56., 110. + above, -56.];
+    let cell = [0, 0];
+    let mut held = 0;
+    for (height, expected) in [
+        (220., 8),
+        (95., 4),
+        (47., 2),
+        (25., 2),
+        (23., 1),
+        (25., 1),
+        (24., 1),
+        (27., 2),
+        (55., 4),
+        (108., 8),
+    ] {
+        held = lod.step(eye(height), cell, held);
+        assert_eq!(held, expected, "height {height}");
+    }
+    for (step, end) in [(1, 24.), (2, 48.), (4, 96.), (8, 230.4)] {
+        let weight = |t: f32| lod.blend(eye(t * end), cell, step);
+        assert!(weight(0.65) <= f32::EPSILON);
+        assert!((0.4..0.6).contains(&weight(0.825)));
+        assert!(weight(1.) >= 1. - f32::EPSILON);
+    }
+    assert_eq!(lod.step(eye(1.), [3, 3], 0), 4);
+    assert!(lod.visible(eye(230.), false));
+    assert!(!lod.visible(eye(240.), false));
+    assert!(lod.visible(eye(240.), true));
+    assert!(!lod.visible(eye(256.), true));
+    Ok(())
+}

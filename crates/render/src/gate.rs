@@ -168,6 +168,8 @@ pub const RUNTIME_FINISH: &str = "runtime_finish";
 
 /// Project close terrain surfaces relative to the eye.
 pub const TERRAIN_DEPTH: &str = "terrain_depth";
+/// Blend terrain height, normal and albedo toward the next level.
+pub const TERRAIN_MORPH: &str = "terrain_morph";
 
 /// True when the named production guard is in force.
 #[must_use]
@@ -243,6 +245,7 @@ mod tests {
         assert!(super::guard(super::NORMAL_ORIENTATION));
         assert!(super::guard(super::RUNTIME_FINISH));
         assert!(super::guard(super::TERRAIN_DEPTH));
+        assert!(super::guard(super::TERRAIN_MORPH));
         assert!(super::guard("unknown_guard"));
     }
 }

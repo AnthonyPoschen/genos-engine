@@ -160,6 +160,7 @@ pub fn frame_views(
         eye: [camera.position.x, camera.position.y, camera.position.z],
         viewport: [u32_to_f32(width.max(1)), u32_to_f32(height.max(1))],
         view_proj,
+        camera,
         hits: HashMap::new(),
     };
     if let Some(index) = texture_index(color, normal, true) {
@@ -192,6 +193,7 @@ struct Frame<'a> {
     eye: [f32; 3],
     viewport: [f32; 2],
     view_proj: &'a [f32; 16],
+    camera: &'a Camera,
     hits: HashMap<usize, Hit>,
 }
 
@@ -220,10 +222,53 @@ impl Hit {
 }
 
 impl Frame<'_> {
+    fn terrain_hit(&self, bounds: Bounds, hidden: bool) -> Hit {
+        // gbuffer.frag uses four grain bands. The widest one needs the
+        // finest mip since each texel spans more world space.
+        const WIDEST_PERIOD_M: f32 = 4.0 * 5.3 * 5.3 * 5.3;
+        if hidden || !in_view(self.view_proj, bounds) {
+            return Hit::FAR;
+        }
+        let nearest = std::array::from_fn(|i| {
+            ((bounds.center[i] - self.eye[i]).abs() - bounds.half[i]).max(0.0)
+        });
+        let [x, y, z] = nearest;
+        let distance = (x * x + y * y + z * z).sqrt().max(genos_scene::CAMERA_NEAR);
+        let half = if self.camera.parallel_half > 0.0 {
+            self.camera.parallel_half
+        } else {
+            distance * self.camera.view_tan
+        };
+        let step = 2.0 * half / (self.viewport[1] * WIDEST_PERIOD_M);
+        Hit {
+            distance,
+            visible: true,
+            derivatives: Some(Derivatives { dudx: step, dvdx: 0.0, dudy: 0.0, dvdy: step }),
+        }
+    }
+
     fn hit(&mut self, index: usize) -> Hit {
         let Some(object) = self.world.objects.get(index) else {
             return Hit::FAR;
         };
+        // The regional mesh and its replacement share the same world-space
+        // projection. Their grid UVs must not change texture demand at handoff.
+        let terrain = match &object.kind {
+            DrawKind::Terrain { .. } => true,
+            DrawKind::Mesh { surface: Some(id), .. } => self
+                .world
+                .surfaces
+                .get(*id)
+                .is_some_and(|s| s.material_flags & crate::MAT_TERRAIN != 0),
+            DrawKind::Fixed(_)
+            | DrawKind::Mesh { surface: None, .. }
+            | DrawKind::SkinnedMesh { .. }
+            | DrawKind::Particles { .. }
+            | DrawKind::Shader { .. } => false,
+        };
+        if terrain {
+            return self.terrain_hit(object.bounds, object.hidden);
+        }
         let (DrawKind::Mesh {
             vertices,
             texcoords,
@@ -280,9 +325,10 @@ fn atlas_view(
     };
     let mut view = Hit::FAR.view(index);
     for (object, item) in world.objects.iter().enumerate() {
-        let (DrawKind::Mesh { surface, .. } | DrawKind::SkinnedMesh { surface, .. }) = &item.kind
-        else {
-            continue;
+        let surface = match &item.kind {
+            DrawKind::Mesh { surface, .. } | DrawKind::SkinnedMesh { surface, .. } => *surface,
+            DrawKind::Terrain { surface, .. } => Some(*surface),
+            DrawKind::Fixed(_) | DrawKind::Particles { .. } | DrawKind::Shader { .. } => continue,
         };
         let Some(surface) = surface.and_then(|slot| world.surfaces.get(slot)) else {
             continue;
@@ -592,6 +638,55 @@ mod tests {
         .unwrap_or(none);
         assert!(footprint(deriv) > 0.0, "both triangles project");
         assert!(footprint(deriv) * 50.0 < footprint(coarse), "the fine triangle sets the demand: {} against {}", footprint(deriv), footprint(coarse));
+    }
+
+    #[test]
+    fn an_aerial_handoff_keeps_the_widest_grain_band_sampled() {
+        use crate::world::{identity_pose, MaterialAtlas, Object, Surface};
+        use genos_scene::{Floor, Scene, Vec3};
+
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 1.0,
+            half_z: 1.0,
+            color: [0.0; 3],
+        }));
+        world.color_atlas = MaterialAtlas::from_rgba(512, 512, vec![255; 512 * 512 * 4]);
+        world.surfaces.push(Surface {
+            color: [0, 0, 512, 512],
+            material_flags: crate::MAT_TERRAIN,
+            ..Surface::default()
+        });
+        let regional = DrawKind::Mesh {
+            vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            texcoords: Vec::new(),
+            normals: Vec::new(),
+            color: [1.0; 3],
+            colors: Vec::new(),
+            pose: identity_pose(),
+            emission: [0.0; 3],
+            surface: Some(0),
+        };
+        let inset = DrawKind::Terrain {
+            patch: crate::TerrainPatch::new(Vec::new()),
+            surface: 0,
+            blend: 1.0,
+        };
+        for kind in [regional, inset] {
+            world.objects.push(Object {
+                hidden: false,
+                affects_light: false,
+                bounds: Bounds { center: [0.5; 3], half: [0.5; 3] },
+                kind,
+            });
+        }
+        // A 2 m pixel spans about 1.7 texels on the widest grain band.
+        let mut camera = Camera::new(0.0, 0.0, 0.0);
+        camera.parallel_half = 600.0;
+        let demand = frame_views(&world, &camera, 960, 600, &identity_pose());
+        assert_eq!(demand.parts.len(), 2);
+        assert_eq!(demand.parts[0].derivatives, demand.parts[1].derivatives);
+        assert!(demand.parts[0].derivatives.is_some_and(|d| (1.0..2.0).contains(&(d.dudx * 512.0))));
     }
 
     #[test]

@@ -182,6 +182,12 @@ impl BoneDualQuat {
 #[derive(Clone, Debug)]
 pub enum DrawKind {
     Fixed(FixedPart),
+    Terrain {
+        patch: crate::TerrainPatch,
+        surface: usize,
+        /// Zero selects the fine surface. One selects the coarse surface.
+        blend: f32,
+    },
     Mesh {
         vertices: Vec<[f32; 3]>,
         /// Object-space normals, one per vertex. Empty means a flat face normal.
@@ -664,7 +670,7 @@ fn stand_in(object: &Object) -> Solid {
         | DrawKind::SkinnedMesh { color, .. }
         | DrawKind::Particles { color, .. }
         | DrawKind::Shader { color, .. } => *color,
-        DrawKind::Fixed(_) => [1.0, 1.0, 1.0],
+        DrawKind::Fixed(_) | DrawKind::Terrain { .. } => [1.0, 1.0, 1.0],
     };
     let half = object.bounds.half[0].max(object.bounds.half[2]).max(0.05);
     Solid {

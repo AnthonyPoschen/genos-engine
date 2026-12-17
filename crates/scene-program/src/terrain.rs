@@ -2,6 +2,8 @@
 //! meshes stable when a row of terrain leaves the view.
 mod damage;
 mod inset;
+mod refinement;
+mod tessellation;
 use damage::Damage;
 use genos_render::{identity_pose, Bounds, DrawKind, Object, World};
 use genos_scene_lib::TerrainSource;
@@ -11,6 +13,7 @@ use inset::{Grid, Inset};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{mpsc, Arc};
+use tessellation::triangles;
 
 type Cell = [i32; 2];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,8 +23,8 @@ struct Key {
     step: u16,
 }
 impl Key {
-    fn nearby(self) -> bool {
-        self.step <= 4
+    fn nearby(self, sources: &[Source]) -> bool {
+        self.step <= 4 || sources[self.source].inset.is_some()
     }
 }
 struct Source {
@@ -77,6 +80,9 @@ pub(super) struct Stream {
     eye: [f32; 3],
     tiles: Tiles,
     pending: Option<Job>,
+    detail: Vec<Key>,
+    next: Vec<Key>,
+    base_budget: u64,
 }
 
 fn cell_at(eye: [f32; 2], spacing_m: f32) -> Cell {
@@ -95,6 +101,41 @@ fn overlaps(a: &Source, b: &Source) -> bool {
         let second = i64::from(b.origin()[i]);
         first < second + i64::from(b.cells()[i]) && second < first + i64::from(a.cells()[i])
     })
+}
+
+const VERTEX_BYTES: u64 = std::mem::size_of::<genos_render::TerrainVertex>() as u64;
+// Give the first four mip levels wrapped texels for bilinear sampling at a repeat.
+const DETAIL_GUTTER: u32 = 16;
+
+fn vertices(object: &Object) -> u64 {
+    match &object.kind {
+        DrawKind::Mesh { vertices, .. } => vertices.len() as u64,
+        DrawKind::Terrain { patch, .. } => patch.len() as u64,
+        _ => 0,
+    }
+}
+
+fn detail_surface(world: &mut World, image: &genos_load::Image) -> Option<usize> {
+    let (width, height) = (image.width, image.height);
+    let gutter = DETAIL_GUTTER.min(width).min(height);
+    let (w, h) = (width + 2 * gutter, height + 2 * gutter);
+    let mut pixels = Vec::with_capacity(usize::try_from(u64::from(w) * u64::from(h) * 4).ok()?);
+    for y in 0..h {
+        for x in 0..w {
+            let col = (x + width - gutter) % width;
+            let row = (y + height - gutter) % height;
+            pixels.extend_from_slice(&image.pixel(col, row)?);
+        }
+    }
+    let id = world.add_color_surface(w, h, pixels)?;
+    let rect = &mut world.surfaces[id].color;
+    for i in 0..2 {
+        let size = rect[i + 2];
+        let pad = size * gutter / [w, h][i];
+        rect[i] += pad;
+        rect[i + 2] -= pad * 2;
+    }
+    Some(id)
 }
 
 fn vacant() -> Object {
@@ -171,7 +212,7 @@ impl Stream {
         for (parent, spec) in specs.iter().enumerate() {
             for path in &spec.insets {
                 let data = Terrain::open(&dir.join(path))?;
-                let inset = Inset::new(parent, &sources[parent].data, &data)
+                let inset = Inset::new(parent, &sources[parent], &data, spacing_m)
                     .map_err(|err| format!("terrain-inset {path}: {err}"))?;
                 if !patches.insert((parent, inset.cell, inset.patch)) {
                     return Err(format!("overlapping terrain-inset {path}"));
@@ -187,23 +228,22 @@ impl Stream {
         }
         let near_slots = NEAR_SLOTS + extra;
         let slots = slots + extra;
-        // A full fine cell has 256² × 6 vertices, plus headroom for scenery.
-        world.frame_budget_bytes += extra as u64 * 32 * 1024 * 1024;
         let fixed = world.objects.len();
         let mut obstacles = Obstacles::default();
         let mut damage = Damage::default();
         for path in models {
             let model = genos_load::load_gltf_file(dir.join(path))
                 .map_err(|e| format!("terrain model {path}: {e}"))?;
-            obstacles.add_model(&model).map_err(|err| format!("terrain model {path}: {err}"))?;
+            obstacles
+                .add_model(&model)
+                .map_err(|err| format!("terrain model {path}: {err}"))?;
             damage.add_model(world, &model, fixed);
         }
         obstacles.build();
         let id = if let Some(path) = detail {
             let bytes = std::fs::read(dir.join(path)).map_err(|e| format!("{path}: {e}"))?;
             let image = genos_load::decode_image(&bytes).map_err(|e| format!("{path}: {e:?}"))?;
-            world
-                .add_color_surface(image.width, image.height, image.pixels)
+            detail_surface(world, &image)
                 .ok_or_else(|| format!("cannot add terrain detail {path}"))?
         } else {
             let id = world.surfaces.len();
@@ -218,6 +258,7 @@ impl Stream {
             id,
             textured: detail.is_some(),
         };
+        let scenery = world.objects[fixed..].iter().map(vertices).sum::<u64>();
         let mut stream = Self {
             obstacles: Arc::new(obstacles),
             damage,
@@ -231,7 +272,13 @@ impl Stream {
             eye,
             tiles: Tiles::new(),
             pending: None,
+            detail: Vec::new(),
+            next: Vec::new(),
+            base_budget: world.frame_budget_bytes + scenery * VERTEX_BYTES,
         };
+        for (index, s) in stream.sources.iter().enumerate() {
+            s.request(index, eye, &[], &mut stream.detail);
+        }
         let wanted = stream.wanted(eye);
         let initial = load(
             &stream.sources,
@@ -245,6 +292,7 @@ impl Stream {
             .resize_with(stream.base + slot_start(slots, near_slots), vacant);
         world.terrain_horizon_m = stream.view_m().min(MAX_HORIZON_M);
         stream.install(&wanted, initial, world);
+        stream.blend(eye, world);
         Ok(stream)
     }
 
@@ -297,11 +345,7 @@ impl Stream {
                 }
             }
         }
-        for (source, s) in self.sources.iter().enumerate() {
-            if s.inset.is_some() && s.active([x, y, z], self.spacing_m) {
-                s.request(source, &mut wanted);
-            }
-        }
+        wanted.extend(self.detail.iter().copied());
         wanted
     }
 
@@ -332,7 +376,7 @@ impl Stream {
             }
         }
         for (key, patches) in batch.draws {
-            let free = if key.nearby() {
+            let free = if key.nearby(&self.sources) {
                 &mut near
             } else {
                 &mut distant
@@ -369,23 +413,72 @@ impl Stream {
                 refined += usize::from(active);
             }
         }
+        let mut lod = [0_u32; 4];
+        for key in self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|k| self.sources[k.source].inset.is_some())
+        {
+            lod[key.step.trailing_zeros() as usize] += 1;
+        }
+        let mut inset = 0;
+        let mut total = 0;
+        for obj in world.objects
+            [self.base..self.base + slot_start(self.slots.len(), self.near_slots)]
+            .iter()
+            .filter(|o| !o.hidden)
+        {
+            let count = vertices(obj);
+            if matches!(obj.kind, DrawKind::Terrain { .. }) {
+                inset += count;
+            }
+            total += count;
+        }
+        world.frame_budget_bytes = self.base_budget + inset * VERTEX_BYTES;
         eprintln!(
-            "terrain: loaded {loaded}, evicted {evicted}, resident {}, nearby {}, refined {refined}, view {:.0} m",
+            "terrain: loaded {loaded}, evicted {evicted}, resident {}, nearby {}, refined {refined}, view {:.0} m, inset cells at strides 1/2/4/8 {lod:?}, terrain bytes {}, inset bytes {}, budget {}",
             wanted.len(),
             self.tiles.len(),
-            self.view_m()
+            self.view_m(), total * VERTEX_BYTES, inset * VERTEX_BYTES, world.frame_budget_bytes
         );
     }
 
-    /// At most one request in flight. A teleport supersedes its result.
+    fn blend(&self, eye: [f32; 3], world: &mut World) {
+        for (i, slot) in self.slots[..self.near_slots].iter().enumerate() {
+            let Some(k) = slot else { continue };
+            let source = &self.sources[k.source];
+            let Some(inset) = source.inset else { continue };
+            let weight = inset.lod.blend(eye, source.local(k.cell), k.step);
+            let start = self.base + i * PATCHES;
+            for obj in &mut world.objects[start..start + PATCHES] {
+                if let DrawKind::Terrain { blend, .. } = &mut obj.kind {
+                    *blend = weight;
+                }
+            }
+        }
+    }
+
     pub(super) fn update(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
-        let [x, _, z] = self.eye;
-        let same_window = cell_at([x, z], self.spacing_m)
+        self.advance(eye, world)?;
+        self.blend(eye, world);
+        Ok(())
+    }
+
+    fn advance(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
+        self.next.clear();
+        for (index, s) in self.sources.iter().enumerate() {
+            s.request(index, eye, &self.detail, &mut self.next);
+        }
+        let [x, y, z] = self.eye;
+        let same_region = cell_at([x, z], self.spacing_m)
             == cell_at([eye[0], eye[2]], self.spacing_m)
             && self
                 .sources
                 .iter()
-                .all(|s| s.active(self.eye, self.spacing_m) == s.active(eye, self.spacing_m));
+                .take_while(|s| s.inset.is_none())
+                .all(|s| s.spec.active_y.contains(&y) == s.spec.active_y.contains(&eye[1]));
+        let same_window = same_region && self.detail == self.next;
         if let Some(job) = self.pending.take() {
             let result = match job.rx.try_recv() {
                 Ok(result) => result,
@@ -397,13 +490,17 @@ impl Stream {
                     return Err("terrain worker stopped".into())
                 }
             };
-            if same_window {
+            // During a fast approach the next stride may change before a
+            // worker finishes. Publish the complete intermediate surface and
+            // keep refining, but discard jobs for another floor or region.
+            if same_region {
                 self.install(&job.wanted, result?, world);
             }
         }
         if same_window {
             return Ok(());
         }
+        std::mem::swap(&mut self.detail, &mut self.next);
         let wanted = self.wanted(eye);
         let missing = self.missing(&wanted);
         if !missing.is_empty() || self.slots.iter().flatten().count() != wanted.len() {
@@ -429,6 +526,19 @@ impl Stream {
     }
 }
 
+fn neighbours(tiles: &Tiles, source: usize, [x, z]: Cell) -> [Option<&Grid>; 4] {
+    let neighbour = |dx, dz| {
+        let cell = [x.checked_add(dx)?, z.checked_add(dz)?];
+        tiles.get(&(source, cell)).map(AsRef::as_ref)
+    };
+    [
+        neighbour(-1, 0),
+        neighbour(1, 0),
+        neighbour(0, -1),
+        neighbour(0, 1),
+    ]
+}
+
 fn load(
     sources: &[Source],
     missing: &[Key],
@@ -437,7 +547,7 @@ fn load(
     mut retained: Tiles,
 ) -> Result<Batch, String> {
     let mut batch = Batch::default();
-    for &Key { source, cell, .. } in missing.iter().filter(|k| k.nearby()) {
+    for &Key { source, cell, .. } in missing.iter().filter(|k| k.nearby(sources)) {
         if !retained.contains_key(&(source, cell)) {
             let tile = Grid::load(&sources[source], cell, &retained)
                 .map_err(|e| format!("cell {cell:?}: {e}"))?;
@@ -451,24 +561,28 @@ fn load(
         let [ox, oz] = key.cell.map(|v| v as f32 * f32::from(CELL_M));
         let origin = [ox, sources[key.source].spec.offset_y, oz];
         let distant;
-        let tile = if key.nearby() {
+        let tile = if key.nearby(sources) {
             retained[&(key.source, key.cell)].as_ref()
         } else {
             distant = Grid::load(&sources[key.source], key.cell, &retained)?;
             &distant
         };
-        let [cx, cz] = key.cell;
-        let neighbour = |dx, dz| {
-            let cell = [cx.checked_add(dx)?, cz.checked_add(dz)?];
-            retained.get(&(key.source, cell)).map(AsRef::as_ref)
-        };
-        let sides = [
-            neighbour(-1, 0),
-            neighbour(1, 0),
-            neighbour(0, -1),
-            neighbour(0, 1),
-        ];
-        let side = if key.nearby() { SIDE } else { 1 };
+        let sides = neighbours(&retained, key.source, key.cell);
+        if let Some(inset) = sources[key.source].inset {
+            let parent_sides = neighbours(&retained, inset.parent, inset.cell);
+            let draws = refinement::build(
+                tile,
+                sides,
+                parent_sides,
+                origin,
+                spacing_m,
+                surface.id,
+                key.step,
+            );
+            batch.draws.push((key, draws));
+            continue;
+        }
+        let side = if key.nearby(sources) { SIDE } else { 1 };
         let mut patches = Vec::with_capacity(usize::from(side * side));
         for z in 0..side {
             for x in 0..side {
@@ -547,7 +661,7 @@ fn mesh(
     surface: TerrainSurface,
     key: Key,
 ) -> Object {
-    let width = if key.nearby() { PATCH } else { CELL_M };
+    let width = if key.step <= 4 { PATCH } else { CELL_M };
     let row = usize::from(width + 1);
     let world_x = |x| (ox + f32::from(x)) * spacing_m;
     let world_z = |z| (oz + f32::from(z)) * spacing_m;
@@ -559,7 +673,7 @@ fn mesh(
     let mut normals = Vec::with_capacity(count);
     let mut colors = Vec::with_capacity(count);
     let mut texcoords = Vec::with_capacity(if surface.textured { count } else { 0 });
-    triangles(row, usize::from(key.step), |triangle| {
+    triangles(row, usize::from(key.step), [1; 4], |triangle| {
         for index in triangle {
             let (position, n, color, uv) = *samples[index].get_or_insert_with(|| {
                 let x = sx + u16::try_from(index % row).unwrap_or(0);
@@ -602,66 +716,5 @@ fn mesh(
             emission: [0.0; 3],
             surface: Some(surface.id),
         },
-    }
-}
-
-// A coarse patch retains every sample along its perimeter. Fan the outer
-// quads to those samples so adjoining patches may change levels separately.
-fn triangles(row: usize, step: usize, mut emit: impl FnMut([usize; 3])) {
-    let end = row - 1;
-    for z in (0..end).step_by(step) {
-        for x in (0..end).step_by(step) {
-            let a = z * row + x;
-            let b = a + step * row;
-            let c = b + step;
-            let d = a + step;
-            let outer = [x == 0, z + step == end, x + step == end, z == 0];
-            if step == 1 || !outer.contains(&true) {
-                emit([a, b, d]);
-                emit([d, b, c]);
-                continue;
-            }
-            let mid = a + (step / 2) * (row + 1);
-            for ((from, to), split) in [(a, b), (b, c), (c, d), (d, a)].into_iter().zip(outer) {
-                if split {
-                    let at = |i| (from * (step - i) + to * i) / step;
-                    for i in 0..step {
-                        emit([mid, at(i), at(i + 1)]);
-                    }
-                } else {
-                    emit([mid, from, to]);
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn all_levels_cover_the_patch_with_the_same_border_samples() {
-    for (width, step) in [(PATCH, 1), (PATCH, 4), (CELL_M, 8), (CELL_M, 16)] {
-        let row = usize::from(width) + 1;
-        let mut area = 0;
-        let mut edges = std::collections::BTreeMap::new();
-        triangles(row, step, |[a, b, c]| {
-            let [p, q, r] =
-                [a, b, c].map(|i| [i % row, i / row].map(|n| i32::try_from(n).unwrap_or(i32::MAX)));
-            let twice = (q[1] - p[1]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[1] - p[1]);
-            assert!(twice > 0);
-            area += twice;
-            for (i, j) in [(a, b), (b, c), (c, a)] {
-                *edges.entry([i.min(j), i.max(j)]).or_insert(0) += 1;
-            }
-        });
-        assert_eq!(area, 2 * i32::from(width).pow(2));
-        for ([i, j], n) in edges {
-            let border = (i % row == j % row && [0, row - 1].contains(&(i % row)))
-                || (i / row == j / row && [0, row - 1].contains(&(i / row)));
-            if border {
-                assert!(j - i == 1 || j - i == row);
-                assert_eq!(n, 1);
-            } else {
-                assert_eq!(n, 2);
-            }
-        }
     }
 }

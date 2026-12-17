@@ -350,3 +350,61 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
     assert!(verge < 50, "the dark road must be visible next to the stripe");
     assert_eq!(gaps, 0, "road visible through paint (guard {})", genos_render::TERRAIN_DEPTH);
 }
+
+#[test]
+fn terrain_morph_moves_the_surface_and_blends_its_material() {
+    use genos_render::{Bounds, DrawKind, Object, Surface, TerrainPatch, TerrainSample, TerrainVertex};
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let mut camera = Camera::new(0.0, 0.0, 0.0);
+    camera.pitch = -0.32;
+    let fine = TerrainSample {
+        height: camera.position.y - 2.5,
+        normal: [0.0, 1.0, 0.0],
+        color: [0.0, 1.0, 0.0],
+    };
+    let coarse = TerrainSample {
+        height: camera.position.y - 0.8,
+        normal: [0.8, 0.6, 0.0],
+        color: [1.0, 1.0, 1.0],
+    };
+    let corners = [[-2.0, -7.0], [-2.0, -3.0], [2.0, -7.0], [2.0, -3.0]];
+    let vertices = [0, 1, 2, 2, 1, 3].map(|i| TerrainVertex::new(corners[i], fine, coarse));
+    let surface = world.surfaces.len();
+    world.surfaces.push(Surface { material_flags: genos_render::MAT_TERRAIN, ..Surface::default() });
+    world.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds { center: [0.0, f32::midpoint(fine.height, coarse.height), -5.0], half: [2.0, 1.0, 2.0] },
+        kind: DrawKind::Terrain { patch: TerrainPatch::new(vertices.to_vec()), surface, blend: 0.0 },
+    });
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let height = usize::try_from(owner.device.height()).expect("height");
+    let samples = [0.0, 0.5, 1.0].map(|weight| {
+        if let DrawKind::Terrain { blend, .. } = &mut world.objects.last_mut().expect("ground").kind {
+            *blend = weight;
+        }
+        let mut capture = |mode| {
+            owner.device.set_debug_view(DebugView { mode, ..DebugView::default() });
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera)
+        };
+        let frame = capture(ViewMode::Albedo);
+        let pixel = |y| (y * width + width / 2) * 4;
+        let top = (0..height.saturating_sub(3))
+            .find(|&y| frame.pixels[pixel(y) + 1] > 220)
+            .expect("green terrain");
+        let at = pixel(top + 3);
+        let normal = capture(ViewMode::Normal);
+        (top, frame.pixels[at], normal.pixels[at + 1])
+    });
+    eprintln!("terrain morph gate (row, blue, normal y): {samples:?}");
+    let [a, b, c] = samples;
+    assert!(
+        a.0 > b.0 + 5 && b.0 > c.0 + 5
+            && a.1 < 10 && (80..220).contains(&b.1) && c.1 > 240
+            && a.2.saturating_sub(b.2) > 4 && b.2.saturating_sub(c.2) > 4,
+        "terrain morph (guard {}): {samples:?}",
+        genos_render::TERRAIN_MORPH
+    );
+}

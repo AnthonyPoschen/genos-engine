@@ -8,6 +8,7 @@ const HELP: &str = "genos-terrain-view
   pack INPUT.r16 OUTPUT.terrain --cells NX NZ --origin X Z --height-m MIN MAX
        [--albedo FILE.rgb]
   metrics FILE.terrain
+  lod INSET.terrain BASE_SPACING OFFSET_Y EYE_X EYE_Y EYE_Z
   dump FILE.terrain X Z
   sample FILE.terrain X Z LOCAL_X LOCAL_Z
   sweep MODEL.glb X Y Z END_X END_Y END_Z
@@ -21,7 +22,9 @@ NX and NZ count world cells. X and Z are signed world cell coordinates.
 The origin identifies the cell at the first sample.
 Albedo uses the same grid, with three sRGB bytes per sample in RGB order.
 
-Metrics reads the header and checks the file length. Dump reads one cell.
+Metrics reads the header and checks the file length.
+LOD reports each inset cell's sample stride and blend on arrival.
+Use the regional sample spacing, vertical offset and camera position in metres. Dump reads one cell.
 Sample returns a bilinear height at local coordinates from 0 to 256 metres.
 It reports the nearest sRGB sample or null. Sweep tests a walker against the
 model's .solid nodes and reports the .ground triangle count and hit index. Supply start and end at the feet in world metres.
@@ -71,6 +74,24 @@ fn run(args: &[String]) -> Result<(), String> {
                 index.triangles(),
                 index.ground_triangles()
             );
+        }
+        [cmd, path, args @ ..] if cmd == "lod" && args.len() == 5 => {
+            let read = |i: usize| args[i].parse::<f32>().ok().filter(|v| v.is_finite())
+                .ok_or_else(|| format!("invalid metre value {}", args[i]));
+            let data = Terrain::open(Path::new(path))?;
+            let lod = genos_terrain::InsetLod::new(&data, read(0)?, read(1)?)?;
+            let eye = [read(2)?, read(3)?, read(4)?];
+            let mut cells = Vec::new();
+            if lod.visible(eye, false) {
+                for z in 0..lod.divisions() {
+                    for x in 0..lod.divisions() {
+                        let step = lod.step(eye, [x, z], 0);
+                        let blend = lod.blend(eye, [x, z], step);
+                        cells.push(format!(r#"{{"local":[{x},{z}],"step":{step},"blend":{blend}}}"#));
+                    }
+                }
+            }
+            println!(r#"{{"cells":[{}]}}"#, cells.join(","));
         }
         [cmd, path] if cmd == "metrics" => metrics(&Terrain::open(Path::new(path))?),
         [cmd, path, x, z] if cmd == "dump" => {

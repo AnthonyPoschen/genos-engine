@@ -3,6 +3,7 @@
 #include "instance_ssbo.glsl"
 #include "scene_projection.glsl"
 #include "skin_dqs.glsl"
+#include "terrain_morph.glsl"
 // GI G-buffer vertices (lighting_gpu.rs): scene.vert's positions, colour and normal,
 // computed the same way so the depth prepass's depth holds, plus the instance's
 // emitted light (instance colour w, shared-exponent RGB bits; 0 for none).
@@ -39,6 +40,8 @@ void main() {
     Instance item = instances.items[gl_InstanceIndex];
     vec3 local_pos = in_pos;
     vec3 local_normal = in_normal;
+    vec3 local_albedo = in_albedo;
+    terrain_morph(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
     skin_dqs(item.ids.z, item.ids.w, in_joints, in_weights, local_pos, local_normal);
     // The inverse transpose: a weapon squeezed for a zoomed optic (scope.rs
     // viewmodel_pose) keeps its true normals.
@@ -47,7 +50,7 @@ void main() {
     vec3 spun = normal_matrix * local_normal;
     float len = length(spun);
     gl_Position = scene_project(pc.view_proj, item.model, local_pos, v_pos);
-    v_albedo = in_albedo * item.color.rgb;
+    v_albedo = local_albedo * item.color.rgb;
     v_normal = len > 1e-6 ? spun / len : spun;
     v_shade = in_shade;
     v_uv = in_uv;

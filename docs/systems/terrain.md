@@ -208,7 +208,7 @@ The camera keeps up to 29 × 29 cells in view. Distance in the table counts cell
 | 3–5 | 8 | 1 |
 | 6–14 | 16 | 1 |
 
-Only the nearest 5 × 5 cells keep their source samples after meshing. The [renderer budget](../../crates/render/src/budget.rs) allows 384 MiB for nearby geometry and 384 KiB per distant slot, up to 690 MiB in total. The renderer allocates on demand.
+For the regional grid, only the nearest 5 × 5 cells keep their source samples after meshing. The [renderer budget](../../crates/render/src/budget.rs) allows 384 MiB for nearby geometry and 384 KiB per distant slot, up to 690 MiB for that grid. The stream adds the placed model vertices and the current inset geometry to the frame allowance. The renderer allocates on demand.
 
 The far plane spans 3328 sample intervals. At 1 m spacing it reaches 3328 m. At 19.53125 m spacing it reaches 65 km. The full view fades into the sky over the last 40% of the [lighting range](lighting/README.md#terrain-range), which ends at the closer of the far plane and 64 km. This leaves room for the stream to advance one cell. A heightfield can end closer to the camera.
 
@@ -216,9 +216,30 @@ The far plane spans 3328 sample intervals. At 1 m spacing it reaches 3328 m. At 
 
 Pack a square of 1, 2 or 4 cells per side. The square covers 64 base intervals, so divide the base spacing by 4, 8 or 16 respectively. Specify the origin in fine cells. Each coordinate must be a multiple of the number of cells per side. For example, at 19.53125 m base spacing, a 4 × 4 inset with origin `-68 -68` covers 1250 m on each axis starting at −21,250 m. Use 1025 × 1025 samples at 1.220703125 m spacing. Two insets cannot replace the same patch.
 
-The worker requests the entire square within one patch width of its bounds in all three dimensions. The `refined` count in the stream log shows how many patches have switched. The worker stitches perimeter samples to the coarse edge. The stream swaps all the fine cells and the parent patch together, including on the return trip.
+The camera refines an inset in stages. Distance includes height above or below the file's elevation range, with the floor offset applied. The outer stage measures distance to the square. Inside it each cell chooses its own level using distance to the cell bounds.
 
-[Walk mode](editor/README.md) calls `LiveScene::terrain_height` on the resident triangle at the eye's horizontal position. The eye's elevation selects the active floor. Outside the loaded ground the query returns `None`. Run `cargo test -p genos-scene-program terrain` to check the negative-origin case, both triangle halves and the handoff from the regional grid and back.
+| Sample stride | When a 4 × 4 inset enters this level on approach | Spacing at 19.53125 m regional spacing |
+| --- | --- | --- |
+| 8 | Within 3.6 patch widths of the square | 9.77 m |
+| 4 | Within 6 cell widths of the cell | 4.88 m |
+| 2 | Within 3 cell widths | 2.44 m |
+| 1 | Within 1.5 cell widths | 1.22 m |
+
+A 2 × 2 inset starts at stride 4 and a single cell starts at stride 2. Both use the same outer distance. Each level holds for another 10% on departure. Even at 3.96 patch widths the parent cell remains at full resolution.
+
+Between 70% and 95% of a level's entry distance, the [renderer](renderer.md#terrain-transitions) blends height, normal and linear colour into the next surface. The outermost level blends into the regional triangles. Triangle fans retain every sample along internal cell edges. The outside edge uses the exact parent segments. Extra vertices along those segments can expose sky pixels when the rasteriser rounds projected coordinates. Parent shading fades into the inset over one regional interval. The worker reuses resident samples across level changes. A complete square replaces its parent in one frame and returns it the same way.
+
+Grade the regional grid from the detailed samples under buildings and roads. A mismatch can bury a building when the camera climbs. A model placed with `terrain-model` stays resident across these changes. Walk mode calls `LiveScene::terrain_height` on the finest installed source triangles at the eye's horizontal position. The eye's elevation selects the active floor. Outside the loaded ground the query returns `None`.
+
+### Check a descent
+
+Run `genos-terrain-view lod INSET.terrain BASE_SPACING OFFSET_Y EYE_X EYE_Y EYE_Z` with distances in metres. For the example above, try `genos-terrain-view lod road.terrain 19.53125 0 -20689 1458 -20965`. It reports local cell coordinates, stride and blend on a cold approach. An empty list means the regional mesh suffices. The live stream can hold a finer level on departure.
+
+Wait for the editor's `terrain:` line after a large move. A fixed number of frames can end before the worker finishes. Check `refined` for installed squares and the four stride counts for installed cells. The byte counts measure triangle vertices before frustum culling. The budget is the frame allowance. Use a device monitor to check actual VRAM usage.
+
+Capture the same view just above and below the former one-patch cutoff. Check roofs, road widths and field colours. If a line repeats across unrelated fields, compare `albedo` and `normal` at the same pose. Repeating detail textures need wrapped atlas padding so filtered samples stay on the texture.
+
+Run `cargo test -p genos-terrain a_flight_over_an_inset` for entry, departure and jitter. Run `cargo test --release -p genos-scene-program terrain` for triangle coverage, negative origins, ground queries and the handoff to the regional grid. The [presented-frame check](renderer.md#terrain-transitions) exercises the GPU blend.
 
 ### Check the horizon
 

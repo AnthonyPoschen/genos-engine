@@ -565,27 +565,45 @@ mod terrain_tests {
         let mut live = open()?;
         let mut camera = Camera::new(-160., -160., 0.);
         let height = |live: &LiveScene, x, z| live.terrain_height(Vec3::new(x, 12., z));
-        assert_eq!(height(&live, -160., -160.), Some(5.));
+        assert_eq!(height(&live, -160., -160.), Some(9.), "aerial terrain lost its grade");
         assert_eq!(height(&live, 1., -160.), None);
         assert_eq!(live.terrain_height(Vec3::new(-160., 301., -160.)), None);
-        for (altitude, expected) in [(12., 9.), (200., 5.), (12., 9.)] {
-            camera.position.y = altitude;
+        // Each of the four outer edges joins 64 parent intervals. Collapsing
+        // the intermediate rim nodes removes one triangle per omitted node.
+        let full = 256 * 256 * 6 - 4 * (256 - 64) * 3;
+        let count = |live: &LiveScene| {
+            live.world().objects.iter().filter(|o| !o.hidden).map(|o| match &o.kind {
+                DrawKind::Terrain { patch, .. } => patch.len(),
+                _ => 0,
+            }).sum::<usize>()
+        };
+        let aerial = count(&live);
+        assert!(aerial > 0 && aerial < full / 2, "unexpected aerial vertex count {aerial}");
+        for (altitude, expected) in [(12_u16, full), (96, full), (200, aerial), (285, 0), (12, full)] {
+            camera.position.y = f32::from(altitude);
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 live.poll_load(&mut camera)?;
-                let detail = height(&live, -160., -160.) == Some(9.);
-                // The parent patch is absent exactly while its children render.
-                let visible = live.world().objects.iter().filter(|o| {
+                let detail = count(&live);
+                let regional = live.world().objects.iter().filter(|o| {
                     !o.hidden && matches!(o.kind, DrawKind::Mesh { .. })
                 }).count();
-                assert_eq!(visible, if detail { 31 } else { 16 });
-                if height(&live, -160., -160.) == Some(expected) {
+                assert_eq!(regional, if detail == 0 { 16 } else { 15 });
+                assert_eq!(height(&live, -160., -160.), Some(if detail == 0 { 5. } else { 9. }));
+                if detail == expected {
                     break;
                 }
                 if Instant::now() > deadline {
-                    return Err("inset did not follow the camera".into());
+                    return Err(format!("at {altitude} m, expected {expected} inset vertices, saw {detail}").into());
                 }
                 std::thread::sleep(Duration::from_millis(2));
+            }
+            if altitude == 96 {
+                for obj in &live.world().objects {
+                    if let DrawKind::Terrain { blend, .. } = obj.kind {
+                        assert!(blend > 0. && blend < 1., "no intermediate surface at {altitude} m");
+                    }
+                }
             }
         }
         // One raised corner. Bilinear sampling would miss the flat triangle.

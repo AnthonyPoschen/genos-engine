@@ -2,6 +2,8 @@
 
 pub mod collision;
 mod header;
+mod lod;
+pub use lod::InsetLod;
 mod pack;
 
 pub use pack::{pack, pack_with_albedo};
