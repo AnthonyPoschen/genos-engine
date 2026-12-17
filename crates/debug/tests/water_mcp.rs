@@ -3,7 +3,7 @@ use std::time::Duration;
 use genos_debug::{Ctx, Tools};
 use genos_mcp::{command, json};
 use genos_render::Renderer;
-use genos_scene::{Camera, Floor, Scene, Vec3};
+use genos_scene::{water::WaterAppearance, Camera, Floor, Scene, Vec3};
 use genos_window::{Lifecycle, Window};
 
 #[test]
@@ -22,15 +22,22 @@ fn water_sample_uses_the_camera_or_an_explicit_point_in_an_open_scene() -> Resul
         half_z: 10.0,
         color: [0.5; 3],
     });
-    let mut other = scene.clone();
-    other.water.add_ocean(11.0, 30.0, vec![])?;
-    genos_mcp::open_scenes::publish("lake", vec![("sea".into(), other)]);
     scene.water.add_lake(
         vec![[0.0, 0.0], [6.0, 0.0], [6.0, 6.0], [0.0, 6.0]],
         3.0,
         2.0,
     )?;
     scene.water_seconds = 8.0;
+    let mut other = scene.clone();
+    let ocean = other.water.add_ocean(11.0, 30.0, vec![])?;
+    other.water.set_appearance(
+        ocean,
+        WaterAppearance {
+            color: [0.25, 0.5, 0.75],
+            clarity: 2.5,
+        },
+    )?;
+    genos_mcp::open_scenes::publish("lake", vec![("sea".into(), other)]);
     let name = command::resolve("scene.water_sample").ok_or("missing command")?;
     let worker = std::thread::spawn(move || -> Result<(), String> {
         let request =
@@ -38,11 +45,18 @@ fn water_sample_uses_the_camera_or_an_explicit_point_in_an_open_scene() -> Resul
         let eye = request("{}")?;
         assert_eq!(eye.get("immersion"), Some(&json::float(-1.0)));
         assert_eq!(eye.get("seconds"), Some(&json::float(8.0)));
+        assert_eq!(eye.get("color"), Some(&json::parse("[0.046,0.39,0.49]")?));
+        assert_eq!(eye.get("clarity"), Some(&json::float(1.0)));
         let shore = request(r#"{"x":9,"y":1,"z":9}"#)?;
         assert_eq!(shore.get("hit"), Some(&json::bool(false)));
+        assert!(shore.get("color").is_none() && shore.get("clarity").is_none());
         let sea = request(r#"{"scene":"sea","x":9,"y":10.75,"z":9,"seconds":2}"#)?;
         assert_eq!(sea.get("immersion"), Some(&json::float(0.25)));
         assert_eq!(sea.get("seconds"), Some(&json::float(2.0)));
+        assert_eq!(sea.get("color"), Some(&json::parse("[0.25,0.5,0.75]")?));
+        assert_eq!(sea.get("clarity"), Some(&json::float(2.5)));
+        assert!(request(r#"{"color":[0,0,0]}"#).is_err_and(|reason| reason.contains("color")));
+        assert!(request(r#"{"clarity":1}"#).is_err_and(|reason| reason.contains("clarity")));
         assert!(request(r#"{"x":9,"z":9}"#).is_err_and(|reason| reason.contains("x, y and z")));
         Ok(())
     });

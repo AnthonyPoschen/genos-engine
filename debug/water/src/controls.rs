@@ -2,6 +2,7 @@ use super::{Options, Trial};
 use genos_input::{character_controller, ActionMap, InputCode, InputSystem};
 use genos_math::{f32_from_f64, Vec3};
 use genos_render::ScreenRect;
+use genos_scene::water::WaterAppearance;
 use genos_ui::{button_panel, Action, PanelButton, PanelRow, PanelSlider, Pointer, State};
 use genos_window::{FocusGate, Frame, Window};
 
@@ -16,6 +17,11 @@ const OFFSET: u32 = 15;
 const POWER: u32 = 16;
 const LOOP: u32 = 17;
 const FOAM: u32 = 18;
+const RED: u32 = 19;
+const GREEN: u32 = 20;
+const BLUE: u32 = 21;
+const CLARITY: u32 = 22;
+const RESTORE: u32 = 23;
 
 pub(super) struct Controls {
     state: State,
@@ -26,6 +32,8 @@ pub(super) struct Controls {
     pub paused: bool,
     hidden: bool,
     repeat: bool,
+    // The trial has one region per scene. Keep tweaks when switching views or loads.
+    looks: [Option<WaterAppearance>; SCENES.len()],
 }
 
 impl Default for Controls {
@@ -39,6 +47,7 @@ impl Default for Controls {
             paused: false,
             hidden: false,
             repeat: false,
+            looks: [None; SCENES.len()],
         }
     }
 }
@@ -65,6 +74,12 @@ impl Controls {
         )
     }
 
+    pub fn appearance(&self, trial: &Trial, options: &Options) -> WaterAppearance {
+        self.looks[scene_index(options)]
+            .or_else(|| trial.scene.water.appearance(0))
+            .unwrap_or_default()
+    }
+
     pub fn panel(
         &mut self,
         trial: &Trial,
@@ -84,7 +99,7 @@ impl Controls {
                 color: p.color,
             }));
             for action in ui.actions {
-                restart |= self.apply(options, action);
+                restart |= self.apply(trial, options, action);
             }
         }
         restart
@@ -109,7 +124,7 @@ impl Controls {
         keyboard.pressed(InputCode::key_r)
     }
 
-    fn apply(&mut self, options: &mut Options, action: Action) -> bool {
+    fn apply(&mut self, trial: &Trial, options: &mut Options, action: Action) -> bool {
         if let Action::Press(id) = action {
             match id {
                 0..=2 => {
@@ -117,6 +132,7 @@ impl Controls {
                     return true;
                 }
                 RESET => return true,
+                RESTORE => self.looks[scene_index(options)] = None,
                 PAUSE => self.paused = !self.paused,
                 VIEW => cycle_view(options),
                 FOAM => options.crest_foam = !options.crest_foam,
@@ -131,6 +147,16 @@ impl Controls {
                 MASS => options.cargo = value,
                 OFFSET => options.offset = value,
                 POWER => options.thrust = value,
+                RED | GREEN | BLUE | CLARITY => {
+                    let mut look = self.appearance(trial, options);
+                    match id {
+                        RED => look.color[0] = value,
+                        GREEN => look.color[1] = value,
+                        BLUE => look.color[2] = value,
+                        _ => look.clarity = value.clamp(0.05, 20.0),
+                    }
+                    self.looks[scene_index(options)] = Some(look);
+                }
                 _ => {}
             }
             return id == MASS || id == OFFSET;
@@ -203,6 +229,9 @@ impl Controls {
             "river" => "Drift beneath the road.",
             _ => "Watch pitch at the posts.",
         };
+        let look = self.appearance(trial, options);
+        let mut optics = row("");
+        optics.buttons.push(button(RESTORE, "Reset colour", false));
         let rows = [
             water,
             run,
@@ -211,6 +240,11 @@ impl Controls {
             row("Load changes restart"),
             mass,
             offset,
+            optics,
+            tint(RED, "Red", look.color[0]),
+            tint(GREEN, "Green", look.color[1]),
+            tint(BLUE, "Blue", look.color[2]),
+            tint(CLARITY, "Clarity", look.clarity),
             row(hint),
             row("W/S drive   A/D steer"),
             row("F1 hide   V view   R reset"),
@@ -224,6 +258,31 @@ impl Controls {
             self.pointer,
         )
     }
+}
+
+fn scene_index(options: &Options) -> usize {
+    SCENES
+        .iter()
+        .position(|name| *name == options.scene)
+        .unwrap_or_default()
+}
+
+fn tint(id: u32, label: &str, value: f32) -> PanelRow {
+    let mut control = row(&format!("{label:<7}"));
+    let (min, max, step) = if id == CLARITY {
+        (0.05, f64::from(value.max(3.0)), 0.05)
+    } else {
+        (0.0, 1.0, 0.01)
+    };
+    control.slider = Some(PanelSlider::range(
+        id,
+        f64::from(value),
+        min,
+        max,
+        step,
+        format!("{value:.2}"),
+    ));
+    control
 }
 
 fn row(label: &str) -> PanelRow {
@@ -305,6 +364,31 @@ mod tests {
     }
 
     #[test]
+    fn colour_controls_are_local_to_the_selected_scene() -> Result<(), String> {
+        let mut controls = Controls::default();
+        let mut options = Options::default();
+        let river = Trial::new(&options)?;
+        let default = controls.appearance(&river, &options);
+        for (id, value) in [(BLUE, 0.83), (CLARITY, 1.85)] {
+            assert!(!controls.apply(&river, &mut options, Action::Slide { id, value }));
+        }
+        let changed = controls.appearance(&river, &options);
+        assert!((changed.color[2] - 0.83).abs() < 1e-5);
+        assert!((changed.clarity - 1.85).abs() < 1e-5);
+        options.scene = "lake".into();
+        let lake = Trial::new(&options)?;
+        assert_eq!(
+            Some(controls.appearance(&lake, &options)),
+            lake.scene.water.appearance(0)
+        );
+        options.scene = "river".into();
+        assert_eq!(controls.appearance(&river, &options), changed);
+        assert!(!controls.apply(&river, &mut options, Action::Press(RESTORE)));
+        assert_eq!(controls.appearance(&river, &options), default);
+        Ok(())
+    }
+
+    #[test]
     fn toggle_foam_during_an_ocean_run_without_restarting() -> Result<(), String> {
         let mut controls = Controls::default();
         let mut options = Options {
@@ -315,7 +399,7 @@ mod tests {
         let ui = controls.layout(&trial, &options, [1152.0, 648.0]);
         assert!(ui.shown.iter().any(|s| s.id == FOAM));
         assert!(!options.crest_foam);
-        assert!(!controls.apply(&mut options, Action::Press(FOAM)));
+        assert!(!controls.apply(&trial, &mut options, Action::Press(FOAM)));
         assert!(options.crest_foam);
         Ok(())
     }
@@ -343,10 +427,11 @@ mod tests {
             };
             let click = controls.layout(&trial, &options, viewport);
             assert!(
-                click
-                    .actions
-                    .into_iter()
-                    .any(|action| controls.apply(&mut options, action)),
+                click.actions.into_iter().any(|action| controls.apply(
+                    &trial,
+                    &mut options,
+                    action
+                )),
                 "control {id}"
             );
         }

@@ -400,7 +400,7 @@ fn reflection_specs() -> Vec<CommandSpec> {
     vec![
         spec(
             "water_sample",
-            "Sample a water column at x, y, z in world metres or omit all three for the camera. Optional seconds overrides the water clock. A different open editor scene needs scene and coordinates. A hit returns region, surface_y, depth, signed immersion (positive below the surface), normal and velocity in m/s.",
+            "Sample a water column at x, y, z in world metres or omit all three for the camera. Optional seconds overrides the water clock. A different open editor scene needs scene and coordinates. A hit returns region, surface_y, depth, signed immersion (positive below the surface), normal, velocity in m/s, linear RGB color and relative clarity.",
         ),
         spec(
             "get_reflection_settings",

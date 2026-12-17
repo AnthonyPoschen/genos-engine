@@ -7,6 +7,7 @@ layout(location = 1) in vec3 v_albedo;
 layout(location = 2) in vec3 v_normal;
 layout(location = 3) in float v_shade;
 layout(location = 4) in vec2 v_uv;
+layout(location = 5) flat in vec4 v_appearance; // scattering RGB, relative clarity
 layout(location = 0) out vec4 out_color;
 
 #include "water_data.glsl"
@@ -229,7 +230,7 @@ vec3 sampled_surface(vec2 uv, float depth) {
     const float crest_gain = 0.78;
     const vec3 flecks = vec3(0.25, 0.17, 0.55);
     const float haze = 0.08;
-    float crest = v_uv.y * smoothstep(crest_start, crest_full, v_uv.x);
+    float crest = water.ambient.w * smoothstep(crest_start, crest_full, v_uv.x);
     float white = clamp(haze + dot(flecks, flow), 0.0, 1.0);
     float foam = min(1.0, SURFACE_FOAM * detail.z + wake.z + crest_gain * crest * fade * white);
     return below ? through_water(result, range, water.surface.w, incident, water_light(incident))

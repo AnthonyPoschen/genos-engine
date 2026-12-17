@@ -12,6 +12,7 @@ tests=(
   "gate_presented:the_gpu_ocean_matches_the_sampled_waterline:ocean_waves"
   "gate_presented:crest_foam_tracks_compressed_waves:crest_foam"
   "gate_presented:water_colour_follows_daylight_and_submerged_depth:water_light"
+  "gate_presented:water_appearance_follows_the_region_and_the_eye:water_appearance"
   "gate_presented:a_wake_requires_motion_through_water:water_wake"
   "gate_presented:minified_stripes_stay_stable_with_a_sharp_atlas_neighbour:atlas_minify"
   "gate_presented:shape_growth_preserves_the_previous_draw:shape_growth"

@@ -836,3 +836,58 @@ fn water_colour_follows_daylight_and_submerged_depth() {
     assert!(u32::from(deep[0]) * u32::from(shallow[2])
         > u32::from(shallow[0]) * u32::from(deep[2]), "red must fall off faster than blue");
 }
+
+#[test]
+fn water_appearance_follows_the_region_and_the_eye() {
+    use genos_scene::water::{Water, WaterAppearance};
+
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = river_bed_and_deck();
+    world.scene.water = Water::new();
+    let ocean = world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("ocean");
+    let lake = world.scene.water.add_lake(
+        vec![[-20.0, -20.0], [0.0, -20.0], [0.0, 20.0], [-20.0, 20.0]], 0.0, 2.0,
+    ).expect("lake");
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let mut sample = |world: &World, camera: &Camera, x: usize| {
+        let frame = PresentedFrame::from_draw(window, renderer, world, camera);
+        frame.pixels.as_chunks::<4>().0[height * 3 / 4 * width + x]
+    };
+    let red = WaterAppearance { color: [0.9, 0.05, 0.02], clarity: 0.4 };
+    let blue = WaterAppearance { color: [0.02, 0.05, 0.9], clarity: 0.4 };
+    world.scene.water.set_appearance(lake, red).expect("lake color");
+    world.scene.water.set_appearance(ocean, blue).expect("sea color");
+    let left = sample(&world, &camera, width / 4);
+    let right = sample(&world, &camera, 3 * width / 4);
+    eprintln!("adjacent water BGRA {left:?} {right:?}");
+    assert!(left[2] > right[2].saturating_add(30) && right[0] > left[0].saturating_add(30),
+        "the two regions must have separate colors (guard {})", genos_render::WATER_APPEARANCE);
+    world.scene.water.set_appearance(lake, WaterAppearance { clarity: 5.0, ..red }).expect("clarity");
+    assert_eq!(sample(&world, &camera, 3 * width / 4), right);
+    assert!(sample(&world, &camera, width / 4)[1] > left[1].saturating_add(15));
+    camera.position.y = -0.4;
+    camera.pitch = -0.9;
+    camera.position.x = -2.0;
+    world.scene.water.set_appearance(lake, red).expect("restore");
+    let below = sample(&world, &camera, width / 2);
+    camera.position.x = 2.0;
+    let other = sample(&world, &camera, width / 2);
+    eprintln!("submerged regions BGRA {below:?} {other:?}");
+    // The underwater path loses red faster than blue. Require a channel
+    // reversal and at least twice the intensity in each region's own band.
+    assert!(below[2] > below[0] && other[0] > other[2]);
+    assert!(below[2] > other[2].saturating_mul(2) && other[0] > below[0].saturating_mul(2));
+    world.scene.water.set_appearance(ocean, WaterAppearance { clarity: 5.0, ..blue }).expect("clear sea");
+    let clear = sample(&world, &camera, width / 2);
+    assert!(clear[1] > other[1].saturating_add(15));
+}

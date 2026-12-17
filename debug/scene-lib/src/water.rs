@@ -1,4 +1,4 @@
-use genos_scene::water::{GerstnerWave, RiverPoint, Water, WidePos};
+use genos_scene::water::{GerstnerWave, RiverPoint, Water, WaterAppearance, WidePos};
 
 fn number<T: std::str::FromStr>(word: &str) -> Result<T, String> {
     word.parse().map_err(|_| format!("bad water number {word}"))
@@ -49,8 +49,18 @@ pub(super) fn add(water: &mut Water, words: &[&str]) -> Result<(), String> {
             }
             water.add_river(points)?;
         }
+        ["appearance", region, r, g, b, clarity] => {
+            water.set_appearance(
+                number(region)?,
+                WaterAppearance {
+                    color: [number(r)?, number(g)?, number(b)?],
+                    clarity: number(clarity)?,
+                },
+            )?;
+        }
+        ["appearance", ..] => return Err("water appearance needs region r g b clarity".into()),
         ["ocean" | "lake", ..] => return Err("water needs a surface level and depth".into()),
-        _ => return Err("water needs ocean, lake or river".into()),
+        _ => return Err("water needs ocean, lake, river or appearance".into()),
     }
     Ok(())
 }

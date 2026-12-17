@@ -51,14 +51,27 @@ At X = 110 and Z = 0, the surface lies 7 m below a deck at Y = 18.
 
 ```text
 water river 100 12 0 10 2 1   120 10 0 14 4 3
+water appearance 0 0.25 0.35 0.12 0.5
 water lake 8 3   50 10   60 10   60 20   50 20
 water ocean 2 80   1 0 0.5 8 2 0
 ```
 
+Use an optional `water appearance REGION R G B CLARITY` row after the region.
+Count only ocean, lake and river rows from zero in file order.
+In this example the river is region 0, the lake is 1 and the ocean is 2.
+If you repeat an appearance row for a region, the last row sets both values.
+
+| Field | Range and default |
+|---|---|
+| `R G B` | Scattering color in linear RGB. Each channel accepts 0 to 1. The default is `0.046 0.39 0.49`. |
+| `CLARITY` | Visibility relative to the default. Values range from 0.05 to 20. The default is 1. Larger values let you see farther through water. |
+
 At each XZ position, the last matching lake or river wins. The ocean covers
 the rest of the world. Depth measures the distance to an authored bed.
 Neither a terrain triangle nor a road deck changes that bed.
-The loader reports the file and line for a malformed region.
+The loader reports the file and line for a malformed region, an unknown
+index or an invalid appearance. Run `cargo test -p genos-scene-lib --lib water`
+to check overlaps and load errors.
 
 Open the scene with `genos-editor --scene NAME`. Restart after changing the
 rows on disk. The editor preserves the rows when it saves object edits.
@@ -71,8 +84,9 @@ For a game, call `scene.water.sample(point, scene.water_seconds)` with a
 The clock starts at zero on load and survives editor adjustments.
 
 `Camera::attach_scene` copies the regions and clock to `camera.physics`.
-`update` copies the solver time back after fixed steps while the regions
-match. Replacing the water on only one side breaks this link. Attach the
+`update` copies the solver time back after fixed steps while the geometry,
+flow and waves match. Changing only the appearance preserves this link.
+Replacing a region on only one side can break the link. Attach the
 new scene before adding game bodies. A game with its own loop supplies
 the same time to the draw and the physics step.
 

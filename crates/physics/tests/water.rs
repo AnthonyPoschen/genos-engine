@@ -1,5 +1,5 @@
 use genos_math::Vec3;
-use genos_physics::water::{GerstnerWave, RiverPoint, Water, WidePos};
+use genos_physics::water::{GerstnerWave, RiverPoint, Water, WaterAppearance, WidePos};
 
 #[test]
 fn a_sloped_river_under_a_bridge_keeps_its_own_bed_and_banks() -> Result<(), String> {
@@ -86,6 +86,65 @@ fn swell() -> GerstnerWave {
         speed: 2.0,
         steepness: 0.5,
     }
+}
+
+#[test]
+fn appearance_changes_preserve_wave_motion() -> Result<(), String> {
+    let mut water = Water::new();
+    let sea = water.add_ocean(1.0, 4.0, vec![swell()])?;
+    let original = water.clone();
+    assert_eq!(
+        water.appearance(sea),
+        Some(WaterAppearance {
+            color: [0.046, 0.39, 0.49],
+            clarity: 1.0,
+        })
+    );
+    let point = WidePos::new(2.0, 1.0, 0.0);
+    let before = water.sample_with_compression(point, 0.5).ok_or("no wave")?;
+    for clarity in [0.05, 20.0] {
+        let appearance = WaterAppearance {
+            color: [0.0, 0.25, 1.0],
+            clarity,
+        };
+        water.set_appearance(sea, appearance)?;
+        assert_eq!(water.appearance(sea), Some(appearance));
+        assert_ne!(water, original);
+        assert!(water.same_columns(&original));
+        assert_eq!(water.sample_with_compression(point, 0.5), Some(before));
+    }
+    let mut flat = Water::new();
+    flat.add_ocean(1.0, 4.0, vec![])?;
+    assert!(!water.same_columns(&flat));
+    Ok(())
+}
+
+#[test]
+fn invalid_appearance_keeps_the_previous_region_values() -> Result<(), String> {
+    let mut water = Water::new();
+    let sea = water.add_ocean(1.0, 4.0, vec![])?;
+    let previous = WaterAppearance {
+        color: [0.4, 0.3, 0.2],
+        clarity: 0.5,
+    };
+    water.set_appearance(sea, previous)?;
+    assert_eq!(water.appearance(1), None);
+    assert!(water.set_appearance(1, previous).is_err());
+    for (color, clarity) in [
+        ([-0.01, 0.1, 0.1], 1.0),
+        ([0.2, 1.01, 0.1], 1.0),
+        ([0.1, 0.1, f32::NAN], 1.0),
+        ([0.1; 3], 0.049),
+        ([0.1; 3], 20.01),
+        ([0.1; 3], f32::NAN),
+        ([0.1; 3], f32::INFINITY),
+    ] {
+        assert!(water
+            .set_appearance(sea, WaterAppearance { color, clarity })
+            .is_err());
+        assert_eq!(water.appearance(sea), Some(previous));
+    }
+    Ok(())
 }
 
 #[test]

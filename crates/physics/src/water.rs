@@ -14,6 +14,24 @@ pub struct RiverPoint {
     pub speed: f32,
 }
 
+/// Optical properties of one region. These do not enter the force calculation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterAppearance {
+    /// Scattering color in linear RGB, with each channel in 0..=1.
+    pub color: [f32; 3],
+    /// Visibility relative to the default water, in 0.05..=20.
+    pub clarity: f32,
+}
+
+impl Default for WaterAppearance {
+    fn default() -> Self {
+        Self {
+            color: [0.046, 0.39, 0.49],
+            clarity: 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterSample {
     /// Index returned when the caller added this region.
@@ -59,6 +77,7 @@ enum Region {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Water {
     regions: Vec<Region>,
+    appearances: Vec<WaterAppearance>,
 }
 
 impl Water {
@@ -66,12 +85,44 @@ impl Water {
     pub const fn new() -> Self {
         Self {
             regions: Vec::new(),
+            appearances: Vec::new(),
         }
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.regions.is_empty()
+    }
+
+    /// Compare region geometry, flow and waves independently of appearance.
+    #[must_use]
+    pub fn same_columns(&self, other: &Self) -> bool {
+        self.regions == other.regions
+    }
+
+    /// Look up the appearance by the region index from a water sample.
+    #[must_use]
+    pub fn appearance(&self, index: usize) -> Option<WaterAppearance> {
+        self.appearances.get(index).copied()
+    }
+
+    /// Change the appearance without changing the water column or its motion.
+    ///
+    /// # Errors
+    /// Unknown regions and out-of-range values leave the previous appearance intact.
+    pub fn set_appearance(&mut self, index: usize, value: WaterAppearance) -> Result<(), String> {
+        let appearance = self
+            .appearances
+            .get_mut(index)
+            .ok_or_else(|| format!("unknown water region {index}"))?;
+        if !value.color.iter().all(|c| (0.0..=1.0).contains(c)) {
+            return Err("water color needs linear RGB values from 0 to 1".into());
+        }
+        if !(0.05..=20.0).contains(&value.clarity) {
+            return Err("water clarity must be between 0.05 and 20".into());
+        }
+        *appearance = value;
+        Ok(())
     }
 
     /// Mean level, bed depth and components when the sea covers the whole scene.
@@ -199,6 +250,7 @@ impl Water {
     fn insert(&mut self, region: Region) -> usize {
         let index = self.regions.len();
         self.regions.push(region);
+        self.appearances.push(WaterAppearance::default());
         index
     }
 

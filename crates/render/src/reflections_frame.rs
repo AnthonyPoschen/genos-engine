@@ -1399,7 +1399,7 @@ impl Gpu {
         self.reflection.water_pipe = self.make_reflect_raster(
             self.reflection.water_layout,
             self.keep_pass_store,
-            Some(REFLECTION_QUAD_SPV),
+            Some(WATER_SURFACE_SPV),
             Some(REFLECTION_WATER_SPV),
             false,
             false,

@@ -2,6 +2,7 @@ name water
 kind rhai
 rhai debug/scenes/water.rhai
 water river -80 3.24 0 16 3 2 80 2.76 0 24 3 2
+water appearance 0 0.21 0.35 0.23 0.62
 review Follow the current under the road. Compare the surface at the pier with the underside of the road.
 checkpoint open -13 6.1 8 look -5 3.8 0
 checkpoint deck -2.2 11.4 2.8 look -6 3.6 0

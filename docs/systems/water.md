@@ -46,6 +46,8 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | `--play` | Drive with W/S and steer with A/D. Escape exits. Runs until exit or the requested tick count. |
 | `--view follow\|open\|deck\|under\|dive` | Follow the boat by default. The fixed views show the bridge, the channel from the road, a close view under the hull and a wider submerged view across the channel. |
 | `--screenshot`, `--out DIR` | Write the last frame and JSON to `DIR/water/<scene>-<view>.{png,json}`. The default root is `./genos-debug`. Each run replaces the pair for that view. |
+| `--water-color R G B` | Override the scene's linear RGB scattering colour. Each channel ranges from 0 to 1. |
+| `--clarity X` | Scale visibility distance from 0.05 to 20 times the default. At 2 the same light loss takes twice the distance. |
 | `--crest-foam` | Brighten compressed wave crests on the ocean. Off by default. The **Foam** button toggles it during play without restarting the trial. |
 | `--no-wake` | Compare a powered run in a second directory. The [wake](renderer.md#water-in-a-perspective-view) should vanish and the physics hash should match. |
 | `--check` | Run six fixed trials. Each line contains inputs, heave over the final four seconds, a verdict and the final state. A failed check exits nonzero. |
@@ -66,6 +68,8 @@ Run `cargo test -p genos-water controls` to check steering, pause, view and scen
 The [renderer](renderer.md#water-in-a-perspective-view) evaluates a lone ocean of up to eight waves on the GPU. Boats, wakes and the camera still query water on the CPU at the same simulation time. Run `cargo test -p genos-render --lib water_mesh` to check that zero and eight waves upload six vertices and a ninth wave keeps the full sampled surface.
 
 ### Water colour
+
+Set the [appearance of each region](scene.md#water-regions) in the scene file. The river example has a murkier green tint. The lake has clearer water. The ocean keeps the original defaults. In **Play**, drag **Red**, **Green**, **Blue** or **Clarity** to preview the change without resetting the boat. **Reset colour** restores the scene or command-line values. Each of the three trial scenes remembers its own changes for this session.
 
 Press **V** to compare **Under** with **Dive**. Look for a brighter patch of sky overhead and a dimmer, bluer view through deeper water. The same [water lighting](renderer.md#water-colour) applies to the ocean, river and lake. Light changes leave the surface positions, clock, currents and hull forces alone.
 

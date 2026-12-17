@@ -66,6 +66,13 @@ column exists at XZ. It includes the zero-based `region` in file order,
 `velocity` in meters per second. Positive immersion places the point below
 the surface. Immersion greater than depth places it below the bed.
 
+A hit also includes the region's `color` in linear RGB and its relative
+`clarity`. The example river returns `[0.25, 0.35, 0.12]` and `0.5`,
+even at deck height. A dry XZ position returns `hit: false` and omits both
+fields. The command is read-only. Edit the [appearance row](../scene.md#water-regions)
+to change these values. Run `cargo test -p genos-debug --test water_mcp`
+to check the camera, a dry point and another open scene.
+
 ## Contextual tools
 
 The default [light inspector](workspace-ui.md#customize-inspect-by-object-kind) offers Brightness in both modes, Warmth in White and a Color picker in RGB. Query `editor.ui` for the effective rows before adding controls. In `editor.context`, `light_mode` reports the primary light’s mode. Each light in `pinned_panels` has its own `light_mode`. An open `color_picker` reports the object `id`, display `hex` and `dragging` flag. The scene stores linear RGB.

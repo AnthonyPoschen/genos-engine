@@ -184,6 +184,8 @@ pub const OCEAN_WAVES: &str = "ocean_waves";
 pub const CREST_FOAM: &str = "crest_foam";
 /// Illuminate water from the scene sun above the horizon.
 pub const WATER_LIGHT: &str = "water_light";
+/// Shade each water region with its own scattering color and clarity.
+pub const WATER_APPEARANCE: &str = "water_appearance";
 /// Add wakes when a moving body cuts across the surface.
 pub const WATER_WAKE: &str = "water_wake";
 
@@ -266,6 +268,7 @@ mod tests {
         assert!(super::guard(super::OCEAN_WAVES));
         assert!(super::guard(super::CREST_FOAM));
         assert!(super::guard(super::WATER_LIGHT));
+        assert!(super::guard(super::WATER_APPEARANCE));
         assert!(super::guard(super::WATER_WAKE));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));

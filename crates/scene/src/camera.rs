@@ -532,7 +532,7 @@ pub fn update(camera: &mut Camera, scene: &mut Scene, actions: &Actions, dt: f32
     if stepped
         && camera.solid_origin.is_some()
         && !scene.water.is_empty()
-        && camera.physics.water == scene.water
+        && camera.physics.water.same_columns(&scene.water)
     {
         scene.water_seconds = genos_math::f32_from_f64(camera.physics.water_seconds);
     }

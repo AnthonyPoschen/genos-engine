@@ -20,6 +20,8 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --play                      Drive W/S, steer A/D, Esc exits, F1 hides controls
                               1/2/3 river/lake/ocean, R reset, P pause, V view
   --crest-foam                Add foam along compressed ocean crests
+  --water-color R G B         Override linear RGB scattering (each 0 to 1)
+  --clarity X                 Visibility multiplier (0.05 to 20, scene default)
   --no-wake                   Hide the visual wake for comparison
   --screenshot                Write the last frame and metrics to <out>/water
   --out DIR                   Output root (default ./genos-debug)
@@ -45,6 +47,8 @@ struct Options {
     turn: f32,
     second: Option<f32>,
     mode: Mode,
+    water_color: Option<[f32; 3]>,
+    clarity: Option<f32>,
     wake: bool,
     crest_foam: bool,
     screenshot: bool,
@@ -63,6 +67,8 @@ impl Default for Options {
             turn: 0.0,
             second: None,
             mode: Mode::Fixed,
+            water_color: None,
+            clarity: None,
             wake: true,
             crest_foam: false,
             screenshot: false,
@@ -100,6 +106,11 @@ fn run() -> Result<(), String> {
             "--turn" => options.turn = number(&value()?, -2000.0, 2000.0)?,
             "--out" => options.out = value()?,
             "--crest-foam" => options.crest_foam = true,
+            "--water-color" => {
+                let mut channel = || number(&value()?, 0.0, 1.0);
+                options.water_color = Some([channel()?, channel()?, channel()?]);
+            }
+            "--clarity" => options.clarity = Some(number(&value()?, 0.05, 20.0)?),
             "--no-wake" => options.wake = false,
             "--second" => options.second = Some(number(&value()?, -5.0, 5.0)?),
             "--play" | "--replay" if options.mode != Mode::Fixed => {
@@ -178,6 +189,14 @@ impl Trial {
             color: [0.44, 0.68, 0.87],
         });
         scene.water = entry.water;
+        let mut look = scene.water.appearance(0).ok_or("missing water region")?;
+        if let Some(color) = options.water_color {
+            look.color = color;
+        }
+        if let Some(clarity) = options.clarity {
+            look.clarity = clarity;
+        }
+        scene.water.set_appearance(0, look)?;
         scene.floor.color = [0.30, 0.26, 0.17];
         for i in 0..scene.wall_len() {
             let wall = scene.wall_mut(i);

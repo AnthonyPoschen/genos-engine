@@ -67,6 +67,10 @@ pub(super) fn show(trial: &mut Trial, options: &mut Options) -> Result<(), Strin
         let done = frame.escape
             || options.mode != Mode::Play
             || options.steps.is_some_and(|max| trial.ticks >= max);
+        world
+            .scene
+            .water
+            .set_appearance(0, controls.appearance(trial, options))?;
         update(&mut world, first, trial, options);
         let image = life.device.draw_with_overlay(
             &world,
