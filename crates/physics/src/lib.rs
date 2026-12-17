@@ -42,7 +42,9 @@ mod contact;
 mod destruction;
 mod island;
 mod mesh;
+pub mod point;
 mod solver;
+pub mod tyre;
 mod vehicle;
 
 pub use vehicle::{
@@ -817,17 +819,11 @@ fn awake_dynamics(world: &World) -> u32 {
 }
 
 pub(crate) fn integrate_body(body: &mut Body, dt: f32) {
-    if body.presence != Presence::Live || body.inverse_mass == 0.0 || body.sleeping || !(dt > 0.0) {
+    if solver::inv_mass(body) == 0.0 || !(dt > 0.0) {
         return;
     }
     body.position += body.velocity * dt;
-    if body.angular_velocity.length_squared() <= 0.0 {
-        return;
-    }
-    let local = conjugate(body.orientation).rotate(body.angular_velocity);
-    let stepped = solver::implicit_gyroscopic(local, inertia_diagonal(*body), dt);
-    body.angular_velocity = body.orientation.rotate(stepped);
-    body.orientation = solver::integrate_orientation(body.orientation, body.angular_velocity, dt);
+    body.advance_rotation(dt);
 }
 
 fn conjugate(q: Quat) -> Quat {

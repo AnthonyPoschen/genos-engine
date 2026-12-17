@@ -29,6 +29,7 @@ The crate is `crates/physics`, package `genos-physics`.
 - `Body`, `World`, `Spring`, `Shape`, `MotionQuality`, `Presence`, and `step` are in `src/lib.rs`.
 - A vehicle is in `src/vehicle.rs`: `Vehicle`, `GroundContact`, `Wheel`, `WheeledGround`, `Drive`, `Aircraft`, `Thruster`, `SpaceCraft`, `WidePos`, `Orbit`. `chassis_rest_world` builds the G1 fixture. `locked_wheel_world` builds the P28 slip fixture. `first_gear_world` builds the P29 gearbox fixture. `aero_trim_world` builds the A1 fixture. `gear_miss_world` and `gear_plane_world` build the T1 fixtures. `thruster_world` builds the S1 fixture. `circular_orbit_world` builds the S2 fixture.
 - Contact is in `src/contact.rs`. The pair list comes from `src/broadphase.rs`. Debris-debris pairs are dropped by the layer table.
+- `src/point.rs` accepts contact points from a caller. It shares the impulse and rotation calculations in `src/solver.rs` with `step`.
 - Islands and sleep are in `src/island.rs`.
 - Speculative contacts, the GJK gap, and swept time of impact are in `src/ccd.rs`.
 - Hot-swap, `apply_damage`, debris sleep, and the debris cull are in `src/destruction.rs`.
@@ -41,6 +42,21 @@ The crate is `crates/physics`, package `genos-physics`.
 ## Game use
 
 Create a world with `World::new(GRAVITY)`. Insert each body with `World::insert`. Call `step(&mut world, dt)`. The world is updated in place. Read `position`, `orientation`, and `velocity` on `bodies[..count]`.
+
+For contacts from a terrain query, use `genos_physics::point::Contact` outside `step`. Measure each arm from its body's center of mass to the contact in world axes. Compute the offset before narrowing a wide position to `f32`. For a static plane, use `Vec3::ZERO` as its arm.
+
+1. Set friction and restitution on the bodies. Point the unit normal from B to A.
+2. Create each contact with `Contact::new(&a, &b, arm_a, arm_b, normal)` before the first velocity iteration. The contact stores the rebound speed and friction coefficient.
+3. For each iteration, call `contact.solve(&mut a, &mut b)` once per contact in a fixed order. Reuse the same contacts until the next time step.
+4. Read the net impulse in N·s from `contact.normal_impulse`. The separate `Body::normal_impulse` belongs to `step`.
+
+The point solver changes linear and angular velocity. Static, sleeping and inactive bodies act as fixed supports. The caller handles penetration correction, translation and sleep. `Body::advance_rotation(dt)` advances angular velocity and orientation for `dt` seconds without translation.
+
+For an attachment, `Body::velocity_at(arm)` includes rotation. `Body::inverse_effective_mass(arm, direction)` gives the speed change along a unit direction per N·s in that direction. `Body::apply_impulse(arm, impulse)` applies a world impulse in N·s at that attachment.
+
+For pneumatic contacts, call `genos_physics::tyre::Tyre::capacity` with a wheel's positive normal load in newtons, the dry surface coefficient, water depth in mm and speed in m/s. Both axes share `limit_n`. The tyre's reference load sets the scale. With positive sensitivity, increasing normal load gives diminishing returns until the configured saturation load. The suspension still carries the full load. Run `cargo test -p genos-physics --lib tyre::tests` to check unequal loads, saturation, zero contact and grip recovery.
+
+The curve approximates [measured load sensitivity](https://www.mdpi.com/2076-3417/15/22/12269). The water term follows the [observed effects of pressure, tread, load and film depth](https://ntrs.nasa.gov/citations/19740003931). Its lift fraction estimates how much load the water carries. The coefficients are tuning inputs for games. This approximation has no fluid flow, heat, wear, tyre failure or soil deformation.
 
 For a character, set `motor` and write the desired horizontal velocity in `wish`. Use `Body::capsule`, `Body::cuboid`, or `Body::mesh`. Build a mesh with `Shape::from_triangles` or `Body::mesh`. `contact_faces` reports the reduced face count.
 
@@ -93,6 +109,8 @@ The camera calls this step from the scene crate. Lights have no collider.
 | Batch insert diverges | `insert_many`, `refit` | `ten_thousand_batch_matches_one_by_one_positions` |
 | One body in a pile wakes alone | `sleep_linear` 0.12, `sleep_angular` 0.25, `sleep_time` 0.5 | `solver_bodies`, `sleeping` on `debug/physics --scene sleep_island` and `two_piles_sleep_on_their_own_and_a_touch_wakes_one` |
 | A box past an edge does not tip | contact point, inverse inertia | `a_box_past_the_edge_tips_and_one_over_the_ledge_stays` |
+| A terrain contact loses torque far from the origin | arm, orientation, mass | `cargo test -p genos-physics --lib point::tests` checks an offset of 0.1 m at 17 km. The hit transfers 36 J to rotation. |
+| A contact holds a body down or adds bounce at low speed | support mass, friction, restitution | `a_contact_releases_its_load_when_another_impulse_lifts_the_body`, `friction_limits_sliding_without_a_low_speed_bounce`, `an_elastic_hit_transfers_momentum_to_a_movable_support` |
 | Crossed hull edges stay overlapped | edge point, separating-axis depth, slop 1 mm, 80% correction, four passes | `a_thin_edge_overlap_still_separates_along_x`, `a_few_ulps_of_yaw_still_separates_a_crossed_edge_overlap`, and `a_static_hull_stays_and_the_dynamic_edge_takes_the_correction`. `the_same_yaw_with_a_gap_does_not_move` stays put. `a_negligible_push_fails_the_separation_check` rejects a 1e-8 nudge. |
 | Spin on a floor does not slow | tangent rows, `friction` | `a_spinning_box_on_the_floor_slows_down` |
 | A hull pile jitters or never sleeps | 0.5 s, 0.12 m/s, 0.25 rad/s | `a_hull_pile_settles_and_sleeps_without_jitter`. `sleeping_bodies` on the debug step line |
