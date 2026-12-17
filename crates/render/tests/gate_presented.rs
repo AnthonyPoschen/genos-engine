@@ -1074,3 +1074,72 @@ fn prepared_water_matches_a_serial_draw_with_a_changing_overlay() {
         }
     }
 }
+
+#[test]
+fn ordinary_draws_start_water_only_for_wet_worlds() {
+    use genos_scene::water::Water;
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = river_bed_and_deck();
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let river = std::mem::take(&mut world.scene.water);
+    let dry = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    assert!(!renderer.water_worker_stats().started);
+
+    // These calls use the public game path, including the first frame after
+    // a region edit. A result from the old view must never appear on screen.
+    world.scene.water = river;
+    for ocean in [false, true] {
+        if ocean {
+            world.scene.water = ocean_swell();
+            world.scene.water_seconds = 1.25;
+            camera.position.y = -0.25;
+            camera.pitch = 0.2;
+        }
+        let extent = [renderer.width(), renderer.height()];
+        let reference = genos_render::WaterFrame::prepare(world.clone(), camera.clone(), extent);
+        let before = renderer.water_worker_stats().prepared_draws;
+        for _ in 0..32 {
+            let frame = PresentedFrame::from_draw(window, renderer, &world, &camera);
+            let _ = window.pump();
+            let expected = renderer
+                .draw_water_frame(&reference, &[], true, false)
+                .expect("draw reference")
+                .expect("read reference");
+            assert_eq!(
+                frame
+                    .pixels
+                    .iter()
+                    .zip(expected)
+                    .filter(|(x, y)| x.abs_diff(*y) > 1)
+                    .count(),
+                0,
+                "stale or missing water (guard {})",
+                genos_render::WATER_WORKER
+            );
+            if renderer.water_worker_stats().prepared_draws > before {
+                break;
+            }
+        }
+        assert!(renderer.water_worker_stats().prepared_draws > before);
+    }
+    world.scene.water = Water::new();
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let after = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    assert_eq!(
+        dry.pixels
+            .iter()
+            .zip(after.pixels)
+            .filter(|(x, y)| x.abs_diff(*y) > 1)
+            .count(),
+        0
+    );
+}

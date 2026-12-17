@@ -9,7 +9,7 @@ use genos_scene::{Camera, Vec3, CAMERA_NEAR};
 
 /// A body crossing the surface, in the same world coordinates as the camera.
 /// The renderer subtracts the sampled current from the body's velocity.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterMotion {
     pub center: Vec3,
     pub velocity: Vec3,
@@ -84,7 +84,7 @@ pub(crate) struct WaterDraw {
     pub far: f32,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct WaterLight {
     pub sun: [f32; 4],
     pub sunlight: [f32; 4],
@@ -137,100 +137,145 @@ pub(crate) fn append(
     relative_z: f32,
     aspect: f32,
 ) -> WaterDraw {
-    let scene = &world.scene;
-    if scene.water.is_empty()
-        || !scene.reflections.enabled
-        || !scene.reflections.water
-        || camera.parallel_half > 0.0
-    {
-        return WaterDraw::default();
-    }
-    let eye = camera.position;
-    let grid = Grid {
-        water: &scene.water,
-        seconds: if guard(WATER_CLOCK) {
-            scene.water_seconds
-        } else {
-            0.0
-        },
-        eye: WidePos::new(f64::from(eye.x), f64::from(eye.y), f64::from(eye.z)),
-    };
-    let relative_z = if relative_z == 0.0 {
-        camera.far * CAMERA_NEAR / (CAMERA_NEAR - camera.far)
-    } else {
-        relative_z
-    };
-    let near = -relative_z / (1.0 - relative_z / camera.far);
-    let column = grid
-        .water
-        .sample(grid.eye, grid.seconds)
-        .filter(|s| s.immersion <= s.depth);
-    // A surface farther from the eye than a near-plane corner cannot cross the lens.
-    let radius = near * (1.0 + camera.view_tan.powi(2) * (1.0 + aspect * aspect)).sqrt();
-    let lens = column
-        .filter(|s| guard(WATERLINE) && s.immersion.abs() * s.normal.y <= radius)
-        .map_or([0.0; 4], |s| [s.normal.x, s.normal.y, s.normal.z, near]);
-    let split = lens[3] > 0.0;
-    let submerged = column.filter(|s| s.immersion > 0.0 || split);
-    if let Some(sample) = submerged {
-        let (weights, clarity) = grid.appearance(sample.region);
-        vertices.extend(
-            [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]].map(|[x, y]| GpuVertex {
-                pos: [x, y, 0.0],
-                albedo: [sample.velocity.x, sample.velocity.z, sample.depth],
-                normal: [0.0, 1.0, 0.0],
-                shade: 0.0,
-                uv: [0.0, clarity],
-                joints: [0; 4],
-                weights,
-            }),
-        );
-    }
-    let first = vertices.len();
-    let xs = axis(grid.eye.x, camera.far, lens[3]);
-    let zs = axis(grid.eye.z, camera.far, lens[3]);
-    let ocean = grid.ocean(&xs, &zs);
-    if ocean.is_some() {
-        let (weights, clarity) = grid.appearance(0);
-        // One two-triangle template per instance. Keep the CPU path's diagonal.
-        vertices.extend(
-            [[0., 0.], [0., 1.], [1., 1.], [0., 0.], [1., 1.], [1., 0.]].map(|[x, z]| GpuVertex {
-                pos: [x, 0., z],
-                albedo: [0.; 3],
-                normal: [0.; 3],
-                shade: -1.,
-                uv: [0.0, clarity],
-                joints: [0; 4],
-                weights,
-            }),
-        );
-    } else {
-        grid.append_cells(vertices, &xs, &zs);
-    }
-    let (Ok(first), Ok(end)) = (u32::try_from(first), u32::try_from(vertices.len())) else {
-        return WaterDraw::default();
-    };
-    let mut wakes = [Wake::default(); WAKE_CAP];
-    if guard(WATER_WAKE) {
-        for (slot, wake) in wakes
-            .iter_mut()
-            .zip(world.water_motions.iter().filter_map(|m| m.wake(&grid)))
+    MeshInput::capture(world, camera, relative_z, aspect)
+        .map_or_else(WaterDraw::default, |input| input.append(vertices))
+}
+
+// Everything read by the water pass on the CPU. The worker never clones
+// the game's mesh library, scene graph, lighting history or physics world.
+#[derive(PartialEq)]
+pub(crate) struct MeshInput {
+    water: Water,
+    seconds: f32,
+    eye: WidePos,
+    far: f32,
+    view_tan: f32,
+    relative_z: f32,
+    aspect: f32,
+    motions: Vec<WaterMotion>,
+    light: WaterLight,
+}
+
+impl MeshInput {
+    pub(crate) fn capture(
+        world: &crate::World,
+        camera: &Camera,
+        relative_z: f32,
+        aspect: f32,
+    ) -> Option<Self> {
+        let scene = &world.scene;
+        if scene.water.is_empty()
+            || !scene.reflections.enabled
+            || !scene.reflections.water
+            || camera.parallel_half > 0.0
         {
-            *slot = wake;
+            return None;
         }
+        let eye = camera.position;
+        Some(Self {
+            water: scene.water.clone(),
+            seconds: if guard(WATER_CLOCK) {
+                scene.water_seconds
+            } else {
+                0.0
+            },
+            eye: WidePos::new(f64::from(eye.x), f64::from(eye.y), f64::from(eye.z)),
+            far: camera.far,
+            view_tan: camera.view_tan,
+            relative_z,
+            aspect,
+            motions: world.water_motions.clone(),
+            light: WaterLight::from_world(world),
+        })
     }
-    WaterDraw {
-        ocean,
-        light: WaterLight::from_world(world),
-        wakes,
-        first,
-        count: end - first,
-        immersion: submerged.map_or(0.0, |sample| sample.immersion),
-        view_tan: camera.view_tan,
-        seconds: grid.seconds,
-        lens,
-        relative_z,
-        far: camera.far,
+
+    pub(crate) fn append(&self, vertices: &mut Vec<GpuVertex>) -> WaterDraw {
+        let grid = Grid {
+            water: &self.water,
+            seconds: self.seconds,
+            eye: self.eye,
+        };
+        let relative_z = self.relative_z;
+        let aspect = self.aspect;
+        let relative_z = if relative_z == 0.0 {
+            self.far * CAMERA_NEAR / (CAMERA_NEAR - self.far)
+        } else {
+            relative_z
+        };
+        let near = -relative_z / (1.0 - relative_z / self.far);
+        let column = grid
+            .water
+            .sample(grid.eye, grid.seconds)
+            .filter(|s| s.immersion <= s.depth);
+        // A surface farther from the eye than a near-plane corner cannot cross the lens.
+        let radius = near * (1.0 + self.view_tan.powi(2) * (1.0 + aspect * aspect)).sqrt();
+        let lens = column
+            .filter(|s| guard(WATERLINE) && s.immersion.abs() * s.normal.y <= radius)
+            .map_or([0.0; 4], |s| [s.normal.x, s.normal.y, s.normal.z, near]);
+        let split = lens[3] > 0.0;
+        let submerged = column.filter(|s| s.immersion > 0.0 || split);
+        if let Some(sample) = submerged {
+            let (weights, clarity) = grid.appearance(sample.region);
+            vertices.extend(
+                [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]].map(|[x, y]| GpuVertex {
+                    pos: [x, y, 0.0],
+                    albedo: [sample.velocity.x, sample.velocity.z, sample.depth],
+                    normal: [0.0, 1.0, 0.0],
+                    shade: 0.0,
+                    uv: [0.0, clarity],
+                    joints: [0; 4],
+                    weights,
+                }),
+            );
+        }
+        let first = vertices.len();
+        let xs = axis(grid.eye.x, self.far, lens[3]);
+        let zs = axis(grid.eye.z, self.far, lens[3]);
+        let ocean = grid.ocean(&xs, &zs);
+        if ocean.is_some() {
+            let (weights, clarity) = grid.appearance(0);
+            // One two-triangle template per instance. Keep the CPU path's diagonal.
+            vertices.extend(
+                [[0., 0.], [0., 1.], [1., 1.], [0., 0.], [1., 1.], [1., 0.]].map(|[x, z]| {
+                    GpuVertex {
+                        pos: [x, 0., z],
+                        albedo: [0.; 3],
+                        normal: [0.; 3],
+                        shade: -1.,
+                        uv: [0.0, clarity],
+                        joints: [0; 4],
+                        weights,
+                    }
+                }),
+            );
+        } else {
+            grid.append_cells(vertices, &xs, &zs);
+        }
+        let (Ok(first), Ok(end)) = (u32::try_from(first), u32::try_from(vertices.len())) else {
+            return WaterDraw::default();
+        };
+        let mut wakes = [Wake::default(); WAKE_CAP];
+        if guard(WATER_WAKE) {
+            for (slot, wake) in wakes
+                .iter_mut()
+                .zip(self.motions.iter().filter_map(|m| m.wake(&grid)))
+            {
+                *slot = wake;
+            }
+        }
+        WaterDraw {
+            ocean,
+            light: self.light.clone(),
+            wakes,
+            first,
+            count: end - first,
+            immersion: submerged.map_or(0.0, |sample| sample.immersion),
+            view_tan: self.view_tan,
+            seconds: grid.seconds,
+            lens,
+            relative_z,
+            far: self.far,
+        }
     }
 }
 

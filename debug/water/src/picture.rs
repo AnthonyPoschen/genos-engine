@@ -237,6 +237,67 @@ fn model(half: Vec3, hull: bool, second: bool) -> Object {
     }
 }
 
+/// Use the same calls as an external game. The independent reference world
+/// has its own region storage and never reaches a renderer.
+pub(super) fn game_check() -> Result<(), String> {
+    let mut window = Window::open_named(1152, 648, "genos-water", "Genos water game check")?;
+    let frame = window.pump();
+    let (device, permit) =
+        Renderer::open(window.display, window.surface, frame.width, frame.height)?;
+    let mut life = Lifecycle::new(window, device, permit);
+    for scene in ["river", "lake", "ocean"] {
+        let options = Options {
+            scene: scene.into(),
+            second: Some(0.6),
+            cargo: 0.0,
+            thrust: 6500.0,
+            ..Options::default()
+        };
+        let mut trial = Trial::new(&options)?;
+        let mut serial = Trial::new(&options)?;
+        let (mut world, first) = models(&trial)?;
+        let mut before = life.device.water_worker_stats();
+        let mut times = Vec::new();
+        for tick in 1..=65 {
+            let frame = life.window.pump();
+            if frame.closing || frame.escape {
+                return Err("game check cancelled".into());
+            }
+            if frame.resized {
+                life.device.resize(frame.width, frame.height)?;
+            }
+            let start = std::time::Instant::now();
+            trial.tick(options.thrust, options.turn);
+            update(&mut world, first, &mut trial, &options);
+            life.device.draw(&world, &trial.camera, false)?;
+            if tick <= 5 {
+                before = life.device.water_worker_stats();
+            } else {
+                times.push(start.elapsed().as_nanos());
+            }
+            serial.tick(options.thrust, options.turn);
+            if trial.camera.physics != serial.camera.physics {
+                return Err(format!("{scene}: game physics diverged at tick {tick}"));
+            }
+        }
+        times.sort_unstable();
+        let after = life.device.water_worker_stats();
+        let used = after.used_batches - before.used_batches;
+        let prepared = after.prepared_draws - before.prepared_draws;
+        let inline = after.inline_draws - before.inline_draws;
+        let median = times[times.len() / 2];
+        println!(
+            r#"{{"scene":"{scene}","prepared_draws":{prepared},"inline_draws":{inline},"used_batches":{used},"median_frame_ns":{median},"matched":true}}"#
+        );
+        if !after.started || prepared + inline != 60 || used == 0 {
+            return Err(format!(
+                "{scene}: no worker activity in ordinary game frames"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

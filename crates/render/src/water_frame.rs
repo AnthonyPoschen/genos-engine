@@ -11,8 +11,7 @@ pub struct WaterFrame {
     world: World,
     camera: Camera,
     extent: [u32; 2],
-    vertices: Vec<GpuVertex>,
-    draw: WaterDraw,
+    mesh: WaterMesh,
 }
 
 impl WaterFrame {
@@ -28,8 +27,7 @@ impl WaterFrame {
             world,
             camera,
             extent,
-            vertices,
-            draw,
+            mesh: WaterMesh { vertices, draw },
         }
     }
 
@@ -50,7 +48,7 @@ impl WaterFrame {
 
     #[must_use]
     pub fn vertex_count(&self) -> usize {
-        self.vertices.len()
+        self.mesh.vertices.len()
     }
 
     // The number of dynamic objects and UI rectangles can change on each
@@ -59,6 +57,17 @@ impl WaterFrame {
         if !crate::gate::guard(crate::gate::PREPARED_WATER) {
             return Ok((WaterDraw::default(), &[]));
         }
+        self.mesh.shifted(offset)
+    }
+}
+
+pub(crate) struct WaterMesh {
+    pub vertices: Vec<GpuVertex>,
+    pub draw: WaterDraw,
+}
+
+impl WaterMesh {
+    pub fn shifted(&self, offset: usize) -> Result<(WaterDraw, &[GpuVertex]), String> {
         let mut draw = self.draw.clone();
         draw.first = u32::try_from(offset)
             .ok()

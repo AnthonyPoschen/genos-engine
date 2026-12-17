@@ -19,7 +19,17 @@ A game decides who can swim and how to steer a boat.
 
 ## Live simulation thread
 
-A client can start `genos_physics::water::WaterThread` with a callback that owns the world. That callback applies the held inputs, steps the bodies exactly `WaterBatch.steps` times at 1/60 s, and returns a complete snapshot. The thread uses elapsed time to schedule ticks. Only the ordinary physics step advances `water_seconds`. The first snapshot has zero steps. Slow work carries its time debt forward in batches of at most four ticks, checking input and shutdown between batches. Pausing suspends the clock. A changed view can still produce a snapshot at the paused tick.
+Ordinary game draws start one dedicated `genos-water` CPU thread per renderer on the first scene with water. No game setting or startup call is required. Dry-only renderers start no worker. The thread parks between requests and joins at shutdown. The [renderer](renderer.md#water-in-a-perspective-view) submits the water geometry before packing the rest of the scene and uses only an exact match at upload.
+
+Use the same regions for physics and drawing. `Camera::attach_scene` does this automatically. For a separate physics world, assigning `physics.water = scene.water.clone()` shares the columns. Each step submits the final hull poses for the next set of water queries. The worker samples at the new simulation time. The next step checks the poses, displacement boxes, time, origin and water source before using the result. When the worker is busy or a game changes a pose, the caller computes the exact missing result inline. Physics and drawing never wait on the water worker.
+
+A game calling `step` retains its own clock. It integrates forces and resolves contacts immediately, including any impulses applied since the previous step. A game that stops calling `step` also stops advancing those bodies. Headless physics and replay with independent regions remain serial.
+
+Run `cargo run --release -p genos-water -- --game-check` under a compositor. The test uses only ordinary physics steps and renderer draws for two hulls with thrust on the first one in each scene. A second world runs the same steps without a renderer. Every body and load must match after every tick. After five warmup frames it reports 60 draws, how many used worker geometry, how many computed it inline, how many hull query batches the solver used and the median frame time including presentation. Use a hardware GPU to measure timing.
+
+### When the simulation owns the clock
+
+A client can also start `genos_physics::water::WaterThread` with a callback that owns the world. That callback applies the held inputs, steps the bodies exactly `WaterBatch.steps` times at 1/60 s, and returns a complete snapshot. The thread uses elapsed time to schedule ticks. Only the ordinary physics step advances `water_seconds`. The first snapshot has zero steps. Slow work carries its time debt forward in batches of at most four ticks, checking input and shutdown between batches. Pausing suspends the clock. A changed view can still produce a snapshot at the paused tick.
 
 The frame loop calls `refresh(&request, &mut current)` with the latest `WaterRequest`. A busy mailbox or a worker still computing returns `false` immediately. Keep presenting `current` in that case. Before the first snapshot, keep pumping the window. Call `submit` if the UI changes controls after refresh. Repeat those controls on the next refresh in case the mailbox was busy. Held controls can coalesce. Latch discrete commands until the simulation acknowledges them.
 
@@ -29,7 +39,7 @@ Run `cargo test -p genos-physics --test water_thread`. The tests block the worke
 
 The boat example uses this path in `--play`. The worker owns the whole interacting physics world, including both boats and their cargo. After a batch it updates the camera and visible bodies, then calls [`WaterFrame::prepare`](renderer.md#water-in-a-perspective-view) for the same tick. The window thread draws the latest frame with the current controls. A slow worker can leave the last picture on screen for several draws. A slow renderer can miss pictures while physics keeps running with the last accepted inputs. There is no interpolation between ticks.
 
-The example copies a small world into each snapshot. Budget for the size of those snapshots when integrating a larger scene. Other clients must opt in to this handoff. A direct physics step and a regular renderer draw still run synchronously.
+The example copies a small world into each snapshot. Budget for the size of those snapshots when integrating a larger scene. Drawing that complete snapshot bypasses the automatic path so the renderer never starts a second worker for the same work.
 
 ### Check a stalled frame
 
@@ -39,12 +49,13 @@ Each JSON line reports `ticks_during_stall`, `replaced`, the number of updates r
 
 ## Run the boat example
 
-Run from the repository root. The first two commands need no display. The others use the engine window.
+Run from the repository root. The first three commands need no display. The others use the engine window.
 
 ```sh
 cargo run -p genos-water -- --check
 cargo run --release -p genos-water -- --thread-check
 cargo run -p genos-water -- --scene ocean --steps 480 --replay
+cargo run --release -p genos-water -- --game-check
 cargo run -p genos-water -- --scene river --play
 cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --play
 cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --thrust 6500 --steps 167 --screenshot
@@ -79,6 +90,7 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | `--crest-foam` | Brighten compressed wave crests on the ocean. Off by default. The **Foam** button toggles it during play without restarting the trial. |
 | `--no-wake` | Compare a powered run in a second directory. The [wake](renderer.md#water-in-a-perspective-view) should vanish and the physics hash should match. |
 | `--check` | Run six fixed trials. Each line contains inputs, heave over the final four seconds, a verdict and the final state. A failed check exits nonzero. |
+| `--game-check` | Test the default water thread with ordinary draws in a Vulkan window. Compare every tick with serial physics and print worker counts and median frame time. |
 | `--thread-check` | [Pause the frame consumer](#check-a-stalled-frame) on the river, lake and ocean. Compare each received state with serial physics and report worker and handoff times. |
 | `-h`, `--help` | List options. |
 

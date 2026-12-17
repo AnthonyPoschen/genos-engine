@@ -32,6 +32,7 @@ const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --no-wake                   Hide the visual wake for comparison
   --screenshot                Write the last frame and metrics to <out>/water
   --out DIR                   Output root (default ./genos-debug)
+  --game-check                Check ordinary game draws and buoyancy on all scenes (needs Vulkan)
   --thread-check              Pause frame consumption for 250 ms and compare with serial ticks
   --check                     Test flotation, loads, current, waves, steering and contact
   --replay                    Compare two headless runs tick by tick
@@ -159,6 +160,7 @@ fn run() -> Result<(), String> {
             "--play" => options.mode = Mode::Play,
             "--screenshot" => options.screenshot = true,
             "--replay" => options.mode = Mode::Replay,
+            "--game-check" => return picture::game_check(),
             "--thread-check" => return live::check(),
             "--check" => return check(),
             _ => return Err(format!("unknown option {arg}\n{USAGE}")),

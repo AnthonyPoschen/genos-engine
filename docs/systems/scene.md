@@ -84,7 +84,9 @@ For a game, call `scene.water.sample(point, scene.water_seconds)` with a
 `genos_scene::water::WidePos`. The scene program advances that clock.
 The clock starts at zero on load and survives editor adjustments.
 
-`Camera::attach_scene` copies the regions and clock to `camera.physics`.
+`Camera::attach_scene` shares the regions and copies the clock to `camera.physics`.
+Ordinary renderer draws start the [water worker](water.md#live-simulation-thread)
+automatically. The physics step can use its samples even when water drawing is off.
 `update` copies the solver time back after fixed steps while the geometry,
 flow and waves match. Changing only the appearance preserves this link.
 Replacing a region on only one side can break the link. Attach the

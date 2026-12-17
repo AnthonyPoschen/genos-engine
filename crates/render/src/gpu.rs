@@ -287,6 +287,7 @@ impl MaterialStats {
 
 pub struct Renderer {
     gpu: Gpu,
+    water_worker: crate::water_worker::WaterWorker,
     /// The world identity drawn last (0 before the first draw).
     world_identity: u64,
     width: u32,
@@ -351,6 +352,7 @@ impl Renderer {
                 height,
                 wire_on: false,
                 world_identity: 0,
+                water_worker: crate::water_worker::WaterWorker::default(),
                 memory: FrameMemory::default(),
                 shapes: crate::pool::MeshPool::default(),
                 overlay_rects: Vec::new(),
@@ -1057,6 +1059,12 @@ impl Renderer {
         self.timed_draw(world, camera, overlay, readback, wireframe, None)
     }
 
+    /// Work performed by the automatic water path on this renderer.
+    #[must_use]
+    pub fn water_worker_stats(&self) -> crate::WaterWorkerStats {
+        self.water_worker.stats()
+    }
+
     /// Present a complete worker snapshot. No water sampling, grid generation
     /// or worker wait occurs during this call. The overlay can change each draw.
     ///
@@ -1128,6 +1136,11 @@ impl Renderer {
         let ready = self.gpu.lens_history_ready();
         let lens = self.lens_history.advance(self.scope.as_ref().filter(|_| ready), camera, (self.width, self.height), fresh);
         let (projection, relative_z) = world.projection(camera, aspect);
+        let request = if prepared.is_none() {
+            self.water_worker.begin(world, camera, relative_z, aspect)?
+        } else {
+            None
+        };
         let matrix = crate::scope::jitter_view_proj(projection, camera, lens.jitter, self.width, self.height);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         if let Some(view) = &self.scope {
@@ -1281,8 +1294,10 @@ impl Renderer {
         dynamic.extend(crate::reflections::reflector_quads(&world.reflectors));
         let (water, tail) = if let Some(frame) = prepared {
             frame.shifted(dynamic.len())?
+        } else if let Some(request) = &request {
+            self.water_worker.finish(request, &mut dynamic)?
         } else {
-            (crate::water_mesh::append(&mut dynamic, world, camera, relative_z, aspect), &[][..])
+            (crate::water_mesh::WaterDraw::default(), &[][..])
         };
         self.gpu.upload_parts(&dynamic, tail)?;
         self.gpu.write_instances(&instances)?;
