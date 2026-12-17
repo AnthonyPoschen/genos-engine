@@ -23,6 +23,7 @@ tests=(
   "gate_presented:shape_growth_preserves_the_previous_draw:shape_growth"
   "gate_presented:strand_guides_move_the_tips_but_leave_roots_planted:strand_bend"
   "gate_presented:grass_cover_survives_above_the_last_blades_and_respects_erasure:grass_cover"
+  "gate_presented:waist_high_grass_keeps_texture_without_a_horizontal_seam:grass_canopy"
   "gate_presented:grass_lod_fades_a_tuft_before_evicting_its_patch:grass_lod"
   "gate_presented:terrain_morph_moves_the_surface_and_blends_its_material:terrain_morph"
   "gate_presented:terrain_depth_separates_nearby_surfaces_far_from_the_origin:terrain_depth"

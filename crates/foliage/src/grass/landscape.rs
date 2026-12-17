@@ -1,6 +1,6 @@
 //! World-locked patch grids. Altitude and horizontal distance have the same cost.
 //! A patch enters before the first strand grows and leaves after the last fades.
-use super::{mix, Batch, Grass, Root, Stroke};
+use super::{Batch, Grass, Stroke};
 use genos_json::Value;
 use genos_math::{f32_from_f64, Vec3};
 use std::collections::BTreeMap;
@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 // Side in metres and maximum roots per patch. Larger patches use broader tufts.
 // The outer edge is six patch widths in strands.glsl. The selection includes
 // the cell diagonal and half a snap interval, padded for wide blade edges.
-const GRIDS: [(u16, u16); 5] = [(1, 248), (4, 112), (16, 64), (64, 32), (256, 16)];
+const GRIDS: [(u16, u16); 6] = [(1, 248), (4, 112), (8, 72), (16, 64), (64, 32), (256, 16)];
 const REACH: f32 = 6.0;
 const PAD: f32 = 1.4;
 
@@ -81,7 +81,8 @@ impl Grass {
         for (side, cap) in GRIDS {
             let size = f32::from(side);
             let snap = |v: Vec3| {
-                let axis = |x: f32| (x * 2.0 / size).round() * 0.5 * size;
+                // Keep snap intervals half-open on both sides of the origin.
+                let axis = |x: f32| (x * 2.0 / size + 0.5).floor() * 0.5 * size;
                 Vec3::new(axis(v.x), axis(v.y), axis(v.z))
             };
             let center = snap(eye);
@@ -189,14 +190,10 @@ fn scatter(
             .density
             .saturating_mul(u32::from(width_m).pow(2))
             .min(u32::from(cap));
-        let mut state = mix(stroke.seed ^ mix(x.to_bits())).wrapping_add(mix(z.to_bits()));
-        for _ in 0..candidates {
-            let [u, v, scale, lean_x, lean_z] = std::array::from_fn(|_| {
-                state = state.wrapping_add(0x9e37_79b9);
-                f32::from_bits(1.0_f32.to_bits() | (mix(state) >> 9)) - 1.0
-            });
-            let px = (x + u * size).min((x + size).next_down());
-            let pz = (z + v * size).min((z + size).next_down());
+        let area = f32_from_f64(f64::from(stroke.density)) * size * size;
+        let width_scale = (area / f32::from(cap)).sqrt().clamp(1., size.min(64.));
+        for mut root in stroke.candidates([x, z], size, candidates) {
+            let (px, pz) = (root.position.x, root.position.z);
             if !stroke.contains(px, pz)
                 || paint[index + 1..]
                     .iter()
@@ -207,17 +204,9 @@ fn scatter(
             let Some(elevation) = ground(px, pz).filter(|y| y.is_finite()) else {
                 continue;
             };
-            let width = stroke.width
-                * (f32_from_f64(f64::from(stroke.density)) * size * size / f32::from(cap))
-                    .sqrt()
-                    .clamp(1., size.min(64.));
-            roots.push(Root {
-                position: Vec3::new(px, elevation, pz),
-                direction: Vec3::new((lean_x - 0.5) * 0.5, 1., (lean_z - 0.5) * 0.5),
-                length: stroke.length[0] + scale * (stroke.length[1] - stroke.length[0]),
-                width,
-                uv: [u, v],
-            });
+            root.position.y = elevation;
+            root.width *= width_scale;
+            roots.push(root);
             if roots.len() == usize::from(cap) {
                 break;
             }

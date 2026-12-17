@@ -46,7 +46,7 @@ void main() {
     vec3 local_normal = in_normal;
     vec3 local_albedo = in_albedo;
     terrain_morph(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
-    deform_vertex(item, in_uv, in_joints, in_weights, local_pos, local_normal);
+    deform_vertex(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
     // The inverse transpose: a weapon squeezed for a zoomed optic (scope.rs
     // viewmodel_pose) keeps its true normals.
     mat3 linear = mat3(item.model);

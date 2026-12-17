@@ -60,3 +60,28 @@ fn flight_adds_detail_before_starting_the_guides() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn meadow_dump_accounts_for_each_root_by_species() -> Result<(), String> {
+    let report = run(&["--dump"])?;
+    let batches = report
+        .get("batches")
+        .and_then(Value::as_array)
+        .ok_or("no patch details")?;
+    let mut totals = [0_u64; 3];
+    for batch in batches {
+        let species = batch.get("species").ok_or("no species counts")?;
+        let mut roots = 0;
+        for (name, total) in ["fescue", "ryegrass", "wild_oat"]
+            .into_iter()
+            .zip(&mut totals)
+        {
+            let count = species.get(name).and_then(Value::as_u64).ok_or(name)?;
+            *total += count;
+            roots += count;
+        }
+        assert_eq!(batch.get("roots").and_then(Value::as_u64), Some(roots));
+    }
+    assert!(totals.iter().all(|&count| count > 0));
+    Ok(())
+}

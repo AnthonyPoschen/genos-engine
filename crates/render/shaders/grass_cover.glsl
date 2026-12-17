@@ -1,3 +1,4 @@
+#include "grass_palette.glsl"
 // The zero-length skin on painted terrain addresses an index of discs
 // packed by world/grass_cover.rs. Both stages see the same 32-byte stride.
 struct GrassNode {
@@ -78,17 +79,22 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
     vec3 cell = turn * world * exp2(floor(level));
     float detail = mix(terrain_noise(cell).w, terrain_noise(cell * octave_ratio).w, fract(level));
 
-    const vec2 dryness_range = vec2(-1.3, 2.0);
-    const float stalk_dryness = 0.55;
-    const vec3 green_grass = vec3(0.098, 0.20, 0.037);
-    const vec3 dry_grass = vec3(0.24, 0.34, 0.072);
-    const float variation_contrast = 0.065;
-    const float stalk_contrast = 0.26;
-    const float detail_contrast = 0.24;
-    const float near_fill = 0.70;
-    const float full_fill_distance = 5.5;
-    float dryness = smoothstep(dryness_range.x, dryness_range.y, variation + stalks * fine * stalk_dryness);
-    vec3 grass = mix(green_grass, dry_grass, dryness);
+    // Use the meadow's world-space moisture bands even when individual
+    // blades are subpixel. Filter small stands before they start to alias.
+    const vec3 rates = vec3(0.0625, 0.375, 1.75);
+    const vec3 amounts = vec3(0.57, 0.68, 0.71);
+    float habitat_span = max(span.x, span.y);
+    float dry = 0.0;
+    for (int i = 0; i < 3; i++) {
+        float fade = 1.0 - smoothstep(octave_fade.x, octave_fade.y, habitat_span * rates[i]);
+        dry += fade * amounts[i] * terrain_noise(vec3(world.xz * rates[i], 0)).w;
+    }
+    vec3 grass = grass_palette(dry);
+    const float variation_contrast = 0.085;
+    const float stalk_contrast = 0.24;
+    const float detail_contrast = 0.27;
+    const float near_fill = 0.83;
+    const float full_fill_distance = 4.5;
     grass *= 1.0 + variation * variation_contrast + fine * stalks * stalk_contrast + detail * detail_contrast;
     float fill = mix(near_fill, 1.0, smoothstep(0.0, full_fill_distance, length(from_eye)));
     albedo = mix(albedo, grass, cover * fill);

@@ -79,3 +79,47 @@ fn crossing_sixteen_kilometres_reuses_stationary_patches_and_preserves_erased_ar
     );
     Ok(())
 }
+
+#[test]
+fn waist_high_grass_grows_in_mixed_bunches_within_the_brush_length_range() -> Result<(), String> {
+    use genos_foliage::grass::meadow::{stand, Species};
+    let eye = Vec3::new(5400., 1.7, -5400.);
+    let paint = Stroke {
+        length: [0.75, 1.25],
+        seed: 733,
+        density: 225,
+        ..FIELD
+    };
+    let mut field = Grass::landscape(eye);
+    field.apply(paint, |_, _| Some(0.))?;
+    let mut counts = [0_u32; 3];
+    let mut close = 0;
+    for batch in field.batches().filter(|b| b.spacing() == 1) {
+        for (i, root) in batch.roots().iter().enumerate() {
+            assert!((paint.length[0]..=paint.length[1]).contains(&root.length));
+            let species = match stand(root.position).0 {
+                Species::Fescue => 0,
+                Species::Ryegrass => 1,
+                Species::WildOat => 2,
+            };
+            counts[species] += 1;
+            if batch.roots().iter().enumerate().any(|(j, other)| {
+                i != j && (root.position - other.position).length_squared() < 0.02 * 0.02
+            }) {
+                close += 1;
+            }
+        }
+    }
+    let total = counts.iter().sum::<u32>();
+    assert!(
+        counts.iter().all(|n| 12 * n > total),
+        "species counts {counts:?}"
+    );
+    // Uniform random scatter at 225/m² gives about 25% of roots a
+    // neighbour within 2 cm. Bunches have substantially more close pairs.
+    assert!(
+        close * 5 > total * 2,
+        "{close} of {total} blades are paired"
+    );
+    Ok(())
+}

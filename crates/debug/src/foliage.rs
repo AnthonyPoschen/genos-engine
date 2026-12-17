@@ -42,9 +42,28 @@ pub fn update_wind(wind: &mut Wind, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn species(batch: &genos_foliage::strand::Batch) -> Value {
+    use genos_foliage::grass::meadow::{stand, Species};
+    let mut fescue = 0;
+    let mut rye = 0;
+    let mut oats = 0;
+    for root in batch.roots() {
+        match stand(root.position).0 {
+            Species::Fescue => fescue += 1,
+            Species::Ryegrass => rye += 1,
+            Species::WildOat => oats += 1,
+        }
+    }
+    object([
+        ("fescue", count(fescue)),
+        ("ryegrass", count(rye)),
+        ("wild_oat", count(oats)),
+    ])
+}
+
 fn tiers(grass: &Grass) -> Value {
     array(
-        [0, 1, 4, 16, 64, 256]
+        [0, 1, 4, 8, 16, 64, 256]
             .into_iter()
             .filter_map(|width| {
                 let mut patches = 0;
@@ -132,6 +151,7 @@ pub fn stats(grass: &Grass, tree: Option<&Tree>, wind: &Wind, time_s: f32, dump:
                     .map(|batch| {
                         object([
                             ("roots", count(batch.roots().len())),
+                            ("species", species(batch)),
                             ("spacing_m", count(usize::from(batch.spacing()))),
                             ("simulated", bool(batch.simulated())),
                             ("corners", array(batch.corners().map(vector).to_vec())),

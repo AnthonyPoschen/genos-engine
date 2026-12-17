@@ -207,6 +207,7 @@ pub const WATER_WORKER: &str = "water_worker";
 pub const WATER_WAKE: &str = "water_wake";
 pub const STRAND_BEND: &str = "strand_bend";
 pub const GRASS_COVER: &str = "grass_cover";
+pub const GRASS_CANOPY: &str = "grass_canopy";
 pub const GRASS_LOD: &str = "grass_lod";
 
 /// Apply source glTF occlusion to indirect light.
@@ -302,6 +303,10 @@ mod tests {
         assert!(super::guard(super::WATER_REFLECTIONS));
         assert!(super::guard(super::WATER_APPEARANCE));
         assert!(super::guard(super::WATER_WAKE));
+        assert!(super::guard(super::STRAND_BEND));
+        assert!(super::guard(super::GRASS_COVER));
+        assert!(super::guard(super::GRASS_CANOPY));
+        assert!(super::guard(super::GRASS_LOD));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));
         assert!(super::guard("unknown_guard"));

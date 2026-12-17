@@ -1,6 +1,7 @@
 //! World-space paint strokes that regenerate static roots on resident ground.
 
 mod landscape;
+pub mod meadow;
 mod replay;
 
 use crate::strand::{Batch, Root};
@@ -228,28 +229,14 @@ impl Stroke {
         [x, z]: [f32; 2],
         room: &mut usize,
     ) -> Result<(), String> {
-        let mut state = mix(self.seed ^ mix(x.to_bits())).wrapping_add(mix(z.to_bits()));
-        for _ in 0..self.density {
-            let [u, v, size, lean_x, lean_z] = std::array::from_fn(|_| {
-                state = state.wrapping_add(0x9e37_79b9);
-                f32::from_bits(1.0_f32.to_bits() | (mix(state) >> 9)) - 1.0
-            });
-            let px = (x + u).min((x + 1.0).next_down());
-            let pz = (z + v).min((z + 1.0).next_down());
-            if !self.contains(px, pz) {
+        for root in self.candidates([x, z], 1., self.density) {
+            if !self.contains(root.position.x, root.position.z) {
                 continue;
             }
             *room = room.checked_sub(1).ok_or_else(|| {
                 format!("grass exceeds the limit of {MAX_RESIDENT_ROOTS} painted roots")
             })?;
-            let [min, max] = self.length;
-            roots.push(Root {
-                position: Vec3::new(px, 0.0, pz),
-                direction: Vec3::new((lean_x - 0.5) * 0.5, 1.0, (lean_z - 0.5) * 0.5),
-                length: min + size * (max - min),
-                width: self.width,
-                uv: [px - x, pz - z],
-            });
+            roots.push(root);
         }
         Ok(())
     }
