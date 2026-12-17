@@ -1183,7 +1183,11 @@ fn strand_guides_move_the_tips_but_leave_roots_planted() {
     draw.sync(&mut world, &batch);
     let (bent, planted) = capture(&world);
     eprintln!("strand rows and right edges: {tip:?}/{root:?} -> {bent:?}/{planted:?}");
-    assert!(bent.1 > tip.1 + 12 && bent.0 > tip.0 + 3, "tips must bend downwind");
+    assert!(
+        bent.1 > tip.1 + 12 && bent.0 > tip.0 + 3,
+        "tips must bend downwind (guard {})",
+        genos_render::STRAND_BEND
+    );
     assert!(planted.0.abs_diff(root.0) <= 1 && planted.1.abs_diff(root.1) <= 2, "root slipped");
 }
 
@@ -1266,7 +1270,11 @@ fn grass_cover_survives_above_the_last_blades_and_respects_erasure() {
     let cut = count(&[paint, erased]);
     let restored = count(&[paint, erased, paint]);
     eprintln!("grass cover pixels at 2.3 km: {bare} -> {covered} -> {cut} -> {restored}");
-    assert!(covered > bare + 50000 && covered > cut + 200 && cut > bare + 42000);
+    assert!(
+        covered > bare + 50000 && covered > cut + 200 && cut > bare + 42000,
+        "paint and erasure must change distant grass coverage (guard {})",
+        genos_render::GRASS_COVER
+    );
     assert_eq!(covered, restored);
 
     // A transition must not expose a band of red soil between the live
@@ -1335,5 +1343,9 @@ fn grass_lod_fades_a_tuft_before_evicting_its_patch() {
     });
     eprintln!("grass LOD tuft coverage: {samples:?}");
     let [full, mid, last, edge, gone] = samples;
-    assert!(full > 500 && full > mid && mid > last && last > edge && gone == 0);
+    assert!(
+        full > 500 && full > mid && mid > last && last > edge && gone == 0,
+        "grass must fade before patch eviction (guard {})",
+        genos_render::GRASS_LOD
+    );
 }

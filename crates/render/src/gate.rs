@@ -288,6 +288,9 @@ mod tests {
         assert!(super::guard(super::WATER_REFLECTIONS));
         assert!(super::guard(super::WATER_APPEARANCE));
         assert!(super::guard(super::WATER_WAKE));
+        assert!(super::guard(super::STRAND_BEND));
+        assert!(super::guard(super::GRASS_COVER));
+        assert!(super::guard(super::GRASS_LOD));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));
         assert!(super::guard("unknown_guard"));
