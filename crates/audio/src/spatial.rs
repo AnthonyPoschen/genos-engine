@@ -57,7 +57,7 @@ impl SpatialFrame {
         &mut self,
         loops: &mut [Option<Vec3>; VOICES],
         clips: usize,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Option<genos_physics::water::WaterSample>, &'static str> {
         if self.commands.len() > VOICES {
             return Err("too many commands");
         }
@@ -138,7 +138,7 @@ impl SpatialFrame {
                 });
             }
         }
-        Ok(())
+        Ok(scene.water_sample(self.listener.position))
     }
 }
 
@@ -284,11 +284,11 @@ fn run(receiver: &mpsc::Receiver<Work>, stream: &Stream, counters: &Counters, cl
         if let Some(snapshot) = &batch {
             next = snapshot.commands(&mut frame.commands);
         }
-        if frame.prepare(&mut next, clips).is_err() {
+        let Ok(listener_water) = frame.prepare(&mut next, clips) else {
             drop(batch);
             counters.rejected.fetch_add(1, Ordering::Release);
             continue;
-        }
+        };
         let ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         stream.set_listener(frame.listener);
         if !stream.commands.try_publish(&frame.commands) {
@@ -297,7 +297,7 @@ fn run(receiver: &mpsc::Receiver<Work>, stream: &Stream, counters: &Counters, cl
             continue;
         }
         if let Some(snapshot) = &mut batch {
-            snapshot.published = true;
+            snapshot.publish(listener_water);
         }
         loops = next;
         counters.last_trace_ns.store(ns, Ordering::Relaxed);

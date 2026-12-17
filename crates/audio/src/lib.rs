@@ -18,7 +18,7 @@ mod disk;
 mod engine;
 mod game;
 pub use game::{
-    start_audio, AudioBucket, AudioError, GameAudio, PlaybackState, VoiceHandle, Volume,
+    start_audio, AudioBucket, AudioError, AudioTick, GameAudio, PlaybackState, VoiceHandle, Volume,
 };
 mod mix;
 mod modulation;

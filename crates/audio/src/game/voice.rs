@@ -128,6 +128,25 @@ impl Slot {
         }
     }
 
+    pub(super) fn reset(&self) {
+        self.stop(self.token.load(Ordering::Acquire) & !STATE);
+    }
+
+    fn stop(&self, generation: u64) -> bool {
+        self.token
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |token| {
+                if token & !STATE != generation {
+                    return None;
+                }
+                match token & STATE {
+                    PENDING => Some(generation | FREE),
+                    SUBMITTED | PLAYING => Some(generation | STOPPING),
+                    _ => None,
+                }
+            })
+            .is_ok()
+    }
+
     pub(super) fn rollback(&self) {
         // The failed frame owns this claim. It never reached the device.
         let _ = self
@@ -299,18 +318,6 @@ impl VoiceHandle {
         if self.bucket.live.closed.load(Ordering::Acquire) {
             return false;
         }
-        self.slot()
-            .token
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |token| {
-                if token & !STATE != self.generation {
-                    return None;
-                }
-                match token & STATE {
-                    PENDING => Some(self.generation | FREE),
-                    SUBMITTED | PLAYING => Some(self.generation | STOPPING),
-                    _ => None,
-                }
-            })
-            .is_ok()
+        self.slot().stop(self.generation)
     }
 }

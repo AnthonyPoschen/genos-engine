@@ -279,3 +279,104 @@ fn a_play_cannot_attach_to_a_previous_listener_tick() -> Test {
     assert_eq!(&capture.samples()[280..282], &[8000, 0]);
     Ok(())
 }
+
+#[test]
+fn a_simulation_tick_carries_the_same_water_column_and_reset_cancels_old_sounds() -> Test {
+    use genos_physics::{
+        water::{RiverPoint, Water},
+        WidePos,
+    };
+    use std::sync::Arc;
+
+    let mut water = Water::new();
+    let origin = WidePos::new(50_000.0, 20.0, 90.0);
+    let station = |x| RiverPoint {
+        center: WidePos::new(x, 21.0, 90.0),
+        width: 12.0,
+        depth: 5.0,
+        speed: 2.0,
+    };
+    water.add_river(vec![station(49_990.0), station(50_010.0)])?;
+    let water = Arc::new(water);
+    let (device, capture) = FakeDevice::new(480, 480 * 3);
+    capture.hold();
+    let mut audio = start_audio(device, vec![clip(vec![8000])], &[("water", Bus::World)])?;
+    let bucket = audio.bucket("water").ok_or("missing bucket")?;
+    audio.master().set(0.5)?;
+    audio.begin_tick(3, 15)?;
+    let propeller = bucket.play_loop_at(0, Vec3::X)?;
+    audio.update(frame().with_water(Arc::clone(&water), origin, 0.25))?;
+    until(|| audio.stats().published == 1);
+    let stamp = audio.last_tick().ok_or("missing tick")?;
+    assert_eq!((stamp.generation, stamp.tick), (3, 15));
+    let sample = stamp.listener_water.ok_or("missing water column")?;
+    assert_eq!(Some(sample), water.sample(origin, 0.25));
+    assert!((sample.velocity.x - 2.0).abs() < 0.01);
+    assert!((sample.immersion - 1.0).abs() < 0.01);
+    assert_eq!(audio.update(frame()), Err(AudioError::StaleTick));
+    period(&capture);
+    assert!(propeller.is_playing());
+    let pending = bucket.play(0)?;
+    audio.begin_tick(4, 0)?;
+    assert_eq!(audio.begin_tick(3, 99), Err(AudioError::StaleTick));
+    assert!(audio.last_tick().is_none());
+    assert_eq!(pending.state(), PlaybackState::Finished);
+    assert_eq!(propeller.state(), PlaybackState::Stopping);
+    tick(&mut audio)?;
+    period(&capture);
+    assert_eq!(propeller.state(), PlaybackState::Finished);
+    audio.begin_tick(4, 1)?;
+    let splash = bucket.play(0)?;
+    tick(&mut audio)?;
+    period(&capture);
+    assert_eq!(splash.state(), PlaybackState::Finished);
+    drop(audio);
+    assert_eq!(capture.samples()[65], 4000);
+    assert!(capture.samples()[1440..1920].iter().all(|s| *s == 0));
+    assert_eq!(capture.samples()[1920], 4000);
+    Ok(())
+}
+
+#[test]
+fn a_busy_game_tick_defers_each_splash_once_without_reissuing_plays() -> Test {
+    let (device, capture) = FakeDevice::new(480, 960);
+    capture.hold();
+    let mut audio = start_audio(
+        device,
+        vec![clip(vec![100]), clip(vec![1250])],
+        &[("water", Bus::World)],
+    )?;
+    let bucket = audio.bucket("water").ok_or("missing water")?;
+    let loops = (0..30)
+        .map(|_| bucket.play_loop_at(0, Vec3::X))
+        .collect::<Result<Vec<_>, _>>()?;
+    for n in 1..=3 {
+        audio.begin_tick(1, n)?;
+        tick(&mut audio)?;
+    }
+    audio.begin_tick(1, 4)?;
+    let first = bucket.play(1)?;
+    let second = bucket.play(1)?;
+    assert_eq!(audio.update(frame()), Err(AudioError::Busy));
+    assert_eq!(first.state(), PlaybackState::Queued);
+    assert_eq!(second.state(), PlaybackState::Queued);
+    period(&capture);
+    assert!(loops.iter().all(genos_audio::VoiceHandle::is_playing));
+    audio.begin_tick(1, 5)?;
+    tick(&mut audio)?;
+    period(&capture);
+    assert_eq!(first.state(), PlaybackState::Finished);
+    assert_eq!(second.state(), PlaybackState::Finished);
+    assert_eq!(audio.stats().audio.audio_command_drop, 0);
+    drop(audio);
+    let mut left = capture
+        .samples()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p[0] != 0);
+    assert_eq!(left.next().map(|(n, p)| (n, p[0])), Some((480, 2500)));
+    assert!(left.next().is_none());
+    Ok(())
+}

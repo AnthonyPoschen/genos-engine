@@ -99,6 +99,7 @@ pub fn run() -> Result<Value, String> {
     let mut trace = Vec::new();
     let mut mix = Vec::new();
     for n in 1..=u64::from(UPDATES) {
+        stream.begin_tick(0, n).map_err(|e| e.to_string())?;
         let pitch = 1.0 + f32::from(u16::try_from(n).map_err(|e| e.to_string())?) * 0.005;
         let start = Instant::now();
         for voice in &voices {
@@ -132,6 +133,12 @@ pub fn run() -> Result<Value, String> {
     let during = stream.stats().audio.periods_written - u64::from(UPDATES);
     wait(|| stream.stats().audio.periods_written == u64::from(UPDATES + STALL_PERIODS))?;
     let stats = stream.stats();
+    let last = stream
+        .last_tick()
+        .ok_or("missing published simulation tick")?;
+    if last.tick != u64::from(UPDATES) {
+        return Err("stale simulation tick".into());
+    }
     drop(stream);
 
     let frame = calling_thread();
@@ -140,15 +147,7 @@ pub fn run() -> Result<Value, String> {
     if frame == mixer || frame == paths || mixer == paths {
         return Err("expected three distinct threads".into());
     }
-    let silent = capture
-        .samples()
-        .as_chunks::<960>()
-        .0
-        .iter()
-        .rev()
-        .take(usize::try_from(STALL_PERIODS).map_err(|e| e.to_string())?)
-        .filter(|period| period.iter().all(|s| *s == 0))
-        .count();
+    let silent = silent_periods(&capture)?;
     if during == 0
         || silent != 0
         || stats.audio.device_xrun != 0
@@ -159,6 +158,7 @@ pub fn run() -> Result<Value, String> {
     let counter = |n| int(i64::try_from(n).unwrap_or(i64::MAX));
     Ok(object([
         ("voices", int(32)),
+        ("last_tick", counter(last.tick)),
         ("frame_thread", counter(frame)),
         ("paths_thread", counter(paths)),
         ("mixer_thread", counter(mixer)),
@@ -179,4 +179,17 @@ pub fn run() -> Result<Value, String> {
         ("busy", counter(stats.busy)),
         ("rejected", counter(stats.rejected)),
     ]))
+}
+
+fn silent_periods(capture: &genos_audio::FakeCapture) -> Result<usize, String> {
+    let silent = capture
+        .samples()
+        .as_chunks::<960>()
+        .0
+        .iter()
+        .rev()
+        .take(usize::try_from(STALL_PERIODS).map_err(|e| e.to_string())?)
+        .filter(|period| period.iter().all(|s| *s == 0))
+        .count();
+    Ok(silent)
 }

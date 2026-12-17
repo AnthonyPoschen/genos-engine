@@ -72,6 +72,18 @@ If submission returns `Busy` or tracing rejects a frame, submit a fresh scene on
 Concurrently edited controls can return `Busy`. Retry the desired value on the next tick.
 A request that arrives during capture can wait one tick.
 
+For an independent simulation thread, call `audio.begin_tick(generation, tick)` before issuing sounds, then call `update` with the listener, solids, and water clock from that same step.
+Once enabled, the stamp must increase with each successful submission. `StaleTick` rejects duplicate or out-of-order updates.
+Increment the generation before issuing plays for a new world. This cancels pending plays, fades old voices and preserves bucket and master settings.
+Slots in a fade become available once the device finishes that fade. Use the simulation thread as the tick owner.
+A busy queue can delay separate splash events until the next successful tick. Each accepted play has a reserved voice, so two splashes still produce two sounds.
+They use the next submitted geometry and can start in the same buffer. This preserves events without reconstructing the missed timing.
+
+`audio.last_tick()` reports the latest available stamp published by the path worker for this generation.
+`listener_water` is the shared physics `Water::sample` at that listener position and wave time. It includes immersion, bed depth, surface height, normal and water velocity.
+The probe can skip an update during a simultaneous read. Neither playback nor the simulation waits for it.
+Run `cargo test -p genos-audio --test game` to check a flowing river, a reset, stale updates and two splashes through a stalled device.
+
 Use `play` for a one-shot and `play_loop` for a repeating clip. These preserve stereo.
 For World sounds, `play_at` and `play_loop_at` place a mono source in the scene.
 Keep the returned `VoiceHandle` to call `set_volume`, `set_pitch`, `set_mix(volume, pitch)`, `set_position` or `stop`.

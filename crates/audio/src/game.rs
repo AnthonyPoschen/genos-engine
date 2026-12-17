@@ -4,8 +4,9 @@ mod voice;
 use voice::Slot;
 pub use voice::{PlaybackState, VoiceHandle};
 
+use genos_physics::water::WaterSample;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 
 use genos_load::Pcm;
 
@@ -25,6 +26,7 @@ pub enum AudioError {
     NotSpatialLoop,
     Busy,
     RawCommands,
+    StaleTick,
 }
 
 impl std::fmt::Display for AudioError {
@@ -94,6 +96,7 @@ pub(crate) struct Live {
     clips: usize,
     closed: AtomicBool,
     slots: [Slot; VOICES],
+    last_tick: Mutex<Option<AudioTick>>,
 }
 
 // A tick owns any plays it claims until the whole batch reaches the command ring.
@@ -101,11 +104,12 @@ pub(crate) struct Snapshot {
     live: Arc<Live>,
     starts: [Option<voice::Request>; VOICES],
     positions: [Option<Vec3>; VOICES],
-    pub published: bool,
+    published: bool,
+    tick: Option<(u64, u64)>,
 }
 
 impl Snapshot {
-    fn capture(live: &Arc<Live>) -> Self {
+    fn capture(live: &Arc<Live>, tick: Option<(u64, u64)>) -> Self {
         let mut positions = [None; VOICES];
         let starts = std::array::from_fn(|i| live.slots[i].collect(&mut positions[i]));
         Self {
@@ -113,6 +117,21 @@ impl Snapshot {
             starts,
             positions,
             published: false,
+            tick,
+        }
+    }
+
+    pub(crate) fn publish(&mut self, listener_water: Option<WaterSample>) {
+        self.published = true;
+        if let Some((generation, tick)) = self.tick {
+            // Diagnostics may coalesce if a reader is active. Never hold up tracing.
+            if let Ok(mut slot) = self.live.last_tick.try_lock() {
+                *slot = Some(AudioTick {
+                    generation,
+                    tick,
+                    listener_water,
+                });
+            }
         }
     }
 
@@ -176,9 +195,19 @@ impl Live {
     }
 }
 
+/// The latest published simulation update, including the physics sample at the listener.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AudioTick {
+    pub generation: u64,
+    pub tick: u64,
+    pub listener_water: Option<WaterSample>,
+}
+
 /// Owns both audio threads. Clone bucket handles for independent game systems.
 pub struct GameAudio {
     stream: SpatialStream,
+    tick: Option<(u64, u64)>,
+    submitted: bool,
     live: Arc<Live>,
 }
 
@@ -226,12 +255,50 @@ pub fn start_audio<D: DevicePath + 'static>(
         clips: clips.len(),
         closed: AtomicBool::new(false),
         slots: std::array::from_fn(|_| Slot::default()),
+        last_tick: Mutex::new(None),
     });
     let stream = crate::spatial::start(device, clips, Some(Arc::clone(&live)))?;
-    Ok(GameAudio { stream, live })
+    Ok(GameAudio {
+        stream,
+        live,
+        tick: None,
+        submitted: false,
+    })
 }
 
 impl GameAudio {
+    /// Optionally stamp simulation updates. Call before requesting sounds for this tick.
+    /// A newer generation cancels pending sounds and fades active ones, keeping the dials.
+    ///
+    /// # Errors
+    /// Rejects duplicate or older (generation, tick) pairs.
+    pub fn begin_tick(&mut self, generation: u64, tick: u64) -> Result<(), AudioError> {
+        if let Some(prior) = self.tick {
+            if (generation, tick) <= prior {
+                return Err(AudioError::StaleTick);
+            }
+            if generation != prior.0 {
+                for slot in &self.live.slots {
+                    slot.reset();
+                }
+            }
+        }
+        self.tick = Some((generation, tick));
+        self.submitted = false;
+        Ok(())
+    }
+
+    /// Last published tick in this generation. May be absent while the worker publishes.
+    #[must_use]
+    pub fn last_tick(&self) -> Option<AudioTick> {
+        let (generation, _) = self.tick?;
+        self.live
+            .last_tick
+            .try_lock()
+            .ok()?
+            .filter(|stamp| stamp.generation == generation)
+    }
+
     #[must_use]
     pub fn master(&self) -> &Volume {
         &self.live.master
@@ -259,13 +326,18 @@ impl GameAudio {
         if !frame.commands.is_empty() {
             return Err(AudioError::RawCommands);
         }
-        let snapshot = Snapshot::capture(&self.live);
+        if self.submitted && self.tick.is_some() {
+            return Err(AudioError::StaleTick);
+        }
+        let snapshot = Snapshot::capture(&self.live, self.tick);
         self.stream
             .try_submit_with(frame, Some(snapshot))
             .map_err(|e| match e {
                 mpsc::TrySendError::Full(_) => AudioError::Busy,
                 mpsc::TrySendError::Disconnected(_) => AudioError::Closed,
-            })
+            })?;
+        self.submitted = true;
+        Ok(())
     }
 
     #[must_use]
