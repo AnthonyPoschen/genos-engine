@@ -157,6 +157,27 @@ One ocean dip on the same CPU took 40.13 µs median to build the two path sets a
 The 95th percentiles were 106.02 and 174.88 µs over 360 ticks.
 Path time includes the moving bounds. Mix time includes path updates. Both exclude physics, file output and reporting.
 
+### Measure the 32-voice mix
+
+Run `cargo run --release -p genos-audio-debug -- --bench` on an idle CPU.
+This mode prints JSON without writing files. It uses the echo scene and a 480-frame loop.
+The benchmark warms up for 40 buffers and measures 100 more at 48 kHz.
+Each iteration mixes the ordinary voices, traces 32 sources and mixes their 160 paths.
+Both mixes include quantization. The propagation mix also includes voice updates.
+The command rejects silent results and a missing path. It excludes the command ring and device write.
+
+Five release runs on the Ryzen 7 9800X3D gave these CPU times in microseconds.
+Each column summarizes the five runs. The last column is the slowest individual measurement.
+
+| Operation | Median of medians | Median of 95th percentiles | Maximum |
+|---|---:|---:|---:|
+| Ordinary mix | 98.49 | 102.06 | 159.73 |
+| Frame-thread path calculation | 16.83 | 17.31 | 25.28 |
+| Mix with four echoes per voice | 934.05 | 948.74 | 1124.33 |
+
+The propagated mix took about 0.84 ms more per 10 ms buffer at the median.
+This is a steady room with three boxes. Moving water, other hardware and concurrent workloads can change that cost.
+
 ## Limits
 
 There is no HRTF, no elevation cue, and no surround layout. The ordinary mix still uses broadband direct transmission without delay.

@@ -1,3 +1,4 @@
+mod benchmark;
 mod boat;
 mod output;
 mod passage;
@@ -14,6 +15,7 @@ const RATE: u32 = 48_000;
 const HELP: &str = "genos-audio-debug [--scene NAME] [--view NAME] [--out DIR]
   --scene NAME   echo (default) plays three bursts. river, lake and ocean run a six-second boat passage.
   --view NAME    For a boat, use dip (default), open, deck, under or dive.
+  --bench        Benchmark 32 voices in the echo scene and print timings without writing files.
   --out DIR      Write stereo WAV, waveform PNG and JSON under DIR/audio (default ./genos-debug/audio).
   -h, --help     Show this help.";
 
@@ -30,11 +32,13 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut scene = "echo".to_string();
+    let mut bench = false;
     let mut view = None;
     let mut output = DebugSettings::default();
     output.set_key("out", "genos-debug")?;
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--bench" => bench = true,
             "--view" => view = Some(args.next().ok_or("missing view")?),
             "--scene" => scene = args.next().ok_or("missing scene")?,
             "--out" => output.set_key("out", &args.next().ok_or("missing output directory")?)?,
@@ -44,6 +48,13 @@ fn run() -> Result<(), String> {
             }
             _ => return Err(format!("unknown argument {flag}\n{HELP}")),
         }
+    }
+    if bench {
+        if scene != "echo" || view.is_some() {
+            return Err("--bench uses the echo scene".into());
+        }
+        println!("{}", encode(&benchmark::run()?));
+        return Ok(());
     }
     let (name, capture) = if scene == "echo" {
         if view.is_some() {
@@ -134,7 +145,7 @@ fn elapsed(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1e6
 }
 
-fn echo() -> Result<Capture, String> {
+fn echo_walls() -> [Surface; 3] {
     let side = |id, x: f32| Surface {
         id,
         barrier: Barrier {
@@ -157,7 +168,11 @@ fn echo() -> Result<Capture, String> {
         reflection_hz: 0.0,
         cutoff_hz: 1700.0,
     };
-    let walls = [side(1, -28.0), side(2, 17.0), screen];
+    [side(1, -28.0), side(2, 17.0), screen]
+}
+
+fn echo() -> Result<Capture, String> {
+    let walls = echo_walls();
     let scene = AcousticScene::new(&walls)?;
     let listener = Listener {
         position: Vec3::ZERO,
