@@ -94,8 +94,16 @@ pub(super) struct Stream {
 }
 
 fn cell_at(eye: [f32; 2], spacing_m: f32) -> Cell {
-    // Floor before the saturating cast so a point just west of 0 is in -1.
-    eye.map(|m| (m / (f32::from(CELL_M) * spacing_m)).floor() as i32)
+    // A point just west of 0 belongs to cell -1.
+    eye.map(|m| genos_math::floor_i32(f64::from(m / (f32::from(CELL_M) * spacing_m))))
+}
+
+#[test]
+fn terrain_cells_start_on_the_boundary_and_extend_east_and_south() {
+    let width = f32::from(CELL_M) * 0.5;
+    assert_eq!(cell_at([-0.01, 0.0], 0.5), [-1, 0]);
+    assert_eq!(cell_at([-width, width], 0.5), [-1, 1]);
+    assert_eq!(cell_at([-width - 0.01, width - 0.01], 0.5), [-2, 0]);
 }
 
 fn overlaps(a: &Source, b: &Source) -> bool {
@@ -116,11 +124,12 @@ const VERTEX_BYTES: u64 = std::mem::size_of::<genos_render::TerrainVertex>() as 
 const DETAIL_GUTTER: u32 = 16;
 
 fn vertices(object: &Object) -> u64 {
-    match &object.kind {
-        DrawKind::Mesh { vertices, .. } => vertices.len() as u64,
-        DrawKind::Terrain { patch, .. } => patch.len() as u64,
+    let count = match &object.kind {
+        DrawKind::Mesh { vertices, .. } => vertices.len(),
+        DrawKind::Terrain { patch, .. } => patch.len(),
         _ => 0,
-    }
+    };
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 fn detail_surface(world: &mut World, image: &genos_load::Image) -> Option<usize> {

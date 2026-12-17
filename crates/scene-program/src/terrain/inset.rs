@@ -28,7 +28,7 @@ impl Inset {
         Ok(Self {
             parent,
             cell,
-            patch: (z * side + x) as usize,
+            patch: usize::try_from(z * side + x).map_err(|_| "invalid parent patch index")?,
             lod,
         })
     }
@@ -148,8 +148,10 @@ impl Grid {
 
     // The diagonal runs from (+1, 0) to (0, +1), as in triangles().
     fn surface(&self, x: f32, z: f32) -> f32 {
-        let col = (x as u16).min(CELL_M - 1);
-        let row = (z as u16).min(CELL_M - 1);
+        let [col, row] = [x, z].map(|p| {
+            let index = genos_math::floor_i32(f64::from(p));
+            u16::try_from(index.clamp(0, i32::from(CELL_M - 1))).unwrap_or(0)
+        });
         let (u, v) = (x - f32::from(col), z - f32::from(row));
         let ne = self.height(col + 1, row);
         let sw = self.height(col, row + 1);
