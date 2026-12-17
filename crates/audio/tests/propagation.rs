@@ -148,6 +148,7 @@ fn a_pose_update_cannot_replay_an_impulse_while_an_echo_is_in_flight() -> Result
     let mut out = vec![0.0; 7200];
     assert!(voice.mix_into(&mut out[..960], &pcm, false, 1.0, RATE));
     voice.update(&scene.trace(Vec3::X * 4.0, &listener())?);
+    voice.update(&AcousticScene::new(&[])?.trace(Vec3::X * 4.0, &listener())?);
     voice.mix_into(&mut out[960..], &pcm, false, 1.0, RATE);
     let hits: Vec<_> = out
         .as_chunks::<2>()
@@ -169,5 +170,29 @@ fn a_reflection_only_touches_the_surface() -> Result<(), &'static str> {
     let echo = &paths.arrivals()[1];
     assert_eq!(echo.crossings, 0);
     assert!((echo.gain_at(8000.0, RATE) - 0.75 / 82.0).abs() < 1.0e-6);
+    Ok(())
+}
+
+#[test]
+fn a_wall_closed_during_flight_filters_the_first_arriving_sample() -> Result<(), &'static str> {
+    let source = Vec3::X * 34.3;
+    let mut voice = Propagation::new(&AcousticScene::new(&[])?.trace(source, &listener())?);
+    let pcm = Pcm {
+        sample_rate: RATE,
+        channels: 1,
+        samples: vec![24_000],
+    };
+    let mut out = vec![0.0; 10000];
+    voice.mix_into(&mut out[..960], &pcm, false, 1.0, RATE);
+    let mut door = wall(3, 5.0);
+    door.cutoff_hz = 500.0;
+    voice.update(&AcousticScene::new(&[door])?.trace(source, &listener())?);
+    voice.mix_into(&mut out[960..], &pcm, false, 1.0, RATE);
+    assert!(out[..9600].iter().all(|s| *s == 0.0));
+    assert!(
+        (43.0..45.0).contains(&out[9601]),
+        "first sample {}",
+        out[9601]
+    );
     Ok(())
 }

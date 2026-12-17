@@ -88,7 +88,8 @@ Use `-h` or `--help` to list the arguments. No device or display is necessary.
 | Sound arrives early or on the wrong side | Compare `first_frame` and the PNG to each path's `meters`, `ms`, `frame`, `route` and `direction`. |
 | A wall blocks the wrong frequencies | Check `crossings`, `cutoffs_hz`, `gain` and the pressure gains at 125, 1000 and 8000 Hz. `Arrival::gain_at` accepts any band. |
 | A reflection sounds like transmission | The 41 m panel in `a_reflection_only_touches_the_surface` must add zero crossings. An endpoint on the face has no thickness. |
-| Motion repeats a shot | `a_pose_update_cannot_replay_an_impulse_while_an_echo_is_in_flight` checks for just two hits at frames 140 and 2939. |
+| A wall closes during flight | `a_wall_closed_during_flight` checks that a 500 Hz wall filters the first arrival at frame 4800. |
+| Motion repeats a shot or loses an echo | `a_pose_update_cannot_replay_an_impulse_while_an_echo_is_in_flight` checks for just two hits at frames 140 and 2939. |
 | Missing echoes or overload | Check `omitted_faces`, `omitted_echoes`, `clipped`, `trace_us`, `mix_us` and stream drop counters. |
 
 On a Ryzen 7 9800X3D, one release run took 0.53 µs median to trace and 34.13 µs median to mix.

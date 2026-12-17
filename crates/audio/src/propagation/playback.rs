@@ -30,7 +30,7 @@ impl Propagation {
     /// Loops track moving paths. A one-shot keeps its routes and travel times after emission.
     pub fn update(&mut self, paths: &Paths) {
         for tap in self.taps.iter_mut().flatten() {
-            tap.retiring = true;
+            tap.retiring = !self.emitted;
         }
         for path in paths.arrivals() {
             if let Some(tap) = self
@@ -185,6 +185,7 @@ impl Tap {
             let cursor = (frame - *delay) * input.step;
             frame += 1.0;
             if cursor < 0.0 {
+                self.poles = poles;
                 continue;
             }
             let mut sample = if !input.source.looping && cursor >= end {
