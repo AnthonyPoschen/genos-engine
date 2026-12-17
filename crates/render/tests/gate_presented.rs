@@ -459,7 +459,14 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
     assert_eq!(gaps, 0, "road visible through paint (guard {})", genos_render::TERRAIN_DEPTH);
 }
 
-fn ground_bounce_scene(u_offset: f32, sun: f32, shade: bool) -> World {
+#[derive(Clone, Copy)]
+enum Cover {
+    Open,
+    Canopy,
+    Roof,
+}
+
+fn ground_bounce_scene(u_offset: f32, sun: f32, cover: Cover) -> World {
     use genos_load::{
         GltfMesh, GltfScene, Image, MeshInstance, PbrMaterial, Primitive, TextureSlot,
     };
@@ -499,13 +506,15 @@ fn ground_bounce_scene(u_offset: f32, sun: f32, shade: bool) -> World {
     for uv in &mut primitives[1].texcoords {
         uv[0] = u_offset + 0.05 + uv[0] * 0.4;
     }
-    if shade {
-        // A canopy above the view casts a shadow across the entire ground.
-        primitives.push(quad(
-            vec![[-6., 5., 0.], [6., 5., 0.], [6., 5., 5.], [-6., 5., 5.]],
-            [0., -1., 0.],
-            0,
-        ));
+    if !matches!(cover, Cover::Open) {
+        // Both cast the same shadow. Only the top of a solid roof also
+        // competes with the floor for a sample in each ground column.
+        let mut face = vec![[-6., 5., 0.], [6., 5., 0.], [6., 5., 5.], [-6., 5., 5.]];
+        let up = matches!(cover, Cover::Roof);
+        if up {
+            face.reverse();
+        }
+        primitives.push(quad(face, [0., if up { 1. } else { -1. }, 0.], 0));
     }
     world.add_landscape(&GltfScene {
         meshes: vec![GltfMesh {
@@ -546,14 +555,11 @@ fn ground_bounce_scene(u_offset: f32, sun: f32, shade: bool) -> World {
     world
 }
 
-#[test]
-fn terrain_bounces_sunlight_in_the_colour_of_the_sampled_texels() {
-    use genos_render::{Bounds, DrawKind, Object, Surface, TerrainPatch, TerrainSample, TerrainVertex};
+fn wall_bounce(owner: &mut genos_window::Lifecycle<Renderer>) -> impl FnMut(&World) -> [u32; 3] + '_ {
     use genos_scene::Vec3;
-    let (_gpu, mut owner) = open();
     let mut camera = Camera::opening();
     camera.set_pose(Vec3::new(0.0, 1.0, 3.0), 0.0, -0.27);
-    let mut wall = |world: &World| {
+    move |world: &World| {
         let frame = settled(
             &mut owner.window,
             &mut owner.device,
@@ -574,12 +580,39 @@ fn terrain_bounces_sunlight_in_the_colour_of_the_sampled_texels() {
             }
         }
         sum.map(|s| s / (39 * 160))
-    };
+    }
+}
 
-    let lit = wall(&ground_bounce_scene(0.0, 3.0, false));
-    let blue = wall(&ground_bounce_scene(0.5, 3.0, false));
-    let night = wall(&ground_bounce_scene(0.0, 0.0, false));
-    let shade = wall(&ground_bounce_scene(0.0, 3.0, true));
+#[test]
+fn terrain_under_a_roof_reflects_its_colour_in_shade() {
+    let (_gpu, mut owner) = open();
+    let mut wall = wall_bounce(&mut owner);
+    let mut covered = ground_bounce_scene(0.0, 3.0, Cover::Roof);
+    let red = wall(&covered);
+    let blue = wall(&ground_bounce_scene(0.5, 3.0, Cover::Roof));
+    let no_sun = wall(&ground_bounce_scene(0.0, 0.0, Cover::Roof));
+    // At this angle the rays enter below the front edge of the same roof.
+    covered.scene.light_mut(0).direction = genos_scene::Vec3::new(0., -1., -1.2);
+    let low_sun = wall(&covered);
+    eprintln!("roof indirect RGB: red {red:?}, blue {blue:?}, no sun {no_sun:?}, low sun {low_sun:?}");
+    assert!(
+        red[0] > blue[0] + 10 && blue[2] > red[2] + 10,
+        "the roof erased the floor colour (guard {})",
+        genos_render::TERRAIN_OVERHANG
+    );
+    assert!(red[0].abs_diff(no_sun[0]) < 6, "sunlight leaked through the roof");
+    assert!(low_sun[0] > red[0] + 20, "the sun cannot reach the floor through the opening");
+}
+
+#[test]
+fn terrain_bounces_sunlight_in_the_colour_of_the_sampled_texels() {
+    use genos_render::{Bounds, DrawKind, Object, Surface, TerrainPatch, TerrainSample, TerrainVertex};
+    let (_gpu, mut owner) = open();
+    let mut wall = wall_bounce(&mut owner);
+    let lit = wall(&ground_bounce_scene(0.0, 3.0, Cover::Open));
+    let blue = wall(&ground_bounce_scene(0.5, 3.0, Cover::Open));
+    let night = wall(&ground_bounce_scene(0.0, 0.0, Cover::Open));
+    let shade = wall(&ground_bounce_scene(0.0, 3.0, Cover::Canopy));
     eprintln!("wall indirect RGB: red {lit:?}, blue {blue:?}, no sun {night:?}, covered {shade:?}");
     assert!(
         lit[0] > blue[0] + 20 && blue[2] > lit[2] + 20,
@@ -592,7 +625,7 @@ fn terrain_bounces_sunlight_in_the_colour_of_the_sampled_texels() {
     );
 
     // Switch to a streamed tile and blend toward its parent in the same world.
-    let mut world = ground_bounce_scene(0.0, 3.0, false);
+    let mut world = ground_bounce_scene(0.0, 3.0, Cover::Open);
     world.objects.last_mut().expect("gravel").hidden = true;
     let fine = TerrainSample { height: 0.0, normal: [0.,1.,0.], color: [0.8,0.02,0.02] };
     let coarse = TerrainSample { color: [0.02,0.02,0.8], ..fine };

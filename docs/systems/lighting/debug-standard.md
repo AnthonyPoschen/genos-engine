@@ -101,8 +101,11 @@ For a [moving-ray sweep](experiments/RAYS-lamp-work.md#image-checks), start with
 ## Terrain bounce
 
 Read `lighting.cone_stats.field` after a field build. The `ground samples`
-count gives the occupied columns before the field splits them into finer
-voxels. An empty count near mapped terrain warrants a check of draw
+count includes all retained surfaces before the field splits them into
+finer voxels. The number `below other surfaces` counts the samples below
+the top of each column. Expect some inside a hangar with a solid roof.
+This counts geometry, so a floor lit through a doorway counts too.
+An empty count near mapped terrain warrants a check of draw
 visibility, winding, height and the camera position. Compare the albedo,
 direct and bounce views at a fixed camera. With `cone_cascades.sun` off,
 the sun contribution should disappear from the receiver. The sky can

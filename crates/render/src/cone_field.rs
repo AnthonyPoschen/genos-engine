@@ -25,7 +25,7 @@ use crate::cache_probe::floor_i32;
 use crate::{GltfSurface, SceneMesh};
 
 mod ground;
-pub(crate) use ground::{ground_key, Ground};
+pub(crate) use ground::{ground_key, Ground, GroundRaster};
 
 type V3 = [f32; 3];
 
