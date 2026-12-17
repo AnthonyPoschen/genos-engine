@@ -334,20 +334,28 @@ fn atlas_view(
             continue;
         };
         let rect = if color { surface.color } else { surface.normal };
-        if rect[2] == 0 || rect[3] == 0 {
-            continue;
+        let occlusion = if color { None } else { world.mesh_occlusion(&item.kind) };
+        let maps = [Some((rect, &[][..])), occlusion.map(|map| (map.rect.map(u32::from), map.texcoords.as_slice()))];
+        for (rect, coords) in maps.into_iter().flatten() {
+            if rect[2] == 0 || rect[3] == 0 {
+                continue;
+            }
+            let mut hit = frame.hit(object);
+            if hit.visible && !coords.is_empty() {
+                if let DrawKind::Mesh { vertices, pose, .. } = &item.kind {
+                    hit.derivatives = triangle_derivatives(vertices, coords, pose, frame.viewport, frame.view_proj);
+                }
+            }
+            hit.derivatives = hit.derivatives
+                .map(|deriv| scale_to_atlas(deriv, rect[2], rect[3], atlas.width, atlas.height));
+            parts.push(PartDemand {
+                texture: index,
+                object,
+                visible: hit.visible,
+                derivatives: hit.derivatives,
+            });
+            merge_hit(&mut view, &hit);
         }
-        let mut hit = frame.hit(object);
-        hit.derivatives = hit
-            .derivatives
-            .map(|deriv| scale_to_atlas(deriv, rect[2], rect[3], atlas.width, atlas.height));
-        parts.push(PartDemand {
-            texture: index,
-            object,
-            visible: hit.visible,
-            derivatives: hit.derivatives,
-        });
-        merge_hit(&mut view, &hit);
     }
     view
 }

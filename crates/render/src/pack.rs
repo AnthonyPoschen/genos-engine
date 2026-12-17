@@ -117,13 +117,14 @@ pub struct GpuVertex {
     pub shade: f32,
     /// Atlas coordinates. Terrain stores the coarse height in y.
     pub uv: [f32; 2],
-    /// Up to 4 bone indices, or the encoded coarse normal on terrain.
+    /// Bone indices, coarse terrain normal, or the static mesh's occlusion rectangle.
     pub joints: [u16; 4],
-    /// Up to 4 normalized bone weights, or the coarse linear RGB on terrain.
+    /// Bone weights, coarse terrain colour, or two f32 occlusion coordinates.
     pub weights: [u16; 4],
 }
 
 const _: () = assert!(std::mem::size_of::<GpuVertex>() == 64);
+const MAT_OCCLUSION: u32 = 1 << 26;
 const ATLAS_EDGE: u32 = 256;
 
 #[derive(Clone, Copy)]
@@ -409,7 +410,7 @@ pub(crate) fn build_shape<'a>(world: &'a World, source: &'a ShapeSource) -> std:
             shade,
         } => match world.objects.get(*object_index).map(|o| &o.kind) {
             Some(DrawKind::Terrain { patch, .. }) => return patch.vertices.as_slice().into(),
-            Some(DrawKind::Mesh {
+            Some(kind @ DrawKind::Mesh {
                 vertices,
                 normals,
                 texcoords,
@@ -420,6 +421,17 @@ pub(crate) fn build_shape<'a>(world: &'a World, source: &'a ShapeSource) -> std:
                 push_mesh(
                     &mut verts, vertices, normals, texcoords, *shade, white, colors, &pose,
                 );
+                if let Some(map) = world.mesh_occlusion(kind) {
+                    for (i, vertex) in verts.iter_mut().enumerate() {
+                        let uv = map.texcoords.get(i).copied().unwrap_or(vertex.uv);
+                        let [u, v] = uv.map(|x| {
+                            let [a, b, c, d] = x.to_le_bytes();
+                            [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
+                        });
+                        vertex.joints = map.rect;
+                        vertex.weights = [u[0], u[1], v[0], v[1]];
+                    }
+                }
             }
             Some(DrawKind::SkinnedMesh {
                 vertices,
@@ -849,7 +861,7 @@ fn pack_draw(
                 .is_some_and(|s| s.two_sided)
                 .then_some(1.2)
                 .unwrap_or(1.0);
-            let key = memory.cached_mesh_key(
+            let mut key = memory.cached_mesh_key(
                 &crate::budget::MeshKeyInput {
                     world_id: world.identity(),
                     object_index,
@@ -863,7 +875,7 @@ fn pack_draw(
             );
             // The shape's vertices carry the colours, so the draw does not tint them.
             let color = if colors.is_empty() { color } else { [1.0; 3] };
-            let (color_rect, normal_rect, cutoff, roughness, metallic, material_flags) = world
+            let (color_rect, normal_rect, cutoff, roughness, metallic, mut material_flags) = world
                 .surfaces
                 .get(surface.unwrap_or(usize::MAX))
                 .map(|s| {
@@ -877,6 +889,10 @@ fn pack_draw(
                     )
                 })
                 .unwrap_or(([0.0; 4], [0.0; 4], 0.0, 1.0, 0.0, 0));
+            if let Some(map) = world.mesh_occlusion(&object.kind) {
+                key ^= map.vertex_key;
+                material_flags |= MAT_OCCLUSION | (u32::from(map.strength) << 8);
+            }
             Some(PackedDraw::Shape {
                 key,
                 model: *pose,

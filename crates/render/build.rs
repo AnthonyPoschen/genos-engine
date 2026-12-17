@@ -344,6 +344,7 @@ fn rerun_shader_pieces() {
         "scene_rays.glsl",
         "restir_reach.glsl",
         "mesh_field.glsl",
+        "landscape_sun.glsl",
         "reflections.glsl",
         "reflections_frame.comp",
         "reflections_water.frag",

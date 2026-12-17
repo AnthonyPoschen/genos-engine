@@ -164,6 +164,15 @@ pub struct Surface {
     pub material_flags: u32,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct MeshOcclusion {
+    pub rect: [u16; 4],
+    /// Empty reuses the mesh's primary coordinates.
+    pub texcoords: Vec<[f32; 2]>,
+    pub strength: u8,
+    pub vertex_key: u64,
+}
+
 /// Dual quaternion `(real, dual)` for one skinned bone on the GPU (32 bytes, std430).
 /// `real` is `[x, y, z, w]` unit rotation quaternion; `dual` is `[x, y, z, w]`
 /// translation half-product `0.5 * (t_quat * real)`.
@@ -529,14 +538,17 @@ pub struct World {
     pub reflection_sky: [f32; 3],
     /// Meshes the GPU software tracer sees through their SDFs (GI).
     pub fields: Vec<crate::mesh_field::FieldInstance>,
+    pub(crate) landscape: Vec<crate::landscape::Caster>,
     /// glTF triangles the CPU reference tracer sees ([`World::keep_gltf_surface`]).
     /// None traces the analytic scene alone.
     pub gltf_surface: Option<std::sync::Arc<crate::gltf_surface::GltfSurface>>,
     /// Per-texel materials. Indexed by [`DrawKind::Mesh::surface`].
     pub surfaces: Vec<Surface>,
+    /// A static glTF surface can use its own UV set in the linear atlas.
+    pub(crate) occlusion: std::collections::HashMap<usize, MeshOcclusion>,
     /// Base colour (sRGB RGB, linear alpha) for every surface that has one.
     pub color_atlas: MaterialAtlas,
-    /// Tangent-space normals (linear RGB) for every surface that has one.
+    /// Linear images for tangent-space normals, roughness and occlusion.
     pub normal_atlas: MaterialAtlas,
     /// More mip chains the frame streams, after the colour and normal atlases.
     /// Each names the object that supplies its distance and derivatives.
@@ -558,6 +570,13 @@ pub struct StreamedTexture {
 }
 
 impl World {
+    pub(crate) fn mesh_occlusion(&self, kind: &DrawKind) -> Option<&MeshOcclusion> {
+        let DrawKind::Mesh { surface: Some(slot), .. } = kind else {
+            return None;
+        };
+        self.occlusion.get(slot)
+    }
+
     pub(crate) fn projection(&self, camera: &genos_scene::Camera, aspect: f32) -> ([f32; 16], f32) {
         if self.terrain_horizon_m <= 0.0 || camera.parallel_half > 0.0 {
             return (genos_scene::view_proj(camera, aspect), 0.0);
@@ -613,7 +632,9 @@ impl World {
             reflection_sky: [0.45, 0.58, 0.72],
             fields: Vec::new(),
             gltf_surface: None,
+            landscape: Vec::new(),
             surfaces: Vec::new(),
+            occlusion: std::collections::HashMap::new(),
             color_atlas: MaterialAtlas::empty(),
             normal_atlas: MaterialAtlas::empty(),
             stream_textures: Vec::new(),

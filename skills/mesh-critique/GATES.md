@@ -185,6 +185,13 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 - **Water motion.** Compare fixed views at two time offsets, including the suspected loop length. Inspect a strip near the far bank as well as the foreground. A near-field picture check passed while the last 19 m of a 61 m channel stayed still. Check the waterline at a fixed post and compare `scene.water_sample` at that point. A moving reflection alone can leave a boat level. See the [river checks](../../docs/systems/renderer.md#moving-rivers).
 
+- **Shadows on the floor but flat props.** At Long Rise the yard tint
+  contained shelter shadows while a brace left the crate fully lit.
+  Reverse the sun and check both the brace and a neighbouring receiver.
+  Inspect the edge close up at the actual world coordinates. Compare
+  indirect light with and without the occlusion map on the same UVs.
+  [Run both landscape checks](../../docs/systems/lighting/README.md#terrain-model-shadows).
+
 - **Overlapping UVs.** Coverage and stretch passed on Dunlin while a
   4096 bake reused 196,238 texel interiors. Follow [Read the maps](../pbr-materials/SKILL.md#4-read-the-maps)
   on the exported mesh. The count fell to zero after splitting the charts.

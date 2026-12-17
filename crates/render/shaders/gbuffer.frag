@@ -4,7 +4,7 @@
 // depth tests so only the surface the pixel shows writes its record.
 //
 // Record (6 uints, gbuffer_layout.glsl): distance, octahedral normal, albedo plus
-// a two-sided flag, emission (the light pass overwrites it with direct light),
+// occlusion and a two-sided flag, emission (the light pass overwrites it with direct light),
 // roughness/metallic/material flags, then object / bone id.
 //
 // Particle cards, fog cards and unlit quads are not in GI yet: they discard.
@@ -25,6 +25,8 @@ layout(location = 10) flat in float v_metal;
 layout(location = 11) flat in uint v_mat;
 layout(location = 12) flat in uint v_object_id;
 layout(location = 13) flat in uint v_grass_cover;
+layout(location = 14) in vec2 v_occlusion_uv;
+layout(location = 15) flat in vec4 v_occlusion_rect;
 layout(location = 0) out vec4 out_color;
 
 #include "scene_data.glsl"
@@ -387,7 +389,13 @@ void main() {
     if (inside_out) {
         stored_albedo = vec3(0.0);
     }
-    atomicMin(gbuf.words[i * GBUF_STRIDE + 2u], packUnorm4x8(vec4(stored_albedo, two_sided ? 1.0 / 255.0 : 0.0)));
+    uint color = packUnorm4x8(vec4(stored_albedo, two_sided ? 1.0 / 255.0 : 0.0));
+    if (v_occlusion_rect.z > 0.0) {
+        float visibility = material_normal_fetch(v_occlusion_rect, fract(v_occlusion_uv)).r;
+        float strength = float((v_mat >> 8u) & 255u) / GBUF_UNORM_BYTE;
+        color |= gbuf_pack_occlusion(strength * (1.0 - visibility));
+    }
+    atomicMin(gbuf.words[i * GBUF_STRIDE + 2u], color);
     const uint gbuf_mat_pbr = 16u;
     uint flags = ((v_mat & 1u) != 0u ? GBUF_FLAG_BASE : 0u) | ((v_mat & gbuf_mat_pbr) != 0u ? GBUF_FLAG_PBR : 0u);
     const float gbuf_flag_byte = 255.0;

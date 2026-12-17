@@ -4,6 +4,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
 #include "cone_specular.glsl"
+#include "landscape_sun.glsl"
 
 vec3 incoming(Lamp lamp, vec3 from, vec3 n, bool two_sided, out vec3 target) {
     if (lamp.pos.w > CONE_SUN_MARK ? !cone_sun_on() : !cone_direct_lamps_on()) {
@@ -51,7 +52,8 @@ void main() {
     float run = 0.0;
     [[dont_unroll]] for (uint k = 0u; k < count; ++k) {
         vec3 target;
-        vec3 light = incoming(lamp_list_get(list, k), from, n, two_sided, target);
+        Lamp lamp = lamp_list_get(list, k);
+        vec3 light = incoming(lamp, from, n, two_sided, target);
         float weight = light.r + light.g + light.b;
         if (weight <= 0.0) {
             continue;
@@ -64,6 +66,10 @@ void main() {
                 continue;
             }
             light *= picks * stride / weight;
+        }
+        if (lamp.pos.w > CONE_SUN_MARK &&
+            landscape_blocked(p, lighting_surface_normal(gbuf_word(pixel, 4u), n), -normalize(lamp.pos.xyz))) {
+            continue;
         }
         if (!trace_occluded(from, target)) {
             direct += light;

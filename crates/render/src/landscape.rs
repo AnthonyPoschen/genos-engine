@@ -1,0 +1,241 @@
+//! Opaque landscape meshes keep their local triangle trees when a draw
+//! moves or disappears. Only the tree over visible draws changes.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+
+use genos_mesh::{Aabb, Bvh};
+
+use crate::{mesh_field::inverse_rows, DrawKind, World};
+
+const NODE_WORDS: usize = 8;
+const INSTANCE_WORDS: usize = 13;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Caster {
+    object: usize,
+    key: u64,
+    triangles: Arc<[u32]>,
+    roots: Arc<[(usize, Aabb)]>,
+}
+
+fn word(value: usize) -> u32 {
+    let Ok(index) = u32::try_from(value) else {
+        unreachable!("landscape exceeds the device address range")
+    };
+    index
+}
+
+// A node stores min.xyz, skip size, max.xyz, count. Its payload immediately
+// follows it. The skip size is in words from this node.
+fn encode(
+    bounds: &[Aabb],
+    mut roots: Option<&mut Vec<(usize, Aabb)>>,
+    mut emit: impl FnMut(&mut Vec<u32>, usize),
+) -> Vec<u32> {
+    let tree = Bvh::from_bounds(bounds);
+    let mut words = Vec::new();
+    let mut ends = Vec::with_capacity(tree.node_count());
+    let mut offsets = Vec::with_capacity(tree.node_count() + 1);
+    let mut next_root = 0;
+    for (box3, end, items) in tree.preorder() {
+        // Large primitives span many unrelated props. Place their smaller
+        // subtrees in the main hierarchy to skip empty space between props.
+        const SUBTREE_NODES: usize = 32;
+        if let Some(ref mut list) = roots {
+            let i = offsets.len();
+            if i >= next_root && end - i <= SUBTREE_NODES {
+                list.push((words.len(), box3));
+                next_root = end;
+            }
+        }
+        offsets.push(words.len());
+        ends.push(end);
+        words.extend(box3.min.map(f32::to_bits));
+        words.push(0);
+        words.extend(box3.max.map(f32::to_bits));
+        words.push(word(items.len()));
+        for &item in items {
+            let Ok(at) = usize::try_from(item) else {
+                unreachable!("32-bit item index")
+            };
+            emit(&mut words, at);
+        }
+    }
+    offsets.push(words.len());
+    for (i, end) in ends.into_iter().enumerate() {
+        words[offsets[i] + 3] = word(offsets[end] - offsets[i]);
+    }
+    words
+}
+
+impl World {
+    pub(crate) fn register_landscape(&mut self, object: usize) {
+        let DrawKind::Mesh {
+            vertices, surface, ..
+        } = &self.objects[object].kind
+        else {
+            return;
+        };
+        if surface.is_some_and(|s| self.surfaces[s].cutoff > 0.0) {
+            return;
+        }
+        let faces = vertices.as_chunks::<3>().0;
+        let boxes: Vec<_> = faces
+            .iter()
+            .map(|face| {
+                let mut bounds = Aabb::EMPTY;
+                for &point in face {
+                    bounds.grow(point);
+                }
+                bounds
+            })
+            .collect();
+        let mut roots = Vec::new();
+        let triangles = encode(&boxes, Some(&mut roots), |words, face| {
+            let [a, b, c] = faces[face];
+            words.extend(a.map(f32::to_bits));
+            for p in [b, c] {
+                words.extend((0..3).map(|i| (p[i] - a[i]).to_bits()));
+            }
+        });
+        let mut hash = DefaultHasher::new();
+        triangles.hash(&mut hash);
+        self.landscape.push(Caster {
+            object,
+            key: hash.finish(),
+            triangles: triangles.into(),
+            roots: roots.into(),
+        });
+    }
+
+    /// Move a terrain stream's draws, sun casters and material tables together.
+    pub fn move_landscape_from(&mut self, old: &mut Self, range: std::ops::Range<usize>) {
+        std::mem::swap(&mut self.surfaces, &mut old.surfaces);
+        std::mem::swap(&mut self.color_atlas, &mut old.color_atlas);
+        std::mem::swap(&mut self.normal_atlas, &mut old.normal_atlas);
+        std::mem::swap(&mut self.occlusion, &mut old.occlusion);
+        let start = self.objects.len();
+        old.landscape.retain_mut(|caster| {
+            if range.contains(&caster.object) {
+                let mut moved = caster.clone();
+                moved.object = start + caster.object - range.start;
+                self.landscape.push(moved);
+                return false;
+            }
+            if caster.object >= range.end {
+                caster.object -= range.len();
+            }
+            true
+        });
+        self.objects.extend(old.objects.drain(range));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Landscape<'a> {
+    world: &'a World,
+    parts: &'a [Caster],
+}
+
+impl<'a> Landscape<'a> {
+    pub fn new(world: &'a World) -> Self {
+        let enabled = !world.landscape.is_empty()
+            && world.scene.lighting.cone.enabled
+            && world.scene.lighting.cone.sun
+            && (0..world.scene.light_len()).any(|i| genos_scene::is_sun(world.scene.light(i)))
+            && crate::gate::guard(crate::LANDSCAPE_SUN);
+        Self {
+            world,
+            parts: if enabled { &world.landscape } else { &[] },
+        }
+    }
+
+    pub fn keys(&self, fields: u64) -> (u64, u64) {
+        if self.parts.is_empty() {
+            return (fields, 0);
+        }
+        let mut layout = DefaultHasher::new();
+        let mut state = DefaultHasher::new();
+        fields.hash(&mut state);
+        for part in self.parts {
+            part.key.hash(&mut layout);
+            let Some(object) = self.world.objects.get(part.object) else {
+                continue;
+            };
+            object.hidden.hash(&mut state);
+            if object.hidden {
+                continue;
+            }
+            if let DrawKind::Mesh { pose, .. } = &object.kind {
+                pose.map(f32::to_bits).hash(&mut state);
+            }
+        }
+        let key = layout.finish() | 1;
+        key.hash(&mut state);
+        (state.finish() | 1, key)
+    }
+
+    pub fn append(&self, words: &mut Vec<u32>, include_geometry: bool) {
+        if self.parts.is_empty() {
+            return;
+        }
+        // Reserve two nodes per draw so hiding one never shifts the triangle data.
+        let capacity = self.parts.iter().map(|p| p.roots.len()).sum::<usize>()
+            * (2 * NODE_WORDS + INSTANCE_WORDS);
+        let mut offset = capacity;
+        let mut boxes = Vec::new();
+        let mut instances = Vec::new();
+        for part in self.parts {
+            let root = offset;
+            offset += part.triangles.len();
+            let Some(object) = self.world.objects.get(part.object) else {
+                continue;
+            };
+            if object.hidden {
+                continue;
+            }
+            let DrawKind::Mesh { pose, .. } = &object.kind else {
+                continue;
+            };
+            let Some(rows) = inverse_rows(pose) else {
+                continue;
+            };
+            for &(node, bounds) in part.roots.iter() {
+                let mut world = Aabb::EMPTY;
+                for i in 0..8 {
+                    let corner = std::array::from_fn(|j| {
+                        if i & (1 << j) == 0 {
+                            bounds.min[j]
+                        } else {
+                            bounds.max[j]
+                        }
+                    });
+                    world.grow(crate::world::transform_pose(pose, corner));
+                }
+                boxes.push(world);
+                instances.push((word(root + node), rows));
+            }
+        }
+        let mut top = encode(&boxes, None, |data, i| {
+            let (root, rows) = instances[i];
+            data.push(root);
+            data.extend(rows.into_iter().flatten().map(f32::to_bits));
+        });
+        top.resize(capacity, 0);
+        words.extend(top);
+        if include_geometry {
+            for part in self.parts {
+                words.extend_from_slice(&part.triangles);
+            }
+        }
+        if crate::scene_delta_trace() {
+            eprintln!(
+                "landscape sun: {} visible subtrees in {} meshes, {} bytes",
+                boxes.len(),
+                self.parts.len(),
+                offset * 4
+            );
+        }
+    }
+}
