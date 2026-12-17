@@ -1,6 +1,7 @@
 use super::controls::Act;
 use super::draw::{rect, Frame, BG, MINT, MUTED, SOFT, TEXT};
 use super::{index, Editor, Rect};
+use crate::ExposedObject;
 use genos_json::{array, bool as flag, int, object, string, Value};
 use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, Instant};
@@ -94,6 +95,31 @@ impl Editor {
     /// # Errors
     /// The registration, request, or operation is invalid or the claim belongs to another agent.
     pub fn agent_context(&mut self, args: &Value) -> Result<Value, String> {
+        self.agent_context_with_objects(args, [])
+    }
+
+    /// Include the game's current objects in this context reply only.
+    /// Audio chunks and walkthrough pages keep their separate formats.
+    ///
+    /// # Errors
+    /// An object id repeats, a kind is blank, or the context request is invalid.
+    pub fn agent_context_with_objects(
+        &mut self,
+        args: &Value,
+        objects: impl IntoIterator<Item = ExposedObject>,
+    ) -> Result<Value, String> {
+        if args.get("audio").is_some() || args.get("events").is_some() {
+            return self.context_reply(args);
+        }
+        let objects = ExposedObject::list(objects)?;
+        let mut reply = self.context_reply(args)?;
+        if let Value::Object(fields) = &mut reply {
+            fields.push(("objects".into(), objects));
+        }
+        Ok(reply)
+    }
+
+    fn context_reply(&mut self, args: &Value) -> Result<Value, String> {
         let Value::Object(pairs) = args else {
             return Err("editor.context needs an object".into());
         };

@@ -16,6 +16,38 @@ To take work, [register as a listener](agent-presence.md), poll and claim a requ
 
 Use [`editor.ui`](workspace-ui.md) to discover available bindings, create controls in the viewport and save them in the author's system or project configuration. Use `editor.tool` for a temporary preview on specific targets.
 
+## Game object details
+
+Call `editor.context` with `{}` to read the current scene's `objects` array.
+The game chooses which objects and fields to expose. The array is empty
+when the game exposes none. Each entry has a game-defined `id`, a `kind`
+and read-only `details`. Use the scene name and object id together.
+The id does not grant a scene handle for edits.
+
+For example, a [terrain vehicle](README.md#preview-a-vehicle-over-terrain)
+can include this option in its JSON.
+
+```json
+{"expose":{"id":"rover","fields":["suspension","collision"]}}
+```
+
+Read the entry with `id` equal to `rover` for `details.suspension` and
+`details.collision`. The camera keeps its own fields, including
+`camera.suspension` and `camera.collision`.
+
+For another object type, call [`ObjectExposure::parse`](../../../crates/editor-dock/src/exposure.rs)
+with the `expose` value and the field names that the type supports.
+Omit the object when its configuration has no `expose` option.
+On each context request, call `snapshot(kind, read)` on the result.
+The callback returns a JSON value for each selected field, including any nested data.
+Pass the live snapshots to `Editor::agent_context_with_objects`.
+The editor keeps none of them between requests. Audio and event reads return their own pages.
+
+The parser rejects blank ids, empty lists, unsupported or repeated fields and extra keys.
+The context call rejects blank kinds and duplicate ids across objects.
+Run `cargo test -p genos-editor-dock --test exposure` to check field selection,
+changes to the live objects and invalid input.
+
 ## Contextual tools
 
 The default [light inspector](workspace-ui.md#customize-inspect-by-object-kind) offers Brightness in both modes, Warmth in White and a Color picker in RGB. Query `editor.ui` for the effective rows before adding controls. In `editor.context`, `light_mode` reports the primary light’s mode. Each light in `pinned_panels` has its own `light_mode`. An open `color_picker` reports the object `id`, display `hex` and `dragging` flag. The scene stores linear RGB.

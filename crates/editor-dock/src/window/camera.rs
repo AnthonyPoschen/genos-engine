@@ -22,6 +22,24 @@ pub struct SuspensionReadout {
     pub load_n: [f32; 4],
 }
 
+impl SuspensionReadout {
+    /// The suspension values shared by the camera and object details.
+    #[must_use]
+    pub fn json(&self) -> Value {
+        let num = |value: f32| genos_json::float(f64::from(value));
+        genos_json::object([
+            ("steering_deg", num(self.steering_deg)),
+            ("roll_deg", num(self.roll_deg)),
+            ("pitch_deg", num(self.pitch_deg)),
+            ("heave_m", num(self.heave_m)),
+            ("lateral_mps2", num(self.lateral_mps2)),
+            ("longitudinal_mps2", num(self.longitudinal_mps2)),
+            ("travel_m", genos_json::array(self.travel_m.map(num).to_vec())),
+            ("load_n", genos_json::array(self.load_n.map(num).to_vec())),
+        ])
+    }
+}
+
 /// Two presses this close, in milliseconds, are a double click.
 pub(super) const DOUBLE_MS: u64 = 400;
 /// Two presses this close, in pixels, are a double click.
@@ -538,16 +556,7 @@ impl Editor {
         genos_json::object([
             ("mode", genos_json::string(mode)),
             ("collision", genos_json::bool(self.live.cam.blocked)),
-            ("suspension", self.live.cam.suspension.map_or(Value::Null, |ride| genos_json::object([
-                ("steering_deg", num(ride.steering_deg)),
-                ("roll_deg", num(ride.roll_deg)),
-                ("pitch_deg", num(ride.pitch_deg)),
-                ("heave_m", num(ride.heave_m)),
-                ("lateral_mps2", num(ride.lateral_mps2)),
-                ("longitudinal_mps2", num(ride.longitudinal_mps2)),
-                ("travel_m", genos_json::array(ride.travel_m.map(num).to_vec())),
-                ("load_n", genos_json::array(ride.load_n.map(num).to_vec())),
-            ]))),
+            ("suspension", self.live.cam.suspension.as_ref().map_or(Value::Null, SuspensionReadout::json)),
             ("solid_triangles", genos_json::int(self.live.cam.obstacles.as_ref()
                 .and_then(|index| i64::try_from(index.triangles()).ok()).unwrap_or(0))),
             ("vehicle_available", genos_json::bool(self.live.cam.vehicle_available)),
