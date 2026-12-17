@@ -72,8 +72,8 @@ Over [terrain](../terrain.md), press `G` to enter **Walk** mode. The eye
 moves to 1.7 m above the terrain. The keys and wheel follow the ground
 even when you look up or down. The vertical keys have no effect. Camera
 drags turn the view in place. The camera stops at the edge of the loaded
-terrain. Only terrain controls the height. Walk slides along
-[solid scenery](../terrain.md#static-scenery) and the parked vehicle.
+terrain. Walk follows the terrain, steps and [bridge decks](../terrain.md#static-scenery).
+It slides along solid scenery and the parked vehicle.
 Press `G` again to fly through objects from that position. Walk and Free
 each keep their last speed.
 
@@ -122,10 +122,10 @@ V or Escape parks the vehicle and releases the camera. V resumes driving.
 In `editor.context`, `camera.mode` reports `chase` or `cab` and `speed_mps`
 reports signed velocity. The viewport shows km/h.
 
-[RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain below
-each wheel. Missing ground stops travel. With suspension enabled, a 120 Hz
-step integrates linear and angular velocity, including during flight and
-rollovers. The chase camera pulls in near walls and overhangs.
+[RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain,
+steps and decks below each wheel. Missing ground stops travel. With
+suspension enabled, a 120 Hz step integrates linear and angular velocity,
+including during flight and rollovers. The chase camera pulls in near walls and overhangs.
 
 #### Vehicle contacts
 

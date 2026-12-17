@@ -92,12 +92,36 @@ For a coarse survey, `terrain-spacing 19.53125` makes each cell 5 km wide. A 16 
 
 Give a mesh **node** in a `terrain-model` file a name ending in `.solid`
 to block Walk and the vehicle preview. Split solid and passable faces into
-separate nodes when they share a material. A second index holds `.ground`
-triangles such as tread tops and landings. The highest surface between the
-resident terrain and 0.5 m above it supplies the foot or tyre height.
-Without resident terrain there is no sample. The loader transforms both
-sets of triangles into world metres once and keeps their spatial indices
-across changes of terrain detail.
+separate nodes when they share a material. The loader transforms triangles
+into world metres once and keeps their spatial indices across changes of
+terrain detail. Without resident terrain there is no height sample.
+
+Use `.ground` for tread tops and landings. The highest such triangle up to
+0.5 m above the resident terrain supplies the step height.
+
+For a bridge, give only the top faces a name such as `Bridge.deck`.
+Match the ends to the road grade. Put rails and piers in separate
+`.solid` nodes. A deck supplies support from above. It does not block
+movement from below or act as a wall.
+
+The editor selects the highest deck between the ground or step and 0.5 m
+above the query point. Walk uses the eye. The vehicle preview uses the
+spawn position, then the body or wheel hubs. A deck more than 0.5 m
+above the query point leaves the lower path accessible. For a walker
+with a 1.7 m eye height, leave more than 2.2 m of clearance.
+
+Run `genos-terrain-view support MODEL.glb X Y Z TERRAIN_Y` to check one
+model. Supply the query point and the bare terrain height in world metres.
+The result gives the model's `deck_triangles` count, the selected
+`support_y` and the tyre `surface`. An unlabelled surface gives `null`.
+
+At a fixed X and Z, compare queries above and below the deck.
+The live scene test places a 133 m deck above a 125.25 m step.
+Previously the editor selected the step on both paths. The test also
+checks that the deck stays at 133 m as a finer bed replaces the step.
+Run `cargo test -p genos-scene-program a_deck_supports` to check this case.
+Run `cargo test -p genos-editor --bin genos-editor a_sprung_truck_crosses`
+to check wheel contact on both routes.
 
 The [sweep](../../crates/terrain/src/collision.rs) checks both faces of
 each triangle along the whole move. The walker has a 0.6 m × 0.6 m footprint
@@ -124,7 +148,8 @@ hit fields are null for a clear segment. It tests only the supplied model. In
 `camera.collision` for contact on the last attempted move.
 
 **Tyre surfaces** use the last node suffix or the first word of the
-glTF material name. A suffix takes priority. Use `asphalt` or `pavement`,
+glTF material name. A suffix takes priority. For decks, put the surface
+before `.deck`, for example `shoulder.dirt.deck`. Use `asphalt` or `pavement`,
 `gravel` or `dirt`, and `grass`. The nearest labelled triangle within
 0.5 m vertically supplies the surface at the contact. The editor uses
 dirt where no triangle matches.

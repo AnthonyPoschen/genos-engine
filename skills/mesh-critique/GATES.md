@@ -51,6 +51,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Vehicles and roads
 
+- **A driveable bridge can dam the river.** A raised roadbed carried the
+  wheels but filled the space between the piers. Inspect the span from
+  water level. Check depth across the channel and clearance under the
+  beams. At the same X and Z, probe the [support height](../../docs/systems/terrain.md#static-scenery)
+  above and below the deck. Drive across both joins and check tyre contact.
 - **A clear windscreen can hide a blocked mirror.** From the actual driver
   eye, turn towards each mirror and capture the view. Cast segments to
   the centre and points just inside its rim against the exported cabin.

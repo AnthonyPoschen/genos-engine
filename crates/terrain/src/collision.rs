@@ -1,5 +1,5 @@
 //! Static scenery in world metres. glTF nodes ending in `.solid` block
-//! movement. Nodes ending in `.ground` supply heights above the terrain.
+//! movement. Use `.ground` for steps and `.deck` for elevated paths.
 
 mod damage;
 mod strength;
@@ -21,6 +21,7 @@ use std::sync::RwLock;
 pub use trace::{Passage, Trace};
 
 type Face = [Vec3; 3];
+const STEP_M: f32 = 0.5;
 
 /// Oriented box in world space. Axes include the half extents.
 #[derive(Clone, Copy, Debug)]
@@ -206,6 +207,7 @@ struct Index {
 pub struct Obstacles {
     solid: Index,
     ground: Index,
+    deck: Index,
     patches: patch::Patches,
     pieces: Vec<(Range<usize>, Piece)>,
     damage: RwLock<Damage>,
@@ -243,12 +245,20 @@ impl Obstacles {
                 Some((_, "solid" | "shard")) => &mut self.solid,
                 Some((_, "debris" | "rubble")) => continue,
                 _ => {
-                    self.patches
-                        .add_mesh(name, mesh, &model.materials, transform)?;
-                    if !name.ends_with(".ground") {
+                    let deck = name.strip_suffix(".deck");
+                    self.patches.add_mesh(
+                        deck.unwrap_or(name),
+                        mesh,
+                        &model.materials,
+                        transform,
+                    )?;
+                    if deck.is_some() {
+                        &mut self.deck
+                    } else if name.ends_with(".ground") {
+                        &mut self.ground
+                    } else {
                         continue;
                     }
-                    &mut self.ground
                 }
             };
             let first = index.faces.len();
@@ -272,6 +282,7 @@ impl Obstacles {
     pub fn build(&mut self) {
         self.solid.build();
         self.ground.build();
+        self.deck.build();
         self.patches.build();
     }
 
@@ -286,15 +297,35 @@ impl Obstacles {
         self.ground.faces.len()
     }
 
-    /// Highest ground surface at this X/Z up to 0.5 m above the resident floor at Y.
+    #[must_use]
+    pub fn deck_triangles(&self) -> usize {
+        self.deck.faces.len()
+    }
+
+    /// Highest `.ground` surface up to 0.5 m above the resident floor at Y.
     #[must_use]
     pub fn ground_height(&self, at: Vec3) -> Option<f32> {
+        self.ground.highest(at, at.y + STEP_M)
+    }
+
+    /// Select the highest deck up to 0.5 m above the eye, body or wheel hub.
+    /// Resident terrain and steps remain the lower limit.
+    #[must_use]
+    pub fn support_height(&self, at: Vec3, terrain_y: f32) -> f32 {
+        let mut floor = Vec3::new(at.x, terrain_y, at.z);
+        floor.y = self.ground_height(floor).unwrap_or(terrain_y);
+        self.deck.highest(floor, at.y + STEP_M).unwrap_or(floor.y)
+    }
+}
+
+impl Index {
+    fn highest(&self, at: Vec3, upper_y: f32) -> Option<f32> {
         let bounds = Bounds {
             lo: at,
-            hi: at + Vec3::Y * 0.5,
+            hi: Vec3::new(at.x, upper_y, at.z),
         };
         let mut height = None;
-        self.ground.visit(0, bounds, &mut |face| {
+        self.visit(0, bounds, &mut |face| {
             let Some(y) = face.height_at(at) else {
                 return;
             };
@@ -304,9 +335,7 @@ impl Obstacles {
         });
         height
     }
-}
 
-impl Index {
     fn add_part(&mut self, part: &genos_load::Primitive, transform: Mat4) -> Result<(), String> {
         for indices in part.indices.as_chunks::<3>().0 {
             let mut face = [Vec3::ZERO; 3];
