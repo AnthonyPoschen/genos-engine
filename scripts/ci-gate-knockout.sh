@@ -34,6 +34,7 @@ tests=(
   "gate_presented:the_bounce_adds_light_to_the_presented_frame:${BOUNCE_GUARD:-bounce_in_compose}"
   "gate_presented:the_runtime_finish_changes_the_presented_surface:${FINISH_GUARD:-runtime_finish}"
   "gate_presented:detail_height_shifts_raised_and_recessed_edges:detail_height"
+  "gate_presented:terrain_height_survives_the_change_to_coarser_grain:detail_height"
   "restir_moving_grain:a_moving_point_lamp_does_not_grain_a_flat_wall:${WALL_GUARD:-moving_lamp_wall}"
   "penumbra:the_penumbra_is_in_the_presented_frame:${DISC_GUARD:-lamp_disc}"
   "cone_stability:the_cone_cascades_drop_nothing_and_turn_back_to_the_same_frame:${CONE_CAP_GUARD:-cone_table_cap}"
