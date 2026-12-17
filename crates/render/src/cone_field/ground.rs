@@ -1,4 +1,4 @@
-//! Near-ground reflectance for the cone field. Rasterize in world XZ, so
+//! Nearby terrain and opaque landscape models. Rasterize in world space, so
 //! turning the camera never removes the source of a wall's indirect light.
 use super::{add, cross, dot, normalize, sub, voxel_size, FieldPoint, V3, WHOLE_FINEST};
 use crate::{
@@ -25,13 +25,51 @@ pub(crate) struct Ground {
     pub(super) omit_floor: bool,
     samples: Vec<FieldPoint>,
     pub(crate) lower_samples: usize,
+    pub(crate) side_samples: usize,
+    pub(crate) underside_samples: usize,
 }
 
 #[derive(Default)]
 pub(crate) struct GroundRaster {
     omit_floor: bool,
     origin: V3,
-    hits: Vec<(u16, FieldPoint)>,
+    hits: Vec<(Column, FieldPoint)>,
+}
+
+// Keep opposing faces in different columns, even on a thin sheet. The
+// outward face wins a close overlap, including on a negative axis.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct Column {
+    axis: usize,
+    negative: bool,
+    cell: u16,
+}
+
+impl Column {
+    fn depth(self, at: V3) -> f32 {
+        if self.negative {
+            -at[self.axis]
+        } else {
+            at[self.axis]
+        }
+    }
+
+    fn ground(self) -> bool {
+        self.axis == 1 && !self.negative
+    }
+}
+
+// Keep the heightfield and its overlays on the same XZ grid. For steep
+// faces use the larger horizontal component. Cyclic permutations preserve
+// winding and keep the depth divisor away from zero.
+fn projection(n: V3) -> [usize; 3] {
+    if n[1].abs() >= MIN_UP {
+        [0, 1, 2]
+    } else if n[0].abs() >= n[2].abs() {
+        [2, 0, 1]
+    } else {
+        [1, 2, 0]
+    }
 }
 
 impl GroundRaster {
@@ -63,13 +101,13 @@ impl GroundRaster {
                                 uv: [0.0; 2],
                             }
                         });
-                        grid.triangle(vertices, None);
+                        grid.triangle(vertices, None, false);
                     }
                 }
                 DrawKind::Mesh {
                     surface: Some(s), ..
                 } if world.surfaces[*s].material_flags & MAT_TERRAIN != 0 => {
-                    grid.mesh(obj, None);
+                    grid.mesh(obj, None, false);
                 }
                 DrawKind::Fixed(_)
                 | DrawKind::Mesh { .. }
@@ -78,6 +116,7 @@ impl GroundRaster {
                 | DrawKind::Shader { .. } => {}
             }
         }
+        let all_faces = crate::gate::guard(crate::LANDSCAPE_FACES);
         for caster in &world.landscape {
             let Some(obj) = world.objects.get(caster.object).filter(|o| nearby(o, eye)) else {
                 continue;
@@ -90,12 +129,12 @@ impl GroundRaster {
                 surface: world.surfaces[i],
                 linear: &linear,
             });
-            grid.mesh(obj, texture);
+            grid.mesh(obj, texture, all_faces);
         }
         grid
     }
 
-    fn mesh(&mut self, obj: &Object, texture: Option<Texture<'_>>) {
+    fn mesh(&mut self, obj: &Object, texture: Option<Texture<'_>>, all_faces: bool) {
         let DrawKind::Mesh {
             vertices,
             pose,
@@ -116,20 +155,22 @@ impl GroundRaster {
                     uv: texcoords.get(index).copied().unwrap_or_default(),
                 }
             });
-            self.triangle(face, texture);
+            self.triangle(face, texture, all_faces);
         }
     }
 
-    fn triangle(&mut self, face: [Vertex; 3], texture: Option<Texture<'_>>) {
+    fn triangle(&mut self, face: [Vertex; 3], texture: Option<Texture<'_>>, all_faces: bool) {
         let [start, second, third] = face.map(|v| sub(v.pos, self.origin));
         let ab = sub(second, start);
         let ac = sub(third, start);
         let projected = cross(ab, ac);
-        if projected[1] <= 0.0 {
+        let normal = normalize(projected);
+        if !all_faces && normal[1] < MIN_UP {
             return;
         }
-        let normal = normalize(projected);
-        if normal[1] < MIN_UP {
+        let [horizontal, depth, vertical] = projection(normal);
+        let facing = normal[depth];
+        if facing.abs() < MIN_UP {
             return;
         }
         let range = |axis: usize| {
@@ -139,33 +180,33 @@ impl GroundRaster {
             index(start[axis].min(second[axis]).min(third[axis]))
                 ..index(start[axis].max(second[axis]).max(third[axis]) + STEP)
         };
-        let xs = range(0);
-        let zs = range(2);
+        let xs = range(horizontal);
+        let zs = range(vertical);
         if xs.is_empty() || zs.is_empty() {
             return;
         }
         if self.hits.is_empty() {
             self.hits.reserve(usize::from(SIDE).pow(2));
         }
+        let centre = |index: u16| (f32::from(index) + 0.5) * STEP;
         for row in zs {
-            let dz = (f32::from(row) + 0.5) * STEP - start[2];
+            let dz = centre(row) - start[vertical];
             for column in xs.clone() {
-                let dx = (f32::from(column) + 0.5) * STEP - start[0];
-                let u = (ac[0] * dz - ac[2] * dx) / projected[1];
-                let v = (ab[2] * dx - ab[0] * dz) / projected[1];
+                let dx = centre(column) - start[horizontal];
+                let u = (ac[horizontal] * dz - ac[vertical] * dx) / projected[depth];
+                let v = (ab[vertical] * dx - ab[horizontal] * dz) / projected[depth];
                 let w = 1.0 - u - v;
                 if u.min(v).min(w) < -1.0e-5 {
                     continue;
                 }
-                let height = start[1] + u * ab[1] + v * ac[1];
-                if !(0.0..2.0 * HALF).contains(&height) {
+                let distance = start[depth] + u * ab[depth] + v * ac[depth];
+                if !(0.0..2.0 * HALF).contains(&distance) {
                     continue;
                 }
-                let local = [
-                    (f32::from(column) + 0.5) * STEP,
-                    height,
-                    (f32::from(row) + 0.5) * STEP,
-                ];
+                let mut local = [0.; 3];
+                local[horizontal] = centre(column);
+                local[depth] = distance;
+                local[vertical] = centre(row);
                 let at = add(self.origin, local);
                 let weights = [w, u, v];
                 let mut color =
@@ -180,37 +221,55 @@ impl GroundRaster {
                     .fold(HALF, f32::min);
                 let t = (edge / FADE).clamp(0., 1.);
                 let coverage = t * t * (3.0 - 2.0 * t);
-                let point = (at, normal, coverage * STEP * STEP / normal[1], color);
-                self.hits.push((row * SIDE + column, point));
+                let area = coverage * STEP * STEP / facing.abs();
+                let key = Column {
+                    axis: depth,
+                    negative: facing < 0.,
+                    cell: row * SIDE + column,
+                };
+                self.hits.push((key, (at, normal, area, color)));
+                if all_faces && texture.is_some_and(|t| t.surface.two_sided) {
+                    let opposite = Column {
+                        negative: !key.negative,
+                        ..key
+                    };
+                    self.hits
+                        .push((opposite, (at, normal.map(|n| -n), area, color)));
+                }
             }
         }
     }
 
-    /// Resolve on the field worker. Walk down each column from the roof,
-    /// keeping the top of each layer. Compare actual heights so a thin yard
-    /// overlay cannot double the floor area by straddling a voxel boundary.
+    /// Walk inwards from each side on the field worker. Compare actual
+    /// distances so an overlay straddling a voxel boundary adds no area.
     pub(crate) fn resolve(mut self) -> Ground {
         let layers = crate::gate::guard(crate::TERRAIN_OVERHANG);
         // Stable sort and reverse iteration give the last draw an exact tie.
-        self.hits
-            .sort_by(|(a, (p, ..)), (b, (q, ..))| a.cmp(b).then_with(|| p[1].total_cmp(&q[1])));
+        self.hits.sort_by(|(a, (p, ..)), (b, (q, ..))| {
+            a.cmp(b).then_with(|| a.depth(*p).total_cmp(&b.depth(*q)))
+        });
         let mut ground = Ground {
             omit_floor: self.omit_floor,
             samples: Vec::with_capacity(self.hits.len().min(usize::from(SIDE).pow(2))),
-            lower_samples: 0,
+            ..Ground::default()
         };
         let mut previous = None;
         for (column, point) in self.hits.into_iter().rev() {
-            let height = point.0[1];
-            if let Some((last, above)) = previous {
+            let depth = column.depth(point.0);
+            if let Some((last, outer)) = previous {
                 if last == column {
-                    if !layers || above - height < STEP {
+                    if (!layers && column.ground()) || outer - depth < STEP {
                         continue;
                     }
-                    ground.lower_samples += 1;
+                    ground.lower_samples += usize::from(column.ground());
                 }
             }
-            previous = Some((column, height));
+            previous = Some((column, depth));
+            if column.axis != 1 {
+                ground.side_samples += 1;
+            } else if column.negative {
+                ground.underside_samples += 1;
+            }
             ground.samples.push(point);
         }
         ground
@@ -219,7 +278,7 @@ impl GroundRaster {
 
 impl Ground {
     pub(crate) fn count(&self) -> usize {
-        self.samples.len()
+        self.samples.len() - self.side_samples - self.underside_samples
     }
 
     pub(super) fn extend(&self, points: &mut Vec<FieldPoint>, level: u8, bounds: Option<(V3, V3)>) {
@@ -235,16 +294,16 @@ impl Ground {
             }) {
                 continue;
             }
+            let [horizontal, depth, vertical] = projection(n);
             let offset = |i| (f32::from(i) + 0.5) * size - STEP * 0.5;
             for z in 0..count {
                 for x in 0..count {
-                    let dy = -(n[0] * offset(x) + n[2] * offset(z)) / n[1];
-                    points.push((
-                        add(at, [offset(x), dy, offset(z)]),
-                        n,
-                        area / f32::from(count).powi(2),
-                        color,
-                    ));
+                    let mut delta = [0.; 3];
+                    delta[horizontal] = offset(x);
+                    delta[vertical] = offset(z);
+                    delta[depth] =
+                        -(n[horizontal] * offset(x) + n[vertical] * offset(z)) / n[depth];
+                    points.push((add(at, delta), n, area / f32::from(count).powi(2), color));
                 }
             }
         }
@@ -339,6 +398,7 @@ pub(crate) fn ground_key(world: &World, eye: V3) -> u64 {
             if let Some(index) = surface {
                 let material = world.surfaces[*index];
                 material.color.hash(&mut hash);
+                material.two_sided.hash(&mut hash);
                 material.metallic.to_bits().hash(&mut hash);
                 material.material_flags.hash(&mut hash);
             }
@@ -378,6 +438,57 @@ mod tests {
     use genos_scene::{Floor, Scene, Vec3};
 
     #[test]
+    fn both_faces_of_thin_panels_survive_on_every_axis_and_clip_level() {
+        // A 7.5 cm wall is thinner than the spacing used to merge floor
+        // overlays. Its two finishes still face different rooms.
+        for axis in 0..3 {
+            let mut raster = GroundRaster {
+                origin: [-16.; 3],
+                ..GroundRaster::default()
+            };
+            for (side, distance) in [(1., 0.075), (-1., 0.)] {
+                let corners = [[0., 0.], [0.25, 0.], [0.25, 0.25], [0., 0.25]];
+                let mut indices = [0, 1, 2, 0, 2, 3];
+                if side < 0. {
+                    indices.reverse();
+                }
+                for triangle in indices.as_chunks::<3>().0 {
+                    let face = triangle.map(|i| {
+                        let mut pos = [0.; 3];
+                        pos[axis] = distance;
+                        pos[(axis + 1) % 3] = corners[i][0];
+                        pos[(axis + 2) % 3] = corners[i][1];
+                        Vertex {
+                            pos,
+                            color: [distance; 3],
+                            uv: [0.; 2],
+                        }
+                    });
+                    raster.triangle(face, None, true);
+                }
+            }
+            let ground = raster.resolve();
+            assert_eq!(ground.samples.len(), 2, "shared diagonals counted twice");
+            assert_eq!(ground.lower_samples, 0);
+            assert_eq!(ground.side_samples, if axis == 1 { 0 } else { 2 });
+            assert_eq!(ground.underside_samples, usize::from(axis == 1));
+            for level in crate::cone_field::FIELD_FINEST..=WHOLE_FINEST {
+                let mut points = Vec::new();
+                ground.extend(&mut points, level, None);
+                let mut areas = [0.; 2];
+                for (at, normal, area, color) in points {
+                    let front = normal[axis] > 0.;
+                    let depth = if front { 0.075 } else { 0. };
+                    assert!((at[axis] - depth).abs() < 1.0e-5);
+                    assert!((color[0] - depth).abs() < 1.0e-5);
+                    areas[usize::from(front)] += area;
+                }
+                assert_eq!(areas, [0.0625; 2]);
+            }
+        }
+    }
+
+    #[test]
     fn a_roof_and_a_platform_keep_one_floor_above_the_gravel_in_either_draw_order() {
         // The gravel and the panel span a voxel boundary but are only 3 cm apart.
         let mut heights = [-0.01, 0.004, 0.02, 2.0, 5.0];
@@ -392,7 +503,7 @@ mod tests {
                     color: [y + 0.1; 3],
                     uv: [0.; 2],
                 });
-                raster.triangle(face, None);
+                raster.triangle(face, None, false);
             }
             let ground = raster.resolve();
             assert_eq!(ground.lower_samples, 2);
