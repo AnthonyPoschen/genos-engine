@@ -246,3 +246,61 @@ fn invalid_regions_leave_the_prior_water_unchanged() -> Result<(), String> {
     assert!(water.sample(WidePos::ZERO, f32::NAN).is_none());
     Ok(())
 }
+
+#[test]
+fn wind_and_fetch_build_a_directional_sea_with_bounded_steepness() -> Result<(), String> {
+    use genos_physics::water::WindSea;
+    let wind = WindSea {
+        speed: 12.0,
+        heading_degrees: 0.0,
+        fetch: 5000.0,
+    };
+    let calm = WindSea { speed: 0.0, ..wind };
+    assert_eq!(calm.waves(3.0)?, Vec::<GerstnerWave>::new());
+    let short = WindSea {
+        fetch: 1000.0,
+        ..wind
+    }
+    .waves(3.0)?;
+    let waves = wind.waves(3.0)?;
+    let energy = |sea: &[GerstnerWave]| sea.iter().map(|w| w.amplitude.powi(2)).sum::<f32>();
+    assert!(energy(&waves) > 2.0 * energy(&short));
+    assert!(energy(&waves) > 2.0 * energy(&WindSea { speed: 6.0, ..wind }.waves(3.0)?));
+    let across = WindSea {
+        heading_degrees: 90.0,
+        ..wind
+    }
+    .waves(3.0)?;
+    let mut first = Water::new();
+    first.add_ocean(3.0, 3.0, waves)?;
+    let mut second = Water::new();
+    second.add_ocean(3.0, 3.0, across)?;
+    let along = first
+        .sample(WidePos::new(40.0, 3.0, 5.0), 2.25)
+        .ok_or("missing sea")?;
+    let side = second
+        .sample(WidePos::new(-5.0, 3.0, 40.0), 2.25)
+        .ok_or("missing sea")?;
+    assert!((along.surface_y - side.surface_y).abs() < 1.0e-5);
+    assert!(along.velocity.length() > 0.05);
+    assert!((along.velocity.x - side.velocity.z).abs() < 1.0e-5);
+    assert!((along.velocity.z + side.velocity.x).abs() < 1.0e-5);
+
+    let gale = WindSea {
+        speed: 40.0,
+        fetch: 1_000_000.0,
+        ..wind
+    };
+    for depth in [0.25, 3.0, 1000.0] {
+        let sea = gale.waves(depth)?;
+        assert!(!sea.is_empty() && sea.len() <= 8);
+        for w in &sea {
+            let k = std::f32::consts::TAU / w.wavelength;
+            let expected = 9.81 * (k * depth).tanh() / k;
+            assert!((w.speed.powi(2) / expected - 1.0).abs() < 1.0e-4);
+        }
+        let mut water = Water::new();
+        water.add_ocean(0.0, depth, sea)?;
+    }
+    Ok(())
+}

@@ -4,12 +4,15 @@ mod picture;
 use genos_math::{f32_from_f64, Vec3};
 use genos_physics::{step, WidePos};
 use genos_physics_debug::{scenes::add_boat, state_hash, DT};
-use genos_scene::{Camera, Scene, Sky};
+use genos_scene::{water::WindSea, Camera, Scene, Sky};
 use genos_scene_lib::{parse_path, repo_root, scenes_dir, Kind};
 use std::process::ExitCode;
 
 const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --scene river|lake|ocean    Current, calm water or waves (default river)
+  --wind MPS DEG FETCH        Ocean only. Replace authored waves with wind at 10 m
+                              (0-40 m/s), heading from +X to +Z (0-360 degrees)
+                              and distance over open water (1-1000000 m)
   --steps N                   Fixed 60 Hz ticks (default 360, continuous with --play)
   --cargo KG                  Crate mass 0 to 10000 (default 400, 0 removes it)
   --second Z                  Launch another hull 8 m ahead at Z, ±5 m
@@ -41,6 +44,7 @@ enum Mode {
 
 struct Options {
     scene: String,
+    wind: Option<WindSea>,
     view: String,
     steps: Option<u32>,
     cargo: f32,
@@ -67,6 +71,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             scene: "river".into(),
+            wind: None,
             view: "follow".into(),
             steps: None,
             cargo: 400.0,
@@ -111,6 +116,13 @@ fn run() -> Result<(), String> {
             }
             "--scene" => options.scene = value()?,
             "--view" => options.view = value()?,
+            "--wind" => {
+                options.wind = Some(WindSea {
+                    speed: number(&value()?, 0.0, 40.0)?,
+                    heading_degrees: number(&value()?, 0.0, 360.0)?,
+                    fetch: number(&value()?, 1.0, 1_000_000.0)?,
+                });
+            }
             "--steps" => options.steps = Some(value()?.parse().map_err(|_| "invalid step count")?),
             "--cargo" => options.cargo = number(&value()?, 0.0, 10_000.0)?,
             "--offset" => options.offset = number(&value()?, -0.75, 0.75)?,
@@ -142,6 +154,9 @@ fn run() -> Result<(), String> {
             "--check" => return check(),
             _ => return Err(format!("unknown option {arg}\n{USAGE}")),
         }
+    }
+    if options.wind.is_some() && options.scene != "ocean" {
+        return Err("--wind requires --scene ocean".into());
     }
     let mut trial = Trial::new(&options)?;
     if options.mode != Mode::Play {
@@ -180,6 +195,7 @@ struct Trial {
     hull: usize,
     second: Option<usize>,
     ticks: u32,
+    wind: Option<WindSea>,
 }
 
 impl Trial {
@@ -210,6 +226,12 @@ impl Trial {
         });
         scene.water = entry.water;
         let mut look = scene.water.appearance(0).ok_or("missing water region")?;
+        let wind = options.wind.filter(|_| options.scene == "ocean");
+        if let Some(sea) = wind {
+            let (level, depth, _) = scene.water.ocean_only().ok_or("expected an open ocean")?;
+            scene.water = genos_scene::water::Water::new();
+            scene.water.add_ocean(level, depth, sea.waves(depth)?)?;
+        }
         if let Some(color) = options.water_color {
             look.color = color;
         }
@@ -250,6 +272,7 @@ impl Trial {
             hull,
             second,
             ticks: 0,
+            wind,
         })
     }
 
@@ -281,6 +304,13 @@ impl Trial {
                 )
             },
         );
+        let wind = self.wind.map_or_else(String::new, |sea| {
+            let waves = self.scene.water.ocean_only().map_or(0, |(_, _, w)| w.len());
+            format!(
+                r#","wind":{{"mps":{},"heading_deg":{},"fetch_m":{},"waves":{waves}}}"#,
+                sea.speed, sea.heading_degrees, sea.fetch
+            )
+        });
         let second = self.second.map_or_else(
             || "null".into(),
             |id| {
@@ -294,7 +324,7 @@ impl Trial {
             },
         );
         Ok(format!(
-            r#"{{"ticks":{},"position":[{},{},{}],"velocity":[{},{},{}],"heel_deg":{},"pitch_deg":{},"displaced_m3":{},"buoyancy_n":{},"wet_columns":{},"contacts":{},"second":{second},"water":{},"hash":"{:016x}"}}"#,
+            r#"{{"ticks":{},"position":[{},{},{}],"velocity":[{},{},{}],"heel_deg":{},"pitch_deg":{},"displaced_m3":{},"buoyancy_n":{},"wet_columns":{},"contacts":{},"second":{second},"water":{}{wind},"hash":"{:016x}"}}"#,
             self.ticks,
             p.x,
             p.y,

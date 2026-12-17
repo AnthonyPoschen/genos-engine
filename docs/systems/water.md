@@ -31,6 +31,7 @@ cargo run -p genos-water -- --scene ocean --steps 195 --view under --screenshot
 cargo run -p genos-water -- --scene ocean --steps 195 --view dive --screenshot
 cargo run -p genos-water -- --scene ocean --steps 195 --view bed --clarity 3 --water-color 0.12 0.54 0.60 --screenshot
 cargo run --release -p genos-water -- --scene ocean --play --crest-foam
+cargo run --release -p genos-water -- --scene ocean --wind 19 90 6500 --play --crest-foam
 ```
 
 The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate rests loose on deck. The cabin and rails are visual details. Only the box hull and crate collide. The same [scene files](../../debug/scenes/water.scene) place water for the boat and the editor. The example adds the dynamic bodies when it launches.
@@ -40,6 +41,7 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | `--scene river` (default) | Let the boat drift. The channel drops 0.48 m over 160 m and widens from 16 to 24 m. The 2 m/s current carries the boat under the road. Try steering into a pier. |
 | `--scene lake` | Check the steady draft against the flat surface at Y = 3 m. |
 | `--scene ocean` | Two wave trains lift and pitch the hull. Watch the waterline move against the posts. |
+| `--wind MPS DEG FETCH` | Replace the ocean waves at launch. Set wind speed at 10 m above the sea (0–40 m/s), travel direction (0–360° from +X toward +Z) and distance over open water (1–1,000,000 m). Omit the flag to use the scene waves. |
 | `--cargo KG` and `--offset M` | Choose 0 to 10,000 kg and −0.75 to +0.75 m across the deck. Defaults are 400 kg and +0.55 m. Zero removes the crate. Try reversing the offset. |
 | `--second Z` | Add an empty hull 8 m ahead at Z between −5 and 5 m. A glancing hit transfers momentum and turns it. |
 | `--thrust N` and `--turn N` | Apply forward force up to ±10,000 N and a lateral force up to ±2,000 N at the stern while wet. Both default to zero. Positive turn steers toward +Z at launch. |
@@ -69,6 +71,16 @@ Run `cargo test -p genos-water controls` to check steering, pause, view and scen
 ### Ocean geometry
 
 The [renderer](renderer.md#water-in-a-perspective-view) evaluates a lone ocean of up to eight waves on the GPU. Boats, wakes and the camera still query water on the CPU at the same simulation time. Run `cargo test -p genos-render --lib water_mesh` to check that zero and eight waves upload six vertices and a ninth wave keeps the full sampled surface.
+
+### Wind at sea
+
+Select **Ocean** and choose **Calm**, **Chop** or **Rough**. The first has no waves. Chop uses 9 m/s over 2,500 m and Rough uses 19 m/s over 6,500 m. **Scene** returns to the authored waves. Changing wind or load restarts the trial. Wind controls apply only to the ocean. Adjust **Heading** to compare head seas (180° at launch), waves from the side (90°) and following seas (0°). Adjust **Fetch** to change how far the wind has travelled over open water.
+
+To measure the effect on the hull, run `cargo test -p genos-water switching_seas -- --nocapture`. This reports peak pitch and roll on the empty boat over eight seconds after two seconds of settling. A wave that only moves the surface image fails this check. With an explicit wind, the trial JSON includes speed, heading, fetch and the number of wave components. Use `--replay` to check identical inputs tick by tick.
+
+[`WindSea::waves`](../../crates/physics/src/water/wind.rs) generates up to six Gerstner components at load time. The [JONSWAP equations](https://geo.libretexts.org/Bookshelves/Oceanography/Introduction_to_Physical_Oceanography_(Stewart)/16%3A_Ocean_Waves/16.4%3A_Ocean-Wave_Spectra) give the peak frequency, variance and relative energy in each band. The fully developed sea limits the variance and peak period. The six directions and frequency bands are fixed approximations. Genos solves the [finite-depth dispersion relation](https://web.mit.edu/13.012/www/handouts/2003/waves.pdf#page=7) for each wave. Both the renderer and the hull receive the resulting list.
+
+The trial discards wavelengths below 2 m to keep four near-field grid cells per wave. Light winds can produce a flat surface. It limits the summed height to the shore cap and the summed horizontal compression to 0.65. The generated sea has a single depth and wind direction. There is no changing weather, wind force on the hull or local wave shelter behind obstacles. Use explicit wave components to specify swell independently of the wind.
 
 ### Water colour
 
@@ -132,7 +144,7 @@ It transfers momentum to the body. The current and waves remain prescribed.
 
 ## Networking
 
-- Replicated state: water regions and displacement boxes are content. Dynamic bodies use the usual pose and velocity. The server tick sets wave time.
+- Replicated state: water regions, resolved wave components and displacement boxes are content. Dynamic bodies use the usual pose and velocity. The server tick sets wave time.
 - Authority: the server steps the hull and cargo. The game supplies control inputs.
 - Prediction / rollback: interpolate remote bodies. A checkpoint restores the water clock, poses, velocities and contact state together.
 - Determinism: use identical content, box order, input and 60 Hz ticks in one process. Cross-platform bit equality remains untested.

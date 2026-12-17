@@ -1,8 +1,11 @@
 //! A shared water column for the renderer and the physics step. All distances are in meters.
 
+mod wind;
+
 pub use crate::WidePos;
 pub use genos_math::optics::GerstnerWave;
 use genos_math::{f32_from_f64, optics, Vec3};
+pub use wind::WindSea;
 
 /// River points run downstream. The center lies on the surface, width spans
 /// both banks and speed is in meters per second along the channel.
