@@ -1,4 +1,6 @@
+mod boat;
 mod output;
+mod passage;
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -9,8 +11,9 @@ use genos_load::{hex, sha256, Pcm};
 use genos_scene::DebugSettings;
 
 const RATE: u32 = 48_000;
-const HELP:&str="genos-audio-debug [--scene echo] [--out DIR]
-  --scene echo   Hear three short bursts behind a screen between two walls.
+const HELP: &str = "genos-audio-debug [--scene NAME] [--view NAME] [--out DIR]
+  --scene NAME   echo (default) plays three bursts. river, lake and ocean run a six-second boat passage.
+  --view NAME    For a boat, use dip (default), open, deck, under or dive.
   --out DIR      Write stereo WAV, waveform PNG and JSON under DIR/audio (default ./genos-debug/audio).
   -h, --help     Show this help.";
 
@@ -27,10 +30,12 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut scene = "echo".to_string();
+    let mut view = None;
     let mut output = DebugSettings::default();
     output.set_key("out", "genos-debug")?;
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--view" => view = Some(args.next().ok_or("missing view")?),
             "--scene" => scene = args.next().ok_or("missing scene")?,
             "--out" => output.set_key("out", &args.next().ok_or("missing output directory")?)?,
             "-h" | "--help" => {
@@ -40,12 +45,24 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("unknown argument {flag}\n{HELP}")),
         }
     }
-    let capture = match scene.as_str() {
-        "echo" => echo()?,
-        _ => return Err(format!("unknown scene {scene}")),
+    let (name, capture) = if scene == "echo" {
+        if view.is_some() {
+            return Err("--view needs a boat scene".into());
+        }
+        (scene, echo()?)
+    } else {
+        let view = view.as_deref().unwrap_or("dip");
+        (format!("{scene}-{view}"), passage::capture(&scene, view)?)
     };
-    let (samples, metrics) = capture.finish(&scene);
-    output::save(&output.out, &scene, &samples, &metrics)?;
+    let (samples, mut metrics) = capture.finish(&name);
+    output::save(&output.out, &name, &samples, &metrics)?;
+    if let Value::Object(fields) = &mut metrics {
+        fields.retain(|(key, _)| key != "snapshots");
+        fields.push((
+            "report".into(),
+            string(format!("{}/audio/{name}.json", output.out)),
+        ));
+    }
     println!("{}", encode(&metrics));
     Ok(())
 }
@@ -74,6 +91,10 @@ impl Capture {
         let metrics = object([
             ("scene", string(name)),
             ("frames", output::number(samples.len() / 2)),
+            (
+                "frames_per_mix",
+                output::number(samples.len() / 2 / self.mix_us.len()),
+            ),
             (
                 "first_frame",
                 output::number(

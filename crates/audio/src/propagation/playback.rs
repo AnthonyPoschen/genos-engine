@@ -140,8 +140,8 @@ struct Tap {
     delay: Option<f64>,
     left: f32,
     right: f32,
-    poles: [f32; POLES],
-    history: [f32; POLES],
+    poles: [f32; POLES + 1],
+    history: [f32; POLES + 1],
     retiring: bool,
 }
 
@@ -152,8 +152,8 @@ impl Tap {
             delay: None,
             left: 0.0,
             right: 0.0,
-            poles: [0.0; POLES],
-            history: [0.0; POLES],
+            poles: [0.0; POLES + 1],
+            history: [0.0; POLES + 1],
             retiring: false,
         }
     }

@@ -20,7 +20,9 @@ mod mix;
 mod path;
 mod poly;
 pub mod propagation;
-pub use propagation::{AcousticScene, Arrival, Face, Paths, Propagation, Route, Surface};
+pub use propagation::{
+    AcousticScene, Arrival, Face, Medium, Paths, Propagation, Route, Surface, WATER_SPEED,
+};
 mod reverb;
 mod ring;
 mod space;

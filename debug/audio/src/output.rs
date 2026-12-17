@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use genos_audio::{Arrival, Paths};
+use genos_audio::{Arrival, Face, Paths, Route};
 use genos_json::{array, encode, float, int, object, string, Value};
 
 use crate::RATE;
@@ -12,6 +12,14 @@ pub fn number(value: usize) -> Value {
 
 pub fn snapshot(paths: &Paths) -> Value {
     object([
+        (
+            "source_medium",
+            string(format!("{:?}", paths.source_medium)),
+        ),
+        (
+            "listener_medium",
+            string(format!("{:?}", paths.listener_medium)),
+        ),
         ("omitted_faces", number(paths.omitted_faces)),
         ("omitted_echoes", number(paths.omitted_echoes)),
         (
@@ -21,11 +29,30 @@ pub fn snapshot(paths: &Paths) -> Value {
     ])
 }
 
+fn face(hit: Face) -> Value {
+    object([
+        ("surface", int(i64::from(hit.surface))),
+        ("side", int(i64::from(hit.side))),
+    ])
+}
+
 fn arrival(path: &Arrival) -> Value {
+    let (route, faces) = match path.route {
+        Route::Direct => ("direct", vec![]),
+        Route::Bounce(a) => ("reflection", vec![face(a)]),
+        Route::Double(a, b) => ("reflection", vec![face(a), face(b)]),
+        Route::WaterSurface => ("water_surface", vec![]),
+    };
     let v = path.direction;
     object([
-        ("route", string(format!("{:?}", path.route))),
+        ("route", string(route)),
+        ("faces", array(faces)),
         ("meters", float(f64::from(path.meters))),
+        ("water_meters", float(f64::from(path.water_meters))),
+        (
+            "interface_crossings",
+            float(f64::from(path.interface_crossings)),
+        ),
         ("ms", float(f64::from(path.seconds) * 1000.0)),
         ("frame", number(path.frame(RATE))),
         (

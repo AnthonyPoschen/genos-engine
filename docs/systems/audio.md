@@ -26,6 +26,7 @@ The crate is `crates/audio`, package `genos-audio`.
 - `Bus`, `BusGain`, and `BusGains` are in `src/bus.rs`. World, Music, and UI are the three sums. Master is their sum and is not a bus. `mix_buses` and `mix_into_buses` scale each source by its bus gain. `Bus::for_positional` sends a positional source to World and any other source to Music. UI is set explicitly. A non-finite or negative gain is silence.
 - Sine, cosine, and the barrier exponential are the Cephes `sinf`, `cosf`, and `expf` polynomials in `src/poly.rs`, with range reduction. The mix does not call the platform math library for those and does not use a fused multiply-add.
 - Doppler, balance, distance, and transmission are in `src/space.rs`.
+- `src/propagation.rs` builds paths. Its `reflection` and `water` modules handle geometry and media. Its `playback` module mixes arrivals.
 - `start_with` in `src/engine.rs` runs the `genos-audio` thread. It mixes one quantum and writes a `DevicePath`. ALSA, WASAPI, and CoreAudio stay open. The command ring holds 256 commands. A full ring drops the newest and counts `audio_command_drop`. The listener is a latest-wins slot.
 - The frame copies `listener_state` from `crates/scene` into that slot. `genos-audio` does not depend on `genos-scene`.
 - `cook_ima` in `crates/load/src/adpcm.rs` writes the cooked record. A clip over 2 seconds and over 256 KiB is disk-fed: `genos-audio-io` decodes into a 200 ms ring. An empty ring fades 64 frames and counts `audio_underrun`.
@@ -92,9 +93,69 @@ Use `-h` or `--help` to list the arguments. No device or display is necessary.
 | Motion repeats a shot or loses an echo | `a_pose_update_cannot_replay_an_impulse_while_an_echo_is_in_flight` checks for just two hits at frames 140 and 2939. |
 | Missing echoes or overload | Check `omitted_faces`, `omitted_echoes`, `clipped`, `trace_us`, `mix_us` and stream drop counters. |
 
-On a Ryzen 7 9800X3D, one release run took 0.53 µs median to trace and 34.13 µs median to mix.
-The 95th percentiles were 1.45 and 42.19 µs over 180 buffers of 480 frames, one voice and five paths.
+On a Ryzen 7 9800X3D, one release run took 0.57 µs median to trace and 40.86 µs median to mix.
+The 95th percentiles were 1.21 and 46.05 µs over 180 buffers of 480 frames, one voice and five paths.
 The previous straight mix plays at frame 0. This 5 m path starts at frame 700, then echoes at 4374, 8276, 12188 and 13027.
+
+### Water and moving sources
+
+```sh
+cargo run --release -p genos-audio-debug -- --scene river --view dip
+cargo run --release -p genos-audio-debug -- --scene ocean --view under
+cargo test -p genos-audio --test water
+cargo test -p genos-audio-debug
+```
+
+Choose `--scene river`, `lake` or `ocean` for the [boat trial](water.md).
+The fixture loads the shared bridge, launches a buoyant hull and steps 6 seconds at 60 Hz.
+It generates separate engine and propeller tones. The clips and the motor target of 2.5 m/s belong to the example.
+The default `--view dip` crosses the surface at 1.5 and 4.5 seconds.
+The fixed listener views are `open`, `deck`, `under` and `dive`.
+Open `genos-debug/audio/river-dip.wav` or the matching file for your scene and view.
+The waveform starts on the left, shifts toward the underwater propeller and ends on the right.
+
+The command prints a summary. Open the JSON at `report` for the snapshots.
+Each snapshot gives the tick, simulation seconds, listener immersion, engine X and both sets of paths.
+Check `source_medium` and `listener_medium` separately.
+The engine can reach a diver through both the hull and the waterline.
+At tick 168 on the river, the engine passes X = 0 under the deck.
+The return from surface 9, side 2, comes from the underside of the road.
+Surface 10 is the moving hull. Surfaces 1 and 5 are the banks.
+Sides 0 to 5 mean −X, +X, −Y, +Y, −Z and +Z.
+The wall and hull materials are illustrative. Optical tint, clarity and reflectance have no effect.
+
+Use `AcousticScene::new(&surfaces)?.with_world(&world)` after the physics step.
+Pass local source and listener positions to `trace`.
+For a scene without physics, use `with_water(&water, origin, seconds)` with the scene clock.
+Both use [`Water::sample`](water.md#game-use) with a wide world position.
+`water_sample` exposes the column, normal and velocity to a caller that generates contact, bubble or wake sounds.
+`medium_at` treats a bridge and a point below the bed as dry.
+A game decides which sounds to start. Update the paths of a continuous sound across a wave without replaying the clip.
+
+The model uses [20 °C reference speeds](https://dbauer.physics.ucla.edu/5b/20-sound-waves/) of 343 m/s in air and 1480 m/s in water.
+Each leg adds its air and water travel times. A 3.43 m air segment and 14.8 m water segment take 20 ms together.
+The wet length probe is `water_meters`.
+`interface_crossings` is an effective count. An endpoint within 12 cm of the surface blends between media.
+Each complete crossing multiplies the amplitude by 0.034. A separate 950 Hz pole muffles the path.
+A surface return uses 0.94 amplitude and a 6500 Hz pole. Underwater it reverses polarity.
+These are fixed approximations for playback. They do not model salinity, temperature changes, refraction or the angular response of the interface.
+
+Each leg uses 8 intervals. The solver clips against the local top and bed and bisects a bank transition 8 times.
+A water reflection uses two local tangent estimates. The solver rejects it when another sampled interface interrupts a leg.
+Narrow features between samples can escape detection. The water query cost also depends on resident regions and wave count.
+A hull uses its current axis-aligned bounds. Sound travels through that box at the surrounding medium speed.
+A separate wall absorption and cutoff describe material loss.
+
+| Failure | Probe |
+|---|---|
+| A wave muffles a dry path | `a_dry_path_just_above_wave_crests` checks 8 m above 4 crests with 1 cm clearance. Only actual interior crossings count. |
+| An override leaves an impossible echo | `a_dry_local_override` checks a 4 m air gap across a submerged path and rejects the surface return. |
+| A dip clicks or repeats a sound | `a_wave_crosses_the_listener` bounds adjacent sample changes on a steady tone. The passage test checks stereo motion, clipping and replay. |
+| Waterline or wall response is wrong | `an_interface_adds_both_flight_times` measures the impulse at 125, 1000 and 8000 Hz in both directions. |
+
+One ocean dip on the same CPU took 40.13 µs median to build the two path sets and 122.09 µs to mix 800 frames.
+The 95th percentiles were 106.02 and 174.88 µs over 360 ticks.
+Path time includes the moving bounds. Mix time includes path updates. Both exclude physics, file output and reporting.
 
 ## Limits
 
@@ -118,7 +179,7 @@ A console crate implements `DevicePath` outside this repository. `debug/audio` r
 - **Replicated state.** None. The mixed buffer stays in the process that called `mix`.
 - **Authority.** That process.
 - **Prediction / rollback.** None. `mix` does not rewind.
-- **Determinism.** `mix` is a pure function of its arguments at unity bus gains. `mix_buses` is a pure function of its arguments, including the bus gains. The stored-tape hash is the check. Bus gains stay in the process. The echo replay hashes its quantized samples. Timing values are outside the hash.
+- **Determinism.** `mix` is a pure function of its arguments at unity bus gains. `mix_buses` is a pure function of its arguments, including the bus gains. The stored-tape hash is the check. Bus gains stay in the process. The echo replay hashes its quantized samples. Boat replay checks repeatability in one process. Cross-platform wave replay remains unverified. Timing values are outside the hash.
 - **Headless server.** No sound device. The server does not call `submit`. The design's play-command lines replace this section in the commit that sends them.
 
 ## Decisions

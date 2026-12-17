@@ -2,11 +2,13 @@
 
 mod playback;
 mod reflection;
+mod water;
+pub use water::{Medium, WATER_SPEED};
 
 use genos_math::Vec3;
 
 use crate::space::{pan_gains, segment_thickness, REFERENCE_DISTANCE};
-use crate::{Barrier, Listener, SPEED_OF_SOUND};
+use crate::{Barrier, Listener};
 pub use playback::Propagation;
 
 pub const MAX_SURFACES: usize = 32;
@@ -38,6 +40,7 @@ pub enum Route {
     Direct,
     Bounce(Face),
     Double(Face, Face),
+    WaterSurface,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -45,6 +48,8 @@ pub struct Arrival {
     pub route: Route,
     pub direction: Vec3,
     pub meters: f32,
+    pub water_meters: f32,
+    pub interface_crossings: f32,
     pub seconds: f32,
     pub gain: f32,
     pub crossings: u16,
@@ -58,8 +63,8 @@ impl Arrival {
         crate::mix::usize_from_f64((f64::from(self.seconds) * f64::from(rate)).round())
     }
 
-    fn poles(&self, rate: u32) -> [f32; POLES] {
-        self.cutoffs_hz.map(|hz| {
+    fn poles(&self, rate: u32) -> [f32; POLES + 1] {
+        let pole = |hz: f32| {
             if hz == 0.0 {
                 0.0
             } else {
@@ -68,7 +73,11 @@ impl Arrival {
                         / genos_math::f32_from_f64(f64::from(rate)),
                 )
             }
-        })
+        };
+        let mut poles = [0.0; POLES + 1];
+        poles[..POLES].copy_from_slice(&self.cutoffs_hz.map(pole));
+        poles[POLES] = pole(950.0) * self.interface_crossings.min(1.0);
+        poles
     }
 
     /// Steady pressure gain at one frequency before pan or bus gain.
@@ -79,10 +88,12 @@ impl Arrival {
         }
         let radians = std::f32::consts::TAU * hz / genos_math::f32_from_f64(f64::from(rate));
         let sine = crate::poly::sin_f(0.5 * radians);
-        self.poles(rate).into_iter().fold(self.gain, |gain, p| {
-            let a = 1.0 - p;
-            gain * a / (a * a + 4.0 * p * sine * sine).sqrt()
-        })
+        self.poles(rate)
+            .into_iter()
+            .fold(self.gain.abs(), |gain, p| {
+                let a = 1.0 - p;
+                gain * a / (a * a + 4.0 * p * sine * sine).sqrt()
+            })
     }
 
     fn filter(&mut self, mut hz: f32) {
@@ -104,6 +115,8 @@ impl Arrival {
 pub struct Paths {
     arrivals: [Arrival; MAX_PATHS],
     count: usize,
+    pub source_medium: Medium,
+    pub listener_medium: Medium,
     pub omitted_echoes: usize,
     pub omitted_faces: usize,
 }
@@ -115,11 +128,11 @@ impl Paths {
     }
 
     fn echo(&mut self, mut arrival: Arrival) {
-        if arrival.gain <= 0.0 {
+        if arrival.gain == 0.0 {
             return;
         }
         for slot in &mut self.arrivals[1..self.count] {
-            if slot.gain < arrival.gain {
+            if slot.gain.abs() < arrival.gain.abs() {
                 std::mem::swap(slot, &mut arrival);
             }
         }
@@ -134,6 +147,7 @@ impl Paths {
 
 pub struct AcousticScene<'a> {
     surfaces: &'a [Surface],
+    water: Option<water::WaterFrame<'a>>,
 }
 
 impl<'a> AcousticScene<'a> {
@@ -158,7 +172,10 @@ impl<'a> AcousticScene<'a> {
                 return Err("invalid acoustic surface");
             }
         }
-        Ok(Self { surfaces })
+        Ok(Self {
+            surfaces,
+            water: None,
+        })
     }
 
     /// # Errors
@@ -174,9 +191,14 @@ impl<'a> AcousticScene<'a> {
         let mut paths = Paths {
             arrivals: [direct; MAX_PATHS],
             count: 1,
+            source_medium: self.medium_at(source),
+            listener_medium: self.medium_at(listener.position),
             omitted_echoes: 0,
             omitted_faces: 0,
         };
+        if let Some(echo) = self.surface_echo(source, listener) {
+            paths.echo(echo);
+        }
         self.reflections(source, listener, &mut paths);
         Ok(paths)
     }
@@ -193,6 +215,8 @@ impl<'a> AcousticScene<'a> {
             route,
             gain,
             meters: 0.0,
+            water_meters: 0.0,
+            interface_crossings: 0.0,
             seconds: 0.0,
             direction: Vec3::ZERO,
             pan: (0.0, 0.0),
@@ -202,6 +226,9 @@ impl<'a> AcousticScene<'a> {
         let mut start = source;
         for end in points.iter().copied().chain([listener.position]) {
             path.meters += (end - start).length();
+            if let Some(water) = self.water.filter(|_| route != Route::WaterSurface) {
+                water.segment(&mut path, start, end);
+            }
             for surface in self.surfaces {
                 let b = surface.barrier;
                 let thickness = segment_thickness(start, end, b.min, b.max);
@@ -217,7 +244,7 @@ impl<'a> AcousticScene<'a> {
         path.direction = (last - listener.position).normalize();
         path.pan = pan_gains(last, listener.position, listener.facing);
         path.gain *= REFERENCE_DISTANCE / path.meters.max(REFERENCE_DISTANCE);
-        path.seconds = path.meters / SPEED_OF_SOUND;
+        path.through_water();
         path
     }
 }

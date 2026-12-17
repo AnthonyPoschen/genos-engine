@@ -220,6 +220,7 @@ version = "0.1.0"
 dependencies = [
  "genos-load",
  "genos-math",
+ "genos-physics",
  "genos-window",
 ]
 
@@ -239,7 +240,11 @@ dependencies = [
  "genos-debug",
  "genos-json",
  "genos-load",
+ "genos-math",
+ "genos-physics",
+ "genos-physics-debug",
  "genos-scene",
+ "genos-scene-lib",
  "genos-ui",
 ]
 
