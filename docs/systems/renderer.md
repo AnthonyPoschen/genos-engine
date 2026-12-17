@@ -60,6 +60,15 @@ Each box face and each cylinder side is lit from a point just outside that face.
 
 Lighting is described in [Lighting](lighting/README.md). The raster writes a G-buffer; the lighting passes (`shaders/lighting_*.comp`) light it and compose the colour image.
 
+### Landscape instances
+
+`World::add_landscape_instances` returns a source instance and draw index
+for each imported primitive. The [terrain stream](terrain.md#static-scenery)
+uses the mapping to switch every material of a broken piece together and
+move the visible bounds with the falling shell. Run
+`cargo test --release -p genos-scene-program terrain_damage` to check the
+packed draws before and after a break, collapse and reset.
+
 ### Terrain depth
 
 High viewpoints exposed speckles where nearby depth values rounded to the same number. For a perspective [terrain view](terrain.md#camera-residency), `World::projection` measures the clearance to the nearest visible object bounds. It advances the near plane only within that empty space, allowing for the longest corner ray. Other scenes and parallel projections keep their usual near plane.

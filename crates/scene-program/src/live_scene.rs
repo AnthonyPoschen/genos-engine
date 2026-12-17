@@ -243,6 +243,13 @@ impl LiveScene {
         self.app.terrain.as_ref().map(|stream| &stream.obstacles)
     }
 
+    /// Apply changes to terrain obstacles and advance visible collapses by `dt` seconds.
+    pub fn sync_terrain_damage(&mut self, dt: f32) {
+        if let (Some(stream), Show::Still(world)) = (&mut self.app.terrain, &mut self.app.show) {
+            stream.sync_damage(world, dt);
+        }
+    }
+
     /// Height of the resident terrain triangle below or above this position.
     /// The eye's height selects the active floor. No disk access or extrapolation.
     #[must_use]
@@ -486,6 +493,9 @@ fn an_editor_light_edit_keeps_the_imported_draws() -> Result<(), String> {
     assert_eq!(live.scene().light_at(0).map(|l| l.color), Some(color));
     std::fs::remove_dir_all(out).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod terrain_damage;
 
 #[cfg(test)]
 mod terrain_tests {

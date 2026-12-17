@@ -92,9 +92,11 @@ For a coarse survey, `terrain-spacing 19.53125` makes each cell 5 km wide. A 16 
 
 Give a mesh **node** in a `terrain-model` file a name ending in `.solid`
 to block Walk and the vehicle preview. Split solid and passable faces into
-separate nodes when they share a material. Keep ground surfaces, stairs and
-leaves passable. Terrain samples still set the height. The loader transforms
-the solid triangles into world metres once and shares their spatial index
+separate nodes when they share a material. A second index holds `.ground`
+triangles such as tread tops and landings. The highest surface between the
+resident terrain and 0.5 m above it supplies the foot or tyre height.
+Without resident terrain there is no sample. The loader transforms both
+sets of triangles into world metres once and keeps their spatial indices
 across changes of terrain detail.
 
 The [sweep](../../crates/terrain/src/collision.rs) checks both faces of
@@ -102,8 +104,9 @@ each triangle along the whole move. The walker has a 0.6 m × 0.6 m footprint
 and extends from 0.24 to 1.84 m above ground.
 It slides along obstacles and the parked vehicle. The vehicle uses one box
 around the fixed chassis parts. It checks each steering step of at most
-1/120 s and stops at contact. Wheels and moving parts have no separate
-colliders. These checks run locally in the editor.
+1/120 s and refits the suspension after a slide or rebound. Wheels and
+moving parts have no separate colliders. These checks run locally in
+the [editor](editor/README.md#vehicle-contacts).
 
 Near a wall 16 km from the origin, the first fraction of a millimetre
 driven away could round to zero. Body pitch alone pushed the rear into
@@ -115,10 +118,48 @@ to check 120 combinations of approach distance and settling time.
 
 Use `genos-terrain-view sweep MODEL.glb X Y Z END_X END_Y END_Z` to
 probe a straight segment between two foot positions in world metres.
-It reports `solid_triangles` and the first `hit_fraction` from 0 to 1,
-or null for a clear segment. It tests only the supplied model. In
+It reports `solid_triangles`, `ground_triangles`, the first `hit_fraction`
+from 0 to 1 and the zero-based solid `triangle` in import order. Both
+hit fields are null for a clear segment. It tests only the supplied model. In
 `editor.context`, check `camera.solid_triangles` for the whole scene and
 `camera.collision` for contact on the last attempted move.
+
+A **breakable piece** uses `damage.STRUCTURE.PIECE.ROLE.solid`. Identifiers
+must be nonempty and contain no dots. Reuse a piece id for all primitives
+of one section. Roles are `timber`, `wall`, `support` and `shell`. The game
+chooses resistance per role. Unlisted roles stay fixed until collapse.
+Use `damage.STRUCTURE.PIECE.debris` for a broken section and
+`damage.STRUCTURE.pile.rubble` for the collapsed state.
+
+`Obstacles::destroy_piece` disables a section for walkers, vehicles and
+surface queries together. Each distinct lost support counts once. At the
+game's threshold the whole structure clears. `LiveScene::sync_terrain_damage`
+advances the visible fall, then leaves a rubble mesh. Debris has no collision.
+`reset_damage` restores the scene. The state belongs to one local preview.
+The damage revision changes once per successful break or nonempty reset.
+
+For **non-structural hits**, `Obstacles::trace` accepts a finite segment
+and a game callback giving a `Passage` per piece. The read-only probe
+`genos-terrain-view trace MODEL.glb RULES.json CLASS X Y Z END_X END_Y END_Z`
+selects one class from a file such as the following.
+
+```json
+{"example":{"timber":{"retain":0.5,"deflection":0.2}}}
+```
+
+Each named piece scales the remaining effect once, even across multiple
+faces. `retain` lies strictly between zero and one. `deflection` ranges
+from zero up to but excluding one, with higher values bending the path
+further towards the surface tangent. Fixed or unlisted surfaces stop it.
+The report includes the endpoint, direction, remaining fraction, number of
+pieces passed, blocking role and damage revision. The probe loads a fresh
+model. In the editor, call `editor.surface_trace` with `from` and `to`
+as XYZ arrays in world metres. Pass the selected class's rule object
+as `profile`, for example `{"timber":{"retain":0.5,"deflection":0.2}}`.
+The command and probe use `Obstacles::trace_query`. The command reads
+the current index, so a removed panel clears the path until reset.
+Run `cargo test -p genos-terrain --test collision` to exercise 1,000
+passes through the same pieces, then remove a panel and query again.
 
 A fast wheel step could cross a thin rail with both endpoints clear.
 Run `cargo test -p genos-terrain --test collision` to check the crossing,

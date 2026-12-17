@@ -329,7 +329,18 @@ impl World {
     /// Place scenery already authored in world metres. The room importer's
     /// 80 m unit check does not apply to a landscape spanning several cells.
     pub fn add_landscape(&mut self, scene: &GltfScene) {
-        self.import_parts(scene, &crate::world::identity_pose(), false, None, None);
+        let _ = self.add_landscape_instances(scene);
+    }
+
+    /// Place scenery as [`World::add_landscape`] does and return
+    /// (source instance, draw object) for each imported primitive.
+    pub fn add_landscape_instances(
+        &mut self,
+        scene: &GltfScene,
+    ) -> impl Iterator<Item = (usize, usize)> {
+        self.import_parts(scene, &crate::world::identity_pose(), false, None, None)
+            .into_iter()
+            .map(|part| (part.instance, part.object))
     }
 
     fn add_gltf_parts(

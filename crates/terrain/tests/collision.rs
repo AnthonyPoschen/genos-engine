@@ -104,3 +104,226 @@ fn a_turning_corner_can_reach_a_rail_without_the_center_crossing_it() -> Result<
     assert!(index.sweep(car(0.), car(0.11)).is_some());
     Ok(())
 }
+
+#[test]
+fn a_hit_names_the_original_solid_triangle_after_spatial_sorting() -> Result<(), String> {
+    let index = rail(Vec3::ZERO)?;
+    let tip = |z| {
+        Hull::new(
+            Mat4::IDENTITY,
+            Vec3::new(3., 0.62, z),
+            Vec3::new(0.01, 0.01, 0.01),
+        )
+    };
+    for (z, id) in [(0., 0), (-190., 38)] {
+        let hit = index
+            .sweep(tip(z + 1.), tip(z - 1.))
+            .ok_or("missed the rail")?;
+        assert_eq!(hit.triangle, Some(id));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_step_supports_feet_at_the_upper_edge_without_becoming_a_wall() -> Result<(), String> {
+    let origin = Vec3::new(-20_000., 125., 18_000.);
+    let step = |height, z| MeshInstance {
+        node_name: Some("tread.ground".into()),
+        transform: Mat4::from_translation(origin + Vec3::new(0., height, z)).cols,
+        mesh: 0,
+        skin: None,
+    };
+    let mut index = Obstacles::default();
+    index.add_model(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![
+                    [0., 0., 0.],
+                    [1., 0., 0.],
+                    [1., 0., 1.],
+                    [0., 0., 1.],
+                    [2., 0.25, 0.],
+                ],
+                indices: vec![0, 2, 1, 0, 3, 2, 1, 2, 4],
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances: vec![step(0.375, 1.), step(0.125, 0.), step(0.75, 1.)],
+        ..GltfScene::default()
+    })?;
+    index.build();
+    let foot = |z| origin + Vec3::new(0.5, 0., z);
+    assert_eq!(index.ground_height(foot(0.5)), Some(125.125));
+    assert_eq!(index.ground_height(foot(1.)), Some(125.375));
+    assert_eq!(index.ground_height(foot(1.5)), Some(125.375));
+    assert_eq!(index.ground_height(foot(1.5) + Vec3::Y), None);
+    assert_eq!(index.ground_height(foot(2.1)), None);
+    let slope = origin + Vec3::new(1.25, 0., 0.5);
+    assert_eq!(index.ground_height(slope), Some(125.1875));
+    assert_eq!(index.ground_height(slope + Vec3::X * 0.5), None);
+    assert!(index
+        .sweep(Hull::walker(foot(-1.)), Hull::walker(foot(3.)))
+        .is_none());
+    Ok(())
+}
+
+#[test]
+fn breaking_sections_opens_their_path_and_only_the_damaged_house_collapses() -> Result<(), String> {
+    let mut index = rail(Vec3::ZERO)?;
+    let panel = |name: &str, x| MeshInstance {
+        node_name: Some(name.into()),
+        transform: Mat4::from_translation(Vec3::new(x, 0., 5.)).cols,
+        mesh: 0,
+        skin: None,
+    };
+    index.add_model(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![[-1., 0., 0.], [1., 0., 0.], [1., 2., 0.], [-1., 2., 0.]],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances: vec![
+            panel("damage.house.gate.timber.solid", 0.),
+            panel("damage.house.east.support.solid", 3.),
+            panel("damage.house.west.support.solid", 6.),
+            panel("damage.house.roof.shell.solid", 9.),
+            panel("damage.shop.east.support.solid", 12.),
+            panel("damage.house.east.support.solid", 15.),
+            panel("damage.house.gate.debris", 0.),
+            panel("damage.house.pile.rubble", 6.),
+        ],
+        ..GltfScene::default()
+    })?;
+    index.build();
+    let scene = std::sync::Arc::new(index);
+    let driver = scene.clone();
+    let hit = |x| {
+        let foot = |z| Hull::walker(Vec3::new(x, 0., z));
+        driver
+            .sweep(foot(7.), foot(3.))
+            .and_then(|hit| hit.triangle)
+    };
+    let gate = hit(0.).ok_or("missing gate")?;
+    let east = hit(3.).ok_or("missing support")?;
+    let west = hit(6.).ok_or("missing support")?;
+    let same_support = hit(15.).ok_or("missing second part of the support")?;
+    assert_eq!(
+        scene.piece(gate).ok_or("missing gate record")?.role,
+        "timber"
+    );
+    assert!(!scene.destroy_piece(0, 2));
+    assert!(scene.destroy_piece(gate, 2));
+    let (_, blocked) = scene.walk(Vec3::new(0., 0., 7.), -Vec3::Z * 4., None, &|_| Some(0.));
+    assert!(!blocked && hit(0.).is_none());
+    assert!(scene.destroy_piece(east, 2));
+    let revision = scene.damage_revision();
+    assert!(!scene.destroy_piece(same_support, 2) && hit(15.).is_none());
+    assert_eq!(scene.damage_revision(), revision);
+    assert_eq!(scene.lost_supports("house"), 1);
+    assert!(scene.is_destroyed("house", "east") && hit(3.).is_none());
+    assert!(!scene.is_collapsed("house") && hit(9.).is_some());
+    assert!(scene.destroy_piece(west, 2));
+    assert!(scene.is_collapsed("house") && scene.is_destroyed("house", "roof"));
+    assert!(scene.was_broken("house", "west") && !scene.was_broken("house", "roof"));
+    assert!(hit(9.).is_none() && hit(12.).is_some());
+    assert!(scene
+        .sweep(Hull::walker(Vec3::Z), Hull::walker(-Vec3::Z))
+        .is_some());
+    let collapsed = scene.damage_revision();
+    assert!(collapsed > revision);
+    scene.reset_damage();
+    assert!(scene.damage_revision() > collapsed && !scene.was_broken("house", "west"));
+    assert!(!scene.is_collapsed("house") && scene.lost_supports("house") == 0);
+    assert_eq!(hit(0.), Some(gate));
+    assert_eq!(hit(3.), Some(east));
+    assert!(hit(9.).is_some());
+    Ok(())
+}
+
+#[test]
+fn surface_effects_cross_each_piece_once_and_never_break_cover() -> Result<(), String> {
+    use genos_terrain::collision::Passage;
+    let plane = |piece: &str, z| MeshInstance {
+        node_name: Some(format!("damage.house.{piece}.solid")),
+        transform: Mat4::from_translation(Vec3::Z * z).cols,
+        mesh: 0,
+        skin: None,
+    };
+    let mut index = Obstacles::default();
+    index.add_model(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![[-3., 0., 0.], [3., 0., 0.], [3., 3., 0.], [-3., 3., 0.]],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances: vec![
+            plane("gate.timber", 4.),
+            plane("gate.timber", 3.8),
+            plane("rear.wall", 2.),
+            plane("corner.support", 0.),
+        ],
+        ..GltfScene::default()
+    })?;
+    index.build();
+    let start = Vec3::new(-0.5, 1., 5.);
+    let end = Vec3::new(0.5, 1., -1.);
+    let passage = Passage {
+        retain: 0.5,
+        deflection: 0.2,
+    };
+    let light = |p: &genos_terrain::collision::Piece| (p.role == "timber").then_some(passage);
+    let blocked = index.trace(start, end, light);
+    assert_eq!(blocked.passed, 1);
+    assert_eq!(blocked.remaining, 0.);
+    let wall = blocked.stopped_by.ok_or("missed rear wall")?;
+    assert_eq!(index.piece(wall).ok_or("wall")?.role, "wall");
+    for _ in 0..1000 {
+        let trace = index.trace(start, end, |_| Some(passage));
+        assert!(trace.stopped_by.is_none());
+        assert_eq!(trace.passed, 3);
+        assert_eq!(trace.remaining, 0.125);
+        assert!(trace.direction.x > (end - start).normalize().x);
+        assert!((trace.direction.length() - 1.).abs() < 1e-5);
+    }
+    assert_eq!(index.damage_revision(), 0);
+    assert_eq!(index.lost_supports("house"), 0);
+    assert_eq!(index.trace(start, end, light).stopped_by, Some(wall));
+    assert!(index.destroy_piece(wall, 2));
+    let next = index
+        .trace(start, end, light)
+        .stopped_by
+        .ok_or("missed support")?;
+    assert_eq!(index.piece(next).ok_or("support")?.role, "support");
+    let clear = index.trace(start + Vec3::X * 10., end + Vec3::X * 10., |_| None);
+    assert!(clear.stopped_by.is_none() && clear.passed == 0);
+    assert_eq!(index.trace(start, start, |_| None).end, start);
+    Ok(())
+}
+
+#[test]
+fn trace_requests_validate_the_selected_game_profile() -> Result<(), String> {
+    let scene = rail(Vec3::ZERO)?;
+    let query = |profile: &str| {
+        let request = genos_json::parse(&format!(
+            r#"{{"from":[0,0.65,1],"to":[0,0.65,-1],"profile":{profile}}}"#
+        ))?;
+        scene.trace_query(&request)
+    };
+    let report = query("{}")?;
+    assert_eq!(
+        report.get("stopped_by").and_then(genos_json::Value::as_str),
+        Some("fixed")
+    );
+    assert!(query(r#"{"wall":{"retain":1.5,"deflection":0.2}}"#).is_err());
+    assert!(query(r#"{"wall":{"retain":0.2,"deflection":-0.2}}"#).is_err());
+    assert!(query("null").is_err());
+    assert_eq!(scene.damage_revision(), 0);
+    Ok(())
+}

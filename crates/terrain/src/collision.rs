@@ -1,8 +1,15 @@
-//! Swept movement against static scenery. Only glTF nodes with the .solid
-//! suffix participate. Their triangles stay in world metres across LOD swaps.
+//! Static scenery in world metres. glTF nodes ending in `.solid` block
+//! movement. Nodes ending in `.ground` supply heights above the terrain.
 
+mod damage;
+mod query;
+mod trace;
+use damage::Damage;
+pub use damage::Piece;
 use genos_math::{Mat4, Vec3};
 use std::ops::Range;
+use std::sync::RwLock;
+pub use trace::{Passage, Trace};
 
 type Face = [Vec3; 3];
 
@@ -47,6 +54,8 @@ pub struct Hit {
     pub time: f32,
     /// Outward unit normal, pointing back towards the moving box.
     pub normal: Vec3,
+    /// Zero-based triangle in solid import order. A parked hull has no source triangle.
+    pub triangle: Option<usize>,
 }
 
 struct Sweep {
@@ -61,7 +70,7 @@ impl Sweep {
     // a box and triangle. Project relative to the mover to keep precision on
     // regional maps. Each interval includes changes in projected half width
     // between the vehicle's two poses over one small steering step.
-    fn test(&mut self, face: Face) {
+    fn test(&mut self, face: Face, triangle: Option<usize>) {
         let points = face.map(|point| point - self.start.center);
         let edges = [
             points[1] - points[0],
@@ -110,6 +119,7 @@ impl Sweep {
             self.hit = Some(Hit {
                 time: enter,
                 normal: normal.normalize(),
+                triangle,
             });
         }
     }
@@ -148,33 +158,48 @@ struct Node {
     children: Option<[usize; 2]>,
 }
 
-/// A resident index, shared by the driving and walking controls.
+#[derive(Debug)]
+struct Triangle {
+    id: usize,
+    points: Face,
+}
+
+#[derive(Default, Debug)]
+struct Index {
+    faces: Vec<Triangle>,
+    tree: Vec<Node>,
+}
+
+/// Resident scenery shared by the driving and walking controls.
 #[derive(Default, Debug)]
 pub struct Obstacles {
-    faces: Vec<Face>,
-    tree: Vec<Node>,
+    solid: Index,
+    ground: Index,
+    pieces: Vec<(Range<usize>, Piece)>,
+    damage: RwLock<Damage>,
 }
 
 impl Obstacles {
     /// Insert the visible triangles once, applying the glTF node transform.
     ///
     /// # Errors
-    /// Reports invalid mesh or vertex references in solid geometry.
+    /// Reports invalid mesh or vertex references in collision geometry.
     pub fn add_model(&mut self, model: &genos_load::GltfScene) -> Result<(), String> {
         for instance in &model.instances {
-            if instance
-                .node_name
-                .as_deref()
-                .and_then(|name| name.strip_suffix(".solid"))
-                .is_none()
-            {
+            let Some(name) = instance.node_name.as_deref() else {
                 continue;
-            }
+            };
+            let faces = match name.rsplit_once('.') {
+                Some((_, "solid")) => &mut self.solid.faces,
+                Some((_, "ground")) => &mut self.ground.faces,
+                _ => continue,
+            };
+            let first = faces.len();
             let transform = Mat4::from_cols(instance.transform);
             let mesh = model
                 .meshes
                 .get(instance.mesh)
-                .ok_or("missing solid mesh")?;
+                .ok_or("missing collision mesh")?;
             for part in &mesh.primitives {
                 for indices in part.indices.as_chunks::<3>().0 {
                     let mut face = [Vec3::ZERO; 3];
@@ -182,18 +207,67 @@ impl Obstacles {
                         let [x, y, z] = *usize::try_from(index)
                             .ok()
                             .and_then(|i| part.positions.get(i))
-                            .ok_or("missing solid vertex")?;
+                            .ok_or("missing collision vertex")?;
                         *point = transform.transform_point(Vec3::new(x, y, z));
                     }
-                    self.faces.push(face);
+                    faces.push(Triangle {
+                        id: faces.len(),
+                        points: face,
+                    });
                 }
+            }
+            if let Some(piece) = Piece::from_node(name) {
+                self.pieces.push((first..faces.len(), piece));
             }
         }
         Ok(())
     }
 
-    /// Construct the acceleration tree after adding the last model.
+    /// Construct the acceleration trees after adding the last model.
     pub fn build(&mut self) {
+        self.solid.build();
+        self.ground.build();
+    }
+
+    /// Number of triangles that can block a sweep.
+    #[must_use]
+    pub fn triangles(&self) -> usize {
+        self.solid.faces.len()
+    }
+
+    #[must_use]
+    pub fn ground_triangles(&self) -> usize {
+        self.ground.faces.len()
+    }
+
+    /// Highest ground surface at this X/Z up to 0.5 m above the resident floor at Y.
+    #[must_use]
+    pub fn ground_height(&self, at: Vec3) -> Option<f32> {
+        let bounds = Bounds {
+            lo: at,
+            hi: at + Vec3::Y * 0.5,
+        };
+        let mut height = None;
+        self.ground.visit(0, bounds, &mut |face| {
+            let [a, b, c] = face.points.map(|point| point - at);
+            let wa = b.cross(c).y;
+            let wb = c.cross(a).y;
+            let wc = a.cross(b).y;
+            let area = wa + wb + wc;
+            if area == 0. || (wa.min(wb).min(wc) < 0. && wa.max(wb).max(wc) > 0.) {
+                return;
+            }
+            let y = at.y + a.y + ((b.y - a.y) * wb + (c.y - a.y) * wc) / area;
+            if (height.unwrap_or(at.y)..=bounds.hi.y).contains(&y) {
+                height = Some(y);
+            }
+        });
+        height
+    }
+}
+
+impl Index {
+    fn build(&mut self) {
         self.tree.clear();
         if !self.faces.is_empty() {
             self.split(0..self.faces.len());
@@ -201,8 +275,11 @@ impl Obstacles {
     }
 
     fn split(&mut self, range: Range<usize>) -> usize {
-        let mut bounds = Bounds::point(self.faces[range.start][0]);
-        for &point in self.faces[range.clone()].iter().flatten() {
+        let mut bounds = Bounds::point(self.faces[range.start].points[0]);
+        for point in self.faces[range.clone()]
+            .iter()
+            .flat_map(|face| face.points)
+        {
             bounds.include(point);
         }
         let index = self.tree.len();
@@ -219,7 +296,10 @@ impl Obstacles {
                 Vec3::Z
             };
             let mid = range.len() / 2;
-            let key = |face: &Face| (face[0] + face[1] + face[2]).dot(axis);
+            let key = |face: &Triangle| {
+                let [a, b, c] = face.points;
+                (a + b + c).dot(axis)
+            };
             self.faces[range.clone()].select_nth_unstable_by(mid, |a, b| key(a).total_cmp(&key(b)));
             let pivot = range.start + mid;
             let left = self.split(range.start..pivot);
@@ -229,30 +309,29 @@ impl Obstacles {
         index
     }
 
-    #[must_use]
-    pub fn triangles(&self) -> usize {
-        self.faces.len()
-    }
-
-    fn visit(&self, index: usize, bounds: Bounds, sweep: &mut Sweep) {
-        let node = &self.tree[index];
+    fn visit(&self, index: usize, bounds: Bounds, test: &mut impl FnMut(&Triangle)) {
+        let Some(node) = self.tree.get(index) else {
+            return;
+        };
         if !node.bounds.overlaps(bounds) {
             return;
         }
         if let Some([left, right]) = node.children {
-            self.visit(left, bounds, sweep);
-            self.visit(right, bounds, sweep);
+            self.visit(left, bounds, test);
+            self.visit(right, bounds, test);
         } else {
-            for &face in &self.faces[node.faces.clone()] {
-                sweep.test(face);
+            for face in &self.faces[node.faces.clone()] {
+                test(face);
             }
         }
     }
+}
 
+impl Obstacles {
     /// Find the first obstruction anywhere along a move, including thin panels.
     #[must_use]
     pub fn sweep(&self, start: Hull, end: Hull) -> Option<Hit> {
-        if self.tree.is_empty() {
+        if self.solid.tree.is_empty() {
             return None;
         }
         let mut bounds = Bounds::point(start.center);
@@ -271,7 +350,12 @@ impl Obstacles {
             delta: end.center - start.center,
             hit: None,
         };
-        self.visit(0, bounds, &mut query);
+        let damage = (!self.pieces.is_empty()).then(|| self.read_damage());
+        self.solid.visit(0, bounds, &mut |face| {
+            if !damage.as_ref().is_some_and(|state| state.disabled(face.id)) {
+                query.test(face.points, Some(face.id));
+            }
+        });
         query.hit
     }
 }
@@ -287,7 +371,7 @@ impl Obstacles {
         parked: Option<Hull>,
         floor: &dyn Fn(Vec3) -> Option<f32>,
     ) -> (Vec3, bool) {
-        if self.tree.is_empty() && parked.is_none() {
+        if self.solid.tree.is_empty() && parked.is_none() {
             return (travel, false);
         }
         let mut used = Vec3::ZERO;
@@ -357,8 +441,8 @@ impl Sweep {
             let a = hull.axes[(i + 1) % 3];
             let b = hull.axes[(i + 2) % 3];
             for center in [hull.center - side, hull.center + side] {
-                self.test([center - a - b, center + a - b, center + a + b]);
-                self.test([center - a - b, center + a + b, center - a + b]);
+                self.test([center - a - b, center + a - b, center + a + b], None);
+                self.test([center - a - b, center + a + b, center - a + b], None);
             }
         }
     }

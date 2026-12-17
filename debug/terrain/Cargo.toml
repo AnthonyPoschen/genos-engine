@@ -8,6 +8,7 @@ publish = false
 workspace = true
 
 [dependencies]
+genos-json = { path = "../../crates/json" }
 genos-terrain = { path = "../../crates/terrain" }
 genos-load = { path = "../../crates/load" }
 genos-math = { path = "../../crates/math" }

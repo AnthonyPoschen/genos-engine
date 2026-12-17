@@ -1,3 +1,4 @@
+mod trace;
 use genos_terrain::{pack, pack_with_albedo, Terrain, CELL_M, PAYLOAD_OFFSET, SPACING_M, VERSION};
 use std::path::Path;
 use std::process::ExitCode;
@@ -10,6 +11,7 @@ const HELP: &str = "genos-terrain-view
   dump FILE.terrain X Z
   sample FILE.terrain X Z LOCAL_X LOCAL_Z
   sweep MODEL.glb X Y Z END_X END_Y END_Z
+  trace MODEL.glb RULES.json CLASS X Y Z END_X END_Y END_Z
   -h, --help
 
 Pack a little-endian grid of unsigned 16-bit samples into a new file.
@@ -22,7 +24,9 @@ Albedo uses the same grid, with three sRGB bytes per sample in RGB order.
 Metrics reads the header and checks the file length. Dump reads one cell.
 Sample returns a bilinear height at local coordinates from 0 to 256 metres.
 It reports the nearest sRGB sample or null. Sweep tests a walker against the
-model's .solid nodes. Supply start and end at the feet in world metres.
+model's .solid nodes and reports the .ground triangle count and hit index. Supply start and end at the feet in world metres.
+Trace follows a read-only effect through named pieces using game rules for CLASS.
+It reports the remaining fraction, direction and any blocking surface.
 Results go to stdout as JSON.";
 
 fn main() -> ExitCode {
@@ -41,6 +45,9 @@ fn run(args: &[String]) -> Result<(), String> {
             pack_grid(Path::new(input), Path::new(output), options)?;
             metrics(&Terrain::open(Path::new(output))?);
         }
+        [cmd, path, rules, class, xyz @ ..] if cmd == "trace" && xyz.len() == 6 => {
+            trace::run(path, rules, class, xyz)?;
+        }
         [cmd, path, coordinates @ ..] if cmd == "sweep" && coordinates.len() == 6 => {
             use genos_terrain::collision::{Hull, Obstacles};
             let point = |start: usize| -> Result<Hull, String> {
@@ -56,9 +63,13 @@ fn run(args: &[String]) -> Result<(), String> {
             index.build();
             let hit = index.sweep(point(0)?, point(3)?);
             let time = hit.map_or_else(|| "null".to_owned(), |hit| hit.time.to_string());
+            let face = hit
+                .and_then(|h| h.triangle)
+                .map_or_else(|| "null".into(), |i| i.to_string());
             println!(
-                r#"{{"solid_triangles":{},"hit_fraction":{time}}}"#,
-                index.triangles()
+                r#"{{"solid_triangles":{},"ground_triangles":{},"hit_fraction":{time},"triangle":{face}}}"#,
+                index.triangles(),
+                index.ground_triangles()
             );
         }
         [cmd, path] if cmd == "metrics" => metrics(&Terrain::open(Path::new(path))?),

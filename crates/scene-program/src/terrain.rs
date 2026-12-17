@@ -1,6 +1,8 @@
 //! Camera residency for height fields. Keep the object indices of placed
 //! meshes stable when a row of terrain leaves the view.
+mod damage;
 mod inset;
+use damage::Damage;
 use genos_render::{identity_pose, Bounds, DrawKind, Object, World};
 use genos_scene_lib::TerrainSource;
 use genos_terrain::collision::Obstacles;
@@ -64,6 +66,7 @@ struct TerrainSurface {
 
 pub(super) struct Stream {
     pub(super) obstacles: Arc<Obstacles>,
+    damage: Damage,
     sources: Arc<Vec<Source>>,
     spacing_m: f32,
     base: usize,
@@ -188,11 +191,12 @@ impl Stream {
         world.frame_budget_bytes += extra as u64 * 32 * 1024 * 1024;
         let fixed = world.objects.len();
         let mut obstacles = Obstacles::default();
+        let mut damage = Damage::default();
         for path in models {
             let model = genos_load::load_gltf_file(dir.join(path))
                 .map_err(|e| format!("terrain model {path}: {e}"))?;
             obstacles.add_model(&model).map_err(|err| format!("terrain model {path}: {err}"))?;
-            world.add_landscape(&model);
+            damage.add_model(world, &model, fixed);
         }
         obstacles.build();
         let id = if let Some(path) = detail {
@@ -216,6 +220,7 @@ impl Stream {
         };
         let mut stream = Self {
             obstacles: Arc::new(obstacles),
+            damage,
             sources: Arc::new(sources),
             spacing_m,
             base: world.objects.len(),
@@ -241,6 +246,11 @@ impl Stream {
         world.terrain_horizon_m = stream.view_m().min(MAX_HORIZON_M);
         stream.install(&wanted, initial, world);
         Ok(stream)
+    }
+
+    pub(super) fn sync_damage(&mut self, world: &mut World, dt: f32) {
+        let scenery = &mut world.objects[self.base - self.models..self.base];
+        self.damage.sync(&self.obstacles, scenery, dt);
     }
 
     /// A topology edit rebuilds the fixed scene, changing the starting

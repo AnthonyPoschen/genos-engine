@@ -711,6 +711,7 @@ dependencies = [
 name = "genos-terrain"
 version = "0.1.0"
 dependencies = [
+ "genos-json",
  "genos-load",
  "genos-math",
 ]
@@ -719,6 +720,7 @@ dependencies = [
 name = "genos-terrain-view"
 version = "0.1.0"
 dependencies = [
+ "genos-json",
  "genos-load",
  "genos-math",
  "genos-terrain",

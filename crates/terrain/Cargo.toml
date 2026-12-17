@@ -9,5 +9,6 @@ description = "Pack and sample terrain heights by world cell."
 workspace = true
 
 [dependencies]
+genos-json = { path = "../json" }
 genos-math = { path = "../math" }
 genos-load = { path = "../load" }
