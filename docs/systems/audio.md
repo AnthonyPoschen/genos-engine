@@ -110,6 +110,17 @@ Call `update` after motion. Add each voice to a cleared stereo buffer with `mix_
 
 ### Listen and measure
 
+Run `cargo run --release -p genos-audio-debug -- --compare recording.wav` with a 16-bit PCM mono or stereo clip up to 10 seconds long.
+Open `genos-debug/audio/comparison.wav`. The four passes play the same centered source dry, with side wall echoes, through a 30 cm wall, and across the waterline to a submerged listener.
+Each pass uses the same mono sum and 48 kHz resampling. The time slot rounds the input up to the next half second and adds half a second for tails and separation.
+The comparison matches stereo RMS across equal slots and scales the loudest peak to 28,000. This exposes changes in tone and timing while compensating for the real drop in level.
+
+Read `passes` in `comparison.json` for the start times and gain corrections. `snapshots` records the original path gains and filters.
+A separate clear 12 m path checks the source against the dry mix. `direct_delay_frames` should be 1679.
+After correcting distance and time, `direct_residual_pcm` measures the maximum sample difference before quantization.
+A value below 1 means the difference is smaller than one 16-bit PCM step. Use `--out DIR` to keep several comparisons.
+The short synthetic bursts below are timing probes.
+
 ```sh
 cargo run --release -p genos-audio-debug -- --scene echo
 cargo test -p genos-audio --test propagation

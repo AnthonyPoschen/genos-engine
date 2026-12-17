@@ -155,7 +155,8 @@ fn waveform(samples: &[i16], name: &str) -> Vec<u8> {
             pixels[y * WIDTH + x] = [43, 57, 72];
         }
         let ms = frames.len() * mark / 288;
-        label(&mut pixels, &format!("{ms}"), x - 8, 316);
+        let text = ms.to_string();
+        label(&mut pixels, &text, x - 6 * text.len(), 316);
     }
     label(&mut pixels, "MS", 12, 316);
     for (channel, (name, y, color)) in [("L", 116, [94, 220, 202]), ("R", 244, [251, 176, 104])]

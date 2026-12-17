@@ -1,5 +1,6 @@
 mod benchmark;
 mod boat;
+mod compare;
 mod output;
 mod passage;
 mod threads;
@@ -16,6 +17,7 @@ const RATE: u32 = 48_000;
 const HELP: &str = "genos-audio-debug [--scene NAME] [--view NAME] [--out DIR]
   --scene NAME   echo (default) plays three bursts. river, lake and ocean run a six-second boat passage.
   --view NAME    For a boat, use dip (default), open, deck, under or dive.
+  --compare FILE Compare dry, echo, wall and water using the same 16-bit PCM WAV (up to 10 s).
   --threads      Measure 32 voices and a 120 ms frame stall on a paced fake device.
   --bench        Benchmark 32 voices in the echo scene and print timings without writing files.
   --out DIR      Write stereo WAV, waveform PNG and JSON under DIR/audio (default ./genos-debug/audio).
@@ -33,7 +35,8 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let mut scene = "echo".to_string();
+    let mut scene = None;
+    let mut compare = None;
     let mut bench = false;
     let mut threads = false;
     let mut view = None;
@@ -42,9 +45,10 @@ fn run() -> Result<(), String> {
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--bench" => bench = true,
+            "--compare" => compare = Some(args.next().ok_or("missing input WAV")?),
             "--threads" => threads = true,
             "--view" => view = Some(args.next().ok_or("missing view")?),
-            "--scene" => scene = args.next().ok_or("missing scene")?,
+            "--scene" => scene = Some(args.next().ok_or("missing scene")?),
             "--out" => output.set_key("out", &args.next().ok_or("missing output directory")?)?,
             "-h" | "--help" => {
                 println!("{HELP}");
@@ -53,6 +57,14 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("unknown argument {flag}\n{HELP}")),
         }
     }
+    if let Some(path) = compare {
+        if scene.is_some() || threads || bench || view.is_some() {
+            return Err("--compare takes a WAV and optional --out directory".into());
+        }
+        let (samples, metrics) = compare::run(&path)?;
+        return save(&output.out, "comparison", &samples, metrics);
+    }
+    let scene = scene.unwrap_or_else(|| "echo".into());
     if threads {
         if bench || scene != "echo" || view.is_some() {
             return Err("--threads runs a separate echo probe".into());
@@ -76,14 +88,15 @@ fn run() -> Result<(), String> {
         let view = view.as_deref().unwrap_or("dip");
         (format!("{scene}-{view}"), passage::capture(&scene, view)?)
     };
-    let (samples, mut metrics) = capture.finish(&name);
-    output::save(&output.out, &name, &samples, &metrics)?;
+    let (samples, metrics) = capture.finish(&name);
+    save(&output.out, &name, &samples, metrics)
+}
+
+fn save(root: &str, name: &str, samples: &[i16], mut metrics: Value) -> Result<(), String> {
+    output::save(root, name, samples, &metrics)?;
     if let Value::Object(fields) = &mut metrics {
         fields.retain(|(key, _)| key != "snapshots");
-        fields.push((
-            "report".into(),
-            string(format!("{}/audio/{name}.json", output.out)),
-        ));
+        fields.push(("report".into(), string(format!("{root}/audio/{name}.json"))));
     }
     println!("{}", encode(&metrics));
     Ok(())
