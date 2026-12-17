@@ -303,6 +303,18 @@ between non-neighbouring surfaces. Distinguish an intentionally embedded
 root or joined insert from a new crossing on exposed skin. A clean strain
 map alone cannot rule out penetration between distant faces.
 
+**Contact between samples.** When two surfaces pass quickly, test
+crossings at each pose used for slow playback and at the clip keys.
+A 10 Hz sweep missed both passes of the thighs in a sprint. At 96 Hz
+eight poses crossed, even though every face stayed below 2× stretch.
+Select opposing patches in bind space, keep the original vertex IDs
+and evaluate only those vertices with `human_deform.sampling_copy`
+when the mesh allows it. Run `human_checks.crossing_quads` on the
+posed patches. Include approach and separation on both sides of each
+event. Record the sample rate and the first failing time. This checks
+strict crossings at samples. For grazing or sustained contact also
+measure signed separation.
+
 For simulated or procedural motion, capture evaluated positions with
 stable IDs and call `DeformationScan.fields` in bind vertex order for the
 selected region. Keep a per-face maximum across samples. Validate contact

@@ -243,6 +243,13 @@ weight can displace the fourth bone and produce a sharp seam.
   inner thigh the same way when the legs pass each other. Smooth the
   weights along the direction of skin travel and preserve a stable
   strip under the pelvis. Recheck both legs at full stride.
+  Sweep both passes of the thighs in walk, run and sprint for
+  [crossings between samples](../mesh-critique/GATES.md#soft-bodies-in-motion).
+  If the leg path and foot plant are sound, let the inward swing
+  compress the moving adductor. Spread this pressure around the back
+  of the thigh and fade it before the centre seam. A narrow correction
+  can trade contact for high shear or a groove. Check the opposite
+  contact at the calf in a squat and during release.
 - Measure the relaxed biceps in a frame attached to the upper arm.
   Compare matched elbow angles at opposite ends of the shoulder swing.
   If the peak jumps along the shaft, inspect chest and clavicle weights
