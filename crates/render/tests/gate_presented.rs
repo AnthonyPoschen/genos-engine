@@ -664,3 +664,79 @@ fn a_wake_requires_motion_through_water() {
     eprintln!("wake changed {count} pixels against the current");
     assert!(count > 100, "missing wake (guard {})", genos_render::WATER_WAKE);
 }
+
+#[test]
+fn the_gpu_ocean_matches_the_sampled_waterline() {
+    use genos_scene::water::{GerstnerWave, Water};
+
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = river_bed_and_deck();
+    for (x, y, z, time, depth) in [
+        (-0.375, 2.1, 5.25, 3.25, 2.0),
+        (0.1, -0.85, 3.125, 0.75, 2.0),
+        (0.25, 1.3, 4.0, 2.5, 0.2),
+        (24_001.25, 1.6, -23_998.75, 8_192.5, 2.0),
+    ] {
+        let mut camera = Camera::new(x, z, 0.0);
+        camera.position.y = y;
+        camera.pitch = if y > 0.0 { -0.56 } else { 0.84 };
+        let mut water = Water::new();
+        water
+            .add_ocean(
+                0.0,
+                depth,
+                vec![
+                    GerstnerWave {
+                        direction: [1.0, 0.3],
+                        amplitude: 0.32,
+                        wavelength: 6.0,
+                        speed: 2.0,
+                        steepness: 0.95,
+                    },
+                    GerstnerWave {
+                        direction: [-0.6, 1.0],
+                        amplitude: 0.09,
+                        wavelength: 3.0,
+                        speed: 1.5,
+                        steepness: 0.8,
+                    },
+                ],
+            )
+            .expect("ocean");
+        world.scene.water = water;
+        world.scene.water_seconds = time;
+        let ocean = PresentedFrame::from_draw(window, renderer, &world, &camera);
+        // A distant local override forces bank clipping and the CPU water sampler.
+        world
+            .scene
+            .water
+            .add_lake(
+                vec![[1e5, 1e5], [1e5 + 1.0, 1e5], [1e5, 1e5 + 1.0]],
+                1.0,
+                2.0,
+            )
+            .expect("lake");
+        let reference = PresentedFrame::from_draw(window, renderer, &world, &camera);
+        let changed = ocean
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(reference.pixels.as_chunks::<4>().0)
+            .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 2))
+            .count();
+        let pixels = ocean.pixels.len() / 4;
+        eprintln!("ocean at ({x}, {y}, {z}) time {time} differs in {changed}/{pixels} pixels");
+        assert!(
+            changed * 1000 < pixels,
+            "ocean diverged from CPU water (guard {})",
+            genos_render::OCEAN_WAVES
+        );
+    }
+}

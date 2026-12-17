@@ -9,13 +9,14 @@ use genos_math::Vec3;
 use genos_scene::look_direction;
 
 use crate::reflections::{self, mirror_view_proj, GRADE_BYTES};
-use crate::water_mesh::WaterDraw;
+use crate::water_mesh::{WaterDraw, OCEAN_BLOCKS};
 use crate::world::{Reflector, ReflectorKind, ShadePlane};
 
 /// Reflectors and shade planes share [`crate::reflections::REFLECTOR_CAP`].
 const PLANES: usize = crate::reflections::REFLECTOR_CAP;
 const WATER_BYTES: u64 =
-    7 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32;
+    7 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
+    + (OCEAN_BLOCKS as u64) * 16;
 const LINK_BYTES: u64 = 13 * 16;
 const GGX_BYTES: u64 = 6 * std::mem::size_of::<GpuVertex>() as u64;
 
@@ -275,8 +276,8 @@ impl Gpu {
         self.reflection.up = up;
         self.reflection.aspect = aspect;
         self.reflection.enabled = active;
-        self.reflection.water = surface;
         self.reflection.water_on = water > 0 || surface.active();
+        self.reflection.water = surface;
         // The budget is the reflection settings, not the lighting preset.
         self.reflection.view_cap = settings.mirror_views;
         self.reflection.quad_first = quad_first;
@@ -504,7 +505,8 @@ impl Gpu {
                 relative[12..].copy_from_slice(&[0.0, 0.0, r.water.relative_z, 0.0]);
                 project(&relative);
                 (self.fns.cmd_bind_pipe)(self.cmd, 0, r.surface_pipe);
-                (self.fns.cmd_draw)(self.cmd, r.water.count, 1, r.water.first, 0);
+                let cells = r.water.ocean.as_ref().map_or(1, |grid| grid.cells);
+                (self.fns.cmd_draw)(self.cmd, r.water.count, cells, r.water.first, 0);
             }
             (self.fns.cmd_end_rp)(self.cmd);
         }
@@ -647,7 +649,7 @@ impl Gpu {
                 self.reflection.shade_count as f32,
             ],
         );
-        let surface = self.reflection.water;
+        let surface = &self.reflection.water;
         push4(
             &mut bytes,
             &mut at,
@@ -700,9 +702,20 @@ impl Gpu {
             push4(&mut bytes, &mut at, wake.origin);
             push4(&mut bytes, &mut at, wake.motion);
         }
+        debug_assert_eq!(at + OCEAN_BLOCKS * 16, bytes.len());
+        if let Some(grid) = &surface.ocean {
+            for &block in grid.blocks.as_ref() {
+                push4(&mut bytes, &mut at, block);
+            }
+        } else {
+            // A zero grid header selects the CPU mesh. No shader reads the remaining tail.
+            at += 16;
+        }
         let dst = self.reflection.water_buf.buffer;
-        self.update_buffer(dst, &bytes)?;
-        self.buffer_barrier(self.reflection.water_buf.buffer, 0x1000, 0x80, 0x1000, 0x20);
+        // Multiple flights share this buffer. Order both consuming stages around the copy.
+        self.buffer_barrier(dst, 0x88, 0x1000, 0x20, 0x1000);
+        self.update_buffer(dst, &bytes[..at])?;
+        self.buffer_barrier(dst, 0x1000, 0x88, 0x1000, 0x20);
         Ok(())
     }
 
@@ -1162,7 +1175,7 @@ impl Gpu {
             self.reflection.surface_pipe = self.make_reflect_raster(
                 self.reflection.water_layout,
                 self.keep_pass_store,
-                Some(REFLECTION_QUAD_SPV),
+                Some(WATER_SURFACE_SPV),
                 Some(REFLECTION_WATER_SPV),
                 true,
                 true,
@@ -1482,7 +1495,7 @@ impl Gpu {
     }
 
     fn storage_sampler_layout(&self) -> Result<Handle, String> {
-        self.binding_layout(&[(0, 7, 0x10), (1, 1, 0x10), (2, 1, 0x10)])
+        self.binding_layout(&[(0, 7, 0x11), (1, 1, 0x10), (2, 1, 0x10)])
     }
 
     fn binding_layout(&self, bindings: &[(u32, u32, u32)]) -> Result<Handle, String> {

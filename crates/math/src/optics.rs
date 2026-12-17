@@ -37,6 +37,18 @@ pub struct GerstnerWave {
     pub steepness: f32,
 }
 
+impl GerstnerWave {
+    /// Unit travel axis, wave number and phase in radians at a world point.
+    /// Keep world coordinates in double precision until the renderer has rebased the phase.
+    #[must_use]
+    pub fn phase_at(self, xz: [f64; 2], time: f32) -> ([f64; 2], f64, f64) {
+        let [dx, dz] = wave_axis(self);
+        let k = std::f64::consts::TAU / f64::from(self.wavelength.max(1.0e-4));
+        let phase = k * (dx * xz[0] + dz * xz[1] - f64::from(self.speed) * f64::from(time));
+        ([dx, dz], k, phase)
+    }
+}
+
 /// One portal and the opening it draws.
 #[derive(Clone, Copy, Debug)]
 pub struct PortalLink {
@@ -281,9 +293,7 @@ fn wave_motion(waves: &[GerstnerWave], xz: [f64; 2], time: f32) -> WaveMotion {
     let mut velocity = Vec3::ZERO;
     let mut jacobian = [1.0, 0.0, 1.0];
     for wave in waves {
-        let [dx, dz] = wave_axis(*wave);
-        let k = std::f64::consts::TAU / f64::from(wave.wavelength.max(1.0e-4));
-        let phase = k * (dx * xz[0] + dz * xz[1] - f64::from(wave.speed) * f64::from(time));
+        let ([dx, dz], k, phase) = wave.phase_at(xz, time);
         let (sine, cosine) = phase.sin_cos();
         let compression = f64::from(wave.steepness) * f64::from(wave.amplitude) * k * sine;
         jacobian[0] -= compression * dx * dx;

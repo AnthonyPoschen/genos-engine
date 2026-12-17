@@ -74,6 +74,20 @@ impl Water {
         self.regions.is_empty()
     }
 
+    /// Mean level, bed depth and components when the sea covers the whole scene.
+    /// Any local override needs the normal bank and region queries.
+    #[must_use]
+    pub fn ocean_only(&self) -> Option<(f64, f32, &[GerstnerWave])> {
+        match self.regions.as_slice() {
+            [Region::Ocean {
+                level,
+                depth,
+                waves,
+            }] => Some((*level, *depth, waves)),
+            _ => None,
+        }
+    }
+
     /// Add the world's sea at its mean level. An empty wave list gives still water.
     ///
     /// # Errors

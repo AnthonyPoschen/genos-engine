@@ -9,34 +9,7 @@ layout(location = 3) in float v_shade;
 layout(location = 4) in vec2 v_uv;
 layout(location = 0) out vec4 out_color;
 
-// Same count as REFLECTOR_CAP in crates/render/src/reflections.rs.
-const int PLANE_CAP = 12;
-const int WAKE_CAP = 6;
-
-struct Wake {
-    vec4 origin; // camera-relative XZ, half beam, region
-    vec4 motion; // relative heading XZ, speed, overlap
-};
-
-struct Plane {
-    vec4 origin_hu;
-    vec4 normal_hv;
-    vec4 color;
-    vec4 tangent;
-    vec4 bitangent;
-};
-
-layout(std430, set = 0, binding = 0) readonly buffer WaterData {
-    vec4 eye;
-    vec4 forward;
-    vec4 right;
-    vec4 up;
-    vec4 params;
-    vec4 sky;
-    vec4 surface;
-    Plane planes[PLANE_CAP];
-    Wake wakes[WAKE_CAP];
-} water;
+#include "water_data.glsl"
 
 layout(set = 0, binding = 1) uniform sampler2D scene_depth;
 layout(set = 0, binding = 2) uniform sampler2D scene_color;
@@ -203,7 +176,8 @@ vec3 sampled_surface(vec2 uv, float depth) {
     float range = length(v_pos);
     float strength = (1.0 - smoothstep(RIPPLE_NEAR, RIPPLE_FAR, range))
                    * min(1.0, length(v_albedo.xy));
-    vec3 detail = strength * flow_detail(v_uv, v_albedo.xy);
+    // Interpolate small offsets before restoring world XZ to avoid distant ripple jitter.
+    vec3 detail = strength * flow_detail(v_pos.xz + water.eye.xz, v_albedo.xy);
     vec3 wake = wake_detail();
     vec2 slope = RIPPLE_TILT * detail.xy + wake.xy;
     vec3 normal = normalize(v_normal + vec3(slope.x, 0.0, slope.y));

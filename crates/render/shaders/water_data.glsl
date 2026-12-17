@@ -1,0 +1,32 @@
+// Same count as REFLECTOR_CAP in crates/render/src/reflections.rs.
+const int PLANE_CAP = 12;
+const int WAKE_CAP = 6;
+
+struct Wake {
+    vec4 origin; // camera-relative XZ, half beam, region
+    vec4 motion; // relative heading XZ, speed, overlap
+};
+
+struct Plane {
+    vec4 origin_hu;
+    vec4 normal_hv;
+    vec4 color;
+    vec4 tangent;
+    vec4 bitangent;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer WaterData {
+    vec4 eye;
+    vec4 forward;
+    vec4 right;
+    vec4 up;
+    vec4 params;
+    vec4 sky;
+    vec4 surface;
+    Plane planes[PLANE_CAP];
+    Wake wakes[WAKE_CAP];
+    vec4 grid;   // columns (0 for CPU geometry), rows, wave count, shore cap
+    vec4 sea;    // camera-relative level, depth, reserved
+    vec4 wave_data[16]; // 8 pairs of vec4, see OceanWave
+    vec2 axes[152];
+} water;

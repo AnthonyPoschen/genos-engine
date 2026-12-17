@@ -178,6 +178,8 @@ pub const TERRAIN_MORPH: &str = "terrain_morph";
 
 /// Sample and draw moving water at the simulation time.
 pub const WATER_CLOCK: &str = "water_clock";
+/// Send the wave train to the procedural ocean draw.
+pub const OCEAN_WAVES: &str = "ocean_waves";
 /// Add wakes when a moving body cuts across the surface.
 pub const WATER_WAKE: &str = "water_wake";
 
@@ -257,6 +259,7 @@ mod tests {
         assert!(super::guard(super::TERRAIN_DEPTH));
         assert!(super::guard(super::TERRAIN_MORPH));
         assert!(super::guard(super::WATER_CLOCK));
+        assert!(super::guard(super::OCEAN_WAVES));
         assert!(super::guard(super::WATER_WAKE));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));

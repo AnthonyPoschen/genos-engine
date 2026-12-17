@@ -28,7 +28,7 @@ The crate is `crates/physics`, package `genos-physics`.
 
 - `Body`, `World`, `Spring`, `Shape`, `MotionQuality`, `Presence`, and `step` are in `src/lib.rs`.
 - A vehicle is in `src/vehicle.rs`: `Vehicle`, `GroundContact`, `Wheel`, `WheeledGround`, `Drive`, `Aircraft`, `Thruster`, `SpaceCraft`, `WidePos`, `Orbit`. `chassis_rest_world` builds the G1 fixture. `locked_wheel_world` builds the P28 slip fixture. `first_gear_world` builds the P29 gearbox fixture. `aero_trim_world` builds the A1 fixture. `gear_miss_world` and `gear_plane_world` build the T1 fixtures. `thruster_world` builds the S1 fixture. `circular_orbit_world` builds the S2 fixture.
-- [Water](water.md) adds disjoint displacement boxes to any dynamic body. The step samples each box before gravity and resolves persistent wet contacts before integration.
+- [Water](water.md) adds disjoint displacement boxes to any dynamic body. The step samples each box before gravity and resolves persistent wet contacts before integration. `Water::ocean_only` lends the renderer the mean level, depth and wave list only when there are no local overrides. Physics always samples the original regions on the CPU.
 - Contact is in `src/contact.rs`. The pair list comes from `src/broadphase.rs`. Debris-debris pairs are dropped by the layer table.
 - `src/point.rs` accepts contact points from a caller. It shares the impulse and rotation calculations in `src/solver.rs` with `step`.
 - Islands and sleep are in `src/island.rs`.

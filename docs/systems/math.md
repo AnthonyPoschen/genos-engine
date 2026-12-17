@@ -20,7 +20,7 @@ The crate is `crates/math`, package `genos-math`.
 - `Mat3` and `Mat4` are in `src/mat.rs`.
 - `Quat` is in `src/quat.rs`.
 - Fresnel, Snell, GGX, Beer–Lambert, mirror and portal maps, flat-water transmittance, and the Fresnel mirror-view budget are in `src/optics.rs`. The GLSL mirror is `crates/render/shaders/reflections.glsl`.
-- [Water](water.md) uses the same Gerstner sum at a fixed world XZ. `gerstner_motion` returns height, normal and fluid velocity after a bounded horizontal inversion.
+- [Water](water.md) uses the same Gerstner sum at a fixed world XZ. `gerstner_motion` returns height, normal and fluid velocity after a bounded horizontal inversion. `GerstnerWave::phase_at` supplies the normalized direction, wave number and phase in double precision to both the sampler and the [ocean renderer](renderer.md#water-in-a-perspective-view).
 - Participating-medium closed forms are in `src/media.rs`: transmittance, height-fog density, Henyey-Greenstein, the homogeneous in-scatter integral, and height-fog optical depth along a ray. `crates/render/shaders/media.glsl` is the GLSL mirror. `fog_along` and `height_fog_along` call the `f32` wrappers.
 - Exposure, the Karis weight, PQ, the nit map, and the per-channel AgX curve are in `src/tonemap.rs`. `crates/render/src/hdr_output.rs` calls those functions. It does not keep a second copy. The full AgX formation (matrices, hue mix) stays in the renderer.
 - The proposed bloom chain is in `src/bloom.rs` ([ADR 0028](../adr/0028-bloom.md)). `bloom`, `blur`, `filter_gain`, `compare`, and `pyramid_traffic_bytes` are the entry points. The renderer does not call them. The shipped pyramid stays `bloom_pyramid`.

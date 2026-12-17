@@ -1,4 +1,4 @@
-use crate::gate::{guard, WATER_CLOCK, WATER_WAKE};
+use crate::gate::{guard, OCEAN_WAVES, WATER_CLOCK, WATER_WAKE};
 use crate::pack::GpuVertex;
 use genos_math::f32_from_f64;
 use genos_scene::water::{Water, WidePos};
@@ -54,8 +54,19 @@ impl WaterMotion {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+// water_data.glsl. Each axis has at most 25 + 9 * 14 entries before deduplication.
+const AXIS_CAP: usize = 152;
+const WAVE_CAP: usize = 8;
+pub(crate) const OCEAN_BLOCKS: usize = 2 + WAVE_CAP * 2 + AXIS_CAP / 2;
+
+pub(crate) struct OceanGrid {
+    pub blocks: Box<[[f32; 4]; OCEAN_BLOCKS]>,
+    pub cells: u32,
+}
+
+#[derive(Default)]
 pub(crate) struct WaterDraw {
+    pub ocean: Option<OceanGrid>,
     pub wakes: [Wake; WAKE_CAP],
     pub first: u32,
     pub count: u32,
@@ -117,16 +128,22 @@ pub(crate) fn append(
     let first = vertices.len();
     let xs = axis(grid.eye.x, camera.far);
     let zs = axis(grid.eye.z, camera.far);
-    let mut previous = Vec::with_capacity(xs.len());
-    let mut row = Vec::with_capacity(xs.len());
-    for z in zs {
-        row.extend(xs.iter().map(|&x| grid.sample([x, z])));
-        for (top, bottom) in previous.windows(2).zip(row.windows(2)) {
-            grid.triangle(vertices, [&top[0], &bottom[0], &bottom[1]]);
-            grid.triangle(vertices, [&top[0], &bottom[1], &top[1]]);
-        }
-        std::mem::swap(&mut previous, &mut row);
-        row.clear();
+    let ocean = grid.ocean(&xs, &zs);
+    if ocean.is_some() {
+        // One two-triangle template per instance. Keep the CPU path's diagonal.
+        vertices.extend(
+            [[0., 0.], [0., 1.], [1., 1.], [0., 0.], [1., 1.], [1., 0.]].map(|[x, z]| GpuVertex {
+                pos: [x, 0., z],
+                albedo: [0.; 3],
+                normal: [0.; 3],
+                shade: -1.,
+                uv: [0.; 2],
+                joints: [0; 4],
+                weights: [0; 4],
+            }),
+        );
+    } else {
+        grid.append_cells(vertices, &xs, &zs);
     }
     let (Ok(first), Ok(end)) = (u32::try_from(first), u32::try_from(vertices.len())) else {
         return WaterDraw::default();
@@ -141,6 +158,7 @@ pub(crate) fn append(
         }
     }
     WaterDraw {
+        ocean,
         wakes,
         first,
         count: end - first,
@@ -190,6 +208,58 @@ struct Node {
 }
 
 impl Grid<'_> {
+    fn ocean(&self, xs: &[f64], zs: &[f64]) -> Option<OceanGrid> {
+        let (level, depth, waves) = self.water.ocean_only()?;
+        if waves.len() > WAVE_CAP || xs.len().max(zs.len()) > AXIS_CAP {
+            return None;
+        }
+        let mut blocks = Box::new([[0.0; 4]; OCEAN_BLOCKS]);
+        let cols = u16::try_from(xs.len() - 1).ok()?;
+        let rows = u16::try_from(zs.len() - 1).ok()?;
+        let components = if guard(OCEAN_WAVES) {
+            u16::try_from(waves.len()).ok()?
+        } else {
+            0
+        };
+        blocks[0] = [
+            f32::from(cols),
+            f32::from(rows),
+            f32::from(components),
+            genos_math::optics::SHORE_CAP,
+        ];
+        blocks[1] = [f32_from_f64(level - self.eye.y), depth, 0.0, 0.0];
+        for (i, wave) in waves.iter().enumerate() {
+            let ([dx, dz], k, phase) = wave.phase_at([self.eye.x, self.eye.z], self.seconds);
+            blocks[2 + 2 * i] = [dx, dz, k, phase % std::f64::consts::TAU].map(f32_from_f64);
+            blocks[3 + 2 * i] = [wave.amplitude, wave.steepness, wave.speed, 0.0];
+        }
+        // Two interleaved vec2 entries per std430 vec4. X and Z lengths may differ.
+        let axes = &mut blocks[2 + 2 * WAVE_CAP..];
+        for (channel, points, eye) in [(0, xs, self.eye.x), (1, zs, self.eye.z)] {
+            for (i, x) in points.iter().enumerate() {
+                axes[i / 2][2 * (i % 2) + channel] = f32_from_f64(x - eye);
+            }
+        }
+        Some(OceanGrid {
+            blocks,
+            cells: u32::from(cols) * u32::from(rows),
+        })
+    }
+
+    fn append_cells(&self, vertices: &mut Vec<GpuVertex>, xs: &[f64], zs: &[f64]) {
+        let mut previous = Vec::with_capacity(xs.len());
+        let mut row = Vec::with_capacity(xs.len());
+        for &z in zs {
+            row.extend(xs.iter().map(|&x| self.sample([x, z])));
+            for (top, bottom) in previous.windows(2).zip(row.windows(2)) {
+                self.triangle(vertices, [&top[0], &bottom[0], &bottom[1]]);
+                self.triangle(vertices, [&top[0], &bottom[1], &top[1]]);
+            }
+            std::mem::swap(&mut previous, &mut row);
+            row.clear();
+        }
+    }
+
     fn sample(&self, xz: [f64; 2]) -> Node {
         let [x, z] = xz;
         let point = WidePos::new(x, self.eye.y, z);
@@ -265,5 +335,58 @@ impl Grid<'_> {
             }
         }
         inside
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use genos_scene::water::GerstnerWave;
+    use genos_scene::{Floor, Scene};
+
+    #[test]
+    fn an_ocean_uploads_one_quad_and_falls_back_without_dropping_waves() -> Result<(), String> {
+        let scene = Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 50.0,
+            half_z: 50.0,
+            color: [1.0; 3],
+        });
+        let mut world = crate::World::from_scene(scene);
+        let mut camera = Camera::new(0.0, 5.25, 0.0);
+        camera.position.y = 2.0;
+        let mut vertices = Vec::new();
+        let wave = GerstnerWave {
+            direction: [1.0, 0.3],
+            amplitude: 0.015,
+            wavelength: 6.0,
+            speed: 2.0,
+            steepness: 0.3,
+        };
+        for count in [0, WAVE_CAP, WAVE_CAP + 1] {
+            vertices.clear();
+            world.scene.water = Water::new();
+            world.scene.water.add_ocean(0.0, 4.0, vec![wave; count])?;
+            let draw = append(&mut vertices, &world, &camera, 0.0);
+            if count <= WAVE_CAP {
+                assert_eq!(vertices.len(), 6);
+                let cells = draw.ocean.ok_or("missing instanced ocean")?.cells;
+                assert!(cells > 1000);
+            } else {
+                assert!(draw.ocean.is_none());
+                assert!(vertices.len() > 6000);
+                let expected = world
+                    .scene
+                    .water
+                    .sample(WidePos::new(0.0, 0.0, 0.0), 0.0)
+                    .ok_or("surface")?;
+                let at_origin = vertices
+                    .iter()
+                    .find(|v| v.pos[0].abs() < 1.0e-6 && (v.pos[2] + 5.25).abs() < 1.0e-6)
+                    .ok_or("missing node")?;
+                assert!((at_origin.pos[1] + 2.0 - f32_from_f64(expected.surface_y)).abs() < 1.0e-5);
+            }
+        }
+        Ok(())
     }
 }

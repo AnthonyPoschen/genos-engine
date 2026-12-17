@@ -16,8 +16,48 @@ layout(push_constant) uniform Push {
 } pc;
 
 #include "reflections.glsl"
+#include "ocean_motion.glsl"
 
 const uint STRIDE = 19u;
+
+OceanWave ocean_wave(int i) {
+    const OceanWave steep = OceanWave(vec4(1.0, 0.0, REFLECTION_TAU / 8.0, 0.0), vec4(1.2, 1.0, 2.0, 0.0));
+    const OceanWave crossing = OceanWave(vec4(-0.6, 0.8, REFLECTION_TAU / 4.0, REFLECTION_TAU / 8.0), vec4(0.125, 0.2, 1.0, 0.0));
+    return i == 0 ? steep : crossing;
+}
+
+struct OceanInput {
+    vec2 relative_xz;
+    int wave_count;
+    float depth;
+};
+
+void write_ocean(uint base) {
+    const float steep_face_x = 1.0 + 1.2 * sqrt(0.5);
+    const float shore_cap = 0.75;
+    const float deep = 4.0;
+    const float shoal = 0.125;
+    const vec2 crossing = vec2(3.5, -0.75);
+    const vec2 trough = vec2(-1.5, 1.25);
+    const OceanInput rows[] = OceanInput[](
+        OceanInput(vec2(0.0), 0, deep),
+        OceanInput(vec2(steep_face_x, 0.0), 1, deep),
+        OceanInput(crossing, 2, deep),
+        OceanInput(vec2(steep_face_x, 0.0), 1, shoal),
+        OceanInput(trough, 2, shoal)
+    );
+    for (int i = 0; i < rows.length(); ++i) {
+        OceanInput row = rows[i];
+        OceanSample motion = ocean_sample(row.relative_xz, row.wave_count, row.depth, shore_cap);
+        result.values[base + 0u] = motion.height;
+        result.values[base + 1u] = motion.normal.x;
+        result.values[base + 2u] = motion.normal.y;
+        result.values[base + 3u] = motion.normal.z;
+        result.values[base + 4u] = motion.velocity.x;
+        result.values[base + 5u] = motion.velocity.y;
+        base += 6u;
+    }
+}
 
 void write_row(
     uint row,
@@ -121,4 +161,5 @@ void main() {
     result.values[tail + 13u] = shaded.z;
     result.values[tail + 14u] = float(reflection_ray_cap(1u));
     result.values[tail + 15u] = float(reflection_view_cap(1u));
+    write_ocean(tail + 16u);
 }
