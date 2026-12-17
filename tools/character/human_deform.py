@@ -157,6 +157,7 @@ def screen(args, temp):
     doc = load(args, temp)
     mesh = doc["mesh"]
     scan = DeformationScan(mesh, part=args.part, bones=args.bone, bounds=args.bounds)
+    regions = scan.groups(mesh, args.group_by) if args.group_by else None
     if args.rest:
         sample = {"vertices": [{"id": i, "position": point} for i, *point in mesh["vertices"]]}
         frames = [(None, None, sample)]
@@ -170,21 +171,22 @@ def screen(args, temp):
     reports = []
     groups = itertools.groupby(frames, key=lambda frame: frame[0])
     for index, (name, poses) in enumerate(groups, 1):
-        reports.append(measure(args, scan, thresholds, name, poses, index))
+        reports.append(measure(args, scan, thresholds, name, poses, index, regions))
     if not args.all_clips:
         return reports[0]
     return {"clips": reports, "failures": [r["clip"] for r in reports if r["failures"]]}
 
 
-def measure(args, scan, thresholds, clip, poses, index):
+def measure(args, scan, thresholds, clip, poses, index, regions):
     metrics = {}
     count = 0
     peak_sample = None
-    peaks = {} if args.heatmap and not args.rest else None
+    peaks = {} if regions or (args.heatmap and not args.rest) else None
+    peak_times = {} if regions and not args.rest else None
     for _, time, sample in poses:
         count += 1
         try:
-            measured = scan.measure(sample, thresholds, peaks=peaks)
+            measured = scan.measure(sample, thresholds, peaks=peaks, peak_times=peak_times, time=time)
         except ValueError as err:
             where = "Bind pose" if args.rest else f"{clip} at {time} s"
             raise ValueError(f"{where}, {err}") from err
@@ -214,6 +216,9 @@ def measure(args, scan, thresholds, clip, poses, index):
         "metrics": metrics,
         "failures": failures,
     }
+    if regions:
+        report["group_by"] = args.group_by
+        report["groups"] = scan.group_report(regions, peaks, peak_times, thresholds)
     if args.heatmap:
         if peak_sample is None:
             raise ValueError(f"No measurements for --peak {args.peak}")
@@ -258,6 +263,11 @@ def main():
         "--rest", action="store_true", help="inspect the unposed bind surface once, without a clip"
     )
     parser.add_argument("--part", help="restrict to a mesh part")
+    parser.add_argument(
+        "--group-by",
+        choices=("bone", "part"),
+        help="also report independent peaks and newly over-limit faces per dominant bone or part",
+    )
     parser.add_argument(
         "--bone",
         action="append",

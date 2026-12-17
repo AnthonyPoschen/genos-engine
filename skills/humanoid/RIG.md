@@ -141,6 +141,42 @@ Every bone of `assets/rigs/humanoid.skeleton` has a `limit`, and the skeleton ha
 Run the [soft-body review](../mesh-critique/GATES.md#soft-bodies-in-motion)
 across the whole character first. Include the facial layers and transitions.
 
+Use `--group-by bone` to localise secondary peaks, then inspect the
+connected skin beyond the named bone. Check the following failure modes
+on the saved rig before changing a clip.
+
+- **Jaw and throat.** A diagonal ridge that follows a row of weights
+  can come from a fifth influence. In one crawl the fourth slot switched
+  between chest and jaw. Fade chest into the first neck bone before jaw
+  influence grows, then blend along the throat, clear of the lip loops.
+  Compare a head turn with the jaw open and a look up from prone.
+- **Shoulder and ribs.** Isolate forward lift, lateral lift and a diagonal
+  reach. Fit their overlapping contributions together in clavicle space.
+  Test inward swing separately. Compress the two facing surfaces with
+  a smooth inward-angle driver. Check crossings on both sides and
+  remeasure the biceps contour. A low stretch score missed the arm
+  entering the ribs.
+- **Elbow and knee.** Pin the centre seam and outer landmark. Fit the
+  ends of the crease over both quad splits through the entire hinge range.
+  Let the skin slide and round the sides. Check intermediate angles,
+  joint volume, the left and right contact runs and minimum signed gap
+  as well as the [centre contact](#measure-the-inside-of-a-closing-joint).
+- **Hands and feet.** Inspect the thumb base, spaces between digits and
+  forefoot under load and on release. Round tight bind rows locally.
+  Penalise large changes in weight per unit edge length in the web.
+  Ease the smallest retained influence towards zero where bones trade
+  rank, then normalise. Keep the distal digits independent. Verify a
+  partial grip, wrist roll and open palm as well as a free swing.
+- **Passing thighs.** Check both halves of the stride when the knees
+  pass at similar heights. Good strain and a clean high step can hide
+  inner-thigh crossings here. Use [crossing_quads](../../docs/systems/mesh-checks.md#animated-surface-deformation)
+  on opposing patches. Compress the moving side as the leg angles
+  inward. Fade the offset before the knee and the centre seam. Check
+  the wider stance again with the offset released.
+- **Face.** Inspect the [inner returns](HEAD.md#moving-eyes-and-lips)
+  during partial closure. Check detached parts for relative slip,
+  exposure and crossings even when their own deformation is zero.
+
 Start with a [bind and clip heat map](../../docs/systems/mesh-checks.md#animated-surface-deformation).
 Sweep the keys and a regular grid, then replay the reported time and
 its neighbours with the same faces and colours. Rotate underneath for

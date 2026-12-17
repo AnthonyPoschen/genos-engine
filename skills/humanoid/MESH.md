@@ -16,6 +16,13 @@ Follow this guide when building any human or humanoid character body before addi
    - Crotch/pelvis bottom near 0.48 to 0.50 of total height; fingertips near mid-thigh; elbows near waist/navel; wrists near hip/greater trochanter.
    - Segment lengths, measured joint to joint along the A-pose limb (not heights, which the A-pose hides): shoulder joint to elbow about 0.31 m and elbow to wrist about 0.26 m at 1.76 m (ANSUR II), so the upper arm is about 1.2 times the forearm. The soldier v2 cage passed every width, depth and height landmark with its elbow loops 5 to 6 cm too high (upper arm 0.25 m, forearm 0.30 m); the S3 skeleton check found it. Place the elbow loops by this length before the rig.
 
+Plan for [motion review](../mesh-critique/GATES.md#soft-bodies-in-motion)
+before subdivision. Save the bind views and stable loops for the neck,
+armpits, pelvis, joint creases, finger and toe webs, lid margins and lip
+returns. Include the hidden sides. Redistribute short, crowded edges
+before binding. Preserve the opening and test each side independently.
+Revisit these rows on the saved rig before fitting clothes.
+
 ## 1. Build One Continuous Skin Volume
 
 A body is **one connected skin shell** from crown to toes. Do not leave separate floating cylinders or ovoids jammed together at the neck, shoulders, hips, wrists, or knuckles.

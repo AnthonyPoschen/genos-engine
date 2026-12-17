@@ -7,6 +7,29 @@ import numpy as np
 
 
 class CharacterTests(unittest.TestCase):
+    def test_crossing_counts_original_quads_in_either_order_and_excludes_touch(self):
+        p = np.array(
+            [
+                [-2, -2, 0],
+                [2, -2, 0],
+                [2, 2, 0],
+                [-2, 2, 0],
+                [-1, 0, -1],
+                [1, 0, -1],
+                [1, 0, 1],
+                [-1, 0, 1],
+            ],
+            dtype=float,
+        )
+        base, moving = np.arange(8).reshape(2, 1, 4)
+        both = np.vstack([base, moving])
+        for left, right, expected in [(both, base, [[1, 0]]), (base, both, [[0, 1]])]:
+            np.testing.assert_array_equal(hc.crossing_quads(p, left, right), expected)
+        p[4:, 2] += 1
+        self.assertEqual(len(hc.crossing_quads(p, base, moving)), 0)
+        p[4:, 2] += 1
+        self.assertEqual(len(hc.crossing_quads(p, base, moving)), 0)
+
     def test_foreground_lid_and_oblique_exposure(self):
         # A lid the same width as the globe hides it from straight ahead.
         # Shifting the ray by half its width reveals one column of samples.

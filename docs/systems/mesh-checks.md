@@ -31,6 +31,7 @@ works on deforming meshes without requiring a humanoid skeleton.
 probe=../genos-engine/tools/character/human_deform.py
 python3 "$probe" "$model" --part body --rest --heatmap --out genos-debug/bind
 python3 "$probe" "$model" --clips "$clips" --all-clips --fps 30 \
+  --group-by bone --limit stretch=2 --limit compression=3 \
   --heatmap --view 0 0 --out genos-debug/front > genos-debug/clips.json
 python3 "$probe" "$model" --part body --clips "$clips" --clip sprint \
   --bounds -.24 .63 -.19 .24 1.05 .19 --fps 120 \
@@ -51,6 +52,32 @@ python3 "$probe" "$model" --part body --clips "$clips" --clip sprint \
   Every vertex of a face must match all filters and have positive weight
   on at least one listed bone when that filter is set. Include skin on
   both sides of seams. A tight box cuts the neighbourhood at its edge.
+- Use `--group-by bone` or `--group-by part` to find smaller faults in
+  the same pass. `groups` partitions the selected faces after measurement,
+  preserving adjacency across group boundaries. Each group reports its
+  face count and each metric's independent peak, original face ID, time
+  and bind value on the same triangle. A missing measurement is null.
+  With a limit, `faces_over_limit` counts distinct faces that exceeded it
+  at any sample. `new_faces` excludes faces that already exceeded it on
+  any triangle at rest. The global failure policy stays the same.
+- Bone grouping sums saved weights over each face and uses the largest
+  sum, breaking ties by first encounter. Treat this as a location hint.
+  Inspect all influences and active correctives before assigning a cause.
+  Part grouping requires whole-face membership. Shared and unmatched
+  faces appear under `(overlap)` and `(unassigned)`. Bone grouping
+  retains `(unweighted)` faces. Check that group counts cover the intended
+  surface. The numbers in the example are review guides for the first
+  sweep. Calibrate limits by material, region and pose before using them
+  as acceptance criteria.
+- Test contact separately. For two local patches chosen in bind space,
+  call `human_checks.crossing_quads(posed, ribs, arms)` with zero-based
+  quad indices into the same NumPy position array. Each returned pair
+  indexes the original patch rows, once per crossing pair of quads.
+  The test uses both edge directions and skips faces sharing a vertex.
+  It catches strict crossings through the interior of the native 0–2
+  triangles. It cannot certify separation at tangent or coplanar contact,
+  exact triangle boundaries or complete enclosure. Inspect signed gaps
+  and the contact silhouette too.
 - Standard output is JSON. Each metric records its worst time, value,
   face and vertex IDs, strongest summed bone influence and bind centre.
   The 95th percentile is over valid triangle entries at that time.

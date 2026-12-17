@@ -8,6 +8,58 @@ units. Supply positions in a common head frame with +Y up and +Z forward.
 import numpy as np
 
 
+def _pierces(a, b):
+    """An edge of triangle A passes through the interior of triangle B."""
+    normal = np.cross(b[:, 1] - b[:, 0], b[:, 2] - b[:, 0])
+    height = np.einsum("ijk,ik->ij", a - b[:, :1], normal)
+    other = np.roll(height, 1, axis=1)
+    hit = height * other < 0
+    t = np.divide(height, height - other, out=np.zeros_like(height), where=hit)
+    point = a + t[:, :, None] * (np.roll(a, 1, axis=1) - a)
+    for i in range(3):
+        inward = np.cross(normal, b[:, i] - b[:, i - 1])
+        hit &= np.einsum("ijk,ik->ij", point - b[:, i, None], inward) > 0
+    return hit.any(axis=1)
+
+
+def crossing_quads(points, first, second):
+    """Return pairs of patch row indices for strict non-neighbour crossings.
+
+    Supply two local quad selections in the same posed vertex array. Use
+    the native 0–2 split. Touching, coplanar overlap, containment and
+    intersections exactly on triangle boundaries need separate checks.
+    """
+    if not len(first) or not len(second):
+        raise ValueError("Both contact patches must contain faces")
+    a, b = points[first], points[second]
+    if not np.isfinite(a).all() or not np.isfinite(b).all():
+        raise ValueError("Non-finite contact position")
+    lo, hi = b.min(1), b.max(1)
+    # A hand and the face may have thousands of quads each. Discard
+    # rows outside the opposing patch before forming any pair matrices.
+    candidates = np.flatnonzero(((lo <= a.max((0, 1))) & (hi >= a.min((0, 1)))).all(1))
+    if not len(candidates):
+        return np.empty((0, 2), dtype=int)
+    lo, hi = lo[candidates], hi[candidates]
+    pairs = []
+    split = [[0, 1, 2], [0, 2, 3]]
+    for start in range(0, len(a), 128):
+        block = a[start : start + 128]
+        overlap = (block.min(1)[:, None] <= hi) & (block.max(1)[:, None] >= lo)
+        i, j = np.nonzero(overlap.all(2))
+        i += start
+        j = candidates[j]
+        shared = (first[i, :, None] == second[j, None, :]).any((1, 2))
+        i, j = i[~shared], j[~shared]
+        if not len(i):
+            continue
+        left = a[i][:, split].repeat(2, axis=1).reshape(-1, 3, 3)
+        right = b[j][:, split][:, [0, 1, 0, 1]].reshape(-1, 3, 3)
+        hit = (_pierces(left, right) | _pierces(right, left)).reshape(-1, 4).any(1)
+        pairs.extend(zip(i[hit], j[hit], strict=True))
+    return np.asarray(pairs, dtype=int).reshape(-1, 2)
+
+
 def check_skin(mesh, bones, *, max_influences=4, tolerance=1e-5):
     """Verify the bind and all exported influences. Return unweighted bones."""
     joints = {b["name"]: b for b in bones}

@@ -2,6 +2,29 @@
 
 A clip that plays well alone can still blend badly. These rules make clips that the engine can layer, sync and warp (the plan is [docs/systems/animation/plan.md](../../docs/systems/animation/plan.md)). Clips on the standard skeleton ([RIG.md](RIG.md)) go in a `.clips` clip set so every humanoid can use them; a character's own clips stay in its document.
 
+## Check skin motion when authoring a clip
+
+Run the [soft-body review](../mesh-critique/GATES.md#soft-bodies-in-motion)
+on each shared body after editing clips, masks, drivers or blends. Test
+the endpoints, in-betweens, both sides of a cycle, transitions and the
+release from contact. Sample the actual runtime blend separately from
+its source clips. Keep the motion fixed while diagnosing a skin fault.
+
+Use a temporary clip set with combinations absent from the fit. Include
+a turned head with an open jaw, a wrist bend with thumb opposition,
+mirrored high reaches with knee lift, and independent facial controls.
+Test approach to the rig's limits separately from ordinary movement.
+Compare the same triangle IDs, contact runs and clay profiles against the
+previous export. Follow the [joint repair procedure](RIG.md#catch-compression-in-motion)
+when several motions fail in the same place.
+
+Check for distant collisions even when each joint stays inside its own
+limits. A bent elbow on a high reach drove the hand into the face. An
+index rotation crossed the middle finger while the web passed strain
+checks. If the bone paths intersect, adjust the reach or finger arc.
+Keep such poses as negative controls for collision detection. Skin
+offsets are for local tissue compression around a plausible pose.
+
 ## Names
 
 `<action>_<direction>` for locomotion, `<action>` for the rest. Lower case, underscores.

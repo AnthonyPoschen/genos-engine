@@ -238,7 +238,12 @@ gear and soft props. Repeat after changing the surface or its motion.
    the saved asset. Include transitions, short actions and secondary
    layers. Check that the reported clip names match the intended set.
    Use separate output directories for each set and view.
-2. Start with the whole surface. Compare the **Clip max on bind** rows
+2. Start with the whole surface. Include detached and hidden parts.
+   Use `--group-by part` or `--group-by bone` and explicit limits to
+   record the worst time in each region and the number of newly affected
+   faces. A blink can dominate every global warning while a hand pinches
+   in the same frame. Account for unmatched and overlapping faces.
+   Compare the **Clip max on bind** rows
    from front and back. They show each face at its own worst sample.
    A single worst frame can hide a second fault elsewhere. Compare
    compression and stretch, then use `--peak` for twist, shear, crowding
@@ -255,11 +260,34 @@ gear and soft props. Repeat after changing the surface or its motion.
    [deviation from the chord](../../docs/systems/mesh-checks.md#animated-surface-deformation)
    and inspect the section from the side. Calibrate a local limit on a
    known bad pose and a reviewed improvement. Check the silhouette too.
-5. Recheck the exported surface at the same times and at higher sample
+5. Isolate the cause. Check both triangulations of suspect quads at
+   rest. Space dense rows and move poles off the crease first. If the
+   fault appears only in motion, isolate one driver at a time and compare
+   adjacent **exported** weights, pivots and rotation axes. Check the
+   effect of pruning small influences. Spread the change along connected
+   edges, especially short ones. Never smooth across a gap just because
+   the two surfaces approach each other.
+6. If a weight field cannot follow the bend, fit offsets over a range
+   of poses in the local joint frame. Anchor the patch boundary and
+   landmarks. Penalise stretch, compression and abrupt normal changes
+   on both diagonals. Preserve the intended contact length and outer
+   contour. For simulation, inspect constraints, contact thickness and
+   solver convergence at the failing step. Retest without the suspect
+   driver or constraint to confirm the diagnosis.
+7. Recheck the exported surface at the same times and at higher sample
    density around short events. Inspect the full set again for strain
    transferred to a neighbour, the other side or a transition. Review
-   overlapping drivers, blends and loops in playback. Record which
-   motions, layers and sample times you actually covered.
+   overlapping drivers, blends and loops in playback. Hold back poses
+   from the fit. Combine rotation, bend and load in new directions and
+   check the return to rest. Save a regression that fails on the original
+   asset. Record which motions, layers and sample times you covered.
+
+**Closed seam with crushed ends.** A knee held 137 mm of centre contact
+while the ends of the crease reached 18× compression. Check the flanks
+and the centre independently. Measure signed gaps or triangle crossings
+between non-neighbouring surfaces. Distinguish an intentionally embedded
+root or joined insert from a new crossing on exposed skin. A clean strain
+map alone cannot rule out penetration between distant faces.
 
 For simulated or procedural motion, capture evaluated positions with
 stable IDs and call `DeformationScan.fields` in bind vertex order for the

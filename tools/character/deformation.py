@@ -197,11 +197,42 @@ class DeformationScan:
         except KeyError as err:
             raise ValueError(f"Missing posed vertex {err.args[0]}") from err
 
-    def measure(self, sample, limits=None, *, peaks=None):
+    def dominant_bone(self, loop):
+        influences = Counter()
+        for i in loop:
+            for bone, weight in self.weights.get(i, ()):
+                influences[bone] += weight
+        return max(influences, key=influences.get) if influences else None
+
+    def groups(self, mesh, by):
+        """Group triangle indices without cutting adjacency at region boundaries."""
+        labels = {}
+        if by == "bone":
+            for fid, loop in self.faces.items():
+                labels[fid] = self.dominant_bone(loop) or "(unweighted)"
+        elif by == "part":
+            parts = [(p["name"], set(p["vertices"])) for p in mesh.get("parts", [])]
+            for fid, loop in self.faces.items():
+                names = [name for name, ids in parts if ids.issuperset(loop)]
+                labels[fid] = names[0] if len(names) == 1 else ("(overlap)" if names else "(unassigned)")
+        else:
+            raise ValueError(f"Unknown grouping {by}")
+        rows = {}
+        for k, fid in enumerate(self.face_ids):
+            rows.setdefault(labels[fid], []).append(k)
+        return {label: np.asarray(indices) for label, indices in rows.items()}
+
+    def measure(self, sample, limits=None, *, peaks=None, peak_times=None, time=None):
         """Report the worst locations. Optionally accumulate each triangle's maxima in a clip."""
         result = {}
         for name, field in self.fields(self.points(sample)).items():
             if peaks is not None:
+                if peak_times is not None:
+                    if name not in peaks:
+                        peak_times[name] = np.full(len(field), time, dtype=float)
+                    else:
+                        improved = (field > peaks[name]) | np.isnan(peaks[name])
+                        peak_times[name][improved] = time
                 if name in peaks:
                     np.fmax(peaks[name], field, out=peaks[name])
                 else:
@@ -213,18 +244,41 @@ class DeformationScan:
             k = int(np.nanargmax(field))
             face = int(self.face_ids[k])
             loop = self.faces[face]
-            influences = Counter()
-            for i in loop:
-                for bone, weight in self.weights.get(i, ()):
-                    influences[bone] += weight
             result[name] = {
                 "value": float(field[k]),
                 "p95": float(np.percentile(valid, 95)),
                 "face": face,
                 "vertices": list(loop),
-                "bone": max(influences, key=influences.get) if influences else None,
+                "bone": self.dominant_bone(loop),
                 "rest_center": self.rest[[self.index[i] for i in loop]].mean(0).tolist(),
             }
             if limits and name in limits:
                 result[name]["faces_over_limit"] = len(np.unique(self.face_ids[field > limits[name]]))
         return result
+
+    def group_report(self, groups, peaks, peak_times, limits):
+        """Keep the worst time in each region and distinguish existing bind faults."""
+        bind = self.fields(self.rest)
+        report = {}
+        for label, indices in groups.items():
+            faces = self.face_ids[indices]
+            metrics = {}
+            report[label] = {"faces": len(np.unique(faces)), "metrics": metrics}
+            for name, values in peaks.items():
+                region = values[indices]
+                if not np.isfinite(region).any():
+                    metrics[name] = {"value": None}
+                    continue
+                k = indices[np.nanargmax(region)]
+                row = metrics[name] = {
+                    "value": float(values[k]),
+                    "face": int(self.face_ids[k]),
+                    "time": float(peak_times[name][k]) if peak_times is not None else None,
+                    "bind": float(bind[name][k]),
+                }
+                if name in limits:
+                    above = np.unique(faces[region > limits[name]])
+                    existing = faces[bind[name][indices] > limits[name]]
+                    row["faces_over_limit"] = len(above)
+                    row["new_faces"] = len(np.setdiff1d(above, existing))
+        return report

@@ -39,8 +39,11 @@ A fixed outfit cannot replace the skin that a player can uncover.
 1. **Body** ([MESH.md](MESH.md)). Pass the bare-body gate before any clothing, bone, or clip.
 2. **Rig** ([RIG.md](RIG.md)). Use the standard skeleton names and hierarchy, so the shared masks, hand poses and IK chains work with no extra data.
 3. **Weights** ([RIG.md](RIG.md)). Joint loops first, then `auto_weights`, then the hand and twist rules.
-4. **Clothing and kit** (`mesh-editing`, "Clothing layers, rig and clips").
-5. **Clips** ([ANIMATION.md](ANIMATION.md)). Shared clips go in a `.clips` clip set for the shared skeleton; a character's own clips stay in its document.
+4. **Test the uncovered rig** with the [soft-body review](../mesh-critique/GATES.md#soft-bodies-in-motion).
+   Run the existing clips and independent poses. If there are no clips
+   yet, drive representative bends and contacts on a temporary copy.
+5. **Clothing and kit** (`mesh-editing`, "Clothing layers, rig and clips"). Repeat the review across layers.
+6. **Clips** ([ANIMATION.md](ANIMATION.md)). Keep shared clips in the skeleton's `.clips` set and character-specific clips in the character document. Recheck every affected body.
 
 ## What the engine does with a humanoid
 

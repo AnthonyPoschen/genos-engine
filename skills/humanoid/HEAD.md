@@ -136,6 +136,29 @@ using `probe`. That command reads the document surface at rest.
    Check the surface between poses and [test the layers](ANIMATION.md#the-head)
    over a moving base.
 
+### Check the hidden returns
+
+Run the [soft-body review](../mesh-critique/GATES.md#soft-bodies-in-motion)
+inside the socket and mouth as well as outside. A blink passed globe
+coverage while a triangle near the outer corner compressed 92×. Compare
+both triangulations in partial closure and reopening. Leave space for
+the wet margin to turn around the pinned corner. Carry each column's
+rotation through the return and taper into the socket. Verify the seal
+again from several angles and vary the upper and lower controls separately.
+Test opposing margins with [crossing_quads](../../docs/systems/mesh-checks.md#animated-surface-deformation).
+A fully covered eye still had 68 crossing pairs. Ease the local rotation
+at the first contact, then recheck the uncovered area. Apply the same
+test to the lip seal. Leave room in bind for the travel of both controls
+through the inner rows as well as the visible edge.
+
+At the lips, distribute the corner pull over the inner cheek. Average
+weights along connected edges with greater weight on short edges. Keep
+the ordered upper and lower arcs distinct. Transfer stray influence from
+the opposite lip to its parent rather than allowing both lip controls to
+pull a point apart. Check open, rounded, sealed and intermediate shapes
+with a moving neck. Compare tooth, gum and tongue clearance. An isolated
+stress rotation far outside the rig limit needs a separate report.
+
 ## Leave room for hair
 
 Fit a complete shaved skull first. At the temples, crown and back, estimate

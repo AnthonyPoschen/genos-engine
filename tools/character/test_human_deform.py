@@ -78,6 +78,43 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(middle["samples"], 2)
         self.assertAlmostEqual(middle["metrics"]["stretch"]["value"], 1.5)
 
+    def test_region_peaks_keep_separate_times_and_count_each_original_face_once(self):
+        # The first quad grows even more at a different time. The global
+        # stretch peak alone would hide the second quad's earlier problem.
+        self.clip["tracks"].append(
+            {
+                "bone": "base",
+                "keys": [
+                    {"time": t, "rotation": [0, 0, 0], "offset": [amount, 0, 0]}
+                    for t, amount in [(0, 0), (0.4, 0), (1, 3)]
+                ],
+            }
+        )
+        mesh = self.doc["mesh"]
+        mesh["bones"].append({"name": "anchor", "parent": None, "position": [0, 0, 0], "tail": [0, 1, 0]})
+        mesh["weights"][:2] = [[i, [["anchor", 1]]] for i in (1, 2)]
+        mesh["weights"][2:4] = [[i, [["base", 0.9], ["anchor", 0.1]]] for i in (11, 12)]
+        mesh["clips"] = [self.clip]
+        self.path.write_text(json.dumps(self.doc))
+        report = self.run_screen("--group-by", "bone", "--limit", "stretch=1.5", code=1)
+        groups = report["groups"]
+        self.assertEqual(set(groups), {"anchor", "slide"})
+        self.assertEqual(groups["anchor"]["metrics"]["stretch"]["time"], 1)
+        second = groups["slide"]["metrics"]["stretch"]
+        self.assertEqual(second["face"], 48)
+        self.assertAlmostEqual(second["time"], 0.4)
+        self.assertAlmostEqual(second["value"], 2)
+        self.assertEqual(second["faces_over_limit"], 1)
+        self.assertEqual(second["new_faces"], 1)
+        # Only one quad belongs wholly to the named part. Keep the seam.
+        mesh["parts"] = [
+            {"name": "pad", "parent": None, "vertices": [1, 2, 11, 12], "relation": {"kind": "unique"}}
+        ]
+        self.path.write_text(json.dumps(self.doc))
+        bind = self.run_screen("--rest", "--group-by", "part", "--limit", "aspect=0.9", code=1)
+        self.assertEqual(sum(row["faces"] for row in bind["groups"].values()), 2)
+        self.assertEqual(bind["groups"]["pad"]["metrics"]["aspect"]["new_faces"], 0)
+
     def test_heatmap_captures_the_peak_key_with_original_ids_and_limits(self):
         directory = self.path.parent / "output"
         report = self.run_screen(
