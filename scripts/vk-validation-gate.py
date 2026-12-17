@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run genos-camera and the frame, cone resize, skinned and scope tests under the Khronos validation layer
+"""Run genos-camera and the frame, resize, skinned and scope tests under the Khronos validation layer
 and fail on any validation error not listed in lint/vk-device-limits.txt.
 
 Test pass/fail is not graded here (software-GPU results are unproven); only
@@ -145,6 +145,30 @@ def main() -> int:
                 "--test-threads=1",
             ]
         )
+        # The first Fallback composite after resize binds the reflection pair
+        # even with a zero view budget. A later water draw cannot initialise it.
+        fallback = run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                *profile,
+                "-p",
+                "genos-render",
+                "--test",
+                "swapchain_recreate",
+                "a_resize_replaces_the_swapchain_and_keeps_presenting",
+                "--",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ]
+        )
+        if "Validation Error" not in fallback and "test result: ok. 1 passed" not in fallback:
+            print(fallback[-2000:])
+            print("the Fallback resize test did not present its frames", file=sys.stderr)
+            return 1
+        text += fallback
         # Odd pixel counts expose clears into allocation padding. The test
         # also reads cone statistics back from the work buffer.
         resize = "the_room_corner_blocks_bounce_after_a_resize"

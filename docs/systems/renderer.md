@@ -281,6 +281,8 @@ Run `cargo test -p genos-render --test gate_presented water_flows_below_a_dry_de
 
 Run that check and `cargo test -p genos-render --test reflections_frame` with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Check the logs with `scripts/vk-validation-gate.py`. The old composite pass used incompatible dependencies on the scene framebuffer (00904). It also omitted a shader stage in each push (01796). The composite now uses the scene pass that keeps depth and pushes both stages.
 
+On Fallback, the mirror and portal composite binds the shared reflection images even when the view budget is zero. Transition both images before the first composite after creation or resize. Waiting for the water pass caused Vulkan error 09600 on the colour and depth images at each size. `scripts/vk-validation-gate.py` runs `swapchain_recreate` under the validation layer to catch this. The six successful presents alone did not catch the layout errors.
+
 Also capture the editor with an overlay above water. Run `genos-editor --headless --scene water --frames 6` with the same validation layer. Check the log with `scripts/vk-validation-gate.py <log>`. The overlay used to inherit the water descriptor set (08600). It now binds the raster set before drawing the controls.
 
 ### Water colour

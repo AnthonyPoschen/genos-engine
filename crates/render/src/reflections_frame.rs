@@ -316,6 +316,9 @@ impl Gpu {
         self.stamp_reflection(0, 1);
         self.copy_scene_depth();
         self.upload_water_buffer()?;
+        // Even at a zero view cap the composite binds both sampled images.
+        // Transition them before the first draw after creation or resize.
+        self.prepare_reflection_target();
         let mut drawn = 0u32;
         let count = self.reflection.plane_count;
         for index in 0..count {
@@ -336,7 +339,6 @@ impl Gpu {
         }
         self.reflection.views_drawn = drawn;
         if self.reflection.water_on {
-            self.prepare_reflection_target();
             if self.reflection.water.active() {
                 self.copy_water_background();
             }
@@ -374,7 +376,6 @@ impl Gpu {
         } else {
             mirror_view_proj(eye, forward, self.reflection.aspect, origin, normal)
         };
-        self.prepare_reflection_target();
         self.begin_target_pass(self.reflection.clear_pass, self.reflection.fb, true);
         unsafe {
             let pipe = if portal {
