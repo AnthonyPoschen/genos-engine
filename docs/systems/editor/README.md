@@ -239,6 +239,32 @@ for a headless `--drive` capture. Run
 `cargo test -p genos-editor --bin genos-editor vehicle::poses` to check
 wraparound, reversal, visibility timing and invalid tracks.
 
+Add a `clip` to a model to animate its named nodes independently of
+the group. For example, this attachment mounts facing backwards and
+spins its roller twice while lowering it one metre.
+
+```json
+{"model":"awning.glb","at":[0,1,0],"yaw_degrees":180,"degrees_z":[null,0],
+ "clip":{"key":"key_left_bracket","seconds":1.4,"start":0,"nodes":{
+   "roll":{"samples":[[0,0,0,0,1,1,1],[0,-1,0,-720,0.5,0.5,1]]},
+   "sheet":{"show_from":0.5}
+ }}}
+```
+
+Press the clip key to play or reverse from the current position.
+Each instance needs its own key, distinct from the group keys. A hidden
+attachment pauses and ignores input until it appears again. To test this,
+hide a moving model, press its key, then refit it. In `editor.context`,
+check that its entry under `poses[].clips` keeps its normalized `time` and
+`target` while hidden and resumes toward that target when visible.
+
+`seconds` must be positive. `start` sets the initial time from 0 to 1
+and defaults to 0. Motion eases in and out. Supply at least two samples
+evenly spaced along the eased `travel`. Each sample gives XYZ translation
+in metres, rotation about Z in degrees and three positive scale factors
+in attachment space. For visibility alone, use `show_from` to reveal
+a node once travel reaches that fraction. Unknown node names fail to load.
+
 These are local editor controls. The author supplies the poses and owns
 the selected step. No state is replicated, predicted or rolled back.
 The headless editor can restore a step without input. The preview does

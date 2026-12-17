@@ -1,6 +1,8 @@
 //! Preview equipment on a parked vehicle. The game supplies the complete set
-//! of poses. The editor only steps through them and interpolates the hinges.
+//! of poses. Hinges and attachment clips animate in the vehicle frame.
+mod clip;
 use super::{number, Key, Mat4, Part, Path, Value, Vec3, World};
+use clip::Clip;
 use genos_json::{array, float, int, object, string};
 use genos_load::GltfScene;
 use std::collections::HashMap;
@@ -10,6 +12,7 @@ struct Track {
     parts: Vec<Part>,
     angles: Vec<Option<f32>>,
     current: Option<f32>,
+    clip: Option<Clip>,
 }
 
 pub(super) struct Group {
@@ -24,22 +27,37 @@ fn angles(spec: &Value) -> Result<Vec<Option<f32>>, String> {
         .filter(|a| a.len() >= 2)
         .ok_or("vehicle poses need at least two degrees_z entries")?
         .iter()
-        .map(|v| match v {
-            Value::Null => Ok(None),
-            _ => number(v)
+        .map(|v| {
+            if matches!(v, Value::Null) {
+                return Ok(None);
+            }
+            number(v)
                 .filter(|a| a.abs() <= 360.)
                 .map(Some)
-                .ok_or_else(|| "degrees_z must be null or an angle from -360 to 360".to_owned()),
+                .ok_or_else(|| "degrees_z must be null or an angle from -360 to 360".to_owned())
         })
         .collect()
+}
+
+fn keyboard_key(spec: &Value) -> Result<Key, String> {
+    spec.get("key")
+        .and_then(Value::as_str)
+        .filter(|s| s.starts_with("key_"))
+        .and_then(genos_input::parse)
+        .ok_or_else(|| "vehicle pose needs a keyboard key".into())
+}
+
+struct Model {
+    parts: Vec<Part>,
+    names: Vec<Option<String>>,
 }
 
 fn attachment(
     spec: &Value,
     dir: &Path,
     world: &mut World,
-    models: &mut HashMap<String, Vec<Part>>,
-) -> Result<(Mat4, Vec<Part>), String> {
+    models: &mut HashMap<String, Model>,
+) -> Result<(Mat4, Vec<Part>, Option<Clip>), String> {
     let file = spec
         .get("model")
         .and_then(Value::as_str)
@@ -52,16 +70,36 @@ fn attachment(
         _ => None,
     }
     .ok_or("vehicle pose needs at in metres [x,y,z]")?;
+    let yaw = spec
+        .get("yaw_degrees")
+        .map_or(Some(0.), number)
+        .ok_or("attachment yaw_degrees must be finite")?;
+    let pivot = Mat4::from_translation(at) * Mat4::from_axis_angle(Vec3::Y, yaw.to_radians());
     let parts = if let Some(source) = models.get(file) {
-        source.iter().map(|p| p.instance(world)).collect()
+        source.parts.iter().map(|p| p.instance(world)).collect()
     } else {
         let gltf = genos_load::load_gltf_file(dir.join(file))
             .map_err(|e| format!("vehicle pose {file}: {e}"))?;
-        let parts = Part::load(world, &gltf);
-        models.insert(file.to_owned(), parts.clone());
+        let (parts, names): (Vec<_>, Vec<_>) = world
+            .add_gltf_instances(&gltf, &Mat4::IDENTITY.cols, false)
+            .filter_map(|(i, obj)| {
+                Some((Part::get(world, obj)?, gltf.instances[i].node_name.clone()))
+            })
+            .unzip();
+        models.insert(
+            file.to_owned(),
+            Model {
+                parts: parts.clone(),
+                names,
+            },
+        );
         parts
     };
-    Ok((Mat4::from_translation(at), parts))
+    let clip = spec
+        .get("clip")
+        .map(|c| Clip::load(c, &models[file].names))
+        .transpose()?;
+    Ok((pivot, parts, clip))
 }
 
 impl Group {
@@ -76,22 +114,19 @@ impl Group {
         };
         let mut result = Vec::new();
         let mut models = HashMap::new();
+        let mut keys = Vec::new();
         for group in groups
             .as_array()
             .ok_or("vehicle pose_groups must be an array")?
         {
-            let key = group
-                .get("key")
-                .and_then(Value::as_str)
-                .filter(|s| s.starts_with("key_"))
-                .and_then(genos_input::parse)
-                .ok_or("vehicle pose group needs a keyboard key")?;
-            if result.iter().any(|g: &Self| g.key == key) {
+            let key = keyboard_key(group)?;
+            if keys.contains(&key) {
                 return Err(format!(
                     "duplicate vehicle pose key {}",
                     genos_input::name(key)
                 ));
             }
+            keys.push(key);
             let step = group
                 .get("start")
                 .map_or(Some(0), Value::as_u64)
@@ -112,12 +147,26 @@ impl Group {
                     return Err("vehicle pose tracks need equal lengths".into());
                 }
                 let current = *angles.get(step).ok_or("vehicle pose start out of range")?;
-                let (pivot, parts) = if let Some(node) = spec.get("node").and_then(Value::as_str) {
-                    Part::take_node(world, body, node)
-                        .ok_or_else(|| format!("vehicle pose needs body node {node}"))?
-                } else {
-                    attachment(spec, dir, world, &mut models)?
-                };
+                let (pivot, parts, clip) =
+                    if let Some(node) = spec.get("node").and_then(Value::as_str) {
+                        if spec.get("clip").is_some() {
+                            return Err("pose clips require an attachment model".into());
+                        }
+                        let (pivot, parts) = Part::take_node(world, body, node)
+                            .ok_or_else(|| format!("vehicle pose needs body node {node}"))?;
+                        (pivot, parts, None)
+                    } else {
+                        attachment(spec, dir, world, &mut models)?
+                    };
+                if let Some(c) = &clip {
+                    if keys.contains(&c.key) {
+                        return Err(format!(
+                            "duplicate vehicle pose key {}",
+                            genos_input::name(c.key)
+                        ));
+                    }
+                    keys.push(c.key);
+                }
                 if parts.is_empty() {
                     return Err("empty vehicle pose model".into());
                 }
@@ -126,6 +175,7 @@ impl Group {
                     parts,
                     angles,
                     current,
+                    clip,
                 });
             }
             result.push(Self { key, step, tracks });
@@ -143,8 +193,9 @@ impl Group {
             match (&mut t.current, t.angles[self.step]) {
                 (Some(a), Some(goal)) => {
                     let limit = 180. * dt;
-                    *a += (goal - *a).clamp(-limit, limit);
-                    moving |= *a != goal;
+                    let remaining = goal - *a;
+                    moving |= remaining.abs() > limit;
+                    *a += remaining.clamp(-limit, limit);
                 }
                 (_, None) => t.current = None,
                 _ => (),
@@ -156,6 +207,11 @@ impl Group {
                 t.current = t.angles[self.step];
             }
         }
+        for t in &mut self.tracks {
+            if let (Some(_), Some(clip)) = (t.current, &mut t.clip) {
+                clip.advance(pressed(clip.key), dt);
+            }
+        }
     }
 
     pub(super) fn place(&self, body: Mat4, world: &mut World) -> bool {
@@ -163,12 +219,16 @@ impl Group {
             let pose = body
                 * t.pivot
                 * Mat4::from_axis_angle(Vec3::Z, t.current.unwrap_or_default().to_radians());
-            t.parts.iter().all(|part| {
+            t.parts.iter().enumerate().all(|(i, part)| {
                 let Some(object) = world.objects.get_mut(part.index) else {
                     return false;
                 };
-                object.hidden = t.current.is_none();
-                part.place(world, pose).is_some()
+                let local = t.current.and_then(|_| match &t.clip {
+                    None => Some(pose),
+                    Some(clip) => clip.pose(i).map(|offset| pose * offset),
+                });
+                object.hidden = local.is_none();
+                local.is_none_or(|matrix| part.place(world, matrix).is_some())
             })
         })
     }
@@ -176,7 +236,16 @@ impl Group {
     pub(super) fn readout(&self) -> Value {
         object([
             ("key", string(genos_input::name(self.key))),
-            ("step", int(self.step as i64)),
+            ("step", int(i64::try_from(self.step).unwrap_or(i64::MAX))),
+            (
+                "clips",
+                array(
+                    self.tracks
+                        .iter()
+                        .filter_map(|t| t.clip.as_ref().map(Clip::readout))
+                        .collect(),
+                ),
+            ),
             (
                 "degrees_z",
                 array(
@@ -198,6 +267,7 @@ mod tests {
             pivot: Mat4::IDENTITY,
             parts: vec![],
             current: angles[0],
+            clip: None,
             angles,
         };
         Group {
@@ -231,13 +301,51 @@ mod tests {
     }
 
     #[test]
-    fn invalid_track_never_becomes_a_hidden_part() {
+    fn invalid_track_never_becomes_a_hidden_part() -> Result<(), String> {
         for spec in [
             r#"{"degrees_z":[0,"off"]}"#,
             r#"{"degrees_z":[0,361]}"#,
             r#"{"degrees_z":[90]}"#,
         ] {
-            assert!(angles(&genos_json::parse(spec).unwrap()).is_err());
+            assert!(angles(&genos_json::parse(spec)?).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn clips_reverse_in_place_and_pause_while_detached() -> Result<(), String> {
+        let spec = genos_json::parse(
+            r#"{"key":"key_t","seconds":1,"nodes":{
+            "moving":{"samples":[[0,0,0,0,1,1,1],[0,-1,0,720,0.5,0.5,1]]},
+            "panel":{"show_from":0.4}
+        }}"#,
+        )?;
+        let names = [Some("moving".to_owned()), Some("panel".to_owned())];
+        assert!(Clip::load(&spec, &names[..1]).is_err());
+        let mut g = group();
+        g.tracks[2].clip = Some(Clip::load(&spec, &names)?);
+        let pose = |g: &Group, index| g.tracks[2].clip.as_ref().and_then(|c| c.pose(index));
+        g.advance(|k| k == Key::key_t, false, 1.);
+        g.advance(|k| k == Key::key_b, false, 1.);
+        assert!(pose(&g, 1).is_none());
+        g.advance(|k| k == Key::key_t, false, 0.5);
+        let mid = pose(&g, 0).ok_or("missing halfway transform")?;
+        assert!((mid.cols[13] + 0.5).abs() < 1e-5 && (mid.cols[0] - 0.75).abs() < 1e-5);
+        assert!(pose(&g, 1).is_some());
+        g.advance(|k| k == Key::key_b, true, 1.);
+        g.advance(|k| k == Key::key_t, false, 1.);
+        assert_eq!(pose(&g, 0).map(|m| m.cols), Some(mid.cols));
+        // A newly fitted attachment must wait for the hinge to clear.
+        g.advance(|k| k == Key::key_b, false, 0.25);
+        assert_eq!(g.tracks[2].current, None);
+        assert_eq!(pose(&g, 0).map(|m| m.cols), Some(mid.cols));
+        g.advance(|k| k == Key::key_t, false, 0.25);
+        assert_eq!(g.tracks[2].current, Some(0.));
+        let returning = pose(&g, 0).ok_or("missing return transform")?;
+        assert!((-0.5..0.).contains(&returning.cols[13]));
+        assert!(returning.cols[0] < 0. && pose(&g, 1).is_none());
+        g.advance(|_| false, false, 1.);
+        assert_eq!(pose(&g, 0).map(|m| m.cols), Some(Mat4::IDENTITY.cols));
+        Ok(())
     }
 }
