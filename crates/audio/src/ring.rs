@@ -1,6 +1,6 @@
 //! One preallocated single-producer command ring.
 //!
-//! The frame thread pushes. The device thread pops. A full ring drops the newest
+//! The frame thread or its propagation worker pushes. The device thread pops. A full ring drops the newest
 //! command. Head and tail are atomics. The quantum does not lock and does not allocate.
 
 use std::cell::UnsafeCell;
@@ -91,20 +91,34 @@ impl CommandRing {
 
     /// Push `command`. Returns false when the ring is full; the command is dropped.
     pub fn push(&self, command: &Command) -> bool {
+        if self.try_publish(std::slice::from_ref(command)) {
+            return true;
+        }
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        false
+    }
+
+    pub(crate) fn try_publish(&self, commands: &[Command]) -> bool {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) >= CAPACITY {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+        if commands.len() > CAPACITY.saturating_sub(tail.wrapping_sub(head)) {
             return false;
         }
-        let index = tail % CAPACITY;
-        // SAFETY: this slot is free. The producer is the only writer, and the
-        // consumer does not read it until the `tail` store below.
-        unsafe {
-            *self.slots[index].get() = *command;
+        for (offset, command) in commands.iter().enumerate() {
+            let index = tail.wrapping_add(offset) % CAPACITY;
+            // SAFETY: the single producer owns these free slots until it releases the new tail.
+            unsafe {
+                *self.slots[index].get() = *command;
+            }
         }
-        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        self.tail
+            .store(tail.wrapping_add(commands.len()), Ordering::Release);
         true
+    }
+
+    pub(crate) fn ready(&self) -> usize {
+        let head = self.head.load(Ordering::Relaxed);
+        self.tail.load(Ordering::Acquire).wrapping_sub(head)
     }
 
     pub(crate) fn pop(&self) -> Option<Command> {

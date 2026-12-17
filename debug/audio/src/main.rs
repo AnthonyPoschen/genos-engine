@@ -2,6 +2,7 @@ mod benchmark;
 mod boat;
 mod output;
 mod passage;
+mod threads;
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -15,6 +16,7 @@ const RATE: u32 = 48_000;
 const HELP: &str = "genos-audio-debug [--scene NAME] [--view NAME] [--out DIR]
   --scene NAME   echo (default) plays three bursts. river, lake and ocean run a six-second boat passage.
   --view NAME    For a boat, use dip (default), open, deck, under or dive.
+  --threads      Measure 32 voices and a 120 ms frame stall on a paced fake device.
   --bench        Benchmark 32 voices in the echo scene and print timings without writing files.
   --out DIR      Write stereo WAV, waveform PNG and JSON under DIR/audio (default ./genos-debug/audio).
   -h, --help     Show this help.";
@@ -33,12 +35,14 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut scene = "echo".to_string();
     let mut bench = false;
+    let mut threads = false;
     let mut view = None;
     let mut output = DebugSettings::default();
     output.set_key("out", "genos-debug")?;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--bench" => bench = true,
+            "--threads" => threads = true,
             "--view" => view = Some(args.next().ok_or("missing view")?),
             "--scene" => scene = args.next().ok_or("missing scene")?,
             "--out" => output.set_key("out", &args.next().ok_or("missing output directory")?)?,
@@ -48,6 +52,13 @@ fn run() -> Result<(), String> {
             }
             _ => return Err(format!("unknown argument {flag}\n{HELP}")),
         }
+    }
+    if threads {
+        if bench || scene != "echo" || view.is_some() {
+            return Err("--threads runs a separate echo probe".into());
+        }
+        println!("{}", encode(&threads::run()?));
+        return Ok(());
     }
     if bench {
         if scene != "echo" || view.is_some() {

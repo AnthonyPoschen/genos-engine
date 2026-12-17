@@ -45,7 +45,41 @@ A running game calls `start_with` and `Stream::push`. After the camera step it c
 
 ## Propagation
 
-For a resident world sound, build an `AcousticScene` on the frame thread.
+### Live playback
+
+Call `start_spatial(device, clips)` once for resident clips. The game supplies a `SpatialFrame` after the camera and physics step.
+Use `SpatialFrame::new(listener, surfaces, commands)` and share unchanged surfaces through `Arc<[Surface]>`.
+For water, chain `.with_water(Arc::clone(&water), world.origin, f32_from_f64(world.water_seconds))`.
+Share the water regions until they change. Poses, the origin and the wave clock must describe the same instant.
+
+`SpatialStream::try_submit` returns without waiting for tracing or playback. Only one frame can wait behind the active calculation.
+On `TrySendError::Full(frame)`, retain its events in order for retry with the latest pose. On disconnection, reopen the stream.
+Send up to 32 commands per frame. A positional World `Play` starts propagation.
+The worker tracks loops across frames, including frames with no commands. Use `SetPose` to move a loop and `Stop` to release it.
+One-shots keep their initial paths. Explicit `SetPaths` or `PlayPropagated` transfers path updates back to the caller.
+Music and UI pass through. `stop` joins both threads at shutdown.
+
+In this mode `genos-audio-paths` takes the frame thread's role as the sole producer of the device ring in ADR 0041.
+It traces, validates and publishes the batch in one operation. The mixer snapshots the available commands at the start of each buffer.
+While the game or path worker stalls, `genos-audio` keeps playing with the last complete paths. New events wait for publication.
+The OS schedules the two threads. Neither reserves a CPU core.
+
+Run `cargo run --release -p genos-audio-debug -- --threads` for a headless check with 32 loops.
+It prints three thread ids, 100 timings and the number of 10 ms device buffers completed during a 120 ms frame stall.
+The fake output starts halfway through one period. `periods_at_resume` counts completed writes when the frame wakes.
+`silent_periods` checks all 12 captured buffers. This measures thread separation and excludes a physical sound device.
+Three release runs on the Ryzen 7 9800X3D each completed 12 buffers during the pause, with zero silent buffers and drops.
+Median submission took 0.54–0.59 µs with shared geometry and prebuilt commands. Worker preparation took 17.20–17.28 µs.
+
+| Failure | Probe |
+|---|---|
+| Input outruns tracing or playback | `SpatialStats::busy` counts immediate returns. `published` counts complete batches. `last_trace_ns` times the last successful calculation. |
+| Invalid clip, voice, geometry, pose, clock or batch size | `rejected` counts whole batches discarded by the worker. The previous loops survive. |
+| Playback stops when game updates pause | Run `cargo test -p genos-audio --test spatial` for the delayed underwater impulse, inverted echo, loop movement and event retry. Check `SpatialStats::audio` for device failures and drops. |
+
+### Manual and offline paths
+
+For synchronous control, build an `AcousticScene` on the calling thread.
 Give it up to 32 nearby `Surface` boxes. Reuse the direct `Barrier` bounds and absorption.
 Assign a stable id to each box, including moving solids.
 Set the pressure multiplier `reflection` between 0 and 1.
@@ -175,7 +209,7 @@ Each column summarizes the five runs. The last column is the slowest individual 
 | Operation | Median of medians | Median of 95th percentiles | Maximum |
 |---|---:|---:|---:|
 | Ordinary mix | 98.49 | 102.06 | 159.73 |
-| Frame-thread path calculation | 16.83 | 17.31 | 25.28 |
+| Synchronous path calculation | 16.83 | 17.31 | 25.28 |
 | Mix with four echoes per voice | 934.05 | 948.74 | 1124.33 |
 
 The propagated mix took about 0.84 ms more per 10 ms buffer at the median.

@@ -16,7 +16,7 @@ use crate::mix::{quantize_into, render_source, Barrier, Listener, Source};
 use crate::path::DevicePath;
 use crate::ring::{Command, CommandRing};
 
-const VOICES: usize = 32;
+pub(crate) const VOICES: usize = 32;
 
 #[derive(Clone, Copy)]
 struct Voice {
@@ -152,7 +152,7 @@ pub struct AudioStats {
 
 /// A running mix thread and its command ring.
 pub struct Stream {
-    commands: Arc<CommandRing>,
+    pub(crate) commands: Arc<CommandRing>,
     listener: Arc<ListenerSlot>,
     counters: Arc<Counters>,
     stop: Arc<AtomicBool>,
@@ -426,7 +426,7 @@ fn run_device<D: DevicePath>(
             std::hint::spin_loop();
             continue;
         }
-        for _ in 0..crate::ring::CAPACITY {
+        for _ in 0..commands.ready() {
             let Some(command) = commands.pop() else { break };
             apply(&command, &mut voices, clips, counters, &mut bus_gains);
         }

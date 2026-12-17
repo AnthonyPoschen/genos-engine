@@ -26,6 +26,8 @@ pub use propagation::{
 mod reverb;
 mod ring;
 mod space;
+mod spatial;
+pub use spatial::{start_spatial, SpatialFrame, SpatialStats, SpatialStream};
 
 pub use bus::{Bus, BusGain, BusGains};
 #[cfg(target_os = "linux")]
