@@ -105,6 +105,37 @@ fn setting(config: &Value, key: &str, low: f32, high: f32) -> Result<f32, String
         .ok_or_else(|| format!("vehicle {key} must be in {low}..={high}"))
 }
 
+fn vehicle_shadows(track: f32, wheelbase: f32, radius: f32) -> [MovingOccluder; 7] {
+    let block = |center, half| MovingOccluder {
+        pose: Mat4::from_translation(center).cols,
+        half,
+        cylinder: false,
+    };
+    let hub = MovingOccluder {
+        pose: Mat4::IDENTITY.cols,
+        half: [radius * 0.33, radius, radius],
+        cylinder: true,
+    };
+    [
+        block(
+            Vec3::Y * (radius * 1.52),
+            [track * 0.49, radius * 0.54, wheelbase * 0.64],
+        ),
+        block(
+            Vec3::Y * (radius * 2.95),
+            [track * 0.48, radius * 0.94, wheelbase * 0.30],
+        ),
+        block(
+            Vec3::new(0., radius * 2.35, wheelbase * 0.45),
+            [track * 0.46, radius * 0.66, wheelbase * 0.16],
+        ),
+        hub,
+        hub,
+        hub,
+        hub,
+    ]
+}
+
 fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
     let field = |key, low, high| setting(config, key, low, high);
     let mass = field("mass_kg", 20., 100_000.)?;
@@ -184,6 +215,8 @@ impl Control {
 
 pub(super) struct Preview {
     world_id: u64,
+    exposure: Option<genos_editor_dock::ObjectExposure>,
+    tuning: Value,
     spawn: RoadCar,
     car: RoadCar,
     parts: [Vec<Part>; 5],
@@ -236,6 +269,42 @@ impl Preview {
         Ok(car)
     }
 
+    fn inspection(
+        command: &Value,
+    ) -> Result<(Option<genos_editor_dock::ObjectExposure>, Value), String> {
+        let exposure = command
+            .get("expose")
+            .map(|spec| {
+                genos_editor_dock::ObjectExposure::parse(
+                    spec,
+                    &[
+                        "motion",
+                        "wheels",
+                        "suspension",
+                        "collision",
+                        "damage",
+                        "tuning",
+                    ],
+                )
+            })
+            .transpose()?;
+        let tuning = Value::Object(
+            [
+                "wheelbase",
+                "track",
+                "radius",
+                "steering",
+                "suspension",
+                "impact",
+                "collision_width_m",
+            ]
+            .into_iter()
+            .filter_map(|key| command.get(key).map(|v| (key.to_owned(), v.clone())))
+            .collect(),
+        );
+        Ok((exposure, tuning))
+    }
+
     fn load(
         command: &Value,
         dir: &Path,
@@ -248,7 +317,8 @@ impl Preview {
                 .get(field)
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("missing vehicle {field} path"))?;
-            genos_load::load_gltf_file(dir.join(path)).map_err(|e| format!("vehicle {field} {path}: {e}"))
+            genos_load::load_gltf_file(dir.join(path))
+                .map_err(|e| format!("vehicle {field} {path}: {e}"))
         };
         let driver = match command.get("driver").and_then(Value::as_array) {
             Some([x, y, z]) => number(x)
@@ -275,6 +345,10 @@ impl Preview {
         if let Some(settings) = command.get("suspension") {
             car.suspend(suspension(settings, track)?);
         }
+        let (exposure, tuning) = Self::inspection(command)?;
+        if let Some(impact) = command.get("impact") {
+            car.enable_impacts(impact)?;
+        }
         let mut body = load("body")?;
         let wheel = load("wheel")?;
         let obstacles = live.terrain_obstacles().cloned();
@@ -285,8 +359,8 @@ impl Preview {
         if chassis.is_empty() || tire.is_empty() {
             return Err("vehicle body and wheel must contain triangles".into());
         }
-        // Bound only real stationary body parts, before adding hidden shadow
-        // boxes. The body coordinates are relative to the axle midpoint.
+        // The game may exclude projecting mirrors from the rigid chassis.
+        // Body coordinates are relative to the axle midpoint.
         let extent = |axis: usize| {
             let (low, high) =
                 chassis
@@ -299,28 +373,20 @@ impl Preview {
             (f32::midpoint(low, high), 0.5 * (high - low))
         };
         let [(x, width), (y, height), (z, depth)] = [0, 1, 2].map(extent);
+        let (x, width) = if command.get("collision_width_m").is_some() {
+            (
+                0.,
+                0.5 * setting(command, "collision_width_m", track, 2. * width)?,
+            )
+        } else {
+            (x, width)
+        };
         car.set_body(
             Vec3::new(x, y, z),
             Vec3::new(width, height, depth),
             obstacles,
         );
-        let block = |center, half| MovingOccluder {
-            pose: Mat4::from_translation(center).cols,
-            half,
-            cylinder: false,
-        };
-        let hub = MovingOccluder {
-            pose: Mat4::IDENTITY.cols,
-            half: [radius * 0.33, radius, radius],
-            cylinder: true,
-        };
-        let shadows = [
-            block(Vec3::Y * (radius * 1.52), [track * 0.49, radius * 0.54, wheelbase * 0.64]),
-            block(Vec3::Y * (radius * 2.95), [track * 0.48, radius * 0.94, wheelbase * 0.30]),
-            block(Vec3::new(0., radius * 2.35, wheelbase * 0.45),
-                  [track * 0.46, radius * 0.66, wheelbase * 0.16]),
-            hub, hub, hub, hub,
-        ];
+        let shadows = vehicle_shadows(track, wheelbase, radius);
         let [fr, rl, rr] =
             std::array::from_fn(|_| tire.iter().map(|part| part.instance(world)).collect());
         let parts = [chassis, tire, fr, rl, rr];
@@ -328,6 +394,8 @@ impl Preview {
             controls,
             linkages,
             shadows,
+            exposure,
+            tuning,
             spawn: car.clone(),
             car,
             parts,
@@ -339,6 +407,18 @@ impl Preview {
             drag: None,
             look: [0.; 2],
         })
+    }
+
+    pub(super) fn exposed(&self) -> Option<genos_editor_dock::ExposedObject> {
+        Some(
+            self.exposure
+                .as_ref()?
+                .snapshot("vehicle", |key| match key {
+                    "suspension" => self.suspension().map_or(Value::Null, |ride| ride.json()),
+                    "tuning" => self.tuning.clone(),
+                    _ => self.car.readout(key),
+                }),
+        )
     }
 
     pub(super) fn hatch_opening(&self) -> Option<f32> {
@@ -482,6 +562,7 @@ impl Preview {
             // The camera can stream a more detailed patch under a parked model.
             self.car
                 .step(dt, 0., 0., true, &|eye| live.terrain_height(eye));
+            live.sync_terrain_damage(dt);
             return self.place(live);
         }
         self.active = !leave;
@@ -493,6 +574,7 @@ impl Preview {
             self.cab = !self.cab;
         }
         if press(Key::key_r) {
+            self.car.reset_damage();
             self.car = self.spawn.clone();
         }
         let [steer, throttle, _] = pointer.walk;
@@ -505,6 +587,7 @@ impl Preview {
                 &|eye| live.terrain_height(eye),
             );
         }
+        live.sync_terrain_damage(dt);
         if !self.place(live) {
             return false;
         }
@@ -517,6 +600,7 @@ impl Preview {
         pointer.motion = None;
         self.aim(live, editor);
         editor.show_drive(self.active.then_some((self.car.speed(), self.cab)));
+        editor.show_condition(self.car.condition());
         true
     }
 }

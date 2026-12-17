@@ -142,8 +142,16 @@ fn braking_at_full_lock_slows_the_car_and_keeps_it_turning() -> Result<(), &'sta
     Ok(())
 }
 
-#[test]
-fn the_body_can_settle_at_a_wall_and_drive_away() -> Result<(), String> {
+fn obstacle(
+    face: [[f32; 3]; 3],
+) -> Result<std::sync::Arc<genos_terrain::collision::Obstacles>, String> {
+    named_obstacle(face, "wall.solid")
+}
+
+fn named_obstacle(
+    face: [[f32; 3]; 3],
+    name: &str,
+) -> Result<std::sync::Arc<genos_terrain::collision::Obstacles>, String> {
     use genos_load::{GltfMesh, GltfScene, MeshInstance, Primitive};
     use genos_terrain::collision::Obstacles;
     use std::sync::Arc;
@@ -152,14 +160,14 @@ fn the_body_can_settle_at_a_wall_and_drive_away() -> Result<(), String> {
     index.add_model(&GltfScene {
         meshes: vec![GltfMesh {
             primitives: vec![Primitive {
-                positions: vec![[-8., 0., 16_396.], [8., 0., 16_396.], [0., 6., 16_396.]],
+                positions: face.to_vec(),
                 indices: vec![0, 1, 2],
                 ..Primitive::default()
             }],
             ..GltfMesh::default()
         }],
         instances: vec![MeshInstance {
-            node_name: Some("wall.solid".to_owned()),
+            node_name: Some(name.to_owned()),
             transform: Mat4::IDENTITY.cols,
             mesh: 0,
             skin: None,
@@ -167,7 +175,12 @@ fn the_body_can_settle_at_a_wall_and_drive_away() -> Result<(), String> {
         ..GltfScene::default()
     })?;
     index.build();
-    let index = Arc::new(index);
+    Ok(Arc::new(index))
+}
+
+#[test]
+fn the_body_can_settle_at_a_wall_and_drive_away() -> Result<(), String> {
+    let index = obstacle([[-8., 0., 16_396.], [8., 0., 16_396.], [0., 6., 16_396.]])?;
     // One float step here is about 2 mm. Vary the stopping gap and how
     // long the springs settle before the driver pulls away.
     for n in 0_i16..120 {
@@ -198,5 +211,133 @@ fn the_body_can_settle_at_a_wall_and_drive_away() -> Result<(), String> {
             car.speed()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_downhill_impact_cannot_suspend_four_unloaded_wheels() -> Result<(), String> {
+    // A rock face rising 0.75 m per metre. The nose catches it while the
+    // chassis is falling and the wheels have reached full droop.
+    let mut car = truck()?;
+    car.set_body(
+        Vec3::Y * 1.1,
+        Vec3::new(1., 0.78, 2.5),
+        Some(obstacle([[-5., 0., -1.4], [5., 0., -1.4], [0., 3., -5.4]])?),
+    );
+    let ride = car.ride.as_mut().ok_or("springs")?;
+    ride.offset.x = 0.59;
+    car.pose.body.cols[13] += 0.59;
+    ride.loads.fill(0.);
+    car.speed = 4.;
+    let mut hit = false;
+    for _ in 0..360 {
+        car.step(1. / 120., 0., 0., false, &FLAT);
+        hit |= car.blocked;
+    }
+    assert!(hit, "missed the rock");
+    let ride = car.suspension().ok_or("suspension")?;
+    assert!(
+        ride.loads.iter().sum::<f32>() > 20000.,
+        "hung at {:?}, loads {:?}",
+        ride.offset,
+        ride.loads
+    );
+    let landed = car.body()[14];
+    car.step(1., -1., 0., false, &FLAT);
+    assert!(car.body()[14] > landed + 1. && !car.blocked);
+    Ok(())
+}
+
+fn approach(name: &str, speed: f32) -> Result<RoadCar, String> {
+    let mut car = truck()?;
+    car.set_body(
+        Vec3::Y,
+        Vec3::new(1.1, 0.7, 2.5),
+        Some(named_obstacle(
+            [[-8., 0., -5.], [8., 0., -5.], [0., 6., -5.]],
+            name,
+        )?),
+    );
+    car.enable_impacts(&genos_json::parse(
+        r#"{
+        "restitution":0.2,"guard_kj":110,"engine_kj":260,
+        "collapse_after":2,"pieces":{"timber":14,"wall":90,"support":140}
+    }"#,
+    )?)?;
+    car.speed = speed;
+    for _ in 0..240 {
+        car.step(1. / 120., 0., 0., false, &FLAT);
+        if car.hit.is_some() {
+            return Ok(car);
+        }
+    }
+    Err("missed contact".to_owned())
+}
+
+#[test]
+fn hard_impacts_rebound_and_consume_guard_before_engine() -> Result<(), String> {
+    let mild = approach("rock.solid", 7.)?;
+    let [guard, engine] = mild.condition().ok_or("no wear")?;
+    assert!(mild.blocked && mild.speed() < -1.);
+    assert!((0. ..1.).contains(&guard) && (engine - 1.).abs() < f32::EPSILON);
+    let hard = approach("rock.solid", 12.)?;
+    let [guard, engine] = hard.condition().ok_or("no wear")?;
+    assert!(hard.speed() < mild.speed());
+    assert!(guard == 0. && engine > 0. && engine < 1.);
+    let wreck = approach("rock.solid", 20.)?;
+    assert_eq!(wreck.condition(), Some([0., 0.]));
+    Ok(())
+}
+
+#[test]
+fn wall_absorbs_a_small_hit_but_a_breach_keeps_forward_momentum() -> Result<(), String> {
+    let name = "damage.house.front.wall.solid";
+    let mut slow = approach(name, 5.)?;
+    assert!(slow.blocked && slow.speed() < 0. && slow.speed() > -0.5);
+    slow.step(1., 1., 0., false, &FLAT);
+    slow.step(1., 1., 0., false, &FLAT);
+    assert_eq!(slow.obstacles.as_ref().ok_or("scene")?.damage_revision(), 0);
+    assert_eq!(slow.impact.as_ref().ok_or("wear")?.count, 1);
+    let mut fast = approach(name, 13.)?;
+    assert!(!fast.blocked && (6. ..11.).contains(&fast.speed()));
+    let [guard, engine] = fast.condition().ok_or("no wear")?;
+    assert!((guard - 65. / 110.).abs() < 0.001 && (engine - 1.).abs() < f32::EPSILON);
+    fast.step(1., 0., 0., false, &FLAT);
+    assert!(fast.body()[14] < -8.);
+    assert!(fast
+        .obstacles
+        .as_ref()
+        .ok_or("scene")?
+        .is_destroyed("house", "front"));
+    fast.reset_damage();
+    assert!(!fast
+        .obstacles
+        .as_ref()
+        .ok_or("scene")?
+        .is_destroyed("house", "front"));
+    let fence = approach("damage.yard.a.timber.solid", 13.)?;
+    assert!(fence.speed() > 11. && fence.condition().ok_or("no wear")?[0] > guard);
+    Ok(())
+}
+
+#[test]
+fn tyres_roll_onto_a_tread_and_restart_on_a_flight() -> Result<(), &'static str> {
+    let mut car = truck()?;
+    let stairs = |p: Vec3| Some(((-p.z - 2.) / 0.4).ceil().clamp(0., 16.) * 0.17);
+    let at = |z| car.axles.rolling_height(Vec3::Z * z, -Vec3::Z, &stairs);
+    assert_eq!(at(-1.5), Some(0.47));
+    assert!(at(-1.8).is_some_and(|y| (0.5..0.64).contains(&y)));
+    for _ in 0..240 {
+        car.step(1. / 120., 1., 0., false, &stairs);
+        if car.body()[14] < -4. {
+            break;
+        }
+    }
+    car.step(1., 0., 0., true, &stairs);
+    assert!(car.speed().abs() < 0.01 && (-8. ..-4.).contains(&car.body()[14]));
+    for _ in 0..480 {
+        car.step(1. / 120., 1., 0., false, &stairs);
+    }
+    assert!(car.body()[14] < -12. && (car.body()[13] - 2.72).abs() < 0.03);
     Ok(())
 }

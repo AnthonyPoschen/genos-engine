@@ -124,10 +124,49 @@ reports signed velocity. The viewport shows km/h.
 
 [RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain below
 each wheel. A missing contact stops travel. The body follows grade and
-crossfall and stops at solid scenery. The chase camera pulls in when a
-wall or overhang blocks the view. The preview models body motion on
-the wheel supports. Horizontal travel still follows a steering curve.
-The preview omits rigid body impacts and rollovers.
+crossfall. The chase camera pulls in near walls and overhangs. The
+preview follows a steering curve plus lateral slip. Pitch and roll are
+bounded by the four-corner suspension. It cannot simulate a rollover.
+
+#### Vehicle contacts
+
+Set `collision_width_m` between track and full model width to centre the
+chassis box and exclude mirrors. With suspension enabled, tyres sample
+their rolling arc over `.ground` edges. An airborne collision used to
+freeze the vehicle above a slope with all four wheels unloaded. The
+solver now keeps the tangent velocity, advances gravity and refits tyre
+contacts after each correction. Loaded tyres scrub sideways speed.
+
+A game can opt into [terrain damage](../terrain.md#static-scenery) by
+adding fields like these to the vehicle command.
+
+```json
+{
+  "impact": {
+    "restitution": 0.2, "guard_kj": 110, "engine_kj": 260,
+    "pieces": {"timber": 14, "wall": 90, "support": 140}, "collapse_after": 2
+  },
+  "expose": {
+    "id": "rover",
+    "fields": ["motion", "suspension", "wheels", "collision", "damage", "tuning"]
+  }
+}
+```
+
+The impact model requires the suspension mass. It ignores wear below
+1.5 m/s of closing speed. A break consumes the role's energy plus half
+that much in crush work. Otherwise a fixed surface uses the configured
+restitution and a structural piece uses a quarter of that value. Only
+front impacts spend the guard and then engine capacity. Engine condition
+scales drive power. **R** restores the spawn and scene damage together.
+
+Inspect `editor.context` → [objects](agent-inspection.md) → `details`.
+Compare each corner's gap, travel, load, spring and damper force with
+the available grip and the current contact. `damage.last_impact` retains
+the last significant hit, its normal, impulse, energy split and the
+current support count for that structure. Run
+`cargo test --release -p genos-editor --bin genos-editor road_motion` for
+the stair restart, airborne contact, rebound and breakage regressions.
 
 The [preview](../../../editor/src/vehicle.rs) moves three boxes with the
 body and one cylinder with each wheel. These [moving occluders](../lighting/README.md#moving-occluders)

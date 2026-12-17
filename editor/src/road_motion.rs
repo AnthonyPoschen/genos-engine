@@ -1,5 +1,9 @@
 //! Vehicle preview on the editor's resident heightfield.
+mod contact;
+mod impact;
 mod suspension;
+mod telemetry;
+mod tyre;
 use suspension::Suspension;
 pub(super) use suspension::Tuning;
 
@@ -90,6 +94,11 @@ pub(super) struct RoadCar {
     bounds: Option<(Vec3, Vec3)>,
     obstacles: Option<Arc<Obstacles>>,
     pub(super) blocked: bool,
+    hit: Option<genos_terrain::collision::Hit>,
+    slide: Vec3,
+    impact: Option<impact::Damage>,
+    input: (f32, f32, bool),
+    missing_ground: bool,
 }
 
 impl RoadCar {
@@ -127,6 +136,11 @@ impl RoadCar {
             bounds: None,
             obstacles: None,
             blocked: false,
+            hit: None,
+            slide: Vec3::ZERO,
+            impact: None,
+            input: (0., 0., false),
+            missing_ground: false,
         })
     }
 
@@ -154,6 +168,7 @@ impl RoadCar {
 
     pub(super) fn park(&mut self) {
         self.speed = 0.0;
+        self.slide = Vec3::ZERO;
     }
 
     fn steer(&mut self, input: f32, dt: f32) {
@@ -239,6 +254,10 @@ impl RoadCar {
     }
 
     fn next_speed(&self, dt: f32, throttle: f32, brake: bool, curvature: f32) -> f32 {
+        if self.ride.as_ref().is_some_and(|s| s.grip() == 0.) {
+            // No tyre force or grade acceleration while in free flight.
+            return self.speed;
+        }
         let drag = 0.0035 * self.speed * self.speed;
         let (grip, grade) = self.ride.as_ref().map_or((f32::INFINITY, 0.), |ride| {
             let lateral = self.speed.powi(2) * curvature;
@@ -254,8 +273,13 @@ impl RoadCar {
         } else if throttle == 0.0 {
             1.25 + drag
         } else {
-            let acceleration =
-                (4.5 * throttle).clamp(-grip, grip) - drag.copysign(self.speed) - grade;
+            let power = self.impact.as_ref().map_or(1., impact::Damage::power);
+            // Low gear adds uphill torque near a standing start, still
+            // bounded by the loaded tyres' share of available friction.
+            let low = (grade * throttle).clamp(0., 2.) * (1. - self.speed.abs() / 8.).max(0.);
+            let acceleration = ((4.5 + low) * throttle * power).clamp(-grip, grip)
+                - drag.copysign(self.speed)
+                - grade;
             return (self.speed + acceleration * dt).clamp(-9.0, 34.0);
         };
         let change = deceleration.min(grip) * dt;
@@ -280,7 +304,10 @@ impl RoadCar {
         brake: bool,
         ground: &Ground<'_>,
     ) {
+        self.input = (throttle, steer, brake);
         let mut remaining = dt.min(1.0);
+        self.blocked = false;
+        self.hit = None;
         while remaining > 1e-6 {
             let tick = remaining.min(1.0 / 120.0);
             remaining -= tick;
@@ -290,12 +317,10 @@ impl RoadCar {
             let travel = f32::midpoint(self.speed, speed) * tick;
             let acceleration = (speed - self.speed) / tick;
             self.speed = speed;
-            if travel != 0. {
-                self.blocked = false;
-            }
+
             if !self.advance(travel, tick, acceleration, curvature, ground) {
                 self.speed = 0.0;
-                break;
+                self.slide = Vec3::ZERO;
             }
         }
     }
@@ -313,52 +338,23 @@ impl RoadCar {
         let lateral = 0.5 * self.axles.wheelbase * turn;
         let back = self.pose.road.transform_vector(Vec3::Z);
         let forward = travel * back.x.hypot(back.z);
-        let x = self.x + f64::from(forward * sin + lateral * cos);
-        let z = self.z + f64::from(-forward * cos + lateral * sin);
-        let eye = Vec3::new(f32_from_f64(x), self.pose.body.cols[13], f32_from_f64(z));
+        let delta = Vec3::new(
+            forward * sin + lateral * cos,
+            0.,
+            -forward * cos + lateral * sin,
+        );
         let yaw = (self.yaw + turn) % TAU;
-        let Some(mut pose) = self.axles.place(eye, yaw, ground) else {
+        let step = contact::Step {
+            yaw,
+            dt,
+            acceleration,
+            lateral: self.speed.powi(2) * curvature,
+        };
+        let Some((delta, pose, suspension)) = self.resolve(step, delta, ground) else {
             return false;
         };
-        let mut suspension = self.ride;
-        if let Some(ride) = &mut suspension {
-            if travel == 0.
-                && (self.pose.road.cols[13] - pose.road.cols[13]).abs() > ride.tune.bump_m
-            {
-                *ride = Suspension::new(ride.tune, &pose);
-            }
-            ride.lateral = self.speed.powi(2) * curvature;
-            ride.longitudinal = acceleration + ride.grade();
-            ride.integrate(&self.axles, &mut pose, yaw, dt);
-        }
-        // Resolve before publishing a pose or rolling the wheels. Retry only the
-        // clear part of a hit step, refitting pitch, steering and contact heights.
-        if travel != 0. || self.blocked {
-            if let (Some(index), Some((center, half))) = (&self.obstacles, self.bounds) {
-                let start = Hull::new(self.pose.body, center, half);
-                let sweep = |body| index.sweep(start, Hull::new(body, center, half));
-                let mut contact = sweep(pose.body);
-                // The first sub-millimetre of travel can round to zero on a
-                // regional map. Squat can then push the tail into the wall
-                // even when driving away. Hold the springs for that step and
-                // sweep again, including the change of heading and grade.
-                if contact.is_some_and(|hit| hit.normal.dot(back) * travel <= 0.) {
-                    if let (Some(ride), Some(previous)) = (&mut suspension, &self.ride) {
-                        ride.constrain(previous, &self.axles, &mut pose, yaw);
-                        contact = sweep(pose.body);
-                    }
-                }
-                if let Some(hit) = contact {
-                    let safe = travel.abs() * hit.time - 0.012;
-                    if !self.blocked && safe > 0. {
-                        self.blocked = true;
-                        self.advance(safe.copysign(travel), dt, acceleration, curvature, ground);
-                    }
-                    self.blocked = true;
-                    return false;
-                }
-            }
-        }
+        let x = self.x + f64::from(delta.x);
+        let z = self.z + f64::from(delta.z);
         self.ride = suspension;
         self.pose = pose;
         self.x = x;

@@ -49,9 +49,12 @@ pub(crate) struct Suspension {
     // Relative displacement, but inertial velocity. A rising road compresses
     // the springs before the body has time to follow it.
     pub offset: Vec3,
-    velocity: Vec3,
+    pub(super) velocity: Vec3,
     pub travel: [f32; 4],
     pub loads: [f32; 4],
+    pub(super) spring: [f32; 4],
+    pub(super) damper: [f32; 4],
+    pub(super) compression_rate: [f32; 4],
     pub lateral: f32,
     pub longitudinal: f32,
 }
@@ -66,6 +69,9 @@ impl Suspension {
             velocity: Vec3::ZERO,
             travel: CORNERS.map(|sign| (sign * road.warp).clamp(-tune.droop_m, tune.bump_m)),
             loads: [tune.mass_kg * G * 0.25; 4],
+            spring: [tune.mass_kg * G * 0.25; 4],
+            damper: [0.; 4],
+            compression_rate: [0.; 4],
             lateral: 0.,
             longitudinal: 0.,
         }
@@ -105,6 +111,9 @@ impl Suspension {
             let damper = (velocity * damping).clamp(-0.5 * weight, 0.5 * weight);
             let bar = t.anti_roll_nm_rad * (x - compression[i ^ 1]) / axles.track.powi(2);
             let spring = t.spring_n_m * (x.min(t.bump_m) + 2. * t.bump_m * stop.powi(3));
+            self.spring[i] = weight * 0.25 + spring;
+            self.damper[i] = damper;
+            self.compression_rate[i] = velocity;
             // The ground can only push. A fully extended wheel has no grip.
             self.loads[i] = if x < -t.droop_m {
                 0.
@@ -137,6 +146,11 @@ impl Suspension {
     pub(super) fn constrain(&mut self, previous: &Self, axles: &Axles, pose: &mut Pose, yaw: f32) {
         self.offset = previous.offset;
         self.velocity = Vec3::ZERO;
+        self.place(axles, pose, yaw);
+    }
+
+    pub(super) fn lift(&mut self, distance: f32, axles: &Axles, pose: &mut Pose, yaw: f32) {
+        self.offset.x += distance;
         self.place(axles, pose, yaw);
     }
 

@@ -442,7 +442,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     editor.open_scene_with_overrides(live.scene().clone(), live.editor_overrides());
     editor.set_viewport([f32_of(first.width), f32_of(first.height)]);
     let mut tools = genos_debug::Tools::new();
-    genos_mcp::command::reserve(&["select", "editor_viewer", "editor_asset_tree", "editor_context", "editor_tool", "editor_ui"]);
+    genos_mcp::command::reserve(&["select", "editor_viewer", "editor_asset_tree", "editor_context", "editor_surface_trace", "editor_tool", "editor_ui"]);
     tools.set_out_dir(opts.out.join("shots"));
     editor.set_scene_name(live.scene_name());
     editor.set_ui_catalog(live.ui_bindings(&tools, None), live.ui_unavailable(&tools));
@@ -600,7 +600,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.rig.editor.cancel_recording();
     }
     if frame.minimized {
-        apply_context_calls(&mut session.rig.editor);
+        apply_context_calls(&mut session.rig);
         wait_deadline(std::time::Duration::from_millis(16));
         return Ok(None);
     }
@@ -611,7 +611,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
     apply_selects(&mut session.rig.editor);
     apply_ui_calls(&mut session.rig, renderer);
-    apply_context_calls(&mut session.rig.editor);
+    apply_context_calls(&mut session.rig);
     apply_viewer_calls(&mut session.rig.editor);
     apply_asset_tree_calls(&mut session.rig.editor);
     let gated = session.focus.gate(&frame);
@@ -891,12 +891,17 @@ fn apply_ui_calls(rig: &mut Rig, renderer: &mut Renderer) {
     }
 }
 
-fn apply_context_calls(editor: &mut Editor) {
-    for pending in genos_mcp::command::take_named(&["editor_context", "editor_tool"]) {
+fn apply_context_calls(rig: &mut Rig) {
+    for pending in genos_mcp::command::take_named(&["editor_context", "editor_surface_trace", "editor_tool"]) {
         let result = if pending.name == "editor_context" {
-            editor.agent_context(&pending.args)
+            let objects = rig.vehicle.iter().filter_map(vehicle::Preview::exposed);
+            rig.editor.agent_context_with_objects(&pending.args, objects)
+        } else if pending.name == "editor_surface_trace" {
+            rig.live.terrain_obstacles()
+                .ok_or_else(|| "a surface trace needs terrain".to_owned())
+                .and_then(|index| index.trace_query(&pending.args))
         } else {
-            editor.agent_tool(&pending.args)
+            rig.editor.agent_tool(&pending.args)
         };
         genos_mcp::command::reply(pending.id, result);
     }

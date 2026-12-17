@@ -722,6 +722,13 @@ impl Editor {
             (_, true, Some(_)) => "H hatch    ",
             _ => "",
         };
+        let condition;
+        let enter = if let (Some(_), Some([guard, engine])) = (drive, self.live.cam.condition) {
+            if guard < 1. || engine < 1. {
+                condition = format!("Guard {:.0}%    Engine {:.0}%    {enter}", guard * 100., engine * 100.);
+                &condition
+            } else { enter }
+        } else { enter };
         let enter_width = ui.font.width(enter);
         for hint in hints {
             let width = speed_width + enter_width + ui.font.width(hint) + 32.0;
