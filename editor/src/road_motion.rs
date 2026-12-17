@@ -218,8 +218,16 @@ impl RoadCar {
         })
     }
 
-    fn curvature(&self) -> f32 {
-        let limit = self.ride.as_ref().map_or(8., Suspension::grip);
+    fn curvature(&self, braking: bool) -> f32 {
+        // At full steering lock split saturated grip equally between the two
+        // axes while braking. Gentler turns leave more grip for slowing down.
+        let limit = self.ride.as_ref().map_or(8., |ride| {
+            if braking {
+                ride.grip() * std::f32::consts::FRAC_1_SQRT_2
+            } else {
+                ride.grip()
+            }
+        });
         if limit == 0. {
             return 0.;
         }
@@ -230,10 +238,10 @@ impl RoadCar {
         requested * limit / limit.hypot(demand)
     }
 
-    fn next_speed(&self, dt: f32, throttle: f32, brake: bool) -> f32 {
+    fn next_speed(&self, dt: f32, throttle: f32, brake: bool, curvature: f32) -> f32 {
         let drag = 0.0035 * self.speed * self.speed;
         let (grip, grade) = self.ride.as_ref().map_or((f32::INFINITY, 0.), |ride| {
-            let lateral = self.speed.powi(2) * self.curvature();
+            let lateral = self.speed.powi(2) * curvature;
             (
                 (ride.grip().powi(2) - lateral.powi(2)).max(0.).sqrt(),
                 ride.grade(),
@@ -277,22 +285,29 @@ impl RoadCar {
             let tick = remaining.min(1.0 / 120.0);
             remaining -= tick;
             self.steer(steer, tick);
-            let speed = self.next_speed(tick, throttle, brake);
+            let curvature = self.curvature(brake || throttle * self.speed < 0.);
+            let speed = self.next_speed(tick, throttle, brake, curvature);
             let travel = f32::midpoint(self.speed, speed) * tick;
             let acceleration = (speed - self.speed) / tick;
             self.speed = speed;
             if travel != 0. {
                 self.blocked = false;
             }
-            if !self.advance(travel, tick, acceleration, ground) {
+            if !self.advance(travel, tick, acceleration, curvature, ground) {
                 self.speed = 0.0;
                 break;
             }
         }
     }
 
-    fn advance(&mut self, travel: f32, dt: f32, acceleration: f32, ground: &Ground<'_>) -> bool {
-        let curvature = self.curvature();
+    fn advance(
+        &mut self,
+        travel: f32,
+        dt: f32,
+        acceleration: f32,
+        curvature: f32,
+        ground: &Ground<'_>,
+    ) -> bool {
         let turn = travel * curvature;
         let (sin, cos) = (self.yaw + 0.5 * turn).sin_cos();
         let lateral = 0.5 * self.axles.wheelbase * turn;
@@ -326,7 +341,7 @@ impl RoadCar {
                     let safe = travel.abs() * hit.time - 0.012;
                     if !self.blocked && safe > 0. {
                         self.blocked = true;
-                        self.advance(safe.copysign(travel), dt, acceleration, ground);
+                        self.advance(safe.copysign(travel), dt, acceleration, curvature, ground);
                     }
                     self.blocked = true;
                     return false;

@@ -115,3 +115,25 @@ fn acceleration_squats_braking_dives_and_rest_settles() -> Result<(), &'static s
     assert!(ride.loads.iter().all(|n| (n - 7357.5).abs() < 120.));
     Ok(())
 }
+
+#[test]
+fn braking_at_full_lock_slows_the_car_and_keeps_it_turning() -> Result<(), &'static str> {
+    for (throttle, brake) in [(0., true), (-1., false)] {
+        let mut car = truck()?;
+        car.step(1., 0., 1., false, &FLAT);
+        car.speed = 25.;
+        car.step(1., throttle, 1., brake, &FLAT);
+        let ride = car.suspension().ok_or("suspension")?;
+        assert!((18.0..21.0).contains(&car.speed), "speed {}", car.speed);
+        assert!(ride.lateral > 4. && car.yaw() > 0.18);
+        assert!(ride.longitudinal.hypot(ride.lateral) < 8.26);
+        assert!((car.inner_degrees() - 43.).abs() < 0.01);
+        if brake {
+            for _ in 0..4 {
+                car.step(1., throttle, 1., brake, &FLAT);
+            }
+            assert_eq!(car.speed, 0.);
+        }
+    }
+    Ok(())
+}

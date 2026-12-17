@@ -147,7 +147,11 @@ The optional `steering` object sets `inner_degrees`, `lock_seconds`
 and `return_seconds`. A short key press makes a small correction. Holding
 the key reaches full lock at any speed. The input takes up to 70% longer
 at speed. The front wheels follow separate arcs. Lateral and longitudinal
-acceleration share the available tyre grip.
+acceleration share the available tyre grip. While braking, a saturated
+turn splits the grip equally between turning and slowing down. A gentle
+turn leaves more grip for the brakes. Run
+`cargo test -p genos-editor --bin genos-editor braking_at_full_lock`
+to check both Space and reverse input from 25 m/s.
 
 Add a `suspension` object to the vehicle command or scene entry to enable
 four sprung wheel stations. Omit it to fit the chassis directly to the road.
