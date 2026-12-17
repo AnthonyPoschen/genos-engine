@@ -134,6 +134,12 @@ The source atlas scales images larger than 4096 on either axis to fit.
    A zero colored vertex count means the imported scene has no tint. A positive count still needs a visual check on the right primitive.
 6. Check the gap to the ground at triangle centers and edge midpoints with each inset level.
    Match the terrain triangle diagonal. Fix buried or competing faces before tuning the maps.
+7. Check [terrain bounce](../../docs/systems/lighting/README.md#terrain-bounce) on a neutral wall.
+   Compare a sunlit patch and a patch under a roof with the same material.
+   Change only the floor color. In the bounce view the wall should pick up that color
+   wherever light reaches the floor. Check which surface is on top first.
+   The floor panels inside the Long Rise hangars cover the yard gravel, so changing
+   the gravel alone tests the apron.
 
 ## Prove the change in the game
 

@@ -779,9 +779,10 @@ fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::Glt
     let field = crate::cone_field::FieldVoxels::with_ground(scene, gltf, eye, fine, ground).brick();
     let (bytes, dispatch) = cone_field_bytes(&field);
     let report = format!(
-        "{} points, {} ground samples, {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} light voxels, {} MiB, {} brick table bytes, {} paged levels, built in {:.2} s",
+        "{} points, {} ground samples ({} below other surfaces), {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} light voxels, {} MiB, {} brick table bytes, {} paged levels, built in {:.2} s",
         field.points,
         ground.count(),
+        ground.lower_samples,
         field.voxels,
         field.fine_bricks.len() / crate::cone_field::FINE_HEADER,
         field.fine_voxels.len() / crate::cone_field::FINE_RECORD,
@@ -1029,10 +1030,10 @@ impl Gpu {
             let gltf = world.gltf_surface.clone();
             let fine = !new_world;
             self.cone.ground_key = crate::cone_field::ground_key(world, eye);
-            let ground = crate::cone_field::Ground::capture(world, eye);
+            let raster = crate::cone_field::GroundRaster::capture(world, eye);
             let handle = std::thread::Builder::new()
                 .name("cone-field".into())
-                .spawn(move || cone_build(&scene, gltf.as_deref(), eye, fine, &ground))
+                .spawn(move || cone_build(&scene, gltf.as_deref(), eye, fine, &raster.resolve()))
                 .map_err(|e| format!("cone field thread: {e}"))?;
             self.cone.building = Some((key, eye, handle));
         }

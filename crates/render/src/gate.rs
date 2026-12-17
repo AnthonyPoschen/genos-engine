@@ -182,6 +182,8 @@ pub const TERRAIN_MORPH: &str = "terrain_morph";
 pub const TERRAIN_SKY: &str = "terrain_sky";
 /// Include nearby ground reflectance in the cone field.
 pub const TERRAIN_BOUNCE: &str = "terrain_bounce";
+/// Keep distinct ground surfaces beneath overhangs in the cone field.
+pub const TERRAIN_OVERHANG: &str = "terrain_overhang";
 /// Let resident landscape meshes block direct sunlight.
 pub const LANDSCAPE_SUN: &str = "landscape_sun";
 
@@ -293,6 +295,7 @@ mod tests {
         assert!(super::guard(super::GLTF_OCCLUSION));
         assert!(super::guard(super::TERRAIN_SKY));
         assert!(super::guard(super::TERRAIN_BOUNCE));
+        assert!(super::guard(super::TERRAIN_OVERHANG));
         assert!(super::guard(super::LANDSCAPE_SUN));
         assert!(super::guard(super::WATER_CLOCK));
         assert!(super::guard(super::OCEAN_WAVES));

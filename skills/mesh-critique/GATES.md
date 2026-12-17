@@ -185,6 +185,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 - **Water motion.** Compare fixed views at two time offsets, including the suspected loop length. Inspect a strip near the far bank as well as the foreground. A near-field picture check passed while the last 19 m of a 61 m channel stayed still. Check the waterline at a fixed post and compare `scene.water_sample` at that point. A moving reflection alone can leave a boat level. See the [river checks](../../docs/systems/renderer.md#moving-rivers).
 
+- **A roof hides the floor from indirect light.** A canopy facing down
+  can cast a correct shadow while a roof facing up erases the floor's
+  reflected color. At Long Rise, check the wall beside the cases inside
+  the hangar as well as the threshold. Run the [roof test](../../docs/systems/lighting/README.md#terrain-bounce)
+  to check color transfer in shade and whether the roof blocks sunlight.
+
 - **Shadows on the floor but flat props.** At Long Rise the yard tint
   contained shelter shadows while a brace left the crate fully lit.
   Reverse the sun and check both the brace and a neighbouring receiver.

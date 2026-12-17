@@ -372,9 +372,13 @@ so direct shadows still use the pixel position.
   patches blend colour and height toward the parent. Fine grain, mapped
   normals and parallax stay in the visible material.
 - The 32 m box around the field centre has 128 × 128 columns at 25 cm
-  spacing. Each column keeps the highest opaque face with an upward normal
-  component of at least 0.5. Overhangs can therefore replace the surface
-  below. Coverage fades over the outer 6 m. The [terrain sky light](#terrain-sky-light)
+  spacing. Opaque faces qualify when the upward component of their normal
+  is at least 0.5. The field worker walks each column from the top down
+  and keeps the next face at least 25 cm below the last one it kept.
+  A hangar roof and its floor each reflect the light that reaches them.
+  A floor panel a few centimetres above gravel replaces the gravel.
+  The test uses the vertical gap even across a voxel boundary.
+- Coverage fades over the outer 6 m. The [terrain sky light](#terrain-sky-light)
   supplies the distant estimate. The heightfield itself still casts no sun shadow.
 
 On Wayland run `cargo test -p genos-render --test gate_presented terrain_bounces -- --nocapture`.
@@ -383,6 +387,14 @@ The old renderer returned RGB (48, 47, 47) over both halves of a red and
 blue texture. On lavapipe the wall now reads (122, 44, 44) over red and
 (44, 44, 123) over blue. A canopy and a disabled sun both give (64, 42, 42)
 over red. The same test switches a streamed patch to its parent colour.
+
+Run `cargo test -p genos-render --test gate_presented terrain_under_a_roof -- --nocapture`
+to check the floor under an upward-facing roof. The canopy in the first
+test faces down and only tests the sun shadow. With the old one-surface
+limit, both floor colours gave the same grey wall. On lavapipe, red now
+gives (42, 26, 25) and blue gives (26, 26, 43). Switching off the sun
+leaves the shaded red result unchanged. Lowering the sun so it shines
+through the opening brings the wall to (80, 27, 26) over red.
 See [the lighting probes](debug-standard.md#terrain-bounce) to inspect a scene.
 
 ## Terrain sky light

@@ -6,8 +6,7 @@ use crate::{
     MAT_TERRAIN,
 };
 
-// Match the coarsest clip volume. One column owns the uppermost
-// upward-facing sample, including where a yard overlays the heightfield.
+// Match the coarsest clip volume in all three axes.
 const SIDE: u16 = 128;
 const STEP: f32 = 0.25;
 const HALF: f32 = 16.0;
@@ -24,15 +23,18 @@ struct Vertex {
 #[derive(Default)]
 pub(crate) struct Ground {
     pub(super) omit_floor: bool,
-    origin: V3,
-    samples: Vec<Option<FieldPoint>>,
+    samples: Vec<FieldPoint>,
+    pub(crate) lower_samples: usize,
 }
 
-impl Ground {
-    pub(crate) fn count(&self) -> usize {
-        self.samples.iter().flatten().count()
-    }
+#[derive(Default)]
+pub(crate) struct GroundRaster {
+    omit_floor: bool,
+    origin: V3,
+    hits: Vec<(u16, FieldPoint)>,
+}
 
+impl GroundRaster {
     pub(crate) fn capture(world: &World, eye: V3) -> Self {
         let origin = eye.map(|v| (v / STEP).floor() * STEP - HALF);
         if !enabled(world) {
@@ -41,7 +43,7 @@ impl Ground {
         let mut grid = Self {
             omit_floor: hidden_floor(world),
             origin,
-            samples: Vec::new(),
+            hits: Vec::new(),
         };
         let linear = crate::gltf_draw::srgb_lut();
         for obj in world.objects.iter().filter(|o| nearby(o, eye)) {
@@ -142,8 +144,8 @@ impl Ground {
         if xs.is_empty() || zs.is_empty() {
             return;
         }
-        if self.samples.is_empty() {
-            self.samples.resize(usize::from(SIDE).pow(2), None);
+        if self.hits.is_empty() {
+            self.hits.reserve(usize::from(SIDE).pow(2));
         }
         for row in zs {
             let dz = (f32::from(row) + 0.5) * STEP - start[2];
@@ -165,11 +167,6 @@ impl Ground {
                     (f32::from(row) + 0.5) * STEP,
                 ];
                 let at = add(self.origin, local);
-                let slot =
-                    &mut self.samples[usize::from(row) * usize::from(SIDE) + usize::from(column)];
-                if slot.is_some_and(|(old, ..)| old[1] > at[1]) {
-                    continue;
-                }
                 let weights = [w, u, v];
                 let mut color =
                     std::array::from_fn(|i| dot(weights, face.map(|vert| vert.color[i])));
@@ -183,19 +180,56 @@ impl Ground {
                     .fold(HALF, f32::min);
                 let t = (edge / FADE).clamp(0., 1.);
                 let coverage = t * t * (3.0 - 2.0 * t);
-                *slot = Some((at, normal, coverage * STEP * STEP / normal[1], color));
+                let point = (at, normal, coverage * STEP * STEP / normal[1], color);
+                self.hits.push((row * SIDE + column, point));
             }
         }
     }
 
+    /// Resolve on the field worker. Walk down each column from the roof,
+    /// keeping the top of each layer. Compare actual heights so a thin yard
+    /// overlay cannot double the floor area by straddling a voxel boundary.
+    pub(crate) fn resolve(mut self) -> Ground {
+        let layers = crate::gate::guard(crate::TERRAIN_OVERHANG);
+        // Stable sort and reverse iteration give the last draw an exact tie.
+        self.hits
+            .sort_by(|(a, (p, ..)), (b, (q, ..))| a.cmp(b).then_with(|| p[1].total_cmp(&q[1])));
+        let mut ground = Ground {
+            omit_floor: self.omit_floor,
+            samples: Vec::with_capacity(self.hits.len().min(usize::from(SIDE).pow(2))),
+            lower_samples: 0,
+        };
+        let mut previous = None;
+        for (column, point) in self.hits.into_iter().rev() {
+            let height = point.0[1];
+            if let Some((last, above)) = previous {
+                if last == column {
+                    if !layers || above - height < STEP {
+                        continue;
+                    }
+                    ground.lower_samples += 1;
+                }
+            }
+            previous = Some((column, height));
+            ground.samples.push(point);
+        }
+        ground
+    }
+}
+
+impl Ground {
+    pub(crate) fn count(&self) -> usize {
+        self.samples.len()
+    }
+
     pub(super) fn extend(&self, points: &mut Vec<FieldPoint>, level: u8, bounds: Option<(V3, V3)>) {
         if level == WHOLE_FINEST {
-            points.extend(self.samples.iter().flatten().copied());
+            points.extend_from_slice(&self.samples);
             return;
         }
         let size = voxel_size(level);
         let count = 1u16 << (WHOLE_FINEST - 1 - level);
-        for &(at, n, area, color) in self.samples.iter().flatten() {
+        for &(at, n, area, color) in &self.samples {
             if bounds.is_some_and(|(lo, hi)| {
                 (0..3).any(|a| at[a] < lo[a] - STEP || at[a] > hi[a] + STEP)
             }) {
@@ -338,10 +372,35 @@ pub(crate) fn ground_key(world: &World, eye: V3) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::Ground;
+    use super::{GroundRaster, Vertex};
     use crate::cone_field::{FieldVoxels, WHOLE_FINEST};
     use crate::{Bounds, DrawKind, Object, Surface, World, MAT_TERRAIN};
     use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn a_roof_and_a_platform_keep_one_floor_above_the_gravel_in_either_draw_order() {
+        // The gravel and the panel span a voxel boundary but are only 3 cm apart.
+        let mut heights = [-0.01, 0.004, 0.02, 2.0, 5.0];
+        for _ in 0..2 {
+            let mut raster = GroundRaster {
+                origin: [-16.; 3],
+                ..GroundRaster::default()
+            };
+            for y in heights {
+                let face = [[0., y, 0.25], [0.25, y, 0.25], [0.25, y, 0.]].map(|pos| Vertex {
+                    pos,
+                    color: [y + 0.1; 3],
+                    uv: [0.; 2],
+                });
+                raster.triangle(face, None);
+            }
+            let ground = raster.resolve();
+            assert_eq!(ground.lower_samples, 2);
+            let colours: Vec<_> = ground.samples.iter().map(|point| point.3[0]).collect();
+            assert_eq!(colours, [5.1, 2.1, 0.02 + 0.1]);
+            heights.reverse();
+        }
+    }
 
     #[test]
     fn distant_regional_ground_keeps_its_colour_in_a_local_field() {
@@ -383,7 +442,7 @@ mod tests {
             },
         });
         let eye = [center[0], center[1] + 1.6, center[2]];
-        let ground = Ground::capture(&world, eye);
+        let ground = GroundRaster::capture(&world, eye).resolve();
         let field = FieldVoxels::with_ground(&world.scene, None, eye, false, &ground);
         assert!(!field.cells.is_empty());
         for ((level, _), cell) in &field.cells {
