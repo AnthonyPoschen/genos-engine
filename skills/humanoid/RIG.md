@@ -209,6 +209,13 @@ fold while moving the worst stretch to the opposite inner thigh.
    projecting rows back as you bring the trough out. Fit both unilateral
    poses and their summed displacement in a squat together. Review the
    release into deep flexion, the trailing leg and the abducted crawl.
+   Trace a second section underneath the join. Start on the opposite
+   side of the pelvis and cross the midline towards the adductor. A
+   22 mm diagonal hollow hid a 41 mm pocket on this second trace.
+   Model both thigh pivots, inward swing and axial rotation. Pure
+   flexion missed the bunching just after the knee reached its peak.
+   Find the bind rows that touch the calf during descent and keep them
+   out of the hip adjustment. Check the return from prone as well.
 
 Sample the saved skin with `sample_clip` at foot plants, full reach, deep
 flexion and **during** stance changes. Use the same vertex IDs and face
@@ -221,6 +228,14 @@ weight can displace the fourth bone and produce a sharp seam.
 - Follow the skin around the arm socket when blending into the chest.
   Straight-line distance crosses the armpit. Preserve each leg's ownership
   across the inner thigh where the surfaces nearly touch.
+- Inspect the shoulder from the side, above the collarbone and below
+  the armpit. Follow the deltoid from the shoulder blade into the arm
+  through forward reach, lateral lift, their combination and backward
+  swing. A smooth strain map can hide a hooked hollow under the crest.
+  Fit these motions together in clavicle space. Carry the pectoral
+  insertion up with the arm. Roll the rear and outer deltoid into
+  the cap and taper towards the upper arm. Check the neck silhouette
+  for a new bump and the inner arm for contact against the ribs.
 - Check the front of the armpit as the arm drops. If adjacent rows
   reverse direction, even at idle, bring their upper-arm weights toward
   a common value while keeping the relative shares of the remaining
@@ -291,6 +306,11 @@ Keep the failed pose, camera, mesh and clip to test the repair.
    into a separate outer contour. Taper the arm to one elbow point.
    Support a broader patellar face and a flatter shin. Limit sideways
    displacement to the compressed tissue.
+   A hooked highlight at either end of a knee crease can survive
+   correct centre contact. Turn the short return towards the hamstring,
+   spread the displaced volume along the flanks and keep the centre
+   strip in place. Measure local area loss as well as the maximum
+   normal turn. A tighter return alone crowded the polygons.
 4. **Fit offsets to actual skinning.** Turn the target out of the
    half-angle frame into parent space. Subtract the uncorrected posed
    positions in that same frame. Genos adds the deltas after skinning.
@@ -311,6 +331,11 @@ Keep the failed pose, camera, mesh and clip to test the repair.
    allow the surfaces to open. Check the outer contour, strain and
    normal turns independently. Repeat in motion with the hand or foot
    planted. A clean centre slice can hide a lateral intersection.
+   Repeat with hip and knee drivers active together. In one descent
+   the isolated knee cleared the calf by 1.5 mm. A neighbouring hip
+   correction pushed the thigh 2.3 mm into the calf at peak bend and
+   4.7 mm during release. Check the [combined surface](../mesh-critique/GATES.md#soft-bodies-in-motion)
+   before accepting the fix.
 
 In the measured example the longest centre run within 3 mm grew from
 4 to 68 mm at a 126° elbow and from 20 to 137 mm at a 132° knee.

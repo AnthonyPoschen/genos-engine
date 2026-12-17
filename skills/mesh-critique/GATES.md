@@ -255,11 +255,18 @@ gear and soft props. Repeat after changing the surface or its motion.
    Rotate under overhangs and inside seams. Inspect contact separately
    for gaps and crossings. A bright pixel inside a closing fold and a
    wide band of visible strain deserve different priorities.
+   For a short-lived fault, record matched clay playback through entry,
+   peak and release. Use the same camera path, light and sample times
+   on both exports. For quarter speed at 24 fps, evaluate 96 poses per
+   second of motion. Show the source time and inspect the saved frames.
+   Keep a wider view alongside the close-up to catch changes in volume.
 4. Look for dents that span many faces even when individual faces pass.
    Trace stable landmarks across the fold, measure their
    [deviation from the chord](../../docs/systems/mesh-checks.md#animated-surface-deformation)
    and inspect the section from the side. Calibrate a local limit on a
    known bad pose and a reviewed improvement. Check the silhouette too.
+   Trace another section across the hidden side. A single trace can
+   miss a second pocket or a crease that moved one row over.
 5. Isolate the cause. Check both triangulations of suspect quads at
    rest. Space dense rows and move poles off the crease first. If the
    fault appears only in motion, isolate one driver at a time and compare
@@ -274,6 +281,13 @@ gear and soft props. Repeat after changing the surface or its motion.
    contour. For simulation, inspect constraints, contact thickness and
    solver convergence at the failing step. Retest without the suspect
    driver or constraint to confirm the diagnosis.
+   If a ridge follows the patch boundary, include a second fixed ring
+   in the normal comparison. This constrains the slope across the join
+   without moving the neighbouring contact surface. Check for area
+   loss when both principal directions shorten together. In a fit,
+   penalise the squared shortfall below a chosen area fraction. Check
+   shear separately when one direction lengthens as the other shrinks.
+   Recalibrate on the actual export after combining the drivers.
 7. Recheck the exported surface at the same times and at higher sample
    density around short events. Inspect the full set again for strain
    transferred to a neighbour, the other side or a transition. Review
