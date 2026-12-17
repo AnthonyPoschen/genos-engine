@@ -1,5 +1,5 @@
 use genos_math::Vec3;
-use genos_physics::water::{GerstnerWave, RiverPoint, Water, WidePos};
+use genos_physics::water::{GerstnerWave, RiverPoint, Water, WaterAppearance, WidePos};
 
 #[test]
 fn a_sloped_river_under_a_bridge_keeps_its_own_bed_and_banks() -> Result<(), String> {
@@ -86,6 +86,65 @@ fn swell() -> GerstnerWave {
         speed: 2.0,
         steepness: 0.5,
     }
+}
+
+#[test]
+fn appearance_changes_preserve_wave_motion() -> Result<(), String> {
+    let mut water = Water::new();
+    let sea = water.add_ocean(1.0, 4.0, vec![swell()])?;
+    let original = water.clone();
+    assert_eq!(
+        water.appearance(sea),
+        Some(WaterAppearance {
+            color: [0.046, 0.39, 0.49],
+            clarity: 1.0,
+        })
+    );
+    let point = WidePos::new(2.0, 1.0, 0.0);
+    let before = water.sample_with_compression(point, 0.5).ok_or("no wave")?;
+    for clarity in [0.05, 20.0] {
+        let appearance = WaterAppearance {
+            color: [0.0, 0.25, 1.0],
+            clarity,
+        };
+        water.set_appearance(sea, appearance)?;
+        assert_eq!(water.appearance(sea), Some(appearance));
+        assert_ne!(water, original);
+        assert!(water.same_columns(&original));
+        assert_eq!(water.sample_with_compression(point, 0.5), Some(before));
+    }
+    let mut flat = Water::new();
+    flat.add_ocean(1.0, 4.0, vec![])?;
+    assert!(!water.same_columns(&flat));
+    Ok(())
+}
+
+#[test]
+fn invalid_appearance_keeps_the_previous_region_values() -> Result<(), String> {
+    let mut water = Water::new();
+    let sea = water.add_ocean(1.0, 4.0, vec![])?;
+    let previous = WaterAppearance {
+        color: [0.4, 0.3, 0.2],
+        clarity: 0.5,
+    };
+    water.set_appearance(sea, previous)?;
+    assert_eq!(water.appearance(1), None);
+    assert!(water.set_appearance(1, previous).is_err());
+    for (color, clarity) in [
+        ([-0.01, 0.1, 0.1], 1.0),
+        ([0.2, 1.01, 0.1], 1.0),
+        ([0.1, 0.1, f32::NAN], 1.0),
+        ([0.1; 3], 0.049),
+        ([0.1; 3], 20.01),
+        ([0.1; 3], f32::NAN),
+        ([0.1; 3], f32::INFINITY),
+    ] {
+        assert!(water
+            .set_appearance(sea, WaterAppearance { color, clarity })
+            .is_err());
+        assert_eq!(water.appearance(sea), Some(previous));
+    }
+    Ok(())
 }
 
 #[test]
@@ -185,5 +244,63 @@ fn invalid_regions_leave_the_prior_water_unchanged() -> Result<(), String> {
         .is_err());
     assert_eq!(water, original);
     assert!(water.sample(WidePos::ZERO, f32::NAN).is_none());
+    Ok(())
+}
+
+#[test]
+fn wind_and_fetch_build_a_directional_sea_with_bounded_steepness() -> Result<(), String> {
+    use genos_physics::water::WindSea;
+    let wind = WindSea {
+        speed: 12.0,
+        heading_degrees: 0.0,
+        fetch: 5000.0,
+    };
+    let calm = WindSea { speed: 0.0, ..wind };
+    assert_eq!(calm.waves(3.0)?, Vec::<GerstnerWave>::new());
+    let short = WindSea {
+        fetch: 1000.0,
+        ..wind
+    }
+    .waves(3.0)?;
+    let waves = wind.waves(3.0)?;
+    let energy = |sea: &[GerstnerWave]| sea.iter().map(|w| w.amplitude.powi(2)).sum::<f32>();
+    assert!(energy(&waves) > 2.0 * energy(&short));
+    assert!(energy(&waves) > 2.0 * energy(&WindSea { speed: 6.0, ..wind }.waves(3.0)?));
+    let across = WindSea {
+        heading_degrees: 90.0,
+        ..wind
+    }
+    .waves(3.0)?;
+    let mut first = Water::new();
+    first.add_ocean(3.0, 3.0, waves)?;
+    let mut second = Water::new();
+    second.add_ocean(3.0, 3.0, across)?;
+    let along = first
+        .sample(WidePos::new(40.0, 3.0, 5.0), 2.25)
+        .ok_or("missing sea")?;
+    let side = second
+        .sample(WidePos::new(-5.0, 3.0, 40.0), 2.25)
+        .ok_or("missing sea")?;
+    assert!((along.surface_y - side.surface_y).abs() < 1.0e-5);
+    assert!(along.velocity.length() > 0.05);
+    assert!((along.velocity.x - side.velocity.z).abs() < 1.0e-5);
+    assert!((along.velocity.z + side.velocity.x).abs() < 1.0e-5);
+
+    let gale = WindSea {
+        speed: 40.0,
+        fetch: 1_000_000.0,
+        ..wind
+    };
+    for depth in [0.25, 3.0, 1000.0] {
+        let sea = gale.waves(depth)?;
+        assert!(!sea.is_empty() && sea.len() <= 8);
+        for w in &sea {
+            let k = std::f32::consts::TAU / w.wavelength;
+            let expected = 9.81 * (k * depth).tanh() / k;
+            assert!((w.speed.powi(2) / expected - 1.0).abs() < 1.0e-4);
+        }
+        let mut water = Water::new();
+        water.add_ocean(0.0, depth, sea)?;
+    }
     Ok(())
 }

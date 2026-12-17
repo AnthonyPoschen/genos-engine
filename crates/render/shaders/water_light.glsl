@@ -3,7 +3,6 @@
 // The view ray then carries the remaining light and the scattered sunlight.
 const vec3 EXTINCTION = vec3(0.51, 0.235, 0.176);
 const vec3 DOWNWARD = vec3(0.295, 0.097, 0.065);
-const vec3 SCATTER = vec3(0.046, 0.39, 0.49);
 
 vec3 water_light(vec3 ray) {
     const float diffuse_sun = 0.205;
@@ -16,7 +15,7 @@ vec3 water_light(vec3 ray) {
     float forward = pow(max(0.0, dot(ray, water.sun.xyz)), phase_exponent);
     float angle = fill + sky_gain * clamp(ray.y + grazing_fill, 0.0, 1.0);
     float direct = diffuse_sun + up_gain * max(ray.y, 0.0) + forward_gain * forward;
-    return SCATTER * (water.ambient.rgb * angle + water.sunlight.rgb * direct);
+    return v_appearance.rgb * (water.ambient.rgb * angle + water.sunlight.rgb * direct);
 }
 
 // Analytic integral of exp(-extinction*t - downward*depth(t)) along
@@ -25,8 +24,9 @@ vec3 water_light(vec3 ray) {
 vec3 through_water(vec3 background, float distance, float start_depth, vec3 ray, vec3 light) {
     float end_depth = max(0.0, start_depth - distance * ray.y);
     float slope = (end_depth - start_depth) / max(distance, DEPTH_ALONG_EPS);
-    vec3 start = exp(-DOWNWARD * start_depth);
-    vec3 end = exp(-DOWNWARD * end_depth - EXTINCTION * distance);
+    float density = 1.0 / v_appearance.w;
+    vec3 start = exp(-DOWNWARD * start_depth * density);
+    vec3 end = exp((-DOWNWARD * end_depth - EXTINCTION * distance) * density);
     vec3 scatter = (start - end) / (1.0 + (DOWNWARD / EXTINCTION) * slope);
     return background * end + light * scatter;
 }
@@ -53,10 +53,10 @@ vec3 crest_light(vec3 incident, vec3 normal) {
     const float crest_max = 0.09;
     const float wrap = 0.56;
     const float overhead = 0.24;
-    const vec3 tint = vec3(0.018, 0.255, 0.226);
+    const vec3 tint = vec3(0.39130435, 0.65384615, 0.46122449);
     float crest = smoothstep(0.0, crest_max, v_uv.x);
     float alignment = max(0.0, dot(incident.xz, water.sun.xz));
     float side = max(0.0, dot(normal, water.sun.xyz));
     float grazing = mix(1.0, overhead, clamp(dot(normal, -incident), 0.0, 1.0));
-    return tint * water.sunlight.rgb * crest * grazing * (alignment + wrap * side);
+    return v_appearance.rgb * tint * water.sunlight.rgb * crest * grazing * (alignment + wrap * side);
 }

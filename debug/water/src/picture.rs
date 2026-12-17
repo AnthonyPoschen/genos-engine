@@ -1,12 +1,11 @@
-use super::{controls::Controls, Mode, Options, Trial, DT};
+use super::{controls::Controls, live, Mode, Options, Trial};
 use genos_math::{Mat4, Vec3};
 use genos_physics::Shape;
 use genos_physics_debug::scenes::box_hull;
 use genos_render::{Bounds, DrawKind, Object, Renderer, WaterMotion, World};
 use genos_window::{Lifecycle, Window};
-use std::time::Instant;
 
-fn models(trial: &Trial) -> Result<(World, usize), String> {
+pub(super) fn models(trial: &Trial) -> Result<(World, usize), String> {
     let mut world = World::from_scene(trial.scene.clone());
     let first = world.objects.len();
     for (i, body) in trial.camera.physics.bodies[trial.hull..].iter().enumerate() {
@@ -21,8 +20,7 @@ fn models(trial: &Trial) -> Result<(World, usize), String> {
     Ok((world, first))
 }
 
-pub(super) fn show(trial: &mut Trial, options: &mut Options) -> Result<(), String> {
-    let (mut world, mut first) = models(trial)?;
+pub(super) fn show(trial: &mut Trial, options: &Options) -> Result<(), String> {
     let mut controls = Controls::default();
     let playing = options.mode == Mode::Play;
     let (width, height) = if playing { (1152, 648) } else { (768, 432) };
@@ -36,78 +34,103 @@ pub(super) fn show(trial: &mut Trial, options: &mut Options) -> Result<(), Strin
     let (device, permit) =
         Renderer::open(window.display, window.surface, frame.width, frame.height)?;
     let mut life = Lifecycle::new(window, device, permit);
-    let mut last = Instant::now();
-    let mut elapsed = 0.0;
+    if !playing {
+        let (mut world, first) = models(trial)?;
+        update(&mut world, first, trial, options);
+        let image = life.device.draw(&world, &trial.camera, true)?;
+        return save(&life.device, trial, options, image);
+    }
+
+    let extent = |device: &Renderer| [device.width(), device.height()];
+    let mut request = live::request(options, extent(&life.device));
+    let worker = live::start(trial.clone(), request.clone())?;
+    let mut current = None;
     loop {
         let frame = life.window.pump();
         if frame.closing || (frame.escape && !options.screenshot) {
-            return Ok(());
+            break;
         }
         if frame.resized {
             life.device.resize(frame.width, frame.height)?;
         }
+        request.input.extent = extent(&life.device);
+        worker.refresh(&request, &mut current)?;
+        let Some(update) = &current else {
+            // Initial load only. Continue pumping the window until the first frame.
+            std::thread::yield_now();
+            continue;
+        };
+        let state = &update.frame.trial;
         let mut overlay = Vec::new();
-        if playing && !frame.escape {
-            controls.read(&life.window, &frame);
-            if !controls.paused {
-                elapsed += last.elapsed().as_secs_f32().min(0.1);
-                let (thrust, turn) = controls.forces(options);
-                while elapsed >= DT && options.steps.is_none_or(|max| trial.ticks < max) {
-                    trial.tick(thrust, turn);
-                    elapsed -= DT;
-                }
-            }
-            if controls.panel(trial, options, &frame, &mut overlay) {
-                *trial = Trial::new(options)?;
-                (world, first) = models(trial)?;
-                elapsed = 0.0;
-            }
-            last = Instant::now();
+        controls.read(&life.window, &frame);
+        let input = &mut request.input;
+        let restart = controls.panel(state, &mut input.options, &frame, &mut overlay);
+        let looped =
+            controls.repeat() && update.tick >= 480 && update.generation == request.generation;
+        if restart || looped {
+            request.generation += 1;
         }
+        input.look = controls.override_look(&input.options);
+        input.forces = controls.forces(&input.options);
+        request.paused = controls.paused;
+        worker.submit(&request)?;
         let done = frame.escape
-            || options.mode != Mode::Play
-            || options.steps.is_some_and(|max| trial.ticks >= max);
-        update(&mut world, first, trial, options);
-        let image = life.device.draw_with_overlay(
-            &world,
-            &trial.camera,
+            || (update.generation == request.generation
+                && options.steps.is_some_and(|max| update.tick >= max));
+        let image = life.device.draw_water_frame(
+            &update.frame.picture,
             &overlay,
             done && options.screenshot,
             false,
         )?;
         if done {
             if options.screenshot {
-                let pixels = image.ok_or("missing frame readback")?;
-                let dir = std::path::Path::new(&world.scene.debug.out).join("water");
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let base = dir.join(format!("{}-{}", options.scene, options.view));
-                genos_debug::png::write_png(
-                    &base.with_extension("png"),
-                    life.device.width(),
-                    life.device.height(),
-                    &pixels,
-                )?;
-                std::fs::write(base.with_extension("json"), trial.metrics()?)
-                    .map_err(|e| e.to_string())?;
-                eprintln!("Saved {}", base.with_extension("png").display());
+                save(&life.device, state, &request.input.options, image)?;
             }
-            return Ok(());
+            break;
         }
     }
+    if let Some(update) = current {
+        *trial = update.frame.trial;
+    }
+    Ok(())
 }
 
-fn update(world: &mut World, first: usize, trial: &mut Trial, options: &Options) {
+fn save(
+    renderer: &Renderer,
+    trial: &Trial,
+    options: &Options,
+    image: Option<Vec<u8>>,
+) -> Result<(), String> {
+    let pixels = image.ok_or("missing frame readback")?;
+    let dir = std::path::Path::new(&trial.scene.debug.out).join("water");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let base = dir.join(format!("{}-{}", options.scene, options.view));
+    genos_debug::png::write_png(
+        &base.with_extension("png"),
+        renderer.width(),
+        renderer.height(),
+        &pixels,
+    )?;
+    std::fs::write(base.with_extension("json"), trial.metrics()?).map_err(|e| e.to_string())?;
+    eprintln!("Saved {}", base.with_extension("png").display());
+    Ok(())
+}
+
+pub(super) fn update(world: &mut World, first: usize, trial: &mut Trial, options: &Options) {
     world.scene.water_seconds = trial.scene.water_seconds;
     world.scene.reflections.crest_foam = options.crest_foam;
+    world.scene.reflections.caustics = if options.effects.caustics {
+        genos_scene::Caustics::Image
+    } else {
+        genos_scene::Caustics::Off
+    };
+    world.scene.reflections.water_reflections = options.effects.reflections;
+    trial.set_view(options);
     let camera = &mut trial.camera;
-    if let Some(view) = trial.views.iter().find(|p| p.name == options.view) {
-        camera.position = Vec3::new(view.eye[0], view.eye[1], view.eye[2]);
-        camera.yaw = view.yaw;
-        camera.pitch = view.pitch;
-    }
     let bodies = &camera.physics.bodies[trial.hull..];
+    world.water_motions.clear();
     if options.wake {
-        world.water_motions.clear();
         for id in [Some(trial.hull), trial.second].into_iter().flatten() {
             let body = &camera.physics.bodies[id];
             world.water_motions.push(WaterMotion {
@@ -211,5 +234,103 @@ fn model(half: Vec3, hull: bool, second: bool) -> Object {
             normals: vec![],
             texcoords: vec![],
         },
+    }
+}
+
+/// Use the same calls as an external game. The independent reference world
+/// has its own region storage and never reaches a renderer.
+pub(super) fn game_check() -> Result<(), String> {
+    let mut window = Window::open_named(1152, 648, "genos-water", "Genos water game check")?;
+    let frame = window.pump();
+    let (device, permit) =
+        Renderer::open(window.display, window.surface, frame.width, frame.height)?;
+    let mut life = Lifecycle::new(window, device, permit);
+    for scene in ["river", "lake", "ocean"] {
+        let options = Options {
+            scene: scene.into(),
+            second: Some(0.6),
+            cargo: 0.0,
+            thrust: 6500.0,
+            ..Options::default()
+        };
+        let mut trial = Trial::new(&options)?;
+        let mut serial = Trial::new(&options)?;
+        let (mut world, first) = models(&trial)?;
+        let mut before = life.device.water_worker_stats();
+        let mut times = Vec::new();
+        for tick in 1..=65 {
+            let frame = life.window.pump();
+            if frame.closing || frame.escape {
+                return Err("game check cancelled".into());
+            }
+            if frame.resized {
+                life.device.resize(frame.width, frame.height)?;
+            }
+            let start = std::time::Instant::now();
+            trial.tick(options.thrust, options.turn);
+            update(&mut world, first, &mut trial, &options);
+            life.device.draw(&world, &trial.camera, false)?;
+            if tick <= 5 {
+                before = life.device.water_worker_stats();
+            } else {
+                times.push(start.elapsed().as_nanos());
+            }
+            serial.tick(options.thrust, options.turn);
+            if trial.camera.physics != serial.camera.physics {
+                return Err(format!("{scene}: game physics diverged at tick {tick}"));
+            }
+        }
+        times.sort_unstable();
+        let after = life.device.water_worker_stats();
+        let used = after.used_batches - before.used_batches;
+        let prepared = after.prepared_draws - before.prepared_draws;
+        let inline = after.inline_draws - before.inline_draws;
+        let median = times[times.len() / 2];
+        println!(
+            r#"{{"scene":"{scene}","prepared_draws":{prepared},"inline_draws":{inline},"used_batches":{used},"median_frame_ns":{median},"matched":true}}"#
+        );
+        if !after.started || prepared + inline != 60 || used == 0 {
+            return Err(format!(
+                "{scene}: no worker activity in ordinary game frames"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_surface_camera_tracks_the_wave_without_changing_replay() -> Result<(), String> {
+        let mut options = Options {
+            scene: "ocean".into(),
+            ..Options::default()
+        };
+        let mut chase = Trial::new(&options)?;
+        options.view = "surface".into();
+        let mut eye = Trial::new(&options)?;
+        let (mut world, first) = models(&eye)?;
+        for height in [-0.01, 0.0, 0.01] {
+            options.eye_height = height;
+            for _ in 0..30 {
+                chase.tick(4500.0, 120.0);
+                eye.tick(4500.0, 120.0);
+                update(&mut world, first, &mut eye, &options);
+            }
+            let p = eye.camera.position;
+            let column = world
+                .scene
+                .water
+                .sample(
+                    genos_physics::WidePos::new(p.x.into(), p.y.into(), p.z.into()),
+                    world.scene.water_seconds,
+                )
+                .ok_or("missing waves")?;
+            assert!((column.immersion + height).abs() < 1.0e-5);
+            assert_eq!(chase.metrics()?, eye.metrics()?);
+        }
+        Ok(())
     }
 }

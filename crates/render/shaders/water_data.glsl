@@ -17,8 +17,8 @@ struct Plane {
 
 layout(std430, set = 0, binding = 0) readonly buffer WaterData {
     vec4 eye;
-    vec4 forward;
-    vec4 right;
+    vec4 forward;  // unit forward, screen-space reflection step budget
+    vec4 right;    // unit right, caustics enabled
     vec4 up;
     vec4 params;
     vec4 sky;
@@ -27,9 +27,10 @@ layout(std430, set = 0, binding = 0) readonly buffer WaterData {
     Wake wakes[WAKE_CAP];
     vec4 sun;      // unit vector towards the scene sun
     vec4 sunlight; // incident light on a horizontal patch
-    vec4 ambient;  // sky with the scene's time-of-day scale
+    vec4 ambient;  // scaled sky RGB, crest foam enabled
+    vec4 lens;   // local surface normal, near distance (0 outside the crossing)
     vec4 grid;   // columns (0 for CPU geometry), rows, wave count, shore cap
-    vec4 sea;    // camera-relative level, depth, crest foam enabled, reserved
+    vec4 sea;    // camera-relative level, depth, reserved
     vec4 wave_data[16]; // 8 pairs of vec4, see OceanWave
     vec2 axes[152];
 } water;

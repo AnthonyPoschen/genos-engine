@@ -836,3 +836,310 @@ fn water_colour_follows_daylight_and_submerged_depth() {
     assert!(u32::from(deep[0]) * u32::from(shallow[2])
         > u32::from(shallow[0]) * u32::from(deep[2]), "red must fall off faster than blue");
 }
+
+#[test]
+fn water_appearance_follows_the_region_and_the_eye() {
+    use genos_scene::water::{Water, WaterAppearance};
+
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = river_bed_and_deck();
+    world.scene.water = Water::new();
+    let ocean = world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("ocean");
+    let lake = world.scene.water.add_lake(
+        vec![[-20.0, -20.0], [0.0, -20.0], [0.0, 20.0], [-20.0, 20.0]], 0.0, 2.0,
+    ).expect("lake");
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let mut sample = |world: &World, camera: &Camera, x: usize| {
+        let frame = PresentedFrame::from_draw(window, renderer, world, camera);
+        frame.pixels.as_chunks::<4>().0[height * 3 / 4 * width + x]
+    };
+    let red = WaterAppearance { color: [0.9, 0.05, 0.02], clarity: 0.4 };
+    let blue = WaterAppearance { color: [0.02, 0.05, 0.9], clarity: 0.4 };
+    world.scene.water.set_appearance(lake, red).expect("lake color");
+    world.scene.water.set_appearance(ocean, blue).expect("sea color");
+    let left = sample(&world, &camera, width / 4);
+    let right = sample(&world, &camera, 3 * width / 4);
+    eprintln!("adjacent water BGRA {left:?} {right:?}");
+    assert!(left[2] > right[2].saturating_add(30) && right[0] > left[0].saturating_add(30),
+        "the two regions must have separate colors (guard {})", genos_render::WATER_APPEARANCE);
+    world.scene.water.set_appearance(lake, WaterAppearance { clarity: 5.0, ..red }).expect("clarity");
+    assert_eq!(sample(&world, &camera, 3 * width / 4), right);
+    assert!(sample(&world, &camera, width / 4)[1] > left[1].saturating_add(15));
+    camera.position.y = -0.4;
+    camera.pitch = -0.9;
+    camera.position.x = -2.0;
+    world.scene.water.set_appearance(lake, red).expect("restore");
+    let below = sample(&world, &camera, width / 2);
+    camera.position.x = 2.0;
+    let other = sample(&world, &camera, width / 2);
+    eprintln!("submerged regions BGRA {below:?} {other:?}");
+    // The underwater path loses red faster than blue. Require a channel
+    // reversal and at least twice the intensity in each region's own band.
+    assert!(below[2] > below[0] && other[0] > other[2]);
+    assert!(below[2] > other[2].saturating_mul(2) && other[0] > below[0].saturating_mul(2));
+    world.scene.water.set_appearance(ocean, WaterAppearance { clarity: 5.0, ..blue }).expect("clear sea");
+    let clear = sample(&world, &camera, width / 2);
+    assert!(clear[1] > other[1].saturating_add(15));
+}
+
+#[test]
+fn a_visible_object_colours_its_water_reflection() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = card::empty_world();
+    world.scene.water.add_ocean(0.0, 5.0, vec![]).expect("ocean");
+    let mut camera = Camera::new(0.0, 5.0, 0.0);
+    camera.position.y = 1.4;
+    camera.pitch = -0.13;
+    let mut draw = |rgb, enabled| {
+        let mut panel = card::card(0, 0.0, 1.5, -4.0, 2.0, 1.0);
+        if let genos_render::DrawKind::Mesh { color, surface, .. } = &mut panel.kind {
+            *surface = None;
+            *color = rgb;
+        }
+        world.objects = vec![panel];
+        world.scene.reflections.water_reflections = enabled;
+        PresentedFrame::from_draw(window, renderer, &world, &camera)
+    };
+    let red = draw([1.0, 0.0, 0.0], true);
+    let green = draw([0.0, 1.0, 0.0], true);
+    let off_red = draw([1.0, 0.0, 0.0], false);
+    let off_green = draw([0.0, 1.0, 0.0], false);
+    let pixels = |frame: &PresentedFrame, x: usize, y: usize| {
+        frame.pixels.as_chunks::<4>().0[y * width + x]
+    };
+    let object = (width / 2, height * 3 / 8);
+    assert_eq!(pixels(&red, object.0, object.1), pixels(&off_red, object.0, object.1));
+    let mut hits = 0;
+    for y in height * 3 / 5..height {
+        for x in width / 3..width * 2 / 3 {
+            assert_eq!(pixels(&off_red, x, y), pixels(&off_green, x, y));
+            let a = pixels(&red, x, y);
+            let b = pixels(&green, x, y);
+            if a[2] > b[2].saturating_add(6) && b[1] > a[1].saturating_add(6) {
+                hits += 1;
+            }
+        }
+    }
+    eprintln!("water reflection followed the panel on {hits} pixels");
+    assert!(hits > 200, "no reflected object (guard {})", genos_render::WATER_REFLECTIONS);
+}
+
+#[test]
+fn caustics_light_submerged_surfaces_only_in_sunlight() {
+    use genos_scene::{Caustics, Light, Vec3};
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = river_bed_and_deck();
+    world.scene.water = genos_scene::water::Water::new();
+    world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("ocean");
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let mut draw = |world: &mut World, camera: &Camera, mode, time| {
+        world.scene.reflections.caustics = mode;
+        world.scene.water_seconds = time;
+        PresentedFrame::from_draw(window, renderer, world, camera)
+    };
+    let changes = |a: &PresentedFrame, b: &PresentedFrame| {
+        a.pixels.as_chunks::<4>().0.iter().zip(b.pixels.as_chunks::<4>().0)
+            .filter(|(left, right)| left[1].abs_diff(right[1]) > 5).count()
+    };
+    let unlit = draw(&mut world, &camera, Caustics::Off, 0.0);
+    assert!(unlit.pixels == draw(&mut world, &camera, Caustics::Image, 0.0).pixels);
+    world.scene.set_lights(vec![Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.3, -1.0, 0.1),
+        color: [1.3; 3],
+    }]);
+    let base = draw(&mut world, &camera, Caustics::Off, 0.0);
+    let lit = draw(&mut world, &camera, Caustics::Image, 0.0);
+    let deck = (height * 7 / 20 * width + width / 2) * 4;
+    assert_eq!(base.pixels[deck..deck + 4], lit.pixels[deck..deck + 4]);
+    let above = changes(&base, &lit);
+    camera.position.y = -0.45;
+    camera.pitch = -0.8;
+    let base = draw(&mut world, &camera, Caustics::Off, 0.0);
+    let first = draw(&mut world, &camera, Caustics::Image, 0.0);
+    let next = draw(&mut world, &camera, Caustics::Image, 0.5);
+    let still = draw(&mut world, &camera, Caustics::Image, 0.5);
+    let below = changes(&base, &first);
+    let moving = changes(&first, &next);
+    eprintln!("caustic pixels from above {above} below {below} moving {moving}");
+    assert!(above > 100 && below > 100 && moving > 100,
+        "sunlight should focus on the moving pattern (guard {})", genos_render::WATER_CAUSTICS);
+    assert_eq!(changes(&still, &next), 0);
+    world.scene.reflections.mirror_views = 1;
+    world.scene.reflections.rays = 0;
+    assert_eq!(changes(&base, &draw(&mut world, &camera, Caustics::Image, 0.0)), 0);
+}
+
+#[test]
+fn surfacing_splits_the_view_at_the_waterline() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    let mut world = river_bed_and_deck();
+    world.scene.water = genos_scene::water::Water::new();
+    world.scene.water.add_ocean(0.0, 2.0, vec![]).expect("ocean");
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 0.0;
+    let mut bands = |pitch| {
+        camera.pitch = pitch;
+        world.scene.reflections.water = false;
+        let dry = PresentedFrame::from_draw(window, renderer, &world, &camera);
+        world.scene.reflections.water = true;
+        let wet = PresentedFrame::from_draw(window, renderer, &world, &camera);
+        [1, 2, 3].map(|quarter| {
+            let row = (height * quarter / 4) * width;
+            (width / 4..3 * width / 4).filter(|&x| {
+                let i = 4 * (row + x);
+                (i..i + 3).any(|c| dry.pixels[c].abs_diff(wet.pixels[c]) > 10)
+            }).count()
+        })
+    };
+    let flat = bands(0.0);
+    let up = bands(0.15);
+    let down = bands(-0.15);
+    eprintln!("waterline changes at three heights, level {flat:?}, up {up:?}, down {down:?}");
+    assert!(
+        flat[0] == 0 && flat[2] > width / 3 && up[1] == 0 && down[1] > width / 3,
+        "the waterline must cross the image (guard {})", genos_render::WATERLINE
+    );
+}
+
+#[test]
+fn prepared_water_matches_a_serial_draw_with_a_changing_overlay() {
+    use genos_render::{ScreenRect, WaterFrame};
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = river_bed_and_deck();
+    let extent = [renderer.width(), renderer.height()];
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    for (ocean, y, pitch) in [(false, 4.0, -0.6), (true, -0.45, 0.2), (true, 2.0, -0.6)] {
+        if ocean {
+            world.scene.water = ocean_swell();
+        }
+        world.scene.water_seconds = 0.75;
+        camera.position.y = y;
+        camera.pitch = pitch;
+        let expected = PresentedFrame::from_draw(window, renderer, &world, &camera);
+        let snapshot = WaterFrame::prepare(world.clone(), camera.clone(), extent);
+        world.scene.water_seconds = 2.0;
+        let overlay = [ScreenRect { x: 8.0, y: 8.0, w: 16.0, h: 12.0, color: [1.0, 0.0, 0.0] }];
+        for ui in [&overlay[..], &[]] {
+            let _ = window.pump();
+            let pixels = renderer.draw_water_frame(&snapshot, ui, true, false)
+                .expect("draw prepared water").expect("readback");
+            let skip = usize::try_from(extent[0]).expect("width") * 4 * 24;
+            let changed = expected.pixels[skip..].iter().zip(&pixels[skip..])
+                .filter(|(a,b)| a.abs_diff(**b) > 1).count();
+            assert_eq!(changed, 0, "prepared draw diverged at Y {y} (guard {})",
+                genos_render::PREPARED_WATER);
+        }
+    }
+}
+
+#[test]
+fn ordinary_draws_start_water_only_for_wet_worlds() {
+    use genos_scene::water::Water;
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let mut world = river_bed_and_deck();
+    let mut camera = Camera::new(0.0, 6.0, 0.0);
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let river = std::mem::take(&mut world.scene.water);
+    let dry = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    assert!(!renderer.water_worker_stats().started);
+
+    // These calls use the public game path, including the first frame after
+    // a region edit. A result from the old view must never appear on screen.
+    world.scene.water = river;
+    for ocean in [false, true] {
+        if ocean {
+            world.scene.water = ocean_swell();
+            world.scene.water_seconds = 1.25;
+            camera.position.y = -0.25;
+            camera.pitch = 0.2;
+        }
+        let extent = [renderer.width(), renderer.height()];
+        let reference = genos_render::WaterFrame::prepare(world.clone(), camera.clone(), extent);
+        let before = renderer.water_worker_stats().prepared_draws;
+        for _ in 0..32 {
+            let frame = PresentedFrame::from_draw(window, renderer, &world, &camera);
+            let _ = window.pump();
+            let expected = renderer
+                .draw_water_frame(&reference, &[], true, false)
+                .expect("draw reference")
+                .expect("read reference");
+            assert_eq!(
+                frame
+                    .pixels
+                    .iter()
+                    .zip(expected)
+                    .filter(|(x, y)| x.abs_diff(*y) > 1)
+                    .count(),
+                0,
+                "stale or missing water (guard {})",
+                genos_render::WATER_WORKER
+            );
+            if renderer.water_worker_stats().prepared_draws > before {
+                break;
+            }
+        }
+        assert!(renderer.water_worker_stats().prepared_draws > before);
+    }
+    world.scene.water = Water::new();
+    camera.position.y = 4.0;
+    camera.pitch = -0.6;
+    let after = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    assert_eq!(
+        dry.pixels
+            .iter()
+            .zip(after.pixels)
+            .filter(|(x, y)| x.abs_diff(*y) > 1)
+            .count(),
+        0
+    );
+}

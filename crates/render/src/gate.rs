@@ -184,6 +184,18 @@ pub const OCEAN_WAVES: &str = "ocean_waves";
 pub const CREST_FOAM: &str = "crest_foam";
 /// Illuminate water from the scene sun above the horizon.
 pub const WATER_LIGHT: &str = "water_light";
+/// Shade each water region with its own scattering color and clarity.
+pub const WATER_APPEARANCE: &str = "water_appearance";
+/// Trace visible opaque geometry in the water reflection.
+pub const WATER_REFLECTIONS: &str = "water_reflections";
+/// Focus sunlight on submerged receivers.
+pub const WATER_CAUSTICS: &str = "water_caustics";
+/// Resolve the waterline on the near plane when the eye crosses the surface.
+pub const WATERLINE: &str = "waterline";
+/// Attach the water geometry prepared by the simulation thread.
+pub const PREPARED_WATER: &str = "prepared_water";
+/// Upload the automatic worker's vertices in an ordinary draw.
+pub const WATER_WORKER: &str = "water_worker";
 /// Add wakes when a moving body cuts across the surface.
 pub const WATER_WAKE: &str = "water_wake";
 
@@ -266,6 +278,12 @@ mod tests {
         assert!(super::guard(super::OCEAN_WAVES));
         assert!(super::guard(super::CREST_FOAM));
         assert!(super::guard(super::WATER_LIGHT));
+        assert!(super::guard(super::WATER_CAUSTICS));
+        assert!(super::guard(super::WATERLINE));
+        assert!(super::guard(super::PREPARED_WATER));
+        assert!(super::guard(super::WATER_WORKER));
+        assert!(super::guard(super::WATER_REFLECTIONS));
+        assert!(super::guard(super::WATER_APPEARANCE));
         assert!(super::guard(super::WATER_WAKE));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));

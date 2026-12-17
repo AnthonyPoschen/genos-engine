@@ -20,7 +20,7 @@ use genos_math::optics::{self, ReflectionPreset};
 use crate::fps_counter::parse_enabled;
 use crate::EngineSettings;
 
-/// Where a caustic map is written. The map itself waits.
+/// Water receiver lighting. Cache currently uses the image-space approximation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Caustics {
     Off,
@@ -38,6 +38,7 @@ pub enum ReflectionTracer {
 
 /// Knobs for mirrors, portals, and water.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "each switch is an independent serialized reflection control")]
 pub struct ReflectionSettings {
     pub enabled: bool,
     pub rough_cutoff: f32,
@@ -48,6 +49,7 @@ pub struct ReflectionSettings {
     pub caustics: Caustics,
     pub tracer: ReflectionTracer,
     pub water: bool,
+    pub water_reflections: bool,
     pub crest_foam: bool,
 }
 
@@ -84,7 +86,7 @@ impl ReflectionSettings {
     pub const MIRROR_CUTOFF: f32 = optics::MIRROR_FRESNEL_CUTOFF;
     pub const SHORE_CAP: f32 = optics::SHORE_CAP;
 
-    /// Preset caps with water on. Crest foam, caustics and the tracer start off.
+    /// Medium and High add image-space caustics. Crest foam and the tracer start off.
     #[must_use]
     pub fn for_preset(preset: ReflectionPreset) -> Self {
         Self {
@@ -94,9 +96,13 @@ impl ReflectionSettings {
             mirror_views: optics::reflection_view_cap(preset),
             rays: optics::reflection_ray_cap(preset),
             shore_cap: Self::SHORE_CAP,
-            caustics: Caustics::Off,
+            caustics: match preset {
+                ReflectionPreset::Fallback | ReflectionPreset::Low => Caustics::Off,
+                ReflectionPreset::Medium | ReflectionPreset::High => Caustics::Image,
+            },
             tracer: ReflectionTracer::Off,
             water: true,
+            water_reflections: true,
             crest_foam: false,
         }
     }
@@ -213,7 +219,7 @@ impl ReflectionSettings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "enabled={}\nrough_cutoff={}\nmirror_cutoff={}\nmirror_views={}\nrays={}\nshore_cap={}\ncaustics={}\ntracer={}\nwater={}\ncrest_foam={}\n",
+            "enabled={}\nrough_cutoff={}\nmirror_cutoff={}\nmirror_views={}\nrays={}\nshore_cap={}\ncaustics={}\ntracer={}\nwater={}\nwater_reflections={}\ncrest_foam={}\n",
             flag(self.enabled),
             num_text(self.rough_cutoff),
             num_text(self.mirror_cutoff),
@@ -223,6 +229,7 @@ impl ReflectionSettings {
             self.caustics.as_str(),
             self.tracer.as_str(),
             flag(self.water),
+            flag(self.water_reflections),
             flag(self.crest_foam),
         )
     }
@@ -255,6 +262,7 @@ impl ReflectionSettings {
             "caustics" => self.caustics = parse_caustics(value)?,
             "tracer" | "reflection_tracer" => self.tracer = parse_tracer(value)?,
             "water" => self.water = parse_enabled(value)?,
+            "water_reflections" => self.water_reflections = parse_enabled(value)?,
             "crest_foam" => self.crest_foam = parse_enabled(value)?,
             _ => return Err(format!("unknown reflection setting {key}")),
         }
@@ -504,15 +512,19 @@ mod tests {
         let mut settings = ReflectionSettings::for_preset(ReflectionPreset::Low);
         settings.tracer = ReflectionTracer::RayQuery;
         settings.caustics = Caustics::Cache;
+        settings.water_reflections = false;
         settings.crest_foam = true;
         let parsed = ReflectionSettings::parse(&settings.to_text()).expect("parse");
         assert_eq!(parsed, settings);
     }
 
     #[test]
-    fn existing_water_settings_leave_crest_foam_off() -> Result<(), String> {
+    fn existing_water_settings_keep_water_reflections_on_and_crest_foam_off() -> Result<(), String> {
         let mut settings = ReflectionSettings::parse("water=on")?;
+        assert!(settings.water_reflections);
         assert!(!settings.crest_foam);
+        assert!(settings.set_key("water_reflections", "high").is_err());
+        assert!(settings.water_reflections);
         settings.set_key("crest_foam", "on")?;
         assert!(settings.crest_foam);
         assert!(settings.set_key("crest_foam", "high").is_err());

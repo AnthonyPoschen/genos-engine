@@ -17,19 +17,54 @@ A game decides who can swim and how to steer a boat.
 - `crates/physics/src/buoyancy.rs` applies forces before integration. `contact.rs` checks loads that rest on floating bodies.
 - `debug/physics/src/scenes.rs` builds the example hull with `add_boat`.
 
+## Live simulation thread
+
+Ordinary game draws start one dedicated `genos-water` CPU thread per renderer on the first scene with water. No game setting or startup call is required. Dry-only renderers start no worker. The thread parks between requests and joins at shutdown. The [renderer](renderer.md#water-in-a-perspective-view) submits the water geometry before packing the rest of the scene and uses only an exact match at upload.
+
+Use the same regions for physics and drawing. `Camera::attach_scene` does this automatically. For a separate physics world, assigning `physics.water = scene.water.clone()` shares the columns. Each step submits the final hull poses for the next set of water queries. The worker samples at the new simulation time. The next step checks the poses, displacement boxes, time, origin and water source before using the result. When the worker is busy or a game changes a pose, the caller computes the exact missing result inline. Physics and drawing never wait on the water worker.
+
+A game calling `step` retains its own clock. It integrates forces and resolves contacts immediately, including any impulses applied since the previous step. A game that stops calling `step` also stops advancing those bodies. Headless physics and replay with independent regions remain serial.
+
+Run `cargo run --release -p genos-water -- --game-check` under a compositor. The test uses only ordinary physics steps and renderer draws for two hulls with thrust on the first one in each scene. A second world runs the same steps without a renderer. Every body and load must match after every tick. After five warmup frames it reports 60 draws, how many used worker geometry, how many computed it inline, how many hull query batches the solver used and the median frame time including presentation. Use a hardware GPU to measure timing.
+
+### When the simulation owns the clock
+
+A client can also start `genos_physics::water::WaterThread` with a callback that owns the world. That callback applies the held inputs, steps the bodies exactly `WaterBatch.steps` times at 1/60 s, and returns a complete snapshot. The thread uses elapsed time to schedule ticks. Only the ordinary physics step advances `water_seconds`. The first snapshot has zero steps. Slow work carries its time debt forward in batches of at most four ticks, checking input and shutdown between batches. Pausing suspends the clock. A changed view can still produce a snapshot at the paused tick.
+
+The frame loop calls `refresh(&request, &mut current)` with the latest `WaterRequest`. A busy mailbox or a worker still computing returns `false` immediately. Keep presenting `current` in that case. Before the first snapshot, keep pumping the window. Call `submit` if the UI changes controls after refresh. Repeat those controls on the next refresh in case the mailbox was busy. Held controls can coalesce. Latch discrete commands until the simulation acknowledges them.
+
+Each update reports its tick, generation, elapsed compute time and count of unconsumed snapshots replaced. A reset increments the generation so late results cannot revive the previous scene. The mailbox has one slot each for the latest controls, a completed frame and a previously displayed frame. The worker frees old frames outside the lock on its next publication. `poll` is a simpler alternative for small results that the caller can free itself. Shutdown joins the worker outside the frame loop and releases any remaining frames.
+
+Run `cargo test -p genos-physics --test water_thread`. The tests block the worker while polling, reset into a paused generation, leave the renderer idle for eight ticks, check which thread frees displayed frames and check that a failed capture reaches the client. Keep servers and replays on direct serial steps as in [ADR 0031](../adr/0031-job-system.md). No water thread calls Vulkan.
+
+The boat example uses this path in `--play`. The worker owns the whole interacting physics world, including both boats and their cargo. After a batch it updates the camera and visible bodies, then calls [`WaterFrame::prepare`](renderer.md#water-in-a-perspective-view) for the same tick. The window thread draws the latest frame with the current controls. A slow worker can leave the last picture on screen for several draws. A slow renderer can miss pictures while physics keeps running with the last accepted inputs. There is no interpolation between ticks.
+
+The example copies a small world into each snapshot. Budget for the size of those snapshots when integrating a larger scene. Drawing that complete snapshot bypasses the automatic path so the renderer never starts a second worker for the same work.
+
+### Check a stalled frame
+
+Run `cargo run --release -p genos-water -- --thread-check`. This headless check stops reading pictures for 250 ms on each scene with two boats, steering, cargo and a camera at the waterline. The old play loop advanced physics only when it drew and capped elapsed time at 100 ms. The worker should advance about 15 ticks during the pause. It may replace unconsumed pictures. Every received pose, contact state, water clock and camera position must match a serial run at the same tick through tick 36.
+
+Each JSON line reports `ticks_during_stall`, `replaced`, the number of updates received, median successful refresh time (`handoff_median_ns`) and median time inside the worker callback (`worker_median_ns`). These measure CPU work. They exclude GPU upload, draw and presentation. Run `cargo test -p genos-water live::` to also check a paused scene switch, wake toggle, colour, camera and resize.
+
 ## Run the boat example
 
-Run from the repository root. The first two commands need no display. The others use the engine window.
+Run from the repository root. The first three commands need no display. The others use the engine window.
 
 ```sh
 cargo run -p genos-water -- --check
+cargo run --release -p genos-water -- --thread-check
 cargo run -p genos-water -- --scene ocean --steps 480 --replay
+cargo run --release -p genos-water -- --game-check
 cargo run -p genos-water -- --scene river --play
 cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --play
 cargo run -p genos-water -- --scene lake --second 0.6 --cargo 0 --thrust 6500 --steps 167 --screenshot
 cargo run -p genos-water -- --scene ocean --steps 195 --view under --screenshot
 cargo run -p genos-water -- --scene ocean --steps 195 --view dive --screenshot
+cargo run -p genos-water -- --scene ocean --play --view surface --eye-height 0
+cargo run -p genos-water -- --scene ocean --steps 195 --view bed --clarity 3 --water-color 0.12 0.54 0.60 --screenshot
 cargo run --release -p genos-water -- --scene ocean --play --crest-foam
+cargo run --release -p genos-water -- --scene ocean --wind 19 90 6500 --play --crest-foam
 ```
 
 The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate rests loose on deck. The cabin and rails are visual details. Only the box hull and crate collide. The same [scene files](../../debug/scenes/water.scene) place water for the boat and the editor. The example adds the dynamic bodies when it launches.
@@ -39,16 +74,24 @@ The 4 × 2 × 1 m hull starts facing +X. It weighs 2,000 kg. The orange crate re
 | `--scene river` (default) | Let the boat drift. The channel drops 0.48 m over 160 m and widens from 16 to 24 m. The 2 m/s current carries the boat under the road. Try steering into a pier. |
 | `--scene lake` | Check the steady draft against the flat surface at Y = 3 m. |
 | `--scene ocean` | Two wave trains lift and pitch the hull. Watch the waterline move against the posts. |
+| `--wind MPS DEG FETCH` | Replace the ocean waves at launch. Set wind speed at 10 m above the sea (0–40 m/s), travel direction (0–360° from +X toward +Z) and distance over open water (1–1,000,000 m). Omit the flag to use the scene waves. |
 | `--cargo KG` and `--offset M` | Choose 0 to 10,000 kg and −0.75 to +0.75 m across the deck. Defaults are 400 kg and +0.55 m. Zero removes the crate. Try reversing the offset. |
 | `--second Z` | Add an empty hull 8 m ahead at Z between −5 and 5 m. A glancing hit transfers momentum and turns it. |
 | `--thrust N` and `--turn N` | Apply forward force up to ±10,000 N and a lateral force up to ±2,000 N at the stern while wet. Both default to zero. Positive turn steers toward +Z at launch. |
 | `--steps N`, `--replay` | Run 360 ticks by default at 60 Hz. Replay compares two copies after each tick and fails at the first unequal hash. It requires fixed inputs. |
 | `--play` | Drive with W/S and steer with A/D. Escape exits. Runs until exit or the requested tick count. |
-| `--view follow\|open\|deck\|under\|dive` | Follow the boat by default. The fixed views show the bridge, the channel from the road, a close view under the hull and a wider submerged view across the channel. |
+| `--view follow\|open\|deck\|under\|dive\|bed\|surface` | Follow the boat by default. The fixed views show the bridge, the channel from the road, a close view under the hull, a wider submerged view across the channel and the sunlit bed. |
+| `--eye-height M` | In **Surface**, move the eye from 1.5 m below to 1.5 m above the local wave. Zero, the default, puts the lens at the waterline. |
 | `--screenshot`, `--out DIR` | Write the last frame and JSON to `DIR/water/<scene>-<view>.{png,json}`. The default root is `./genos-debug`. Each run replaces the pair for that view. |
+| `--no-water-reflections` | Hide reflections of visible geometry. In play, use **Reflect** to compare the hull and posts against the same water. |
+| `--caustics off\|image` | Toggle moving sunlight patterns on submerged surfaces. Defaults to `image`. In play, press **Caustics** to compare at a fixed tick while paused. |
+| `--water-color R G B` | Override the scene's linear RGB scattering colour. Each channel ranges from 0 to 1. |
+| `--clarity X` | Scale visibility distance from 0.05 to 20 times the default. At 2 the same light loss takes twice the distance. |
 | `--crest-foam` | Brighten compressed wave crests on the ocean. Off by default. The **Foam** button toggles it during play without restarting the trial. |
 | `--no-wake` | Compare a powered run in a second directory. The [wake](renderer.md#water-in-a-perspective-view) should vanish and the physics hash should match. |
 | `--check` | Run six fixed trials. Each line contains inputs, heave over the final four seconds, a verdict and the final state. A failed check exits nonzero. |
+| `--game-check` | Test the default water thread with ordinary draws in a Vulkan window. Compare every tick with serial physics and print worker counts and median frame time. |
+| `--thread-check` | [Pause the frame consumer](#check-a-stalled-frame) on the river, lake and ocean. Compare each received state with serial physics and report worker and handoff times. |
 | `-h`, `--help` | List options. |
 
 A normal run prints one JSON object. It includes position, velocity, heel, pitch, contact count, displaced volume, lift and the number of wet columns. The forces describe the last integration step. The water sample describes the final hull center. Its signed immersion can be negative while the keel is wet.
@@ -65,9 +108,27 @@ Run `cargo test -p genos-water controls` to check steering, pause, view and scen
 
 The [renderer](renderer.md#water-in-a-perspective-view) evaluates a lone ocean of up to eight waves on the GPU. Boats, wakes and the camera still query water on the CPU at the same simulation time. Run `cargo test -p genos-render --lib water_mesh` to check that zero and eight waves upload six vertices and a ninth wave keeps the full sampled surface.
 
+### Wind at sea
+
+Select **Ocean** and choose **Calm**, **Chop** or **Rough**. The first has no waves. Chop uses 9 m/s over 2,500 m and Rough uses 19 m/s over 6,500 m. **Scene** returns to the authored waves. Changing wind or load restarts the trial. Wind controls apply only to the ocean. Adjust **Heading** to compare head seas (180° at launch), waves from the side (90°) and following seas (0°). Adjust **Fetch** to change how far the wind has travelled over open water.
+
+To measure the effect on the hull, run `cargo test -p genos-water switching_seas -- --nocapture`. This reports peak pitch and roll on the empty boat over eight seconds after two seconds of settling. A wave that only moves the surface image fails this check. With an explicit wind, the trial JSON includes speed, heading, fetch and the number of wave components. Use `--replay` to check identical inputs tick by tick.
+
+[`WindSea::waves`](../../crates/physics/src/water/wind.rs) generates up to six Gerstner components at load time. The [JONSWAP equations](https://geo.libretexts.org/Bookshelves/Oceanography/Introduction_to_Physical_Oceanography_(Stewart)/16%3A_Ocean_Waves/16.4%3A_Ocean-Wave_Spectra) give the peak frequency, variance and relative energy in each band. The fully developed sea limits the variance and peak period. The six directions and frequency bands are fixed approximations. Genos solves the [finite-depth dispersion relation](https://web.mit.edu/13.012/www/handouts/2003/waves.pdf#page=7) for each wave. Both the renderer and the hull receive the resulting list.
+
+The trial discards wavelengths below 2 m to keep four near-field grid cells per wave. Light winds can produce a flat surface. It limits the summed height to the shore cap and the summed horizontal compression to 0.65. The generated sea has a single depth and wind direction. There is no changing weather, wind force on the hull or local wave shelter behind obstacles. Use explicit wave components to specify swell independently of the wind.
+
+### Surface and dive
+
+Choose **Surface** with **V**. The camera holds its horizontal position and follows the local wave height. Drag **Eye** through zero to surface or dive. Pause on the lake to compare −0.01 m, zero and +0.01 m. At zero the hull crosses the [waterline](renderer.md#water-in-a-perspective-view). The visible part above it keeps its colour and the submerged part fades with distance. Try the same view in beam seas and watch the line tilt.
+
+Run `cargo test -p genos-water the_surface_camera` to check the measured eye depth and identical physics reports against the follow view. The disabled camera capsule used to start at a different position for each view, which changed the replay hash even when the boats matched. All views now start the physics world from the same checkpoint.
+
 ### Water colour
 
-Press **V** to compare **Under** with **Dive**. Look for a brighter patch of sky overhead and a dimmer, bluer view through deeper water. The same [water lighting](renderer.md#water-colour) applies to the ocean, river and lake. Light changes leave the surface positions, clock, currents and hull forces alone.
+Set the [appearance of each region](scene.md#water-regions) in the scene file. The river example has a murkier green tint. The lake has clearer water. The ocean keeps the original defaults. In **Play**, drag **Red**, **Green**, **Blue** or **Clarity** to preview the change without resetting the boat. **Restore** restores the scene or command-line values. Each of the three trial scenes remembers its own changes for this session.
+
+Press **V** to cycle through **Under**, **Dive** and **Bed**. On the bed, look for moving lines of concentrated sunlight. Turn up clarity to see them at greater distances. Look for a brighter patch of sky overhead and a dimmer, bluer view through deeper water. The same [water lighting](renderer.md#water-colour) applies to the ocean, river and lake. Light changes leave the surface positions, clock, currents and hull forces alone.
 
 ## Place and inspect water
 
@@ -125,7 +186,7 @@ It transfers momentum to the body. The current and waves remain prescribed.
 
 ## Networking
 
-- Replicated state: water regions and displacement boxes are content. Dynamic bodies use the usual pose and velocity. The server tick sets wave time.
+- Replicated state: water regions, resolved wave components and displacement boxes are content. Dynamic bodies use the usual pose and velocity. The server tick sets wave time.
 - Authority: the server steps the hull and cargo. The game supplies control inputs.
 - Prediction / rollback: interpolate remote bodies. A checkpoint restores the water clock, poses, velocities and contact state together.
 - Determinism: use identical content, box order, input and 60 Hz ticks in one process. Cross-platform bit equality remains untested.

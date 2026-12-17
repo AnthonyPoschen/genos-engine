@@ -15,7 +15,7 @@ use crate::world::{Reflector, ReflectorKind, ShadePlane};
 /// Reflectors and shade planes share [`crate::reflections::REFLECTOR_CAP`].
 const PLANES: usize = crate::reflections::REFLECTOR_CAP;
 const WATER_BYTES: u64 =
-    10 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
+    11 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
     + (OCEAN_BLOCKS as u64) * 16;
 const LINK_BYTES: u64 = 13 * 16;
 const GGX_BYTES: u64 = 6 * std::mem::size_of::<GpuVertex>() as u64;
@@ -36,6 +36,8 @@ struct ReflectionGpu {
     aspect: f32,
     enabled: bool,
     water_on: bool,
+    water_steps: f32,
+    caustics: f32,
     water: WaterDraw,
     view_cap: u32,
     quad_first: u32,
@@ -105,6 +107,8 @@ impl ReflectionGpu {
             aspect: 1.0,
             enabled: false,
             water_on: false,
+            water_steps: 0.0,
+            caustics: 0.0,
             water: WaterDraw::default(),
             view_cap: 0,
             quad_first: 0,
@@ -178,7 +182,7 @@ fn preset_index(views: u32, rays: u32) -> u32 {
 }
 
 fn camera_axes(forward: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    let helper = if forward[1].abs() < 0.9 {
+    let helper = if forward[0].abs() + forward[2].abs() > 1.0e-6 {
         [0.0, 1.0, 0.0]
     } else {
         [1.0, 0.0, 0.0]
@@ -269,6 +273,23 @@ impl Gpu {
         self.reflection.sky = world.reflection_sky;
         self.reflection.swatch = world.reflection_swatch;
         self.reflection.preset = preset_index(settings.mirror_views, settings.rays);
+        self.reflection.water_steps = if settings.water_reflections
+            && crate::gate::guard(crate::gate::WATER_REFLECTIONS)
+        {
+            match self.reflection.preset {
+                0 => 0.0,
+                1 => 16.0,
+                2 => 32.0,
+                _ => 48.0,
+            }
+        } else {
+            0.0
+        };
+        self.reflection.caustics = f32::from(u8::from(
+            self.reflection.preset >= 2
+                && settings.caustics != genos_scene::Caustics::Off
+                && crate::gate::guard(crate::gate::WATER_CAUSTICS),
+        ));
         self.reflection.rays = settings.rays;
         self.reflection.eye = [camera.position.x, camera.position.y, camera.position.z];
         self.reflection.forward = forward;
@@ -295,6 +316,9 @@ impl Gpu {
         self.stamp_reflection(0, 1);
         self.copy_scene_depth();
         self.upload_water_buffer()?;
+        // Even at a zero view cap the composite binds both sampled images.
+        // Transition them before the first draw after creation or resize.
+        self.prepare_reflection_target();
         let mut drawn = 0u32;
         let count = self.reflection.plane_count;
         for index in 0..count {
@@ -315,7 +339,6 @@ impl Gpu {
         }
         self.reflection.views_drawn = drawn;
         if self.reflection.water_on {
-            self.prepare_reflection_target();
             if self.reflection.water.active() {
                 self.copy_water_background();
             }
@@ -353,7 +376,6 @@ impl Gpu {
         } else {
             mirror_view_proj(eye, forward, self.reflection.aspect, origin, normal)
         };
-        self.prepare_reflection_target();
         self.begin_target_pass(self.reflection.clear_pass, self.reflection.fb, true);
         unsafe {
             let pipe = if portal {
@@ -496,7 +518,7 @@ impl Gpu {
                 (self.fns.cmd_draw)(self.cmd, 6, 1, r.quad_first + index * 6, 0);
             }
             self.set_scissor(0, 0, self.extent_w, self.extent_h);
-            if r.water.immersion > 0.0 {
+            if r.water.overlay() {
                 project(&crate::world::identity_pose());
                 (self.fns.cmd_draw)(self.cmd, 3, 1, r.water.first - 3, 0);
             }
@@ -610,7 +632,7 @@ impl Gpu {
                 self.reflection.forward[0],
                 self.reflection.forward[1],
                 self.reflection.forward[2],
-                0.0,
+                self.reflection.water_steps,
             ],
         );
         push4(
@@ -620,7 +642,7 @@ impl Gpu {
                 self.reflection.right[0],
                 self.reflection.right[1],
                 self.reflection.right[2],
-                0.0,
+                self.reflection.caustics,
             ],
         );
         push4(
@@ -705,6 +727,7 @@ impl Gpu {
         push4(&mut bytes, &mut at, surface.light.sun);
         push4(&mut bytes, &mut at, surface.light.sunlight);
         push4(&mut bytes, &mut at, surface.light.ambient);
+        push4(&mut bytes, &mut at, surface.lens);
         debug_assert_eq!(at + OCEAN_BLOCKS * 16, bytes.len());
         if let Some(grid) = &surface.ocean {
             for &block in grid.blocks.as_ref() {
@@ -1399,7 +1422,7 @@ impl Gpu {
         self.reflection.water_pipe = self.make_reflect_raster(
             self.reflection.water_layout,
             self.keep_pass_store,
-            Some(REFLECTION_QUAD_SPV),
+            Some(WATER_SURFACE_SPV),
             Some(REFLECTION_WATER_SPV),
             false,
             false,

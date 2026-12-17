@@ -1,7 +1,7 @@
 use genos_mcp::json::{self, Value};
 use genos_scene::{water::WidePos, Scene, Vec3};
 
-use crate::value::{list, obj, vec3, Args};
+use crate::value::{list, num, obj, vec3, Args};
 
 pub(super) fn sample(viewed: &Scene, eye: Vec3, args: &Args) -> Result<Value, String> {
     args.only("water_sample", &["scene", "x", "y", "z", "seconds"])?;
@@ -30,8 +30,14 @@ pub(super) fn sample(viewed: &Scene, eye: Vec3, args: &Args) -> Result<Value, St
     ];
     if let Some(water) = sample {
         let region = i64::try_from(water.region).map_err(|_| "water region index overflow")?;
+        let appearance = scene
+            .water
+            .appearance(water.region)
+            .ok_or("missing appearance for sampled water region")?;
         fields.extend([
             ("region", json::int(region)),
+            ("color", vec3(appearance.color)),
+            ("clarity", num(f64::from(appearance.clarity))),
             ("surface_y", json::float(water.surface_y)),
             ("depth", json::float(f64::from(water.depth))),
             ("immersion", json::float(f64::from(water.immersion))),

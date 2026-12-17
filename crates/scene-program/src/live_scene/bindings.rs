@@ -225,6 +225,7 @@ mod tests {
         let keys = [
             "fog_on",
             "reflections_enabled",
+            "water_reflections",
             "crest_foam",
             "bloom",
             "hdr_bloom_intensity",
@@ -236,15 +237,22 @@ mod tests {
         ]
         .map(str::to_owned);
         let before: BTreeMap<_, _> = live.ui_bindings(&tools, Some(&keys)).into_iter().collect();
-        assert_eq!(before.len(), 7);
+        assert_eq!(before.len(), 8);
         let fog = !before["fog_on"].checks[0].on;
         let reflections = before["reflections_enabled"].checks[0].on;
+        let water_reflections = &before["water_reflections"].checks[0];
+        assert_eq!(water_reflections.text, "Water SSR");
+        assert!(water_reflections.on);
         let foam = &before["crest_foam"].checks[0];
         assert_eq!(foam.text, "Crest foam");
         assert!(!foam.on);
         let bloom = !before["bloom"].checks[0].on;
         let fps = !before["fps_enabled"].checks[0].on;
         let actions = [
+            Action::Toggle {
+                id: water_reflections.id,
+                on: false,
+            },
             Action::Toggle {
                 id: foam.id,
                 on: true,
@@ -278,6 +286,8 @@ mod tests {
         let scene = live.scene();
         assert_eq!(scene.fog.enabled, fog);
         assert_eq!(scene.reflections.enabled, reflections);
+        assert!(scene.reflections.water);
+        assert!(!scene.reflections.water_reflections);
         assert!(scene.reflections.crest_foam);
         assert_eq!(scene.hdr.bloom, bloom);
         assert!((scene.hdr.bloom_intensity - 0.75).abs() < f64::EPSILON);
@@ -285,6 +295,7 @@ mod tests {
         assert!((scene.fps_counter.rate_hz - 12.0).abs() < f32::EPSILON);
         let after: BTreeMap<_, _> = live.ui_bindings(&tools, Some(&keys)).into_iter().collect();
         assert_eq!(after["fog_on"].checks[0].on, fog);
+        assert!(!after["water_reflections"].checks[0].on);
         assert!(after["crest_foam"].checks[0].on);
         assert_eq!(after["bloom"].checks[0].on, bloom);
         assert_eq!(after["fps_enabled"].checks[0].on, fps);

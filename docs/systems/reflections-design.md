@@ -179,9 +179,9 @@ The surface normal comes from the Gerstner sum. The glossy stack is the reflecti
 
 Shoreline depth is the opaque depth minus the water surface, in metres. Wave height is `min(deep_height, 0.75 × depth)`. Foam coverage is 1 where the clamp is active or the horizontal Jacobian drops below 0.5, and 0 elsewhere, with a smooth step between. The path tracer does not model foam yet ([reference check](lighting/reference-check.md) blind spots). Foam's picture grade stays `NOT-IMPLEMENTED` until the reference grows that term. The crest is an independent Finch sample at `(2, 0)`, time 0, amplitude 0.4, wavelength 8, steepness 0.5. McCowan (Philosophical Magazine 32, 1891, pp. 45–58) gives the solitary-wave breaking index `H / d = 0.78`. The oracle limits the crest by that index. Depths are 0.0625, 0.125, 0.25, 0.5, 1, 2, and 4 metres. `shoreline_ratio` is `|engine − oracle|` of the max crest/depth. The design cap `0.75` sits 0.03 under 0.78, so the gate is `0.05`: wide enough for that departure, and far below the unclamped gap (about 5.6). `shoreline_deep_ratio` is `|engine − crest / 4 m|`. At 4 m the crest is under both limits, so the gate stays `1e-4`. Forcing the cap in deep water fails that row. Skipping the clamp fails the shallow row.
 
-Caustics:
+The [current water pass](renderer.md#underwater-caustics) approximates sun focusing on visible receivers in both `image` and `cache` modes. It has no persistent caustic map or confirmation rays. The table describes the target for each mode.
 
-| Mode | Presets | What it does |
+| Mode | Presets | Target |
 |---|---|---|
 | off | Fallback, Low | no map, no rays |
 | image | Medium, High default | one sun, image-space map (Shah et al.), written into the caustic cache |
@@ -306,7 +306,9 @@ The presented frame grades the mirror, the portal, Fresnel, F0, Snell, Beer, GGX
 The Reflections tab in `genos-lighting` edits `ReflectionSettings` through `set_key`.
 Sliders control `rough_cutoff`, `mirror_cutoff`, `mirror_views`, `rays` and `shore_cap`.
 Dropdowns select `caustics` (`off`, `image`, `cache`) and `tracer` (`off`, `software`, `ray_query`).
-Checkboxes control `enabled`, `water` and **Crest foam** (`crest_foam`).
+Checkboxes control `enabled`, `water`, **Water SSR** (`water_reflections`) and **Crest foam** (`crest_foam`).
+
+Water reflections start on. Send `{"water_reflections":false}` to `render.set_reflection_settings` to skip the [screen-space water ray](renderer.md#water-in-a-perspective-view). The ray reads the opaque depth directly at full resolution. It uses the step ceilings above, without a depth pyramid, world-cache lookup or secondary tracing. The fallback preset has zero steps.
 
 Crest foam starts off in every preset. To show foam on wave crests, select **Crest foam** or send `{"crest_foam":true}` to `render.set_reflection_settings`.
 `render.get_reflection_settings` then returns `true` for `crest_foam` and includes `crest_foam=on` in `text`. The setting affects only the picture. It leaves buoyancy and the wave clock unchanged.

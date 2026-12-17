@@ -1,28 +1,39 @@
 mod controls;
+mod live;
 mod picture;
 
 use genos_math::{f32_from_f64, Vec3};
 use genos_physics::{step, WidePos};
 use genos_physics_debug::{scenes::add_boat, state_hash, DT};
-use genos_scene::{Camera, Scene, Sky};
+use genos_scene::{water::WindSea, Camera, Scene, Sky};
 use genos_scene_lib::{parse_path, repo_root, scenes_dir, Kind};
 use std::process::ExitCode;
 
 const USAGE: &str = "genos-water   Float a 2,000 kg hull with a loose crate
   --scene river|lake|ocean    Current, calm water or waves (default river)
+  --wind MPS DEG FETCH        Ocean only. Replace authored waves with wind at 10 m
+                              (0-40 m/s), heading from +X to +Z (0-360 degrees)
+                              and distance over open water (1-1000000 m)
   --steps N                   Fixed 60 Hz ticks (default 360, continuous with --play)
   --cargo KG                  Crate mass 0 to 10000 (default 400, 0 removes it)
   --second Z                  Launch another hull 8 m ahead at Z, ±5 m
   --offset M                  Crate offset across the deck, ±0.75 (default 0.55)
   --thrust N                  Forward thrust at the stern, ±10000 (default 0)
   --turn N                    Side force at the stern, ±2000 (default 0)
-  --view follow|open|deck|under|dive   Camera (default follow)
+  --view follow|open|deck|under|dive|bed|surface   Camera (default follow)
+  --eye-height M              Height above local waves in surface view (-1.5 to 1.5, default 0)
   --play                      Drive W/S, steer A/D, Esc exits, F1 hides controls
                               1/2/3 river/lake/ocean, R reset, P pause, V view
   --crest-foam                Add foam along compressed ocean crests
+  --water-color R G B         Override linear RGB scattering (each 0 to 1)
+  --clarity X                 Visibility multiplier (0.05 to 20, scene default)
+  --no-water-reflections      Hide reflections of visible geometry
+  --caustics off|image        Focus sunlight on submerged surfaces (default image)
   --no-wake                   Hide the visual wake for comparison
   --screenshot                Write the last frame and metrics to <out>/water
   --out DIR                   Output root (default ./genos-debug)
+  --game-check                Check ordinary game draws and buoyancy on all scenes (needs Vulkan)
+  --thread-check              Pause frame consumption for 250 ms and compare with serial ticks
   --check                     Test flotation, loads, current, waves, steering and contact
   --replay                    Compare two headless runs tick by tick
   -h, --help                  Show this help
@@ -35,9 +46,12 @@ enum Mode {
     Replay,
 }
 
+#[derive(Clone, PartialEq)]
 struct Options {
     scene: String,
+    wind: Option<WindSea>,
     view: String,
+    eye_height: f32,
     steps: Option<u32>,
     cargo: f32,
     offset: f32,
@@ -45,17 +59,28 @@ struct Options {
     turn: f32,
     second: Option<f32>,
     mode: Mode,
+    effects: Effects,
+    water_color: Option<[f32; 3]>,
+    clarity: Option<f32>,
     wake: bool,
     crest_foam: bool,
     screenshot: bool,
     out: String,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Effects {
+    reflections: bool,
+    caustics: bool,
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
             scene: "river".into(),
+            wind: None,
             view: "follow".into(),
+            eye_height: 0.0,
             steps: None,
             cargo: 400.0,
             offset: 0.55,
@@ -63,6 +88,12 @@ impl Default for Options {
             turn: 0.0,
             second: None,
             mode: Mode::Fixed,
+            effects: Effects {
+                reflections: true,
+                caustics: true,
+            },
+            water_color: None,
+            clarity: None,
             wake: true,
             crest_foam: false,
             screenshot: false,
@@ -93,6 +124,14 @@ fn run() -> Result<(), String> {
             }
             "--scene" => options.scene = value()?,
             "--view" => options.view = value()?,
+            "--eye-height" => options.eye_height = number(&value()?, -1.5, 1.5)?,
+            "--wind" => {
+                options.wind = Some(WindSea {
+                    speed: number(&value()?, 0.0, 40.0)?,
+                    heading_degrees: number(&value()?, 0.0, 360.0)?,
+                    fetch: number(&value()?, 1.0, 1_000_000.0)?,
+                });
+            }
             "--steps" => options.steps = Some(value()?.parse().map_err(|_| "invalid step count")?),
             "--cargo" => options.cargo = number(&value()?, 0.0, 10_000.0)?,
             "--offset" => options.offset = number(&value()?, -0.75, 0.75)?,
@@ -100,6 +139,19 @@ fn run() -> Result<(), String> {
             "--turn" => options.turn = number(&value()?, -2000.0, 2000.0)?,
             "--out" => options.out = value()?,
             "--crest-foam" => options.crest_foam = true,
+            "--water-color" => {
+                let mut channel = || number(&value()?, 0.0, 1.0);
+                options.water_color = Some([channel()?, channel()?, channel()?]);
+            }
+            "--clarity" => options.clarity = Some(number(&value()?, 0.05, 20.0)?),
+            "--no-water-reflections" => options.effects.reflections = false,
+            "--caustics" => {
+                options.effects.caustics = match value()?.as_str() {
+                    "off" => false,
+                    "image" => true,
+                    _ => return Err("expected --caustics off or image".into()),
+                }
+            }
             "--no-wake" => options.wake = false,
             "--second" => options.second = Some(number(&value()?, -5.0, 5.0)?),
             "--play" | "--replay" if options.mode != Mode::Fixed => {
@@ -108,9 +160,14 @@ fn run() -> Result<(), String> {
             "--play" => options.mode = Mode::Play,
             "--screenshot" => options.screenshot = true,
             "--replay" => options.mode = Mode::Replay,
+            "--game-check" => return picture::game_check(),
+            "--thread-check" => return live::check(),
             "--check" => return check(),
             _ => return Err(format!("unknown option {arg}\n{USAGE}")),
         }
+    }
+    if options.wind.is_some() && options.scene != "ocean" {
+        return Err("--wind requires --scene ocean".into());
     }
     let mut trial = Trial::new(&options)?;
     if options.mode != Mode::Play {
@@ -126,7 +183,7 @@ fn run() -> Result<(), String> {
         }
     }
     if options.screenshot || options.mode == Mode::Play {
-        picture::show(&mut trial, &mut options)?;
+        picture::show(&mut trial, &options)?;
     }
     println!("{}", trial.metrics()?);
     Ok(())
@@ -142,6 +199,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Clone)]
 struct Trial {
     scene: Scene,
     camera: Camera,
@@ -149,6 +207,7 @@ struct Trial {
     hull: usize,
     second: Option<usize>,
     ticks: u32,
+    wind: Option<WindSea>,
 }
 
 impl Trial {
@@ -160,12 +219,12 @@ impl Trial {
             other => return Err(format!("unknown water scene {other}")),
         };
         let entry = parse_path(&scenes_dir().join(path))?;
-        let preset = if options.view == "follow" {
-            "open"
-        } else {
-            &options.view
-        };
-        let view = entry.checkpoint(preset).ok_or("unknown view")?;
+        if options.view != "follow" && entry.checkpoint(&options.view).is_none() {
+            return Err("unknown view".into());
+        }
+        // The physics hash includes the disabled camera capsule. Spawn it in
+        // one place for all views. Set the visible camera after launch.
+        let view = entry.checkpoint("open").ok_or("missing open view")?;
         let mut camera = Camera::new(view.eye[0], view.eye[2], view.yaw);
         camera.pitch = view.pitch;
         camera.position.y = view.eye[1];
@@ -178,6 +237,20 @@ impl Trial {
             color: [0.44, 0.68, 0.87],
         });
         scene.water = entry.water;
+        let mut look = scene.water.appearance(0).ok_or("missing water region")?;
+        let wind = options.wind.filter(|_| options.scene == "ocean");
+        if let Some(sea) = wind {
+            let (level, depth, _) = scene.water.ocean_only().ok_or("expected an open ocean")?;
+            scene.water = genos_scene::water::Water::new();
+            scene.water.add_ocean(level, depth, sea.waves(depth)?)?;
+        }
+        if let Some(color) = options.water_color {
+            look.color = color;
+        }
+        if let Some(clarity) = options.clarity {
+            look.clarity = clarity;
+        }
+        scene.water.set_appearance(0, look)?;
         scene.floor.color = [0.30, 0.26, 0.17];
         for i in 0..scene.wall_len() {
             let wall = scene.wall_mut(i);
@@ -204,14 +277,33 @@ impl Trial {
             .second
             .map(|z| launch(1.0, z, 0.0, 0.0))
             .transpose()?;
-        Ok(Self {
+        let mut trial = Self {
             scene,
             camera,
             views: entry.checkpoints,
             hull,
             second,
             ticks: 0,
-        })
+            wind,
+        };
+        trial.set_view(options);
+        Ok(trial)
+    }
+
+    fn set_view(&mut self, options: &Options) {
+        let camera = &mut self.camera;
+        if let Some(view) = self.views.iter().find(|p| p.name == options.view) {
+            camera.position = Vec3::new(view.eye[0], view.eye[1], view.eye[2]);
+            camera.yaw = view.yaw;
+            camera.pitch = view.pitch;
+            if options.view == "surface" {
+                let [x, y, z] = view.eye.map(f64::from);
+                let point = genos_physics::WidePos::new(x, y, z);
+                if let Some(sample) = self.scene.water.sample(point, self.scene.water_seconds) {
+                    camera.position.y = f32_from_f64(sample.surface_y) + options.eye_height;
+                }
+            }
+        }
     }
 
     fn tick(&mut self, thrust: f32, turn: f32) {
@@ -242,6 +334,13 @@ impl Trial {
                 )
             },
         );
+        let wind = self.wind.map_or_else(String::new, |sea| {
+            let waves = self.scene.water.ocean_only().map_or(0, |(_, _, w)| w.len());
+            format!(
+                r#","wind":{{"mps":{},"heading_deg":{},"fetch_m":{},"waves":{waves}}}"#,
+                sea.speed, sea.heading_degrees, sea.fetch
+            )
+        });
         let second = self.second.map_or_else(
             || "null".into(),
             |id| {
@@ -255,7 +354,7 @@ impl Trial {
             },
         );
         Ok(format!(
-            r#"{{"ticks":{},"position":[{},{},{}],"velocity":[{},{},{}],"heel_deg":{},"pitch_deg":{},"displaced_m3":{},"buoyancy_n":{},"wet_columns":{},"contacts":{},"second":{second},"water":{},"hash":"{:016x}"}}"#,
+            r#"{{"ticks":{},"position":[{},{},{}],"velocity":[{},{},{}],"heel_deg":{},"pitch_deg":{},"displaced_m3":{},"buoyancy_n":{},"wet_columns":{},"contacts":{},"second":{second},"water":{}{wind},"hash":"{:016x}"}}"#,
             self.ticks,
             p.x,
             p.y,

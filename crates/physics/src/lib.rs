@@ -765,6 +765,9 @@ pub fn step(world: &mut World, dt: f32) {
     }
     // Destruction can move the chassis. Write the wide pose again.
     publish_orbits(world);
+    if !world.buoyancy.is_empty() {
+        buoyancy::prefetch::submit(world);
+    }
 }
 
 fn publish_orbits(world: &mut World) {

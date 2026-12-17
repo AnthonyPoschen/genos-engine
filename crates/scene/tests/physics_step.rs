@@ -52,6 +52,13 @@ fn attaching_a_scene_shares_the_river_current_and_clock() -> Result<(), String> 
     assert!((scene.water_seconds - (3.0 + dt)).abs() < 1e-6);
     assert_eq!(scene, original, "a clock tick counted as a document edit");
 
+    let mut appearance = scene.water.appearance(0).ok_or("missing river")?;
+    appearance.color = [0.6, 0.4, 0.1];
+    scene.water.set_appearance(0, appearance)?;
+    assert_ne!(scene, original);
+    update(&mut camera, &mut scene, &Actions::default(), dt);
+    assert!((scene.water_seconds - (3.0 + 2.0 * dt)).abs() < 1e-6);
+
     scene.water = Water::new();
     scene.water.add_ocean(0.0, 1.0, vec![])?;
     scene.water_seconds = 0.0;

@@ -8,6 +8,8 @@ layout(location = 1) in vec3 in_albedo;
 layout(location = 2) in vec3 in_normal;
 layout(location = 3) in float in_shade;
 layout(location = 4) in vec2 in_uv;
+layout(location = 6) in vec4 in_weights;
+layout(location = 5) flat out vec4 v_appearance;
 layout(location = 0) out vec3 v_pos;
 layout(location = 1) out vec3 v_albedo;
 layout(location = 2) out vec3 v_normal;
@@ -24,7 +26,9 @@ OceanWave ocean_wave(int i) {
 void main() {
     int columns = int(water.grid.x);
     v_shade = in_shade;
-    if (columns == 0) {
+    v_appearance = vec4(in_weights.rgb, in_uv.y);
+    // The underwater triangle and legacy planar reflectors share the pass.
+    if (columns == 0 || in_shade >= 0.0) {
         v_pos = in_pos;
         v_albedo = in_albedo;
         v_normal = in_normal;
@@ -37,7 +41,7 @@ void main() {
         v_pos = vec3(xz.x, water.sea.x + wave.height, xz.y);
         v_normal = wave.normal;
         v_albedo = vec3(wave.velocity, water.sea.y + wave.height);
-        v_uv = vec2(wave.compression, water.sea.z);
+        v_uv = vec2(wave.compression, in_uv.y);
     }
     gl_Position = pc.view_proj * vec4(v_pos, 1.0);
 }

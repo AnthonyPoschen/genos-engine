@@ -157,7 +157,7 @@ impl LiveScene {
 
     /// Put `scene` in the open world, keeping the catalog entry.
     pub fn replace_scene(&mut self, mut scene: Scene) {
-        if scene.water == self.scene().water {
+        if scene.water.same_columns(&self.scene().water) {
             scene.water_seconds = self.scene().water_seconds;
         }
         // Imported meshes, textures and baked fields belong to the render world.
@@ -497,7 +497,11 @@ fn water_in_the_open_world_keeps_its_clock_across_editor_edits() -> Result<(), S
     live.advance(0.0);
     assert_eq!(live.scene(), &edited, "a water tick counted as an editor change");
     edited.light_mut(0).color = [0.5; 3];
+    let mut appearance = edited.water.appearance(0).ok_or("missing ocean")?;
+    appearance.clarity = 0.4;
+    edited.water.set_appearance(0, appearance)?;
     live.replace_scene(edited);
+    assert_eq!(live.scene().water.appearance(0), Some(appearance));
     let scene = &live.world().scene;
     let wave = scene.water.sample(WidePos::ZERO, scene.water_seconds).ok_or("missing ocean")?;
     assert!((wave.surface_y - 1.5).abs() < 1e-5);
