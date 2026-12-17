@@ -66,6 +66,11 @@ column exists at XZ. It includes the zero-based `region` in file order,
 `velocity` in meters per second. Positive immersion places the point below
 the surface. Immersion greater than depth places it below the bed.
 
+A hit reports `displacement_m` above the mean, local `foam` from 0 to 1,
+`river_motion` for this region and `wake_packets` across the scene.
+Sampling a different time evaluates the stored waves at that time. It
+cannot recover expired waves or predict a boat's next movement.
+
 A hit also includes the region's `color` in linear RGB and its relative
 `clarity`. The example river returns `[0.25, 0.35, 0.12]` and `0.5`,
 even at deck height. A dry XZ position returns `hit: false` and omits both

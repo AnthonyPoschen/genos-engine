@@ -119,6 +119,7 @@ impl Batch {
             || request.seconds.to_bits() != seconds.to_bits()
             || request.origin != world.origin
             || !request.water.shares_columns(&world.water)
+            || request.water != world.water
             || !poses(world).eq(request.poses.iter().copied())
         {
             return None;

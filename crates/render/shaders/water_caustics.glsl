@@ -35,6 +35,18 @@ float focused_light(vec2 entry, float depth, float footprint) {
                (1.0 - smoothstep(0.0, fringe, area)) * outer / fringe, halo);
 }
 
+float river_focus(vec2 entry, float depth, float footprint) {
+    const float quarter_turn = 1.57079633;
+    const float bend = 1.0 - 1.0 / WATER_IOR;
+    const float focus_depth = 3.0;
+    const float gain = 0.26;
+    // First-order change in ray density from the curvature of the same optical ripples.
+    vec4 height = RIVER_HEIGHT * river_ripples(entry, quarter_turn);
+    vec4 filter_weight = 1.0 / (1.0 + RIVER_K2 * footprint * footprint);
+    float focus = min(depth, focus_depth) * bend * dot(height * RIVER_K2, filter_weight);
+    return gain * focus;
+}
+
 vec3 caustic_receiver(vec3 base, vec2 uv, float surface_y) {
     if (water.right.w == 0.0 || water.sun.y <= 0.0) return base;
     float d = textureLod(scene_depth, uv, 0.0).r;
@@ -50,18 +62,28 @@ vec3 caustic_receiver(vec3 base, vec2 uv, float surface_y) {
     const float fade_near = 8.0;
     const float fade_far = 20.0;
     const float gain = 1.6;
+    const float river_contrast = 0.18;
     const float through_surface = 0.40;
-    float visibility = 1.0 - smoothstep(fade_near, fade_far, z);
+    bool river = v_river.x > GRADE_HALF;
+    float range = river ? length(hit) : z;
+    float visibility = 1.0 - smoothstep(fade_near, fade_far, range);
     if (visibility <= 0.0) return base;
     // Trace back to the entry point on the mean plane. Both camera paths
     // use the same receiver coordinates. Never project a pattern on the sky.
     vec3 down = refract(-water.sun.xyz, vec3(0.0, 1.0, 0.0), 1.0 / WATER_IOR);
     vec2 entry = water.eye.xz + hit.xz + down.xz * (depth / down.y);
     const float min_slope = 0.25;
-    float footprint = z * water.eye.w / (water.params.w * max(min_slope, abs(view.y)));
-    float focus = focused_light(entry, depth, footprint);
+    float incidence = river ? abs(hit.y) / max(DEPTH_ALONG_EPS, range) : abs(view.y);
+    float footprint = range * water.eye.w / (water.params.w * max(min_slope, incidence));
+    vec3 sunlight = water.sunlight.rgb;
+    if (river) {
+        sunlight *= river_focus(entry, depth, footprint);
+        sunlight = clamp(sunlight, -river_contrast, river_contrast);
+    } else {
+        sunlight *= gain * focused_light(entry, depth, footprint);
+    }
     // Refraction through a rippled surface spreads small light patches.
-    if (v_shade < 0.0) focus *= through_surface;
+    if (v_shade < 0.0) sunlight *= through_surface;
     float pass = 1.0 - reflection_fresnel(WATER_IOR, water.sun.y);
-    return base * (1.0 + gain * focus * pass * visibility * water.sunlight.rgb);
+    return base * (1.0 + pass * visibility * sunlight);
 }

@@ -9,6 +9,7 @@ cd "$root"
 # binary:test:guard
 tests=(
   "gate_presented:water_flows_below_a_dry_deck:water_clock"
+  "gate_presented:river_motion_reaches_the_far_bank:water_clock"
   "gate_presented:the_gpu_ocean_matches_the_sampled_waterline:ocean_waves"
   "gate_presented:crest_foam_tracks_compressed_waves:crest_foam"
   "gate_presented:water_colour_follows_daylight_and_submerged_depth:water_light"

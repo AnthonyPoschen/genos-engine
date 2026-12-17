@@ -3,7 +3,11 @@
 use crate::buoyancy::prefetch::Queue;
 use std::sync::{Arc, Mutex, Weak};
 
+mod river;
 mod thread;
+mod trail;
+use river::Channel;
+use trail::Trail;
 mod wind;
 
 pub use thread::{WaterBatch, WaterRequest, WaterThread, WaterUpdate};
@@ -46,6 +50,10 @@ pub struct WaterSample {
     /// Index returned when the caller added this region.
     pub region: usize,
     pub surface_y: f64,
+    /// Vertical displacement from the local mean in metres.
+    pub displacement: f32,
+    /// Local white water from a moving hull or a river obstruction.
+    pub foam: f32,
     /// Distance from the fixed bed to the current surface.
     pub depth: f32,
     /// Surface height minus the query height. Values above depth lie below the bed.
@@ -60,6 +68,8 @@ impl WaterSample {
         Self {
             region,
             surface_y,
+            displacement: 0.0,
+            foam: 0.0,
             depth,
             immersion: f32_from_f64(surface_y - point.y),
             normal: Vec3::Y,
@@ -75,7 +85,7 @@ enum Region {
         level: f64,
         depth: f32,
     },
-    River(Vec<RiverPoint>),
+    River(Channel),
     Ocean {
         level: f64,
         depth: f32,
@@ -102,11 +112,14 @@ impl Clone for Columns {
 pub struct Water {
     columns: Option<Arc<Columns>>,
     appearances: Vec<WaterAppearance>,
+    trail: Option<Arc<Trail>>,
 }
 
 impl PartialEq for Water {
     fn eq(&self, other: &Self) -> bool {
-        self.same_columns(other) && self.appearances == other.appearances
+        self.same_columns(other)
+            && self.appearances == other.appearances
+            && self.trail == other.trail
     }
 }
 
@@ -116,6 +129,7 @@ impl Water {
         Self {
             columns: None,
             appearances: Vec::new(),
+            trail: None,
         }
     }
 
@@ -298,7 +312,7 @@ impl Water {
                 }
             }
         }
-        Ok(self.insert(Region::River(points)))
+        Ok(self.insert(Region::River(Channel::new(points))))
     }
 
     fn insert(&mut self, region: Region) -> usize {
@@ -340,8 +354,9 @@ impl Water {
                         return Some((WaterSample::still(region, point, *level, *depth), 0.0));
                     }
                 }
-                Region::River(points) => {
-                    if let Some(hit) = channel(points, point, region) {
+                Region::River(channel) => {
+                    if let Some(hit) = channel.sample(point, region, seconds, self.trail.as_deref())
+                    {
                         return Some((hit, 0.0));
                     }
                 }
@@ -367,6 +382,7 @@ impl Water {
             WaterSample {
                 normal,
                 velocity,
+                displacement: offset,
                 ..WaterSample::still(region, point, level + f64::from(offset), depth + offset)
             },
             compression,
@@ -406,32 +422,4 @@ fn inside(polygon: &[[f64; 2]], point: WidePos) -> bool {
         (ax, az) = (bx, bz);
     }
     wet
-}
-
-fn channel(points: &[RiverPoint], point: WidePos, region: usize) -> Option<WaterSample> {
-    let mut nearest = f64::INFINITY;
-    let mut hit = None;
-    for segment in points.windows(2) {
-        let (a, b) = (segment[0], segment[1]);
-        let dx = b.center.x - a.center.x;
-        let dz = b.center.z - a.center.z;
-        let offset_x = point.x - a.center.x;
-        let offset_z = point.z - a.center.z;
-        let t = ((offset_x * dx + offset_z * dz) / (dx * dx + dz * dz)).clamp(0.0, 1.0);
-        let distance_sq = (offset_x - dx * t).powi(2) + (offset_z - dz * t).powi(2);
-        let lerp = |start: f32, end: f32| start + (end - start) * f32_from_f64(t);
-        let radius = 0.5 * f64::from(lerp(a.width, b.width));
-        if distance_sq >= nearest || distance_sq > radius * radius {
-            continue;
-        }
-        nearest = distance_sq;
-        let dy = b.center.y - a.center.y;
-        let tangent = Vec3::new(f32_from_f64(dx), f32_from_f64(dy), f32_from_f64(dz)).normalize();
-        hit = Some(WaterSample {
-            normal: (Vec3::Y - tangent * tangent.y).normalize(),
-            velocity: tangent * lerp(a.speed, b.speed),
-            ..WaterSample::still(region, point, a.center.y + t * dy, lerp(a.depth, b.depth))
-        });
-    }
-    hit
 }
