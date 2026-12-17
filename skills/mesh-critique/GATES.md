@@ -56,6 +56,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   the centre and points just inside its rim against the exported cabin.
   Report visible and tested counts per side. One utility vehicle passed
   the forward road check while a pillar blocked all 33 right mirror samples.
+- **A spinning tyre can change its shadow without moving the hub.** Hold
+  the camera and hub fixed and compare the ground at 0° and 45° of spin.
+  Move the wheel and check both footprints on the next frame. A world-aligned
+  box grew as the tyre rolled, and sparse lighting missed the new contact.
+  See the [sun and sky checks](../../docs/systems/lighting/README.md#moving-occluders).
 - **Gravel disappears between vertices.** Compare the exported road surface
   with the packed ground at triangle centres and edge midpoints. Use the
   renderer's triangle diagonal. Sampling only the road vertices missed

@@ -31,6 +31,9 @@ void main() {
     bool want_lamps = cone_direct_lamps_on() && view != CONE_VIEW_BOUNCE && !cone_probe_view();
     vec3 raw = cone_pixel_gather(pixel, pos, n, false);
     vec3 irradiance = want_bounce || cone_probe_view() ? raw : vec3(0.0);
+    if (want_bounce && !cone_probe_view()) {
+        irradiance *= cone_moving_visibility(pos, lighting_surface_normal(gbuf_word(pixel, 4u), n), vec3(0.0), false);
+    }
     // Its metal's specular light, as the resolve adds it.
     ConeMetal metal;
     bool shiny = cone_metal(p, n, two_sided, metal);

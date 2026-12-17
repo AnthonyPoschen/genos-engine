@@ -60,6 +60,9 @@ pub const CONE_FIRST_FRAME: &str = "cone_first_frame";
 /// Use the current lamp map immediately when a drag resumes after a pause.
 pub const CONE_DRAG_SHADOW: &str = "cone_drag_shadow";
 
+/// Apply rigid moving occluders at the receiver on the current frame.
+pub const CONE_MOVING_OCCLUDERS: &str = "cone_moving_occluders";
+
 /// Check visibility to the probes used for voxel lighting, merging and pixel gathering.
 pub const CONE_FACE_SIGHT: &str = "cone_face_sight";
 
@@ -217,6 +220,7 @@ mod tests {
         assert!(super::guard(super::CONE_FIELD_SEAT));
         assert!(super::guard(super::CONE_LAMP_FOLLOW));
         assert!(super::guard(super::CONE_DRAG_SHADOW));
+        assert!(super::guard(super::CONE_MOVING_OCCLUDERS));
         assert!(super::guard(super::CONE_FACE_SIGHT));
         assert!(super::guard(super::CONE_WALL_VISIBILITY));
         assert!(super::guard(super::CONE_CORNER_BOUNCE));

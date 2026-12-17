@@ -127,11 +127,13 @@ each wheel. A missing contact stops travel. The body follows grade and
 crossfall and stops at solid scenery. The chase camera pulls in when a
 wall or overhang blocks the view. The preview models body motion on
 the wheel supports. Horizontal travel still follows a steering curve.
-The preview omits rigid body impacts and rollovers. The
-[preview](../../../editor/src/vehicle.rs) uses small shadow boxes inside the
-chassis and hubs. Using one box per material used to darken the whole cab.
-Check the lower door panels and the back seats in side light. Reloading the
-scene or rebuilding its fixed geometry clears the preview.
+The preview omits rigid body impacts and rollovers.
+
+The [preview](../../../editor/src/vehicle.rs) moves three boxes with the
+body and one cylinder with each wheel. These [moving occluders](../lighting/README.md#moving-occluders)
+approximate the vehicle silhouette using the track, wheelbase and tyre radius.
+Check the ground in side light while driving and inspect the cab for false
+shadows. Reloading the scene or rebuilding its fixed geometry clears the preview.
 
 Run `cargo test -p genos-editor road_motion` for steering, reverse, tyre
 contact, ground changes and the terrain boundary. For a visual check, start

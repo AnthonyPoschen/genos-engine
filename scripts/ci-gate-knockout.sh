@@ -21,6 +21,7 @@ tests=(
   "cone_stability:a_turn_of_the_head_does_not_move_a_cone_probe:${CONE_SEAT_GUARD:-cone_field_seat}"
   "cone_stability:a_moved_lamp_lights_from_its_new_place_in_the_next_frame:${CONE_LAMP_GUARD:-cone_lamp_follow}"
   "cone_moving_shadow:a_lamp_drag_after_a_pause_uses_the_current_shadow:${CONE_DRAG_GUARD:-cone_drag_shadow}"
+  "cone_moving_shadow:a_rolling_wheel_keeps_its_shadow_and_leaves_no_trail:cone_moving_occluders"
   "cone_stability:a_wall_blocks_lamp_and_bounce_at_eight_kilometres:${CONE_FACE_SIGHT_GUARD:-cone_face_sight}"
   "cone_stability:the_room_corner_blocks_bounce_after_a_resize:cone_wall_visibility"
   "cone_stability:raising_a_lamp_past_the_wall_does_not_flash_the_inner_bay:cone_corner_bounce"
@@ -69,6 +70,7 @@ cargo test -p genos-render --test restir_moving_grain -- --test-threads=1 --noca
 cargo test -p genos-render --test penumbra the_penumbra_is_in_the_presented_frame -- --test-threads=1 --exact --nocapture
 cargo test -p genos-render --test cone_stability -- --test-threads=1 --nocapture
 cargo test -p genos-render --test cone_moving_shadow a_lamp_drag_after_a_pause_uses_the_current_shadow -- --exact --nocapture
+cargo test -p genos-render --test cone_moving_shadow a_rolling_wheel_keeps_its_shadow_and_leaves_no_trail -- --exact --nocapture
 cargo test -p genos-render --test cone_specular -- --test-threads=1 --nocapture
 cargo test -p genos-render --test scope_picture -- --test-threads=1 --nocapture
 cargo test -p genos-render --test atlas_stream -- --test-threads=1 --nocapture

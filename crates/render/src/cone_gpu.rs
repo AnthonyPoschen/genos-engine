@@ -192,6 +192,26 @@ const CONE_IND_SPECULAR_AT: u64 = 227;
 const CONE_SUN_INDEX_AT: u64 = 230;
 const CONE_PREV_PLANES_AT: u64 = 231;
 const CONE_PREV_CLIP_AT: u64 = 1352;
+// End of the shared header, after the previous clip volumes.
+const MOVING_OCCLUDERS_AT: u64 = CONE_PREV_CLIP_AT + 12;
+const MOVING_OCCLUDERS_MAX: usize = 12;
+const _: () = assert!(MOVING_OCCLUDERS_AT + 1 + 13 * MOVING_OCCLUDERS_MAX as u64 <= CONE_HEADER_WORDS);
+
+fn pack_moving_occluders(shapes: &[crate::MovingOccluder], words: &mut Vec<u32>) {
+    words.clear();
+    words.push(0);
+    if !crate::gate::guard(crate::gate::CONE_MOVING_OCCLUDERS) {
+        return;
+    }
+    for proxy in shapes.iter().take(MOVING_OCCLUDERS_MAX) {
+        let m = &proxy.pose;
+        for vector in [&m[12..15], &m[0..3], &m[4..7], &proxy.half[..]] {
+            words.extend(vector.iter().map(|f| f.to_bits()));
+        }
+        words.push(u32::from(proxy.cylinder));
+        words[0] += 1;
+    }
+}
 /// Points on each lamp's sphere (`cone_lamps.comp`), and the field levels it
 /// is written at: the most lamp-hash entries one lamp can fill.
 const CONE_LAMP_POINTS: u64 = 256;
@@ -419,6 +439,7 @@ struct ConeGpu {
     solid_poses: Vec<[f32; 5]>,
     solid_bounds: Vec<([f32; 3], [f32; 3])>,
     mover_words: Vec<u32>,
+    moving_occluders: Vec<u32>,
     mover_count: u32,
     movers: std::collections::BTreeMap<usize, std::time::Instant>,
     /// The solids left out of the field in use, and of the one building.
@@ -508,6 +529,7 @@ impl ConeGpu {
             solid_poses: Vec::new(),
             solid_bounds: Vec::new(),
             mover_words: Vec::new(),
+            moving_occluders: vec![0],
             mover_count: 0,
             movers: std::collections::BTreeMap::new(),
             field_movers: std::collections::BTreeSet::new(),
@@ -957,6 +979,7 @@ impl Gpu {
         }
         self.cone_swap_next()?;
         self.cone.eye = eye;
+        pack_moving_occluders(&world.moving_occluders, &mut self.cone.moving_occluders);
         let key = cone_world_key(world);
         // One build at a time: each holds a field, and a thread a frame once
         // ran the machine out of memory in a minute.
@@ -1394,6 +1417,11 @@ impl Gpu {
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_PREV_PLANES_AT * 4, 96, self.cone.prev_planes.as_ptr().cast::<c_void>());
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_PREV_CLIP_AT * 4, 48, self.cone.prev_clip.as_ptr().cast::<c_void>());
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_MOVER_COUNT_AT * 4, 4, mover_count.as_ptr().cast::<c_void>());
+            (self.fns.cmd_update_buffer)(
+                self.cmd, self.cone.work.buffer, MOVING_OCCLUDERS_AT * 4,
+                (self.cone.moving_occluders.len() * 4) as u64,
+                self.cone.moving_occluders.as_ptr().cast::<c_void>(),
+            );
             if !self.cone.mover_words.is_empty() {
                 (self.fns.cmd_update_buffer)(
                     self.cmd,

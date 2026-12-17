@@ -488,6 +488,15 @@ fn scene_identity(scene: &Scene) -> u64 {
     h.finish().max(1)
 }
 
+/// Rigid proxy for a moving mesh. The cylinder axis is local X, with
+/// half[1] and half[2] equal to the radius. Pose axes must have unit length.
+#[derive(Clone, Copy, Debug)]
+pub struct MovingOccluder {
+    pub pose: [f32; 16],
+    pub half: [f32; 3],
+    pub cylinder: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct World {
     /// Upper bound on resident shape blocks and particle images. This is
@@ -497,6 +506,8 @@ pub struct World {
     pub terrain_horizon_m: f32,
     pub scene: Scene,
     pub objects: Vec<Object>,
+    /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
+    pub moving_occluders: Vec<MovingOccluder>,
     /// Planar mirrors, portals, and water. Empty skips the reflection passes.
     pub reflectors: Vec<Reflector>,
     /// Planes the water shader raycasts, and meshes the reflection views draw.
@@ -582,6 +593,7 @@ impl World {
             terrain_horizon_m: 0.0,
             scene,
             objects,
+            moving_occluders: Vec::new(),
             reflectors: Vec::new(),
             shade_planes: Vec::new(),
             reflection_swatch: false,

@@ -2450,10 +2450,8 @@ vec3 cone_sun(vec3 pos, vec3 n, bool two_sided, bool march, out bool edge) {
         return vec3(0.0);
     }
     float share = field_sun(pos, n);
-    // The voxels around the pixel see part of the sun: a shadow edge crosses
-    // them. Moving solids are left out of the static field, so a sunlit pixel
-    // whose sun ray intersects any active mover's AABB also marches its exact
-    // shadow ray.
+    // March partial static coverage and sunlit rays crossing a moving
+    // solid. Apply rigid mesh shadows separately once visibility is known.
     bool static_edge = share > CONE_SUN_EDGE && share < 1.0 - CONE_SUN_EDGE;
     bool mover_edge = !static_edge && share >= 1.0 - CONE_SUN_EDGE
         && cone_sun_hits_mover(from, -normalize(lamp.pos.xyz));
@@ -2469,6 +2467,9 @@ vec3 cone_sun(vec3 pos, vec3 n, bool two_sided, bool march, out bool edge) {
                 hit
             ) ? 0.0 : 1.0;
         }
+    }
+    if (share > 0.0 && (!edge || march)) {
+        share *= cone_moving_visibility(pos, n, -normalize(lamp.pos.xyz), true);
     }
     return light * share;
 }

@@ -390,3 +390,63 @@ fn a_lamp_drag_after_a_pause_uses_the_current_shadow() {
     eprintln!("first frame after a pause: {error:.2} codes off the parked edge");
     assert!(error < 5.0, "the first shadow is {error:.2} codes off (guard {CONE_DRAG_SHADOW})");
 }
+
+#[test]
+fn a_rolling_wheel_keeps_its_shadow_and_leaves_no_trail() {
+    for sun in [true, false] {
+        check_wheel_shadow(sun);
+    }
+}
+
+fn check_wheel_shadow(sun: bool) {
+    use genos_render::{MovingOccluder, CONE_MOVING_OCCLUDERS};
+    use genos_scene::Mat4;
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut ground = Scene::from_lists(
+        Floor { position: Vec3::ZERO, half_x: 6., half_z: 6., color: [0.6; 3] },
+        vec![],
+        vec![],
+        vec![Light {
+            position: Vec3::new(0., 6., 0.),
+            color: [3.; 3],
+            direction: Vec3::new(0.25, -1., 0.15),
+        }],
+    );
+    ground.ceiling = None;
+    ground.lighting = LightingSettings::preset(LightingPreset::High);
+    ground.sky = (!sun).then_some(genos_scene::Sky { color: [0.5; 3] });
+    ground.lighting.cone.sun = sun;
+    ground.lighting.cone.bounce = !sun;
+    ground.hdr = genos_scene::HdrSettings::legacy_bytes();
+    let mut world = World::from_scene(ground);
+    resident(window, renderer, &world);
+    let baseline = luma(&settle(window, renderer, &world));
+    let wheel = |x, spin| MovingOccluder {
+        pose: (Mat4::from_translation(Vec3::new(x, 0.47, 0.5))
+            * Mat4::from_axis_angle(Vec3::X, spin)).cols,
+        half: [0.16, 0.47, 0.47],
+        cylinder: true,
+    };
+    world.moving_occluders.push(wheel(-0.7, 0.));
+    let first = luma(&draw(window, renderer, &world));
+    let contrast = if sun { 30. } else { 12. };
+    let mask = |pic: &[f64]| -> Vec<bool> {
+        baseline.iter().zip(pic).map(|(a, b)| a - b > contrast).collect()
+    };
+    let shadow = mask(&first);
+    let area = shadow.iter().filter(|&&on| on).count();
+    assert!(area > 150, "sun={sun}, only {area} shaded pixels (guard {CONE_MOVING_OCCLUDERS})");
+    world.moving_occluders[0] = wheel(-0.7, std::f32::consts::FRAC_PI_4);
+    let rolled = luma(&draw(window, renderer, &world));
+    assert!(mean_over(&shadow, &first, &rolled) < 2., "tread rotation changed the shadow");
+    world.moving_occluders[0] = wheel(0.7, 0.);
+    let moved = luma(&draw(window, renderer, &world));
+    assert!(mean_over(&shadow, &baseline, &moved) < 2., "stale contact shadow");
+    let next = mask(&moved);
+    assert!(next.iter().filter(|&&on| on).count() > 150, "new contact missing");
+    world.moving_occluders.clear();
+    let cleared = luma(&draw(window, renderer, &world));
+    assert!(mean_over(&next, &baseline, &cleared) < 2., "removed wheel still casts a shadow");
+}

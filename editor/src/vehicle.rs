@@ -7,7 +7,7 @@ use genos_editor_dock::{Editor, EditorInput};
 use genos_input::{InputCode as Key, InputSystem};
 use genos_json::Value;
 use genos_math::f32_from_f64;
-use genos_render::{Bounds, DrawKind, Object, World};
+use genos_render::{Bounds, DrawKind, MovingOccluder, World};
 use genos_scene::{Mat4, Vec3};
 use genos_scene_program::LiveScene;
 use genos_terrain::collision::Hull;
@@ -39,33 +39,6 @@ impl Part {
         let index = world.objects.len();
         world.objects.push(world.objects[self.index].clone());
         Self { index, ..*self }
-    }
-
-    // Material batches span the whole model. Their axis-aligned boxes would
-    // black out the entire cab. Use smaller hidden occluders inside the chassis.
-    fn shade(world: &mut World, center: [f32; 3], half: [f32; 3]) -> Self {
-        let index = world.objects.len();
-        let bounds = Bounds { center, half };
-        world.objects.push(Object {
-            hidden: true,
-            affects_light: true,
-            bounds,
-            kind: DrawKind::Mesh {
-                vertices: Vec::new(),
-                normals: Vec::new(),
-                texcoords: Vec::new(),
-                colors: Vec::new(),
-                color: [0.07; 3],
-                pose: Mat4::IDENTITY.cols,
-                emission: [0.; 3],
-                surface: None,
-            },
-        });
-        Self {
-            index,
-            rest: Mat4::IDENTITY,
-            bounds,
-        }
     }
 
     fn place(&self, world: &mut World, matrix: Mat4) -> Option<()> {
@@ -216,6 +189,7 @@ pub(super) struct Preview {
     parts: [Vec<Part>; 5],
     controls: Vec<Control>,
     linkages: Vec<Linkage>,
+    shadows: [MovingOccluder; 7],
     driver: Vec3,
     active: bool,
     cab: bool,
@@ -306,8 +280,8 @@ impl Preview {
         let obstacles = live.terrain_obstacles().cloned();
         let world = live.terrain_world_mut().ok_or("vehicle requires terrain")?;
         let controls = Control::load(command, &mut body, world)?;
-        let (mut chassis, linkages) = Linkage::load(world, &body)?;
-        let mut tire = Part::load(world, &wheel);
+        let (chassis, linkages) = Linkage::load(world, &body)?;
+        let tire = Part::load(world, &wheel);
         if chassis.is_empty() || tire.is_empty() {
             return Err("vehicle body and wheel must contain triangles".into());
         }
@@ -330,25 +304,30 @@ impl Preview {
             Vec3::new(width, height, depth),
             obstacles,
         );
-        for i in -2_i16..=2 {
-            let z = wheelbase * 0.25 * f32::from(i);
-            chassis.push(Part::shade(
-                world,
-                [0., 1.08 * radius, z],
-                [0.33 * track, 0.30 * radius, 0.12 * wheelbase],
-            ));
-        }
-        tire.push(Part::shade(
-            world,
-            [0.; 3],
-            [radius * 0.19, radius * 0.48, radius * 0.48],
-        ));
+        let block = |center, half| MovingOccluder {
+            pose: Mat4::from_translation(center).cols,
+            half,
+            cylinder: false,
+        };
+        let hub = MovingOccluder {
+            pose: Mat4::IDENTITY.cols,
+            half: [radius * 0.33, radius, radius],
+            cylinder: true,
+        };
+        let shadows = [
+            block(Vec3::Y * (radius * 1.52), [track * 0.49, radius * 0.54, wheelbase * 0.64]),
+            block(Vec3::Y * (radius * 2.95), [track * 0.48, radius * 0.94, wheelbase * 0.30]),
+            block(Vec3::new(0., radius * 2.35, wheelbase * 0.45),
+                  [track * 0.46, radius * 0.66, wheelbase * 0.16]),
+            hub, hub, hub, hub,
+        ];
         let [fr, rl, rr] =
             std::array::from_fn(|_| tire.iter().map(|part| part.instance(world)).collect());
         let parts = [chassis, tire, fr, rl, rr];
         Ok(Self {
             controls,
             linkages,
+            shadows,
             spawn: car.clone(),
             car,
             parts,
@@ -458,7 +437,18 @@ impl Preview {
         if world.identity() != self.world_id {
             return false;
         }
-        let poses = std::iter::once(self.car.body()).chain(self.car.wheels());
+        let body = Mat4::from_cols(self.car.body());
+        let wheels = self.car.wheels();
+        world.moving_occluders.clear();
+        for (i, mut proxy) in self.shadows.into_iter().enumerate() {
+            proxy.pose = if i < 3 {
+                (body * Mat4::from_cols(proxy.pose)).cols
+            } else {
+                wheels[i - 3]
+            };
+            world.moving_occluders.push(proxy);
+        }
+        let poses = std::iter::once(self.car.body()).chain(wheels);
         for (parts, pose) in self.parts.iter().zip(poses) {
             if !parts
                 .iter()

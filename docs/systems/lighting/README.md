@@ -353,6 +353,23 @@ The [cone shader](../../../crates/render/shaders/cone_common.glsl) can address p
 
 The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.eye.w`. A zero value disables the fade. Both full composition paths blend lit surfaces toward the sky at the horizon. The [direct and bounce checks](../terrain.md#check-the-horizon) show the unfaded contributions. The larger probe range leaves shadow tracing distances and terrain casting unchanged.
 
+## Moving occluders
+
+The cone renderer reads up to 12 rigid boxes or cylinders from
+`World::moving_occluders` each frame. Give each shape a rigid world pose and
+local half extents. A cylinder runs along local X and its other two extents
+are its radius. The sun uses the filtered outline at the receiving pixel.
+Diffuse light uses a local estimate of how much of the sky the shape covers.
+These shapes leave the static probe field and point lamp maps unchanged.
+Use the direct and bounce views to inspect each contribution separately.
+
+A wheel once used a world-aligned box that grew as the tyre rotated.
+Coarse probes could darken an entire patch of road and miss the new
+contact. Run `cargo test --release -p genos-render --test cone_moving_shadow a_rolling_wheel`.
+It reads the next presented frame after a spin, move and removal under
+sunlight and again under sky light alone. With the `knockout` feature,
+`GENOS_KNOCKOUT=cone_moving_occluders` removes the shadow and fails the check.
+
 ## Frame overview
 
 One frame, passes in order (`crates/render/src/lighting_gpu.rs`, shaders `lighting_*.comp`); every pass has at most one trace site:
