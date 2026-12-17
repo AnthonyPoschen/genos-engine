@@ -60,6 +60,7 @@ mod scenes;
 mod tuning;
 mod selection;
 
+pub use camera::SuspensionReadout;
 pub use live::{EditorInput, EditorKey, EditorPaint, OrbitCamera};
 use record::Entry;
 pub use record::Author;

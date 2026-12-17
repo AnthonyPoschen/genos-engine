@@ -9,6 +9,19 @@ use genos_scene::{look_direction, Vec3, PITCH_LIMIT};
 use super::live::{EditorInput, OrbitCamera};
 use super::Editor;
 
+/// Relative to the road. Wheel order is front left, front right, rear left, rear right.
+#[derive(Clone, Copy, Debug)]
+pub struct SuspensionReadout {
+    pub steering_deg: f32,
+    pub roll_deg: f32,
+    pub pitch_deg: f32,
+    pub heave_m: f32,
+    pub lateral_mps2: f32,
+    pub longitudinal_mps2: f32,
+    pub travel_m: [f32; 4],
+    pub load_n: [f32; 4],
+}
+
 /// Two presses this close, in milliseconds, are a double click.
 pub(super) const DOUBLE_MS: u64 = 400;
 /// Two presses this close, in pixels, are a double click.
@@ -55,6 +68,7 @@ pub(crate) struct CameraState {
     walk_speed: f32,
     obstacles: Option<Arc<Obstacles>>,
     parked: Option<Hull>,
+    suspension: Option<SuspensionReadout>,
     blocked: bool,
     pub(super) ground: Option<f32>,
     /// Signed metres per second and whether the view is inside the cab.
@@ -77,6 +91,7 @@ impl Default for CameraState {
             walk_speed: WALK_SPEED,
             obstacles: None,
             parked: None,
+            suspension: None,
             blocked: false,
             ground: None,
             drive: None,
@@ -496,6 +511,10 @@ impl Editor {
         }
     }
 
+    pub fn show_suspension(&mut self, suspension: Option<SuspensionReadout>) {
+        self.live.cam.suspension = suspension;
+    }
+
     /// Display the transient terrain vehicle preview in the viewport and context.
     pub fn show_drive(&mut self, state: Option<(f32, bool)>) {
         if self.live.cam.drive.is_some() && state.is_none() && self.live.cam.vehicle_available {
@@ -519,6 +538,16 @@ impl Editor {
         genos_json::object([
             ("mode", genos_json::string(mode)),
             ("collision", genos_json::bool(self.live.cam.blocked)),
+            ("suspension", self.live.cam.suspension.map_or(Value::Null, |ride| genos_json::object([
+                ("steering_deg", num(ride.steering_deg)),
+                ("roll_deg", num(ride.roll_deg)),
+                ("pitch_deg", num(ride.pitch_deg)),
+                ("heave_m", num(ride.heave_m)),
+                ("lateral_mps2", num(ride.lateral_mps2)),
+                ("longitudinal_mps2", num(ride.longitudinal_mps2)),
+                ("travel_m", genos_json::array(ride.travel_m.map(num).to_vec())),
+                ("load_n", genos_json::array(ride.load_n.map(num).to_vec())),
+            ]))),
             ("solid_triangles", genos_json::int(self.live.cam.obstacles.as_ref()
                 .and_then(|index| i64::try_from(index.triangles()).ok()).unwrap_or(0))),
             ("vehicle_available", genos_json::bool(self.live.cam.vehicle_available)),

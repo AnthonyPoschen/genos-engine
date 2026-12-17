@@ -1,4 +1,7 @@
-//! Kinematic preview on the editor's resident heightfield.
+//! Vehicle preview on the editor's resident heightfield.
+mod suspension;
+use suspension::Suspension;
+pub(super) use suspension::Tuning;
 
 use genos_math::f32_from_f64;
 use genos_scene::{Mat4, Vec2, Vec3};
@@ -17,6 +20,7 @@ struct Axles {
 
 #[derive(Clone)]
 struct Pose {
+    road: Mat4,
     body: Mat4,
     hubs: [Vec3; 4],
 }
@@ -48,7 +52,11 @@ impl Axles {
             level * Mat4::from_axis_angle(Vec3::X, pitch) * Mat4::from_axis_angle(Vec3::Z, bank);
         let lift = body.transform_vector(Vec3::Y) * self.radius;
         let hubs = self.contacts(body, eye.y, ground)?.map(|hit| hit + lift);
-        Some(Pose { body, hubs })
+        Some(Pose {
+            road: body,
+            body,
+            hubs,
+        })
     }
 
     fn wheel_paths(&self, curvature: f32) -> [Vec2; 4] {
@@ -60,14 +68,23 @@ impl Axles {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Steering {
+    pub inner_degrees: f32,
+    pub lock_seconds: f32,
+    pub return_seconds: f32,
+}
+
 #[derive(Clone)]
 pub(super) struct RoadCar {
     axles: Axles,
+    ride: Option<Suspension>,
     pose: Pose,
     x: f64,
     z: f64,
     yaw: f32,
     speed: f32,
+    rack: Steering,
     steering: f32,
     roll: [f32; 4],
     bounds: Option<(Vec3, Vec3)>,
@@ -95,16 +112,34 @@ impl RoadCar {
         Some(Self {
             pose: axles.place(eye, yaw, ground)?,
             axles,
+            ride: None,
             x: f64::from(eye.x),
             z: f64::from(eye.z),
             yaw,
             speed: 0.0,
+            rack: Steering {
+                inner_degrees: 37.,
+                lock_seconds: 0.8,
+                return_seconds: 0.38,
+            },
             steering: 0.0,
             roll: [0.0; 4],
             bounds: None,
             obstacles: None,
             blocked: false,
         })
+    }
+
+    pub(super) fn set_steering(&mut self, rack: Steering) {
+        self.rack = rack;
+    }
+
+    pub(super) fn suspend(&mut self, tuning: Tuning) {
+        self.ride = Some(Suspension::new(tuning, &self.pose));
+    }
+
+    pub(super) fn suspension(&self) -> Option<&Suspension> {
+        self.ride.as_ref()
     }
 
     pub(super) fn set_body(&mut self, center: Vec3, half: Vec3, obstacles: Option<Arc<Obstacles>>) {
@@ -121,9 +156,30 @@ impl RoadCar {
         self.speed = 0.0;
     }
 
-    /// Fraction of actual steering lock at the front axle centre.
+    fn steer(&mut self, input: f32, dt: f32) {
+        let target = input.clamp(-1., 1.);
+        let reversing = target * self.steering < 0.;
+        let time = if target == 0. || reversing {
+            self.rack.return_seconds
+        } else {
+            self.rack.lock_seconds * (1. + 0.7 * (self.speed.abs() / 23.).min(1.))
+        };
+        let step = dt / time;
+        let goal = if reversing { 0. } else { target };
+        self.steering += (goal - self.steering).clamp(-step, step);
+    }
+
     pub(super) fn steering_lock(&self) -> f32 {
-        (self.axles.wheelbase * self.curvature()).atan() / Self::MAX_STEER_TAN.atan()
+        self.steering * (0.08 + 0.92 * self.steering.abs())
+    }
+
+    pub(super) fn inner_degrees(&self) -> f32 {
+        self.rack.inner_degrees * self.steering_lock()
+    }
+
+    fn rack_curvature(&self) -> f32 {
+        let tangent = self.inner_degrees().to_radians().tan();
+        tangent / (self.axles.wheelbase + 0.5 * self.axles.track * tangent.abs())
     }
 
     pub(super) fn speed(&self) -> f32 {
@@ -140,11 +196,18 @@ impl RoadCar {
 
     /// Front left, front right, rear left, rear right. Each mesh faces local +X.
     pub(super) fn wheels(&self) -> [[f32; 16]; 4] {
-        let paths = self.axles.wheel_paths(self.curvature());
+        let paths = self.axles.wheel_paths(self.rack_curvature());
         std::array::from_fn(|i| {
-            let mut wheel = self.pose.body;
-            let hub = self.pose.hubs[i];
-            wheel.cols[12..15].copy_from_slice(&[hub.x, hub.y, hub.z]);
+            let wheel = if let Some(ride) = &self.ride {
+                let center =
+                    self.axles.offsets()[i] + Vec3::Y * (self.axles.radius + ride.travel[i]);
+                self.pose.body * Mat4::from_translation(center)
+            } else {
+                let mut wheel = self.pose.road;
+                let hub = self.pose.hubs[i];
+                wheel.cols[12..15].copy_from_slice(&[hub.x, hub.y, hub.z]);
+                wheel
+            };
             let turn = paths[i].y.atan2(paths[i].x);
             let face = if i % 2 == 0 { PI } else { 0.0 };
             (wheel
@@ -155,16 +218,27 @@ impl RoadCar {
         })
     }
 
-    const MAX_STEER_TAN: f32 = 0.62;
-
     fn curvature(&self) -> f32 {
-        const LATERAL_ACCEL: f32 = 8.0;
-        self.steering
-            / (self.axles.wheelbase / Self::MAX_STEER_TAN + self.speed * self.speed / LATERAL_ACCEL)
+        let limit = self.ride.as_ref().map_or(8., Suspension::grip);
+        if limit == 0. {
+            return 0.;
+        }
+        // The wheels can reach lock even when available lateral grip cannot
+        // turn the vehicle that tightly. Preserve tight circles at low speed.
+        let requested = self.rack_curvature();
+        let demand = self.speed.powi(2) * requested;
+        requested * limit / limit.hypot(demand)
     }
 
     fn next_speed(&self, dt: f32, throttle: f32, brake: bool) -> f32 {
         let drag = 0.0035 * self.speed * self.speed;
+        let (grip, grade) = self.ride.as_ref().map_or((f32::INFINITY, 0.), |ride| {
+            let lateral = self.speed.powi(2) * self.curvature();
+            (
+                (ride.grip().powi(2) - lateral.powi(2)).max(0.).sqrt(),
+                ride.grade(),
+            )
+        });
         let deceleration = if brake {
             9.0
         } else if throttle * self.speed < 0.0 {
@@ -172,11 +246,21 @@ impl RoadCar {
         } else if throttle == 0.0 {
             1.25 + drag
         } else {
-            let acceleration = 4.5 * throttle - drag.copysign(self.speed);
+            let acceleration =
+                (4.5 * throttle).clamp(-grip, grip) - drag.copysign(self.speed) - grade;
             return (self.speed + acceleration * dt).clamp(-9.0, 34.0);
         };
-        let change = deceleration * dt;
-        self.speed - self.speed.clamp(-change, change)
+        let change = deceleration.min(grip) * dt;
+        let rolling = self.speed - grade * dt;
+        if self.speed == 0. {
+            return 0.;
+        }
+        let next = rolling - rolling.clamp(-change, change);
+        if next * self.speed < 0. {
+            0.
+        } else {
+            next.clamp(-9., 34.)
+        }
     }
 
     /// Positive throttle drives forward along local -Z. Positive steering turns right.
@@ -189,37 +273,49 @@ impl RoadCar {
         ground: &Ground<'_>,
     ) {
         let mut remaining = dt.min(1.0);
-        while remaining > 0.0 {
-            let tick = remaining.min(1.0 / 60.0);
+        while remaining > 1e-6 {
+            let tick = remaining.min(1.0 / 120.0);
             remaining -= tick;
-            self.steering += (steer - self.steering) * (1.0 - (-8.0 * tick).exp());
+            self.steer(steer, tick);
             let speed = self.next_speed(tick, throttle, brake);
             let travel = f32::midpoint(self.speed, speed) * tick;
+            let acceleration = (speed - self.speed) / tick;
             self.speed = speed;
             if travel != 0. {
                 self.blocked = false;
             }
-            if !self.advance(travel, ground) {
+            if !self.advance(travel, tick, acceleration, ground) {
                 self.speed = 0.0;
                 break;
             }
         }
     }
 
-    fn advance(&mut self, travel: f32, ground: &Ground<'_>) -> bool {
+    fn advance(&mut self, travel: f32, dt: f32, acceleration: f32, ground: &Ground<'_>) -> bool {
         let curvature = self.curvature();
         let turn = travel * curvature;
         let (sin, cos) = (self.yaw + 0.5 * turn).sin_cos();
         let lateral = 0.5 * self.axles.wheelbase * turn;
-        let back = self.pose.body.transform_vector(Vec3::Z);
+        let back = self.pose.road.transform_vector(Vec3::Z);
         let forward = travel * back.x.hypot(back.z);
         let x = self.x + f64::from(forward * sin + lateral * cos);
         let z = self.z + f64::from(-forward * cos + lateral * sin);
         let eye = Vec3::new(f32_from_f64(x), self.pose.body.cols[13], f32_from_f64(z));
         let yaw = (self.yaw + turn) % TAU;
-        let Some(pose) = self.axles.place(eye, yaw, ground) else {
+        let Some(mut pose) = self.axles.place(eye, yaw, ground) else {
             return false;
         };
+        let mut suspension = self.ride;
+        if let Some(ride) = &mut suspension {
+            if travel == 0.
+                && (self.pose.road.cols[13] - pose.road.cols[13]).abs() > ride.tune.bump_m
+            {
+                *ride = Suspension::new(ride.tune, &pose);
+            }
+            ride.lateral = self.speed.powi(2) * curvature;
+            ride.longitudinal = acceleration + ride.grade();
+            ride.integrate(&self.axles, &mut pose, yaw, dt);
+        }
         // Resolve before publishing a pose or rolling the wheels. Retry only the
         // clear part of a hit step, refitting pitch, steering and contact heights.
         if travel != 0. {
@@ -230,13 +326,14 @@ impl RoadCar {
                     let safe = travel.abs() * hit.time - 0.012;
                     if !self.blocked && safe > 0. {
                         self.blocked = true;
-                        self.advance(safe.copysign(travel), ground);
+                        self.advance(safe.copysign(travel), dt, acceleration, ground);
                     }
                     self.blocked = true;
                     return false;
                 }
             }
         }
+        self.ride = suspension;
         self.pose = pose;
         self.x = x;
         self.z = z;
@@ -395,3 +492,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod ride_tests;

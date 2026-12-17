@@ -1,6 +1,8 @@
 //! A terrain scene can park a vehicle at a checkpoint. An explicit drive
 //! preview overrides that vehicle for this session. Motion stays transient.
-use super::road_motion::RoadCar;
+mod linkages;
+use linkages::Linkage;
+use super::road_motion::{RoadCar, Steering, Tuning};
 use genos_editor_dock::{Editor, EditorInput};
 use genos_input::{InputCode as Key, InputSystem};
 use genos_json::Value;
@@ -20,21 +22,16 @@ struct Part {
 
 impl Part {
     fn load(world: &mut World, model: &genos_load::GltfScene) -> Vec<Self> {
-        world
-            .add_gltf(model, &Mat4::IDENTITY.cols, false)
-            .into_iter()
-            .filter_map(|index| {
-                let object = &world.objects[index];
-                let DrawKind::Mesh { pose, .. } = &object.kind else {
-                    return None;
-                };
-                Some(Self {
-                    index,
-                    rest: Mat4::from_cols(*pose),
-                    bounds: object.bounds,
-                })
-            })
-            .collect()
+        world.add_gltf(model, &Mat4::IDENTITY.cols, false)
+            .into_iter().filter_map(|index| Self::get(world, index)).collect()
+    }
+
+    fn get(world: &World, index: usize) -> Option<Self> {
+        let object = &world.objects[index];
+        let DrawKind::Mesh { pose, .. } = &object.kind else {
+            return None;
+        };
+        Some(Self { index, rest: Mat4::from_cols(*pose), bounds: object.bounds })
     }
 
     // Wheel instances can share the first import's material atlas regions.
@@ -130,6 +127,31 @@ fn positive(command: &Value, field: &str) -> Result<f32, String> {
         .ok_or_else(|| format!("vehicle requires positive {field}"))
 }
 
+fn setting(config: &Value, key: &str, low: f32, high: f32) -> Result<f32, String> {
+    config.get(key).and_then(number).filter(|n| (low..=high).contains(n))
+        .ok_or_else(|| format!("vehicle {key} must be in {low}..={high}"))
+}
+
+fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
+    let field = |key, low, high| setting(config, key, low, high);
+    let mass = field("mass_kg", 20., 100_000.)?;
+    let spring = field("spring_n_m", 2. * mass, 100. * mass)?;
+    let critical = (mass * spring).sqrt();
+    Ok(Tuning {
+        mass_kg: mass,
+        spring_n_m: spring,
+        compression_ns_m: field("compression_ns_m", 0.05 * critical, 1.5 * critical)?,
+        bump_damping_ns_m: field("bump_damping_ns_m", 0., 4. * critical)?,
+        rebound_ns_m: field("rebound_ns_m", 0.05 * critical, 1.5 * critical)?,
+        anti_roll_nm_rad: field("anti_roll_nm_rad", 0., 0.5 * spring * track.powi(2))?,
+        cg_height_m: field("cg_height_m", 0.01, track)?,
+        roll_arm_m: field("roll_arm_m", 0., track)?,
+        bump_m: field("bump_m", 0.01, track * 0.5)?,
+        droop_m: field("droop_m", 0.01, track * 0.5)?,
+        grip: field("grip", 0.05, 2.)?,
+    })
+}
+
 impl Control {
     fn load(
         command: &Value,
@@ -193,6 +215,7 @@ pub(super) struct Preview {
     car: RoadCar,
     parts: [Vec<Part>; 5],
     controls: Vec<Control>,
+    linkages: Vec<Linkage>,
     driver: Vec3,
     active: bool,
     cab: bool,
@@ -268,12 +291,22 @@ impl Preview {
             live.terrain_height(eye)
         })
         .ok_or("vehicle needs resident terrain at spawn and all four wheels")?;
+        if let Some(settings) = command.get("steering") {
+            car.set_steering(Steering {
+                inner_degrees: setting(settings, "inner_degrees", 1., 70.)?,
+                lock_seconds: setting(settings, "lock_seconds", 0.1, 5.)?,
+                return_seconds: setting(settings, "return_seconds", 0.05, 5.)?,
+            });
+        }
+        if let Some(settings) = command.get("suspension") {
+            car.suspend(suspension(settings, track)?);
+        }
         let mut body = load("body")?;
         let wheel = load("wheel")?;
         let obstacles = live.terrain_obstacles().cloned();
         let world = live.terrain_world_mut().ok_or("vehicle requires terrain")?;
         let controls = Control::load(command, &mut body, world)?;
-        let mut chassis = Part::load(world, &body);
+        let (mut chassis, linkages) = Linkage::load(world, &body)?;
         let mut tire = Part::load(world, &wheel);
         if chassis.is_empty() || tire.is_empty() {
             return Err("vehicle body and wheel must contain triangles".into());
@@ -315,6 +348,7 @@ impl Preview {
         let parts = [chassis, tire, fr, rl, rr];
         Ok(Self {
             controls,
+            linkages,
             spawn: car.clone(),
             car,
             parts,
@@ -338,6 +372,20 @@ impl Preview {
         } else {
             self.car.hull()
         }
+    }
+
+    pub(super) fn suspension(&self) -> Option<genos_editor_dock::SuspensionReadout> {
+        let ride = self.car.suspension()?;
+        Some(genos_editor_dock::SuspensionReadout {
+            steering_deg: self.car.inner_degrees(),
+            roll_deg: ride.offset.z.to_degrees(),
+            pitch_deg: ride.offset.y.to_degrees(),
+            heave_m: ride.offset.x,
+            lateral_mps2: ride.lateral,
+            longitudinal_mps2: ride.longitudinal,
+            travel_m: ride.travel,
+            load_n: ride.loads,
+        })
     }
 
     pub(super) fn driving_hit(&self) -> Option<bool> {
@@ -419,9 +467,8 @@ impl Preview {
                 return false;
             }
         }
-        self.controls
-            .iter()
-            .all(|control| control.place(&self.car, world))
+        self.linkages.iter().all(|link| link.place(&self.car, world))
+            && self.controls.iter().all(|control| control.place(&self.car, world))
     }
 
     pub(super) fn update(

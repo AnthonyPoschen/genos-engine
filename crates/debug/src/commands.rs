@@ -305,7 +305,7 @@ fn editor_specs() -> Vec<CommandSpec> {
     vec![
         spec(
             "editor_context",
-            "Read scene, camera (including collision on the last move and solid_triangles), selection, tools, agents and pending Ask requests in genos-editor. Register a name, poll with agent, claim an id before work. Fetch audio and any timeline via separate audio and events reads before ack. Use editor.ui for custom controls.",
+            "Read scene, camera (including collision on the last move, solid_triangles and suspension travel, wheel loads, roll and pitch), selection, tools, agents and pending Ask requests in genos-editor. Register a name, poll with agent, claim an id before work. Fetch audio and any timeline via separate audio and events reads before ack. Use editor.ui for custom controls.",
         ),
         spec(
             "editor_ui",

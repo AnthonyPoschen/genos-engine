@@ -1,0 +1,117 @@
+use super::{RoadCar, Tuning, Vec3};
+use genos_scene::Mat4;
+
+const FLAT: fn(Vec3) -> Option<f32> = |_| Some(0.);
+
+fn truck() -> Result<RoadCar, &'static str> {
+    let mut car = RoadCar::new(Vec3::ZERO, 0., 3.3, 1.82, 0.47, &FLAT).ok_or("level road")?;
+    car.set_steering(super::Steering {
+        inner_degrees: 43.,
+        lock_seconds: 0.84,
+        return_seconds: 0.38,
+    });
+    car.suspend(Tuning {
+        mass_kg: 3000.,
+        spring_n_m: 49_000.,
+        compression_ns_m: 5300.,
+        rebound_ns_m: 7400.,
+        bump_damping_ns_m: 18000.,
+        anti_roll_nm_rad: 10_500.,
+        roll_arm_m: 0.59,
+        cg_height_m: 0.87,
+        bump_m: 0.07,
+        droop_m: 0.10,
+        grip: 0.84,
+    });
+    Ok(car)
+}
+
+#[test]
+fn a_raised_corner_cannot_push_the_tyre_through_the_wheel_arch() -> Result<(), &'static str> {
+    let mut car = truck()?;
+    car.speed = 12.;
+    let ledge = |p: Vec3| {
+        Some(if p.x < 0. && (-5.0..-3.0).contains(&p.z) {
+            0.42
+        } else {
+            0.
+        })
+    };
+    let mut peak = 0.0_f32;
+    for _ in 0..480 {
+        car.step(1. / 120., 0., 0., false, &ledge);
+        let body = Mat4::from_cols(car.body()).inverse();
+        for (i, pose) in car.wheels().into_iter().enumerate() {
+            let hub = body.transform_point(Mat4::from_cols(pose).transform_point(Vec3::ZERO));
+            let x = if i % 2 == 0 { -0.91 } else { 0.91 };
+            let z = if i < 2 { -1.65 } else { 1.65 };
+            assert!(
+                (hub.x - x).abs() < 0.0001 && (hub.z - z).abs() < 0.0001,
+                "{hub:?}"
+            );
+            let height = hub.y - 0.47;
+            peak = peak.max(height);
+            assert!((-0.1001..=0.0701).contains(&height), "{hub:?}");
+        }
+    }
+    assert!(peak > 0.069, "the ledge must engage the stop");
+    assert!(car.body()[13].abs() < 0.001, "chassis failed to settle");
+    Ok(())
+}
+
+#[test]
+fn tapping_turns_gently_holding_reaches_lock_and_release_centres() -> Result<(), &'static str> {
+    for speed in [0., 21.] {
+        let mut car = truck()?;
+        car.speed = speed;
+        car.step(0.10, 0., 1., false, &FLAT);
+        let tap = car.inner_degrees();
+        assert!((0.1..1.5).contains(&tap));
+        car.step(0.4, 0., 1., false, &FLAT);
+        assert!(car.inner_degrees() > tap * 5. && car.inner_degrees() < 25.);
+        car.step(1., 0., 1., false, &FLAT);
+        assert!((car.inner_degrees() - 43.).abs() < 0.01);
+        let [_, right, _, _] = car.wheels();
+        let steering = Mat4::from_cols(car.body())
+            .inverse()
+            .transform_vector(Vec3::new(right[0], right[1], right[2]));
+        assert!((steering.z.atan2(steering.x).to_degrees() - 43.).abs() < 0.01);
+        car.step(0.4, 0., 0., false, &FLAT);
+        assert!(car.inner_degrees().abs() < 0.01);
+    }
+    Ok(())
+}
+
+#[test]
+fn hard_turns_load_the_outer_tyres_and_the_body_recovers() -> Result<(), &'static str> {
+    for steer in [-1., 1.] {
+        let mut car = truck()?;
+        car.speed = 22.;
+        car.step(1., 0., steer, false, &FLAT);
+        let roll = car.body()[1];
+        assert!((0.04..0.09).contains(&(roll * steer)), "roll {roll}");
+        let ride = car.suspension().ok_or("suspension")?;
+        let [fl, fr, rl, rr] = ride.loads;
+        assert!((fl - fr) * steer > 2000. && (rl - rr) * steer > 2000.);
+        assert!(ride.lateral.abs() < 8.25);
+        car.step(1., 0., 0., false, &FLAT);
+        assert!(car.body()[1].abs() < 0.003);
+    }
+    Ok(())
+}
+
+#[test]
+fn acceleration_squats_braking_dives_and_rest_settles() -> Result<(), &'static str> {
+    let mut car = truck()?;
+    car.step(1., 1., 0., false, &FLAT);
+    let [fl, _, rl, _] = car.suspension().ok_or("suspension")?.travel;
+    assert!(fl < -0.02 && rl > 0.02);
+    car.step(0.35, 0., 0., true, &FLAT);
+    let [fl, _, rl, _] = car.suspension().ok_or("suspension")?.travel;
+    assert!(fl > 0.04 && rl < -0.04);
+    car.step(1., 0., 0., true, &FLAT);
+    let ride = car.suspension().ok_or("suspension")?;
+    assert!(ride.travel.iter().all(|v| v.abs() < 0.003));
+    assert!(ride.loads.iter().all(|n| (n - 7357.5).abs() < 120.));
+    Ok(())
+}

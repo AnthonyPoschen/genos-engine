@@ -125,8 +125,9 @@ reports signed velocity. The viewport shows km/h.
 [RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain below
 each wheel. A missing contact stops travel. The body follows grade and
 crossfall and stops at solid scenery. The chase camera pulls in when a
-wall or overhang blocks the view. The preview omits rigid body dynamics
-and suspension forces. The
+wall or overhang blocks the view. The preview models body motion on
+the wheel supports. Horizontal travel still follows a steering curve.
+The preview omits rigid body impacts and rollovers. The
 [preview](../../../editor/src/vehicle.rs) uses small shadow boxes inside the
 chassis and hubs. Using one box per material used to darken the whole cab.
 Check the lower door panels and the back seats in side light. Reloading the
@@ -137,6 +138,43 @@ contact, ground changes and the terrain boundary. For a visual check, start
 parked, press V, drive on a bend and press C. Check the dashboard sightline
 and wheel contact. Park and use `scene.camera` to inspect the opposite side.
 The editor now follows that pose after processing debug commands.
+
+#### Steering and suspension
+
+The optional `steering` object sets `inner_degrees`, `lock_seconds`
+and `return_seconds`. A short key press makes a small correction. Holding
+the key reaches full lock at any speed. The input takes up to 70% longer
+at speed. The front wheels follow separate arcs. Lateral and longitudinal
+acceleration share the available tyre grip.
+
+Add a `suspension` object to the vehicle command or scene entry to enable
+four sprung wheel stations. Omit it to fit the chassis directly to the road.
+All rates refer to displacement at the wheel.
+
+| Field | Meaning |
+| --- | --- |
+| `mass_kg` | Sprung mass with equal static loads |
+| `spring_n_m` | Spring rate per wheel in N/m |
+| `compression_ns_m`, `rebound_ns_m` | Damping in N·s/m on compression and extension |
+| `bump_damping_ns_m` | Extra compression damping at the stop, rising quadratically from 60% travel |
+| `bump_m`, `droop_m` | Upward and downward hub limits from loaded ride height |
+| `anti_roll_nm_rad` | Roll stiffness per axle in N·m/rad |
+| `roll_arm_m`, `cg_height_m` | Vertical moment arms for cornering and longitudinal acceleration |
+| `grip` | Tyre friction coefficient |
+
+Read `editor.context` → `camera.suspension` for steering angle, lateral
+and longitudinal acceleration, heave and road-relative pitch and roll.
+Positive roll lifts the right side. Positive pitch lifts the nose.
+The `load_n` and `travel_m` arrays give front left, front right, rear
+left and rear right values. Positive travel means compression.
+
+For moving links, use mesh nodes named `suspension.<corner>.<part>`.
+Each corner (`fl`, `fr`, `rl`, `rr`) uses five anchors. Place `hub` at the
+outer joint, `arm` and `shaft` at their inner pivots, `coil` at the
+upper spring seat and `seat` at the lower seat. The X positions set
+the leverage. Test the real wheel transforms on a diagonal ledge with
+`cargo test -p genos-editor --bin genos-editor ride_tests`. A travel
+readout alone missed a hub shifting sideways relative to the body.
 
 ### What the editor saves
 

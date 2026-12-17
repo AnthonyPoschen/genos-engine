@@ -201,10 +201,22 @@ impl World {
         place: &[f32; 16],
         affects_light: bool,
     ) -> Vec<usize> {
+        self.add_gltf_instances(scene, place, affects_light)
+            .map(|(_, object)| object)
+            .collect()
+    }
+
+    /// Return (source instance, draw object) for each imported primitive.
+    /// This keeps animated nodes separate while sharing one material import.
+    pub fn add_gltf_instances(
+        &mut self,
+        scene: &GltfScene,
+        place: &[f32; 16],
+        affects_light: bool,
+    ) -> impl Iterator<Item = (usize, usize)> {
         self.add_gltf_parts(scene, place, affects_light, None)
             .into_iter()
-            .map(|p| p.object)
-            .collect()
+            .map(|part| (part.instance, part.object))
     }
 
     /// Add the scene as [`World::add_gltf`] does, and give every mesh instance its

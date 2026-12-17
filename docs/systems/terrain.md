@@ -102,7 +102,7 @@ each triangle along the whole move. The walker has a 0.6 m × 0.6 m footprint
 and extends from 0.24 to 1.84 m above ground.
 It slides along obstacles and the parked vehicle. The vehicle uses one box
 around the fixed chassis parts. It checks each steering step of at most
-1/60 s and stops at contact. Wheels and moving parts have no separate
+1/120 s and stops at contact. Wheels and moving parts have no separate
 colliders. These checks run locally in the editor.
 
 Use `genos-terrain-view sweep MODEL.glb X Y Z END_X END_Y END_Z` to

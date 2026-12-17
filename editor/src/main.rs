@@ -775,6 +775,7 @@ fn step(
         }
     }
     // Locked camera motion is still physical input. Only --press synthesizes a click.
+    rig.editor.show_suspension(rig.vehicle.as_ref().and_then(vehicle::Preview::suspension));
     rig.editor.set_obstacles(
         rig.live.terrain_obstacles(),
         rig.vehicle.as_ref().and_then(vehicle::Preview::parked_hull),
