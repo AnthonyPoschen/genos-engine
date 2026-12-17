@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -96,7 +97,14 @@ def main():
     args = parser.parse_args()
     if args.limit is not None and (not math.isfinite(args.limit) or args.limit <= 0):
         parser.error("--limit must be a positive finite distance")
-    rows = list(targets(json.loads(args.registration.read_text())))
+    spec = json.loads(args.registration.read_text())
+    rows = list(targets(spec))
+    parts = spec.get("expected_parts", {})
+    if not isinstance(parts, dict) or not all(isinstance(v, str) and v for v in parts.values()):
+        parser.error("expected_parts must map landmarks to nonempty mesh part names")
+    missing = parts.keys() - {row[0] for row in rows}
+    if missing:
+        parser.error(f"expected_parts names unknown landmarks {sorted(missing)}")
     data = list(measure(args.mesh_do, args.doc, rows))
     if args.json:
         print(json.dumps(data, indent=2))
@@ -112,6 +120,10 @@ def main():
             side = "       -" if r["side_delta"] is None else f"{r['side_delta']:8.2f}"
             print(f"{r['name']:20}{r['kind']:10}{numbers}{side}  {r['part']}")
     for r in data:
+        expected = parts.get(r["name"])
+        if expected is not None and r["part"] != expected:
+            print(f"{r['name']} hit {r['part']!r}, expected {expected!r}", file=sys.stderr)
+            raise SystemExit(1)
         if r["delta"] is None or not math.isfinite(r["delta"]):
             raise SystemExit(1)
         if (

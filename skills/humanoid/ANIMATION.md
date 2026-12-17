@@ -57,6 +57,22 @@ A sine-wave swing of the thigh and shin slides the feet: the soldier's gate meas
 - The heel strikes first and the foot rolls to the toe; the knee is never locked straight in contact.
 - Weight shifts over the planted foot. A turn starts in the eyes and head, then the chest, then the hips and feet.
 
+### Low crawl
+
+Pair the advancing forearm with the opposite knee. Swing that knee
+outward, plant both contacts and shift weight onto them. Let the pelvis
+rise slightly as the free pair clears the ground, then settle onto the
+next pair. Offset the two sides by half a cycle. Keep the head low and
+check the loop seam in position and velocity.
+
+Render top and ground-level views at the same times. Measure palm, elbow,
+knee and toe heights on the posed skin. Watch the loaded pair in the
+ground frame after adding the clip's forward velocity. A stationary
+wrist in model space slides in the world. One two-second cycle needed a
+55 mm pelvis rise in place of a barely visible 6 mm. A knee corrective
+then put the contact almost 4 mm below the floor. Refit the contact height
+on the final mesh and check both handovers.
+
 ## The animator
 
 A humanoid `.anim` plays a humanoid (the test fixture `assets/test/anims/test_humanoid.anim` shows the format and drives the engine tests): `speed` blends `idle`, `walk`, `run` and `sprint`; the `aim`, `reload` and `fire` layers play over the `upper_body` bone group. Set its parameters with `editor_anim_params {document, params}` and watch the clip `animator` in the mesh viewer; `editor_anim_state` shows each layer's weight. A new upper-body action is a new layer with its own parameter, not a new full-body clip.
@@ -125,6 +141,14 @@ The animator plays a turn clip once when the body's yaw error (`turn`) passes th
 The `.anim` `look` turns the neck and the head toward `aim_yaw` and `aim_pitch`. With `"chain": "head_turn"` it spreads the turn over `neck_1`, `neck_2` and `head` by the skeleton's share rule, and each bone stays inside its skeleton limit; the head takes what a bone at its limit leaves ([RIG.md](RIG.md), "Joint limits and share rules"). The older form (`bones`, each a share and a limit in the `.anim`) still loads.
 
 The clip generators key one `spine` and one `neck` (`tools/character/soldier_a1/rig.py` `VIRTUAL`): the skeleton's share rule splits each key into the two bones, and `tools/character/soldier_skel2/clipsets.py` turns the clip sets from one form to the other (`regen.sh` merges first and splits after). `body.py` reads the joint limits and share rules from the skeleton; do not keep a range in a script. A head turn on the chest is split by `head_turn` (`upper.py` `neck_keys`). Do not key a head turn into a locomotion clip to face the aim: the look does it for every clip, and a keyed turn adds to it.
+
+Keep blink and speech tracks on separate masked layers. Put the lids in
+one group and the jaw, lips, mouth corners and tongue in another. Leave
+head rotation to the base or look controller. Try a looping blink and
+a speech weight that defaults to zero. Use `editor.anim_params` and
+`editor.anim_state` to check the two layers during locomotion, then
+turn speech off. Test the clips alone as well. A keyed sequence shows
+the available mouth poses. Driving them from speech requires timing data.
 
 ## Check the feet on uneven ground
 

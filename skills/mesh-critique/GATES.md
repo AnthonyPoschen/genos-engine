@@ -75,6 +75,10 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Body and head
 
+- **A painted eye can pass the depth test.** Require a cornea hit on
+  the eye part with lids open. Compare [moving margins](../humanoid/HEAD.md#moving-eyes-and-lips)
+  in untextured close-ups through a blink and speech. Watch for exposed
+  globe, doubled irises, teeth crossing lips and pulled mouth corners.
 - **A convincing front and a flat profile.** Compare untextured front,
   profile and three-quarter views at the same scale. Use [paired depth
   measurements](../humanoid/HEAD.md#measure-a-face-in-two-views) for the
@@ -202,6 +206,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Poses and animation
 
+- **The closing side of a knee or elbow caves in.** Check
+  [band volume and local folds](../humanoid/RIG.md#measure-the-inside-of-a-closing-joint)
+  through deep bends. A low edge ratio once hid ten folds at a knee.
+  For a [low crawl](../humanoid/ANIMATION.md#low-crawl) inspect opposite
+  arm and knee contacts after the final skin corrections.
 - **Fingers look plugged into a flat palm.** Dunlin passed connectivity
   and fold checks with three short, sharp notches. Look across the
   knuckles in an open hand from both sides. Measure how far each web

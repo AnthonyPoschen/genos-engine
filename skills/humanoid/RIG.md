@@ -159,6 +159,32 @@ weight can displace the fourth bone and produce a sharp seam.
   separately from the motion results. Inspect silhouette, volume and
   contact even if no single edge exceeds the chosen bounds.
 
+### Measure the inside of a closing joint
+
+A knee passed a 2.5× edge check with only 1.86× compression. A shelf
+of skin still connected calf to thigh. The joint lost 14.4% of its
+volume at maximum bend. Check both sides in profile and three-quarter
+clay, with a second wireframe view looking into the fold.
+
+- Select a band of quads in the rest pose. Keep the same IDs in every
+  `sample_clip` pose. For one 1.8 m adult we used 132 mm each way along
+  the knee and 87 mm along the elbow. Close each end of the band with
+  triangles to its centroid for measurement only. Divide the posed
+  signed volume by the rest value. Compare cross sections in a frame
+  aligned to the joint bisector. Count sharp turns between neighbouring
+  face normals, including on the inside.
+- Give the inside a shorter path around the hinge. Blend by angle from
+  the pivot, allowing for the tissue depth. Keep the outer kneecap or
+  elbow point supported. If the crease still caves in, apply a bone-driven
+  corrective to spread the compressed tissue and restore depth. Genos
+  adds offsets in the driver's parent frame after skinning. Mirror the
+  rotation axis as an axial vector and displacements as ordinary vectors.
+- Sample intermediate bends as well as the trigger angle. Recheck contact
+  after changing the falloff. In the example, retained knee volume went
+  from 85.6% to 97.9% at the deepest bend. Ten turns over 100° fell to
+  zero while local compression rose to 2.49×. Compare both measures.
+  A volume check alone can miss intersections or a sharp ridge.
+
 ## The root and the weapon
 
 - **Clips turn bones, and a key's `offset` moves one** (metres in the parent's frame, after the turn). The locomotion clips key `offset` on `pelvis` for the bob and the side sway. Before keys could move a bone, the `root` of the test skeleton (copied from the first soldier) sat about 1 m behind the hips: a rotation about it, cancelled in the pelvis, moved the body. A new rig puts `root` on the floor. `assets/rigs/humanoid.skeleton` has its `root` on the floor; the test clip sets (which key `root`) still pass the mannequin animator, IK and held-weapon tests on it (`tools/character/soldier_s3a/scene_tests.sh`, 17 of 17).

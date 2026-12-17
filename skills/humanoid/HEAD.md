@@ -83,6 +83,59 @@ silhouette again after subdivision. Inspect the planes between landmarks
 under side light before restoring the material. Two views constrain the
 surface but leave parts of the cheek, jaw and back of the skull uncertain.
 
+## Moving eyes and lips
+
+A ray at the centre of a painted eye once hit skin only 0.46 mm from
+the cornea target. The 4 mm depth test passed a face with no eyeballs.
+For separate eyes add an optional field to the registration, for example
+`"expected_parts": {"cornea": "eye_l", "outer canthus": "body"}`.
+Use the actual names from the mesh and the landmark table. The command
+above now fails if the primary ray hits a different part. Check the result
+with the eye open. To probe a blink, put
+the positions returned by `sample_clip` into a temporary copy before
+using `probe`. That command reads the document surface at rest.
+
+1. **Build the orbit around the eye.** Mark inner and outer corners, upper
+   and lower lid peaks, cornea and brow separately. Measure how far each
+   corner recedes in profile. The width between the corners includes soft
+   tissue beyond the globe. Scaling the eyeball to fill that width makes
+   the lid bulge. Fit a round globe and a small corneal dome, then turn
+   the skin through a wet margin and back into a closed socket. Keep the
+   iris, pupil and catchlight off the skin. Check a closed lid in colour
+   for a second eye left by the front projection.
+2. **Fit the blink after smoothing.** Save both margins in one ordered loop
+   per eye with a vertex at each corner. Pair the two arcs at matching
+   horizontal positions. Pick a meeting height nearer the lower lid.
+   For each vertex measure the angle to that height around the lid pivot
+   in the YZ plane. Check whether the vertex can reach it. With two
+   normalized quaternion influences, an identity head and a lid rotation
+   of A, the lid weight for a turn t is
+   `sin(t/2) / (sin(t/2) + sin((A-t)/2))`. Use consistent signs and units.
+   Fade into the socket and pin the corners. One constant weight left a
+   crescent of exposed globe next to the temple.
+3. **Make a real mouth opening.** Give the lips separate contact rows
+   joined at the corners. Roll them behind the visible lip edges, then
+   bridge to the cheeks, palate, floor and a closed rear wall. Seat the
+   upper arch in the head and the lower arch in the jaw. Parent the tongue
+   to the jaw with an independent control. Check the tongue tip, rear
+   molars and gum margins from inside at maximum opening. A closed-mouth
+   photograph leaves tooth shape, bite and tongue placement inferred.
+4. **Test the exported controls.** Sample open, closing, closed and reopening
+   lids, then sealed, open, spread and rounded lips. Check both ends of
+   each rim and the centre in front, side and oblique clay views. Measure
+   signed vertical gaps, depth offsets and globe exposure separately.
+   Matching heights alone cannot establish contact. In one test all paired
+   heights matched within 0.1 mm and the globe still showed through 0.74 mm²
+   of lower lid. Rasterize triangles from the posed mesh in front and oblique
+   views. Count samples where globe depth is ahead of skin depth. Check
+   that the open eye registers first. Adding clearance over the outer
+   sclera removed the exposure at 0.1 mm sample spacing.
+5. **Check local strain.** Taper jaw influence into the corners. One 0.15 mm
+   lip edge stretched 5.16 times during speech before the corner weights
+   changed. Afterward it was 2.67 times.
+   Check the surface between poses and [test the layers](ANIMATION.md#the-head)
+   over a moving base.
+
 ## Leave room for hair
 
 Fit a complete shaved skull first. At the temples, crown and back, estimate
