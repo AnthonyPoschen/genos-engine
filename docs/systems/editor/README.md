@@ -202,6 +202,40 @@ parked, press V, drive on a bend and press C. Check the dashboard sightline
 and wheel contact. Park and use `scene.camera` to inspect the opposite side.
 The editor now follows that pose after processing debug commands.
 
+#### Parked equipment previews
+
+Use `pose_groups` in the vehicle command to compare equipment on one
+parked vehicle. Each group cycles independently. Press its key to advance
+or hold Shift and press the key to step back. The chosen poses follow the
+vehicle when driving. Use `hatch_open: true` with `hatch_degrees` to start
+with the hatch open.
+
+```json
+{"pose_groups":[{"key":"key_n","start":0,"parts":[
+  {"node":"seat","degrees_z":[0,90]},
+  {"model":"case.glb","at":[0,0.95,0.6],"degrees_z":[null,0]}
+]}]}
+```
+
+A named body node swings about its authored local Z axis at 180 degrees
+per second. A separate glTF model mounts at an XYZ offset in body metres.
+A null angle hides the part. Newly visible parts wait for the hinges to
+finish. Each part needs the same number of poses within a group, at least
+two. The zero-based `start` defaults to 0. Use distinct keyboard keys
+that are free in the viewport. Missing nodes, invalid models, angles outside
+±360°, repeated group keys and invalid steps fail the opening command.
+
+Include `poses` in the vehicle's exposed fields to read each key, selected
+step and current angles through `editor.context`. Reuse the step as `start`
+for a headless `--drive` capture. Run
+`cargo test -p genos-editor --bin genos-editor vehicle::poses` to check
+wraparound, reversal, visibility timing and invalid tracks.
+
+These are local editor controls. The author supplies the poses and owns
+the selected step. No state is replicated, predicted or rolled back.
+The headless editor can restore a step without input. The preview does
+not run on a game server. Accessories have no mass or collision hull.
+
 #### Steering and suspension
 
 The optional `steering` object sets `inner_degrees`, `lock_seconds`

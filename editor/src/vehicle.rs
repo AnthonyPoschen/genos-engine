@@ -1,6 +1,7 @@
 //! A terrain scene can park a vehicle at a checkpoint. An explicit drive
 //! preview overrides that vehicle for this session. Motion stays transient.
 mod linkages;
+mod poses;
 use super::road_motion::{RoadCar, Steering, Tuning};
 use genos_editor_dock::{Editor, EditorInput};
 use genos_input::{InputCode as Key, InputSystem};
@@ -14,6 +15,7 @@ use linkages::Linkage;
 use std::path::Path;
 use std::time::Duration;
 
+#[derive(Clone)]
 struct Part {
     index: usize,
     rest: Mat4,
@@ -21,6 +23,24 @@ struct Part {
 }
 
 impl Part {
+    fn take_node(
+        world: &mut World,
+        body: &mut genos_load::GltfScene,
+        name: &str,
+    ) -> Option<(Mat4, Vec<Self>)> {
+        let i = body
+            .instances
+            .iter()
+            .position(|n| n.node_name.as_deref() == Some(name))?;
+        let mut node = body.instances.remove(i);
+        let pivot = Mat4::from_cols(node.transform);
+        node.transform = Mat4::IDENTITY.cols;
+        let rest = std::mem::replace(&mut body.instances, vec![node]);
+        let parts = Self::load(world, body);
+        body.instances = rest;
+        Some((pivot, parts))
+    }
+
     fn load(world: &mut World, model: &genos_load::GltfScene) -> Vec<Self> {
         world
             .add_gltf(model, &Mat4::IDENTITY.cols, false)
@@ -221,25 +241,21 @@ impl Control {
             if command.get(key).is_none() {
                 continue;
             }
-            let Some(i) = body
-                .instances
-                .iter()
-                .position(|n| n.node_name.as_deref() == Some(name))
-            else {
+            let Some((pivot, parts)) = Part::take_node(world, body, name) else {
                 return Err(format!("vehicle {key} needs a body node named {name}"));
             };
-            let mut node = body.instances.remove(i);
-            let pivot = Mat4::from_cols(node.transform);
-            node.transform = Mat4::IDENTITY.cols;
-            let rest = std::mem::replace(&mut body.instances, vec![node]);
-            let parts = Part::load(world, body);
-            body.instances = rest;
             let motion = match name {
                 "speedometer" => Motion::Speedometer(positive(command, "speedometer_mps")?),
-                "hatch" => Motion::Hatch {
-                    open: false,
-                    travel: 0.,
-                },
+                "hatch" => {
+                    let open = command
+                        .get("hatch_open")
+                        .map_or(Some(false), Value::as_bool)
+                        .ok_or("vehicle hatch_open must be a boolean")?;
+                    Motion::Hatch {
+                        open,
+                        travel: if open { 1. } else { 0. },
+                    }
+                }
                 _ => Motion::Steering,
             };
             controls.push(Control {
@@ -274,6 +290,7 @@ pub(super) struct Preview {
     car: RoadCar,
     parts: [Vec<Part>; 5],
     controls: Vec<Control>,
+    poses: Vec<poses::Group>,
     linkages: Vec<Linkage>,
     shadows: [MovingOccluder; 7],
     driver: Vec3,
@@ -337,6 +354,7 @@ impl Preview {
                         "collision",
                         "damage",
                         "tuning",
+                        "poses",
                     ],
                 )
             })
@@ -416,6 +434,7 @@ impl Preview {
         let obstacles = live.terrain_obstacles().cloned();
         let world = live.terrain_world_mut().ok_or("vehicle requires terrain")?;
         let controls = Control::load(command, &mut body, world)?;
+        let poses = poses::Group::load(command, dir, &mut body, world)?;
         let (chassis, linkages) = Linkage::load(world, &body)?;
         let tire = Part::load(world, &wheel);
         if chassis.is_empty() || tire.is_empty() {
@@ -429,6 +448,7 @@ impl Preview {
         let parts = [chassis, tire, fr, rl, rr];
         Ok(Self {
             controls,
+            poses,
             linkages,
             shadows,
             exposure,
@@ -453,6 +473,9 @@ impl Preview {
                 .snapshot("vehicle", |key| match key {
                     "suspension" => self.suspension().map_or(Value::Null, |ride| ride.json()),
                     "tuning" => self.tuning.clone(),
+                    "poses" => {
+                        genos_json::array(self.poses.iter().map(poses::Group::readout).collect())
+                    }
                     _ => self.car.readout(key),
                 }),
         )
@@ -592,9 +615,11 @@ impl Preview {
                 return false;
             }
         }
-        self.linkages
-            .iter()
-            .all(|link| link.place(&self.car, world))
+        self.poses.iter().all(|group| group.place(body, world))
+            && self
+                .linkages
+                .iter()
+                .all(|link| link.place(&self.car, world))
             && self
                 .controls
                 .iter()
@@ -616,6 +641,13 @@ impl Preview {
         let toggle = press(Key::key_h) && !pointer.ctrl && editor.viewport_keys();
         for control in &mut self.controls {
             control.motion.advance(toggle, dt);
+        }
+        for group in &mut self.poses {
+            group.advance(
+                |key| !self.active && !pointer.ctrl && editor.viewport_keys() && press(key),
+                pointer.shift,
+                dt,
+            );
         }
         let leave = self.active && (press(Key::key_escape) || press(Key::key_v));
         if !self.active && (!press(Key::key_v) || pointer.ctrl || !editor.viewport_keys()) {
