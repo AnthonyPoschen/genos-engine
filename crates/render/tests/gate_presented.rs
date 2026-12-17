@@ -694,7 +694,12 @@ fn river_motion_reaches_the_far_bank() {
     let moved = changes(&first, &later);
     let frozen = changes(&later, &strip(&mut world, 1.5));
     eprintln!("53 m across the river, changed channels: quiet {quiet}, moving {moved}, frozen {frozen}");
-    assert!(moved > quiet + width / 4 && frozen == 0);
+    assert_eq!(frozen, 0, "the far bank moved while the clock was paused");
+    assert!(
+        moved > quiet + width / 4,
+        "no visible river motion at the far bank (guard {})",
+        genos_render::WATER_CLOCK
+    );
 }
 
 #[test]
