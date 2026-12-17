@@ -21,6 +21,20 @@ use crate::mesh_documents::tools::{ASSETS, NATIVE, OPEN};
 
 static OPENED_FILES: std::sync::Mutex<BTreeMap<String, PathBuf>> = std::sync::Mutex::new(BTreeMap::new());
 
+pub(crate) fn project_root(file: Option<&Path>) -> PathBuf {
+    let owner = file.and_then(|file| {
+        file.ancestors().find(|dir| DOCUMENT_ROOTS.iter().any(|top| dir.ends_with(top))).and_then(Path::parent)
+    });
+    if let Some(root) = owner {
+        return root.to_owned();
+    }
+    std::env::current_dir().ok().filter(|dir| dir.join("assets").is_dir()).unwrap_or_else(genos_scene_lib::repo_root)
+}
+
+pub(crate) fn document_root(name: &str) -> PathBuf {
+    project_root(lock(&OPENED_FILES).get(name).map(PathBuf::as_path))
+}
+
 /// One document revision's rig and clip-set clips, for playing a clip the
 /// document does not hold itself. Rebuilt when the document or its revision changes.
 /// Rest translations, rotations and scales per runtime slot, as `PoseSource` reads them.
@@ -167,8 +181,8 @@ pub(crate) fn native_snapshot(
         snapshot.limit_lines = crate::limit_view::lines_for(name, mesh, &genos_meshkernel::limit_draw::mesh_joints(mesh, &rest, &rest));
     }
     let faces = add(&mut snapshot, &mesh.model, &mesh.seams());
-    dress(&mut snapshot, mesh, &faces, anchor);
-    let root = genos_scene_lib::repo_root();
+    let root = project_root(anchor);
+    dress(&mut snapshot, mesh, &faces, anchor, &root);
     let (held, problems) = crate::held::dress_options(&mut snapshot, editor.then_some(name), mesh, &root);
     if editor {
         crate::weapon_view::dress(&mut snapshot, name, mesh, &root);
@@ -358,10 +372,11 @@ fn dress(
     mesh: &genos_meshkernel::Mesh,
     faces: &BTreeMap<u64, u32>,
     file_anchor: Option<&Path>,
+    root: &Path,
 ) {
     let colours = mesh.face_colors();
     snapshot.face_colors = faces.keys().map(|id| colours.get(id).copied().map(narrow)).collect();
-    snapshot.texture = mesh.texture.as_deref().and_then(texture);
+    snapshot.texture = mesh.texture.as_deref().and_then(|path| texture(&root.join(path).to_string_lossy()));
     fill_missing_siblings(snapshot, file_anchor);
     let corner_uvs: Vec<Option<Vec<[f32; 2]>>> = faces
         .keys()
@@ -371,7 +386,7 @@ fn dress(
             corners.iter().map(|v| mapped.get(v).map(|uv| [narrow_one(uv[0]), narrow_one(uv[1])])).collect()
         })
         .collect();
-    let part_sets = part_map_sets(snapshot, mesh, faces, &corner_uvs);
+    let part_sets = part_map_sets(snapshot, mesh, faces, &corner_uvs, root);
     let own = has_any_map(snapshot) && corner_uvs.iter().all(Option::is_some);
     if !own {
         snapshot.texture = None;
@@ -438,7 +453,7 @@ fn dress(
         snapshot.clips.insert(0, SnapshotClip { name: ANIMATOR_CLIP.to_owned(), duration: 0.0 });
     }
     // The clip sets the document opts in to play too; its own clip wins a name.
-    for (_, clip) in crate::rig_bridge::shared_clips(mesh, &genos_scene_lib::repo_root()).0 {
+    for (_, clip) in crate::rig_bridge::shared_clips(mesh, root).0 {
         if !snapshot.clips.iter().any(|c| c.name == clip.name) {
             snapshot.clips.push(SnapshotClip { name: clip.name.clone(), duration: narrow_one(clip.duration) });
         }
@@ -466,6 +481,7 @@ fn part_map_sets(
     mesh: &genos_meshkernel::Mesh,
     faces: &BTreeMap<u64, u32>,
     corner_uvs: &[Option<Vec<[f32; 2]>>],
+    root: &Path,
 ) -> Vec<u16> {
     let by_face = mesh.face_part_textures();
     let mut sets = vec![0_u16; faces.len()];
@@ -480,8 +496,7 @@ fn part_map_sets(
         if at.iter().any(|i| corner_uvs.get(*i).is_none_or(Option::is_none)) {
             continue;
         }
-        let file = PathBuf::from(path);
-        let file = if file.is_file() { file } else { genos_scene_lib::repo_root().join(path) };
+        let file = root.join(path);
         let maps = maps_beside(&file, None, PART_TEXTURE);
         if !maps.any() {
             continue;
@@ -612,7 +627,10 @@ pub(crate) fn extract_channel(source: &SnapshotTexture, channel: usize) -> Arc<S
 pub(crate) fn maps_beside(document: &Path, texture: Option<&str>, longest: u32) -> genos_scene::SnapshotMaps {
     let at = |path: &Path| texture_at(&path.to_string_lossy(), longest);
     let siblings = discover_sibling_maps(document);
-    let albedo = texture.map(|t| document.parent().map_or_else(|| PathBuf::from(t), |dir| dir.join(t))).filter(|p| p.is_file()).or(siblings.albedo);
+    let albedo = texture.and_then(|path| {
+        let local = document.parent()?.join(path);
+        Some(if local.is_file() { local } else { project_root(Some(document)).join(path) })
+    }).filter(|p| p.is_file()).or(siblings.albedo);
     if let Some((colour, roughness, metallic)) = albedo.as_deref().and_then(|a| crate::weapon_finish::maps(a, longest)) {
         let orm = siblings.orm.as_deref().and_then(at);
         let ao_map = orm.as_deref().map(|o| extract_channel(o, 0));
@@ -698,7 +716,7 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
     let target: u32 = if target.is_finite() { format!("{:.0}", target.floor().clamp(0.0, 4.0e9)).parse().unwrap_or(0) } else { 0 };
     let restart = !matches!(&shared.animator, Some(Ok((_, last))) if *last <= target);
     if restart {
-        let root = genos_scene_lib::repo_root();
+        let root = document_root(&shared.name);
         let built = (|| -> Result<(Animator, u32), String> {
             let anim = mesh.links.anim.as_ref().ok_or("the document names no animator (set_anim)")?;
             let text = std::fs::read_to_string(root.join(&anim.path)).map_err(|e| format!("{}: {e}", anim.path))?;
@@ -915,7 +933,7 @@ fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &
     let worn = crate::held::wearing(name);
     if cache.get(name).is_none_or(|c| c.revision != revision || c.worn != worn) {
         let rig = crate::rig_bridge::Rig::from_mesh(mesh)?;
-        let clips: Vec<genos_load::Clip> = crate::rig_bridge::shared_clips_worn(mesh, &genos_scene_lib::repo_root(), &worn).0.iter().filter_map(|(_, c)| rig.clip_of(c).ok()).collect();
+        let clips: Vec<genos_load::Clip> = crate::rig_bridge::shared_clips_worn(mesh, &document_root(name), &worn).0.iter().filter_map(|(_, c)| rig.clip_of(c).ok()).collect();
         let mut all: Vec<genos_load::Clip> = mesh.clips().into_iter().filter_map(|c| rig.clip_of(c).ok()).collect();
         for c in &clips {
             if !all.iter().any(|a| a.name == c.name) {
@@ -1082,7 +1100,7 @@ fn is_document(path: &std::path::Path) -> bool {
     String::from_utf8_lossy(&head[..read]).contains("genos-mesh-document")
 }
 
-/// Open the saved document at `path` (from the repository root, or absolute)
+/// Open the saved document at `path` (project first, then the engine, or absolute)
 /// as a native document named after the file, and reply with that name. A
 /// document already open by that name is left as it is.
 ///
@@ -1090,7 +1108,8 @@ fn is_document(path: &std::path::Path) -> bool {
 /// The file does not load as a mesh document.
 pub fn view_open_file(path: &str) -> Result<String, String> {
     use genos_mcp::json::{object, string};
-    let full = genos_scene_lib::repo_root().join(path);
+    let local = std::path::absolute(path).map_err(|e| format!("{path}: {e}"))?;
+    let full = if local.exists() { local } else { genos_scene_lib::repo_root().join(path) };
     let name = full.file_stem().map(|stem| stem.to_string_lossy().into_owned()).filter(|stem| !stem.is_empty()).ok_or_else(|| format!("{path} names no file"))?;
     if view_revision(&name).is_some() {
         return Ok(name);

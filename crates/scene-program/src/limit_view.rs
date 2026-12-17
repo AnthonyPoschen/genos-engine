@@ -8,6 +8,7 @@
 //! the viewer's animators over, so the clamp reads the new ranges.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -20,6 +21,7 @@ use genos_meshkernel::limit_draw::{self, LimitDraw, PosedJoint};
 use genos_scene::SnapshotLimitLine;
 
 use crate::mesh_documents::tools::NATIVE;
+use crate::mesh_snapshot::document_root;
 
 /// What the viewer draws limits for.
 #[derive(Default)]
@@ -38,7 +40,7 @@ static LAST_DOC: Mutex<Option<String>> = Mutex::new(None);
 /// Counts changes to the choice and to the skeleton files: the viewer reads the snapshot again.
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 /// The skeleton last read: its path, the epoch it was read at, and it.
-static SKELETON: Mutex<Option<(String, u64, Skeleton)>> = Mutex::new(None);
+static SKELETON: Mutex<Option<(PathBuf, u64, Skeleton)>> = Mutex::new(None);
 /// Each drawn bone's turn and excess in the last drawn pose.
 static DRAWN: Mutex<BTreeMap<String, (JointTurn, f32)>> = Mutex::new(BTreeMap::new());
 
@@ -75,18 +77,18 @@ pub fn wanted(name: &str) -> bool {
     target().as_deref() == Some(name) && !lock(&VIEW).bones.is_empty()
 }
 
-fn skeleton_at(path: &str) -> Result<Skeleton, String> {
+fn skeleton_at(file: &Path) -> Result<Skeleton, String> {
     let now = epoch();
     let mut cache = lock(&SKELETON);
     if let Some((p, at, skeleton)) = cache.as_ref() {
-        if p == path && *at == now {
+        if p == file && *at == now {
             return Ok(skeleton.clone());
         }
     }
-    let file = genos_scene_lib::repo_root().join(path);
-    let text = std::fs::read_to_string(&file).map_err(|e| format!("{path}: {e}"))?;
+    let path = file.display();
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{path}: {e}"))?;
     let skeleton = Skeleton::from_json(&genos_mcp::json::parse(&text)?).map_err(|e| format!("{path}: {e}"))?;
-    *cache = Some((path.to_owned(), now, skeleton.clone()));
+    *cache = Some((file.to_owned(), now, skeleton.clone()));
     Ok(skeleton)
 }
 
@@ -105,7 +107,7 @@ pub fn lines_for(name: &str, mesh: &genos_meshkernel::Mesh, joints: &[PosedJoint
     if !wanted(name) {
         return Vec::new();
     }
-    let Ok(skeleton) = skeleton_path(mesh).and_then(|p| skeleton_at(&p)) else { return Vec::new() };
+    let Ok(skeleton) = skeleton_path(mesh).and_then(|p| skeleton_at(&document_root(name).join(p))) else { return Vec::new() };
     let asked = lock(&VIEW).bones.clone();
     let Ok(chosen) = limit_draw::chosen(&skeleton, &asked) else { return Vec::new() };
     let draws = limit_draw::draws(&skeleton, joints, &chosen);
@@ -164,12 +166,10 @@ fn turn_json(turn: JointTurn) -> Value {
     object([("flex", float(f64::from(turn.flex))), ("side", float(f64::from(turn.side))), ("twist", float(f64::from(turn.twist)))])
 }
 
-/// The skeleton path and bone names of the open native document `doc`.
-fn document(doc: &str) -> Result<(String, Vec<String>), String> {
+fn document_skeleton(doc: &str) -> Result<String, String> {
     let native = lock(&NATIVE);
     let store = native.as_ref().filter(|s| s.holds(doc)).ok_or_else(|| format!("{doc} is not an open native mesh document"))?;
-    let mesh = store.value(doc)?;
-    Ok((skeleton_path(mesh)?, mesh.model.bones.iter().map(|b| b.name.clone()).collect()))
+    skeleton_path(store.value(doc)?)
 }
 
 /// The `editor_anim_limits` reply for `doc`: the chosen bones, each with its
@@ -210,8 +210,8 @@ fn view_json(doc: &str, path: &str, skeleton: &Skeleton, clamp: bool) -> Value {
 /// `doc` is not an open native document, its skeleton does not read, or a
 /// name is not a bone with a limit.
 pub fn choose(doc: &str, bones: Option<Vec<String>>, clamp: bool) -> Result<Value, String> {
-    let (path, _) = document(doc)?;
-    let skeleton = skeleton_at(&path)?;
+    let path = document_skeleton(doc)?;
+    let skeleton = skeleton_at(&document_root(doc).join(&path))?;
     if let Some(bones) = bones {
         limit_draw::chosen(&skeleton, &bones)?;
         let mut view = lock(&VIEW);
@@ -238,14 +238,14 @@ pub struct Edit {
     pub remove: bool,
 }
 
-/// Write `edit` to `bone`'s limit in the skeleton file `path` (from the
-/// repository root). Returns the new limit (`None` when removed).
+/// Write `edit` to `bone`'s limit and return the new limit (`None` when removed).
 ///
 /// # Errors
 /// The skeleton does not read or write, the bone is not in it, or the limit
 /// fails [`JointLimit::check`].
-pub fn write_limit(path: &str, bone: &str, edit: &Edit) -> Result<Option<JointLimit>, String> {
-    let file = genos_scene_lib::repo_root().join(path);
+fn write_limit(path: impl AsRef<Path>, bone: &str, edit: &Edit) -> Result<Option<JointLimit>, String> {
+    let file = crate::mesh_snapshot::project_root(None).join(path);
+    let path = file.display();
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{path}: {e}"))?;
     let mut skeleton = Skeleton::from_json(&genos_mcp::json::parse(&text)?).map_err(|e| format!("{path}: {e}"))?;
     let entry = skeleton.bones.iter_mut().find(|b| b.name == bone).ok_or_else(|| format!("{bone} is not a bone of {path}"))?;
@@ -279,12 +279,16 @@ pub fn write_limit(path: &str, bone: &str, edit: &Edit) -> Result<Option<JointLi
 /// # Errors
 /// As [`write_limit`], or neither a document nor a skeleton is given.
 pub fn edit(doc: Option<&str>, skeleton: Option<&str>, bone: &str, edit: &Edit) -> Result<Value, String> {
-    let path = match (skeleton, doc) {
-        (Some(path), _) => path.to_owned(),
-        (None, Some(doc)) => document(doc)?.0,
+    let (path, file) = match (skeleton, doc) {
+        (Some(path), _) => (path.to_owned(), PathBuf::from(path)),
+        (None, Some(doc)) => {
+            let path = document_skeleton(doc)?;
+            let file = document_root(doc).join(&path);
+            (path, file)
+        }
         (None, None) => return Err("give document (an open mesh document) or skeleton (a path)".into()),
     };
-    let limit = write_limit(&path, bone, edit)?;
+    let limit = write_limit(&file, bone, edit)?;
     let now = lock(&DRAWN).get(bone).map(|(t, _)| *t);
     let excess = match (limit, now) {
         (Some(l), Some(t)) => Some(l.excess(t)),
@@ -316,7 +320,7 @@ pub const SLIDERS: [&str; 7] = ["limit_roll", "limit_flex_lo", "limit_flex_hi", 
 pub const DROPS: [&str; 2] = ["limit_bone", "limit_shape"];
 
 /// The target document's skeleton path and skeleton, and the edited bone.
-fn menu_target() -> Option<(String, Skeleton, Option<String>)> {
+fn menu_target() -> Option<(PathBuf, Skeleton, Option<String>)> {
     let doc = target()?;
     // Every panel refresh asks for these controls, even with Limits hidden.
     // While a snapshot owns the store, show only the scene's clamp switch
@@ -329,6 +333,7 @@ fn menu_target() -> Option<(String, Skeleton, Option<String>)> {
         };
         skeleton_path(native.as_ref()?.value(&doc).ok()?).ok()?
     };
+    let path = document_root(&doc).join(path);
     let skeleton = skeleton_at(&path).ok()?;
     Some((path, skeleton, lock(&VIEW).edit.clone()))
 }

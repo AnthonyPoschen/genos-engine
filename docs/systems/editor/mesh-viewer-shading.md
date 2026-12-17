@@ -57,7 +57,7 @@ A forward pass in the editor layer, on the CPU, into an image the view shows:
 
 - The image is coarse by design (a third of the window's pixels). A textured face breaks into more runs than a flat one, so a textured character is tens of thousands of rectangles.
 - A posed frame shades again on the CPU every frame a clip plays.
-- Held mesh documents are read from the engine repository root (`genos_scene_lib::repo_root`), not from the project of the open file. The snapshot holds every option of a slot, so a switch needs no read; the M4 holds 12 attachment documents and their maps at 512 pixels. Nested held meshes show only their active options, and stop 4 levels down.
+- The viewer reads held meshes from the [open document’s project](../asset-references.md#open-a-project-mesh). The snapshot holds every option of a slot, so a switch needs no read; the M4 holds 12 attachment documents and their maps at 512 pixels. Nested held meshes show only their active options, and stop 4 levels down.
 - No normal maps, no shadows, no reflections of the scene or of the mesh itself. Roughness shows as the size of the highlights and how sharp the studio gradient reflects.
 - It is a preview of the shape and the factors, not a check of the game's picture. The game's picture is what the viewport draws when the mesh is placed.
 
