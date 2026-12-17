@@ -155,6 +155,8 @@ pub const ATLAS_FINEST_DRAW: &str = "atlas_finest_draw";
 /// Knocking this out stretches it with nearest filtering, as before: a coarse
 /// resident mip draws as square blocks.
 pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
+/// Filter small opaque details from a pyramid of the published colour atlas.
+pub const ATLAS_MINIFY: &str = "atlas_minify";
 
 /// Preserve small but valid tangent axes as the eye approaches a mesh.
 pub const NORMAL_DISTANCE: &str = "normal_distance";
@@ -246,6 +248,7 @@ mod tests {
         assert!(super::guard(super::RUNTIME_FINISH));
         assert!(super::guard(super::TERRAIN_DEPTH));
         assert!(super::guard(super::TERRAIN_MORPH));
+        assert!(super::guard(super::ATLAS_MINIFY));
         assert!(super::guard("unknown_guard"));
     }
 }

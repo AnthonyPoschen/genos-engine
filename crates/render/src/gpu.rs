@@ -2061,7 +2061,7 @@ struct Gpu {
     sampled_mips: [u32; 2],
     /// Nearest sampler for texelFetch of the atlases.
     atlas_sampler: Handle,
-    /// `color_linear`, `color_lod`, `normal_lod`, pad. Host uniform, binding 1.
+    /// `color_linear`, `color_lod`, `normal_lod`, `color_last_lod`. Host uniform, binding 1.
     atlas_mode: Buffer,
     atlas_linear: u32,
     atlas_lod: [u32; 2],
@@ -8088,6 +8088,9 @@ impl Gpu {
             }
         }
         self.finish_atlas_draw(true, true);
+        if last_page.is_some() {
+            self.filter_color_atlas();
+        }
         self.finish_atlas_draw(false, false);
         unsafe {
             check((self.fns.end_cmd)(self.transfer_cmd), "transfer end")?;
@@ -8255,6 +8258,11 @@ impl Gpu {
         if !self.sampled_cleared[slot] {
             if !block_texel(self.sampled_format[slot]) {
                 self.clear_color(self.transfer_cmd, image, 7);
+                self.cmd_image_barrier(
+                    self.transfer_cmd, image, 7, 7,
+                    pass_sync::TRANSFER, pass_sync::TRANSFER,
+                    pass_sync::TRANSFER_WRITE, pass_sync::TRANSFER_WRITE,
+                );
             }
             self.sampled_cleared[slot] = true;
         }
@@ -8300,10 +8308,9 @@ impl Gpu {
             0x1000,
             0x1000,
             0x1000,
-            // Transfer read for the texel readback. The fragment read waits on
-            // this submit; a shader read is not a transfer-stage access
-            // (VUID-vkCmdPipelineBarrier-pImageMemoryBarriers-02820).
-            0x800,
+            // The readback reads mip zero. Each following blit reads
+            // one level and writes the next. Fragment reads wait on the submit.
+            pass_sync::TRANSFER_READ | pass_sync::TRANSFER_WRITE,
         );
         self.sampled_layout[slot] = 1;
         if readback && !block_texel(self.sampled_format[0]) {
@@ -8359,13 +8366,10 @@ impl Gpu {
         if block_texel(self.sampled_format[slot]) {
             self.copy_same_size(page.image, atlas, page.width, page.height, level);
         } else {
-            self.blit_stretch(
-                page.image,
-                atlas,
-                page.width,
-                page.height,
-                atlas_w.max(1),
-                atlas_h.max(1),
+            self.blit_atlas(
+                (page.image, 6, 0, page.width, page.height),
+                (atlas, 7, 0, atlas_w.max(1), atlas_h.max(1)),
+                u32::from(crate::gate::guard(crate::gate::ATLAS_LINEAR_STRETCH)),
             );
         }
     }
@@ -8523,6 +8527,7 @@ impl Gpu {
         bytes[0..4].copy_from_slice(&self.atlas_linear.to_le_bytes());
         bytes[4..8].copy_from_slice(&self.atlas_lod[0].to_le_bytes());
         bytes[8..12].copy_from_slice(&self.atlas_lod[1].to_le_bytes());
+        bytes[12..16].copy_from_slice(&self.color_last_lod().to_le_bytes());
         self.write_buffer(&self.atlas_mode, &bytes)
     }
 
@@ -8646,18 +8651,46 @@ impl Gpu {
         }
     }
 
-    /// Stretch a resident page over the whole sampled image. Linear filtering:
-    /// a nearest stretch drew a coarse mip as square blocks.
-    fn blit_stretch(
+    // Block-compressed images only have their resident level. RGBA atlases
+    // have storage for all levels, but a new atlas starts empty.
+    fn color_last_lod(&self) -> u32 {
+        if self.sampled_format[0] == 37
+            && crate::gate::guard(crate::gate::ATLAS_MINIFY)
+            && self.stream_sources.iter().any(|s| s.sampled && s.color && s.shown.is_some())
+        {
+            self.sampled_mips[0].saturating_sub(1)
+        } else {
+            0
+        }
+    }
+
+    // The atlas is in GENERAL after publication. Read and write distinct
+    // subresources, ordering every level before using it as a blit source.
+    fn filter_color_atlas(&self) {
+        let image = self.sampled_color.image;
+        let (mut width, mut height) = self.sampled_size[0];
+        for level in 1..=self.color_last_lod() {
+            let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+            self.blit_atlas(
+                (image, 1, level - 1, width, height),
+                (image, 1, level, w, h),
+                1,
+            );
+            self.cmd_image_barrier(
+                self.transfer_cmd, image, 1, 1,
+                pass_sync::TRANSFER, pass_sync::TRANSFER,
+                pass_sync::TRANSFER_WRITE, pass_sync::TRANSFER_READ | pass_sync::TRANSFER_WRITE,
+            );
+            (width, height) = (w, h);
+        }
+    }
+
+    fn blit_atlas(
         &self,
-        src: Handle,
-        dst: Handle,
-        src_w: u32,
-        src_h: u32,
-        dst_w: u32,
-        dst_h: u32,
+        (src, src_layout, src_mip, src_w, src_h): (Handle, i32, u32, u32, u32),
+        (dst, dst_layout, dst_mip, dst_w, dst_h): (Handle, i32, u32, u32, u32),
+        filter: u32,
     ) {
-        let filter = u32::from(crate::gate::guard(crate::gate::ATLAS_LINEAR_STRETCH));
         #[repr(C)]
         #[derive(Clone, Copy)]
         struct Layers {
@@ -8686,7 +8719,7 @@ impl Gpu {
             count: 1,
         };
         let blit = Blit {
-            src_layers: layers,
+            src_layers: Layers { mip: src_mip, ..layers },
             src_off: [
                 Offset { x: 0, y: 0, z: 0 },
                 Offset {
@@ -8695,7 +8728,7 @@ impl Gpu {
                     z: 1,
                 },
             ],
-            dst_layers: layers,
+            dst_layers: Layers { mip: dst_mip, ..layers },
             dst_off: [
                 Offset { x: 0, y: 0, z: 0 },
                 Offset {
@@ -8709,9 +8742,9 @@ impl Gpu {
             (self.fns.cmd_blit)(
                 self.transfer_cmd,
                 src,
-                6,
+                src_layout,
                 dst,
-                7,
+                dst_layout,
                 1,
                 &blit as *const Blit as *const u8,
                 filter,

@@ -225,7 +225,40 @@ void apply_finish(inout vec3 base, inout float rough, inout float metal) {
     }
 }
 
+vec4 color_levels(vec4 rect, vec2 uv, float level) {
+    int lower = int(floor(level));
+    vec4 a = material_bilinear_color(rect, uv, lower);
+    if (fract(level) == 0.0) return a;
+    return mix(a, material_bilinear_color(rect, uv, lower + 1), fract(level));
+}
+
+// A close surface can keep the entire atlas sharp. Filter each opaque
+// footprint separately. At a grazing angle, take more samples along its
+// longer axis to preserve detail across the shorter one.
+vec4 opaque_color(vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
+    float last = min(float(atlas_mode.color_last_lod),
+                     floor(log2(max(1.0, min(rect.z, rect.w) * 0.25))));
+    vec2 span = vec2(length(dx * rect.zw), length(dy * rect.zw));
+    float major = max(span.x, span.y);
+    float minor = min(span.x, span.y);
+    if (last <= 0.0 || major <= 1.0) return material_fetch(rect, uv);
+    const float max_taps = 8.0;
+    float width = max(max(1.0, minor), major / max_taps);
+    float level = min(last, log2(width));
+    int taps = int(round(major / width));
+    if (taps <= 1) return color_levels(rect, uv, min(last, log2(major)));
+    vec2 axis = span.x > span.y ? dx : dy;
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < taps; ++i) {
+        float t = (float(i) + 0.5) / float(taps) - 0.5;
+        sum += color_levels(rect, uv + t * axis, level);
+    }
+    return sum / float(taps);
+}
+
 void main() {
+    vec2 uv_dx = dFdx(v_uv);
+    vec2 uv_dy = dFdy(v_uv);
     vec3 world = scene_world(v_pos);
     if (terrain_back_face(v_mat) || scope_portal_cuts(world, v_mat)) {
         discard;
@@ -274,7 +307,9 @@ void main() {
         surface_normal = lighting_pack_surface_normal(n);
         terrain_material(world, albedo, n);
     } else if (textured) {
-        vec4 texel = material_fetch(v_atlas, v_uv);
+        // Alpha-tested coverage must match the depth prepass.
+        vec4 texel = v_cutoff > 0.0 ? material_fetch(v_atlas, v_uv)
+            : opaque_color(v_atlas, v_uv, uv_dx, uv_dy);
         if (v_cutoff > 0.0 && texel.a < v_cutoff) {
             discard;
         }

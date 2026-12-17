@@ -61,6 +61,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   Move the wheel and check both footprints on the next frame. A world-aligned
   box grew as the tyre rolled, and sparse lighting missed the new contact.
   See the [sun and sky checks](../../docs/systems/lighting/README.md#moving-occluders).
+- **Road markings flicker from the air.** At a fixed angle, compare
+  two nearby camera heights over the same straight section. Check the
+  change in brightness on the pavement and inspect the road at eye
+  level too. A separate paint layer can compete for depth. Paint baked
+  into the pavement still flickers if a sharp atlas neighbour keeps
+  subpixel lines unfiltered. Run the [stripe check](../../docs/systems/renderer.md#distant-texture-detail).
 - **Gravel disappears between vertices.** Compare the exported road surface
   with the packed ground at triangle centres and edge midpoints. Use the
   renderer's triangle diagonal. Sampling only the road vertices missed

@@ -8,7 +8,7 @@ layout(std140, set = 0, binding = 1) uniform AtlasMode {
     uint color_linear;
     uint color_lod;
     uint normal_lod;
-    uint pad_atlas;
+    uint color_last_lod;
 } atlas_mode;
 layout(set = 0, binding = 4) uniform sampler2D material_color;
 layout(set = 0, binding = 7) uniform sampler2D material_normal;
@@ -34,6 +34,14 @@ vec4 material_bilinear_color(vec4 rect, vec2 uv, int lod) {
     vec2 lo = floor(rect.xy / s);
     vec2 hi = max(lo, ceil((rect.xy + rect.zw) / s) - kTexelStep);
     vec2 p = (rect.xy + fract(uv) * rect.zw) / s - kTexelCentre;
+    if (lod > 0 && atlas_mode.color_last_lod > 0u) {
+        // A chain can have odd dimensions. Only use whole texels inside
+        // the scaled material rectangle, even next to a bright neighbour.
+        vec2 scale = vec2(size) / vec2(textureSize(material_color, 0));
+        lo = ceil(rect.xy * scale);
+        hi = max(lo, floor((rect.xy + rect.zw) * scale) - kTexelStep);
+        p = (rect.xy + fract(uv) * rect.zw) * scale - kTexelCentre;
+    }
     vec2 f = fract(p);
     vec2 b = floor(p);
     ivec2 c00 = clamp(ivec2(clamp(b, lo, hi)), ivec2(0), size - 1);
