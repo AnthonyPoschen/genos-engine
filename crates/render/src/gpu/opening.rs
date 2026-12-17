@@ -48,7 +48,8 @@ impl Gpu {
             check((self.fns.reset_fences)(self.device, 1, fences.as_ptr()), "reset fence")?;
             check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
             self.begin_reused(self.cmd)?;
-            self.image_barrier(swap, 0, 7, 0x1, 0x1000, 0, 0x1000);
+            // Match the acquire wait stage before transitioning the first image.
+            self.image_barrier(swap, 0, 7, super::pass_sync::TRANSFER, 0x1000, 0, 0x1000);
             if overlay.is_empty() {
                 let color = [0.04f32, 0.04, 0.05, 1.0];
                 #[repr(C)]
