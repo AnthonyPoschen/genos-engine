@@ -1143,3 +1143,46 @@ fn ordinary_draws_start_water_only_for_wet_worlds() {
         0
     );
 }
+
+#[test]
+fn strand_guides_move_the_tips_but_leave_roots_planted() {
+    use genos_foliage::{strand::{Batch, Root}, Wind};
+    use genos_math::Vec3;
+    use genos_render::foliage::StrandDraw;
+
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let camera = Camera::new(0., 0., 0.);
+    let base = Vec3::new(-0.5, camera.position.y - 0.7, -3.);
+    let roots = (0..16_u16).map(|i| {
+        let u = f32::from(i) / 15.;
+        Root {
+            position: base + Vec3::X * u, direction: Vec3::Y, length: 1.4,
+            width: 0.16, uv: [u, 0.5],
+        }
+    }).collect();
+    let mut batch = Batch::new(
+        [base, base + Vec3::X, base + Vec3::Z, base + Vec3::X + Vec3::Z],
+        Vec3::Y, 1.4, roots
+    ).expect("patch");
+    let mut draw = StrandDraw::new(&mut world, &batch, [0., 1., 0.]);
+    owner.device.set_debug_view(DebugView { mode: ViewMode::Albedo, ..DebugView::default() });
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let mut capture = |world: &World| {
+        let image = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera);
+        let rows: Vec<_> = image.pixels.chunks_exact(width * 4).enumerate().filter_map(|(y, row)| {
+            let right = row.as_chunks::<4>().0.iter().rposition(|p| p[1] > 40 && p[0] < 15 && p[2] < 15)?;
+            Some((y, right))
+        }).collect();
+        assert!(rows.len() > 20, "missing blades: {} green rows", rows.len());
+        (rows[4], rows[rows.len()-1])
+    };
+    let (tip, root) = capture(&world);
+    batch.step(0.5, 0., &Wind::new(Vec3::X * 12., 0., 0), &[]);
+    draw.sync(&mut world, &batch);
+    let (bent, planted) = capture(&world);
+    eprintln!("strand rows and right edges: {tip:?}/{root:?} -> {bent:?}/{planted:?}");
+    assert!(bent.1 > tip.1 + 12 && bent.0 > tip.0 + 3, "tips must bend downwind");
+    assert!(planted.0.abs_diff(root.0) <= 1 && planted.1.abs_diff(root.1) <= 2, "root slipped");
+}

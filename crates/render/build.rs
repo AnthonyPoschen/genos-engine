@@ -304,6 +304,7 @@ fn rerun_shader_pieces() {
         "cone_weights.glsl",
         "cone_lamp_on.glsl",
         "skin_dqs.glsl",
+        "strands.glsl",
         "terrain_morph.glsl",
         "cone_gather.glsl",
         "cone_specular.glsl",

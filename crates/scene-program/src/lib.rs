@@ -1132,7 +1132,7 @@ fn run() -> Result<i32, String> {
         let loading = app.loading();
         if !loading {
             app.stream_terrain(&camera)?;
-            app.advance(dt);
+            app.advance(dt, [(dt, &[][..])]);
         }
         // A mesh scene is looked at, not walked through: the pointer orbits
         // and picks, and the fly camera stays out of it.
@@ -1456,7 +1456,7 @@ fn check_all(app: &mut App, opts: &Options, log: &mut std::fs::File) -> Result<(
         for frame in 0..4 {
             let _ = window.pump();
             app.stream_terrain(&camera)?;
-            app.advance(STEP);
+            app.advance(STEP, [(STEP, &[][..])]);
             let read = frame == 3;
             renderer.set_particle_dt(STEP);
             pixels = renderer.draw(app.world(), &camera, read)?;
@@ -1767,21 +1767,19 @@ impl App {
         }
     }
 
-    fn stream_terrain(&mut self, camera: &Camera) -> Result<(), String> {
-        if let (Some(stream), Show::Still(world)) = (&mut self.terrain, &mut self.show) {
-            stream.update([camera.position.x, camera.position.y, camera.position.z], world)?;
-        }
-        Ok(())
-    }
-
-    fn advance(&mut self, dt: f32) {
+    fn advance<'a>(&mut self, dt: f32, physics: impl IntoIterator<Item = (f32, &'a [genos_foliage::Contact])>) {
         let scene = self.scene();
         if !scene.water.is_empty() {
             scene.water_seconds += dt;
         }
         match &mut self.show {
             Show::Stress(stage) => stage.advance(dt),
-            Show::Still(world) => turn_still_suns(&mut world.scene, self.still_sun_speed * f64::from(dt)),
+            Show::Still(world) => {
+                turn_still_suns(&mut world.scene, self.still_sun_speed * f64::from(dt));
+                if let Some(stream) = &mut self.terrain {
+                    stream.foliage.step(world, physics);
+                }
+            }
         }
         self.follow_mesh();
         #[cfg(feature = "mesh")]
@@ -2713,7 +2711,6 @@ impl Host for App {
         self.take_load()
     }
 
-    #[cfg(feature = "mesh")]
     fn scene_command(
         &mut self,
         name: &str,
@@ -2721,29 +2718,37 @@ impl Host for App {
         camera: &mut Camera,
         aspect: f32,
     ) -> Option<Result<genos_mcp::json::Value, String>> {
-        if let Some(done) = self.place_command(name, args) {
-            return Some(done);
+        if name.starts_with("foliage_") {
+            return Some(self.terrain_mut().and_then(|(s, world)| s.foliage.command(&s.ground, world, name, args)));
         }
-        if let Some(done) = mesh_documents::run(program().mesh_documents, name, args) {
-            return Some(done);
+        #[cfg(not(feature = "mesh"))]
+        {
+            let _ = (camera, aspect);
+            None
         }
-        if let Some(done) = asset_tools::run(name, args, &self.entry().name) {
-            return Some(done);
+        #[cfg(feature = "mesh")]
+        {
+            if let Some(done) = self.place_command(name, args) {
+                return Some(done);
+            }
+            if let Some(done) = mesh_documents::run(program().mesh_documents, name, args) {
+                return Some(done);
+            }
+            if let Some(done) = asset_tools::run(name, args, &self.entry().name) {
+                return Some(done);
+            }
+            self.follow_mesh();
+            let mut result = self.mesh.as_mut()?.command(name, args, camera, aspect);
+            let rebuilt = self.mesh.as_ref().is_some_and(|view| view.rebuild);
+            self.follow_mesh();
+            // Refresh the report after a replay rebuild. Never repeat the edit.
+            if rebuilt && result.is_ok() && name == "mesh_view" {
+                let none = genos_mcp::json::Value::Object(Vec::new());
+                result = self.mesh.as_mut()?.command(name, &none, camera, aspect);
+            }
+            self.refresh_mesh_overlay();
+            Some(result)
         }
-        self.follow_mesh();
-        let mut result = self.mesh.as_mut()?.command(name, args, camera, aspect);
-        // A replay step or a return to the live mesh rebuilds the picture now,
-        // and the reply reports the mesh that is then on show.
-        let rebuilt = self.mesh.as_ref().is_some_and(|view| view.rebuild);
-        self.follow_mesh();
-        // Only the view's own report is asked for again: an edit or a preview
-        // keeps the reply mesh-workbench gave.
-        if rebuilt && result.is_ok() && name == "mesh_view" {
-            let none = genos_mcp::json::Value::Object(Vec::new());
-            result = self.mesh.as_mut()?.command(name, &none, camera, aspect);
-        }
-        self.refresh_mesh_overlay();
-        Some(result)
     }
 
     #[cfg(feature = "mesh")]
@@ -2844,13 +2849,10 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Loaded, String> {
     let authored = Box::new(scene.clone());
     entry.overrides.apply(scene).map_err(|err| format!("scene {}: {err}", entry.name))?;
     scene.sync_floor();
-    let terrain = match (&entry.kind, &mut show) {
-        (Kind::Terrain { sources, spacing_m, detail, models, .. }, Show::Still(world)) => {
-            let dir = entry.path.as_deref().and_then(Path::parent).unwrap_or(root);
-            Some(terrain::Stream::open(dir, sources, *spacing_m, detail.as_deref(), models, entry.checkpoints[0].eye, world)
-                .map_err(|err| format!("scene {}: {err}", entry.name))?)
-        }
-        _ => None,
+    let terrain = match &mut show {
+        Show::Still(world) => terrain::Stream::open(root, entry, world)
+            .map_err(|err| format!("scene {}: {err}", entry.name))?,
+        Show::Stress(_) => None,
     };
     Ok((show, authored, terrain))
 }

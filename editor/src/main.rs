@@ -653,7 +653,11 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         }
         eprintln!("genos-startup editor first scene: {:.1} ms", session.born.elapsed().as_secs_f64() * 1000.0);
     }
-    session.rig.live.advance(1.0 / 60.0);
+    if let Some(car) = &session.rig.vehicle {
+        session.rig.live.advance_with_physics(1.0 / 60.0, car.foliage_steps());
+    } else {
+        session.rig.live.advance(1.0 / 60.0);
+    }
     if last {
         write_shot(&opts.out, renderer, pixels.as_deref())?;
         println!("genos-editor frames={}", session.drawn);

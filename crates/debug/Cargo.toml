@@ -8,6 +8,8 @@ publish = false
 workspace = true
 
 [dependencies]
+genos-foliage = { path = "../foliage" }
+genos-math = { path = "../math" }
 genos-net = { path = "../net" }
 genos-load = { path = "../load" }
 genos-mcp = { path = "../mcp" }

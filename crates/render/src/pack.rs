@@ -537,13 +537,7 @@ pub fn pack_frame(
     memory.admit_shapes(&shape_bytes);
     let places = resident_atlas(memory, world, view_proj);
     let mut bones = Vec::new();
-    let mut skin_ranges: Vec<(u32, u32)> = Vec::with_capacity(world.skins.len());
-    for palette in &world.skins {
-        let base = u32::try_from(bones.len()).unwrap_or(u32::MAX);
-        let count = u32::try_from(palette.len()).unwrap_or(0);
-        bones.extend_from_slice(palette);
-        skin_ranges.push((base, count));
-    }
+    let mut skin_ranges = vec![None; world.skins.len()];
     let mut draws = Vec::new();
     let mut draw_object = Vec::new();
     let mut draw_occluder = Vec::new();
@@ -563,7 +557,15 @@ pub fn pack_frame(
                 }
                 let skin_range = match world.objects.get(object_index).map(|o| &o.kind) {
                     Some(DrawKind::SkinnedMesh { skin, .. }) => {
-                        skin_ranges.get(*skin).copied().unwrap_or((0, 0))
+                        skin_ranges.get_mut(*skin).map_or((0, 0), |range| {
+                            *range.get_or_insert_with(|| {
+                                let palette = &world.skins[*skin];
+                                let base = u32::try_from(bones.len()).unwrap_or(u32::MAX);
+                                let count = u32::try_from(palette.len()).unwrap_or(0);
+                                bones.extend_from_slice(palette);
+                                (base, count)
+                            })
+                        })
                     }
                     _ => (0, 0),
                 };
@@ -846,7 +848,7 @@ fn pack_draw(
                     shade,
                     morph,
                 },
-                || shape_key_mesh(tag, vertices, texcoords, colors, shade, morph),
+                || shape_key_mesh(tag, vertices, texcoords, colors, shade, morph, &object.kind),
             );
             // The shape's vertices carry the colours, so the draw does not tint them.
             let color = if colors.is_empty() { color } else { [1.0; 3] };
@@ -958,12 +960,22 @@ fn shape_key_mesh(
     colors: &[[f32; 3]],
     shade: f32,
     morph: &[[f32; 3]],
+    kind: &DrawKind,
 ) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     tag.hash(&mut hasher);
     shade.to_bits().hash(&mut hasher);
+    if let DrawKind::SkinnedMesh { normals, joints, weights, .. } = kind {
+        joints.hash(&mut hasher);
+        for normal in normals {
+            normal.map(f32::to_bits).hash(&mut hasher);
+        }
+        for blend in weights {
+            blend.map(unorm16).hash(&mut hasher);
+        }
+    }
     for position in positions {
         for value in position {
             value.to_bits().hash(&mut hasher);

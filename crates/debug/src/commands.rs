@@ -14,6 +14,8 @@ mod assets;
 mod net;
 #[path = "commands_scope.rs"]
 mod scope;
+#[path = "commands_foliage.rs"]
+mod foliage;
 
 pub(crate) fn spec(name: &str, description: &str) -> CommandSpec {
     CommandSpec {
@@ -93,6 +95,7 @@ pub fn public_names() -> Vec<(String, String)> {
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
     specs.extend(scope::specs());
+    specs.extend(foliage::specs());
     specs.extend(net::specs());
     specs.extend(genos_mcp::inspect::command_specs());
     specs.extend(assets::specs());

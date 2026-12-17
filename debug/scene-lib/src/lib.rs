@@ -17,6 +17,9 @@
 
 use std::path::{Path, PathBuf};
 
+use genos_foliage::Wind;
+use genos_scene::EngineSettings;
+
 mod water;
 
 /// Where a checkpoint stands, in metres, and where it looks.
@@ -75,6 +78,31 @@ pub struct TerrainVehicle {
     pub setup: String,
 }
 
+/// Placement in world meters. The terrain supplies the root elevation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerrainTree {
+    pub x: f32,
+    pub z: f32,
+    pub height: f32,
+    pub seed: u32,
+}
+
+impl TerrainTree {
+    pub fn new(x: f32, z: f32, height: f32, seed: u32) -> Result<Self, String> {
+        if !x.is_finite() || !z.is_finite() || !height.is_finite() || height < 0.1 {
+            return Err("expected finite tree coordinates and a height of at least 0.1 m".into());
+        }
+        Ok(Self { x, z, height, seed })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TerrainFoliage {
+    pub grass: Option<String>,
+    pub trees: Vec<TerrainTree>,
+    pub wind: Option<Wind>,
+}
+
 /// What the file asks the binary to build.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -97,6 +125,7 @@ pub enum Kind {
         detail: Option<String>,
         models: Vec<String>,
         vehicle: Option<TerrainVehicle>,
+        foliage: TerrainFoliage,
         sun: Option<Sun>,
         sky: Option<[f32; 3]>,
         lamps: Vec<Lamp>,
@@ -296,6 +325,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let mut detail = None;
     let mut terrain_models = Vec::new();
     let mut vehicle = None;
+    let mut foliage = TerrainFoliage::default();
     let mut workspace = None;
     let mut sun = None;
     let mut sky = None;
@@ -386,6 +416,31 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                 });
             }
             "terrain-model" if !rest.is_empty() => terrain_models.push(join(&rest)),
+            "terrain-grass" => {
+                if rest.is_empty() || foliage.grass.is_some() {
+                    return Err(format!("line {}: expected one terrain-grass PATH", number + 1));
+                }
+                foliage.grass = Some(join(&rest));
+            }
+            "terrain-tree" => {
+                let [_, _, _, seed] = rest[..] else {
+                    return Err(format!("line {}: expected terrain-tree X Z HEIGHT SEED", number + 1));
+                };
+                let seed = seed.parse().map_err(|_| format!("line {}: invalid tree seed", number + 1))?;
+                let tree = TerrainTree::new(at(0)?, at(1)?, at(2)?, seed)
+                    .map_err(|err| format!("line {}: {err}", number + 1))?;
+                foliage.trees.push(tree);
+            }
+            "terrain-wind" => {
+                if foliage.wind.is_some() || rest.len() != 5 {
+                    return Err(format!("line {}: expected one terrain-wind VX VY VZ GUST SEED", number + 1));
+                }
+                let mut wind = Wind::default();
+                for (field, value) in ["x", "y", "z", "gust", "seed"].into_iter().zip(rest) {
+                    wind.set_key(field, value).map_err(|err| format!("line {}: {err}", number + 1))?;
+                }
+                foliage.wind = Some(wind);
+            }
             "terrain-detail" if !rest.is_empty() && detail.is_none() => detail = Some(join(&rest)),
             "gltf" => gltf = Some(join(&rest)),
             "workspace" => workspace = Some(join(&rest)),
@@ -425,7 +480,8 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
 
     let name = name.ok_or("scene has no name")?;
     if kind.as_deref() != Some("terrain")
-        && (!terrains.is_empty() || detail.is_some() || !terrain_models.is_empty() || terrain_spacing.is_some() || vehicle.is_some())
+        && (!terrains.is_empty() || detail.is_some() || !terrain_models.is_empty() || terrain_spacing.is_some()
+            || vehicle.is_some() || foliage != TerrainFoliage::default())
     {
         return Err("terrain settings need kind terrain".into());
     }
@@ -437,7 +493,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     let kind = match kind.as_deref() {
         Some("terrain") if terrains.is_empty() => return Err("terrain scene needs a terrain path".into()),
         Some("terrain") => Kind::Terrain {
-            sources: terrains, spacing_m: terrain_spacing.unwrap_or(1.0), detail, models: terrain_models, vehicle, sun, sky, lamps,
+            sources: terrains, spacing_m: terrain_spacing.unwrap_or(1.0), detail, models: terrain_models, vehicle, foliage, sun, sky, lamps,
         },
         Some("stress") => Kind::Stress(StressSpec {
             scale,
@@ -944,6 +1000,13 @@ fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), St
         "kind terrain\nterrain a\nterrain-vehicle missing {}",
         "kind terrain\nterrain a\nterrain-vehicle hill {}\nterrain-vehicle hill {}",
         "kind gltf\ngltf a\nterrain-vehicle hill {}",
+        "kind gltf\ngltf a\nterrain-grass brush.json",
+        "kind terrain\nterrain a\nterrain-grass a.json\nterrain-grass b.json",
+        "kind terrain\nterrain a\nterrain-tree 0 1 2 -1",
+        "kind terrain\nterrain a\nterrain-tree inf 0 1 2",
+        "kind terrain\nterrain a\nterrain-tree 1 2 -3 4",
+        "kind terrain\nterrain a\nterrain-wind 1 0 1 2 3",
+        "kind terrain\nterrain a\nterrain-wind 1 0 0 0 1\nterrain-wind 0 1 0 0 1",
         "kind terrain", "kind terrain\nterrain", "kind gltf\ngltf a\nterrain b",
         "kind gltf\ngltf a\nterrain-spacing 2",
         "kind terrain\nterrain-level 3 3 0 a", "kind terrain\nterrain-level -5 3 NaN a",

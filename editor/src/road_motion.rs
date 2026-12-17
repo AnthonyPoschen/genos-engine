@@ -11,6 +11,7 @@ mod tyre;
 use suspension::Suspension;
 pub(super) use suspension::Tuning;
 
+use genos_foliage::Contact;
 use genos_math::f32_from_f64;
 use genos_scene::{Mat4, Vec2, Vec3};
 use genos_terrain::collision::{Hull, Obstacles};
@@ -107,6 +108,7 @@ pub(super) struct RoadCar {
     drive: traction::Drive,
     handling: handling::Handling,
     pending_s: f32,
+    foliage: Vec<(f32, [Contact; 4])>,
 }
 
 impl RoadCar {
@@ -153,6 +155,7 @@ impl RoadCar {
             drive: traction::Drive::default(),
             handling: handling::Handling::default(),
             pending_s: 0.,
+            foliage: Vec::new(),
         })
     }
 
@@ -225,20 +228,46 @@ impl RoadCar {
         self.pose.body.cols
     }
 
+    /// At speed a wheel can cross a trunk between frames. Keep its path at the
+    /// contact solver's time resolution so the plant sees each load once.
+    pub(super) fn foliage_steps(&self) -> impl Iterator<Item = (f32, &[Contact])> {
+        self.foliage.iter().map(|(dt, wheels)| (*dt, wheels.as_slice()))
+    }
+
+    pub(super) fn stationary_contacts(&mut self, dt: f32) {
+        self.foliage.clear();
+        self.foliage.push((dt, self.foliage_contacts(Vec3::ZERO)));
+    }
+
+    fn foliage_contacts(&self, velocity: Vec3) -> [Contact; 4] {
+        let mass = self.ride.as_ref().map_or_else(
+            || self.tyres.tyre.reference_n / genos_physics::GRAVITY.y.abs(),
+            |ride| ride.tune.mass_kg * 0.25,
+        );
+        std::array::from_fn(|i| Contact {
+            center: self.hub(i),
+            radius: self.axles.radius,
+            velocity,
+            mass,
+        })
+    }
+
+    fn hub(&self, i: usize) -> Vec3 {
+        if let Some(ride) = &self.ride {
+            let center = self.axles.offsets()[i] + Vec3::Y * (self.axles.radius + ride.travel[i]);
+            self.pose.body.transform_point(center)
+        } else {
+            self.pose.hubs[i]
+        }
+    }
+
     /// Front left, front right, rear left, rear right. Each mesh faces local +X.
     pub(super) fn wheels(&self) -> [[f32; 16]; 4] {
         let paths = self.axles.wheel_paths(self.rack_curvature());
         std::array::from_fn(|i| {
-            let wheel = if let Some(ride) = &self.ride {
-                let center =
-                    self.axles.offsets()[i] + Vec3::Y * (self.axles.radius + ride.travel[i]);
-                self.pose.body * Mat4::from_translation(center)
-            } else {
-                let mut wheel = self.pose.road;
-                let hub = self.pose.hubs[i];
-                wheel.cols[12..15].copy_from_slice(&[hub.x, hub.y, hub.z]);
-                wheel
-            };
+            let mut wheel = if self.ride.is_some() { self.pose.body } else { self.pose.road };
+            let hub = self.hub(i);
+            wheel.cols[12..15].copy_from_slice(&[hub.x, hub.y, hub.z]);
             let turn = paths[i].y.atan2(paths[i].x);
             let face = if i % 2 == 0 { PI } else { 0.0 };
             (wheel
@@ -312,6 +341,7 @@ impl RoadCar {
         brake: bool,
         ground: &Ground<'_>,
     ) {
+        self.foliage.clear();
         self.input = (throttle, steer, brake);
         self.handling.rubble_delta = Vec3::ZERO;
         if let Some(impact) = self.impact.as_mut() {
@@ -351,6 +381,7 @@ impl RoadCar {
             } else {
                 self.preview(tick, ground);
             }
+            self.foliage.push((tick, self.foliage_contacts(self.velocity())));
         }
         self.pending_s = remaining;
     }
@@ -361,6 +392,33 @@ mod tests {
     use super::RoadCar;
     use genos_scene::{Mat4, Vec3};
     use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn terrain_foliage_takes_a_hit_in_the_wheel_path() -> Result<(), &'static str> {
+        use genos_foliage::{tree::Tree, Wind};
+
+        let flat = |_: Vec3| Some(12.);
+        // In the 100 ms case both axles pass the tree between rendered frames.
+        for frames in [2_u16, 6, 12, 24] {
+            let mut car = RoadCar::new(Vec3::ZERO, 0., 3., 2., 0.5, &flat).ok_or("ground")?;
+            car.speed = 34.;
+            let mut sapling = Tree::new(Vec3::new(-1., 12., -3.15), 2., 9);
+            let mut clear = Tree::new(Vec3::new(-3., 12., -3.15), 2., 9);
+            let mut time = 0.;
+            for _ in 0..frames {
+                car.step(0.2 / f32::from(frames), 1., 0., false, &flat);
+                for (dt, wheels) in car.foliage_steps() {
+                    sapling.step(dt, time, &Wind::default(), wheels);
+                    clear.step(dt, time, &Wind::default(), wheels);
+                    time += dt;
+                }
+            }
+            assert!((time - 0.2).abs() < 1e-5);
+            assert!(sapling.segments()[0].broken);
+            assert!(!clear.segments()[0].broken);
+        }
+        Ok(())
+    }
 
     #[test]
     fn the_bumper_stops_at_a_thin_rail_and_can_back_out() -> Result<(), String> {

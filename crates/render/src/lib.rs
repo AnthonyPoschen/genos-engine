@@ -5,6 +5,7 @@ mod cascade;
 pub mod cone_field;
 mod cooked_load;
 mod finish;
+pub mod foliage;
 mod fog;
 mod fog_budget;
 mod fog_pass;

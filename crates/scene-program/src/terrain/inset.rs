@@ -1,6 +1,6 @@
 //! A fine grid replaces exactly one 64-interval patch. Its cells and the
 //! visibility of the parent patch change together in a single stream batch.
-use super::{cell_at, Cell, Key, Source, Stream, Tiles, CELL_M, PATCH, SIDE};
+use super::{cell_at, Cell, Ground, Key, Source, Tiles, CELL_M, PATCH, SIDE};
 use genos_math::Vec3;
 use genos_terrain::{InsetLod, Terrain, Tile};
 use std::sync::Arc;
@@ -163,7 +163,7 @@ impl Grid {
     }
 }
 
-impl Stream {
+impl Ground {
     pub(crate) fn height(&self, [x, y, z]: [f32; 3]) -> Option<f32> {
         if ![x, y, z].iter().all(|v| v.is_finite()) {
             return None;

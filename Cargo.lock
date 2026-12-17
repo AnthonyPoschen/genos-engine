@@ -297,9 +297,11 @@ name = "genos-debug"
 version = "0.1.0"
 dependencies = [
  "genos-fog-ref",
+ "genos-foliage",
  "genos-gizmo",
  "genos-gpuref",
  "genos-load",
+ "genos-math",
  "genos-mcp",
  "genos-net",
  "genos-render",
@@ -335,6 +337,7 @@ version = "0.1.0"
 dependencies = [
  "genos-debug",
  "genos-editor-dock",
+ "genos-foliage",
  "genos-gizmo",
  "genos-input",
  "genos-json",
@@ -387,6 +390,35 @@ dependencies = [
 [[package]]
 name = "genos-fog-ref"
 version = "0.1.0"
+
+[[package]]
+name = "genos-foliage"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-math",
+ "genos-physics",
+ "genos-scene",
+ "genos-terrain",
+]
+
+[[package]]
+name = "genos-foliage-view"
+version = "0.1.0"
+dependencies = [
+ "genos-debug",
+ "genos-foliage",
+ "genos-input",
+ "genos-json",
+ "genos-math",
+ "genos-mcp",
+ "genos-physics",
+ "genos-render",
+ "genos-scene",
+ "genos-scene-lib",
+ "genos-ui",
+ "genos-window",
+]
 
 [[package]]
 name = "genos-fracture"
@@ -602,6 +634,7 @@ dependencies = [
  "genos-bake",
  "genos-cook",
  "genos-fog-ref",
+ "genos-foliage",
  "genos-load",
  "genos-math",
  "genos-mesh",
@@ -647,6 +680,7 @@ dependencies = [
 name = "genos-scene-lib"
 version = "0.1.0"
 dependencies = [
+ "genos-foliage",
  "genos-scene",
 ]
 
@@ -657,7 +691,9 @@ dependencies = [
  "genos-assets",
  "genos-debug",
  "genos-docstore",
+ "genos-foliage",
  "genos-input",
+ "genos-json",
  "genos-load",
  "genos-math",
  "genos-mcp",

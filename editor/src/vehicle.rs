@@ -490,6 +490,10 @@ impl Preview {
         self.active.then_some(self.car.blocked)
     }
 
+    pub(super) fn foliage_steps(&self) -> impl Iterator<Item = (f32, &[genos_foliage::Contact])> {
+        self.car.foliage_steps()
+    }
+
     pub(super) fn active(&self) -> bool {
         self.active
     }
@@ -642,6 +646,8 @@ impl Preview {
                 input.keyboard.down(Key::key_space),
                 &|eye| live.terrain_height(eye),
             );
+        } else {
+            self.car.stationary_contacts(dt);
         }
         live.sync_terrain_damage(dt);
         if !self.place(live) {

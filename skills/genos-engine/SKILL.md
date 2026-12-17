@@ -11,6 +11,8 @@ Genos Engine is a game engine and a Linux editor. An agent works through the edi
 
 For a direct HTTP client, send JSON-RPC `initialize` first and reuse the returned `Mcp-Session-Id` header on later calls, including `tools/list`. An HTTP 400 without this header can mean a live server with no session. Read `editor.viewer` without arguments to see the current document, slots, overlays and clip before changing a view. In the engine repository, [record clips in a private editor](../../docs/systems/animation.md#record-and-inspect-a-viewer-clip) to leave a person's view intact.
 
+For [terrain foliage](../../docs/systems/terrain.md#paint-grass-and-place-trees), call `scene.foliage_snapshot` before editing. Read `scene.foliage_stats` with `{"tree":0,"dump":true}` to locate a joint or recover the paint. Capture the same view before and after a hit or wind change. Guide offsets alone cannot show that the tips moved and roots stayed planted.
+
 For a stuck object, capture `editor.context` with `{}` before moving or resetting it. Inspect [game-selected objects](../../docs/systems/editor/agent-inspection.md) for current contacts and the last impact. A vehicle can show zero speed both when a corner catches a wall and when all wheels hang clear of a slope. Compare per-wheel loads and gaps with the collision normal.
 
 Read Ask with `editor.context` and `{}`. When listening for work, [register a distinct display name](../../docs/systems/editor/agent-presence.md) with `{"register":"Ada"}`. Poll with `{"agent":"ID"}` every 10 seconds, including during work. Use the returned ID. Claim a request with `{"agent":"ID","claim":1}` before starting.

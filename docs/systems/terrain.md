@@ -70,8 +70,11 @@ Run `GENOS_SCENES="$PWD" genos-editor --scene terrain-example`. The first checkp
 | `terrain-detail PATH` | Supplies one shared detail texture. The shader combines triplanar samples at several scales with world-space noise. |
 | `terrain-model PATH` | Adds a resident glTF model in world meters. Repeat for more models. Models stay visible across floor changes. |
 | `terrain-vehicle CHECKPOINT JSON` | Park one editor vehicle at the checkpoint's position and yaw, independently of the opening camera. |
+| `terrain-grass PATH` | Loads a [grass brush history](#paint-grass-and-place-trees) relative to the scene. |
+| `terrain-tree X Z HEIGHT SEED` | Plants a tree at X and Z. Use meters, a height of at least 0.1 m and an unsigned 32-bit seed. Repeat for more trees. |
+| `terrain-wind VX VY VZ GUST SEED` | Sets the wind (±100 m/s per axis), gust fraction (0 to 1) and an unsigned 32-bit seed. The default is calm. |
 
-The JSON uses the [vehicle preview](../../editor/src/vehicle.rs) fields. Give `body` and `wheel` as paths relative to the scene, `wheelbase`, `track` and `radius` in metres and `driver` as a local XYZ point. The opening terrain must cover all four wheels. An explicit `--drive` vehicle with its own models overrides the parked one for that session. A vehicle command with only `view` starts the scene vehicle in `chase` or `cab`.
+The `terrain-vehicle` JSON uses the [vehicle preview](../../editor/src/vehicle.rs) fields. Give `body` and `wheel` as paths relative to the scene, `wheelbase`, `track` and `radius` in metres and `driver` as a local XYZ point. The opening terrain must cover all four wheels. An explicit `--drive` vehicle with its own models overrides the parked one for that session. A vehicle command with only `view` starts the scene vehicle in `chase` or `cab`.
 
 For a liftgate, place the origin of a body node named `hatch` on its hinge. Set `hatch_degrees` to a positive angle about the node's negative X axis. Press **H** to open, close or reverse the hatch while parked or driving. The editor reports `camera.hatch_opening` in `editor.context` from 0 (closed) to 1 (open), or null for a vehicle without a hatch.
 
@@ -87,6 +90,51 @@ terrain-level -500 -50 -120 lower.terrain
 At camera Y = −50 m the editor selects the upper floor at 12 m. At camera Y = −51 m it selects the lower floor at −108 m. The loader rejects sources that overlap in both cell coordinates and camera height.
 
 For a coarse survey, `terrain-spacing 19.53125` makes each cell 5 km wide. A 16 × 16 grid then spans 80 × 80 km. The CLI reads file units. Divide a world distance from the cell corner by the scene spacing before a local sample query.
+
+### Paint grass and place trees
+
+Replace the checkpoint in `plain.scene` with the first line below. Add the other three lines.
+
+```text
+checkpoint start 32 14 40 look 32 13.45 32
+terrain-grass paint.json
+terrain-tree 32 32 4 22
+terrain-wind 5 0 1 0.5 11
+```
+
+Save this brush history as `paint.json` beside the scene. Open the scene in the editor.
+
+```json
+{"strokes":[{"center":[32,32],"radius":4.8,"length":[0.25,0.65],"density":130,"width":0.035,"seed":42}]}
+```
+
+The tree stands 4 m tall at (32, 12, 32). The grass varies from 25 to 65 cm.
+Each stroke replaces grass in a disc. The center uses world X and Z. Radius, length and width use meters.
+Density sets the number of candidates per square meter. A density of zero erases grass.
+Keep each center coordinate within ±32,768 m. The maximum radius is 128 m. A stroke permits up to 4 million candidates across its bounding square.
+The [foliage system](foliage.md) owns the brush format and simulation.
+
+Use these MCP commands on the open terrain scene. The example hit breaks the trunk.
+
+| Command | Arguments and result |
+| --- | --- |
+| `scene.foliage_stats` | `{"tree":0,"dump":true}` includes the tree segments, grass patches and a `paint` object. Save that object as `paint.json` to keep a live edit. |
+| `scene.foliage_snapshot` | `{}` saves the current paint, motion, wind, time and tree damage in memory. |
+| `scene.foliage_wind` | `{"x":0,"z":0}` stops the example wind. Omit fields to keep their values. |
+| `scene.foliage_paint` | Pass one stroke from `strokes`. Its center must have resident ground. Check `roots`, `patches` and `guides` in the reply. |
+| `scene.foliage_hit` | `{"tree":0,"point":[32,13,32],"impulse":[500,0,0]}` returns the struck joint and the new state. Impulse uses N·s. |
+| `scene.foliage_restore` | `{}` restores the latest snapshot against the current ground. Reopening the scene or planting another tree clears the snapshot. |
+
+Tree indices start at zero in file order. The first checkpoint selects one floor for foliage.
+The [terrain stream](../../crates/scene-program/src/terrain/foliage.rs) places roots on the same surface as Walk.
+When the ground leaves memory, the stream releases the draw geometry. Returning projects the saved roots back onto the surface and preserves tree damage.
+The `resident` field refers to the selected tree. `trees` counts all placements. `step_us` covers the last foliage step and draw updates.
+
+`LiveScene` exposes `paint_grass`, `terrain_grass`, `restore_grass`, `plant_tree`, `terrain_tree`, `hit_tree` and `terrain_wind_mut`.
+Use `advance_with_contacts` for one step or `advance_with_physics` for a sequence of timed contact samples. `advance` supplies no external contacts.
+The editor passes four wheel spheres from the vehicle preview. Foliage reacts to the wheels without changing vehicle motion.
+Run `cargo test -p genos-scene-program terrain_foliage` to check paint replay, floor changes, tree damage, snapshots and scene edits.
+Run `cargo test -p genos-editor --bin genos-editor terrain_foliage` to check a sapling in the wheel path and another beside it.
 
 ### Static scenery
 
@@ -275,7 +323,7 @@ Ground checks need a second pose. Sample a vertex more than 20 km from the origi
 
 The ground query places the camera. Physics has no heightfield collider yet. The editor lacks shared [world streaming](world-streaming.md), distant tile pyramid, terrain brush or runtime deformation. The cascade reference cannot trace terrain. Separate files need matching edge samples. A large camera jump can expose missing ground until the worker finishes.
 
-The [world plan](world/plan.md) covers terrain tools in W5 and W9. Planned work includes a heightfield collider, deterministic erosion, undoable edits, material layers, biome rules and [foliage](foliage.md). The [rendering plan](rendering/extras-plan.md) describes distant detail. Use meshes for caves and overhangs.
+The [world plan](world/plan.md) covers terrain tools in W5 and W9. Planned work includes a heightfield collider, deterministic erosion, undoable edits, material layers and biome rules. Foliage currently needs resident height samples. Grass projection runs on the frame thread when those samples change. The [rendering plan](rendering/extras-plan.md) describes distant detail. Use meshes for caves and overhangs.
 
 ## Networking
 

@@ -39,6 +39,7 @@ Cargo.toml
 crates/input/       package genos-input
 crates/math/        package genos-math
 crates/physics/     package genos-physics
+crates/foliage/     package genos-foliage
 crates/nav/         package genos-nav
 crates/fracture/    package genos-fracture
 crates/ecs/         package genos-ecs
@@ -54,6 +55,7 @@ debug/terrain/      package genos-terrain-view
 debug/water/        package genos-water
 debug/audio/        package genos-audio-debug
 debug/lighting/     package genos-lighting
+debug/foliage/      package genos-foliage-view
 debug/ecs/          package genos-ecs-debug
 debug/jobs/         package genos-jobs-debug
 debug/networking/   package genos-net-view

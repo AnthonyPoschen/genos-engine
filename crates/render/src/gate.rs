@@ -198,6 +198,7 @@ pub const PREPARED_WATER: &str = "prepared_water";
 pub const WATER_WORKER: &str = "water_worker";
 /// Add wakes when a moving body cuts across the surface.
 pub const WATER_WAKE: &str = "water_wake";
+pub const STRAND_BEND: &str = "strand_bend";
 
 /// True when the named production guard is in force.
 #[must_use]

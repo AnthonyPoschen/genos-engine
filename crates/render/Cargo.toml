@@ -13,6 +13,7 @@ default = []
 knockout = []
 
 [dependencies]
+genos-foliage = { path = "../foliage" }
 genos-load = { path = "../load" }
 genos-bake = { path = "../bake" }
 genos-math = { path = "../math" }

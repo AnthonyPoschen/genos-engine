@@ -1,12 +1,15 @@
 //! Camera residency for height fields. Keep the object indices of placed
 //! meshes stable when a row of terrain leaves the view.
 mod damage;
+mod foliage;
 mod inset;
 mod refinement;
 mod tessellation;
+use super::Show;
 use damage::Damage;
+use foliage::Foliage;
 use genos_render::{identity_pose, Bounds, DrawKind, Object, World};
-use genos_scene_lib::TerrainSource;
+use genos_scene_lib::{Entry, Kind, TerrainSource};
 use genos_terrain::collision::Obstacles;
 use genos_terrain::{Terrain, CELL_M};
 use inset::{Grid, Inset};
@@ -67,18 +70,23 @@ struct TerrainSurface {
     textured: bool,
 }
 
-pub(super) struct Stream {
+pub(super) struct Ground {
     pub(super) obstacles: Arc<Obstacles>,
-    damage: Damage,
     sources: Arc<Vec<Source>>,
     spacing_m: f32,
+    tiles: Tiles,
+}
+
+pub(super) struct Stream {
+    pub(super) ground: Ground,
+    pub(super) foliage: Foliage,
+    damage: Damage,
     base: usize,
     models: usize,
     surface: TerrainSurface,
     slots: Vec<Option<Key>>,
     near_slots: usize,
     eye: [f32; 3],
-    tiles: Tiles,
     pending: Option<Job>,
     detail: Vec<Key>,
     next: Vec<Key>,
@@ -159,20 +167,52 @@ fn vacant() -> Object {
     }
 }
 
+impl super::App {
+    pub(super) fn stream_terrain(&mut self, camera: &genos_scene::Camera) -> Result<(), String> {
+        if let (Some(stream), Show::Still(world)) = (&mut self.terrain, &mut self.show) {
+            stream.update(
+                [camera.position.x, camera.position.y, camera.position.z],
+                world,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn terrain_mut(&mut self) -> Result<(&mut Stream, &mut World), String> {
+        if self.loading() {
+            return Err("scene is loading".into());
+        }
+        match (&mut self.terrain, &mut self.show) {
+            (Some(stream), Show::Still(world)) => Ok((stream, world)),
+            _ => Err("operation needs a terrain scene".into()),
+        }
+    }
+}
+
 impl Stream {
     pub(super) fn view_m(&self) -> f32 {
-        VIEW_SAMPLES * self.spacing_m
+        VIEW_SAMPLES * self.ground.spacing_m
     }
 
     pub(super) fn open(
-        dir: &Path,
-        specs: &[TerrainSource],
-        spacing_m: f32,
-        detail: Option<&str>,
-        models: &[String],
-        eye: [f32; 3],
+        root: &Path,
+        entry: &Entry,
         world: &mut World,
-    ) -> Result<Self, String> {
+    ) -> Result<Option<Self>, String> {
+        let Kind::Terrain {
+            sources: specs,
+            spacing_m,
+            detail,
+            models,
+            foliage,
+            ..
+        } = &entry.kind
+        else {
+            return Ok(None);
+        };
+        let dir = entry.path.as_deref().and_then(Path::parent).unwrap_or(root);
+        let eye = entry.checkpoints[0].eye;
+        let spacing_m = *spacing_m;
         let max_position_m = i32::MAX as f32 * f32::from(CELL_M) * spacing_m;
         if VIEW_SAMPLES * spacing_m <= genos_scene::CAMERA_NEAR || !max_position_m.is_finite() {
             return Err(format!(
@@ -261,28 +301,31 @@ impl Stream {
         };
         let scenery = world.objects[fixed..].iter().map(vertices).sum::<u64>();
         let mut stream = Self {
-            obstacles: Arc::new(obstacles),
+            ground: Ground {
+                obstacles: Arc::new(obstacles),
+                sources: Arc::new(sources),
+                spacing_m,
+                tiles: Tiles::new(),
+            },
+            foliage: Foliage::default(),
             damage,
-            sources: Arc::new(sources),
-            spacing_m,
             base: world.objects.len(),
             models: world.objects.len() - fixed,
             surface,
             slots: vec![None; slots],
             near_slots,
             eye,
-            tiles: Tiles::new(),
             pending: None,
             detail: Vec::new(),
             next: Vec::new(),
             base_budget: world.frame_budget_bytes + scenery * VERTEX_BYTES,
         };
-        for (index, s) in stream.sources.iter().enumerate() {
+        for (index, s) in stream.ground.sources.iter().enumerate() {
             s.request(index, eye, &[], &mut stream.detail);
         }
         let wanted = stream.wanted(eye);
         let initial = load(
-            &stream.sources,
+            &stream.ground.sources,
             &stream.missing(&wanted),
             spacing_m,
             surface,
@@ -292,14 +335,17 @@ impl Stream {
             .objects
             .resize_with(stream.base + slot_start(slots, near_slots), vacant);
         world.terrain_horizon_m = stream.view_m().min(MAX_HORIZON_M);
-        stream.install(&wanted, initial, world);
+        stream.install(&wanted, initial, world)?;
+        stream
+            .foliage
+            .load(dir, foliage, eye[1], &stream.ground, world)?;
         stream.blend(eye, world);
-        Ok(stream)
+        Ok(Some(stream))
     }
 
     pub(super) fn sync_damage(&mut self, world: &mut World, dt: f32) {
         let scenery = &mut world.objects[self.base - self.models..self.base];
-        self.damage.sync(&self.obstacles, scenery, dt);
+        self.damage.sync(&self.ground.obstacles, scenery, dt);
     }
 
     /// A topology edit rebuilds the fixed scene, changing the starting
@@ -322,15 +368,17 @@ impl Stream {
         std::mem::swap(&mut old.surfaces, &mut new.surfaces);
         std::mem::swap(&mut old.color_atlas, &mut new.color_atlas);
         std::mem::swap(&mut old.normal_atlas, &mut new.normal_atlas);
+        self.foliage.rebind(new);
     }
 
     fn wanted(&self, [x, y, z]: [f32; 3]) -> Wanted {
-        let [cx, cz] = cell_at([x, z], self.spacing_m);
+        let [cx, cz] = cell_at([x, z], self.ground.spacing_m);
         let mut wanted = Wanted::new();
         for z in cz.saturating_sub(RADIUS)..=cz.saturating_add(RADIUS) {
             for x in cx.saturating_sub(RADIUS)..=cx.saturating_add(RADIUS) {
                 let cell = [x, z];
                 if let Some(source) = self
+                    .ground
                     .sources
                     .iter()
                     .take_while(|s| s.inset.is_none())
@@ -355,7 +403,7 @@ impl Stream {
         wanted.difference(&held).copied().collect()
     }
 
-    fn install(&mut self, wanted: &Wanted, batch: Batch, world: &mut World) {
+    fn install(&mut self, wanted: &Wanted, batch: Batch, world: &mut World) -> Result<(), String> {
         let loaded = batch.draws.len();
         let mut evicted = 0;
         let mut near = Vec::new();
@@ -377,7 +425,7 @@ impl Stream {
             }
         }
         for (key, patches) in batch.draws {
-            let free = if key.nearby(&self.sources) {
+            let free = if key.nearby(&self.ground.sources) {
                 &mut near
             } else {
                 &mut distant
@@ -395,18 +443,23 @@ impl Stream {
                 *target = patch;
             }
         }
-        self.tiles.extend(batch.tiles);
-        self.tiles.retain(|&(source, cell), _| {
+        let added = !batch.tiles.is_empty();
+        let previous = self.ground.tiles.len();
+        self.ground.tiles.extend(batch.tiles);
+        self.ground.tiles.retain(|&(source, cell), _| {
             self.slots[..self.near_slots]
                 .iter()
                 .flatten()
                 .any(|k| k.source == source && k.cell == cell)
         });
+        if added || previous != self.ground.tiles.len() {
+            self.foliage.reproject(&self.ground, world)?;
+        }
         // Switch the parent and all of its children in the same frame.
         let mut refined = 0;
-        for (source, s) in self.sources.iter().enumerate() {
+        for (source, s) in self.ground.sources.iter().enumerate() {
             let Some(parent) = s.inset else { continue };
-            let active = self.tiles.contains_key(&(source, s.data.origin()));
+            let active = self.ground.tiles.contains_key(&(source, s.data.origin()));
             if let Some(i) = self.slots[..self.near_slots].iter().position(|slot| {
                 slot.is_some_and(|k| k.source == parent.parent && k.cell == parent.cell)
             }) {
@@ -419,7 +472,7 @@ impl Stream {
             .slots
             .iter()
             .flatten()
-            .filter(|k| self.sources[k.source].inset.is_some())
+            .filter(|k| self.ground.sources[k.source].inset.is_some())
         {
             lod[key.step.trailing_zeros() as usize] += 1;
         }
@@ -440,15 +493,16 @@ impl Stream {
         eprintln!(
             "terrain: loaded {loaded}, evicted {evicted}, resident {}, nearby {}, refined {refined}, view {:.0} m, inset cells at strides 1/2/4/8 {lod:?}, terrain bytes {}, inset bytes {}, budget {}",
             wanted.len(),
-            self.tiles.len(),
+            self.ground.tiles.len(),
             self.view_m(), total * VERTEX_BYTES, inset * VERTEX_BYTES, world.frame_budget_bytes
         );
+        Ok(())
     }
 
     fn blend(&self, eye: [f32; 3], world: &mut World) {
         for (i, slot) in self.slots[..self.near_slots].iter().enumerate() {
             let Some(k) = slot else { continue };
-            let source = &self.sources[k.source];
+            let source = &self.ground.sources[k.source];
             let Some(inset) = source.inset else { continue };
             let weight = inset.lod.blend(eye, source.local(k.cell), k.step);
             let start = self.base + i * PATCHES;
@@ -468,13 +522,14 @@ impl Stream {
 
     fn advance(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
         self.next.clear();
-        for (index, s) in self.sources.iter().enumerate() {
+        for (index, s) in self.ground.sources.iter().enumerate() {
             s.request(index, eye, &self.detail, &mut self.next);
         }
         let [x, y, z] = self.eye;
-        let same_region = cell_at([x, z], self.spacing_m)
-            == cell_at([eye[0], eye[2]], self.spacing_m)
+        let same_region = cell_at([x, z], self.ground.spacing_m)
+            == cell_at([eye[0], eye[2]], self.ground.spacing_m)
             && self
+                .ground
                 .sources
                 .iter()
                 .take_while(|s| s.inset.is_none())
@@ -495,7 +550,7 @@ impl Stream {
             // worker finishes. Publish the complete intermediate surface and
             // keep refining, but discard jobs for another floor or region.
             if same_region {
-                self.install(&job.wanted, result?, world);
+                self.install(&job.wanted, result?, world)?;
             }
         }
         if same_window {
@@ -506,12 +561,12 @@ impl Stream {
         let missing = self.missing(&wanted);
         if !missing.is_empty() || self.slots.iter().flatten().count() != wanted.len() {
             if missing.is_empty() {
-                self.install(&wanted, Batch::default(), world);
+                self.install(&wanted, Batch::default(), world)?;
             } else {
-                let sources = Arc::clone(&self.sources);
-                let retained = self.tiles.clone();
+                let sources = Arc::clone(&self.ground.sources);
+                let retained = self.ground.tiles.clone();
                 let surface = self.surface;
-                let spacing_m = self.spacing_m;
+                let spacing_m = self.ground.spacing_m;
                 let (tx, rx) = mpsc::channel();
                 std::thread::Builder::new()
                     .name("terrain".into())

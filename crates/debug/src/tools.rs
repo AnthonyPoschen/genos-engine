@@ -2097,6 +2097,10 @@ impl Tools {
                 self.attach_next = Some(packet);
                 Ok(step)
             }
+            n if n.starts_with("foliage_") => {
+                let aspect = ctx.renderer.width() as f32 / ctx.renderer.height().max(1) as f32;
+                reply(ctx.host.scene_command(name, args.0, ctx.camera, aspect).ok_or("open genos-foliage-view")??)
+            }
             n if n.starts_with("mesh_") || n.starts_with("editor_a") => {
                 let aspect = ctx.renderer.width() as f32 / ctx.renderer.height().max(1) as f32;
                 match ctx.host.scene_command(name, args.0, ctx.camera, aspect) {

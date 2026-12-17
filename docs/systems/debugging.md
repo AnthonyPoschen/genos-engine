@@ -78,6 +78,10 @@ that system's features. The agent rubric scores this.
 
 ## Running
 
+For trees and grass, run `cargo run -p genos-foliage-view -- --play`.
+The [foliage record](foliage.md#viewer-arguments) covers headless replay,
+interactive painting, contact probes and captures.
+
 Interactive, then drive it over HTTP (any MCP client sees the same tools):
 
 ```sh

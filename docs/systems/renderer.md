@@ -63,6 +63,10 @@ Each box face and each cylinder side is lit from a point just outside that face.
 
 Lighting is described in [Lighting](lighting/README.md). The raster writes a G-buffer; the lighting passes (`shaders/lighting_*.comp`) light it and compose the colour image.
 
+### Foliage
+
+[Tree and strand draws](../../crates/render/src/foliage.rs) keep bind geometry resident. Trees use the skin palette for joints. Each grass draw holds up to 32 patches. The first joint index selects four offset records and the weights interpolate the bend. Both vertex passes use [the same deformation](../../crates/render/shaders/strands.glsl). Packing copies each palette once, after visibility and shape admission. See the [foliage checks](foliage.md#probes-and-checks).
+
 ### Landscape instances
 
 `World::add_landscape_instances` returns a source instance and draw index

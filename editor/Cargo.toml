@@ -17,6 +17,7 @@ name = "genos-mesh"
 path = "src/mesh.rs"
 
 [dependencies]
+genos-foliage = { path = "../crates/foliage" }
 genos-json = { path = "../crates/json" }
 # mesh-workbench is linked here and nowhere else (ADR 0042).
 genos-meshbench = { path = "../crates/meshbench" }

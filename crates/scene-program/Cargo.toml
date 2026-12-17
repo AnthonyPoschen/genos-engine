@@ -11,7 +11,9 @@ workspace = true
 # debug/scenes, the menu, the debug tools, and the mesh viewer.
 [dependencies]
 genos-debug = { path = "../debug" }
+genos-foliage = { path = "../foliage" }
 genos-input = { path = "../input" }
+genos-json = { path = "../json" }
 genos-load = { path = "../load" }
 genos-math = { path = "../math" }
 genos-mcp = { path = "../mcp" }
