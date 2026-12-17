@@ -115,6 +115,10 @@ fn point_hits_accumulate_on_one_fork_and_only_its_children_fall() -> Result<(), 
             children += 1;
             assert_eq!(segment.start, fallen.end);
             assert!(segment.detached && !segment.broken);
+        } else if segment.cut_from == Some(fork) {
+            assert_eq!(segment.start, branch.start);
+            assert!((segment.end - point).length() < 1e-5);
+            assert!(!segment.detached && !segment.broken);
         } else if i != fork {
             assert_eq!(*segment, rest[i]);
         }
@@ -143,7 +147,14 @@ fn light_and_heavy_bodies_bend_or_break_the_trunk_at_contact() -> Result<(), &'s
         ..contact
     };
     tree.step(0.1, 0.1, &Wind::default(), &[vehicle]);
-    assert!(tree.segments().iter().all(|s| s.detached));
+    assert!(tree.segments().iter().all(|s| s.detached || s.is_stump()));
+    let stump = tree
+        .segments()
+        .iter()
+        .find(|s| s.cut_from == Some(0))
+        .ok_or("missing stump")?;
+    assert_eq!(stump.start, ROOT);
+    assert!((stump.end.y - contact.center.y).abs() < 0.01);
     assert!(tree.segments()[0].broken);
     advance(&mut tree, &Wind::default(), 60, 6);
     let fallen = tree.segments()[0];

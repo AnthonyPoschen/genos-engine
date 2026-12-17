@@ -1,6 +1,9 @@
 //! A tree rig in the same local frame as its contact bodies and wind samples.
 
+mod collision;
 mod fallen;
+
+pub use collision::{Impact, Response, SweepBox};
 
 use crate::{Contact, Wind};
 use fallen::Fallen;
@@ -17,15 +20,23 @@ pub struct Segment {
     pub end: Vec3,
     pub radius: f32,
     pub leaf: bool,
-    /// Fraction of the breaking impulse accumulated at this segment's base.
+    /// Fraction of the breaking impulse accumulated on this segment.
     pub damage: f32,
-    /// The link at this segment's base broke.
+    /// This is the first segment of a severed assembly.
     pub broken: bool,
     /// This segment or an ancestor broke.
     pub detached: bool,
+    /// A stump records the id of the wood cut from its tip.
+    pub cut_from: Option<usize>,
 }
 
 impl Segment {
+    /// The lower part of a cut. An ancestor can later carry it away.
+    #[must_use]
+    pub fn is_stump(&self) -> bool {
+        self.cut_from.is_some()
+    }
+
     /// Total impulse in N·s to snap an undamaged segment.
     #[must_use]
     pub fn break_impulse(&self) -> f32 {
@@ -72,6 +83,8 @@ impl Bone {
 #[derive(Clone, Debug)]
 pub struct Tree {
     root: Vec3,
+    height: f32,
+    revision: u64,
     segments: Vec<Segment>,
     bones: Vec<Bone>,
     fallen: Vec<Fallen>,
@@ -85,6 +98,8 @@ impl Tree {
         let height = height.max(0.1);
         let mut tree = Self {
             root,
+            height,
+            revision: 0,
             segments: Vec::with_capacity(32),
             bones: Vec::with_capacity(32),
             fallen: Vec::new(),
@@ -142,6 +157,7 @@ impl Tree {
             damage: 0.0,
             broken: false,
             detached: false,
+            cut_from: None,
         });
         self.bones.push(Bone {
             rest,
@@ -156,6 +172,12 @@ impl Tree {
     #[must_use]
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    /// Bind geometry changes at a cut. Equal-length arrays can contain different cuts.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Translate all poses with the ground when a terrain sample gains detail.
@@ -190,7 +212,10 @@ impl Tree {
         let mut nearest = None;
         let mut best = f32::INFINITY;
         for (index, segment) in self.segments.iter().enumerate() {
-            if segment.detached {
+            if segment.detached
+                || (segment.is_stump()
+                    && (point - segment.end).dot(segment.end - segment.start) >= 0.)
+            {
                 continue;
             }
             let distance = (point - segment.closest_point(point)).length_squared();
@@ -209,14 +234,59 @@ impl Tree {
         let strength = segment.break_impulse();
         segment.damage = (segment.damage + impulse.length() / strength).min(1.0);
         if segment.damage >= 1.0 {
-            segment.broken = true;
-            self.fallen
-                .push(Fallen::sever(&mut self.segments, index, point, impulse));
+            self.sever(index, point, impulse);
         } else {
-            let bone = &mut self.bones[index];
-            let arm = (point - segment.start) / bone.rest.length();
-            bone.angular_velocity += arm.cross(impulse) * (8.0 / strength);
+            self.bend(index, point, impulse / strength);
         }
+    }
+
+    fn bend(&mut self, index: usize, point: Vec3, fraction: Vec3) {
+        let bone = &mut self.bones[index];
+        let arm = (point - self.segments[index].start) / bone.rest.length();
+        bone.angular_velocity += arm.cross(fraction) * 8.0;
+    }
+
+    fn sever(&mut self, index: usize, point: Vec3, impulse: Vec3) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let original = self.segments[index];
+        let axis = original.end - original.start;
+        let length = axis.length();
+        // A hit on the distal cap still needs a finite piece for the rigid body.
+        let fraction = ((point - original.start).dot(axis) / axis.length_squared())
+            .clamp(0.0, 1.0 - (0.001 / length).min(0.5));
+        let cut = original.start + axis * fraction;
+        if (cut - original.start).length_squared() > 1.0e-10 && cut != original.end {
+            // Keep the original id with the crown. Its descendants still point to
+            // it, and the new stump follows the original parent if that moves.
+            let mut lower = self.bones[index].clone();
+            lower.rest = lower.rest * fraction;
+            self.bones.push(lower);
+            self.segments.push(Segment {
+                end: cut,
+                leaf: false,
+                damage: 0.0,
+                cut_from: Some(index),
+                ..original
+            });
+            self.segments[index].start = cut;
+            let mut key = DefaultHasher::new();
+            self.revision.hash(&mut key);
+            index.hash(&mut key);
+            fraction.to_bits().hash(&mut key);
+            self.revision = key.finish();
+        }
+        let upper = &mut self.segments[index];
+        upper.damage = 1.0;
+        upper.broken = true;
+        upper.cut_from = None;
+        self.fallen.push(Fallen::sever(
+            &mut self.segments,
+            index,
+            point,
+            impulse,
+            self.root.y,
+        ));
     }
 
     /// Step from `time_s` for `dt` seconds. Integrate up to one second per call at 120 Hz.
@@ -257,6 +327,9 @@ impl Tree {
             }
             let mut flow = wind.sample(segment.end, time);
             for contact in contacts {
+                if segment.is_stump() {
+                    break;
+                }
                 let point = segment.closest_point(contact.center);
                 let offset = point - contact.center;
                 let reach = segment.radius + contact.radius;

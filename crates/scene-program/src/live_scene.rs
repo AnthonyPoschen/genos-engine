@@ -347,6 +347,27 @@ impl LiveScene {
         Ok(false)
     }
 
+    /// Resolve each swept chassis against the resident trees while sampling
+    /// ground at the same simulation tick. Finish with `advance_with_wheels`.
+    pub fn with_terrain_physics(
+        &mut self,
+        drive: impl FnOnce(&dyn Fn(Vec3) -> Option<f32>, &mut [&mut Tree]),
+    ) {
+        if let Ok((stream, _)) = self.app.terrain_mut() {
+            let height = |p: Vec3| stream.ground.height([p.x, p.y, p.z]);
+            drive(&height, &mut stream.foliage.resident_trees());
+        }
+    }
+
+    /// Advance wind and loose wood after chassis contacts. Wheels displace
+    /// grass without applying a second impact to the tree.
+    pub fn advance_with_wheels<'a>(&mut self, dt: f32, steps: impl IntoIterator<Item = (f32, &'a [Contact])>) {
+        self.advance_with_physics(dt, []);
+        if let Ok((stream, world)) = self.app.terrain_mut() {
+            stream.foliage.step_wheels(world, steps);
+        }
+    }
+
     /// Advance water, sunlight and foliage without moving bodies.
     pub fn advance(&mut self, dt: f32) {
         self.advance_with_contacts(dt, &[]);
@@ -716,6 +737,17 @@ mod terrain_tests {
         let point = root + Vec3::Y;
         assert_eq!(live.hit_tree(0, point, Vec3::X * 500.), Some(0));
         let contact = Contact { center: Vec3::new(35.8, 13., 32.), velocity: Vec3::X * 20., radius: 0.5, mass: 1000. };
+        let mut sampled = false;
+        live.with_terrain_physics(|height, trees| {
+            sampled = true;
+            assert_eq!(height(root), Some(root.y));
+            assert_eq!(trees.len(), 2);
+            assert!(trees[0].segments()[0].broken);
+        });
+        assert!(sampled);
+        // Even a wheel overlapping a trunk cannot reapply a chassis impact.
+        live.advance_with_wheels(0.1, [(0.1, &[contact][..])]);
+        assert!(!live.terrain_tree(second).ok_or("missing second tree")?.segments()[0].broken);
         live.advance_with_physics(0.1, []);
         assert!(!live.terrain_tree(second).ok_or("missing second tree")?.segments()[0].broken);
         live.advance_with_physics(0., [(0.1, &[contact][..]), (0.1, &[][..])]);

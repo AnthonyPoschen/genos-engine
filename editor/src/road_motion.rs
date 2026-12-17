@@ -5,13 +5,16 @@ mod impact;
 mod suspension;
 mod telemetry;
 mod traction;
+mod trees;
+#[cfg(test)]
+mod tree_tests;
 #[cfg(test)]
 mod tumble;
 mod tyre;
 use suspension::Suspension;
 pub(super) use suspension::Tuning;
 
-use genos_foliage::Contact;
+use genos_foliage::{tree::Tree, Contact};
 use genos_math::f32_from_f64;
 use genos_scene::{Mat4, Vec2, Vec3};
 use genos_terrain::collision::{Hull, Obstacles};
@@ -100,6 +103,7 @@ pub(super) struct RoadCar {
     obstacles: Option<Arc<Obstacles>>,
     pub(super) blocked: bool,
     hit: Option<genos_terrain::collision::Hit>,
+    tree_hit: Option<trees::TreeHit>,
     slide: Vec3,
     impact: Option<impact::Damage>,
     input: (f32, f32, bool),
@@ -147,6 +151,7 @@ impl RoadCar {
             obstacles: None,
             blocked: false,
             hit: None,
+            tree_hit: None,
             slide: Vec3::ZERO,
             impact: None,
             input: (0., 0., false),
@@ -279,7 +284,7 @@ impl RoadCar {
     }
 
     // Model-only previews without suspension follow the authoring surface.
-    fn preview(&mut self, dt: f32, ground: &Ground<'_>) {
+    fn preview(&mut self, dt: f32, ground: &Ground<'_>, trees: &mut [&mut Tree]) {
         let (throttle, _, brake) = self.input;
         let drag = 0.0035 * self.speed.powi(2);
         let speed = if brake || throttle == 0. || self.speed * throttle < 0. {
@@ -306,24 +311,26 @@ impl RoadCar {
             self.speed = 0.;
             return;
         };
-        if let (Some(index), Some(start), Some((center, half))) =
-            (&self.obstacles, self.hull(), self.bounds)
-        {
-            if let Some(hit) = index.sweep(start, Hull::new(pose.body, center, half)) {
-                let fraction = (hit.time - 0.0001 / travel.abs().max(0.0001)).max(0.);
-                self.x += (x - self.x) * f64::from(fraction);
-                self.z += (z - self.z) * f64::from(fraction);
-                self.pose.body.cols[12] = f32_from_f64(self.x);
-                self.pose.body.cols[14] = f32_from_f64(self.z);
+        let (fraction, speed, slide) = self.preview_sweep(pose.body, travel, speed, trees);
+        let turn = turn * fraction;
+        let travel = travel * fraction;
+        if fraction < 1. || slide != Vec3::ZERO {
+            let x = self.x + (x - self.x) * f64::from(fraction) + f64::from(slide.x);
+            let z = self.z + (z - self.z) * f64::from(fraction) + f64::from(slide.z);
+            let location = Vec3::new(f32_from_f64(x), eye.y, f32_from_f64(z));
+            let Some(pose) = self.axles.place(location, self.yaw + turn, ground) else {
+                self.missing_ground = true;
                 self.speed = 0.;
-                self.blocked = true;
-                self.hit = Some(hit);
                 return;
-            }
+            };
+            self.pose = pose;
+            self.x = x;
+            self.z = z;
+        } else {
+            self.pose = pose;
+            self.x = x;
+            self.z = z;
         }
-        self.pose = pose;
-        self.x = x;
-        self.z = z;
         self.yaw += turn;
         self.speed = speed;
         let paths = self.axles.wheel_paths(self.rack_curvature());
@@ -332,14 +339,20 @@ impl RoadCar {
         }
     }
 
+    #[cfg(test)]
+    fn step(&mut self, dt: f32, throttle: f32, steer: f32, brake: bool, ground: &Ground<'_>) {
+        self.step_with_trees(dt, throttle, steer, brake, ground, &mut []);
+    }
+
     /// Positive throttle drives forward along local -Z. Positive steering turns right.
-    pub(super) fn step(
+    pub(super) fn step_with_trees(
         &mut self,
         dt: f32,
         throttle: f32,
         steer: f32,
         brake: bool,
         ground: &Ground<'_>,
+        trees: &mut [&mut Tree],
     ) {
         self.foliage.clear();
         self.input = (throttle, steer, brake);
@@ -374,12 +387,12 @@ impl RoadCar {
             self.steer(steer, tick);
             self.missing_ground = false;
             if let Some(ride) = self.ride {
-                if self.integrate(tick, ride, ground, &surface).is_none() {
+                if self.integrate(tick, ride, ground, &surface, trees).is_none() {
                     self.missing_ground = true;
                     self.park();
                 }
             } else {
-                self.preview(tick, ground);
+                self.preview(tick, ground, trees);
             }
             self.foliage.push((tick, self.foliage_contacts(self.velocity())));
         }
@@ -392,33 +405,6 @@ mod tests {
     use super::RoadCar;
     use genos_scene::{Mat4, Vec3};
     use std::f32::consts::FRAC_PI_2;
-
-    #[test]
-    fn terrain_foliage_takes_a_hit_in_the_wheel_path() -> Result<(), &'static str> {
-        use genos_foliage::{tree::Tree, Wind};
-
-        let flat = |_: Vec3| Some(12.);
-        // In the 100 ms case both axles pass the tree between rendered frames.
-        for frames in [2_u16, 6, 12, 24] {
-            let mut car = RoadCar::new(Vec3::ZERO, 0., 3., 2., 0.5, &flat).ok_or("ground")?;
-            car.speed = 34.;
-            let mut sapling = Tree::new(Vec3::new(-1., 12., -3.15), 2., 9);
-            let mut clear = Tree::new(Vec3::new(-3., 12., -3.15), 2., 9);
-            let mut time = 0.;
-            for _ in 0..frames {
-                car.step(0.2 / f32::from(frames), 1., 0., false, &flat);
-                for (dt, wheels) in car.foliage_steps() {
-                    sapling.step(dt, time, &Wind::default(), wheels);
-                    clear.step(dt, time, &Wind::default(), wheels);
-                    time += dt;
-                }
-            }
-            assert!((time - 0.2).abs() < 1e-5);
-            assert!(sapling.segments()[0].broken);
-            assert!(!clear.segments()[0].broken);
-        }
-        Ok(())
-    }
 
     #[test]
     fn the_bumper_stops_at_a_thin_rail_and_can_back_out() -> Result<(), String> {

@@ -9,6 +9,7 @@ pub struct TreeDraw {
     object: usize,
     skin: usize,
     rest: Vec<Segment>,
+    revision: u64,
 }
 
 impl TreeDraw {
@@ -27,6 +28,7 @@ impl TreeDraw {
             object,
             skin,
             rest: tree.segments().to_vec(),
+            revision: tree.revision(),
         }
     }
 
@@ -44,9 +46,16 @@ impl TreeDraw {
         world.objects[self.object] = tree_mesh(tree).object(extent(tree), material, self.skin);
         world.skins[self.skin] = vec![BoneDualQuat::IDENTITY; tree.segments().len()];
         self.rest = tree.segments().to_vec();
+        self.revision = tree.revision();
     }
 
     pub fn sync(&mut self, world: &mut World, tree: &Tree) {
+        if self.revision != tree.revision() || self.rest.len() != tree.segments().len() {
+            let hidden = world.objects[self.object].hidden;
+            self.replant(world, tree);
+            self.set_hidden(world, hidden);
+            return;
+        }
         for ((bone, rest), pose) in world.skins[self.skin]
             .iter_mut()
             .zip(&self.rest)
@@ -118,9 +127,25 @@ fn trunk(mesh: &mut Geometry, part: Segment, joint: u16) {
     for i in 0..10 {
         let a = around(i);
         let b = around(i + 1);
-        let low = part.start - axis * (0.25 * part.radius);
-        let radius = part.radius * if joint == 0 { 1.25 } else { 1.0 };
-        let tip = part.radius * if part.leaf { 0.2 } else { 0.76 };
+        let low = if part.broken {
+            part.start
+        } else {
+            part.start - axis * (0.25 * part.radius)
+        };
+        let radius = part.radius
+            * if part.parent.is_none() && !part.broken {
+                1.25
+            } else {
+                1.0
+            };
+        let tip = part.radius
+            * if part.is_stump() {
+                1.0
+            } else if part.leaf {
+                0.2
+            } else {
+                0.76
+            };
         let wood = [0.36, 0.19, 0.076];
         let bark = [0.14, 0.064, 0.029].map(|c| c * (0.94 + 0.23 * f32::from(i % 3)));
         for (p, n) in [

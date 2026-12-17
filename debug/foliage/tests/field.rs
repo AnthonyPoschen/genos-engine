@@ -28,7 +28,8 @@ fn replay_separates_a_body_from_wind_and_counts_only_broken_links() -> Result<()
     assert!(bend(&swept)? > 1.0);
     assert!(bend(&felled)? > 0.01);
     assert_eq!(felled.get("breaks").and_then(Value::as_u64), Some(1));
-    assert_eq!(felled.get("detached"), felled.get("segments"));
+    assert_eq!(felled.get("detached").and_then(Value::as_u64), Some(31));
+    assert_eq!(felled.get("segments").and_then(Value::as_u64), Some(32));
     assert_eq!(swept.get("roots"), calm.get("roots"));
     Ok(())
 }

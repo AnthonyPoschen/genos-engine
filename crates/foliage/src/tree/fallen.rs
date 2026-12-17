@@ -16,7 +16,13 @@ pub(super) struct Fallen {
 }
 
 impl Fallen {
-    pub(super) fn sever(segments: &mut [Segment], root: usize, point: Vec3, impulse: Vec3) -> Self {
+    pub(super) fn sever(
+        segments: &mut [Segment],
+        root: usize,
+        point: Vec3,
+        impulse: Vec3,
+        ground: f32,
+    ) -> Self {
         let origin = segments[root].start;
         let mut parts = Vec::new();
         let mut mass = 0.0;
@@ -55,11 +61,16 @@ impl Fallen {
         }
         let mut body = Body::cuboid(origin + center, mass, half);
         body.friction = 0.72;
-        let arm = if root == 0 {
+        // A ground cut pushes the trunk against its anchored foot. Model
+        // the foot's reaction by transmitting the horizontal kick through
+        // the centre instead of rotating in place against the floor.
+        let arm = if origin.y - ground <= segments[root].radius {
             point - origin
         } else {
             point - body.position
         };
+        // Most of a vehicle strike is resisted by the anchored wood. Bound
+        // the portion carried away by a light severed branch.
         let kick = impulse.normalize() * impulse.length().min(mass * 6.0);
         body.apply_impulse(arm, kick);
         Self { body, parts }

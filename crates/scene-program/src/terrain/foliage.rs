@@ -199,10 +199,36 @@ impl Foliage {
         Some(index)
     }
 
+    pub(crate) fn resident_trees(&mut self) -> Vec<&mut Tree> {
+        self.trees
+            .iter_mut()
+            .filter_map(|tree| tree.state.as_mut())
+            .filter(|state| state.draw.is_some())
+            .map(|state| &mut state.tree)
+            .collect()
+    }
+
     pub(crate) fn step<'a>(
         &mut self,
         world: &mut World,
         steps: impl IntoIterator<Item = (f32, &'a [Contact])>,
+    ) {
+        self.advance(world, steps, true);
+    }
+
+    pub(crate) fn step_wheels<'a>(
+        &mut self,
+        world: &mut World,
+        steps: impl IntoIterator<Item = (f32, &'a [Contact])>,
+    ) {
+        self.advance(world, steps, false);
+    }
+
+    fn advance<'a>(
+        &mut self,
+        world: &mut World,
+        steps: impl IntoIterator<Item = (f32, &'a [Contact])>,
+        touch_trees: bool,
     ) {
         let start = Instant::now();
         let mut advanced = false;
@@ -216,7 +242,9 @@ impl Foliage {
                 .filter_map(|p| p.state.as_mut())
                 .filter(|s| s.draw.is_some())
             {
-                state.tree.step(dt, self.time_s, &self.wind, contacts);
+                // A vehicle already solved the chassis against the wood.
+                let load = if touch_trees { contacts } else { &[] };
+                state.tree.step(dt, self.time_s, &self.wind, load);
             }
             let trees = self
                 .trees

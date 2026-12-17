@@ -110,6 +110,14 @@ impl RoadCar {
                 ("blocked", flag(self.blocked)),
                 ("missing_ground", flag(self.missing_ground)),
                 ("normal", self.hit.map_or(Value::Null, |h| vector(h.normal))),
+                ("last_tree_impact", self.tree_hit.map_or(Value::Null, |hit| object([
+                    ("point_m", vector(hit.point)),
+                    ("normal", vector(hit.normal)),
+                    ("segment", count(hit.segment)),
+                    ("normal_speed_mps", num(hit.closing)),
+                    ("impulse_ns", num(hit.impulse)),
+                    ("broken", flag(hit.broken)),
+                ]))),
                 (
                     "surface",
                     self.hit

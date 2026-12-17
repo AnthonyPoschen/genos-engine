@@ -53,6 +53,7 @@ impl RoadCar {
         mut ride: Suspension,
         base: &Ground<'_>,
         ground: &Ground<'_>,
+        trees: &mut [&mut super::Tree],
     ) -> Option<()> {
         let t = ride.tune;
         let cg = Vec3::Y * t.cg_height_m;
@@ -90,7 +91,7 @@ impl RoadCar {
             * Mat4::from_quat(body.orientation);
         self.translate_body(delta);
         self.terrain_contacts(&mut body, base, cg);
-        self.solid_contacts(&mut body, start, cg, &ride, dt);
+        self.solid_contacts(&mut body, start, cg, &ride, dt, trees);
         let nose = body.orientation.rotate(-Vec3::Z);
         self.yaw = nose.x.atan2(-nose.z);
         let (forward, right) = self.axes();

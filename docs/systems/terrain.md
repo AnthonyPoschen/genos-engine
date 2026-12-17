@@ -137,9 +137,10 @@ The `resident` field refers to the selected tree. `trees` counts all placements.
 
 `LiveScene` exposes `paint_grass`, `terrain_grass`, `restore_grass`, `plant_tree`, `terrain_tree`, `hit_tree` and `terrain_wind_mut`.
 Use `advance_with_contacts` for one step or `advance_with_physics` for a sequence of timed contact samples. `advance` supplies no external contacts.
-The editor passes four wheel spheres from the vehicle preview. Foliage reacts to the wheels without changing vehicle motion.
+For two-way contact, use `with_terrain_physics` to sweep the chassis against resident trees and apply the [tree response](foliage.md#intent-and-code) before advancing the car.
+Then call `advance_with_wheels` to step the wind and loose wood. Wheel samples bend the grass without striking the tree twice.
 Run `cargo test -p genos-scene-program terrain_foliage` to check paint replay, floor changes, tree damage, snapshots and scene edits.
-Run `cargo test -p genos-editor --bin genos-editor terrain_foliage` to check a sapling in the wheel path and another beside it.
+Run `cargo test -p genos-editor --bin genos-editor terrain_foliage` to check bumper impacts between the wheels, sliding and reversing.
 
 ### Static scenery
 

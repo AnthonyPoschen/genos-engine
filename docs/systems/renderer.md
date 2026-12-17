@@ -65,7 +65,7 @@ Lighting is described in [Lighting](lighting/README.md). The raster writes a G-b
 
 ### Foliage
 
-[Tree and strand draws](../../crates/render/src/foliage.rs) keep bind geometry resident. Trees use the skin palette for joints. Each grass draw holds up to 32 patches. The first joint index selects four offset records and the weights interpolate the bend. Both vertex passes use [the same deformation](../../crates/render/shaders/strands.glsl). Packing copies each palette once, after visibility and shape admission. See the [foliage checks](foliage.md#probes-and-checks).
+[Tree and strand draws](../../crates/render/src/foliage.rs) keep bind geometry resident. Trees use the skin palette for joints. A new cut rebuilds the bind geometry at the contact plane and leaves the stump on the parent. Each grass draw holds up to 32 patches. The first joint index selects four offset records and the weights interpolate the bend. Both vertex passes use [the same deformation](../../crates/render/shaders/strands.glsl). Packing copies each palette once, after visibility and shape admission. See the [foliage checks](foliage.md#probes-and-checks).
 
 ### Landscape instances
 

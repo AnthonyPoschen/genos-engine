@@ -38,6 +38,20 @@ It uses the same stroke format as the viewer's Save button. The example
   second of elapsed time. A point hit targets the nearest attached capsule
   containing that point. Impulses accumulate at that link. The break
   threshold in N·s is 4,000 times the squared radius in metres.
+- [Vehicle contacts](../../crates/foliage/src/tree/collision.rs) sweep an
+  oriented chassis box against attached wood. Compare the first contact
+  time with other obstacles, then call `Tree::resolve` with the contact
+  velocity and effective mass. Apply the returned impulse at the hit point.
+  Normal kinetic energy below `3,000,000 × radius² × (1 − damage)` joules
+  bends the trunk and stops inward travel. Repeated pressure adds no
+  damage. A stronger hit spends that energy shearing the wood and the car
+  continues with the remaining speed. Tangential velocity is preserved
+  at a sliding contact. This threshold is a gameplay estimate.
+- Project the hit onto the segment axis to find the cut. On a broad, flat
+  contact use the middle of the bumper where possible. The crown keeps
+  its segment ID. The lower piece stays on the parent and gets a new ID
+  with `cut_from` pointing to the original. A hit at the base can leave no
+  stump. A tip hit reserves a millimetre for the falling piece.
 - A [severed assembly](../../crates/foliage/src/tree/fallen.rs) keeps
   its connected descendants on one rigid body. The impact applies a
   torque, gravity pulls the wood down and the lowest endpoint supplies
@@ -97,7 +111,8 @@ skin, rotational following and strand self-collision remain future work.
 ## Probes and checks
 
 Use `scene.foliage_stats` with `{"dump":true}` to read segment endpoints,
-parents, damage, break thresholds, the wind sample, patch corners and guide
+parents, damage, point impulse and chassis energy thresholds (`break_j`),
+`stump`, `cut_from`, the wind sample, patch corners and guide
 offsets. `roots` counts visible-ground roots before frustum culling.
 `max_bend` is a fraction of rest length. `step_us` times the last CPU step.
 The viewer excludes drawing from that time. A missed hit returns an error.
@@ -109,7 +124,7 @@ Snapshot before experimenting, then restore to compare the same tick.
 | Painting over unloaded terrain breaks the next load | The grass tests cover an over-budget stroke on absent ground and count height queries after repainting. |
 | Thinly scattered grass consumes all draw slots | `cargo test -p genos-render --lib a_sparse_field` fits a 64 m radius disc at one blade per square metre, checks every guide and checks hidden draws upload none. |
 | Guides move in a dump while the screen stays still | `cargo test -p genos-render --test gate_presented --features knockout strand_guides -- --nocapture` reads the presented tips and roots. With `GENOS_KNOCKOUT=strand_bend` the same command must fail. |
-| A fast wheel jumps over a trunk | `cargo test -p genos-editor --bin genos-editor terrain_foliage` crosses a sapling at 34 m/s at four frame rates and checks a second tree outside the path. |
+| A car tunnels through wood or breaks a trunk at a joint | `cargo test -p genos-editor --bin genos-editor terrain_foliage` checks a 10 m/s impact at 10, 30, 60 and 120 frames/s, stump height, stopping, reversing, sliding, wall order and two trunks within one step at 34 m/s. |
 
 ## Limits and decisions
 
@@ -119,16 +134,17 @@ resident vertices. Geometry, overdraw and memory still scale with root count
 and share the scene's draw and shape budgets. A tree has its own mesh.
 Foliage receives lighting and currently contributes no traced occlusion.
 Terrain changes reproject paint on the frame thread. A fallen assembly
-rests on a horizontal plane at the tree base. Contact response is one-way.
-Trees do not stop vehicles. The [world plan](world/plan.md) still covers
+rests on a horizontal plane at the tree base. The [editor car](editor/README.md#vehicle-contacts)
+uses two-way contact with standing wood. Cut stumps and fallen assemblies
+do not block vehicles. A plain sphere `Contact` only drives vegetation. The [world plan](world/plan.md) still covers
 biome scatter, masks, distant impostors and large-world streaming.
 
 ## Networking
 
 The following contract is planned. The current implementation runs locally.
 
-- Replicated state includes wind velocity, gust, seed and tree break notices. Terrain paint and tree placements are scene content.
-- Authority belongs to the server for wind and break decisions.
-- Prediction and rollback exclude cosmetic guide and branch motion.
+- Replicated state includes wind velocity, gust, seed and tree breaks with the segment ID, cut fraction, impulse and tick. Terrain paint and tree placements are scene content.
+- Authority belongs to the server for wind, breaks and vehicle impulses.
+- Clients interpolate the vehicle and replay confirmed breaks. Prediction and rollback exclude cosmetic guide and branch motion.
 - Determinism relies on seeded placement and explicit time. Network peers need no bitwise pose agreement.
 - A headless server can step tree contacts without a renderer and omit grass. The debug viewer can also replay both systems without a window.

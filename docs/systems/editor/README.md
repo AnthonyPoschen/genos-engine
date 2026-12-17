@@ -141,6 +141,14 @@ The box keeps its original top. Wheels sweep separately against walls and
 sample their rolling arc over stair edges and reachable rubble. When the
 chassis carries the weight, the tyres lose drive.
 
+The same box sweeps [standing trees](../foliage.md#intent-and-code) in
+both driving modes. The nearer of a wall or tree takes the first hit.
+A head-on strike stops the car or shears the trunk at contact height
+and slows the car. A glancing strike can deflect it. Check
+`collision.last_tree_impact` for the segment, point, normal, incoming
+normal speed, impulse and whether the wood broke. A car can reverse away
+from an intact trunk. Driving over a cut stump or loose branch is free.
+
 A game can opt into [terrain damage](../terrain.md#static-scenery) by
 adding fields like these to the vehicle command.
 

@@ -652,8 +652,9 @@ impl Preview {
         let leave = self.active && (press(Key::key_escape) || press(Key::key_v));
         if !self.active && (!press(Key::key_v) || pointer.ctrl || !editor.viewport_keys()) {
             // The camera can stream a more detailed patch under a parked model.
-            self.car
-                .step(dt, 0., 0., true, &|eye| live.terrain_height(eye));
+            live.with_terrain_physics(|ground, trees| {
+                self.car.step_with_trees(dt, 0., 0., true, ground, trees);
+            });
             live.sync_terrain_damage(dt);
             return self.place(live);
         }
@@ -671,13 +672,10 @@ impl Preview {
         }
         let [steer, throttle, _] = pointer.walk;
         if focused && !leave {
-            self.car.step(
-                dt,
-                throttle,
-                steer,
-                input.keyboard.down(Key::key_space),
-                &|eye| live.terrain_height(eye),
-            );
+            let brake = input.keyboard.down(Key::key_space);
+            live.with_terrain_physics(|ground, trees| {
+                self.car.step_with_trees(dt, throttle, steer, brake, ground, trees);
+            });
         } else {
             self.car.stationary_contacts(dt);
         }

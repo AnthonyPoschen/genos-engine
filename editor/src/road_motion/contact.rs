@@ -86,8 +86,10 @@ impl RoadCar {
         cg: Vec3,
         ride: &Suspension,
         dt: f32,
+        trees: &mut [&mut super::Tree],
     ) {
-        let (Some(index), Some((centre, size))) = (self.obstacles.clone(), self.bounds) else {
+        let obstacles = self.obstacles.clone();
+        let Some((centre, size)) = self.bounds else {
             return;
         };
         // At regional coordinates a substep under steady thrust can be
@@ -98,8 +100,10 @@ impl RoadCar {
             .touch
             .take()
             .filter(|n| body.velocity.dot(*n) < 0.);
-        for _ in 0..8 {
+        let mut rows = 0;
+        while rows < 8 {
             let cached = held.take().and_then(|n| {
+                let index = obstacles.as_ref()?;
                 let from = Mat4::from_translation(n * 0.025) * start;
                 let end = Hull::new(
                     Mat4::from_translation(-n * 0.003) * self.pose.body,
@@ -109,12 +113,26 @@ impl RoadCar {
                 let hit = index.sweep(Hull::new(from, centre, size), end)?;
                 (hit.normal.dot(n) > 0.99).then_some((hit, centre, size))
             });
-            let Some((hit, center, half)) = cached.or_else(|| self.first_hit(start, ride)) else {
+            let wall = cached.or_else(|| self.first_hit(start, ride));
+            let until = wall.map_or(1., |row| row.0.time);
+            let end = self.pose.body;
+            if let Some((tree, hit)) = self.first_tree(start, end, trees, until) {
+                let pivot = start
+                    .transform_point(cg)
+                    .lerp(end.transform_point(cg), hit.time);
+                if self.strike_tree(body, tree, hit, pivot, dt) {
+                    continue;
+                }
+                let depth = closing(start, end, centre, size, hit.normal).max(0.) * (1. - hit.time);
+                self.translate_body(hit.normal * (depth + 0.0002));
+                break;
+            }
+            let (Some(index), Some((hit, center, half))) = (&obstacles, wall) else {
                 break;
             };
+            rows += 1;
             self.hit = Some(hit);
             let n = hit.normal;
-            let end = self.pose.body;
             let pivot = start
                 .transform_point(cg)
                 .lerp(end.transform_point(cg), hit.time);
@@ -128,7 +146,7 @@ impl RoadCar {
                 .filter(|_| hit.triangle.is_some())
                 .map(|d| {
                     d.strike(
-                        &index,
+                        index,
                         hit,
                         Hull::new(start, centre, size),
                         super::impact::Approach {

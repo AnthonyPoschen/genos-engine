@@ -85,7 +85,10 @@ pub fn stats(grass: &Grass, tree: Option<&Tree>, wind: &Wind, time_s: f32, dump:
                             ("radius", float(p.radius.into())),
                             ("damage", float(p.damage.into())),
                             ("break_ns", float(p.break_impulse().into())),
+                            ("break_j", float(p.break_energy().into())),
+                            ("cut_from", p.cut_from.map_or(Value::Null, count)),
                             ("broken", bool(p.broken)),
+                            ("stump", bool(p.is_stump())),
                             ("detached", bool(p.detached)),
                         ])
                     })
