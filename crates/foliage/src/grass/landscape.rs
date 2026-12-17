@@ -1,4 +1,4 @@
-//! World-locked patch grids. Altitude and horizontal distance have the same cost.
+//! World-locked patch grids. The last grid extends across valleys at low altitude.
 //! A patch enters before the first strand grows and leaves after the last fades.
 use super::{Batch, Grass, Stroke};
 use genos_json::Value;
@@ -6,9 +6,8 @@ use genos_math::{f32_from_f64, Vec3};
 use std::collections::BTreeMap;
 
 // Side in metres and maximum roots per patch. Larger patches use broader tufts.
-// The outer edge is six patch widths in strands.glsl. The selection includes
-// the cell diagonal and half a snap interval, padded for wide blade edges.
-const GRIDS: [(u16, u16); 8] = [
+// The outer edge is six patch widths in grass_tuft.glsl.
+const GRIDS: [(u16, u16); 9] = [
     (1, 248),
     (4, 104),
     (8, 58),
@@ -17,9 +16,16 @@ const GRIDS: [(u16, u16); 8] = [
     (64, 28),
     (128, 24),
     (256, 16),
+    (512, 16),
 ];
 const REACH: f32 = 6.0;
 const PAD: f32 = 1.4;
+const MAX_VERTICAL_SPACING: f32 = 256.;
+
+fn crown_radius(size: f32) -> f32 {
+    // Limit how far the last grid extrapolates a single terrain slope.
+    (size * 0.18).min(56.)
+}
 
 impl Grass {
     /// Start a camera-driven field. Painting records discs at any distance.
@@ -103,21 +109,29 @@ impl Grass {
                 (center.x / size).floor() * size,
                 (center.z / size).floor() * size,
             ];
-            let range = (REACH + PAD) * size;
+            let spread = if side == 1 { 0. } else { crown_radius(size) };
+            let range = REACH * size + spread;
+            let vertical = (REACH + PAD) * size.min(MAX_VERTICAL_SPACING);
+            // Distance to the nearest patch edge, allowing a quarter patch
+            // of camera movement on each axis before the next snap.
+            let gap = |d: f32| (d.abs() - 0.75 * size).max(0.);
             let tier = u32::from(side);
             for i in -8_i16..=8 {
                 for j in -8_i16..=8 {
                     let x = base[0] + f32::from(i) * size;
                     let z = base[1] + f32::from(j) * size;
-                    let mid = Vec3::new(x + size * 0.5, center.y, z + size * 0.5);
-                    if (mid - center).length_squared() > range * range {
+                    let dx = gap(x + size * 0.5 - center.x);
+                    let dz = gap(z + size * 0.5 - center.z);
+                    let remaining = range * range - dx * dx - dz * dz;
+                    if remaining < 0. {
                         continue;
                     }
+                    let rise = vertical.min(remaining.sqrt() + PAD * size);
                     let key = [tier, x.to_bits(), z.to_bits()];
                     let touches = |s: &Stroke| {
                         let dx = s.center[0] - s.center[0].clamp(x, x + size);
                         let dz = s.center[1] - s.center[1].clamp(z, z + size);
-                        dx * dx + dz * dz <= (s.radius + size * 0.18).powi(2)
+                        dx * dx + dz * dz <= (s.radius + spread).powi(2)
                     };
                     let prev = self.batches.get(&key);
                     let mut batch = if let Some(b) =
@@ -129,7 +143,8 @@ impl Grass {
                         if paint.is_empty() {
                             continue;
                         }
-                        let Some(mut b) = scatter([x, z], side, cap, &paint, ground, center.y)?
+                        let Some(mut b) =
+                            scatter([x, z], side, cap, &paint, ground, center.y, rise)?
                         else {
                             continue;
                         };
@@ -138,7 +153,7 @@ impl Grass {
                         }
                         b
                     };
-                    if !in_range(center, mid, &batch, range) {
+                    if !in_range(center.y, &batch, rise) {
                         continue;
                     }
                     batch.spacing = side;
@@ -162,12 +177,11 @@ impl Grass {
     }
 }
 
-fn in_range(eye: Vec3, mid: Vec3, batch: &Batch, range: f32) -> bool {
+fn in_range(altitude: f32, batch: &Batch, rise: f32) -> bool {
     let corners = batch.corners();
     let low = corners.iter().map(|p| p.y).fold(f32::MAX, f32::min);
     let high = corners.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-    let nearest = Vec3::new(mid.x, eye.y.clamp(low, high), mid.z);
-    (nearest - eye).length_squared() <= range * range
+    altitude >= low - rise && altitude <= high + rise
 }
 
 fn scatter(
@@ -177,11 +191,11 @@ fn scatter(
     paint: &[&Stroke],
     ground: &impl Fn(f32, f32) -> Option<f32>,
     altitude: f32,
+    reach: f32,
 ) -> Result<Option<Batch>, String> {
     let size = f32::from(width_m);
     let corners = [[x, z], [x + size, z], [x, z + size], [x + size, z + size]];
     let heights = corners.map(|[cx, cz]| ground(cx, cz).filter(|v| v.is_finite()));
-    let reach = (REACH + PAD) * size;
     if heights
         .iter()
         .all(|y| y.is_some_and(|v| v < altitude - reach))
@@ -265,7 +279,7 @@ fn footprint(
     ground: &impl Fn(f32, f32) -> Option<f32>,
 ) -> crate::strand::Footprint {
     let distance = |s: &Stroke| (point.x - s.center[0]).hypot(point.z - s.center[1]);
-    let mut radius = (size * 0.18).min(stroke.radius - distance(stroke));
+    let mut radius = crown_radius(size).min(stroke.radius - distance(stroke));
     for s in later {
         radius = radius.min(distance(s) - s.radius);
     }

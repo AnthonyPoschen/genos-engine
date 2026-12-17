@@ -54,6 +54,18 @@ fn flight_adds_detail_before_starting_the_guides() -> Result<(), String> {
     assert_eq!(count(0, "roots")?, 0);
     assert!(count(1, "roots")? > 0);
     assert_eq!(count(4, "guides")?, 0);
+    for (i, sample) in samples.iter().enumerate() {
+        let tiers = sample
+            .get("state")
+            .and_then(|s| s.get("tiers"))
+            .and_then(Value::as_array)
+            .ok_or("missing grass tiers")?;
+        let roots = tiers
+            .iter()
+            .filter_map(|tier| tier.get("roots").and_then(Value::as_u64))
+            .sum::<u64>();
+        assert_eq!(roots, count(i, "roots")?, "missing roots at sample {i}");
+    }
     for i in 5..9 {
         assert!(count(i, "guides")? > count(i - 1, "guides")?);
         assert!(count(i, "roots")? < 100_000);

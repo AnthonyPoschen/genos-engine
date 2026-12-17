@@ -67,7 +67,11 @@ void grass_tuft(Instance item, vec2 uv, uvec4 joints, vec4 weights,
     const float enter_shift = 0.7;
     const float near_shift = 0.72;
     float enter = smoothstep(enter_band.x, enter_band.y, d + enter_shift * linger + (joints.y == 4u ? near_shift : 0.));
-    float leave = 1. - smoothstep(exit_band.x, exit_band.y, d - last * linger);
+    // The last grid extends the view across a valley without adding a
+    // second kilometre of geometry on a vertical climb.
+    const float max_vertical_spacing = 256.;
+    float reach = max(d, abs(position.y - scene.eye.y) / max_vertical_spacing);
+    float leave = 1. - smoothstep(exit_band.x, exit_band.y, reach - last * linger);
     float area = joints.x == 0u ? 1. : enter * leave;
     if (area == 0.) {
         normal = vec3(0, 1, 0);
@@ -107,7 +111,16 @@ void grass_tuft(Instance item, vec2 uv, uvec4 joints, vec4 weights,
     // As blades become narrower than a pixel, let groups of leaves share
     // the same silhouette. Avoid changing size abruptly at grid boundaries.
     half_width *= 1. + compensation * smoothstep(broaden.x, broaden.y, range);
-    position.xz += vec2(-heading.y, heading.x) * (uv.x * half_width * weights.w * side * width * breadth[species]);
+    const vec2 valley = vec2(375., 870.);
+    const float far_fill = 0.95;
+    half_width *= 1. + far_fill * smoothstep(valley.x, valley.y, range);
+    float blade = half_width * weights.w * side * width * breadth[species];
+    // Keep wide silhouettes inside the painted footprint, even at an
+    // erased edge. Both ends of the base lie on the same ground plane.
+    float room = max(0., weights.z * side - length(offset));
+    vec2 edge = vec2(-heading.y, heading.x) * (uv.x * min(blade, room));
+    position.xz += edge;
+    position.y += dot(normal.xz, edge) / normal.y;
     position += stem * (t * length_m);
     const float tip_normal = 0.28;
     normal = normalize(mix(vec3(0,1,0), stem, tip_normal));

@@ -1999,3 +1999,49 @@ fn grass_clumps_cover_a_distant_hill_and_settle_towards_the_ridge() {
     assert!(moving * 10 > close_pixels, "no wind at 100 m");
     assert_eq!(settled, 0, "the far ridge should be still");
 }
+
+#[test]
+fn grass_clumps_thin_across_the_valley_from_35_m() {
+    use genos_foliage::grass::{Grass, Stroke};
+    use genos_render::foliage::GrassDraw;
+    let (_gpu, mut owner) = open_size(1104, 680);
+    let mut world = grass_terrain();
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 35.;
+    camera.far = 5000.;
+    let mut field = Grass::landscape(camera.position);
+    field
+        .apply(
+            Stroke {
+                length: [0.75, 1.25],
+                density: 225,
+                width: 0.025,
+                seed: 733,
+                ..grass_paint()
+            },
+            |_, z| (-2500. ..=-600.).contains(&z).then_some((-z - 600.) * 0.09),
+        )
+        .expect("paint the opposite slope");
+    assert_eq!(field.guide_count(), 0);
+    GrassDraw::new(&mut world, &field);
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    // Only stems can turn the red background green. The slope projects
+    // onto row 340 + 589 * (89 / depth - 0.09).
+    let rows = frame.pixels.as_chunks::<4>().0.as_chunks::<1104>().0;
+    let green = |start: usize| {
+        rows[start..start + 6]
+            .iter()
+            .flat_map(|row| &row[252..852])
+            .filter(|p| p[1] > p[0] && p[1] > p[2])
+            .count()
+    };
+    let lower = green(345);
+    let upper = green(313);
+    eprintln!("grass pixels out of 3600 at 35 m: lower {lower}, upper {upper}");
+    assert!(upper > 360, "grass disappeared before the far ridge");
+    assert!(upper < lower, "the grass should thin across the valley");
+}

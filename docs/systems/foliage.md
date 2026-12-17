@@ -93,8 +93,10 @@ captures. Omit both window options to exercise selection, simulation and
 draw preparation headlessly. The fixture supplies its own terrain samples.
 The survey tile test below exercises the scene loader separately.
 
-For a waist-high field, use the following flight. Compare the hill behind
-the seed heads in `flight-8.png` with the view from 4 m in `flight-7.png`.
+For a waist-high field, use the following flight. At 35 m in `flight-4.png`,
+look across the valley. Clumps should thin on the opposite slope and still
+break up the left and right ridgelines. Compare the hill behind the seed
+heads in `flight-8.png` with the view from 4 m in `flight-7.png`.
 
 ```sh
 cargo run --release -p genos-foliage-view -- --flight --steps 16 --screenshot --wind 3 \
@@ -119,7 +121,14 @@ the stagger. Patches remain resident on both sides of the fade.
 | 32 m | 36 | 64 | 192 m | 0 |
 | 64 m | 28 | 92 | 384 m | 0 |
 | 128 m | 24 | 104 | 768 m | 0 |
-| 256 m | 16 | 80 | 1,536 m | 0 |
+| 256 m | 16 | 104 | 1,536 m | 0 |
+| 512 m | 16 | 80 | 3,072 m | 0 |
+
+The last grid extends the view across valleys. Its clumps fade with both
+distance and elevation difference. At 1,536 m above the ground directly
+under a clump, that clump has faded out. The CPU tests the nearest patch
+edge and allows for the spread of its crowns and camera movement between
+grid updates. A crown extends at most 56 m from its terrain sample.
 
 A 4 m patch simulates one sixteenth as many guides per square metre as
 the finest grid. Beyond those two grids the GPU samples the same wind
@@ -195,7 +204,8 @@ Snapshot before experimenting, then restore to compare the same tick.
 | Thinly scattered grass consumes all draw slots | `cargo test -p genos-render --lib a_sparse_field` fits a 64 m radius disc at one blade per square metre, checks every guide and checks hidden draws upload none. |
 | Guides move in a dump while the screen stays still | `cargo test -p genos-render --test gate_presented --features knockout strand_guides -- --nocapture` reads the presented tips and roots. With `GENOS_KNOCKOUT=strand_bend` the same command must fail. |
 | The field has a horizontal seam at eye height even with full ground coverage | `cargo test -p genos-render --test gate_presented --features knockout waist_high_grass -- --nocapture` looks across the blades at 1.7 m. It checks for foreground detail and limits jumps shared by nine of twelve strips to 28% of foreground contrast for brightness and 19% for texture. Set `GENOS_KNOCKOUT=grass_canopy` to disable colour matching and see the check fail. |
-| The hill turns into flat colour when viewed from 4 m | `cargo test -p genos-render --features knockout --test gate_presented grass_clumps -- --nocapture` uses red ground under a slope from 100 to 500 m. Stems must cover over half of each sampled band, move on the near slope and stay still at the ridge. `GENOS_KNOCKOUT=grass_clumps` leaves only one stem per distant anchor. |
+| The hill turns into flat colour when viewed from 4 m | `cargo test -p genos-render --features knockout --test gate_presented grass_clumps_cover -- --nocapture` uses red ground under a slope from 100 to 500 m. Stems must cover over half of each sampled band, move on the near slope and stay still at the ridge. `GENOS_KNOCKOUT=grass_clumps` leaves only one stem per distant anchor. |
+| Grass vanishes across the valley from 35 m | `cargo test -p genos-render --features knockout --test gate_presented grass_clumps_thin -- --nocapture` counts stems against red ground on a slope from 600 to 2,500 m. Coverage must decrease between the lower and upper bands and stay above 10% on the upper slope. With `GENOS_KNOCKOUT=grass_clumps` the check must fail. |
 | Distant stems increase CPU mesh or spring work | `cargo test -p genos-render --lib far_grass` checks one triangle per anchor and a single shared wind record across visible distant patches. Hiding the grass removes the upload. |
 | Grass vanishes on a climb or turns to soil | `cargo test -p genos-render --features knockout --test gate_presented grass_ -- --nocapture` counts tuft pixels through the fade and tests paint, erase and repaint at 2.3 km. It checks that coverage stays above 99% on descent through the grid boundaries to 4 m. Set `GENOS_KNOCKOUT=grass_lod` or `grass_cover` to see the matching check fail. |
 | Climbing within one loaded tile leaves physics running | `cargo test --release -p genos-scene-program terrain_foliage` descends and climbs within a 16,384 m survey tile, comparing resident guides and uploaded palettes. |

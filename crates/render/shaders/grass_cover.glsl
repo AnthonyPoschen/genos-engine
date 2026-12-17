@@ -37,7 +37,9 @@ float grass_coverage(uint base, vec2 point) {
 void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
     // At grazing angles preserve detail across the short axis of a pixel.
     const float min_axis_ratio = 0.15;
-    vec2 span = vec2(length(dFdx(v_pos)), length(dFdy(v_pos)));
+    vec3 dx = dFdx(v_pos);
+    vec3 dy = dFdy(v_pos);
+    vec2 span = vec2(length(dx), length(dy));
     float footprint = max(min(span.x, span.y), max(span.x, span.y) * min_axis_ratio);
     float cover = grass_coverage(base, world.xz);
     if (cover <= 0.0) {
@@ -77,13 +79,12 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
     const float octave_ratio = 2.0;
     // At a grazing angle one pixel can straddle a hillside and the next
     // valley. Keep the horizontal texture of the last visible clumps.
-    const float max_stretch = 1.65;
-    const vec2 distant = vec2(320., 1050.);
-    const vec2 aerial = vec2(2., 7.);
-    float narrow = min(span.x, span.y);
+    const vec2 distant = vec2(220., 660.);
+    const vec2 aerial = vec2(4., 10.);
+    float narrow = length(cross(dx, dy)) / max(max(span.x, span.y), min_cell_size);
     float clumps = smoothstep(distant.x, distant.y, length(from_eye))
                  * (1. - smoothstep(aerial.x, aerial.y, narrow));
-    float cell_span = mix(footprint, min(footprint, narrow * max_stretch), clumps);
+    float cell_span = mix(footprint, narrow, clumps);
     float level = clamp(-log2(max(cell_span * detail_scale, min_cell_size)), detail_levels.x, detail_levels.y);
     vec3 cell = turn * world * exp2(floor(level));
     float detail = mix(terrain_noise(cell).w, terrain_noise(cell * octave_ratio).w, fract(level));
@@ -101,7 +102,7 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
     vec3 grass = grass_stand(world.xz, dry, habitat_span);
     const float variation_contrast = 0.085;
     const float stalk_contrast = 0.24;
-    const vec2 contrast = vec2(0.27, 0.38);
+    const vec2 contrast = vec2(0.27, 0.31);
     float detail_contrast = mix(contrast.x, contrast.y, clumps);
     const float near_fill = 0.83;
     const float full_fill_distance = 4.5;

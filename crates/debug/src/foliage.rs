@@ -62,32 +62,29 @@ fn species(batch: &genos_foliage::strand::Batch) -> Value {
 }
 
 fn tiers(grass: &Grass) -> Value {
+    let mut totals = std::collections::BTreeMap::new();
+    for batch in grass.batches() {
+        let [patches, roots, guides] = totals.entry(batch.spacing()).or_insert([0; 3]);
+        *patches += 1;
+        *roots += batch.roots().len();
+        if batch.simulated() {
+            *guides += 4;
+        }
+    }
     array(
-        [0, 1, 4, 8, 16, 32, 64, 128, 256]
+        totals
             .into_iter()
-            .filter_map(|width| {
-                let mut patches = 0;
-                let mut roots = 0;
-                let mut guides = 0;
-                for b in grass.batches().filter(|b| b.spacing() == width) {
-                    patches += 1;
-                    roots += b.roots().len();
-                    if b.simulated() {
-                        guides += 4;
-                    }
-                }
-                (patches > 0).then(|| {
-                    object([
-                        ("spacing_m", count(usize::from(width))),
-                        (
-                            "stems_per_root",
-                            count(usize::from(genos_foliage::grass::meadow::stems(width))),
-                        ),
-                        ("patches", count(patches)),
-                        ("roots", count(roots)),
-                        ("guides", count(guides)),
-                    ])
-                })
+            .map(|(width, [patches, roots, guides])| {
+                object([
+                    ("spacing_m", count(usize::from(width))),
+                    (
+                        "stems_per_root",
+                        count(usize::from(genos_foliage::grass::meadow::stems(width))),
+                    ),
+                    ("patches", count(patches)),
+                    ("roots", count(roots)),
+                    ("guides", count(guides)),
+                ])
             })
             .collect(),
     )
