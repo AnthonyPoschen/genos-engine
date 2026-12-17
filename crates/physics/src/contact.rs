@@ -63,6 +63,39 @@ impl Pairs {
         &self.pairs
     }
 
+    /// Previous pairs only supply candidates. Recheck contact and layers before
+    /// gravity or a deck torque can move a resting load through the support.
+    pub(crate) fn support_loads(
+        &mut self,
+        bodies: &mut [Body],
+        layers: &crate::broadphase::LayerPairs,
+        floating: impl Fn(usize) -> bool,
+    ) -> u32 {
+        self.manifolds.clear();
+        for &(i, j) in &self.pairs {
+            let (a, b) = (usize_index(i), usize_index(j));
+            if !(floating(a) || floating(b))
+                || !crate::broadphase::accept_pair(bodies, layers, i, j)
+                || bodies[a].inverse_mass == 0.0
+                || bodies[b].inverse_mass == 0.0
+            {
+                continue;
+            }
+            let start = self.manifolds.len();
+            append_manifolds(i, j, bodies, &mut self.manifolds);
+            if self.manifolds.len() > start {
+                for id in [a, b] {
+                    bodies[id].sleeping = false;
+                    bodies[id].sleep_time = 0.0;
+                }
+            }
+        }
+        if self.manifolds.is_empty() {
+            return 0;
+        }
+        crate::solver::solve(bodies, &mut self.manifolds, &[], &mut self.wake, true)
+    }
+
     pub(crate) fn solver_bodies(&mut self, bodies: &[crate::Body]) -> u32 {
         self.wake.resize(bodies.len(), false);
         self.wake.fill(false);

@@ -1,0 +1,81 @@
+# Water
+
+## Goal
+
+A game can place water, float a rigid body and query the surface under a bridge.
+Weight, current, waves and contact determine the body's pose.
+
+## Intent
+
+Use the same region data and simulation time for physics and the picture.
+A water column exists independently of the terrain, road deck and camera.
+A game decides who can swim and how to steer a boat.
+
+## Code
+
+- `genos_physics::water::Water` owns the regions. `genos_math::optics::gerstner_motion` recovers wave motion at fixed world XZ.
+- `crates/physics/src/buoyancy.rs` applies forces before integration. `contact.rs` checks loads that rest on floating bodies.
+- `debug/physics/src/scenes.rs` builds the example hull with `add_boat`.
+
+## Game use
+
+Create regions with `add_ocean`, `add_lake` or `add_river`. Pass full widths in meters and speeds in m/s.
+The last local region at XZ wins. The ocean fills the remaining area.
+For rivers the nearest segment within its width supplies the surface and current. A tie uses the first segment.
+
+Call `water.sample(WidePos::new(x, y, z), seconds)`. Outside every region it returns `None`.
+Inside a region, `immersion` is surface height minus Y, even on a bridge.
+A point under water has positive immersion no greater than `depth`. The sample includes the normal, velocity and region index.
+
+```rust
+use genos_math::Vec3;
+use genos_physics::{Body, FloatBox, GRAVITY, World, step};
+
+let mut world = World::new(GRAVITY);
+world.water.add_ocean(0.0, 10.0, vec![])?;
+let half = Vec3::new(2.0, 0.5, 1.0);
+let mut hull = Body::cuboid(Vec3::Y * 0.25, 2_000.0, half);
+hull.friction = 0.65;
+let id = world.insert(hull);
+world.set_buoyancy(id, vec![FloatBox::new(Vec3::ZERO, half)])?;
+step(&mut world, 1.0 / 60.0);
+let load = world.water_load(id);
+```
+
+Give each pontoon its own box in body coordinates. Keep the boxes disjoint.
+Use an empty list to detach them. Call `Body::apply_impulse` at a local attachment rotated into world axes to drive the boat.
+A floating body stays awake. A dry body follows the normal sleep rules.
+The water clock advances once per physics step. `World::origin` offsets the local pose for each query.
+
+## Probes
+
+| Failure or input | Check |
+|---|---|
+| Bank, bed, slope, width, depth or signed clearance | `cargo test -p genos-physics --test water` checks the channel under a deck at 24 km. |
+| Steep waves sample the wrong horizontal position | The `a_steep_wave` test catches the 61 mm error from 8 fixed-point iterations. The new check requires less than 0.01 mm error on this wave. |
+| Wrong draft, density, velocity, drag area, damping, attitude or contact | `cargo test -p genos-physics --test buoyancy` checks the ADR reference, recovery, unloading, current against a pier, dry limits and motion after sleep. |
+| Loose cargo freezes or slips | `cargo run -p genos-physics-debug -- --scene boat_load` reports pose height, displaced volume, force, heel, contacts and step time. At 480 ticks the 400 kg crate raised displacement from 2.0 to 2.400 m³. Heel settled at 7.97°. |
+| Wrong box placement or torque | `World::float_boxes(id)` gives the local centers, sizes, drag areas and damping. `physics_body` and `World::water_load(id)` give the last wet count, lift, drag and torque. |
+| Divergent replay | Repeat the debug command with `--replay` and `--checkpoint 240`. Both paths compare the pose, velocities and water time each tick. |
+
+## Limits
+
+River sections are straight with round ends. The direction can change abruptly at a bend.
+Lakes use an even-odd polygon. Depth is authored. There is no terrain query or world-cell cook.
+The sampler searches resident regions and river segments in order. One box uses 16 queries per tick.
+The force model ignores variation across the width of a column and along its tilted axis.
+It transfers momentum to the body. The current and waves remain prescribed.
+
+## Networking
+
+- Replicated state: water regions and displacement boxes are content. Dynamic bodies use the usual pose and velocity. The server tick sets wave time.
+- Authority: the server steps the hull and cargo. The game supplies control inputs.
+- Prediction / rollback: interpolate remote bodies. A checkpoint restores the water clock, poses, velocities and contact state together.
+- Determinism: use identical content, box order, input and 60 Hz ticks in one process. Cross-platform bit equality remains untested.
+- Headless server: the same physics crate samples water and steps bodies without a window or Vulkan. The wire codec remains future work.
+
+## Decisions
+
+[ADR 0053](../adr/0053-water-displacement.md) proposes this trial.
+[ADR 0019](../adr/0019-reflections.md) defines wave shading and the shore cap.
+[W10](world/plan.md#w10-water-roads-and-weather-hooks) reserves world data.

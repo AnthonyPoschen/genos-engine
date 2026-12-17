@@ -33,6 +33,7 @@ cargo run --release -p genos-physics-debug -- --mcp                           # 
 | `gear_plane` | 1 000 kg aircraft on four springs at 20 m/s, awake for 180 steps. | `a_gear_on_the_plane_shares_the_weight` |
 | `thruster` | 1 000 kg cube, one offset thruster, gravity zero, 60 steps. | `a_thruster_in_zero_gravity_matches_force_and_torque` |
 | `orbit` | Circular orbit at 1e7 m, gravity zero, a second body with no orbit, 200 steps of 1/60 s. | `a_circular_orbit_at_1e7_metres_keeps_its_radius` |
+| `boat_load` | A 2,000 kg hull with a loose 400 kg load. | [Water probes](../../docs/systems/water.md#probes) |
 
 Scenes are built in code (`src/scenes.rs`). The shared `debug/scenes/*.scene`
 files describe lighting geometry and have no bodies, masses or velocities.
@@ -47,7 +48,7 @@ files describe lighting geometry and have no bodies, masses or velocities.
 FNV-1a over every body's pose and velocities, then each stored wheel length
 and that wheel's omega, bit for bit. An orbit also mixes its wide position, wide velocity, and
 gravitational parameter. The hash then mixes `World.origin`. Equal hashes at a step mean equal state.
-A world with no vehicle hashes the bodies and the origin. `tyre_contacts` counts wheels
+Water adds simulation time to the hash. The first body supplies `displaced_m3`, `buoyancy_n` and `heel_deg`. Without buoyancy these fields are zero. `tyre_contacts` counts wheels
 that applied a slip force. A G1 ray with radius 0 stays at 0. `drive_wheels`
 counts driven wheels that received a non-zero axle share. An open clutch stays at 0.
 `orbit_radius_m` is 0 when the scene has no orbit.

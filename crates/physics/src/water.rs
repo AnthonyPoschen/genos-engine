@@ -1,0 +1,301 @@
+//! A shared water column for the renderer and the physics step. All distances are in meters.
+
+pub use crate::WidePos;
+pub use genos_math::optics::GerstnerWave;
+use genos_math::{f32_from_f64, optics, Vec3};
+
+/// River points run downstream. The center lies on the surface, width spans
+/// both banks and speed is in meters per second along the channel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RiverPoint {
+    pub center: WidePos,
+    pub width: f32,
+    pub depth: f32,
+    pub speed: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterSample {
+    /// Index returned when the caller added this region.
+    pub region: usize,
+    pub surface_y: f64,
+    /// Distance from the fixed bed to the current surface.
+    pub depth: f32,
+    /// Surface height minus the query height. Values above depth lie below the bed.
+    pub immersion: f32,
+    pub normal: Vec3,
+    /// Water motion in world axes, meters per second.
+    pub velocity: Vec3,
+}
+
+impl WaterSample {
+    fn still(region: usize, point: WidePos, surface_y: f64, depth: f32) -> Self {
+        Self {
+            region,
+            surface_y,
+            depth,
+            immersion: f32_from_f64(surface_y - point.y),
+            normal: Vec3::Y,
+            velocity: Vec3::ZERO,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Region {
+    Lake {
+        polygon: Vec<[f64; 2]>,
+        level: f64,
+        depth: f32,
+    },
+    River(Vec<RiverPoint>),
+    Ocean {
+        level: f64,
+        depth: f32,
+        waves: Vec<GerstnerWave>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Water {
+    regions: Vec<Region>,
+}
+
+impl Water {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            regions: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.regions.is_empty()
+    }
+
+    /// Add the world's sea at its mean level. An empty wave list gives still water.
+    ///
+    /// # Errors
+    /// Rejects a second ocean, invalid dimensions and waves that can fold the surface.
+    pub fn add_ocean(
+        &mut self,
+        level: f64,
+        depth: f32,
+        waves: Vec<GerstnerWave>,
+    ) -> Result<usize, String> {
+        if self
+            .regions
+            .iter()
+            .any(|r| matches!(r, Region::Ocean { .. }))
+        {
+            return Err("only one ocean can set sea level".into());
+        }
+        validate_level(level, depth)?;
+        let mut steepness = 0.0;
+        for (index, wave) in waves.iter().enumerate() {
+            let [dx, dz] = wave.direction;
+            let slope = std::f32::consts::TAU / wave.wavelength * wave.amplitude;
+            if !dx.is_finite()
+                || !dz.is_finite()
+                || dx.hypot(dz) <= 1.0e-8
+                || !wave.wavelength.is_finite()
+                || wave.wavelength < 1.0e-4
+                || wave.amplitude < 0.0
+                || wave.steepness < 0.0
+                || !(slope * wave.speed).is_finite()
+            {
+                return Err(format!("invalid ocean wave {index}"));
+            }
+            steepness += slope * wave.steepness;
+        }
+        if !steepness.is_finite() || steepness >= 1.0 {
+            return Err("ocean waves must keep the combined steepness below 1".into());
+        }
+        Ok(self.insert(Region::Ocean {
+            level,
+            depth,
+            waves,
+        }))
+    }
+
+    /// Add a lake inside an XZ polygon in either winding order. The boundary is wet.
+    ///
+    /// # Errors
+    /// Rejects invalid dimensions and polygons without finite, nonzero area.
+    pub fn add_lake(
+        &mut self,
+        polygon: Vec<[f64; 2]>,
+        level: f64,
+        depth: f32,
+    ) -> Result<usize, String> {
+        validate_level(level, depth)?;
+        if polygon.len() < 3 {
+            return Err("a lake needs at least three vertices".into());
+        }
+        let [x, z] = polygon[0];
+        let area: f64 = polygon
+            .windows(2)
+            .map(|edge| {
+                let [ax, az] = edge[0];
+                let [bx, bz] = edge[1];
+                (ax - x) * (bz - z) - (az - z) * (bx - x)
+            })
+            .sum();
+        if !area.is_finite() || area == 0.0 {
+            return Err("a lake needs a finite, nonzero area".into());
+        }
+        Ok(self.insert(Region::Lake {
+            polygon,
+            level,
+            depth,
+        }))
+    }
+
+    /// Add a channel with linear segments and round ends.
+    ///
+    /// # Errors
+    /// Each segment needs horizontal length, positive width and depth, and nonnegative speed.
+    pub fn add_river(&mut self, points: Vec<RiverPoint>) -> Result<usize, String> {
+        if points.len() < 2 {
+            return Err("a river needs at least two points".into());
+        }
+        for (index, point) in points.iter().enumerate() {
+            if !finite(point.center)
+                || !positive(point.width)
+                || !positive(point.depth)
+                || !point.speed.is_finite()
+                || point.speed < 0.0
+            {
+                return Err(format!("invalid river point {index}"));
+            }
+            if index > 0 {
+                let last = points[index - 1].center;
+                let length = (point.center.x - last.x).hypot(point.center.z - last.z);
+                if length <= 0.0 || !length.is_finite() {
+                    return Err(format!(
+                        "river segment ending at {index} needs horizontal length"
+                    ));
+                }
+            }
+        }
+        Ok(self.insert(Region::River(points)))
+    }
+
+    fn insert(&mut self, region: Region) -> usize {
+        let index = self.regions.len();
+        self.regions.push(region);
+        index
+    }
+
+    /// Sample the newest lake or river at XZ, then fall back to the ocean.
+    /// The point's Y determines immersion only. A dry XZ or invalid query returns `None`.
+    #[must_use]
+    pub fn sample(&self, point: WidePos, seconds: f32) -> Option<WaterSample> {
+        if !finite(point) || !seconds.is_finite() {
+            return None;
+        }
+        let mut ocean = None;
+        for (region, area) in self.regions.iter().enumerate().rev() {
+            match area {
+                Region::Lake {
+                    polygon,
+                    level,
+                    depth,
+                } => {
+                    if inside(polygon, point) {
+                        return Some(WaterSample::still(region, point, *level, *depth));
+                    }
+                }
+                Region::River(points) => {
+                    if let Some(hit) = channel(points, point, region) {
+                        return Some(hit);
+                    }
+                }
+                Region::Ocean {
+                    level,
+                    depth,
+                    waves,
+                } => ocean = Some((region, *level, *depth, waves)),
+            }
+        }
+        let (region, level, depth, waves) = ocean?;
+        if waves.is_empty() {
+            return Some(WaterSample::still(region, point, level, depth));
+        }
+        let (height, mut normal, mut velocity) =
+            optics::gerstner_motion(waves, [point.x, point.z], seconds);
+        let offset = optics::shoreline_height(height, depth, optics::SHORE_CAP);
+        if height.abs() > offset.abs() {
+            normal = Vec3::Y;
+            velocity.y = 0.0;
+        }
+        Some(WaterSample {
+            normal,
+            velocity,
+            ..WaterSample::still(region, point, level + f64::from(offset), depth + offset)
+        })
+    }
+}
+
+fn finite(point: WidePos) -> bool {
+    point.x.is_finite() && point.y.is_finite() && point.z.is_finite()
+}
+
+fn positive(value: f32) -> bool {
+    value.is_finite() && value > 0.0
+}
+
+fn validate_level(level: f64, depth: f32) -> Result<(), String> {
+    if !level.is_finite() || !positive(depth) {
+        return Err("water needs a finite level and a finite positive depth".into());
+    }
+    Ok(())
+}
+
+fn inside(polygon: &[[f64; 2]], point: WidePos) -> bool {
+    let mut wet = false;
+    let [mut ax, mut az] = polygon[polygon.len() - 1];
+    for &[bx, bz] in polygon {
+        let side = (point.x - ax) * (bz - az) - (point.z - az) * (bx - ax);
+        if side == 0.0
+            && (ax.min(bx)..=ax.max(bx)).contains(&point.x)
+            && (az.min(bz)..=az.max(bz)).contains(&point.z)
+        {
+            return true;
+        }
+        if (az > point.z) != (bz > point.z) && (side < 0.0) == (bz > az) {
+            wet = !wet;
+        }
+        (ax, az) = (bx, bz);
+    }
+    wet
+}
+
+fn channel(points: &[RiverPoint], point: WidePos, region: usize) -> Option<WaterSample> {
+    let mut nearest = f64::INFINITY;
+    let mut hit = None;
+    for segment in points.windows(2) {
+        let (a, b) = (segment[0], segment[1]);
+        let dx = b.center.x - a.center.x;
+        let dz = b.center.z - a.center.z;
+        let offset_x = point.x - a.center.x;
+        let offset_z = point.z - a.center.z;
+        let t = ((offset_x * dx + offset_z * dz) / (dx * dx + dz * dz)).clamp(0.0, 1.0);
+        let distance_sq = (offset_x - dx * t).powi(2) + (offset_z - dz * t).powi(2);
+        let lerp = |start: f32, end: f32| start + (end - start) * f32_from_f64(t);
+        let radius = 0.5 * f64::from(lerp(a.width, b.width));
+        if distance_sq >= nearest || distance_sq > radius * radius {
+            continue;
+        }
+        nearest = distance_sq;
+        let dy = b.center.y - a.center.y;
+        let tangent = Vec3::new(f32_from_f64(dx), f32_from_f64(dy), f32_from_f64(dz)).normalize();
+        hit = Some(WaterSample {
+            normal: (Vec3::Y - tangent * tangent.y).normalize(),
+            velocity: tangent * lerp(a.speed, b.speed),
+            ..WaterSample::still(region, point, a.center.y + t * dy, lerp(a.depth, b.depth))
+        });
+    }
+    hit
+}

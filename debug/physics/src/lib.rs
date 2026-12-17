@@ -42,13 +42,16 @@ pub struct StepRecord {
     pub drive_wheels: u32,
     /// Wide radius of the first orbit, or 0 when the scene has none.
     pub orbit_radius_m: f64,
+    pub displaced_m3: f32,
+    pub buoyancy_n: f32,
+    pub heel_deg: f32,
 }
 
 impl StepRecord {
     #[must_use]
     pub fn json(&self, scene: &str) -> String {
         format!(
-            "{{\"scene\":\"{scene}\",\"step\":{},\"step_us\":{},\"bodies\":{},\"ccd_applied\":{},\"toi_failed\":{},\"toi_deferred\":{},\"pair_slices\":{},\"dynamic_pair_impulses\":{},\"linear_energy\":{:.6},\"rotational_energy\":{:.6},\"max_speed\":{:.6},\"min_y\":{:.6},\"hash\":\"{:016x}\",\"contact_points\":{},\"sleeping_bodies\":{},\"pair_tests\":{},\"broadphase_builds\":{},\"tree_nodes\":{},\"islands\":{},\"awake_bodies\":{},\"solver_bodies\":{},\"wheel_rays\":{},\"vehicle_count\":{},\"tyre_contacts\":{},\"drive_wheels\":{},\"orbit_radius_m\":{:.6}}}",
+            "{{\"scene\":\"{scene}\",\"step\":{},\"step_us\":{},\"bodies\":{},\"ccd_applied\":{},\"toi_failed\":{},\"toi_deferred\":{},\"pair_slices\":{},\"dynamic_pair_impulses\":{},\"linear_energy\":{:.6},\"rotational_energy\":{:.6},\"max_speed\":{:.6},\"min_y\":{:.6},\"hash\":\"{:016x}\",\"contact_points\":{},\"sleeping_bodies\":{},\"pair_tests\":{},\"broadphase_builds\":{},\"tree_nodes\":{},\"islands\":{},\"awake_bodies\":{},\"solver_bodies\":{},\"wheel_rays\":{},\"vehicle_count\":{},\"tyre_contacts\":{},\"drive_wheels\":{},\"orbit_radius_m\":{:.6},\"displaced_m3\":{:.6},\"buoyancy_n\":{:.3},\"heel_deg\":{:.4}}}",
             self.step,
             self.step_us,
             self.bodies,
@@ -75,6 +78,9 @@ impl StepRecord {
             self.tyre_contacts,
             self.drive_wheels,
             self.orbit_radius_m,
+            self.displaced_m3,
+            self.buoyancy_n,
+            self.heel_deg,
         )
     }
 }
@@ -129,6 +135,9 @@ pub fn state_hash(world: &World) -> u64 {
         ] {
             mix_f64(&mut hash, value);
         }
+    }
+    if !world.water.is_empty() {
+        mix_f64(&mut hash, world.water_seconds);
     }
     mix_f64(&mut hash, world.origin.x);
     mix_f64(&mut hash, world.origin.y);
@@ -192,7 +201,14 @@ impl Session {
         step(&mut self.world, DT);
         let step_us = start.elapsed().as_micros();
         let stats = self.world.step_stats;
+        let load = self.world.water_load(0);
         let mut record = StepRecord {
+            displaced_m3: load.map_or(0.0, |l| l.volume_m3),
+            buoyancy_n: load.map_or(0.0, |l| l.buoyancy_n),
+            heel_deg: load.map_or(0.0, |_| {
+                let up = self.world.bodies[0].orientation.rotate(genos_math::Vec3::Y);
+                up.z.atan2(up.y).to_degrees()
+            }),
             step: self.steps,
             step_us,
             bodies: self.world.bodies.len(),

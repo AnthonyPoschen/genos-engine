@@ -670,7 +670,7 @@ fn push_hits(
     }
 }
 
-fn accept_pair(bodies: &[Body], layers: &LayerPairs, a: u32, b: u32) -> bool {
+pub(crate) fn accept_pair(bodies: &[Body], layers: &LayerPairs, a: u32, b: u32) -> bool {
     let (Some(left), Some(right)) = (bodies.get(usize_of(a)), bodies.get(usize_of(b))) else {
         return false;
     };

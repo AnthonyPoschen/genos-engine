@@ -23,6 +23,7 @@ Each record uses these headings:
 - [Window](window.md) owns the Wayland seat, the X11 fallback, focus, pointer lock, and fullscreen.
 - [Math](math.md) owns positions, directions, matrices, quaternions, the headless exposure curves, and the proposed bloom chain.
 - [Physics](physics.md) owns the collision step, including mass, friction, springs, capsule, box, and mesh shapes, and the fracture hot-swap. The next pipeline is [physics/plan.md](physics/plan.md).
+- [Water](water.md) owns the water column query, currents, waves and buoyancy on rigid bodies.
 - [Fracture](fracture.md) owns the offline Voronoi cook and the `.gfract` asset. The step does not cook.
 - [Scopes](scopes.md) owns the optic data, the aim-down-sights eye and the lens pass: the world is rendered once at 1x, a magnified optic is a screen-space lens that traces the eye's ray through a model of the optic (magnification, exit pupil, parallax, glass) and reads the 1x frame, with a bicubic sample and a jittered lens history; the lens is a hole in the weapon; a reflex dot is drawn at its parallax-free distance. No picture-in-picture (ADR 0052). Debug binary: `debug/scopes`.
 - [Weapons](weapons.md) owns the weapon rigs (a bone per standard role), the `.weapon` mechanism data, the replicable weapon state model, the firing cycle and the cosmetic casings. Debug binary: `debug/weapons`.
