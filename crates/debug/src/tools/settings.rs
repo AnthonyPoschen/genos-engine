@@ -92,6 +92,8 @@ pub(super) fn reflection_value(settings: &ReflectionSettings) -> Value {
         ("caustics", text(settings.caustics.as_str())),
         ("tracer", text(settings.tracer.as_str())),
         ("water", Value::Bool(settings.water)),
+        ("water_reflections", Value::Bool(settings.water_reflections)),
+        ("crest_foam", Value::Bool(settings.crest_foam)),
     ])
 }
 

@@ -17,6 +17,8 @@
 
 use std::path::{Path, PathBuf};
 
+mod water;
+
 /// Where a checkpoint stands, in metres, and where it looks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checkpoint {
@@ -135,6 +137,8 @@ pub struct Entry {
     /// `slot` and `solid` lines). They are read and checked; a load does not
     /// place them yet.
     pub saved: genos_scene::saved::SavedObjects,
+    /// Water regions in file order, in world metres.
+    pub water: genos_scene::water::Water,
     /// Field edits to apply after the scene builds its objects.
     pub overrides: genos_scene::saved::Overrides,
 }
@@ -302,6 +306,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     // refused here, with its line.
     let mut hdr_scratch = genos_scene::HdrSettings::legacy_bytes();
     let mut saved = genos_scene::saved::SavedObjects::default();
+    let mut water = genos_scene::water::Water::new();
     let mut overrides = genos_scene::saved::Overrides::default();
 
     for (number, raw) in text.lines().enumerate() {
@@ -411,6 +416,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                     .map_err(|err| format!("line {}: {err}", number + 1))?;
                 hdr.push((key.to_string(), value.to_string()));
             }
+            "water" => water::add(&mut water, &rest).map_err(|err| format!("line {}: {err}", number + 1))?,
             "override" => overrides.push(&rest).map_err(|err| format!("line {}: {err}", number + 1))?,
             key if genos_scene::saved::KEYS.contains(&key) => saved.push(key, &rest).map_err(|err| format!("line {}: {err}", number + 1))?,
             other => return Err(format!("line {}: unknown key {other}", number + 1)),
@@ -481,6 +487,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
         hdr,
         path: None,
         saved,
+        water,
         overrides,
     })
 }
@@ -565,6 +572,78 @@ pub fn look_yaw_pitch(eye: [f32; 3], target: [f32; 3]) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_or_invalid_water_reports_the_scene_line() {
+        for row in [
+            "water appearance 0 0.4 0.6 0.2 1\nwater ocean 0 10",
+            "water ocean 2 50 0 1 0.1 8 1",
+            "water lake 8 3 0 0 5 0 5 5 2",
+            "water lake 8 3 0 0 5 0 NaN 5",
+            "water river 0 8 0 10 3 2 20 7 0 8 3",
+            "water river 0 8 0 10 3 2 20 7 0 -8 3 2",
+        ] {
+            let error = parse_str(&format!("name valley\n{row}\nkind stress\ncheckpoint open 0 1 0 yaw 0\ncheck open mean 1\n"))
+                .unwrap_err();
+            assert!(error.starts_with("line 2:"), "{row}: {error}");
+        }
+    }
+
+    #[test]
+    fn water_appearance_follows_the_river_over_the_lake_and_ocean() -> Result<(), String> {
+        use genos_scene::water::{WaterAppearance, WidePos};
+
+        let entry = parse_str(
+            "name valley\nkind stress\n\
+             water lake 6 3 0 0 10 0 10 10 0 10\n\
+             water appearance 0 0.1 0.2 0.3 2\n\
+             water river 0 6 5 2 2 1 10 5 5 2 2 1\n\
+             water appearance 1 0.8 0.6 0.2 1\n\
+             water ocean 0 10\n\
+             water appearance 1 0.4 0.3 0.1 0.5\n\
+             checkpoint open 0 1 0 yaw 0\ncheck open mean 1\n",
+        )?;
+        let at = |z| {
+            entry
+                .water
+                .sample(WidePos::new(5.0, 10.0, z), 0.0)
+                .and_then(|hit| entry.water.appearance(hit.region))
+        };
+        assert_eq!(
+            at(5.0),
+            Some(WaterAppearance {
+                color: [0.4, 0.3, 0.1],
+                clarity: 0.5,
+            })
+        );
+        assert_eq!(
+            at(8.0),
+            Some(WaterAppearance {
+                color: [0.1, 0.2, 0.3],
+                clarity: 2.0,
+            })
+        );
+        assert_eq!(at(11.0), Some(WaterAppearance::default()));
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_water_appearance_reports_the_field_and_scene_line() {
+        for (values, field) in [
+            ("1 0 0 0 1", "region"),
+            ("0 0 0 0", "appearance"),
+            ("0 0 0 0 1 2", "appearance"),
+            ("0 0 NaN 0 1", "color"),
+            ("0 0 0 0 0", "clarity"),
+        ] {
+            let text = format!("name valley\nwater ocean 0 10\nwater appearance {values}\n");
+            let error = parse_str(&text).unwrap_err();
+            assert!(
+                error.starts_with("line 3:") && error.contains(field),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn a_stress_file_keeps_its_checkpoints_and_a_look_at_pose() {

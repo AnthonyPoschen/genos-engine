@@ -121,6 +121,14 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
         return json::parse(text).ok();
     }
     let text = match name {
+        "water_sample" => r#"{
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},
+                "seconds":{"type":"number"},"scene":{"type":"string"}
+            },
+            "dependentRequired":{"x":["y","z"],"y":["x","z"],"z":["x","y"]}
+        }"#,
         "editor_surface_trace" => r#"{
             "type":"object","additionalProperties":false,"required":["from","to","profile"],
             "properties":{
@@ -391,12 +399,16 @@ fn under_trusted_specs() -> Vec<CommandSpec> {
 fn reflection_specs() -> Vec<CommandSpec> {
     vec![
         spec(
+            "water_sample",
+            "Sample a water column at x, y, z in world metres or omit all three for the camera. Optional seconds overrides the water clock. A different open editor scene needs scene and coordinates. A hit returns region, surface_y, depth, signed immersion (positive below the surface), normal, velocity in m/s, linear RGB color and relative clarity.",
+        ),
+        spec(
             "get_reflection_settings",
-            "The reflection settings in force (text form): enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics, tracer, and water. --reflections, --reflection-rays, --mirror-views, --water, --caustics, and --reflection-tracer win over GENOS_REFLECTIONS, GENOS_REFLECTION_RAYS, GENOS_MIRROR_VIEWS, GENOS_WATER, GENOS_CAUSTICS, and GENOS_REFLECTION_TRACER, which win over the scene value.",
+            "Read the effective reflection settings as JSON and text. Fields include enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics, tracer, water, water_reflections and crest_foam. --reflections, --reflection-rays, --mirror-views, --water, --caustics, and --reflection-tracer win over GENOS_REFLECTIONS, GENOS_REFLECTION_RAYS, GENOS_MIRROR_VIEWS, GENOS_WATER, GENOS_CAUSTICS, and GENOS_REFLECTION_TRACER, which win over the scene value.",
         ),
         spec(
             "set_reflection_settings",
-            "Partial reflection update. Keys are enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics (off, image, cache), tracer (off, software, ray_query), and water. A text field overlays key=value lines. Writes the scene. The command-line arguments and GENOS_REFLECTION_* mirrors still overlay the value the picture uses.",
+            "Update the scene's reflection settings. Keys include enabled, rough_cutoff, mirror_cutoff, mirror_views, rays, shore_cap, caustics (off, image, cache), tracer (off, software, ray_query) and water. Use water_reflections (boolean, default true) for reflections of nearby geometry and crest_foam (boolean, default false) for wave crests. A text field overlays key=value lines. Command-line arguments and their environment mirrors still override the corresponding scene values.",
         ),
         spec(
             "get_reflection_stats",

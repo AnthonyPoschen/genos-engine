@@ -157,6 +157,9 @@ impl LiveScene {
 
     /// Put `scene` in the open world, keeping the catalog entry.
     pub fn replace_scene(&mut self, mut scene: Scene) {
+        if scene.water.same_columns(&self.scene().water) {
+            scene.water_seconds = self.scene().water_seconds;
+        }
         // Imported meshes, textures and baked fields belong to the render world.
         // Copying the editor's scene back on startup or during a preview must
         // preserve them. Fixed draws address walls and solids by index.
@@ -299,7 +302,7 @@ impl LiveScene {
         Ok(false)
     }
 
-    /// Turn the scene's suns at the speed the Debug page sets.
+    /// Advance the water clock and turn the scene's suns.
     pub fn advance(&mut self, dt: f32) {
         if !self.app.loading() && matches!(self.app.show, Show::Still(_)) {
             self.app.advance(dt);
@@ -431,7 +434,7 @@ fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Resu
     write(&wrong)?;
     assert!(live.save_editor_edits("room", &tuned, &lamp).is_err());
     assert_eq!(fs::read_to_string(&path).map_err(|err| err.to_string())?, wrong);
-    let edited_source = format!("{source}# keep this\n");
+    let edited_source = format!("{source}# keep this\nwater lake 2 1 0 0 8 0 8 8 0 8\n");
     write(&edited_source)?;
     let mut moved = tuned.clone();
     let solid = moved.solid_handle(0).ok_or("missing solid")?;
@@ -461,6 +464,9 @@ fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Resu
     );
     assert_eq!(boot.scene().light(0).color, tuned.light(0).color);
     assert_eq!(boot.scene().local_transform(solid), moved.local_transform(solid));
+    let point = genos_scene::water::WidePos::new(4.0, 1.5, 4.0);
+    let lake = boot.scene().water.sample(point, 0.0).ok_or("editor save lost the lake")?;
+    assert!((lake.immersion - 0.5).abs() < 1e-6);
     let mut undo = Overrides::default();
     undo.update(boot.scene(), &defaults)?;
     undo.rename(boot.scene(), handle, "Light 1")?;
@@ -468,6 +474,43 @@ fn scene_edits_survive_switch_and_restart_without_overwriting_defaults() -> Resu
     assert_eq!(fs::read_to_string(&path).map_err(|err| err.to_string())?, edited_source);
     assert_eq!(open()?.scene().light(0).color, defaults.light(0).color);
     fs::remove_dir_all(out).map_err(|err| err.to_string())
+}
+
+#[test]
+fn water_in_the_open_world_keeps_its_clock_across_editor_edits() -> Result<(), String> {
+    use genos_scene::water::WidePos;
+    let out = std::env::temp_dir().join(format!("genos-water-clock-{}", std::process::id()));
+    let entry = genos_scene_lib::parse_str(
+        "name water\nkind rhai\nrhai examples/stress/scenes/room.rhai\n\
+         checkpoint open 0 1.7 8 look 0 1 0\ncheck open mean 8\n\
+         water ocean 2 80 1 0 0.5 8 2 0\n\
+         water river 100 12 0 10 2 1 120 10 0 14 4 3\n",
+    )?;
+    let mut live = LiveScene::open_catalog(&out, "water", vec![entry])?;
+    let mut edited = live.scene().clone();
+    let deck = WidePos::new(110.0, 18.0, 0.0);
+    let river = live.world().scene.water.sample(deck, 0.0).ok_or("missing river")?;
+    assert!((river.immersion + 7.0).abs() < 1e-5);
+    assert!((river.depth - 3.0).abs() < 1e-5);
+    assert!(river.velocity.x > 1.9);
+    live.advance(1.0);
+    live.advance(0.0);
+    assert_eq!(live.scene(), &edited, "a water tick counted as an editor change");
+    edited.light_mut(0).color = [0.5; 3];
+    let mut appearance = edited.water.appearance(0).ok_or("missing ocean")?;
+    appearance.clarity = 0.4;
+    edited.water.set_appearance(0, appearance)?;
+    live.replace_scene(edited);
+    assert_eq!(live.scene().water.appearance(0), Some(appearance));
+    let scene = &live.world().scene;
+    let wave = scene.water.sample(WidePos::ZERO, scene.water_seconds).ok_or("missing ocean")?;
+    assert!((wave.surface_y - 1.5).abs() < 1e-5);
+    let mut other = scene.clone();
+    other.water = genos_scene::water::Water::new();
+    other.water_seconds = 0.0;
+    live.replace_scene(other);
+    assert!(live.scene().water_seconds.abs() < 1e-6, "water time leaked across scenes");
+    std::fs::remove_dir_all(out).map_err(|err| err.to_string())
 }
 
 #[test]

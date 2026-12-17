@@ -281,6 +281,10 @@ pub struct Scene {
     pub event_loop: EventLoopSettings,
     /// Planar mirrors, portals, and water. The default is the High cap.
     pub reflections: ReflectionSettings,
+    /// Authored regions shared by physics, rendering and inspection.
+    pub water: crate::water::Water,
+    /// Elapsed scene time for water. Ticks do not count as document edits.
+    pub water_seconds: f32,
     /// Exposure, bloom, display, and swapchain. `legacy_bytes` keeps the
     /// pre-HDR picture. A lighting preset does not write this struct.
     pub hdr: crate::HdrSettings,

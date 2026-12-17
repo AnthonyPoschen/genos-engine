@@ -32,7 +32,7 @@ impl SceneInfo {
     }
 }
 
-pub const SCENES: [SceneInfo; 15] = [
+pub const SCENES: [SceneInfo; 16] = [
     SceneInfo {
         name: "ship_lanes",
         summary: "four swept wedge-hull ship pairs head on at 30, 120, 600 and 3000 m/s, 36 m apart (tests/ship_impact.rs)",
@@ -116,6 +116,12 @@ pub const SCENES: [SceneInfo; 15] = [
         summary: "1 000 kg cube, one offset thruster, gravity zero (ADR 0040 S1)",
         steps: 60,
         build: thruster,
+    },
+    SceneInfo {
+        name: "boat_load",
+        summary: "2,000 kg hull, 400 kg loose crate on the starboard side in still water",
+        steps: 480,
+        build: boat_load,
     },
     SceneInfo {
         name: "orbit",
@@ -365,4 +371,34 @@ fn sleep_island() -> World {
         }
     }
     world
+}
+
+fn boat_load() -> World {
+    let mut world = World::new(genos_physics::GRAVITY);
+    assert!(world.water.add_ocean(0.0, 10.0, vec![]).is_ok());
+    assert!(add_boat(&mut world, Vec3::Y * 0.25, 400.0, 0.55).is_ok());
+    world
+}
+
+/// Build a 4 m long rectangular hull with an optional loose deck load.
+///
+/// # Errors
+/// Reject invalid loads and offsets. The hull has no attachment to the crate.
+pub fn add_boat(world: &mut World, center: Vec3, kg: f32, across: f32) -> Result<usize, String> {
+    if !kg.is_finite() || kg < 0.0 || !across.is_finite() || across.abs() > 0.75 {
+        return Err("cargo needs a nonnegative mass and offset within ±0.75 m".into());
+    }
+    let half = Vec3::new(2.0, 0.5, 1.0);
+    let mut body = Body::cuboid(center, 2000.0, half);
+    body.friction = 0.65;
+    let hull = world.insert(body);
+    world.set_buoyancy(hull, vec![genos_physics::FloatBox::new(Vec3::ZERO, half)])?;
+    if kg > 0.0 {
+        world.insert(Body::cuboid(
+            center + Vec3::new(0.0, 0.75, across),
+            kg,
+            Vec3::new(0.35, 0.2, 0.25),
+        ));
+    }
+    Ok(hull)
 }

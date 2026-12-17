@@ -339,6 +339,8 @@ const ID_REFL_RAYS: u32 = 2905;
 const ID_REFL_SHORE: u32 = 2906;
 const ID_REFL_CAUSTICS: u32 = 2907;
 const ID_REFL_TRACER: u32 = 2908;
+const ID_REFL_CREST_FOAM: u32 = 2909;
+const ID_REFL_WATER_REFLECTIONS: u32 = 2910;
 const ID_MENU_WHEEL: u32 = 2820;
 const ID_MENU_KEYS: u32 = 2821;
 const ID_KNOB: u32 = 3000;
@@ -1773,6 +1775,10 @@ impl App {
     }
 
     fn advance(&mut self, dt: f32) {
+        let scene = self.scene();
+        if !scene.water.is_empty() {
+            scene.water_seconds += dt;
+        }
         match &mut self.show {
             Show::Stress(stage) => stage.advance(dt),
             Show::Still(world) => turn_still_suns(&mut world.scene, self.still_sun_speed * f64::from(dt)),
@@ -2834,6 +2840,7 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Loaded, String> {
         Show::Stress(stage) => &mut stage.world.scene,
         Show::Still(world) => &mut world.scene,
     };
+    scene.water.clone_from(&entry.water);
     let authored = Box::new(scene.clone());
     entry.overrides.apply(scene).map_err(|err| format!("scene {}: {err}", entry.name))?;
     scene.sync_floor();
@@ -2849,31 +2856,14 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Loaded, String> {
 }
 
 fn outdoor_world(sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lamp]) -> World {
-    let mut scene = {
-        let mut __scene = Scene::from_lists(
-            Floor {
-                position: Vec3::new(1000.0, 0.0, 0.0),
-                half_x: 0.01,
-                half_z: 0.01,
-                color: [0.2, 0.2, 0.2],
-            },
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
-        __scene.ceiling = None;
-        __scene.sky = sky.map(|color| Sky { color });
-        __scene.lighting = genos_scene::LightingSettings::default();
-        __scene.debug = DebugSettings::default();
-        __scene.fps_counter = FpsCounterSettings::default();
-        __scene.event_loop = EventLoopSettings::default();
-        __scene.reflections = ReflectionSettings::default();
-        __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
-        __scene.fog = FogSettings::default();
-        __scene.particles = ParticleSettings::default();
-        __scene.menu = MenuSettings::default();
-        __scene
-    };
+    let mut scene = Scene::empty(Floor {
+        position: Vec3::new(1000.0, 0.0, 0.0),
+        half_x: 0.01,
+        half_z: 0.01,
+        color: [0.2, 0.2, 0.2],
+    });
+    scene.sky = sky.map(|color| Sky { color });
+    scene.hdr = genos_scene::HdrSettings::legacy_bytes();
     if let Some(sun) = sun {
         scene.push_light(sun_light(sun));
     }
@@ -3636,6 +3626,8 @@ fn setting_piece(
             ID_REFL_WATER,
             reflections(app).water,
         ))),
+        "water_reflections" => Some(feature_check("Water SSR", ID_REFL_WATER_REFLECTIONS, reflections(app).water_reflections)),
+        "crest_foam" => Some(feature_check("Crest foam", ID_REFL_CREST_FOAM, reflections(app).crest_foam)),
         "rough_cutoff" => Some(Piece::Row(reflection_slider(
             "rough_cutoff",
             ID_REFL_ROUGH,
@@ -4634,12 +4626,7 @@ fn toggle(app: &mut App, id: u32, on: bool) -> Result<(), String> {
         app.scene().debug.light_gizmos = on;
         return Ok(());
     }
-    if id == ID_REFL_ENABLED || id == ID_REFL_WATER {
-        let key = if id == ID_REFL_ENABLED {
-            "enabled"
-        } else {
-            "water"
-        };
+    if let Some(key) = setting_knobs::reflection_check_key(id) {
         app.scene()
             .reflections
             .set_key(key, if on { "on" } else { "off" })?;

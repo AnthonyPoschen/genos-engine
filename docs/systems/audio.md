@@ -1,6 +1,6 @@
 # Audio
 
-Audio plays loaded PCM. A positional source changes pitch, stereo image, and level as it moves. Walls on the straight path change that level.
+Audio plays loaded PCM. A positional source changes pitch, stereo image, and level as it moves. Resident world sounds can also travel through walls and return from nearby surfaces.
 
 ## Goal
 
@@ -26,6 +26,7 @@ The crate is `crates/audio`, package `genos-audio`.
 - `Bus`, `BusGain`, and `BusGains` are in `src/bus.rs`. World, Music, and UI are the three sums. Master is their sum and is not a bus. `mix_buses` and `mix_into_buses` scale each source by its bus gain. `Bus::for_positional` sends a positional source to World and any other source to Music. UI is set explicitly. A non-finite or negative gain is silence.
 - Sine, cosine, and the barrier exponential are the Cephes `sinf`, `cosf`, and `expf` polynomials in `src/poly.rs`, with range reduction. The mix does not call the platform math library for those and does not use a fused multiply-add.
 - Doppler, balance, distance, and transmission are in `src/space.rs`.
+- `src/propagation.rs` builds paths. Its `reflection` and `water` modules handle geometry and media. Its `playback` module mixes arrivals.
 - `start_with` in `src/engine.rs` runs the `genos-audio` thread. It mixes one quantum and writes a `DevicePath`. ALSA, WASAPI, and CoreAudio stay open. The command ring holds 256 commands. A full ring drops the newest and counts `audio_command_drop`. The listener is a latest-wins slot.
 - The frame copies `listener_state` from `crates/scene` into that slot. `genos-audio` does not depend on `genos-scene`.
 - `cook_ima` in `crates/load/src/adpcm.rs` writes the cooked record. A clip over 2 seconds and over 256 KiB is disk-fed: `genos-audio-io` decodes into a 200 ms ring. An empty ring fades 64 frames and counts `audio_underrun`.
@@ -36,15 +37,283 @@ The crate is `crates/audio`, package `genos-audio`.
 
 ## Game use
 
+### Game controls
+
+Register the game's buckets once with `start_audio`. Each bucket belongs to a World, Music or UI bus.
+Each play needs one registered bucket. Empty lists, blank names and duplicate names fail at startup.
+Use `audio.buckets()` to populate a game's mixer and clone an `AudioBucket` for each system that uses it.
+Game systems never have to allocate numeric voice ids.
+
+```rust
+let mut audio = start_audio(device, clips, &[
+    ("vehicles", Bus::World), ("speech", Bus::World), ("menu", Bus::Ui),
+])?;
+let vehicles = audio.bucket("vehicles").ok_or("missing vehicles")?;
+let engine = vehicles.play_loop_at(0, vehicle_position)?;
+engine.set_mix(0.6, 1.0)?;
+audio.update(SpatialFrame::new(listener, surfaces, vec![]))?;
+
+// On a later simulation tick
+engine.set_position(vehicle_position)?;
+engine.set_mix(0.85, 1.4)?;
+vehicles.volume().set(0.7)?;
+audio.master().set(0.8)?;
+audio.update(SpatialFrame::new(listener, next_surfaces, vec![]))?;
+
+// When the vehicle shuts down
+let stopped = engine.stop();
+```
+
+Call `update` once each simulation tick after gameplay has issued its requests. Rendering can run at a different rate.
+This captures pending plays and loop positions with the listener and geometry for that tick.
+Use `with_water` as described below. The path worker traces the captured state. No game system has to wait for an audio buffer.
+Passing raw commands into `GameAudio::update` fails with `RawCommands`.
+If submission returns `Busy` or tracing rejects a frame, submit a fresh scene on the next tick. The original play stays queued.
+Concurrently edited controls can return `Busy`. Retry the desired value on the next tick.
+A request that arrives during capture can wait one tick.
+
+For an independent simulation thread, call `audio.begin_tick(generation, tick)` before issuing sounds, then call `update` with the listener, solids, and water clock from that same step.
+Once enabled, the stamp must increase with each successful submission. `StaleTick` rejects duplicate or out-of-order updates.
+Increment the generation before issuing plays for a new world. This cancels pending plays, fades old voices and preserves bucket and master settings.
+Slots in a fade become available once the device finishes that fade. Use the simulation thread as the tick owner.
+A busy queue can delay separate splash events until the next successful tick. Each accepted play has a reserved voice, so two splashes still produce two sounds.
+They use the next submitted geometry and can start in the same buffer. This preserves events without reconstructing the missed timing.
+
+`audio.last_tick()` reports the latest available stamp published by the path worker for this generation.
+`listener_water` is the shared physics `Water::sample` at that listener position and wave time. It includes immersion, bed depth, surface height, normal and water velocity.
+The probe can skip an update during a simultaneous read. Neither playback nor the simulation waits for it.
+Run `cargo test -p genos-audio --test game` to check a flowing river, a reset, stale updates and two splashes through a stalled device.
+
+Use `play` for a one-shot and `play_loop` for a repeating clip. These preserve stereo.
+For World sounds, `play_at` and `play_loop_at` place a mono source in the scene.
+Keep the returned `VoiceHandle` to call `set_volume`, `set_pitch`, `set_mix(volume, pitch)`, `set_position` or `stop`.
+Dropping the handle lets playback continue. A stopped or finished handle cannot affect the next occupant of the slot.
+`state()` reports Queued, Playing, Stopping or Finished. Playing includes muted sounds and travel time.
+`settings()` returns the target volume and pitch. `bucket()`, `clip()`, `looping()` and `is_playing()` identify what is running.
+
+Volume, pitch and stop reach the device even when simulation pauses.
+The volume multiplier is voice × bucket × master. Each ranges from 0 to 1 in linear amplitude.
+`level()` reads the dial. `mute(true)` preserves its setting and the playhead. `muted()` reads that switch.
+The device samples the master once and each active bucket once per buffer.
+A pitch ratio of 2 plays the loop twice as fast and one octave higher. The accepted range is 0.125 to 8.
+Playback uses linear interpolation. Choose a loop whose end joins its start cleanly.
+A new sound uses its initial settings immediately. Later changes and stops ramp for 5 ms.
+Volume controls affect the current output. Each echo reads pitch at the emission time.
+A voice retains 128 pitch targets including its initial speed. Older arrivals interpolate between known playback positions.
+
+| Failure | Probe |
+|---|---|
+| Unknown sound or missing bucket | `bucket` returns `None` for unknown names. `UnknownClip` rejects an invalid resident index. |
+| Busy or stale voice | `NoFreeVoice` means all 32 slots were unavailable. `Finished` rejects stale edits. `stop` returns false for a repeated stop. |
+| Clocks or level changes disturb playback | Run `cargo test -p genos-audio --test game` for cancellation, simultaneous sounds, slot reuse, movement, pitch and volume. |
+| A delay spans too many pitch edits | `audio_pitch_history_misses` counts affected voices per buffer. The impulse pair test checks that later edits leave earlier echoes intact. |
+
+Run `cargo run --release -p genos-audio-debug -- --controls loop.wav` with a 16-bit PCM WAV.
+Open `genos-debug/audio/controls.wav`. The game starts one loop at 1×, raises pitch and volume from 1.5 to 3.5 s, then drops from 1.8× to 0.9× between 4.5 and 5.5 s.
+The bucket turns down at 5.5 s, the master mutes at 6 s and playback resumes at 6.5 s. The handle stops at 7.5 s.
+Check `controls.json` for the target values and states, and `controls.png` for silence during mute and after stop.
+This probe uses the live threads with a stepped fake device. Pass `--out DIR` to change the output root.
+
+### Low-level mixing
+
 Load PCM with `genos-load`. Build a `Listener` and one `Source` per clip. Call `mix` with the barriers, the device rate, and the frame count. A realtime caller keeps the stereo buffer and calls `mix_into`.
 
 Set `positional` to false for music and UI. Set `bus` with `Bus::for_positional`, or set `Bus::Ui` for a click. `Command::SetBusGain` changes one bus. Set `looping` to keep a clip playing. Set `transmission` when `Renderer::transmission_gains` already computed that source.
 
-A running game calls `start_with` and `Stream::push`. After the camera step it copies `listener_state` into `Listener` and calls `Stream::set_listener`. It does not open the device per buffer. Open one `Renderer`. Call `retain_scene` when the solids change and the frame will not draw. A draw also refreshes that same resident scene when the light data changes. Call `transmission_gains` with the listener and the source positions.
+The lower-level API uses `start_with` and `Stream::push`. After the camera step it copies `listener_state` into `Listener` and calls `Stream::set_listener`. It does not open the device per buffer. Open one `Renderer`. Call `retain_scene` when the solids change and the frame will not draw. A draw also refreshes that same resident scene when the light data changes. Call `transmission_gains` with the listener and the source positions.
+
+## Propagation
+
+### Low-level spatial playback
+
+Call `start_spatial(device, clips)` once for resident clips. The game supplies a `SpatialFrame` after the camera and physics step.
+Use `SpatialFrame::new(listener, surfaces, commands)` and share unchanged surfaces through `Arc<[Surface]>`.
+For water, chain `.with_water(Arc::clone(&water), world.origin, f32_from_f64(world.water_seconds))`.
+Share the water regions until they change. Poses, the origin and the wave clock must describe the same instant.
+
+`SpatialStream::try_submit` returns without waiting for tracing or playback. Only one frame can wait behind the active calculation.
+On `TrySendError::Full(frame)`, retain its events in order for retry with the latest pose. On disconnection, reopen the stream.
+Send up to 32 commands per frame. A positional World `Play` starts propagation.
+The worker tracks loops across frames, including frames with no commands. Use `SetPose` to move a loop and `Stop` to release it.
+One-shots keep their initial paths. Explicit `SetPaths` or `PlayPropagated` transfers path updates back to the caller.
+Music and UI pass through. `stop` joins both threads at shutdown.
+
+In this mode `genos-audio-paths` takes the frame thread's role as the sole producer of the device ring in ADR 0041.
+It traces, validates and publishes the batch in one operation. The mixer snapshots the available commands at the start of each buffer.
+While the game or path worker stalls, `genos-audio` keeps playing with the last complete paths. New events wait for publication.
+The OS schedules the two threads. Neither reserves a CPU core.
+
+Run `cargo run --release -p genos-audio-debug -- --threads` for a headless check with 32 loops.
+It prints three thread ids, 100 timings and the number of 10 ms device buffers completed during a 120 ms frame stall.
+The fake output starts halfway through one period. `periods_at_resume` counts completed writes when the frame wakes.
+`silent_periods` checks all 12 captured buffers. This measures thread separation and excludes a physical sound device.
+Three release runs on the Ryzen 7 9800X3D each completed 12 buffers during the pause, with zero silent buffers and drops.
+This probe uses the game API and changes pitch on all 32 handles before each submission.
+The 32 control updates took 0.41 µs at the median. Submission with shared geometry took 0.95–1.03 µs.
+Worker preparation took 17.22–17.32 µs. The median time from releasing the fake device to observing its completed 10 ms buffer was 1.17 ms.
+The first 100 buffers run unpaced for these measurements. The real-time pause follows them.
+
+| Failure | Probe |
+|---|---|
+| Input outruns tracing or playback | `SpatialStats::busy` counts immediate returns. `published` counts complete batches. `last_trace_ns` times the last successful calculation. |
+| Invalid clip, voice, geometry, pose, clock or batch size | `rejected` counts whole batches discarded by the worker. The previous loops survive. |
+| Playback stops when game updates pause | Run `cargo test -p genos-audio --test spatial` for the delayed underwater impulse, inverted echo, loop movement and event retry. Check `SpatialStats::audio` for device failures and drops. |
+
+### Manual and offline paths
+
+For synchronous control, build an `AcousticScene` on the calling thread.
+Give it up to 32 nearby `Surface` boxes. Reuse the direct `Barrier` bounds and absorption.
+Assign a stable id to each box, including moving solids.
+Set the pressure multiplier `reflection` between 0 and 1.
+Use `cutoff_hz` for transmission and `reflection_hz` for a bounce. Zero bypasses the filter.
+The mixer uses a minimum nonzero cutoff of 10 Hz.
+
+Call `scene.trace(source_position, &listener)`. Pass its result in `Command::PlayPropagated { voice, clip, looping, gain, paths }`.
+After motion, trace again and send `Command::SetPaths { voice, paths }`. The snapshot includes listener orientation.
+Use `SetPose` and `SetTransmission` for ordinary voices only.
+A propagated voice uses the World bus. Requesting a disk clip increments `audio_voice_drop`.
+The 256-slot command ring drops and counts a full-ring write. The callback consumes at most 256 commands per quantum.
+It reads the ordinary listener slot once. If a pose update overlaps that read, the mixer keeps the last complete pose.
+`AudioStats::audio_listener_reuse` counts those buffers. The next buffer can take the new pose.
+Run `cargo test -p genos-audio --lib a_paused_pose_writer` to check that a stalled update cannot block device output.
+
+The CPU uses image sources and finite faces. It considers up to 8 faces with a valid single reflection, ranked by unoccluded amplitude.
+It checks ordered pairs of those faces on distinct boxes. Each leg uses the same thickness test as the direct path.
+All crossings attenuate. The 4 lowest cutoffs on a path filter its samples in series.
+The direct sound and up to 4 strongest echoes arrive from the direction of their last segment.
+Each delay rounds to the nearest device frame. The callback reads the resident clip at that offset.
+It never casts rays or allocates delay buffers.
+
+A loop tracks changes in path length. Its variable delay supplies the pitch shift.
+Gain and filter changes ease over samples. Up to 4 extra taps can fade out.
+After emission a one-shot keeps its routes and arrival times. Updates can still change its gain, direction and filters.
+For an offline mix, create one `Propagation::new(&paths)` per voice.
+Call `update` after motion. Add each voice to a cleared stereo buffer with `mix_into`. Call `quantize_into` once on the sum.
+
+### Listen and measure
+
+Run `cargo run --release -p genos-audio-debug -- --compare recording.wav` with a 16-bit PCM mono or stereo clip up to 10 seconds long.
+Open `genos-debug/audio/comparison.wav`. The four passes play the same centered source dry, with side wall echoes, through a 30 cm wall, and across the waterline to a submerged listener.
+Each pass uses the same mono sum and 48 kHz resampling. The time slot rounds the input up to the next half second and adds half a second for tails and separation.
+The comparison matches stereo RMS across equal slots and scales the loudest peak to 28,000. This exposes changes in tone and timing while compensating for the real drop in level.
+
+Read `passes` in `comparison.json` for the start times and gain corrections. `snapshots` records the original path gains and filters.
+A separate clear 12 m path checks the source against the dry mix. `direct_delay_frames` should be 1679.
+After correcting distance and time, `direct_residual_pcm` measures the maximum sample difference before quantization.
+A value below 1 means the difference is smaller than one 16-bit PCM step. Use `--out DIR` to keep several comparisons.
+The short synthetic bursts below are timing probes.
+
+```sh
+cargo run --release -p genos-audio-debug -- --scene echo
+cargo test -p genos-audio --test propagation
+```
+
+Open `genos-debug/audio/echo.wav`. Three 12 ms bursts pass through a short screen between two walls.
+Listen for separate right and left echoes. The last pair returns after two bounces.
+The PNG plots left above right with a shared peak scale. The JSON includes the PCM hash and timings in microseconds.
+`--scene echo` is the default. `--out DIR` replaces the root `./genos-debug`. Each run replaces the same three files.
+Use `-h` or `--help` to list the arguments. No device or display is necessary.
+
+| Failure | Probe |
+|---|---|
+| Sound arrives early or on the wrong side | Compare `first_frame` and the PNG to each path's `meters`, `ms`, `frame`, `route` and `direction`. |
+| A wall blocks the wrong frequencies | Check `crossings`, `cutoffs_hz`, `gain` and the pressure gains at 125, 1000 and 8000 Hz. `Arrival::gain_at` accepts any band. |
+| A reflection sounds like transmission | The 41 m panel in `a_reflection_only_touches_the_surface` must add zero crossings. An endpoint on the face has no thickness. |
+| A wall closes during flight | `a_wall_closed_during_flight` checks that a 500 Hz wall filters the first arrival at frame 4800. |
+| Motion repeats a shot or loses an echo | `a_pose_update_cannot_replay_an_impulse_while_an_echo_is_in_flight` checks for just two hits at frames 140 and 2939. |
+| Missing echoes or overload | Check `omitted_faces`, `omitted_echoes`, `clipped`, `trace_us`, `mix_us` and stream drop counters. |
+
+On a Ryzen 7 9800X3D, one release run took 0.57 µs median to trace and 40.86 µs median to mix.
+The 95th percentiles were 1.21 and 46.05 µs over 180 buffers of 480 frames, one voice and five paths.
+The previous straight mix plays at frame 0. This 5 m path starts at frame 700, then echoes at 4374, 8276, 12188 and 13027.
+
+### Water and moving sources
+
+```sh
+cargo run --release -p genos-audio-debug -- --scene river --view dip
+cargo run --release -p genos-audio-debug -- --scene ocean --view under
+cargo test -p genos-audio --test water
+cargo test -p genos-audio-debug
+```
+
+Choose `--scene river`, `lake` or `ocean` for the [boat trial](water.md).
+The fixture loads the shared bridge, launches a buoyant hull and steps 6 seconds at 60 Hz.
+It generates separate engine and propeller tones. The clips and the motor target of 2.5 m/s belong to the example.
+The default `--view dip` crosses the surface at 1.5 and 4.5 seconds.
+The fixed listener views are `open`, `deck`, `under` and `dive`.
+Open `genos-debug/audio/river-dip.wav` or the matching file for your scene and view.
+The waveform starts on the left, shifts toward the underwater propeller and ends on the right.
+
+The command prints a summary. Open the JSON at `report` for the snapshots.
+Each snapshot gives the tick, simulation seconds, listener immersion, engine X and both sets of paths.
+Check `source_medium` and `listener_medium` separately.
+The engine can reach a diver through both the hull and the waterline.
+At tick 168 on the river, the engine passes X = 0 under the deck.
+The return from surface 9, side 2, comes from the underside of the road.
+Surface 10 is the moving hull. Surfaces 1 and 5 are the banks.
+Sides 0 to 5 mean −X, +X, −Y, +Y, −Z and +Z.
+The wall and hull materials are illustrative. Optical tint, clarity and reflectance have no effect.
+
+Use `AcousticScene::new(&surfaces)?.with_world(&world)` after the physics step.
+Pass local source and listener positions to `trace`.
+For a scene without physics, use `with_water(&water, origin, seconds)` with the scene clock.
+Both use [`Water::sample`](water.md#game-use) with a wide world position.
+`water_sample` exposes the column, normal and velocity to a caller that generates contact, bubble or wake sounds.
+`medium_at` treats a bridge and a point below the bed as dry.
+A game decides which sounds to start. Update the paths of a continuous sound across a wave without replaying the clip.
+
+The model uses [20 °C reference speeds](https://dbauer.physics.ucla.edu/5b/20-sound-waves/) of 343 m/s in air and 1480 m/s in water.
+Each leg adds its air and water travel times. A 3.43 m air segment and 14.8 m water segment take 20 ms together.
+The wet length probe is `water_meters`.
+`interface_crossings` is an effective count. An endpoint within 12 cm of the surface blends between media.
+Each complete crossing multiplies the amplitude by 0.034. A separate 950 Hz pole muffles the path.
+A surface return uses 0.94 amplitude and a 6500 Hz pole. Underwater it reverses polarity.
+These are fixed approximations for playback. They do not model salinity, temperature changes, refraction or the angular response of the interface.
+
+Each leg uses 8 intervals. The solver clips against the local top and bed and bisects a bank transition 8 times.
+A water reflection uses two local tangent estimates. The solver rejects it when another sampled interface interrupts a leg.
+Narrow features between samples can escape detection. The water query cost also depends on resident regions and wave count.
+A hull uses its current axis-aligned bounds. Sound travels through that box at the surrounding medium speed.
+A separate wall absorption and cutoff describe material loss.
+
+| Failure | Probe |
+|---|---|
+| A wave muffles a dry path | `a_dry_path_just_above_wave_crests` checks 8 m above 4 crests with 1 cm clearance. Only actual interior crossings count. |
+| An override leaves an impossible echo | `a_dry_local_override` checks a 4 m air gap across a submerged path and rejects the surface return. |
+| A dip clicks or repeats a sound | `a_wave_crosses_the_listener` bounds adjacent sample changes on a steady tone. The passage test checks stereo motion, clipping and replay. |
+| Waterline or wall response is wrong | `an_interface_adds_both_flight_times` measures the impulse at 125, 1000 and 8000 Hz in both directions. |
+
+One ocean dip on the same CPU took 40.13 µs median to build the two path sets and 122.09 µs to mix 800 frames.
+The 95th percentiles were 106.02 and 174.88 µs over 360 ticks.
+Path time includes the moving bounds. Mix time includes path updates. Both exclude physics, file output and reporting.
+
+### Measure the 32-voice mix
+
+Run `cargo run --release -p genos-audio-debug -- --bench` on an idle CPU.
+This mode prints JSON without writing files. It uses the echo scene and a 480-frame loop.
+The benchmark warms up for 40 buffers and measures 100 more at 48 kHz.
+Each iteration mixes the ordinary voices, traces 32 sources and mixes their 160 paths.
+Both mixes include quantization. The propagation mix also includes voice updates.
+The command rejects silent results and a missing path. It excludes the command ring and device write.
+
+Five release runs on the Ryzen 7 9800X3D gave these CPU times in microseconds.
+Each column summarizes the five runs. The last column is the slowest individual measurement.
+
+| Operation | Median of medians | Median of 95th percentiles | Maximum |
+|---|---:|---:|---:|
+| Ordinary mix | 98.49 | 102.06 | 159.73 |
+| Synchronous path calculation | 16.83 | 17.31 | 25.28 |
+| Mix with four echoes per voice | 934.05 | 948.74 | 1124.33 |
+
+The propagated mix took about 0.84 ms more per 10 ms buffer at the median.
+This is a steady room with three boxes. Moving water, other hardware and concurrent workloads can change that cost.
 
 ## Limits
 
-There is no HRTF, no elevation cue, and no surround layout. There is no reflection, diffraction, air absorption, or frequency-dependent wall filter. A reverb zone is one Schroeder tail. Low does not step it.
+There is no HRTF, no elevation cue, and no surround layout. The ordinary mix still uses broadband direct transmission without delay.
+The propagation stage of [ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md) is partial.
+Callers supply nearby boxes and material values. There is no physics broadphase query, portal solver, diffraction, air absorption or diffuse send.
+The CPU approximation can miss double bounces on faces without a valid single bounce. The GPU pass is unchanged. A reverb zone is one Schroeder tail. Low does not step it.
 
 The loader does not open a device. The cooked clip is IMA ADPCM. Voice chat, MIDI, and synthesis are not in this crate.
 
@@ -52,7 +321,7 @@ The transmission pass reads the resident occluder bounds and absorption. The cam
 
 WASAPI and CoreAudio are not run from this Linux machine.
 
-A console crate implements `DevicePath` outside this repository. `debug/audio` is still a later stage. The bus-gain probe until that binary lands is `AudioStats::world_gain`, `music_gain`, and `ui_gain`.
+A console crate implements `DevicePath` outside this repository. `debug/audio` runs headless. A live panel and MCP controls remain future work. The bus-gain probes are `AudioStats::world_gain`, `music_gain`, and `ui_gain`.
 
 `cargo test -p genos-audio` hashes the mix of `tests/golden/tape.pcm` at 48 kHz. The expected digest is `tests/golden/positional.sha256`. Unity bus gains match that digest. `tests/golden/music_silent.sha256` is the same tape with a music source whose bus gain is 0, so the digest matches the positional hash. A third digest, `tests/golden/paths.sha256`, covers loop wrap, a Doppler cursor that wraps, a non-trivial exp reduction, an `i16` clip, and two voices. Those tests do not open a device.
 
@@ -61,7 +330,7 @@ A console crate implements `DevicePath` outside this repository. `debug/audio` i
 - **Replicated state.** None. The mixed buffer stays in the process that called `mix`.
 - **Authority.** That process.
 - **Prediction / rollback.** None. `mix` does not rewind.
-- **Determinism.** `mix` is a pure function of its arguments at unity bus gains. `mix_buses` is a pure function of its arguments, including the bus gains. The stored-tape hash is the check. Bus gains stay in the process.
+- **Determinism.** `mix` is a pure function of its arguments at unity bus gains. `mix_buses` is a pure function of its arguments, including the bus gains. The stored-tape hash is the check. Bus gains stay in the process. The echo replay hashes its quantized samples. Boat replay checks repeatability in one process. Cross-platform wave replay remains unverified. Timing values are outside the hash.
 - **Headless server.** No sound device. The server does not call `submit`. The design's play-command lines replace this section in the commit that sends them.
 
 ## Decisions

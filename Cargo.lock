@@ -220,6 +220,7 @@ version = "0.1.0"
 dependencies = [
  "genos-load",
  "genos-math",
+ "genos-physics",
  "genos-window",
 ]
 
@@ -229,6 +230,22 @@ version = "0.1.0"
 dependencies = [
  "genos-audio",
  "genos-load",
+]
+
+[[package]]
+name = "genos-audio-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-audio",
+ "genos-debug",
+ "genos-json",
+ "genos-load",
+ "genos-math",
+ "genos-physics",
+ "genos-physics-debug",
+ "genos-scene",
+ "genos-scene-lib",
+ "genos-ui",
 ]
 
 [[package]]
@@ -747,6 +764,22 @@ version = "0.1.0"
 dependencies = [
  "genos-json",
  "genos-ui",
+]
+
+[[package]]
+name = "genos-water"
+version = "0.1.0"
+dependencies = [
+ "genos-debug",
+ "genos-input",
+ "genos-math",
+ "genos-physics",
+ "genos-physics-debug",
+ "genos-render",
+ "genos-scene",
+ "genos-scene-lib",
+ "genos-ui",
+ "genos-window",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 # World audio occlusion
 
-Status: design stub (11 Dec 2026). Nothing is built. Plan: [world plan](world/plan.md) phase W8. It extends [audio design](audio-design.md) §4 "Propagation" and §8 "Occlusion" ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md)).
+The [audio mixer](audio.md#propagation) handles nearby boxes and water. World-cell integration remains a design stub. Plan: [world plan](world/plan.md) phase W8. It extends [audio design](audio-design.md) §4 "Propagation" and §8 "Occlusion" ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md)).
 
 ## Goal
 
@@ -17,7 +17,7 @@ A sound in a 16 km world is muffled by the walls and the hills between it and th
 
 ## Code
 
-Not built. Planned: the occlusion query in `crates/audio` (CPU, the golden path) and in `transmit.comp` (GPU), the heightfield segment test shared with `genos-terrain`, and the probes on `debug/audio`.
+`genos_audio::AcousticScene` accepts caller-selected boxes. [Audio probes](audio.md#listen-and-measure) cover transmission and echoes. The GPU still computes broadband transmission only. The heightfield segment test and cell queries remain planned.
 
 ## Game use
 
@@ -25,7 +25,7 @@ Planned: nothing new for a game that plays sounds. `AudioSettings` keys `terrain
 
 ## Limits
 
-Everything. Open: diffraction around building corners and portal paths across world cells.
+Terrain occlusion, atmospheric absorption, outdoor reverb selection, diffraction and portal paths across cells remain open.
 
 ## Networking
 

@@ -31,7 +31,7 @@ toi_failed, toi_deferred, pair_slices, dynamic_pair_impulses, linear_energy,
 rotational_energy, max_speed, min_y, a bitwise state hash, contact_points,
 sleeping_bodies, pair_tests, broadphase_builds, tree_nodes, islands,
 awake_bodies, solver_bodies, wheel_rays, vehicle_count, tyre_contacts, drive_wheels
-and orbit_radius_m.";
+orbit_radius_m, displaced_m3, buoyancy_n and heel_deg.";
 
 struct Options {
     list: bool,
@@ -279,10 +279,8 @@ fn handle(session: &mut Session, name: &str, args: &Value) -> Result<Value, Stri
         },
         "physics_body" => {
             let index = args.get("index").and_then(Value::as_u64).unwrap_or(0);
-            let body = usize::try_from(index)
-                .ok()
-                .and_then(|i| session.world.bodies.get(i))
-                .ok_or("no such body")?;
+            let id = usize::try_from(index).map_err(|_| "no such body")?;
+            let body = session.world.bodies.get(id).ok_or("no such body")?;
             let v = |v: genos_math::Vec3| {
                 json::array(vec![
                     json::float(f64::from(v.x)),
@@ -292,6 +290,15 @@ fn handle(session: &mut Session, name: &str, args: &Value) -> Result<Value, Stri
             };
             let o = body.orientation;
             Ok(json::object([
+                ("water", session.world.water_load(id).map_or(Value::Null, |load| {
+                    json::object([
+                        ("displaced_m3", json::float(f64::from(load.volume_m3))),
+                        ("buoyancy_n", json::float(f64::from(load.buoyancy_n))),
+                        ("drag_n", v(load.drag_n)),
+                        ("torque_nm", v(load.torque_nm)),
+                        ("wet_columns", json::int(i64::try_from(load.wet_columns).unwrap_or(i64::MAX))),
+                    ])
+                })),
                 ("position", v(body.position)),
                 ("velocity", v(body.velocity)),
                 ("angular_velocity", v(body.angular_velocity)),

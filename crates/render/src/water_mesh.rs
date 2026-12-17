@@ -1,0 +1,519 @@
+use crate::gate::{
+    guard, CREST_FOAM, OCEAN_WAVES, WATERLINE, WATER_APPEARANCE, WATER_CLOCK, WATER_LIGHT,
+    WATER_WAKE,
+};
+use crate::pack::GpuVertex;
+use genos_math::f32_from_f64;
+use genos_scene::water::{Water, WidePos};
+use genos_scene::{Camera, Vec3, CAMERA_NEAR};
+
+/// A body crossing the surface, in the same world coordinates as the camera.
+/// The renderer subtracts the sampled current from the body's velocity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterMotion {
+    pub center: Vec3,
+    pub velocity: Vec3,
+    /// Half the beam in meters.
+    pub half_width: f32,
+    /// Vertical extent on either side of the center in meters.
+    pub half_height: f32,
+}
+
+// Match WAKE_CAP and Wake in reflections_water.frag.
+pub(crate) const WAKE_CAP: usize = 6;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Wake {
+    pub origin: [f32; 4],
+    pub motion: [f32; 4],
+}
+
+impl WaterMotion {
+    fn wake(&self, grid: &Grid<'_>) -> Option<Wake> {
+        let p = self.center;
+        let point = WidePos::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
+        let sample = grid.water.sample(point, grid.seconds)?;
+        let relative = self.velocity - sample.velocity;
+        let speed = relative.x.hypot(relative.z);
+        if !self.half_width.is_finite()
+            || self.half_width <= 0.0
+            || !self.half_height.is_finite()
+            || sample.immersion.abs() >= self.half_height
+            || !speed.is_finite()
+            || speed < 0.15
+        {
+            return None;
+        }
+        let overlap = 1.0 - sample.immersion.abs() / self.half_height;
+        Some(Wake {
+            origin: [
+                f32_from_f64(point.x - grid.eye.x),
+                f32_from_f64(point.z - grid.eye.z),
+                self.half_width,
+                f32::from(u16::try_from(sample.region).ok()?),
+            ],
+            motion: [relative.x / speed, relative.z / speed, speed, overlap],
+        })
+    }
+}
+
+// water_data.glsl. Each axis has at most 25 + 9 * 14 entries before deduplication.
+const AXIS_CAP: usize = 152;
+const WAVE_CAP: usize = 8;
+pub(crate) const OCEAN_BLOCKS: usize = 2 + WAVE_CAP * 2 + AXIS_CAP / 2;
+
+#[derive(Clone)]
+pub(crate) struct OceanGrid {
+    pub blocks: Box<[[f32; 4]; OCEAN_BLOCKS]>,
+    pub cells: u32,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct WaterDraw {
+    pub ocean: Option<OceanGrid>,
+    pub light: WaterLight,
+    pub wakes: [Wake; WAKE_CAP],
+    pub first: u32,
+    pub count: u32,
+    pub immersion: f32,
+    /// Local surface normal and near distance while the water crosses the lens.
+    pub lens: [f32; 4],
+    pub view_tan: f32,
+    pub seconds: f32,
+    pub relative_z: f32,
+    pub far: f32,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct WaterLight {
+    pub sun: [f32; 4],
+    pub sunlight: [f32; 4],
+    pub ambient: [f32; 4],
+}
+
+impl WaterLight {
+    fn from_world(world: &crate::World) -> Self {
+        let scene = &world.scene;
+        let scale = scene.lighting.sky_ambient_scale();
+        let sky = scene
+            .sky
+            .as_ref()
+            .map_or(world.reflection_sky, |sky| sky.color);
+        let mut light = Self::default();
+        for (i, color) in sky.into_iter().enumerate() {
+            light.ambient[i] = color.max(0.0) * scale[i];
+        }
+        light.ambient[3] = f32::from(u8::from(scene.reflections.crest_foam && guard(CREST_FOAM)));
+        if guard(WATER_LIGHT) {
+            if let Some(sun) = (0..scene.light_len())
+                .map(|i| scene.light(i))
+                .find(|light| genos_scene::is_sun(light))
+            {
+                let dir = -sun.direction.normalize();
+                light.sun = [dir.x, dir.y, dir.z, 0.0];
+                for (i, color) in sun.color.iter().enumerate() {
+                    light.sunlight[i] = color.max(0.0) * dir.y.max(0.0);
+                }
+            }
+        }
+        light
+    }
+}
+
+impl WaterDraw {
+    pub fn active(&self) -> bool {
+        self.count != 0 || self.overlay()
+    }
+
+    pub fn overlay(&self) -> bool {
+        self.immersion > 0.0 || self.lens[3] > 0.0
+    }
+}
+
+pub(crate) fn append(
+    vertices: &mut Vec<GpuVertex>,
+    world: &crate::World,
+    camera: &Camera,
+    relative_z: f32,
+    aspect: f32,
+) -> WaterDraw {
+    MeshInput::capture(world, camera, relative_z, aspect)
+        .map_or_else(WaterDraw::default, |input| input.append(vertices))
+}
+
+// Everything read by the water pass on the CPU. The worker never clones
+// the game's mesh library, scene graph, lighting history or physics world.
+#[derive(PartialEq)]
+pub(crate) struct MeshInput {
+    water: Water,
+    seconds: f32,
+    eye: WidePos,
+    far: f32,
+    view_tan: f32,
+    relative_z: f32,
+    aspect: f32,
+    motions: Vec<WaterMotion>,
+    light: WaterLight,
+}
+
+impl MeshInput {
+    pub(crate) fn capture(
+        world: &crate::World,
+        camera: &Camera,
+        relative_z: f32,
+        aspect: f32,
+    ) -> Option<Self> {
+        let scene = &world.scene;
+        if scene.water.is_empty()
+            || !scene.reflections.enabled
+            || !scene.reflections.water
+            || camera.parallel_half > 0.0
+        {
+            return None;
+        }
+        let eye = camera.position;
+        Some(Self {
+            water: scene.water.clone(),
+            seconds: if guard(WATER_CLOCK) {
+                scene.water_seconds
+            } else {
+                0.0
+            },
+            eye: WidePos::new(f64::from(eye.x), f64::from(eye.y), f64::from(eye.z)),
+            far: camera.far,
+            view_tan: camera.view_tan,
+            relative_z,
+            aspect,
+            motions: world.water_motions.clone(),
+            light: WaterLight::from_world(world),
+        })
+    }
+
+    pub(crate) fn append(&self, vertices: &mut Vec<GpuVertex>) -> WaterDraw {
+        let grid = Grid {
+            water: &self.water,
+            seconds: self.seconds,
+            eye: self.eye,
+        };
+        let relative_z = self.relative_z;
+        let aspect = self.aspect;
+        let relative_z = if relative_z == 0.0 {
+            self.far * CAMERA_NEAR / (CAMERA_NEAR - self.far)
+        } else {
+            relative_z
+        };
+        let near = -relative_z / (1.0 - relative_z / self.far);
+        let column = grid
+            .water
+            .sample(grid.eye, grid.seconds)
+            .filter(|s| s.immersion <= s.depth);
+        // A surface farther from the eye than a near-plane corner cannot cross the lens.
+        let radius = near * (1.0 + self.view_tan.powi(2) * (1.0 + aspect * aspect)).sqrt();
+        let lens = column
+            .filter(|s| guard(WATERLINE) && s.immersion.abs() * s.normal.y <= radius)
+            .map_or([0.0; 4], |s| [s.normal.x, s.normal.y, s.normal.z, near]);
+        let split = lens[3] > 0.0;
+        let submerged = column.filter(|s| s.immersion > 0.0 || split);
+        if let Some(sample) = submerged {
+            let (weights, clarity) = grid.appearance(sample.region);
+            vertices.extend(
+                [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]].map(|[x, y]| GpuVertex {
+                    pos: [x, y, 0.0],
+                    albedo: [sample.velocity.x, sample.velocity.z, sample.depth],
+                    normal: [0.0, 1.0, 0.0],
+                    shade: 0.0,
+                    uv: [0.0, clarity],
+                    joints: [0; 4],
+                    weights,
+                }),
+            );
+        }
+        let first = vertices.len();
+        let xs = axis(grid.eye.x, self.far, lens[3]);
+        let zs = axis(grid.eye.z, self.far, lens[3]);
+        let ocean = grid.ocean(&xs, &zs);
+        if ocean.is_some() {
+            let (weights, clarity) = grid.appearance(0);
+            // One two-triangle template per instance. Keep the CPU path's diagonal.
+            vertices.extend(
+                [[0., 0.], [0., 1.], [1., 1.], [0., 0.], [1., 1.], [1., 0.]].map(|[x, z]| {
+                    GpuVertex {
+                        pos: [x, 0., z],
+                        albedo: [0.; 3],
+                        normal: [0.; 3],
+                        shade: -1.,
+                        uv: [0.0, clarity],
+                        joints: [0; 4],
+                        weights,
+                    }
+                }),
+            );
+        } else {
+            grid.append_cells(vertices, &xs, &zs);
+        }
+        let (Ok(first), Ok(end)) = (u32::try_from(first), u32::try_from(vertices.len())) else {
+            return WaterDraw::default();
+        };
+        let mut wakes = [Wake::default(); WAKE_CAP];
+        if guard(WATER_WAKE) {
+            for (slot, wake) in wakes
+                .iter_mut()
+                .zip(self.motions.iter().filter_map(|m| m.wake(&grid)))
+            {
+                *slot = wake;
+            }
+        }
+        WaterDraw {
+            ocean,
+            light: self.light.clone(),
+            wakes,
+            first,
+            count: end - first,
+            immersion: submerged.map_or(0.0, |sample| sample.immersion),
+            view_tan: self.view_tan,
+            seconds: grid.seconds,
+            lens,
+            relative_z,
+            far: self.far,
+        }
+    }
+}
+
+fn axis(eye: f64, far: f32, lens: f32) -> Vec<f64> {
+    let mut points = Vec::new();
+    let mut step = 0.5;
+    for _ in 0..10 {
+        let center = (eye / step).round() * step;
+        for index in -12..=12 {
+            if step > 0.5 && i32::abs(index) < 6 {
+                continue;
+            }
+            points.push(center + f64::from(index) * step);
+        }
+        if step * 11.0 >= f64::from(far) {
+            break;
+        }
+        step *= 2.0;
+    }
+    // Anchor the near triangles to the sampled eye height. Without this,
+    // interpolation across a 50 cm cell can miss a crest by several cm.
+    if lens > 0.0 && points.len() + 3 <= AXIS_CAP {
+        let offset = f64::from(lens);
+        points.extend([eye - offset, eye, eye + offset]);
+    }
+    points.sort_unstable_by(f64::total_cmp);
+    points.dedup();
+    points
+}
+
+struct Grid<'a> {
+    water: &'a Water,
+    seconds: f32,
+    eye: WidePos,
+}
+
+#[derive(Clone, Copy)]
+struct Node {
+    xz: [f64; 2],
+    hit: Option<(usize, GpuVertex)>,
+}
+
+impl Grid<'_> {
+    // Water vertices have no bones. Carry the region's RGB in the normalized
+    // weight channels. Clarity scales the default visibility distance.
+    fn appearance(&self, region: usize) -> ([u16; 4], f32) {
+        let appearance = if guard(WATER_APPEARANCE) {
+            self.water.appearance(region).unwrap_or_default()
+        } else {
+            genos_scene::water::WaterAppearance::default()
+        };
+        let [r, g, b] = appearance.color.map(crate::pack::unorm16);
+        ([r, g, b, 0], appearance.clarity)
+    }
+
+    fn ocean(&self, xs: &[f64], zs: &[f64]) -> Option<OceanGrid> {
+        let (level, depth, waves) = self.water.ocean_only()?;
+        if waves.len() > WAVE_CAP || xs.len().max(zs.len()) > AXIS_CAP {
+            return None;
+        }
+        let mut blocks = Box::new([[0.0; 4]; OCEAN_BLOCKS]);
+        let cols = u16::try_from(xs.len() - 1).ok()?;
+        let rows = u16::try_from(zs.len() - 1).ok()?;
+        let components = if guard(OCEAN_WAVES) {
+            u16::try_from(waves.len()).ok()?
+        } else {
+            0
+        };
+        blocks[0] = [
+            f32::from(cols),
+            f32::from(rows),
+            f32::from(components),
+            genos_math::optics::SHORE_CAP,
+        ];
+        blocks[1] = [f32_from_f64(level - self.eye.y), depth, 0.0, 0.0];
+        for (i, wave) in waves.iter().enumerate() {
+            let ([dx, dz], k, phase) = wave.phase_at([self.eye.x, self.eye.z], self.seconds);
+            blocks[2 + 2 * i] = [dx, dz, k, phase % std::f64::consts::TAU].map(f32_from_f64);
+            blocks[3 + 2 * i] = [wave.amplitude, wave.steepness, wave.speed, 0.0];
+        }
+        // Two interleaved vec2 entries per std430 vec4. X and Z lengths may differ.
+        let axes = &mut blocks[2 + 2 * WAVE_CAP..];
+        for (channel, points, eye) in [(0, xs, self.eye.x), (1, zs, self.eye.z)] {
+            for (i, x) in points.iter().enumerate() {
+                axes[i / 2][2 * (i % 2) + channel] = f32_from_f64(x - eye);
+            }
+        }
+        Some(OceanGrid {
+            blocks,
+            cells: u32::from(cols) * u32::from(rows),
+        })
+    }
+
+    fn append_cells(&self, vertices: &mut Vec<GpuVertex>, xs: &[f64], zs: &[f64]) {
+        let mut previous = Vec::with_capacity(xs.len());
+        let mut row = Vec::with_capacity(xs.len());
+        for &z in zs {
+            row.extend(xs.iter().map(|&x| self.sample([x, z])));
+            for (top, bottom) in previous.windows(2).zip(row.windows(2)) {
+                self.triangle(vertices, [&top[0], &bottom[0], &bottom[1]]);
+                self.triangle(vertices, [&top[0], &bottom[1], &top[1]]);
+            }
+            std::mem::swap(&mut previous, &mut row);
+            row.clear();
+        }
+    }
+
+    fn sample(&self, xz: [f64; 2]) -> Node {
+        let [x, z] = xz;
+        let point = WidePos::new(x, self.eye.y, z);
+        let hit =
+            self.water
+                .sample_with_compression(point, self.seconds)
+                .map(|(s, compression)| {
+                    let (weights, clarity) = self.appearance(s.region);
+                    let vertex = GpuVertex {
+                        pos: [
+                            f32_from_f64(x - self.eye.x),
+                            f32_from_f64(s.surface_y - self.eye.y),
+                            f32_from_f64(z - self.eye.z),
+                        ],
+                        albedo: [s.velocity.x, s.velocity.z, s.depth],
+                        normal: [s.normal.x, s.normal.y, s.normal.z],
+                        // Negative values distinguish region triangles from legacy quads.
+                        shade: -1.0 - u16::try_from(s.region).map_or(65_536.0, f32::from),
+                        uv: [compression, clarity],
+                        joints: [0; 4],
+                        weights,
+                    };
+                    (s.region, vertex)
+                });
+        Node { xz, hit }
+    }
+
+    fn triangle(&self, out: &mut Vec<GpuVertex>, nodes: [&Node; 3]) {
+        let regions = nodes.map(|n| n.hit.map(|(region, _)| region));
+        if regions[0] == regions[1] && regions[0] == regions[2] {
+            if regions[0].is_some() {
+                out.extend(
+                    nodes
+                        .into_iter()
+                        .filter_map(|node| node.hit.map(|(_, v)| v)),
+                );
+            }
+            return;
+        }
+        for (index, region) in regions.into_iter().enumerate() {
+            let Some(id) = region else { continue };
+            if regions[..index].contains(&region) {
+                continue;
+            }
+            let mut polygon = [None; 4];
+            let mut count = 0;
+            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                if regions[a] == region {
+                    polygon[count] = nodes[a].hit;
+                    count += 1;
+                }
+                if (regions[a] == region) != (regions[b] == region) {
+                    let (inside, outside) = if regions[a] == region { (a, b) } else { (b, a) };
+                    polygon[count] = self.bank(*nodes[inside], *nodes[outside], id).hit;
+                    count += 1;
+                }
+            }
+            if let [Some((_, a)), Some((_, b)), Some((_, c)), d] = polygon {
+                out.extend([a, b, c]);
+                if let Some((_, d)) = d {
+                    out.extend([a, c, d]);
+                }
+            }
+        }
+    }
+
+    fn bank(&self, mut inside: Node, mut outside: Node, region: usize) -> Node {
+        for _ in 0..7 {
+            let mid = self.sample([
+                inside.xz[0].midpoint(outside.xz[0]),
+                inside.xz[1].midpoint(outside.xz[1]),
+            ]);
+            if mid.hit.is_some_and(|(id, _)| id == region) {
+                inside = mid;
+            } else {
+                outside = mid;
+            }
+        }
+        inside
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use genos_scene::water::GerstnerWave;
+    use genos_scene::{Floor, Scene};
+
+    #[test]
+    fn an_ocean_uploads_one_quad_and_falls_back_without_dropping_waves() -> Result<(), String> {
+        let scene = Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 50.0,
+            half_z: 50.0,
+            color: [1.0; 3],
+        });
+        let mut world = crate::World::from_scene(scene);
+        let mut camera = Camera::new(0.0, 5.25, 0.0);
+        camera.position.y = 2.0;
+        let mut vertices = Vec::new();
+        let wave = GerstnerWave {
+            direction: [1.0, 0.3],
+            amplitude: 0.015,
+            wavelength: 6.0,
+            speed: 2.0,
+            steepness: 0.3,
+        };
+        for count in [0, WAVE_CAP, WAVE_CAP + 1] {
+            vertices.clear();
+            world.scene.water = Water::new();
+            world.scene.water.add_ocean(0.0, 4.0, vec![wave; count])?;
+            let draw = append(&mut vertices, &world, &camera, 0.0, 1.0);
+            if count <= WAVE_CAP {
+                assert_eq!(vertices.len(), 6);
+                let cells = draw.ocean.ok_or("missing instanced ocean")?.cells;
+                assert!(cells > 1000);
+            } else {
+                assert!(draw.ocean.is_none());
+                assert!(vertices.len() > 6000);
+                let expected = world
+                    .scene
+                    .water
+                    .sample(WidePos::new(0.0, 0.0, 0.0), 0.0)
+                    .ok_or("surface")?;
+                let at_origin = vertices
+                    .iter()
+                    .find(|v| v.pos[0].abs() < 1.0e-6 && (v.pos[2] + 5.25).abs() < 1.0e-6)
+                    .ok_or("missing node")?;
+                assert!((at_origin.pos[1] + 2.0 - f32_from_f64(expected.surface_y)).abs() < 1.0e-5);
+            }
+        }
+        Ok(())
+    }
+}

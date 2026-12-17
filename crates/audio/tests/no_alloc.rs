@@ -157,6 +157,25 @@ fn the_quantum_callback_does_not_allocate() {
         bus: Bus::Music,
         gain: BusGain::SILENT,
     }));
+    let paths = genos_audio::AcousticScene::new(&[])
+        .unwrap()
+        .trace(
+            Vec3::X * 0.1,
+            &Listener {
+                position: Vec3::ZERO,
+                facing: -Vec3::Z,
+                velocity: Vec3::ZERO,
+            },
+        )
+        .unwrap();
+    assert!(stream.push(Command::PlayPropagated {
+        voice: 1,
+        clip: 0,
+        looping: true,
+        gain: 0.5,
+        paths
+    }));
+    assert!(stream.push(Command::SetPaths { voice: 1, paths }));
     PANICKED.store(false, Ordering::SeqCst);
     assert!(
         capture.worker() != 0,
@@ -239,4 +258,55 @@ fn a_disk_quantum_does_not_allocate() {
     capture.release(usize::MAX);
     stream.stop();
     assert!(wrote, "the disk callback did not write a quantum");
+}
+
+#[test]
+fn a_modulated_game_voice_does_not_allocate_in_the_callback(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _guard = lock_test();
+    let (device, capture) = FakeDevice::new(480, 480 * 3);
+    capture.hold();
+    let clip = Pcm {
+        channels: 1,
+        sample_rate: 48_000,
+        samples: vec![1000, -1000],
+    };
+    let mut game = genos_audio::start_audio(device, vec![clip], &[("engines", Bus::World)])?;
+    let engine = game
+        .bucket("engines")
+        .ok_or("missing bucket")?
+        .play_loop_at(0, Vec3::X)?;
+    let listener = Listener {
+        position: Vec3::ZERO,
+        facing: -Vec3::Z,
+        velocity: Vec3::ZERO,
+    };
+    game.update(genos_audio::SpatialFrame::new(listener, [], vec![]))?;
+    let start = std::time::Instant::now();
+    while game.stats().published < 1 || capture.parked() == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        std::thread::yield_now();
+    }
+    PANICKED.store(false, Ordering::SeqCst);
+    WATCH.store(capture.worker(), Ordering::SeqCst);
+    for i in 1..=3 {
+        if i == 2 {
+            engine.set_mix(0.5, 1.3)?;
+        }
+        if i == 3 {
+            assert!(engine.stop());
+        }
+        ARMED.store(true, Ordering::SeqCst);
+        capture.release(1);
+        while capture.filled() < i * 960 && start.elapsed() < std::time::Duration::from_secs(3) {
+            std::thread::yield_now();
+        }
+        ARMED.store(false, Ordering::SeqCst);
+        assert_eq!(capture.filled(), i * 960);
+    }
+    WATCH.store(0, Ordering::SeqCst);
+    drop(game);
+    assert!(!PANICKED.load(Ordering::SeqCst));
+    assert_eq!(capture.samples()[281], 1000);
+    Ok(())
 }

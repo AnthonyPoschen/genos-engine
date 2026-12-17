@@ -16,12 +16,23 @@ mod bus;
 mod device;
 mod disk;
 mod engine;
+mod game;
+pub use game::{
+    start_audio, AudioBucket, AudioError, AudioTick, GameAudio, PlaybackState, VoiceHandle, Volume,
+};
 mod mix;
+mod modulation;
 mod path;
 mod poly;
+pub mod propagation;
+pub use propagation::{
+    AcousticScene, Arrival, Face, Medium, Paths, Propagation, Route, Surface, WATER_SPEED,
+};
 mod reverb;
 mod ring;
 mod space;
+mod spatial;
+pub use spatial::{start_spatial, SpatialFrame, SpatialStats, SpatialStream};
 
 pub use bus::{Bus, BusGain, BusGains};
 #[cfg(target_os = "linux")]
@@ -33,8 +44,8 @@ pub use device::WasapiDevice;
 pub use engine::{start_disk, start_with, AudioStats, Stream};
 pub use genos_math::Vec3;
 pub use mix::{
-    allocating_mix_entries, mix, mix_bus_into, mix_buses, mix_into, mix_into_buses, Barrier,
-    Listener, Source,
+    allocating_mix_entries, mix, mix_bus_into, mix_buses, mix_into, mix_into_buses, quantize_into,
+    Barrier, Listener, Source,
 };
 pub use path::{calling_thread, DevicePath, FakeCapture, FakeDevice, NullDevice, OpenedDevice};
 pub use reverb::{apply_reverb, zone_index, Quality, Reverb, Zone};

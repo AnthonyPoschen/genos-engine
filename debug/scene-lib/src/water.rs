@@ -1,0 +1,109 @@
+use genos_scene::water::{GerstnerWave, RiverPoint, Water, WaterAppearance, WidePos, WindSea};
+
+fn number<T: std::str::FromStr>(word: &str) -> Result<T, String> {
+    word.parse().map_err(|_| format!("bad water number {word}"))
+}
+
+pub(super) fn add(water: &mut Water, words: &[&str]) -> Result<(), String> {
+    match words {
+        ["ocean", level, depth, "wind", speed, heading, fetch] => {
+            let wind = WindSea {
+                speed: number(speed)?,
+                heading_degrees: number(heading)?,
+                fetch: number(fetch)?,
+            };
+            let depth = number(depth)?;
+            water.add_ocean(number(level)?, depth, wind.waves(depth)?)?;
+        }
+        ["ocean", _, _, "wind", ..] => {
+            return Err("ocean wind needs speed heading fetch".into());
+        }
+        ["ocean", level, depth, rest @ ..] => {
+            let (rows, []) = rest.as_chunks::<6>() else {
+                return Err(
+                    "each ocean wave needs dx dz amplitude wavelength speed steepness".into(),
+                );
+            };
+            let mut waves = Vec::with_capacity(rows.len());
+            for [x, z, amplitude, wavelength, speed, steepness] in rows {
+                waves.push(GerstnerWave {
+                    direction: [number(x)?, number(z)?],
+                    amplitude: number(amplitude)?,
+                    wavelength: number(wavelength)?,
+                    speed: number(speed)?,
+                    steepness: number(steepness)?,
+                });
+            }
+            water.add_ocean(number(level)?, number(depth)?, waves)?;
+        }
+        ["lake", level, depth, rest @ ..] => {
+            let (rows, []) = rest.as_chunks::<2>() else {
+                return Err("each lake vertex needs x z".into());
+            };
+            let mut polygon = Vec::with_capacity(rows.len());
+            for [x, z] in rows {
+                polygon.push([number(x)?, number(z)?]);
+            }
+            water.add_lake(polygon, number(level)?, number(depth)?)?;
+        }
+        ["river", rest @ ..] => {
+            let (rows, []) = rest.as_chunks::<6>() else {
+                return Err("each river point needs x y z width depth speed".into());
+            };
+            let mut points = Vec::with_capacity(rows.len());
+            for [x, y, z, width, depth, speed] in rows {
+                points.push(RiverPoint {
+                    center: WidePos::new(number(x)?, number(y)?, number(z)?),
+                    width: number(width)?,
+                    depth: number(depth)?,
+                    speed: number(speed)?,
+                });
+            }
+            water.add_river(points)?;
+        }
+        ["appearance", region, r, g, b, clarity] => {
+            water.set_appearance(
+                number(region)?,
+                WaterAppearance {
+                    color: [number(r)?, number(g)?, number(b)?],
+                    clarity: number(clarity)?,
+                },
+            )?;
+        }
+        ["appearance", ..] => return Err("water appearance needs region r g b clarity".into()),
+        ["ocean" | "lake", ..] => return Err("water needs a surface level and depth".into()),
+        _ => return Err("water needs ocean, lake, river or appearance".into()),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wind_generates_a_playable_ocean_without_replacing_the_local_lake() -> Result<(), String> {
+        let entry = crate::parse_str(
+            "name coast\nkind stress\nwater ocean 3 25 wind 14 90 5000\n\
+             water appearance 0 0.1 0.2 0.3 2\nwater lake 8 2 0 0 6 0 6 6 0 6\n\
+             checkpoint open 0 1 0 yaw 0\ncheck open mean 1\n",
+        )?;
+        let lake = entry
+            .water
+            .sample(WidePos::new(3.0, 8.0, 3.0), 1.0)
+            .ok_or("missing water")?;
+        assert_eq!(lake.surface_y, 8.0);
+        let sea = entry
+            .water
+            .sample(WidePos::new(-20.0, 0.0, 7.0), 1.0)
+            .ok_or("missing water")?;
+        assert_eq!(sea.region, 0);
+        assert!(sea.velocity.length() > 0.05);
+        assert_eq!(entry.water.appearance(0).ok_or("no tint")?.clarity, 2.0);
+        for args in ["-1 30 100", "1 NaN 100", "2 0 0", "3 30", "1 2 3 4"] {
+            let row = format!("water ocean 3 3 wind {args}\n");
+            assert!(crate::parse_str(&row).unwrap_err().starts_with("line 1:"));
+        }
+        Ok(())
+    }
+}

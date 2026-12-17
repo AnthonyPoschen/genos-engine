@@ -527,17 +527,26 @@ Role: OUT · Literature: Luebke and Georges, I3D 1995 · More detail: [reflectio
 **Portal transform**: the rigid map from a point on the source side of a portal to the linked side.
 Role: VIS · Literature: Luebke and Georges, I3D 1995 (the opening); the rigid map is ours · More detail: [reflections design, mirrors](../systems/reflections-design.md#mirrors)
 
-**Water surface**: the mesh that shades reflection, refraction, and absorption from a Gerstner displacement.
+The **Water surface** mesh shades reflection, refraction, absorption and in-scattering. The ocean uses Gerstner displacement.
 Role: OUT · Literature: Finch, GPU Gems ch. 1, 2004 · More detail: [reflections design, water](../systems/reflections-design.md#water)
 
 **Refraction**: the bent transmitted direction through a surface, from Snell's law.
 Role: SAMPLE · Literature: Snell's law; Walter et al., EGSR 2007 (the BTDF we do not stochastic-sample) · More detail: [reflections design, optics](../systems/reflections-design.md#optics)
 
-**Caustic**: light focused onto a receiver by refraction. The image-space map is written into the surface cache.
+**Caustic**: light focused onto a receiver by refraction. The water pass estimates the focus of sunlight at visible submerged points.
 Role: LIGHTS · Literature: Shah, Konttinen, and Pattanaik, IEEE TVCG 13(2), 2007 · More detail: [reflections design, water](../systems/reflections-design.md#water)
 
 **Shoreline**: the shallow band where wave height is clamped by depth and foam coverage comes from that clamp and the displacement Jacobian.
 Role: OUT · Literature: McCowan, Philosophical Magazine 32, 1891 (H/d = 0.78; our cap is 0.75); Tessendorf, SIGGRAPH 2001 (Jacobian foam) · More detail: [reflections design, water](../systems/reflections-design.md#water)
+
+**Crest foam** appears in patches where horizontal wave displacement compresses the surface.
+Role: OUT · Literature: Tessendorf, SIGGRAPH 2001 (Jacobian foam) · More detail: [water in a perspective view](../systems/renderer.md#water-in-a-perspective-view)
+
+**Water clarity** scales the distance for the same loss of light along both the incoming and viewing paths.
+Role: OUT · Literature: attenuation length · More detail: [water colour](../systems/renderer.md#water-colour)
+
+**Downwelling attenuation** describes how quickly the light arriving from above fades with depth. Genos approximates it with three RGB coefficients per metre.
+Role: LIGHTS · Literature: [Real-Time Underwater Spectral Rendering](https://zaguan.unizar.es/record/135350/files/texto_completo.pdf) · More detail: [water colour](../systems/renderer.md#water-colour)
 
 **Reflection budget**: the per-preset ceiling on reflection milliseconds, VRAM, rays, and mirror views.
 Role: SCHED · Literature: ADR 0013 work cap; Lumen reflection scalability · More detail: [reflections design, budgets](../systems/reflections-design.md#budgets)

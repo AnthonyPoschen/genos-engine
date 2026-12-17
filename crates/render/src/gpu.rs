@@ -86,10 +86,6 @@
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
 #![expect(
-    clippy::manual_slice_size_calculation,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
     clippy::many_single_char_names,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
@@ -291,6 +287,7 @@ impl MaterialStats {
 
 pub struct Renderer {
     gpu: Gpu,
+    water_worker: crate::water_worker::WaterWorker,
     /// The world identity drawn last (0 before the first draw).
     world_identity: u64,
     width: u32,
@@ -355,6 +352,7 @@ impl Renderer {
                 height,
                 wire_on: false,
                 world_identity: 0,
+                water_worker: crate::water_worker::WaterWorker::default(),
                 memory: FrameMemory::default(),
                 shapes: crate::pool::MeshPool::default(),
                 overlay_rects: Vec::new(),
@@ -1058,13 +1056,46 @@ impl Renderer {
         readback: bool,
         wireframe: bool,
     ) -> Result<Option<Vec<u8>>, String> {
+        self.timed_draw(world, camera, overlay, readback, wireframe, None)
+    }
+
+    /// Work performed by the automatic water path on this renderer.
+    #[must_use]
+    pub fn water_worker_stats(&self) -> crate::WaterWorkerStats {
+        self.water_worker.stats()
+    }
+
+    /// Present a complete worker snapshot. No water sampling, grid generation
+    /// or worker wait occurs during this call. The overlay can change each draw.
+    ///
+    /// # Errors
+    /// Returns the same upload, draw and presentation errors as `draw_with_overlay`.
+    pub fn draw_water_frame(
+        &mut self,
+        frame: &crate::WaterFrame,
+        overlay: &[ScreenRect],
+        readback: bool,
+        wireframe: bool,
+    ) -> Result<Option<Vec<u8>>, String> {
+        self.timed_draw(frame.world(), frame.camera(), overlay, readback, wireframe, Some(frame))
+    }
+
+    fn timed_draw(
+        &mut self,
+        world: &World,
+        camera: &Camera,
+        overlay: &[ScreenRect],
+        readback: bool,
+        wireframe: bool,
+        prepared: Option<&crate::WaterFrame>,
+    ) -> Result<Option<Vec<u8>>, String> {
         // The texture streamer admits new mips from the time this call leaves
         // under the frame budget. The time between two calls is not that
         // time: a 60 Hz display paces them 16.7 ms apart however short the
         // draw was, the leftover under 16 ms was always zero, and no texture
         // ever left its coarsest mip (Sponza stayed at mip 12 of its atlas).
         let began = Instant::now();
-        let result = self.draw_frame(world, camera, overlay, readback, wireframe);
+        let result = self.draw_frame(world, camera, overlay, readback, wireframe, prepared);
         self.gpu.draw_ms = Some(began.elapsed().as_secs_f32() * 1000.0);
         if result.is_ok() {
             self.gpu.checkpoint_pipeline_cache();
@@ -1079,6 +1110,7 @@ impl Renderer {
         overlay: &[ScreenRect],
         readback: bool,
         wireframe: bool,
+        prepared: Option<&crate::WaterFrame>,
     ) -> Result<Option<Vec<u8>>, String> {
         // A different world is a scene switch: the cached texels belong to the
         // old one (docs/systems/lighting/surface-cache-wall-leak.md).
@@ -1093,7 +1125,10 @@ impl Renderer {
         // the old bounce), not by dropping the cache: a reset showed the frame
         // after a power step with no bounce at all, a pop below both levels.
         self.gpu.sync_materials(world)?;
-        let aspect = self.width as f32 / self.height.max(1) as f32;
+        // A resize may arrive before the next snapshot. Keep the projection
+        // and the worker's near-plane waterline on the same aspect meanwhile.
+        let [width, height] = prepared.map_or([self.width, self.height], crate::WaterFrame::extent);
+        let aspect = width as f32 / height.max(1) as f32;
         let mut fresh = false;
         if self.scope.as_ref().is_some_and(crate::scope::ScopeView::temporal) {
             fresh = self.gpu.ensure_lens_history()?;
@@ -1101,6 +1136,11 @@ impl Renderer {
         let ready = self.gpu.lens_history_ready();
         let lens = self.lens_history.advance(self.scope.as_ref().filter(|_| ready), camera, (self.width, self.height), fresh);
         let (projection, relative_z) = world.projection(camera, aspect);
+        let request = if prepared.is_none() {
+            self.water_worker.begin(world, camera, relative_z, aspect)?
+        } else {
+            None
+        };
         let matrix = crate::scope::jitter_view_proj(projection, camera, lens.jitter, self.width, self.height);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         if let Some(view) = &self.scope {
@@ -1251,12 +1291,15 @@ impl Renderer {
         let mut dynamic = dynamic;
         dynamic.extend(overlay_verts);
         let quad_first = u32::try_from(dynamic.len()).unwrap_or(0);
-        let quads = crate::reflections::reflector_quads(&world.reflectors);
-        let quad_count = u32::try_from(quads.len()).unwrap_or(0);
-        dynamic.extend(quads);
-        if !dynamic.is_empty() {
-            self.gpu.upload(&dynamic)?;
-        }
+        dynamic.extend(crate::reflections::reflector_quads(&world.reflectors));
+        let (water, tail) = if let Some(frame) = prepared {
+            frame.shifted(dynamic.len())?
+        } else if let Some(request) = &request {
+            self.water_worker.finish(request, &mut dynamic)?
+        } else {
+            (crate::water_mesh::WaterDraw::default(), &[][..])
+        };
+        self.gpu.upload_parts(&dynamic, tail)?;
         self.gpu.write_instances(&instances)?;
         self.gpu.write_bones(&pack.bones)?;
         if self.memory.image_uploaded() {
@@ -1309,7 +1352,7 @@ impl Renderer {
         self.gpu.set_draws(draws);
         self.gpu.note_overlay_count(overlay_count);
         self.gpu
-            .note_reflections(world, camera, aspect, quad_first, quad_count);
+            .note_reflections(world, camera, aspect, quad_first, water);
         self.gpu
             .note_particles(&world.scene.particles, camera, aspect);
         self.gpu.wire_on = wireframe;
@@ -2264,8 +2307,7 @@ struct Gpu {
     aa_fxaa: Handle,
     aa_pool: Handle,
     aa_sets: [Handle; 2],
-    /// Mirror views, the water quad, and the grade buffer. Idle when the scene
-    /// has no reflector.
+    /// Mirror views, water surfaces and the grade buffer.
     reflection: ReflectionGpu,
     fns: Fns,
     memory_props: MemProps,
@@ -3873,10 +3915,16 @@ impl Gpu {
     }
 
     fn upload(&mut self, verts: &[GpuVertex]) -> Result<(), String> {
-        if verts.is_empty() {
+        self.upload_parts(verts, &[])
+    }
+
+    fn upload_parts(&mut self, verts: &[GpuVertex], water: &[GpuVertex]) -> Result<(), String> {
+        let prefix = std::mem::size_of_val(verts);
+        let tail = std::mem::size_of_val(water);
+        let bytes = (prefix + tail) as u64;
+        if bytes == 0 {
             return Ok(());
         }
-        let bytes = (verts.len() * std::mem::size_of::<GpuVertex>()) as u64;
         if self.vertex.size < bytes {
             unsafe {
                 if !self.vertex.buffer.is_null() {
@@ -3893,11 +3941,13 @@ impl Gpu {
                 (self.fns.map_mem)(self.device, self.vertex.memory, 0, bytes, 0, &mut mapped),
                 "map vertices",
             )?;
-            copy_to_mapped(
-                mapped as *mut u8,
-                verts.as_ptr() as *const u8,
-                bytes as usize,
-            );
+            // Map once. The water slice follows the dynamic and overlay vertices
+            // directly, without another frame-sized temporary on the CPU.
+            let dst = mapped as *mut u8;
+            copy_to_mapped(dst, verts.as_ptr().cast(), prefix);
+            if tail != 0 {
+                copy_to_mapped(dst.add(prefix), water.as_ptr().cast(), tail);
+            }
             (self.fns.unmap_mem)(self.device, self.vertex.memory);
         }
         Ok(())
@@ -4454,7 +4504,7 @@ impl Gpu {
                 self.record_particle_draw();
             }
             self.frame_stamp(slot, FrameStamp::Overlay);
-            self.copy_color_to_swapchain(swap);
+            self.copy_color_to(swap);
             // The host copy is a whole picture over the bus; only a readback pays it.
             if self.copy_picture {
                 self.ensure_picture_host()?;
@@ -9308,7 +9358,7 @@ impl Gpu {
         }
     }
 
-    fn copy_color_to_swapchain(&self, swap: Handle) {
+    fn copy_color_to(&self, target: Handle) {
         #[repr(C)]
         #[derive(Clone, Copy)]
         struct Layers {
@@ -9359,7 +9409,7 @@ impl Gpu {
                 self.cmd,
                 self.color.image,
                 6,
-                swap,
+                target,
                 7,
                 1,
                 &region as *const Region as *const u8,

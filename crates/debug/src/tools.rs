@@ -78,6 +78,7 @@ use crate::value::{list, num, obj, text, vec3, Args};
 
 mod present;
 mod settings;
+mod water;
 use present::{capture_at, diff_value, frames_reply, read_this_draw, settle_on_present, shots_on_present};
 use settings::{
     apply_animation_update, apply_debug_update, apply_fog_update, apply_fps_update,
@@ -1918,6 +1919,7 @@ impl Tools {
             "get_reflection_settings" => {
                 reply(reflection_value(&ctx.host.scene().reflections.effective()))
             }
+            "water_sample" => reply(water::sample(ctx.host.scene(), ctx.camera.position, args)?),
             "get_reflection_stats" => reply(reflection_stats_value(self.reflection_stats.as_ref())),
             "set_reflection_settings" => {
                 apply_reflection_update(&mut ctx.host.scene().reflections, args.0)?;

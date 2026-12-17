@@ -1,0 +1,20 @@
+[package]
+name = "genos-water"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-debug = { path = "../../crates/debug" }
+genos-input = { path = "../../crates/input" }
+genos-ui = { path = "../../crates/ui" }
+genos-math = { path = "../../crates/math" }
+genos-physics = { path = "../../crates/physics" }
+genos-physics-debug = { path = "../physics" }
+genos-render = { path = "../../crates/render" }
+genos-scene = { path = "../../crates/scene" }
+genos-scene-lib = { path = "../scene-lib" }
+genos-window = { path = "../../crates/window" }
