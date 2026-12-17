@@ -2,6 +2,7 @@
 use genos_input::{InputCode, InputSystem};
 use genos_scene::Vec3;
 
+pub use genos_audio::environment::Motorboat;
 pub use genos_editor_dock::{ExposedObject, ObjectExposure};
 pub use genos_scene_program::LiveScene;
 
@@ -48,6 +49,11 @@ pub trait Preview {
     /// # Errors
     /// Return the cause if the scene can no longer support the preview.
     fn update(&mut self, live: &mut LiveScene, controls: Controls<'_>) -> Result<View, String>;
+
+    /// Optional sound sources in the same coordinates as the preview camera.
+    fn motorboat(&self) -> Option<Motorboat> {
+        None
+    }
 
     fn exposed(&self) -> Option<ExposedObject> {
         None

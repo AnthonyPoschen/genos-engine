@@ -238,7 +238,7 @@ cargo test -p genos-audio-debug
 
 Choose `--scene river`, `lake` or `ocean` for the [boat trial](water.md).
 The fixture loads the shared bridge, launches a buoyant hull and steps 6 seconds at 60 Hz.
-It generates separate engine and propeller tones. The clips and the motor target of 2.5 m/s belong to the example.
+This example generates separate engine and propeller tones at a motor target of 2.5 m/s. Use [the boat replay](#compare-the-recordings) to test a project bank with bow wash and waves.
 The default `--view dip` crosses the surface at 1.5 and 4.5 seconds.
 The fixed listener views are `open`, `deck`, `under` and `dive`.
 Open `genos-debug/audio/river-dip.wav` or the matching file for your scene and view.
@@ -336,3 +336,73 @@ A console crate implements `DevicePath` outside this repository. `debug/audio` r
 ## Decisions
 
 [ADR 0007](../adr/0007-native-calls-go-to-the-system-and-vulkan.md) keeps third-party crates off the audio device. [ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md) (accepted) keeps this mix and these device outputs. Loading stays decode-only. See [Loading](loading.md).
+
+## Project audio banks
+
+The game supplies its own 16-bit PCM WAV files and a JSON bank. The editor and interactive water trial look for `assets/audio.json` in the working directory. Without that file they skip sound sampling and leave the audio device closed. Pass `--audio-bank FILE` to either program or to a field scene in `genos-audio-debug` to select a different bank.
+
+Paths in `clips` are relative to the bank's directory. Absolute paths, parent components, duplicate roles and unknown roles fail the load. A project can supply a subset of the roles. For example, a river scene can use just this file.
+
+```json
+{"clips":{"waves":"audio/lapping.wav","river":"audio/current.wav"}}
+```
+
+The following roles feed the seven mixer buckets. A running engine needs all three loops, their increasing reference speeds in `rpm` and two adjacent loop correlations in `correlation`. For example, add `"rpm":[800,1500,3000]` and `"correlation":[0.0,0.0]` alongside `clips` for three unrelated loops at those speeds. Use correlation 0 for independent loops and 1 for identical signals at matching pitch. Align loop boundaries to complete cycles. Use the same crank phase for all three starts.
+
+| Bucket | Clip roles |
+| --- | --- |
+| engine | run, fan, start, crank, release, idle, rev, load, stop |
+| cab | cab |
+| wind | glass |
+| trees | leaves, creak |
+| water | waves, river, wash |
+| outboard | outboard, power |
+| propeller | prop |
+
+### Vehicle and environment playback
+
+Use `genos_audio::environment::Soundscape::open(device, bank_path)` to run this library on a device or a stepped capture. `update(generation, dt, frame, environment)` takes seconds and local positions in metres. Supply an empty command list. A new generation cancels old sounds. The same generation keeps each active loop on one handle as pitch, gain and position change. Read `levels()` for source values and `audio().stats()` for worker timing, rejection and drop counters. All seven World buckets follow `audio().master()`. A game can still supply its own clips and bucket names through `start_audio`.
+
+The editor and water trial use `LiveAudio`. Project previews can supply [boat sources](editor/README.md#preview-project-controls). The mixer samples the current physical wake field, including the update that clears the last wake. Its first audible input starts a loader thread for the resident bank and device. The simulation polls for completion without waiting. It starts from the latest state, so brief events during loading can be missed. A device or decode failure reports once and leaves simulation running. The path worker traces poses and the device thread mixes them. A stalled caller holds the last controls until its next update. Supply the missing or invalid file named in the diagnostic and restart the session. Changing a bank requires no engine build.
+
+| Bucket | What drives it |
+| --- | --- |
+| `engine` | Enter at rest to hear RUN, a low fan, START, cranking, release, a brief flare and idle. Exit to cut the engine. Changing view keeps it running. Joining a moving vehicle or supplying RPM skips ignition. |
+| `cab` | Dirt-road rattle rises with road speed inside the cab. It assumes a rough road on every terrain material. |
+| `wind` | In the cab the gain rises with the square of incoming front airspeed above 6 m/s and reaches its maximum at 31 m/s. A headwind brings the onset forward. |
+| `trees` | Leaves respond to a gust above 4 m/s. Strong wind and crown deflection can trigger a branch creak with a cooldown. |
+| `water` | Local vertical velocity drives wave level. Horizontal current adds river lapping. Bow wash follows speed relative to the water and downward bow motion while wet. |
+| `outboard` | Absolute thrust blends idle and loaded loops above the hull. Reverse also raises revs. |
+| `propeller` | A separate filtered motor recording follows the stern below the waterline. Hull, waterline and wall losses depend on the listener. A dry hull loses wash and propeller. |
+
+### Running engine
+
+The road preview estimates shaft speed from road speed and pedal position. Games can supply `Drive::rpm` for a gearbox, including a downshift at constant road speed. The mixer keeps three handles turning together through each crossfade. It transposes the upper loop above its reference speed. The preheat delay controls playback timing only.
+
+The replay `--scene revs` uses the bank's three reference speeds without starter, road or wind. Compare idle at 0–3 seconds, light revs at 4–6, load at 7.5–9.5 and the return to idle by 12. Check that the engine stays audible above 200 Hz. An earlier test missed a 9.3 dB loss there because most power went into bass. Inspect the RPM curve in `revs.json` and compare the levels in the mixed WAV. The game sets the expected timbre and loudness.
+
+### Compare the recordings
+
+Build `genos-audio-debug` in the engine checkout. Run the examples below from a project with a complete bank and the binary on your path. The field scenes drive the same game controls and audio threads as live playback. A stepped output device records stereo PCM at 48 kHz without using speakers. Set `--out DIR` to replace the default `./genos-debug` root. Each command writes a WAV, waveform PNG and JSON report in its `audio` directory.
+
+```sh
+genos-audio-debug --scene revs
+genos-audio-debug --scene start
+genos-audio-debug --scene cold
+genos-audio-debug --scene drive
+genos-audio-debug --scene drive --solo engine
+genos-audio-debug --scene drive --solo cab
+genos-audio-debug --scene drive --solo wind
+genos-audio-debug --scene grove
+genos-audio-debug --scene boat
+genos-audio-debug --scene boat --solo water
+genos-audio-debug --scene boat --view dip --solo propeller
+```
+
+In `start.wav`, listen for the switch, cranking at 0.6 s, idle at 2–4 s, a loaded climb at 5–7 s, coasting, then shutdown at 11 s. In `cold.wav` the longer wait shifts cranking to 7.7 s. In `drive.wav` the car reaches 32 m/s at 7 s and slows from 10 s. The input wind varies during the run. In `grove.wav` the gust rises from 3 to 15 m/s and subsides. The nearby crown sits to the left.
+
+The boat starts on the river. It powers up from 1.25 to 3.4 s and cuts throttle between 6.2 and 7.8 s. The default `--view aboard` follows the hull. Use `dip`, `open`, `deck`, `under` or `dive` for the same camera paths as the six-second passage probe. The engine moves past the bridge while the water stays local to the listener.
+
+Use `--solo` with a bucket from the table to mute all others. Compare `drive-engine.wav` with `drive.wav` at the same timestamp and volume. Each file preserves the original mix gain and has a 20 ms end fade. Find the original loop and one-shot WAVs in the project bank. Run `--compare` on a short recording to isolate the effect of the acoustic paths.
+
+Check `full_scale` for saturated samples and compare `sha256` on repeat runs. Check `snapshots` every 250 ms for speed, RPM, starts, front airspeed, gain targets and creak count. The CLI reports submission and path tracing time in microseconds. It fails on rejected updates, dropped voices, dropped commands or missing pitch history. These offline timings exclude device latency.

@@ -36,6 +36,7 @@ pub(super) fn show(trial: &mut Trial, options: &Options) -> Result<(), String> {
     let mut life = Lifecycle::new(window, device, permit);
     if !playing {
         let (mut world, first) = models(trial)?;
+        trial.set_view(options);
         update(&mut world, first, trial, options);
         let image = life.device.draw(&world, &trial.camera, true)?;
         return save(&life.device, trial, options, image);
@@ -67,12 +68,9 @@ pub(super) fn show(trial: &mut Trial, options: &Options) -> Result<(), String> {
         let restart = controls.panel(state, &mut input.options, &frame, &mut overlay);
         let looped =
             controls.repeat() && update.tick >= 480 && update.generation == request.generation;
-        if restart || looped {
-            request.generation += 1;
-        }
         input.look = controls.override_look(&input.options);
         input.forces = controls.forces(&input.options);
-        request.paused = controls.paused;
+        live::playback(&mut request, restart || looped, controls.paused);
         worker.submit(&request)?;
         let done = frame.escape
             || (update.generation == request.generation
@@ -117,7 +115,7 @@ fn save(
     Ok(())
 }
 
-pub(super) fn update(world: &mut World, first: usize, trial: &mut Trial, options: &Options) {
+pub(super) fn update(world: &mut World, first: usize, trial: &Trial, options: &Options) {
     world.scene.water_seconds = trial.scene.water_seconds;
     world.scene.water.sync_wakes(&trial.scene.water);
     world.scene.reflections.crest_foam = options.crest_foam;
@@ -127,13 +125,12 @@ pub(super) fn update(world: &mut World, first: usize, trial: &mut Trial, options
         genos_scene::Caustics::Off
     };
     world.scene.reflections.water_reflections = options.effects.reflections;
-    trial.set_view(options);
-    let camera = &mut trial.camera;
-    let bodies = &camera.physics.bodies[trial.hull..];
+    let physics = &trial.camera.physics;
+    let bodies = &physics.bodies[trial.hull..];
     world.water_motions.clear();
     if options.wake {
         for id in [Some(trial.hull), trial.second].into_iter().flatten() {
-            let body = &camera.physics.bodies[id];
+            let body = &physics.bodies[id];
             world.water_motions.push(WaterMotion {
                 center: body.position,
                 velocity: body.velocity,
@@ -148,12 +145,6 @@ pub(super) fn update(world: &mut World, first: usize, trial: &mut Trial, options
                 (Mat4::from_translation(body.position) * Mat4::from_quat(body.orientation)).cols;
             object.bounds.center = [body.position.x, body.position.y, body.position.z];
         }
-    }
-    if options.view == "follow" {
-        let p = bodies[0].position;
-        camera.position = p + Vec3::new(-5.0, 2.75, 5.8);
-        (camera.yaw, camera.pitch) =
-            genos_scene_lib::look_yaw_pitch([-5.0, 2.75, 5.8], [0.0, 0.4, 0.0]);
     }
 }
 
@@ -269,7 +260,8 @@ pub(super) fn game_check() -> Result<(), String> {
             }
             let start = std::time::Instant::now();
             trial.tick(options.thrust, options.turn);
-            update(&mut world, first, &mut trial, &options);
+            trial.set_view(&options);
+            update(&mut world, first, &trial, &options);
             life.device.draw(&world, &trial.camera, false)?;
             if tick <= 5 {
                 before = life.device.water_worker_stats();
@@ -318,7 +310,8 @@ mod tests {
             for _ in 0..30 {
                 chase.tick(4500.0, 120.0);
                 eye.tick(4500.0, 120.0);
-                update(&mut world, first, &mut eye, &options);
+                eye.set_view(&options);
+                update(&mut world, first, &eye, &options);
             }
             let p = eye.camera.position;
             let column = world

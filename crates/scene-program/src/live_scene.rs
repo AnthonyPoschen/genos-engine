@@ -302,6 +302,20 @@ impl LiveScene {
         self.app.terrain.as_ref()?.foliage.tree(index)
     }
 
+    /// The resident trees in scene order, including damaged trees and new plantings.
+    pub fn terrain_trees(&self) -> impl Iterator<Item = &Tree> {
+        self.app.terrain.iter().flat_map(|stream| stream.foliage.trees())
+    }
+
+    /// Sample the wind at the current foliage time, or still air outside terrain scenes.
+    #[must_use]
+    pub fn terrain_wind_at(&self, position: Vec3) -> Vec3 {
+        self.app.terrain.as_ref().map_or(Vec3::ZERO, |stream| {
+            let foliage = &stream.foliage;
+            foliage.wind.sample(position, foliage.time_s)
+        })
+    }
+
     /// Return the struck segment, or `None` if the point misses or the tree is absent.
     pub fn hit_tree(&mut self, index: usize, point: Vec3, impulse: Vec3) -> Option<usize> {
         let (stream, world) = self.app.terrain_mut().ok()?;
@@ -724,6 +738,7 @@ mod terrain_tests {
         assert!(live.terrain_tree(0).ok_or("missing tree")?.segments()[3].end.x > tip.x);
         assert!(live.terrain_grass().ok_or("grass")?.batches().any(|p| p.offsets()[0].x > 0.));
         let second = live.plant_tree(36., 32., 5., 8)?;
+        assert_eq!(live.terrain_trees().count(), 2);
         let command = |live: &mut LiveScene, name, args: &str| {
             let mut camera = Camera::opening();
             live.host().scene_command(name, &genos_json::parse(args)?, &mut camera, 1.)
@@ -759,7 +774,11 @@ mod terrain_tests {
         assert!(!live.terrain_tree(second).ok_or("missing second tree")?.segments()[0].broken);
         live.advance_with_physics(0.1, []);
         assert!(!live.terrain_tree(second).ok_or("missing second tree")?.segments()[0].broken);
+        let wind = live.terrain_wind_mut().ok_or("missing wind")?;
+        wind.gust = 0.5;
+        let wind = *wind;
         live.advance_with_physics(0., [(0.1, &[contact][..]), (0.1, &[][..])]);
+        assert!((live.terrain_wind_at(root) - wind.sample(root, 0.55)).length() < 1e-5);
         assert!(live.terrain_tree(second).ok_or("missing second tree")?.segments()[0].broken);
         let draws = visible(&live);
         let mut changed = live.scene().clone();
@@ -771,6 +790,7 @@ mod terrain_tests {
         travel(&mut live, 32., -10., Some([0., 256., -88.]))?;
         assert_eq!(visible(&live), 0);
         assert!(live.terrain_tree(0).is_none());
+        assert_eq!(live.terrain_trees().count(), 0);
         assert!(live.world().skins.iter().all(Vec::is_empty));
         assert!(live.world().objects.iter().all(|object| match &object.kind {
             DrawKind::SkinnedMesh { vertices, .. } => vertices.is_empty(),
@@ -780,6 +800,7 @@ mod terrain_tests {
         assert_eq!(live.world().skins.len(), slots);
         assert_eq!(visible(&live), draws);
         assert!(live.terrain_tree(0).ok_or("lost tree")?.segments()[0].broken);
+        assert_eq!(live.terrain_trees().count(), 2);
         fs::remove_dir_all(dir)?;
         Ok(())
     }

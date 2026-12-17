@@ -22,6 +22,7 @@ pub mod preview;
 pub use vehicle::PreviewModel;
 mod grass_brush;
 mod road_motion;
+mod sound;
 mod startup;
 mod vehicle;
 mod viewer_ads;
@@ -57,6 +58,7 @@ genos-editor: the scene editor
                     distortion, fringe, exit_pupil, reticle_brightness, periphery
                     (docs/systems/scopes.md; MCP set_scope_settings edits the same
                     value; no environment mirror)
+  --audio-bank FILE  project sound bank (default assets/audio.json if present)
   --out DIR         where --frames writes editor.png (default ./genos-debug/editor)
   --help            this text
 ";
@@ -69,6 +71,7 @@ struct Options {
     grass_brush: bool,
     viewer_gpu: bool,
     out: PathBuf,
+    audio_bank: Option<PathBuf>,
     scene: String,
     drive: Vec<String>,
     ui_system: Option<PathBuf>,
@@ -86,6 +89,7 @@ fn options() -> Result<Option<Options>, String> {
         headless: false,
         grass_brush: false,
         viewer_gpu: false,
+        audio_bank: None,
         out: PathBuf::from("genos-debug").join("editor"),
         scene: DEFAULT_SCENE.to_string(),
         drive: Vec::new(),
@@ -138,6 +142,7 @@ fn options() -> Result<Option<Options>, String> {
             "--grass-brush" => opts.grass_brush = true,
             "--headless" => opts.headless = true,
             "--viewer-gpu" => opts.viewer_gpu = true,
+            "--audio-bank" => opts.audio_bank = Some(value("--audio-bank")?.into()),
             "--out" => opts.out = PathBuf::from(value("--out")?),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -527,6 +532,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     Ok(Some(Session {
         owner,
         rig,
+        sound: sound::Sound::for_session(opts),
         server: Some(server),
         input: InputSystem::new(),
         focus: FocusGate::default(),
@@ -544,6 +550,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
 struct Session {
     owner: genos_window::Lifecycle<Renderer>,
     rig: Rig,
+    sound: Option<sound::Sound>,
     server: Option<genos_mcp::Server>,
     input: InputSystem,
     focus: FocusGate,
@@ -620,7 +627,11 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.server = None;
         return Ok(Some(session.rig.tools.quit_code().unwrap_or(0)));
     }
-    if frame.minimized || !frame.focused {
+    let inactive = frame.minimized || !frame.focused;
+    if let Some(sound) = &session.sound {
+        sound.output.mute(inactive);
+    }
+    if inactive {
         session.rig.editor.cancel_recording();
     }
     if frame.minimized {
@@ -661,6 +672,9 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     let now = Instant::now();
     let frame_seconds = now.saturating_duration_since(session.fps_clock).as_secs_f32();
     session.fps_clock = now;
+    if let Some(sound) = &mut session.sound {
+        sound.update(&session.rig, frame_seconds.min(0.1));
+    }
     let plate = FpsPlate {
         overlay: &mut session.fps,
         settings: session.rig.live.scene().fps_counter.effective(),

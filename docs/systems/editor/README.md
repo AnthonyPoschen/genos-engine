@@ -113,6 +113,16 @@ textures. Specify the driver's eye relative to the body origin. Choose
 `chase` (default), `cab` or `parked`. A second `camera` command after a parked
 vehicle gives a repeatable inspection angle.
 
+The interactive preview uses the [project audio bank](../audio.md#project-audio-banks).
+Supply `assets/audio.json` in the project or pass `--audio-bank FILE`.
+Without a bank the preview stays silent.
+Entering a stationary vehicle starts it. Changing the view preserves the same
+engine. Leaving shuts it down. The cab adds road rattle and air buffeting the
+windscreen. The preview estimates hood position from wheel radius and wheelbase.
+Wind comes from the terrain at that point. The listener follows the camera.
+The preview has no acoustic walls. Focus loss or minimization mutes the output.
+Headless and frame-limited runs keep the device closed.
+
 To animate the cab, give the glTF nodes `steering` and `speedometer` a pivot
 at their respective centres, with local Z facing the driver. Add
 `steering_degrees` for the clockwise rotation at full right lock. Add
@@ -389,6 +399,13 @@ line, scene directory, viewport and tools. The callback receives the
 opening `LiveScene` and returns a boxed [Preview](../../../editor/src/preview.rs)
 or a launch error. Check the scene name and required assets there.
 An active vehicle drive and a project preview cannot share the controls.
+
+A project can implement `Preview::motorboat` to supply one motor, propeller
+and bow for the [project audio bank](../audio.md#project-audio-banks).
+Use the camera's coordinates for all three sources. A simulation with a
+separate physics origin must translate the positions into world metres.
+The default returns no boat. The editor polls the sources after the preview
+update and uses the live water clock and wake state.
 
 Use `PreviewModel::load` once for a rigid model in the terrain world and
 `place` each update to move its meshes and culling bounds together.

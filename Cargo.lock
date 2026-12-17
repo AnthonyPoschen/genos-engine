@@ -218,6 +218,7 @@ dependencies = [
 name = "genos-audio"
 version = "0.1.0"
 dependencies = [
+ "genos-json",
  "genos-load",
  "genos-math",
  "genos-physics",
@@ -335,6 +336,7 @@ dependencies = [
 name = "genos-editor"
 version = "0.1.0"
 dependencies = [
+ "genos-audio",
  "genos-debug",
  "genos-editor-dock",
  "genos-foliage",
@@ -806,6 +808,7 @@ dependencies = [
 name = "genos-water"
 version = "0.1.0"
 dependencies = [
+ "genos-audio",
  "genos-debug",
  "genos-input",
  "genos-math",

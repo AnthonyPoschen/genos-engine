@@ -1,9 +1,11 @@
-use genos_audio::{Barrier, Listener, Surface};
+use genos_audio::environment::{self, Environment, Motorboat, Shore};
+use genos_audio::{Listener, SpatialFrame, Surface};
 use genos_math::{f32_from_f64, Vec3};
 use genos_physics::{step, WidePos, World};
 use genos_physics_debug::{scenes::add_boat, DT};
 use genos_scene::{look_direction, Camera, Wall};
 use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Kind};
+use std::sync::Arc;
 
 pub struct Boat {
     world: World,
@@ -102,54 +104,72 @@ impl Boat {
     }
 
     pub fn surfaces(&self) -> Vec<Surface> {
-        let hull = &self.world.bodies[self.hull];
-        let volume = &self.world.float_boxes(self.hull)[0];
-        let center = hull.position + hull.orientation.rotate(volume.center);
-        let projected = |axis| {
-            let v = hull.orientation.rotate(axis);
-            Vec3::new(v.x.abs(), v.y.abs(), v.z.abs())
-        };
-        let h = volume.half_extents;
-        let half = projected(Vec3::X) * h.x + projected(Vec3::Y) * h.y + projected(Vec3::Z) * h.z;
         let mut surfaces = Vec::with_capacity(self.walls.len() + 1);
         surfaces.extend_from_slice(&self.walls);
-        surfaces.push(Surface {
-            id: self.walls.last().map_or(1, |wall| wall.id + 1),
-            barrier: Barrier {
-                min: center - half,
-                max: center + half,
-                absorption: 0.9,
-            },
-            cutoff_hz: 850.0,
-            reflection: 0.55,
-            reflection_hz: 4_000.0,
-        });
+        let id = self.walls.last().map_or(1, |wall| wall.id + 1);
+        surfaces.push(environment::hull_surface(id, &self.world.bodies[self.hull]));
         surfaces
+    }
+
+    pub fn passage(
+        &mut self,
+        throttle: f32,
+        view: &str,
+    ) -> Result<(SpatialFrame, Environment), String> {
+        let body = &mut self.world.bodies[self.hull];
+        body.motor = false;
+        if self
+            .world
+            .water_load(self.hull)
+            .is_some_and(|w| w.wet_columns > 0)
+        {
+            let body = &mut self.world.bodies[self.hull];
+            body.apply_impulse(
+                body.orientation.rotate(Vec3::new(-1.8, -0.35, 0.0)),
+                body.orientation.rotate(Vec3::X) * (throttle * 10_000.0 * DT),
+            );
+        }
+        self.tick();
+        let body = &self.world.bodies[self.hull];
+        let listener = if view == "aboard" {
+            Listener {
+                position: body.position + body.orientation.rotate(Vec3::new(-1.1, 1.8, 0.0)),
+                velocity: body.velocity,
+                facing: body.orientation.rotate(Vec3::X),
+            }
+        } else {
+            self.listener(view)?
+        };
+        let seconds = f32_from_f64(self.world.water_seconds);
+        let shore = Shore::near(
+            &self.world.water,
+            self.world.origin,
+            seconds,
+            listener.position,
+        );
+        let boat = Motorboat::sample(&self.world, self.hull, throttle);
+        let frame = SpatialFrame::new(listener, self.surfaces(), vec![]).with_water(
+            Arc::new(self.world.water.clone()),
+            self.world.origin,
+            seconds,
+        );
+        Ok((
+            frame,
+            Environment {
+                boat,
+                shore,
+                ..Environment::default()
+            },
+        ))
     }
 }
 
 fn wall_surface(id: u32, wall: &Wall) -> Surface {
-    let (absorption, cutoff_hz, reflection, reflection_hz) = if wall.half_x > 10.0 {
-        (1.4, 600.0, 0.46, 3_000.0)
-    } else if wall.half_x < 0.2 {
-        (3.8, 2_200.0, 0.8, 8_500.0)
-    } else {
-        (2.5, 1_050.0, 0.70, 7_000.0)
-    };
-    let barrier = Barrier {
-        min: wall.position + Vec3::new(-wall.half_x, wall.base, -wall.half_z),
-        max: wall.position + Vec3::new(wall.half_x, wall.base + wall.height, wall.half_z),
-        absorption: if wall.absorption > 0.0 {
-            wall.absorption
-        } else {
-            absorption
-        },
-    };
-    Surface {
-        id,
-        barrier,
-        cutoff_hz,
-        reflection,
-        reflection_hz,
+    let half = Vec3::new(wall.half_x, 0.5 * wall.height, wall.half_z);
+    let mut surface =
+        environment::wall_surface(id, wall.position + Vec3::Y * (wall.base + half.y), half);
+    if wall.absorption > 0.0 {
+        surface.barrier.absorption = wall.absorption;
     }
+    surface
 }

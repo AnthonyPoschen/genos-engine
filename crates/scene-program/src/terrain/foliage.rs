@@ -57,10 +57,11 @@ pub(crate) struct Foliage {
     eye: [f32; 3],
     on_floor: bool,
     pub(crate) wind: Wind,
-    time_s: f32,
+    pub(crate) time_s: f32,
     step_us: f64,
     snapshot: Option<Box<Snapshot>>,
     trees: Vec<Planted>,
+    resident: Vec<(usize, f32)>,
     spare: Vec<TreeDraw>,
     pub(crate) grass: Grass,
     draw: Option<GrassDraw>,
@@ -98,17 +99,17 @@ impl Foliage {
 
     fn project_trees(&mut self, ground: &Ground, world: &mut World) {
         // Free evicted draws first so new arrivals can reuse them in either travel direction.
-        let mut resident = Vec::new();
-        for tree in &mut self.trees {
+        self.resident.clear();
+        for (id, tree) in self.trees.iter_mut().enumerate() {
             if let Some(y) = ground.height([tree.spec.x, self.floor, tree.spec.z]) {
-                resident.push((tree, y));
+                self.resident.push((id, y));
             } else if let Some(mut draw) = tree.state.as_mut().and_then(|s| s.draw.take()) {
                 draw.release(world);
                 self.spare.push(draw);
             }
         }
-        for (tree, y) in resident {
-            tree.plant(world, y, &mut self.spare);
+        for &(id, y) in &self.resident {
+            self.trees[id].plant(world, y, &mut self.spare);
         }
     }
 
@@ -220,6 +221,7 @@ impl Foliage {
         tree.plant(world, y, &mut self.spare);
         let id = self.trees.len();
         self.trees.push(tree);
+        self.resident.push((id, y));
         self.snapshot = None;
         Ok(id)
     }
@@ -227,6 +229,10 @@ impl Foliage {
     pub(crate) fn tree(&self, id: usize) -> Option<&Tree> {
         let state = self.trees.get(id)?.state.as_ref()?;
         state.draw.as_ref().map(|_| &state.tree)
+    }
+
+    pub(crate) fn trees(&self) -> impl Iterator<Item = &Tree> {
+        self.resident.iter().filter_map(|&(id, _)| self.tree(id))
     }
 
     pub(crate) fn hit(
