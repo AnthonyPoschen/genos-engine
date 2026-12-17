@@ -48,10 +48,11 @@ void grass_tuft(Instance item, vec2 uv, uvec4 joints, vec4 weights,
     position.y += dot(normal.xz, offset) / normal.y;
     float range = distance(position, scene.eye.xyz);
 
-    // Vary reach by stand as well as by individual crown. Neighbouring
-    // tufts linger for different distances without a moving ring of tips.
-    // Broad, irregular stands cross patch boundaries. Bend the bands
-    // around each other so their fringes do not recur in straight rows.
+    // Adjacent grids share the dense stands but vary individual crowns.
+    vec2 band = grass_bands(position.xz);
+    float density = grass_density(band);
+    const vec2 meadow_range = vec2(48., 195.);
+    float meadow = smoothstep(meadow_range.x, meadow_range.y, range);
     const vec2 wave = vec2(4.17, 3.91);
     const vec2 curl = vec2(2.37, 2.19);
     vec2 field = position.xz / side;
@@ -59,10 +60,15 @@ void grass_tuft(Instance item, vec2 uv, uvec4 joints, vec4 weights,
     const float phase_bias = 0.5;
     const vec3 mix_weight = vec3(0.68, 0.20, 0.12);
     float stand = phase_bias + phase_bias * phase_bias * (contour.x + contour.y);
-    float linger = dot(mix_weight, vec3(stand, seed, phase));
+    float local = dot(mix_weight, vec3(stand, seed, phase));
+    const float overlap = 0.92;
+    float thicket = density * meadow;
+    float linger = mix(local, 1., overlap * thicket);
     float d = range / side;
     const vec2 enter_band = vec2(0.74, 1.94);
     const vec2 exit_band = vec2(2.1, 3.95);
+    const vec2 thin = vec2(1.68, 4.28);
+    const vec2 thick = vec2(3.33, 6.);
     const float last = 2.05;
     const float enter_shift = 0.7;
     const float near_shift = 0.72;
@@ -71,7 +77,8 @@ void grass_tuft(Instance item, vec2 uv, uvec4 joints, vec4 weights,
     // second kilometre of geometry on a vertical climb.
     const float max_vertical_spacing = 256.;
     float reach = max(d, abs(position.y - scene.eye.y) / max_vertical_spacing);
-    float leave = 1. - smoothstep(exit_band.x, exit_band.y, reach - last * linger);
+    vec2 fade = mix(exit_band + last * local, mix(thin, thick, linger), meadow);
+    float leave = 1. - smoothstep(fade.x, fade.y, reach);
     float area = joints.x == 0u ? 1. : enter * leave;
     if (area == 0.) {
         normal = vec3(0, 1, 0);
@@ -114,11 +121,21 @@ void grass_tuft(Instance item, vec2 uv, uvec4 joints, vec4 weights,
     const vec2 valley = vec2(375., 870.);
     const float far_fill = 0.95;
     half_width *= 1. + far_fill * smoothstep(valley.x, valley.y, range);
+    // Keep distant groups upright as their blades become subpixel.
+    // A narrow field of view still resolves the original silhouette.
+    float span = scene.view_up.w > 0. ? scene.view_up.w : range * scene.view_right.w;
+    const vec2 crown_span = vec2(64., 460.);
+    const vec2 crown_lift = vec2(0.82, 2.1);
+    const float tuft_fill = 0.60;
+    const float lift_taper = 0.52;
+    float lift = smoothstep(crown_span.x, crown_span.y, span) * mix(crown_lift.x, crown_lift.y, density);
+    half_width *= (1. + tuft_fill * thicket) / (1. + lift * lift_taper);
     float blade = half_width * weights.w * side * width * breadth[species];
     // Keep wide silhouettes inside the painted footprint, even at an
     // erased edge. Both ends of the base lie on the same ground plane.
     float room = max(0., weights.z * side - length(offset));
     vec2 edge = vec2(-heading.y, heading.x) * (uv.x * min(blade, room));
+    length_m += min(room, length_m * lift);
     position.xz += edge;
     position.y += dot(normal.xz, edge) / normal.y;
     position += stem * (t * length_m);
@@ -138,14 +155,17 @@ void grass_tuft(Instance item, vec2 uv, uvec4 joints, vec4 weights,
         const vec2 taper = vec2(0.53, 0.41);
         const float half_span = 14.;
         const float maximum = 0.86;
-        float span = scene.view_up.w > 0. ? scene.view_up.w : range * scene.view_right.w;
         float blend = maximum * span / (span + half_span);
         const vec3 grain = vec3(0.70, 0.115, 0.415);
-        const vec2 far_band = vec2(85., 285.);
-        const float tip_fill = 0.075;
+        const vec2 far_band = vec2(38., 237.);
+        const float tip_fill = 0.049;
         // At long range only a fraction of sunlit tips hit a sample.
-        float light = dot(grain, vec3(1., t, phase)) + tip_fill * smoothstep(far_band.x, far_band.y, range);
-        vec3 canopy = grass_stand(position.xz, dry, 0.) * light;
+        float tips = smoothstep(far_band.x, far_band.y, range * (1. + thicket));
+        float light = dot(grain, vec3(1., t, phase)) + tip_fill * tips;
+        // Let the last slivers approach the mean light of their stand.
+        const float mean_light = 0.97;
+        float fringe = meadow * (1. - height * height);
+        vec3 canopy = grass_stand(band, dry, 0.) * mix(light, mean_light, fringe);
         albedo = mix(leaf * dot(taper, vec2(1.,t)), canopy, blend);
     }
 }

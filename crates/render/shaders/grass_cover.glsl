@@ -79,12 +79,16 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
     const float octave_ratio = 2.0;
     // At a grazing angle one pixel can straddle a hillside and the next
     // valley. Keep the horizontal texture of the last visible clumps.
-    const vec2 distant = vec2(220., 660.);
+    vec2 band = grass_bands(world.xz);
+    float density = grass_density(band);
+    const vec2 distant = vec2(90., 570.);
+    const float high_cover = 0.75;
     const vec2 aerial = vec2(4., 10.);
     float narrow = length(cross(dx, dy)) / max(max(span.x, span.y), min_cell_size);
-    float clumps = smoothstep(distant.x, distant.y, length(from_eye))
+    float clumps = smoothstep(distant.x, distant.y, length(from_eye) * (1. + high_cover * density))
                  * (1. - smoothstep(aerial.x, aerial.y, narrow));
-    float cell_span = mix(footprint, narrow, clumps);
+    const vec2 tip_span = vec2(0.86, 0.52);
+    float cell_span = mix(footprint, narrow * mix(tip_span.x, tip_span.y, density), clumps);
     float level = clamp(-log2(max(cell_span * detail_scale, min_cell_size)), detail_levels.x, detail_levels.y);
     vec3 cell = turn * world * exp2(floor(level));
     float detail = mix(terrain_noise(cell).w, terrain_noise(cell * octave_ratio).w, fract(level));
@@ -93,13 +97,13 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
     // blades are subpixel. Filter small stands before they start to alias.
     const vec3 rates = vec3(0.0625, 0.375, 1.75);
     const vec3 amounts = vec3(0.57, 0.68, 0.71);
-    float habitat_span = max(span.x, span.y);
+    float habitat_span = mix(max(span.x, span.y), footprint, clumps);
     float dry = 0.0;
     for (int i = 0; i < 3; i++) {
         float fade = 1.0 - smoothstep(octave_fade.x, octave_fade.y, habitat_span * rates[i]);
         dry += fade * amounts[i] * terrain_noise(vec3(world.xz * rates[i], 0)).w;
     }
-    vec3 grass = grass_stand(world.xz, dry, habitat_span);
+    vec3 grass = grass_stand(band, dry, cell_span);
     const float variation_contrast = 0.085;
     const float stalk_contrast = 0.24;
     const vec2 contrast = vec2(0.27, 0.31);

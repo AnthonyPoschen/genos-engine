@@ -2052,7 +2052,7 @@ fn grass_clumps_thin_across_the_valley_from_35_m() {
                 seed: 733,
                 ..grass_paint()
             },
-            |_, z| (-2500. ..=-600.).contains(&z).then_some((-z - 600.) * 0.09),
+            |_, z| (z >= -2500.).then_some((-z - 600.).max(0.) * 0.09),
         )
         .expect("paint the opposite slope");
     assert_eq!(field.guide_count(), 0);
@@ -2077,4 +2077,25 @@ fn grass_clumps_thin_across_the_valley_from_35_m() {
     eprintln!("grass pixels out of 3600 at 35 m: lower {lower}, upper {upper}");
     assert!(upper > 360, "grass disappeared before the far ridge");
     assert!(upper < lower, "the grass should thin across the valley");
+
+    // The flat approach projects onto row 340 + 589 * 35 / depth.
+    // From 180 to 395 m the same band should contain both thick stands
+    // and open ground. A uniform increase in density cannot pass this.
+    let mut mixed = 0;
+    for strip in rows[392..456].as_chunks::<8>().0 {
+        let mut counts: [usize; 24] = std::array::from_fn(|i| {
+            strip
+                .iter()
+                .flat_map(|row| &row[i * 46..(i + 1) * 46])
+                .filter(|p| p[1] > p[0] && p[1] > p[2])
+                .count()
+        });
+        counts.sort_unstable();
+        let pixels = 8 * 46;
+        if counts[2] * 2 < pixels && counts[21] * 3 > pixels * 2 {
+            mixed += 1;
+        }
+    }
+    eprintln!("mixed grass bands at 35 m: {mixed}/8");
+    assert!(mixed >= 6, "dense clumps stop together in the middle distance");
 }
