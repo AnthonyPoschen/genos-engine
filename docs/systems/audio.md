@@ -57,6 +57,9 @@ After motion, trace again and send `Command::SetPaths { voice, paths }`. The sna
 Use `SetPose` and `SetTransmission` for ordinary voices only.
 A propagated voice uses the World bus. Requesting a disk clip increments `audio_voice_drop`.
 The 256-slot command ring drops and counts a full-ring write. The callback consumes at most 256 commands per quantum.
+It reads the ordinary listener slot once. If a pose update overlaps that read, the mixer keeps the last complete pose.
+`AudioStats::audio_listener_reuse` counts those buffers. The next buffer can take the new pose.
+Run `cargo test -p genos-audio --lib a_paused_pose_writer` to check that a stalled update cannot block device output.
 
 The CPU uses image sources and finite faces. It considers up to 8 faces with a valid single reflection, ranked by unoccluded amplitude.
 It checks ordered pairs of those faces on distinct boxes. Each leg uses the same thickness test as the direct path.

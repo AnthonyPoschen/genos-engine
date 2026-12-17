@@ -55,6 +55,12 @@ impl Voice {
     }
 }
 
+const INITIAL_LISTENER: Listener = Listener {
+    position: Vec3::ZERO,
+    facing: Vec3::new(0.0, 0.0, -1.0),
+    velocity: Vec3::ZERO,
+};
+
 struct ListenerSlot {
     seq: AtomicU64,
     bits: [AtomicU32; 9],
@@ -66,11 +72,7 @@ impl ListenerSlot {
             seq: AtomicU64::new(0),
             bits: std::array::from_fn(|_| AtomicU32::new(0)),
         };
-        slot.store(&Listener {
-            position: Vec3::ZERO,
-            facing: Vec3::new(0.0, 0.0, -1.0),
-            velocity: Vec3::ZERO,
-        });
+        slot.store(&INITIAL_LISTENER);
         slot
     }
 
@@ -85,26 +87,18 @@ impl ListenerSlot {
         self.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 
-    fn load(&self) -> Listener {
-        loop {
-            let start = self.seq.load(Ordering::Acquire);
-            if start & 1 != 0 {
-                std::hint::spin_loop();
-                continue;
-            }
-            fence(Ordering::Acquire);
-            let position = load_vec(&self.bits, 0);
-            let facing = load_vec(&self.bits, 3);
-            let velocity = load_vec(&self.bits, 6);
-            fence(Ordering::Acquire);
-            if self.seq.load(Ordering::Relaxed) == start {
-                return Listener {
-                    position,
-                    facing,
-                    velocity,
-                };
-            }
+    fn try_load(&self) -> Option<Listener> {
+        let start = self.seq.load(Ordering::Acquire);
+        if start & 1 != 0 {
+            return None;
         }
+        let pose = Listener {
+            position: load_vec(&self.bits, 0),
+            facing: load_vec(&self.bits, 3),
+            velocity: load_vec(&self.bits, 6),
+        };
+        fence(Ordering::Acquire);
+        (self.seq.load(Ordering::Relaxed) == start).then_some(pose)
     }
 }
 
@@ -129,6 +123,7 @@ struct Counters {
     rate_rejected: AtomicU64,
     voice_drop: AtomicU64,
     underrun: AtomicU64,
+    listener_reuse: AtomicU64,
     world_gain: AtomicU32,
     music_gain: AtomicU32,
     ui_gain: AtomicU32,
@@ -144,6 +139,8 @@ pub struct AudioStats {
     pub device_rate_rejected: u64,
     pub audio_voice_drop: u64,
     pub audio_underrun: u64,
+    /// Quanta that kept the previous pose while the frame thread published a new one.
+    pub audio_listener_reuse: u64,
     pub disk_queued: u64,
     /// World bus amplitude. The probe for `SetBusGain` on World.
     pub world_gain: f32,
@@ -186,6 +183,7 @@ impl Stream {
             device_rate_rejected: self.counters.rate_rejected.load(Ordering::Relaxed),
             audio_voice_drop: self.counters.voice_drop.load(Ordering::Relaxed),
             audio_underrun: self.counters.underrun.load(Ordering::Relaxed),
+            audio_listener_reuse: self.counters.listener_reuse.load(Ordering::Relaxed),
             disk_queued: self
                 .disk
                 .as_ref()
@@ -300,6 +298,7 @@ fn start_inner<D: DevicePath + 'static>(
         rate_rejected: AtomicU64::new(0),
         voice_drop: AtomicU64::new(0),
         underrun: AtomicU64::new(0),
+        listener_reuse: AtomicU64::new(0),
         world_gain: AtomicU32::new(1.0f32.to_bits()),
         music_gain: AtomicU32::new(1.0f32.to_bits()),
         ui_gain: AtomicU32::new(1.0f32.to_bits()),
@@ -421,6 +420,7 @@ fn run_device<D: DevicePath>(
     };
     let mut voices = vec![Voice::silent(); VOICES];
     let mut bus_gains = BusGains::UNITY;
+    let mut ear = INITIAL_LISTENER;
     while !stop.load(Ordering::Acquire) {
         if !device.ready() {
             std::hint::spin_loop();
@@ -430,7 +430,11 @@ fn run_device<D: DevicePath>(
             let Some(command) = commands.pop() else { break };
             apply(&command, &mut voices, clips, counters, &mut bus_gains);
         }
-        let ear = listener.load();
+        if let Some(next) = listener.try_load() {
+            ear = next;
+        } else {
+            counters.listener_reuse.fetch_add(1, Ordering::Relaxed);
+        }
         acc.fill(0.0);
         for voice in &mut voices {
             render_voice(
@@ -679,5 +683,61 @@ fn apply(
             *gains = gains.set(bus, gain);
             publish_gain(counters, bus, gain);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{start_with, store_vec, Bus, Command, Listener, Ordering, Pcm, Vec3};
+    use crate::FakeDevice;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_paused_pose_writer_cannot_hold_up_the_device() -> Result<(), String> {
+        let (device, capture) = FakeDevice::new(32, 96);
+        capture.hold();
+        let pcm = Pcm {
+            sample_rate: 48_000,
+            channels: 1,
+            samples: vec![8000],
+        };
+        let stream = start_with(device, vec![pcm], &[])?;
+        let write_block = |count| {
+            capture.release(1);
+            let start = Instant::now();
+            while capture.filled() < count && start.elapsed() < Duration::from_secs(1) {
+                std::thread::yield_now();
+            }
+            capture.filled() >= count
+        };
+        let pose = Listener {
+            position: Vec3::X,
+            facing: -Vec3::Z,
+            velocity: Vec3::ZERO,
+        };
+        stream.set_listener(pose);
+        assert!(stream.push(Command::Play {
+            voice: 0,
+            clip: 0,
+            bus: Bus::World,
+            looping: true,
+            positional: true,
+            gain: 1.0,
+            position: Vec3::ZERO,
+            velocity: Vec3::ZERO
+        }));
+        assert!(write_block(64));
+        stream.listener.seq.fetch_add(1, Ordering::Release);
+        store_vec(&stream.listener.bits, 0, -Vec3::X);
+        let on_time = write_block(128);
+        stream.listener.seq.fetch_add(1, Ordering::Release);
+        assert!(on_time, "the writer blocked device output");
+        assert!(write_block(192));
+        assert_eq!(stream.stats().audio_listener_reuse, 1);
+        stream.stop();
+        let frames = capture.samples().as_chunks::<2>().0;
+        assert!(frames[..64].iter().all(|sample| *sample == [8000, 0]));
+        assert!(frames[64..].iter().all(|sample| *sample == [0, 8000]));
+        Ok(())
     }
 }
