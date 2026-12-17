@@ -779,10 +779,12 @@ fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::Glt
     let field = crate::cone_field::FieldVoxels::with_ground(scene, gltf, eye, fine, ground).brick();
     let (bytes, dispatch) = cone_field_bytes(&field);
     let report = format!(
-        "{} points, {} ground samples ({} below other surfaces), {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} light voxels, {} MiB, {} brick table bytes, {} paged levels, built in {:.2} s",
+        "{} points, {} ground samples ({} below other surfaces), {} side samples, {} underside samples, {} voxels, {} fine bricks, {} fine records, {} coarse bricks, {} light voxels, {} MiB, {} brick table bytes, {} paged levels, built in {:.2} s",
         field.points,
         ground.count(),
         ground.lower_samples,
+        ground.side_samples,
+        ground.underside_samples,
         field.voxels,
         field.fine_bricks.len() / crate::cone_field::FINE_HEADER,
         field.fine_voxels.len() / crate::cone_field::FINE_RECORD,

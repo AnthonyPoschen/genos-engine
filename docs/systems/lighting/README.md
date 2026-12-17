@@ -371,30 +371,50 @@ so direct shadows still use the pixel position.
 - A heightfield uses the linear colours of the terrain samples. Refined
   patches blend colour and height toward the parent. Fine grain, mapped
   normals and parallax stay in the visible material.
-- The 32 m box around the field centre has 128 × 128 columns at 25 cm
-  spacing. Opaque faces qualify when the upward component of their normal
-  is at least 0.5. The field worker walks each column from the top down
-  and keeps the next face at least 25 cm below the last one it kept.
-  A hangar roof and its floor each reflect the light that reaches them.
-  A floor panel a few centimetres above gravel replaces the gravel.
-  The test uses the vertical gap even across a voxel boundary.
+- The field covers a 32 m cube on a 25 cm grid. Upward faces with
+  a vertical normal component of at least 0.5 share the heightfield's XZ
+  grid. Downward faces use the same grid from below. Steeper faces project
+  along X or Z, whichever has the larger normal component. Each sample
+  carries its actual surface area, orientation and diffuse colour. Refining
+  the field places the smaller samples on that same plane.
+- The worker scans inward from each of the six directions separately.
+  Within a column it keeps the outer surface and each layer at least 25 cm
+  behind the last one kept. A thin floor panel replaces the gravel under
+  it. A roof and its floor can both reflect light. Opposite faces survive
+  even on a 7.5 cm canvas wall. A double-sided material supplies both
+  orientations. A single face still blocks light from behind.
 - Coverage fades over the outer 6 m. The [terrain sky light](#terrain-sky-light)
   supplies the distant estimate. The heightfield itself still casts no sun shadow.
 
-On Wayland run `cargo test -p genos-render --test gate_presented terrain_bounces -- --nocapture`.
-The test measures 6,240 pixels of a neutral wall in the indirect view.
-The old renderer returned RGB (48, 47, 47) over both halves of a red and
-blue texture. On lavapipe the wall now reads (122, 44, 44) over red and
-(44, 44, 123) over blue. A canopy and a disabled sun both give (64, 42, 42)
-over red. The same test switches a streamed patch to its parent colour.
+At the default `cone_cascades.theta=2` the nearest cascade has eight
+direction bins. One stacked case could block an entire bin and leave a
+sharp rectangle on the canvas. In terrain scenes the [trace pass](../../../crates/render/shaders/cone_trace.comp)
+now traces the four child directions in each of those bins, each at half
+width. It averages radiance, transmission and the first moment into the
+existing record. This adds near-field tracing work without growing the
+tables. Finer angular settings and the farther cascades keep one trace
+per bin.
 
-Run `cargo test -p genos-render --test gate_presented terrain_under_a_roof -- --nocapture`
-to check the floor under an upward-facing roof. The canopy in the first
-test faces down and only tests the sun shadow. With the old one-surface
-limit, both floor colours gave the same grey wall. On lavapipe, red now
-gives (42, 26, 25) and blue gives (26, 26, 43). Switching off the sun
-leaves the shaded red result unchanged. Lowering the sun so it shines
-through the opening brings the wall to (80, 27, 26) over red.
+On Wayland run the following checks with the same neutral wall. They average
+6,240 pixels of the presented indirect view.
+
+```sh
+cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_under_a_roof landscape_side --nocapture --test-threads=1
+```
+
+- `terrain_bounces` switches the UVs between red and blue gravel and blends a
+  streamed patch to its parent colour. The downward-facing canopy intercepts
+  skylight too, so the sun-off control keeps the canopy in place.
+- `terrain_under_a_roof` tests the upward-facing roof. The wall must follow
+  the floor colour in shade. Lowering the sun lets light in through the opening.
+- `landscape_side` puts a textured panel behind the camera. Its two sides
+  are 10 cm apart. Before side capture, red, blue and sun off all gave
+  RGB (48, 47, 47). The wall must follow both the colour of the face toward
+  it and the sunlight on that face. On lavapipe, the wall reads (71, 54, 53)
+  for red, (54, 53, 69) for blue and (39, 36, 35) with the sun off.
+  The `landscape_faces` knockout reproduces the failure. At Long Rise the
+  symptom was one dark stripe per lid behind a stack of cases.
+
 See [the lighting probes](debug-standard.md#terrain-bounce) to inspect a scene.
 
 ## Terrain sky light

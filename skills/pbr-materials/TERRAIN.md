@@ -140,6 +140,14 @@ The source atlas scales images larger than 4096 on either axis to fit.
    wherever light reaches the floor. Check which surface is on top first.
    The floor panels inside the Long Rise hangars cover the yard gravel, so changing
    the gravel alone tests the apron.
+8. To check solid props, put a stack of cases near a neutral wall. Keep the
+   camera, exposure, sun and lids fixed. In a test copy change only the
+   hidden side facing the wall from dark to light. Compare the same wall
+   pixels in the bounce view. They should brighten while distant canvas
+   stays steady. If each lid leaves a dark stripe and changing the sides
+   has no effect, check winding and the [side samples](../../docs/systems/lighting/debug-standard.md#terrain-bounce).
+   A single-sided lid cannot represent a closed case. Model the sides and
+   bottom, and reserve double-sided materials for sheets.
 
 ## Prove the change in the game
 

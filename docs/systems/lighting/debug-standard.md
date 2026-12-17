@@ -101,10 +101,16 @@ For a [moving-ray sweep](experiments/RAYS-lamp-work.md#image-checks), start with
 ## Terrain bounce
 
 Read `lighting.cone_stats.field` after a field build. The `ground samples`
-count includes all retained surfaces before the field splits them into
-finer voxels. The number `below other surfaces` counts the samples below
-the top of each column. Expect some inside a hangar with a solid roof.
-This counts geometry, so a floor lit through a doorway counts too.
+count covers upward faces before refinement. The number `below other surfaces`
+counts those below the top of each column. Expect some under a solid roof.
+The separate `side samples` and `underside samples` count steep faces
+and downward faces on opaque landscape models. A stack of closed cases
+should contribute to all three counts. These numbers measure geometry.
+To check the light itself, change only the face toward a neutral wall and
+measure that wall in the bounce view. A lid stripe that ignores the side
+colour can indicate missing faces. For a solid rectangular shadow,
+compare the same view at `cone_cascades.theta` 2 and 4. If the edge
+moves or softens, check directional sampling in the nearest cascade.
 An empty count near mapped terrain warrants a check of draw
 visibility, winding, height and the camera position. Compare the albedo,
 direct and bounce views at a fixed camera. With `cone_cascades.sun` off,
