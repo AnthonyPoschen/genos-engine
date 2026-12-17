@@ -1,6 +1,9 @@
 //! A shared water column for the renderer and the physics step. All distances are in meters.
 
+mod thread;
 mod wind;
+
+pub use thread::{WaterBatch, WaterRequest, WaterThread, WaterUpdate};
 
 pub use crate::WidePos;
 pub use genos_math::optics::GerstnerWave;

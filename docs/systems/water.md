@@ -17,6 +17,14 @@ A game decides who can swim and how to steer a boat.
 - `crates/physics/src/buoyancy.rs` applies forces before integration. `contact.rs` checks loads that rest on floating bodies.
 - `debug/physics/src/scenes.rs` builds the example hull with `add_boat`.
 
+## Live simulation thread
+
+A client can start `genos_physics::water::WaterThread` with a callback that owns the world. That callback applies the held inputs, steps the bodies exactly `WaterBatch.steps` times at 1/60 s, and returns a complete snapshot. The thread uses elapsed time to schedule ticks. Only the ordinary physics step advances `water_seconds`. The first snapshot has zero steps. Slow work carries its time debt forward in batches of at most four ticks, checking input and shutdown between batches. Pausing suspends the clock. A changed view can still produce a snapshot at the paused tick.
+
+The frame loop calls `poll` with the latest `WaterRequest`. A busy mailbox or a worker still computing returns `None` immediately. Keep the last completed picture in that case. The mailbox holds one set of controls and one completed snapshot. Each update reports its tick, generation, elapsed compute time and count of unconsumed snapshots replaced. A reset increments the generation so late results cannot revive the previous scene. Held controls can coalesce. Latch discrete commands until the simulation acknowledges them. The thread joins on shutdown, outside the frame loop.
+
+Run `cargo test -p genos-physics --test water_thread`. The tests block the worker while polling, reset into a paused generation, leave the renderer idle for eight ticks, and check that a failed capture reaches the client. Keep servers and replays on direct serial steps as in [ADR 0031](../adr/0031-job-system.md). No water thread calls Vulkan.
+
 ## Run the boat example
 
 Run from the repository root. The first two commands need no display. The others use the engine window.
