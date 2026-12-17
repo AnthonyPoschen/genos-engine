@@ -348,6 +348,37 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
     let verge = frame.pixels[(height * 2 / 3 * width + width / 8) * 4 + 1];
     eprintln!("terrain depth gate: {gaps} paint gaps, unpainted road {verge}");
     assert!(verge < 50, "the dark road must be visible next to the stripe");
+
+    // Some drivers still draw the stripe cleanly with absolute projection.
+    // Cross a white panel through a black one, 1 mm apart at the edges.
+    // At 32.768 km the world-space f32 step is 3.9 mm. Both edges round to
+    // the same depth unless the eye is subtracted before adding local Z.
+    let mut camera = Camera::new(0., -32_768., 0.);
+    camera.far = 65_000.;
+    world.objects.clear();
+    for shade in [0., 1.] {
+        let mut panel = card::card(0, 0., camera.position.y, -4., 2., 1.);
+        panel.bounds.center[2] += camera.position.z;
+        if let genos_render::DrawKind::Mesh { pose, vertices, color, surface, .. } = &mut panel.kind {
+            pose[14] = camera.position.z;
+            *surface = None;
+            *color = [shade; 3];
+            for p in vertices {
+                p[2] += shade * p[0] * 0.001;
+            }
+        }
+        world.objects.push(panel);
+    }
+    let crossed = settled(&mut owner.window, &mut owner.device, &world, &camera, view);
+    let sample = |x| crossed.pixels[(height / 2 * width + x) * 4 + 1];
+    let left = sample(width / 2 - height / 8);
+    let right = sample(width / 2 + height / 8);
+    eprintln!("terrain depth gate: panel samples left={left}, right={right}");
+    assert!(
+        left < 50 && right > 200,
+        "crossing panels left={left}, right={right} (guard {})",
+        genos_render::TERRAIN_DEPTH
+    );
     assert_eq!(gaps, 0, "road visible through paint (guard {})", genos_render::TERRAIN_DEPTH);
 }
 
