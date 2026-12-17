@@ -24,6 +24,9 @@ use genos_scene::Scene;
 use crate::cache_probe::floor_i32;
 use crate::{GltfSurface, SceneMesh};
 
+mod ground;
+pub(crate) use ground::{ground_key, Ground};
+
 type V3 = [f32; 3];
 
 /// Voxel levels: a voxel of level `l` is `BASE * 2^l` metres.
@@ -554,7 +557,7 @@ fn half_floor(v: f32) -> i32 {
 /// material at their texture coordinate.
 #[must_use]
 pub fn surface_shape_points(scene: &Scene, gltf: Option<&GltfSurface>) -> Vec<FieldPoint> {
-    shape_points(scene, gltf, 0.5 * voxel_size(FIELD_FINEST), None)
+    shape_points(scene, gltf, 0.5 * voxel_size(FIELD_FINEST), None, false)
 }
 
 /// Whether a triangle's box meets `bounds` (none: every triangle does).
@@ -574,15 +577,16 @@ const ANALYTIC_PAINT_REFLECTANCE: f32 = 0.8;
 
 /// As [`surface_shape_points`], with points `step` apart, from the triangles
 /// whose box meets `bounds` only.
-fn shape_points(scene: &Scene, gltf: Option<&GltfSurface>, step: f32, bounds: Option<(V3, V3)>) -> Vec<FieldPoint> {
+fn shape_points(scene: &Scene, gltf: Option<&GltfSurface>, step: f32, bounds: Option<(V3, V3)>, omit_floor: bool) -> Vec<FieldPoint> {
     let mut points = Vec::new();
     let mesh = SceneMesh::from_scene(scene);
     for tri in mesh.triangles.iter().filter(|t| meets(&t.positions, bounds)) {
+        let material = mesh.materials.get(usize::try_from(tri.material).unwrap_or(usize::MAX));
+        if omit_floor && material.is_some_and(|m| m.source == crate::ShapeRef::Floor) {
+            continue;
+        }
         let normal = normalize(tri.normals[0]);
-        let albedo = scale(
-            mesh.materials.get(usize::try_from(tri.material).unwrap_or(usize::MAX)).map_or([0.0; 3], |m| m.albedo),
-            ANALYTIC_PAINT_REFLECTANCE,
-        );
+        let albedo = scale(material.map_or([0.0; 3], |m| m.albedo), ANALYTIC_PAINT_REFLECTANCE);
         sample_triangle(tri.positions, step, |at, each| {
             points.push((at, normal, each, albedo));
             if tri.two_sided {
@@ -895,6 +899,10 @@ impl FieldVoxels {
     /// stand in until the fine ones are.
     #[must_use]
     pub fn around_eye(scene: &Scene, gltf: Option<&GltfSurface>, eye: V3, fine: bool) -> FieldVoxels {
+        Self::with_ground(scene, gltf, eye, fine, &Ground::default())
+    }
+
+    pub(crate) fn with_ground(scene: &Scene, gltf: Option<&GltfSurface>, eye: V3, fine: bool, ground: &Ground) -> FieldVoxels {
         let mut clips = [[0; 4]; FIELD_LEVELS];
         for level in FIELD_FINEST..WHOLE_FINEST {
             clips[usize::from(level - FIELD_FINEST)] = if fine { clip_around(eye, level) } else { NO_CLIP };
@@ -904,7 +912,8 @@ impl FieldVoxels {
         // one of them samples.
         let groups: Vec<(Cells, usize)> = std::thread::scope(|scope| {
             let whole = scope.spawn(|| {
-                let points = shape_points(scene, gltf, 0.5 * voxel_size(WHOLE_FINEST), None);
+                let mut points = shape_points(scene, gltf, 0.5 * voxel_size(WHOLE_FINEST), None, ground.omit_floor);
+                ground.extend(&mut points, WHOLE_FINEST, None);
                 let mut cells = file_levels(&points, WHOLE_FINEST..=WHOLE_FINEST, None);
                 // From the finest whole level up a point is filed the same
                 // distance behind it (filed_cell), so each coarser voxel is the
@@ -929,7 +938,8 @@ impl FieldVoxels {
                         let size = voxel_size(level);
                         let lo = [0, 1, 2].map(|a| cell_low(clip[a], size) - size);
                         let hi = [0, 1, 2].map(|a| cell_low(clip[a] + clip[3], size) + size);
-                        let points = shape_points(scene, gltf, 0.5 * size, Some((lo, hi)));
+                        let mut points = shape_points(scene, gltf, 0.5 * size, Some((lo, hi)), ground.omit_floor);
+                        ground.extend(&mut points, level, Some((lo, hi)));
                         (file_levels(&points, level..=level, Some(clip)), points.len())
                     })
                 })

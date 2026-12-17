@@ -483,6 +483,161 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
     assert_eq!(gaps, 0, "road visible through paint (guard {})", genos_render::TERRAIN_DEPTH);
 }
 
+fn ground_bounce_scene(u_offset: f32, sun: f32, shade: bool) -> World {
+    use genos_load::{
+        GltfMesh, GltfScene, Image, MeshInstance, PbrMaterial, Primitive, TextureSlot,
+    };
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Sky, Vec3};
+
+    let quad = |positions, normal, material| Primitive {
+        positions,
+        normals: vec![normal; 4],
+        texcoords: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        material: Some(material),
+        ..Primitive::default()
+    };
+    let mut world = card::empty_world();
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.scene.hdr = HdrSettings::legacy_bytes();
+    world.scene.sky = Some(Sky { color: [0.5; 3] });
+    world.terrain_horizon_m = 64_000.0;
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.0, -1.0, -0.12),
+        color: [sun; 3],
+    });
+    let mut primitives = vec![
+        quad(
+            vec![[-3., 0., 0.], [3., 0., 0.], [3., 4., 0.], [-3., 4., 0.]],
+            [0., 0., 1.],
+            0,
+        ),
+        quad(
+            vec![[-5., 0., 2.8], [5., 0., 2.8], [5., 0., 0.], [-5., 0., 0.]],
+            [0., 1., 0.],
+            1,
+        ),
+    ];
+    // Identical atlas and material factors. Only the ground UVs change.
+    for uv in &mut primitives[1].texcoords {
+        uv[0] = u_offset + 0.05 + uv[0] * 0.4;
+    }
+    if shade {
+        // A canopy above the view casts a shadow across the entire ground.
+        primitives.push(quad(
+            vec![[-6., 5., 0.], [6., 5., 0.], [6., 5., 5.], [-6., 5., 5.]],
+            [0., -1., 0.],
+            0,
+        ));
+    }
+    world.add_landscape(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives,
+            ..GltfMesh::default()
+        }],
+        instances: vec![MeshInstance {
+            mesh: 0,
+            transform: genos_render::identity_pose(),
+            node_name: None,
+            skin: None,
+        }],
+        images: vec![Image {
+            width: 16,
+            height: 16,
+            pixels: [[230, 42, 42, 85].repeat(8), [42, 42, 230, 85].repeat(8)].concat().repeat(16),
+        }],
+        materials: vec![
+            PbrMaterial {
+                metallic: 0.0,
+                base_color: [0.7, 0.7, 0.7, 1.0],
+                ..PbrMaterial::default()
+            },
+            PbrMaterial {
+                metallic: 0.0,
+                height_in_base_alpha: true,
+                base_color_texture: Some(TextureSlot {
+                    image: 0,
+                    texcoord: 0,
+                    scale: 1.,
+                    sampler: genos_load::Sampler::default(),
+                }),
+                ..PbrMaterial::default()
+            },
+        ],
+        ..GltfScene::default()
+    });
+    world
+}
+
+#[test]
+fn terrain_bounces_sunlight_in_the_colour_of_the_sampled_texels() {
+    use genos_render::{Bounds, DrawKind, Object, Surface, TerrainPatch, TerrainSample, TerrainVertex};
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open();
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0.0, 1.0, 3.0), 0.0, -0.27);
+    let mut wall = |world: &World| {
+        let frame = settled(
+            &mut owner.window,
+            &mut owner.device,
+            world,
+            &camera,
+            DebugView {
+                mode: ViewMode::Bounce,
+                ..DebugView::default()
+            },
+        );
+        let mut sum = [0_u32; 3];
+        for y in 45..84 {
+            for x in 80..240 {
+                let i = (320 * y + x) * 4;
+                for (channel, total) in sum.iter_mut().enumerate() {
+                    *total += u32::from(frame.pixels[i + 2 - channel]);
+                }
+            }
+        }
+        sum.map(|s| s / (39 * 160))
+    };
+
+    let lit = wall(&ground_bounce_scene(0.0, 3.0, false));
+    let blue = wall(&ground_bounce_scene(0.5, 3.0, false));
+    let night = wall(&ground_bounce_scene(0.0, 0.0, false));
+    let shade = wall(&ground_bounce_scene(0.0, 3.0, true));
+    eprintln!("wall indirect RGB: red {lit:?}, blue {blue:?}, no sun {night:?}, covered {shade:?}");
+    assert!(
+        lit[0] > blue[0] + 20 && blue[2] > lit[2] + 20,
+        "ground colour missing (guard {})",
+        genos_render::TERRAIN_BOUNCE
+    );
+    assert!(
+        lit[0] > night[0] + 20 && shade[0].abs_diff(night[0]) < 6,
+        "reflected sunlight must stop in shade"
+    );
+
+    // Switch to a streamed tile and blend toward its parent in the same world.
+    let mut world = ground_bounce_scene(0.0, 3.0, false);
+    world.objects.last_mut().expect("gravel").hidden = true;
+    let fine = TerrainSample { height: 0.0, normal: [0.,1.,0.], color: [0.8,0.02,0.02] };
+    let coarse = TerrainSample { color: [0.02,0.02,0.8], ..fine };
+    let corners = [[-5., 2.8], [5., 2.8], [5., 0.], [-5., 0.]];
+    let tile = [0, 1, 2, 0, 2, 3].map(|i| TerrainVertex::new(corners[i], fine, coarse));
+    let surface = world.surfaces.len();
+    world.surfaces.push(Surface { material_flags: genos_render::MAT_TERRAIN, ..Surface::default() });
+    world.objects.push(Object {
+        hidden: false, affects_light: false,
+        bounds: Bounds { center: [0., 0., 1.4], half: [5., 0.1, 1.4] },
+        kind: DrawKind::Terrain { patch: TerrainPatch::new(tile.to_vec()), surface, blend: 0.0 },
+    });
+    let tile_red = wall(&world);
+    if let DrawKind::Terrain { blend, .. } = &mut world.objects.last_mut().expect("tile").kind {
+        *blend = 1.0;
+    }
+    let tile_blue = wall(&world);
+    eprintln!("wall indirect RGB over tile: fine {tile_red:?}, coarse {tile_blue:?}");
+    assert!(tile_red[0] > tile_blue[0] + 20 && tile_blue[2] > tile_red[2] + 20, "stale terrain bounce");
+}
+
 #[test]
 fn terrain_sky_lights_a_lid_more_than_its_shaded_side() {
     use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};

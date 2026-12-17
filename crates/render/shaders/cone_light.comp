@@ -18,6 +18,7 @@
 layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
+#include "landscape_sun.glsl"
 
 const uint CONE_BRICK_VOXELS = 512u;
 // How far inside its voxel a seat is taken for the probe lookup, in voxels.
@@ -436,6 +437,9 @@ void face_suns(int level, ivec3 cell, bool again, inout uint word0, inout uint w
     if (!again) {
         return;
     }
+    // Six sun shares supply direct light. The spare bits store landscape
+    // shadows for bounce only. Direct light still tests the exact pixel.
+    uint blocked = 0u;
     for (int d = 0; d < 6; d++) {
         vec3 seat;
         if (cone_seat_face(level, cell, d, seat)) {
@@ -443,12 +447,18 @@ void face_suns(int level, ivec3 cell, bool again, inout uint word0, inout uint w
             cone_horizon_on = true;
             cone_horizon_at = seat;
             cone_horizon_n = cone_axis(d);
-            shares[d] = sun_share(seat + cone_axis(d) * (CONE_LIFT * cone_size(CONE_FINEST)), level);
+            vec3 from = seat + cone_axis(d) * (CONE_LIFT * cone_size(CONE_FINEST));
+            shares[d] = sun_share(from, level);
+            Lamp sun;
+            if (mesh_field.words[4] != 0u && shares[d] > 0.0 && the_sun(from, sun)
+                && landscape_occluded(from, vec3(0.0), -normalize(sun.pos.xyz))) {
+                blocked |= 1u << uint(d);
+            }
             cone_horizon_on = false;
         }
     }
     word0 = packUnorm4x8(vec4(shares[0], shares[1], shares[2], shares[3]));
-    word1 = packUnorm4x8(vec4(shares[4], shares[5], 0.0, 0.0));
+    word1 = packUnorm4x8(vec4(shares[4], shares[5], 0.0, 0.0)) | (blocked << 16u);
 }
 
 // Whether this voxel's sun shares are marched again this frame: every face
@@ -677,7 +687,8 @@ void main() {
         }
         uint w0 = is_fine ? crec.fv[base_idx + uint(2 * d)] : ccoarse.cw[base_idx + uint(2 * d)];
         uint w1 = is_fine ? crec.fv[base_idx + uint(2 * d + 1)] : ccoarse.cw[base_idx + uint(2 * d + 1)];
-        vec3 target = target_light_at(level, cell, d, seats[d], albedo, shares[d], face_lit(w0, w1), has_sun, sun, in_frustum, in_world_far);
+        float share = (sun_w1 & (1u << (16u + uint(d)))) == 0u ? shares[d] : 0.0;
+        vec3 target = target_light_at(level, cell, d, seats[d], albedo, share, face_lit(w0, w1), has_sun, sun, in_frustum, in_world_far);
         write_light(w0, w1, target, toward);
         if (is_fine) {
             crec.fv[base_idx + uint(2 * d)] = w0;

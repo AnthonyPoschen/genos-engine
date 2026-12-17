@@ -3,7 +3,7 @@ bool cone_sky_on() {
     return (pc.lamp.x & CONE_SKY_FLAG) != 0u && any(greaterThan(scene.sky.rgb, vec3(0.0)));
 }
 
-// The streamed heightfield is absent from the voxel field. A cone that
+// The local field covers nearby ground. A cone that
 // escapes below its horizon sees sky light reflected by the ground.
 // Diffuse bins split at the horizon. A glossy cone can straddle it.
 vec3 cone_environment(float elevation, float half_width) {

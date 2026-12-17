@@ -1056,7 +1056,7 @@ pub fn emission(m: &PbrMaterial, images: &[Image]) -> [f32; 3] {
     std::array::from_fn(|c| m.emissive[c] * tex[c] * m.emissive_strength)
 }
 
-fn srgb_lut() -> Vec<f32> {
+pub(crate) fn srgb_lut() -> Vec<f32> {
     (0..256)
         .map(|v| {
             let v = v as f32 / 255.0;

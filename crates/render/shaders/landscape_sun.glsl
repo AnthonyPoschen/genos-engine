@@ -53,15 +53,9 @@ bool landscape_mesh(uint root, vec3 eye, vec3 origin, vec3 dir) {
     return false;
 }
 
-bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
+bool landscape_occluded(vec3 eye, vec3 origin, vec3 toward) {
     uint root = mesh_field.words[4];
     if (root == 0u) return false;
-    // Keep the eye separate until after subtracting it from the geometry.
-    // At 20 km, adding a close pixel's offset to the eye loses millimetres.
-    vec3 eye = lighting_eye_origin(p);
-    float distance_m = uintBitsToFloat(gbuf_word(p.y * pc.dims.x + p.x, 0u));
-    vec3 origin = lighting_eye_dir(p) * distance_m
-        + normal * (dot(normal, toward) < 0.0 ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT);
     vec3 inv = landscape_inverse(toward);
     uint end = root + mesh_field.words[root + 3u];
     uint at = root;
@@ -83,6 +77,16 @@ bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
         }
     }
     return false;
+}
+
+bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
+    // Keep the eye separate until after subtracting it from the geometry.
+    // At 20 km, adding a close pixel's offset to the eye loses millimetres.
+    vec3 eye = lighting_eye_origin(p);
+    float distance_m = uintBitsToFloat(gbuf_word(p.y * pc.dims.x + p.x, 0u));
+    vec3 origin = lighting_eye_dir(p) * distance_m
+        + normal * (dot(normal, toward) < 0.0 ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT);
+    return landscape_occluded(eye, origin, toward);
 }
 
 vec3 landscape_sun(vec3 light, uvec2 p, vec3 normal) {
