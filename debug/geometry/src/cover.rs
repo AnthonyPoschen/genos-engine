@@ -69,6 +69,7 @@ pub(super) fn run(
         trial.zoom,
     );
     trial.focus(camera.position)?;
+    trial.world.set_plant_wind(0., trial.wind);
     trial.select(&camera, &life.device, true)?;
     let dir = trial.output().join(format!("cover-{}", trial.density));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -81,7 +82,16 @@ pub(super) fn run(
                 layout: Layout::Botanical,
                 ..Inventory::default()
             };
-            forest::add_batches(&mut trial.world, &mut cover, strip(), name == "screen")?;
+            forest::add_batches(
+                &mut trial.world,
+                &mut cover,
+                strip(),
+                name == "screen",
+                super::Flora {
+                    economy: trial.flora.economy && name == "screen",
+                    paired: false,
+                },
+            )?;
             for lod in cover.stands.iter_mut().filter_map(|s| s.lod.as_mut()) {
                 lod.select(
                     &mut trial.world,
@@ -122,6 +132,17 @@ pub(super) fn run(
     }
     let report = encode(&object([
         ("zoom", int(trial.zoom.into())),
+        ("lens", string(trial.lens())),
+        (
+            "native_scope_active",
+            genos_json::Value::Bool(life.device.native_scope_active()),
+        ),
+        (
+            "paired_branches",
+            genos_json::Value::Bool(trial.flora.paired),
+        ),
+        ("flora_quality", string(trial.quality())),
+        ("wind", genos_json::float(f64::from(trial.wind))),
         ("cases", array(rows)),
     ]));
     println!("{report}");

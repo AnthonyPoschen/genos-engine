@@ -13,12 +13,18 @@ layout(push_constant) uniform ScopePortal {
     layout(offset = 64) vec4 a;
     vec4 b;
     vec4 c;
+    vec4 raster; // pixel centre, squared radius, +1 outside / -1 inside / 0 all
 } scope_portal;
 
 const uint MAT_VIEWMODEL = 32u;
 const float SCOPE_PORTAL_EPS = 1.0e-5;
 
 bool scope_portal_cuts(vec3 p, uint mat) {
+    if (scope_portal.raster.w != 0.0) {
+        vec2 offset = gl_FragCoord.xy - scope_portal.raster.xy;
+        bool inside = dot(offset, offset) < scope_portal.raster.z;
+        if (inside == (scope_portal.raster.w > 0.0)) return true;
+    }
     if ((mat & MAT_VIEWMODEL) == 0u || !(scope_portal.a.w > 0.0)) {
         return false;
     }

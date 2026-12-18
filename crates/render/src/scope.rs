@@ -1,6 +1,6 @@
 //! Weapon optics as a screen-space lens (`docs/systems/scopes.md`, ADR 0052).
 //!
-//! The world is rendered once at 1x. A magnified optic's lens magnifies that
+//! By default the world is rendered once at 1x. A magnified optic's lens magnifies that
 //! frame in the display pass (`scope_lens.glsl`): each lens pixel traces the
 //! eye's ray through a model of the optic and reads the frame's colour and
 //! depth in the refracted direction. The lens is a hole in the weapon (the
@@ -132,7 +132,36 @@ pub struct ScopeView {
     pub settings: ScopeSettings,
 }
 
+pub(crate) const NATIVE: u32 = 4096;
+
+/// Scale only clip X and Y. Both projections share the eye and depth range.
+pub(crate) fn magnify(mut matrix: [f32; 16], zoom: f32) -> [f32; 16] {
+    for column in matrix.as_chunks_mut::<4>().0 {
+        column[0] *= zoom;
+        column[1] *= zoom;
+    }
+    matrix
+}
+
 impl ScopeView {
+    /// Radius in half-frame heights. Leave room under the rim for refraction,
+    /// colour separation and the cubic filter. Fall back for displaced eyes.
+    pub(crate) fn native_radius(&self, camera: &Camera, height: u32) -> Option<f32> {
+        let mag = self.magnification();
+        let [x, y, z] = self.pose.lens;
+        if mag <= 1. || x != 0. || y != 0. || z <= 0. || camera.parallel_half > 0.
+            || camera.view_tan.to_bits() != self.base_tan.to_bits() || !guard(SCOPE_SCREEN_LENS)
+            || !guard(crate::gate::NATIVE_SCOPE) {
+            return None;
+        }
+        let field = mag * (self.optic.true_field_deg.to_radians() * 0.5).tan() / self.base_tan;
+        let glass = self.optic.lens_half[0].min(self.optic.lens_half[1]) / (z * self.base_tan);
+        let distortion = (self.optic.distortion * self.settings.distortion).abs();
+        let filter = 6. / fu(height.max(1));
+        let radius = field * (1. + distortion) * (1. + 0.004 * self.settings.fringe) + filter;
+        (field > 0. && radius < glass && radius <= 1.).then_some(radius)
+    }
+
     /// The magnification the frame shows: 1 for a reflex sight, or when the
     /// settings turn the lens off.
     #[must_use]

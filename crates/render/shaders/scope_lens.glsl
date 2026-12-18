@@ -102,6 +102,7 @@ const uint SCOPE_F_VALID = 128u;
 const uint SCOPE_F_PARITY = 256u;
 const uint SCOPE_F_PARALLAX = 512u;
 const uint SCOPE_F_JITTERED = 1024u;
+const uint SCOPE_F_NATIVE = 4096u;
 const uint SCOPE_F_STEADY = 2048u;
 // How far a steady view's history moves toward the samples' range in one
 // frame. A line thinner than a 1x pixel is missed by some jittered frames;
@@ -398,7 +399,8 @@ vec3 scope_glass(ScopeLens l, vec3 image, vec2 lens, vec3 light) {
 // reticle's parallax from the depth, the frame's pixel there, and the fades
 // for a point outside the frame or on the weapon.
 vec3 scope_magnified(ScopeLens l, uvec2 p, uvec2 dims, vec2 q, float r) {
-    vec2 t = q * (1.0 + l.distortion * r * r) / l.mag;
+    vec2 t = q * (1.0 + l.distortion * r * r);
+    if (!scope_on(l, SCOPE_F_NATIVE)) t /= l.mag;
     if (scope_on(l, SCOPE_F_PARALLAX) && l.parallax_free > 0.0) {
         // The eye's offset at the exit pupil is M times larger at the
         // objective; the target at depth D moves against the reticle (which
@@ -475,7 +477,8 @@ vec3 scope_apply(ScopeLens l, uvec2 p, uvec2 dims, vec3 scene, float dist, out v
         image *= l.tint * edge * pupil;
         image = scope_glass(l, image, from_lens, base);
         image *= 1.0 - etched * cover * SCOPE_ETCH_DARK;
-        image = mix(base * SCOPE_RING_DARK, image, field);
+        vec3 rim = scope_on(l, SCOPE_F_NATIVE) ? vec3(0.008) : base * SCOPE_RING_DARK;
+        image = mix(rim, image, field);
         post = l.reticle_rgb * cover * field * pupil;
     } else {
         // Reflex: 1x through the window, bent slightly at its edge; the dot

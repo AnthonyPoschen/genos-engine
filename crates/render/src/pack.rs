@@ -503,7 +503,7 @@ impl World {
         }
         if let DrawKind::Mesh { surface: Some(slot), .. } = &object.kind {
             if let Some(batch) = self.plants.get(slot) {
-                return batch.iter().any(|p| crate::world::in_view(view_proj, p.bounds));
+                return batch.iter().any(|p| crate::world::in_view(view_proj, p.wind_bounds(self.plant_wind)));
             }
         }
         true
@@ -516,6 +516,29 @@ pub fn pack_frame(
     eye: [f32; 3],
     memory: &mut FrameMemory,
 ) -> Pack {
+    pack_frame_with_lens(world, view_proj, eye, memory, None).0
+}
+
+/// Counts after culling. Each lens range is a prefix of the corresponding
+/// branch variant. Head and tail are exclusive vertex counts on either end.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CopyRanges {
+    pub(crate) lens: u32,
+    pub(crate) alternate_lens: u32,
+    pub(crate) alternate: u32,
+    pub(crate) head: u32,
+    pub(crate) tail: u32,
+}
+
+pub(crate) fn pack_frame_with_lens(
+    world: &World,
+    view_proj: &[f32; 16],
+    eye: [f32; 3],
+    memory: &mut FrameMemory,
+    lens: Option<&[f32; 16]>,
+) -> (Pack, Vec<CopyRanges>) {
+    let mut ranges = Vec::new();
+    let split = lens.is_some() || !world.plant_branches.is_empty();
     memory.clear_frames();
     let mut staged: Vec<StagedDraw> = Vec::new();
     let mut shape_bytes = Vec::new();
@@ -534,7 +557,11 @@ pub fn pack_frame(
         }
         // A portal destination can sit outside the main frustum. Keep it when
         // the frame will draw a reflection view.
-        let reflect = !world.reflectors.is_empty();
+        // Plant palettes are only consumed by the main raster. An empty LOD
+        // batch has no palette and would otherwise become a rigid origin draw.
+        let plant = matches!(&object.kind, DrawKind::Mesh { surface: Some(slot), .. }
+            if world.plants.contains_key(slot));
+        let reflect = !plant && !world.reflectors.is_empty();
         if object.hidden || (!reflect && !world.object_in_view(object, view_proj)) {
             continue;
         }
@@ -586,13 +613,28 @@ pub fn pack_frame(
                         continue;
                     }
                 }
+                let mut copies = CopyRanges::default();
                 let skin_range = match world.objects.get(object_index).map(|o| &o.kind) {
                     Some(DrawKind::Mesh { surface: Some(slot), .. }) if world.plants.contains_key(slot) => {
-                        crate::foliage::plants::append_visible(
-                            &world.plants[slot],
-                            world.reflectors.is_empty().then_some(view_proj),
-                            &mut bones,
-                        )
+                        let batch = &world.plants[slot];
+                        let branches = world.plant_branches.get(slot);
+                        let (original, other) = batch.split_at(branches.map_or(batch.len(), |b| b.original_count));
+                        let mut append = |plants: &[crate::foliage::plants::Placement]| {
+                            crate::foliage::plants::append_visible(
+                                plants, view_proj,
+                                lens, world.plant_wind, &mut bones,
+                            )
+                        };
+                        let ((base, count), hits) = append(original);
+                        copies.lens = hits;
+                        if let Some(branch) = branches {
+                            let ((_, alternates), hits) = append(other);
+                            copies.alternate = alternates;
+                            copies.alternate_lens = hits;
+                            copies.head = branch.head;
+                            copies.tail = branch.tail;
+                        }
+                        (base, count + copies.alternate)
                     }
                     Some(DrawKind::SkinnedMesh { skin, .. }) => {
                         skin_ranges.get_mut(*skin).map_or((0, 0), |range| {
@@ -626,6 +668,12 @@ pub fn pack_frame(
                     _ => (0, 0),
                 };
                 draws.push(draw);
+                if split {
+                    if skin_range.1 == 0 || !matches!(world.objects[object_index].kind, DrawKind::Mesh { .. }) {
+                        copies.lens = if lens.is_some_and(|vp| world.object_in_view(&world.objects[object_index], vp)) { u32::MAX } else { 0 };
+                    }
+                    ranges.push(copies);
+                }
                 draw_object.push(object_index);
                 draw_occluder.push(object_occluder.get(object_index).copied().flatten());
                 draw_skin.push(skin_range);
@@ -650,6 +698,9 @@ pub fn pack_frame(
                     continue;
                 };
                 draws.push(draw);
+                if split {
+                    ranges.push(CopyRanges { lens: 1, ..CopyRanges::default() });
+                }
                 draw_object.push(index);
                 draw_occluder.push(object_occluder.get(index).copied().flatten());
                 draw_skin.push((0, 0));
@@ -659,7 +710,7 @@ pub fn pack_frame(
     }
     let lamps = lamps_of(world);
     let grid = build_grid(&lamps, &occs, eye, genos_scene::CAMERA_FAR);
-    Pack {
+    let pack = Pack {
         grid,
         objects,
         lamps,
@@ -687,7 +738,8 @@ pub fn pack_frame(
         draw_occluder,
         draw_skin,
         bones,
-    }
+    };
+    (pack, ranges)
 }
 
 enum StagedDraw {

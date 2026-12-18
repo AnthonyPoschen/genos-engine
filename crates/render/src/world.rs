@@ -526,6 +526,8 @@ pub struct World {
     pub terrain_horizon_m: f32,
     pub(crate) grass_cover: grass_cover::GrassCover,
     pub(crate) plants: std::collections::HashMap<usize, Vec<crate::foliage::plants::Placement>>,
+    pub(crate) plant_branches: std::collections::HashMap<usize, crate::foliage::plants::BranchRange>,
+    pub(crate) plant_wind: crate::foliage::plants::PlantWind,
     pub scene: Scene,
     pub objects: Vec<Object>,
     /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
@@ -632,6 +634,7 @@ impl World {
         self.surfaces.truncate(mark.count);
         self.occlusion.retain(|&slot, _| slot < mark.count);
         self.plants.retain(|&slot, _| slot < mark.count);
+        self.plant_branches.retain(|&slot, _| slot < mark.count);
         mark.color.restore(&mut self.color_atlas);
         mark.normal.restore(&mut self.normal_atlas);
     }
@@ -689,6 +692,8 @@ impl World {
             terrain_horizon_m: 0.0,
             grass_cover: grass_cover::GrassCover::default(),
             plants: std::collections::HashMap::new(),
+            plant_branches: std::collections::HashMap::new(),
+            plant_wind: crate::foliage::plants::PlantWind::default(),
             scene,
             objects,
             moving_occluders: Vec::new(),

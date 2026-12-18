@@ -32,6 +32,10 @@ done
 | `--mode geometry` | Raise only the shape budget to 512 MiB for ridge or 2048 MiB for other scenes. Nursery and botanical default to this mode. Compare with baseline to find missing geometry. |
 | `--mode reference` | Use the larger scene budget, zero texture dwell and a mip bias of −12. Check the reported mip before treating the image as full detail. |
 | `--lod source\|screen` | Default source keeps the original geometry. Screen selects a level per plant for botanical and nursery and appends `screen/` to the mode directory. |
+| `--lens native\|screen` | Use a magnified raster inside the glass (default) or the earlier screen lens. The screen lens adds a `screen-lens/` directory. |
+| `--flora-quality full\|economy` | Select the finest woody meshes in nursery and botanical. Default full. Economy adds `economy/` and keeps full grass. |
+| `--branch-variants single\|paired` | Use the original planting (default) or two sets of forks per tree and shrub. Paired requires screen LOD and adds `paired/`. |
+| `--wind N` | Set instanced plant sway from 0 to 1. Replay defaults to 0. Play defaults to 0.2 for instanced scenes. |
 | `--zoom N` | Set the scope and native control to a power of two from 8 to 1024. Default 8. Above 8 each mode writes into a zoom subdirectory such as `32x/`. |
 | `--cover-test` | Compare the 150 m soldier with and without foreground cover. Requires `--scene botanical --lod screen`. Uses the scope checkpoint, fixed frames and no interactive review. |
 | `--density N` | Keep 0 to 100 percent of optional vegetation. Default 100. Two trees remain at zero density. |
@@ -106,6 +110,31 @@ The two detailed trees framing the soldier remain separate. At zero density they
 - Compare `accounted_bytes` for shape pressure, `device_bytes` for renderer allocations and `shape_upload_bytes`
   for vertex transfers. Placement records use a separate per-frame upload of 32 bytes per submitted plant.
 
+## Procedural comparisons
+
+See [plant recipes](foliage.md#procedural-plants) and the
+[measured cover, draw counts and scope cost](geometry/experiments/native-scope/README.md).
+The benchmark keeps 12 fir, eight broadleaf, 30 shrub and six grass recipes.
+`variants` includes each seed and the triangle counts at each level.
+By default, a given seed uses the original limbs at every site. In paired mode
+the recipe seed and root coordinates select the forks before any camera culling.
+`alternate_triangles` gives the extra stored triangles at each level.
+Each instance uses one fork set. The fixed soldier test strip always uses
+the original forks so the reference and reduced plants have the same structure.
+
+```sh
+target/release/genos-geometry-view --scene nursery --lod screen --branch-variants paired --wind 0.2 --play
+target/release/genos-geometry-view --scene botanical --lod screen --branch-variants paired --flora-quality economy --height 1440 --zoom 32 --view mountain-scope
+```
+
+Replay advances wind by 1/60 second per pan sample. Still captures and all
+soldier comparisons freeze the clock at zero. Use separate `--out` roots
+for different wind strengths. Only an explicit zero strength disables sway.
+In the view report, `plant_raster.main` and `plant_raster.lens` list plant
+draws, placements and triangles before depth testing. Each counts the colour
+pass once. `fresh_cpu_pack.plant_draws` counts accepted batches before splitting
+forks or projecting the lens. Check `native_scope_active` for the actual path.
+
 ## Screen-space vegetation
 
 At default zoom, press V to step from the ridge to the 8× optic and then to the native 8× control.
@@ -117,7 +146,7 @@ See the [8× comparison](geometry/experiments/screen-lod/README.md) for measurem
 The [plant selector](../../crates/render/src/foliage/plant_lod.rs) partitions placements
 before the usual frustum and memory checks. The four levels share the original bounds.
 A placement contributes to exactly one batch. Each level with visible placements costs
-a draw per variant. The renderer keeps positions, yaw and scale fixed. No density or
+one draw per visible fork choice in each projection. Root positions, yaw and scale stay fixed. No density or
 draw-distance cut occurs at the coarsest level.
 
 | Projected plant height in pixels | Original | Near | Middle | Far |
@@ -145,7 +174,9 @@ Check `scope_magnification`, `scope_field_deg` and `view_tan` before comparing v
 
 ## Mountain zoom and soldier cover
 
-The [zoom sweep](geometry/experiments/mountain-zoom/README.md) compares the same
+The default lens now rasterizes a magnified view inside the glass.
+Use `--lens screen` to reproduce the previous method.
+The [earlier zoom sweep](geometry/experiments/mountain-zoom/README.md) compares the same
 centre crop through the screen lens and through a native projection. The aperture
 stays at 80% of the viewport height. Reticle angular size decreases with zoom so
 the chevron stays the same size on screen. The camera outside the glass stays at 1×.
@@ -163,7 +194,7 @@ and `visibility.json` in `cover-DENSITY/` below the normal output directory.
 Each pair shows the same scene with the soldier present and hidden. `open` omits
 the strip, `screen` selects levels on it and `source` forces the original strip
 meshes. All surrounding vegetation keeps screen LOD. Each capture clears lens
-history with an unscoped frame, then uses one complete 64-frame jitter cycle.
+history with an unscoped frame and renders 64 scoped frames. Only the screen lens jitters.
 A pixel counts if any RGB channel changes by at least 12 of 255 when the soldier
 is hidden. Use the same zoom and resolution for both sides of a comparison.
 

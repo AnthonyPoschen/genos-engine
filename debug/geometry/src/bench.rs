@@ -71,7 +71,7 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
                     } else {
                         bushes += copies;
                     }
-                    triangles += copies * faces;
+                    triangles += copies * (faces - s.extra[level]);
                 } else {
                     trees += s.trees;
                     bushes += s.bushes;
@@ -150,6 +150,38 @@ fn mips(renderer: &Renderer) -> Vec<Value> {
         .collect()
 }
 
+fn raster_counts(renderer: &Renderer) -> Value {
+    let [main, lens] = renderer
+        .plant_raster_counts()
+        .map(|[draws, placements, triangles]| {
+            object([
+                ("draws", int(draws.cast_signed())),
+                ("placements", int(placements.cast_signed())),
+                ("triangles", int(triangles.cast_signed())),
+            ])
+        });
+    object([("main", main), ("lens", lens)])
+}
+
+fn capture(
+    renderer: &mut Renderer,
+    trial: &Trial,
+    camera: &Camera,
+    point: &Checkpoint,
+) -> Result<String, String> {
+    let pixels = renderer
+        .draw(&trial.world, camera, true)?
+        .ok_or("missing readback")?;
+    let file = format!("{}-{}.png", point.name, trial.density);
+    genos_debug::png::write_png(
+        &trial.output().join(&file),
+        renderer.width(),
+        renderer.height(),
+        &pixels,
+    )?;
+    Ok(file)
+}
+
 fn measure(
     life: &mut Lifecycle<Renderer>,
     trial: &mut Trial,
@@ -161,6 +193,7 @@ fn measure(
     let setup = Instant::now();
     trial.focus(camera.position)?;
     let focus_ms = setup.elapsed().as_secs_f64() * 1000.;
+    trial.world.set_plant_wind(0., trial.wind);
     trial.select(&camera, &life.device, true)?;
     let before = life.device.shape_upload_bytes();
     let start = Instant::now();
@@ -180,6 +213,9 @@ fn measure(
         let now = Instant::now();
         pump(life)?;
         let start = Instant::now();
+        trial
+            .world
+            .set_plant_wind(genos_math::f32_from_f64(f64::from(tick) / 60.), trial.wind);
         trial.select(&camera, &life.device, false)?;
         selection.push(start.elapsed().as_secs_f64() * 1000.);
         let (_, profile) = life
@@ -194,6 +230,7 @@ fn measure(
         return Err(format!("{} GPU timestamps for {frames} frames", gpu.len()));
     }
     camera.yaw = point.yaw;
+    trial.world.set_plant_wind(0., trial.wind);
     trial.select(&camera, &life.device, true)?;
     if point.name.ends_with("scope") {
         for _ in 0..settle {
@@ -202,18 +239,14 @@ fn measure(
         }
     }
     let renderer = &mut life.device;
-    let pixels = renderer
-        .draw(&trial.world, &camera, true)?
-        .ok_or("missing readback")?;
-    let file = format!("{}-{}.png", point.name, trial.density);
-    genos_debug::png::write_png(
-        &trial.output().join(&file),
-        renderer.width(),
-        renderer.height(),
-        &pixels,
-    )?;
+    let file = capture(renderer, trial, &camera, point)?;
     Ok(object([
         ("view", string(&point.name)),
+        ("plant_raster", raster_counts(renderer)),
+        (
+            "native_scope_active",
+            Value::Bool(renderer.native_scope_active()),
+        ),
         ("settle_frames", int(settle.into())),
         ("image", string(file)),
         ("grass_focus_ms", float(focus_ms)),
@@ -266,8 +299,10 @@ fn record_plants(trial: &Trial, fields: &mut Value) {
                 Some(object([
                     ("id", count(i)),
                     ("kind", string(super::flora::kind(i))),
+                    ("seed", int(i64::from(super::flora::recipe(i).seed))),
                     ("instances", count(n)),
                     ("triangles", count(s.stored_triangles())),
+                    ("alternate_triangles", array(s.extra.map(count).to_vec())),
                     (
                         "level_triangles",
                         array(s.levels(&trial.world).map(|(_, n)| count(n)).collect()),
@@ -286,14 +321,12 @@ fn record_plants(trial: &Trial, fields: &mut Value) {
     }
 }
 
-pub fn run(
+fn replay(
     life: &mut Lifecycle<Renderer>,
     entry: &Entry,
     options: &Options,
     trial: &mut Trial,
-) -> Result<(), String> {
-    let out = trial.output();
-    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+) -> Result<Vec<Value>, String> {
     let mut reports = Vec::new();
     for point in &entry.checkpoints {
         if options.view.as_ref().is_some_and(|v| v != &point.name) {
@@ -307,9 +340,25 @@ pub fn run(
             .unwrap_or(if point.name.ends_with("scope") { 64 } else { 5 });
         reports.push(measure(life, trial, point, frames, settle)?);
     }
+    Ok(reports)
+}
+
+pub fn run(
+    life: &mut Lifecycle<Renderer>,
+    entry: &Entry,
+    options: &Options,
+    trial: &mut Trial,
+) -> Result<(), String> {
+    let out = trial.output();
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let reports = replay(life, entry, options, trial)?;
     let mut fields = object([
         ("scene", string(options.layout.name())),
         ("zoom", int(trial.zoom.into())),
+        ("lens", string(trial.lens())),
+        ("paired_branches", Value::Bool(trial.flora.paired)),
+        ("flora_quality", string(trial.quality())),
+        ("wind", float(f64::from(trial.wind))),
         (
             "clumps",
             count(
@@ -365,12 +414,12 @@ pub fn run(
         ),
         (
             "stand_triangles",
-            count(
-                trial
-                    .forest
-                    .as_ref()
-                    .map_or(0, |f| f.stands.iter().map(|s| s.triangles).sum()),
-            ),
+            count(trial.forest.as_ref().map_or(0, |f| {
+                f.stands
+                    .iter()
+                    .map(|s| s.triangles - s.extra[0] * s.instances())
+                    .sum()
+            })),
         ),
         ("subject_objects", count(trial.subject_count)),
         ("width", int(life.device.width().into())),

@@ -44,3 +44,32 @@ impl Gpu {
         }
     }
 }
+
+impl Renderer {
+    /// The optic the eye looks through from the next draw (`docs/systems/scopes.md`).
+    /// `None` draws no lens. The frame stays at 1x
+    /// ([`crate::scope::ScopeView::render_tan`]); the weapon goes through
+    /// [`crate::scope::viewmodel_pose`] (the near plane). The lens adds no
+    /// render image; at high quality it makes one lens history buffer.
+    pub fn set_scope(&mut self, view: Option<crate::scope::ScopeView>) {
+        self.scope = view;
+    }
+
+    /// The optic set by [`Self::set_scope`].
+    #[must_use]
+    pub fn scope(&self) -> Option<&crate::scope::ScopeView> {
+        self.scope.as_ref()
+    }
+
+    /// Request direct rasterization for centred magnified optics. Other
+    /// poses use the screen lens. This is off by default.
+    pub fn set_native_scope(&mut self, enabled: bool) {
+        self.native_scope = enabled;
+    }
+
+    /// Whether the most recent draw used a magnified raster inside the glass.
+    #[must_use]
+    pub fn native_scope_active(&self) -> bool {
+        self.gpu.scope_lens[7] & crate::scope::NATIVE != 0
+    }
+}

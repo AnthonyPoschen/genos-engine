@@ -7,9 +7,9 @@ and fallen branches bend it. Keep clumps visible on distant slopes as
 the camera climbs. A blow can shake a tree, shear one fork or fell
 the whole trunk. Games can reuse the strand simulation on other surfaces.
 
-The [geometry viewer](geometry.md#screen-space-vegetation) tests static plant levels
-at fixed density. It uses the instanced mesh path. Painted grass, interactive trees,
-wind and simulation continue to use their existing paths.
+The [geometry viewer](geometry.md#procedural-comparisons) tests procedural plants,
+shared forks and idle wind at fixed density. It uses instanced meshes.
+Painted grass and interactive trees keep their own simulation.
 
 ## Procedural plants
 
@@ -48,6 +48,27 @@ Run `cargo test -p genos-foliage procedural -- --nocapture` to check repeatabili
 reconstruction from shared parts and projected cover. The cover test counts
 the intersection with the original silhouette. Equal pixel totals alone can
 hide new gaps in a bush.
+
+### Instancing and idle movement
+
+Pass four sets of `branch_parts` and one choice per placement to
+`PlantLods::add_branched`. Each level stores the original forks, common geometry
+and alternate forks consecutively. Two overlapping vertex ranges share the
+common geometry. Each visible choice gets one draw with its own placement
+offset. A single choice costs less memory than a pair. Use pairs when the
+game needs additional shapes. Every placement uses the same fork choice in
+both projections.
+
+Call `World::set_plant_wind(seconds, strength)` before LOD selection. A value of
+0 freezes the plant, 0.2 gives idle movement and 1 gives full sway. Two waves
+advance once for the whole world. Cached phase at the root and yaw determine
+the motion of each visible instance. The vertex shader bends its height along
+a cubic curve. The root stays fixed. The normal follows the curve and culling
+includes the maximum excursion. Both views reuse one 32-byte placement record.
+
+This is cosmetic movement with a fixed prevailing direction. Individual
+branches follow the stem. It has no collision response or replicated pose.
+A headless server can omit the meshes and wind entirely.
 
 ## Try it
 
