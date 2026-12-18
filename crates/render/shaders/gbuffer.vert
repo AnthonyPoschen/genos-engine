@@ -47,7 +47,6 @@ void main() {
     vec3 local_albedo = in_albedo;
 #ifdef PLANT_DRAW
     item.ids.w |= 0x80000000u;
-    v_displacement = vec3(0);
     deform_vertex(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
     vec3 spun = local_normal;
 #else

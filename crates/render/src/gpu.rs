@@ -2341,6 +2341,7 @@ struct Gpu {
     shutdown_fence: Handle,
     /// Fence for the compute-queue drain submit, when that queue is distinct.
     shutdown_compute: Handle,
+    max_storage_range: u32,
     timestamp_period: f32,
     timestamp_bits: u32,
     gpu_kind: GpuKind,
@@ -3251,6 +3252,8 @@ impl Gpu {
                 shutdown_armed: false,
                 shutdown_fence: std::ptr::null_mut(),
                 shutdown_compute: std::ptr::null_mut(),
+                // VkPhysicalDeviceProperties.limits.maxStorageBufferRange.
+                max_storage_range: u32::from_ne_bytes(prop_bytes[324..328].try_into().unwrap()),
                 timestamp_period,
                 timestamp_bits,
                 gpu_kind,
