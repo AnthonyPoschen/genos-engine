@@ -230,6 +230,7 @@ impl Hit {
 }
 
 struct Projection<'a> {
+    sample_end: usize,
     index: usize,
     vertices: &'a [[f32; 3]],
     uv: &'a [[f32; 2]],
@@ -245,22 +246,25 @@ impl Frame<'_> {
         let mut jobs = Vec::new();
         let mut samples = 0;
         for (index, object) in self.world.objects.iter().enumerate() {
-            let DrawKind::SkinnedMesh {
-                vertices,
-                texcoords,
-                pose,
-                surface: Some(slot),
-                ..
-            } = &object.kind
-            else {
-                continue;
+            let (vertices, texcoords, pose, slot) = match &object.kind {
+                DrawKind::SkinnedMesh { vertices, texcoords, pose, surface: Some(slot), .. } =>
+                    (&vertices[..], &texcoords[..], pose, *slot),
+                DrawKind::Mesh { vertices, texcoords, pose, surface: Some(slot), .. } =>
+                    (&vertices[..], &texcoords[..], pose, *slot),
+                DrawKind::Mesh { surface: None, .. } | DrawKind::SkinnedMesh { surface: None, .. }
+                | DrawKind::Fixed(_) | DrawKind::Terrain { .. } | DrawKind::Particles { .. }
+                | DrawKind::Shader { .. } => continue,
             };
             if object.hidden || vertices.len() != texcoords.len() || vertices.len() < 3 {
                 continue;
             }
-            let Some(surface) = self.world.surfaces.get(*slot) else {
+            let Some(surface) = self.world.surfaces.get(slot) else {
                 continue;
             };
+            // Terrain uses world-space grain, including when drawn as a regional mesh.
+            if surface.material_flags & crate::MAT_TERRAIN != 0 {
+                continue;
+            }
             let used = |rect: [u32; 4]| rect[2] > 0 && rect[3] > 0;
             if !(color && used(surface.color) || normal && used(surface.normal))
                 || !in_view(self.view_proj, object.bounds)
@@ -269,6 +273,7 @@ impl Frame<'_> {
             }
             samples += (vertices.len() / 3).min(DEMAND_SAMPLES);
             jobs.push(Projection {
+                sample_end: samples,
                 index,
                 vertices,
                 uv: texcoords,
@@ -293,7 +298,7 @@ impl Frame<'_> {
         if workers < 2 {
             return;
         }
-        let size = jobs.len().div_ceil(workers);
+        let size = samples.div_ceil(workers);
         let sample = |job: &mut Projection<'_>| {
             job.hit.derivatives = triangle_derivatives(
                 job.vertices,
@@ -304,11 +309,18 @@ impl Frame<'_> {
             );
         };
         std::thread::scope(|scope| {
-            let (first, rest) = jobs.split_at_mut(size);
-            for group in rest.chunks_mut(size) {
-                scope.spawn(|| group.iter_mut().for_each(sample));
+            // Partition by projected triangle work. Tiny props often precede
+            // the whole crowd, so equal object counts can leave one busy worker.
+            let mut rest = jobs.as_mut_slice();
+            for worker in 1..workers {
+                let boundary = rest.partition_point(|job| job.sample_end <= worker * size);
+                let (group, tail) = rest.split_at_mut(boundary);
+                rest = tail;
+                if !group.is_empty() {
+                    scope.spawn(|| group.iter_mut().for_each(sample));
+                }
             }
-            first.iter_mut().for_each(sample);
+            rest.iter_mut().for_each(sample);
         });
         self.hits
             .extend(jobs.into_iter().map(|job| (job.index, job.hit)));
@@ -731,6 +743,22 @@ mod tests {
             if let DrawKind::SkinnedMesh { pose, .. } = &mut copy.kind {
                 pose[0] = f32::from(i) / 16.0;
                 pose[5] = pose[0];
+            }
+            // Mix moving skins with ordinary meshes. Both must retain
+            // their own footprint across the worker boundaries.
+            if let DrawKind::SkinnedMesh { vertices, texcoords, pose, .. } = &copy.kind {
+                if i <= 8 {
+                    copy.kind = DrawKind::Mesh {
+                        vertices: vertices.to_vec(),
+                        texcoords: texcoords.to_vec(),
+                        pose: *pose,
+                        normals: Vec::new(),
+                        colors: Vec::new(),
+                        color: [1.0; 3],
+                        emission: [0.0; 3],
+                        surface: Some(0),
+                    };
+                }
             }
             world.objects.push(copy);
             let single = demand(&world);

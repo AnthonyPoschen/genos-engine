@@ -453,7 +453,7 @@ For a validation check, open a scene with a 4096 × 512 RGBA atlas and a full mi
 
 ## Texture detail per frame
 
-`material_stream::frame_views` converts the viewport dimensions once per frame. It samples up to 4,096 triangles per visible textured draw and shares the projected UV steps across textures. Each atlas scales those steps to its own rectangle. A standalone texture uses the original steps. The next frame measures the draw again so changes to the pose, visibility and camera take effect immediately.
+`material_stream::frame_views` converts the viewport dimensions once per frame. It samples up to 4,096 triangles per visible textured draw and shares the projected UV steps across textures. For large views, up to eight workers share the ordinary and skinned mesh projections. The renderer divides the jobs by the estimated number of triangles sampled and combines the results in object order. Terrain retains its world-space projection. Each atlas scales those steps to its own rectangle. A standalone texture uses the original steps. The next frame measures the draw again so changes to the pose, visibility and camera take effect immediately.
 
 Previously the CPU converted both dimensions for every vertex and sampled the same draw again for each texture. In the Sponza atrium the median CPU time in `frame_views` fell from 5.30 to 1.32 ms over 720 frames per build. The table compares release builds against `02a78525` on a Ryzen 7 9800X3D and RTX 4070. Each range covers two 120-frame runs per action at 1920×1080 on headless Weston.
 
