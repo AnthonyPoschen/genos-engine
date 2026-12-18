@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, ops::Range, path::Path};
 
 use genos_meshkernel::Mesh;
-use genos_render::{Bounds, DrawKind, MaterialAtlas, World};
+use genos_render::{Bounds, DrawKind, SurfaceMark, World};
 use genos_scene::{
     animator::{Animator, AnimatorDef},
     MeshSnapshot, PoseSource, ViewChannel,
@@ -139,45 +139,8 @@ pub struct AnimatedInstance {
     objects: Range<usize>,
     bounds: Vec<Bounds>,
     palette: usize,
-    surfaces: Range<usize>,
-    color: AtlasMark,
-    normal: AtlasMark,
-}
-
-// The batch allocator appends complete rows. Retain the original stride and key
-// instead of keeping another copy of the terrain textures for the whole session.
-struct AtlasMark {
-    width: u32,
-    height: u32,
-    key: u64,
-}
-
-impl AtlasMark {
-    fn new(a: &MaterialAtlas) -> Self {
-        Self {
-            width: a.width,
-            height: a.height,
-            key: a.key,
-        }
-    }
-
-    fn restore(self, a: &mut MaterialAtlas) {
-        if self.key == a.key {
-            return;
-        }
-        let old = self.width as usize * 4;
-        let stride = a.width as usize * 4;
-        let rows = self.height as usize;
-        if old != stride {
-            for y in 1..rows {
-                a.rgba.copy_within(y * stride..y * stride + old, y * old);
-            }
-        }
-        a.rgba.truncate(old * rows);
-        a.width = self.width;
-        a.height = self.height;
-        a.key = self.key;
-    }
+    surfaces: SurfaceMark,
+    surface_end: usize,
 }
 
 impl AnimatedMesh {
@@ -248,18 +211,15 @@ impl AnimatedMesh {
         }
         let start = world.objects.len();
         let palette = world.skins.len();
-        let surfaces = world.surfaces.len();
-        let color = AtlasMark::new(&world.color_atlas);
-        let normal = AtlasMark::new(&world.normal_atlas);
+        let surfaces = world.mark_surfaces();
         let _ = append(world, &draw, &set_keys(&self.shown));
         let mut actor = AnimatedInstance {
             motion: self.motion,
             objects: start..world.objects.len(),
             bounds: world.objects[start..].iter().map(|o| o.bounds).collect(),
             palette,
-            surfaces: surfaces..world.surfaces.len(),
-            color,
-            normal,
+            surfaces,
+            surface_end: world.surfaces.len(),
         };
         if let Err(error) = actor.update(world, 0.0, Transform::IDENTITY, false) {
             actor.remove(world);
@@ -355,10 +315,8 @@ impl AnimatedInstance {
         if world.skins.len() == self.palette + 1 {
             world.skins.pop();
         }
-        if world.surfaces.len() == self.surfaces.end {
-            world.surfaces.truncate(self.surfaces.start);
-            self.color.restore(&mut world.color_atlas);
-            self.normal.restore(&mut world.normal_atlas);
+        if world.surfaces.len() == self.surface_end {
+            world.restore_surfaces(self.surfaces);
         }
     }
 }

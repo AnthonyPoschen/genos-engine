@@ -211,6 +211,13 @@ For the displayed HDR image, enable FXAA in a textured scene. Check that `render
 
 ## Building material atlases
 
+`World::add_gltf_instances` reuses existing colour, normal and occlusion
+rectangles when their dimensions and pixel bytes match. Each instance
+keeps its own transforms and materials. To unload a temporary group,
+call `mark_surfaces` before loading, remove the draws, then call
+`restore_surfaces` in reverse load order. Check the atlas sizes with
+`get_material_stats` when spawning another copy of the same model.
+
 Use `world.batch_surfaces(|batch| { ... })` when loading multiple materials. The batch exposes `objects`, `surfaces`, `add_color_surface`, `add_pbr_surface` and `add_finish_surface`. Each append keeps earlier rectangles in place and reuses the atlas allocation when capacity permits. The renderer hashes each changed atlas once on return, including on an early return. A rejected normal image leaves the colour atlas unchanged. Earlier successful additions remain. Individual calls on `World` each complete their own batch.
 
 Previously each new material copied and hashed all prior rows. On a release CPU probe adding 16 pairs of 1024×512 colour and 512×512 normal images, the 256 MiB of final atlas data took 740 ms to assemble. The batch took 78 ms and produced identical content keys. This measures CPU assembly only. Run `cargo test -p genos-render --lib surface_batch` for the regression checks on allocation reuse, pixel layout, final keys and rejected images.
