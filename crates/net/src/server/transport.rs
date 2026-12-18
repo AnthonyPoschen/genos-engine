@@ -63,6 +63,21 @@ impl<W: Write> Host<W> {
         })
     }
 
+    /// Open a private local simulation to guests without replacing its world.
+    ///
+    /// # Errors
+    /// An existing remote peer or a bind failure leaves the original socket active.
+    pub fn rebind(&mut self, address: SocketAddr) -> Result<SocketAddr, String> {
+        if !self.peers.is_empty() {
+            return Err("cannot move a host with connected guests".into());
+        }
+        let socket = UdpEdge::bind(address)?;
+        let bound = socket.local_addr()?;
+        self.socket = socket;
+        self.challenges = RandomState::new();
+        Ok(bound)
+    }
+
     /// # Errors
     /// The socket has no bound address.
     pub fn addr(&self) -> Result<SocketAddr, String> {
@@ -350,6 +365,21 @@ mod tests {
             },
         )?;
         Ok(OWNER)
+    }
+
+    #[test]
+    fn promotion_preserves_the_local_player_and_recovers_from_a_busy_port() {
+        let mut host = host(Some(OWNER));
+        let old = host.addr().unwrap();
+        assert!(host.rebind(old).is_err());
+        assert_eq!(host.addr().unwrap(), old);
+        let new = host.rebind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        assert_ne!(old, new);
+        for _ in 0..2 {
+            host.poll(None, admit).unwrap();
+            host.step().unwrap();
+        }
+        assert!(host.local.unwrap().view().unwrap().1.contains_key(&OWNER));
     }
 
     #[test]
