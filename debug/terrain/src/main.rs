@@ -76,12 +76,14 @@ fn run(args: &[String]) -> Result<(), String> {
             let terrain = metres(terrain)?;
             let index = obstacles(path)?;
             at.y = index.support_height(at, terrain);
-            let surface = index.surface_at(at).map_or_else(
+            let contact = index.surface_contact(at);
+            let source = contact.source();
+            let surface = contact.surface.map_or_else(
                 || "null".to_owned(),
                 |surface| format!(r#""{}""#, surface.as_str()),
             );
             println!(
-                r#"{{"deck_triangles":{},"support_y":{},"surface":{surface}}}"#,
+                r#"{{"deck_triangles":{},"support_y":{},"surface":{surface},"surface_source":"{source}"}}"#,
                 index.deck_triangles(),
                 at.y
             );

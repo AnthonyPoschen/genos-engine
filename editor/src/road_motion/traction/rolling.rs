@@ -5,7 +5,7 @@ use genos_physics::tyre::{Contact, Response, Road};
 pub(super) struct Rolling {
     response: Response,
     rear_pressure: f32,
-    roads: [Road; 6],
+    roads: [Road; 7],
 }
 
 fn field(config: &Value, key: &str, low: f32, high: f32) -> Result<f32, String> {
@@ -41,6 +41,7 @@ fn slot(surface: Surface) -> usize {
         Surface::LooseGravel => 3,
         Surface::Mud => 4,
         Surface::Grass => 5,
+        Surface::Metal => 6,
     }
 }
 
@@ -129,7 +130,7 @@ impl RoadCar {
             peak_angle: pair("peak_angle_rad", 0.95)?,
             sliding: get("sliding_ratio", 0., 1.)?,
         };
-        let mut roads = [road(surfaces, Surface::Dirt)?; 6];
+        let mut roads = [road(surfaces, Surface::Dirt)?; 7];
         for s in [
             Surface::Pavement,
             Surface::Grass,
@@ -139,6 +140,11 @@ impl RoadCar {
         ] {
             roads[slot(s)] = road(surfaces, s)?;
         }
+        roads[slot(Surface::Metal)] = if surfaces.get("metal").is_some() {
+            road(surfaces, Surface::Metal)?
+        } else {
+            roads[slot(Surface::Pavement)]
+        };
         self.tyres = Profile {
             tyre,
             film: get("water_mm", 0., 100.)?,

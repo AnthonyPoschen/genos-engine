@@ -216,15 +216,22 @@ hit fields are null for a clear segment. It tests only the supplied model. In
 `editor.context`, check `camera.solid_triangles` for the whole scene and
 `camera.collision` for contact on the last attempted move.
 
-**Tyre surfaces** use the last node suffix or the first word of the
-glTF material name. A suffix takes priority. For decks, put the surface
-before `.deck`, for example `shoulder.loose_gravel.deck`. Use `asphalt` or
-`pavement` for paved ground, `gravel` for compacted gravel, `loose_gravel`
-for loose gravel, and `dirt`, `grass` or `mud` for the other surfaces.
-Use the full material name `mud` or a `.mud` suffix to mark mud so that
-materials such as `Mud brick` stay unmarked. The nearest labelled triangle within
-0.5 m vertically supplies the surface at the contact. The editor uses
-dirt where no triangle matches.
+**Tyre surfaces** use a node suffix or the first word of a glTF material.
+Use `asphalt` or `pavement`, `gravel` (compacted), `loose_gravel`, `dirt`,
+`grass`, `metal` or `mud`. For mud use an exact material name or a suffix.
+Only a support or an explicit tag can assign metal.
+
+Mark a driving mesh with `.ground` for low floors or `.deck` for elevated
+paths. Put the material before the final suffix, as in `panel.metal.ground`
+or `shoulder.loose_gravel.deck`. A tag takes priority over a mesh material.
+A support must match the wheel's solved contact height within 1 mm.
+An unlabelled support blocks the underlying material and reports a missing
+surface. The editor uses dirt as the fallback. Without a matching support,
+the nearest tagged overlay within 0.5 m supplies the material.
+
+Use `genos-terrain-view support` to check `surface_source` and `surface`.
+A null surface with source `deck` or `ground` identifies a missing label.
+The editor wheel readout also exposes `surface_labelled`.
 
 A **breakable piece** uses `damage.STRUCTURE.PIECE.ROLE.solid`. Identifiers
 must be nonempty and contain no dots. Reserve `~` for generated part ids.

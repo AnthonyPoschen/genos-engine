@@ -6,6 +6,7 @@ use genos_load::{GltfMesh, PbrMaterial};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Surface {
     Pavement,
+    Metal,
     #[default]
     Dirt,
     Gravel,
@@ -19,6 +20,7 @@ impl Surface {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Metal => "metal",
             Self::Pavement => "pavement",
             Self::Dirt => "dirt",
             Self::Gravel => "gravel",
@@ -31,6 +33,7 @@ impl Surface {
     fn label(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "asphalt" | "pavement" => Some(Self::Pavement),
+            "metal" => Some(Self::Metal),
             "dirt" => Some(Self::Dirt),
             "gravel" => Some(Self::Gravel),
             "loose_gravel" => Some(Self::LooseGravel),
@@ -41,10 +44,39 @@ impl Surface {
     }
 }
 
+/// The layer at the solved contact height. An unlabelled support blocks
+/// overlays below it and leaves material selection to the caller.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SurfaceContact {
+    pub surface: Option<Surface>,
+    layer: Layer,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Layer {
+    #[default]
+    Terrain,
+    Overlay,
+    Ground,
+    Deck,
+}
+
+impl SurfaceContact {
+    #[must_use]
+    pub fn source(self) -> &'static str {
+        match self.layer {
+            Layer::Terrain => "terrain",
+            Layer::Overlay => "overlay",
+            Layer::Ground => "ground",
+            Layer::Deck => "deck",
+        }
+    }
+}
+
 #[derive(Default, Debug)]
 pub(super) struct Patches {
     index: Index,
-    surfaces: Vec<Surface>,
+    surfaces: Vec<SurfaceContact>,
 }
 
 impl Patches {
@@ -55,23 +87,33 @@ impl Patches {
         materials: &[PbrMaterial],
         transform: Mat4,
     ) -> Result<(), String> {
+        let (name, layer) = match name.rsplit_once('.') {
+            Some((prefix, "deck")) => (prefix, Layer::Deck),
+            Some((prefix, "ground")) => (prefix, Layer::Ground),
+            _ => (name, Layer::Overlay),
+        };
         let tag = name
             .rsplit_once('.')
             .and_then(|(_, suffix)| Surface::label(suffix));
         for part in &mesh.primitives {
-            let Some(surface) = tag.or_else(|| {
+            let surface = tag.or_else(|| {
                 let name = materials.get(part.material?)?.name.as_deref()?;
                 // A building material such as "Mud brick" is not soft ground.
                 let label = Surface::label(name.split_whitespace().next()?)?;
+                if label == Surface::Metal && layer == Layer::Overlay {
+                    return None;
+                }
                 (label != Surface::Mud || name.trim().eq_ignore_ascii_case("mud")).then_some(label)
-            }) else {
+            });
+            if surface.is_none() && layer == Layer::Overlay {
                 continue;
-            };
+            }
             if let Err(error) = self.index.add_part(part, transform) {
                 self.index.faces.truncate(self.surfaces.len());
                 return Err(error);
             }
-            self.surfaces.resize(self.index.faces.len(), surface);
+            self.surfaces
+                .resize(self.index.faces.len(), SurfaceContact { surface, layer });
         }
         Ok(())
     }
@@ -96,10 +138,16 @@ impl Triangle {
 }
 
 impl Obstacles {
-    /// Nearest labelled face at this X/Z within 0.5 m of contact height.
-    /// Unlabelled terrain leaves the choice of base material to the caller.
+    /// Query with the actual contact point selected by the wheel solver.
     #[must_use]
     pub fn surface_at(&self, point: Vec3) -> Option<Surface> {
+        self.surface_contact(point).surface
+    }
+
+    /// Only a matching support can supply deck or floor grip. Decals and
+    /// roads painted above the heightfield retain their vertical tolerance.
+    #[must_use]
+    pub fn surface_contact(&self, point: Vec3) -> SurfaceContact {
         const REACH: f32 = 0.5;
         let bounds = Bounds {
             lo: point - Vec3::Y * REACH,
@@ -110,12 +158,26 @@ impl Obstacles {
             let Some(y) = face.height_at(point) else {
                 return;
             };
-            let candidate = ((y - point.y).abs(), face.id);
-            if candidate.0 <= REACH && closest.is_none_or(|best| candidate < best) {
+            let distance = (y - point.y).abs();
+            let layer = self.patches.surfaces[face.id].layer;
+            let priority = match layer {
+                Layer::Deck => 0,
+                Layer::Ground => 1,
+                Layer::Overlay | Layer::Terrain => 2,
+            };
+            let tolerance = if layer == Layer::Overlay {
+                REACH
+            } else {
+                0.001
+            };
+            let candidate = (priority, distance, face.id);
+            if distance <= tolerance && closest.is_none_or(|best| candidate < best) {
                 closest = Some(candidate);
             }
         });
-        closest.map(|(_, id)| self.patches.surfaces[id])
+        closest.map_or_else(SurfaceContact::default, |(_, _, id)| {
+            self.patches.surfaces[id]
+        })
     }
 }
 
@@ -188,6 +250,57 @@ mod tests {
         assert_eq!(obstacles.surface_at(road + Vec3::Y), None);
         assert_eq!(obstacles.ground_height(road), None);
         assert_eq!(obstacles.triangles(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn garage_panels_and_bridge_decks_only_supply_grip_to_their_own_contacts() -> Result<(), String>
+    {
+        let mut index = Obstacles::default();
+        let mesh = GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![[0., 0., 0.], [2., 0., 0.], [0., 0., 2.]],
+                indices: vec![0, 1, 2],
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        };
+        let place = |name: &str, x, y| MeshInstance {
+            mesh: 0,
+            node_name: Some(name.into()),
+            skin: None,
+            transform: Mat4::from_translation(Vec3::new(x, y, 0.)).cols,
+        };
+        index.add_model(&GltfScene {
+            meshes: vec![mesh],
+            instances: vec![
+                place("yard.gravel", 0., 0.014),
+                place("panel.metal.ground", 0., 0.030),
+                place("bridge.asphalt.deck", 0., 0.40),
+                place("track.gravel", 3., 0.014),
+                place("unnamed.deck", 3., 0.030),
+            ],
+            ..GltfScene::default()
+        })?;
+        index.build();
+        let at = |x, eye| {
+            let mut p = Vec3::new(x, eye, 0.1);
+            p.y = index.support_height(p, 0.);
+            index.surface_contact(p)
+        };
+        let panel = at(0.2, -0.2);
+        assert_eq!(panel.source(), "ground");
+        assert_eq!(panel.surface, Some(Surface::Metal));
+        let bridge = at(0.2, 0.9);
+        assert_eq!(bridge.source(), "deck");
+        assert_eq!(bridge.surface, Some(Surface::Pavement));
+        let unlabelled = at(3.2, 0.5);
+        assert_eq!(unlabelled.source(), "deck");
+        assert_eq!(unlabelled.surface, None);
+        assert_eq!(
+            index.surface_at(Vec3::new(3.2, 0., 0.1)),
+            Some(Surface::Gravel)
+        );
         Ok(())
     }
 }

@@ -16,6 +16,8 @@ pub(super) struct Patch {
     pub impulse: Vec3,
     pub normal: Vec3,
     pub surface: Surface,
+    pub source: &'static str,
+    pub labelled: bool,
     pub limit: f32,
     pub lift: f32,
     pub slip: f32,
@@ -248,11 +250,14 @@ impl RoadCar {
         for (i, path) in paths.into_iter().enumerate() {
             let mut p = ride.patches[i];
             let at = p.point;
-            p.surface = self
+            let hit = self
                 .obstacles
                 .as_ref()
-                .and_then(|o| o.surface_at(at))
+                .map(|o| o.surface_contact(at))
                 .unwrap_or_default();
+            p.surface = hit.surface.unwrap_or_default();
+            p.source = hit.source();
+            p.labelled = hit.surface.is_some();
             let heading = body.orientation.rotate(Vec3::new(path.y, 0., -path.x));
             let lateral = heading.cross(p.normal).normalize();
             let forward = p.normal.cross(lateral);
@@ -270,7 +275,7 @@ impl RoadCar {
                 self.roll[i] = (self.roll[i] + p.spin.omega * dt) % super::TAU;
             } else {
                 let factor = match p.surface {
-                    Surface::Pavement => profile.pavement,
+                    Surface::Pavement | Surface::Metal => profile.pavement,
                     Surface::Dirt | Surface::Gravel | Surface::LooseGravel | Surface::Mud => {
                         profile.dirt
                     }
@@ -332,6 +337,8 @@ impl Default for Patch {
             impulse: Vec3::ZERO,
             normal: Vec3::Y,
             surface: Surface::default(),
+            source: "terrain",
+            labelled: false,
             limit: 0.,
             lift: 0.,
             slip: 0.,

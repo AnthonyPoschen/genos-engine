@@ -10,7 +10,7 @@ pub mod debris;
 mod shards;
 pub use shards::prepare_model;
 mod patch;
-pub use patch::Surface;
+pub use patch::{Surface, SurfaceContact};
 mod query;
 mod trace;
 use damage::Damage;
@@ -259,7 +259,7 @@ impl Obstacles {
                 _ => {
                     let deck = name.strip_suffix(".deck");
                     self.patches.add_mesh(
-                        deck.unwrap_or(name),
+                        name,
                         mesh,
                         &model.materials,
                         transform,

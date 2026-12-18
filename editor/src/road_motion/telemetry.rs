@@ -65,6 +65,8 @@ impl RoadCar {
                             "surface",
                             string(r.patches[i].surface.as_str()),
                         ),
+                        ("surface_source", string(r.patches[i].source)),
+                        ("surface_labelled", flag(r.patches[i].labelled)),
                         ("grip_limit_n", num(r.patches[i].limit)),
                         ("lateral_n", num(r.patches[i].side)),
                         ("longitudinal_n", num(r.patches[i].drive)),
