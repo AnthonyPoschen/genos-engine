@@ -54,6 +54,19 @@ fn capture(
         .device
         .draw(&trial.world, camera, true)?
         .ok_or("missing visibility readback")?;
+    if !hidden {
+        let textures = life.device.stream_probe().textures;
+        eprintln!("cover {} {textures:?}", path.display());
+        if textures
+            .iter()
+            .any(|t| t.wanted.is_some() && t.wanted != t.shown)
+        {
+            return Err(format!(
+                "cover texture detail still changing for {}. Increase --settle or check the texture budget",
+                path.display()
+            ));
+        }
+    }
     genos_debug::png::write_png(path, life.device.width(), life.device.height(), &pixels)?;
     Ok(pixels)
 }
@@ -62,6 +75,7 @@ pub(super) fn run(
     life: &mut Lifecycle<Renderer>,
     entry: &Entry,
     trial: &mut Trial,
+    settle: u32,
 ) -> Result<(), String> {
     let camera = jump(
         &mut life.device,
@@ -71,6 +85,12 @@ pub(super) fn run(
     trial.focus(camera.position)?;
     trial.world.set_plant_wind(0., trial.wind);
     trial.select(&camera, &life.device, true)?;
+    // Stream the soldier before resetting lens history. Use a fixed count
+    // so both renderers capture the same frames, even at different speeds.
+    for _ in 0..settle {
+        pump(life)?;
+        life.device.draw(&trial.world, &camera, false)?;
+    }
     let dir = trial.output().join(format!("cover-{}", trial.density));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut rows = Vec::new();
@@ -133,6 +153,7 @@ pub(super) fn run(
     }
     let report = encode(&object([
         ("zoom", int(trial.zoom.into())),
+        ("settle_frames", int(settle.into())),
         ("lens", string(trial.lens())),
         (
             "native_scope_active",
