@@ -374,6 +374,45 @@ impl RoadCar {
         }
         self.yaw += turn;
         self.speed = speed;
+        self.roll_by(travel);
+    }
+
+    pub(super) fn present(
+        &mut self,
+        center: Vec3,
+        yaw: f32,
+        speed: f32,
+        steer: f32,
+        ground: &Ground<'_>,
+    ) -> Result<(), &'static str> {
+        if ![center.x, center.y, center.z, yaw, speed, steer].into_iter().all(f32::is_finite) {
+            return Err("non-finite vehicle pose");
+        }
+        // Local terrain supplies slope only. A different streamed level of
+        // detail must never move the supplied chassis centre.
+        let base = ground(center);
+        let pose = self.axles.place(center, yaw, &|p| {
+            Some(base.zip(ground(p)).map_or(center.y, |(origin, y)| center.y + (y - origin)))
+        }).ok_or("cannot place vehicle")?;
+        let old = self.pose.body.transform_point(Vec3::ZERO);
+        let travel = (center - old).dot(pose.body.transform_vector(-Vec3::Z));
+        self.x = f64::from(center.x);
+        self.z = f64::from(center.z);
+        self.yaw = yaw;
+        self.speed = speed;
+        self.reversal_span = 0.;
+        self.steering = steer.clamp(-1., 1.);
+        if let Some(ride) = &mut self.ride {
+            *ride = Suspension::new(ride.tune, &pose);
+        }
+        self.pose = pose;
+        if travel.abs() <= self.axles.wheelbase {
+            self.roll_by(travel);
+        }
+        Ok(())
+    }
+
+    fn roll_by(&mut self, travel: f32) {
         let paths = self.axles.wheel_paths(self.rack_curvature());
         for (roll, path) in self.roll.iter_mut().zip(paths) {
             *roll = (*roll + travel * path.length() / self.axles.radius) % TAU;
@@ -503,6 +542,28 @@ mod tests {
             car.step(1.0 / 60.0, 0.01, 0.0, false, &flat);
         }
         assert!(car.body()[12] > eye.x + 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn presented_vehicle_tracks_the_external_center_and_rolls_only_with_motion() -> Result<(), &'static str> {
+        let origin = Vec3::new(22_000., 3., -140.);
+        let mut car = super::ride_tests::truck_at(origin)?;
+        let center = origin - Vec3::Z * 0.25;
+        car.present(center, 0., 4., 1., &|_| None)?;
+        let body = Mat4::from_cols(car.body());
+        assert!((body.transform_point(Vec3::ZERO) - center).length() < 1e-5);
+        let [fl, fr, rl, rr] = car.wheels();
+        assert!(fr[2] > -fl[2] && fl[2] < -0.1);
+        assert!(rl[6] < -0.4 && rr[6] < -0.4);
+        car.present(center, 0., 4., 1., &|_| None)?;
+        assert!((car.wheels()[3][6] - rr[6]).abs() < 1e-5);
+        car.present(origin, 0., -4., 1., &|_| None)?;
+        assert!(car.wheels()[3][6].abs() < 1e-5);
+        car.present(center, FRAC_PI_2, 0., 0., &|p| Some(0.2 * (p.x - origin.x)))?;
+        let tilted = Mat4::from_cols(car.body());
+        assert!((tilted.transform_point(Vec3::ZERO) - center).length() < 1e-5);
+        assert!(tilted.transform_vector(-Vec3::Z).y > 0.15);
         Ok(())
     }
 
