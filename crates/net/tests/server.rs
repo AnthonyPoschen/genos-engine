@@ -284,3 +284,54 @@ fn partial_snapshots_and_lost_acks_converge_without_repeating_events() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn a_crowded_join_delivers_the_owners_kit_first_and_catches_up_without_disconnect(
+) -> Result<(), String> {
+    let mut host = Server::new(NetSettings::default(), std::io::sink())?;
+    let owner = id(767);
+    for i in 0..768 {
+        host.insert(id(i), at(f64::from(i)))?;
+    }
+    let conn = host.connect(owner)?;
+    let mut peers = [(conn, Client::new(conn))];
+    // The first two ticks feed a single snapshot. A later guest needs the same retained values.
+    for kind in [1, 2] {
+        for i in 0..768 {
+            host.publish(id(i), Scope::Configuration, kind, vec![3; 128])?;
+        }
+        deliver(&mut host, &mut peers)?;
+    }
+    assert_eq!(peers[0].1.configuration(owner, 1), Some(&[3; 128][..]));
+    let late = host.connect(id(766))?;
+    let mut peers = Vec::from(peers);
+    peers.push((late, Client::new(late)));
+    host.publish(id(750), Scope::Configuration, 2, vec![5])?;
+    host.publish(owner, Scope::Global, 3, vec![4])?;
+    for _ in 0..SIM_HZ * 4 {
+        deliver(&mut host, &mut peers)?;
+    }
+    for (_, client) in &mut peers {
+        assert_eq!(client.view().ok_or("no snapshot")?.1.len(), 768);
+        assert_eq!(
+            client.take_actions().iter().filter(|a| a.kind == 3).count(),
+            1
+        );
+        for i in 0..768 {
+            for kind in [1, 2] {
+                let expected = if (i, kind) == (750, 2) {
+                    &[5][..]
+                } else {
+                    &[3; 128][..]
+                };
+                assert_eq!(
+                    client.configuration(id(i), kind),
+                    Some(expected),
+                    "{i} {kind}"
+                );
+            }
+        }
+    }
+    assert_eq!(host.stats.disconnected, 0);
+    Ok(())
+}

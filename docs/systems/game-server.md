@@ -90,6 +90,17 @@ Read `client.configuration(actor, kind)` for the latest value in the verified
 view. A reliable event can arrive before its pose. Its tick identifies when
 it occurred. Do not recreate an absent object from an old event.
 
+A crowded join can need more configuration values than the notice queue
+can hold. The server queues up to 64 configuration values per snapshot.
+It stops adding configuration when 128 notices await acknowledgement.
+Small live updates keep their publication order. In larger bursts the
+server queues transient events first, then retained values starting with
+the owned body. Each snapshot can send up to four extra datagrams for
+notices. Changes to a waiting key replace the unsent value. Use events
+if each transition matters. The replay still records every publication.
+The server skips periodic configuration refresh while keys await their
+first delivery to the queue.
+
 Notices retry until acknowledged. They arrive in channel order. The
 client permits 256 pending requests. The server permits 1,024 queued
 requests per peer and 1,024 publications per tick. A peer with more
@@ -154,6 +165,8 @@ It checks every decoded position, one global event per client and every replay
 frame. Its timing covers `Server::step`, including in-memory recording.
 It excludes input handling, UDP, game AI, client decoding and rendering.
 The [integration tests](../../crates/net/tests/server.rs) cover collisions,
-scope, late join, packet loss and convergence. The UDP tests in
+scope, late join, packet loss and convergence. The `a_crowded_join` test
+checks initial delivery and late entry with two retained values on each
+of 768 actors. The UDP tests in
 [transport.rs](../../crates/net/src/server/transport.rs) corrupt a checksum
 and check that a verified replacement arrives.
