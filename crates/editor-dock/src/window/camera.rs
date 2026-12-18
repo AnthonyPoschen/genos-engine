@@ -585,6 +585,7 @@ impl Editor {
             ("solid_triangles", genos_json::int(self.live.cam.obstacles.as_ref()
                 .and_then(|index| i64::try_from(index.triangles()).ok()).unwrap_or(0))),
             ("vehicle_available", genos_json::bool(self.live.cam.vehicle_available)),
+            ("play_available", genos_json::bool(self.play_available())),
             ("hatch_opening", self.live.cam.hatch_opening.map_or(Value::Null, num)),
             ("eye", genos_json::array(vec![num(eye.x), num(eye.y), num(eye.z)])),
             ("terrain_y", self.live.cam.ground.map_or(Value::Null, num)),

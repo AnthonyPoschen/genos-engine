@@ -293,7 +293,7 @@ impl Editor {
             ),
             ("debug_rows", genos_json::array(debug_rows)),
             ("palette", genos_json::bool(self.palette)),
-            ("commands", command_json()),
+            ("commands", command_json(self.play_command())),
             ("stale_rejects", genos_json::int(i64::from(self.stale_rejects))),
             ("changes", self.changes_json()),
             ("scenes", self.scenes_json()),
@@ -590,6 +590,14 @@ impl Editor {
         }, height)
     }
 
+    fn play_command(&self) -> Option<Command> {
+        if !self.play_available() {
+            return None;
+        }
+        let (id, label, key) = if self.playing() { ("stop", "Stop", "Escape") } else { ("play", "Play", "") };
+        Some(Command { id, label, key, tooltip: "" })
+    }
+
     /// Run one command by id.
     ///
     /// # Errors
@@ -619,6 +627,8 @@ impl Editor {
             "undo" => self.human_edit(|editor| editor.undo_by(editor.author))?,
             "undo_agent" => self.human_edit(|editor| editor.undo_by(Author::Agent))?,
             "hold" => self.set_hold(!self.hold),
+            "play" => self.start_play()?,
+            "stop" => self.stop_play(),
             "redo" => self.human_edit(|editor| editor.redo_by(editor.author))?,
             "duplicate" => self.duplicate()?,
             "delete" => self.delete()?,
@@ -1830,10 +1840,11 @@ fn pick_json(pick: &Pick) -> Value {
     ])
 }
 
-fn command_json() -> Value {
+fn command_json(play: Option<Command>) -> Value {
     let items = COMMANDS
         .iter()
         .copied()
+        .chain(play)
         .map(|command: Command| {
             genos_json::object([
                 ("id", genos_json::string(command.id)),
@@ -1919,6 +1930,17 @@ pub fn prove() -> Result<(), String> {
         && selection.get("generation") == solid.get("generation");
     if !same {
         return Err("selection handle is not the Solid 1 row".into());
+    }
+    let before = editor.camera();
+    editor.set_play_available(true);
+    editor.drive(r#"{"do":"command","id":"play"}"#)?;
+    editor.look_from(Vec3::X, 1., 0.);
+    if editor.camera_json().get("mode").and_then(Value::as_str) != Some("preview") {
+        return Err("Play did not take the camera".into());
+    }
+    editor.drive(r#"{"do":"command","id":"stop"}"#)?;
+    if editor.camera() != before {
+        return Err("Stop did not restore the scene camera".into());
     }
     Ok(())
 }

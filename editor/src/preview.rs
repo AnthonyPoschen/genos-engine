@@ -1,4 +1,4 @@
-//! Project controls for the editor's opening terrain scene.
+//! Project controls for an immediate preview or the editor's Play button.
 use genos_input::{InputCode, InputSystem};
 use genos_scene::Vec3;
 
@@ -8,19 +8,34 @@ pub use genos_scene_program::LiveScene;
 
 pub type OpenPreview = fn(&mut LiveScene) -> Result<Box<dyn Preview>, String>;
 
+#[derive(Clone, Copy)]
+pub(super) enum Launch {
+    Immediate(OpenPreview),
+    OnPlay(Play),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Play {
+    pub available: fn(&LiveScene) -> bool,
+    pub open: OpenPreview,
+}
+
 pub struct Controls<'a> {
     /// Elapsed time, capped so a hitch cannot advance a whole journey.
     pub seconds: f32,
     /// Right, forward and up. Opposing inputs cancel.
     pub movement: [f32; 3],
+    /// Right and up in radians since the last frame of a viewport right drag.
+    pub look: [f32; 2],
     input: Option<&'a InputSystem>,
 }
 
 impl<'a> Controls<'a> {
-    pub(super) fn new(elapsed_ms: u64, input: Option<&'a InputSystem>) -> Self {
+    fn new(elapsed_ms: u64, input: Option<&'a InputSystem>, look: [f32; 2]) -> Self {
         Self {
             seconds: std::time::Duration::from_millis(elapsed_ms.min(100)).as_secs_f32(),
             movement: input.map_or([0.; 3], super::walk),
+            look: if input.is_some() { look } else { [0.; 2] },
             input,
         }
     }
@@ -33,6 +48,42 @@ impl<'a> Controls<'a> {
     #[must_use]
     pub fn down(&self, key: InputCode) -> bool {
         self.input.is_some_and(|input| input.keyboard.down(key))
+    }
+}
+
+impl super::Rig {
+    pub(super) fn leave_preview(&mut self) {
+        if let Some(mut project) = self.preview.take() {
+            project.leave(&mut self.live);
+            self.editor.show_preview(None);
+        }
+    }
+
+    pub(super) fn step_preview(&mut self, now_ms: u64, input: Option<&InputSystem>) -> Result<(), String> {
+        if let Some(play) = self.play {
+            if !self.editor.playing() {
+                self.leave_preview();
+                return Ok(());
+            }
+            if self.preview.is_none() {
+                self.preview = Some((play.open)(&mut self.live)?);
+                self.preview_ms = now_ms;
+            }
+        }
+        let Some(project) = &mut self.preview else {
+            return Ok(());
+        };
+        let elapsed = now_ms.saturating_sub(self.preview_ms);
+        self.preview_ms = now_ms;
+        let controls = Controls::new(elapsed, input, self.editor.play_look());
+        if self.play.is_none() && controls.pressed(InputCode::key_escape) {
+            self.leave_preview();
+        } else if !self.live.loading() {
+            let view = project.update(&mut self.live, controls)?;
+            self.editor.look_from(view.eye, view.yaw, view.pitch);
+            self.editor.show_preview(Some(view.hint));
+        }
+        Ok(())
     }
 }
 
@@ -71,16 +122,18 @@ mod tests {
         let mut input = InputSystem::new();
         input.set_key(InputCode::key_w, true);
         input.set_key(InputCode::key_a, true);
-        let first = Controls::new(16, Some(&input));
+        let first = Controls::new(16, Some(&input), [0.25, -0.1]);
         assert!(first.pressed(InputCode::key_w));
         assert_eq!(first.movement, [-1., 1., 0.]);
+        assert_eq!(first.look, [0.25, -0.1]);
         input.begin_frame();
-        let held = Controls::new(500, Some(&input));
+        let held = Controls::new(500, Some(&input), [0.; 2]);
         assert!(held.down(InputCode::key_w));
         assert!(!held.pressed(InputCode::key_w));
         assert!(held.seconds <= 0.1);
-        let typing = Controls::new(16, None);
+        let typing = Controls::new(16, None, [0.25, -0.1]);
         assert_eq!(typing.movement, [0.; 3]);
+        assert_eq!(typing.look, [0.; 2]);
         assert!(!typing.down(InputCode::key_w));
     }
 }

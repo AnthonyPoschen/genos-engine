@@ -153,6 +153,19 @@ enum Drag {
     },
 }
 
+enum Play {
+    Unavailable,
+    Ready,
+    Playing(Box<PlaySession>),
+}
+
+struct PlaySession {
+    camera: OrbitCamera,
+    state: super::camera::CameraState,
+    looking: bool,
+    look: [f32; 2],
+}
+
 /// Window state the headless check does not need.
 pub(crate) struct Live {
     pub(crate) camera: OrbitCamera,
@@ -160,6 +173,7 @@ pub(crate) struct Live {
     pub(super) prev: [bool; 3],
     pub(super) last: [f32; 2],
     drag: Drag,
+    play: Play,
     tune_start: Option<Box<Scene>>,
     pub(super) edits: Overrides,
     pub(super) save_error: Option<String>,
@@ -179,6 +193,7 @@ impl Live {
             prev: [false; 3],
             last: [0.0, 0.0],
             drag: Drag::None,
+            play: Play::Unavailable,
             tune_start: None,
             edits: Overrides::default(),
             save_error: None,
@@ -190,6 +205,74 @@ impl Live {
 }
 
 impl Editor {
+    /// Offer Play only in scenes that the project supports.
+    pub fn set_play_available(&mut self, available: bool) {
+        if !available {
+            self.stop_play();
+            self.live.play = Play::Unavailable;
+        } else if matches!(self.live.play, Play::Unavailable) {
+            self.live.play = Play::Ready;
+        }
+    }
+
+    pub(super) fn play_available(&self) -> bool {
+        !matches!(self.live.play, Play::Unavailable) && self.live.cam.drive.is_none() && self.viewer.is_none()
+    }
+
+    /// True while the project controls the viewport through Play.
+    #[must_use]
+    pub fn playing(&self) -> bool {
+        matches!(self.live.play, Play::Playing(_))
+    }
+
+    pub(super) fn start_play(&mut self) -> Result<(), String> {
+        if !self.play_available() {
+            return Err("Play is unavailable in this view".into());
+        }
+        if !self.playing() {
+            self.live.play = Play::Playing(Box::new(PlaySession {
+                camera: self.live.camera,
+                state: self.live.cam.clone(),
+                looking: false,
+                look: [0.; 2],
+            }));
+            self.free_camera();
+            self.show_preview(Some(String::new()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn stop_play(&mut self) {
+        if let Play::Playing(saved) = &mut self.live.play {
+            self.live.camera = saved.camera;
+            std::mem::swap(&mut self.live.cam, &mut saved.state);
+            self.live.play = Play::Ready;
+        }
+    }
+
+    /// Return control to the editor and show the project error.
+    pub fn play_failed(&mut self, error: String) {
+        self.stop_play();
+        self.live.note = error;
+    }
+
+    /// Right and up in radians for the current frame.
+    #[must_use]
+    pub fn play_look(&self) -> [f32; 2] {
+        match &self.live.play {
+            Play::Playing(play) => play.look,
+            Play::Unavailable | Play::Ready => [0.; 2],
+        }
+    }
+
+    /// Release the right drag when the window loses focus.
+    pub fn cancel_play_look(&mut self) {
+        if let Play::Playing(play) = &mut self.live.play {
+            play.looking = false;
+            play.look = [0.; 2];
+        }
+    }
+
     /// The open scene.
     #[must_use]
     pub fn scene(&self) -> &genos_scene::Scene {
@@ -266,6 +349,7 @@ impl Editor {
 
     /// Open a built catalogue scene with its per-instance labels.
     pub fn open_scene_with_overrides(&mut self, scene: Scene, overrides: &Overrides) {
+        self.set_play_available(false);
         self.free_camera();
         self.mesh_load.cancel();
         self.tools = super::tools::Tools::default();
@@ -611,6 +695,8 @@ impl Editor {
         let viewport = view_rect(self.viewport);
         let (x, y) = (input.x, input.y);
         let (dx, dy) = input.motion.map_or((x - self.live.last[0], y - self.live.last[1]), |m| (m[0], m[1]));
+        let was_looking = matches!(&self.live.play, Play::Playing(play) if play.looking);
+        self.cancel_play_look();
         if !input.keys.contains(&EditorKey::Clear) {
             self.step_glide();
         }
@@ -633,7 +719,21 @@ impl Editor {
             self.mesh_load.cancel();
             return Ok(());
         }
+        if self.playing() && self.viewport_keys() && input.keys.contains(&EditorKey::Clear) {
+            self.stop_play();
+            return Ok(());
+        }
         if matches!(self.live.drag, Drag::None) && self.workspace_input(input, pressed)? {
+            return Ok(());
+        }
+        if let Play::Playing(play) = &mut self.live.play {
+            if input.buttons[1] && !input.ctrl && in_view {
+                play.looking = was_looking || !self.live.prev[1];
+                if was_looking {
+                    let scale = super::camera::ORBIT_PER_PX;
+                    play.look = [dx * scale, -dy * scale];
+                }
+            }
             return Ok(());
         }
         self.keys(&input.keys)?;
@@ -766,6 +866,7 @@ impl Editor {
     /// True while an orbit, pan, or empty-space drag is under way.
     pub(super) fn pointer_drag(&self) -> bool {
         matches!(self.live.drag, Drag::Orbit | Drag::Pan | Drag::Look)
+            || matches!(&self.live.play, Play::Playing(play) if play.looking)
     }
 
     pub(super) fn dragging_gizmo(&self) -> bool {

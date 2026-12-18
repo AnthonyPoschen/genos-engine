@@ -73,6 +73,7 @@ impl Editor {
         if self.tools.active() {
             self.leave_tool()?;
         }
+        self.set_play_available(false);
         self.workspace.reset();
         self.assets.clear_selection();
         self.free_camera();

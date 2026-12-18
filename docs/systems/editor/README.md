@@ -400,6 +400,23 @@ opening `LiveScene` and returns a boxed [Preview](../../../editor/src/preview.rs
 or a launch error. Check the scene name and required assets there.
 An active vehicle drive and a project preview cannot share the controls.
 
+For an editor that starts in edit mode, call
+`genos_editor::launch_play(available, open)`. The editor evaluates
+`available(&LiveScene)` each frame. Check the loaded entry and resident
+scene data there. Do file access in a loading job started by `open`.
+The toolbar offers **Play** in supported scenes and switches to **Stop**
+during play. Right drag in the viewport supplies `Controls::look` in
+radians, positive right and up. Stop or Escape in the viewport restores
+the saved camera. Release temporary objects in `Preview::leave`. A scene
+switch drops the old world. Keep input, spawn rules and camera placement
+in the project.
+
+For automation check `camera.play_available` in `editor.context`, drive
+`{"do":"command","id":"play"}`, then send the same command with id
+`stop`. Verify the original camera and the absence of transient objects
+after a second cycle. See [native actors](../asset-loading.md) for
+animated previews.
+
 A project can implement `Preview::motorboat` to supply one motor, propeller
 and bow for the [project audio bank](../audio.md#project-audio-banks).
 Use the camera's coordinates for all three sources. A simulation with a
