@@ -596,3 +596,24 @@ fn play_menu_delivers_one_choice_per_press_and_ignores_unavailable_rows() -> Res
     assert!(!editor.playing());
     Ok(())
 }
+
+#[test]
+fn standalone_play_only_draws_and_accepts_project_controls() {
+    let viewport = [1280., 720.];
+    let pointer = [1100., 156.];
+    let (paint, hit) = PlayMenu::game_overlay(None, "", viewport, pointer);
+    assert!(paint.is_empty());
+    assert_eq!(hit, None);
+    let mut menu = PlayMenu {
+        title: "Transport".into(),
+        status: "Ready".into(),
+        choices: vec!["Drive".into()],
+        enabled: true,
+    };
+    let overlay = |menu: &PlayMenu| PlayMenu::game_overlay(Some(menu), "Walk", viewport, pointer);
+    assert_eq!(overlay(&menu).1, Some(0));
+    menu.enabled = false;
+    let (paint, hit) = overlay(&menu);
+    assert!(!paint.is_empty());
+    assert_eq!(hit, None);
+}

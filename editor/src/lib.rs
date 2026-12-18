@@ -18,6 +18,8 @@ use genos_scene::{Camera, Scene};
 use genos_scene_program::{LiveScene, Program};
 
 mod docs;
+mod game;
+pub use game::launch_game;
 pub mod preview;
 pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;

@@ -65,3 +65,44 @@ impl PlayMenu {
         }
     }
 }
+
+impl PlayMenu {
+    /// Draw only the project's controls. Return the choice under the pointer.
+    #[must_use]
+    pub fn game_overlay(
+        menu: Option<&Self>,
+        hint: &str,
+        [width, height]: [f32; 2],
+        pointer: [f32; 2],
+    ) -> (Vec<genos_ui::Paint>, Option<usize>) {
+        use super::super::custom::{Custom, Theme};
+        use super::draw::Font;
+        static THEME: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
+        let theme = THEME.get_or_init(|| Custom::default().layout.theme);
+        let font = Font::default();
+        let mut ui = Frame::new(&font, pointer, *theme);
+        if let Some(menu) = menu {
+            menu.draw(&mut ui, width);
+        }
+        if !hint.is_empty() {
+            let inner = (width - 4. * GAP).max(1.);
+            let lines = font.lines(hint, inner);
+            let h = 22. * px(lines.len()) + 12.;
+            let y = height - GAP - h;
+            ui.panel(rect(GAP, y, inner + 2. * GAP, h));
+            for (i, line) in lines.iter().enumerate() {
+                ui.text(
+                    rect(2. * GAP, y + 6. + px(i) * 22., inner, 22.),
+                    line,
+                    TEXT,
+                    BG,
+                );
+            }
+        }
+        let choice = ui.hits.iter().find_map(|(row, action)| match action {
+            Act::PlayChoice(i) if ui.hot(*row) => Some(*i),
+            _ => None,
+        });
+        (ui.paints, choice)
+    }
+}

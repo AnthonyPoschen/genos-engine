@@ -54,3 +54,37 @@ It also checks failed builds and invalid inputs.
 Before distribution, extract the ZIP outside the checkout on the target platform.
 Start the game from another directory.
 Check the opening scene, sound, controls, and exit.
+
+## Start a game that uses Play
+
+Give the game its own binary. Pass the window ID, title, installed scene path
+and project callback to [launch_game](../../editor/src/game.rs).
+
+```rust
+fn main() {
+    genos_editor::launch_game("sample", "Sample", "assets/scenes/start.scene", open);
+}
+```
+
+The callback has the same signature as the [Play callback](editor/README.md#preview-project-controls).
+The game process sets its working directory to the executable directory.
+It opens only that scene and resolves Rhai scripts from the same root.
+It bypasses the editor catalogue, toolbar, settings, command server and
+drive arguments. Closing the window ends the session. The project handles
+Escape, menu choices and its own screens.
+
+This host still builds the editor library for shared Play, vehicle, sound
+and menu code. It does not start an editor session. The installation
+directory must be writable for project caches and logs.
+
+| Game option | Effect |
+| --- | --- |
+| `--frames N` | Draw a positive number of frames, save the final frame as `game.png` and exit. |
+| `--out DIR` | Write the game log and capture here. Relative paths use the caller's directory. The default is `genos-debug/game` beside the executable. |
+| `--help` | Show the game options and exit. |
+
+Run `cargo test -p genos-scene-program --features mesh --test installed_game`
+to check that a game with a scene called `room` can load its own script.
+Run `cargo test -p genos-editor-dock --test workspace standalone_play`
+to check that a game without controls draws no UI and that disabled
+choices ignore the pointer.

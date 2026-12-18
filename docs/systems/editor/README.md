@@ -470,6 +470,8 @@ Keep editor dependencies out of the game runtime. The editor calls `Scene::from_
 
 ### Preview project controls
 
+For a separate game executable, use [launch_game](../packaging.md#start-a-game-that-uses-play). It runs the project callback without the editor interface or MCP server.
+
 A project's development binary can depend on `genos-editor` and call
 `genos_editor::launch(Some(open))`. The regular editor calls `launch(None)`.
 Both run the [same host](../../../editor/src/lib.rs) with the same command

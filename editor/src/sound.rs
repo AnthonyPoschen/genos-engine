@@ -23,7 +23,7 @@ impl Sound {
         Self::project(opts.audio_bank.as_deref())
     }
 
-    fn project(bank: Option<&std::path::Path>) -> Option<Self> {
+    pub(super) fn project(bank: Option<&std::path::Path>) -> Option<Self> {
         Some(Self {
             output: LiveAudio::project(bank)?,
             water: Arc::default(),
@@ -45,7 +45,7 @@ impl Sound {
         self.output.update(rig.live.epoch(), dt, frame, environment);
     }
 
-    fn sample(
+    pub(super) fn sample(
         &mut self,
         camera: &Camera,
         scene: Option<&LiveScene>,
