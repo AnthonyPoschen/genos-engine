@@ -16,6 +16,164 @@ Use this file when you build or change a human head. For the `base_head` templat
 - The old head looked wrong because of numbers you can see: face height 99 mm (norm 121), interpupillary 52 mm (64), glabella only 9.5 mm ahead of the cornea (13 to 24), no eyeball, no alar groove, no philtrum, a nasofrontal angle of 154 (115 to 145). A short face under a full cranium reads as a child or a mask.
 - A check can pass for the wrong reason. The first alar-groove probe gave 0.93 mm on a nose with no ala; the probe that gates now (a 2.5 mm second difference, 1.3 mm or more) fails it. The first fissure probe read the visible eyeball and missed the canthi; it now reads the lid margin part.
 
+## Measure a face in two views
+
+Turn off albedo and normal maps. A projected portrait can make a flat mask
+convincing from the front. Save front, profile and low three-quarter clay
+renders of the finished surface. Keep projection, scale and light fixed
+between revisions. Overlay the front and side contours on the reference.
+Check the surfaces inside those contours separately.
+
+1. Register the two views independently. Work in original pixels, origin at
+   top left. Mark the frontal centre line and the eye line in each view.
+   Set each scale from a known span and cross-check the brow, chin and ear.
+   For the profile, use a visible ear landmark at a known model depth.
+   Record the facing direction. Check for head tilt, yaw and perspective
+   before treating a turnaround as orthographic.
+2. Pick the **same anatomical point** in both views. Front horizontal
+   position gives X, front height gives Y and the profile gives Z.
+   Compare the two heights before changing the mesh. Trace the midline at
+   brow, bridge, tip, underside of the nose, lips, chin crease and chin turn.
+   Then pair the eye surface, lid corners, nasal wing, fold behind the wing,
+   lip corners and ear. Each width needs its own depth. A nose tip within
+   1 mm of its target once hid a fold 15 mm too far forward.
+3. Save the registration beside the reference. Each row holds a name,
+   front U and V, profile U and V, then the kind. Use `outline` for visible
+   frontal points, `rear` for the nape, `paired` for points you can identify
+   from both directions and `estimate` for uncertain or hidden landmarks.
+
+```json
+{
+  "front": {"centre_u": 270.4, "eye_v": 1548, "px_per_mm": 1.084},
+  "side": {"ear_u": 678, "eye_v": 1548, "px_per_mm": 1.06, "facing": "right"},
+  "eye_height_mm": 1669,
+  "ear_depth_mm": 38,
+  "landmarks": [
+    ["tip", 270, 1590, 823, 1590, "outline"],
+    ["alar wing", 286, 1590, 802, 1591, "paired"],
+    ["alar fold", 290, 1589, 792, 1589, "paired"]
+  ]
+}
+```
+
+Run [portrait_depth.py](portrait_depth.py) on the saved mesh in metres,
+facing +Z with its centre line at X = 0. Hide anything covering the points.
+The script batches Genos `probe` commands without changing the document.
+
+```sh
+python3 skills/humanoid/portrait_depth.py human.gmesh portrait.json \
+  --mesh-do target/release/examples/mesh_do --limit 4
+```
+
+- `dy` is profile height minus front height in mm. Positive `delta` means
+  the hit projects too far forward. Use `"facing": "left"` for a left-facing
+  profile. The script reverses the horizontal depth direction for that view.
+- `sideDX` compares the visible half-width from the side at the target Z
+  with the width marked in front. Inspect the hit part and the near surface.
+  A jaw estimate once missed by 29 mm from the front and 4.5 mm from the
+  side. The front ray met the cheek first. Check an oblique view and a
+  horizontal section before carving into a cheek to reach a hidden jaw.
+- `--limit` checks both height and depth for observed points. Choose it from
+  source resolution and registration uncertainty. The example allows 4 mm.
+  Estimates and side widths are diagnostic. A missed primary ray always
+  fails. Save `--json` before and after edits to compare like points.
+
+Change the cross sections and the relief between them. Check curvature and
+silhouette again after subdivision. Inspect the planes between landmarks
+under side light before restoring the material. Two views constrain the
+surface but leave parts of the cheek, jaw and back of the skull uncertain.
+
+## Moving eyes and lips
+
+A ray at the centre of a painted eye once hit skin only 0.46 mm from
+the cornea target. The 4 mm depth test passed a face with no eyeballs.
+For separate eyes add an optional field to the registration, for example
+`"expected_parts": {"cornea": "eye_l", "outer canthus": "body"}`.
+Use the actual names from the mesh and the landmark table. The command
+above now fails if the primary ray hits a different part. Check the result
+with the eye open. To probe a blink, put
+the positions returned by `sample_clip` into a temporary copy before
+using `probe`. That command reads the document surface at rest.
+
+1. **Build the orbit around the eye.** Mark inner and outer corners, upper
+   and lower lid peaks, cornea and brow separately. Measure how far each
+   corner recedes in profile. The width between the corners includes soft
+   tissue beyond the globe. Scaling the eyeball to fill that width makes
+   the lid bulge. Fit a round globe and a small corneal dome, then turn
+   the skin through a wet margin and back into a closed socket. Keep the
+   iris, pupil and catchlight off the skin. Check a closed lid in colour
+   for a second eye left by the front projection.
+2. **Fit the blink after smoothing.** Save both margins in one ordered loop
+   per eye with a vertex at each corner. Pair the two arcs at matching
+   horizontal positions. Pick a meeting height nearer the lower lid.
+   For each vertex measure the angle to that height around the lid pivot
+   in the YZ plane. Check whether the vertex can reach it. With two
+   normalized quaternion influences, an identity head and a lid rotation
+   of A, the lid weight for a turn t is
+   `sin(t/2) / (sin(t/2) + sin((A-t)/2))`. Use consistent signs and units.
+   Fade into the socket and pin the corners. One constant weight left a
+   crescent of exposed globe next to the temple.
+3. **Make a real mouth opening.** Give the lips separate contact rows
+   joined at the corners. Roll them behind the visible lip edges, then
+   bridge to the cheeks, palate, floor and a closed rear wall. Seat the
+   upper arch in the head and the lower arch in the jaw. Parent the tongue
+   to the jaw with an independent control. Check the tongue tip, rear
+   molars and gum margins from inside at maximum opening. A closed-mouth
+   photograph leaves tooth shape, bite and tongue placement inferred.
+4. **Test the exported controls.** Sample open, closing, closed and reopening
+   lids, then sealed, open, spread and rounded lips. Check both ends of
+   each rim and the centre in front, side and oblique clay views. Measure
+   signed vertical gaps, depth offsets and globe exposure separately.
+   Matching heights alone cannot establish contact. In one test all paired
+   heights matched within 0.1 mm and the globe still showed through 0.74 mm²
+   of lower lid. Rasterize triangles from the posed mesh in front and oblique
+   views. Count samples where globe depth is ahead of skin depth. Check
+   that the open eye registers first. Adding clearance over the outer
+   sclera removed the exposure at 0.1 mm sample spacing.
+5. **Check local strain.** Taper jaw influence into the corners. One 0.15 mm
+   lip edge stretched 5.16 times during speech before the corner weights
+   changed. Afterward it was 2.67 times.
+   Check the surface between poses and [test the layers](ANIMATION.md#the-head)
+   over a moving base.
+
+### Check the hidden returns
+
+Run the [soft-body review](../mesh-critique/GATES.md#soft-bodies-in-motion)
+inside the socket and mouth as well as outside. A blink passed globe
+coverage while a triangle near the outer corner compressed 92×. Compare
+both triangulations in partial closure and reopening. Leave space for
+the wet margin to turn around the pinned corner. Carry each column's
+rotation through the return and taper into the socket. Verify the seal
+again from several angles and vary the upper and lower controls separately.
+Test opposing margins with [crossing_quads](../../docs/systems/mesh-checks.md#animated-surface-deformation).
+A fully covered eye still had 68 crossing pairs. Ease the local rotation
+at the first contact, then recheck the uncovered area. Apply the same
+test to the lip seal. Leave room in bind for the travel of both controls
+through the inner rows as well as the visible edge.
+
+At the lips, distribute the corner pull over the inner cheek. Average
+weights along connected edges with greater weight on short edges. Keep
+the ordered upper and lower arcs distinct. Transfer stray influence from
+the opposite lip to its parent rather than allowing both lip controls to
+pull a point apart. Check open, rounded, sealed and intermediate shapes
+with a moving neck. Compare tooth, gum and tongue clearance. An isolated
+stress rotation far outside the rig limit needs a separate report.
+
+## Leave room for hair
+
+Fit a complete shaved skull first. At the temples, crown and back, estimate
+the skin surface inside the visible hair contour. Take more height out under
+a swept fringe than under clipped sides. Preserve the brow, ears, facial
+width and neck anchors. Keep the exposed scalp free of hair colour.
+
+Put the cut in an optional slot. Fit roots to the scalp, taper their lift
+towards the hairline and add height and forward sweep independently. Measure
+the colour fade from the final rim on the mesh. A height-only fade cuts
+straight through a sloping temple or a fringe that overhangs the brow. Check
+the reference outline **with** the style enabled. Hide it and inspect the
+whole skull, temples, behind the ears and the nape again. Look up and down
+in pose to catch a floating rim or scalp breaking through the cut.
+
 ## A head built from cross sections
 
 The engine checkout includes Dunlin's [original front and profile portrait](../../assets/source/dunlin/portrait.png).

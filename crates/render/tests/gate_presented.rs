@@ -25,11 +25,18 @@ fn open() -> (
     std::sync::MutexGuard<'static, ()>,
     genos_window::Lifecycle<Renderer>,
 ) {
+    open_size(320, 180)
+}
+
+fn open_size(width: u32, height: u32) -> (
+    std::sync::MutexGuard<'static, ()>,
+    genos_window::Lifecycle<Renderer>,
+) {
     static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let guard = GPU
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut window = Window::open_proof(320, 180).expect("proof window");
+    let mut window = Window::open_proof(width, height).expect("proof window");
     let frame = window.pump();
     let (renderer, permit) =
         Renderer::open(window.display, window.surface, frame.width, frame.height)
@@ -1923,19 +1930,13 @@ fn grass_paint() -> genos_foliage::grass::Stroke {
     }
 }
 
-#[test]
-fn grass_cover_survives_above_the_last_blades_and_respects_erasure() {
+fn grass_terrain() -> World {
     use genos_render::{
         Bounds, DrawKind, Object, Surface, TerrainPatch, TerrainSample, TerrainVertex,
     };
-    let (_gpu, mut owner) = open();
     let mut world = card::empty_world();
     world.scene.lighting.cone.enabled = false;
     world.terrain_horizon_m = 12000.;
-    let mut camera = Camera::new(0., 0., 0.);
-    camera.position.y = 2300.;
-    camera.pitch = -genos_scene::PITCH_LIMIT;
-    camera.far = 20000.;
     let tile = TerrainSample {
         height: 0.,
         normal: [0., 1., 0.],
@@ -1966,6 +1967,17 @@ fn grass_cover_survives_above_the_last_blades_and_respects_erasure() {
             blend: 0.,
         },
     });
+    world
+}
+
+#[test]
+fn grass_cover_survives_above_the_last_blades_and_respects_erasure() {
+    let (_gpu, mut owner) = open();
+    let mut world = grass_terrain();
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 2300.;
+    camera.pitch = -genos_scene::PITCH_LIMIT;
+    camera.far = 20000.;
     owner.device.set_debug_view(DebugView {
         mode: ViewMode::Albedo,
         ..DebugView::default()
@@ -2003,7 +2015,7 @@ fn grass_cover_survives_above_the_last_blades_and_respects_erasure() {
     let mut field = genos_foliage::grass::Grass::landscape(camera.position);
     field.apply(paint, |_, _| Some(0.)).expect("paint flight");
     let mut draw = genos_render::foliage::GrassDraw::new(&mut world, &field);
-    for altitude in [1536., 1200., 384., 96., 24., 18., 6., 4.] {
+    for altitude in [1536., 1200., 384., 96., 48., 24., 18., 6., 4.] {
         camera.position.y = altitude;
         if field
             .follow(camera.position, |_, _| Some(0.))
@@ -2069,4 +2081,217 @@ fn grass_lod_fades_a_tuft_before_evicting_its_patch() {
         "grass must fade before patch eviction (guard {})",
         genos_render::GRASS_LOD
     );
+}
+
+// Look for sudden changes shared by at least three quarters of the width.
+// Individual bunches, paths and colour patches can have strong local edges.
+fn grass_bands(frame: &PresentedFrame) -> (f64, f64, f64) {
+    let pixels = frame.luma();
+    assert_eq!(pixels.len(), 1104 * 680, "expected the flight resolution");
+    // The level eye puts the horizon on row 340. Leave four rows of
+    // clearance, then compare consecutive bands twelve pixels high.
+    let rows: Vec<[[f64; 2]; 12]> = pixels
+        .as_chunks::<1104>()
+        .0
+        .iter()
+        .skip(344)
+        .map(|row| {
+            std::array::from_fn(|i| {
+                let strip = &row[i * 92..(i + 1) * 92];
+                [
+                    strip.iter().sum::<f64>() / 92.,
+                    strip.windows(2).map(|w| (w[0] - w[1]).abs()).sum::<f64>() / 91.,
+                ]
+            })
+        })
+        .collect();
+    let mut peak = [0.0_f64; 2];
+    for pair in rows.windows(24) {
+        for (channel, max) in peak.iter_mut().enumerate() {
+            let mut changes: [f64; 12] = std::array::from_fn(|i| {
+                (0..12)
+                    .map(|r| pair[r + 12][i][channel] - pair[r][i][channel])
+                    .sum::<f64>()
+                    / 12.
+            });
+            changes.sort_by(f64::total_cmp);
+            *max = max.max(changes[3]).max(-changes[8]);
+        }
+    }
+    let detail = rows
+        .iter()
+        .rev()
+        .take(100)
+        .flatten()
+        .map(|s| s[1])
+        .sum::<f64>()
+        / 1200.;
+    (peak[0], peak[1], detail)
+}
+
+#[test]
+fn waist_high_grass_keeps_texture_without_a_horizontal_seam() {
+    use genos_foliage::grass::{Grass, Stroke};
+    use genos_render::foliage::GrassDraw;
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open_size(1104, 680);
+    let mut world = grass_terrain();
+    let mut camera = Camera::new(5400., -5400., std::f32::consts::FRAC_PI_4);
+    camera.position.y = 1.7;
+    camera.far = 20000.;
+    let mut field = Grass::landscape(camera.position);
+    field
+        .apply(
+            Stroke {
+                length: [0.75, 1.25],
+                density: 225,
+                width: 0.025,
+                seed: 733,
+                ..grass_paint()
+            },
+            |_, _| Some(0.),
+        )
+        .expect("paint tall grass");
+    let wind = genos_foliage::Wind::new(Vec3::X * 3., 0.6, 47);
+    field.step(0.5, 1.65, &wind, &[]);
+    world.set_grass_cover(field.strokes());
+    GrassDraw::new(&mut world, &field);
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    let (light, texture, near) = grass_bands(&frame);
+    eprintln!("grass bands brightness {light:.2} detail {texture:.2} foreground {near:.2}");
+    // Retain foreground leaves. Nearby slopes can change brightness
+    // across a band, but the fine leaf texture must continue through it.
+    assert!(near > 8., "lost the foreground blades");
+    assert!(light < 0.28 * near, "visible grass brightness transition");
+    assert!(texture < 0.19 * near, "visible grass texture transition");
+}
+
+#[test]
+fn grass_clumps_cover_a_distant_hill_and_settle_towards_the_ridge() {
+    use genos_foliage::{
+        grass::{Grass, Stroke},
+        Wind,
+    };
+    use genos_render::foliage::GrassDraw;
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open_size(1104, 680);
+    // Leave the terrain red. Only geometry on the slope can supply green
+    // pixels. No roots are closer than 100 m or beyond the 500 m ridge.
+    let mut world = grass_terrain();
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 4.;
+    camera.far = 2000.;
+    let mut field = Grass::landscape(camera.position);
+    field
+        .apply(
+            Stroke {
+                length: [0.75, 1.25],
+                density: 225,
+                seed: 733,
+                ..grass_paint()
+            },
+            |_, z| (-500. ..=-100.).contains(&z).then_some((-z - 100.) * 0.12),
+        )
+        .expect("paint the hill");
+    assert_eq!(field.guide_count(), 0);
+    let mut grass = GrassDraw::new(&mut world, &field);
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let still = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    field.step(0.1, 1., &Wind::new(Vec3::X * 6., 0.5, 47), &[]);
+    grass.sync(&mut world, &field);
+    let windy = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    // At this pitch and focal length the slope projects onto row
+    // 340 + 589 * (16 / depth - 0.12). Sample well inside both regions.
+    let measure = |start, end| {
+        let range = start * 1104..end * 1104;
+        let total = range.len();
+        let still = &still.pixels.as_chunks::<4>().0[range.clone()];
+        let windy = &windy.pixels.as_chunks::<4>().0[range];
+        let green = still.iter().filter(|p| p[1] > p[0] && p[1] > p[2]).count();
+        let changed = still.iter().zip(windy).filter(|(a, b)| a != b).count();
+        eprintln!("grass rows {start} to {end}: {green}/{total} green, {changed} moved");
+        (green, changed, total)
+    };
+    let (near, moving, close_pixels) = measure(322_usize, 351_usize);
+    let (far, settled, ridge_pixels) = measure(290, 293);
+    assert!(
+        near * 2 > close_pixels && far * 2 > ridge_pixels,
+        "distant slope lost its tufts"
+    );
+    assert!(moving * 10 > close_pixels, "no wind at 100 m");
+    assert_eq!(settled, 0, "the far ridge should be still");
+}
+
+#[test]
+fn grass_clumps_thin_across_the_valley_from_35_m() {
+    use genos_foliage::grass::{Grass, Stroke};
+    use genos_render::foliage::GrassDraw;
+    let (_gpu, mut owner) = open_size(1104, 680);
+    let mut world = grass_terrain();
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 35.;
+    camera.far = 5000.;
+    let mut field = Grass::landscape(camera.position);
+    field
+        .apply(
+            Stroke {
+                length: [0.75, 1.25],
+                density: 225,
+                width: 0.025,
+                seed: 733,
+                ..grass_paint()
+            },
+            |_, z| (z >= -2500.).then_some((-z - 600.).max(0.) * 0.09),
+        )
+        .expect("paint the opposite slope");
+    assert_eq!(field.guide_count(), 0);
+    GrassDraw::new(&mut world, &field);
+    owner.device.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        ..DebugView::default()
+    });
+    let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+    // Only stems can turn the red background green. The slope projects
+    // onto row 340 + 589 * (89 / depth - 0.09).
+    let rows = frame.pixels.as_chunks::<4>().0.as_chunks::<1104>().0;
+    let green = |start: usize| {
+        rows[start..start + 6]
+            .iter()
+            .flat_map(|row| &row[252..852])
+            .filter(|p| p[1] > p[0] && p[1] > p[2])
+            .count()
+    };
+    let lower = green(345);
+    let upper = green(313);
+    eprintln!("grass pixels out of 3600 at 35 m: lower {lower}, upper {upper}");
+    assert!(upper > 360, "grass disappeared before the far ridge");
+    assert!(upper < lower, "the grass should thin across the valley");
+
+    // The flat approach projects onto row 340 + 589 * 35 / depth.
+    // From 180 to 395 m the same band should contain both thick stands
+    // and open ground. A uniform increase in density cannot pass this.
+    let mut mixed = 0;
+    for strip in rows[392..456].as_chunks::<8>().0 {
+        let mut counts: [usize; 24] = std::array::from_fn(|i| {
+            strip
+                .iter()
+                .flat_map(|row| &row[i * 46..(i + 1) * 46])
+                .filter(|p| p[1] > p[0] && p[1] > p[2])
+                .count()
+        });
+        counts.sort_unstable();
+        let pixels = 8 * 46;
+        if counts[2] * 2 < pixels && counts[21] * 3 > pixels * 2 {
+            mixed += 1;
+        }
+    }
+    eprintln!("mixed grass bands at 35 m: {mixed}/8");
+    assert!(mixed >= 6, "dense clumps stop together in the middle distance");
 }

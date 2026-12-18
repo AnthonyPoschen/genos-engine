@@ -136,6 +136,220 @@ Every bone of `assets/rigs/humanoid.skeleton` has a `limit`, and the skeleton ha
 - **The seat stretch is geometry, and a lift corrective does not pay.** Hip flexion stretches the back of the trousers between the pelvis and the thigh rows by about the hip's radius times the angle (2.5 times over 2 cm rows at 90 degrees); a weight field cannot spread that. `soldier_rig6/seat_spec.py` writes a `hand_fix.py` shape on each thigh's flexion (axis -x, full at 90 degrees) that lifts the lower seat rows towards the waist. 12 mm gave the gate's worst pose 12 more tear patches (more, smaller ones above the lifted rows) and 4 more exposed faces; with the crotch fade at 5 cm the fields alone already took the worst seat change to 31 mm; 20 mm bared 36 more hidden faces. It is not in the asset (`run.sh --seat` adds it). Count the gate, not only the worst change, before you keep a corrective.
 - **Tried, not kept (rig round 6).** The carrier's cummerbund on the waist field (the shirt stops coming through it) moved the twist into the carrier: its tear patches went up 7 times. The tops and the skin under the carrier on the carrier's weights lifted the shirt off the hidden trousers waist (gate exposed 109 -> 213); stopped above the hem, it changed nothing. The shoulder pads' outer edge on the arm under them tore the pads (to 181 mm); half of it, smoothed, still doubled their patches. A 3 cm field at the armpit moved the worst shirt patch, it did not lower it: the shirt's side and its sleeve root meet across one 4 cm edge, which needs more edge rings.
 
+### Catch compression in motion
+
+Run the [soft-body review](../mesh-critique/GATES.md#soft-bodies-in-motion)
+across the whole character first. Include the facial layers and transitions.
+
+Use `--group-by bone` to localise secondary peaks, then inspect the
+connected skin beyond the named bone. Check the following failure modes
+on the saved rig before changing a clip.
+
+- **Jaw and throat.** A diagonal ridge that follows a row of weights
+  can come from a fifth influence. In one crawl the fourth slot switched
+  between chest and jaw. Fade chest into the first neck bone before jaw
+  influence grows, then blend along the throat, clear of the lip loops.
+  Compare a head turn with the jaw open and a look up from prone.
+- **Shoulder and ribs.** Isolate forward lift, lateral lift and a diagonal
+  reach. Fit their overlapping contributions together in clavicle space.
+  Test inward swing separately. Compress the two facing surfaces with
+  a smooth inward-angle driver. Check crossings on both sides and
+  remeasure the biceps contour. A low stretch score missed the arm
+  entering the ribs.
+- **Elbow and knee.** Pin the centre seam and outer landmark. Fit the
+  ends of the crease over both quad splits through the entire hinge range.
+  Let the skin slide and round the sides. Check intermediate angles,
+  joint volume, the left and right contact runs and minimum signed gap
+  as well as the [centre contact](#measure-the-inside-of-a-closing-joint).
+- **Hands and feet.** Inspect the thumb base, spaces between digits and
+  forefoot under load and on release. Round tight bind rows locally.
+  Penalise large changes in weight per unit edge length in the web.
+  Ease the smallest retained influence towards zero where bones trade
+  rank, then normalise. Keep the distal digits independent. Verify a
+  partial grip, wrist roll and open palm as well as a free swing.
+- **Passing thighs.** Check both halves of the stride when the knees
+  pass at similar heights. Good strain and a clean high step can hide
+  inner-thigh crossings here. Use [crossing_quads](../../docs/systems/mesh-checks.md#animated-surface-deformation)
+  on opposing patches. Compress the moving side as the leg angles
+  inward. Fade the offset before the knee and the centre seam. Check
+  the wider stance again with the offset released.
+- **Face.** Inspect the [inner returns](HEAD.md#moving-eyes-and-lips)
+  during partial closure. Check detached parts for relative slip,
+  exposure and crossings even when their own deformation is zero.
+
+Start with a [bind and clip heat map](../../docs/systems/mesh-checks.md#animated-surface-deformation).
+Sweep the keys and a regular grid, then replay the reported time and
+its neighbours with the same faces and colours. Rotate underneath for
+a hidden inner seam. Record the peak **and** how many faces cross the
+limit. Check both halves of a stride. One lift fit lowered the visible
+fold while moving the worst stretch to the opposite inner thigh.
+
+1. If elongated quads cluster at rest, redistribute the rows around
+   the poles before tuning weights. Check the other diagonal as well
+   when fitting the surface. Keep IDs stable for comparison.
+2. If they narrow only in motion, check bone lengths and roll, then
+   inspect weight gradients. Compare principal stretch and compression,
+   area, corner angles, internal bend and neighbourhood crowding.
+   A sprint quad kept 97% of its area while bending 84° across itself.
+3. Trace the bare contour above and below a garment edge from the
+   knee towards the hip at three quarters and in profile. A high spot
+   can be a hollow on its pelvis side. Check the signed widths either
+   side of the peak before shaving down the muscle. Compare with a
+   photo at a matching stride phase and inspect the skin in clay.
+4. For a high step, carry the front of the thigh towards the pelvis.
+   Fit broad offsets with a fixed boundary, penalising both principal
+   stretches and their reciprocals as well as normal changes. Check
+   when both drivers act together in crouch, then release the support
+   as the trunk closes over the leg. Keep the back of the lower thigh
+   clear of the hip correction. Rerun the [knee contact check](#measure-the-inside-of-a-closing-joint).
+5. Under the pelvis, trace a diagonal across the inner thigh from the
+   pelvis through the hollow to the projecting ridge. Include faces
+   crossing the midline. Track those same face centres in 3D on both
+   lifts. A deep pocket here can pass the upper contour check. Ease the
+   projecting rows back as you bring the trough out. Fit both unilateral
+   poses and their summed displacement in a squat together. Review the
+   release into deep flexion, the trailing leg and the abducted crawl.
+   Trace a second section underneath the join. Start on the opposite
+   side of the pelvis and cross the midline towards the adductor. A
+   22 mm diagonal hollow hid a 41 mm pocket on this second trace.
+   Model both thigh pivots, inward swing and axial rotation. Pure
+   flexion missed the bunching just after the knee reached its peak.
+   Find the bind rows that touch the calf during descent and keep them
+   out of the hip adjustment. Check the return from prone as well.
+
+Sample the saved skin with `sample_clip` at foot plants, full reach, deep
+flexion and **during** stance changes. Use the same vertex IDs and face
+edges at rest and in pose. Reject zero-length edges. For each joint report
+both the largest posed/rest length and the largest rest/posed length.
+Keep the clip, time and edge IDs so you can replay the worst frame in clay.
+Use the four normalized influences that survive export. A small change in
+weight can displace the fourth bone and produce a sharp seam.
+
+- Follow the skin around the arm socket when blending into the chest.
+  Straight-line distance crosses the armpit. Preserve each leg's ownership
+  across the inner thigh where the surfaces nearly touch.
+- Inspect the shoulder from the side, above the collarbone and below
+  the armpit. Follow the deltoid from the shoulder blade into the arm
+  through forward reach, lateral lift, their combination and backward
+  swing. A smooth strain map can hide a hooked hollow under the crest.
+  Fit these motions together in clavicle space. Carry the pectoral
+  insertion up with the arm. Roll the rear and outer deltoid into
+  the cap and taper towards the upper arm. Check the neck silhouette
+  for a new bump and the inner arm for contact against the ribs.
+- Check the front of the armpit as the arm drops. If adjacent rows
+  reverse direction, even at idle, bring their upper-arm weights toward
+  a common value while keeping the relative shares of the remaining
+  influences. Taper this adjustment into the existing socket. Check the
+  inner thigh the same way when the legs pass each other. Smooth the
+  weights along the direction of skin travel and preserve a stable
+  strip under the pelvis. Recheck both legs at full stride.
+  Sweep both passes of the thighs in walk, run and sprint for
+  [crossings between samples](../mesh-critique/GATES.md#soft-bodies-in-motion).
+  If the leg path and foot plant are sound, let the inward swing
+  compress the moving adductor. Spread this pressure around the back
+  of the thigh and fade it before the centre seam. A narrow correction
+  can trade contact for high shear or a groove. Check the opposite
+  contact at the calf in a squat and during release.
+- Measure the relaxed biceps in a frame attached to the upper arm.
+  Compare matched elbow angles at opposite ends of the shoulder swing.
+  If the peak jumps along the shaft, inspect chest and clavicle weights
+  there. Let elbow flexion lift the muscle belly gradually. Fade the
+  lift before the skin touches the forearm and recheck the signed gap.
+- At a reported bump, sample the projected outline up the bone with
+  [`limb_profile`](../../docs/systems/mesh-checks.md#humanoid-bends).
+  Compare the middle sample with the line joining two flanking samples.
+  Save the angle, side, pose, sample spacing and adjacent frames.
+  One walking thigh protruded 4.9 mm over a 60 mm span even though the
+  edge lengths passed. After correction the same span measured 1.9 mm.
+  Use a separate span across the dip above the kneecap.
+- Run the isolated joint stress poses as well. Record their warnings
+  separately from the motion results. Inspect silhouette, volume and
+  contact even if no single edge exceeds the chosen bounds.
+
+### Measure the inside of a closing joint
+
+A bent knee retained 98.3% of its band volume with no adjacent face
+turn over 100°. In profile it had two apparent pivots. A slice showed
+a cavity at the hinge and 16.8 mm of penetration farther up the thigh.
+Adding width around the whole band made the outside look like a ball.
+Keep the failed pose, camera, mesh and clip to test the repair.
+
+1. **Find one pivot.** Mark the shoulder, elbow and wrist or the hip,
+   knee and ankle in the same rest and bent views. Aim the camera down
+   the bend axis. Hold the upper segment upright. Match the angle
+   between the actual segments in the reference. The local rotation
+   key omits the bend already present in the bind. Inspect the outer
+   point, inner crease and both shafts in clay and in section. Repeat
+   from the other side and at an oblique angle.
+2. **Separate flexion and roll.** Follow the [hinge solve](ANIMATION.md#keep-roll-out-of-the-hinge)
+   before fitting skin. Keep enough rings to turn into the fold, lie
+   alongside the opposing surface for several rows and turn back out.
+   Blend the outside over more rows. Inspect the four normalized
+   influences that survive export. Correct distant shoulder and pelvis
+   influences before sculpting a muscle to compensate.
+3. **Shape both surfaces together.** Centre the rest coordinates on
+   the pivot. Use a unit rotation axis, a perpendicular direction down
+   the limb and their cross product pointing into the closing side.
+   Let `s` be signed distance down the limb, `d` depth into that side,
+   and `h` half the positive local bend in radians. In the frame turned
+   by `h`, a rigid half has these coordinates.
+
+   ```text
+   g = abs(s) * cos(h) - d * sin(h)
+   along = sign(s) * g
+   depth = abs(s) * sin(h) + d * cos(h)
+   ```
+
+   Where `g` becomes negative the halves would cross. Flatten the
+   opposing rows onto either side of a common slightly curved surface.
+   Keep the depth progression along each half. Put a short rounded
+   return between the nearest two rows and ease out the crease at
+   its lateral ends. For example, in units of local radius one fit
+   used `tanh(s / 0.155) * (rim + 0.083 * softplus(g / 0.083))` for
+   the inner along coordinate, with `rim = 0.009 + 0.142 * exp(-(s / 0.26)^2)`.
+   Here `softplus(x) = log(1 + exp(x))`. Round the absolute depth term
+   near zero and tune the rim to the ring spacing. Shift both faces
+   together to curve the seam. Check for a pocket at its root. Blend
+   into a separate outer contour. Taper the arm to one elbow point.
+   Support a broader patellar face and a flatter shin. Limit sideways
+   displacement to the compressed tissue.
+   A hooked highlight at either end of a knee crease can survive
+   correct centre contact. Turn the short return towards the hamstring,
+   spread the displaced volume along the flanks and keep the centre
+   strip in place. Measure local area loss as well as the maximum
+   normal turn. A tighter return alone crowded the polygons.
+4. **Fit offsets to actual skinning.** Turn the target out of the
+   half-angle frame into parent space. Subtract the uncorrected posed
+   positions in that same frame. Genos adds the deltas after skinning.
+   For each sampled angle and positive driver, build a column with
+   `u = clamp((angle - trigger + falloff) / falloff, 0, 1)` and
+   `weight = u*u*(3 - 2*u)`. Solve the sampled weights against the
+   residuals by least squares per coordinate. These shapes accumulate.
+   Storing the entire residual at every trigger overcorrects the bend.
+   One fit sampled every 2° from 36° to 140° and overlapped windows
+   from knot i to i+2 at 36, 53, 67, 78, 88, 98, 108, 118, 128, 138
+   and 148°. Calibrate to the actor and verify between knots. Use
+   metres for saved deltas. For a reflection M, mirror displacements
+   with M and the rotation axis with −M.
+5. **Measure the saved result.** Run the [Genos bend probe](../../docs/systems/mesh-checks.md#humanoid-bends)
+   at both sides of the deepest movement and during entry and release.
+   Look for a continuous strip of near contact across the width of a
+   closed fold. Negative gaps indicate penetration. At a partial bend
+   allow the surfaces to open. Check the outer contour, strain and
+   normal turns independently. Repeat in motion with the hand or foot
+   planted. A clean centre slice can hide a lateral intersection.
+   Repeat with hip and knee drivers active together. In one descent
+   the isolated knee cleared the calf by 1.5 mm. A neighbouring hip
+   correction pushed the thigh 2.3 mm into the calf at peak bend and
+   4.7 mm during release. Check the [combined surface](../mesh-critique/GATES.md#soft-bodies-in-motion)
+   before accepting the fix.
+
+In the measured example the longest centre run within 3 mm grew from
+4 to 68 mm at a 126° elbow and from 20 to 137 mm at a 132° knee.
+The minimum signed gaps changed from −4.7 to +0.7 mm and from −16.8
+to +1.5 mm. Those distances describe one adult. Set expectations
+from the character's reference, body size and pose.
+
 ## The root and the weapon
 
 - **Clips turn bones, and a key's `offset` moves one** (metres in the parent's frame, after the turn). The locomotion clips key `offset` on `pelvis` for the bob and the side sway. Before keys could move a bone, the `root` of the test skeleton (copied from the first soldier) sat about 1 m behind the hips: a rotation about it, cancelled in the pelvis, moved the body. A new rig puts `root` on the floor. `assets/rigs/humanoid.skeleton` has its `root` on the floor; the test clip sets (which key `root`) still pass the mannequin animator, IK and held-weapon tests on it (`tools/character/soldier_s3a/scene_tests.sh`, 17 of 17).

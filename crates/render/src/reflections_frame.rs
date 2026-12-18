@@ -427,7 +427,7 @@ impl Gpu {
             }
             self.set_viewport(self.extent_w, self.extent_h);
             self.set_scissor(0, 0, self.extent_w, self.extent_h);
-            self.draw_scene_spans();
+            self.draw_scene_spans(portal);
             (self.fns.cmd_end_rp)(self.cmd);
         }
         self.barrier_reflection_sample();
@@ -1155,7 +1155,7 @@ impl Gpu {
         }
     }
 
-    fn draw_scene_spans(&self) {
+    fn draw_scene_spans(&self, portal: bool) {
         let mut bound = std::ptr::null_mut();
         unsafe {
             for draw in &self.draws {
@@ -1173,7 +1173,12 @@ impl Gpu {
                     (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
                     bound = buffer;
                 }
-                (self.fns.cmd_draw)(self.cmd, draw.count, 1, draw.first, draw.instance);
+                if portal {
+                    // The portal shader reads the original, unshifted instance index.
+                    (self.fns.cmd_draw)(self.cmd, draw.count, 1, draw.first, draw.instance);
+                } else {
+                    self.draw_span(draw);
+                }
             }
         }
     }

@@ -1,16 +1,31 @@
-//! World-locked patch grids. Altitude and horizontal distance have the same cost.
+//! World-locked patch grids. The last grid extends across valleys at low altitude.
 //! A patch enters before the first strand grows and leaves after the last fades.
-use super::{mix, Batch, Grass, Root, Stroke};
+use super::{Batch, Grass, Stroke};
 use genos_json::Value;
 use genos_math::{f32_from_f64, Vec3};
 use std::collections::BTreeMap;
 
 // Side in metres and maximum roots per patch. Larger patches use broader tufts.
-// The outer edge is six patch widths in strands.glsl. The selection includes
-// the cell diagonal and half a snap interval, padded for wide blade edges.
-const GRIDS: [(u16, u16); 5] = [(1, 248), (4, 112), (16, 64), (64, 32), (256, 16)];
+// The outer edge is six patch widths in grass_tuft.glsl.
+const GRIDS: [(u16, u16); 9] = [
+    (1, 248),
+    (4, 104),
+    (8, 58),
+    (16, 48),
+    (32, 36),
+    (64, 28),
+    (128, 24),
+    (256, 16),
+    (512, 16),
+];
 const REACH: f32 = 6.0;
 const PAD: f32 = 1.4;
+const MAX_VERTICAL_SPACING: f32 = 256.;
+
+fn crown_radius(size: f32) -> f32 {
+    // Limit how far the last grid extrapolates a single terrain slope.
+    (size * 0.18).min(56.)
+}
 
 impl Grass {
     /// Start a camera-driven field. Painting records discs at any distance.
@@ -81,7 +96,8 @@ impl Grass {
         for (side, cap) in GRIDS {
             let size = f32::from(side);
             let snap = |v: Vec3| {
-                let axis = |x: f32| (x * 2.0 / size).round() * 0.5 * size;
+                // Keep snap intervals half-open on both sides of the origin.
+                let axis = |x: f32| (x * 2.0 / size + 0.5).floor() * 0.5 * size;
                 Vec3::new(axis(v.x), axis(v.y), axis(v.z))
             };
             let center = snap(eye);
@@ -93,21 +109,29 @@ impl Grass {
                 (center.x / size).floor() * size,
                 (center.z / size).floor() * size,
             ];
-            let range = (REACH + PAD) * size;
+            let spread = if side == 1 { 0. } else { crown_radius(size) };
+            let range = REACH * size + spread;
+            let vertical = (REACH + PAD) * size.min(MAX_VERTICAL_SPACING);
+            // Distance to the nearest patch edge, allowing a quarter patch
+            // of camera movement on each axis before the next snap.
+            let gap = |d: f32| (d.abs() - 0.75 * size).max(0.);
             let tier = u32::from(side);
             for i in -8_i16..=8 {
                 for j in -8_i16..=8 {
                     let x = base[0] + f32::from(i) * size;
                     let z = base[1] + f32::from(j) * size;
-                    let mid = Vec3::new(x + size * 0.5, center.y, z + size * 0.5);
-                    if (mid - center).length_squared() > range * range {
+                    let dx = gap(x + size * 0.5 - center.x);
+                    let dz = gap(z + size * 0.5 - center.z);
+                    let remaining = range * range - dx * dx - dz * dz;
+                    if remaining < 0. {
                         continue;
                     }
+                    let rise = vertical.min(remaining.sqrt() + PAD * size);
                     let key = [tier, x.to_bits(), z.to_bits()];
                     let touches = |s: &Stroke| {
                         let dx = s.center[0] - s.center[0].clamp(x, x + size);
                         let dz = s.center[1] - s.center[1].clamp(z, z + size);
-                        dx * dx + dz * dz <= s.radius * s.radius
+                        dx * dx + dz * dz <= (s.radius + spread).powi(2)
                     };
                     let prev = self.batches.get(&key);
                     let mut batch = if let Some(b) =
@@ -119,7 +143,8 @@ impl Grass {
                         if paint.is_empty() {
                             continue;
                         }
-                        let Some(mut b) = scatter([x, z], side, cap, &paint, ground, center.y)?
+                        let Some(mut b) =
+                            scatter([x, z], side, cap, &paint, ground, center.y, rise)?
                         else {
                             continue;
                         };
@@ -128,7 +153,7 @@ impl Grass {
                         }
                         b
                     };
-                    if !in_range(center, mid, &batch, range) {
+                    if !in_range(center.y, &batch, rise) {
                         continue;
                     }
                     batch.spacing = side;
@@ -152,12 +177,11 @@ impl Grass {
     }
 }
 
-fn in_range(eye: Vec3, mid: Vec3, batch: &Batch, range: f32) -> bool {
+fn in_range(altitude: f32, batch: &Batch, rise: f32) -> bool {
     let corners = batch.corners();
     let low = corners.iter().map(|p| p.y).fold(f32::MAX, f32::min);
     let high = corners.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-    let nearest = Vec3::new(mid.x, eye.y.clamp(low, high), mid.z);
-    (nearest - eye).length_squared() <= range * range
+    altitude >= low - rise && altitude <= high + rise
 }
 
 fn scatter(
@@ -167,11 +191,11 @@ fn scatter(
     paint: &[&Stroke],
     ground: &impl Fn(f32, f32) -> Option<f32>,
     altitude: f32,
+    reach: f32,
 ) -> Result<Option<Batch>, String> {
     let size = f32::from(width_m);
     let corners = [[x, z], [x + size, z], [x, z + size], [x + size, z + size]];
     let heights = corners.map(|[cx, cz]| ground(cx, cz).filter(|v| v.is_finite()));
-    let reach = (REACH + PAD) * size;
     if heights
         .iter()
         .all(|y| y.is_some_and(|v| v < altitude - reach))
@@ -182,6 +206,7 @@ fn scatter(
         return Ok(None);
     }
     let mut roots = Vec::new();
+    let mut footprints = Vec::new();
     // Last stroke wins, including erasures. For each seed the candidate prefix
     // is stable as density changes. Avoid visiting paint hidden by later discs.
     for (index, stroke) in paint.iter().enumerate().rev() {
@@ -189,14 +214,10 @@ fn scatter(
             .density
             .saturating_mul(u32::from(width_m).pow(2))
             .min(u32::from(cap));
-        let mut state = mix(stroke.seed ^ mix(x.to_bits())).wrapping_add(mix(z.to_bits()));
-        for _ in 0..candidates {
-            let [u, v, scale, lean_x, lean_z] = std::array::from_fn(|_| {
-                state = state.wrapping_add(0x9e37_79b9);
-                f32::from_bits(1.0_f32.to_bits() | (mix(state) >> 9)) - 1.0
-            });
-            let px = (x + u * size).min((x + size).next_down());
-            let pz = (z + v * size).min((z + size).next_down());
+        let area = f32_from_f64(f64::from(stroke.density)) * size * size;
+        let width_scale = (area / f32::from(cap)).sqrt().clamp(1., size.min(64.));
+        for mut root in stroke.candidates([x, z], size, candidates) {
+            let (px, pz) = (root.position.x, root.position.z);
             if !stroke.contains(px, pz)
                 || paint[index + 1..]
                     .iter()
@@ -207,17 +228,19 @@ fn scatter(
             let Some(elevation) = ground(px, pz).filter(|y| y.is_finite()) else {
                 continue;
             };
-            let width = stroke.width
-                * (f32_from_f64(f64::from(stroke.density)) * size * size / f32::from(cap))
-                    .sqrt()
-                    .clamp(1., size.min(64.));
-            roots.push(Root {
-                position: Vec3::new(px, elevation, pz),
-                direction: Vec3::new((lean_x - 0.5) * 0.5, 1., (lean_z - 0.5) * 0.5),
-                length: stroke.length[0] + scale * (stroke.length[1] - stroke.length[0]),
-                width,
-                uv: [u, v],
-            });
+            root.position.y = elevation;
+            root.width *= width_scale;
+            if width_m > 1 {
+                footprints.push(footprint(
+                    root.position,
+                    size,
+                    stroke,
+                    &paint[index + 1..],
+                    heights,
+                    ground,
+                ));
+            }
+            roots.push(root);
             if roots.len() == usize::from(cap) {
                 break;
             }
@@ -239,5 +262,42 @@ fn scatter(
         )
     });
     let length = roots.iter().map(|r| r.length).fold(0., f32::max);
-    Batch::new(guides, Vec3::Y, length, roots).map(Some)
+    let mut batch = Batch::new(guides, Vec3::Y, length, roots)?;
+    batch.footprints = footprints.into();
+    Ok(Some(batch))
+}
+
+// A long-range tuft covers several metres. Clip its centre scatter to the
+// painted area and follow the slope instead of spreading out horizontally
+// above a hillside. Only terrain residency changes sample the ground.
+fn footprint(
+    point: Vec3,
+    size: f32,
+    stroke: &Stroke,
+    later: &[&Stroke],
+    heights: [Option<f32>; 4],
+    ground: &impl Fn(f32, f32) -> Option<f32>,
+) -> crate::strand::Footprint {
+    let distance = |s: &Stroke| (point.x - s.center[0]).hypot(point.z - s.center[1]);
+    let mut radius = crown_radius(size).min(stroke.radius - distance(stroke));
+    for s in later {
+        radius = radius.min(distance(s) - s.radius);
+    }
+    let slope = if size >= 32. && radius > 0.1 {
+        let sample = |dx, dz| ground(point.x + dx, point.z + dz).filter(|v| v.is_finite());
+        let r = radius * 0.65;
+        if let (Some(x), Some(z)) = (sample(r, 0.), sample(0., r)) {
+            [(x - point.y) / r, (z - point.y) / r]
+        } else {
+            radius = 0.;
+            [0.; 2]
+        }
+    } else {
+        let [a, b, c, d] = heights.map(|h| h.unwrap_or(point.y));
+        [(b - a + d - c) / (2. * size), (c - a + d - b) / (2. * size)]
+    };
+    crate::strand::Footprint {
+        radius: radius.max(0.),
+        slope,
+    }
 }

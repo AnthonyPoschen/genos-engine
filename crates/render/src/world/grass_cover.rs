@@ -8,6 +8,7 @@ use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GrassCover {
+    pub(crate) air: Option<BoneDualQuat>,
     nodes: Arc<[BoneDualQuat]>,
     extent: [f32; 4],
 }
@@ -16,11 +17,13 @@ impl World {
     /// Replace the ground cover on every terrain surface. Pass an empty
     /// history to clear it, for example when switching floors.
     pub fn set_grass_cover(&mut self, strokes: &[Stroke]) {
+        let air = self.grass_cover.air;
         self.grass_cover = if crate::gate::guard(crate::gate::GRASS_COVER) {
             GrassCover::new(strokes)
         } else {
             GrassCover::default()
         };
+        self.grass_cover.air = air;
     }
 }
 
@@ -44,6 +47,7 @@ impl GrassCover {
         let extent = write_tree(&mut discs, &mut nodes);
         Self {
             extent,
+            air: None,
             nodes: nodes.into(),
         }
     }

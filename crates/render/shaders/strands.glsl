@@ -1,54 +1,88 @@
-// One translation record per guide. The two half-lengths follow the
-// interpolated tangent at their midpoints so bending preserves arc length.
+#include "grass_palette.glsl"
+#include "grass_tuft.glsl"
+// One translation record per guide. Grass stores the exact root in the
+// position attribute, the guide coordinates in weights.xy and the cross
+// section in weights.zw. Plain strand ribbons keep their own bind pose.
+vec2 grass_fade(float d, float phase, uint grid) {
+    if (grid == 0u) return vec2(1);
+    // Stagger the last few metres of full-detail leaves.
+    const vec2 blade_exit = vec2(3.0, 4.75);
+    const float blade_jitter = 1.25;
+    float area = 1. - smoothstep(blade_exit.x, blade_exit.y, d - blade_jitter * phase);
+    float height = sqrt(sqrt(area));
+    return vec2(height, height * height * height);
+}
+
 void deform_vertex(Instance item, vec2 uv, uvec4 joints, vec4 weights,
-                   inout vec3 position, inout vec3 normal) {
+                   inout vec3 position, inout vec3 normal, inout vec3 albedo) {
     const uint MAT_STRAND = 1u << 25u;
     if ((floatBitsToUint(item.extra.w) & MAT_STRAND) == 0u) {
         skin_dqs(item.ids.z, item.ids.w, joints, weights, position, normal);
         return;
     }
 
-    // Cross-fade consecutive world grids by growing the incoming blades
-    // while the previous grid shrinks. This also works directly below an
-    // aircraft. Reach matches grass/landscape.rs, including its guard band.
+    const float midpoint = 0.5;
+    const float lower_bend = 0.35;
+    const float upper_bend = 1.35;
+    bool grass = joints.z != 0u;
+    if (grass && joints.y >= 4u) {
+        grass_tuft(item, uv, joints, weights, position, normal, albedo);
+        return;
+    }
     float height = uv.y;
-    if (joints.y != 0u) {
-        // The bind position is the exact root, shared by every vertex.
-        // Collapse both width and height, including on sloped ground.
-        const vec2 phase_scale = vec2(17.31, 241.0);
-        const vec2 exit_range = vec2(2.8, 5.0);
-        const float exit_start_jitter = 1.8;
-        const vec2 enter_range = vec2(0.28, 0.8);
-        const vec2 enter_jitter = vec2(0.28, 0.25);
-        const float offset_bias = 0.5;
+    float distance_m = 0.0;
+    if (grass) {
         const float offset_scale = 4.0;
-        float d = distance(position, scene.eye.xyz) / float(joints.y);
-        float phase = fract(weights.x * phase_scale.x + weights.y * phase_scale.y);
-        float exit = smoothstep(exit_range.x + exit_start_jitter * phase, exit_range.y + phase, d);
-        float enter = joints.y == 1u ? 1.0 : smoothstep(enter_range.x + enter_jitter.x * phase,
-                                                     enter_range.y + enter_jitter.y * phase, d);
-        // Scale area linearly, since height and width both change.
-        float blend = sqrt(enter * (1.0 - exit));
-        height *= blend;
-        position.xz += (weights.zw - offset_bias) * (offset_scale * blend);
-        position += normal * (uv.x * height);
+        const float phase_scale = 1.0 / 65535.0;
+        distance_m = distance(position, scene.eye.xyz);
+        float d = distance_m / max(1.0, float(joints.y));
+        vec2 fade = grass_fade(d, float(joints.w) * phase_scale, joints.y);
+        height *= fade.x;
+        position.xz += (weights.zw - midpoint) * (offset_scale * fade.y);
         vec2 q = weights.xy;
         weights = vec4((1.0 - q.x) * (1.0 - q.y), q.x * (1.0 - q.y),
                        (1.0 - q.x) * q.y, q.x * q.y);
     }
-    if (uv.x == 0.0) return;
-    if (item.ids.w < joints.x + 4u) {
+    if (uv.x == 0.0 && !grass) return;
+    vec3 bend = vec3(0);
+    if (item.ids.w >= joints.x + 4u) {
+        uint base = item.ids.z + joints.x;
+        bend = bones.items[base].dual.xyz * weights.x
+             + bones.items[base + 1u].dual.xyz * weights.y
+             + bones.items[base + 2u].dual.xyz * weights.z
+             + bones.items[base + 3u].dual.xyz * weights.w;
+    }
+    if (grass) {
+        // Fescue arches out from the crown, ryegrass folds less, and the
+        // stiffer wild oat stems support their seed heads in the wind.
+        const vec3 flex = vec3(1.25, 0.96, 0.62);
+        const vec3 arch = vec3(1.56, 1.14, 0.52);
+        const vec3 up = vec3(0,1,0);
+        const vec2 normal_range = vec2(1.0, 14.0);
+        const float far_normal = 0.95;
+        uint species = (joints.z & 3u) - 1u;
+        float span = scene.view_up.w > 0.0 ? scene.view_up.w : distance_m * scene.view_right.w;
+        // A narrow field of view resolves the seed heads farther away.
+        // Zero in the upper bits reserves the caller's custom tint.
+        if (joints.z > 3u) {
+            const float dry_scale = 2.0 / 16382.0;
+            const float max_blend = 0.78;
+            const float half_span = 10.0;
+            float dry = float((joints.z >> 2u) - 1u) * dry_scale - 1.0;
+            float tint = max_blend * span / (span + half_span);
+            albedo = mix(albedo, grass_palette(dry), tint);
+        }
+        bend = bend * flex[species] + (normal - up) * arch[species];
+        normal = normalize(mix(up, normal, lower_bend));
+        float settle = far_normal * smoothstep(normal_range.x, normal_range.y, span);
+        // Integrate each length separately so a seed head stays on the stem.
+        vec3 lower = normalize(normal + lower_bend * bend);
+        vec3 upper = normalize(normal + upper_bend * bend);
+        position += height * (lower * min(midpoint, uv.x) + upper * max(0.0, uv.x - midpoint));
+        normal = normalize(mix(mix(lower, upper, uv.x), up, settle));
         return;
     }
-    uint base = item.ids.z + joints.x;
-    vec3 bend = bones.items[base].dual.xyz * weights.x
-              + bones.items[base + 1u].dual.xyz * weights.y
-              + bones.items[base + 2u].dual.xyz * weights.z
-              + bones.items[base + 3u].dual.xyz * weights.w;
     bend -= normal * dot(normal, bend);
-    const float lower_bend = 0.35;
-    const float upper_bend = 1.35;
-    const float midpoint = 0.5;
     vec3 lower = normalize(normal + lower_bend * bend);
     vec3 upper = normalize(normal + upper_bend * bend);
     position += (lower - normal) * (midpoint * height);

@@ -42,29 +42,49 @@ pub fn update_wind(wind: &mut Wind, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn species(batch: &genos_foliage::strand::Batch) -> Value {
+    use genos_foliage::grass::meadow::{stand, Species};
+    let mut fescue = 0;
+    let mut rye = 0;
+    let mut oats = 0;
+    for root in batch.roots() {
+        match stand(root.position).0 {
+            Species::Fescue => fescue += 1,
+            Species::Ryegrass => rye += 1,
+            Species::WildOat => oats += 1,
+        }
+    }
+    object([
+        ("fescue", count(fescue)),
+        ("ryegrass", count(rye)),
+        ("wild_oat", count(oats)),
+    ])
+}
+
 fn tiers(grass: &Grass) -> Value {
+    let mut totals = std::collections::BTreeMap::new();
+    for batch in grass.batches() {
+        let [patches, roots, guides] = totals.entry(batch.spacing()).or_insert([0; 3]);
+        *patches += 1;
+        *roots += batch.roots().len();
+        if batch.simulated() {
+            *guides += 4;
+        }
+    }
     array(
-        [0, 1, 4, 16, 64, 256]
+        totals
             .into_iter()
-            .filter_map(|width| {
-                let mut patches = 0;
-                let mut roots = 0;
-                let mut guides = 0;
-                for b in grass.batches().filter(|b| b.spacing() == width) {
-                    patches += 1;
-                    roots += b.roots().len();
-                    if b.simulated() {
-                        guides += 4;
-                    }
-                }
-                (patches > 0).then(|| {
-                    object([
-                        ("spacing_m", count(usize::from(width))),
-                        ("patches", count(patches)),
-                        ("roots", count(roots)),
-                        ("guides", count(guides)),
-                    ])
-                })
+            .map(|(width, [patches, roots, guides])| {
+                object([
+                    ("spacing_m", count(usize::from(width))),
+                    (
+                        "stems_per_root",
+                        count(usize::from(genos_foliage::grass::meadow::stems(width))),
+                    ),
+                    ("patches", count(patches)),
+                    ("roots", count(roots)),
+                    ("guides", count(guides)),
+                ])
             })
             .collect(),
     )
@@ -132,6 +152,7 @@ pub fn stats(grass: &Grass, tree: Option<&Tree>, wind: &Wind, time_s: f32, dump:
                     .map(|batch| {
                         object([
                             ("roots", count(batch.roots().len())),
+                            ("species", species(batch)),
                             ("spacing_m", count(usize::from(batch.spacing()))),
                             ("simulated", bool(batch.simulated())),
                             ("corners", array(batch.corners().map(vector).to_vec())),

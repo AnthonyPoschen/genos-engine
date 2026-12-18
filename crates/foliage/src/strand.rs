@@ -21,8 +21,17 @@ struct Guide {
     velocity: Vec3,
 }
 
+/// A local ground plane for a fan of render-only stems at one anchor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Footprint {
+    pub radius: f32,
+    /// Change in elevation per metre along world X and Z.
+    pub slope: [f32; 2],
+}
+
 #[derive(Clone, Debug)]
 pub struct Batch {
+    pub(crate) footprints: Arc<[Footprint]>,
     roots: Arc<[Root]>,
     pub(crate) spacing: u16,
     corners: [Vec3; 4],
@@ -65,6 +74,7 @@ impl Batch {
             0.5 * diagonal(corners[3] - corners[0]).max(diagonal(corners[2] - corners[1]));
         Ok(Self {
             roots: roots.into(),
+            footprints: Arc::default(),
             spacing: 0,
             corners,
             direction,
@@ -77,6 +87,11 @@ impl Batch {
             translation: Vec3::ZERO,
             travel: Vec3::ZERO,
         })
+    }
+
+    #[must_use]
+    pub fn footprints(&self) -> &[Footprint] {
+        &self.footprints
     }
 
     #[must_use]
@@ -129,7 +144,8 @@ impl Batch {
 
     pub(crate) fn resume(&mut self, previous: &Self) {
         self.guides = previous.guides;
-        if self.roots == previous.roots {
+        if self.roots == previous.roots && self.footprints == previous.footprints {
+            self.footprints.clone_from(&previous.footprints);
             self.roots.clone_from(&previous.roots);
         }
     }
