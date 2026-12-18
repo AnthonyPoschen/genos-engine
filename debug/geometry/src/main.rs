@@ -8,7 +8,7 @@ mod subject;
 
 #[allow(
     dead_code,
-    reason = "Use the exact calibrated optic from the scope picture gates"
+    reason = "Reuse the scope picture fixture for the benchmark optic"
 )]
 #[path = "../../../crates/render/tests/scope_fixture/mod.rs"]
 mod optic;
@@ -20,16 +20,17 @@ use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Entry, Kind
 use genos_window::{Lifecycle, Window};
 use std::path::PathBuf;
 
-const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
+const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
   Replay the selected checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
   --scene NAME  ridge (original, default), forest (unique stands) or instanced (20 pines and 30 shrubs)
                 nursery (individual plants) or botanical (full source forest).
+  --lod MODE    source (default) or screen (per-placement levels in botanical and nursery)
   --density N   0..100 percent of optional vegetation (default 100)
   --view NAME   Only ridge, scope, detail, clearing, soldier, kit or rifle (default all)
                 All forests add canopy, mountain, mountain-scope, mountain-detail and understory.
                 Nursery views: front, quarter, side, rear, needles, leaves, shrub, blades, medium, distant, distant-scope, distant-detail.
   --height N    Requested 16:9 height, 360..2160 pixels (default 720)
-  --frames N    Timed frames per view after warmup, 1..10000 (default 60, botanical 3)
+  --frames N    Timed frames per view after warmup, 1..10000 (default 60, botanical source 3)
   --settle N    Replay warmup and scope resettle frames, 0..1000 (default 5, scope 64)
   --out DIR     Output root instead of ./genos-debug (writes DIR/geometry/MODE or DIR/geometry/SCENE/MODE)
   --mode MODE   baseline (64 MiB), geometry (512 MiB ridge, 2048 MiB for other scenes), or reference
@@ -90,6 +91,7 @@ struct Options {
     settle: Option<u32>,
     out: String,
     mode: Mode,
+    screen: bool,
     play: bool,
 }
 
@@ -104,6 +106,7 @@ impl Options {
             settle: None,
             out: "genos-debug".into(),
             mode: Mode::Baseline,
+            screen: false,
             play: false,
         };
         let mut explicit_mode = false;
@@ -122,6 +125,13 @@ impl Options {
                         "botanical" => Layout::Botanical,
                         "nursery" => Layout::Nursery,
                         _ => return Err("unknown scene (see --help)".into()),
+                    }
+                }
+                "--lod" => {
+                    o.screen = match value()?.as_str() {
+                        "source" => false,
+                        "screen" => true,
+                        _ => return Err("expected --lod source or screen".into()),
                     }
                 }
                 "--density" => {
@@ -174,6 +184,9 @@ impl Options {
         if o.layout.detailed() && !explicit_mode {
             o.mode = Mode::Geometry;
         }
+        if o.screen && !o.layout.detailed() {
+            return Err("screen LOD needs botanical or nursery".into());
+        }
         Ok(o)
     }
 }
@@ -189,6 +202,7 @@ struct Trial {
     base_surfaces: genos_render::SurfaceMark,
     density: u8,
     mode: Mode,
+    screen: bool,
 }
 impl Trial {
     fn new(entry: &Entry, options: &Options) -> Result<Self, String> {
@@ -233,7 +247,7 @@ impl Trial {
             layout: options.layout,
             ..forest::Inventory::default()
         });
-        let (trees, roots) = Self::plant(&mut world, density, &mut forest)?;
+        let (trees, roots) = Self::plant(&mut world, density, &mut forest, options.screen)?;
         Ok(Self {
             world,
             forest,
@@ -245,12 +259,14 @@ impl Trial {
             base_surfaces,
             density,
             mode: options.mode,
+            screen: options.screen,
         })
     }
     fn plant(
         world: &mut World,
         density: u8,
         forest: &mut Option<forest::Inventory>,
+        screen: bool,
     ) -> Result<(usize, usize), String> {
         if let Some(inventory) = forest {
             let trees = if inventory.layout.detailed() {
@@ -258,7 +274,7 @@ impl Trial {
             } else {
                 ridge::grove(world, 0)
             };
-            *inventory = forest::plant(world, density, inventory.layout)?;
+            *inventory = forest::plant(world, density, inventory.layout, screen)?;
             return Ok((
                 trees + inventory.stands.iter().map(|s| s.trees).sum::<usize>(),
                 0,
@@ -280,8 +296,23 @@ impl Trial {
             self.world.skins.truncate(self.base_skins);
             self.world.restore_surfaces(self.base_surfaces.clone());
             self.world.set_grass_cover(&[]);
-            (self.trees, self.roots) = Self::plant(&mut self.world, density, &mut self.forest)?;
+            (self.trees, self.roots) =
+                Self::plant(&mut self.world, density, &mut self.forest, self.screen)?;
             self.density = density;
+        }
+        Ok(())
+    }
+    fn select(&mut self, camera: &Camera, renderer: &Renderer, reset: bool) -> Result<(), String> {
+        if let Some(forest) = &mut self.forest {
+            for lod in forest.stands.iter_mut().filter_map(|s| s.lod.as_mut()) {
+                lod.select(
+                    &mut self.world,
+                    camera,
+                    renderer.height(),
+                    renderer.scope(),
+                    reset,
+                )?;
+            }
         }
         Ok(())
     }
@@ -292,8 +323,22 @@ impl Trial {
         } else {
             out
         };
-        out.join(self.mode.name())
+        let out = out.join(self.mode.name());
+        if self.screen {
+            out.join("screen")
+        } else {
+            out
+        }
     }
+}
+
+fn benchmark_scope() -> genos_render::scope::ScopeView {
+    let mut scope = optic::acog_view([0.; 3], genos_scene::ScopeSettings::default());
+    let field = scope.base_tan * 0.8;
+    scope.optic.magnification = 8.;
+    scope.optic.true_field_deg = 2. * (field / scope.optic.magnification).atan().to_degrees();
+    scope.optic.lens_half = [scope.optic.eye_relief * scope.base_tan * 0.86; 2];
+    scope
 }
 
 fn view(point: &Checkpoint) -> Camera {
@@ -301,7 +346,7 @@ fn view(point: &Checkpoint) -> Camera {
     let [x, y, z] = point.eye;
     camera.set_pose(Vec3::new(x, y, z), point.yaw, point.pitch);
     camera.view_tan = if point.name.ends_with("detail") {
-        optic::BASE_TAN / optic::acog().magnification
+        optic::BASE_TAN / benchmark_scope().magnification()
     } else {
         optic::BASE_TAN
     };
@@ -309,12 +354,7 @@ fn view(point: &Checkpoint) -> Camera {
     camera
 }
 fn jump(device: &mut Renderer, point: &Checkpoint) -> Camera {
-    device.set_scope(
-        point
-            .name
-            .ends_with("scope")
-            .then(|| optic::acog_view([0.; 3], genos_scene::ScopeSettings::default())),
-    );
+    device.set_scope(point.name.ends_with("scope").then(benchmark_scope));
     view(point)
 }
 
@@ -377,6 +417,10 @@ mod tests {
 
     #[test]
     fn ridge_and_optic_keep_the_same_eye_and_target() -> Result<(), String> {
+        let lens = benchmark_scope();
+        let field = lens.magnification() * (lens.optic.true_field_deg.to_radians() * 0.5).tan();
+        assert!((field / lens.base_tan - 0.8).abs() < 1.0e-5);
+        assert!(lens.optic.lens_half[1] >= field * lens.pose.lens[2]);
         let entry = parse_path(&scenes_dir().join("geometry/ridge.scene"))?;
         let at = |name: &str| {
             entry
@@ -385,7 +429,7 @@ mod tests {
                 .ok_or_else(|| format!("missing {name}"))
         };
         let base = at("ridge")?;
-        for (name, scale) in [("ridge", 1.), ("scope", 1.), ("detail", 4.)] {
+        for (name, scale) in [("ridge", 1.), ("scope", 1.), ("detail", 8.)] {
             let camera = at(name)?;
             assert_eq!(camera.position, base.position);
             let [x, y] = genos_scene::viewport_uv(&camera, 16. / 9., [0., 1.25, 0.])
@@ -402,7 +446,7 @@ mod tests {
         for (name, scale) in [
             ("mountain", 1.),
             ("mountain-scope", 1.),
-            ("mountain-detail", 4.),
+            ("mountain-detail", 8.),
         ] {
             let camera = view(
                 entry
@@ -440,7 +484,7 @@ mod tests {
         for (name, scale) in [
             ("distant", 1.),
             ("distant-scope", 1.),
-            ("distant-detail", 4.),
+            ("distant-detail", 8.),
         ] {
             let camera = view(entry.checkpoint(name).ok_or("missing nursery view")?);
             assert_eq!(camera.position, Vec3::new(0., 6., 150.));

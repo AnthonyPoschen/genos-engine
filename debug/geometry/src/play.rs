@@ -31,14 +31,14 @@ fn rows(trial: &Trial, view: &str, density: u8, cycle: bool) -> Vec<PanelRow> {
         "blades" => "Inspect curved blades and roots",
         "medium" | "distant" => "Check the same crowns on approach",
         "distant-scope" => "Check crown detail in the optic",
-        "distant-detail" => "Compare with the native 4x image",
+        "distant-detail" => "Compare with the native 8x image",
         "canopy" => "Inspect the treeline across the valley",
         "mountain" => "Check silhouettes along the peaks",
-        "mountain-scope" => "Inspect the distant forest at 4x",
+        "mountain-scope" => "Inspect the distant forest at 8x",
         "understory" => "Inspect the grass and bushes",
         "ridge" => "Find the gap between the trees",
-        "detail" | "mountain-detail" => "Compare native 4x with scope",
-        "scope" => "Compare the same gap at 4x",
+        "detail" | "mountain-detail" => "Compare native 8x with scope",
+        "scope" => "Compare the same gap at 8x",
         "clearing" => "Check the outline against grass",
         "soldier" => "Inspect the boots and silhouette",
         "kit" => "Inspect straps and fabric",
@@ -81,8 +81,24 @@ fn rows(trial: &Trial, view: &str, density: u8, cycle: bool) -> Vec<PanelRow> {
             &[(4, "Apply", density != trial.density)],
         ),
         row(&roots, &[]),
+        row(
+            if trial.screen {
+                "Screen LOD"
+            } else {
+                "Source geometry"
+            },
+            &[],
+        ),
         row("1 sparse   2 full   H hide", &[]),
     ]
+}
+
+fn initial_view(entry: &Entry, options: &Options) -> usize {
+    entry
+        .checkpoints
+        .iter()
+        .position(|p| Some(&p.name) == options.view.as_ref())
+        .unwrap_or(0)
 }
 
 pub fn run(
@@ -94,11 +110,7 @@ pub fn run(
     let mut input = InputSystem::new();
     let mut focus = FocusGate::default();
     let mut ui = State::default();
-    let initial = entry
-        .checkpoints
-        .iter()
-        .position(|p| Some(&p.name) == options.view.as_ref())
-        .unwrap_or(0);
+    let initial = initial_view(entry, options);
     let mut index = initial;
     let mut camera = jump(&mut life.device, &entry.checkpoints[index]);
     let mut hidden = false;
@@ -175,6 +187,7 @@ pub fn run(
             }
         }
         trial.focus(camera.position)?;
+        trial.select(&camera, &life.device, false)?;
         ticks += 1;
         let done = options.frames == Some(ticks);
         let pixels = life

@@ -2,7 +2,7 @@ use super::{ridge::ground, shrubs::bush, Layout};
 use genos_foliage::grass::{Grass, Stroke};
 use genos_json::{array, object};
 use genos_math::Vec3;
-use genos_render::foliage::Plant;
+use genos_render::foliage::{Plant, PlantLods, PlantMesh};
 use genos_render::{foliage::GrassDraw, identity_pose, Bounds, DrawKind, Object, Surface, World};
 use std::f32::consts::TAU;
 
@@ -92,6 +92,7 @@ impl Stand {
         let half = std::array::from_fn(|i| (hi[i] - lo[i]) * 0.5);
         inventory.stands.push(Counts {
             variant: None,
+            lod: None,
             index: world.objects.len(),
             trees: self.trees,
             bushes: self.bushes,
@@ -118,6 +119,7 @@ impl Stand {
 
 pub struct Counts {
     pub variant: Option<usize>,
+    pub lod: Option<PlantLods>,
     pub index: usize,
     pub trees: usize,
     pub bushes: usize,
@@ -125,6 +127,17 @@ pub struct Counts {
     pub triangles: usize,
 }
 impl Counts {
+    pub fn levels<'a>(&self, world: &'a World) -> impl Iterator<Item = (usize, usize)> + 'a {
+        let indices = self.lod.as_ref().map(PlantLods::objects);
+        let first = (self.index, self.stored_triangles());
+        std::iter::once(first).chain(indices.into_iter().flatten().skip(1).map(move |index| {
+            let DrawKind::Mesh { vertices, .. } = &world.objects[index].kind else {
+                unreachable!("plant mesh")
+            };
+            (index, vertices.len() / 3)
+        }))
+    }
+
     pub fn instances(&self) -> usize {
         if self.variant.is_some() {
             self.trees + self.bushes + self.clumps
@@ -184,6 +197,7 @@ fn add_batches(
     world: &mut World,
     inventory: &mut Inventory,
     batches: Vec<Vec<Plant>>,
+    screen: bool,
 ) -> Result<(), String> {
     let mut rng = Seed(0xba5e_2026);
     for (i, plants) in batches.into_iter().enumerate() {
@@ -192,22 +206,50 @@ fn add_batches(
             continue;
         }
         let tree = i < PINES;
-        let mut mesh = Stand::default();
-        if inventory.layout.detailed() {
-            super::flora::plant(&mut mesh, i, rng.0);
+        let (index, triangles, lod) = if screen {
+            let meshes = std::array::from_fn(|level| {
+                let mut mesh = Stand::default();
+                super::flora::plant(&mut mesh, i, rng.0, level);
+                PlantMesh {
+                    vertices: mesh.vertices,
+                    normals: mesh.normals,
+                    colors: mesh.colors,
+                }
+            });
+            let pixels = match i {
+                0..20 => [900., 132., 52.],
+                20..50 => [360., 95., 32.],
+                _ => [160., 52., 17.],
+            };
+            let triangles = meshes[0].vertices.len() / 3;
+            let lod = PlantLods::add(
+                world,
+                meshes,
+                &plants,
+                [0., 1. / pixels[0], 1. / pixels[1], 1. / pixels[2]],
+            )?;
+            let index = lod.objects()[0];
+            (index, triangles, Some(lod))
         } else {
-            Site {
-                root: Vec3::ZERO,
-                height: 1.,
-                seed: rng.0,
-                tree,
+            let mut mesh = Stand::default();
+            if inventory.layout.detailed() {
+                super::flora::plant(&mut mesh, i, rng.0, 0);
+            } else {
+                Site {
+                    root: Vec3::ZERO,
+                    height: 1.,
+                    seed: rng.0,
+                    tree,
+                }
+                .emit(&mut mesh);
             }
-            .emit(&mut mesh);
-        }
-        let triangles = mesh.vertices.len() / 3;
-        let index = world.add_plants(mesh.vertices, mesh.normals, mesh.colors, &plants)?;
+            let triangles = mesh.vertices.len() / 3;
+            let index = world.add_plants(mesh.vertices, mesh.normals, mesh.colors, &plants)?;
+            (index, triangles, None)
+        };
         inventory.stands.push(Counts {
             variant: Some(i),
+            lod,
             index,
             trees: if tree { plants.len() } else { 0 },
             bushes: if (PINES..PINES + SHRUBS).contains(&i) {
@@ -268,7 +310,12 @@ fn populate(put: &mut impl FnMut(Site), x: f32, z: f32, spacing: f32, density: u
     }
 }
 
-pub fn plant(world: &mut World, density: u8, layout: Layout) -> Result<Inventory, String> {
+pub fn plant(
+    world: &mut World,
+    density: u8,
+    layout: Layout,
+    screen: bool,
+) -> Result<Inventory, String> {
     let instanced = layout.batched();
     let mut inventory = Inventory {
         layout,
@@ -289,7 +336,7 @@ pub fn plant(world: &mut World, density: u8, layout: Layout) -> Result<Inventory
     if layout.detailed() {
         super::flora::specimens(&mut batches, density, layout == Layout::Nursery);
         if layout == Layout::Nursery || density == 0 {
-            add_batches(world, &mut inventory, batches)?;
+            add_batches(world, &mut inventory, batches, screen)?;
             return Ok(inventory);
         }
     }
@@ -331,7 +378,7 @@ pub fn plant(world: &mut World, density: u8, layout: Layout) -> Result<Inventory
         }
     }
     if instanced {
-        add_batches(world, &mut inventory, batches)?;
+        add_batches(world, &mut inventory, batches, screen)?;
     }
     Ok(inventory)
 }
@@ -438,7 +485,7 @@ mod tests {
         let mut world = crate::optic::dark_world();
         let original = world.objects.len();
         let mark = world.mark_surfaces();
-        let forest = plant(&mut world, 100, Layout::Instanced)?;
+        let forest = plant(&mut world, 100, Layout::Instanced, false)?;
         let stands = &forest.stands;
         assert_eq!(stands.len(), 50);
         assert_eq!(stands.iter().filter(|s| s.trees > 0).count(), 20);
@@ -468,7 +515,9 @@ mod tests {
         assert!(visible[3] > 40_000);
         world.objects.truncate(original);
         world.restore_surfaces(mark);
-        assert!(plant(&mut world, 0, Layout::Instanced)?.stands.is_empty());
+        assert!(plant(&mut world, 0, Layout::Instanced, false)?
+            .stands
+            .is_empty());
         assert_eq!(world.objects.len(), original);
         Ok(())
     }
@@ -496,4 +545,56 @@ mod tests {
         assert!(world.object_in_view(object, &shifted));
         Ok(())
     }
+}
+
+#[test]
+fn scope_promotes_only_the_target_and_keeps_each_placement_once() -> Result<(), String> {
+    use genos_render::{pack_frame, FrameMemory};
+    let mut world = crate::optic::dark_world();
+    let mut camera = genos_scene::Camera::new(0., 0., 0.);
+    camera.view_tan = 0.5;
+    let plants = [0., 30.].map(|x| Plant {
+        root: Vec3::new(x, 0., -100.),
+        height: 4.,
+        yaw: 0.,
+    });
+    let meshes = std::array::from_fn(|_| PlantMesh {
+        vertices: vec![[-0.1, 0., 0.], [0.1, 0., 0.], [0., 1., 0.]],
+        normals: vec![[0., 0., 1.]; 3],
+        colors: vec![[1.; 3]; 3],
+    });
+    let mut lod = PlantLods::add(&mut world, meshes, &plants, [0., 0.01, 0.02, 0.05])?;
+    let scope = crate::benchmark_scope();
+    let mut memory = FrameMemory::with_limit(1 << 20);
+    for (lens, height, expected) in [
+        (None, 1000, [2, 2]),
+        (Some(&scope), 1000, [0, 2]),
+        (None, 1000, [2, 2]),
+        (None, 2000, [1, 1]),
+    ] {
+        lod.select(&mut world, &camera, height, lens, false)?;
+        memory.begin_frame();
+        let pack = pack_frame(
+            &world,
+            &genos_scene::view_proj(&camera, 1.),
+            [0., camera.position.y, 0.],
+            &mut memory,
+        );
+        let mut levels = Vec::new();
+        for (&object, &(base, count)) in pack.draw_object.iter().zip(&pack.draw_skin) {
+            for offset in base..base + count {
+                let x = pack.bones[usize::try_from(offset).map_err(|e| e.to_string())?].real[0];
+                levels.push((x, object));
+            }
+        }
+        levels.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(
+            levels,
+            [
+                (0., lod.objects()[expected[0]]),
+                (30., lod.objects()[expected[1]])
+            ]
+        );
+    }
+    Ok(())
 }

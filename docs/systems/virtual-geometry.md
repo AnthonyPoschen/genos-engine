@@ -7,7 +7,7 @@ It adds a fidelity test across systems. It changes no runtime default.
 
 From a ridge, the player sees a continuous forest across a valley.
 A gap between two trees frames a soldier on the opposite slope.
-At 4× the same gap reveals the soldier's pack and the branches around it.
+At 8× the same gap reveals the soldier's pack and the branches around it.
 The forest outside the glass stays at 1×.
 On approach, the soldier's straps lift away from the cloth, the weapon has distinct parts, and the grass bends underfoot.
 Wind, movement and a sudden turn must all work in this shot.
@@ -105,6 +105,10 @@ Record a baseline with the current path, including refused objects and missing d
 **Exit** when a replay can distinguish missing content, coarse geometry, blurry textures and inadequate sampling.
 
 ### 1. Make whole-object rendering scale
+
+The [screen-space trial](geometry/experiments/screen-lod/README.md) covers static plant
+instances and the 8× lens. It uses CPU selection and direct draws. GPU culling,
+indirect submission and general cooked mesh selection remain open.
 
 Wire the cooked levels into real depth and color draws. Compare each choice with the CPU selector.
 Keep a stable instance ID through moves, hiding, breakage and editor picks.

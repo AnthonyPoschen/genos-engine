@@ -4,6 +4,10 @@ Status: proposed, 27 Oct 2026. Owner: Engine. Binds to [ADR 0012](../adr/0012-gi
 
 See the [virtual geometry plan](virtual-geometry.md) for delivery order, content budgets, scope sampling and cross-system tests.
 
+The [vegetation trial](geometry.md#screen-space-vegetation) now selects four static
+plant levels on the CPU. Its thresholds are estimates. The rendered benchmark
+does not establish a one-pixel error bound or cover general cooked meshes.
+
 ## 1. Goal
 Draw scenes with far more triangles than the GPU can raster by picking, per object or per cluster, the coarsest geometry whose screen-space error is under ~1 pixel, with no cracks and no visible pops, culled on the GPU, and streamed like texture pages.
 

@@ -13,7 +13,7 @@ pub struct Plant {
 #[derive(Clone, Debug)]
 pub(crate) struct Placement {
     pub(crate) bounds: Bounds,
-    record: BoneDualQuat,
+    pub(super) record: BoneDualQuat,
 }
 
 impl World {

@@ -102,12 +102,12 @@ pub(super) fn kind(variant: usize) -> &'static str {
     }
 }
 
-pub(super) fn plant(mesh: &mut Mesh, variant: usize, seed: u32) {
+pub(super) fn plant(mesh: &mut Mesh, variant: usize, seed: u32, level: usize) {
     match variant {
-        0..12 => fir::fir(mesh, seed),
-        12..20 => deciduous::deciduous(mesh, seed, false),
-        20..50 => deciduous::deciduous(mesh, seed, true),
-        _ => tuft(mesh, seed),
+        0..12 => fir::generate(mesh, seed, level),
+        12..20 => deciduous::generate(mesh, seed, false, level),
+        20..50 => deciduous::generate(mesh, seed, true, level),
+        _ => tuft(mesh, seed, level),
     }
     if variant < 50 {
         // Darker mature growth near the stem, brighter growth at exposed tips.
@@ -129,7 +129,7 @@ pub(super) fn plant(mesh: &mut Mesh, variant: usize, seed: u32) {
     }
 }
 
-fn tuft(mesh: &mut Mesh, seed: u32) {
+fn tuft(mesh: &mut Mesh, seed: u32, level: usize) {
     let mut rng = Seed(seed);
     let hue = rng.next();
     let green = Vec3::new(
@@ -144,6 +144,9 @@ fn tuft(mesh: &mut Mesh, seed: u32) {
                 1.0 + 0.42 * rng.next(),
                 rng.next() * 0.5 - 0.25,
             );
+            if level > 0 {
+                continue;
+            }
             let ochre = Vec3::new(0.36, 0.275, 0.119);
             mesh.wood(Vec3::Y * (-0.09), top, 0.004, 0.002, 3, ochre * 0.52);
             for floret in 0..16u8 {
@@ -156,14 +159,14 @@ fn tuft(mesh: &mut Mesh, seed: u32) {
             }
         }
     }
-    for blade in 0..36u8 {
+    for blade in 0..[36u8, 22, 12, 5][level] {
         let angle = 2.4 * f32::from(blade) + 0.6 * rng.next();
         let (sin, cos) = angle.sin_cos();
         let out = Vec3::new(cos, 0., sin);
         let side = Vec3::new(-sin, 0., cos);
         let end = 0.54 + 0.61 * rng.next();
         let reach = 0.11 + 0.88 * rng.next();
-        let width = 0.012 + 0.022 * rng.next();
+        let width = (0.012 + 0.022 * rng.next()) * [1., 1.55, 3.4, 7.][level];
         let twist = (rng.next() - 0.5) * 2.6;
         let root = out * (0.30 * rng.next()) - Vec3::Y * 0.1;
         let pigment = if rng.next() < 0.16 {
@@ -178,6 +181,19 @@ fn tuft(mesh: &mut Mesh, seed: u32) {
                 (side * (twist * t).cos() + out * (twist * t).sin()) * (width * (1. - t * t));
             [center - across, center + across]
         };
+        if level >= 2 {
+            let [a, b] = row(0.);
+            mesh.tri([a, b, row(0.9)[0]], pigment * 0.72);
+            continue;
+        }
+        if level == 1 {
+            let [a, b] = row(0.);
+            let [c, d] = row(0.58);
+            mesh.tri([a, b, c], pigment * 0.46);
+            mesh.tri([c, b, d], pigment * 0.68);
+            mesh.tri([c, d, row(1.)[0]], pigment);
+            continue;
+        }
         for step in 0..5u8 {
             let [a, b] = row(f32::from(step) * 0.2);
             let [p, q] = row(f32::from(step + 1) * 0.2);
@@ -283,12 +299,12 @@ mod tests {
     #[test]
     fn the_nursery_and_valley_share_full_source_meshes() -> Result<(), String> {
         let mut low = crate::optic::dark_world();
-        let old = forest::plant(&mut low, 100, Layout::Instanced)?;
+        let old = forest::plant(&mut low, 100, Layout::Instanced, false)?;
         for batch in old.stands {
             assert!(small_faces(positions(&low, batch.index)?) < 1_000);
         }
         let mut world = crate::optic::dark_world();
-        let valley = forest::plant(&mut world, 100, Layout::Botanical)?;
+        let valley = forest::plant(&mut world, 100, Layout::Botanical, false)?;
         assert_eq!(valley.stands.len(), 56);
         assert_eq!(valley.stands.iter().map(|s| s.trees).sum::<usize>(), 31079);
         assert_eq!(valley.stands.iter().map(|s| s.bushes).sum::<usize>(), 17540);
@@ -301,7 +317,7 @@ mod tests {
             }
         }
         let mut nursery = crate::optic::dark_world();
-        let samples = forest::plant(&mut nursery, 100, Layout::Nursery)?;
+        let samples = forest::plant(&mut nursery, 100, Layout::Nursery, false)?;
         assert_eq!(samples.stands.len(), 10);
         for sample in &samples.stands {
             let source = valley
@@ -322,7 +338,7 @@ mod tests {
     #[test]
     fn optional_plants_can_be_removed_without_losing_the_framing_pair() -> Result<(), String> {
         let mut world = crate::optic::dark_world();
-        let empty = forest::plant(&mut world, 0, Layout::Botanical)?;
+        let empty = forest::plant(&mut world, 0, Layout::Botanical, false)?;
         assert_eq!(empty.stands.len(), 2);
         assert!(empty
             .stands
