@@ -509,6 +509,27 @@ Use compositor timestamps to measure time to the first visible controls. Check t
 visible panels on the compositor because the final PNG only shows the
 completed frame.
 
+## Session logs
+
+After an unexpected exit on Linux, check the newest file under
+`./genos-debug/editor/sessions/` in the launch directory. With `--out DIR`,
+check `DIR/sessions/`. Each launch prints the log path to stderr before
+the scene opens. The editor keeps the terminal output and copies stderr
+to `editor-<Unix milliseconds>-<PID>.log`.
+
+The header identifies the opening scene, start time and process.
+The last line gives elapsed milliseconds and the exit code for a normal
+return or a reported error. A forced stop can leave the last messages
+and exit code missing. If the editor cannot write the log, it reports
+the problem on stderr and continues.
+
+At 4 MiB the editor keeps the header and the latest 2 MiB, then resumes
+the log. At startup it removes session logs older than 30 days or outside
+the 20 most recently modified logs. It skips locked files.
+
+Run `cargo test -p genos-editor --test session_log` to check separate
+failed launches, terminal output, retention and a blocked log directory.
+
 ## Probes
 
 Run `cargo run -p genos-editor-debug -- --check` to pin a light, open Inspect, check that the picker replaces the controls in place, choose a color and dismiss the picker before going back at the same position, exercise Find, check registration and exclusive claims, verify recording status, add and remove a bound control, discard a height preview, replay a lamp move and undo on the original scene, and verify that Settings overlays the full viewport. The resulting `metrics.json` includes the final `workspace`. Inspect the live panel, visible results, distances, request snapshots and preview fields through `editor.context`.

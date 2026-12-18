@@ -6,6 +6,65 @@ The renderer owns the Vulkan draw. It turns a world and a camera into one presen
 
 A game can submit fixed shapes today, and can submit meshes, particles, and shader draws as those features grow. Objects outside the view are not rasterized. Hidden objects are not rasterized. Both still feed the light field when `affects_light` is true.
 
+## GPU memory diagnostics
+
+The [editor session log](editor/README.md#session-logs) includes the renderer's
+stderr. Search for `gpu_memory` and `gpu_allocation_failed`. The renderer
+samples at the first present, every 300 presents and before teardown.
+Each sample includes the frame number and Unix time in milliseconds.
+
+- Vulkan reports the process usage and budget across device-local heaps.
+  Headroom is the remaining budget. These fields say `unknown` without
+  `VK_EXT_memory_budget`. Capacity alone cannot tell you what is available.
+- `local_bytes` counts live allocations on device-local memory types.
+  The device, upload and readback counters divide that total by purpose.
+  `parked_local_bytes` counts blocks held for reuse separately.
+  `live_bytes` and `peak_live_bytes` cover all memory types, including host memory.
+- Compare samples from the same view over time. If usage grows while local
+  and parked bytes stay flat, check driver allocations outside the tracker.
+  A lower budget can also reduce headroom.
+
+After a driver memory error, `gpu_memory_retry` reports the result of
+the retry after Genos releases parked blocks. Zero means success.
+If an allocation attempt fails, `gpu_allocation_failed` identifies the
+request size, resource, memory type, flags, source location and Vulkan result.
+A fresh sample and the eight largest live allocations follow.
+The renderer can still recover through a fallback memory type or texture
+eviction. Check the editor error and exit code to identify a fatal failure.
+
+Run `cargo test -p genos-render --test material_stream an_out_of_device_memory_retry_frees_device_memory -- --nocapture`
+to see a 4096-byte texture failure with `result=injected` and successful recovery.
+This check uses the renderer's failure injection before memory type selection.
+
+### Allocation and reuse follow-ups
+
+Use a repeatable walk, sprint and turn around the Long Rise FOB in Assault
+Element. Record the first lap separately. At 1280×720 on an RTX 4070, the
+renderer uploaded 2.94 GB of shape data through frame 1,500 and just 10.1 MB
+more through frame 8,100. A trial with a 1,024 m radius uploaded 2.86 GB in
+that second interval. Frame timing changes the route slightly.
+
+1. Measure which allocations reach Vulkan. Compare changes in `driver_allocs`,
+   `driver_frees` and `reused_allocs` per lap alongside `parked_local_bytes`,
+   upload bytes and frame times at the 95th and 99th percentiles. Break misses
+   down by resource, memory type and size before choosing a pool to change.
+2. Check whether the same blocks are freed and requested again as the budget
+   fluctuates. The parked pool in `gpu/traffic.rs` matches exact sizes and
+   types up to a combined 256 MiB. Try trimming cold blocks as headroom falls
+   and waiting for sustained recovery before expanding the mesh radius again.
+   Keep visible geometry resident and test turns across both thresholds.
+3. If staging allocations dominate, try a mapped ring and reuse each range
+   only after its transfer fence signals. If compaction dominates first-lap
+   uploads, measure copying unchanged ranges on the GPU. Keep the CPU recovery
+   path when the old and new buffers cannot fit together.
+
+Repeat with a 4 GB card, a slower PCIe link and without
+`VK_EXT_memory_budget`. Track transient peaks during growth and resize.
+The highest sampled process usage was 3.72 GB at 1280×720 and 5.15 GB at
+3440×1440, with about 1.2 GB of geometry in both runs. Measure lighting and
+other resolution-dependent allocations separately. Samples every 300 frames
+cannot establish a 4 GB ceiling.
+
 ## Startup
 
 `Renderer::open_with_overlay` presents the opening rectangles using the
@@ -35,9 +94,50 @@ One Vulkan path serves Linux, Windows, and macOS. macOS uses MoltenVK. The rende
 
 `Renderer::draw` uploads new shape blocks and lamp parameters, then submits GPU lighting and raster. A normal submit does not wait for that GPU work. The caller does not build the field and does not pair lamps with objects. The engine keeps the field while the lights and the occluders stay the same. The engine keeps each shape block while a draw still uses it.
 
-A level keeps one shape pool on the GPU. Identical shapes share one block and the same pointers. The draw uploads a new block once. A later frame reuses that block. A shape with no users returns to the free list. Particles and the overlay stay in a separate patch.
+A level keeps one shape pool on the CPU and GPU. Instances with the same
+geometry key share one vertex range. Particles and the overlay use separate
+buffers. The renderer admits visible shapes first. A turn can reuse the CPU
+vertices and GPU range of a nearby shape without another upload.
 
-When the pool grows, the GPU copies the previous vertices into the new buffer before the draw uploads changed spans. A span may reuse a hole in the copied range. Uploading the entire pool on a terrain descent moved 319 MB through staging for a 6.7 MB change. Run `cargo test --release -p genos-render --test gate_presented shape_growth -- --nocapture` to check the existing and new shapes in the same frame after growth.
+The renderer keeps previously drawn shapes within the terrain horizon or
+1,024 m, whichever is greater. It measures distance from the eye to the
+nearest point on each object's bounds. It never loads unseen shapes to fill
+the cache. When space is limited, the nearest candidates get priority.
+
+The full radius applies while at least a quarter of the Vulkan budget remains
+above the reserve. Below that point, halving the remaining space quarters the
+radius. At the reserve the cache empties. The renderer also releases excess
+GPU buffer capacity above 64 MiB at that point. The scene's frame budget
+limits the combined size of visible shapes, cached shapes and particle images.
+
+Each `gpu_shapes` log entry gives the radius in metres and the following
+sizes in bytes before that frame's transfers.
+
+- `live_bytes` includes `cached_bytes` for off-camera shapes.
+- `shared_bytes` counts vertex data that repeated instances share.
+- `span_bytes` includes holes before compaction. `capacity_bytes` is the
+  current GPU buffer size.
+- `uploaded_bytes` counts cumulative CPU-to-GPU vertex transfers.
+  Subtract two samples to measure traffic across a turn or a lap.
+
+Run `cargo test -p genos-render --test material_stream a_turn_reuses`
+to check a turn with space for both meshes, only the nearer mesh and neither.
+
+The pool merges adjacent free spans after in-flight draws retire. Before a
+growth, it packs live blocks together and remaps each draw, including partial
+draws. The buffer grows only if those blocks still need more space. Spare
+capacity is at most 25% or 128 MiB, whichever is smaller, with a 4 KiB
+minimum when the budget permits.
+
+A normal growth copies the existing prefix on the GPU and uploads changed
+spans. If both buffers cannot fit above the VRAM reserve, or allocation fails,
+the renderer waits for old draws, releases the old buffer and retries at the
+required size. Compaction and recovery upload from the CPU copy in chunks
+of up to 32 MiB. Transfer buffers for shapes and atlas data prefer coherent
+system memory on discrete GPUs.
+
+Run `cargo test --release -p genos-render --test gate_presented shape_growth -- --nocapture`
+to check the presented image across normal growth and an allocation failure.
 
 Particle image pixels stay in one resident buffer. The draw uploads those pixels when the image is first admitted or when the pixels change. A later frame can move particles, age them, or select another frame of the same image. That frame does not upload the pixels again. The per-frame write is the positions, the ages, or the frame selection.
 

@@ -1,0 +1,195 @@
+use super::{traffic, Buffer, DrawSpan, Gpu, GpuVertex, Memory, Renderer};
+use crate::pool::MeshPool;
+
+const STRIDE: u64 = std::mem::size_of::<GpuVertex>() as u64;
+const USAGE: u32 = 0x80 | 0x2 | 0x1;
+
+fn growth_target(required: u64, available: u64) -> u64 {
+    let spare = (required / 4).min(128 << 20);
+    required
+        .saturating_add(spare)
+        .max(4096)
+        .min(available)
+        .max(required)
+}
+
+fn radius_m(budget: genos_load::VramBudget, horizon_m: f32) -> f32 {
+    let available = budget.ceiling().saturating_sub(budget.heap_usage);
+    let full = (budget.heap_budget / 4).max(1);
+    let scaled = available.min(full).saturating_mul(1024) / full;
+    let fraction = f32::from(u16::try_from(scaled).unwrap_or(1024)) / 1024.0;
+    horizon_m.max(1024.0) * fraction * fraction
+}
+
+impl Renderer {
+    /// Cumulative bytes sent from the CPU to the shared shape buffer.
+    #[must_use]
+    pub fn shape_upload_bytes(&self) -> u64 {
+        self.gpu.shape_upload_bytes
+    }
+
+    pub(super) fn retain_nearby_shapes(&mut self, world: &crate::World, eye: [f32; 3]) -> f32 {
+        let radius = radius_m(self.gpu.vram, world.terrain_horizon_m);
+        let spare = self.memory.limit().saturating_sub(self.memory.accounted());
+        let available = self
+            .gpu
+            .vram
+            .ceiling()
+            .saturating_sub(self.gpu.vram.heap_usage);
+        let room = self
+            .gpu
+            .shapes
+            .size
+            .saturating_add(available)
+            .saturating_sub(self.memory.accounted());
+        let candidates = self
+            .shape_keys
+            .iter()
+            .zip(&world.objects)
+            .filter_map(|(key, object)| {
+                let key = (*key)?;
+                if object.hidden || matches!(&object.kind, crate::DrawKind::Terrain { patch, .. } if patch.key != key) {
+                    return None;
+                }
+                let bounds = object.live_bounds(&world.scene);
+                let mut squared = 0.0;
+                for (axis, coordinate) in eye.iter().enumerate() {
+                    let gap =
+                        ((coordinate - bounds.center[axis]).abs() - bounds.half[axis]).max(0.0);
+                    squared += gap * gap;
+                }
+                Some((key, squared.sqrt()))
+            });
+        self.shapes
+            .keep_nearby(candidates, radius, spare.min(room) / STRIDE);
+        radius
+    }
+}
+
+impl Gpu {
+    pub(super) fn upload_shapes(
+        &mut self,
+        pool: &mut MeshPool,
+        draws: &mut [DrawSpan],
+        radius: f32,
+    ) -> Result<(), String> {
+        let span = std::mem::size_of_val(pool.vertices()) as u64;
+        let shrink = radius <= 0.0
+            && self
+                .shapes
+                .size
+                .saturating_sub(pool.live_vertices() * STRIDE)
+                > 64 << 20;
+        let compact = (span > self.shapes.size || shrink) && pool.fragmented();
+        if compact {
+            let relocate = pool.compact();
+            for draw in draws.iter_mut().filter(|d| d.shapes) {
+                draw.first = relocate(draw.first);
+            }
+        }
+        let verts = pool.vertices();
+        let bytes = std::mem::size_of_val(verts) as u64;
+        let grow = bytes > self.shapes.size;
+        if compact || grow || shrink || self.presented.is_multiple_of(300) {
+            let live = pool.live_vertices() * STRIDE;
+            let shared = pool.shared_vertices() * STRIDE;
+            let cached = pool.retained_vertices() * STRIDE;
+            eprintln!("gpu_shapes frame={} live_bytes={live} shared_bytes={shared} span_bytes={span} capacity_bytes={} cached_bytes={cached} radius_m={radius} uploaded_bytes={} compact={compact} grow={grow} shrink={shrink}",
+                self.presented, self.shapes.size, self.shape_upload_bytes);
+        }
+        let dirty = pool.dirty();
+        if !shrink && (verts.is_empty() || (!grow && dirty.is_empty())) {
+            return Ok(());
+        }
+        if grow
+            || shrink
+            || compact
+            || dirty
+                .iter()
+                .any(|(offset, _)| *offset < self.shapes_submitted)
+        {
+            self.wait_all_inflight()?;
+        }
+        if shrink || (compact && grow) {
+            self.release_shapes();
+            if verts.is_empty() {
+                return Ok(());
+            }
+        }
+        let mut uploaded = dirty
+            .iter()
+            .map(|&(_, count)| u64::from(count) * STRIDE)
+            .sum::<u64>();
+        if grow || shrink {
+            let mut next = if shrink {
+                self.shape_buffer(bytes)?
+            } else {
+                self.grow_shapes(bytes)?
+            };
+            let result = if self.shapes.buffer.is_null() || compact {
+                uploaded = bytes;
+                self.upload_packed_shapes(&next, verts)
+            } else {
+                self.upload_verts_to_device(&next, verts, dirty, true)
+            };
+            if let Err(err) = result {
+                self.destroy_buffer(&mut next);
+                return Err(err);
+            }
+            let mut old = std::mem::replace(&mut self.shapes, next);
+            self.destroy_buffer(&mut old);
+        } else if compact {
+            self.upload_packed_shapes(&self.shapes, verts)?;
+        } else {
+            self.upload_verts_to_device(&self.shapes, verts, dirty, false)?;
+        }
+        self.shape_upload_bytes = self.shape_upload_bytes.saturating_add(uploaded);
+        self.shapes_submitted =
+            u32::try_from(verts.len()).map_err(|_| "shape vertex count overflow")?;
+        Ok(())
+    }
+
+    fn shape_buffer(&self, bytes: u64) -> Result<Buffer, String> {
+        let mut buffer = self.make_buffer(bytes, USAGE, Memory::Device)?;
+        // Vulkan allocation padding is outside the range of the bound buffer.
+        buffer.size = bytes;
+        Ok(buffer)
+    }
+
+    fn grow_shapes(&mut self, required: u64) -> Result<Buffer, String> {
+        let available =
+            self.heap_override
+                .or_else(|| self.heap_usage())
+                .map_or(required, |(budget, usage)| {
+                    budget
+                        .saturating_sub(usage)
+                        .saturating_sub(self.vram.headroom)
+                });
+        if available >= required {
+            match self.shape_buffer(growth_target(required, available)) {
+                Err(err) if err == "out of device memory" => {}
+                result => return result,
+            }
+        }
+        self.release_shapes();
+        self.shape_buffer(required)
+    }
+
+    fn release_shapes(&mut self) {
+        let mut old = std::mem::replace(&mut self.shapes, Buffer::empty());
+        self.destroy_buffer(&mut old);
+        self.shapes_submitted = 0;
+        traffic::free_parked(self.device);
+    }
+
+    fn upload_packed_shapes(&self, dst: &Buffer, verts: &[GpuVertex]) -> Result<(), String> {
+        let chunk = (32 << 20) / std::mem::size_of::<GpuVertex>();
+        for start in (0..verts.len()).step_by(chunk) {
+            let count = chunk.min(verts.len() - start);
+            let offset = u32::try_from(start).map_err(|_| "shape offset overflow")?;
+            let len = u32::try_from(count).map_err(|_| "shape count overflow")?;
+            self.upload_verts_to_device(dst, verts, &[(offset, len)], false)?;
+        }
+        Ok(())
+    }
+}

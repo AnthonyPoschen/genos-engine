@@ -22,6 +22,8 @@ pub mod preview;
 pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
 mod road_motion;
+#[cfg(unix)]
+mod session_log;
 mod sound;
 mod startup;
 mod vehicle;
@@ -60,7 +62,7 @@ genos-editor: the scene editor
                     (docs/systems/scopes.md; MCP set_scope_settings edits the same
                     value; no environment mirror)
   --audio-bank FILE  project sound bank (default assets/audio.json if present)
-  --out DIR         where --frames writes editor.png (default ./genos-debug/editor)
+  --out DIR         output for sessions/ logs and --frames editor.png (default ./genos-debug/editor)
   --help            this text
 ";
 
@@ -163,13 +165,28 @@ pub fn launch_play(available: fn(&preview::LiveScene) -> bool, open: preview::Op
 
 fn launch_editor(project: Option<preview::Launch>) -> ! {
     genos_window::release_driver_on_process_exit();
-    let code = match run(project) {
+    genos_scene_program::use_program(Program { name: "genos-editor", mesh_documents: Some(docs::open_documents), ..Program::MESH });
+    let opts = match options() {
+        Ok(Some(opts)) => opts,
+        Ok(None) => genos_window::exit(0),
+        Err(err) => {
+            eprintln!("genos-editor: {err}");
+            genos_window::exit(1)
+        }
+    };
+    #[cfg(unix)]
+    let log = session_log::start(&opts.out, &opts.scene);
+    let code = match run(&opts, project) {
         Ok(code) => code,
         Err(err) => {
             eprintln!("genos-editor: {err}");
             1
         }
     };
+    #[cfg(unix)]
+    if let Some(log) = log {
+        log.finish(code);
+    }
     genos_window::exit(code)
 }
 
@@ -397,17 +414,13 @@ const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource
     weapon: genos_scene_program::mesh_view_weapon,
 };
 
-fn run(project: Option<preview::Launch>) -> Result<i32, String> {
-    genos_scene_program::use_program(Program { name: "genos-editor", mesh_documents: Some(docs::open_documents), ..Program::MESH });
-    let Some(opts) = options()? else {
-        return Ok(0);
-    };
+fn run(opts: &Options, project: Option<preview::Launch>) -> Result<i32, String> {
     let (open, play) = match project {
         Some(preview::Launch::OnPlay(play)) => (None, Some(play)),
         Some(preview::Launch::Immediate(open)) => (Some(open), None),
         None => (None, None),
     };
-    let Some(mut session) = start(&opts, play)? else {
+    let Some(mut session) = start(opts, play)? else {
         return Ok(0);
     };
     if (open.is_some() || session.rig.editor.playing()) && session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::active) {
@@ -417,7 +430,7 @@ fn run(project: Option<preview::Launch>) -> Result<i32, String> {
         session.rig.preview = Some(open(&mut session.rig.live)?);
     }
     loop {
-        if let Some(code) = pump(&opts, &mut session)? {
+        if let Some(code) = pump(opts, &mut session)? {
             return Ok(code);
         }
     }

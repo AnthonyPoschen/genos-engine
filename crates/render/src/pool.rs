@@ -10,6 +10,7 @@
 //! in-flight frames can no longer read it.
 
 use crate::pack::GpuVertex;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Block {
@@ -36,8 +37,12 @@ struct Free {
 pub struct MeshPool {
     verts: Vec<GpuVertex>,
     live: Vec<Live>,
+    by_key: HashMap<u64, usize>,
+    candidates: Vec<(usize, f32)>,
     free: Vec<Free>,
     dirty: Vec<(u32, u32)>,
+    shared_vertices: u64,
+    retained: u64,
 }
 
 impl MeshPool {
@@ -46,18 +51,28 @@ impl MeshPool {
             block.used = false;
         }
         self.dirty.clear();
+        self.shared_vertices = 0;
+        self.retained = 0;
     }
 
     pub fn contains(&self, key: u64) -> bool {
-        self.live.iter().any(|block| block.key == key)
+        self.by_key.contains_key(&key)
     }
 
     /// Drop one live block. The span can be reused on a later frame.
     pub fn release(&mut self, key: u64) {
-        let Some(index) = self.live.iter().position(|block| block.key == key) else {
+        let Some(&index) = self.by_key.get(&key) else {
             return;
         };
+        self.retire(index);
+    }
+
+    fn retire(&mut self, index: usize) {
         let block = self.live.swap_remove(index);
+        self.by_key.remove(&block.key);
+        if let Some(moved) = self.live.get(index) {
+            self.by_key.insert(moved.key, index);
+        }
         self.free.push(Free {
             offset: block.offset,
             count: block.count,
@@ -67,7 +82,11 @@ impl MeshPool {
 
     /// Return the resident block for `key`. Copy `verts` only when the key is new.
     pub fn use_mesh(&mut self, key: u64, verts: &[GpuVertex]) -> Option<Block> {
-        if let Some(block) = self.live.iter_mut().find(|block| block.key == key) {
+        if let Some(&index) = self.by_key.get(&key) {
+            let block = &mut self.live[index];
+            if block.used {
+                self.shared_vertices += u64::from(block.count);
+            }
             block.used = true;
             return Some(Block {
                 offset: block.offset,
@@ -80,6 +99,7 @@ impl MeshPool {
         let count = verts.len() as u32;
         let offset = self.alloc(count);
         self.verts[offset as usize..offset as usize + verts.len()].copy_from_slice(verts);
+        self.by_key.insert(key, self.live.len());
         self.live.push(Live {
             key,
             offset,
@@ -88,6 +108,45 @@ impl MeshPool {
         });
         self.dirty.push((offset, count));
         Some(Block { offset, count })
+    }
+
+    pub fn keep_nearby(
+        &mut self,
+        candidates: impl IntoIterator<Item = (u64, f32)>,
+        radius: f32,
+        mut remaining: u64,
+    ) {
+        if radius <= 0.0 || remaining == 0 {
+            return;
+        }
+        self.candidates.clear();
+        let mut total = 0;
+        for (key, distance) in candidates {
+            let Some(&index) = self.by_key.get(&key) else {
+                continue;
+            };
+            let block = &self.live[index];
+            if !block.used && distance <= radius {
+                total += u64::from(block.count);
+                self.candidates.push((index, distance));
+            }
+        }
+        if total > remaining {
+            self.candidates.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+        }
+        for &(index, _) in &self.candidates {
+            let block = &mut self.live[index];
+            let count = u64::from(block.count);
+            if !block.used && count <= remaining {
+                block.used = true;
+                remaining -= count;
+                self.retained += count;
+            }
+        }
+    }
+
+    pub fn retained_vertices(&self) -> u64 {
+        self.retained
     }
 
     pub fn finish_frame(&mut self) {
@@ -102,12 +161,64 @@ impl MeshPool {
                 index += 1;
                 continue;
             }
-            let block = self.live.swap_remove(index);
-            self.free.push(Free {
-                offset: block.offset,
-                count: block.count,
-                cool: 2,
-            });
+            self.retire(index);
+        }
+        self.free.sort_unstable_by_key(|span| span.offset);
+        self.free.dedup_by(|right, left| {
+            if left.cool == 0 && right.cool == 0 && left.offset + left.count == right.offset {
+                left.count += right.count;
+                true
+            } else {
+                false
+            }
+        });
+        while let Some(last) = self.free.last() {
+            if last.cool != 0 || (last.offset + last.count) as usize != self.verts.len() {
+                break;
+            }
+            self.verts.truncate(last.offset as usize);
+            self.free.pop();
+        }
+    }
+
+    pub fn shared_vertices(&self) -> u64 {
+        self.shared_vertices
+    }
+
+    pub fn live_vertices(&self) -> u64 {
+        self.live.iter().map(|b| u64::from(b.count)).sum()
+    }
+
+    pub fn fragmented(&self) -> bool {
+        !self.free.is_empty()
+    }
+
+    /// Repack before a buffer growth. The caller waits for old draws before upload.
+    pub fn compact(&mut self) -> impl Fn(u32) -> u32 {
+        self.live.sort_unstable_by_key(|block| block.offset);
+        let mut moves = Vec::with_capacity(self.live.len());
+        let mut next = 0u32;
+        for (index, block) in self.live.iter_mut().enumerate() {
+            self.by_key.insert(block.key, index);
+            moves.push((block.offset, next));
+            if next != block.offset {
+                let start = block.offset as usize;
+                self.verts
+                    .copy_within(start..start + block.count as usize, next as usize);
+                block.offset = next;
+            }
+            next += block.count;
+        }
+        self.free.clear();
+        self.verts.truncate(next as usize);
+        self.dirty.clear();
+        if next != 0 {
+            self.dirty.push((0, next));
+        }
+        move |first| {
+            let end = moves.partition_point(|(old, _)| *old <= first);
+            let (old, new) = moves[end - 1];
+            new + (first - old)
         }
     }
 
@@ -166,6 +277,69 @@ mod tests {
                 vert
             })
             .collect()
+    }
+
+    #[test]
+    fn nearby_mesh_survives_a_turn_without_an_upload_and_yields_to_visible_meshes() {
+        let mut pool = MeshPool::default();
+        pool.begin_frame();
+        for key in 1..=3 {
+            pool.use_mesh(key, &verts(6));
+        }
+        pool.finish_frame();
+        pool.begin_frame();
+        pool.use_mesh(3, &[]);
+        pool.keep_nearby([(1, 80.0), (2, 8.0)], 100.0, 6);
+        pool.finish_frame();
+        assert!(!pool.contains(1));
+        assert!(pool.contains(3));
+        pool.begin_frame();
+        assert!(pool.use_mesh(2, &[]).is_some());
+        assert_eq!(pool.dirty(), []);
+        pool.finish_frame();
+        pool.begin_frame();
+        pool.keep_nearby([(2, 8.0)], 4.0, 6);
+        pool.finish_frame();
+        assert!(!pool.contains(2));
+    }
+
+    #[test]
+    fn compaction_preserves_partial_draws_and_shared_shapes() {
+        let mut pool = MeshPool::default();
+        pool.begin_frame();
+        pool.use_mesh(1, &verts(6));
+        let second = pool.use_mesh(2, &verts(9)).expect("second");
+        pool.finish_frame();
+        pool.begin_frame();
+        pool.use_mesh(2, &[]);
+        pool.use_mesh(2, &[]);
+        pool.finish_frame();
+        let relocate = pool.compact();
+        assert_eq!(relocate(second.offset + 3), 3);
+        assert_eq!(pool.vertices().len(), 9);
+        assert_eq!(pool.vertices()[3].pos[0], 3.0);
+        assert_eq!(pool.shared_vertices(), 9);
+        assert_eq!(pool.dirty(), &[(0, 9)]);
+        assert_eq!(pool.use_mesh(2, &[]).expect("retained").offset, 0);
+    }
+
+    #[test]
+    fn adjacent_retired_shapes_fit_one_larger_mesh_without_growing_the_pool() {
+        let mut pool = MeshPool::default();
+        pool.begin_frame();
+        for key in 1..=3 {
+            pool.use_mesh(key, &verts(6));
+        }
+        pool.finish_frame();
+        for _ in 0..3 {
+            pool.begin_frame();
+            pool.use_mesh(3, &[]);
+            pool.finish_frame();
+        }
+        pool.begin_frame();
+        let combined = pool.use_mesh(4, &verts(12)).expect("combined");
+        assert_eq!(combined.offset, 0);
+        assert_eq!(pool.vertices().len(), 18);
     }
 
     #[test]

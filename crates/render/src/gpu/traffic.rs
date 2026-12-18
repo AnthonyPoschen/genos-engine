@@ -9,11 +9,12 @@
 
 use std::ffi::c_void;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
-use super::{Fns, Handle, VkResult};
+use super::{Fns, Handle, Memory, VkResult};
 
 const ALLOC_MEM: usize = 0;
 const FREE_MEM: usize = 1;
@@ -57,10 +58,18 @@ static COUNTS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 /// driver handed out over the run, not just how many calls it took.
 static MEMORY: Mutex<MemoryBook> = Mutex::new(MemoryBook::new());
 
+struct Allocation {
+    address: usize,
+    size: u64,
+    index: u32,
+    plain: bool,
+    kind: Memory,
+    resource: &'static str,
+    site: &'static std::panic::Location<'static>,
+}
+
 struct MemoryBook {
-    /// Address, size, memory type, and whether the allocate info had no
-    /// `pNext` chain (only those can be parked and handed out again).
-    live: Vec<(usize, u64, u32, bool)>,
+    live: Vec<Allocation>,
     live_bytes: u64,
     peak_bytes: u64,
     total_bytes: u64,
@@ -92,7 +101,15 @@ struct AllocInfo {
 
 fn book_alloc(memory: Handle, size: u64, index: u32, plain: bool) {
     let mut book = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
-    book.live.push((memory.addr(), size, index, plain));
+    book.live.push(Allocation {
+        address: memory.addr(),
+        size,
+        index,
+        plain,
+        kind: Memory::Device,
+        resource: "unknown",
+        site: std::panic::Location::caller(),
+    });
     book.live_bytes = book.live_bytes.saturating_add(size);
     book.peak_bytes = book.peak_bytes.max(book.live_bytes);
     book.total_bytes = book.total_bytes.saturating_add(size);
@@ -105,6 +122,74 @@ fn book_alloc(memory: Handle, size: u64, index: u32, plain: bool) {
     }
 }
 
+#[track_caller]
+pub(super) fn label_memory(memory: Handle, kind: Memory, resource: &'static str) {
+    let mut book = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(block) = book
+        .live
+        .iter_mut()
+        .rev()
+        .find(|b| b.address == memory.addr())
+    {
+        block.kind = kind;
+        block.resource = resource;
+        block.site = std::panic::Location::caller();
+    }
+}
+
+pub(super) fn live_memory(types: &[u32; 32]) -> String {
+    let book = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
+    let local = |index: u32| types[index as usize] & 1 != 0;
+    let mut device = 0;
+    let mut upload = 0;
+    let mut readback = 0;
+    let mut largest = None;
+    for block in book.live.iter().filter(|b| local(b.index)) {
+        match block.kind {
+            Memory::Device => device += block.size,
+            Memory::Upload | Memory::Staging => upload += block.size,
+            Memory::Readback => readback += block.size,
+        }
+        if largest.is_none_or(|b: &Allocation| block.size > b.size) {
+            largest = Some(block);
+        }
+    }
+    let mut line = format!(
+        "live_allocs={} live_bytes={} peak_live_bytes={} local_bytes={} local_device_bytes={device} local_upload_bytes={upload} local_readback_bytes={readback}",
+        book.live.len(), book.live_bytes, book.peak_bytes, device + upload + readback
+    );
+    if let Some(block) = largest {
+        let _ = write!(
+            line,
+            " largest_local_bytes={} resource={} memory={:?} site={}",
+            block.size, block.resource, block.kind, block.site
+        );
+    }
+    drop(book);
+    let park = parked();
+    let cached: u64 = park.blocks.iter().filter(|b| local(b.3)).map(|b| b.2).sum();
+    let _ = write!(
+        line,
+        " parked_local_bytes={cached} driver_allocs={} driver_frees={} reused_allocs={}",
+        park.driver_allocs, park.driver_frees, park.reused
+    );
+    line
+}
+
+pub(super) fn log_largest_allocations(frame: u64) {
+    let book = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut blocks: Vec<_> = book
+        .live
+        .iter()
+        .map(|b| (b.size, b.index, b.kind, b.resource, b.site))
+        .collect();
+    drop(book);
+    blocks.sort_unstable_by_key(|b| std::cmp::Reverse(b.0));
+    for (bytes, index, kind, resource, site) in blocks.into_iter().take(8) {
+        eprintln!("gpu_live_allocation frame={frame} bytes={bytes} type={index} memory={kind:?} resource={resource} site={site}");
+    }
+}
+
 /// Size and memory type of a plain allocation, `None` for one with a `pNext`
 /// chain or one the book never saw.
 fn book_free(memory: Handle) -> Option<(u64, u32)> {
@@ -112,8 +197,10 @@ fn book_free(memory: Handle) -> Option<(u64, u32)> {
     let at = book
         .live
         .iter()
-        .position(|entry| entry.0 == memory.addr())?;
-    let (_, size, index, plain) = book.live.swap_remove(at);
+        .position(|entry| entry.address == memory.addr())?;
+    let Allocation {
+        size, index, plain, ..
+    } = book.live.swap_remove(at);
     book.live_bytes = book.live_bytes.saturating_sub(size);
     plain.then_some((size, index))
 }
@@ -767,8 +854,12 @@ unsafe extern "system" fn counted_alloc_mem(
     let mut result = (real().alloc_mem)(device, info, alloc, out);
     if result == super::VK_ERROR_OUT_OF_DEVICE_MEMORY {
         // Parked blocks hold device memory the app already gave back.
+        let cached = parked().bytes;
         free_parked(device);
         result = (real().alloc_mem)(device, info, alloc, out);
+        if let Some(request) = request.as_ref() {
+            let _ = writeln!(std::io::stderr(), "gpu_memory_retry requested_bytes={} type={} parked_before_bytes={cached} result={result}", request.size, request.index);
+        }
     }
     if let Some(request) = request.as_ref().filter(|_| result == 0) {
         if !out.is_null() {
@@ -1160,7 +1251,9 @@ unsafe extern "system" fn counted_map(
         if result != 0 {
             return result;
         }
-        parked().mapped.push((memory.addr(), base.expose_provenance()));
+        parked()
+            .mapped
+            .push((memory.addr(), base.expose_provenance()));
         base.expose_provenance()
     };
     if !out.is_null() {

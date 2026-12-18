@@ -182,9 +182,11 @@ mod opening;
 mod particle_pass;
 mod pass_sync;
 mod pipeline_cache;
+mod shapes;
 mod skinning;
 mod stage;
 mod stream_probe;
+mod memory_log;
 mod traffic;
 
 pub use stream_probe::{StreamPartProbe, StreamProbe, StreamTextureProbe};
@@ -295,6 +297,7 @@ pub struct Renderer {
     wire_on: bool,
     memory: FrameMemory,
     shapes: crate::pool::MeshPool,
+    shape_keys: Vec<Option<u64>>,
     /// Last overlay list. The same list reuses its vertices.
     overlay_rects: Vec<ScreenRect>,
     /// Lines drawn with the overlay rectangles, in the same draw.
@@ -355,6 +358,7 @@ impl Renderer {
                 water_worker: crate::water_worker::WaterWorker::default(),
                 memory: FrameMemory::default(),
                 shapes: crate::pool::MeshPool::default(),
+                shape_keys: Vec::new(),
                 overlay_rects: Vec::new(),
                 overlay_lines: Vec::new(),
                 overlay_verts: Vec::new(),
@@ -1119,6 +1123,7 @@ impl Renderer {
                 self.reset_lighting_cache();
             }
             self.world_identity = world.identity();
+            self.shape_keys.clear();
         }
         // A lamp added, removed, recoloured or dimmed is followed incrementally
         // (lighting_wrc_note_lamps: the change ring and the settle rounds drain
@@ -1153,6 +1158,7 @@ impl Renderer {
         self.memory.set_limit(world.frame_budget_bytes);
         self.memory.begin_frame();
         self.shapes.begin_frame();
+        self.shape_keys.resize(world.objects.len(), None);
         let pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
         for key in self.memory.take_dropped() {
             self.shapes.release(key);
@@ -1218,6 +1224,9 @@ impl Renderer {
                     // field KEEP index + 10001. Static / non-KEEP stays 0.
                     let occ = pack.draw_occluder.get(draw_i).copied().flatten();
                     let obj = pack.draw_object.get(draw_i).copied();
+                    if let Some(index) = obj {
+                        self.shape_keys[index] = Some(*key);
+                    }
                     let object_id = self.gpu.mover_object_id_for_draw(occ, obj);
                     let (skin_base, skin_count) =
                         pack.draw_skin.get(draw_i).copied().unwrap_or((0, 0));
@@ -1267,11 +1276,10 @@ impl Renderer {
                 }
             }
         }
+        self.memory.finish_frame();
+        let radius = self.retain_nearby_shapes(world, eye);
         self.shapes.finish_frame();
-        for key in self.memory.finish_frame() {
-            self.shapes.release(key);
-        }
-        self.gpu.upload_shapes(&self.shapes)?;
+        self.gpu.upload_shapes(&mut self.shapes, &mut draws, radius)?;
         if wireframe {
             let corners = pack::shape_corners(world, &matrix);
             let wire = crate::wire::mark_vertices(&crate::wire::marks_from_triangles(&corners));
@@ -2038,10 +2046,11 @@ struct Gpu {
     /// Alias of `vertices[flight]`. Drop destroys `vertices`, not this copy.
     vertex: Buffer,
     vertices: [Buffer; 2],
-    /// Shared shape pool. Offsets stay put for the life of a block.
+    /// Shared shape pool. Compaction remaps the current draws before submission.
     shapes: Buffer,
     /// How many shape vertices have been read by a submitted frame.
     shapes_submitted: u32,
+    shape_upload_bytes: u64,
     /// One instance buffer per frame in flight. The vertex shader reads the
     /// buffer for its flight. A moving box can update the idle flight without
     /// waiting for the frame still on the GPU.
@@ -3045,6 +3054,7 @@ impl Gpu {
                 vertices: [Buffer::empty(), Buffer::empty()],
                 shapes: Buffer::empty(),
                 shapes_submitted: 0,
+                shape_upload_bytes: 0,
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
                 draws: Vec::new(),
@@ -3968,52 +3978,12 @@ impl Gpu {
         self.draws = draws;
     }
 
-    /// Copy dirty shape ranges into device-local VRAM. A new tail does not wait.
-    /// A reused span waits for both frames.
-    fn upload_shapes(&mut self, pool: &crate::pool::MeshPool) -> Result<(), String> {
-        let verts = pool.vertices();
-        if verts.is_empty() {
-            return Ok(());
-        }
-        let stride = std::mem::size_of::<GpuVertex>() as u64;
-        let bytes = verts.len() as u64 * stride;
-        let grow = self.shapes.size < bytes;
-        let dirty = pool.dirty();
-        if !grow && dirty.is_empty() {
-            return Ok(());
-        }
-        let reuse = dirty
-            .iter()
-            .any(|(offset, _)| *offset < self.shapes_submitted);
-        if reuse || grow {
-            self.wait_all_inflight()?;
-        }
-        if grow {
-            // A later growth copies this buffer directly into its successor.
-            let mut next = self.make_buffer(
-                bytes.max(self.shapes.size.saturating_mul(2)).max(4096),
-                0x80 | 0x2 | 0x1,
-                Memory::Device,
-            )?;
-            if let Err(err) = self.upload_verts_to_device(&next, verts, dirty) {
-                self.destroy_buffer(&mut next);
-                return Err(err);
-            }
-            let mut old = std::mem::replace(&mut self.shapes, next);
-            self.destroy_buffer(&mut old);
-        } else {
-            let shapes = copy_buffer(&self.shapes);
-            self.upload_verts_to_device(&shapes, verts, dirty)?;
-        }
-        self.shapes_submitted = verts.len() as u32;
-        Ok(())
-    }
-
     fn upload_verts_to_device(
         &self,
         dst: &Buffer,
         verts: &[GpuVertex],
         spans: &[(u32, u32)],
+        retain_prefix: bool,
     ) -> Result<(), String> {
         #[repr(C)]
         struct BufferCopy {
@@ -4036,7 +4006,7 @@ impl Gpu {
         if total == 0 {
             return Ok(());
         }
-        let mut staging = self.make_buffer(total, 0x1, Memory::Upload)?;
+        let mut staging = self.make_buffer(total, 0x1, Memory::Staging)?;
         let mut copies = Vec::with_capacity(spans.len());
         let upload_res = (|| -> Result<(), String> {
             unsafe {
@@ -4075,7 +4045,7 @@ impl Gpu {
                     return Err(err);
                 }
             };
-            if dst.buffer != self.shapes.buffer
+            if retain_prefix
                 && self.shapes_submitted > 0
                 && crate::gate::guard(crate::gate::SHAPE_GROWTH)
             {
@@ -5270,6 +5240,9 @@ impl Gpu {
         let result = self.queue_present()?;
         if result != OUT_OF_DATE {
             self.presented += 1;
+            if self.presented == 1 || self.presented.is_multiple_of(300) {
+                self.log_memory("sample");
+            }
         }
         Ok(result)
     }
@@ -6693,7 +6666,7 @@ impl Gpu {
         }
         // TRANSFER_SRC for the page copy, TRANSFER_DST so the submit can wipe it
         // before the atlas blit. The wipe is what makes a staging-to-atlas copy black.
-        let staging = self.make_buffer(packed.len() as u64, 0x1 | 0x2, Memory::Upload)?;
+        let staging = self.make_buffer(packed.len() as u64, 0x1 | 0x2, Memory::Staging)?;
         self.write_buffer(&staging, &packed)?;
         Ok((staging, mip_offset))
     }
@@ -7448,6 +7421,7 @@ impl Gpu {
         compute_batch::Compiler::new(self).shader(code)
     }
 
+    #[track_caller]
     fn make_image(
         &self,
         format: i32,
@@ -7516,7 +7490,7 @@ impl Gpu {
             (self.fns.image_reqs)(self.device, image, req.as_mut_ptr());
             let size = u64::from_ne_bytes(req[0..8].try_into().unwrap());
             let bits = u32::from_ne_bytes(req[16..20].try_into().unwrap());
-            let memory = self.alloc(size, bits, Memory::Device)?;
+            let memory = self.alloc(size, bits, Memory::Device, "image")?;
             check(
                 (self.fns.bind_image)(self.device, image, memory, 0),
                 "bind image",
@@ -7531,6 +7505,7 @@ impl Gpu {
     }
 
     /// Device-local atlas the fragment shader fetches. Transfer is the only writer.
+    #[track_caller]
     fn make_atlas_image(
         &self,
         width: u32,
@@ -7605,7 +7580,7 @@ impl Gpu {
             (self.fns.image_reqs)(self.device, image, req.as_mut_ptr());
             let size = u64::from_ne_bytes(req[0..8].try_into().unwrap());
             let bits = u32::from_ne_bytes(req[16..20].try_into().unwrap());
-            let memory = self.alloc(size, bits, Memory::Device)?;
+            let memory = self.alloc(size, bits, Memory::Device, "atlas")?;
             check(
                 (self.fns.bind_image)(self.device, image, memory, 0),
                 "bind atlas",
@@ -7738,10 +7713,12 @@ impl Gpu {
         Ok(fb)
     }
 
+    #[track_caller]
     fn make_buffer(&self, size: u64, usage: u32, memory: Memory) -> Result<Buffer, String> {
         self.make_buffer_queues(size, usage, memory, &[])
     }
 
+    #[track_caller]
     fn make_buffer_queues(
         &self,
         size: u64,
@@ -7792,11 +7769,21 @@ impl Gpu {
             let align = u64::from_ne_bytes(req[8..16].try_into().unwrap());
             let bits = u32::from_ne_bytes(req[16..20].try_into().unwrap());
             let memory_kind = memory;
-            let memory = self.alloc(req_size, bits, memory_kind)?;
-            check(
+            let memory = match self.alloc(req_size, bits, memory_kind, "buffer") {
+                Ok(memory) => memory,
+                Err(err) => {
+                    (self.fns.destroy_buffer)(self.device, buffer, std::ptr::null());
+                    return Err(err);
+                }
+            };
+            if let Err(err) = check(
                 (self.fns.bind_buffer)(self.device, buffer, memory, 0),
                 "bind buffer",
-            )?;
+            ) {
+                (self.fns.destroy_buffer)(self.device, buffer, std::ptr::null());
+                (self.fns.free_mem)(self.device, memory, std::ptr::null());
+                return Err(err);
+            }
             let created = Buffer {
                 buffer,
                 memory,
@@ -7853,11 +7840,13 @@ impl Gpu {
         self.overlay_count = count;
     }
 
-    fn alloc(&self, size: u64, type_bits: u32, memory: Memory) -> Result<Handle, String> {
+    #[track_caller]
+    fn alloc(&self, size: u64, type_bits: u32, memory: Memory, resource: &'static str) -> Result<Handle, String> {
         if memory == Memory::Device {
             let pending = self.fail_device_allocs.get();
             if pending > 0 {
                 self.fail_device_allocs.set(pending - 1);
+                self.log_failure(size, memory, resource, None, "injected");
                 return Err("out of device memory".into());
             }
         }
@@ -7865,7 +7854,7 @@ impl Gpu {
         // device has it (resizable BAR, or the 256 MB BAR window): from plain host memory
         // every probe, scene and tier read crossed PCIe. Readbacks want cached host memory.
         let first = match memory {
-            Memory::Device => None,
+            Memory::Device | Memory::Staging => None,
             Memory::Upload => Some(1 | 2 | 4),
             Memory::Readback => Some(2 | 4 | 8),
         };
@@ -7875,7 +7864,7 @@ impl Gpu {
         }
         if let Some(want) = first {
             if let Some(index) = self.memory_index(type_bits, want) {
-                if let Ok(handle) = self.alloc_index(size, index) {
+                if let Ok(handle) = self.alloc_index(size, index, memory, resource) {
                     self.note_memory_type(index);
                     if memory == Memory::Upload {
                         let [local, all] = self.upload_local.get();
@@ -7887,7 +7876,13 @@ impl Gpu {
         }
         let host = memory != Memory::Device;
         let want = if host { 2 | 4 } else { 1 };
-        let mut index = self.memory_index(type_bits, want);
+        let mut index = if memory == Memory::Staging {
+            (0..self.memory_props.count).find(|&i| {
+                type_bits & (1 << i) != 0 && self.memory_props.types[i as usize] & 7 == 6
+            })
+        } else {
+            None
+        }.or_else(|| self.memory_index(type_bits, want));
         if index.is_none() && !host {
             for i in 0..self.memory_props.count {
                 if type_bits & (1 << i) != 0 {
@@ -7899,7 +7894,7 @@ impl Gpu {
         let Some(index) = index else {
             return Err("no memory type".into());
         };
-        let handle = self.alloc_index(size, index)?;
+        let handle = self.alloc_index(size, index, memory, resource)?;
         self.note_memory_type(index);
         if memory == Memory::Device {
             self.device_bytes
@@ -7923,7 +7918,8 @@ impl Gpu {
         })
     }
 
-    fn alloc_index(&self, size: u64, index: u32) -> Result<Handle, String> {
+    #[track_caller]
+    fn alloc_index(&self, size: u64, index: u32, kind: Memory, resource: &'static str) -> Result<Handle, String> {
         #[repr(C)]
         struct Info {
             s_type: i32,
@@ -7945,10 +7941,14 @@ impl Gpu {
                 std::ptr::null(),
                 &mut memory,
             );
+            if result != VK_SUCCESS {
+                self.log_failure(size, kind, resource, Some(index), &result.to_string());
+            }
             if result == VK_ERROR_OUT_OF_DEVICE_MEMORY {
                 return Err("out of device memory".into());
             }
             check(result, "allocate")?;
+            traffic::label_memory(memory, kind, resource);
         }
         Ok(memory)
     }
@@ -8041,52 +8041,12 @@ impl Gpu {
     }
 
     fn query_heaps(&mut self) {
-        let Some(query) = self.memory_budget_query else {
-            self.budget_extension = false;
-            return;
-        };
-        #[repr(C)]
-        struct BudgetProps {
-            s_type: i32,
-            pad: u32,
-            next: *const c_void,
-            heap_budget: [u64; 16],
-            heap_usage: [u64; 16],
+        self.budget_extension = false;
+        if let Some((budget, usage)) = self.heap_usage() {
+            self.cached_budget = budget;
+            self.cached_usage = usage;
+            self.budget_extension = true;
         }
-        let mut budget = BudgetProps {
-            s_type: 1000237000,
-            pad: 0,
-            next: std::ptr::null(),
-            heap_budget: [0; 16],
-            heap_usage: [0; 16],
-        };
-        let mut raw = vec![0u8; 16 + 520];
-        raw[..4].copy_from_slice(&1_000_059_006i32.to_ne_bytes());
-        let next = &mut budget as *mut BudgetProps as usize;
-        raw[8..16].copy_from_slice(&next.to_ne_bytes());
-        unsafe { query(self.physical, raw.as_mut_ptr()) };
-        let props = parse_mem_props(&raw[16..]);
-        let heap_count =
-            u32::from_ne_bytes(raw[16 + 260..16 + 264].try_into().unwrap_or([0; 4])).min(16);
-        let mut heap_budget = 0u64;
-        let mut heap_usage = 0u64;
-        for index in 0..heap_count {
-            let base = 16 + 264 + index as usize * 16;
-            if raw.len() < base + 12 {
-                break;
-            }
-            let flags = u32::from_ne_bytes(raw[base + 8..base + 12].try_into().unwrap_or([0; 4]));
-            if flags & 1 == 0 {
-                continue;
-            }
-            let slot = index as usize;
-            heap_budget = heap_budget.saturating_add(budget.heap_budget[slot]);
-            heap_usage = heap_usage.saturating_add(budget.heap_usage[slot]);
-        }
-        let _ = props;
-        self.cached_budget = heap_budget;
-        self.cached_usage = heap_usage;
-        self.budget_extension = true;
     }
 
     fn transfer_signaled(&self) -> bool {
@@ -9192,7 +9152,7 @@ impl Gpu {
     fn allocate_texture(&mut self, size: u64, type_bits: u32) -> Result<Handle, String> {
         let mut left = 4u32;
         loop {
-            match self.alloc(size, type_bits, Memory::Device) {
+            match self.alloc(size, type_bits, Memory::Device, "texture") {
                 Ok(memory) => return Ok(memory),
                 Err(err)
                     if err == "out of device memory" && left > 0 && self.evict_for_device() =>
@@ -9789,6 +9749,7 @@ impl Gpu {
         self.lifecycle_release = true;
         match self.teardown {
             0 => {
+                self.log_memory("shutdown");
                 self.teardown = 1;
                 false
             }
@@ -10738,6 +10699,7 @@ fn pass_times(span: &[f64; FRAME_SPANS]) -> PassTimes {
 pub(crate) enum Memory {
     Device,
     Upload,
+    Staging,
     Readback,
 }
 
