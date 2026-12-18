@@ -525,8 +525,10 @@ pub struct World {
     /// Terrain fades into the sky at this distance. Zero leaves other scenes unchanged.
     pub terrain_horizon_m: f32,
     pub(crate) grass_cover: grass_cover::GrassCover,
-    pub(crate) plants: std::collections::HashMap<usize, Vec<crate::foliage::plants::Placement>>,
+    pub(crate) plants: std::collections::HashMap<usize, crate::foliage::spatial::Batch>,
     pub(crate) plant_branches: std::collections::HashMap<usize, crate::foliage::plants::BranchRange>,
+    pub plant_culling: crate::foliage::PlantCulling,
+    pub plant_occluder: Option<crate::foliage::TerrainOccluder>,
     pub(crate) plant_wind: crate::foliage::plants::PlantWind,
     pub scene: Scene,
     pub objects: Vec<Object>,
@@ -693,6 +695,8 @@ impl World {
             grass_cover: grass_cover::GrassCover::default(),
             plants: std::collections::HashMap::new(),
             plant_branches: std::collections::HashMap::new(),
+            plant_culling: crate::foliage::PlantCulling::default(),
+            plant_occluder: None,
             plant_wind: crate::foliage::plants::PlantWind::default(),
             scene,
             objects,
@@ -796,6 +800,10 @@ pub fn identity_pose() -> [f32; 16] {
 
 /// True when the box meets the camera frustum.
 pub fn in_view(view_proj: &[f32; 16], bounds: Bounds) -> bool {
+    frustum_planes(view_proj).iter().all(|plane| !fully_outside(*plane, bounds))
+}
+
+pub(crate) fn frustum_planes(view_proj: &[f32; 16]) -> [[f32; 4]; 6] {
     let m = view_proj;
     let row = |r: usize| [m[r], m[4 + r], m[8 + r], m[12 + r]];
     let add = |a: [f32; 4], b: [f32; 4]| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]];
@@ -804,15 +812,14 @@ pub fn in_view(view_proj: &[f32; 16], bounds: Bounds) -> bool {
     let r1 = row(1);
     let r2 = row(2);
     let r3 = row(3);
-    let planes = [
+    [
         add(r3, r0),
         sub(r3, r0),
         add(r3, r1),
         sub(r3, r1),
         r2,
         sub(r3, r2),
-    ];
-    planes.iter().all(|plane| !fully_outside(*plane, bounds))
+    ]
 }
 
 fn fully_outside(plane: [f32; 4], bounds: Bounds) -> bool {

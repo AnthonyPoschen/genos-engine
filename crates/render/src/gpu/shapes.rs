@@ -22,6 +22,12 @@ fn radius_m(budget: genos_load::VramBudget, horizon_m: f32) -> f32 {
 }
 
 impl Renderer {
+    /// Spatial visibility work for the last frame, counted before LOD partitioning.
+    #[must_use]
+    pub fn plant_cull_stats(&self) -> crate::foliage::PlantCullStats {
+        self.plant_stats
+    }
+
     /// Plant draws, placements and triangles submitted per raster projection
     /// on the last frame. Row zero is the main view, row one the native lens.
     /// Count the colour pass once, excluding the matching depth prepass.
@@ -29,7 +35,7 @@ impl Renderer {
     pub fn plant_raster_counts(&self) -> [[u64; 3]; 2] {
         let mut totals = [[0; 3]; 2];
         for draw in self.gpu.draws.iter().filter(|d| d.plants && d.count > 0) {
-            for (row, copies) in totals.iter_mut().zip([draw.copies, draw.lens_copies]) {
+            for (row, copies) in totals.iter_mut().zip([draw.copies - draw.lens_only, draw.lens_copies]) {
                 if copies > 0 {
                     row[0] += 1;
                     row[1] += u64::from(copies);
@@ -221,6 +227,7 @@ impl DrawSpan {
             out.push(Self {
                 count: self.count - ranges.tail,
                 copies: original,
+                lens_only: ranges.inner,
                 lens_copies: original.min(ranges.lens),
                 ..self
             });
@@ -232,6 +239,7 @@ impl DrawSpan {
                 count: self.count - if alternate { ranges.head } else { ranges.tail },
                 first_copy: original,
                 copies: ranges.alternate,
+                lens_only: ranges.alternate_inner,
                 lens_copies: ranges.alternate_lens,
                 ..self
             });

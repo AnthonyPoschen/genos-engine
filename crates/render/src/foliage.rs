@@ -2,6 +2,10 @@
 mod meadow;
 pub(crate) mod plants;
 mod plant_lod;
+pub(crate) mod spatial;
+pub use spatial::{PlantCulling, PlantCullStats};
+pub(crate) mod terrain_cull;
+pub use terrain_cull::TerrainOccluder;
 pub use plant_lod::{PlantLods, PlantMesh};
 pub use plants::Plant;
 mod trees;

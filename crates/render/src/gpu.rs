@@ -297,6 +297,7 @@ pub struct Renderer {
     wire_on: bool,
     memory: FrameMemory,
     shapes: crate::pool::MeshPool,
+    plant_stats: crate::foliage::PlantCullStats,
     shape_keys: Vec<Option<u64>>,
     /// Last overlay list. The same list reuses its vertices.
     overlay_rects: Vec<ScreenRect>,
@@ -359,6 +360,7 @@ impl Renderer {
                 water_worker: crate::water_worker::WaterWorker::default(),
                 memory: FrameMemory::default(),
                 shapes: crate::pool::MeshPool::default(),
+                plant_stats: crate::foliage::PlantCullStats::default(),
                 shape_keys: Vec::new(),
                 overlay_rects: Vec::new(),
                 overlay_lines: Vec::new(),
@@ -1170,7 +1172,10 @@ impl Renderer {
             self.gpu.scope_portal[15] = radius.to_bits();
             crate::scope::magnify(matrix, f32::from_bits(self.gpu.scope_lens[2]))
         });
-        let (pack, ranges) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref());
+        let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && world.reflectors.is_empty();
+        let mask = native.filter(|_| opaque).map(|r| [aspect, r]);
+        let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, opaque);
+        self.plant_stats = stats;
         for key in self.memory.take_dropped() {
             self.shapes.release(key);
         }
@@ -1275,6 +1280,7 @@ impl Renderer {
                     for (first, count) in pack::shown_spans(block.offset, block.count, hidden) {
                         let span = DrawSpan {
                             plants,
+                            lens_only: 0,
                             lens_copies: 0,
                             first_copy: 0,
                             copies,
@@ -1294,6 +1300,7 @@ impl Renderer {
                     dynamic.extend_from_slice(verts);
                     draws.push(DrawSpan {
                         plants: false,
+                        lens_only: 0,
                         lens_copies: 1,
                         first_copy: 0,
                         copies: 1,
@@ -1319,6 +1326,7 @@ impl Renderer {
             } else {
                 vec![DrawSpan {
                     plants: false,
+                    lens_only: 0,
                     lens_copies: 0,
                     first_copy: 0,
                     copies: 1,
@@ -1928,6 +1936,7 @@ pub struct ScreenLine {
 #[derive(Clone, Copy)]
 struct DrawSpan {
     plants: bool,
+    lens_only: u32,
     lens_copies: u32,
     first_copy: u32,
     copies: u32,

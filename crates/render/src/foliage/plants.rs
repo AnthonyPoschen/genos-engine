@@ -1,5 +1,6 @@
 //! One immutable mesh per species variant. Compact the placements for the current
 //! frustum into binding 8, which already carries other foliage data.
+use super::spatial::{Batch, Visibility};
 use super::{identity_pose, BoneDualQuat, Bounds, DrawKind, Object, Surface, Vec3, World};
 use crate::world::in_view;
 
@@ -35,6 +36,11 @@ fn padded(mut bounds: Bounds, distance: f32) -> Bounds {
 }
 
 impl Placement {
+    pub(super) fn envelope(&self) -> Bounds {
+        let height = self.record.real[3];
+        padded(self.bounds, height * flex(height))
+    }
+
     pub(crate) fn wind_bounds(&self, wind: PlantWind) -> Bounds {
         if wind.strength == 0. {
             return self.bounds;
@@ -90,6 +96,17 @@ impl World {
         normals: Vec<[f32; 3]>,
         colors: Vec<[f32; 3]>,
         plants: &[Plant],
+    ) -> Result<usize, String> {
+        self.register_plants(vertices, normals, colors, plants, [0.; 3])
+    }
+
+    pub(super) fn register_plants(
+        &mut self,
+        vertices: Vec<[f32; 3]>,
+        normals: Vec<[f32; 3]>,
+        colors: Vec<[f32; 3]>,
+        plants: &[Plant],
+        extra: [f32; 3],
     ) -> Result<usize, String> {
         if vertices.is_empty()
             || !vertices.len().is_multiple_of(3)
@@ -148,7 +165,8 @@ impl World {
             roughness: 0.9,
             ..Surface::default()
         });
-        self.plants.insert(slot, placements);
+        self.plants
+            .insert(slot, Batch::new(slot, placements, extra));
         let index = self.objects.len();
         self.objects.push(Object {
             hidden: false,
@@ -182,24 +200,41 @@ pub(crate) struct BranchRange {
 }
 
 pub(crate) fn append_visible(
-    placements: &[Placement],
+    batch: &Batch,
+    members: &[u16],
+    flags: Option<&[Visibility]>,
     vp: &[f32; 16],
     lens: Option<&[f32; 16]>,
     wind: PlantWind,
     records: &mut Vec<BoneDualQuat>,
-) -> ((u32, u32), u32) {
+) -> ((u32, u32), u32, u32) {
     let first = records.len();
-    // The lens reads a prefix of the main batch, sharing each animated record.
+    // Lens-only, shared, main-only. Both passes use contiguous ranges.
+    let mut inner = first;
     let mut end = first;
-    for p in placements {
-        let bounds = p.wind_bounds(wind);
-        if !in_view(vp, bounds) {
-            continue;
-        }
+    for &id in members {
+        let id = usize::from(id);
+        let p = &batch.index.plants[id];
+        let hit = if let Some(flags) = flags {
+            if flags[id] == Visibility::Hidden {
+                continue;
+            }
+            flags[id] != Visibility::Main
+        } else {
+            let bounds = p.wind_bounds(wind);
+            if !in_view(vp, bounds) {
+                continue;
+            }
+            lens.is_some_and(|matrix| in_view(matrix, bounds))
+        };
         let next = records.len();
         records.push(p.animated(wind));
-        if lens.is_some_and(|matrix| in_view(matrix, bounds)) {
+        if hit {
             records.swap(end, next);
+            if flags.is_some_and(|f| f[id] == Visibility::Lens) {
+                records.swap(inner, end);
+                inner += 1;
+            }
             end += 1;
         }
     }
@@ -209,6 +244,7 @@ pub(crate) fn append_visible(
             u32::try_from(records.len() - first).unwrap_or_default(),
         ),
         u32::try_from(end - first).unwrap_or_default(),
+        u32::try_from(inner - first).unwrap_or_default(),
     )
 }
 
@@ -239,6 +275,8 @@ fn the_lens_shares_replayable_wind_records_including_edge_plants() -> Result<(),
         let mut records = vec![BoneDualQuat::IDENTITY];
         let range = append_visible(
             &world.plants[&slot],
+            &world.plants[&slot].members,
+            None,
             &vp,
             Some(&lens),
             world.plant_wind,
@@ -247,11 +285,11 @@ fn the_lens_shares_replayable_wind_records_including_edge_plants() -> Result<(),
         (range, records)
     };
     let still = pack(&world);
-    assert_eq!(still.0, ((1, 3), 1));
+    assert_eq!(still.0, ((1, 3), 1, 0));
     assert_eq!(&still.1[1].dual[2..], &[0., 0.]);
     world.set_plant_wind(1., 0.2);
     let moving = pack(&world);
-    assert_eq!(moving.0, ((1, 4), 2));
+    assert_eq!(moving.0, ((1, 4), 2, 0));
     assert_eq!(moving.1[0], BoneDualQuat::IDENTITY);
     assert!(moving.1[1..3].iter().all(|p| p.real[0] < 0.6));
     assert!(moving.1[3..].iter().all(|p| p.real[0] > 0.6));
