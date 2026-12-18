@@ -1,6 +1,8 @@
 //! Resident foliage geometry. Animation changes only the palette and bounds.
 mod meadow;
 pub(crate) mod plants;
+mod plant_lod;
+pub use plant_lod::{PlantLods, PlantMesh};
 pub use plants::Plant;
 mod trees;
 

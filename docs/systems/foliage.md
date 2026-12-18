@@ -7,6 +7,10 @@ and fallen branches bend it. Keep clumps visible on distant slopes as
 the camera climbs. A blow can shake a tree, shear one fork or fell
 the whole trunk. Games can reuse the strand simulation on other surfaces.
 
+The [geometry viewer](geometry.md#screen-space-vegetation) tests static plant levels
+at fixed density. It uses the instanced mesh path. Painted grass, interactive trees,
+wind and simulation continue to use their existing paths.
+
 ## Try it
 
 ```sh

@@ -43,12 +43,17 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
     let mut trees = 0;
     let mut bushes = 0;
     let mut triangles = 0;
+    let mut levels = [0; 4];
     if let Some(forest) = &trial.forest {
         for s in &forest.stands {
-            if let Some(draw) = pack.draw_object.iter().position(|&index| index == s.index) {
+            for (level, (index, faces)) in s.levels(world).enumerate() {
+                let Some(draw) = pack.draw_object.iter().position(|&id| id == index) else {
+                    continue;
+                };
                 batches += 1;
                 if forest.layout.batched() {
                     let copies = usize::try_from(pack.draw_skin[draw].1).unwrap_or_default();
+                    levels[level] += copies;
                     if s.trees > 0 {
                         trees += copies;
                     } else if s.clumps > 0 {
@@ -56,11 +61,11 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
                     } else {
                         bushes += copies;
                     }
-                    triangles += copies * s.stored_triangles();
+                    triangles += copies * faces;
                 } else {
                     trees += s.trees;
                     bushes += s.bushes;
-                    triangles += s.triangles;
+                    triangles += faces;
                 }
             }
         }
@@ -74,10 +79,16 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
                     .as_ref()
                     .and_then(|f| f.stands.last())
                     .map_or(0, |last| {
-                        pack.draw_object.iter().filter(|&&i| i > last.index).count()
+                        pack.draw_object
+                            .iter()
+                            .filter(|&&i| {
+                                i > last.lod.as_ref().map_or(last.index, |lod| lod.objects()[3])
+                            })
+                            .count()
                     }),
             ),
         ),
+        ("lod_instances", array(levels.map(count).to_vec())),
         ("clumps", count(clumps)),
         ("plant_draws", count(batches)),
         ("stand_trees", count(trees)),
@@ -109,6 +120,23 @@ fn pump(life: &mut Lifecycle<Renderer>) -> Result<(), String> {
     Ok(())
 }
 
+fn mips(renderer: &Renderer) -> Vec<Value> {
+    let streams = renderer.stream_probe();
+    let level = |mip: Option<u32>| mip.map_or(Value::Null, |n| int(n.into()));
+    streams
+        .textures
+        .iter()
+        .map(|t| {
+            object([
+                ("kind", string(if t.color { "color" } else { "normal" })),
+                ("wanted", level(t.wanted)),
+                ("resident", level(t.resident)),
+                ("shown", level(t.shown)),
+            ])
+        })
+        .collect()
+}
+
 fn measure(
     life: &mut Lifecycle<Renderer>,
     trial: &mut Trial,
@@ -120,26 +148,30 @@ fn measure(
     let setup = Instant::now();
     trial.focus(camera.position)?;
     let focus_ms = setup.elapsed().as_secs_f64() * 1000.;
-    let world = &trial.world;
+    trial.select(&camera, &life.device, true)?;
     let before = life.device.shape_upload_bytes();
     let start = Instant::now();
     pump(life)?;
-    life.device.draw(world, &camera, false)?;
+    life.device.draw(&trial.world, &camera, false)?;
     let first = start.elapsed().as_secs_f64() * 1000.;
     for _ in 0..settle {
         pump(life)?;
-        life.device.draw(world, &camera, false)?;
+        life.device.draw(&trial.world, &camera, false)?;
     }
     let mut gpu = Vec::new();
     let mut wall = Vec::new();
+    let mut selection = Vec::new();
     for tick in 0..frames {
         let phase = std::f64::consts::TAU * f64::from(tick) / 60.;
         camera.yaw = point.yaw + genos_math::f32_from_f64(phase.sin() * 0.015);
         let now = Instant::now();
         pump(life)?;
+        let start = Instant::now();
+        trial.select(&camera, &life.device, false)?;
+        selection.push(start.elapsed().as_secs_f64() * 1000.);
         let (_, profile) = life
             .device
-            .draw_profiled(world, &camera, &[], false, false)?;
+            .draw_profiled(&trial.world, &camera, &[], false, false)?;
         gpu.extend(profile.gpu);
         gpu.extend(life.device.poll_gpu_times()?);
         wall.push(now.elapsed().as_secs_f64() * 1000.);
@@ -149,15 +181,16 @@ fn measure(
         return Err(format!("{} GPU timestamps for {frames} frames", gpu.len()));
     }
     camera.yaw = point.yaw;
+    trial.select(&camera, &life.device, true)?;
     if point.name.ends_with("scope") {
         for _ in 0..settle {
             pump(life)?;
-            life.device.draw(world, &camera, false)?;
+            life.device.draw(&trial.world, &camera, false)?;
         }
     }
     let renderer = &mut life.device;
     let pixels = renderer
-        .draw(world, &camera, true)?
+        .draw(&trial.world, &camera, true)?
         .ok_or("missing readback")?;
     let file = format!("{}-{}.png", point.name, trial.density);
     genos_debug::png::write_png(
@@ -166,20 +199,6 @@ fn measure(
         renderer.height(),
         &pixels,
     )?;
-    let streams = renderer.stream_probe();
-    let level = |mip: Option<u32>| mip.map_or(Value::Null, |n| int(n.into()));
-    let mips = streams
-        .textures
-        .iter()
-        .map(|t| {
-            object([
-                ("kind", string(if t.color { "color" } else { "normal" })),
-                ("wanted", level(t.wanted)),
-                ("resident", level(t.resident)),
-                ("shown", level(t.shown)),
-            ])
-        })
-        .collect();
     Ok(object([
         ("view", string(&point.name)),
         ("settle_frames", int(settle.into())),
@@ -188,7 +207,26 @@ fn measure(
         ("grass_roots", count(trial.roots)),
         ("eye_m", array(point.eye.map(|n| float(n.into())).to_vec())),
         ("view_tan", float(camera.view_tan.into())),
+        (
+            "scope_magnification",
+            float(
+                renderer
+                    .scope()
+                    .map_or(1., genos_render::scope::ScopeView::magnification)
+                    .into(),
+            ),
+        ),
+        (
+            "scope_field_deg",
+            float(
+                renderer
+                    .scope()
+                    .map_or(0., |s| s.optic.true_field_deg)
+                    .into(),
+            ),
+        ),
         ("first_draw_wall_ms", float(first)),
+        ("selection_ms", summary(selection)?),
         ("wall_ms", summary(wall)?),
         (
             "gpu_ms",
@@ -199,7 +237,7 @@ fn measure(
             "shape_upload_bytes",
             int((renderer.shape_upload_bytes() - before).cast_signed()),
         ),
-        ("streamed_atlases", array(mips)),
+        ("streamed_atlases", array(mips(renderer))),
         ("fresh_cpu_pack", admission(trial, &camera, renderer)),
     ]))
 }
@@ -217,6 +255,10 @@ fn record_plants(trial: &Trial, fields: &mut Value) {
                     ("kind", string(super::flora::kind(i))),
                     ("instances", count(n)),
                     ("triangles", count(s.stored_triangles())),
+                    (
+                        "level_triangles",
+                        array(s.levels(&trial.world).map(|(_, n)| count(n)).collect()),
+                    ),
                 ]))
             })
             .collect();
@@ -245,13 +287,8 @@ pub fn run(
             continue;
         }
         eprintln!("Recording {}", point.name);
-        let frames = options
-            .frames
-            .unwrap_or(if options.layout == super::Layout::Botanical {
-                3
-            } else {
-                60
-            });
+        let short = options.layout == super::Layout::Botanical && !options.screen;
+        let frames = options.frames.unwrap_or(if short { 3 } else { 60 });
         let settle = options
             .settle
             .unwrap_or(if point.name.ends_with("scope") { 64 } else { 5 });
@@ -270,14 +307,17 @@ pub fn run(
         ),
         (
             "plant_meshes",
-            count(trial.forest.as_ref().map_or(0, |f| f.stands.len())),
+            count(
+                trial.forest.as_ref().map_or(0, |f| f.stands.len())
+                    * if trial.screen { 4 } else { 1 },
+            ),
         ),
         (
             "stored_plant_triangles",
             count(trial.forest.as_ref().map_or(0, |f| {
                 f.stands
                     .iter()
-                    .map(super::forest::Counts::stored_triangles)
+                    .flat_map(|s| s.levels(&trial.world).map(|(_, n)| n))
                     .sum()
             })),
         ),
@@ -286,6 +326,10 @@ pub fn run(
             int(trial.world.frame_budget_bytes.cast_signed()),
         ),
         ("mode", string(trial.mode.name())),
+        (
+            "lod",
+            string(if trial.screen { "screen" } else { "source" }),
+        ),
         (
             "mip_bias",
             float(life.device.material_settings().mip_bias.into()),

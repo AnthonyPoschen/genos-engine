@@ -1,0 +1,197 @@
+use super::{plants::Placement, Plant, Vec3, World};
+use crate::scope::{basis, ScopeView};
+use genos_load::LOD_HYSTERESIS;
+use genos_scene::Camera;
+
+pub struct PlantMesh {
+    pub vertices: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub colors: Vec<[f32; 3]>,
+}
+
+/// Static plant levels, finest first. Keep this handle with the world that
+/// owns its surface slots and discard it when restoring the surface mark.
+pub struct PlantLods {
+    objects: [usize; 4],
+    slots: [usize; 4],
+    source: Vec<Placement>,
+    held: Vec<Option<usize>>,
+    errors: [f32; 4],
+}
+
+impl PlantLods {
+    /// Register four meshes for the same placements. The source bounds define
+    /// visibility at every level. Errors are in units of plant height.
+    ///
+    /// # Errors
+    /// Rejects malformed meshes, transforms or non-increasing error estimates.
+    pub fn add(
+        world: &mut World,
+        meshes: [PlantMesh; 4],
+        plants: &[Plant],
+        errors: [f32; 4],
+    ) -> Result<Self, String> {
+        if errors[0] != 0. || !errors.windows(2).all(|a| a[1].is_finite() && a[1] > a[0]) {
+            return Err("expected increasing plant errors from zero".into());
+        }
+        let start = world.objects.len();
+        let mark = world.mark_surfaces();
+        let mut slots = [0; 4];
+        for (i, mesh) in meshes.into_iter().enumerate() {
+            slots[i] = world.surfaces.len();
+            match world.add_plants(mesh.vertices, mesh.normals, mesh.colors, plants) {
+                Ok(id) => world.objects[id].bounds = world.objects[start].bounds,
+                Err(e) => {
+                    world.objects.truncate(start);
+                    world.restore_surfaces(mark);
+                    return Err(e);
+                }
+            }
+        }
+        let source = world.plants[&slots[0]].clone();
+        for slot in &slots[1..] {
+            if let Some(batch) = world.plants.get_mut(slot) {
+                batch.clear();
+            }
+        }
+        Ok(Self {
+            objects: std::array::from_fn(|i| start + i),
+            slots,
+            source,
+            held: vec![None; plants.len()],
+            errors,
+        })
+    }
+
+    #[must_use]
+    pub fn objects(&self) -> [usize; 4] {
+        self.objects
+    }
+
+    /// Partition before frame packing. The lens and surrounding view share
+    /// the same depth and colour draws. Each placement belongs to one batch.
+    ///
+    /// # Errors
+    /// Returns an error if a required surface has been removed.
+    pub fn select(
+        &mut self,
+        world: &mut World,
+        camera: &Camera,
+        height: u32,
+        scope: Option<&ScopeView>,
+        reset: bool,
+    ) -> Result<(), String> {
+        let [Some(source), Some(near), Some(mid), Some(far_batch)] =
+            world.plants.get_disjoint_mut(self.slots.each_ref())
+        else {
+            return Err("missing plant LOD batch".into());
+        };
+        let (right, up, forward) = basis(camera);
+        let absolute = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
+        let extent = absolute(forward);
+        let lateral = absolute(right);
+        let vertical = absolute(up);
+        let lens = scope.filter(|s| s.magnification() > 1.).map(|s| {
+            (
+                s.magnification(),
+                (0.5 * s.optic.true_field_deg.to_radians()).tan(),
+            )
+        });
+
+        let height_px = genos_math::f32_from_f64(f64::from(height));
+        let parallel = camera.parallel_half > 0.;
+        let projection = if parallel {
+            camera.parallel_half
+        } else {
+            camera.view_tan.max(1.0e-4)
+        };
+        let errors = self.errors.map(|e| e * height_px / (2. * projection));
+        let mut changed = false;
+        for (p, current) in self.source.iter().zip(&mut self.held) {
+            let [x, y, z] = p.bounds.center;
+            let delta = Vec3::new(x, y, z) - camera.position;
+            let [x, y, z] = p.bounds.half;
+            let half = Vec3::new(x, y, z);
+            let depth = delta.dot(forward);
+            let depth_m = if parallel {
+                1.
+            } else {
+                depth - half.dot(extent)
+            };
+            let mut scale = p.record.real[3];
+            if let Some((mag, tan)) = lens {
+                let far = depth + half.dot(extent);
+                let horizontal = delta.dot(right);
+                let vertical_offset = delta.dot(up);
+                let x = (horizontal.abs() - half.dot(lateral)).max(0.);
+                let y = (vertical_offset.abs() - half.dot(vertical)).max(0.);
+                if far > 0. && x * x + y * y <= (far * tan).powi(2) {
+                    // Preserve fine edges near the reticle. Taper the extra
+                    // detail to zero before the centre crosses the field stop.
+                    let radius_sq = (depth.max(0.) * tan).powi(2).max(f32::EPSILON);
+                    let offset_sq = horizontal * horizontal + vertical_offset * vertical_offset;
+                    scale *= mag * (1. + (1. - offset_sq / radius_sq).max(0.));
+                }
+            }
+            let next = pick(errors, depth_m, scale, if reset { None } else { *current });
+            changed |= *current != Some(next);
+            *current = Some(next);
+        }
+        if changed {
+            let mut batches = [source, near, mid, far_batch];
+            for batch in &mut batches {
+                batch.clear();
+            }
+            for (p, level) in self.source.iter().zip(&self.held) {
+                batches[level.unwrap_or_default()].push(p.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+// Same comparisons as genos_load::select_lod at one pixel with no bias.
+// Preproject the four thresholds once for the batch.
+fn pick(errors: [f32; 4], depth: f32, scale: f32, current: Option<usize>) -> usize {
+    let choose = |limit| {
+        if errors[3] * scale < limit {
+            3
+        } else if errors[2] * scale < limit {
+            2
+        } else {
+            usize::from(errors[1] * scale < limit)
+        }
+    };
+    let nominal = choose(depth);
+    match current {
+        Some(level) if nominal > level => choose(depth * (1. - LOD_HYSTERESIS)).max(level),
+        Some(level) if nominal < level && errors[level] * scale < depth * (1. + LOD_HYSTERESIS) => {
+            level
+        }
+        _ => nominal,
+    }
+}
+
+#[test]
+fn batch_selection_tracks_the_cooked_selector_on_approach_and_retreat() {
+    use genos_load::{select_lod, LodView};
+    let errors = [0., 0.0013, 0.007, 0.023];
+    for mag in [1., 4.] {
+        let mut current = None;
+        for step in (0..2000u16).chain((0..2000u16).rev()) {
+            let view = LodView {
+                depth_m: f32::from(step) * 0.731 - 2.1,
+                scale: 11.1 * mag,
+                height_px: 1440.,
+                fov_y_rad: 1.047,
+                error_px: 1.,
+                bias: 0,
+            };
+            let projected =
+                errors.map(|e| e * view.height_px / (2. * (view.fov_y_rad * 0.5).tan()));
+            let next = pick(projected, view.depth_m, view.scale, current);
+            assert_eq!(next, select_lod(&errors, view, current));
+            current = Some(next);
+        }
+    }
+}

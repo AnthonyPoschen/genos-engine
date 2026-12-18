@@ -1,7 +1,7 @@
 name forest
 kind rhai
 rhai debug/scenes/foliage.rhai
-review Compare the distant treeline through the optic and at native 4x. Check the valley edges and shrub cover.
+review Compare the distant treeline through the optic and at native 8x. Check the valley edges and shrub cover.
 checkpoint ridge 0 6 150 look 0 1.25 0
 checkpoint scope 0 6 150 look 0 1.25 0
 checkpoint detail 0 6 150 look 0 1.25 0

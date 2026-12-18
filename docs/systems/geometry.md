@@ -5,7 +5,7 @@
 Measure what the current renderer draws as an author adds vegetation to the same sightline.
 [Phase 0](virtual-geometry.md#0-establish-the-reference-and-cost) starts with one static encounter and a repeatable pan.
 The player looks across a valley at a soldier between two trees.
-Compare the outline at 150 m, through a 4× optic, in a native 4× view and on approach.
+Compare the outline at 150 m, through an 8× optic, in a native 8× view and on approach.
 
 ## Game use
 
@@ -19,6 +19,7 @@ cargo run --release -p genos-geometry-view -- --scene forest --play --mode geome
 cargo run --release -p genos-geometry-view -- --scene instanced --play --view canopy
 cargo run --release -p genos-geometry-view -- --scene nursery --play --view needles
 cargo build --release -p genos-geometry-view
+target/release/genos-geometry-view --scene botanical --lod screen --height 1440 --play
 for mode in baseline geometry reference; do
     target/release/genos-geometry-view --mode "$mode" --height 1440 --frames 60
 done
@@ -30,10 +31,11 @@ done
 | `--mode baseline` | Keep the engine's shape budget and texture streaming defaults. This is the default for ridge, forest and instanced. |
 | `--mode geometry` | Raise only the shape budget to 512 MiB for ridge or 2048 MiB for other scenes. Nursery and botanical default to this mode. Compare with baseline to find missing geometry. |
 | `--mode reference` | Use the larger scene budget, zero texture dwell and a mip bias of −12. Check the reported mip before treating the image as full detail. |
+| `--lod source\|screen` | Default source keeps the original geometry. Screen selects a level per plant for botanical and nursery and appends `screen/` to the mode directory. |
 | `--density N` | Keep 0 to 100 percent of optional vegetation. Default 100. Two trees remain at zero density. |
 | `--view NAME` | Record one checkpoint or start review there. The default records all checkpoints in file order. |
 | `--height N` | Request a 16:9 window at 360 to 2160 pixels high. Default 720. Check the actual dimensions in the report. |
-| `--frames N` | Time 1 to 10,000 frames per checkpoint. Default 60, or 3 for botanical. In interactive review an explicit count saves `review.png` and exits. |
+| `--frames N` | Time 1 to 10,000 frames per checkpoint. Default 60, or 3 for botanical with source geometry. In interactive review an explicit count saves `review.png` and exits. |
 | `--settle N` | Override the 0 to 1,000 untimed frames before replay timing and after the scope pan. Defaults to 5 for standard views and 64 for lenses. |
 | `--play` | Start interactive review. V advances, R returns to the initial checkpoint and Loop advances every 3 seconds. Select density and press Apply. Keys 1 and 2 select 0% and 100%. H hides the panel. Escape exits. |
 | `--out DIR` | Replace the default `./genos-debug` root. Writes under `DIR/geometry/MODE/` for ridge or `DIR/geometry/SCENE/MODE/` for every other scene. |
@@ -49,9 +51,9 @@ Use a different output root per repetition. A cold single view has different tex
 |---|---|
 | ridge | Count the tree groups beside the path and check gaps against the mountains. |
 | scope | Inspect the same target through the production lens. The base projection remains at 1×. |
-| detail | Compare the center of the lens with this separate narrow-field render at 4×. The reference has no glass or reticle. |
+| detail | Compare the center of the lens with this separate narrow-field render at 8×. The reference has no glass or reticle. |
 | canopy | Follow coverage from the valley floor to the peaks in the forest. |
-| mountain, mountain-scope, mountain-detail | Compare the same treeline at 1×, through the lens and at native 4× from the same eye. The aim point is 1,115 m ahead and 140 m higher. |
+| mountain, mountain-scope, mountain-detail | Compare the same treeline at 1×, through the lens and at native 8× from the same eye. The aim point is 1,115 m ahead and 140 m higher. |
 | understory | Inspect shrub leaves and grass at eye level in the forest. |
 | clearing | Check the outline at 24 m and the grass at the edges of the trail. |
 | soldier | Check the feet, uniform and weapon silhouette at 3 m. |
@@ -102,6 +104,43 @@ The two detailed trees framing the soldier remain separate. At zero density they
 - Compare `accounted_bytes` for shape pressure, `device_bytes` for renderer allocations and `shape_upload_bytes`
   for vertex transfers. Placement records use a separate per-frame upload of 32 bytes per submitted plant.
 
+## Screen-space vegetation
+
+Press V to step from the ridge to the 8× optic and then to the native 8× control.
+The mountain and nursery distance views use the same sequence. The lens covers 80% of
+the image height. The benchmark changes the fixture locally. The game optic and
+[earlier 4× captures](geometry/experiments/flora-source/README.md) stay unchanged.
+See the [8× comparison](geometry/experiments/screen-lod/README.md) for measurements.
+
+The [plant selector](../../crates/render/src/foliage/plant_lod.rs) partitions placements
+before the usual frustum and memory checks. The four levels share the original bounds.
+A placement contributes to exactly one batch. Each level with visible placements costs
+a draw per variant. The renderer keeps positions, yaw and scale fixed. No density or
+draw-distance cut occurs at the coarsest level.
+
+| Projected plant height in pixels | Original | Near | Middle | Far |
+|---|---:|---:|---:|---:|
+| Trees | ≥900 | ≥132 | ≥52 | <52 |
+| Shrubs | ≥360 | ≥95 | ≥32 | <32 |
+| Trail grass | ≥160 | ≥52 | ≥17 | <17 |
+
+These are estimates for this procedural set. A threshold of 132 means an estimated
+error of 1/132 of plant height. The [benchmark](../../debug/geometry/src/forest.rs)
+passes those errors to the one-pixel selector. Depth uses the nearest source bounds.
+During a pan, the selector holds changes across a 10% band. Replay cuts and still
+captures start with no history. The scope tests a conservative projected box against
+the circular field. Within it the selection uses the optic magnification. The extra
+detail factor falls from 2 at the reticle to 1 at the field edge with squared radius.
+Only the choice of geometry gets this extra factor. The image stays at 8× in the glass.
+
+Read `lod_instances` from finest to coarsest in each fresh pack. Compare their sum
+with the trees, bushes and clumps. Check `unpacked_in_view_ids` for budget losses.
+The inventory gives source triangles per variant and `level_triangles` for each level.
+Stored mesh and triangle counts include the entire chain. Top-level `stand_triangles`
+remains the full planting at source quality. The fresh pack counts the selected triangles.
+`selection_ms` measures CPU selection during the pan and is included in `wall_ms`.
+Check `scope_magnification`, `scope_field_deg` and `view_tan` before comparing views.
+
 ## Full source geometry
 
 Use the [nursery](../../debug/scenes/geometry/nursery.scene) to inspect the exact source meshes used by the
@@ -113,7 +152,7 @@ The full replay uses the original 12 forest cameras including the 150 m soldier 
 |---|---|
 | front, quarter, side, rear | Compare crown shapes, branch spacing and ground contact from four sides. |
 | needles, leaves, shrub, blades | Check individual sprays, leaf folds, layered shoots and grass seed heads. |
-| medium, distant, distant-scope, distant-detail | Follow the same pair from 22 m to 150 m and compare the production lens with a separate 4× projection. |
+| medium, distant, distant-scope, distant-detail | Follow the same pair from 22 m to 150 m and compare the production lens with a separate 8× projection. |
 
 The [source generator](../../debug/geometry/src/flora.rs) gives each variant a stable seed.
 The valley keeps the original tree and shrub sites and replaces the two framing trees with a fir and a broadleaf.
