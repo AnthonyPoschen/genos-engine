@@ -400,6 +400,8 @@ struct ConeGpu {
     /// bound, and take its place before a frame once they are full.
     next: Vec<Buffer>,
     next_full: bool,
+    next_pairs: u32,
+    next_report: String,
     dispatch: ConeFieldDispatch,
     next_dispatch: ConeFieldDispatch,
     /// This frame's eye, and last frame's when its probes are still in the
@@ -511,6 +513,8 @@ impl ConeGpu {
             pending: Vec::new(),
             next: Vec::new(),
             next_full: false,
+            next_pairs: 0,
+            next_report: String::new(),
             dispatch: ConeFieldDispatch::default(),
             next_dispatch: ConeFieldDispatch::default(),
             eye: [0.0; 3],
@@ -854,6 +858,15 @@ fn cone_eye_ahead(eye: [f32; 3], velocity: [f32; 3], seconds: f32) -> [f32; 3] {
     std::array::from_fn(|a| eye[a] + (velocity[a] * seconds * CONE_LEAD_BUILDS).clamp(-CONE_LEAD_MOST, CONE_LEAD_MOST))
 }
 
+/// Packed first-hit pairs per surface in cone_landscape.glsl.
+const LANDSCAPE_PAIRS: u32 = 64;
+
+fn cone_line(n: u64) -> (u32, u32) {
+    let groups = n.div_ceil(64);
+    let x = groups.min(65_535);
+    (u32::try_from(x).unwrap_or(1), u32::try_from(groups.div_ceil(x.max(1))).unwrap_or(1))
+}
+
 /// The pixel that gathers for the square of `scale` pixels holding `pixel`:
 /// the square's middle (`cone_common.glsl` `cone_gather_pixel`).
 fn cone_gather_pixel(pixel: [u32; 2], scale: u32, dims: [u32; 2]) -> [u32; 2] {
@@ -1034,7 +1047,7 @@ impl Gpu {
         let ahead = cone_eye_ahead(eye, self.cone.eye_velocity, self.cone.build_seconds);
         let stale = new_world || mover_held || !self.cone.has_fine || cone_clip_stale(self.cone.clip_eye, ahead);
         let eye = ahead;
-        if self.cone.building.is_none()
+        if self.cone.building.is_none() && self.cone.next.is_empty() && self.cone.pending.is_empty()
             && (stale || self.cone.ground_key != crate::cone_field::ground_key(world, self.cone.clip_eye))
         {
             self.cone.build_started = Some(now);
@@ -1134,7 +1147,6 @@ impl Gpu {
     /// A built field: new buffers, and its bytes queued for upload.
     fn cone_take_field(&mut self, key: u64, built: ConeBuilt) -> Result<(), String> {
         let ConeBuilt { bytes, report, dispatch, clip, .. } = built;
-        self.cone.report = report;
         let share = self.light_families();
         if self.cone.ready && self.cone.next.is_empty() {
             // A field is resident and lighting: fill the new one beside it.
@@ -1145,6 +1157,8 @@ impl Gpu {
             }
             self.cone.pending = bytes.into_iter().enumerate().map(|(k, b)| (k, b, 0)).collect();
             self.cone.next_full = false;
+            self.cone.next_report = report;
+            self.cone.next_pairs = 0;
             self.cone.next_dispatch = dispatch;
             self.cone.next_clip = clip;
             self.cone.key = key;
@@ -1170,6 +1184,8 @@ impl Gpu {
             }
         }
         self.cone.pending = bytes.into_iter().enumerate().map(|(k, b)| (k, b, 0)).collect();
+        self.cone.report = report;
+        self.cone.visibility_pairs = 0;
         self.cone.dispatch = dispatch;
         self.cone.field_clip = clip;
         self.cone.prev_clip = clip;
@@ -1216,13 +1232,22 @@ impl Gpu {
             if self.cone.next.is_empty() {
                 self.cone.ready = true;
             } else {
-                self.cone.next_full = true;
+                self.cone.next_full = self.cone.next_dispatch.surfaces == 0
+                    || !self.lighting.settings.cone.bounce
+                    || !crate::gate::guard(crate::gate::LANDSCAPE_READY);
             }
-            if let Some(started) = self.cone.build_started.take() {
-                self.cone.build_seconds = started.elapsed().as_secs_f32().clamp(0.1, 5.0);
+            if self.cone.next.is_empty() || self.cone.next_full {
+                self.finish_cone_build();
             }
         }
         Ok(())
+    }
+
+    // Predict the next clip center from the entire wait, including visibility.
+    fn finish_cone_build(&mut self) {
+        if let Some(started) = self.cone.build_started.take() {
+            self.cone.build_seconds = started.elapsed().as_secs_f32().clamp(0.1, 5.0);
+        }
     }
 
     /// Put a filled next field in the resident one's place, before a frame
@@ -1244,6 +1269,8 @@ impl Gpu {
             self.destroy_buffer(&mut old);
         }
         self.cone.next_full = false;
+        self.cone.report = std::mem::take(&mut self.cone.next_report);
+        self.cone.visibility_pairs = self.cone.next_pairs;
         self.cone.dispatch = self.cone.next_dispatch;
         self.cone.field_clip = self.cone.next_clip;
         self.cone.fresh = true;
@@ -1252,6 +1279,27 @@ impl Gpu {
             self.write_lighting_sets()?;
         }
         Ok(())
+    }
+
+    fn bind_cone_field(&self, set: Handle) {
+        unsafe {
+            (self.fns.cmd_bind_set)(self.cmd, 1, self.lighting.layout, 0, 1, &set, 0, std::ptr::null());
+        }
+    }
+
+    fn trace_landscape(&self, mut pass: [u32; 12], surfaces: u32, start: u32) -> u32 {
+        pass[3] = start;
+        pass[11] = (start + 4).min(LANDSCAPE_PAIRS);
+        let n = u64::from(surfaces);
+        if start == 0 {
+            let mut edges = pass;
+            edges[4] = 9;
+            self.cone_dispatch(21, edges, cone_line(n));
+            self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+        }
+        self.cone_dispatch(21, pass, cone_line(n * u64::from(pass[11] - start)));
+        self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+        pass[11]
     }
 
     fn cone_dispatch(&self, pipe: usize, push: [u32; 12], groups: (u32, u32)) {
@@ -1429,11 +1477,6 @@ impl Gpu {
         self.cone.last_layout = layout;
         let header = layout.header();
         let prev_header = before.prev_header();
-        let line = |n: u64| -> (u32, u32) {
-            let groups = n.div_ceil(64);
-            let x = groups.min(65_535);
-            (u32::try_from(x).unwrap_or(1), u32::try_from(groups.div_ceil(x.max(1))).unwrap_or(1))
-        };
         // The light pass first: it lights the field's voxels from this
         // frame's lamps and last frame's probes, which are still in the work
         // buffer, keyed from last frame's eye.
@@ -1526,40 +1569,47 @@ impl Gpu {
             | if fresh { 0x8000_0000 } else { 0 }
             | if turning { 0x4000_0000 } else { 0 }
             | if prev_world_full { 0x2000_0000 } else { 0 };
-        // Trace a stratified prefix on each of the first sixteen frames.
-        // Once the geometry settles, only lighting changes need a solve.
-        if fresh || !cone.bounce {
+        // Trace the replacement in its own buffers. Until the last batch
+        // finishes, the visible field keeps all of its original paths.
+        if !self.cone.next.is_empty() && self.cone.pending.is_empty() && !self.cone.next_full {
+            if cone.bounce {
+                let slot = self.flight;
+                self.write_field_sets(slot..slot + 1, true);
+                self.bind_cone_field(self.lighting.next_field_sets[slot]);
+                self.cone.next_pairs = self.trace_landscape(
+                    push(0), self.cone.next_dispatch.surfaces, self.cone.next_pairs,
+                );
+                self.bind_cone_field(self.lighting.sets[slot]);
+            }
+            self.cone.next_full = !cone.bounce || self.cone.next_pairs == LANDSCAPE_PAIRS;
+            if self.cone.next_full {
+                self.finish_cone_build();
+            }
+        }
+        if !cone.bounce {
             self.cone.visibility_pairs = 0;
         }
         let start = self.cone.visibility_pairs;
-        if surfaces != 0 && cone.bounce && (start < 64 || flushing) {
+        if surfaces != 0 && cone.bounce && (fresh || start < LANDSCAPE_PAIRS || flushing) {
+            // Only the initial field has no predecessor to light the scene.
+            if start < LANDSCAPE_PAIRS {
+                self.cone.visibility_pairs = self.trace_landscape(push(0), surfaces, start);
+            }
             let mut pass = push(0);
-            pass[3] = start;
             pass[10] = ground;
-            pass[11] = (start + 4).min(64);
+            pass[11] = self.cone.visibility_pairs;
             let n = u64::from(surfaces);
-            if start == 0 {
-                let mut edges = pass;
-                edges[4] = 9;
-                self.cone_dispatch(21, edges, line(n));
-                self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
-            }
-            if start < pass[11] {
-                self.cone.visibility_pairs = pass[11];
-                self.cone_dispatch(21, pass, line(n * u64::from(pass[11] - start)));
-                self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
-            }
             for stage in 1..=8 {
                 pass[4] = stage;
-                self.cone_dispatch(21, pass, line(n));
+                self.cone_dispatch(21, pass, cone_line(n));
                 self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
             }
         }
-        self.cone_dispatch(9, light_push, line(light_voxels));
+        self.cone_dispatch(9, light_push, cone_line(light_voxels));
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
         let mut apron_push = light_push;
         apron_push[3] = 1;
-        self.cone_dispatch(9, apron_push, line(coarse_bricks * CONE_APRON_VOXELS));
+        self.cone_dispatch(9, apron_push, cone_line(coarse_bricks * CONE_APRON_VOXELS));
         self.cone_stamp(1);
         // The clears below are transfers: order them after every compute read
         // and write of the work buffer before them, the light pass's included;
@@ -1630,7 +1680,7 @@ impl Gpu {
         self.cone.light_flush = self.cone.light_flush.saturating_sub(1);
         self.cone.frames = self.cone.frames.wrapping_add(1);
         if cone.world_layer {
-            self.cone_dispatch(10, world_push, line(coarse_bricks * CONE_BRICK_VOXELS));
+            self.cone_dispatch(10, world_push, cone_line(coarse_bricks * CONE_BRICK_VOXELS));
             compute(self);
         }
         self.cone_stamp(4);
@@ -1639,7 +1689,7 @@ impl Gpu {
                 self.cone_dispatch_indirect(8, push(c), CONE_IND_PROBES_AT + u64::from(c - 1) * 3);
                 compute(self);
             }
-            self.cone_dispatch(1, push(c), line(layout.hash[c as usize]));
+            self.cone_dispatch(1, push(c), cone_line(layout.hash[c as usize]));
             compute(self);
             let mut arg_push = push(c);
             arg_push[3] = 1;
@@ -1697,11 +1747,11 @@ impl Gpu {
                 // The lamps that moved, the tiles asked for, the tiles to
                 // trace, their rays, then each probe's own share.
                 let mut map_push = push(0);
-                self.cone_dispatch(16, map_push, line(active_lamps));
+                self.cone_dispatch(16, map_push, cone_line(active_lamps));
                 compute(self);
                 for mode in 1..4 {
                     map_push[3] = mode;
-                    self.cone_dispatch(16, map_push, line(active_lamps * CONE_MAP_TILES));
+                    self.cone_dispatch(16, map_push, cone_line(active_lamps * CONE_MAP_TILES));
                     compute(self);
                 }
                 map_push[3] = 4;

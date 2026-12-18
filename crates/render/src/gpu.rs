@@ -1728,6 +1728,13 @@ impl Renderer {
             return String::new();
         }
         let mut report = format!("{}; visibility capacity {:?} cones per cascade", cone.report, cone.layout.visibility);
+        if cone.dispatch.surfaces != 0 || !cone.next.is_empty() {
+            use std::fmt::Write as _;
+            let _ = write!(report, "; resident paths per sample: {}", 2 * cone.visibility_pairs);
+            if !cone.next.is_empty() {
+                let _ = write!(report, "; replacement paths per sample: {}", 2 * cone.next_pairs);
+            }
+        }
         if !cone.field_movers.is_empty() {
             use std::fmt::Write as _;
             let _ = write!(report, "; moving solids left out: {:?}", cone.field_movers);

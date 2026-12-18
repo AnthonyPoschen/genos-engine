@@ -188,6 +188,8 @@ pub const TERRAIN_OVERHANG: &str = "terrain_overhang";
 pub const LANDSCAPE_FACES: &str = "landscape_faces";
 /// Resolve nearby diffuse visibility on the actual landscape triangles.
 pub const LANDSCAPE_VISIBILITY: &str = "landscape_visibility";
+/// Finish the replacement field before showing its indirect light.
+pub const LANDSCAPE_READY: &str = "landscape_ready";
 /// Let resident landscape meshes block direct sunlight.
 pub const LANDSCAPE_SUN: &str = "landscape_sun";
 

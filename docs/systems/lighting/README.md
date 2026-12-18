@@ -390,7 +390,13 @@ In a field with sides or undersides, the [landscape pass](../../../crates/render
 also computes diffuse light at the individual surfaces. Nearby faces can
 share a voxel even when one faces outside and one faces inside. Each sample
 traces 128 cosine-weighted directions, eight per frame for the first 16
-frames of a field. A ray stops at the nearest opaque triangle, a nearer
+frames of a field. During a walk the renderer traces the replacement in
+the spare field buffers. The current field stays visible for all 16 batches.
+On the first frame after the swap, the renderer uses all 128 paths with
+the current lights. The initial field has no predecessor and still fills
+progressively. The camera prediction includes the time to trace the paths.
+
+A ray stops at the nearest opaque triangle, a nearer
 streamed tile or a solid blocker. The triangle normal selects the face toward
 the origin. A hit with no matching reflector absorbs the ray. A flat apron
 that continues beyond the grid can use a coplanar sample on the border.
@@ -443,6 +449,12 @@ cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_unde
   and (12, 7, 9) from the sky. The same wall now reads (0, 0, 0) in each
   control and admits both sources when open. Run with `--features knockout`
   and `GENOS_KNOCKOUT=landscape_visibility` to reproduce the leak.
+- `landscape_bounce_stays_steady_when_the_field_moves` moves the eye 4 m
+  and compares the first presented wall after replacement with the wall
+  16 frames later. Across 6,240 pixels the mean absolute channel change
+  fell from 5.35 to 0 on the RTX 4070. The limit is 1 level out of 255.
+  Use `GENOS_KNOCKOUT=landscape_ready` with `--features knockout` to show
+  the eight-direction estimate on the first frame again.
 
 See [the lighting probes](debug-standard.md#terrain-bounce) to inspect a scene.
 
