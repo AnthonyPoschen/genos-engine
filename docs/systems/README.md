@@ -19,6 +19,8 @@ Each record uses these headings:
 
 ## Records
 
+- [Game packaging](packaging.md) builds a release executable and bundles its project files for one desktop target.
+
 - [Input](input.md) owns the keyboard, the mouse, the gamepad slots, the touch points, and the action maps.
 - [Window](window.md) owns the Wayland seat, the X11 fallback, focus, pointer lock, and fullscreen.
 - [Math](math.md) owns positions, directions, matrices, quaternions, the headless exposure curves, and the proposed bloom chain.

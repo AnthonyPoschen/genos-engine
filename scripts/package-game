@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Build one release binary and pack its project files into a desktop ZIP."""
+
+import argparse
+import json
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+def slug(value):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", value):
+        raise argparse.ArgumentTypeError("use letters, digits, dots, underscores and hyphens")
+    return value
+
+
+def host(root):
+    version = subprocess.check_output(["rustc", "-vV"], cwd=root, text=True)
+    for line in version.splitlines():
+        if line.startswith("host: "):
+            return line.split()[1]
+    raise ValueError("rustc -vV did not report a host triple")
+
+
+def build(args, target):
+    command = [
+        "cargo", "build", "--locked", "--release", "--manifest-path", str(args.manifest_path),
+        "--target", target, "--bin", args.bin, "--message-format=json-render-diagnostics",
+    ]
+    if args.features:
+        command.extend(["--features", args.features])
+    messages = subprocess.check_output(command, cwd=args.manifest_path.parent, text=True)
+    executables = []
+    for line in messages.splitlines():
+        event = json.loads(line)
+        if (event["reason"] == "compiler-artifact" and event["executable"]
+                and event["target"]["name"] == args.bin and "bin" in event["target"]["kind"]):
+            executables.append(Path(event["executable"]))
+    if len(executables) != 1:
+        raise ValueError(f"expected one Cargo executable for {args.bin}, got {len(executables)}")
+    return executables[0]
+
+
+def contents(root, path, out):
+    if not path.parts or path.anchor or ".." in path.parts or "\\" in path.as_posix() or ":" in path.as_posix():
+        raise ValueError(f"expected a relative path inside the project: {path}")
+    source = root / path
+    if any(part.casefold() in {".git", ".hg", ".svn"} for part in path.parts):
+        raise ValueError(f"checkout metadata: {path}")
+    if source.is_symlink() or not source.resolve().is_relative_to(root):
+        raise ValueError(f"symbolic link: {path}")
+    if source.is_dir():
+        if out.is_relative_to(source):
+            raise ValueError(f"output directory inside selected files: {path}")
+        for child in sorted(source.iterdir()):
+            yield from contents(root, path / child.name, out)
+    elif source.is_file():
+        with source.open("rb") as stream:
+            if stream.read(64).startswith(b"version https://git-lfs.github.com/spec/"):
+                raise ValueError(f"Git LFS pointer: {path} (fetch the actual file first)")
+        yield path
+    else:
+        raise ValueError(f"missing or non-regular file: {path}")
+
+
+def package(args):
+    name = args.name or args.bin
+    args.manifest_path = args.manifest_path.resolve(strict=True)
+    root = args.manifest_path.parent
+    out = args.out.resolve()
+    target = args.target or host(root)
+    binary = build(args, target)
+    paths = set()
+    for path in args.include or [Path("assets")]:
+        if any((root / parent).is_symlink() for parent in path.parents):
+            raise ValueError(f"symbolic link in path: {path}")
+        files = set(contents(root, path, out))
+        if not files:
+            raise ValueError(f"no project files under {path}")
+        paths.update(files)
+
+    filename = name + (".exe" if binary.suffix.lower() == ".exe" else "")
+    if any(path.parts[0].casefold() == filename.casefold() for path in paths):
+        raise ValueError(f"project files overlap the executable: {filename}")
+    out.mkdir(parents=True, exist_ok=True)
+    output = out / f"{name}-{target}.zip"
+    with tempfile.TemporaryDirectory(dir=out) as scratch:
+        archive = Path(scratch) / output.name
+        with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as bundle:
+            entry = f"{name}/{filename}"
+            bundle.write(binary, entry)
+            executable = bundle.getinfo(entry)
+            executable.create_system = 3
+            executable.external_attr = 0o100755 << 16
+            for path in sorted(paths):
+                bundle.write(root / path, f"{name}/{path.as_posix()}")
+        archive.replace(output)
+    print(f"{len(paths)} project files and {filename}, {output.stat().st_size} bytes")
+    print(output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest-path", type=Path, default=Path("Cargo.toml"),
+                        help="game manifest (default Cargo.toml)")
+    parser.add_argument("--bin", required=True, type=slug, help="Cargo binary target")
+    parser.add_argument("--features", help="comma-separated Cargo features")
+    parser.add_argument("--target", type=slug, help="Rust target triple (default rustc host)")
+    parser.add_argument("--name", type=slug, help="ZIP, folder and executable name (default binary name)")
+    parser.add_argument("--include", action="append", type=Path,
+                        help="file or directory relative to the manifest (repeatable, default assets)")
+    parser.add_argument("--out", type=Path, default=Path("genos-debug/packages"),
+                        help="ZIP directory (default ./genos-debug/packages)")
+    args = parser.parse_args()
+    try:
+        package(args)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"package-game: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
