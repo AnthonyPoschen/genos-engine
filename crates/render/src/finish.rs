@@ -64,6 +64,16 @@ impl SurfaceBatch<'_> {
 }
 
 impl Surface {
+    /// Atlas storage includes every finish layer. The shader rectangles name only the first.
+    pub(crate) fn packed_tiles(&self) -> ([u32; 4], [u32; 4]) {
+        let (mut color, mut normal) = (self.color, self.normal);
+        if self.material_flags & LAYERS != 0 {
+            color[2] = color[2].saturating_mul(4);
+            normal[2] = normal[2].saturating_mul(2);
+        }
+        (color, normal)
+    }
+
     /// Update [wear, dirt] for the next draw. None restores the authored
     /// material. No texture work. Returns false on an ordinary surface.
     pub fn set_finish(&mut self, value: Option<[f32; 2]>) -> bool {
