@@ -400,6 +400,37 @@ opening `LiveScene` and returns a boxed [Preview](../../../editor/src/preview.rs
 or a launch error. Check the scene name and required assets there.
 An active vehicle drive and a project preview cannot share the controls.
 
+For an editor that starts in edit mode, call
+`genos_editor::launch_play(available, open)`. The editor evaluates
+`available(&LiveScene)` each frame. Check the loaded entry and resident
+scene data there. Do file access in a loading job started by `open`.
+The toolbar offers **Play** in supported scenes and switches to **Stop**
+during play. Right drag in the viewport supplies `Controls::look` in
+radians, positive right and up. Click **Stop** to restore the saved
+camera. Escape belongs to the project while the viewport has focus.
+Release temporary objects in `Preview::leave`. A scene switch drops
+the old world. Keep input, spawn rules and camera placement in the project.
+
+Return a `PlayMenu` from `Preview::menu` for a list of project actions.
+The panel shows the title and status even when the list is empty.
+An enabled row sends its zero-based index to `Controls::menu_choice` once
+per click. The project handles key presses and decides when to close
+the menu. Return `None` to hide it.
+
+Use `PreviewVehicle::spawn` with the terrain vehicle settings, model
+directory, eye position and yaw. It returns a parked vehicle or an
+error that leaves the scene intact. Pass the other vehicles’ hulls to
+`drive` each frame and forward `drive_sound` through the preview.
+Call `park` on exit. In `leave`, call `remove` in reverse spawn order
+before removing models you loaded earlier. The `project_vehicle` test
+checks that a failed spawn and a full teardown restore the world.
+
+For automation check `camera.play_available` in `editor.context`, drive
+`{"do":"command","id":"play"}`, then send the same command with id
+`stop`. Verify the original camera and the absence of transient objects
+after a second cycle. See [native actors](../asset-loading.md) for
+animated previews.
+
 A project can implement `Preview::motorboat` to supply one motor, propeller
 and bow for the [project audio bank](../audio.md#project-audio-banks).
 Use the camera's coordinates for all three sources. A simulation with a
@@ -413,7 +444,7 @@ Use `PreviewModel::load` once for a rigid model in the terrain world and
 axes and keyboard presses and holds. The simulation can keep running
 with neutral input during text entry, Control shortcuts or loss of focus.
 Return the camera eye in world metres, yaw and pitch in radians and a
-short control hint. Escape calls `leave` and releases the viewport.
+short control hint. In an immediate preview, Escape calls `leave` and releases the viewport.
 Models stay at their last pose for inspection. Changing scenes discards
 the preview with the old world.
 

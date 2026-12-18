@@ -19,7 +19,7 @@ use genos_scene_program::{LiveScene, Program};
 
 mod docs;
 pub mod preview;
-pub use vehicle::PreviewModel;
+pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
 mod road_motion;
 mod sound;
@@ -41,6 +41,7 @@ genos-editor: the scene editor
   --frames N        draw N frames, write a screenshot, and quit
   --scene NAME      the scene to open (default room). Settings lists the rest
   --drive JSON      an editor command run once the scene is open (repeatable)
+                    {\"do\":\"command\",\"id\":\"play\"} starts Play where supported.
                     {\"do\":\"vehicle\",...} starts a terrain drive preview.
                     See docs/systems/editor/README.md for the model and axle fields.
   --ui-system FILE  machine UI file (default $XDG_CONFIG_HOME/genos/editor.json
@@ -152,8 +153,17 @@ fn options() -> Result<Option<Options>, String> {
 
 /// Launch the Linux editor, optionally with project controls in the opening scene.
 pub fn launch(open: Option<preview::OpenPreview>) -> ! {
+    launch_editor(open.map(preview::Launch::Immediate))
+}
+
+/// Offer Play in each supported scene. Each press starts a new project preview.
+pub fn launch_play(available: fn(&preview::LiveScene) -> bool, open: preview::OpenPreview) -> ! {
+    launch_editor(Some(preview::Launch::OnPlay(preview::Play { available, open })))
+}
+
+fn launch_editor(project: Option<preview::Launch>) -> ! {
     genos_window::release_driver_on_process_exit();
-    let code = match run(open) {
+    let code = match run(project) {
         Ok(code) => code,
         Err(err) => {
             eprintln!("genos-editor: {err}");
@@ -271,6 +281,7 @@ struct Rig {
     brush: grass_brush::Brush,
     editor: Editor,
     vehicle: Option<vehicle::Preview>,
+    play: Option<preview::Play>,
     preview: Option<Box<dyn preview::Preview>>,
     preview_ms: u64,
     live: LiveScene,
@@ -386,18 +397,23 @@ const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource
     weapon: genos_scene_program::mesh_view_weapon,
 };
 
-fn run(open: Option<preview::OpenPreview>) -> Result<i32, String> {
+fn run(project: Option<preview::Launch>) -> Result<i32, String> {
     genos_scene_program::use_program(Program { name: "genos-editor", mesh_documents: Some(docs::open_documents), ..Program::MESH });
     let Some(opts) = options()? else {
         return Ok(0);
     };
-    let Some(mut session) = start(&opts)? else {
+    let (open, play) = match project {
+        Some(preview::Launch::OnPlay(play)) => (None, Some(play)),
+        Some(preview::Launch::Immediate(open)) => (Some(open), None),
+        None => (None, None),
+    };
+    let Some(mut session) = start(&opts, play)? else {
         return Ok(0);
     };
+    if (open.is_some() || session.rig.editor.playing()) && session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::active) {
+        return Err("a project preview cannot control a vehicle preview".into());
+    }
     if let Some(open) = open {
-        if session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::active) {
-            return Err("a project preview cannot control a vehicle preview".into());
-        }
         session.rig.preview = Some(open(&mut session.rig.live)?);
     }
     loop {
@@ -443,7 +459,7 @@ fn drive_opening(
 
 /// The window, the editor, and the debug pages, or `None` if the window closed
 /// before the first frame.
-fn start(opts: &Options) -> Result<Option<Session>, String> {
+fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>, String> {
     let launch = Instant::now();
     let mut live = LiveScene::open(&opts.out, &opts.scene)?;
     let (width, height) = opts.size;
@@ -499,6 +515,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
     follow(&mut editor, &camera);
     place(&mut camera, &editor);
+    editor.set_play_available(play.is_some_and(|project| (project.available)(&live)));
     let vehicle = drive_opening(opts, &mut editor, &mut live, &mut camera, &mut tools, renderer)?;
     // The runtime still has the unedited opening scene. Put the driven
     // scene there before the first reconcile, or that step would take
@@ -515,6 +532,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
         brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out),
         editor,
         vehicle,
+        play,
         preview: None,
         preview_ms: 0,
         live,
@@ -633,6 +651,8 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     }
     if inactive {
         session.rig.editor.cancel_recording();
+        session.rig.editor.cancel_play_look();
+        session.lock.follow(window, false, [frame.pointer_x, frame.pointer_y]);
     }
     if frame.minimized {
         apply_context_calls(&mut session.rig);
@@ -666,7 +686,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     step(&mut session.rig, &frame, &gated, &session.input, renderer, scripted, now_ms)?;
     if clicks.is_none() {
         let looking = session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::looking);
-        session.lock.follow(window, looking || session.rig.editor.wants_pointer_lock(), at);
+        session.lock.follow(window, frame.focused && (looking || session.rig.editor.wants_pointer_lock()), at);
     }
     let read = sync_scene(&mut session.rig, renderer);
     let now = Instant::now();
@@ -810,21 +830,13 @@ fn step(
     pointer.motion = rig.motion;
     refresh_components(rig);
     let eye = rig.editor.camera().eye();
-    if let Some(project) = &mut rig.preview {
-        let active = frame.focused && rig.editor.viewport_keys() && !pointer.ctrl;
-        let controls = preview::Controls::new(now_ms.saturating_sub(rig.preview_ms), active.then_some(input));
-        rig.preview_ms = now_ms;
-        if controls.pressed(InputCode::key_escape) {
-            project.leave(&mut rig.live);
-            rig.preview = None;
-            rig.editor.show_preview(None);
-        } else if !rig.live.loading() {
-            let view = project.update(&mut rig.live, controls)?;
-            rig.editor.look_from(view.eye, view.yaw, view.pitch);
-            rig.editor.show_preview(Some(view.hint));
-            if active {
-                pointer.keys.clear();
-                pointer.walk = [0.; 3];
+    let preview_input = frame.focused && rig.editor.viewport_keys() && !pointer.ctrl;
+    let previewing = rig.preview.is_some() || rig.editor.playing();
+    if previewing {
+        if preview_input {
+            pointer.keys.clear();
+            pointer.walk = [0.; 3];
+            if !rig.editor.playing() {
                 pointer.wheel = 0.;
             }
         }
@@ -841,12 +853,15 @@ fn step(
         rig.vehicle.as_ref().and_then(vehicle::Preview::parked_hull),
         rig.vehicle.as_ref().and_then(vehicle::Preview::driving_hit),
     );
-    let can_paint = rig.preview.is_none() && rig.live.terrain_grass().is_some() && rig.editor.viewport_keys()
+    let can_paint = !previewing && rig.live.terrain_grass().is_some() && rig.editor.viewport_keys()
         && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
         && rig.motion.is_none() && (frame.focused || scripted.is_some());
     if can_paint && input.keyboard.pressed(InputCode::key_b) && !pointer.ctrl {
         rig.brush.active ^= true;
         pointer.keys.retain(|k| !matches!(k, EditorKey::Char('b' | 'B')));
+    }
+    if let Some(play) = rig.play {
+        rig.editor.set_play_available(!rig.brush.active && !rig.live.loading() && (play.available)(&rig.live));
     }
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
     rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
@@ -858,6 +873,15 @@ fn step(
     };
     if let Err(err) = result {
         eprintln!("genos-editor: {err}");
+    }
+    let active = preview_input && rig.editor.viewport_keys();
+    if let Err(error) = rig.step_preview(now_ms, active.then_some(input)) {
+        if rig.play.is_none() {
+            return Err(error);
+        }
+        eprintln!("genos-editor: {error}");
+        rig.leave_preview();
+        rig.editor.play_failed(error);
     }
     renderer.follow_camera_motion(eye, rig.editor.camera().eye());
     save_edits(&mut rig.editor, &mut rig.live);

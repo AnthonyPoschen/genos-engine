@@ -224,9 +224,10 @@ pub struct Pack {
     /// Parallel to `draws`: occluder index in `occs` when the object affects light.
     pub draw_occluder: Vec<Option<u32>>,
     /// Parallel to `draws`. Skins use (base, count). Painted terrain uses
-    /// (base + 1, 0) so both vertex passes leave morph weights alone.
+    /// (base + 1, 0) for its brush index. Distant tufts use the same offset
+    /// convention for one shared wind record, with zero for still air.
     pub draw_skin: Vec<(u32, u32)>,
-    /// Binding 8 stores the visible skin palettes and the shared grass cover index.
+    /// Binding 8 stores skin palettes, grass cover and distant wind.
     pub bones: Vec<crate::world::BoneDualQuat>,
     /// Cells over the occluders and the lamps the light passes walk.
     pub grid: SceneGrid,
@@ -552,6 +553,7 @@ pub fn pack_frame(
     let mut bones = Vec::new();
     let mut skin_ranges = vec![None; world.skins.len()];
     let mut cover_base = None;
+    let mut wind_base = None;
     let mut draws = Vec::new();
     let mut draw_object = Vec::new();
     let mut draw_occluder = Vec::new();
@@ -574,6 +576,15 @@ pub fn pack_frame(
                         skin_ranges.get_mut(*skin).map_or((0, 0), |range| {
                             *range.get_or_insert_with(|| {
                                 let palette = &world.skins[*skin];
+                                // Static tuft draws share one wind sample, regardless of root count.
+                                // A one-based index leaves zero for calm air.
+                                if palette.is_empty() && matches!(&draw, PackedDraw::Shape { material_flags, .. } if material_flags & crate::foliage::MAT_STRAND != 0) {
+                                    let offset = world.grass_cover.air.map_or(0, |air| *wind_base.get_or_insert_with(|| {
+                                        bones.push(air);
+                                        u32::try_from(bones.len()).unwrap_or(0)
+                                    }));
+                                    return (offset, 0);
+                                }
                                 let base = u32::try_from(bones.len()).unwrap_or(u32::MAX);
                                 let count = u32::try_from(palette.len()).unwrap_or(0);
                                 bones.extend_from_slice(palette);

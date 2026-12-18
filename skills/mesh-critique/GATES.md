@@ -63,6 +63,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   water level. Check depth across the channel and clearance under the
   beams. At the same X and Z, probe the [support height](../../docs/systems/terrain.md#static-scenery)
   above and below the deck. Drive across both joins and check tyre contact.
+
+- **A yard stays blurry at mip 0.** Check the [visible surface and its texels per meter](../pbr-materials/TERRAIN.md#budget-detail-in-meters).
+  A 2080 px yard image covered 208 m. Each 20 mm stone occupied just 0.2 texels.
+  Measure the exported UVs, inspect the same walk view and check the site marks from above.
+
 - **A clear windscreen can hide a blocked mirror.** From the actual driver
   eye, turn towards each mirror and capture the view. Cast segments to
   the centre and points just inside its rim against the exported cabin.
@@ -86,6 +91,17 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   the shoulder with lane paint hidden as well.
 
 ### Body and head
+
+- **A painted eye can pass the depth test.** Require a cornea hit on
+  the eye part with lids open. Compare [moving margins](../humanoid/HEAD.md#moving-eyes-and-lips)
+  in untextured close-ups through a blink and speech. Watch for exposed
+  globe, doubled irises, teeth crossing lips and pulled mouth corners.
+- **A convincing front and a flat profile.** Compare untextured front,
+  profile and three-quarter views at the same scale. Use [paired depth
+  measurements](../humanoid/HEAD.md#measure-a-face-in-two-views) for the
+  eyelids, nose wings, grooves and mouth corners as well as the centre
+  line. Compare the skull with hair hidden, then check the silhouette
+  against the reference with the style enabled.
 
 - **A shelf beside the neck.** With armour off, trace the top edge of
   each outfit from outside the ear to the outer shoulder. Look for a
@@ -226,8 +242,123 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Black under the kit:** an AO bake against the whole outfit makes the cloth under the carrier, the belt and the pouches black (no light, and full cavity dirt). It shows as soon as that slot is off. Bake the hidden regions (`*_under_*` parts) against the garment and the body only, and render each top with the armour slot off.
 - **Square blocks on a character that the map does not have:** the soldier's camo drew as flat blocks the size of a face while the atlas was sharp. The streamer kept a coarse mip because it read the mip demand from one triangle (fixed: it reads the finest of many). Compare a crop of the atlas with the render before you judge the map.
 
+### Soft bodies in motion
+
+Do this for every deforming surface, including skin, fabric, flexible
+gear and soft props. Repeat after changing the surface or its motion.
+
+1. Freeze a baseline. Save the mesh, bind wireframe, clip list and
+   cameras. Run the [deformation probe](../../docs/systems/mesh-checks.md#animated-surface-deformation)
+   with `--rest --heatmap`, then `--all-clips --fps 30 --heatmap` on
+   the saved asset. Include transitions, short actions and secondary
+   layers. Check that the reported clip names match the intended set.
+   Use separate output directories for each set and view.
+2. Start with the whole surface. Include detached and hidden parts.
+   Use `--group-by part` or `--group-by bone` and explicit limits to
+   record the worst time in each region and the number of newly affected
+   faces. A blink can dominate every global warning while a hand pinches
+   in the same frame. Account for unmatched and overlapping faces.
+   Compare the **Clip max on bind** rows
+   from front and back. They show each face at its own worst sample.
+   A single worst frame can hide a second fault elsewhere. Compare
+   compression and stretch, then use `--peak` for twist, shear, crowding
+   or a fold. Distinguish elongated faces already in bind from new
+   clumps, narrow corners and bends across a quad's diagonal.
+3. Keep the face IDs, affected count, clip and time. Include the rows
+   on both sides of each hot patch. Replay the peak and neighbouring
+   frames in wireframe and clay, with the same view, scale and colours.
+   Rotate under overhangs and inside seams. Inspect contact separately
+   for gaps and crossings. A bright pixel inside a closing fold and a
+   wide band of visible strain deserve different priorities.
+   For a short-lived fault, record matched clay playback through entry,
+   peak and release. Use the same camera path, light and sample times
+   on both exports. For quarter speed at 24 fps, evaluate 96 poses per
+   second of motion. Show the source time and inspect the saved frames.
+   Keep a wider view alongside the close-up to catch changes in volume.
+4. Look for dents that span many faces even when individual faces pass.
+   Trace stable landmarks across the fold, measure their
+   [deviation from the chord](../../docs/systems/mesh-checks.md#animated-surface-deformation)
+   and inspect the section from the side. Calibrate a local limit on a
+   known bad pose and a reviewed improvement. Check the silhouette too.
+   Trace another section across the hidden side. A single trace can
+   miss a second pocket or a crease that moved one row over.
+5. Isolate the cause. Check both triangulations of suspect quads at
+   rest. Space dense rows and move poles off the crease first. If the
+   fault appears only in motion, isolate one driver at a time and compare
+   adjacent **exported** weights, pivots and rotation axes. Check the
+   effect of pruning small influences. Spread the change along connected
+   edges, especially short ones. Never smooth across a gap just because
+   the two surfaces approach each other.
+6. If a weight field cannot follow the bend, fit offsets over a range
+   of poses in the local joint frame. Anchor the patch boundary and
+   landmarks. Penalise stretch, compression and abrupt normal changes
+   on both diagonals. Preserve the intended contact length and outer
+   contour. For simulation, inspect constraints, contact thickness and
+   solver convergence at the failing step. Retest without the suspect
+   driver or constraint to confirm the diagnosis.
+   If a ridge follows the patch boundary, include a second fixed ring
+   in the normal comparison. This constrains the slope across the join
+   without moving the neighbouring contact surface. Check for area
+   loss when both principal directions shorten together. In a fit,
+   penalise the squared shortfall below a chosen area fraction. Check
+   shear separately when one direction lengthens as the other shrinks.
+   Recalibrate on the actual export after combining the drivers.
+7. Recheck the exported surface at the same times and at higher sample
+   density around short events. Inspect the full set again for strain
+   transferred to a neighbour, the other side or a transition. Review
+   overlapping drivers, blends and loops in playback. Hold back poses
+   from the fit. Combine rotation, bend and load in new directions and
+   check the return to rest. Save a regression that fails on the original
+   asset. Record which motions, layers and sample times you covered.
+
+**Closed seam with crushed ends.** A knee held 137 mm of centre contact
+while the ends of the crease reached 18× compression. Check the flanks
+and the centre independently. Measure signed gaps or triangle crossings
+between non-neighbouring surfaces. Distinguish an intentionally embedded
+root or joined insert from a new crossing on exposed skin. A clean strain
+map alone cannot rule out penetration between distant faces.
+
+**Contact between samples.** When two surfaces pass quickly, test
+crossings at each pose used for slow playback and at the clip keys.
+A 10 Hz sweep missed both passes of the thighs in a sprint. At 96 Hz
+eight poses crossed, even though every face stayed below 2× stretch.
+Select opposing patches in bind space, keep the original vertex IDs
+and evaluate only those vertices with `human_deform.sampling_copy`
+when the mesh allows it. Run `human_checks.crossing_quads` on the
+posed patches. Include approach and separation on both sides of each
+event. Record the sample rate and the first failing time. This checks
+strict crossings at samples. For grazing or sustained contact also
+measure signed separation.
+
+For simulated or procedural motion, capture evaluated positions with
+stable IDs and call `DeformationScan.fields` in bind vertex order for the
+selected region. Keep a per-face maximum across samples. Validate contact
+and the rendered shape separately. If the surface remeshes, establish
+correspondence before comparing strain. A clip scan alone cannot check
+simulation, runtime blending or collisions.
+
 ### Poses and animation
 
+- **Pinch across a single quad.** A sprint passed the edge and average
+  face normal checks while a quad folded 87° across its diagonal.
+  [Sweep the clip and save the peak heat map](../../docs/systems/mesh-checks.md#animated-surface-deformation).
+  Compare bind and posed wireframes, then check the [silhouette](../humanoid/RIG.md#catch-compression-in-motion)
+  without texture. A smooth-looking heat map can still hide a broad hip dent.
+- **Toes still extended in flight.** Check the [loaded and airborne feet](../humanoid/ANIMATION.md#release-the-toes-after-push-off)
+  independently. A valid plant on one side says nothing about the other.
+
+- **Gap at the hinge, crossing farther up the limb.** A knee retained
+  98.3% of its measured volume while the surfaces crossed by 16.8 mm.
+  [Measure the continuous contact strip and signed gap](../humanoid/RIG.md#measure-the-inside-of-a-closing-joint)
+  through both sides of the motion. Reject a second pivot or inflated
+  outer contour in clay even if strain and contact pass.
+  For a [low crawl](../humanoid/ANIMATION.md#low-crawl) inspect opposite
+  arm and knee contacts after the final skin corrections.
+- **A lump travels along the upper arm or thigh.** A walking hip
+  passed its edge check while adjacent faces turned through 178°.
+  [Check local turns and the outline](../humanoid/RIG.md#catch-compression-in-motion)
+  in a view anchored to the limb. Include idle, the stride extremes
+  and the frame between them.
 - **Fingers look plugged into a flat palm.** Dunlin passed connectivity
   and fold checks with three short, sharp notches. Look across the
   knuckles in an open hand from both sides. Measure how far each web

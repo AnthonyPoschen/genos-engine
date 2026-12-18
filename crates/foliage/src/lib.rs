@@ -33,13 +33,17 @@ impl Wind {
     }
 
     #[must_use]
+    pub fn phase(&self) -> f32 {
+        f32::from(u16::try_from(self.seed.wrapping_mul(2_654_435_769) >> 16).unwrap_or_default())
+            * (std::f32::consts::TAU / 65536.0)
+    }
+
+    #[must_use]
     pub fn sample(&self, position: Vec3, time_s: f32) -> Vec3 {
         if self.gust == 0.0 || self.velocity == Vec3::ZERO {
             return self.velocity;
         }
-        let phase = f32::from(
-            u16::try_from(self.seed.wrapping_mul(2_654_435_769) >> 16).unwrap_or_default(),
-        ) * (std::f32::consts::TAU / 65536.0);
+        let phase = self.phase();
         let p = position - self.velocity * time_s;
         let broad = (p.dot(Vec3::new(0.41, 0.18, 0.32)) + phase).sin();
         let ripple = (p.dot(Vec3::new(-0.79, 0.53, 1.28)) + phase * 3.0).sin();

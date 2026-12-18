@@ -1,7 +1,7 @@
 //! Mouse and keyboard paths through the full-window editor.
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
-use genos_editor_dock::{Editor, EditorInput, EditorKey};
+use genos_editor_dock::{Editor, EditorInput, EditorKey, PlayMenu};
 use genos_json::{parse, Value};
 use genos_scene::{Scene, Vec3};
 
@@ -48,6 +48,93 @@ fn state(editor: &mut Editor) -> Value {
 
 fn panel(editor: &mut Editor, name: &str) {
     assert_eq!(state(editor).get("panel").and_then(Value::as_str), Some(name));
+}
+
+#[test]
+fn play_and_stop_keep_walk_and_block_viewport_edits() -> Result<(), String> {
+    let mut editor = demo();
+    editor.set_play_available(true);
+    editor.drive_on_terrain(r#"{"do":"camera","mode":"walk","speed_mps":20}"#, &|_| Some(10.))?;
+    let before = editor.camera();
+    click(&mut editor, 378., 36.);
+    assert!(editor.playing());
+    editor.look_from(Vec3::new(0., 2., 5.), 0., 0.);
+    let player = editor.camera();
+    click(&mut editor, 640., 360.);
+    editor.input(&EditorInput {
+        x: 640., y: 360., now_ms: 100, walk: [1., 1., 0.], wheel: 1.,
+        ..EditorInput::default()
+    })?;
+    assert_eq!(editor.selection(), []);
+    assert_eq!(editor.camera(), player);
+    click(&mut editor, 378., 36.);
+    assert_eq!(editor.camera(), before);
+    let report = state(&mut editor);
+    let camera = report.get("camera").expect("camera");
+    assert_eq!(camera.get("mode").and_then(Value::as_str), Some("walk"));
+    assert_eq!(camera.get("speed_mps").and_then(Value::as_f64), Some(20.));
+    Ok(())
+}
+
+#[test]
+fn play_owns_right_drags_in_the_viewport_and_yields_escape_to_find() -> Result<(), String> {
+    let mut editor = demo();
+    click(&mut editor, 640., 360.);
+    let selection = editor.selection();
+    let before = editor.camera();
+    editor.set_play_available(true);
+    editor.drive(r#"{"do":"command","id":"play"}"#)?;
+    editor.look_from(Vec3::new(1., 3., 5.), 0., 0.);
+    let mut drag = EditorInput {
+        x: 378., y: 36., buttons: [false, true, false], ..EditorInput::default()
+    };
+    editor.input(&drag)?;
+    assert!(!editor.wants_pointer_lock());
+    pointer(&mut editor, 640., 360., false);
+    drag.x = 640.;
+    drag.y = 360.;
+    editor.input(&drag)?;
+    assert!(editor.wants_pointer_lock());
+    assert_eq!(editor.play_look(), [0.; 2]);
+    drag.motion = Some([8., -4.]);
+    editor.input(&drag)?;
+    let [right, up] = editor.play_look();
+    assert!(right > up && up > 0.);
+    editor.cancel_play_look();
+    assert!(!editor.wants_pointer_lock());
+    editor.input(&drag)?;
+    assert_eq!(editor.play_look(), [0.; 2]);
+    keys(&mut editor, vec![EditorKey::Find]);
+    panel(&mut editor, "find");
+    keys(&mut editor, vec![EditorKey::Clear]);
+    assert!(editor.playing());
+    keys(&mut editor, vec![EditorKey::Clear]);
+    assert!(editor.playing());
+    click(&mut editor, 378., 36.);
+    assert!(!editor.playing());
+    assert_eq!(editor.selection(), selection);
+    assert_eq!(editor.camera(), before);
+    Ok(())
+}
+
+#[test]
+fn play_requires_a_supported_scene_and_a_free_vehicle_camera() -> Result<(), String> {
+    let mut editor = demo();
+    assert!(editor.run("play").is_err());
+    editor.set_play_available(true);
+    editor.show_drive(Some((0., true)));
+    assert!(editor.run("play").is_err());
+    editor.show_drive(None);
+    let before = editor.camera();
+    editor.run("play")?;
+    editor.look_from(Vec3::ZERO, 0., 0.);
+    editor.play_failed("Missing terrain".into());
+    assert_eq!(editor.camera(), before);
+    editor.run("play")?;
+    editor.open_scene(editor.scene().clone());
+    assert!(!editor.playing());
+    assert!(editor.run("play").is_err());
+    Ok(())
 }
 
 #[test]
@@ -473,5 +560,39 @@ fn closing_a_tool_keeps_the_save_error_visible_until_a_success() -> Result<(), S
     assert_eq!(state(&mut editor).get("save_error").and_then(Value::as_str), Some(reason));
     editor.set_save_error(None);
     assert_eq!(state(&mut editor).get("save_error"), Some(&Value::Null));
+    Ok(())
+}
+
+#[test]
+fn play_menu_delivers_one_choice_per_press_and_ignores_unavailable_rows() -> Result<(), String> {
+    let mut editor = demo();
+    editor.set_play_available(true);
+    editor.run("play")?;
+    let mut menu = PlayMenu {
+        title: "Equipment".into(),
+        status: "Ready".into(),
+        choices: vec!["Scout".into(), "Transport".into()],
+        enabled: true,
+    };
+    editor.show_play_menu(Some(menu.clone()));
+    pointer(&mut editor, 1100., 202., true);
+    assert_eq!(editor.take_play_choice(), Some(1));
+    pointer(&mut editor, 1100., 156., true);
+    assert_eq!(editor.take_play_choice(), None);
+    pointer(&mut editor, 1100., 156., false);
+    click(&mut editor, 1100., 156.);
+    assert_eq!(editor.take_play_choice(), Some(0));
+
+    menu.enabled = false;
+    editor.show_play_menu(Some(menu.clone()));
+    click(&mut editor, 1100., 156.);
+    assert_eq!(editor.take_play_choice(), None);
+    menu.choices.clear();
+    menu.enabled = true;
+    editor.show_play_menu(Some(menu));
+    click(&mut editor, 1100., 156.);
+    assert_eq!(editor.take_play_choice(), None);
+    click(&mut editor, 378., 36.);
+    assert!(!editor.playing());
     Ok(())
 }

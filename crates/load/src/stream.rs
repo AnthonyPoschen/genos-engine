@@ -217,6 +217,20 @@ impl Streamer {
         self.pending.clear();
         self.committed = 0;
         self.evicted.clear();
+        // No queued work belongs to the replacement atlas. Keep the measured
+        // throughput but start its admission window as for a fresh scene.
+        self.rate = 0;
+        self.starved = 0;
+        self.last_admit = 0;
+    }
+
+    /// Replace the whole atlas after draining its transfer queue. Fence polling
+    /// includes the previous draw's latency, so it cannot estimate the first
+    /// upload to a new image. Retain the measured disk and decode rates.
+    pub fn replace_atlas(&mut self) {
+        self.clear();
+        self.meter.transfer_bytes = 0;
+        self.meter.transfer_ms = 0;
     }
 
     /// Bytes per millisecond of the slowest measured path.
@@ -567,7 +581,7 @@ impl Streamer {
         } else if self.rate == 0 {
             self.rate = (sustainable / 4).max(1);
         } else if base_ms * 4.0 < frame_budget_ms * 3.0 {
-            let grown = self.rate.saturating_mul(3) / 2;
+            let grown = self.rate.saturating_add(self.rate.div_ceil(2));
             let cap = sustainable.max(1);
             self.rate = grown.min(cap).max(1);
         }
@@ -1296,6 +1310,31 @@ mod tests {
         assert!(stream.evict_for_oom());
         assert!(!stream.holds_memory(0, 1));
         assert!(!stream.evict_for_oom());
+    }
+
+    #[test]
+    fn a_replacement_atlas_can_use_the_first_frame_after_a_slow_scene() {
+        let budget = Budget::from_heap_size(1 << 30, 0, 0, Headroom::default());
+        let mut stream = Streamer::new(0, 0.0, 0);
+        stream.observe_disk(1 << 20, 1);
+        stream.observe_transfer(4096, 100);
+        stream.add_texture(8, 8, &[256, 4]);
+        for _ in 0..40 {
+            stream.step(&budget, &[], 40.0, 16.0);
+        }
+        assert_eq!(stream.rate(), 1);
+        stream.replace_atlas();
+        stream.add_texture(256, 256, &[262_144, 65_536, 4]);
+        let view = [TextureView {
+            index: 0,
+            distance: 1.0,
+            visible: true,
+            derivatives: Some(near_derivatives(256)),
+        }];
+        stream.step(&budget, &view, 8.0, 16.0);
+        assert_eq!(stream.bytes_per_ms(), 1 << 20);
+        assert!(stream.holds_memory(0, 0), "the old one-byte rate stranded the new atlas");
+        assert!(!stream.is_resident(0, 0), "the upload still needs its fence");
     }
 
     #[test]

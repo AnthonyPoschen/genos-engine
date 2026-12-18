@@ -1,4 +1,13 @@
 impl Gpu {
+    // Scene and G-buffer shaders take the high bits as the SSBO index.
+    // The low byte selects a procedural blade, with no extra draw per copy.
+    fn draw_span(&self, draw: &DrawSpan) {
+        debug_assert!((1..=256).contains(&draw.copies));
+        unsafe {
+            (self.fns.cmd_draw)(self.cmd, draw.count, draw.copies, draw.first, draw.instance << 8);
+        }
+    }
+
     fn make_aa_pipes(&mut self) -> Result<(), String> {
         #[repr(C)]
         struct Binding {
@@ -401,7 +410,7 @@ impl Gpu {
                         (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
                         bound = self.shapes.buffer;
                     }
-                    (self.fns.cmd_draw)(self.cmd, draw.count, 1, draw.first, draw.instance);
+                    self.draw_span(draw);
                 }
                 (self.fns.cmd_bind_pipe)(self.cmd, 0, world_pipe);
             }
@@ -420,7 +429,7 @@ impl Gpu {
                     (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
                     bound = buffer;
                 }
-                (self.fns.cmd_draw)(self.cmd, draw.count, 1, draw.first, draw.instance);
+                self.draw_span(draw);
             }
             if overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null() {
                 self.draw_overlay_quads(width, height);

@@ -237,6 +237,12 @@ impl LiveScene {
         self.app.load_epoch
     }
 
+    /// The active catalog entry, including the project's terrain models and checkpoints.
+    #[must_use]
+    pub fn entry(&self) -> &genos_scene_lib::Entry {
+        self.app.entry()
+    }
+
     /// The open catalog scene's name.
     #[must_use]
     pub fn scene_name(&self) -> &str {

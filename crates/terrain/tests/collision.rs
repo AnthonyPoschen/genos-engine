@@ -80,6 +80,19 @@ fn slide_continues_along_the_fence_and_stops_at_a_corner() -> Result<(), String>
 }
 
 #[test]
+fn a_walker_meets_the_nearest_parked_body_in_either_order() {
+    let index = Obstacles::default();
+    let car = |z| Hull::new(Mat4::IDENTITY, Vec3::new(0., 1., z), Vec3::new(1., 0.8, 2.));
+    for parked in [[car(5.), car(10.)], [car(10.), car(5.)]] {
+        let (travel, blocked) =
+            index.walk_with_hulls(Vec3::ZERO, Vec3::Z * 12., &parked, &|_| Some(0.));
+        assert!(blocked && (travel.z - 2.688).abs() < 0.01);
+        assert!(!parked[0].overlaps(parked[1]));
+        assert!(parked[0].overlaps(car(7.)));
+    }
+}
+
+#[test]
 fn an_overhead_beam_and_a_low_kerb_do_not_block_the_walker() -> Result<(), String> {
     for y in [1.6, -0.6] {
         let index = rail(Vec3::Y * y)?;

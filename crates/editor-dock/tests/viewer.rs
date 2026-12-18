@@ -576,6 +576,23 @@ fn the_solid_switch_trades_the_fill_for_the_strokes_and_the_material_changes_the
 }
 
 #[test]
+fn opening_a_mesh_during_play_restores_the_editor_camera_before_the_viewer_takes_it() -> Result<(), String> {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    let camera = editor.camera();
+    editor.set_play_available(true);
+    editor.run("play")?;
+    editor.look_from(genos_scene::Vec3::ZERO, 1., 0.);
+    editor.open_viewer("box")?;
+    assert!(!editor.playing());
+    assert!(editor.run("play").is_err());
+    editor.close_viewer();
+    assert_eq!(editor.camera(), camera);
+    Ok(())
+}
+
+#[test]
 fn escape_closes_the_view_and_restores_the_camera_and_the_selection() {
     let _turn = turn();
     REVISION.store(1, Ordering::SeqCst);

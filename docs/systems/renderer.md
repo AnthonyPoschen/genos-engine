@@ -65,7 +65,11 @@ Lighting is described in [Lighting](lighting/README.md). The raster writes a G-b
 
 ### Foliage
 
-[Tree and strand draws](../../crates/render/src/foliage.rs) keep bind geometry resident. Trees use the skin palette for joints. A new cut rebuilds the bind geometry at the contact plane and leaves the stump on the parent. A fixed field groups up to 32 patches per draw. Moving fields reuse one slot per patch. The first joint index selects four offset records and the weights interpolate the bend. Both vertex passes use [the same deformation](../../crates/render/shaders/strands.glsl). Packing copies each palette once, after visibility and shape admission. The [landscape grids](foliage.md#flight-over-a-painted-landscape) carry exact bind roots, patch spacing and width offsets. Their two nearest levels use guides. Distant tufts skip palette reads.
+[Tree and strand draws](../../crates/render/src/foliage.rs) keep bind geometry resident. Trees use the skin palette for joints. A new cut rebuilds the bind geometry at the contact plane and leaves the stump on the parent. A fixed field groups up to 32 patches per draw. Moving fields reuse one slot per patch. On individual blades and plain strands the first joint index selects four offset records and the weights interpolate the bend. Both vertex passes use [the same deformation](../../crates/render/shaders/strands.glsl). Packing copies each palette once, after visibility and shape admission. The [landscape grids](foliage.md#flight-over-a-painted-landscape) use four guides per patch on the two closest levels. All farther levels share one 32-byte wind record in binding 8 when wind is active.
+
+[Tuft draws](../../crates/render/shaders/grass_tuft.glsl) keep one triangle per anchor in the vertex pool. One instanced draw expands all anchors in a patch. The low byte of the Vulkan instance number selects a stem and the high bits select the instance record. Depth, colour and mirror passes use the same numbering. The separate portal shader retains its original indexing and does not expand vegetation. A distant tuft uses a one-based wind offset with zero joint count. Zero offset means calm air.
+
+[Meadow geometry](../../crates/render/src/foliage/meadow.rs) uses a species code, a canopy colour index and a stable fade phase per blade. The stem and seed head fade together. As the view widens, blades take on the [mean colour of their stand](../../crates/render/shaders/grass_palette.glsl). The terrain underneath uses the same world-space pattern and palette. Plain hair and fur ribbons keep their supplied colours.
 
 Painted terrain shares a [spatial index of brush discs](../../crates/render/src/world/grass_cover.rs) in binding 8. The first visible overlapping patch uploads it. A zero skin count and a one-based offset let the fragment shader look up the most recent stroke. The [cover shader](../../crates/render/shaders/grass_cover.glsl) filters detail by the projected pixel footprint. See the [foliage checks](foliage.md#probes-and-checks).
 
@@ -206,6 +210,13 @@ Run `cargo test -p genos-render --lib fxaa_uses_the_display_channels` to check b
 For the displayed HDR image, enable FXAA in a textured scene. Check that `render.get_hdr` reports `hdr10` and format 64 or 58. Capture the visible window at a fixed pose with FXAA off and on. On Wayland, use `grim -g "X,Y WIDTHxHEIGHT" display.png` with the window bounds. Look for saturated blue pixels across neutral surfaces. The editor's HDR screenshot reads the parallel SDR encode buffer, so it can look clean even when the filter corrupts the displayed image.
 
 ## Building material atlases
+
+`World::add_gltf_instances` reuses existing colour, normal and occlusion
+rectangles when their dimensions and pixel bytes match. Each instance
+keeps its own transforms and materials. To unload a temporary group,
+call `mark_surfaces` before loading, remove the draws, then call
+`restore_surfaces` in reverse load order. Check the atlas sizes with
+`get_material_stats` when spawning another copy of the same model.
 
 Use `world.batch_surfaces(|batch| { ... })` when loading multiple materials. The batch exposes `objects`, `surfaces`, `add_color_surface`, `add_pbr_surface` and `add_finish_surface`. Each append keeps earlier rectangles in place and reuses the atlas allocation when capacity permits. The renderer hashes each changed atlas once on return, including on an early return. A rejected normal image leaves the colour atlas unchanged. Earlier successful additions remain. Individual calls on `World` each complete their own batch.
 

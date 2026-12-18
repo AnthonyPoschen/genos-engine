@@ -2,6 +2,29 @@
 
 A clip that plays well alone can still blend badly. These rules make clips that the engine can layer, sync and warp (the plan is [docs/systems/animation/plan.md](../../docs/systems/animation/plan.md)). Clips on the standard skeleton ([RIG.md](RIG.md)) go in a `.clips` clip set so every humanoid can use them; a character's own clips stay in its document.
 
+## Check skin motion when authoring a clip
+
+Run the [soft-body review](../mesh-critique/GATES.md#soft-bodies-in-motion)
+on each shared body after editing clips, masks, drivers or blends. Test
+the endpoints, in-betweens, both sides of a cycle, transitions and the
+release from contact. Sample the actual runtime blend separately from
+its source clips. Keep the motion fixed while diagnosing a skin fault.
+
+Use a temporary clip set with combinations absent from the fit. Include
+a turned head with an open jaw, a wrist bend with thumb opposition,
+mirrored high reaches with knee lift, and independent facial controls.
+Test approach to the rig's limits separately from ordinary movement.
+Compare the same triangle IDs, contact runs and clay profiles against the
+previous export. Follow the [joint repair procedure](RIG.md#catch-compression-in-motion)
+when several motions fail in the same place.
+
+Check for distant collisions even when each joint stays inside its own
+limits. A bent elbow on a high reach drove the hand into the face. An
+index rotation crossed the middle finger while the web passed strain
+checks. If the bone paths intersect, adjust the reach or finger arc.
+Keep such poses as negative controls for collision detection. Skin
+offsets are for local tissue compression around a plausible pose.
+
 ## Names
 
 `<action>_<direction>` for locomotion, `<action>` for the rest. Lower case, underscores.
@@ -40,6 +63,18 @@ A sine-wave swing of the thigh and shin slides the feet: the soldier's gate meas
 - **Plant curves.** `foot_l_plant` and `foot_r_plant` are 1 while the foot is on the ground and 0 in the air, with a short ramp at contact and lift (plan stage 6). Foot IK only works where the curve is 1. A clip in a clip set carries them as `"curves": {"foot_l_plant": [[time, value], ...]}`. Make them from the ankle height: 1 within 4 cm of the ankle's lowest point in the cycle, 0 from 6 cm. A tighter threshold (1 cm) planted the soldier's walk for only 14 % of the cycle, because the heel lifts before the toe leaves the ground; a real walk is planted about 60 % (the v2 soldier: walk 57 %, run 25 to 33 %, sprint 20 %).
 - **The weapon bone holds one grip in every clip.** An upper-body layer's mask includes `weapon`; where a locomotion clip leaves it at rest, the weapon turns in the hand as the layer blends. The soldier's locomotion keys the grip that the upper-body clips key.
 
+### Release the toes after push-off
+
+Follow each foot from toe contact through flight, including the cycle
+seam. Measure pad height on the posed skin and compare foot and toe
+directions with their bind angle using [toe_bend](../../docs/systems/mesh-checks.md#humanoid-bends).
+A steep ankle pitch can persist into flight. Release the toe extension
+smoothly after the last loaded key so the toes follow the airborne
+foot. In one sprint the toes were still extended 47° at 182 mm of
+clearance. Verify both feet, the last push, the next plant, and the
+lowest intervening sample. A low crawl needs its own support timing.
+Use ball height during transitions where there is no gait phase.
+
 ## Directions
 
 - **A soldier side-steps; the feet never cross.** The hips and the rifle face forward and the feet stay apart, so the weapon platform is stable. Each foot moves speed × cycle in its one swing. In a walk (no flight) the gap between the feet opens and closes by speed × cycle × the sideways share, so a side-step is slower or quicker than the forward walk: the soldier's `walk_l` takes short quick steps, 0.8 m/s at a 0.55 s cycle (the feet 12 to 58 cm apart; at the walk's 1.0 s cycle the same feet allow only 0.5 m/s). A run has flights: across the hips the airborne foot keeps pace with the planted one and both move together in the flights (`pair` 0.85), so the gap changes by 0.15 of a free swing's and `run_l` moves 2.4 m/s (the feet 19 to 41 cm apart). The crouch side-step moves 0.45 m/s. The generator widens the stance until the feet are 12 cm apart at the narrowest. Each direction's speed goes in the animator's `[angle, speed, clip]` samples: the animator blends each direction at its own speeds. The gate `cross` holds every clip to 6 cm across the hips; the first A1 strafes crossed over (walk_l -14.6 cm, run_l -19.3) and fail it.
@@ -56,6 +91,76 @@ A sine-wave swing of the thigh and shin slides the feet: the soldier's gate meas
 - Review [hip roll and side travel](../../docs/systems/animation.md#pelvis-motion-in-a-free-walk) separately in a stationary front view. On the free walk, keep the belt level at heel contact, let the swing side dip early and let the weight transfer continue towards the planted foot. The old belt rolled late and travelled 44 mm despite passing foot and head checks. Watch the gloves past the hips on both diagonals after retiming the roll.
 - The heel strikes first and the foot rolls to the toe; the knee is never locked straight in contact.
 - Weight shifts over the planted foot. A turn starts in the eyes and head, then the chest, then the hips and feet.
+
+### Check the hand in the palm frame
+
+The bind may already curl the fingers. Adding a little rotation at
+each joint once left a relaxed hand curled by 44° to 53°. Use the
+wrist, middle knuckle and line across the palm as a frame. Set each
+segment's desired direction in that frame. Rotate its bind direction
+onto that target, then remove the accumulated parent rotation before
+writing the local key. Keep the thumb web clear. Check the fingertip
+arcs, stagger and spacing from the side and palm as the hand swings.
+
+Use [`finger_bend`](../../docs/systems/mesh-checks.md#humanoid-bends)
+on the exported proximal and distal bones of each finger on both sides.
+This measures net bend. Inspect middle joints for a kink or a reversed
+bend and check contact again where the hand supports the body.
+
+### Keep roll out of the hinge
+
+When the palm is planted, turning the whole forearm to aim the hand
+can rotate the fold off the elbow. One crawl had 40° of residual roll
+at peak flexion. Check the relative rotation against the hinge before
+[fitting contact shapes](RIG.md#measure-the-inside-of-a-closing-joint).
+For local unit quaternion `(v,w)` with nonnegative w and unit hinge
+axis n, Genos drives the shape with `2 atan2(dot(v,n), w)` in degrees.
+
+For a two-bone solution with a pole, let u and v be unit bind directions
+down the upper and lower segments. Let a and b be the desired directions
+after solving the elbow or knee position. For a positive bend, solve
+the projected angle using radians.
+
+```text
+m = dot(u,n) * dot(v,n)
+x = dot(u,v) - m
+y = dot(u,cross(n,v))
+theta = atan2(y,x) + acos(clamp((dot(a,b)-m) / hypot(x,y), -1, 1))
+H = rotation(n, theta)
+upper = frame(a,b) * transpose(frame(u,H*v))
+lower = upper * H
+```
+
+Build each frame from its first unit vector, the second projected
+perpendicular to the first and their cross product. Keep the pole or
+previous frame near extension where the cross product vanishes.
+Check reach and limits. Choose the continuous branch for the bind
+direction. A vanishing projection needs a different hinge axis.
+
+Transform these rotations into the hierarchy's local frames. Put
+the residual wrist roll on the forearm twist bone, weighted toward
+the wrist. Derive hand orientation relative to its actual parent.
+Verify the palm target, forearm contour and thumb side. For a deep
+knee, turn the thigh into the bend plane and preserve the world foot
+orientation. Ease into the constraint. Forcing it during a shallow
+sideways crawl once produced an 11.6° thigh jump in one key. Compare
+adjacent frames at the planted end and through the loop seam.
+
+### Low crawl
+
+Pair the advancing forearm with the opposite knee. Swing that knee
+outward, plant both contacts and shift weight onto them. Let the pelvis
+rise slightly as the free pair clears the ground, then settle onto the
+next pair. Offset the two sides by half a cycle. Keep the head low and
+check the loop seam in position and velocity.
+
+Render top and ground-level views at the same times. Measure palm, elbow,
+knee and toe heights on the posed skin. Watch the loaded pair in the
+ground frame after adding the clip's forward velocity. A stationary
+wrist in model space slides in the world. One two-second cycle needed a
+55 mm pelvis rise in place of a barely visible 6 mm. A knee corrective
+then put the contact almost 4 mm below the floor. Refit the contact height
+on the final mesh and check both handovers.
 
 ## The animator
 
@@ -125,6 +230,14 @@ The animator plays a turn clip once when the body's yaw error (`turn`) passes th
 The `.anim` `look` turns the neck and the head toward `aim_yaw` and `aim_pitch`. With `"chain": "head_turn"` it spreads the turn over `neck_1`, `neck_2` and `head` by the skeleton's share rule, and each bone stays inside its skeleton limit; the head takes what a bone at its limit leaves ([RIG.md](RIG.md), "Joint limits and share rules"). The older form (`bones`, each a share and a limit in the `.anim`) still loads.
 
 The clip generators key one `spine` and one `neck` (`tools/character/soldier_a1/rig.py` `VIRTUAL`): the skeleton's share rule splits each key into the two bones, and `tools/character/soldier_skel2/clipsets.py` turns the clip sets from one form to the other (`regen.sh` merges first and splits after). `body.py` reads the joint limits and share rules from the skeleton; do not keep a range in a script. A head turn on the chest is split by `head_turn` (`upper.py` `neck_keys`). Do not key a head turn into a locomotion clip to face the aim: the look does it for every clip, and a keyed turn adds to it.
+
+Keep blink and speech tracks on separate masked layers. Put the lids in
+one group and the jaw, lips, mouth corners and tongue in another. Leave
+head rotation to the base or look controller. Try a looping blink and
+a speech weight that defaults to zero. Use `editor.anim_params` and
+`editor.anim_state` to check the two layers during locomotion, then
+turn speech off. Test the clips alone as well. A keyed sequence shows
+the available mouth poses. Driving them from speech requires timing data.
 
 ## Check the feet on uneven ground
 

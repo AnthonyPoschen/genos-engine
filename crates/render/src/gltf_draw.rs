@@ -202,20 +202,21 @@ impl World {
         place: &[f32; 16],
         affects_light: bool,
     ) -> Vec<usize> {
-        self.add_gltf_instances(scene, place, affects_light)
-            .map(|(_, object)| object)
+        self.add_gltf_parts(scene, place, affects_light, None)
+            .into_iter()
+            .map(|part| part.object)
             .collect()
     }
 
     /// Return (source instance, draw object) for each imported primitive.
-    /// This keeps animated nodes separate while sharing one material import.
+    /// Animated nodes keep independent poses and reuse identical resident texture tiles.
     pub fn add_gltf_instances(
         &mut self,
         scene: &GltfScene,
         place: &[f32; 16],
         affects_light: bool,
     ) -> impl Iterator<Item = (usize, usize)> {
-        self.add_gltf_parts(scene, place, affects_light, None)
+        self.import_parts(scene, place, affects_light, None, Some(80.0), true)
             .into_iter()
             .map(|part| (part.instance, part.object))
     }
@@ -339,7 +340,7 @@ impl World {
         &mut self,
         scene: &GltfScene,
     ) -> impl Iterator<Item = (usize, usize)> {
-        let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None);
+        let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None, false);
         for part in &parts {
             self.register_landscape(part.object);
         }
@@ -354,7 +355,7 @@ impl World {
         affects_light: bool,
         cooked: Option<&[genos_load::CookedImage]>,
     ) -> Vec<GltfPart> {
-        self.import_parts(scene, place, affects_light, cooked, Some(80.0))
+        self.import_parts(scene, place, affects_light, cooked, Some(80.0), false)
     }
 
     fn import_parts(
@@ -364,13 +365,21 @@ impl World {
         affects_light: bool,
         cooked: Option<&[genos_load::CookedImage]>,
         max_extent: Option<f32>,
+        share_tiles: bool,
     ) -> Vec<GltfPart> {
-        let mut color_shelf = Shelf::from_atlas(&self.color_atlas);
-        let mut normal_shelf = Shelf::from_atlas(&self.normal_atlas);
+        let mut color_shelf = Shelf::from_atlas(&mut self.color_atlas);
+        let mut normal_shelf = Shelf::from_atlas(&mut self.normal_atlas);
+        if share_tiles {
+            color_shelf.tiles.extend(self.surfaces.iter().map(|s| s.color));
+            normal_shelf.tiles.extend(self.surfaces.iter().map(|s| s.normal));
+            normal_shelf.tiles.extend(self.occlusion.values().map(|map| map.rect.map(u32::from)));
+            for shelf in [&mut color_shelf, &mut normal_shelf] {
+                shelf.tiles.sort_unstable();
+                shelf.tiles.dedup();
+            }
+        }
         let mut block_color = None;
         let mut block_normal = None;
-        let mut color_changed = false;
-        let mut normal_changed = false;
         let mut ready = HashMap::new();
         let mut surfaces = HashMap::new();
         let mut occlusion_rects = HashMap::new();
@@ -393,7 +402,7 @@ impl World {
                 let surface = primitive.material.and_then(|index| {
                     let m = scene.materials.get(index)?;
                     let built = *ready.entry(index).or_insert_with(|| {
-                        let built = if let Some(images) = cooked {
+                        if let Some(images) = cooked {
                             crate::cooked_load::block_surface(
                                 scene,
                                 images,
@@ -403,14 +412,7 @@ impl World {
                             )
                         } else {
                             build_surface(m, &scene.images, &mut color_shelf, &mut normal_shelf)
-                        };
-                        if built.color[2] > 0 {
-                            color_changed = true;
                         }
-                        if built.normal[2] > 0 {
-                            normal_changed = true;
-                        }
-                        built
                     });
                     let slot = m.occlusion_texture.filter(|s| cooked.is_none() && s.scale > 0.0);
                     let chart = slot.map(|_| (instance.mesh, part));
@@ -433,7 +435,6 @@ impl World {
                             return None;
                         }
                         if let Some(map) = map {
-                            normal_changed = true;
                             self.occlusion.insert(at, map);
                         }
                         Some(at)
@@ -497,13 +498,13 @@ impl World {
         }
         if let Some(shelf) = block_color {
             self.color_atlas = shelf.finish();
-        } else if color_changed {
-            self.color_atlas = color_shelf.finish();
+        } else {
+            color_shelf.commit(&mut self.color_atlas);
         }
         if let Some(shelf) = block_normal {
             self.normal_atlas = shelf.finish();
-        } else if normal_changed {
-            self.normal_atlas = normal_shelf.finish();
+        } else {
+            normal_shelf.commit(&mut self.normal_atlas);
         }
         added
     }
@@ -532,9 +533,7 @@ fn mesh_occlusion(
     let rect = *rects.entry(slot.image).or_insert_with(|| {
         let (w, h) = (image.width, image.height);
         let rect = if w <= SHELF_WIDTH && h <= SHELF_WIDTH {
-            let (x, y) = normal.place(w, h);
-            normal.blit(x, y, w, h, &image.pixels);
-            [x, y, w, h]
+            normal.tile(w, h, &image.pixels)
         } else {
             place_image(normal, Some((w, h, image.pixels.clone())))
         };
@@ -622,6 +621,7 @@ struct Shelf {
     x: u32,
     y: u32,
     row_h: u32,
+    tiles: Vec<[u32; 4]>,
 }
 
 impl Shelf {
@@ -633,25 +633,12 @@ impl Shelf {
             x: 0,
             y: 0,
             row_h: 0,
+            tiles: Vec::new(),
         }
     }
 
     fn append(atlas: &mut MaterialAtlas, image: RgbaImage) -> [u32; 4] {
-        let mut shelf = Self::new();
-        if atlas.width > 0 && atlas.height > 0 {
-            if atlas.width >= SHELF_WIDTH {
-                shelf.width = atlas.width;
-                shelf.height = atlas.height;
-                shelf.rgba = std::mem::take(&mut atlas.rgba);
-            } else {
-                // An externally supplied compact atlas has a smaller stride.
-                shelf.place(atlas.width, atlas.height);
-                shelf.blit(0, 0, atlas.width, atlas.height, &atlas.rgba);
-                shelf.x = 0;
-                shelf.row_h = 0;
-            }
-            shelf.y = atlas.height;
-        }
+        let mut shelf = Self::from_atlas(atlas);
         let rect = place_image(&mut shelf, Some(image));
         atlas.width = shelf.width;
         atlas.height = shelf.height;
@@ -659,18 +646,39 @@ impl Shelf {
         rect
     }
 
-    fn from_atlas(atlas: &MaterialAtlas) -> Self {
-        if atlas.width == 0 || atlas.height == 0 {
-            return Self::new();
+    fn from_atlas(atlas: &mut MaterialAtlas) -> Self {
+        let mut shelf = Self::new();
+        if atlas.width >= SHELF_WIDTH && atlas.block_format == 0 {
+            shelf.width = atlas.width;
+            shelf.height = atlas.height;
+            shelf.rgba = std::mem::take(&mut atlas.rgba);
+        } else if !atlas.rgba.is_empty() {
+            shelf.place(atlas.width, atlas.height);
+            shelf.blit(0, 0, atlas.width, atlas.height, &atlas.rgba);
+            shelf.x = 0;
+            shelf.row_h = 0;
         }
-        Self {
-            width: atlas.width.max(SHELF_WIDTH),
-            height: atlas.height,
-            rgba: atlas.rgba.clone(),
-            x: 0,
-            y: atlas.height,
-            row_h: 0,
+        shelf.y = atlas.height;
+        shelf
+    }
+
+    fn tile(&mut self, w: u32, h: u32, pixels: &[u8]) -> [u32; 4] {
+        let row = w as usize * 4;
+        for &[x, y, width, height] in &self.tiles {
+            if width != w || height != h {
+                continue;
+            }
+            if (0..h).all(|i| {
+                let offset = ((y + i) * self.width + x) as usize * 4;
+                let from = i as usize * row;
+                self.rgba.get(offset..offset + row) == Some(&pixels[from..from + row])
+            }) {
+                return [x, y, w, h];
+            }
         }
+        let (x, y) = self.place(w, h);
+        self.blit(x, y, w, h, pixels);
+        [x, y, w, h]
     }
 
     fn place(&mut self, w: u32, h: u32) -> (u32, u32) {
@@ -699,11 +707,11 @@ impl Shelf {
         }
     }
 
-    fn finish(self) -> MaterialAtlas {
-        if self.height == 0 {
-            MaterialAtlas::empty()
-        } else {
-            MaterialAtlas::from_rgba(self.width, self.height, self.rgba)
+    fn commit(self, atlas: &mut MaterialAtlas) {
+        if self.height > atlas.height {
+            *atlas = MaterialAtlas::from_rgba(self.width, self.height, self.rgba);
+        } else if atlas.width == self.width && atlas.block_format == 0 {
+            atlas.rgba = self.rgba;
         }
     }
 }
@@ -786,9 +794,7 @@ fn place_image(shelf: &mut Shelf, image: Option<(u32, u32, Vec<u8>)>) -> [u32; 4
         return [0; 4];
     };
     let (w, h, rgba) = fit_shelf(w, h, rgba);
-    let (x, y) = shelf.place(w, h);
-    shelf.blit(x, y, w, h, &rgba);
-    [x, y, w, h]
+    shelf.tile(w, h, &rgba)
 }
 
 fn fit_shelf(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
@@ -1574,6 +1580,25 @@ mod tests {
         let surface = world.surfaces[surface];
         assert_eq!(surface.metallic, 1.0);
         assert_ne!(surface.material_flags & crate::world::MAT_BASE, 0);
+    }
+
+    #[test]
+    fn repeated_instances_share_only_identical_material_pixels() {
+        let mut scene = textured_quad(0., AlphaMode::Opaque);
+        let mut world = empty_world();
+        let mut add = |scene: &GltfScene| {
+            let (_, id) = world.add_gltf_instances(scene, &identity_pose(), false).next().unwrap();
+            let DrawKind::Mesh { surface: Some(slot), .. } = world.objects[id].kind else {
+                panic!("missing material");
+            };
+            (world.color_atlas.height, world.surfaces[slot].color)
+        };
+        let first = add(&scene);
+        assert_eq!(add(&scene), first);
+        scene.images[0].pixels[4] = 255;
+        let changed = add(&scene);
+        assert_ne!(changed.1, first.1);
+        assert_eq!(add(&scene), changed);
     }
 
     #[test]

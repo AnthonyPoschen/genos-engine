@@ -9,7 +9,7 @@ The repository root is the plugin root, so the same folder installs in Claude Co
 | `genos-engine` | **Always first.** Any work with the Genos Engine. It routes to the skills below; its `LAYOUT.md` says where a project's assets go and how to describe them. |
 | `mesh-editing` | Any session that edits a mesh through `mesh.doc_*`. Load it first. |
 | `humanoid` | Building, rigging, weighting or animating a humanoid character. Load it with the mesh skills; it routes to `MESH.md`, `RIG.md` and `ANIMATION.md`. |
-| `pbr-materials` | Assigning materials to mesh parts, tuning material recipes, baking and reading the PBR maps, or setting runtime tints. |
+| `pbr-materials` | Creating [PBR textures with AI or a bake](pbr-materials/WORKFLOW.md), adding [high-detail ground](pbr-materials/TERRAIN.md), choosing finishes, troubleshooting maps or setting runtime tints. |
 | `mesh-references` | You need front or side reference images: from the user, a licence-safe source, or generated. |
 | `mesh-hill-climb` | You are improving a mesh in scored rounds against references. |
 | `mesh-critique` | You are judging your own renders without a reference, or ending any art stage (`GATES.md`). |

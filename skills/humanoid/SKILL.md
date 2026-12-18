@@ -1,6 +1,6 @@
 ---
 name: humanoid
-description: Load before you build, rig, weight, or animate a humanoid character (a head, two arms with hands, two legs) in genos-engine. Routes to MESH.md (proportions, anatomy, joint topology, the bare-body gate), RIG.md (the standard skeleton, finger bones, sockets, weighting) and ANIMATION.md (cycles, phase markers, 8-direction locomotion, layers, aim offsets, hand poses, foot curves). Not for props, vehicles, creatures, or hard-surface meshes; those use mesh-editing alone.
+description: Load before you build, rig, weight, or animate a humanoid character (a head, two arms with hands, two legs) in genos-engine. Routes to MESH.md (proportions, anatomy, joint topology, the bare-body gate), HEAD.md (facial likeness, front and profile depth measurements, removable hair), RIG.md (the standard skeleton, finger bones, sockets, weighting) and ANIMATION.md (cycles, phase markers, 8-direction locomotion, layers, aim offsets, hand poses, foot curves). Not for props, vehicles, creatures, or hard-surface meshes; those use mesh-editing alone.
 ---
 
 # Humanoid characters
@@ -12,12 +12,14 @@ A humanoid is common enough to have its own rules. The generic mesh skills (`mes
 | Step | Read |
 |---|---|
 | Blocking out, sculpting, or retopologizing a human body, head, hands, or feet | [MESH.md](MESH.md) |
-| Building or changing a head from photographs and measurements; the face checks | [HEAD.md](HEAD.md) |
+| Sculpting a face from photos or a turnaround, checking depth and likeness, fitting hair over a shaved scalp | [HEAD.md](HEAD.md) |
 | Adding bones, finger bones, twist bones, sockets, or weights; moving a rig to a shared `.skeleton` | [RIG.md](RIG.md) |
+| Clumped polygons, a hip ridge, stretch or twist in a clip | [Heat maps and silhouette checks](RIG.md#catch-compression-in-motion) |
+| Elbow or knee pinching, gaps, bulging or twisting in motion | [Hinge solve](ANIMATION.md#keep-roll-out-of-the-hinge) and [skin contact](RIG.md#measure-the-inside-of-a-closing-joint) |
 | Making or editing clips: cycles, strafes, upper-body actions, aim poses, hand poses, turn in place | [ANIMATION.md](ANIMATION.md) |
 | Making an option hide part of the body (boots, gloves, a helmet) or reshape it (`ear_tuck`, `cuff_tight`), fitting gear to each top (`fit_to_layer`), surface sockets on gear | [SLOTS.md](SLOTS.md) |
 
-Put the character in its family folder (`assets/characters/<name>/`) and shared clothing and kit in their libraries (`assets/clothing/<name>/`, `assets/kit/<name>/`), each with a manifest; clothing provides `humanoid_body` with its `body`. Run `genos-assets catalogue` first and reuse what exists; `genos-engine/LAYOUT.md` has the steps.
+Put the character in its family folder (`assets/characters/<name>/`) and shared clothing and kit in their libraries (`assets/clothing/<name>/`, `assets/kit/<name>/`), each with a manifest; clothing provides `humanoid_body` with its `body`. Check `genos-assets catalogue` and [LAYOUT.md](../genos-engine/LAYOUT.md) for compatible assets. For a body requested from scratch, build a fresh cage from the subject's references. Share the modeling tools, bone names and motion conventions. Keep example bodies and head templates out of the geometry pipeline.
 
 Each step ends with the stage gates in [mesh-critique/GATES.md](../mesh-critique/GATES.md). A numeric gate alone is not enough: on the first soldier rebuild every number passed while the face band, the high elbow, the flat ears and the hovering kit were plain in the renders.
 
@@ -37,8 +39,11 @@ A fixed outfit cannot replace the skin that a player can uncover.
 1. **Body** ([MESH.md](MESH.md)). Pass the bare-body gate before any clothing, bone, or clip.
 2. **Rig** ([RIG.md](RIG.md)). Use the standard skeleton names and hierarchy, so the shared masks, hand poses and IK chains work with no extra data.
 3. **Weights** ([RIG.md](RIG.md)). Joint loops first, then `auto_weights`, then the hand and twist rules.
-4. **Clothing and kit** (`mesh-editing`, "Clothing layers, rig and clips").
-5. **Clips** ([ANIMATION.md](ANIMATION.md)). Shared clips go in a `.clips` clip set for the shared skeleton; a character's own clips stay in its document.
+4. **Test the uncovered rig** with the [soft-body review](../mesh-critique/GATES.md#soft-bodies-in-motion).
+   Run the existing clips and independent poses. If there are no clips
+   yet, drive representative bends and contacts on a temporary copy.
+5. **Clothing and kit** (`mesh-editing`, "Clothing layers, rig and clips"). Repeat the review across layers.
+6. **Clips** ([ANIMATION.md](ANIMATION.md)). Keep shared clips in the skeleton's `.clips` set and character-specific clips in the character document. Recheck every affected body.
 
 ## What the engine does with a humanoid
 

@@ -572,7 +572,66 @@ pub struct StreamedTexture {
     pub object: usize,
 }
 
+// The batch allocator appends complete rows. Retain the original stride and key
+// instead of keeping another copy of the terrain textures for the whole session.
+struct AtlasMark {
+    width: u32,
+    height: u32,
+    key: u64,
+}
+
+impl AtlasMark {
+    fn new(a: &MaterialAtlas) -> Self {
+        Self {
+            width: a.width,
+            height: a.height,
+            key: a.key,
+        }
+    }
+
+    fn restore(self, a: &mut MaterialAtlas) {
+        if self.key == a.key {
+            return;
+        }
+        let old = usize::try_from(self.width).unwrap_or(0) * 4;
+        let stride = usize::try_from(a.width).unwrap_or(0) * 4;
+        let rows = usize::try_from(self.height).unwrap_or(0);
+        if old != stride {
+            for y in 1..rows {
+                a.rgba.copy_within(y * stride..y * stride + old, y * old);
+            }
+        }
+        a.rgba.truncate(old * rows);
+        a.width = self.width;
+        a.height = self.height;
+        a.key = self.key;
+    }
+}
+
+/// End of the material data before a transient model is appended.
+pub struct SurfaceMark {
+    count: usize,
+    color: AtlasMark,
+    normal: AtlasMark,
+}
+
 impl World {
+    pub fn mark_surfaces(&self) -> SurfaceMark {
+        SurfaceMark {
+            count: self.surfaces.len(),
+            color: AtlasMark::new(&self.color_atlas),
+            normal: AtlasMark::new(&self.normal_atlas),
+        }
+    }
+
+    /// Restore marks in reverse order after removing the corresponding draws.
+    pub fn restore_surfaces(&mut self, mark: SurfaceMark) {
+        self.surfaces.truncate(mark.count);
+        self.occlusion.retain(|&slot, _| slot < mark.count);
+        mark.color.restore(&mut self.color_atlas);
+        mark.normal.restore(&mut self.normal_atlas);
+    }
+
     pub(crate) fn mesh_occlusion(&self, kind: &DrawKind) -> Option<&MeshOcclusion> {
         let DrawKind::Mesh { surface: Some(slot), .. } = kind else {
             return None;

@@ -102,10 +102,13 @@ impl RoadCar {
         let mut fraction = 1.;
         let mut slide = Vec3::ZERO;
         loop {
-            let wall = self
-                .obstacles
-                .as_ref()
-                .and_then(|index| index.sweep(wall_start, super::Hull::new(end, center, half)));
+            let wall = self.obstacles.as_ref().and_then(|index| {
+                index.sweep_with_hulls(
+                    wall_start,
+                    super::Hull::new(end, center, half),
+                    &self.parked,
+                )
+            });
             let Some((tree, hit)) = self.first_tree(start, end, trees, wall.map_or(1., |h| h.time))
             else {
                 if let Some(hit) = wall {

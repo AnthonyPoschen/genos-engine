@@ -14,9 +14,12 @@ mod picker;
 mod names;
 mod paint;
 pub(super) mod pins;
+mod play_menu;
 mod settings;
 mod submenu;
 mod timeline;
+
+pub use play_menu::PlayMenu;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Surface {
@@ -484,6 +487,10 @@ impl Editor {
             ("scene", string(&self.scene_name)),
             ("save_error", self.live.save_error.as_ref().map_or(Value::Null, string)),
             ("camera", self.camera_json()),
+            (
+                "play_menu",
+                self.play_menu().map_or(Value::Null, PlayMenu::json),
+            ),
             ("selection", self.selection_targets()),
             ("asset", self.assets.selected_path().map_or(Value::Null, string)),
             ("find", self.search_json()),

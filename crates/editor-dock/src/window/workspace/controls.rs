@@ -44,6 +44,7 @@ pub(super) enum Act {
     Clear,
     Page(bool),
     Choose(usize),
+    PlayChoice(usize),
     Bill(usize),
     Record,
     StopRecording,
@@ -171,6 +172,7 @@ impl Editor {
             }
             Act::Page(forward) => self.page_results(forward),
             Act::Choose(index) => self.choose_result(index)?,
+            Act::PlayChoice(index) => self.choose_play_item(index),
             Act::Bill(row) => self.press_bill_row(row, x)?,
             Act::Rename(handle) => self.begin_name(handle)?,
             Act::Record => self.record_audio()?,

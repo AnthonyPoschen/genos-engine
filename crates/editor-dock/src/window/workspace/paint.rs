@@ -82,6 +82,9 @@ impl Editor {
         if panel == Surface::Scene && preview.is_none() {
             self.draw_components(&mut ui);
         }
+        if let Some(menu) = self.play_menu() {
+            menu.draw(&mut ui, self.viewport[0]);
+        }
         self.draw_bar(&mut ui);
         self.draw_pins(&mut ui);
         if let Some(preview) = preview {
@@ -110,7 +113,9 @@ impl Editor {
 
     fn draw_bar(&self, ui: &mut Frame) {
         let width = self.panel_width("toolbar");
-        let compact = width < 365.;
+        let play = self.play_command();
+        let play_w = if play.is_some() { 64. } else { 0. };
+        let compact = width - play_w < 365.;
         let pending = self.workspace.requests.len();
         let ask = if pending == 0 {
             "Ask".to_owned()
@@ -120,10 +125,10 @@ impl Editor {
         let name = self.scene_label();
         let find_w = if compact { 75. } else { 124. };
         let ask_w = if pending == 0 { 54. } else { 77. };
-        let name_w = (ui.font.width(name) + 51.0)
-            .min(width - find_w - ask_w - 54.0)
-            .max(38.0);
-        let bar = self.place_panel("toolbar", rect(GAP, GAP, name_w + find_w + ask_w + 54.0, 44.0));
+        let controls = find_w + ask_w + 54.0 + play_w;
+        let room = (width - controls).max(38.0);
+        let name_w = if play.is_some() { room } else { (ui.font.width(name) + 51.0).min(room) };
+        let bar = self.place_panel("toolbar", rect(GAP, GAP, name_w + controls, 44.0));
         let x = bar.x + name_w;
         let y = bar.y + 5.0;
         ui.panel(bar);
@@ -165,6 +170,10 @@ impl Editor {
             ui.round(rect(x + knob - 2.0, y + offset - 2.0, 4.0, 6.0), 1.0, TEXT);
         }
         ui.hits.push((settings, Act::Show("settings")));
+        if let Some(command) = play {
+            let button = rect(bar.x + bar.w - play_w, y, play_w - 5., 34.);
+            ui.button(button, command.label, Act::Command(command.id), MINT);
+        }
         if self.hold {
             ui.button(
                 rect(self.viewport[0] - 111.0, GAP, 97.0, 36.0),

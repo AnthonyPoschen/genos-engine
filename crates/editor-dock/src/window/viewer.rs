@@ -548,6 +548,7 @@ impl Editor {
     }
 
     pub(super) fn show_mesh(&mut self, mut viewer: Viewer) {
+        self.stop_play();
         self.mesh_checks.reset(&mut viewer);
         if self.viewer.is_none() {
             self.viewer_restore = Some(ViewerRestore {

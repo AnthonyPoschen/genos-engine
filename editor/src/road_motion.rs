@@ -101,6 +101,7 @@ pub(super) struct RoadCar {
     roll: [f32; 4],
     bounds: Option<(Vec3, Vec3)>,
     obstacles: Option<Arc<Obstacles>>,
+    parked: Vec<Hull>,
     pub(super) blocked: bool,
     hit: Option<genos_terrain::collision::Hit>,
     tree_hit: Option<trees::TreeHit>,
@@ -149,6 +150,7 @@ impl RoadCar {
             roll: [0.0; 4],
             bounds: None,
             obstacles: None,
+            parked: Vec::new(),
             blocked: false,
             hit: None,
             tree_hit: None,
@@ -188,6 +190,11 @@ impl RoadCar {
     pub(super) fn hull(&self) -> Option<Hull> {
         self.bounds
             .map(|(center, half)| Hull::new(self.pose.body, center, half))
+    }
+
+    pub(super) fn set_parked(&mut self, parked: &[Hull]) {
+        self.parked.clear();
+        self.parked.extend_from_slice(parked);
     }
 
     pub(super) fn park(&mut self) {
