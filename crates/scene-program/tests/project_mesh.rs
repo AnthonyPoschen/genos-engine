@@ -1,15 +1,21 @@
 #![cfg(feature = "mesh")]
 #![expect(clippy::expect_used, reason = "tests fail by panicking")]
 
-use std::fs;
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use genos_assets::AssetRef;
-use genos_meshkernel::{primitives, surface::Projection};
+use genos_docstore::Editable;
+use genos_meshkernel::{primitives, surface::Projection, Mesh};
+use genos_render::{DrawKind, World};
+use genos_scene::{Floor, Scene, Vec3};
+use genos_scene_program::native_mesh::AnimatedMesh;
 use genos_scene_program::{mesh_gpu_snapshot, mesh_view_open_file, mesh_view_pose};
 
-#[test]
-fn project_mesh_plays_linked_clips_and_animator_with_its_texture() {
-    let root = std::env::temp_dir().join(format!("genos-viewer-project-{}", std::process::id()));
+fn linked_box() -> (PathBuf, Mesh) {
+    let root = scratch::unique_temp_dir();
     let assets = root.join("assets");
     fs::create_dir_all(&assets).expect("project");
     let mut mesh = primitives::cuboid([1.0; 3]).expect("box");
@@ -55,7 +61,12 @@ fn project_mesh_plays_linked_clips_and_animator_with_its_texture() {
         "layers":[{"name":"swing","mask":"hinge","graph":{"states":[{"name":"swing","clip":"tip"}]}}]}"#,
     )
     .expect("animator");
-    let file = assets.join("models/box.gmesh");
+    (assets.join("models/box.gmesh"), mesh)
+}
+
+#[test]
+fn project_mesh_plays_linked_clips_and_animator_with_its_texture() {
+    let (file, mesh) = linked_box();
     mesh.save_file(&file).expect("mesh");
 
     let name = mesh_view_open_file(&file.to_string_lossy()).expect("open project mesh");
@@ -77,5 +88,62 @@ fn project_mesh_plays_linked_clips_and_animator_with_its_texture() {
             "{clip}: {tip:?}"
         );
     }
-    fs::remove_dir_all(root).expect("remove project");
+}
+
+#[test]
+fn load_wearing_applies_a_shape_only_slot_to_the_draw_and_binds_its_socket() -> Result<(), String> {
+    let (file, mut mesh) = linked_box();
+    let id = mesh
+        .model
+        .vertices
+        .iter()
+        .find(|(_, v)| v[1] > 0.0)
+        .expect("top corner")
+        .0;
+    let lift = format!(
+        r#"{{"command":"add_corrective_shape","name":"lift","driver":"slots","deltas":{{"{id}":[0,0.25,0]}}}}"#
+    );
+    mesh.run(&genos_json::parse(&lift)?)?;
+    mesh.run(&genos_json::parse(
+        r#"{"command":"set_slot","name":"cover","order":1,"optional":true,
+        "options":[{"name":"raised","parts":[],"shapes":{"lift":1},
+        "sockets":[{"name":"top","bone":"root","position":[0,0.75,0]}]},
+        {"name":"broken","parts":[],"clip_sets":["assets/missing.clips"]}]}"#,
+    )?)?;
+    mesh.save_file(&file)?;
+
+    let wearing = |slot: &str, option: &str| {
+        AnimatedMesh::load_wearing(&file, &BTreeMap::from([(slot.into(), option.into())]))
+    };
+    assert!(wearing("cover", "broken").is_err_and(|why| why.contains("missing.clips")));
+    assert!(wearing("cover", "unknown").is_err());
+    assert!(wearing("unknown", "raised").is_err());
+    for (loaded, raised) in [
+        (wearing("cover", "raised")?, true),
+        (wearing("cover", "none")?, false),
+        (AnimatedMesh::load(&file)?, false),
+    ] {
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 1.0,
+            half_z: 1.0,
+            color: [0.5; 3],
+        }));
+        let mut actor = loaded.attach(&mut world)?;
+        assert_eq!(actor.animator_mut().socket("top").is_some(), raised);
+        let draw = world.objects.last().expect("draw");
+        let DrawKind::SkinnedMesh { vertices, .. } = &draw.kind else {
+            return Err("the linked box lost its GPU skin".into());
+        };
+        let high = vertices
+            .iter()
+            .map(|v| v[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let expected = if raised { 0.75 } else { 0.5 };
+        assert!(
+            (high - expected).abs() < 1e-6,
+            "draw reaches {high}, expected {expected}"
+        );
+    }
+    Ok(())
 }

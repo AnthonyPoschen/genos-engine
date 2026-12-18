@@ -11,7 +11,7 @@ use genos_scene::{
 use super::{append, set_keys, CorrectedSkin, MeshDraw, Transform};
 use crate::{
     mesh_snapshot::{native_snapshot, project_root, Rest},
-    rig_bridge::{shared_clips, Rig},
+    rig_bridge::{shared_clips_worn, Rig},
 };
 
 pub(crate) fn rest_pose(rig: &Rig) -> Rest {
@@ -149,6 +149,15 @@ impl AnimatedMesh {
     /// # Errors
     /// Returns a diagnostic for invalid assets, links, skin bindings or animation graphs.
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_wearing(path, &BTreeMap::new())
+    }
+
+    /// Load one actor with slot overrides. Unspecified slots keep their
+    /// document defaults. Use `none` to clear an optional slot.
+    ///
+    /// # Errors
+    /// As for [`Self::load`], or a slot or option is invalid.
+    pub fn load_wearing(path: &Path, worn: &BTreeMap<String, String>) -> Result<Self, String> {
         let full = path
             .canonicalize()
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -157,14 +166,17 @@ impl AnimatedMesh {
             .and_then(|s| s.to_str())
             .ok_or("mesh needs a file name")?;
         let root = project_root(Some(&full));
-        let mesh = Mesh::load_file(&full)?;
+        let mut mesh = Mesh::load_file(&full)?;
+        for (slot, option) in worn {
+            mesh.set_active(slot, option)?;
+        }
         let rig = Rig::from_mesh(&mesh)?;
         let mut clips = mesh
             .clips()
             .into_iter()
             .map(|c| rig.clip_of(c))
             .collect::<Result<Vec<_>, _>>()?;
-        let (linked, errors) = shared_clips(&mesh, &root);
+        let (linked, errors) = shared_clips_worn(&mesh, &root, worn);
         if !errors.is_empty() {
             return Err(errors.join(", "));
         }
@@ -173,11 +185,10 @@ impl AnimatedMesh {
                 clips.push(rig.clip_of(&clip)?);
             }
         }
-        let worn = BTreeMap::new();
-        let animator = bind_animator(&mesh, &root, &rig, &clips, &worn)?;
+        let animator = bind_animator(&mesh, &root, &rig, &clips, worn)?;
         let snapshot = native_snapshot(&mesh, name, 0, Some(&full), false);
         let (mut shown, positions) =
-            snapshot.outfit(&worn, &std::collections::BTreeSet::new(), None);
+            snapshot.outfit(worn, &std::collections::BTreeSet::new(), None);
         let skin = CorrectedSkin::prepare(&mut shown)?;
         let motion = Motion {
             rest: rest_pose(&rig),
@@ -195,7 +206,7 @@ impl AnimatedMesh {
         })
     }
 
-    /// Upload the default outfit once. Use the returned handle with this world only.
+    /// Upload the selected outfit once. Use the returned handle with this world only.
     ///
     /// # Errors
     /// The mesh has no drawable skinned triangles or the first pose cannot be sampled.
