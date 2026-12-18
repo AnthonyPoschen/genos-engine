@@ -3,10 +3,6 @@
     reason = "the build stops when a host tool or OUT_DIR is missing"
 )]
 #![expect(
-    clippy::format_push_string,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
     clippy::manual_assert,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
@@ -23,6 +19,7 @@
     reason = "the build stops when a host tool or OUT_DIR is missing"
 )]
 
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -181,6 +178,11 @@ fn compile_lighting_modules(out: &std::path::Path) -> Vec<(&'static str, PathBuf
     .collect()
 }
 
+fn append_shader(text: &mut String, name: &str, path: &std::path::Path) {
+    let file = path.file_name().unwrap().to_str().unwrap();
+    writeln!(text, "pub static {name}: &[u8] = include_bytes!({file:?});").unwrap();
+}
+
 fn write_shader_glue(
     out: &std::path::Path,
     raster: &RasterModules,
@@ -190,39 +192,24 @@ fn write_shader_glue(
     reflection_spv: &[(&str, PathBuf)],
 ) {
     let glue = out.join("shaders.rs");
-    std::fs::write(
-        &glue,
-        format!(
-            "pub static VERT_SPV: &[u8] = include_bytes!(\"{}\");\npub static FRAG_SPV: &[u8] = include_bytes!(\"{}\");\npub static DEPTH_MASK_SPV: &[u8] = include_bytes!(\"{}\");\npub static WIRE_VERT_SPV: &[u8] = include_bytes!(\"{}\");\npub static WIRE_FRAG_SPV: &[u8] = include_bytes!(\"{}\");\npub static AUDIO_SPV: &[u8] = include_bytes!(\"{}\");\npub static FXAA_SPV: &[u8] = include_bytes!(\"{}\");\npub static MEDIA_CHECK_SPV: &[u8] = include_bytes!(\"{}\");\npub static FROXEL_INJECT_SPV: &[u8] = include_bytes!(\"{}\");\npub static FROXEL_INTEGRATE_SPV: &[u8] = include_bytes!(\"{}\");\n",
-            raster.vert.display(),
-            raster.frag.display(),
-            raster.depth_mask.display(),
-            raster.wire_vert.display(),
-            raster.wire.display(),
-            raster.audio.display(),
-            raster.fxaa.display(),
-            media.check.display(),
-            media.inject.display(),
-            media.integrate.display()
-        ),
-    )
-    .unwrap();
-    let mut glue_text = std::fs::read_to_string(&glue).unwrap();
-    for (name, path) in lighting {
-        glue_text.push_str(&format!(
-            "pub static {name}: &[u8] = include_bytes!(\"{}\");\n",
-            path.display()
-        ));
+    let mut glue_text = String::new();
+    for (name, path) in [
+        ("VERT_SPV", &raster.vert),
+        ("FRAG_SPV", &raster.frag),
+        ("DEPTH_MASK_SPV", &raster.depth_mask),
+        ("WIRE_VERT_SPV", &raster.wire_vert),
+        ("WIRE_FRAG_SPV", &raster.wire),
+        ("AUDIO_SPV", &raster.audio),
+        ("FXAA_SPV", &raster.fxaa),
+        ("MEDIA_CHECK_SPV", &media.check),
+        ("FROXEL_INJECT_SPV", &media.inject),
+        ("FROXEL_INTEGRATE_SPV", &media.integrate),
+        ("LIGHTING_REACH_SPV", &denoise.reach),
+    ] {
+        append_shader(&mut glue_text, name, path);
     }
-    glue_text.push_str(&format!(
-        "pub static LIGHTING_REACH_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        denoise.reach.display()
-    ));
-    for (name, path) in reflection_spv {
-        glue_text.push_str(&format!(
-            "pub static {name}: &[u8] = include_bytes!(\"{}\");\n",
-            path.display()
-        ));
+    for (name, path) in lighting.iter().chain(reflection_spv) {
+        append_shader(&mut glue_text, name, path);
     }
     append_hdr_compose(&mut glue_text, out);
     append_restir(&mut glue_text, out);
@@ -238,24 +225,16 @@ fn write_shader_glue(
             &out.join(format!("{name}.spv")),
             "PLANT_DRAW",
         );
-        glue_text.push_str(&format!(
-            "pub static {name}: &[u8] = include_bytes!(\"{}\");\n",
-            spv.display()
-        ));
+        append_shader(&mut glue_text, name, &spv);
     }
     let plants = compile("shaders/plant_cull.comp", &out.join("plant_cull.comp.spv"));
-    glue_text.push_str(&format!(
-        "pub static PLANT_CULL_SPV: &[u8] = include_bytes!(\"{}\");\n", plants.display()
-    ));
+    append_shader(&mut glue_text, "PLANT_CULL_SPV", &plants);
     let pyramid = compile("shaders/plant_hiz.comp", &out.join("plant_hiz.comp.spv"));
     let occlusion = compile_glslc_define(
         "shaders/plant_cull.comp", &out.join("plant_occlusion.spv"), "PLANT_HIZ",
     );
     for (name, spv) in [("PLANT_HIZ_SPV", pyramid), ("PLANT_OCCLUSION_SPV", occlusion)] {
-        glue_text.push_str(&format!(
-            "pub static {name}: &[u8] = include_bytes!(\"{}\");\n",
-            spv.display()
-        ));
+        append_shader(&mut glue_text, name, &spv);
     }
     std::fs::write(&glue, glue_text).unwrap();
 }
@@ -267,10 +246,7 @@ fn append_restir(glue_text: &mut String, out: &std::path::Path) {
         &out.join("lighting_direct_restir.comp.spv"),
         "GENOS_RESTIR_DI",
     );
-    glue_text.push_str(&format!(
-        "pub static LIGHTING_DIRECT_RESTIR_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        direct.display()
-    ));
+    append_shader(glue_text, "LIGHTING_DIRECT_RESTIR_SPV", &direct);
 }
 
 fn append_particles(glue_text: &mut String, out: &std::path::Path) {
@@ -283,30 +259,12 @@ fn append_particles(glue_text: &mut String, out: &std::path::Path) {
     let vert = compile("shaders/particles.vert", &out.join("particles.vert.spv"));
     let frag = compile("shaders/particles.frag", &out.join("particles.frag.spv"));
     let hdr = compile("shaders/particles_hdr.comp", &out.join("particles_hdr.comp.spv"));
-    glue_text.push_str(&format!(
-        "pub static PARTICLES_COMP_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        comp.display()
-    ));
-    glue_text.push_str(&format!(
-        "pub static PARTICLES_EMIT_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        emit.display()
-    ));
-    glue_text.push_str(&format!(
-        "pub static PARTICLES_TOUCH_READ_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        touch_read.display()
-    ));
-    glue_text.push_str(&format!(
-        "pub static PARTICLES_VERT_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        vert.display()
-    ));
-    glue_text.push_str(&format!(
-        "pub static PARTICLES_FRAG_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        frag.display()
-    ));
-    glue_text.push_str(&format!(
-        "pub static PARTICLES_HDR_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        hdr.display()
-    ));
+    append_shader(glue_text, "PARTICLES_COMP_SPV", &comp);
+    append_shader(glue_text, "PARTICLES_EMIT_SPV", &emit);
+    append_shader(glue_text, "PARTICLES_TOUCH_READ_SPV", &touch_read);
+    append_shader(glue_text, "PARTICLES_VERT_SPV", &vert);
+    append_shader(glue_text, "PARTICLES_FRAG_SPV", &frag);
+    append_shader(glue_text, "PARTICLES_HDR_SPV", &hdr);
 }
 
 fn reflection_shaders(out: &std::path::Path) -> Vec<(&'static str, PathBuf)> {
@@ -443,19 +401,13 @@ fn append_hdr_compose(glue_text: &mut String, out: &std::path::Path) {
         &out.join("lighting_compose_maint.comp.spv"),
         &["-DGENOS_COMPOSE_MAINT", "-DGENOS_COMPOSE_NO_WALK=1"],
     );
-    glue_text.push_str(&format!(
-        "pub static LIGHTING_COMPOSE_MAINT_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        maint.display()
-    ));
+    append_shader(glue_text, "LIGHTING_COMPOSE_MAINT_SPV", &maint);
     // The neighbour walk lives here, after maintenance and before compose.
     let drain = compile(
         "shaders/lighting_sh_drain.comp",
         &out.join("lighting_sh_drain.comp.spv"),
     );
-    glue_text.push_str(&format!(
-        "pub static LIGHTING_SH_DRAIN_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        drain.display()
-    ));
+    append_shader(glue_text, "LIGHTING_SH_DRAIN_SPV", &drain);
     let sun_hdr = compile_defines(
         "shaders/lighting_sun_compose.comp",
         &out.join("lighting_sun_compose_hdr.comp.spv"),
@@ -470,26 +422,17 @@ fn append_hdr_compose(glue_text: &mut String, out: &std::path::Path) {
         "shaders/lighting_cascade_pub.comp",
         &out.join("lighting_cascade_pub.comp.spv"),
     );
-    glue_text.push_str(&format!(
-        "pub static LIGHTING_CASCADE_PUB_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        cascade_pub.display()
-    ));
+    append_shader(glue_text, "LIGHTING_CASCADE_PUB_SPV", &cascade_pub);
     let cascade_l0_trace = compile(
         "shaders/lighting_cascade_l0_trace.comp",
         &out.join("lighting_cascade_l0_trace.comp.spv"),
     );
-    glue_text.push_str(&format!(
-        "pub static LIGHTING_CASCADE_L0_TRACE_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        cascade_l0_trace.display()
-    ));
+    append_shader(glue_text, "LIGHTING_CASCADE_L0_TRACE_SPV", &cascade_l0_trace);
     let cascade_l0_shade = compile(
         "shaders/lighting_cascade_l0_shade.comp",
         &out.join("lighting_cascade_l0_shade.comp.spv"),
     );
-    glue_text.push_str(&format!(
-        "pub static LIGHTING_CASCADE_L0_SHADE_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        cascade_l0_shade.display()
-    ));
+    append_shader(glue_text, "LIGHTING_CASCADE_L0_SHADE_SPV", &cascade_l0_shade);
     for (src, sym) in [
         (
             "shaders/lighting_cascade_upper_claim.comp",
@@ -510,19 +453,10 @@ fn append_hdr_compose(glue_text: &mut String, out: &std::path::Path) {
     ] {
         let name = src.rsplit('/').next().expect("shader");
         let spv = compile(src, &out.join(format!("{name}.spv")));
-        glue_text.push_str(&format!(
-            "pub static {sym}: &[u8] = include_bytes!(\"{}\");\n",
-            spv.display()
-        ));
+        append_shader(glue_text, sym, &spv);
     }
-    glue_text.push_str(&format!(
-        "pub static LIGHTING_COMPOSE_HDR_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        compose_hdr.display()
-    ));
-    glue_text.push_str(&format!(
-        "pub static SUN_COMPOSE_HDR_SPV: &[u8] = include_bytes!(\"{}\");\n",
-        sun_hdr.display()
-    ));
+    append_shader(glue_text, "LIGHTING_COMPOSE_HDR_SPV", &compose_hdr);
+    append_shader(glue_text, "SUN_COMPOSE_HDR_SPV", &sun_hdr);
 }
 
 fn compile(src: &str, dest: &std::path::Path) -> PathBuf {

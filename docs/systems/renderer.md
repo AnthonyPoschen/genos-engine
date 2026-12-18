@@ -102,6 +102,22 @@ Run `cargo test -p genos-render --test material_stream an_out_of_device_memory_r
 to see a 4096-byte texture failure with `result=injected` and successful recovery.
 This check uses the renderer's failure injection before memory type selection.
 
+## Shader builds
+
+The build uses `glslc` and `glslangValidator` to compile the shaders. The
+generated `shaders.rs` embeds each SPIR-V file by its name in the same
+directory. The game can run without the shader compilers or loose shaders.
+
+On Linux, check a build path that contains backslashes and spaces.
+
+```sh
+cargo check --locked -p genos-render --target-dir 'target/C:\Users\Game Dev\target'
+```
+
+Inserting an absolute Windows path into a Rust string used to fail on
+the `\U` in `\Users`. This check exercises the generated Rust. Run the
+game on Windows to check the native window and Vulkan driver.
+
 ## Startup
 
 `Renderer::open_with_overlay` presents the opening rectangles using the
