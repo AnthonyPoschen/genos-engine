@@ -1403,7 +1403,7 @@ mod tests {
             .map(|pixel| pixel[0]).filter(|&r| r != 0).collect();
         assert_eq!(red, [73, 157], "one linear page shared across both draws");
         let camera = genos_scene::Camera::new(0.0, 0.0, 0.0);
-        let demand = crate::material_stream::frame_views(&world, &camera, 8, 4, &identity_pose());
+        let demand = crate::material_stream::frame_views(&world, &camera, 8, 4, &identity_pose(), None);
         let step = |texture, object| demand.parts.iter()
             .find(|part| part.texture == texture && part.object == object)
             .and_then(|part| part.derivatives).map(|d| d.dvdy);

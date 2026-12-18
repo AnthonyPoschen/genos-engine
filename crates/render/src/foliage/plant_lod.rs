@@ -15,6 +15,7 @@ pub struct PlantLods {
     objects: [usize; 4],
     slots: [usize; 4],
     source: Vec<Placement>,
+    branch_start: Option<usize>,
     held: Vec<Option<usize>>,
     errors: [f32; 4],
 }
@@ -58,9 +59,74 @@ impl PlantLods {
             objects: std::array::from_fn(|i| start + i),
             slots,
             source,
+            branch_start: None,
             held: vec![None; plants.len()],
             errors,
         })
+    }
+
+    /// Upload each level as two overlapping draws. Each input level contains
+    /// the common wood and foliage, original forks and alternate forks, in
+    /// that order. Every placement keeps its chosen forks through LOD changes.
+    ///
+    /// # Errors
+    /// Rejects invalid parts, placement counts and errors as in [`Self::add`].
+    pub fn add_branched(
+        world: &mut World,
+        levels: [[genos_foliage::procedural::PlantGeometry; 3]; 4],
+        plants: &[Plant],
+        alternate: &[bool],
+        errors: [f32; 4],
+    ) -> Result<Self, String> {
+        if alternate.len() != plants.len()
+            || levels.iter().flatten().any(|part| {
+                let n = part.vertices.len();
+                n == 0
+                    || !n.is_multiple_of(3)
+                    || n != part.normals.len()
+                    || n != part.colors.len()
+                    || u32::try_from(n).map_or(true, |length| length > u32::MAX / 3)
+            })
+        {
+            return Err("expected complete branch parts and one choice per plant".into());
+        }
+        let ordered = |choice| {
+            plants
+                .iter()
+                .zip(alternate)
+                .filter_map(move |(&p, &v)| (v == choice).then_some(p))
+        };
+        let mut sorted = ordered(false).collect::<Vec<_>>();
+        let split = sorted.len();
+        sorted.extend(ordered(true));
+        let lengths = levels
+            .each_ref()
+            .map(|[_, original, other]| (original.vertices.len(), other.vertices.len()));
+        let meshes = levels.map(|[common, mut original, other]| {
+            for part in [common, other] {
+                original.vertices.extend(part.vertices);
+                original.normals.extend(part.normals);
+                original.colors.extend(part.colors);
+            }
+            PlantMesh {
+                vertices: original.vertices,
+                normals: original.normals,
+                colors: original.colors,
+            }
+        });
+        let mut batch = Self::add(world, meshes, &sorted, errors)?;
+        batch.branch_start = Some(split);
+        for (level, (head, tail)) in lengths.into_iter().enumerate() {
+            world.plant_branches.insert(
+                batch.slots[level],
+                super::plants::BranchRange {
+                    original_count: if level == 0 { split } else { 0 },
+                    head: u32::try_from(head).unwrap_or_default(),
+                    tail: u32::try_from(tail).unwrap_or_default(),
+                },
+            );
+        }
+        Ok(batch)
     }
 
     #[must_use]
@@ -68,8 +134,8 @@ impl PlantLods {
         self.objects
     }
 
-    /// Partition before frame packing. The lens and surrounding view share
-    /// the same depth and colour draws. Each placement belongs to one batch.
+    /// Partition before frame packing. Both views share the same placement
+    /// and wind phase. Each placement belongs to one batch.
     ///
     /// # Errors
     /// Returns an error if a required surface has been removed.
@@ -110,7 +176,7 @@ impl PlantLods {
         for (p, current) in self.source.iter().zip(&mut self.held) {
             let [x, y, z] = p.bounds.center;
             let delta = Vec3::new(x, y, z) - camera.position;
-            let [x, y, z] = p.bounds.half;
+            let [x, y, z] = p.wind_bounds(world.plant_wind).half;
             let half = Vec3::new(x, y, z);
             let depth = delta.dot(forward);
             let depth_m = if parallel {
@@ -142,8 +208,22 @@ impl PlantLods {
             for batch in &mut batches {
                 batch.clear();
             }
-            for (p, level) in self.source.iter().zip(&self.held) {
+            let split = self.branch_start.unwrap_or(self.source.len());
+            let mut entries = self.source.iter().zip(&self.held);
+            for (p, level) in entries.by_ref().take(split) {
                 batches[level.unwrap_or_default()].push(p.clone());
+            }
+            if self.branch_start.is_some() {
+                for (slot, batch) in self.slots.iter().zip(&batches) {
+                    let range = world
+                        .plant_branches
+                        .get_mut(slot)
+                        .ok_or("missing branch range")?;
+                    range.original_count = batch.len();
+                }
+                for (p, level) in entries {
+                    batches[level.unwrap_or_default()].push(p.clone());
+                }
             }
         }
         Ok(())

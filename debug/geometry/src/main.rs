@@ -21,10 +21,15 @@ use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Entry, Kind
 use genos_window::{Lifecycle, Window};
 use std::path::PathBuf;
 
-const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--zoom N] [--cover-test] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
+const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--zoom N] [--lens native|screen] [--flora-quality full|economy] [--branch-variants single|paired] [--wind N] [--cover-test] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
   Replay the selected checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
   --scene NAME  ridge (original, default), forest (unique stands) or instanced (20 pines and 30 shrubs)
                 nursery (individual plants) or botanical (full source forest).
+  --flora-quality full|economy  Botanical and nursery finest meshes, default full.
+  --branch-variants single|paired  Screen LOD can share most limbs across two versions per woody plant.
+                Default single. The controlled cover strip always uses the original forks.
+  --wind N      Instanced plant sway from 0 to 1. Default 0.2 in play and 0 in replay.
+  --lens native|screen  Centred lens raster or screen magnification, default native.
   --cover-test  Botanical screen LOD only. Compare soldier visibility in six fixed scope captures.
   --zoom N      Optic and native detail magnification, powers of two from 8 to 1024 (default 8).
                 Above 8, output goes under a zoom subdirectory such as 16x/.
@@ -86,6 +91,18 @@ impl Layout {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Flora {
+    economy: bool,
+    paired: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lens {
+    Native,
+    Screen,
+}
+
 struct Options {
     layout: Layout,
     density: u8,
@@ -99,11 +116,14 @@ struct Options {
     play: bool,
     cover: bool,
     zoom: u16,
+    flora: Flora,
+    lens: Lens,
+    wind: f32,
 }
 
 impl Options {
-    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
-        let mut o = Self {
+    fn defaults() -> Self {
+        Self {
             layout: Layout::Ridge,
             density: 100,
             view: None,
@@ -116,7 +136,14 @@ impl Options {
             play: false,
             cover: false,
             zoom: 8,
-        };
+            flora: Flora::default(),
+            lens: Lens::Native,
+            wind: 0.,
+        }
+    }
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut o = Self::defaults();
+        let mut wind = None;
         let mut explicit_mode = false;
         while let Some(flag) = args.next() {
             let mut value = || {
@@ -125,15 +152,8 @@ impl Options {
                     .ok_or_else(|| format!("missing value for {flag}"))
             };
             match flag.as_str() {
-                "--scene" => {
-                    o.layout = match value()?.as_str() {
-                        "ridge" => Layout::Ridge,
-                        "forest" => Layout::Forest,
-                        "instanced" => Layout::Instanced,
-                        "botanical" => Layout::Botanical,
-                        "nursery" => Layout::Nursery,
-                        _ => return Err("unknown scene (see --help)".into()),
-                    }
+                "--scene" | "--flora-quality" | "--branch-variants" | "--lens" | "--wind" => {
+                    o.scene_option(&flag, &value()?, &mut wind)?;
                 }
                 "--zoom" => {
                     o.zoom = value()?
@@ -200,10 +220,75 @@ impl Options {
         if o.layout.detailed() && !explicit_mode {
             o.mode = Mode::Geometry;
         }
+        o.wind = wind.unwrap_or(if o.play && o.layout.batched() {
+            0.2
+        } else {
+            0.
+        });
         o.validate()?;
         Ok(o)
     }
+    fn scene_option(
+        &mut self,
+        flag: &str,
+        value: &str,
+        wind: &mut Option<f32>,
+    ) -> Result<(), String> {
+        match flag {
+            "--scene" => {
+                self.layout = match value {
+                    "ridge" => Layout::Ridge,
+                    "forest" => Layout::Forest,
+                    "instanced" => Layout::Instanced,
+                    "botanical" => Layout::Botanical,
+                    "nursery" => Layout::Nursery,
+                    _ => return Err("unknown scene (see --help)".into()),
+                }
+            }
+            "--flora-quality" => {
+                self.flora.economy = match value {
+                    "full" => false,
+                    "economy" => true,
+                    _ => return Err("expected --flora-quality full or economy".into()),
+                }
+            }
+            "--lens" => {
+                self.lens = match value {
+                    "native" => Lens::Native,
+                    "screen" => Lens::Screen,
+                    _ => return Err("expected --lens native or screen".into()),
+                }
+            }
+            "--wind" => {
+                *wind = Some(
+                    value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|v| (0.0..=1.0).contains(v))
+                        .ok_or("expected --wind from 0 to 1")?,
+                );
+            }
+            "--branch-variants" => {
+                self.flora.paired = match value {
+                    "paired" => true,
+                    "single" => false,
+                    _ => return Err("expected single or paired".into()),
+                }
+            }
+            _ => return Err(format!("unknown option {flag}")),
+        }
+        Ok(())
+    }
     fn validate(&self) -> Result<(), String> {
+        if self.flora.paired && !self.screen {
+            return Err("paired branches need --lod screen".into());
+        }
+        if self.flora.economy && !self.layout.detailed() {
+            return Err("economy flora needs botanical or nursery".into());
+        }
+        if self.wind != 0. && !self.layout.batched() {
+            return Err("wind needs botanical, nursery or instanced".into());
+        }
         if self.screen && !self.layout.detailed() {
             return Err("screen LOD needs botanical or nursery".into());
         }
@@ -234,6 +319,9 @@ struct Trial {
     mode: Mode,
     screen: bool,
     zoom: u16,
+    flora: Flora,
+    lens: Lens,
+    wind: f32,
 }
 impl Trial {
     fn new(entry: &Entry, options: &Options) -> Result<Self, String> {
@@ -278,7 +366,13 @@ impl Trial {
             layout: options.layout,
             ..forest::Inventory::default()
         });
-        let (trees, roots) = Self::plant(&mut world, density, &mut forest, options.screen)?;
+        let (trees, roots) = Self::plant(
+            &mut world,
+            density,
+            &mut forest,
+            options.screen,
+            options.flora,
+        )?;
         Ok(Self {
             world,
             forest,
@@ -292,6 +386,9 @@ impl Trial {
             mode: options.mode,
             screen: options.screen,
             zoom: options.zoom,
+            flora: options.flora,
+            lens: options.lens,
+            wind: options.wind,
         })
     }
     fn plant(
@@ -299,6 +396,7 @@ impl Trial {
         density: u8,
         forest: &mut Option<forest::Inventory>,
         screen: bool,
+        flora: Flora,
     ) -> Result<(usize, usize), String> {
         if let Some(inventory) = forest {
             let trees = if inventory.layout.detailed() {
@@ -306,7 +404,7 @@ impl Trial {
             } else {
                 ridge::grove(world, 0)
             };
-            *inventory = forest::plant(world, density, inventory.layout, screen)?;
+            *inventory = forest::plant(world, density, inventory.layout, screen, flora)?;
             return Ok((
                 trees + inventory.stands.iter().map(|s| s.trees).sum::<usize>(),
                 0,
@@ -328,8 +426,13 @@ impl Trial {
             self.world.skins.truncate(self.base_skins);
             self.world.restore_surfaces(self.base_surfaces.clone());
             self.world.set_grass_cover(&[]);
-            (self.trees, self.roots) =
-                Self::plant(&mut self.world, density, &mut self.forest, self.screen)?;
+            (self.trees, self.roots) = Self::plant(
+                &mut self.world,
+                density,
+                &mut self.forest,
+                self.screen,
+                self.flora,
+            )?;
             self.density = density;
         }
         Ok(())
@@ -348,6 +451,20 @@ impl Trial {
         }
         Ok(())
     }
+    fn quality(&self) -> &'static str {
+        if self.flora.economy {
+            "economy"
+        } else {
+            "full"
+        }
+    }
+    fn lens(&self) -> &'static str {
+        if self.lens == Lens::Native {
+            "native"
+        } else {
+            "screen"
+        }
+    }
     fn output(&self) -> PathBuf {
         let out = PathBuf::from(&self.world.scene.debug.out).join("geometry");
         let out = if let Some(forest) = &self.forest {
@@ -357,6 +474,21 @@ impl Trial {
         };
         let out = out.join(self.mode.name());
         let out = if self.screen { out.join("screen") } else { out };
+        let out = if self.flora.economy {
+            out.join(self.quality())
+        } else {
+            out
+        };
+        let out = if self.lens == Lens::Native {
+            out
+        } else {
+            out.join("screen-lens")
+        };
+        let out = if self.flora.paired {
+            out.join("paired")
+        } else {
+            out
+        };
         if self.zoom == 8 {
             out
         } else {
@@ -423,6 +555,7 @@ fn run() -> Result<(), String> {
     let (device, permit) =
         Renderer::open(window.display, window.surface, frame.width, frame.height)?;
     let mut life = Lifecycle::new(window, device, permit);
+    life.device.set_native_scope(options.lens == Lens::Native);
     if options.mode == Mode::Reference {
         let mut settings = life.device.material_settings();
         settings.dwell_frames = 0;
@@ -450,6 +583,29 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_freezes_the_same_plants_that_sway_in_play() -> Result<(), String> {
+        let parse = |flags: &str| Options::parse(flags.split_whitespace().map(str::to_owned));
+        let still = parse("--scene botanical --lod screen")?;
+        assert!(still.lens == Lens::Native && !still.flora.economy && !still.flora.paired);
+        assert_eq!(still.wind.to_bits(), 0_f32.to_bits());
+        let play = parse(
+            "--play --scene nursery --lod screen --branch-variants paired --flora-quality economy",
+        )?;
+        assert!(play.flora.paired && play.flora.economy && play.wind > 0.);
+        let control = parse("--scene nursery --wind 0 --lens screen --play")?;
+        assert!(control.lens == Lens::Screen && control.wind.to_bits() == 0);
+        for invalid in [
+            "--wind NaN",
+            "--wind 2",
+            "--lens bad",
+            "--branch-variants paired",
+        ] {
+            assert!(parse(&format!("--scene nursery {invalid}")).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn ridge_and_optic_keep_the_same_eye_and_target() -> Result<(), String> {

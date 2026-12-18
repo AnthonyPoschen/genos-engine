@@ -14,6 +14,8 @@ mod card;
 mod common;
 #[path = "gate_presented/hangar.rs"]
 mod hangar;
+#[path = "gate_presented/vegetation.rs"]
+mod vegetation;
 
 use common::PresentedFrame;
 use genos_render::{
@@ -2517,4 +2519,14 @@ fn grass_clumps_thin_across_the_valley_from_35_m() {
     }
     eprintln!("mixed grass bands at 35 m: {mixed}/8");
     assert!(mixed >= 6, "dense clumps stop together in the middle distance");
+}
+
+#[test]
+fn native_glass_resolves_the_chart_and_preserves_the_periphery() {
+    vegetation::native_glass_resolves_the_chart_and_preserves_the_periphery();
+}
+
+#[test]
+fn shared_branches_match_whole_plants() -> Result<(), String> {
+    vegetation::shared_branches_match_whole_plants()
 }

@@ -142,12 +142,13 @@ pub struct FrameDemand {
 /// share one colour atlas, and from the front a near part with large texels
 /// held the whole atlas at a coarse mip, which the stretch drew as blocks.
 #[must_use]
-pub fn frame_views(
+pub(crate) fn frame_views(
     world: &World,
     camera: &Camera,
     width: u32,
     height: u32,
     view_proj: &[f32; 16],
+    lens: Option<(&[f32; 16], f32)>,
 ) -> FrameDemand {
     let color = atlas_live(&world.color_atlas);
     let normal = atlas_live(&world.normal_atlas);
@@ -160,6 +161,7 @@ pub fn frame_views(
         eye: [camera.position.x, camera.position.y, camera.position.z],
         viewport: [u32_to_f32(width.max(1)), u32_to_f32(height.max(1))],
         view_proj,
+        lens,
         camera,
         hits: HashMap::new(),
     };
@@ -176,7 +178,9 @@ pub fn frame_views(
             continue;
         }
         let index = out.views.len();
-        let view = frame.hit(streamed.object).view(index);
+        let mut hit = frame.hit(streamed.object);
+        frame.apply_lens(streamed.object, &mut hit);
+        let view = hit.view(index);
         out.parts.push(PartDemand {
             texture: index,
             object: streamed.object,
@@ -193,6 +197,7 @@ struct Frame<'a> {
     eye: [f32; 3],
     viewport: [f32; 2],
     view_proj: &'a [f32; 16],
+    lens: Option<(&'a [f32; 16], f32)>,
     camera: &'a Camera,
     hits: HashMap<usize, Hit>,
 }
@@ -222,6 +227,22 @@ impl Hit {
 }
 
 impl Frame<'_> {
+    // The centred lens multiplies both screen axes by the same amount.
+    // UV steps therefore shrink by 1/M. Adjust the final UV set once, before
+    // the finest visible part wins the shared atlas.
+    fn apply_lens(&self, index: usize, hit: &mut Hit) {
+        if let Some((matrix, mag)) = self.lens {
+            if hit.visible && in_view(matrix, self.world.objects[index].bounds) {
+                if let Some(d) = &mut hit.derivatives {
+                    d.dudx /= mag;
+                    d.dudy /= mag;
+                    d.dvdx /= mag;
+                    d.dvdy /= mag;
+                }
+            }
+        }
+    }
+
     fn terrain_hit(&self, bounds: Bounds, hidden: bool) -> Hit {
         // gbuffer.frag uses four grain bands. The widest one needs the
         // finest mip since each texel spans more world space.
@@ -346,6 +367,7 @@ fn atlas_view(
                     hit.derivatives = triangle_derivatives(vertices, coords, pose, frame.viewport, frame.view_proj);
                 }
             }
+            frame.apply_lens(object, &mut hit);
             hit.derivatives = hit.derivatives
                 .map(|deriv| scale_to_atlas(deriv, rect[2], rect[3], atlas.width, atlas.height));
             parts.push(PartDemand {
@@ -691,7 +713,7 @@ mod tests {
         // A 2 m pixel spans about 1.7 texels on the widest grain band.
         let mut camera = Camera::new(0.0, 0.0, 0.0);
         camera.parallel_half = 600.0;
-        let demand = frame_views(&world, &camera, 960, 600, &identity_pose());
+        let demand = frame_views(&world, &camera, 960, 600, &identity_pose(), None);
         assert_eq!(demand.parts.len(), 2);
         assert_eq!(demand.parts[0].derivatives, demand.parts[1].derivatives);
         assert!(demand.parts[0].derivatives.is_some_and(|d| (1.0..2.0).contains(&(d.dudx * 512.0))));
@@ -739,7 +761,7 @@ mod tests {
             .stream_textures
             .push(StreamedTexture { atlas, object });
         let camera = Camera::new(0.0, 0.0, 0.0);
-        let demand = frame_views(&world, &camera, 8, 4, &identity_pose());
+        let demand = frame_views(&world, &camera, 8, 4, &identity_pose(), None);
         let steps = |dudx, dvdy| {
             Some(Derivatives {
                 dudx,
@@ -755,8 +777,17 @@ mod tests {
             assert_eq!(demand.views[index].derivatives, uv);
             assert_eq!(demand.parts[index].derivatives, uv);
         }
+        let lens = crate::scope::magnify(identity_pose(), 4.);
+        let scoped = super::frame_views(&world, &camera, 8, 4, &identity_pose(), Some((&lens, 4.)));
+        for (main, zoom) in demand.parts.iter().zip(&scoped.parts) {
+            assert_eq!(main.derivatives.map(|d| d.dudx / 4.), zoom.derivatives.map(|d| d.dudx));
+            assert_eq!(main.derivatives.map(|d| d.dvdy / 4.), zoom.derivatives.map(|d| d.dvdy));
+        }
+        world.objects[object].bounds = Bounds { center: [0.7; 3], half: [0.1; 3] };
+        let side = super::frame_views(&world, &camera, 8, 4, &identity_pose(), Some((&lens, 4.)));
+        assert_eq!(side.views[0].derivatives, demand.views[0].derivatives);
         world.objects[object].hidden = true;
-        let hidden = frame_views(&world, &camera, 8, 4, &identity_pose());
+        let hidden = frame_views(&world, &camera, 8, 4, &identity_pose(), None);
         assert_eq!(hidden.parts.len(), 3);
         assert!(hidden
             .parts

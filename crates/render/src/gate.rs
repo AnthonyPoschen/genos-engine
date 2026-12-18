@@ -112,6 +112,12 @@ pub const CONE_SPECULAR: &str = "cone_specular";
 /// volume boundary pops the presented frame.
 pub const CONE_CLIP_STABLE: &str = "cone_clip_stable";
 
+/// Rasterize the magnified field inside a centred optic.
+pub const NATIVE_SCOPE: &str = "native_scope";
+
+/// Draw the selected branch range for each placement.
+pub const PLANT_FORKS: &str = "plant_forks";
+
 /// A magnified optic is a screen-space lens: the frame is rendered once at
 /// 1x and the lens magnifies it (`scope::ScopeView::render_tan`, ADR 0052).
 ///

@@ -314,6 +314,7 @@ pub struct Renderer {
     slow_fence: Option<Duration>,
     /// The optic the eye looks through this frame (`scope.rs`); none draws no lens.
     scope: Option<crate::scope::ScopeView>,
+    native_scope: bool,
     /// The lens history's jitter and camera (`scope::LensHistory`).
     lens_history: crate::scope::LensHistory,
     /// Each draw's own demand on its streamed atlas, last frame ([`Self::stream_probe`]).
@@ -369,6 +370,7 @@ impl Renderer {
                 },
                 slow_fence: None,
                 scope: None,
+                native_scope: false,
                 lens_history: crate::scope::LensHistory::default(),
                 stream_parts: Vec::new(),
             },
@@ -1134,12 +1136,16 @@ impl Renderer {
         // and the worker's near-plane waterline on the same aspect meanwhile.
         let [width, height] = prepared.map_or([self.width, self.height], crate::WaterFrame::extent);
         let aspect = width as f32 / height.max(1) as f32;
+        let native = self.scope.as_ref()
+            .filter(|_| self.native_scope && !wireframe && self.gpu.lighting_active())
+            .and_then(|view| view.native_radius(camera, height));
+        let history = self.scope.as_ref().filter(|_| native.is_none());
         let mut fresh = false;
-        if self.scope.as_ref().is_some_and(crate::scope::ScopeView::temporal) {
+        if history.is_some_and(crate::scope::ScopeView::temporal) {
             fresh = self.gpu.ensure_lens_history()?;
         }
         let ready = self.gpu.lens_history_ready();
-        let lens = self.lens_history.advance(self.scope.as_ref().filter(|_| ready), camera, (self.width, self.height), fresh);
+        let lens = self.lens_history.advance(history.filter(|_| ready), camera, (self.width, self.height), fresh);
         let (projection, relative_z) = world.projection(camera, aspect);
         let request = if prepared.is_none() {
             self.water_worker.begin(world, camera, relative_z, aspect)?
@@ -1159,7 +1165,12 @@ impl Renderer {
         self.memory.begin_frame();
         self.shapes.begin_frame();
         self.shape_keys.resize(world.objects.len(), None);
-        let pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
+        let zoom = native.map(|radius| {
+            self.gpu.scope_lens[7] |= crate::scope::NATIVE;
+            self.gpu.scope_portal[15] = radius.to_bits();
+            crate::scope::magnify(matrix, f32::from_bits(self.gpu.scope_lens[2]))
+        });
+        let (pack, ranges) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref());
         for key in self.memory.take_dropped() {
             self.shapes.release(key);
         }
@@ -1171,8 +1182,10 @@ impl Renderer {
         }
         let overlay_verts = self.overlay_verts.clone();
         self.wire_on = wireframe;
-        let demand =
-            crate::material_stream::frame_views(world, camera, self.width, self.height, &matrix);
+        let demand = crate::material_stream::frame_views(
+            world, camera, self.width, self.height, &matrix,
+            zoom.as_ref().map(|vp| (vp, f32::from_bits(self.gpu.scope_lens[2]))),
+        );
         self.gpu.tick_materials(self.memory.accounted(), &demand.views)?;
         self.stream_parts = demand.parts;
         self.fund_stream_pages()?;
@@ -1260,14 +1273,17 @@ impl Renderer {
                         _ => &[],
                     };
                     for (first, count) in pack::shown_spans(block.offset, block.count, hidden) {
-                        draws.push(DrawSpan {
+                        let span = DrawSpan {
                             plants,
+                            lens_copies: 0,
+                            first_copy: 0,
                             copies,
                             shapes: true,
                             first,
                             count,
                             instance,
-                        });
+                        };
+                        span.append(&mut draws, ranges.get(draw_i).copied().unwrap_or_default());
                     }
                 }
                 pack::PackedDraw::Dynamic(verts) => {
@@ -1278,6 +1294,8 @@ impl Renderer {
                     dynamic.extend_from_slice(verts);
                     draws.push(DrawSpan {
                         plants: false,
+                        lens_copies: 1,
+                        first_copy: 0,
                         copies: 1,
                         shapes: false,
                         first,
@@ -1301,6 +1319,8 @@ impl Renderer {
             } else {
                 vec![DrawSpan {
                     plants: false,
+                    lens_copies: 0,
+                    first_copy: 0,
                     copies: 1,
                     shapes: false,
                     first: 0,
@@ -1614,21 +1634,6 @@ impl Renderer {
     }
 
     /// Picture filter for the next draw. The renderer starts at `Off`.
-    /// The optic the eye looks through from the next draw (`docs/systems/scopes.md`).
-    /// `None` draws no lens. The frame stays at 1x
-    /// ([`crate::scope::ScopeView::render_tan`]); the weapon goes through
-    /// [`crate::scope::viewmodel_pose`] (the near plane). The lens adds no
-    /// render image; at high quality it makes one lens history buffer.
-    pub fn set_scope(&mut self, view: Option<crate::scope::ScopeView>) {
-        self.scope = view;
-    }
-
-    /// The optic set by [`Self::set_scope`].
-    #[must_use]
-    pub fn scope(&self) -> Option<&crate::scope::ScopeView> {
-        self.scope.as_ref()
-    }
-
     pub fn set_antialias(&mut self, mode: Antialias) {
         self.gpu.antialias = mode;
     }
@@ -1920,8 +1925,11 @@ pub struct ScreenLine {
     pub color: [f32; 3],
 }
 
+#[derive(Clone, Copy)]
 struct DrawSpan {
     plants: bool,
+    lens_copies: u32,
+    first_copy: u32,
     copies: u32,
     shapes: bool,
     first: u32,

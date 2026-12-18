@@ -4,7 +4,7 @@ impl Gpu {
     fn draw_span(&self, draw: &DrawSpan) {
         debug_assert!((1..=65535).contains(&draw.copies));
         unsafe {
-            (self.fns.cmd_draw)(self.cmd, draw.count, draw.copies, draw.first, draw.instance << 16);
+            (self.fns.cmd_draw)(self.cmd, draw.count, draw.copies, draw.first, (draw.instance << 16) | draw.first_copy);
         }
     }
 
@@ -376,60 +376,54 @@ impl Gpu {
                 self.pipeline
             };
             let depth_first = !self.wire_on && !self.depth_pipeline.is_null();
-            (self.fns.cmd_bind_pipe)(self.cmd, 0, if depth_first { self.depth_pipeline } else { world_pipe });
+            let native = self.scope_lens[7] & crate::scope::NATIVE != 0;
+            let radius = f32::from_bits(self.scope_portal[15]) * height as f32 * 0.5;
+            let centre = [width as f32 * 0.5, height as f32 * 0.5];
+            let full = [0i32, 0, width.cast_signed(), height.cast_signed()];
             self.bind_raster_set();
             let viewport = [0.0f32, 0.0, width as f32, height as f32, 0.0, 1.0];
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
-            let scissor = [0i32, 0, width as i32, height as i32];
-            (self.fns.cmd_scissor)(self.cmd, 0, 1, scissor.as_ptr());
-            (self.fns.cmd_push)(
-                self.cmd,
-                self.layout,
-                1,
-                0,
-                64,
-                matrix.as_ptr() as *const c_void,
-            );
-            let portal = self.scope_portal_words();
-            (self.fns.cmd_push)(
-                self.cmd,
-                self.layout,
-                16,
-                64,
-                crate::scope::PORTAL_BYTES,
-                portal.as_ptr() as *const c_void,
-            );
-            let mut bound = std::ptr::null_mut();
-            if depth_first {
-                // The opaque shapes' depth first: the shading pass then runs once per
-                // pixel instead of once per overlapping face.
-                for draw in self.draws.iter().filter(|d| d.shapes && d.count > 0) {
-                    if self.shapes.buffer != bound {
-                        let vb = [self.shapes.buffer];
-                        let off = [0u64];
-                        (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
-                        bound = self.shapes.buffer;
+            for zoomed in [false, true].into_iter().take(if native { 2 } else { 1 }) {
+                let mut portal = self.scope_portal_words();
+                portal[12..].fill(0);
+                if native {
+                    let side = if zoomed { -1. } else { 1. };
+                    portal[12..].copy_from_slice(&[centre[0], centre[1], radius * radius, side].map(f32::to_bits));
+                }
+                let mut scissor = full;
+                let mut projection = *matrix;
+                if zoomed {
+                    projection = crate::scope::magnify(projection, f32::from_bits(self.scope_lens[2]));
+                    let [x, y] = centre.map(|c| (c - radius).max(0.) as i32);
+                    scissor = [x, y, full[2] - 2 * x, full[3] - 2 * y];
+                }
+                (self.fns.cmd_scissor)(self.cmd, 0, 1, scissor.as_ptr());
+                (self.fns.cmd_push)(self.cmd, self.layout, 1, 0, 64, projection.as_ptr().cast::<c_void>());
+                (self.fns.cmd_push)(self.cmd, self.layout, 16, 64, crate::scope::PORTAL_BYTES, portal.as_ptr().cast::<c_void>());
+                let mut bound = std::ptr::null_mut();
+                for depth in [true, false] {
+                    if depth && !depth_first {
+                        continue;
                     }
-                    self.draw_span(draw);
+                    (self.fns.cmd_bind_pipe)(self.cmd, 0, if depth { self.depth_pipeline } else { world_pipe });
+                    for draw in &self.draws {
+                        let copies = if zoomed { draw.lens_copies } else { draw.copies };
+                        if draw.count == 0 || copies == 0 || (depth && !draw.shapes) {
+                            continue;
+                        }
+                        let buffer = if draw.shapes { self.shapes.buffer } else { self.vertex.buffer };
+                        if buffer != bound {
+                            let vb = [buffer];
+                            let off = [0u64];
+                            (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
+                            bound = buffer;
+                        }
+                        self.draw_span(&DrawSpan { copies, ..*draw });
+                    }
                 }
-                (self.fns.cmd_bind_pipe)(self.cmd, 0, world_pipe);
             }
-            for draw in &self.draws {
-                if draw.count == 0 {
-                    continue;
-                }
-                let buffer = if draw.shapes {
-                    self.shapes.buffer
-                } else {
-                    self.vertex.buffer
-                };
-                if buffer != bound {
-                    let vb = [buffer];
-                    let off = [0u64];
-                    (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
-                    bound = buffer;
-                }
-                self.draw_span(draw);
+            if native {
+                (self.fns.cmd_scissor)(self.cmd, 0, 1, full.as_ptr());
             }
             if overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null() {
                 self.draw_overlay_quads(width, height);

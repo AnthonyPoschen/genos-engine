@@ -92,6 +92,7 @@ impl Stand {
         let half = std::array::from_fn(|i| (hi[i] - lo[i]) * 0.5);
         inventory.stands.push(Counts {
             variant: None,
+            extra: [0; 4],
             lod: None,
             index: world.objects.len(),
             trees: self.trees,
@@ -119,6 +120,7 @@ impl Stand {
 
 pub struct Counts {
     pub variant: Option<usize>,
+    pub extra: [usize; 4],
     pub lod: Option<PlantLods>,
     pub index: usize,
     pub trees: usize,
@@ -198,47 +200,84 @@ pub(super) fn add_batches(
     inventory: &mut Inventory,
     batches: Vec<Vec<Plant>>,
     screen: bool,
+    flora: super::Flora,
 ) -> Result<(), String> {
-    let mut rng = Seed(0xba5e_2026);
     for (i, plants) in batches.into_iter().enumerate() {
-        rng.next();
         if plants.is_empty() {
             continue;
         }
         let tree = i < PINES;
+        let recipe = super::flora::recipe(i);
+        let mut extra = [0; 4];
         let (index, triangles, lod) = if screen {
-            let meshes = std::array::from_fn(|level| {
-                let mut mesh = Stand::default();
-                super::flora::plant(&mut mesh, i, rng.0, level);
-                PlantMesh {
-                    vertices: mesh.vertices,
-                    normals: mesh.normals,
-                    colors: mesh.colors,
-                }
-            });
+            let plant = recipe.generate();
             let pixels = match i {
                 0..20 => [900., 132., 52.],
                 20..50 => [360., 95., 32.],
                 _ => [160., 52., 17.],
             };
-            let triangles = meshes[0].vertices.len() / 3;
-            let lod = PlantLods::add(
-                world,
-                meshes,
-                &plants,
-                [0., 1. / pixels[0], 1. / pixels[1], 1. / pixels[2]],
-            )?;
+            let errors = [0., 1. / pixels[0], 1. / pixels[1], 1. / pixels[2]];
+            let (lod, triangles) = if flora.paired && i < PINES + SHRUBS {
+                use genos_foliage::procedural::Detail;
+                let first = if flora.economy {
+                    Detail::Economy
+                } else {
+                    Detail::Source
+                };
+                let parts = |level| plant.branch_parts(level).ok_or("missing woody branches");
+                let levels = [
+                    parts(first)?,
+                    parts(Detail::Near)?,
+                    parts(Detail::Middle)?,
+                    parts(Detail::Far)?,
+                ];
+                extra = levels.each_ref().map(|[_, _, b]| b.vertices.len() / 3);
+                let triangles = levels[0].iter().map(|part| part.vertices.len() / 3).sum();
+                let choices = plants
+                    .iter()
+                    .map(|p| {
+                        let key =
+                            p.root.x.to_bits().rotate_left(13) ^ p.root.z.to_bits() ^ recipe.seed;
+                        key.wrapping_mul(0x9e37_79b9) >> 31 == 1
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    PlantLods::add_branched(world, levels, &plants, &choices, errors)?,
+                    triangles,
+                )
+            } else {
+                let meshes = if flora.economy {
+                    plant.economy_levels()
+                } else {
+                    plant.levels()
+                }
+                .map(|mesh| PlantMesh {
+                    vertices: mesh.vertices,
+                    normals: mesh.normals,
+                    colors: mesh.colors,
+                });
+                let triangles = meshes[0].vertices.len() / 3;
+                (PlantLods::add(world, meshes, &plants, errors)?, triangles)
+            };
             let index = lod.objects()[0];
             (index, triangles, Some(lod))
         } else {
             let mut mesh = Stand::default();
             if inventory.layout.detailed() {
-                super::flora::plant(&mut mesh, i, rng.0, 0);
+                use genos_foliage::procedural::Detail;
+                let source = recipe.generate().mesh(if flora.economy {
+                    Detail::Economy
+                } else {
+                    Detail::Source
+                });
+                mesh.vertices = source.vertices;
+                mesh.normals = source.normals;
+                mesh.colors = source.colors;
             } else {
                 Site {
                     root: Vec3::ZERO,
                     height: 1.,
-                    seed: rng.0,
+                    seed: recipe.seed,
                     tree,
                 }
                 .emit(&mut mesh);
@@ -249,6 +288,7 @@ pub(super) fn add_batches(
         };
         inventory.stands.push(Counts {
             variant: Some(i),
+            extra,
             lod,
             index,
             trees: if tree { plants.len() } else { 0 },
@@ -315,6 +355,7 @@ pub fn plant(
     density: u8,
     layout: Layout,
     screen: bool,
+    flora: super::Flora,
 ) -> Result<Inventory, String> {
     let instanced = layout.batched();
     let mut inventory = Inventory {
@@ -336,7 +377,7 @@ pub fn plant(
     if layout.detailed() {
         super::flora::specimens(&mut batches, density, layout == Layout::Nursery);
         if layout == Layout::Nursery || density == 0 {
-            add_batches(world, &mut inventory, batches, screen)?;
+            add_batches(world, &mut inventory, batches, screen, flora)?;
             return Ok(inventory);
         }
     }
@@ -381,7 +422,7 @@ pub fn plant(
         super::flora::mountain(&mut batches, density);
     }
     if instanced {
-        add_batches(world, &mut inventory, batches, screen)?;
+        add_batches(world, &mut inventory, batches, screen, flora)?;
     }
     Ok(inventory)
 }
@@ -488,7 +529,13 @@ mod tests {
         let mut world = crate::optic::dark_world();
         let original = world.objects.len();
         let mark = world.mark_surfaces();
-        let forest = plant(&mut world, 100, Layout::Instanced, false)?;
+        let forest = plant(
+            &mut world,
+            100,
+            Layout::Instanced,
+            false,
+            crate::Flora::default(),
+        )?;
         let stands = &forest.stands;
         assert_eq!(stands.len(), 50);
         assert_eq!(stands.iter().filter(|s| s.trees > 0).count(), 20);
@@ -518,9 +565,15 @@ mod tests {
         assert!(visible[3] > 40_000);
         world.objects.truncate(original);
         world.restore_surfaces(mark);
-        assert!(plant(&mut world, 0, Layout::Instanced, false)?
-            .stands
-            .is_empty());
+        assert!(plant(
+            &mut world,
+            0,
+            Layout::Instanced,
+            false,
+            crate::Flora::default()
+        )?
+        .stands
+        .is_empty());
         assert_eq!(world.objects.len(), original);
         Ok(())
     }

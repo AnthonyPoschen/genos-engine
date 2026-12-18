@@ -115,7 +115,8 @@ pub fn run(
     let mut camera = jump(&mut life.device, &entry.checkpoints[index], trial.zoom);
     let mut hidden = false;
     let mut cycle = false;
-    let mut since = Instant::now();
+    let start = Instant::now();
+    let mut since = start;
     let mut density = trial.density;
     let mut ticks = 0;
     loop {
@@ -189,6 +190,9 @@ pub fn run(
             }
         }
         trial.focus(camera.position)?;
+        trial
+            .world
+            .set_plant_wind(start.elapsed().as_secs_f32(), trial.wind);
         trial.select(&camera, &life.device, false)?;
         ticks += 1;
         let done = options.frames == Some(ticks);
@@ -196,16 +200,20 @@ pub fn run(
             .device
             .draw_with_overlay(&trial.world, &camera, &overlay, done, false)?;
         if done {
-            let image = pixels.ok_or("review readback failed")?;
-            std::fs::create_dir_all(trial.output()).map_err(|e| e.to_string())?;
-            return genos_debug::png::write_png(
-                &trial.output().join("review.png"),
-                life.device.width(),
-                life.device.height(),
-                &image,
-            );
+            return save_review(&life.device, &trial, pixels);
         }
     }
+}
+
+fn save_review(renderer: &Renderer, trial: &Trial, pixels: Option<Vec<u8>>) -> Result<(), String> {
+    let image = pixels.ok_or("review readback failed")?;
+    std::fs::create_dir_all(trial.output()).map_err(|e| e.to_string())?;
+    genos_debug::png::write_png(
+        &trial.output().join("review.png"),
+        renderer.width(),
+        renderer.height(),
+        &image,
+    )
 }
 
 fn panel(

@@ -22,6 +22,24 @@ fn radius_m(budget: genos_load::VramBudget, horizon_m: f32) -> f32 {
 }
 
 impl Renderer {
+    /// Plant draws, placements and triangles submitted per raster projection
+    /// on the last frame. Row zero is the main view, row one the native lens.
+    /// Count the colour pass once, excluding the matching depth prepass.
+    #[must_use]
+    pub fn plant_raster_counts(&self) -> [[u64; 3]; 2] {
+        let mut totals = [[0; 3]; 2];
+        for draw in self.gpu.draws.iter().filter(|d| d.plants && d.count > 0) {
+            for (row, copies) in totals.iter_mut().zip([draw.copies, draw.lens_copies]) {
+                if copies > 0 {
+                    row[0] += 1;
+                    row[1] += u64::from(copies);
+                    row[2] += u64::from(copies) * u64::from(draw.count / 3);
+                }
+            }
+        }
+        totals
+    }
+
     /// Cumulative bytes sent from the CPU to the shared shape buffer.
     #[must_use]
     pub fn shape_upload_bytes(&self) -> u64 {
@@ -200,5 +218,32 @@ impl Gpu {
             self.upload_verts_to_device(dst, verts, &[(offset, len)], false)?;
         }
         Ok(())
+    }
+}
+
+impl DrawSpan {
+    /// [original, common, alternate] gives each variant a contiguous draw.
+    /// The low 16 instance bits address its placements in the shared palette.
+    pub(super) fn append(self, out: &mut Vec<Self>, ranges: crate::pack::CopyRanges) {
+        let original = self.copies - ranges.alternate;
+        if original > 0 {
+            out.push(Self {
+                count: self.count - ranges.tail,
+                copies: original,
+                lens_copies: original.min(ranges.lens),
+                ..self
+            });
+        }
+        if ranges.alternate > 0 {
+            let alternate = crate::gate::guard(crate::gate::PLANT_FORKS);
+            out.push(Self {
+                first: self.first + if alternate { ranges.head } else { 0 },
+                count: self.count - if alternate { ranges.head } else { ranges.tail },
+                first_copy: original,
+                copies: ranges.alternate,
+                lens_copies: ranges.alternate_lens,
+                ..self
+            });
+        }
     }
 }
