@@ -41,10 +41,15 @@ layout(std430, set = 0, binding = 3) readonly buffer Instances {
     Instance items[];
 } instances;
 void main() {
-    Instance item = instances.items[uint(gl_InstanceIndex) >> 8u];
+    Instance item = instances.items[uint(gl_InstanceIndex) >> 16u];
     vec3 local_pos = in_pos;
     vec3 local_normal = in_normal;
     vec3 local_albedo = in_albedo;
+#ifdef PLANT_DRAW
+    item.ids.w |= 0x80000000u;
+    deform_vertex(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
+    vec3 spun = local_normal;
+#else
     terrain_morph(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
     deform_vertex(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
     // The inverse transpose: a weapon squeezed for a zoomed optic (scope.rs
@@ -52,6 +57,7 @@ void main() {
     mat3 linear = mat3(item.model);
     mat3 normal_matrix = abs(determinant(linear)) > SINGULAR_DET ? transpose(inverse(linear)) : linear;
     vec3 spun = normal_matrix * local_normal;
+#endif
     float len = length(spun);
     gl_Position = scene_project(pc.view_proj, item.model, local_pos, v_pos);
     v_albedo = local_albedo * item.color.rgb;

@@ -7,6 +7,108 @@ and fallen branches bend it. Keep clumps visible on distant slopes as
 the camera climbs. A blow can shake a tree, shear one fork or fell
 the whole trunk. Games can reuse the strand simulation on other surfaces.
 
+The [geometry viewer](geometry.md#procedural-comparisons) tests procedural plants,
+shared forks and idle wind at fixed density. It uses instanced meshes.
+Painted grass and interactive trees keep their own simulation.
+
+## Procedural plants
+
+See [Flora generation](flora-generation.md) for a game integration example and the
+[experiment history](geometry/flora-progress.md) for measured changes in cover and frame cost.
+
+Use [PlantRecipe](../../crates/foliage/src/procedural.rs) to grow one mesh family
+for many placements. A game supplies the kind, seed, number of primary branches
+or blades, spread, lift and stem bend. The cubic stem curve starts at the root.
+A fir grows boughs, sprays and needles. Broadleaf trees and shrubs grow forked
+limbs, shoots, buds and folded leaves. Grass uses curved, twisted blades and
+optional seed heads.
+
+```rust
+use genos_foliage::procedural::{Detail, PlantKind, PlantRecipe};
+
+let mut recipe = PlantRecipe::new(PlantKind::Broadleaf, 73);
+recipe.growth.branches = 16;
+recipe.growth.spread = 1.25;
+recipe.growth.bend = [0.05, -0.02];
+let plant = recipe.generate();
+let levels = plant.economy_levels();
+let parts = plant.branch_parts(Detail::Economy);
+```
+
+Each branch has its own repeatable sequence of random numbers. Requesting a
+coarser level first or skipping a shoot leaves the other branches unchanged.
+Store the recipe, generator version, placement and fork choice to recreate
+a plant. Repeatability is tested within a build. Floating point geometry
+is local to the client and has no cross-platform bitwise guarantee.
+
+`levels()` gives the source, near, middle and far meshes. `economy_levels()`
+replaces only the finest woody mesh. It keeps the grass blades and seed heads.
+`branch_parts(detail)` returns the common geometry, original forks and alternate
+forks for the same attachment points. Every fourth primary limb can change.
+Grass and plants with fewer than four limbs have no fork choice.
+
+Run `cargo test -p genos-foliage procedural -- --nocapture` to check repeatability,
+reconstruction from shared parts and projected cover. The cover test counts
+the intersection with the original silhouette. Equal pixel totals alone can
+hide new gaps in a bush.
+
+### Instancing and idle movement
+
+Pass four sets of `branch_parts` and one choice per placement to
+`PlantLods::add_branched`. Each level stores the original forks, common geometry
+and alternate forks consecutively. Two overlapping vertex ranges share the
+common geometry. Each visible choice gets one draw with its own placement
+offset. A single choice costs less memory than a pair. Use pairs when the
+game needs additional shapes. Every placement uses the same fork choice in
+both projections.
+
+Call `World::set_plant_wind(seconds, strength)` before LOD selection. A value of
+0 freezes the plant, 0.2 gives idle movement and 1 gives full sway. Two waves
+advance once for the whole world. Cached phase at the root and yaw determine
+the motion of each visible instance. The vertex shader bends its height along
+a cubic curve. The root stays fixed. The normal follows the curve and culling
+includes the maximum excursion. Both views reuse one 32-byte placement record.
+
+This is cosmetic movement with a fixed prevailing direction. Individual
+branches follow the stem. It has no collision response or replicated pose.
+A headless server can omit the meshes and wind entirely.
+
+### Plant visibility
+
+Each plant family shares one binary tree across its four mesh levels.
+The builder splits the longer horizontal axis at the median until a leaf
+has at most 16 placements. Node bounds include all mesh levels and maximum
+sway. The tree stores placement indices. The renderer retains the original
+plant order for each level and branch choice before it partitions the lens records.
+
+For perspective views, the nearest depth and tallest member can prove that a
+whole group uses the last level. A group that intersects the lens uses the
+maximum possible magnification for this test. The test respects LOD hysteresis.
+Other groups descend to the original selector. Parallel views use individual LOD tests.
+
+`World::plant_culling` defaults to `PlantCulling::Hierarchy`. To enable
+terrain occlusion, assign `TerrainOccluder::new(&world, index)` to
+`world.plant_occluder` after the opaque terrain and before the plant draws.
+The geometry viewer uses this path for its static ridge. The terrain must
+be a continuous rectangular grid. A changed patch, moving ground, failed
+shape admission, reflection, wireframe or unsupported camera disables this test.
+
+The eye must be inside the grid. The renderer builds a skyline from grid
+rows and columns in both directions along X and Z. Overlapping sectors
+cover diagonal views. To reject a plant, closer terrain must hide its full
+width and height across every angular bin it touches, with a depth margin.
+Bounds include the crown, larger coarse meshes and maximum wind sway.
+A visible tip or gap through a saddle keeps the plant even if the root is
+hidden. Uncertain coverage leaves the draw to the depth test.
+
+`PlantCulling::Hierarchy` tests groups on the CPU. `PlantCulling::Gpu`
+tests individual plants in [compute](renderer.md#static-plant-batches).
+The geometry viewer requests GPU culling by default.
+`PlantCulling::HiZ` adds [current-frame depth tests](renderer.md#plant-depth-pyramid)
+against solid geometry and detailed plants. It reuses the same full bounds.
+An uncovered pixel in a tested tile can keep the whole plant.
+See the [viewer probes](geometry.md#plant-visibility).
+
 ## Try it
 
 ```sh

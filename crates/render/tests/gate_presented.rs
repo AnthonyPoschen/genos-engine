@@ -12,6 +12,12 @@
 #[path = "common/card.rs"]
 mod card;
 mod common;
+#[path = "gate_presented/plant_hiz.rs"]
+mod plant_hiz;
+#[path = "gate_presented/plant_skyline.rs"]
+mod plant_skyline;
+#[path = "gate_presented/vegetation.rs"]
+mod vegetation;
 
 use common::PresentedFrame;
 use genos_render::{
@@ -2417,4 +2423,24 @@ fn grass_clumps_thin_across_the_valley_from_35_m() {
     }
     eprintln!("mixed grass bands at 35 m: {mixed}/8");
     assert!(mixed >= 6, "dense clumps stop together in the middle distance");
+}
+
+#[test]
+fn native_glass_resolves_the_chart_and_preserves_the_periphery() {
+    vegetation::native_glass_resolves_the_chart_and_preserves_the_periphery();
+}
+
+#[test]
+fn shared_branches_match_whole_plants() -> Result<(), String> {
+    vegetation::shared_branches_match_whole_plants()
+}
+
+#[test]
+fn gpu_culling_keeps_crowns_above_the_ridge() -> Result<(), String> {
+    plant_skyline::gpu_culling_keeps_crowns_above_the_ridge()
+}
+
+#[test]
+fn hiz_keeps_plants_visible_through_a_gap() -> Result<(), String> {
+    plant_hiz::hiz_keeps_plants_visible_through_a_gap()
 }

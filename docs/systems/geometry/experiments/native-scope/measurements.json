@@ -1,0 +1,1826 @@
+{
+  "device": "RTX 4070",
+  "size": [
+    2560,
+    1440
+  ],
+  "mountain_sweep": [
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "screen",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 7.41728,
+        "p95": 8.826752,
+        "p99": 8.940512,
+        "worst": 8.940512
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 15.208345,
+        "p95": 17.042128,
+        "p99": 17.683194999999998,
+        "worst": 17.683194999999998
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.19717,
+        "p95": 2.782368,
+        "p99": 3.558075,
+        "worst": 3.558075
+      },
+      "device_bytes": 1647221472,
+      "shape_upload_bytes": 32461632,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 9.100159999999999,
+        "p95": 9.850048000000001,
+        "p99": 10.24,
+        "worst": 10.24
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 17.712615,
+        "p95": 20.361583999999997,
+        "p99": 21.640349,
+        "worst": 21.640349
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.134501,
+        "p95": 2.555819,
+        "p99": 2.977097,
+        "worst": 2.977097
+      },
+      "device_bytes": 1529256672,
+      "shape_upload_bytes": 32461632,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 16,
+      "lens": "screen",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 7.211904,
+        "p95": 8.571648,
+        "p99": 8.918272,
+        "worst": 8.918272
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 15.414133999999999,
+        "p95": 17.146928,
+        "p99": 22.201127,
+        "worst": 22.201127
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.5246090000000003,
+        "p95": 2.976847,
+        "p99": 3.302887,
+        "worst": 3.302887
+      },
+      "device_bytes": 1671643872,
+      "shape_upload_bytes": 62229312,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 16,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.164928,
+        "p95": 9.739808,
+        "p99": 10.321119999999999,
+        "worst": 10.321119999999999
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 17.026818,
+        "p95": 18.831441,
+        "p99": 25.186473,
+        "worst": 25.186473
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.430339,
+        "p95": 2.8982080000000003,
+        "p99": 3.0471169999999996,
+        "worst": 3.0471169999999996
+      },
+      "device_bytes": 1553679072,
+      "shape_upload_bytes": 62229312,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 32,
+      "lens": "screen",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.379487999999998,
+        "p95": 9.7528,
+        "p99": 10.281696,
+        "worst": 10.281696
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 16.719039000000002,
+        "p95": 21.651259,
+        "p99": 31.888995000000005,
+        "worst": 31.888995000000005
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.452529,
+        "p95": 2.896178,
+        "p99": 3.415556,
+        "worst": 3.415556
+      },
+      "device_bytes": 2036055792,
+      "shape_upload_bytes": 216491328,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 32,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 9.436704,
+        "p95": 10.434976,
+        "p99": 11.029728,
+        "worst": 11.029728
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 18.371882999999997,
+        "p95": 24.334578,
+        "p99": 35.359680999999995,
+        "worst": 35.359680999999995
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.542929,
+        "p95": 2.844868,
+        "p99": 3.020438,
+        "worst": 3.020438
+      },
+      "device_bytes": 1918090992,
+      "shape_upload_bytes": 216491328,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 64,
+      "lens": "screen",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.373792,
+        "p95": 9.587936000000001,
+        "p99": 9.790848,
+        "worst": 9.790848
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 16.53873,
+        "p95": 22.059536,
+        "p99": 29.747985,
+        "worst": 29.747985
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.3921900000000003,
+        "p95": 2.7970479999999998,
+        "p99": 2.9906479999999998,
+        "worst": 2.9906479999999998
+      },
+      "device_bytes": 1956730272,
+      "shape_upload_bytes": 196924608,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 64,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 9.472448,
+        "p95": 11.06736,
+        "p99": 11.307552,
+        "worst": 11.307552
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 18.181543,
+        "p95": 26.469428,
+        "p99": 31.483486999999997,
+        "worst": 31.483486999999997
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.38787,
+        "p95": 2.801719,
+        "p99": 3.4452049999999996,
+        "worst": 3.4452049999999996
+      },
+      "device_bytes": 1838765472,
+      "shape_upload_bytes": 196924608,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 128,
+      "lens": "screen",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.264544,
+        "p95": 9.822816,
+        "p99": 11.1352,
+        "worst": 11.1352
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 16.71147,
+        "p95": 22.795724,
+        "p99": 32.050945,
+        "worst": 32.050945
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.3189,
+        "p95": 2.964928,
+        "p99": 3.318876,
+        "worst": 3.318876
+      },
+      "device_bytes": 2133747312,
+      "shape_upload_bytes": 208634688,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 128,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.732159999999999,
+        "p95": 10.286048000000001,
+        "p99": 10.725376,
+        "worst": 10.725376
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 17.644646,
+        "p95": 24.565687,
+        "p99": 33.166599999999995,
+        "worst": 33.166599999999995
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.186601,
+        "p95": 2.816178,
+        "p99": 3.568805,
+        "worst": 3.568805
+      },
+      "device_bytes": 2015782512,
+      "shape_upload_bytes": 208634688,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 256,
+      "lens": "screen",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 7.888096000000001,
+        "p95": 9.552768,
+        "p99": 10.02192,
+        "worst": 10.02192
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 16.274361000000003,
+        "p95": 25.546622000000003,
+        "p99": 32.205214000000005,
+        "worst": 32.205214000000005
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.127671,
+        "p95": 2.953608,
+        "p99": 3.078827,
+        "worst": 3.078827
+      },
+      "device_bytes": 2078004912,
+      "shape_upload_bytes": 185204544,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 256,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.866944,
+        "p95": 10.331488,
+        "p99": 11.49904,
+        "worst": 11.49904
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 18.608161000000003,
+        "p95": 29.175987,
+        "p99": 39.984141,
+        "worst": 39.984141
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.38511,
+        "p95": 3.759674,
+        "p99": 5.303796999999999,
+        "worst": 5.303796999999999
+      },
+      "device_bytes": 1960040112,
+      "shape_upload_bytes": 185204544,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 512,
+      "lens": "screen",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.114176,
+        "p95": 9.77136,
+        "p99": 10.271776,
+        "worst": 10.271776
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 19.553178000000003,
+        "p95": 30.266433,
+        "p99": 35.535129999999995,
+        "worst": 35.535129999999995
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.733638,
+        "p95": 3.8122339999999997,
+        "p99": 5.4295469999999995,
+        "worst": 5.4295469999999995
+      },
+      "device_bytes": 2042204112,
+      "shape_upload_bytes": 179263296,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 512,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.453952000000001,
+        "p95": 9.931744,
+        "p99": 10.76768,
+        "worst": 10.76768
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 17.340227,
+        "p95": 24.251358,
+        "p99": 29.179667,
+        "worst": 29.179667
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.161001,
+        "p95": 2.701968,
+        "p99": 2.914688,
+        "worst": 2.914688
+      },
+      "device_bytes": 1924239312,
+      "shape_upload_bytes": 179263296,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 1024,
+      "lens": "screen",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.093856,
+        "p95": 9.522816,
+        "p99": 9.768224,
+        "worst": 9.768224
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 16.491760000000003,
+        "p95": 23.73755,
+        "p99": 30.362621,
+        "worst": 30.362621
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.1015610000000002,
+        "p95": 3.157857,
+        "p99": 3.4590850000000004,
+        "worst": 3.4590850000000004
+      },
+      "device_bytes": 2043551232,
+      "shape_upload_bytes": 150444096,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 1024,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.852864,
+        "p95": 10.259872,
+        "p99": 10.822048,
+        "worst": 10.822048
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 17.378836000000003,
+        "p95": 25.498923,
+        "p99": 29.391066000000002,
+        "worst": 29.391066000000002
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.020651,
+        "p95": 2.502649,
+        "p99": 2.722948,
+        "worst": 2.722948
+      },
+      "device_bytes": 1925586432,
+      "shape_upload_bytes": 150444096,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ]
+    }
+  ],
+  "controls": [
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0.20000000298023224,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.713184,
+        "p95": 10.099584,
+        "p99": 10.367648,
+        "worst": 10.367648
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 18.758006,
+        "p95": 20.449971,
+        "p99": 23.183521,
+        "worst": 23.183521
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.7133510000000003,
+        "p95": 3.2918190000000003,
+        "p99": 3.546297,
+        "worst": 3.546297
+      },
+      "device_bytes": 1529256672,
+      "shape_upload_bytes": 32461632,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 132,
+          "placements": 193924,
+          "triangles": 2988019
+        },
+        "lens": {
+          "draws": 114,
+          "placements": 15285,
+          "triangles": 577310
+        }
+      }
+    },
+    {
+      "height": 1080,
+      "density": 100,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 15.836191999999999,
+        "p95": 17.025888,
+        "p99": 17.529344,
+        "worst": 17.529344
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 30.376846999999998,
+        "p95": 32.223961,
+        "p99": 38.004101,
+        "worst": 38.004101
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.681511,
+        "p95": 3.184869,
+        "p99": 3.663487,
+        "worst": 3.663487
+      },
+      "device_bytes": 1390636256,
+      "shape_upload_bytes": 246554880,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 2,
+          "resident": 2,
+          "shown": 2
+        },
+        {
+          "kind": "normal",
+          "wanted": 2,
+          "resident": 2,
+          "shown": 2
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 188,
+          "placements": 370479,
+          "triangles": 8286810
+        },
+        "lens": {
+          "draws": 181,
+          "placements": 19312,
+          "triangles": 2506469
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 32,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 9.640576,
+        "p95": 10.793344,
+        "p99": 11.933376,
+        "worst": 11.933376
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 18.783721,
+        "p95": 25.000215,
+        "p99": 36.670494,
+        "worst": 36.670494
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.4856000000000003,
+        "p95": 2.996927,
+        "p99": 3.2661360000000004,
+        "worst": 3.2661360000000004
+      },
+      "device_bytes": 1918090992,
+      "shape_upload_bytes": 216491328,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 162,
+          "placements": 193919,
+          "triangles": 3727307
+        },
+        "lens": {
+          "draws": 135,
+          "placements": 1176,
+          "triangles": 1159362
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 32,
+      "lens": "native",
+      "quality": "economy",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 291594,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.004832,
+        "p95": 9.006464000000001,
+        "p99": 9.61552,
+        "worst": 9.61552
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 17.047728000000003,
+        "p95": 18.409802,
+        "p99": 19.977865,
+        "worst": 19.977865
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.511469,
+        "p95": 3.071027,
+        "p99": 3.343206,
+        "worst": 3.343206
+      },
+      "device_bytes": 1548213312,
+      "shape_upload_bytes": 57953088,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 162,
+          "placements": 193917,
+          "triangles": 2765309
+        },
+        "lens": {
+          "draws": 135,
+          "placements": 1175,
+          "triangles": 197418
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 32,
+      "lens": "native",
+      "quality": "economy",
+      "paired": true,
+      "wind": 0,
+      "stored_triangles": 370000,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 7.891007999999999,
+        "p95": 8.724256,
+        "p99": 9.267264,
+        "worst": 9.267264
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 17.062448,
+        "p95": 18.600971,
+        "p99": 19.01298,
+        "worst": 19.01298
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.612999,
+        "p95": 2.9887569999999997,
+        "p99": 3.9659329999999997,
+        "worst": 3.9659329999999997
+      },
+      "device_bytes": 1555868592,
+      "shape_upload_bytes": 66726336,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 262,
+          "placements": 193920,
+          "triangles": 2765403
+        },
+        "lens": {
+          "draws": 204,
+          "placements": 1175,
+          "triangles": 197418
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "economy",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 291594,
+      "view": "ridge",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 13.877759999999999,
+        "p95": 14.925248,
+        "p99": 15.350463999999999,
+        "worst": 15.350463999999999
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 25.232355000000002,
+        "p95": 26.762620000000002,
+        "p99": 32.825208,
+        "worst": 32.825208
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 1.044386,
+        "p95": 1.4309349999999998,
+        "p99": 2.110903,
+        "worst": 2.110903
+      },
+      "device_bytes": 1583375584,
+      "shape_upload_bytes": 77680896,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 5,
+          "resident": 5,
+          "shown": 5
+        },
+        {
+          "kind": "normal",
+          "wanted": 5,
+          "resident": 5,
+          "shown": 5
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 175,
+          "placements": 370474,
+          "triangles": 6831249
+        },
+        "lens": {
+          "draws": 0,
+          "placements": 0,
+          "triangles": 0
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "economy",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 291594,
+      "view": "scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 17.634496,
+        "p95": 18.524096,
+        "p99": 19.76912,
+        "worst": 19.76912
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 32.641792,
+        "p95": 33.795987,
+        "p99": 34.559844,
+        "worst": 34.559844
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.8527679999999997,
+        "p95": 3.245656,
+        "p99": 3.713754,
+        "worst": 3.713754
+      },
+      "device_bytes": 1637087456,
+      "shape_upload_bytes": 90525696,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 2,
+          "resident": 2,
+          "shown": 2
+        },
+        {
+          "kind": "normal",
+          "wanted": 2,
+          "resident": 2,
+          "shown": 2
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 195,
+          "placements": 370474,
+          "triangles": 8278788
+        },
+        "lens": {
+          "draws": 187,
+          "placements": 19310,
+          "triangles": 1872481
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 7.924575999999999,
+        "p95": 9.018592,
+        "p99": 9.587776,
+        "worst": 9.587776
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 14.977817,
+        "p95": 16.330391,
+        "p99": 16.726649,
+        "worst": 16.726649
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 1.162725,
+        "p95": 1.5842429999999998,
+        "p99": 1.835462,
+        "worst": 1.835462
+      },
+      "device_bytes": 1524688992,
+      "shape_upload_bytes": 29097792,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 86,
+          "placements": 193919,
+          "triangles": 2582697
+        },
+        "lens": {
+          "draws": 0,
+          "placements": 0,
+          "triangles": 0
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 8.320608,
+        "p95": 9.59136,
+        "p99": 10.126176000000001,
+        "worst": 10.126176000000001
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 17.237493,
+        "p95": 18.603848,
+        "p99": 18.902677,
+        "worst": 18.902677
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.212833,
+        "p95": 2.84638,
+        "p99": 3.17425,
+        "worst": 3.17425
+      },
+      "device_bytes": 1529256672,
+      "shape_upload_bytes": 32461632,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 132,
+          "placements": 193919,
+          "triangles": 2987979
+        },
+        "lens": {
+          "draws": 114,
+          "placements": 15282,
+          "triangles": 577243
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 32,
+      "lens": "native",
+      "quality": "full",
+      "paired": true,
+      "wind": 0,
+      "stored_triangles": 2022188,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 9.886976,
+        "p95": 11.101120000000002,
+        "p99": 12.435328,
+        "worst": 12.435328
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 19.446977,
+        "p95": 26.12652,
+        "p99": 45.502307,
+        "worst": 45.502307
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.5791389999999996,
+        "p95": 3.005208,
+        "p99": 3.0568269999999997,
+        "worst": 3.0568269999999997
+      },
+      "device_bytes": 2001857712,
+      "shape_upload_bytes": 260142528,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 262,
+          "placements": 193922,
+          "triangles": 3727753
+        },
+        "lens": {
+          "draws": 204,
+          "placements": 1176,
+          "triangles": 1159362
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "ridge",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 14.624448,
+        "p95": 15.852479999999998,
+        "p99": 16.355552,
+        "worst": 16.355552
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 25.826573,
+        "p95": 27.727036000000002,
+        "p99": 34.084215,
+        "worst": 34.084215
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 1.178226,
+        "p95": 1.491625,
+        "p99": 1.6381150000000002,
+        "worst": 1.6381150000000002
+      },
+      "device_bytes": 1703910304,
+      "shape_upload_bytes": 194217984,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 5,
+          "resident": 5,
+          "shown": 5
+        },
+        {
+          "kind": "normal",
+          "wanted": 5,
+          "resident": 5,
+          "shown": 5
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 175,
+          "placements": 370479,
+          "triangles": 7481377
+        },
+        "lens": {
+          "draws": 0,
+          "placements": 0,
+          "triangles": 0
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 23.922624,
+        "p95": 25.138016,
+        "p99": 26.007552,
+        "worst": 26.007552
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 38.445057,
+        "p95": 39.912161000000005,
+        "p99": 44.196372999999994,
+        "worst": 44.196372999999994
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.997677,
+        "p95": 3.500725,
+        "p99": 3.779074,
+        "worst": 3.779074
+      },
+      "device_bytes": 1875368096,
+      "shape_upload_bytes": 281150208,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 2,
+          "resident": 2,
+          "shown": 2
+        },
+        {
+          "kind": "normal",
+          "wanted": 2,
+          "resident": 2,
+          "shown": 2
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 195,
+          "placements": 370479,
+          "triangles": 11815176
+        },
+        "lens": {
+          "draws": 187,
+          "placements": 19312,
+          "triangles": 4804457
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "screen",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "mountain-scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 7.76096,
+        "p95": 8.665824,
+        "p99": 9.052351999999999,
+        "worst": 9.052351999999999
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 15.449244,
+        "p95": 16.961178,
+        "p99": 17.400026,
+        "worst": 17.400026
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.205861,
+        "p95": 2.730108,
+        "p99": 2.970467,
+        "worst": 2.970467
+      },
+      "device_bytes": 1647221472,
+      "shape_upload_bytes": 32461632,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 132,
+          "placements": 193915,
+          "triangles": 2987865
+        },
+        "lens": {
+          "draws": 0,
+          "placements": 0,
+          "triangles": 0
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 100,
+      "zoom": 8,
+      "lens": "screen",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 1621410,
+      "view": "scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 18.199232,
+        "p95": 22.450112,
+        "p99": 22.983168,
+        "worst": 22.983168
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 31.381577,
+        "p95": 35.866359,
+        "p99": 37.187582,
+        "worst": 37.187582
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 2.847518,
+        "p95": 3.6592450000000003,
+        "p99": 3.9316530000000003,
+        "worst": 3.9316530000000003
+      },
+      "device_bytes": 1958467744,
+      "shape_upload_bytes": 281150208,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 5,
+          "resident": 5,
+          "shown": 5
+        },
+        {
+          "kind": "normal",
+          "wanted": 5,
+          "resident": 5,
+          "shown": 5
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 195,
+          "placements": 370483,
+          "triangles": 11815141
+        },
+        "lens": {
+          "draws": 0,
+          "placements": 0,
+          "triangles": 0
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 0,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 120436,
+      "view": "ridge",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 3.268512,
+        "p95": 4.16656,
+        "p99": 4.584096000000001,
+        "worst": 4.584096000000001
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 4.146826,
+        "p95": 5.2381720000000005,
+        "p99": 5.555071,
+        "worst": 5.555071
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 0.00047,
+        "p95": 0.00074,
+        "p99": 0.00195,
+        "worst": 0.00195
+      },
+      "device_bytes": 1542926944,
+      "shape_upload_bytes": 42814464,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 5,
+          "resident": 5,
+          "shown": 5
+        },
+        {
+          "kind": "normal",
+          "wanted": 5,
+          "resident": 5,
+          "shown": 5
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 2,
+          "placements": 2,
+          "triangles": 772
+        },
+        "lens": {
+          "draws": 0,
+          "placements": 0,
+          "triangles": 0
+        }
+      }
+    },
+    {
+      "height": 1440,
+      "density": 0,
+      "zoom": 8,
+      "lens": "native",
+      "quality": "full",
+      "paired": false,
+      "wind": 0,
+      "stored_triangles": 120436,
+      "view": "scope",
+      "gpu_ms": {
+        "samples": 60,
+        "median": 4.01072,
+        "p95": 4.664288,
+        "p99": 5.209568,
+        "worst": 5.209568
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 5.100523,
+        "p95": 6.02396,
+        "p99": 13.331995,
+        "worst": 13.331995
+      },
+      "selection_ms": {
+        "samples": 60,
+        "median": 0.00075,
+        "p95": 0.00133,
+        "p99": 0.00214,
+        "worst": 0.00214
+      },
+      "device_bytes": 1648539296,
+      "shape_upload_bytes": 56130816,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 2,
+          "resident": 2,
+          "shown": 2
+        },
+        {
+          "kind": "normal",
+          "wanted": 2,
+          "resident": 2,
+          "shown": 2
+        }
+      ],
+      "plant_raster": {
+        "main": {
+          "draws": 2,
+          "placements": 2,
+          "triangles": 3204
+        },
+        "lens": {
+          "draws": 2,
+          "placements": 2,
+          "triangles": 3204
+        }
+      }
+    }
+  ],
+  "cover": [
+    {
+      "quality": "full",
+      "zoom": 8,
+      "open": 2948,
+      "selected": 1613,
+      "source": 1620,
+      "selected_only": 255,
+      "source_only": 262
+    },
+    {
+      "quality": "economy",
+      "zoom": 8,
+      "open": 2948,
+      "selected": 1613,
+      "source": 1620,
+      "selected_only": 255,
+      "source_only": 262
+    },
+    {
+      "quality": "full",
+      "zoom": 16,
+      "open": 12064,
+      "selected": 6580,
+      "source": 6581,
+      "selected_only": 11,
+      "source_only": 12
+    },
+    {
+      "quality": "economy",
+      "zoom": 16,
+      "open": 12064,
+      "selected": 6514,
+      "source": 6581,
+      "selected_only": 371,
+      "source_only": 438
+    },
+    {
+      "quality": "full",
+      "zoom": 32,
+      "open": 49686,
+      "selected": 26544,
+      "source": 26521,
+      "selected_only": 75,
+      "source_only": 52
+    },
+    {
+      "quality": "economy",
+      "zoom": 32,
+      "open": 49830,
+      "selected": 26342,
+      "source": 26615,
+      "selected_only": 1472,
+      "source_only": 1745
+    },
+    {
+      "quality": "full",
+      "zoom": 64,
+      "open": 195802,
+      "selected": 106689,
+      "source": 106691,
+      "selected_only": 287,
+      "source_only": 289
+    },
+    {
+      "quality": "economy",
+      "zoom": 64,
+      "open": 196187,
+      "selected": 105688,
+      "source": 106945,
+      "selected_only": 6066,
+      "source_only": 7323
+    }
+  ],
+  "silhouette": {
+    "projections": 300,
+    "relative_area": {
+      "mean": 1.0049923259392115,
+      "min": 0.9851465540005281,
+      "max": 1.0444475800761959
+    },
+    "retained": {
+      "mean": 0.9210913660052544,
+      "min": 0.8909036415405365,
+      "max": 0.9540097064941068
+    }
+  }
+}

@@ -227,6 +227,36 @@ fn write_shader_glue(
     append_hdr_compose(&mut glue_text, out);
     append_restir(&mut glue_text, out);
     append_particles(&mut glue_text, out);
+    for (name, source) in [
+        ("PLANT_DEPTH_VERT", "plant_depth.vert"),
+        ("PLANT_DEPTH_FRAG", "plant_depth.frag"),
+        ("PLANT_GBUFFER_VERT", "gbuffer.vert"),
+        ("PLANT_GBUFFER_FRAG", "gbuffer.frag"),
+    ] {
+        let spv = compile_glslc_define(
+            &format!("shaders/{source}"),
+            &out.join(format!("{name}.spv")),
+            "PLANT_DRAW",
+        );
+        glue_text.push_str(&format!(
+            "pub static {name}: &[u8] = include_bytes!(\"{}\");\n",
+            spv.display()
+        ));
+    }
+    let plants = compile("shaders/plant_cull.comp", &out.join("plant_cull.comp.spv"));
+    glue_text.push_str(&format!(
+        "pub static PLANT_CULL_SPV: &[u8] = include_bytes!(\"{}\");\n", plants.display()
+    ));
+    let pyramid = compile("shaders/plant_hiz.comp", &out.join("plant_hiz.comp.spv"));
+    let occlusion = compile_glslc_define(
+        "shaders/plant_cull.comp", &out.join("plant_occlusion.spv"), "PLANT_HIZ",
+    );
+    for (name, spv) in [("PLANT_HIZ_SPV", pyramid), ("PLANT_OCCLUSION_SPV", occlusion)] {
+        glue_text.push_str(&format!(
+            "pub static {name}: &[u8] = include_bytes!(\"{}\");\n",
+            spv.display()
+        ));
+    }
     std::fs::write(&glue, glue_text).unwrap();
 }
 
@@ -378,6 +408,12 @@ fn rerun_shader_pieces() {
         "scope_portal.glsl",
         "transmit.comp",
         "fxaa.comp",
+        "plant_cull.comp",
+        "plant_hiz.comp",
+        "plant_occlusion.glsl",
+        "plant_depth.vert",
+        "plant_depth.frag",
+        "plant_skyline.glsl",
         "particles.comp",
         "particles_touch_read.comp",
         "particles.vert",

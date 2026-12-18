@@ -24,13 +24,13 @@ const DEPTH_FLAG: u32 = 8;
 const DEPTH_IMAGE_FLAG: u32 = 16;
 const FREEZE_FLAG: u32 = 1;
 /// `VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT`.
-const COMPUTE_STAGE: u32 = 0x800;
+pub(super) const COMPUTE_STAGE: u32 = 0x800;
 /// `VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | LATE_FRAGMENT_TESTS_BIT`.
 const DEPTH_STAGE: u32 = 0x100 | 0x200;
 /// Depth-stencil attachment read and write.
 const DEPTH_ACCESS: u32 = 0x200 | 0x400;
 /// Shader read and write.
-const SHADER_ACCESS: u32 = 0x20 | 0x40;
+pub(super) const SHADER_ACCESS: u32 = 0x20 | 0x40;
 /// `VK_PIPELINE_STAGE_TRANSFER_BIT`.
 const TRANSFER_STAGE: u32 = 0x1000;
 /// `VK_ACCESS_TRANSFER_WRITE_BIT`.
@@ -2303,34 +2303,8 @@ fn copy_image_handle(image: &Image) -> Image {
     }
 }
 
-fn memory_barrier(gpu: &Gpu, src_stage: u32, dst_stage: u32, src_access: u32, dst_access: u32) {
-    #[repr(C)]
-    struct MemBar {
-        s_type: i32,
-        next: *const c_void,
-        src_access: u32,
-        dst_access: u32,
-    }
-    let bar = MemBar {
-        s_type: 46,
-        next: std::ptr::null(),
-        src_access,
-        dst_access,
-    };
-    unsafe {
-        (gpu.fns.cmd_barrier)(
-            gpu.cmd,
-            src_stage,
-            dst_stage,
-            0,
-            1,
-            &bar as *const MemBar as *const c_void,
-            0,
-            std::ptr::null(),
-            0,
-            std::ptr::null(),
-        );
-    }
+pub(super) fn memory_barrier(gpu: &Gpu, src_stage: u32, dst_stage: u32, src_access: u32, dst_access: u32) {
+    gpu.oracle_barrier(gpu.cmd, src_stage, dst_stage, src_access, dst_access);
 }
 
 fn write_particle_stamp(gpu: &Gpu, query: u32, stage: u32) {
@@ -2347,7 +2321,7 @@ fn write_particle_stamp(gpu: &Gpu, query: u32, stage: u32) {
 }
 
 #[repr(C)]
-struct Binding {
+pub(super) struct Binding {
     binding: u32,
     kind: u32,
     count: u32,
@@ -2365,11 +2339,11 @@ fn storage_binding(binding: u32, stages: u32) -> Binding {
     }
 }
 
-fn storage_bindings(count: u32, stages: u32) -> Vec<Binding> {
+pub(super) fn storage_bindings(count: u32, stages: u32) -> Vec<Binding> {
     (0..count).map(|binding| storage_binding(binding, stages)).collect()
 }
 
-fn create_desc_layout(gpu: &Gpu, bindings: &[Binding]) -> Result<Handle, String> {
+pub(super) fn create_desc_layout(gpu: &Gpu, bindings: &[Binding]) -> Result<Handle, String> {
     #[repr(C)]
     struct SetInfo {
         s_type: i32,
@@ -2394,13 +2368,13 @@ fn create_desc_layout(gpu: &Gpu, bindings: &[Binding]) -> Result<Handle, String>
                 std::ptr::null(),
                 &mut layout,
             ),
-            "particle descriptor layout",
+            "descriptor layout",
         )?;
     }
     Ok(layout)
 }
 
-fn alloc_set(gpu: &Gpu, layout: Handle, storage_count: u32) -> Result<(Handle, Handle), String> {
+pub(super) fn alloc_set(gpu: &Gpu, layout: Handle, storage_count: u32) -> Result<(Handle, Handle), String> {
     #[repr(C)]
     struct Size {
         kind: u32,
@@ -2437,7 +2411,7 @@ fn alloc_set(gpu: &Gpu, layout: Handle, storage_count: u32) -> Result<(Handle, H
                 std::ptr::null(),
                 &mut pool,
             ),
-            "particle descriptor pool",
+            "descriptor pool",
         )?;
         #[repr(C)]
         struct Alloc {
@@ -2454,19 +2428,22 @@ fn alloc_set(gpu: &Gpu, layout: Handle, storage_count: u32) -> Result<(Handle, H
             count: 1,
             layouts: &layout,
         };
-        check(
-            (gpu.fns.alloc_desc)(gpu.device, &alloc as *const Alloc as *const u8, &mut set),
-            "particle descriptor set",
-        )?;
+        if let Err(error) = check(
+            (gpu.fns.alloc_desc)(gpu.device, std::ptr::from_ref(&alloc).cast(), &mut set),
+            "descriptor set",
+        ) {
+            (gpu.fns.destroy_desc_pool)(gpu.device, pool, std::ptr::null());
+            return Err(error);
+        }
     }
     Ok((pool, set))
 }
 
-fn write_storage_bindings(gpu: &Gpu, set: Handle, buffers: &[Handle]) -> Result<(), String> {
+pub(super) fn write_storage_bindings(gpu: &Gpu, set: Handle, buffers: &[Handle]) -> Result<(), String> {
     write_storage_bindings_from(gpu, set, 0, buffers)
 }
 
-fn write_storage_bindings_from(
+pub(super) fn write_storage_bindings_from(
     gpu: &Gpu,
     set: Handle,
     first: u32,
@@ -2634,7 +2611,7 @@ fn write_depth_image(gpu: &Gpu, set: Handle, view: Handle, sampler: Handle) {
     }
 }
 
-fn create_pipe_layout(
+pub(super) fn create_pipe_layout(
     gpu: &Gpu,
     set_layout: Handle,
     push_size: u32,
@@ -2683,7 +2660,7 @@ fn create_pipe_layout(
                 std::ptr::null(),
                 &mut layout,
             ),
-            "particle pipeline layout",
+            "pipeline layout",
         )?;
     }
     Ok(layout)
@@ -2803,7 +2780,7 @@ fn alloc_hdr_set(gpu: &Gpu, layout: Handle) -> Result<(Handle, Handle), String> 
     Ok((pool, set))
 }
 
-fn write_card_image(gpu: &Gpu, set: Handle, view: Handle, sampler: Handle) {
+pub(super) fn write_card_image(gpu: &Gpu, set: Handle, view: Handle, sampler: Handle) {
     #[repr(C)]
     struct Img {
         sampler: Handle,
@@ -3292,7 +3269,7 @@ fn create_draw_pipe(
     Ok(pipeline)
 }
 
-fn destroy_pipe(
+pub(super) fn destroy_pipe(
     gpu: &Gpu,
     queries: Handle,
     pipe: Handle,

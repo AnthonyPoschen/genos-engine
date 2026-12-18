@@ -525,6 +525,11 @@ pub struct World {
     /// Terrain fades into the sky at this distance. Zero leaves other scenes unchanged.
     pub terrain_horizon_m: f32,
     pub(crate) grass_cover: grass_cover::GrassCover,
+    pub(crate) plants: std::collections::HashMap<usize, crate::foliage::spatial::Batch>,
+    pub(crate) plant_branches: std::collections::HashMap<usize, crate::foliage::plants::BranchRange>,
+    pub plant_culling: crate::foliage::PlantCulling,
+    pub plant_occluder: Option<crate::foliage::TerrainOccluder>,
+    pub(crate) plant_wind: crate::foliage::plants::PlantWind,
     pub scene: Scene,
     pub objects: Vec<Object>,
     /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
@@ -574,6 +579,7 @@ pub struct StreamedTexture {
 
 // The batch allocator appends complete rows. Retain the original stride and key
 // instead of keeping another copy of the terrain textures for the whole session.
+#[derive(Clone)]
 struct AtlasMark {
     width: u32,
     height: u32,
@@ -609,6 +615,7 @@ impl AtlasMark {
 }
 
 /// End of the material data before a transient model is appended.
+#[derive(Clone)]
 pub struct SurfaceMark {
     count: usize,
     color: AtlasMark,
@@ -628,6 +635,8 @@ impl World {
     pub fn restore_surfaces(&mut self, mark: SurfaceMark) {
         self.surfaces.truncate(mark.count);
         self.occlusion.retain(|&slot, _| slot < mark.count);
+        self.plants.retain(|&slot, _| slot < mark.count);
+        self.plant_branches.retain(|&slot, _| slot < mark.count);
         mark.color.restore(&mut self.color_atlas);
         mark.normal.restore(&mut self.normal_atlas);
     }
@@ -684,6 +693,11 @@ impl World {
             frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
             terrain_horizon_m: 0.0,
             grass_cover: grass_cover::GrassCover::default(),
+            plants: std::collections::HashMap::new(),
+            plant_branches: std::collections::HashMap::new(),
+            plant_culling: crate::foliage::PlantCulling::default(),
+            plant_occluder: None,
+            plant_wind: crate::foliage::plants::PlantWind::default(),
             scene,
             objects,
             moving_occluders: Vec::new(),
@@ -786,6 +800,10 @@ pub fn identity_pose() -> [f32; 16] {
 
 /// True when the box meets the camera frustum.
 pub fn in_view(view_proj: &[f32; 16], bounds: Bounds) -> bool {
+    frustum_planes(view_proj).iter().all(|plane| !fully_outside(*plane, bounds))
+}
+
+pub(crate) fn frustum_planes(view_proj: &[f32; 16]) -> [[f32; 4]; 6] {
     let m = view_proj;
     let row = |r: usize| [m[r], m[4 + r], m[8 + r], m[12 + r]];
     let add = |a: [f32; 4], b: [f32; 4]| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]];
@@ -794,15 +812,14 @@ pub fn in_view(view_proj: &[f32; 16], bounds: Bounds) -> bool {
     let r1 = row(1);
     let r2 = row(2);
     let r3 = row(3);
-    let planes = [
+    [
         add(r3, r0),
         sub(r3, r0),
         add(r3, r1),
         sub(r3, r1),
         r2,
         sub(r3, r2),
-    ];
-    planes.iter().all(|plane| !fully_outside(*plane, bounds))
+    ]
 }
 
 fn fully_outside(plane: [f32; 4], bounds: Bounds) -> bool {

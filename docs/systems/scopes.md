@@ -6,7 +6,40 @@ The scopes system draws what the eye sees through a weapon optic: a magnified op
 
 A firer who aims through the ACOG sees the world 4 times larger inside the eyepiece, with the illuminated chevron on the target, and the world outside the optic at 1x, as with a real optic. Looking at the optic off its axis or from too far gives the real effects: the scope shadow (a crescent), the tunnel, the reticle's parallax against a target away from its focus distance. A firer who aims through a reflex sight sees the world at 1x through a lightly tinted window, with a dot that stays on the target when the head moves. There is no second camera and no render image for the lens.
 
-## Intent
+## Native detail in the geometry viewer
+
+`Renderer::set_native_scope(true)` opts in to native detail for a centred
+magnified optic. The [geometry viewer](geometry.md#mountain-zoom-and-soldier-cover)
+uses it by default. The other consumers retain the existing screen lens.
+
+The renderer scales clip X and Y by magnification. Complementary circular masks
+in the depth and colour passes keep the 1× exterior and the magnified field in
+one G-buffer. The magnified draw uses a scissor under the rim. Both projections
+share depth convention, world space, instance records and resident geometry.
+The display pass applies distortion, tint, fringe and the reticle. Native frames
+skip history and temporal jitter. The texture streamer requests finer mips for
+bounds inside the magnified frustum. An atlas shared by several parts uses the
+finest visible demand.
+
+With [plant culling](geometry.md#plant-visibility), a fully covered plant
+can skip the 1× draw. The magnified draw can skip plants wholly outside the
+circle. A guard band keeps plants near the rim. The renderer packs lens-only,
+shared and main-only placements into two overlapping ranges of the same buffer.
+Each branch choice has its own pair of ranges. With [GPU culling](renderer.md#static-plant-batches),
+compute writes the two indirect instance counts and offsets. Both projections
+use the same full-plant terrain test from the eye.
+With [Hi-Z](renderer.md#plant-depth-pyramid) the renderer draws both masked
+depth views before reducing the image. A plant crossing the rim can survive
+in one projection even if it is hidden in the other.
+
+An offset eye, an aperture too small for refraction and filtering, an orthographic
+camera or wireframe falls back to the screen path. Read `native_scope_active()`
+after drawing. This experiment covers opaque scene geometry and foliage. The
+later water, reflection and screen-space lighting passes still assume the main
+camera. The benchmark uses fixed fallback lighting. Test the chart with
+`cargo test -p genos-render --test gate_presented native_glass`.
+
+## Screen lens intent
 
 - **One 1x frame.** The world is rendered once at the base tangent (`ScopeView::render_tan`). Nothing outside the lens zooms. The weapon goes through `scope::viewmodel_pose` only to keep the eyepiece past the 5 cm near plane (a uniform scale about the eye).
 - **A screen-space lens.** The display pass (`hdr_agx.comp`, `scope_lens.glsl`) draws the lens on the scene-referred frame before the exposure. Each lens pixel's apparent direction `q` (a tangent under the base projection, from the optic's axis) goes through the optic's model to a true direction, and the lens reads the 1x frame's colour and eye distance there.
@@ -101,7 +134,7 @@ Tunables: `ScopeSettings` on `Scene` (`enabled`, `quality`, `temporal`, `paralla
 
 ## Limits
 
-- Detail finer than one 1x pixel is not in the frame, so it is not in the lens: a target one pixel wide at 1x is four lens pixels, not four times the detail. The history only resolves the sub-pixel place of edges.
+- With the screen lens, detail finer than one 1x pixel is not in the frame, so it is not in the lens: a target one pixel wide at 1x is four lens pixels, not four times the detail. The history only resolves the sub-pixel place of edges.
 - While the view turns, the history is short (cap 0.3): the image is near the bicubic one, and the 1x frame's stair steps show 4x larger.
 - The weapon's own surfaces in front of the lens are darkened, not removed: the renderer keeps no frame without the weapon.
 - While the history is on, the whole raster is jittered by up to half a pixel; the frame outside the lens is drawn back with a bicubic sample (about 1.5 px edges on half of the frames, against 0.8 px).

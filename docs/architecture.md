@@ -56,6 +56,7 @@ debug/water/        package genos-water
 debug/audio/        package genos-audio-debug
 debug/lighting/     package genos-lighting
 debug/foliage/      package genos-foliage-view
+debug/geometry/     package genos-geometry-view
 debug/ecs/          package genos-ecs-debug
 debug/jobs/         package genos-jobs-debug
 debug/networking/   package genos-net-view

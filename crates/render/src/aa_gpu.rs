@@ -1,10 +1,10 @@
 impl Gpu {
     // Scene and G-buffer shaders take the high bits as the SSBO index.
-    // The low byte selects a procedural blade, with no extra draw per copy.
+    // The low 16 bits select a plant or blade, with no extra draw per copy.
     fn draw_span(&self, draw: &DrawSpan) {
-        debug_assert!((1..=256).contains(&draw.copies));
+        debug_assert!((1..=65535).contains(&draw.copies));
         unsafe {
-            (self.fns.cmd_draw)(self.cmd, draw.count, draw.copies, draw.first, draw.instance << 8);
+            (self.fns.cmd_draw)(self.cmd, draw.count, draw.copies, draw.first, (draw.instance << 16) | draw.first_copy);
         }
     }
 
@@ -346,12 +346,12 @@ impl Gpu {
             clear_count: u32,
             clears: *const f32,
         }
-        let pass = if (self.store_scene_depth || self.reflection.enabled) && !self.render_pass_store.is_null() {
+        let pass = if (self.plants.hiz || self.store_scene_depth || self.reflection.enabled) && !self.render_pass_store.is_null() {
             self.render_pass_store
         } else {
             self.render_pass
         };
-        let rp = RpBegin {
+        let mut rp = RpBegin {
             s_type: 43,
             next: std::ptr::null(),
             pass,
@@ -367,7 +367,30 @@ impl Gpu {
             clears: clears.as_mut_ptr() as *const f32,
         };
         unsafe {
-            (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
+            // Render opaque occluders for both projections before testing plants.
+            // A native scope uses disjoint pixel masks in the same depth image.
+            for early in [true, false] {
+                if early && !self.plants.hiz {
+                    continue;
+                }
+                (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
+                self.raster_world(width, height, matrix, early);
+                if early {
+                    (self.fns.cmd_end_rp)(self.cmd);
+                    self.record_hiz();
+                    self.record_plants(true);
+                    rp.pass = self.keep_pass_store;
+                }
+            }
+            if overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null() {
+                self.draw_overlay_quads(width, height);
+            }
+            (self.fns.cmd_end_rp)(self.cmd);
+        }
+    }
+
+    fn raster_world(&self, width: u32, height: u32, matrix: &[f32; 16], early: bool) {
+        unsafe {
             let world_pipe = if self.wire_on {
                 self.wire_pipeline
             } else if self.lighting_active() {
@@ -376,65 +399,86 @@ impl Gpu {
                 self.pipeline
             };
             let depth_first = !self.wire_on && !self.depth_pipeline.is_null();
-            (self.fns.cmd_bind_pipe)(self.cmd, 0, if depth_first { self.depth_pipeline } else { world_pipe });
+            let native = self.scope_lens[7] & crate::scope::NATIVE != 0;
+            let radius = f32::from_bits(self.scope_portal[15]) * height as f32 * 0.5;
+            let centre = [width as f32 * 0.5, height as f32 * 0.5];
+            let full = [0i32, 0, width.cast_signed(), height.cast_signed()];
             self.bind_raster_set();
             let viewport = [0.0f32, 0.0, width as f32, height as f32, 0.0, 1.0];
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
-            let scissor = [0i32, 0, width as i32, height as i32];
-            (self.fns.cmd_scissor)(self.cmd, 0, 1, scissor.as_ptr());
-            (self.fns.cmd_push)(
-                self.cmd,
-                self.layout,
-                1,
-                0,
-                64,
-                matrix.as_ptr() as *const c_void,
-            );
-            let portal = self.scope_portal_words();
-            (self.fns.cmd_push)(
-                self.cmd,
-                self.layout,
-                16,
-                64,
-                crate::scope::PORTAL_BYTES,
-                portal.as_ptr() as *const c_void,
-            );
-            let mut bound = std::ptr::null_mut();
-            if depth_first {
-                // The opaque shapes' depth first: the shading pass then runs once per
-                // pixel instead of once per overlapping face.
-                for draw in self.draws.iter().filter(|d| d.shapes && d.count > 0) {
-                    if self.shapes.buffer != bound {
-                        let vb = [self.shapes.buffer];
-                        let off = [0u64];
-                        (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
-                        bound = self.shapes.buffer;
+            for zoomed in [false, true].into_iter().take(if native { 2 } else { 1 }) {
+                let mut portal = self.scope_portal_words();
+                portal[12..].fill(0);
+                if native {
+                    let side = if zoomed { -1. } else { 1. };
+                    portal[12..].copy_from_slice(&[centre[0], centre[1], radius * radius, side].map(f32::to_bits));
+                }
+                let mut scissor = full;
+                let mut projection = *matrix;
+                if zoomed {
+                    projection = crate::scope::magnify(projection, f32::from_bits(self.scope_lens[2]));
+                    let [x, y] = centre.map(|c| (c - radius).max(0.) as i32);
+                    scissor = [x, y, full[2] - 2 * x, full[3] - 2 * y];
+                }
+                (self.fns.cmd_scissor)(self.cmd, 0, 1, scissor.as_ptr());
+                (self.fns.cmd_push)(self.cmd, self.layout, 1, 0, 64, projection.as_ptr().cast::<c_void>());
+                (self.fns.cmd_push)(self.cmd, self.layout, 16, 64, crate::scope::PORTAL_BYTES, portal.as_ptr().cast::<c_void>());
+                let mut bound = std::ptr::null_mut();
+                for depth in [true, false] {
+                    if (depth && !depth_first) || (early && !depth) {
+                        continue;
                     }
-                    self.draw_span(draw);
+                    let standard = if depth { self.depth_pipeline } else { world_pipe };
+                    (self.fns.cmd_bind_pipe)(self.cmd, 0, standard);
+                    // Commands retain their original indices across the two depth
+                    // passes. Skip complete draws without compacting the buffer.
+                    let include = |span: &DrawSpan| {
+                        if !depth || !self.plants.hiz {
+                            return true;
+                        }
+                        let occluder = !span.plants || span.count >= plant_pass::EARLY_VERTICES;
+                        early == occluder
+                    };
+                    let mut command = 0;
+                    let mut draws = self.draws.iter().peekable();
+                    while let Some(draw) = draws.next() {
+                        let copies = if zoomed { draw.lens_copies } else { draw.copies - draw.lens_only };
+                        let indirect = draw.plants && self.plants.active;
+                        if !include(draw) {
+                            command += u64::from(indirect);
+                            continue;
+                        }
+                        if !indirect && (draw.count == 0 || copies == 0 || (depth && !draw.shapes)) {
+                            continue;
+                        }
+                        let buffer = if draw.shapes { self.shapes.buffer } else { self.vertex.buffer };
+                        if buffer != bound {
+                            let vb = [buffer];
+                            let off = [0u64];
+                            (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
+                            bound = buffer;
+                        }
+                        if indirect {
+                            let mut count = 1;
+                            while count < self.plant_draw_limit
+                                && draws.next_if(|next| next.plants && include(next)).is_some()
+                            {
+                                count += 1;
+                            }
+                            (self.fns.cmd_bind_pipe)(self.cmd, 0, self.plant_pipes[usize::from(!depth)]);
+                            self.draw_plants(command, count, zoomed);
+                            (self.fns.cmd_bind_pipe)(self.cmd, 0, standard);
+                            command += u64::from(count);
+                            continue;
+                        }
+                        let first_copy = draw.first_copy + if zoomed { 0 } else { draw.lens_only };
+                        self.draw_span(&DrawSpan { first_copy, copies, ..*draw });
+                    }
                 }
-                (self.fns.cmd_bind_pipe)(self.cmd, 0, world_pipe);
             }
-            for draw in &self.draws {
-                if draw.count == 0 {
-                    continue;
-                }
-                let buffer = if draw.shapes {
-                    self.shapes.buffer
-                } else {
-                    self.vertex.buffer
-                };
-                if buffer != bound {
-                    let vb = [buffer];
-                    let off = [0u64];
-                    (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
-                    bound = buffer;
-                }
-                self.draw_span(draw);
+            if native {
+                (self.fns.cmd_scissor)(self.cmd, 0, 1, full.as_ptr());
             }
-            if overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null() {
-                self.draw_overlay_quads(width, height);
-            }
-            (self.fns.cmd_end_rp)(self.cmd);
         }
     }
 

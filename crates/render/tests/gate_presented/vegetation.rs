@@ -1,0 +1,129 @@
+//! Check real raster output including the placement offset in `gl_InstanceIndex`.
+use super::{open_size, Camera, PresentedFrame};
+use genos_foliage::procedural::{Detail, PlantKind, PlantRecipe};
+use genos_render::foliage::{Plant, PlantCulling, PlantLods};
+use genos_scene::{ScopeSettings, Vec3};
+
+#[path = "../scope_fixture/mod.rs"]
+#[allow(dead_code, reason = "only the chart and dark world are needed here")]
+mod sf;
+
+pub(super) fn native_glass_resolves_the_chart_and_preserves_the_periphery() {
+    let (_gpu, mut owner) = open_size(sf::WIDTH, sf::HEIGHT);
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.view_tan = sf::BASE_TAN;
+    let middle = sf::column_of(0.);
+    let side = sf::column_of(sf::SIDE_TAN);
+    let settings = ScopeSettings {
+        reticle_brightness: 0.,
+        temporal: false,
+        ..sf::measure_settings()
+    };
+    let scope = sf::acog_view([0.; 3], settings);
+    let (world, _) = sf::chart_world(&camera, true);
+    let mut frame = |lens, world: &genos_render::World| {
+        owner.device.set_scope(lens);
+        owner.device.set_native_scope(true);
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera).luma()
+    };
+    let naked = frame(None, &world);
+    let glass = frame(Some(scope), &world);
+    let gap = |c, span| sf::bar_gap(&glass, c, span) / sf::bar_gap(&naked, c, span);
+    assert!((gap(middle, 60.) - 4.).abs() <= 0.1);
+    assert!((gap(side, 40.) - 1.).abs() <= 0.02);
+    let (chart, _) = sf::chart_world(&camera, false);
+    let reference = sf::chart_edge(&frame(None, &chart), middle);
+    let edge = sf::chart_edge(&frame(Some(scope), &chart), middle);
+    eprintln!("native chart edge {edge} px, bare {reference} px");
+    assert!(
+        edge < 2. * reference,
+        "first frame edge {edge} px (guard native_scope)"
+    );
+    let off_axis = sf::acog_view([0.002, 0., 0.], settings);
+    frame(Some(off_axis), &chart);
+    assert!(!owner.device.native_scope_active());
+}
+
+pub(super) fn shared_branches_match_whole_plants() -> Result<(), String> {
+    let (_gpu, mut owner) = open_size(sf::WIDTH, sf::HEIGHT);
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.view_tan = sf::BASE_TAN;
+    let mut paired = sf::dark_world();
+    let mut separate = sf::dark_world();
+    let shrub = PlantRecipe::new(PlantKind::Shrub, 177).generate();
+    let parts = |detail| shrub.branch_parts(detail).ok_or("missing branch parts");
+    let levels = [
+        parts(Detail::Economy)?,
+        parts(Detail::Near)?,
+        parts(Detail::Middle)?,
+        parts(Detail::Far)?,
+    ];
+    let plants = [0.65, -0.65].map(|x| Plant {
+        root: Vec3::new(x, camera.position.y - 0.5, -2.),
+        height: 1.,
+        yaw: 0.,
+    });
+    let mut lod = PlantLods::add_branched(
+        &mut paired,
+        levels,
+        &plants,
+        &[true, false],
+        [0., 1., 2., 3.],
+    )?;
+    paired.set_plant_wind(1., 0.2);
+    separate.set_plant_wind(1., 0.2);
+    lod.select(&mut paired, &camera, sf::HEIGHT, None, true)?;
+    for (i, plant) in plants.iter().enumerate() {
+        let [mut core, original, alternate] = parts(Detail::Economy)?;
+        let forks = if i == 0 { alternate } else { original };
+        core.vertices.extend(forks.vertices);
+        core.colors.extend(forks.colors);
+        core.normals.extend(forks.normals);
+        separate.add_plants(
+            core.vertices,
+            core.normals,
+            core.colors,
+            std::slice::from_ref(plant),
+        )?;
+    }
+    let mut capture = |world| {
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, world, &camera).pixels
+    };
+    let a = capture(&paired);
+    assert!(
+        a.as_chunks::<4>().0.iter().filter(|p| p[1] > 12).count() > 1000,
+        "missing shrub pixels"
+    );
+    let b = capture(&separate);
+    let changed = a
+        .iter()
+        .zip(&b)
+        .filter(|(x, y)| x.abs_diff(**y) > 4)
+        .count();
+    assert!(
+        changed < 100,
+        "{changed} channels differ (guard plant_forks)"
+    );
+    // The lens must reuse both choices even though their record offsets differ.
+    let scope = sf::acog_view([0.; 3], sf::measure_settings());
+    camera.set_pose(Vec3::new(0., camera.position.y, 4.), 0., 0.);
+    lod.select(&mut paired, &camera, sf::HEIGHT, Some(&scope), true)?;
+    owner.device.set_native_scope(true);
+    owner.device.set_scope(Some(scope));
+    let direct = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &paired, &camera);
+    let [wide, lens] = owner.device.plant_raster_counts();
+    assert_eq!(wide, lens);
+    assert_eq!(lens[0..2], [2, 2]);
+    paired.plant_culling = PlantCulling::Gpu;
+    let indirect = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &paired, &camera);
+    assert_eq!(owner.device.plant_cull_stats().indirect_commands, 4);
+    assert_eq!(owner.device.plant_raster_counts(), [wide, lens]);
+    let changed = direct
+        .pixels
+        .iter()
+        .zip(&indirect.pixels)
+        .filter(|(x, y)| x.abs_diff(**y) > 4)
+        .count();
+    assert!(changed < 100, "indirect shrub draws changed {changed} channels");
+    Ok(())
+}

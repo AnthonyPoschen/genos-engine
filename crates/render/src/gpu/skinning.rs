@@ -76,8 +76,8 @@ impl Gpu {
         Ok(())
     }
 
-    pub(super) fn write_bones(&mut self, bones: &[BoneDualQuat]) -> Result<(), String> {
-        if bones.is_empty() {
+    pub(super) fn write_bones(&mut self, bones: &[BoneDualQuat], reserved: usize) -> Result<(), String> {
+        if bones.is_empty() && reserved == 0 {
             return Ok(());
         }
         let mut bytes = Vec::with_capacity(bones.len() * BONE_REC_BYTES);
@@ -94,7 +94,13 @@ impl Gpu {
             hasher.finish()
         };
         let slot = self.flight;
-        let need = u64::try_from(bytes.len()).map_err(|_| "bone buffer overflow".to_owned())?;
+        // The CPU writes the prefix. Compute owns the reserved suffix for this flight.
+        let need = u64::try_from(bytes.len() + reserved * BONE_REC_BYTES)
+            .map_err(|_| "bone buffer overflow".to_owned())?
+            .next_multiple_of(4096);
+        if need > u64::from(self.max_storage_range) {
+            return Err("palette exceeds Vulkan storage range".into());
+        }
         if self.bone_bufs[slot].size < need {
             self.wait_all_inflight()?;
             let share = self.light_families();
@@ -108,7 +114,9 @@ impl Gpu {
             self.destroy_buffer(&mut old);
             self.write_raster_sets()?;
         }
-        self.write_buffer(&self.bone_bufs[slot], &bytes)?;
+        if !bytes.is_empty() {
+            self.write_buffer(&self.bone_bufs[slot], &bytes)?;
+        }
         Ok(())
     }
 

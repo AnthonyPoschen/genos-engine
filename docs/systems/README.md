@@ -30,6 +30,8 @@ Each record uses these headings:
 - [Networking](networking.md) owns the tick, `NetId`, `InputFrame`, `NetPos`, the snapshot delta codec, the datagram, the seeded link, owned-body prediction, and interpolation (steps N1 to N7 of the [core-networking plan](core-networking/plan.md)). Debug binary: `debug/networking`.
 - [Scene](scene.md) owns the camera, the scripted layout, the coordinate frame, and the agent endpoint.
 - [Renderer](renderer.md) owns the Vulkan draw, the world, and culling.
+- [Flora generation](flora-generation.md) covers seeded plants, shared branches, wind and visibility. The [experiment history](geometry/flora-progress.md) tracks density, cover and frame cost.
+- [Geometry benchmark](geometry.md) compares a ridge, scope, soldier and weapon at fixed vegetation densities and memory budgets.
 - [UI](ui.md) owns layout, pointer hits, the lighting panel, and the editor dock prototype ([ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md)).
 - [Lighting](lighting/README.md): how GI lights the picture (direct, shadows, GI, references, checks), each component against Lumen and the papers. Its debug tooling is the reference standard, inventoried in [the debug standard](lighting/debug-standard.md). The path-trace picture check is [the reference check](lighting/reference-check.md).
 - [GI design](gi-design.md): meshes, two tracers, a surface cache and screen probes ([ADR 0012](../adr/0012-gi.md)).
@@ -66,6 +68,7 @@ Each record uses these headings:
 These are plans. They are not system records. A step edits the matching record when it changes a goal, an intent, a game use, or a limit.
 
 - [Core networking](core-networking/plan.md): the server and clients, the tick, `NetId`, `InputFrame`, snapshots, interest by world cell, prediction of the owned body, and the headless server. Proposed 11 Dec 2026. Every other plan reads it first.
+- [Virtual geometry](virtual-geometry.md) covers detail across terrain, foliage, characters, gear and optics, with scene density tests for each frame budget.
 - [World plan](world/plan.md): a 16 km × 16 km streamed world in phases W0 to W10: 64-bit positions, world cells, GPU-driven rendering, view distance, terrain, large-scale lighting by distance bands, foliage and wind, physics, navigation and audio at scale, editor world tools, and water, road and weather hooks ([ADR 0048](../adr/0048-64-bit-world-positions-camera-relative-rendering.md), [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md), [ADR 0050](../adr/0050-gpu-driven-rendering.md), proposed).
 
 - [Humanoid animation](animation/plan.md): layers with per-bone masks, an aim offset, 8-direction locomotion with phase sync and warping, finger bones and hand poses, weapon sockets with off-hand IK, and foot IK, built on the pose runtime and the shared humanoid skeleton. Decided 8 Dec 2026; stages 0 to 6.

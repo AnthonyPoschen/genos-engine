@@ -181,6 +181,9 @@ mod media_check;
 mod opening;
 mod particle_pass;
 mod pass_sync;
+mod plant_hiz;
+mod plant_inputs;
+mod plant_pass;
 mod pipeline_cache;
 mod shapes;
 mod skinning;
@@ -297,6 +300,7 @@ pub struct Renderer {
     wire_on: bool,
     memory: FrameMemory,
     shapes: crate::pool::MeshPool,
+    plant_stats: crate::foliage::PlantCullStats,
     shape_keys: Vec<Option<u64>>,
     /// Last overlay list. The same list reuses its vertices.
     overlay_rects: Vec<ScreenRect>,
@@ -314,6 +318,7 @@ pub struct Renderer {
     slow_fence: Option<Duration>,
     /// The optic the eye looks through this frame (`scope.rs`); none draws no lens.
     scope: Option<crate::scope::ScopeView>,
+    native_scope: bool,
     /// The lens history's jitter and camera (`scope::LensHistory`).
     lens_history: crate::scope::LensHistory,
     /// Each draw's own demand on its streamed atlas, last frame ([`Self::stream_probe`]).
@@ -358,6 +363,7 @@ impl Renderer {
                 water_worker: crate::water_worker::WaterWorker::default(),
                 memory: FrameMemory::default(),
                 shapes: crate::pool::MeshPool::default(),
+                plant_stats: crate::foliage::PlantCullStats::default(),
                 shape_keys: Vec::new(),
                 overlay_rects: Vec::new(),
                 overlay_lines: Vec::new(),
@@ -369,6 +375,7 @@ impl Renderer {
                 },
                 slow_fence: None,
                 scope: None,
+                native_scope: false,
                 lens_history: crate::scope::LensHistory::default(),
                 stream_parts: Vec::new(),
             },
@@ -1134,12 +1141,16 @@ impl Renderer {
         // and the worker's near-plane waterline on the same aspect meanwhile.
         let [width, height] = prepared.map_or([self.width, self.height], crate::WaterFrame::extent);
         let aspect = width as f32 / height.max(1) as f32;
+        let native = self.scope.as_ref()
+            .filter(|_| self.native_scope && !wireframe && self.gpu.lighting_active())
+            .and_then(|view| view.native_radius(camera, height));
+        let history = self.scope.as_ref().filter(|_| native.is_none());
         let mut fresh = false;
-        if self.scope.as_ref().is_some_and(crate::scope::ScopeView::temporal) {
+        if history.is_some_and(crate::scope::ScopeView::temporal) {
             fresh = self.gpu.ensure_lens_history()?;
         }
         let ready = self.gpu.lens_history_ready();
-        let lens = self.lens_history.advance(self.scope.as_ref().filter(|_| ready), camera, (self.width, self.height), fresh);
+        let lens = self.lens_history.advance(history.filter(|_| ready), camera, (self.width, self.height), fresh);
         let (projection, relative_z) = world.projection(camera, aspect);
         let request = if prepared.is_none() {
             self.water_worker.begin(world, camera, relative_z, aspect)?
@@ -1159,7 +1170,17 @@ impl Renderer {
         self.memory.begin_frame();
         self.shapes.begin_frame();
         self.shape_keys.resize(world.objects.len(), None);
-        let pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
+        let zoom = native.map(|radius| {
+            self.gpu.scope_lens[7] |= crate::scope::NATIVE;
+            self.gpu.scope_portal[15] = radius.to_bits();
+            crate::scope::magnify(matrix, f32::from_bits(self.gpu.scope_lens[2]))
+        });
+        let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && world.reflectors.is_empty();
+        let mask = native.filter(|_| opaque).map(|r| [aspect, r]);
+        let indirect = opaque && self.gpu.use_indirect_plants(world);
+        let raster = pack::PlantRaster { opaque, indirect };
+        let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
+        self.plant_stats = stats;
         for key in self.memory.take_dropped() {
             self.shapes.release(key);
         }
@@ -1171,8 +1192,10 @@ impl Renderer {
         }
         let overlay_verts = self.overlay_verts.clone();
         self.wire_on = wireframe;
-        let demand =
-            crate::material_stream::frame_views(world, camera, self.width, self.height, &matrix);
+        let demand = crate::material_stream::frame_views(
+            world, camera, self.width, self.height, &matrix,
+            zoom.as_ref().map(|vp| (vp, f32::from_bits(self.gpu.scope_lens[2]))),
+        );
         self.gpu.tick_materials(self.memory.accounted(), &demand.views)?;
         self.stream_parts = demand.parts;
         self.fund_stream_pages()?;
@@ -1230,6 +1253,15 @@ impl Renderer {
                     let object_id = self.gpu.mover_object_id_for_draw(occ, obj);
                     let (skin_base, skin_count) =
                         pack.draw_skin.get(draw_i).copied().unwrap_or((0, 0));
+                    let object = obj.and_then(|i| world.objects.get(i));
+                    // Only static plant batches use a nonempty palette on a rigid mesh.
+                    let plants = skin_count != 0 && matches!(
+                        object.map(|o| &o.kind), Some(crate::world::DrawKind::Mesh { .. })
+                    );
+                    let copies = if plants { skin_count } else {
+                        crate::foliage::copies(*material_flags, object)
+                    };
+                    let palette = if plants { skin_count | (1 << 31) } else { skin_count };
                     instances.push(InstanceRec {
                         model: *model,
                         // w: emitted light as shared-exponent bits (0: none) for the
@@ -1243,7 +1275,7 @@ impl Renderer {
                         atlas: *color_rect,
                         normal_atlas: *normal_rect,
                         extra: [*cutoff, *roughness, *metallic, f32::from_bits(*material_flags)],
-                        ids: [object_id, 0, skin_base, skin_count],
+                        ids: [object_id, 0, skin_base, palette],
                     });
                     // A skinned mesh's hidden regions are skipped triangle ranges.
                     let hidden: &[[u32; 2]] = match obj.and_then(|o| world.objects.get(o)).map(|o| &o.kind) {
@@ -1251,13 +1283,18 @@ impl Renderer {
                         _ => &[],
                     };
                     for (first, count) in pack::shown_spans(block.offset, block.count, hidden) {
-                        draws.push(DrawSpan {
-                            copies: crate::foliage::copies(*material_flags, obj.and_then(|i| world.objects.get(i))),
+                        let span = DrawSpan {
+                            plants,
+                            lens_only: 0,
+                            lens_copies: 0,
+                            first_copy: 0,
+                            copies,
                             shapes: true,
                             first,
                             count,
                             instance,
-                        });
+                        };
+                        span.append(&mut draws, ranges.get(draw_i).copied().unwrap_or_default());
                     }
                 }
                 pack::PackedDraw::Dynamic(verts) => {
@@ -1267,6 +1304,10 @@ impl Renderer {
                     let first = dynamic.len() as u32;
                     dynamic.extend_from_slice(verts);
                     draws.push(DrawSpan {
+                        plants: false,
+                        lens_only: 0,
+                        lens_copies: 1,
+                        first_copy: 0,
                         copies: 1,
                         shapes: false,
                         first,
@@ -1289,6 +1330,10 @@ impl Renderer {
                 Vec::new()
             } else {
                 vec![DrawSpan {
+                    plants: false,
+                    lens_only: 0,
+                    lens_copies: 0,
+                    first_copy: 0,
                     copies: 1,
                     shapes: false,
                     first: 0,
@@ -1311,8 +1356,15 @@ impl Renderer {
             (crate::water_mesh::WaterDraw::default(), &[][..])
         };
         self.gpu.upload_parts(&dynamic, tail)?;
+        let mut pack = pack;
+        if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
+            pack.relative_z = relative_z;
+        }
+        let plants = indirect.then_some(plant_inputs::Frame {
+            world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
+        });
+        self.gpu.write_palettes(&mut instances, &pack.bones, plants)?;
         self.gpu.write_instances(&instances)?;
-        self.gpu.write_bones(&pack.bones)?;
         if self.memory.image_uploaded() {
             // The particle image is one shared buffer. Both frames can sample it.
             let (width, height) = self.memory.image_size();
@@ -1323,10 +1375,6 @@ impl Renderer {
             }
             self.gpu.upload_image(&bytes)?;
             self.memory.clear_image_upload();
-        }
-        let mut pack = pack;
-        if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
-            pack.relative_z = relative_z;
         }
         pack::apply_view(&mut pack, camera, aspect);
         self.gpu.unfilled_eye = [camera.position.x, camera.position.y, camera.position.z];
@@ -1376,6 +1424,7 @@ impl Renderer {
         }
         let pixels = if readback {
             self.gpu.wait_gpu()?;
+            self.gpu.collect_plants(slot, &mut self.plant_stats)?;
             let pixels = self.gpu.read_color()?;
             if !self.keep_pictures {
                 self.gpu.free_picture_host();
@@ -1602,21 +1651,6 @@ impl Renderer {
     }
 
     /// Picture filter for the next draw. The renderer starts at `Off`.
-    /// The optic the eye looks through from the next draw (`docs/systems/scopes.md`).
-    /// `None` draws no lens. The frame stays at 1x
-    /// ([`crate::scope::ScopeView::render_tan`]); the weapon goes through
-    /// [`crate::scope::viewmodel_pose`] (the near plane). The lens adds no
-    /// render image; at high quality it makes one lens history buffer.
-    pub fn set_scope(&mut self, view: Option<crate::scope::ScopeView>) {
-        self.scope = view;
-    }
-
-    /// The optic set by [`Self::set_scope`].
-    #[must_use]
-    pub fn scope(&self) -> Option<&crate::scope::ScopeView> {
-        self.scope.as_ref()
-    }
-
     pub fn set_antialias(&mut self, mode: Antialias) {
         self.gpu.antialias = mode;
     }
@@ -1908,7 +1942,12 @@ pub struct ScreenLine {
     pub color: [f32; 3],
 }
 
+#[derive(Clone, Copy)]
 struct DrawSpan {
+    plants: bool,
+    lens_only: u32,
+    lens_copies: u32,
+    first_copy: u32,
     copies: u32,
     shapes: bool,
     first: u32,
@@ -2128,6 +2167,11 @@ struct Gpu {
     atlas_mode: Buffer,
     atlas_linear: u32,
     atlas_lod: [u32; 2],
+    plant_hiz: plant_hiz::HiZ,
+    plant_pass: plant_pass::PlantPass,
+    plant_draw_limit: u32,
+    plant_pipes: [Handle; 2],
+    plants: plant_inputs::Inputs,
     /// The device enabled `textureCompressionBC`.
     bc_textures: bool,
     /// One texel copied from the colour atlas by the transfer. The CPU never
@@ -2297,6 +2341,7 @@ struct Gpu {
     shutdown_fence: Handle,
     /// Fence for the compute-queue drain submit, when that queue is distinct.
     shutdown_compute: Handle,
+    max_storage_range: u32,
     timestamp_period: f32,
     timestamp_bits: u32,
     gpu_kind: GpuKind,
@@ -2956,6 +3001,8 @@ impl Gpu {
             get_features(physical, have.as_mut_ptr());
             let mut features = [0u32; 55];
             features[26] = 1;
+            features[9] = have[9]; // multiDrawIndirect
+            features[10] = have[10]; // drawIndirectFirstInstance
             let bc_textures = have[22] != 0;
             if bc_textures {
                 features[22] = 1;
@@ -3104,6 +3151,17 @@ impl Gpu {
                 atlas_mode: Buffer::empty(),
                 atlas_linear: 0,
                 atlas_lod: [0, 0],
+                plant_pipes: [std::ptr::null_mut(); 2],
+                plant_hiz: plant_hiz::HiZ::default(),
+                // VkPhysicalDeviceLimits::maxPerStageDescriptorStorageBuffers
+                plant_pass: plant_pass::PlantPass::new(have[10] != 0, u32::from_ne_bytes(prop_bytes[372..376].try_into().unwrap()) >= 5),
+                // VkPhysicalDeviceLimits::maxDrawIndirectCount.
+                plant_draw_limit: if have[9] == 0 {
+                    1
+                } else {
+                    u32::from_ne_bytes(prop_bytes[560..564].try_into().unwrap()).max(1)
+                },
+                plants: plant_inputs::Inputs::default(),
                 bc_textures,
                 atlas_readback: Buffer::empty(),
                 page_readback: Buffer::empty(),
@@ -3194,6 +3252,8 @@ impl Gpu {
                 shutdown_armed: false,
                 shutdown_fence: std::ptr::null_mut(),
                 shutdown_compute: std::ptr::null_mut(),
+                // VkPhysicalDeviceProperties.limits.maxStorageBufferRange.
+                max_storage_range: u32::from_ne_bytes(prop_bytes[324..328].try_into().unwrap()),
                 timestamp_period,
                 timestamp_bits,
                 gpu_kind,
@@ -3654,6 +3714,7 @@ impl Gpu {
         self.idle_device();
         self.destroy_targets();
         self.destroy_swapchain();
+        self.destroy_plant_pipes();
         self.destroy_color_pipelines();
         self.format = format;
         self.color_space = space;
@@ -3937,41 +3998,6 @@ impl Gpu {
 
     fn upload(&mut self, verts: &[GpuVertex]) -> Result<(), String> {
         self.upload_parts(verts, &[])
-    }
-
-    fn upload_parts(&mut self, verts: &[GpuVertex], water: &[GpuVertex]) -> Result<(), String> {
-        let prefix = std::mem::size_of_val(verts);
-        let tail = std::mem::size_of_val(water);
-        let bytes = (prefix + tail) as u64;
-        if bytes == 0 {
-            return Ok(());
-        }
-        if self.vertex.size < bytes {
-            unsafe {
-                if !self.vertex.buffer.is_null() {
-                    (self.fns.destroy_buffer)(self.device, self.vertex.buffer, std::ptr::null());
-                    (self.fns.free_mem)(self.device, self.vertex.memory, std::ptr::null());
-                }
-            }
-            self.vertex = self.make_buffer(bytes.max(1024), 0x80, Memory::Upload)?;
-            self.vertices[self.flight] = copy_buffer(&self.vertex);
-        }
-        unsafe {
-            let mut mapped = std::ptr::null_mut();
-            check(
-                (self.fns.map_mem)(self.device, self.vertex.memory, 0, bytes, 0, &mut mapped),
-                "map vertices",
-            )?;
-            // Map once. The water slice follows the dynamic and overlay vertices
-            // directly, without another frame-sized temporary on the CPU.
-            let dst = mapped as *mut u8;
-            copy_to_mapped(dst, verts.as_ptr().cast(), prefix);
-            if tail != 0 {
-                copy_to_mapped(dst.add(prefix), water.as_ptr().cast(), tail);
-            }
-            (self.fns.unmap_mem)(self.device, self.vertex.memory);
-        }
-        Ok(())
     }
 
     fn set_draws(&mut self, draws: Vec<DrawSpan>) {
@@ -4400,6 +4426,7 @@ impl Gpu {
                     return Ok(false);
                 }
                 self.recreate(self.extent_w, self.extent_h)?;
+                self.bind_flight();
                 (acquire, index) = self.acquire_index();
             }
             if acquire == OUT_OF_DATE {
@@ -4408,6 +4435,7 @@ impl Gpu {
             if acquire != VK_SUCCESS && acquire != SUBOPTIMAL {
                 check(acquire, "acquire")?;
             }
+            if self.plants.hiz { self.bind_hiz()?; }
             let image = usize::try_from(index).unwrap_or(usize::MAX);
             let Some(present_sem) = self.present_sems.get(image).copied() else {
                 return Err(format!(
@@ -4445,6 +4473,7 @@ impl Gpu {
                 }
                 self.frame_stamp(slot, FrameStamp::Setup);
                 self.record_particle_compute()?;
+                self.record_plants(false);
                 self.raster_scene(
                     self.framebuffer,
                     self.extent_w,
@@ -6990,7 +7019,10 @@ impl Gpu {
             } else {
                 self.vert_override.unwrap_or(VERT_SPV)
             })?;
-            let frag = self.shader(if depth_only {
+            let plant_depth = depth_only && self.vert_override.is_some();
+            let frag = self.shader(if plant_depth {
+                PLANT_DEPTH_FRAG
+            } else if depth_only {
                 DEPTH_MASK_SPV
             } else if additive {
                 WIRE_FRAG_SPV
@@ -7106,7 +7138,7 @@ impl Gpu {
                 flags: 0,
                 bind_count: 1,
                 binds: &bind,
-                attr_count: 7,
+                attr_count: if plant_depth { 1 } else { 7 },
                 attrs: attrs.as_ptr(),
             };
             #[repr(C)]
@@ -10041,6 +10073,9 @@ impl Gpu {
             self.destroy_buffer(&mut audio_rays);
             self.destroy_buffer(&mut audio_gains);
             self.destroy_media_check();
+            self.destroy_plant_pipes();
+            self.destroy_hiz();
+            self.destroy_plant_pass();
             self.destroy_particle_pass();
             self.destroy_froxel();
             if !self.audio_fence.is_null() {

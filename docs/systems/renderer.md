@@ -6,6 +6,72 @@ The renderer owns the Vulkan draw. It turns a world and a camera into one presen
 
 A game can submit fixed shapes today, and can submit meshes, particles, and shader draws as those features grow. Objects outside the view are not rasterized. Hidden objects are not rasterized. Both still feed the light field when `affects_light` is true.
 
+## Static plant batches
+
+[World::add_plants](../../crates/render/src/foliage/plants.rs) stores a unit-height, vertex-coloured mesh
+and 1 to 65,535 placements with root, uniform scale and yaw. Each variant owns a surface slot.
+Remove the objects and restore the surface mark to release the placements. The
+[geometry viewer](geometry.md#instanced-comparison) exercises this path.
+
+The CPU path checks batch and placement bounds against the view. Binding 8 carries the visible transforms.
+The high bit of `ids.w` identifies a rigid plant palette. Each record holds root XYZ and scale in the first vector,
+then cosine and sine of yaw in the second. Both main vertex shaders use the upper 16 bits of the Vulkan
+instance index for the draw record and the lower 16 for the placement. Grass still uses the low byte for stems.
+
+A reflector keeps the whole batch for secondary views. Portal views skip these batches because their shader
+has no placement buffer. These static meshes supply no GI casters, individual object IDs or portal geometry.
+Both depth and colour apply the same wind bend.
+
+With `PlantCulling::Gpu`, the CPU selects LODs, admits meshes and builds a
+[terrain skyline](foliage.md). The GPU keeps one 64-byte placement record per
+plant across all LODs. Replacing a family refreshes these records after both
+frames retire. Each frame uploads placement IDs, camera and wind parameters,
+the skyline and draw metadata. [Compute](../../crates/render/shaders/plant_cull.comp)
+classifies 128 plants per workgroup, scans counts per draw, then writes the
+visible transforms in planting order into a reserved suffix of binding 8.
+Barriers make counts available to indirect draws and transforms to vertex
+shaders. Only captures wait for a CPU copy of the counts.
+
+In `Gpu` mode the opaque depth and colour passes reuse the same indirect commands. The
+depth shader needs only vertex positions. Each batch respects the device's
+[draw limit](https://docs.vulkan.org/spec/latest/chapters/limits.html).
+Without multi-draw support the renderer issues one command at a time.
+Missing indirect first-instance support, oversized placement or dispatch
+counts, textured or transformed plants, reflections and unsupported views
+use CPU packing. See [capture counters](geometry.md#plant-visibility).
+
+## Plant depth pyramid
+
+`PlantCulling::HiZ` adds current-frame occlusion to the indirect plant path.
+First draw opaque depth, including plant batches with at least 96 triangles
+per mesh. Small meshes wait for the resulting depth test. This split only
+chooses which objects can hide others. Every surviving instance keeps its
+original mesh, wind and LOD. There is no previous-frame depth dependency.
+
+[Compute](../../crates/render/shaders/plant_hiz.comp) reduces the stored
+D32 attachment to maximum depth over 4 × 4 and 16 × 16 pixel tiles. Each
+16 × 16 tile takes 68 bytes per frame in flight. At 2560 × 1440 the two
+pyramids together occupy 1,958,400 bytes. Each flight binds its own depth
+view after swapchain acquisition. A fifth compute storage binding is
+required for the pyramid.
+
+The [visibility test](../../crates/render/shaders/plant_occlusion.glsl)
+projects the padded plant bounds separately for the main view and lens.
+Both read the same depth attachment because the masks are disjoint. Each
+tested tile must lie strictly in front of the nearest possible plant depth.
+A coarse tile that overlaps the edge can descend to the finer tiles.
+The clear value of one preserves gaps. Bounds crossing the near plane,
+uncertain projections or rectangles spanning more than 13 tiles on either
+axis keep the draw. Compute rewrites the indirect commands and palettes
+after the early depth reads finish. The next pass loads depth, draws the
+surviving small meshes into it and shades both groups.
+
+Run `cargo test -p genos-render --test gate_presented hiz_keeps_plants_visible_through_a_gap -- --exact --nocapture`
+on a compositor. A plant panel hides one plant beside a narrow gap.
+The test compares presented masks with `Gpu`, checks that the hidden
+draw disappeared and removes the panel to catch stale occlusion.
+The `gpu_plant_hiz` knockout keeps the image but fails the submission check.
+
 ## GPU memory diagnostics
 
 The [editor session log](editor/README.md#session-logs) includes the renderer's

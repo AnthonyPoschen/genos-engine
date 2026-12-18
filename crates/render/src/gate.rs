@@ -112,6 +112,18 @@ pub const CONE_SPECULAR: &str = "cone_specular";
 /// volume boundary pops the presented frame.
 pub const CONE_CLIP_STABLE: &str = "cone_clip_stable";
 
+/// Rasterize the magnified field inside a centred optic.
+pub const NATIVE_SCOPE: &str = "native_scope";
+
+/// Draw the selected branch range for each placement.
+pub const PLANT_FORKS: &str = "plant_forks";
+
+/// Supply the terrain skyline to the GPU plant cull pass.
+pub const GPU_PLANT_SKYLINE: &str = "gpu_plant_skyline";
+
+/// Reject plants hidden by opaque depth in the current frame.
+pub const GPU_PLANT_HIZ: &str = "gpu_plant_hiz";
+
 /// A magnified optic is a screen-space lens: the frame is rendered once at
 /// 1x and the lens magnifies it (`scope::ScopeView::render_tan`, ADR 0052).
 ///
@@ -325,6 +337,8 @@ mod tests {
         assert!(super::guard(super::GRASS_CANOPY));
         assert!(super::guard(super::GRASS_CLUMPS));
         assert!(super::guard(super::GRASS_LOD));
+        assert!(super::guard(super::GPU_PLANT_SKYLINE));
+        assert!(super::guard(super::GPU_PLANT_HIZ));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));
         assert!(super::guard("unknown_guard"));

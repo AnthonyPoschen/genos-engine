@@ -1,0 +1,12 @@
+name ridge
+kind rhai
+rhai debug/scenes/foliage.rhai
+review Check the opening between the trees, the soldier's outline and the rifle sights.
+checkpoint ridge 0 6 150 look 0 1.25 0
+checkpoint scope 0 6 150 look 0 1.25 0
+checkpoint detail 0 6 150 look 0 1.25 0
+checkpoint clearing 0 2 24 look 0 1.25 0
+checkpoint soldier 0 1.5 3 look 0 1 0
+checkpoint kit 0.35 1.52 1.12 look 0 1.31 0.15
+checkpoint rifle -0.55 1.08 0.93 look -0.55 0.94 0.2
+check soldier mean 10

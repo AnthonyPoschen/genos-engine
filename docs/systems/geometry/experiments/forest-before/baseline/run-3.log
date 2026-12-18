@@ -1,0 +1,69 @@
+genos-startup pipeline cache: loaded 4553739 B from genos-debug/pipeline-cache/vk-pipeline-cache-000010de-00002786-d2fec4d7b84a82f6ab523ebdb4bdeb8d.bin
+genos-startup command resources: 3.9 ms
+genos-startup swapchain: 3.7 ms
+genos-startup first present (clear): 0.4 ms
+genos-startup pipelines: 3.4 ms
+genos-startup lighting targets: 4.5 ms
+genos-startup pipeline scene buffers: 1.5 ms
+genos-startup pipeline scene: 0.3 ms
+genos-startup pipeline depth: 0.2 ms
+genos-startup pipeline overlay: 0.1 ms
+genos-startup pipeline wire: 0.0 ms
+genos-startup pipeline aa: 0.2 ms
+genos-startup pipeline lighting compact: 0.6 ms
+genos-startup pipeline lighting place: 0.1 ms
+genos-startup pipeline lighting trace: 0.4 ms
+genos-startup pipeline lighting gather: 1.2 ms
+genos-startup pipeline lighting filter: 1.1 ms
+genos-startup pipeline lighting cache: 0.6 ms
+genos-startup pipeline lighting compose: 0.3 ms
+genos-startup pipeline lighting atrous: 0.0 ms
+genos-startup pipeline compose-maint: 0.3 ms
+genos-startup pipeline sh-drain: 0.2 ms
+genos-startup pipeline lighting gbuffer: 0.4 ms
+genos-startup pipeline total: 7.4 ms (17 pipes, overlapping worker times)
+genos-startup renderer open: 15.9 ms
+Recording ridge
+gpu_shapes frame=0 live_bytes=67108224 shared_bytes=66816 span_bytes=67108224 capacity_bytes=0 cached_bytes=0 radius_m=6000 uploaded_bytes=0 compact=false grow=true shrink=false
+gpu_memory event=sample frame=1 unix_ms=1797584993567 capacity_bytes=12878610432 budget_bytes=9499443200 usage_bytes=1246953472 headroom_bytes=8252489728 live_allocs=61 live_bytes=1753961584 peak_live_bytes=1787232208 local_bytes=1192503296 local_device_bytes=1175157488 local_upload_bytes=17345808 local_readback_bytes=0 largest_local_bytes=279929344 resource=atlas memory=Device site=crates/render/src/gpu.rs:6629:26 parked_local_bytes=2048 driver_allocs=64 driver_frees=2 reused_allocs=10
+Recording scope
+vk_traffic_rate frame=100 per_frame alloc_mem=0.78 free_mem=0.15 create_buffer=0.52 destroy_buffer=0.13 create_image=0.26 destroy_image=0.02 create_image_view=0.08 destroy_image_view=0.02 create_fence=0.05 create_sem=0.06 create_query_pool=0.04 create_swapchain=0.01 create_framebuffer=0.02 create_shader=0.26 destroy_shader=0.26 create_pipeline=0.21 create_desc_pool=0.04 alloc_desc=0.04 alloc_cmd=0.06 update_desc=0.24 begin_cmd=1.04 one_time_begin=0.02 reset_cmd=1.02 map_mem=6.25 unmap_mem=6.23 queue_submit=1.04 submit_infos=1.04 submit_cmds=1.04 submit_signals=1.02 present=1.00 acquire=1.00 cmd_reset_query=1.59 driver_map=0.22
+vk_traffic_rate frame=200 per_frame begin_cmd=1.00 reset_cmd=1.00 map_mem=6.00 unmap_mem=6.00 queue_submit=1.00 submit_infos=1.00 submit_cmds=1.00 submit_signals=1.00 present=1.00 acquire=1.00 cmd_reset_query=1.60
+Recording detail
+vk_traffic_rate frame=300 per_frame alloc_mem=0.08 free_mem=0.07 create_buffer=0.07 destroy_buffer=0.07 create_image=0.01 alloc_cmd=0.02 update_desc=0.08 begin_cmd=1.04 one_time_begin=0.02 reset_cmd=1.02 map_mem=6.04 unmap_mem=6.04 queue_submit=1.04 submit_infos=1.04 submit_cmds=1.04 submit_signals=1.02 present=1.00 acquire=1.00 cmd_reset_query=1.36 driver_map=0.06
+gpu_memory event=sample frame=300 unix_ms=1797584995900 capacity_bytes=12878610432 budget_bytes=9486139392 usage_bytes=1307443200 headroom_bytes=8178696192 live_allocs=64 live_bytes=1814147728 peak_live_bytes=1827973392 local_bytes=1252689440 local_device_bytes=1235057392 local_upload_bytes=17632048 local_readback_bytes=0 largest_local_bytes=279929344 resource=atlas memory=Device site=crates/render/src/gpu.rs:6629:26 parked_local_bytes=61760 driver_allocs=75 driver_frees=2 reused_allocs=11
+gpu_shapes frame=300 live_bytes=67108416 shared_bytes=66816 span_bytes=74064768 capacity_bytes=83885280 cached_bytes=0 radius_m=6000 uploaded_bytes=74079360 compact=false grow=false shrink=false
+Recording canopy
+gpu_shapes frame=324 live_bytes=67108800 shared_bytes=66816 span_bytes=87010944 capacity_bytes=83885280 cached_bytes=0 radius_m=6000 uploaded_bytes=74079360 compact=true grow=false shrink=false
+Recording mountain
+gpu_shapes frame=391 live_bytes=67108608 shared_bytes=0 span_bytes=110516160 capacity_bytes=83885280 cached_bytes=0 radius_m=6000 uploaded_bytes=141188160 compact=true grow=false shrink=false
+vk_traffic_rate frame=400 per_frame alloc_mem=0.07 free_mem=0.06 create_buffer=0.06 destroy_buffer=0.06 create_image=0.01 alloc_cmd=0.04 begin_cmd=1.06 one_time_begin=0.04 reset_cmd=1.02 map_mem=6.07 unmap_mem=6.07 queue_submit=1.06 submit_infos=1.06 submit_cmds=1.06 submit_signals=1.02 present=1.00 acquire=1.00 cmd_reset_query=1.86 driver_map=0.03
+Recording mountain-scope
+vk_traffic_rate frame=500 per_frame alloc_mem=0.07 free_mem=0.07 create_buffer=0.07 destroy_buffer=0.07 alloc_cmd=0.02 update_desc=0.08 begin_cmd=1.02 one_time_begin=0.02 reset_cmd=1.00 map_mem=6.03 unmap_mem=6.03 queue_submit=1.02 submit_infos=1.02 submit_cmds=1.02 submit_signals=1.00 present=1.00 acquire=1.00 cmd_reset_query=1.58 driver_map=0.06
+vk_traffic_rate frame=600 per_frame begin_cmd=1.00 reset_cmd=1.00 map_mem=6.00 unmap_mem=6.00 queue_submit=1.00 submit_infos=1.00 submit_cmds=1.00 submit_signals=1.00 present=1.00 acquire=1.00 cmd_reset_query=1.60
+gpu_memory event=sample frame=600 unix_ms=1797584997787 capacity_bytes=12878610432 budget_bytes=9488564224 usage_bytes=1311113216 headroom_bytes=8177451008 live_allocs=65 live_bytes=1817563376 peak_live_bytes=1851110032 local_bytes=1256105088 local_device_bytes=1238465264 local_upload_bytes=17639824 local_readback_bytes=0 largest_local_bytes=279929344 resource=atlas memory=Device site=crates/render/src/gpu.rs:6629:26 parked_local_bytes=89984 driver_allocs=85 driver_frees=2 reused_allocs=15
+gpu_shapes frame=600 live_bytes=67108608 shared_bytes=0 span_bytes=68860416 capacity_bytes=83885280 cached_bytes=0 radius_m=6000 uploaded_bytes=210053184 compact=false grow=false shrink=false
+Recording mountain-detail
+gpu_shapes frame=648 live_bytes=66766080 shared_bytes=0 span_bytes=110113536 capacity_bytes=83885280 cached_bytes=0 radius_m=6000 uploaded_bytes=210053184 compact=true grow=false shrink=false
+vk_traffic_rate frame=700 per_frame alloc_mem=0.04 free_mem=0.04 create_buffer=0.04 destroy_buffer=0.04 alloc_cmd=0.03 begin_cmd=1.03 one_time_begin=0.03 reset_cmd=1.00 map_mem=6.04 unmap_mem=6.04 queue_submit=1.03 submit_infos=1.03 submit_cmds=1.03 submit_signals=1.00 present=1.00 acquire=1.00 cmd_reset_query=1.45 driver_map=0.02
+Recording understory
+Recording clearing
+vk_traffic_rate frame=800 per_frame alloc_mem=0.07 free_mem=0.04 create_buffer=0.04 destroy_buffer=0.04 create_image=0.03 alloc_cmd=0.02 begin_cmd=1.07 one_time_begin=0.02 reset_cmd=1.05 map_mem=6.07 unmap_mem=6.07 queue_submit=1.07 submit_infos=1.07 submit_cmds=1.07 submit_signals=1.05 present=1.00 acquire=1.00 cmd_reset_query=1.86 driver_map=0.01
+Recording soldier
+vk_traffic_rate frame=900 per_frame alloc_mem=0.03 free_mem=0.01 create_buffer=0.01 destroy_buffer=0.01 create_image=0.02 begin_cmd=1.04 reset_cmd=1.04 map_mem=6.03 unmap_mem=6.03 queue_submit=1.04 submit_infos=1.04 submit_cmds=1.04 submit_signals=1.04 present=1.00 acquire=1.00 cmd_reset_query=1.93
+gpu_memory event=sample frame=900 unix_ms=1797585000108 capacity_bytes=12878610432 budget_bytes=9663938560 usage_bytes=1394081792 headroom_bytes=8269856768 live_allocs=70 live_bytes=1900531952 peak_live_bytes=1900531952 local_bytes=1339073664 local_device_bytes=1321433840 local_upload_bytes=17639824 local_readback_bytes=0 largest_local_bytes=279929344 resource=atlas memory=Device site=crates/render/src/gpu.rs:6629:26 parked_local_bytes=89984 driver_allocs=93 driver_frees=2 reused_allocs=21
+gpu_shapes frame=900 live_bytes=67108608 shared_bytes=0 span_bytes=68838144 capacity_bytes=83885280 cached_bytes=0 radius_m=6000 uploaded_bytes=279337728 compact=false grow=false shrink=false
+Recording kit
+Recording rifle
+vk_traffic_rate frame=1000 per_frame alloc_mem=0.05 free_mem=0.02 create_buffer=0.02 destroy_buffer=0.02 create_image=0.03 begin_cmd=1.06 reset_cmd=1.06 map_mem=6.05 unmap_mem=6.05 queue_submit=1.06 submit_infos=1.06 submit_cmds=1.06 submit_signals=1.06 present=1.00 acquire=1.00 cmd_reset_query=1.86
+gpu_memory event=shutdown frame=1050 unix_ms=1797585001726 capacity_bytes=12878610432 budget_bytes=9680781312 usage_bytes=1865940992 headroom_bytes=7814840320 live_allocs=73 live_bytes=2372391152 peak_live_bytes=2387136752 local_bytes=1810932864 local_device_bytes=1793293040 local_upload_bytes=17639824 local_readback_bytes=0 largest_local_bytes=279929344 resource=atlas memory=Device site=crates/render/src/gpu.rs:6629:26 parked_local_bytes=89984 driver_allocs=96 driver_frees=2 reused_allocs=24
+vk_teardown phase=drop_stages ms=0.00
+vk_teardown phase=drop_stream_resources ms=64.69
+vk_teardown phase=buffers_images_pipelines_pools ms=8.43
+vk_traffic alloc_mem=120 free_mem=120 create_buffer=84 destroy_buffer=84 create_image=36 destroy_image=36 create_image_view=8 destroy_image_view=8 create_fence=7 destroy_fence=7 create_sem=6 destroy_sem=6 create_query_pool=4 destroy_query_pool=4 create_swapchain=1 destroy_swapchain=1 create_framebuffer=2 destroy_framebuffer=2 create_shader=26 destroy_shader=26 create_pipeline=21 destroy_pipeline=21 create_desc_pool=4 destroy_desc_pool=4 alloc_desc=4 alloc_cmd=19 update_desc=40 cmd_update_calls=0 cmd_update_bytes=0 begin_cmd=1087 one_time_begin=15 reset_cmd=1072 map_mem=6365 unmap_mem=6365
+vk_memory total_bytes=3226902752 peak_live_bytes=2387136752 live_bytes=0 live_allocs=0 largest_bytes=279929344 driver_allocs=96 driver_frees=74 driver_bytes=2599450992 reused_allocs=24 parked_bytes=222967408 type1_bytes=2191429696 type2_bytes=838578240 type3_bytes=179164976 type4_bytes=17729840
+vk_traffic_run frames=1051 queue_submit=1089 submit_infos=1089 submit_cmds=1087 submit_signals=1072 present=1051 acquire=1051 cmd_reset_query=1770 driver_map=40 per_frame alloc_mem=0.11 free_mem=0.11 create_buffer=0.07 destroy_buffer=0.07 create_image=0.03 destroy_image=0.03 create_image_view=0.00 destroy_image_view=0.00 create_fence=0.00 destroy_fence=0.00 create_sem=0.00 destroy_sem=0.00 create_query_pool=0.00 destroy_query_pool=0.00 create_swapchain=0.00 destroy_swapchain=0.00 create_framebuffer=0.00 destroy_framebuffer=0.00 create_shader=0.02 destroy_shader=0.02 create_pipeline=0.01 destroy_pipeline=0.01 create_desc_pool=0.00 destroy_desc_pool=0.00 alloc_desc=0.00 alloc_cmd=0.01 update_desc=0.03 begin_cmd=1.03 one_time_begin=0.01 reset_cmd=1.01 map_mem=6.05 unmap_mem=6.05 queue_submit=1.03 submit_infos=1.03 submit_cmds=1.03 submit_signals=1.01 present=1.00 acquire=1.00 cmd_reset_query=1.68 driver_map=0.03
+vk_teardown_by_type destroy_buffer=84/0.07ms destroy_image=36/0.20ms destroy_image_view=8/0.00ms destroy_fence=7/1.67ms destroy_sem=6/0.00ms destroy_query_pool=4/0.00ms destroy_swapchain=1/1.66ms destroy_framebuffer=2/0.00ms destroy_shader=26/0.00ms destroy_pipeline=21/0.06ms destroy_desc_pool=4/0.01ms
+vk_teardown phase=device_wait_idle ms=0.11
+vk_teardown phase=free_parked_memory ms=3.36
+vk_teardown phase=vk_destroy_device ms=19.05

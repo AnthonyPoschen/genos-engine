@@ -1,0 +1,17 @@
+name forest
+kind rhai
+rhai debug/scenes/foliage.rhai
+review Compare the distant treeline through the optic and at native 8x. Check the valley edges and shrub cover.
+checkpoint ridge 0 6 150 look 0 1.25 0
+checkpoint scope 0 6 150 look 0 1.25 0
+checkpoint detail 0 6 150 look 0 1.25 0
+checkpoint canopy 0 82 150 look 0 35 -400
+checkpoint mountain 0 235 -815 look 0 375 -1930
+checkpoint mountain-scope 0 235 -815 look 0 375 -1930
+checkpoint mountain-detail 0 235 -815 look 0 375 -1930
+checkpoint understory 7 1.55 21 look 1 1 8
+checkpoint clearing 0 2 24 look 0 1.25 0
+checkpoint soldier 0 1.5 3 look 0 1 0
+checkpoint kit 0.35 1.52 1.12 look 0 1.31 0.15
+checkpoint rifle -0.55 1.08 0.93 look -0.55 0.94 0.2
+check soldier mean 10

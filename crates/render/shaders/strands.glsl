@@ -15,6 +15,28 @@ vec2 grass_fade(float d, float phase, uint grid) {
 
 void deform_vertex(Instance item, vec2 uv, uvec4 joints, vec4 weights,
                    inout vec3 position, inout vec3 normal, inout vec3 albedo) {
+    // One placement per Vulkan instance in binding 8.
+    if ((item.ids.w & 0x80000000u) != 0u) {
+        BoneDq plant = bones.items[item.ids.z + (uint(gl_InstanceIndex) & 65535u)];
+        vec2 cs = plant.dual.xy;
+        mat2 yaw = mat2(cs, vec2(-cs.y, cs.x));
+        position.xz = yaw * position.xz;
+        normal.xz = yaw * normal.xz;
+        // Cubic Bezier offsets [0, 0, tip * (0.4, 0.2), tip] anchor the root
+        // and its tangent. Shear normals by the inverse transpose.
+        vec2 tip = plant.dual.zw;
+        if (any(notEqual(tip, vec2(0)))) {
+            float h = clamp(position.y, 0., 1.);
+            const vec2 a = vec2(1.2, 0.6);
+            vec2 b = h * (1. - a);
+            position.xz += tip * (h * h) * (a + b);
+            const vec2 derivative = vec2(2., 3.);
+            if (position.y <= 1.)
+                normal.y -= dot(normal.xz, tip * h * (derivative.x * a + derivative.y * b));
+        }
+        position = position * plant.real.w + plant.real.xyz;
+        return;
+    }
     const uint MAT_STRAND = 1u << 25u;
     if ((floatBitsToUint(item.extra.w) & MAT_STRAND) == 0u) {
         skin_dqs(item.ids.z, item.ids.w, joints, weights, position, normal);
