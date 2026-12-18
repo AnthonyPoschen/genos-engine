@@ -108,8 +108,19 @@ and downward faces on opaque landscape models. A stack of closed cases
 should contribute to all three counts. The `visibility samples` count gives
 the number of surfaces with their own diffuse paths. Zero means the voxel
 estimate is active. Check for a field with only upward faces or more than
-65,532 samples. Allow 16 rendered frames after the last field swap for
-all directions to settle. These numbers measure geometry.
+65,532 samples.
+
+To check a flash during a walk, lock exposure, move more than 2 m and
+hold the camera still. Read `resident paths per sample` and
+`replacement paths per sample` on `lighting.cone_stats.field`. With
+bounce on and a complete field, the resident count stays at 128 while
+the replacement fills. The replacement count disappears at the swap.
+Compare the first picture after the swap with the same view 16 frames
+later. A settled picture alone misses the bright patches that eight
+directions produced on the hangar wall. Run the
+[landscape picture tests](README.md#terrain-bounce) with the filter
+`landscape_bounce_stays` to check the first picture.
+
 To check the light itself, change only the face toward a neutral wall and
 measure that wall in the bounce view. A lid stripe that ignores the side
 colour can indicate missing faces. For a solid rectangular shadow,

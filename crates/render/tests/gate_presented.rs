@@ -497,6 +497,7 @@ enum BounceScene {
     Canopy,
     Roof,
     Hangar { closed: bool },
+    FloorJoint,
 }
 
 fn bounce_quad(positions: Vec<[f32; 3]>, normal: [f32; 3], material: usize) -> genos_load::Primitive {
@@ -536,6 +537,25 @@ fn enclose_hangar(primitives: &mut Vec<genos_load::Primitive>, closed: bool) {
     }
 }
 
+fn add_floor_panels(primitives: &mut Vec<genos_load::Primitive>) {
+    // A 2 cm gap exposes the lower slab at a sample center. The two
+    // panel tops are 2 cm above it, below the height of the edge rays.
+    for (left, right) in [(-5., 0.115), (0.135, 5.)] {
+        primitives.push(bounce_quad(
+            vec![[left, 0.02, 2.8], [right, 0.02, 2.8], [right, 0.02, 0.], [left, 0.02, 0.]],
+            [0., 1., 0.],
+            0,
+        ));
+    }
+    for (x, normal) in [(0.115, 1.), (0.135, -1.)] {
+        let mut face = vec![[x, 0., 2.8], [x, 0., 0.], [x, 0.02, 0.], [x, 0.02, 2.8]];
+        if normal < 0. {
+            face.reverse();
+        }
+        primitives.push(bounce_quad(face, [normal, 0., 0.], 0));
+    }
+}
+
 fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
     use genos_load::{
         GltfMesh, GltfScene, Image, MeshInstance, PbrMaterial, TextureSlot,
@@ -564,6 +584,9 @@ fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
             1,
         ),
     ];
+    if matches!(scene, BounceScene::FloorJoint) {
+        add_floor_panels(&mut primitives);
+    }
     if matches!(scene, BounceScene::Panel) {
         // The camera faces -Z at Z=3. Only the neutral wall is in the measured
         // pixels. Both sides of the 10 cm panel are behind the camera.
@@ -680,6 +703,85 @@ fn wall_bounce_from(
         }
         sum.map(|s| s / (39 * 160))
     }
+}
+
+#[test]
+fn landscape_floor_joint_keeps_the_panel_tops_bright() {
+    let (_gpu, mut owner) = open();
+    let world = ground_bounce_scene(0., 0., BounceScene::FloorJoint);
+    let mut camera = Camera::opening();
+    camera.set_pose(genos_scene::Vec3::new(0.125, 1., 1.5), 0., -1.45);
+    let frame = settled(
+        &mut owner.window,
+        &mut owner.device,
+        &world,
+        &camera,
+        DebugView {
+            mode: ViewMode::Bounce,
+            ..DebugView::default()
+        },
+    );
+    // The joint runs down the center. Sample the same level panels a few
+    // centimeters from the gap and again beyond the nearest lighting cell.
+    let strip = |x: usize, width: usize| {
+        let mut sum = 0_u32;
+        for y in 60..120 {
+            for column in x..x + width {
+                sum += u32::from(frame.pixels[(320 * y + column) * 4 + 1]);
+            }
+        }
+        sum / (60 * u32::try_from(width).expect("strip width"))
+    };
+    let joint = strip(159, 2);
+    let near = [strip(148, 6), strip(166, 6)];
+    let far = [strip(100, 6), strip(214, 6)];
+    eprintln!("floor joint {joint}, panel edges {near:?}, panel interiors {far:?}");
+    for (edge, interior) in near.into_iter().zip(far) {
+        assert!(
+            interior > 20 && joint * 2 < interior && edge.abs_diff(interior) * 10 < interior,
+            "the dark joint must stay between lit panels (guard landscape_plane)"
+        );
+    }
+}
+
+#[test]
+fn landscape_bounce_stays_steady_when_the_field_moves() {
+    let (_gpu, mut owner) = open();
+    let world = ground_bounce_scene(0., 5., BounceScene::Hangar { closed: false });
+    let mut camera = Camera::opening();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let yaw = std::f32::consts::FRAC_PI_4;
+    camera.set_pose(genos_scene::Vec3::new(-4., 1., 0.), yaw, -0.27);
+    settled(window, renderer, &world, &camera, DebugView {
+        mode: ViewMode::Bounce,
+        ..DebugView::default()
+    });
+    camera.set_pose(genos_scene::Vec3::new(0., 1., 0.), yaw, -0.27);
+    // Compare the first picture from the replacement field with the same
+    // wall after a full visibility sweep. Hold the camera and lights still.
+    let mut changed = false;
+    let first = (0..3000).find_map(|_| {
+        let frame = PresentedFrame::from_draw(window, renderer, &world, &camera);
+        let ready = renderer.cone_field_fine();
+        changed |= !ready;
+        (changed && ready).then_some(frame)
+    }).expect("the walk must replace the field");
+    let mut last = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    for _ in 1..SETTLE_FRAMES {
+        last = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    }
+    let mut delta = 0_u32;
+    for y in 45..84 {
+        for x in 80..240 {
+            for c in 0..3 {
+                let i = (320 * y + x) * 4 + c;
+                delta += u32::from(first.pixels[i].abs_diff(last.pixels[i]));
+            }
+        }
+    }
+    eprintln!("hangar wall absolute change: {delta} over 18720 channels");
+    assert!(delta < 39 * 160 * 3, "the replacement field flashed (guard landscape_ready)");
 }
 
 #[test]

@@ -10,7 +10,10 @@ const float LAND_MIN_UP = 0.5;
 const float LAND_UP_TOLERANCE = 0.05;
 const float LAND_SIDE_TOLERANCE = 0.08;
 const float LAND_MIN_ALIGNMENT = 0.90;
-const float LAND_PLANE_TOLERANCE = 0.06;
+// A joint can expose a dark surface only 2 cm below the panel tops.
+const float LAND_PLANE_TOLERANCE = 0.015;
+const float LAND_OLD_PLANE_TOLERANCE = 0.06;
+const uint CONE_LANDSCAPE_PLANE_FLAG = 1u << 26u;
 // Tangent rays store distance as a signed fraction of their reach.
 const float LAND_EDGE_REACH = 2.0 * LAND_STEP;
 const float LAND_EDGE_MIN_DISTANCE = -0.003;
@@ -64,12 +67,14 @@ uint land_column(ivec2 uv, uint side) {
 // Test distance from the actual plane. A parallel surface just behind a
 // thin sheet cannot lend it light, even if both share a voxel.
 uint land_match(ivec2 uv, int ax, vec3 pos, vec3 n) {
+    float tolerance = (pc.lamp.x & CONE_LANDSCAPE_PLANE_FLAG) != 0u
+        ? LAND_PLANE_TOLERANCE : LAND_OLD_PLANE_TOLERANCE;
     uint id = land_column(uv, uint(ax*2) + uint(n[ax] < 0.0));
     while (id != 0u) {
         uint t = land_point(id);
         vec3 normal = land_vec(t+3u);
         vec3 delta = pos-land_vec(t);
-        if (dot(n,normal) > LAND_MIN_ALIGNMENT && abs(dot(delta,normal)) < LAND_PLANE_TOLERANCE &&
+        if (dot(n,normal) > LAND_MIN_ALIGNMENT && abs(dot(delta,normal)) < tolerance &&
             land_connected(id,delta)) return id;
         id = ccoarse.cw[t+9u];
     }
