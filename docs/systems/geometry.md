@@ -43,7 +43,7 @@ done
 | `--view NAME` | Record one checkpoint or start review there. The default records all checkpoints in file order. |
 | `--height N` | Request a 16:9 window at 360 to 2160 pixels high. Default 720. Check the actual dimensions in the report. |
 | `--frames N` | Time 1 to 10,000 frames per checkpoint. Default 60, or 3 for botanical with source geometry. In interactive review an explicit count saves `review.png` and exits. |
-| `--settle N` | Override the 0 to 1,000 untimed frames before replay timing and after the scope pan. Defaults to 5 for standard views and 64 for lenses. |
+| `--settle N` | Override the 0 to 1,000 untimed frames before replay timing and after the scope pan. Defaults to 5 for standard views and 64 for lenses. With `--cover-test` this controls the initial texture warmup (default 320). |
 | `--play` | Start interactive review. Z doubles the optic and native control zoom, wrapping to 8 after 1024. V advances, R returns to the initial checkpoint and Loop advances every 3 seconds. Select density and press Apply. Keys 1 and 2 select 0% and 100%. H hides the panel. Escape exits. |
 | `--out DIR` | Replace the default `./genos-debug` root. Writes under `DIR/geometry/MODE/` for ridge or `DIR/geometry/SCENE/MODE/` for every other scene. |
 | `-h`, `--help` | Print usage without loading assets or opening a window. |
@@ -236,7 +236,18 @@ open trail. Density adjusts the surrounding forest. The test writes six frames
 and `visibility.json` in `cover-DENSITY/` below the normal output directory.
 Each pair shows the same scene with the soldier present and hidden. `open` omits
 the strip, `screen` selects levels on it and `source` forces the original strip
-meshes. All surrounding vegetation keeps screen LOD. Each capture clears lens
+meshes. All surrounding vegetation keeps screen LOD.
+
+The cover test warms texture streaming for `--settle` frames (default 320)
+before the six captures. Compare runs with equal `settle_frames`. The viewer
+prints the requested, resident and displayed texture levels for each visible
+soldier and stops on a mismatch between requested and displayed levels.
+At 64× a cold start with `--settle 0` showed colour mip 3 and normal mip 5
+when both requested mip 0. Reproduce with the command above using
+`--zoom 64 --settle 0`. This checks readiness on that run. It does not
+measure steady-state FPS. Earlier fixed-warmup reports may differ.
+
+Each capture clears lens
 history with an unscoped frame and renders 64 scoped frames. Only the screen lens jitters.
 A pixel counts if any RGB channel changes by at least 12 of 255 when the soldier
 is hidden. Use the same zoom and resolution for both sides of a comparison.

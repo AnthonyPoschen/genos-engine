@@ -45,6 +45,7 @@ const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|
   --height N    Requested 16:9 height, 360..2160 pixels (default 720)
   --frames N    Timed frames per view after warmup, 1..10000 (default 60, botanical source 3)
   --settle N    Replay warmup and scope resettle frames, 0..1000 (default 5, scope 64)
+                For --cover-test, warm up texture streaming before the six comparisons (default 320).
   --out DIR     Output root instead of ./genos-debug (writes DIR/geometry/MODE or DIR/geometry/SCENE/MODE)
   --mode MODE   baseline (64 MiB), geometry (512 MiB ridge, 2048 MiB for other scenes), or reference
                 (same larger budget plus a request for the finest texture mips)
@@ -318,7 +319,6 @@ impl Options {
                 || self.layout != Layout::Botanical
                 || self.play
                 || self.frames.is_some()
-                || self.settle.is_some()
                 || self.view.as_deref().is_some_and(|v| v != "scope"))
         {
             return Err("use --cover-test with --scene botanical --lod screen, fixed scope and frame counts".into());
@@ -586,7 +586,7 @@ fn run() -> Result<(), String> {
         life.device.set_material_settings(settings);
     }
     if options.cover {
-        cover::run(&mut life, &entry, &mut trial)
+        cover::run(&mut life, &entry, &mut trial, options.settle.unwrap_or(320))
     } else if options.play {
         play::run(&mut life, &entry, &options, trial)
     } else {
@@ -694,6 +694,15 @@ mod tests {
             assert!((x - 0.5).abs() < 0.0001 && (y - 0.5).abs() < 0.0001);
             assert!((camera.view_tan * scale - optic::BASE_TAN).abs() < 1e-5);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn cover_warmup_can_change_but_the_capture_count_is_fixed() -> Result<(), String> {
+        let args = ["--scene", "botanical", "--lod", "screen", "--cover-test"];
+        let parse = |option| Options::parse(args.into_iter().chain([option, "32"]).map(str::to_owned));
+        assert_eq!(parse("--settle")?.settle, Some(32));
+        assert!(parse("--frames").is_err());
         Ok(())
     }
 
