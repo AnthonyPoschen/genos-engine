@@ -250,17 +250,36 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     out
 }
 
+fn lateral_keys(input: &InputSystem, key: impl Fn(InputCode) -> bool) -> (bool, bool) {
+    use InputCode as K;
+    let duplicate = held(input, K::key_control_left, K::key_control_right)
+        && held(input, K::key_shift_left, K::key_shift_right);
+    (
+        (key(K::key_d) && !duplicate) || key(K::key_l) || key(K::key_right),
+        key(K::key_a) || key(K::key_j) || key(K::key_left),
+    )
+}
+
+fn vehicle_steering(input: &InputSystem, previous: f32) -> f32 {
+    match lateral_keys(input, |k| input.keyboard.down(k)) {
+        (true, false) => 1.,
+        (false, true) => -1.,
+        (false, false) => 0.,
+        (true, true) => match lateral_keys(input, |k| input.keyboard.pressed(k)) {
+            (true, false) => 1.,
+            (false, true) => -1.,
+            _ => previous,
+        },
+    }
+}
+
 fn walk(input: &InputSystem) -> [f32; 3] {
     use InputCode as K;
     let down = |code| input.keyboard.down(code);
-    let duplicate = held(input, K::key_control_left, K::key_control_right)
-        && held(input, K::key_shift_left, K::key_shift_right);
+    let (right, left) = lateral_keys(input, down);
     let axis = |positive, negative| f32::from(i8::from(positive) - i8::from(negative));
     [
-        axis(
-            (down(K::key_d) && !duplicate) || down(K::key_l) || down(K::key_right),
-            down(K::key_a) || down(K::key_j) || down(K::key_left),
-        ),
+        axis(right, left),
         axis(
             down(K::key_w) || down(K::key_i) || down(K::key_up),
             down(K::key_s) || down(K::key_k) || down(K::key_down),
@@ -1149,6 +1168,25 @@ fn f32_of(value: u32) -> f32 {
 mod navigation_tests {
     use super::{editor_input, Editor, EditorKey, InputCode, InputSystem};
     use genos_scene::Vec3;
+
+    #[test]
+    fn overlapping_steering_keys_follow_the_latest_press_until_release() {
+        use InputCode as K;
+        let mut input = InputSystem::new();
+        let mut steer = 0.;
+        for (key, down, expected) in [
+            (K::key_a, true, -1.), (K::key_d, true, 1.),
+            (K::key_d, true, 1.), (K::key_d, false, -1.),
+            (K::key_a, false, 0.), (K::key_d, true, 1.),
+            (K::key_a, true, -1.), (K::key_d, false, -1.),
+            (K::key_a, false, 0.),
+        ] {
+            input.begin_frame();
+            input.set_key(key, down);
+            steer = super::vehicle_steering(&input, steer);
+            assert_eq!(steer, expected);
+        }
+    }
 
     fn travel(codes: &[InputCode]) -> Result<Vec3, String> {
         let mut input = InputSystem::new();

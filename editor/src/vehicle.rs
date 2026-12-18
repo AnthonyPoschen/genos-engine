@@ -342,6 +342,7 @@ pub(super) struct Preview {
     driver: Vec3,
     engine: Vec3,
     throttle: f32,
+    steer: f32,
     active: bool,
     cab: bool,
     last_ms: u64,
@@ -507,6 +508,7 @@ impl Preview {
             driver,
             engine: Vec3::new(0., 2. * radius, -0.45 * wheelbase),
             throttle: 0.,
+            steer: 0.,
             active: false,
             world_id: world.identity(),
             cab: false,
@@ -759,8 +761,11 @@ impl Preview {
             self.car = self.spawn.clone();
         }
         if focused && !leave {
+            self.steer = super::vehicle_steering(input, self.steer);
+            pointer.walk[0] = self.steer;
             self.drive(live, dt, pointer.walk, input.keyboard.down(Key::key_space));
         } else {
+            self.steer = 0.;
             self.throttle = 0.;
             self.car.stationary_contacts(dt);
         }

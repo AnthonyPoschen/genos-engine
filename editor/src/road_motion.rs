@@ -98,6 +98,7 @@ pub(super) struct RoadCar {
     speed: f32,
     rack: Steering,
     steering: f32,
+    reversal_span: f32,
     roll: [f32; 4],
     bounds: Option<(Vec3, Vec3)>,
     obstacles: Option<Arc<Obstacles>>,
@@ -147,6 +148,7 @@ impl RoadCar {
                 return_seconds: 0.38,
             },
             steering: 0.0,
+            reversal_span: 0.,
             roll: [0.0; 4],
             bounds: None,
             obstacles: None,
@@ -209,12 +211,20 @@ impl RoadCar {
         } else {
             self.rack.lock_seconds * (1. + 0.3 * (self.speed.abs() / 23.).min(1.))
         };
+        // Cross the centre on a straight line between the current angle
+        // and its mirror. The tap curve resumes outside that interval.
+        if target * self.steering < 0. && self.reversal_span == 0. {
+            self.reversal_span = self.steering.abs();
+        }
         let step = dt / time;
         self.steering += (target - self.steering).clamp(-step, step);
+        if self.steering.abs() >= self.reversal_span || (target == 0. && self.steering == 0.) {
+            self.reversal_span = 0.;
+        }
     }
 
     pub(super) fn steering_lock(&self) -> f32 {
-        self.steering * (0.08 + 0.92 * self.steering.abs())
+        self.steering * (0.08 + 0.92 * self.steering.abs().max(self.reversal_span))
     }
 
     pub(super) fn inner_degrees(&self) -> f32 {

@@ -532,11 +532,13 @@ fn heavier_wheels_respond_more_slowly_to_the_same_road_step() -> Result<(), &'st
 fn steering_through_centre_slews_at_the_commanded_rate_until_release() -> Result<(), &'static str> {
     let mut car = truck()?;
     car.step(1., 0., 1., false, &FLAT);
-    car.step(0.42, 0., -1., false, &FLAT);
-    assert!(car.inner_degrees() > 10.);
-    car.step(0.42, 0., -1., false, &FLAT);
-    assert!(car.inner_degrees().abs() < 0.1);
-    car.step(0.85, 0., -1., false, &FLAT);
+    for _ in 0..10 {
+        let before = car.inner_degrees();
+        car.step(0.1, 0., -1., false, &FLAT);
+        let change = before - car.inner_degrees();
+        assert!((4.9..5.3).contains(&change), "from {before} moved {change}");
+    }
+    car.step(0.69, 0., -1., false, &FLAT);
     assert!((car.inner_degrees() + 43.).abs() < 0.1);
     car.step(0.39, 0., 0., false, &FLAT);
     assert!(car.inner_degrees().abs() < 0.1);
