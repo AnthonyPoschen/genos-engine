@@ -129,6 +129,13 @@ fn load_wearing_applies_a_shape_only_slot_to_the_draw_and_binds_its_socket() -> 
             half_z: 1.0,
             color: [0.5; 3],
         }));
+        let expected = if raised { 0.75 } else { 0.5 };
+        let rest_high = loaded
+            .rest_positions()
+            .iter()
+            .map(|v| v[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((rest_high - expected).abs() < 1e-6);
         let mut actor = loaded.attach(&mut world)?;
         assert_eq!(actor.animator_mut().socket("top").is_some(), raised);
         let draw = world.objects.last().expect("draw");
@@ -139,7 +146,6 @@ fn load_wearing_applies_a_shape_only_slot_to_the_draw_and_binds_its_socket() -> 
             .iter()
             .map(|v| v[1])
             .fold(f32::NEG_INFINITY, f32::max);
-        let expected = if raised { 0.75 } else { 0.5 };
         assert!(
             (high - expected).abs() < 1e-6,
             "draw reaches {high}, expected {expected}"
@@ -209,5 +215,40 @@ fn duplicates_share_materials_and_move_independently() -> Result<(), String> {
     original.remove(&mut world);
     assert_eq!(world.objects.len(), base);
     assert!(world.skins.is_empty());
+    Ok(())
+}
+
+#[test]
+fn weighted_ik_reaches_the_palette_without_accumulating_between_ticks() -> Result<(), String> {
+    use genos_scene_program::native_mesh::Transform;
+
+    let (file, mesh) = linked_box();
+    mesh.save_file(&file)?;
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO,
+        half_x: 1.0,
+        half_z: 1.0,
+        color: [0.5; 3],
+    }));
+    let mut actor = AnimatedMesh::load(&file)?.attach(&mut world)?;
+    let original = world.skins[0].clone();
+    let mut frames = Vec::new();
+    for _ in 0..2 {
+        actor.update_with_pose(&mut world, 0.0, Transform::IDENTITY, true, |animator| {
+            let (skeleton, pose) = animator.pose_mut().expect("bound rig");
+            genos_scene::ik::turn_end(
+                skeleton,
+                pose,
+                0,
+                genos_math::Quat::new(1.0, 0.0, 0.0, 0.0),
+                0.5,
+                &mut frames,
+            );
+        })?;
+        let quarter_turn = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((world.skins[0][0].real[0].abs() - quarter_turn).abs() < 1e-5);
+    }
+    actor.update(&mut world, 0.0, Transform::IDENTITY, true)?;
+    assert_eq!(world.skins[0], original);
     Ok(())
 }

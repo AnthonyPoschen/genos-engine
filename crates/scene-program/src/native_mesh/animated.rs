@@ -129,6 +129,7 @@ struct Motion {
     clips: Arc<[genos_load::Clip]>,
     rest: Arc<Rest>,
     animator: Animator,
+    sampled: Vec<genos_scene::JointTransform>,
     skin: CorrectedSkin,
     tick: u32,
     due: f64,
@@ -196,6 +197,7 @@ impl AnimatedMesh {
             rig: Arc::new(rig),
             clips: clips.into(),
             animator,
+            sampled: Vec::new(),
             skin,
             tick: 0,
             due: 1.0,
@@ -205,6 +207,12 @@ impl AnimatedMesh {
             positions,
             motion,
         })
+    }
+
+    /// Model-space vertices of the selected outfit before skinning.
+    #[must_use]
+    pub fn rest_positions(&self) -> &[[f32; 3]] {
+        &self.positions
     }
 
     /// Upload the selected outfit once. Use the returned handle with this world only.
@@ -298,6 +306,40 @@ impl AnimatedInstance {
         transform: Transform,
         visible: bool,
     ) -> Result<(), String> {
+        self.advance(
+            world,
+            seconds,
+            transform,
+            visible,
+            None::<fn(&mut Animator)>,
+        )
+    }
+
+    /// Edit the sampled pose once before skinning, even between simulation ticks.
+    /// Each edit starts from the unadjusted pose. Use [`Animator::playing`] for
+    /// clip time and [`Animator::pose_mut`] for local joint transforms.
+    ///
+    /// # Errors
+    /// The world lost the actor or the rig returned an invalid palette.
+    pub fn update_with_pose(
+        &mut self,
+        world: &mut World,
+        seconds: f32,
+        transform: Transform,
+        visible: bool,
+        adjust: impl FnOnce(&mut Animator),
+    ) -> Result<(), String> {
+        self.advance(world, seconds, transform, visible, Some(adjust))
+    }
+
+    fn advance(
+        &mut self,
+        world: &mut World,
+        seconds: f32,
+        transform: Transform,
+        visible: bool,
+        adjust: Option<impl FnOnce(&mut Animator)>,
+    ) -> Result<(), String> {
         let m = &mut self.motion;
         let src = PoseSource {
             clips: &m.clips,
@@ -311,7 +353,14 @@ impl AnimatedInstance {
             .skins
             .get_mut(self.palette)
             .ok_or("missing animated mesh skin")?;
-        if m.due >= 1.0 {
+        let restore = !m.sampled.is_empty();
+        if restore {
+            let (_, pose) = m.animator.pose_mut().ok_or("missing bound skeleton")?;
+            pose.copy_from_slice(&m.sampled);
+            m.sampled.clear();
+        }
+        let tick = m.due >= 1.0;
+        if tick {
             m.animator.set_frame_dt(elapsed);
             while m.due >= 1.0 {
                 let _ = m.animator.tick(
@@ -324,6 +373,13 @@ impl AnimatedInstance {
                 m.tick = m.tick.wrapping_add(1);
                 m.due -= 1.0;
             }
+        }
+        let changed = tick || restore || adjust.is_some();
+        if let Some(adjust) = adjust {
+            m.sampled.extend_from_slice(m.animator.pose());
+            adjust(&mut m.animator);
+        }
+        if changed {
             m.skin
                 .update(&m.rig.palette(m.animator.pose())?.dual_quats, palette)?;
         }

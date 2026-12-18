@@ -10,7 +10,9 @@ use genos_math::{Quat, Vec3};
 
 use crate::pose::{JointTransform, Skeleton};
 
-pub(crate) fn mul(a: Quat, b: Quat) -> Quat {
+/// Compose joint rotations. The result applies `b` first, then `a`.
+#[must_use]
+pub fn mul(a: Quat, b: Quat) -> Quat {
     Quat::new(
         a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
         a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
@@ -19,7 +21,9 @@ pub(crate) fn mul(a: Quat, b: Quat) -> Quat {
     )
 }
 
-pub(crate) fn conj(q: Quat) -> Quat {
+/// Quaternion conjugate. For a unit rotation this gives its inverse.
+#[must_use]
+pub fn conj(q: Quat) -> Quat {
     Quat::new(-q.x, -q.y, -q.z, q.w)
 }
 

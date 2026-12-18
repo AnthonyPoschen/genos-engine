@@ -19,6 +19,28 @@ one-shots and turns keep simulation time. Directional locomotion already uses
 the speed and stride of its blended samples. The rate is local presentation
 state and adds no network traffic.
 
+## Adjusting a pose before skinning
+
+`AnimatedMesh::rest_positions` exposes the selected outfit's vertices in
+model space. A game can use these positions for collision bounds before it
+attaches the mesh. See [Suspended props](animation/suspended.md).
+
+`AnimatedInstance::update_with_pose` calls the game's adjustment once after
+the last simulation tick and before it writes the skin palette. The callback
+also runs between ticks. Each call starts with the animator's original pose,
+so partial IK weights do not accumulate. An ordinary `update` removes the
+adjustment even when the clock stays still.
+
+`Animator::playing` reports the active one-shot and its time in seconds.
+`Animator::layer_pose` exposes an active override layer before masking or blending.
+`Animator::pose_mut` returns the bound skeleton and its local transforms,
+or `None` without a skeleton. The callback runs after the built-in joint
+limits. The game controls the final reach and wrist rotation.
+`ik::two_bone_toward` reports the target miss. `Animator::pose` exposes
+the result that the renderer receives. These visual edits add no replicated
+state. The `project_mesh` test below checks the palette after two partial
+turns at the same time and after the game removes the adjustment.
+
 ## Duplicating an animated mesh
 
 `AnimatedInstance::duplicate` starts a hidden copy in the same world. A crowd

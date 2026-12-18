@@ -1156,6 +1156,21 @@ impl Animator {
         &self.pose
     }
 
+    /// Local transforms in joint order, after the animator's IK and limits.
+    /// Returns `None` until the host binds a skeleton.
+    pub fn pose_mut(&mut self) -> Option<(&crate::pose::Skeleton, &mut [JointTransform])> {
+        Some((self.skeleton.as_ref()?, &mut self.pose))
+    }
+
+    /// The active override layer's local pose before masking or blending.
+    /// An inactive layer has no current sample.
+    #[must_use]
+    pub fn layer_pose(&self, name: &str) -> Option<&[JointTransform]> {
+        let index = self.def.layers.iter().position(|l| l.name == name && matches!(l.mode, LayerMode::Override))?;
+        let run = self.layers.get(index)?;
+        (run.weight > 0.0).then_some(run.pose.as_slice())
+    }
+
     /// Each layer's name, current weight and target weight.
     #[must_use]
     pub fn layer_weights(&self) -> Vec<(String, f32, f32)> {
