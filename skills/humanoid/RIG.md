@@ -100,7 +100,35 @@ Every bone of `assets/rigs/humanoid.skeleton` has a `limit`, and the skeleton ha
 - **Box or cone.** A `box` limits flex, side and twist each on its own range (the spine, the neck, the head, the clavicle). A `cone` limits the swing inside the ellipse whose four half-axes are the range ends, and the twist on its own (the shoulder, the hip). The forearm, hand, finger, shin, foot and toe bones are cones as wide as the joint's largest clinical range, with the arm bones' twist open: the clip generators' IK turns each bone the least way and the roll rides on the bone, so a hinge box clamps poses that look right (a forearm key carries up to 180 degrees of twist).
 - **The values** come from clinical norms (docs/systems/animation.md, "Joint limits", has the table and the sources). `tools/character/soldier_skel2/skeleton.py` writes them; edit the table there and run it with `--write`, or edit one bone with the viewer's limit editor or MCP.
 - **Share rules.** `head_turn` (`neck_1`, `neck_2`, `head`) and `torso_turn` (`spine_1`, `spine_2`, `chest`) give each bone's part of a turn asked of the chain, per axis. The look (`"look": {"chain": "head_turn"}`) spreads the head's turn by it, each bone inside its limit. A clip generator that keys one `spine` and one `neck` solves the whole chain (the one bone's key times `chest` or `head`) by the rule, each bone inside its limit, and a part a bone cannot take goes to the next bone of the chain; what the chain cannot take goes to the hips, the knees or the feet (`rig.py` `solve_chain`, [docs/systems/animation/skeleton.md](../../docs/systems/animation/skeleton.md)). Do not split one bone by a fixed ratio: skel2 did, put half of a torso turn on the spine, and 70 clip keys went past a limit.
-- **Check.** `genos-assets check` reports a clip key past its bone's limit (`clip_past_limit`; a clip's `model_space` bones, an anchored layer's anchor, are skipped). The animator clamps to the limits after the layers, the look and the IK (`set_animation_settings {limits: off}` turns the clamp off) and lists the joints past them (`editor_anim_state` `past_limits`, asked and kept degrees). The aim and carry gates fail on any joint the clips ask past its limit.
+
+### Calibrate the joint frame
+
+Check each driven joint for a `limit` on the clip set's actual skeleton.
+Test a small bend, side movement and twist on each side of the body.
+Set `roll` so the flex axis matches the observed bend. Measure the offset
+from anatomical neutral to the bind pose. For a joint already bent at
+rest, subtract that bend from both anatomical flex bounds. Keep zero
+inside the resulting range. For a compound offset, transform the pose
+into the anatomical frame before measuring each component.
+
+Check palm rotation about the forearm separately from wrist flexion
+and deviation. A broad cone or unrestricted twist can admit a backward
+elbow or a palm that spins at the wrist. Test a deliberately impossible
+pose on a scratch copy. If it passes, correct the frame or check the
+anatomical motion separately. Never widen the limits to preserve a grip.
+
+### Check the clip and the animator
+
+From the project root, run `genos-assets check path/to/set.clips` with
+the actual clip set path. The checker reports the worst key beyond
+tolerance per bone per clip as `clip_past_limit`, including
+`model_space` anchors. Use the clip, bone, time and excess angle to
+locate the fault. A bone without a limit gets no range check.
+
+Sample between keys and through blends. With the animator playing,
+inspect the `editor_anim_state` command’s `past_limits` after layers, look and IK.
+Compare `asked_deg` with `kept_deg`. Treat a clamp as a failed pose.
+For an unreachable grip, [release and regrip](ANIMATION.md#release-and-regrip-a-moving-object).
 
 ## Weights
 

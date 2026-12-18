@@ -2,6 +2,25 @@
 
 A clip that plays well alone can still blend badly. These rules make clips that the engine can layer, sync and warp (the plan is [docs/systems/animation/plan.md](../../docs/systems/animation/plan.md)). Clips on the standard skeleton ([RIG.md](RIG.md)) go in a `.clips` clip set so every humanoid can use them; a character's own clips stay in its document.
 
+## Release and regrip a moving object
+
+[Check joint limits](RIG.md#check-the-clip-and-the-animator) throughout
+the turn. For example, a rotating handle can carry a closed hand past
+the forearm's twist limit even when the wrist position stays reachable.
+
+1. Find the first impossible pose along the object's path. Start the
+   release early enough to clear the grip before that pose.
+2. Open the fingers and thumb as the hand's IK weight falls to zero.
+   Stop following the old socket. Keep the object supported if necessary.
+3. Move the open hand clear of the object. Unwind the forearm and
+   approach a reachable grip on the object's new pose.
+4. Ease the hand onto the new contact. Close the fingers around the grip.
+   Restore full tracking for the hold.
+5. Replay both transitions at and between keys. Inspect saved close views
+   for clearance during release and stable contact during each hold.
+   Check for sliding, penetration, sudden turns and limit violations.
+   Rerun the clip check after each correction.
+
 ## Check skin motion when authoring a clip
 
 Run the [soft-body review](../mesh-critique/GATES.md#soft-bodies-in-motion)

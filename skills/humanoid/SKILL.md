@@ -16,6 +16,7 @@ A humanoid is common enough to have its own rules. The generic mesh skills (`mes
 | Adding bones, finger bones, twist bones, sockets, or weights; moving a rig to a shared `.skeleton` | [RIG.md](RIG.md) |
 | Clumped polygons, a hip ridge, stretch or twist in a clip | [Heat maps and silhouette checks](RIG.md#catch-compression-in-motion) |
 | Elbow or knee pinching, gaps, bulging or twisting in motion | [Hinge solve](ANIMATION.md#keep-roll-out-of-the-hinge) and [skin contact](RIG.md#measure-the-inside-of-a-closing-joint) |
+| Impossible poses or a grip that twists too far | [Calibrate joint limits](RIG.md#calibrate-the-joint-frame) and [release and regrip](ANIMATION.md#release-and-regrip-a-moving-object) |
 | Making or editing clips: cycles, strafes, upper-body actions, aim poses, hand poses, turn in place | [ANIMATION.md](ANIMATION.md) |
 | Making an option hide part of the body (boots, gloves, a helmet) or reshape it (`ear_tuck`, `cuff_tight`), fitting gear to each top (`fit_to_layer`), surface sockets on gear | [SLOTS.md](SLOTS.md) |
 
