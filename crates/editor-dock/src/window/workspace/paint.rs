@@ -82,6 +82,9 @@ impl Editor {
         if panel == Surface::Scene && preview.is_none() {
             self.draw_components(&mut ui);
         }
+        if let Some(menu) = self.play_menu() {
+            menu.draw(&mut ui, self.viewport[0]);
+        }
         self.draw_bar(&mut ui);
         self.draw_pins(&mut ui);
         if let Some(preview) = preview {

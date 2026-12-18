@@ -285,6 +285,10 @@ impl Editor {
             Act::MenuChoice(_) => self.workspace.submenu.as_ref().map(|m| m.binding().to_owned()),
             Act::Drag(drag) => Some(drag.binding.clone()),
             Act::Choose(_) => Some("select result".to_owned()),
+            Act::PlayChoice(i) => self
+                .play_menu()
+                .and_then(|menu| menu.choices.get(*i))
+                .cloned(),
             Act::Scope(assets) => Some(if *assets { "assets" } else { "objects" }.to_owned()),
             Act::Bill(row) => self
                 .bill()

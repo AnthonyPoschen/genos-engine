@@ -834,7 +834,7 @@ fn step(
     let previewing = rig.preview.is_some() || rig.editor.playing();
     if previewing {
         if preview_input {
-            pointer.keys.retain(|key| rig.editor.playing() && *key == EditorKey::Clear);
+            pointer.keys.clear();
             pointer.walk = [0.; 3];
             if !rig.editor.playing() {
                 pointer.wheel = 0.;

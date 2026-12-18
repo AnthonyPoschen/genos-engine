@@ -67,6 +67,7 @@ pub use record::Author;
 pub use selection::{AssetKind, Open};
 pub use viewer::{AdsView, MeshSource, ViewChannel, ViewerState};
 pub use viewer_shade::PreviewMaterial;
+pub use workspace::PlayMenu;
 
 /// The editor window.
 pub struct Editor {
@@ -594,8 +595,17 @@ impl Editor {
         if !self.play_available() {
             return None;
         }
-        let (id, label, key) = if self.playing() { ("stop", "Stop", "Escape") } else { ("play", "Play", "") };
-        Some(Command { id, label, key, tooltip: "" })
+        let (id, label) = if self.playing() {
+            ("stop", "Stop")
+        } else {
+            ("play", "Play")
+        };
+        Some(Command {
+            id,
+            label,
+            key: "",
+            tooltip: "",
+        })
     }
 
     /// Run one command by id.
@@ -1938,7 +1948,20 @@ pub fn prove() -> Result<(), String> {
     if editor.camera_json().get("mode").and_then(Value::as_str) != Some("preview") {
         return Err("Play did not take the camera".into());
     }
+    editor.show_play_menu(Some(PlayMenu {
+        title: "Routes".into(),
+        status: "Select a route".into(),
+        choices: vec!["North".into()],
+        enabled: true,
+    }));
+    editor.drive(r#"{"do":"pointer","x":1100,"y":156,"down":true}"#)?;
+    if editor.take_play_choice() != Some(0) {
+        return Err("Play did not receive the route choice".into());
+    }
     editor.drive(r#"{"do":"command","id":"stop"}"#)?;
+    if editor.workspace_json().get("play_menu") != Some(&Value::Null) {
+        return Err("Stop left the Play menu open".into());
+    }
     if editor.camera() != before {
         return Err("Stop did not restore the scene camera".into());
     }

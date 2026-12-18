@@ -1,7 +1,7 @@
 //! Mouse and keyboard paths through the full-window editor.
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
-use genos_editor_dock::{Editor, EditorInput, EditorKey};
+use genos_editor_dock::{Editor, EditorInput, EditorKey, PlayMenu};
 use genos_json::{parse, Value};
 use genos_scene::{Scene, Vec3};
 
@@ -109,6 +109,8 @@ fn play_owns_right_drags_in_the_viewport_and_yields_escape_to_find() -> Result<(
     keys(&mut editor, vec![EditorKey::Clear]);
     assert!(editor.playing());
     keys(&mut editor, vec![EditorKey::Clear]);
+    assert!(editor.playing());
+    click(&mut editor, 378., 36.);
     assert!(!editor.playing());
     assert_eq!(editor.selection(), selection);
     assert_eq!(editor.camera(), before);
@@ -558,5 +560,39 @@ fn closing_a_tool_keeps_the_save_error_visible_until_a_success() -> Result<(), S
     assert_eq!(state(&mut editor).get("save_error").and_then(Value::as_str), Some(reason));
     editor.set_save_error(None);
     assert_eq!(state(&mut editor).get("save_error"), Some(&Value::Null));
+    Ok(())
+}
+
+#[test]
+fn play_menu_delivers_one_choice_per_press_and_ignores_unavailable_rows() -> Result<(), String> {
+    let mut editor = demo();
+    editor.set_play_available(true);
+    editor.run("play")?;
+    let mut menu = PlayMenu {
+        title: "Equipment".into(),
+        status: "Ready".into(),
+        choices: vec!["Scout".into(), "Transport".into()],
+        enabled: true,
+    };
+    editor.show_play_menu(Some(menu.clone()));
+    pointer(&mut editor, 1100., 202., true);
+    assert_eq!(editor.take_play_choice(), Some(1));
+    pointer(&mut editor, 1100., 156., true);
+    assert_eq!(editor.take_play_choice(), None);
+    pointer(&mut editor, 1100., 156., false);
+    click(&mut editor, 1100., 156.);
+    assert_eq!(editor.take_play_choice(), Some(0));
+
+    menu.enabled = false;
+    editor.show_play_menu(Some(menu.clone()));
+    click(&mut editor, 1100., 156.);
+    assert_eq!(editor.take_play_choice(), None);
+    menu.choices.clear();
+    menu.enabled = true;
+    editor.show_play_menu(Some(menu));
+    click(&mut editor, 1100., 156.);
+    assert_eq!(editor.take_play_choice(), None);
+    click(&mut editor, 378., 36.);
+    assert!(!editor.playing());
     Ok(())
 }

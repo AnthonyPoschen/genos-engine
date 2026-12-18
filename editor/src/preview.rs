@@ -3,7 +3,7 @@ use genos_input::{InputCode, InputSystem};
 use genos_scene::Vec3;
 
 pub use genos_audio::environment::Motorboat;
-pub use genos_editor_dock::{ExposedObject, ObjectExposure};
+pub use genos_editor_dock::{ExposedObject, ObjectExposure, PlayMenu};
 pub use genos_scene_program::LiveScene;
 
 pub type OpenPreview = fn(&mut LiveScene) -> Result<Box<dyn Preview>, String>;
@@ -27,6 +27,8 @@ pub struct Controls<'a> {
     pub movement: [f32; 3],
     /// Right and up in radians since the last frame of a viewport right drag.
     pub look: [f32; 2],
+    /// Zero-based item clicked in the project menu this frame.
+    pub menu_choice: Option<usize>,
     input: Option<&'a InputSystem>,
 }
 
@@ -36,6 +38,7 @@ impl<'a> Controls<'a> {
             seconds: std::time::Duration::from_millis(elapsed_ms.min(100)).as_secs_f32(),
             movement: input.map_or([0.; 3], super::walk),
             look: if input.is_some() { look } else { [0.; 2] },
+            menu_choice: None,
             input,
         }
     }
@@ -75,13 +78,15 @@ impl super::Rig {
         };
         let elapsed = now_ms.saturating_sub(self.preview_ms);
         self.preview_ms = now_ms;
-        let controls = Controls::new(elapsed, input, self.editor.play_look());
+        let mut controls = Controls::new(elapsed, input, self.editor.play_look());
+        controls.menu_choice = self.editor.take_play_choice();
         if self.play.is_none() && controls.pressed(InputCode::key_escape) {
             self.leave_preview();
         } else if !self.live.loading() {
             let view = project.update(&mut self.live, controls)?;
             self.editor.look_from(view.eye, view.yaw, view.pitch);
             self.editor.show_preview(Some(view.hint));
+            self.editor.show_play_menu(project.menu());
         }
         Ok(())
     }
@@ -100,6 +105,10 @@ pub trait Preview {
     /// # Errors
     /// Return the cause if the scene can no longer support the preview.
     fn update(&mut self, live: &mut LiveScene, controls: Controls<'_>) -> Result<View, String>;
+
+    fn menu(&self) -> Option<PlayMenu> {
+        None
+    }
 
     /// Optional sound sources in the same coordinates as the preview camera.
     fn motorboat(&self) -> Option<Motorboat> {

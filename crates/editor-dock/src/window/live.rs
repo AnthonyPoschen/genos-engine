@@ -164,6 +164,8 @@ struct PlaySession {
     state: super::camera::CameraState,
     looking: bool,
     look: [f32; 2],
+    menu: Option<super::PlayMenu>,
+    choice: Option<usize>,
 }
 
 /// Window state the headless check does not need.
@@ -235,6 +237,8 @@ impl Editor {
                 state: self.live.cam.clone(),
                 looking: false,
                 look: [0.; 2],
+                menu: None,
+                choice: None,
             }));
             self.free_camera();
             self.show_preview(Some(String::new()));
@@ -254,6 +258,39 @@ impl Editor {
     pub fn play_failed(&mut self, error: String) {
         self.stop_play();
         self.live.note = error;
+    }
+
+    pub fn show_play_menu(&mut self, menu: Option<super::PlayMenu>) {
+        if let Play::Playing(play) = &mut self.live.play {
+            play.menu = menu;
+            play.choice = None;
+        }
+    }
+
+    pub(super) fn play_menu(&self) -> Option<&super::PlayMenu> {
+        match &self.live.play {
+            Play::Playing(play) => play.menu.as_ref(),
+            Play::Unavailable | Play::Ready => None,
+        }
+    }
+
+    pub(super) fn choose_play_item(&mut self, index: usize) {
+        if let Play::Playing(play) = &mut self.live.play {
+            if play
+                .menu
+                .as_ref()
+                .is_some_and(|menu| menu.enabled && index < menu.choices.len())
+            {
+                play.choice = Some(index);
+            }
+        }
+    }
+
+    pub fn take_play_choice(&mut self) -> Option<usize> {
+        match &mut self.live.play {
+            Play::Playing(play) => play.choice.take(),
+            Play::Unavailable | Play::Ready => None,
+        }
     }
 
     /// Right and up in radians for the current frame.
@@ -720,7 +757,6 @@ impl Editor {
             return Ok(());
         }
         if self.playing() && self.viewport_keys() && input.keys.contains(&EditorKey::Clear) {
-            self.stop_play();
             return Ok(());
         }
         if matches!(self.live.drag, Drag::None) && self.workspace_input(input, pressed)? {
