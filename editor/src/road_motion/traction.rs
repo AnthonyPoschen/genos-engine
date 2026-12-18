@@ -8,6 +8,7 @@ use genos_terrain::collision::Surface;
 #[derive(Clone, Copy)]
 pub(super) struct Patch {
     pub arm: Vec3,
+    pub travel_axis: Vec3,
     pub point: Vec3,
     pub impulse: Vec3,
     pub normal: Vec3,
@@ -63,6 +64,27 @@ impl Profile {
 }
 
 impl Patch {
+    // The tyre moves along the local suspension tangent relative to the
+    // chassis. Project impulses onto that same tangent to preserve work.
+    pub(super) fn contact_velocity(self, body: &Body, wheel_speed: f32) -> Vec3 {
+        let at = body.velocity_at(self.arm);
+        at + self.travel_axis * (wheel_speed - at.y)
+    }
+
+    fn contact_mobility(self, body: &Body, direction: Vec3, tune: super::Tuning) -> f32 {
+        let Some(wheel) = tune.wheel else {
+            return body.inverse_effective_mass(self.arm, direction);
+        };
+        let vertical = direction.dot(self.travel_axis);
+        let chassis = direction - Vec3::Y * vertical;
+        let sprung = tune.mass_kg - 4. * wheel.unsprung_kg;
+        let angular = body.inverse_effective_mass(self.arm, chassis) - body.inverse_mass;
+        angular
+            + (chassis.x.powi(2) + chassis.z.powi(2)) * body.inverse_mass
+            + chassis.y.powi(2) / sprung
+            + vertical.powi(2) / wheel.unsprung_kg
+    }
+
     fn lateral_force(self, profile: Profile, speed: f32, radius: f32, dt: f32) -> f32 {
         let target = -self.limit * profile.lateral_fraction(self.slip).copysign(self.slip);
         // Approximate relaxation length by one radius at small slip,
@@ -210,6 +232,7 @@ impl RoadCar {
             .filter(|n| **n > 0.)
             .fold(0_f32, |count, _| count + 1.)
             .max(1.);
+        let wheel_speed = ride.wheel_speed;
         for (i, path) in paths.into_iter().enumerate() {
             let mut p = ride.patches[i];
             let at = p.point;
@@ -226,7 +249,7 @@ impl RoadCar {
             let heading = body.orientation.rotate(Vec3::new(path.y, 0., -path.x));
             let lateral = heading.cross(p.normal).normalize();
             let forward = p.normal.cross(lateral);
-            let velocity = initial.velocity_at(p.arm);
+            let velocity = p.contact_velocity(&initial, wheel_speed[i]);
             let speed = velocity.dot(forward);
             let side = velocity.dot(lateral);
             let load = ride.loads[i];
@@ -239,7 +262,7 @@ impl RoadCar {
             p.lift = capacity.lift_fraction;
             p.slip = side.atan2(speed.abs().max(1.));
             let stop =
-                side.abs() / (contacts * dt * initial.inverse_effective_mass(p.arm, lateral));
+                side.abs() / (contacts * dt * p.contact_mobility(&initial, lateral, ride.tune));
             let lateral_demand = p.lateral_force(profile, patch_speed, self.axles.radius, dt);
             // Project the peak force onto the rolling direction. Even
             // under power a skidding tyre retains a lateral component.
@@ -258,7 +281,13 @@ impl RoadCar {
                 lateral_demand.clamp(-reserve, reserve)
             };
             let impulse = (forward * p.drive + lateral * p.side) * dt;
-            body.apply_impulse(p.arm, impulse);
+            if let Some(wheel) = ride.tune.wheel {
+                let vertical = p.travel_axis.dot(impulse);
+                ride.wheel_speed[i] += vertical / wheel.unsprung_kg;
+                ride.apply_chassis(body, wheel, i, impulse - Vec3::Y * vertical);
+            } else {
+                body.apply_impulse(p.arm, impulse);
+            }
             p.impulse = impulse + p.normal * (load * dt);
             if load > 0. {
                 self.roll[i] = (self.roll[i] + speed * dt / self.axles.radius) % super::TAU;
@@ -276,6 +305,7 @@ impl Default for Patch {
     fn default() -> Self {
         Self {
             arm: Vec3::ZERO,
+            travel_axis: Vec3::ZERO,
             point: Vec3::ZERO,
             impulse: Vec3::ZERO,
             normal: Vec3::Y,

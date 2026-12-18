@@ -452,6 +452,7 @@ fn compliant_truck() -> Result<RoadCar, &'static str> {
     let mut car = truck()?;
     let mut tune = car.suspension().ok_or("missing suspension")?.tune;
     tune.wheel = Some(super::WheelTuning {
+        roll_centers_m: [0.; 2],
         unsprung_kg: 100.,
         tyre_n_m: 200_000.,
         relief_mps: 0.75,
@@ -539,5 +540,81 @@ fn steering_through_centre_slews_at_the_commanded_rate_until_release() -> Result
     assert!((car.inner_degrees() + 43.).abs() < 0.1);
     car.step(0.39, 0., 0., false, &FLAT);
     assert!(car.inner_degrees().abs() < 0.1);
+    Ok(())
+}
+
+#[test]
+fn locked_wheel_motion_recovers_the_whole_vehicle_inertia() -> Result<(), &'static str> {
+    use genos_physics::Body;
+    let car = compliant_truck()?;
+    let ride = car.suspension().ok_or("missing suspension")?;
+    let t = ride.tune;
+    let wheel = t.wheel.ok_or("missing wheel")?;
+    let half = Vec3::new(1.1, 0.8, 2.5);
+    let mut chassis = Body::cuboid(Vec3::ZERO, t.mass_kg, car.inertia_box(ride, half));
+    let mut whole = Body::cuboid(
+        Vec3::ZERO,
+        t.mass_kg,
+        Vec3::new(half.x, half.y.hypot(t.roll_arm_m), half.z),
+    );
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        chassis.angular_velocity = axis;
+        whole.angular_velocity = axis;
+        let wheel_energy = car
+            .axles
+            .offsets()
+            .into_iter()
+            .map(|arm| 0.5 * wheel.unsprung_kg * axis.cross(arm).y.powi(2))
+            .sum::<f32>();
+        assert!(
+            (chassis.rotational_energy() + wheel_energy - whole.rotational_energy()).abs() < 0.01
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_higher_roll_centre_reduces_lean_without_removing_load_transfer() -> Result<(), &'static str> {
+    let turn = |height| -> Result<_, &'static str> {
+        let mut car = compliant_truck()?;
+        let mut tune = car.suspension().ok_or("missing suspension")?.tune;
+        tune.wheel.as_mut().ok_or("missing wheel")?.roll_centers_m = [height; 2];
+        car.suspend(tune);
+        car.speed = 5.;
+        for _ in 0..480 {
+            let throttle = (0.02 + (5. - car.speed) * 4.).clamp(0.001, 1.);
+            car.step(1. / 120., throttle, 0.7, false, &FLAT);
+        }
+        let r = car.suspension().ok_or("missing suspension")?;
+        let [fl, fr, rl, rr] = r.loads;
+        let transfer = (fl + rl - fr - rr) * car.axles.track * 0.5;
+        let moment = tune.mass_kg * r.lateral * tune.cg_height_m;
+        assert!(
+            r.lateral > 2. && (transfer / moment - 1.).abs() < 0.2,
+            "{transfer} {moment}"
+        );
+        Ok(r.offset.z)
+    };
+    let ground = turn(0.)?;
+    let raised = turn(0.4)?;
+    assert!(raised > 0. && raised < ground * 0.85, "{raised} {ground}");
+    Ok(())
+}
+
+#[test]
+fn wheel_motion_cancels_contact_scrub_at_the_roll_centre() -> Result<(), &'static str> {
+    use genos_physics::Body;
+    let mut car = compliant_truck()?;
+    let mut tune = car.suspension().ok_or("missing suspension")?.tune;
+    tune.wheel.as_mut().ok_or("missing wheel")?.roll_centers_m = [0.3, 0.4];
+    car.suspend(tune);
+    car.step(1. / 120., 0., 0., false, &FLAT);
+    let ride = car.suspension().ok_or("missing suspension")?;
+    let mut body = Body::cuboid(Vec3::Y * tune.cg_height_m, tune.mass_kg, Vec3::Y);
+    body.angular_velocity = Vec3::Z;
+    for (patch, height) in ride.patches.iter().zip([0.3, 0.3, 0.4, 0.4]) {
+        body.velocity = Vec3::X * (height - tune.cg_height_m);
+        assert!(patch.contact_velocity(&body, 0.).length() < 0.001);
+    }
     Ok(())
 }

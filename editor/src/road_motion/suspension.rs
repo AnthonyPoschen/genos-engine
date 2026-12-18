@@ -7,6 +7,7 @@ mod compliant;
 
 #[derive(Clone, Copy)]
 pub(crate) struct WheelTuning {
+    pub roll_centers_m: [f32; 2],
     pub unsprung_kg: f32,
     pub tyre_n_m: f32,
     pub relief_mps: f32,
@@ -129,6 +130,10 @@ impl Suspension {
             };
             compression[i] = x;
             if let Some(wheel) = t.wheel {
+                let side = if i % 2 == 0 { -1. } else { 1. };
+                let slope = side * wheel.roll_centers_m[i / 2] * 2. / axles.track;
+                let across = Vec3::new(-forward.z, 0., forward.x);
+                self.patches[i].travel_axis = Vec3::Y + across * slope;
                 let loaded = t.mass_kg * G * 0.25 / wheel.tyre_n_m;
                 self.deflection[i] = if up.y > 0. {
                     (loaded + gap - self.travel[i] * up.y).clamp(0., axles.radius)
@@ -142,6 +147,9 @@ impl Suspension {
                 }
             }
             *arm = mount + up * self.travel[i] + rim;
+            if t.wheel.is_some() {
+                arm.y = level - axles.radius - body.position.y;
+            }
             self.patches[i].arm = *arm;
             self.patches[i].normal =
                 super::contact::normal_at(body.position + *arm, ground, axles.radius);
@@ -155,7 +163,7 @@ impl Suspension {
             right.y.atan2(up.y) - grade.clamp(-1., 1.).asin(),
         );
         if let Some(wheel) = t.wheel {
-            self.compliant_support(wheel, body, axles.track, dt);
+            self.loads = self.deflection.map(|x| wheel.tyre_n_m * x);
             return Some(());
         }
         let weight = t.mass_kg * G;

@@ -3,7 +3,7 @@
 use super::{Body, Suspension, Vec3, WheelTuning, G};
 
 impl Suspension {
-    pub(super) fn compliant_support(
+    pub(in crate::road_motion) fn compliant_support(
         &mut self,
         wheel: WheelTuning,
         body: &mut Body,
@@ -17,12 +17,11 @@ impl Suspension {
             let p = self.patches[i];
             let (bar, compression) = self.spring_force(i, track, sprung * G);
             *rate = compression;
-            self.loads[i] = wheel.tyre_n_m * self.deflection[i];
             let normal = p.normal * self.loads[i];
             let force = self.spring[i] + bar;
-            self.wheel_speed[i] += ((normal.y - force) / wheel.unsprung_kg - G) * dt;
-            body.apply_impulse(p.arm, Vec3::new(normal.x, force, normal.z) * dt);
-            body.velocity.y += force * dt * (sprung.recip() - body.inverse_mass);
+            let vertical = normal.dot(p.travel_axis) - force;
+            self.wheel_speed[i] += (vertical / wheel.unsprung_kg - G) * dt;
+            self.apply_chassis(body, wheel, i, (normal - Vec3::Y * vertical) * dt);
         }
 
         // Solve damping at the end-of-step relative velocity so a light
@@ -56,10 +55,20 @@ impl Suspension {
             + wheel.unsprung_kg.recip()
     }
 
-    fn exchange(&mut self, body: &mut Body, wheel: WheelTuning, i: usize, impulse: f32) {
+    pub(in crate::road_motion) fn apply_chassis(
+        &self,
+        body: &mut Body,
+        wheel: WheelTuning,
+        i: usize,
+        impulse: Vec3,
+    ) {
         let sprung = self.tune.mass_kg - 4. * wheel.unsprung_kg;
-        body.apply_impulse(self.patches[i].arm, Vec3::Y * impulse);
-        body.velocity.y += impulse * (sprung.recip() - body.inverse_mass);
+        body.apply_impulse(self.patches[i].arm, impulse);
+        body.velocity.y += impulse.y * (sprung.recip() - body.inverse_mass);
+    }
+
+    fn exchange(&mut self, body: &mut Body, wheel: WheelTuning, i: usize, impulse: f32) {
+        self.apply_chassis(body, wheel, i, Vec3::Y * impulse);
         self.wheel_speed[i] -= impulse / wheel.unsprung_kg;
     }
 

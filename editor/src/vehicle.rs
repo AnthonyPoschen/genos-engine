@@ -239,7 +239,14 @@ fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
     let critical = (mass * spring).sqrt();
     let wheel = if let Some(w) = config.get("wheel") {
         let unsprung = setting(w, "unsprung_kg", mass * 0.005, mass * 0.125)?;
+        let center = |key| {
+            w.get(key)
+                .map(|_| setting(w, key, -0.5 * track, 0.5 * track))
+                .transpose()
+                .map(|height| height.unwrap_or(0.))
+        };
         Some(super::road_motion::WheelTuning {
+            roll_centers_m: [center("front_roll_center_m")?, center("rear_roll_center_m")?],
             unsprung_kg: unsprung,
             tyre_n_m: setting(w, "tyre_n_m", mass * 10., unsprung * 14400.)?,
             relief_mps: setting(w, "relief_mps", 0.01, 20.)?,

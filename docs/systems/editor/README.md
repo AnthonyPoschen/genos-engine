@@ -363,12 +363,24 @@ unsprung mass. Specify all five fields at the wheel, after linkage leverage.
 | `relief_mps` | Maximum suspension speed used in the damper force calculation |
 | `compression_limit_n`, `rebound_limit_n` | Positive force limits in N for each direction |
 
+Two optional heights, `front_roll_center_m` and `rear_roll_center_m`, set
+the roll centres above the road at loaded ride height. Both default to
+zero. Each height divided by half the track gives the outward contact
+motion per unit of compression. This fixed slope approximates the
+[roll centre](https://www.racecar-engineering.com/tech-explained/tech-explained-roll-centre/)
+near the nominal pose. It does not model migration or camber gain.
+The same slope projects the contact velocity and splits each tyre impulse
+between the wheel and chassis. This preserves the tyre's work and the
+total overturning moment while transferring some load through the links.
+
 The tyre supports a quarter of the vehicle weight at rest. The spring supports
 only the sprung share. The radius is the loaded radius so the initial tyre
 deflection does not change the ride height. A tyre can unload completely.
 Grip and ground reaction follow tyre load. The chassis receives spring,
 damper, anti-roll and travel-stop forces. The model splits vertical momentum
-only. Planar motion and rotational inertia still use the whole vehicle.
+only. Planar motion and yaw inertia use the whole vehicle. The chassis
+inertia excludes the roll and pitch moments carried by independent wheel
+vertical motion, up to the limit the equivalent box can represent.
 The tyre mesh stays rigid. Inspect `wheels[].tyre_deflection_m` and
 `wheel_vertical_mps` alongside `spring_n`, `damper_n` and `load_n` in the
 vehicle readout. The two new measurements apply only to compliant wheels.
