@@ -19,7 +19,7 @@ use genos_scene_program::{LiveScene, Program};
 
 mod docs;
 pub mod preview;
-pub use vehicle::PreviewModel;
+pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
 mod road_motion;
 mod sound;

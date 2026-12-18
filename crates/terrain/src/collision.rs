@@ -53,6 +53,18 @@ impl Hull {
         )
     }
 
+    /// Test static occupancy, including boxes that start inside each other.
+    #[must_use]
+    pub fn overlaps(self, other: Self) -> bool {
+        let delta = other.center - self.center;
+        let separated = |axis| delta.dot(axis).abs() > self.radius(axis) + other.radius(axis);
+        !self.axes.into_iter().chain(other.axes).any(separated)
+            && !self
+                .axes
+                .iter()
+                .any(|a| other.axes.iter().any(|b| separated(a.cross(*b))))
+    }
+
     fn radius(self, axis: Vec3) -> f32 {
         self.axes.iter().map(|v| v.dot(axis).abs()).sum()
     }
@@ -448,6 +460,21 @@ impl Obstacles {
 }
 
 impl Obstacles {
+    /// Return the first contact with either the terrain model or a transient hull.
+    #[must_use]
+    pub fn sweep_with_hulls(&self, start: Hull, end: Hull, parked: &[Hull]) -> Option<Hit> {
+        let mut sweep = Sweep {
+            start,
+            end,
+            delta: end.center - start.center,
+            hit: self.sweep(start, end),
+        };
+        for &hull in parked {
+            sweep.against_box(hull);
+        }
+        sweep.hit
+    }
+
     /// Follow the ground in short chords, then slide the remaining horizontal
     /// travel along the first surface. Recast for corners and narrow openings.
     #[must_use]
@@ -458,7 +485,18 @@ impl Obstacles {
         parked: Option<Hull>,
         floor: &dyn Fn(Vec3) -> Option<f32>,
     ) -> (Vec3, bool) {
-        if self.solid.tree.is_empty() && parked.is_none() {
+        self.walk_with_hulls(foot, travel, parked.as_slice(), floor)
+    }
+
+    #[must_use]
+    pub fn walk_with_hulls(
+        &self,
+        foot: Vec3,
+        travel: Vec3,
+        parked: &[Hull],
+        floor: &dyn Fn(Vec3) -> Option<f32>,
+    ) -> (Vec3, bool) {
+        if self.solid.tree.is_empty() && parked.is_empty() {
             return (travel, false);
         }
         let mut used = Vec3::ZERO;
@@ -485,18 +523,7 @@ impl Obstacles {
                 let Some(end) = feet(next) else {
                     return (used, blocked);
                 };
-                let mut hit = self.sweep(start, end);
-                if let Some(car) = parked {
-                    let mut sweep = Sweep {
-                        start,
-                        end,
-                        delta: end.center - start.center,
-                        hit,
-                    };
-                    sweep.against_box(car);
-                    hit = sweep.hit;
-                }
-                if let Some(hit) = hit {
+                if let Some(hit) = self.sweep_with_hulls(start, end, parked) {
                     blocked = true;
                     let n = Vec3::new(hit.normal.x, 0., hit.normal.z).normalize();
                     let approach = -direction.dot(n);

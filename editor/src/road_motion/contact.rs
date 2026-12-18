@@ -70,9 +70,10 @@ impl RoadCar {
         std::iter::once(bounds)
             .chain(wheels)
             .filter_map(|(center, half)| {
-                let hit = index.sweep(
+                let hit = index.sweep_with_hulls(
                     Hull::new(start, center, half),
                     Hull::new(self.pose.body, center, half),
+                    &self.parked,
                 )?;
                 Some((hit, center, half))
             })
@@ -110,7 +111,8 @@ impl RoadCar {
                     centre,
                     size,
                 );
-                let hit = index.sweep(Hull::new(from, centre, size), end)?;
+                let hit =
+                    index.sweep_with_hulls(Hull::new(from, centre, size), end, &self.parked)?;
                 (hit.normal.dot(n) > 0.99).then_some((hit, centre, size))
             });
             let wall = cached.or_else(|| self.first_hit(start, ride));

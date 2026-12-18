@@ -2,6 +2,7 @@
 //! preview overrides that vehicle for this session. Motion stays transient.
 mod linkages;
 mod poses;
+mod project;
 use super::road_motion::{RoadCar, Steering, Tuning};
 use genos_audio::environment::Drive;
 use genos_editor_dock::{Editor, EditorInput};
@@ -13,6 +14,7 @@ use genos_scene::{Mat4, Vec3};
 use genos_scene_program::LiveScene;
 use genos_terrain::collision::Hull;
 use linkages::Linkage;
+pub use project::PreviewVehicle;
 use std::path::Path;
 use std::time::Duration;
 
@@ -68,9 +70,8 @@ impl Part {
 
     fn load(world: &mut World, model: &genos_load::GltfScene) -> Vec<Self> {
         world
-            .add_gltf(model, &Mat4::IDENTITY.cols, false)
-            .into_iter()
-            .filter_map(|index| Self::get(world, index))
+            .add_gltf_instances(model, &Mat4::IDENTITY.cols, false)
+            .filter_map(|(_, index)| Self::get(world, index))
             .collect()
     }
 
@@ -588,7 +589,7 @@ impl Preview {
         self.active && self.cab
     }
 
-    fn aim(&self, live: &LiveScene, editor: &mut Editor) {
+    fn camera(&self, live: &LiveScene, parked: &[Hull]) -> (Vec3, f32, f32) {
         let body = Mat4::from_cols(self.car.body());
         let body = if self.car.tumbling() && !self.in_cab() {
             let center = body.transform_point(Vec3::Y);
@@ -620,7 +621,7 @@ impl Preview {
                 let roof = self.car.roof_height().unwrap_or(1.85);
                 let pivot = body.transform_point(Vec3::Y * (roof + 0.26));
                 let lens = |at| Hull::new(Mat4::IDENTITY, at, Vec3::new(0.14, 0.14, 0.14));
-                if let Some(hit) = index.sweep(lens(pivot), lens(eye)) {
+                if let Some(hit) = index.sweep_with_hulls(lens(pivot), lens(eye), parked) {
                     eye = pivot.lerp(eye, hit.time);
                     aim_height += (roof - aim_height) * (1. - 2. * hit.time).max(0.);
                 }
@@ -631,10 +632,10 @@ impl Preview {
             )
         };
         let pitch = direction.y.atan2(direction.z.hypot(direction.x));
-        editor.look_from(eye, yaw, if self.in_cab() { pitch + tilt } else { pitch });
+        (eye, yaw, if self.in_cab() { pitch + tilt } else { pitch })
     }
 
-    fn place(&self, live: &mut LiveScene) -> bool {
+    fn place(&self, live: &mut LiveScene, shadow_depth: Option<usize>) -> bool {
         let Some(world) = live.terrain_world_mut() else {
             return false;
         };
@@ -643,14 +644,22 @@ impl Preview {
         }
         let body = Mat4::from_cols(self.car.body());
         let wheels = self.car.wheels();
-        world.moving_occluders.clear();
-        for (i, mut proxy) in self.shadows.into_iter().enumerate() {
+        let mut shadows = self.shadows;
+        for (i, proxy) in shadows.iter_mut().enumerate() {
             proxy.pose = if i < 3 {
                 (body * Mat4::from_cols(proxy.pose)).cols
             } else {
                 wheels[i - 3]
             };
-            world.moving_occluders.push(proxy);
+        }
+        if let Some(depth) = shadow_depth {
+            let Some(start) = world.moving_occluders.len().checked_sub(depth) else {
+                return false;
+            };
+            world.moving_occluders[start..start + shadows.len()].copy_from_slice(&shadows);
+        } else {
+            world.moving_occluders.clear();
+            world.moving_occluders.extend(shadows);
         }
         let poses = std::iter::once(self.car.body()).chain(wheels);
         for (parts, pose) in self.parts.iter().zip(poses) {
@@ -670,6 +679,19 @@ impl Preview {
                 .controls
                 .iter()
                 .all(|control| control.place(&self.car, world))
+    }
+
+    fn drive(&mut self, live: &mut LiveScene, dt: f32, movement: [f32; 3], brake: bool) {
+        let [steer, throttle, _] = movement;
+        live.with_terrain_physics(|ground, trees| {
+            self.car
+                .step_with_trees(dt, throttle, steer, brake, ground, trees);
+        });
+        self.throttle = if !brake && self.car.speed() * throttle >= 0. {
+            throttle.abs()
+        } else {
+            0.
+        };
     }
 
     pub(super) fn update(
@@ -702,7 +724,7 @@ impl Preview {
                 self.car.step_with_trees(dt, 0., 0., true, ground, trees);
             });
             live.sync_terrain_damage(dt);
-            return self.place(live);
+            return self.place(live, None);
         }
         self.active = !leave;
         self.turn_view(pointer, self.active && focused);
@@ -716,21 +738,14 @@ impl Preview {
             self.car.reset_damage();
             self.car = self.spawn.clone();
         }
-        let [steer, throttle, _] = pointer.walk;
-        self.throttle = 0.;
         if focused && !leave {
-            let brake = input.keyboard.down(Key::key_space);
-            live.with_terrain_physics(|ground, trees| {
-                self.car.step_with_trees(dt, throttle, steer, brake, ground, trees);
-            });
-            if !brake && self.car.speed() * throttle >= 0. {
-                self.throttle = throttle.abs();
-            }
+            self.drive(live, dt, pointer.walk, input.keyboard.down(Key::key_space));
         } else {
+            self.throttle = 0.;
             self.car.stationary_contacts(dt);
         }
         live.sync_terrain_damage(dt);
-        if !self.place(live) {
+        if !self.place(live, None) {
             return false;
         }
         pointer.keys.clear();
@@ -740,7 +755,8 @@ impl Preview {
         pointer.shift = false;
         pointer.ctrl = false;
         pointer.motion = None;
-        self.aim(live, editor);
+        let (eye, yaw, pitch) = self.camera(live, &[]);
+        editor.look_from(eye, yaw, pitch);
         editor.show_drive(self.active.then_some((self.car.speed(), self.cab)));
         editor.show_condition(self.car.condition());
         editor.show_rear_condition(self.car.rear_condition());

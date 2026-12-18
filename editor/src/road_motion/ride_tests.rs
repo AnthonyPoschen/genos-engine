@@ -250,6 +250,27 @@ fn a_sprung_truck_crosses_the_deck_and_drives_underneath() -> Result<(), String>
 }
 
 #[test]
+fn a_parked_vehicle_blocks_the_lane_until_it_moves() -> Result<(), String> {
+    let mut car = truck()?;
+    let center = Vec3::Y * 1.1;
+    let half = Vec3::new(1., 0.78, 2.5);
+    car.set_body(center, half, Some(std::sync::Arc::default()));
+    let parked = |x| super::Hull::new(Mat4::from_translation(Vec3::new(x, 0., -10.)), center, half);
+    car.set_parked(&[parked(5.), parked(0.)]);
+    for _ in 0..180 {
+        car.step(1. / 60., 1., 0., false, &FLAT);
+    }
+    let stopped = car.body()[14];
+    assert!((-5.1..-4.9).contains(&stopped), "stopped at {stopped}");
+    car.set_parked(&[parked(5.)]);
+    for _ in 0..120 {
+        car.step(1. / 60., 1., 0., false, &FLAT);
+    }
+    assert!(car.body()[14] < -10., "truck did not clear the bay");
+    Ok(())
+}
+
+#[test]
 fn the_body_can_settle_at_a_wall_and_drive_away() -> Result<(), String> {
     let index = obstacle([[-8., 0., 16_396.], [8., 0., 16_396.], [0., 6., 16_396.]])?;
     // One float step here is about 2 mm. Vary the stopping gap and how

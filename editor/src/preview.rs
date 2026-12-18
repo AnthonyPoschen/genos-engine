@@ -2,7 +2,7 @@
 use genos_input::{InputCode, InputSystem};
 use genos_scene::Vec3;
 
-pub use genos_audio::environment::Motorboat;
+pub use genos_audio::environment::{Drive, Motorboat};
 pub use genos_editor_dock::{ExposedObject, ObjectExposure, PlayMenu};
 pub use genos_scene_program::LiveScene;
 
@@ -112,6 +112,10 @@ pub trait Preview {
 
     /// Optional sound sources in the same coordinates as the preview camera.
     fn motorboat(&self) -> Option<Motorboat> {
+        None
+    }
+
+    fn drive_sound(&self, _live: &LiveScene) -> Option<Drive> {
         None
     }
 

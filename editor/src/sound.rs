@@ -38,8 +38,9 @@ impl Sound {
             visible.then_some(&rig.live),
             rig.vehicle.as_ref(),
         );
-        if visible {
-            environment.boat = rig.preview.as_ref().and_then(|preview| preview.motorboat());
+        if let Some(preview) = rig.preview.as_ref().filter(|_| visible) {
+            environment.boat = preview.motorboat();
+            environment.drive = preview.drive_sound(&rig.live);
         }
         self.output.update(rig.live.epoch(), dt, frame, environment);
     }

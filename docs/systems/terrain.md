@@ -193,7 +193,9 @@ to check wheel contact on both routes.
 The [sweep](../../crates/terrain/src/collision.rs) checks both faces of
 each triangle along the whole move. The walker has a 0.6 m × 0.6 m footprint
 and extends from 0.24 to 1.84 m above ground.
-It slides along obstacles and the parked vehicle. The sprung vehicle
+It slides along obstacles and parked vehicles. Pass the resident vehicles
+to `walk_with_hulls` or `sweep_with_hulls` for the first contact in a move.
+Use `Hull::overlaps` for a stationary clearance check. The sprung vehicle
 sweeps the box around the chassis and a box at each wheel at 120 Hz.
 It resolves the first contact and continues after a breach. The wheels
 also sample the rolling surface along the tread. These checks run locally in

@@ -417,6 +417,14 @@ An enabled row sends its zero-based index to `Controls::menu_choice` once
 per click. The project handles key presses and decides when to close
 the menu. Return `None` to hide it.
 
+Use `PreviewVehicle::spawn` with the terrain vehicle settings, model
+directory, eye position and yaw. It returns a parked vehicle or an
+error that leaves the scene intact. Pass the other vehicles’ hulls to
+`drive` each frame and forward `drive_sound` through the preview.
+Call `park` on exit. In `leave`, call `remove` in reverse spawn order
+before removing models you loaded earlier. The `project_vehicle` test
+checks that a failed spawn and a full teardown restore the world.
+
 For automation check `camera.play_available` in `editor.context`, drive
 `{"do":"command","id":"play"}`, then send the same command with id
 `stop`. Verify the original camera and the absence of transient objects
