@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use genos_json::Value;
 
 use crate::fade::{ease_from, Ease, Fade};
-use crate::animation::{tick, AnimCharacter, AnimFrame, AnimGraph, AnimationSettings, PoseSource, SIM_HZ};
+use crate::animation::{tick, AnimCharacter, AnimFrame, AnimGraph, AnimationSettings, PoseSource, SharedPoses, SIM_HZ};
 use crate::pose::{apply_layers, JointTransform, LayerMode, LayerSample};
 
 pub const FORMAT: &str = "genos-anim";
@@ -653,6 +653,16 @@ impl Animator {
     /// Advance one sim tick and return the pose: the base graph, then each
     /// layer through its mask at its current weight.
     pub fn tick(&mut self, source: &PoseSource<'_>, frame: AnimFrame) -> &[JointTransform] {
+        self.evaluate(source, frame, None)
+    }
+
+    /// Evaluate a shared asset at this actor's own gait and action times.
+    /// The first request for a clip phase initializes its immutable pose.
+    pub fn tick_shared(&mut self, shared: &SharedPoses, frame: AnimFrame) -> &[JointTransform] {
+        self.evaluate(&shared.source(), frame, Some(shared))
+    }
+
+    fn evaluate(&mut self, source: &PoseSource<'_>, frame: AnimFrame, shared: Option<&SharedPoses>) -> &[JointTransform] {
         let step = 1.0 / f32::from(u16::try_from(SIM_HZ).unwrap_or(60));
         if let Some(directional) = &self.def.directional {
             let angle = self.params.get(directional.angle).copied().unwrap_or(0.0);
@@ -711,7 +721,9 @@ impl Animator {
         } else {
             self.base.params.clone_from(&self.params);
             let base_frame = self.base_frame(frame);
-            tick(&self.def.base, source, &mut self.base, base_frame, None, &mut self.no_events);
+            if !shared.is_some_and(|bank| bank.sample(&self.def.base, &mut self.base, base_frame)) {
+                tick(&self.def.base, source, &mut self.base, base_frame, None, &mut self.no_events);
+            }
             unpack(&self.base.pose, &mut self.pose);
         }
         self.turn_in_place(source, step);
@@ -736,7 +748,9 @@ impl Animator {
                 aim_delta(aim, &self.params, source, &mut run.scratch, &mut run.pose);
             } else {
                 run.character.params.clone_from(&self.params);
-                tick(&def.graph, source, &mut run.character, frame, None, &mut self.no_events);
+                if !shared.is_some_and(|bank| bank.sample(&def.graph, &mut run.character, frame)) {
+                    tick(&def.graph, source, &mut run.character, frame, None, &mut self.no_events);
+                }
                 unpack(&run.character.pose, &mut run.pose);
             }
             let layer = [LayerSample { mode: def.mode, weight: run.weight, mask: &run.mask, pose: &run.pose }];

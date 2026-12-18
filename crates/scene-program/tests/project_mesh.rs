@@ -367,3 +367,62 @@ fn gpu_copies_share_offsets_but_choose_detail_independently() -> Result<(), Stri
     cpu.remove(&mut world);
     Ok(())
 }
+
+#[test]
+fn one_body_pose_drives_clothing_after_an_independent_attachment() -> Result<(), String> {
+    use genos_scene_program::native_mesh::{AnimatedInstance, Transform};
+
+    let (file, mut mesh) = linked_box();
+    let mut body_mesh = mesh.clone();
+    body_mesh.add_bone("attachment", Some("root"), [0.0, 1.0, 0.0], Some([0.0, 2.0, 0.0]))?;
+    body_mesh.save_file(&file)?;
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO,
+        half_x: 1.0,
+        half_z: 1.0,
+        color: [0.5; 3],
+    }));
+    let body = AnimatedMesh::load(&file)?.attach_gpu(&mut world)?;
+    let id = mesh.model.vertices.keys().next().expect("corner");
+    mesh.run(&genos_json::parse(&format!(
+        r#"{{"command":"add_corrective_shape","name":"bend","bone":"root","axis":"z","trigger_deg":90,"falloff_deg":45,"deltas":{{"{id}":[0.0,0.25,0.0]}}}}"#
+    ))?)?;
+    mesh.save_file(&file)?;
+    let shirt = AnimatedMesh::load(&file)?.attach_gpu(&mut world)?;
+    let attachment = body.duplicate(&mut world)?;
+    let mut layers = [body, shirt, attachment];
+    assert_eq!(AnimatedInstance::share_skeleton(&mut layers[..2]), 1);
+    let mut reference = AnimatedMesh::load(&file)?.attach_gpu(&mut world)?;
+    let adjust = |animator: &mut genos_scene::animator::Animator| {
+        let (_, pose) = animator.pose_mut().expect("rig");
+        pose[0].translation.x += 0.3;
+    };
+    for seconds in [0.1, 0.0, 0.5, 0.05] {
+        let mut calls = Vec::new();
+        AnimatedInstance::update_group(
+            &mut layers,
+            &mut world,
+            seconds,
+            Transform::IDENTITY,
+            true,
+            |index, a| {
+                calls.push(index);
+                if index == 2 {
+                    adjust(a);
+                }
+            },
+        )?;
+        assert_eq!(calls, [0, 2]);
+        reference.update_with_pose(&mut world, seconds, Transform::IDENTITY, true, adjust)?;
+        assert_ne!(world.skins[0], world.skins[2]);
+        assert_eq!(world.skins[0].len(), 2);
+        assert_eq!(world.skins[0][..1], world.skins[1][..1]);
+        assert_eq!(world.skins[1].len(), 2);
+        assert_eq!(world.skins[1], world.skins[3]);
+        assert_eq!(
+            layers[1].animator_mut().pose(),
+            reference.animator_mut().pose()
+        );
+    }
+    Ok(())
+}

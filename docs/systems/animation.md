@@ -19,6 +19,14 @@ one-shots and turns keep simulation time. Directional locomotion already uses
 the speed and stride of its blended samples. The rate is local presentation
 state and adds no network traffic.
 
+Native actor duplicates share `SharedPoses` for the same rig, rest transforms
+and clips. Each actor selects an immutable local pose at its own simulation
+tick before applying masks, aim, IK and attachment edits. The first actor to
+reach a phase fills its entry. `SharedPoses::resident_samples` counts these
+entries. The sample budget is 4 MiB per asset. Crossfades, blend trees,
+directional motion, long or irregular periods and over-budget clips use the
+ordinary sampler. The cache stores no actor state and adds no network data.
+
 ## Adjusting a pose before skinning
 
 `AnimatedMesh::rest_positions` exposes the selected outfit's vertices in
@@ -46,14 +54,25 @@ turns at the same time and after the game removes the adjustment.
 A client can call `AnimatedInstance::sample_group` on a worker for each
 actor. Give the worker all the actor's mesh layers in attachment order.
 The adjustment callback runs from the last layer to the first, so an
-attachment can drive a pose correction on the body. Each mesh retains
-its own rig, clips and vertex corrections.
+attachment can drive a pose correction on the body.
+
+Call `AnimatedInstance::share_skeleton` once at assembly with the body
+first and only clothing or equipment that should follow the same controls.
+Keep independently animated weapons outside that slice. The engine checks
+the rig, animation graph and clip data. A garment may omit trailing weapon
+joints if the remaining joints and skin palette keep their original order.
+Matching layers use the body's
+final joint transforms after IK and apply their own vertex corrections.
+Each keeps its sockets and visibility. Send controls only to layers where
+`drives_pose()` is true. Sample the entire group, including independent
+attachments. The callback skips followers and keeps the original reverse
+layer indices. A mismatch keeps its own animator.
 
 After the workers finish, call `AnimatedInstance::present_group` on the
 world owner to swap in the prepared palettes and place the draws.
-Presenting again moves the actor with the same pose. The worker path
-holds one extra palette per mesh. `AnimatedInstance::update_group`
-updates directly in the world without allocating that second palette.
+Presenting again moves the actor with the same pose. Each layer holds
+one extra palette. `AnimatedInstance::update_group` runs both steps on
+the world owner.
 The project mesh test compares both the order and the final skin
 transforms against the individual mesh updates, including frames
 between simulation ticks. No animation data enters replication.

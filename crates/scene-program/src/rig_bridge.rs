@@ -85,6 +85,14 @@ pub struct Palette {
 }
 
 impl Rig {
+    /// A garment can omit trailing attachment joints. Both the local pose
+    /// and the document-order skin palette must share the same prefix.
+    pub(crate) fn covers(&self, garment: &Self) -> bool {
+        self.document_index.starts_with(&garment.document_index)
+            && self.heads.starts_with(&garment.heads)
+            && self.skeleton.joints().starts_with(garment.skeleton.joints())
+    }
+
     /// The rig of `mesh`'s bones.
     ///
     /// # Errors

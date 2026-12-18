@@ -497,3 +497,48 @@ fn gait_speed_changes_preserve_phase_and_leave_the_weapon_on_sim_time() {
         assert_eq!(pose[2], weapon.tick(&source.get(), frame(tick))[2], "chest at {tick}");
     }
 }
+
+#[test]
+fn shared_walk_samples_keep_independent_phase_and_weapon_time() {
+    let source = Source::new();
+    let shared = genos_scene::SharedPoses::new(source.clips, source.rest_t, source.rest_r, source.rest_s);
+    let mut walker = animator("0");
+    let mut firing = animator("0");
+    firing.set_base_rate(0.5);
+    firing.set("firing", 1.).expect("firing");
+    let mut reference = firing.clone();
+    for tick in 0..=60 {
+        walker.tick_shared(&shared, frame(tick));
+        let expected = reference.tick(&shared.source(), frame(tick));
+        let actual = firing.tick_shared(&shared, frame(tick));
+        assert_eq!(actual, expected);
+    }
+    assert_ne!(walker.pose()[0], firing.pose()[0]);
+    assert_ne!(walker.pose()[2], firing.pose()[2]);
+    let warmed = shared.resident_samples();
+    assert!(warmed > 0);
+    let mut duplicate = animator("0");
+    for tick in 0..=600 {
+        let pose = duplicate.tick_shared(&shared, frame(tick));
+        if tick > 0 && tick % 60 == 0 {
+            assert_eq!(pose, walker.pose(), "the last key survives each loop");
+        }
+    }
+    assert_eq!(shared.resident_samples(), warmed);
+}
+
+#[test]
+fn fractional_tick_cycles_retain_every_stride_phase_and_do_not_drift() {
+    let mut source = Source::new();
+    source.clips[0].duration = 0.56;
+    let shared = genos_scene::SharedPoses::new(source.clips, source.rest_t, source.rest_r, source.rest_s);
+    let mut actor = animator("0");
+    let mut reference = actor.clone();
+    for tick in 0..168 {
+        assert_eq!(actor.tick_shared(&shared, frame(tick)), reference.tick(&shared.source(), frame(tick)));
+    }
+    // The first 60 Hz step after five 0.56 second cycles is the same step
+    // even after many hours of uninterrupted simulated movement.
+    let first = animator("0").tick_shared(&shared, frame(1)).to_vec();
+    assert_eq!(actor.tick_shared(&shared, frame(168 * 100_000 + 1)), first);
+}

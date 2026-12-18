@@ -5,7 +5,7 @@ use genos_meshkernel::Mesh;
 use genos_render::{BoneDualQuat, Bounds, DrawKind, SurfaceMark, World};
 use genos_scene::{
     animator::{Animator, AnimatorDef},
-    MeshSnapshot, PoseSource, ViewChannel,
+    MeshSnapshot, SharedPoses, ViewChannel,
 };
 
 use super::{append, set_keys, CorrectedSkin, MeshDraw, Transform};
@@ -126,12 +126,12 @@ pub struct AnimatedMesh {
 #[derive(Clone)]
 struct Motion {
     rig: Arc<Rig>,
-    clips: Arc<[genos_load::Clip]>,
-    rest: Arc<Rest>,
+    source: Arc<SharedPoses>,
     animator: Animator,
     sampled: Vec<genos_scene::JointTransform>,
     skin: CorrectedSkin,
     skin_dirty: bool,
+    follows_body: bool,
     tick: u32,
     due: f64,
 }
@@ -196,14 +196,15 @@ impl AnimatedMesh {
         let (mut shown, positions) =
             snapshot.outfit(worn, &std::collections::BTreeSet::new(), None);
         let skin = CorrectedSkin::prepare(&mut shown)?;
+        let (translations, rotations, scales) = rest_pose(&rig);
         let motion = Motion {
-            rest: Arc::new(rest_pose(&rig)),
+            source: Arc::new(SharedPoses::new(clips, translations, rotations, scales)),
             rig: Arc::new(rig),
-            clips: clips.into(),
             animator,
             sampled: Vec::new(),
             skin,
             skin_dirty: false,
+            follows_body: false,
             tick: 0,
             due: 1.0,
         };
@@ -293,6 +294,40 @@ impl AnimatedInstance {
                 .and_then(Arc::get_mut)
                 .is_some_and(|table| table.share_with(&source))
         }).count()
+    }
+
+    /// Bind clothing to the first layer's visual skeleton. Only pass layers
+    /// driven by the same controls and pose edits. Keep independent attachments
+    /// outside this slice. Clothing can omit trailing attachment joints.
+    /// Rig, graph and clip mismatches retain their own clock.
+    /// Bind once on assembly, then sample the whole group together.
+    ///
+    /// Returns the number of layers that now follow the first.
+    pub fn share_skeleton(layers: &mut [Self]) -> usize {
+        let Some((body, clothing)) = layers.split_first_mut() else { return 0 };
+        let source = &body.motion;
+        let mut followers = 0;
+        for layer in clothing {
+            let target = &mut layer.motion;
+            if (!Arc::ptr_eq(&target.rig, &source.rig) && !source.rig.covers(&target.rig))
+                || target.animator.def != source.animator.def
+                || (!Arc::ptr_eq(&target.source, &source.source) && !target.source.can_follow(&source.source))
+            {
+                continue;
+            }
+            target.follows_body = true;
+            target.rig = Arc::clone(&source.rig);
+            target.source = Arc::clone(&source.source);
+            followers += 1;
+        }
+        followers
+    }
+
+    /// Only drivers advance an animation graph. Followers retain their own
+    /// sockets and receive the driver's final joint pose and bone transforms.
+    #[must_use]
+    pub fn drives_pose(&self) -> bool {
+        !self.motion.follows_body
     }
 
     /// Draws owned by this instance, in material order.
@@ -414,6 +449,8 @@ impl AnimatedInstance {
     /// Evaluate a layered actor on a worker without borrowing its world. Each
     /// adjustment sees its own sampled pose. Index zero is the last attached
     /// layer, so an attachment can drive corrections on earlier layers.
+    /// Followers skip the callback and inherit the body's final adjustments.
+    /// Callback indices always refer to the original reverse layer order.
     /// Follow with [`Self::present_group`] on the world owner.
     ///
     /// # Errors
@@ -423,12 +460,33 @@ impl AnimatedInstance {
         seconds: f32,
         mut adjust: impl FnMut(usize, &mut Animator),
     ) -> Result<(), String> {
+        let Some((body, layers)) = layers.split_first_mut() else { return Ok(()) };
+        if !body.drives_pose() {
+            return Err("missing skeleton driver at start of group".into());
+        }
         for (index, layer) in layers.iter_mut().rev().enumerate() {
-            layer.motion.sample(
-                seconds,
-                Some(|animator: &mut Animator| adjust(index, animator)),
-                &mut layer.pending,
-            )?;
+            if layer.drives_pose() {
+                layer.motion.sample(
+                    seconds,
+                    Some(|animator: &mut Animator| adjust(index, animator)),
+                    &mut layer.pending,
+                )?;
+            }
+        }
+        let palette = body.motion.sample(
+            seconds,
+            Some(|animator: &mut Animator| adjust(layers.len(), animator)),
+            &mut body.pending,
+        )?.ok_or("missing sampled body palette")?;
+        for layer in layers.iter_mut().filter(|layer| !layer.drives_pose()) {
+            if !Arc::ptr_eq(&layer.motion.rig, &body.motion.rig) {
+                return Err("clothing attached to a different skeleton".into());
+            }
+            let (_, pose) = layer.motion.animator.pose_mut().ok_or("missing clothing skeleton")?;
+            let count = pose.len();
+            pose.copy_from_slice(&body.motion.animator.pose()[..count]);
+            layer.motion.skin.update(&palette.dual_quats[..count], &mut layer.pending)?;
+            layer.motion.skin_dirty = false;
         }
         Ok(())
     }
@@ -469,12 +527,10 @@ impl AnimatedInstance {
         seconds: f32,
         transform: Transform,
         visible: bool,
-        mut adjust: impl FnMut(usize, &mut Animator),
+        adjust: impl FnMut(usize, &mut Animator),
     ) -> Result<(), String> {
-        for (index, layer) in layers.iter_mut().rev().enumerate() {
-            layer.update_with_pose(world, seconds, transform, visible, |a| adjust(index, a))?;
-        }
-        Ok(())
+        Self::sample_group(layers, seconds, adjust)?;
+        Self::present_group(layers, world, transform, visible)
     }
 
     fn place(&self, world: &mut World, transform: Transform, visible: bool) -> Result<(), String> {
@@ -532,14 +588,11 @@ impl Motion {
         seconds: f32,
         adjust: Option<impl FnOnce(&mut Animator)>,
         palette: &mut Vec<BoneDualQuat>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<crate::rig_bridge::Palette>, String> {
         let m = self;
-        let src = PoseSource {
-            clips: &m.clips,
-            rest_t: &m.rest.0,
-            rest_r: &m.rest.1,
-            rest_s: &m.rest.2,
-        };
+        if m.follows_body {
+            return Err("sample a skeleton follower with its group".into());
+        }
         let elapsed = seconds.clamp(0.0, 1.0);
         m.due += f64::from(elapsed) * f64::from(genos_scene::SIM_HZ);
         let restore = !m.sampled.is_empty();
@@ -552,8 +605,8 @@ impl Motion {
         if tick {
             m.animator.set_frame_dt(elapsed);
             while m.due >= 1.0 {
-                let _ = m.animator.tick(
-                    &src,
+                let _ = m.animator.tick_shared(
+                    &m.source,
                     genos_scene::AnimFrame {
                         tick: m.tick,
                         distance_m: 1.0,
@@ -569,10 +622,11 @@ impl Motion {
             adjust(&mut m.animator);
         }
         if changed || m.skin_dirty {
-            m.skin
-                .update(&m.rig.palette(m.animator.pose())?.dual_quats, palette)?;
+            let pose = m.rig.palette(m.animator.pose())?;
+            m.skin.update(&pose.dual_quats, palette)?;
             m.skin_dirty = false;
+            return Ok(Some(pose));
         }
-        Ok(())
+        Ok(None)
     }
 }
