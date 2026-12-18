@@ -147,8 +147,29 @@ pub const MAT_PBR: u32 = 16;
 pub const MAT_VIEWMODEL: u32 = 32;
 /// Upward-wound heightfield with an optional repeating detail map over its vertex albedo.
 pub const MAT_TERRAIN: u32 = 1 << 24;
-/// Opaque material with 0–16 mm of linear relief in the colour texture's alpha.
+/// Opaque material with linear height in the colour texture's alpha.
 pub const MAT_DETAIL_HEIGHT: u32 = 1 << 27;
+
+// Height and finish layers are mutually exclusive. Leave 8..15 for occlusion.
+const HEIGHT_BITS: u32 = (255 << 16) | (3 << 28);
+
+impl Surface {
+    pub fn set_height_span_mm(&mut self, span: u16) {
+        let mm = u32::from(span.clamp(1, 1000));
+        self.material_flags = (self.material_flags & !HEIGHT_BITS) | MAT_DETAIL_HEIGHT
+            | ((mm & 255) << 16) | ((mm >> 8) << 28);
+    }
+
+    #[must_use]
+    pub fn height_span_mm(&self) -> u16 {
+        let flags = self.material_flags;
+        let mm = ((flags >> 16) & 255) | ((flags >> 28) & 3) << 8;
+        match u16::try_from(mm) {
+            Ok(span @ 1..=1000) => span,
+            _ => genos_load::PbrMaterial::DEFAULT_HEIGHT_SPAN_MM,
+        }
+    }
+}
 
 /// A rectangle in a [`MaterialAtlas`], in texels. `w == 0` means no texture.
 #[derive(Clone, Copy, Debug, Default)]

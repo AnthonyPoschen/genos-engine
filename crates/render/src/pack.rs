@@ -72,6 +72,8 @@
 //! lamp above an object colors the floor all around, a side lamp does not
 //! color the far side, and a lit wall brightens the near floor shadow.
 
+mod relief;
+
 use genos_scene::{Shape, Vec3};
 
 use crate::budget::FrameMemory;
@@ -387,6 +389,7 @@ pub enum ShapeSource {
         /// 1 lights the face. Above 1.15 marks it two-sided in the G-buffer.
         shade: f32,
     },
+    Refined { object_index: usize, shade: f32, spec: relief::Refinement },
     Baked(Vec<GpuVertex>),
 }
 
@@ -452,6 +455,11 @@ pub(crate) fn build_shape<'a>(world: &'a World, source: &'a ShapeSource) -> std:
             }
             _ => {}
         },
+        ShapeSource::Refined { object_index, shade, spec } => {
+            let original = ShapeSource::MeshRef { object_index: *object_index, shade: *shade };
+            let base = build_shape(world, &original);
+            return spec.build(&base).unwrap_or_else(|| base.into_owned()).into();
+        }
         ShapeSource::Baked(verts_in) => return verts_in.as_slice().into(),
     }
     verts.into()
@@ -519,7 +527,7 @@ pub fn pack_frame(
         // the frame will draw a reflection view.
         let reflect = !world.reflectors.is_empty();
         if object.hidden
-            || !(reflect || crate::world::in_view(view_proj, object.live_bounds(&world.scene)))
+            || !(reflect || crate::world::in_view(view_proj, relief::bounds(world, object)))
         {
             continue;
         }
@@ -532,9 +540,10 @@ pub fn pack_frame(
             reserved += 1;
             continue;
         }
-        let Some(draw) = pack_draw(world, index, object, eye, None, color, memory) else {
+        let Some(mut draw) = pack_draw(world, index, object, eye, None, color, memory) else {
             continue;
         };
+        relief::refine(world, object, eye, memory, &mut draw);
         if let PackedDraw::Shape { key, source, .. } = &draw {
             let bytes = memory
                 .shape_bytes(*key)
@@ -1128,7 +1137,7 @@ fn push_floor_local(out: &mut Vec<GpuVertex>, half_x: f32, half_z: f32, color: [
 pub(crate) fn shape_corners(world: &World, view_proj: &[f32; 16]) -> Vec<[f32; 3]> {
     let mut verts = Vec::new();
     for object in &world.objects {
-        if object.hidden || !crate::world::in_view(view_proj, object.live_bounds(&world.scene)) {
+        if object.hidden || !crate::world::in_view(view_proj, relief::bounds(world, object)) {
             continue;
         }
         if !matches!(object.kind, DrawKind::Fixed(_)) {

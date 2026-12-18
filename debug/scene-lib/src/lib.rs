@@ -103,6 +103,12 @@ pub struct TerrainFoliage {
     pub wind: Option<Wind>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainDetail {
+    pub path: String,
+    pub span_mm: u16,
+}
+
 /// What the file asks the binary to build.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -122,7 +128,7 @@ pub enum Kind {
     Terrain {
         sources: Vec<TerrainSource>,
         spacing_m: f32,
-        detail: Option<String>,
+        detail: Option<TerrainDetail>,
         models: Vec<String>,
         vehicle: Option<TerrainVehicle>,
         foliage: TerrainFoliage,
@@ -441,7 +447,9 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                 }
                 foliage.wind = Some(wind);
             }
-            "terrain-detail" if !rest.is_empty() && detail.is_none() => detail = Some(join(&rest)),
+            "terrain-detail" if detail.is_none() => {
+                detail = Some(parse_terrain_detail(number + 1, &rest)?);
+            }
             "gltf" => gltf = Some(join(&rest)),
             "workspace" => workspace = Some(join(&rest)),
             "checkpoint" => checkpoints.push(parse_checkpoint(number + 1, &rest)?),
@@ -567,6 +575,24 @@ fn parse_check(line: usize, rest: &[&str]) -> Result<Check, String> {
 
 fn join(parts: &[&str]) -> String {
     parts.join(" ")
+}
+
+fn parse_terrain_detail(line: usize, parts: &[&str]) -> Result<TerrainDetail, String> {
+    let invalid = || format!("line {line}: expected terrain-detail PATH [span-mm=1..1000]");
+    let option_start = parts.iter().position(|word| word.starts_with("span-mm=")).unwrap_or(parts.len());
+    let (path, option) = parts.split_at(option_start);
+    if path.is_empty() {
+        return Err(invalid());
+    }
+    let span_mm = match option {
+        [] => 16,
+        [value] => value.strip_prefix("span-mm=")
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|n| (1..=1000).contains(n))
+            .ok_or_else(invalid)?,
+        _ => return Err(invalid()),
+    };
+    Ok(TerrainDetail { path: join(path), span_mm })
 }
 
 fn parse_checkpoint(line: usize, rest: &[&str]) -> Result<Checkpoint, String> {
@@ -994,7 +1020,7 @@ fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), St
     assert_eq!(sources[0].insets, Vec::<String>::new());
     assert_eq!(sources[1].insets, ["road surface.terrain"]);
     assert_eq!(sources.len(), 2);
-    assert_eq!(detail.as_deref(), Some("gravel.png"));
+    assert_eq!(detail, Some(TerrainDetail { path: "gravel.png".into(), span_mm: 16 }));
     for invalid in [
         "kind terrain\nterrain-inset a\nterrain b",
         "kind terrain\nterrain a\nterrain-vehicle missing {}",
@@ -1015,6 +1041,22 @@ fn terrain_sources_are_repeatable_and_require_a_terrain_scene() -> Result<(), St
     }
     for bad in ["0", "-1", "inf", "NaN", "2 3", "2\nterrain-spacing 2"] {
         assert!(parse_str(&format!("{text}\nterrain-spacing {bad}")).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn terrain_detail_accepts_one_span_after_a_path_with_spaces() -> Result<(), String> {
+    let text = "name valley\ncheckpoint hill 0 8 0 yaw 0\ncheck hill mean 5\nkind terrain\nterrain west.terrain\nterrain-detail gravel stone.png";
+    for span_mm in [1, 48, 1000] {
+        let scene = format!("{text} span-mm={span_mm}");
+        let Kind::Terrain { detail, .. } = parse_str(&scene)?.kind else {
+            return Err("expected terrain".into());
+        };
+        assert_eq!(detail, Some(TerrainDetail { path: "gravel stone.png".into(), span_mm }));
+    }
+    for invalid in ["", "0", "-1", "1.5", "1001", "65536", "4 span-mm=5", "8 extra"] {
+        assert!(parse_str(&format!("{text} span-mm={invalid}")).is_err());
     }
     Ok(())
 }

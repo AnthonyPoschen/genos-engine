@@ -744,7 +744,7 @@ fn build_surface(
     if flat_normal {
         flags |= MAT_FLAT_NORMAL;
     }
-    Surface {
+    let mut surface = Surface {
         color: color_rect,
         normal: normal_rect,
         cutoff: alpha_cutoff(m.alpha_mode),
@@ -758,7 +758,11 @@ fn build_surface(
             m.metallic
         },
         material_flags: flags,
+    };
+    if flags & MAT_DETAIL_HEIGHT != 0 {
+        surface.set_height_span_mm(m.height_span_mm);
     }
+    surface
 }
 
 /// The metallic a masked or blended material shades with. Its atlas alpha is

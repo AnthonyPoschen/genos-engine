@@ -553,6 +553,7 @@ impl R<'_> {
             base_color,
             base_color_texture,
             height_in_base_alpha: false,
+            height_span_mm: PbrMaterial::DEFAULT_HEIGHT_SPAN_MM,
             metallic,
             roughness,
             metallic_roughness_texture,

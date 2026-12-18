@@ -4501,7 +4501,7 @@ impl Gpu {
             self.signal_particle_depth(slot);
             check((self.fns.end_cmd)(self.cmd), "end cmd")?;
 
-            let mut wait_stage = [0x400u32, 0x80];
+            let wait_stage = [0x400u32, pass_sync::ATLAS_READERS];
             #[repr(C)]
             struct Submit {
                 s_type: i32,
@@ -4517,7 +4517,6 @@ impl Gpu {
             let wait_sem = [self.image_ready, self.transfer_done];
             let mut wait_count = 1u32;
             if self.transfer_wait {
-                wait_stage[1] = 0x80;
                 wait_count = 2;
                 self.transfer_wait = false;
             }
@@ -5605,20 +5604,19 @@ impl Gpu {
                 stages: 0x1,
                 samplers: std::ptr::null(),
             },
-            // Atlas mode: color_linear and the resident lods. Fragment only.
+            // Atlas mode and base colour feed both displacement and shading.
             Binding {
                 binding: 1,
                 kind: 6,
                 count: 1,
-                stages: 0x10,
+                stages: 0x1 | 0x10,
                 samplers: std::ptr::null(),
             },
-            // Device-local colour atlas. Fragment only: the depth mask and the G-buffer.
             Binding {
                 binding: 4,
                 kind: 1,
                 count: 1,
-                stages: 0x10,
+                stages: 0x1 | 0x10,
                 samplers: std::ptr::null(),
             },
             Binding {
@@ -8308,7 +8306,7 @@ impl Gpu {
                 image,
                 old,
                 7,
-                pass_sync::FRAGMENT_SHADER | pass_sync::TRANSFER,
+                pass_sync::ATLAS_READERS | pass_sync::TRANSFER,
                 pass_sync::TRANSFER,
                 src_access,
                 0x1000,
@@ -8343,7 +8341,7 @@ impl Gpu {
             if !block_texel(self.sampled_format[slot]) {
                 self.clear_color(self.cmd, image, 7);
             }
-            self.cmd_image_barrier(self.cmd, image, 7, 1, 0x1000, 0x80, 0x1000, 0x20);
+            self.cmd_image_barrier(self.cmd, image, 7, 1, 0x1000, pass_sync::ATLAS_READERS, 0x1000, 0x20);
             self.sampled_layout[slot] = 1;
             self.sampled_cleared[slot] = true;
         }

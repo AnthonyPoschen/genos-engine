@@ -287,6 +287,36 @@ fn detail_height_shifts_raised_and_recessed_edges() {
     assert_eq!(end, flat, "relief still visible beyond the fade");
 }
 
+#[test]
+fn height_changes_the_silhouette_of_a_uniform_card() {
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let camera = Camera::new(0.0, 0.5, 0.0);
+    let mut rgba = vec![255; 64 * 64 * 4];
+    for (i, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        texel[3] = if (24..40).contains(&(i / 64)) { 255 } else { 85 };
+    }
+    let surface = world.add_color_surface(64, 64, rgba).expect("white ridged card");
+    world.objects.push(card::card(surface, 0.0, camera.position.y, 0.0, 0.32, 1.0));
+    let view = DebugView { mode: ViewMode::Albedo, ..DebugView::default() };
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let mid = usize::try_from(owner.device.height() / 2).expect("middle row");
+    let edge = |frame: PresentedFrame| {
+        (width / 2..width).find(|&x| frame.pixels[(mid * width + x) * 4] < 127)
+            .expect("background beyond the card")
+    };
+    let flat = edge(settled(&mut owner.window, &mut owner.device, &world, &camera, view));
+    let mut draw = |mm| {
+        world.surfaces[surface].set_height_span_mm(mm);
+        edge(PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera))
+    };
+    let shallow = draw(48);
+    let deep = draw(120);
+    eprintln!("silhouette columns: flat {flat}, 48 mm {shallow}, 120 mm {deep}");
+    assert!(flat < shallow && shallow < deep, "ridge did not extend the silhouette");
+}
+
 /// At a shallow angle, each pixel covers more than one fine grain. The
 /// coarser bands must still respond to the relief of the shared tile.
 #[test]

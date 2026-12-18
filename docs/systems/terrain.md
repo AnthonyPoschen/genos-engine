@@ -67,7 +67,7 @@ Run `GENOS_SCENES="$PWD" genos-editor --scene terrain-example`. The first checkp
 | `terrain-level LOW HIGH OFFSET PATH` | Selects the source when `LOW ≤ camera Y < HIGH`. Adds `OFFSET` to decoded heights. All three values use meters. |
 | `terrain-inset PATH` | Replaces one patch in the preceding terrain source with a finer square. It inherits the source's floor and vertical offset. |
 | `terrain-spacing METERS` | Sets one positive horizontal spacing for the whole scene. The default is 1 m. |
-| `terrain-detail PATH` | Supplies one shared detail texture. The shader combines triplanar samples at several scales with world-space noise. |
+| `terrain-detail PATH [span-mm=N]` | Supplies one shared detail texture. The shader combines triplanar samples at several scales with world-space noise. |
 | `terrain-model PATH` | Adds a resident glTF model in world meters. Repeat for more models. Models stay visible across floor changes. |
 | `terrain-vehicle CHECKPOINT JSON` | Park one editor vehicle at the checkpoint's position and yaw, independently of the opening camera. |
 | `terrain-grass PATH` | Loads a [grass brush history](#paint-grass-and-place-trees) relative to the scene. |
@@ -80,7 +80,7 @@ Use a separate UV set for site-specific `occlusionTexture` when the colour tiles
 
 For [terrain bounce](lighting/README.md#terrain-bounce), keep the base colour free of baked sunlight. The cone renderer reads the local texture and tint on all sides of opaque models, including the underside. Give closed props outward winding and model both finishes when a wall has different materials inside and outside. On streamed heightfields it reads the colour of the ground samples. Check a shaded wall beside sunlit ground and one under a roof in the bounce view. A close overlay such as gravel over a heightfield supplies the colour once. A raised deck or roof can reflect light separately from the ground below.
 
-For ground parallax, encode linear detail height in alpha. Black to white spans 16 mm and byte 85 is the mesh plane. A `terrain-detail` image with varying alpha supplies height across the grain bands. Each coarser band scales the texture offset down with its UVs so the relief stays the same size in millimeters. Constant alpha keeps the color-only path. On a direct glTF ground model, opt in per material with [the base color alpha convention](loading.md#limits).
+For [nearby geometry and distant parallax](renderer.md#height-on-nearby-surfaces), encode linear detail height in alpha. The default span from black to white is 16 mm. Alpha byte 85 marks the mesh plane. To change the span, use an integer from 1 to 1000, as in `terrain-detail gray gravel.png span-mm=48`. A `terrain-detail` image with varying alpha supplies height across the grain bands. Each coarser band scales the texture offset down with its UVs so the relief stays the same size in millimeters. Constant alpha keeps the color-only path. On a direct glTF ground model, opt in per material with [the base color alpha convention](loading.md#limits).
 
 The [G-buffer](../../crates/render/shaders/gbuffer.frag) traces eight intervals, interpolates the first crossing and limits the offset at grazing angles. The distance factor stays at full strength through 64 m and fades smoothly to zero at 192 m. The shader skips offsets below an eighth of a texel. Depth, silhouettes, collision, grass placement and network state stay unchanged.
 

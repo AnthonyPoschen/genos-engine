@@ -104,9 +104,10 @@ bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
     // Keep the eye separate until after subtracting it from the geometry.
     // At 20 km, adding a close pixel's offset to the eye loses millimetres.
     vec3 eye = lighting_eye_origin(p);
-    float distance_m = uintBitsToFloat(gbuf_word(p.y * pc.dims.x + p.x, 0u));
+    uint pixel = p.y * pc.dims.x + p.x;
+    float distance_m = uintBitsToFloat(gbuf_word(pixel, 0u));
     vec3 origin = lighting_eye_dir(p) * distance_m
-        + normal * (dot(normal, toward) < 0.0 ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT);
+        + normal * (dot(normal, toward) < 0.0 ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT + gbuf_recess(pixel));
     return landscape_occluded(eye, origin, toward);
 }
 

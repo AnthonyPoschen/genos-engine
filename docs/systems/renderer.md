@@ -153,6 +153,29 @@ move the visible bounds with the falling shell. Run
 `cargo test --release -p genos-scene-program terrain_damage` to check the
 packed draws before and after a break, collapse and reset.
 
+### Height on nearby surfaces
+
+[Terrain detail](terrain.md) and [opaque glTF height maps](loading.md#limits)
+use the same linear alpha convention. Set the span with
+`Surface::set_height_span_mm` or the asset fields. A span of 24 mm puts
+black 8 mm below the mesh and white 16 mm above it. Allow enough clearance
+when two surfaces overlap.
+
+The [frame packer](../../crates/render/src/pack/relief.rs) subdivides static
+mesh and terrain edges near the camera. It caches the result per 25 cm
+camera cell. The finest target edge is 3 mm. A draw can add up to 600,000
+vertices. If it exceeds that budget the packer retries at coarser spacing,
+then falls back to parallax. Skinned draws retain parallax.
+
+Both vertex passes sample the resident colour atlas. Displacement is full
+through 0.65 m and fades into parallax by 2 m. The depth buffer and silhouettes
+follow the displaced surface. Collision and shadow casters retain the original
+triangles. Landscape sun rays start above the original mesh in recesses.
+Check the silhouette with
+`cargo test -p genos-render --test gate_presented height_changes_the_silhouette -- --nocapture`.
+A uniform white ridge must extend farther at 120 mm than at 48 mm. A change
+in texture coordinates alone leaves the outline fixed.
+
 ### Distant texture detail
 
 A sharp texture near the camera can keep the entire atlas at full resolution. A single screen pixel on a distant surface may then cover hundreds of texels. A narrow stripe sampled at just one point can flash between white and dark as the camera moves.
