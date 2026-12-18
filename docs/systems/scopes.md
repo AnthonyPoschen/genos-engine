@@ -28,6 +28,9 @@ shared and main-only placements into two overlapping ranges of the same buffer.
 Each branch choice has its own pair of ranges. With [GPU culling](renderer.md#static-plant-batches),
 compute writes the two indirect instance counts and offsets. Both projections
 use the same full-plant terrain test from the eye.
+With [Hi-Z](renderer.md#plant-depth-pyramid) the renderer draws both masked
+depth views before reducing the image. A plant crossing the rim can survive
+in one projection even if it is hidden in the other.
 
 An offset eye, an aperture too small for refraction and filtering, an orthographic
 camera or wireframe falls back to the screen path. Read `native_scope_active()`

@@ -551,10 +551,10 @@ pub(crate) fn pack_frame_with_lens(
     let mut stats = PlantCullStats::default();
     let mut view = View {
         vp: view_proj, lens, wind: world.plant_wind, terrain: None,
-        mask: mask.filter(|_| matches!(world.plant_culling, PlantCulling::Gpu | PlantCulling::Hierarchy | PlantCulling::Mask)),
+        mask: mask.filter(|_| matches!(world.plant_culling, PlantCulling::HiZ | PlantCulling::Gpu | PlantCulling::Hierarchy | PlantCulling::Mask)),
     };
     let terrain_grid = world.plant_occluder.as_ref().filter(|_| {
-        raster.opaque && !raster.indirect && matches!(world.plant_culling, PlantCulling::Gpu | PlantCulling::Hierarchy)
+        raster.opaque && !raster.indirect && matches!(world.plant_culling, PlantCulling::HiZ | PlantCulling::Gpu | PlantCulling::Hierarchy)
     });
     let mut visibility = std::collections::HashMap::new();
     let mut ranges = Vec::new();

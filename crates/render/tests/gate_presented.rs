@@ -12,6 +12,8 @@
 #[path = "common/card.rs"]
 mod card;
 mod common;
+#[path = "gate_presented/plant_hiz.rs"]
+mod plant_hiz;
 #[path = "gate_presented/plant_skyline.rs"]
 mod plant_skyline;
 #[path = "gate_presented/vegetation.rs"]
@@ -2436,4 +2438,9 @@ fn shared_branches_match_whole_plants() -> Result<(), String> {
 #[test]
 fn gpu_culling_keeps_crowns_above_the_ridge() -> Result<(), String> {
     plant_skyline::gpu_culling_keeps_crowns_above_the_ridge()
+}
+
+#[test]
+fn hiz_keeps_plants_visible_through_a_gap() -> Result<(), String> {
+    plant_hiz::hiz_keeps_plants_visible_through_a_gap()
 }

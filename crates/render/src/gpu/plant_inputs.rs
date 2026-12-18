@@ -25,6 +25,7 @@ pub(super) struct Frame<'a> {
 pub(super) struct Inputs {
     sources: HashMap<usize, (Weak<Index>, u32)>,
     pub active: bool,
+    pub hiz: bool,
     data: Vec<u32>,
     commands: Vec<u32>,
     draws: usize,
@@ -103,6 +104,7 @@ impl Inputs {
             .map(f32::to_bits),
         );
         self.data.extend([0; 3]);
+        self.data.push(frame.pack.relative_z.to_bits());
         // The grid may have lost its shape budget or been hidden since creation.
         if let Some(grid) = frame.world.plant_occluder.as_ref().filter(|g| {
             crate::gate::guard(crate::gate::GPU_PLANT_SKYLINE)
@@ -176,7 +178,7 @@ impl Inputs {
 
 impl Gpu {
     pub(super) fn use_indirect_plants(&self, world: &World) -> bool {
-        if world.plant_culling != PlantCulling::Gpu
+        if !matches!(world.plant_culling, PlantCulling::Gpu | PlantCulling::HiZ)
             || world.plants.is_empty()
             || !self.plant_pass.supported()
         {
@@ -213,12 +215,16 @@ impl Gpu {
         frame: Option<Frame<'_>>,
     ) -> Result<(), String> {
         self.plants.active = false;
+        self.plants.hiz = false;
         let Some(frame) = frame.filter(|f| f.draws.iter().any(|d| d.plants)) else {
             self.write_bones(bones, 0)?;
             return self.prepare_plants(&[], None, &[], 0, 0);
         };
         self.ensure_plant_pipes()?;
         let mut input = std::mem::take(&mut self.plants);
+        input.hiz = frame.world.plant_culling == PlantCulling::HiZ
+            && self.plant_pass.hiz_supported
+            && crate::gate::guard(crate::gate::GPU_PLANT_HIZ);
         let records = input.refresh(frame.world)?;
         input.build(&frame, instances, bones.len())?;
         self.write_bones(bones, input.candidates)?;
@@ -262,6 +268,7 @@ impl Gpu {
             return Ok(());
         }
         let results = self.plant_commands(slot, self.plants.draws * COMMAND)?;
+        stats.hiz_active = self.plants.hiz;
         stats.gpu_candidates = self.plants.candidates;
         stats.gpu_upload_bytes = self.plants.upload_bytes;
         stats.gpu_record_bytes = self.plants.record_bytes;
@@ -282,8 +289,14 @@ impl Gpu {
             }
             span.copies = row[1];
             span.lens_copies = row[5];
-            stats.terrain_rejected += row[10] as usize;
+            stats.hiz_rejected += (row[10] >> 16) as usize;
+            stats.terrain_rejected += (row[10] & 65535) as usize;
             stats.masked += row[11] as usize;
+            if self.plants.hiz {
+                let early = u64::from(row[8]);
+                let lens = u64::from(row[9]);
+                stats.hiz_early_triangles += (early + lens) * u64::from(span.count / 3);
+            }
         }
         Ok(())
     }

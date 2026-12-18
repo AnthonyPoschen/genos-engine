@@ -181,6 +181,7 @@ mod media_check;
 mod opening;
 mod particle_pass;
 mod pass_sync;
+mod plant_hiz;
 mod plant_inputs;
 mod plant_pass;
 mod pipeline_cache;
@@ -1355,6 +1356,10 @@ impl Renderer {
             (crate::water_mesh::WaterDraw::default(), &[][..])
         };
         self.gpu.upload_parts(&dynamic, tail)?;
+        let mut pack = pack;
+        if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
+            pack.relative_z = relative_z;
+        }
         let plants = indirect.then_some(plant_inputs::Frame {
             world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
         });
@@ -1370,10 +1375,6 @@ impl Renderer {
             }
             self.gpu.upload_image(&bytes)?;
             self.memory.clear_image_upload();
-        }
-        let mut pack = pack;
-        if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
-            pack.relative_z = relative_z;
         }
         pack::apply_view(&mut pack, camera, aspect);
         self.gpu.unfilled_eye = [camera.position.x, camera.position.y, camera.position.z];
@@ -2166,6 +2167,7 @@ struct Gpu {
     atlas_mode: Buffer,
     atlas_linear: u32,
     atlas_lod: [u32; 2],
+    plant_hiz: plant_hiz::HiZ,
     plant_pass: plant_pass::PlantPass,
     plant_draw_limit: u32,
     plant_pipes: [Handle; 2],
@@ -3149,7 +3151,9 @@ impl Gpu {
                 atlas_linear: 0,
                 atlas_lod: [0, 0],
                 plant_pipes: [std::ptr::null_mut(); 2],
-                plant_pass: plant_pass::PlantPass::new(have[10] != 0),
+                plant_hiz: plant_hiz::HiZ::default(),
+                // VkPhysicalDeviceLimits::maxPerStageDescriptorStorageBuffers
+                plant_pass: plant_pass::PlantPass::new(have[10] != 0, u32::from_ne_bytes(prop_bytes[372..376].try_into().unwrap()) >= 5),
                 // VkPhysicalDeviceLimits::maxDrawIndirectCount.
                 plant_draw_limit: if have[9] == 0 {
                     1
@@ -4419,6 +4423,7 @@ impl Gpu {
                     return Ok(false);
                 }
                 self.recreate(self.extent_w, self.extent_h)?;
+                self.bind_flight();
                 (acquire, index) = self.acquire_index();
             }
             if acquire == OUT_OF_DATE {
@@ -4427,6 +4432,7 @@ impl Gpu {
             if acquire != VK_SUCCESS && acquire != SUBOPTIMAL {
                 check(acquire, "acquire")?;
             }
+            if self.plants.hiz { self.bind_hiz()?; }
             let image = usize::try_from(index).unwrap_or(usize::MAX);
             let Some(present_sem) = self.present_sems.get(image).copied() else {
                 return Err(format!(
@@ -4464,7 +4470,7 @@ impl Gpu {
                 }
                 self.frame_stamp(slot, FrameStamp::Setup);
                 self.record_particle_compute()?;
-                self.record_plants();
+                self.record_plants(false);
                 self.raster_scene(
                     self.framebuffer,
                     self.extent_w,
@@ -10065,6 +10071,7 @@ impl Gpu {
             self.destroy_buffer(&mut audio_gains);
             self.destroy_media_check();
             self.destroy_plant_pipes();
+            self.destroy_hiz();
             self.destroy_plant_pass();
             self.destroy_particle_pass();
             self.destroy_froxel();

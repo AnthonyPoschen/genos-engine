@@ -17,10 +17,17 @@ pub enum PlantCulling {
     #[default]
     Hierarchy,
     Gpu,
+    /// Use current-frame depth for conservative GPU occlusion.
+    HiZ,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlantCullStats {
+    /// Individual placements hidden by the current frame depth.
+    pub hiz_rejected: usize,
+    pub hiz_active: bool,
+    /// Plant triangles in the early depth pass across both views.
+    pub hiz_early_triangles: u64,
     pub gpu_candidates: usize,
     pub gpu_upload_bytes: usize,
     pub gpu_record_bytes: usize,
