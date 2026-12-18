@@ -65,7 +65,34 @@ One Vulkan path serves Linux, Windows, and macOS. macOS uses MoltenVK. The rende
 
 `Renderer::draw` uploads new shape blocks and lamp parameters, then submits GPU lighting and raster. A normal submit does not wait for that GPU work. The caller does not build the field and does not pair lamps with objects. The engine keeps the field while the lights and the occluders stay the same. The engine keeps each shape block while a draw still uses it.
 
-A level keeps one shape pool on the GPU. Identical shapes share one block and the same pointers. The draw uploads a new block once. A later frame reuses that block. A shape with no users returns to the free list. Particles and the overlay stay in a separate patch.
+A level keeps one shape pool on the CPU and GPU. Instances with the same
+geometry key share one vertex range. Particles and the overlay use separate
+buffers. The renderer admits visible shapes first. A turn can reuse the CPU
+vertices and GPU range of a nearby shape without another upload.
+
+The renderer keeps previously drawn shapes within the terrain horizon or
+1,024 m, whichever is greater. It measures distance from the eye to the
+nearest point on each object's bounds. It never loads unseen shapes to fill
+the cache. When space is limited, the nearest candidates get priority.
+
+The full radius applies while at least a quarter of the Vulkan budget remains
+above the reserve. Below that point, halving the remaining space quarters the
+radius. At the reserve the cache empties. The renderer also releases excess
+GPU buffer capacity above 64 MiB at that point. The scene's frame budget
+limits the combined size of visible shapes, cached shapes and particle images.
+
+Each `gpu_shapes` log entry gives the radius in metres and the following
+sizes in bytes before that frame's transfers.
+
+- `live_bytes` includes `cached_bytes` for off-camera shapes.
+- `shared_bytes` counts vertex data that repeated instances share.
+- `span_bytes` includes holes before compaction. `capacity_bytes` is the
+  current GPU buffer size.
+- `uploaded_bytes` counts cumulative CPU-to-GPU vertex transfers.
+  Subtract two samples to measure traffic across a turn or a lap.
+
+Run `cargo test -p genos-render --test material_stream a_turn_reuses`
+to check a turn with space for both meshes, only the nearer mesh and neither.
 
 The pool merges adjacent free spans after in-flight draws retire. Before a
 growth, it packs live blocks together and remaps each draw, including partial
