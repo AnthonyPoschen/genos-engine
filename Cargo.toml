@@ -51,6 +51,7 @@ members = [
     "debug/scene-lib",
     "debug/terrain",
     "debug/foliage",
+    "debug/geometry",
     "debug/lighting",
     "debug/single-frame-cascade",
     "editor",

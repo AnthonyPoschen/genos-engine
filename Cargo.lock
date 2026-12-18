@@ -430,6 +430,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-geometry-view"
+version = "0.1.0"
+dependencies = [
+ "genos-debug",
+ "genos-foliage",
+ "genos-input",
+ "genos-json",
+ "genos-math",
+ "genos-render",
+ "genos-scene",
+ "genos-scene-lib",
+ "genos-scene-program",
+ "genos-ui",
+ "genos-window",
+]
+
+[[package]]
 name = "genos-gizmo"
 version = "0.1.0"
 dependencies = [
