@@ -47,9 +47,10 @@ int disk(uint m, vec4 center, vec3 extent) {
     if (depth<=reach) return 0;
     vec2 p=abs(vec2(dot(x,center),dot(y,center)));
     vec2 r=vec2(dot(abs(x.xyz),extent),dot(abs(y.xyz),extent));
+    const float rimGuard = 0.01;
     vec2 aspect=vec2(param(35),1.);
-    if (length((p+r)*aspect)<(depth-reach)*(param(36)-0.01)) return 1;
-    if (length(max(p-r,vec2(0))*aspect)>(depth+reach)*(param(36)+0.01)) return -1;
+    if (length((p+r)*aspect)<(depth-reach)*(param(36)-rimGuard)) return 1;
+    if (length(max(p-r,vec2(0))*aspect)>(depth+reach)*(param(36)+rimGuard)) return -1;
     return 0;
 }
 
@@ -148,7 +149,9 @@ void scatter(uint meta, uint scratch) {
     if(param(37)>0.) {
         precise float wave=p.yawPhase.z*param(39)-p.yawPhase.w*param(38);
         precise float ripple=p.yawPhase.y*param(41)+p.yawPhase.x*param(40);
-        precise vec2 bend=vec2(0.8*wave+0.2*ripple,0.3*wave-0.35*ripple);
+        const vec2 waveDirection = vec2(0.8, 0.3);
+        const vec2 rippleDirection = vec2(0.2, -0.35);
+        precise vec2 bend = waveDirection * wave + rippleDirection * ripple;
         tip=(p.bounds.w*param(37))*bend;
     }
     bones[dst*2]=p.root;

@@ -11,11 +11,13 @@ bool occluded(uint m, vec4 center, vec3 extent) {
     float d=dot(w,center);
     float radius=dot(abs(w.xyz),extent);
     float nearest=d-radius;
-    if (!(nearest>0.05)) return false;
+    const float minDistance = 0.05;
+    if (!(nearest>minDistance)) return false;
     // z/w = 1 + (z-w)/w. Bound the small difference before dividing so
     // distance variation across the box cannot inflate its nearest depth.
     vec4 delta=z-w;
-    float error=0.000002*(1.+dot(abs(w),abs(center))/nearest);
+    const float depthMargin = 0.000002;
+    float error=depthMargin*(1.+dot(abs(w),abs(center))/nearest);
     float depth=1.+min(0.,dot(delta,center)+relativeZ-dot(abs(delta.xyz),extent))/nearest-error;
     if (!(depth>0.)) return false;
 
@@ -24,8 +26,9 @@ bool occluded(uint m, vec4 center, vec3 extent) {
     vec2 lo=min((c-r)/nearest,(c-r)/(d+radius));
     vec2 hi=max((c+r)/nearest,(c+r)/(d+radius));
     vec2 size=vec2(width,height);
-    vec2 lower=(lo*0.5+0.5)*size-1.;
-    vec2 upper=(hi*0.5+0.5)*size+1.;
+    const float halfRange = 0.5;
+    vec2 lower=(lo*halfRange+halfRange)*size-1.;
+    vec2 upper=(hi*halfRange+halfRange)*size+1.;
     if (any(lessThan(upper,vec2(0))) || any(greaterThanEqual(lower,size))) return false;
     uvec2 first=uvec2(clamp(lower,vec2(0),size-1.))/4;
     uvec2 last=uvec2(clamp(upper,vec2(0),size-1.))/4;
