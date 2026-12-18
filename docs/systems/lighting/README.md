@@ -406,7 +406,10 @@ Sun and point lamps have their own shadow checks at the reflector. Seven
 passes exchange diffuse radiance along the saved paths. Changing the lights,
 sky or horizon reuses the paths. Moving a landscape model rebuilds them with
 the field. The final [gather](../../../crates/render/shaders/cone_gather.glsl)
-uses the geometric normal and distance from the plane. Four short rays
+uses the geometric normal and distance from the plane. Both the gather
+and the path lookup reject samples 1.5 cm or more from the plane. A
+sample on the slab below a narrow joint can otherwise darken both panel
+tops across a 25 cm cell. Four short rays
 along the plane locate barriers to interpolation, such as a wall cutting
 across a continuous slab. Ambient occlusion still acts on the received
 light at the pixel.
@@ -427,11 +430,12 @@ existing record. This adds near-field tracing work without growing the
 tables. Finer angular settings and the farther cascades keep one trace
 per bin.
 
-On Wayland run the following checks with the same neutral wall. They average
-6,240 pixels of the presented indirect view.
+On Wayland run the following checks of the presented indirect view.
+The wall checks average 6,240 pixels. The floor check samples strips
+along the joint and on both panels.
 
 ```sh
-cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_under_a_roof landscape_side landscape_walls --nocapture --test-threads=1
+cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_under_a_roof landscape_side landscape_walls landscape_floor_joint landscape_bounce_stays --nocapture --test-threads=1
 ```
 
 - `terrain_bounces` switches the UVs between red and blue gravel and blends a
@@ -449,6 +453,11 @@ cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_unde
   and (12, 7, 9) from the sky. The same wall now reads (0, 0, 0) in each
   control and admits both sources when open. Run with `--features knockout`
   and `GENOS_KNOCKOUT=landscape_visibility` to reproduce the leak.
+- `landscape_floor_joint_keeps_the_panel_tops_bright` exposes a lower slab
+  through a 2 cm gap under uniform skylight. The joint reads 1 in the
+  green channel. Both panel edges rose from 36 to 60, matching the
+  interiors at 60. Run with `--features knockout` and
+  `GENOS_KNOCKOUT=landscape_plane` to restore the old 6 cm tolerance.
 - `landscape_bounce_stays_steady_when_the_field_moves` moves the eye 4 m
   and compares the first presented wall after replacement with the wall
   16 frames later. Across 6,240 pixels the mean absolute channel change
