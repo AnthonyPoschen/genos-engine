@@ -1,0 +1,771 @@
+{
+  "scene": "botanical",
+  "zoom": 8,
+  "clumps": 263445,
+  "plant_meshes": 224,
+  "stored_plant_triangles": 1621410,
+  "shape_budget_bytes": 2147483648,
+  "mode": "geometry",
+  "lod": "screen",
+  "mip_bias": 0,
+  "dwell_frames": 8,
+  "density": 100,
+  "trees": 31079,
+  "bushes": 112232,
+  "stand_triangles": 3456092078,
+  "subject_objects": 14,
+  "width": 2560,
+  "height": 1440,
+  "gpu_kind": "Hardware",
+  "lighting": "fallback / hemisphere / fixed AgX",
+  "views": [
+    {
+      "view": "ridge",
+      "settle_frames": 5,
+      "image": "ridge-100.png",
+      "grass_focus_ms": 23.405339,
+      "grass_roots": 53995,
+      "eye_m": [
+        0,
+        6,
+        150
+      ],
+      "view_tan": 0.5773502588272095,
+      "scope_magnification": 1,
+      "scope_field_deg": 0,
+      "first_draw_wall_ms": 564.721032,
+      "selection_ms": {
+        "samples": 60,
+        "median": 1.0477859999999999,
+        "p95": 1.487154,
+        "p99": 1.7623719999999998,
+        "worst": 1.7623719999999998
+      },
+      "wall_ms": {
+        "samples": 60,
+        "median": 25.613359,
+        "p95": 27.814259,
+        "p99": 33.508585000000004,
+        "worst": 33.508585000000004
+      },
+      "gpu_ms": {
+        "samples": 60,
+        "median": 14.806816000000001,
+        "p95": 16.179616,
+        "p99": 16.730208,
+        "worst": 16.730208
+      },
+      "device_bytes": 1703910304,
+      "shape_upload_bytes": 194217984,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 5,
+          "resident": 5,
+          "shown": 5
+        },
+        {
+          "kind": "normal",
+          "wanted": 5,
+          "resident": 5,
+          "shown": 5
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 467,
+        "lod_instances": [
+          71,
+          1660,
+          8187,
+          360561
+        ],
+        "source_trees": 13,
+        "source_shrubs": 1,
+        "source_clumps": 57,
+        "clumps": 242689,
+        "plant_draws": 175,
+        "stand_trees": 25819,
+        "stand_bushes": 101971,
+        "stand_triangles": 7481377,
+        "packed_draws": 657,
+        "subject_draws": 14,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 171601152
+      }
+    }
+  ],
+  "variants": [
+    {
+      "id": 0,
+      "kind": "fir",
+      "instances": 1637,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 1,
+      "kind": "fir",
+      "instances": 1582,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "fir",
+      "instances": 1517,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "fir",
+      "instances": 1574,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 4,
+      "kind": "fir",
+      "instances": 1528,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 5,
+      "kind": "fir",
+      "instances": 1645,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 6,
+      "kind": "fir",
+      "instances": 1552,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 7,
+      "kind": "fir",
+      "instances": 1595,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 8,
+      "kind": "fir",
+      "instances": 1550,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 9,
+      "kind": "fir",
+      "instances": 1504,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 10,
+      "kind": "fir",
+      "instances": 1619,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 11,
+      "kind": "fir",
+      "instances": 1506,
+      "triangles": 49440,
+      "level_triangles": [
+        49440,
+        1512,
+        406,
+        54
+      ]
+    },
+    {
+      "id": 12,
+      "kind": "broadleaf",
+      "instances": 1625,
+      "triangles": 66924,
+      "level_triangles": [
+        66924,
+        1692,
+        366,
+        42
+      ]
+    },
+    {
+      "id": 13,
+      "kind": "broadleaf",
+      "instances": 1554,
+      "triangles": 66924,
+      "level_triangles": [
+        66924,
+        1692,
+        366,
+        42
+      ]
+    },
+    {
+      "id": 14,
+      "kind": "broadleaf",
+      "instances": 1598,
+      "triangles": 66924,
+      "level_triangles": [
+        66924,
+        1692,
+        366,
+        42
+      ]
+    },
+    {
+      "id": 15,
+      "kind": "broadleaf",
+      "instances": 1605,
+      "triangles": 66924,
+      "level_triangles": [
+        66924,
+        1692,
+        366,
+        42
+      ]
+    },
+    {
+      "id": 16,
+      "kind": "broadleaf",
+      "instances": 1499,
+      "triangles": 66924,
+      "level_triangles": [
+        66924,
+        1692,
+        366,
+        42
+      ]
+    },
+    {
+      "id": 17,
+      "kind": "broadleaf",
+      "instances": 1402,
+      "triangles": 66924,
+      "level_triangles": [
+        66924,
+        1692,
+        366,
+        42
+      ]
+    },
+    {
+      "id": 18,
+      "kind": "broadleaf",
+      "instances": 1505,
+      "triangles": 66924,
+      "level_triangles": [
+        66924,
+        1692,
+        366,
+        42
+      ]
+    },
+    {
+      "id": 19,
+      "kind": "broadleaf",
+      "instances": 1482,
+      "triangles": 66924,
+      "level_triangles": [
+        66924,
+        1692,
+        366,
+        42
+      ]
+    },
+    {
+      "id": 20,
+      "kind": "shrub",
+      "instances": 3985,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 21,
+      "kind": "shrub",
+      "instances": 3884,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 22,
+      "kind": "shrub",
+      "instances": 3826,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 23,
+      "kind": "shrub",
+      "instances": 4084,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 24,
+      "kind": "shrub",
+      "instances": 3968,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 25,
+      "kind": "shrub",
+      "instances": 4026,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 26,
+      "kind": "shrub",
+      "instances": 3933,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 27,
+      "kind": "shrub",
+      "instances": 3990,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 28,
+      "kind": "shrub",
+      "instances": 3886,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 29,
+      "kind": "shrub",
+      "instances": 3942,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 30,
+      "kind": "shrub",
+      "instances": 3968,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 31,
+      "kind": "shrub",
+      "instances": 3927,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 32,
+      "kind": "shrub",
+      "instances": 3960,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 33,
+      "kind": "shrub",
+      "instances": 3950,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 34,
+      "kind": "shrub",
+      "instances": 3841,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 35,
+      "kind": "shrub",
+      "instances": 3946,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 36,
+      "kind": "shrub",
+      "instances": 3486,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 37,
+      "kind": "shrub",
+      "instances": 3483,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 38,
+      "kind": "shrub",
+      "instances": 3416,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 39,
+      "kind": "shrub",
+      "instances": 3482,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 40,
+      "kind": "shrub",
+      "instances": 3504,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 41,
+      "kind": "shrub",
+      "instances": 3581,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 42,
+      "kind": "shrub",
+      "instances": 3627,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 43,
+      "kind": "shrub",
+      "instances": 3505,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 44,
+      "kind": "shrub",
+      "instances": 3453,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 45,
+      "kind": "shrub",
+      "instances": 3510,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 46,
+      "kind": "shrub",
+      "instances": 3511,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 47,
+      "kind": "shrub",
+      "instances": 3548,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 48,
+      "kind": "shrub",
+      "instances": 3529,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 49,
+      "kind": "shrub",
+      "instances": 3481,
+      "triangles": 14380,
+      "level_triangles": [
+        14380,
+        480,
+        110,
+        20
+      ]
+    },
+    {
+      "id": 50,
+      "kind": "grass",
+      "instances": 44250,
+      "triangles": 324,
+      "level_triangles": [
+        324,
+        66,
+        12,
+        5
+      ]
+    },
+    {
+      "id": 51,
+      "kind": "grass",
+      "instances": 44235,
+      "triangles": 390,
+      "level_triangles": [
+        390,
+        66,
+        12,
+        5
+      ]
+    },
+    {
+      "id": 52,
+      "kind": "grass",
+      "instances": 44408,
+      "triangles": 324,
+      "level_triangles": [
+        324,
+        66,
+        12,
+        5
+      ]
+    },
+    {
+      "id": 53,
+      "kind": "grass",
+      "instances": 44471,
+      "triangles": 324,
+      "level_triangles": [
+        324,
+        66,
+        12,
+        5
+      ]
+    },
+    {
+      "id": 54,
+      "kind": "grass",
+      "instances": 43118,
+      "triangles": 390,
+      "level_triangles": [
+        390,
+        66,
+        12,
+        5
+      ]
+    },
+    {
+      "id": 55,
+      "kind": "grass",
+      "instances": 42963,
+      "triangles": 324,
+      "level_triangles": [
+        324,
+        66,
+        12,
+        5
+      ]
+    }
+  ]
+}
