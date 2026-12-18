@@ -38,6 +38,7 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
         .filter(|(i, o)| !pack.draw_object.contains(i) && world.object_in_view(o, &vp))
         .map(|(i, _)| count(i))
         .collect();
+    let mut clumps = 0;
     let mut batches = 0;
     let mut trees = 0;
     let mut bushes = 0;
@@ -46,14 +47,16 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
         for s in &forest.stands {
             if let Some(draw) = pack.draw_object.iter().position(|&index| index == s.index) {
                 batches += 1;
-                if forest.instanced {
+                if forest.layout.batched() {
                     let copies = usize::try_from(pack.draw_skin[draw].1).unwrap_or_default();
                     if s.trees > 0 {
                         trees += copies;
+                    } else if s.clumps > 0 {
+                        clumps += copies;
                     } else {
                         bushes += copies;
                     }
-                    triangles += copies * (s.triangles / (s.trees + s.bushes));
+                    triangles += copies * s.stored_triangles();
                 } else {
                     trees += s.trees;
                     bushes += s.bushes;
@@ -75,6 +78,7 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
                     }),
             ),
         ),
+        ("clumps", count(clumps)),
         ("plant_draws", count(batches)),
         ("stand_trees", count(trees)),
         ("stand_bushes", count(bushes)),
@@ -110,6 +114,7 @@ fn measure(
     trial: &mut Trial,
     point: &Checkpoint,
     frames: u32,
+    settle: u32,
 ) -> Result<Value, String> {
     let mut camera = jump(&mut life.device, point);
     let setup = Instant::now();
@@ -121,7 +126,7 @@ fn measure(
     pump(life)?;
     life.device.draw(world, &camera, false)?;
     let first = start.elapsed().as_secs_f64() * 1000.;
-    for _ in 0..if point.name.ends_with("scope") { 64 } else { 5 } {
+    for _ in 0..settle {
         pump(life)?;
         life.device.draw(world, &camera, false)?;
     }
@@ -145,7 +150,7 @@ fn measure(
     }
     camera.yaw = point.yaw;
     if point.name.ends_with("scope") {
-        for _ in 0..64 {
+        for _ in 0..settle {
             pump(life)?;
             life.device.draw(world, &camera, false)?;
         }
@@ -177,6 +182,7 @@ fn measure(
         .collect();
     Ok(object([
         ("view", string(&point.name)),
+        ("settle_frames", int(settle.into())),
         ("image", string(file)),
         ("grass_focus_ms", float(focus_ms)),
         ("grass_roots", count(trial.roots)),
@@ -198,6 +204,33 @@ fn measure(
     ]))
 }
 
+fn record_plants(trial: &Trial, fields: &mut Value) {
+    if let Some(forest) = trial.forest.as_ref().filter(|f| f.layout.detailed()) {
+        let variants = forest
+            .stands
+            .iter()
+            .filter_map(|s| {
+                let i = s.variant?;
+                let n = s.instances();
+                Some(object([
+                    ("id", count(i)),
+                    ("kind", string(super::flora::kind(i))),
+                    ("instances", count(n)),
+                    ("triangles", count(s.stored_triangles())),
+                ]))
+            })
+            .collect();
+        if let Value::Object(fields) = fields {
+            fields.push(("variants".into(), array(variants)));
+        }
+    }
+    if let Value::Object(pairs) = fields {
+        if trial.forest.is_none() {
+            pairs.push(("grass_roots".into(), count(trial.roots)));
+        }
+    }
+}
+
 pub fn run(
     life: &mut Lifecycle<Renderer>,
     entry: &Entry,
@@ -212,16 +245,28 @@ pub fn run(
             continue;
         }
         eprintln!("Recording {}", point.name);
-        reports.push(measure(life, trial, point, options.frames.unwrap_or(60))?);
+        let frames = options
+            .frames
+            .unwrap_or(if options.layout == super::Layout::Botanical {
+                3
+            } else {
+                60
+            });
+        let settle = options
+            .settle
+            .unwrap_or(if point.name.ends_with("scope") { 64 } else { 5 });
+        reports.push(measure(life, trial, point, frames, settle)?);
     }
     let mut fields = object([
+        ("scene", string(options.layout.name())),
         (
-            "scene",
-            string(if options.layout == super::Layout::Instanced {
-                "instanced"
-            } else {
-                &entry.name
-            }),
+            "clumps",
+            count(
+                trial
+                    .forest
+                    .as_ref()
+                    .map_or(0, |f| f.stands.iter().map(|s| s.clumps).sum()),
+            ),
         ),
         (
             "plant_meshes",
@@ -232,13 +277,7 @@ pub fn run(
             count(trial.forest.as_ref().map_or(0, |f| {
                 f.stands
                     .iter()
-                    .map(|s| {
-                        if f.instanced {
-                            s.triangles / (s.trees + s.bushes)
-                        } else {
-                            s.triangles
-                        }
-                    })
+                    .map(super::forest::Counts::stored_triangles)
                     .sum()
             })),
         ),
@@ -282,11 +321,7 @@ pub fn run(
         ("lighting", string("fallback / hemisphere / fixed AgX")),
         ("views", array(reports)),
     ]);
-    if let Value::Object(pairs) = &mut fields {
-        if trial.forest.is_none() {
-            pairs.push(("grass_roots".into(), count(trial.roots)));
-        }
-    }
+    record_plants(trial, &mut fields);
     let report = encode(&fields);
     let path = out.join(format!(
         "{}-{}.json",

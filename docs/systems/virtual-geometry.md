@@ -88,7 +88,10 @@ Keep a working reference at every step. Stop a more expensive path if the cheape
 ### 0. Establish the reference and cost
 
 The [geometry benchmark](geometry.md) includes the original ridge and a dense forest stress test.
-The forest uses simplified stand meshes to expose budget failures while individual plant art remains under development.
+The original forest uses simplified stand meshes to expose budget failures.
+The [nursery and botanical replays](geometry.md#full-source-geometry) add fixed high-detail vegetation at the same planting density.
+Use their [source frames](geometry/experiments/flora-source/README.md) to check later screen-space selection and scoped views.
+Material fidelity, motion and visual reference grading remain open.
 
 Build the planned `debug/geometry` binary on [shared debug scaffolding](debugging.md).
 Use shared scenes, a picker and hotkey, checkpoints, reset, loop, deterministic replay, live sliders, guided review and headless CLI or MCP.

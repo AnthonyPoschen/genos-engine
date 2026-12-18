@@ -24,6 +24,14 @@ fn row(label: &str, items: &[(u32, &str, bool)]) -> PanelRow {
 
 fn rows(trial: &Trial, view: &str, density: u8, cycle: bool) -> Vec<PanelRow> {
     let guide = match view {
+        "front" | "quarter" | "side" | "rear" => "Check crown shape and branch spacing",
+        "needles" => "Inspect the tips and needle density",
+        "leaves" => "Check leaf folds and attachment",
+        "shrub" => "Look for gaps between leaf layers",
+        "blades" => "Inspect curved blades and roots",
+        "medium" | "distant" => "Check the same crowns on approach",
+        "distant-scope" => "Check crown detail in the optic",
+        "distant-detail" => "Compare with the native 4x image",
         "canopy" => "Inspect the treeline across the valley",
         "mountain" => "Check silhouettes along the peaks",
         "mountain-scope" => "Inspect the distant forest at 4x",
@@ -45,6 +53,14 @@ fn rows(trial: &Trial, view: &str, density: u8, cycle: bool) -> Vec<PanelRow> {
         5.,
         format!("{density}%"),
     ));
+    let roots = match &trial.forest {
+        Some(f) if f.layout.detailed() => format!(
+            "{} clumps   {} grass roots",
+            f.stands.iter().map(|s| s.clumps).sum::<usize>(),
+            trial.roots
+        ),
+        _ => format!("{} grass roots", trial.roots),
+    };
     vec![
         row(
             view,
@@ -64,7 +80,7 @@ fn rows(trial: &Trial, view: &str, density: u8, cycle: bool) -> Vec<PanelRow> {
             ),
             &[(4, "Apply", density != trial.density)],
         ),
-        row(&format!("{} grass roots", trial.roots), &[]),
+        row(&roots, &[]),
         row("1 sparse   2 full   H hide", &[]),
     ]
 }

@@ -17,6 +17,7 @@ It needs a compositor and a Vulkan device. Recording also needs Vulkan timestamp
 cargo run --release -p genos-geometry-view -- --play --mode reference
 cargo run --release -p genos-geometry-view -- --scene forest --play --mode geometry --view canopy
 cargo run --release -p genos-geometry-view -- --scene instanced --play --view canopy
+cargo run --release -p genos-geometry-view -- --scene nursery --play --view needles
 cargo build --release -p genos-geometry-view
 for mode in baseline geometry reference; do
     target/release/genos-geometry-view --mode "$mode" --height 1440 --frames 60
@@ -25,16 +26,17 @@ done
 
 | Argument | Effect |
 |---|---|
-| `--scene ridge\|forest\|instanced` | Choose the original ridge (default), unique forest stands or instanced plants on the same forest route. |
-| `--mode baseline` | Keep the engine's shape budget and texture streaming defaults. This is the default. |
-| `--mode geometry` | Raise only the shape budget to 512 MiB for ridge or 2048 MiB for either forest. Compare with baseline to find missing geometry. |
+| `--scene ridge\|forest\|instanced\|nursery\|botanical` | Choose the original ridge (default), unique stands, low-detail instances, individual source plants or a full source forest. |
+| `--mode baseline` | Keep the engine's shape budget and texture streaming defaults. This is the default for ridge, forest and instanced. |
+| `--mode geometry` | Raise only the shape budget to 512 MiB for ridge or 2048 MiB for other scenes. Nursery and botanical default to this mode. Compare with baseline to find missing geometry. |
 | `--mode reference` | Use the larger scene budget, zero texture dwell and a mip bias of −12. Check the reported mip before treating the image as full detail. |
-| `--density N` | Keep 0 to 100 percent of optional vegetation. Default 100. Two trees always frame the soldier. |
+| `--density N` | Keep 0 to 100 percent of optional vegetation. Default 100. Two trees remain at zero density. |
 | `--view NAME` | Record one checkpoint or start review there. The default records all checkpoints in file order. |
 | `--height N` | Request a 16:9 window at 360 to 2160 pixels high. Default 720. Check the actual dimensions in the report. |
-| `--frames N` | Time 1 to 10,000 frames per checkpoint. Default 60. In interactive review an explicit count saves `review.png` and exits. |
+| `--frames N` | Time 1 to 10,000 frames per checkpoint. Default 60, or 3 for botanical. In interactive review an explicit count saves `review.png` and exits. |
+| `--settle N` | Override the 0 to 1,000 untimed frames before replay timing and after the scope pan. Defaults to 5 for standard views and 64 for lenses. |
 | `--play` | Start interactive review. V advances, R returns to the initial checkpoint and Loop advances every 3 seconds. Select density and press Apply. Keys 1 and 2 select 0% and 100%. H hides the panel. Escape exits. |
-| `--out DIR` | Replace the default `./genos-debug` root. Writes under `DIR/geometry/MODE/` for ridge or `DIR/geometry/SCENE/MODE/` for either forest. |
+| `--out DIR` | Replace the default `./genos-debug` root. Writes under `DIR/geometry/MODE/` for ridge or `DIR/geometry/SCENE/MODE/` for every other scene. |
 | `-h`, `--help` | Print usage without loading assets or opening a window. |
 
 Each run replaces matching `VIEW-DENSITY.png` and `all-DENSITY.json` files.
@@ -100,6 +102,34 @@ The two detailed trees framing the soldier remain separate. At zero density they
 - Compare `accounted_bytes` for shape pressure, `device_bytes` for renderer allocations and `shape_upload_bytes`
   for vertex transfers. Placement records use a separate per-frame upload of 32 bytes per submitted plant.
 
+## Full source geometry
+
+Use the [nursery](../../debug/scenes/geometry/nursery.scene) to inspect the exact source meshes used by the
+[botanical replay](geometry/experiments/flora-source/README.md). The nursery leaves out the soldier and wider forest.
+The two trees use the same positions and dimensions in both scenes. The nursery adds two shrubs beside them.
+The full replay uses the original 12 forest cameras including the 150 m soldier encounter and mountain scope.
+
+| Nursery checkpoint | Inspect |
+|---|---|
+| front, quarter, side, rear | Compare crown shapes, branch spacing and ground contact from four sides. |
+| needles, leaves, shrub, blades | Check individual sprays, leaf folds, layered shoots and grass seed heads. |
+| medium, distant, distant-scope, distant-detail | Follow the same pair from 22 m to 150 m and compare the production lens with a separate 4× projection. |
+
+The [source generator](../../debug/geometry/src/flora.rs) gives each variant a stable seed.
+The valley keeps the original tree and shrub sites and replaces the two framing trees with a fir and a broadleaf.
+The existing landscape grass remains active. Six fixed clump meshes add a finer layer beside the trail from
+Z −15.6 m to 160 m. These clumps share the world-space planting in both scenes. They are separate from camera-following grass.
+
+Read `variants` for each mesh ID, species group, placement count and triangle count.
+Here `stand_triangles` includes trees, shrubs and clumps, excluding the terrain, soldier and landscape grass.
+The per-view values under `fresh_cpu_pack` count accepted instances before depth testing.
+`clumps` counts the extra grass instances. `grass_roots` continues to count the landscape grass.
+
+The source meshes use fixed vertex colours, ridged bark, individual needles, folded leaves and curved blades.
+No screen-space selection changes these meshes. The full replay can take seconds per frame.
+Use nursery for interactive inspection. Keep density, settle count, pan length, resolution and order fixed for comparisons.
+Use a separate output root for a long timing run. Three samples cannot establish a reliable tail percentile.
+
 ## Code
 
 The [shared scene](../../debug/scenes/geometry/ridge.scene) supplies checkpoints and the existing foliage script supplies sunlight.
@@ -108,8 +138,8 @@ and the [dressed soldier](../../debug/geometry/src/subject.rs). The soldier carr
 The [interactive panel](../../debug/geometry/src/play.rs) can rebuild vegetation while the subject and terrain stay resident.
 
 The [replay](../../debug/geometry/src/bench.rs) records first-draw wall time separately.
-It warms 5 more frames, or 64 for the lens. Each 60 timed frames pan through one sine cycle of amplitude 0.015 radians.
-The camera then returns to center. The lens gets another 64 still frames before capture.
+By default it warms 5 more frames, or 64 for the lens. Each 60 timed frames pan through one sine cycle of amplitude 0.015 radians.
+The camera then returns to center. The lens repeats its warmup count before capture.
 Wall time includes window pumping, drawing, presentation calls and polling. GPU time comes from Vulkan queries.
 Readback, PNG encoding, final query drain and the CPU admission check are outside both distributions.
 The report uses nearest-rank percentiles.
@@ -117,8 +147,8 @@ The report uses nearest-rank percentiles.
 - `fresh_cpu_pack` runs the production packer again with empty memory and the base camera projection.
   It reports accepted draws, subject draws, bytes and the IDs of in-view objects absent from that pack.
   This diagnostic can differ from the live draw after reuse, near-plane adjustment and jitter. Verify the missing shapes in the images.
-- `stand_trees`, `stand_bushes` and `stand_triangles` count whole forest stands, excluding the two detailed trees.
-  Inside `fresh_cpu_pack` they include every plant in an accepted stand, even those outside the frustum.
+- `stand_trees`, `stand_bushes` and `stand_triangles` count whole stands in the unique forest, excluding the two detailed trees.
+  In the unique forest they include every plant in an accepted stand, even those outside the frustum.
   `forest_grass_draws` counts packed forest grass draws. Per-view `grass_roots` counts generated roots before culling.
   `grass_focus_ms` measures grass preparation before the first draw.
 - `streamed_atlases` gives requested, resident and displayed mip levels at capture. Level 0 is finest.
