@@ -36,7 +36,7 @@ done
 | `--flora-quality full\|economy` | Select the finest woody meshes in nursery and botanical. Default full. Economy adds `economy/` and keeps full grass. |
 | `--branch-variants single\|paired` | Use the original planting (default) or two sets of forks per tree and shrub. Paired requires screen LOD and adds `paired/`. |
 | `--wind N` | Set instanced plant sway from 0 to 1. Replay defaults to 0. Play defaults to 0.2 for instanced scenes. |
-| `--culling linear\|frustum\|mask\|hierarchy` | Select a [plant visibility test](#plant-visibility). Default hierarchy. Use separate output directories for comparisons. |
+| `--culling linear\|frustum\|mask\|hierarchy\|gpu` | Select a [plant visibility test](#plant-visibility). Default GPU. Use separate output directories for comparisons. |
 | `--zoom N` | Set the scope and native control to a power of two from 8 to 1024. Default 8. Above 8 each mode writes into a zoom subdirectory such as `32x/`. |
 | `--cover-test` | Compare the 150 m soldier with and without foreground cover. Requires `--scene botanical --lod screen`. Uses the scope checkpoint, fixed frames and no interactive review. |
 | `--density N` | Keep 0 to 100 percent of optional vegetation. Default 100. Two trees remain at zero density. |
@@ -109,7 +109,7 @@ The two detailed trees framing the soldier remain separate. At zero density they
   the three stand counters include only placements passing the frustum check. These counts precede depth testing.
   A fully culled batch does not count as missing.
 - Compare `accounted_bytes` for shape pressure, `device_bytes` for renderer allocations and `shape_upload_bytes`
-  for vertex transfers. Placement records use a separate per-frame upload of 32 bytes per submitted plant.
+  for vertex transfers. The CPU path uploads 32 bytes per submitted plant. GPU uploads are counted below.
 
 ## Procedural comparisons
 
@@ -148,14 +148,24 @@ Use `--culling` to isolate the work in the current binary.
 | `frustum` | Test groups against both frusta. Select the last LOD for a group only when every member qualifies. |
 | `mask` | Also skip plants that the circular native lens masks out of either projection. |
 | `hierarchy` | Also reject groups that the static terrain hides. This requires a supported view and an opaque terrain draw. |
+| `gpu` | Keep screen LOD on the CPU. Test individual plants against the frusta, lens and terrain on the GPU and draw indirectly. Unsupported batches or devices fall back to the CPU hierarchy. |
 
 The JSON field `culling` identifies the selected mode. For the final capture,
 `plant_culling.nodes` counts group tests and `edge_tests` counts plants that
 need individual tests in leaves. `masked` counts candidates behind the lens
-in the main view. `terrain_rejected` counts candidates in hidden groups.
+in the main view. `terrain_rejected` counts candidates in hidden groups on
+the CPU and individual terrain rejections on the GPU.
 Group counts can include plants outside the frustum. Use `plant_raster`
 to compare actual submissions. The independent `fresh_cpu_pack` has no
 native lens mask or terrain occlusion. It still reports admission failures.
+
+On a GPU capture, `plant_culling.gpu_candidates` counts placements sent
+to compute. `gpu_record_bytes` counts resident placement data and
+`gpu_upload_bytes` counts this frame's input transfer, including any
+placement refresh. `indirect_commands` counts command records across both
+projections for one pass, including zero counts. Vulkan can batch many
+records in one call. Zero GPU counters on a populated capture indicate a
+CPU fallback. Readback occurs after timing.
 
 ## Screen-space vegetation
 

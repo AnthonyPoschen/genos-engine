@@ -14,6 +14,8 @@ mod card;
 mod common;
 #[path = "gate_presented/hangar.rs"]
 mod hangar;
+#[path = "gate_presented/plant_skyline.rs"]
+mod plant_skyline;
 #[path = "gate_presented/vegetation.rs"]
 mod vegetation;
 
@@ -2529,4 +2531,9 @@ fn native_glass_resolves_the_chart_and_preserves_the_periphery() {
 #[test]
 fn shared_branches_match_whole_plants() -> Result<(), String> {
     vegetation::shared_branches_match_whole_plants()
+}
+
+#[test]
+fn gpu_culling_keeps_crowns_above_the_ridge() -> Result<(), String> {
+    plant_skyline::gpu_culling_keeps_crowns_above_the_ridge()
 }

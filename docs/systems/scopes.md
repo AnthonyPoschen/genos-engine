@@ -25,7 +25,9 @@ With [plant culling](geometry.md#plant-visibility), a fully covered plant
 can skip the 1× draw. The magnified draw can skip plants wholly outside the
 circle. A guard band keeps plants near the rim. The renderer packs lens-only,
 shared and main-only placements into two overlapping ranges of the same buffer.
-Each branch choice has its own pair of ranges.
+Each branch choice has its own pair of ranges. With [GPU culling](renderer.md#static-plant-batches),
+compute writes the two indirect instance counts and offsets. Both projections
+use the same full-plant terrain test from the eye.
 
 An offset eye, an aperture too small for refraction and filtering, an orthographic
 camera or wireframe falls back to the screen path. Read `native_scope_active()`

@@ -153,6 +153,10 @@ fn mips(renderer: &Renderer) -> Vec<Value> {
 fn cull_counts(renderer: &Renderer) -> Value {
     let c = renderer.plant_cull_stats();
     object([
+        ("gpu_candidates", count(c.gpu_candidates)),
+        ("gpu_upload_bytes", count(c.gpu_upload_bytes)),
+        ("gpu_record_bytes", count(c.gpu_record_bytes)),
+        ("indirect_commands", count(c.indirect_commands)),
         ("nodes", count(c.nodes)),
         ("edge_tests", count(c.edge_tests)),
         ("masked", count(c.masked)),

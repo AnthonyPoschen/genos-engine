@@ -10,7 +10,7 @@ use std::sync::Arc;
 pub struct TerrainOccluder {
     object: usize,
     key: u64,
-    grid: Arc<Grid>,
+    grid: Arc<[Grid; 2]>,
 }
 
 #[derive(Debug)]
@@ -25,12 +25,12 @@ struct Row {
     heights: Vec<f32>,
 }
 
-// Horizontal direction is dx / -dz. Outside this sector we keep the draw.
 const BINS: usize = 256;
 const HALF: f32 = 128.;
 const SCALE: f32 = 64.;
 // Expand the query on both axes for raster subpixel snapping and rounding.
 const PAD: f32 = 0.001;
+const DEPTH_MARGIN: f32 = 2.0e-6 / genos_scene::CAMERA_NEAR;
 
 struct Skyline<'a> {
     row: &'a Row,
@@ -40,6 +40,11 @@ struct Skyline<'a> {
 pub(crate) struct TerrainView<'a> {
     eye: [f32; 3],
     forward: [f32; 3],
+    sectors: [Option<Sector<'a>>; 4],
+}
+
+struct Sector<'a> {
+    origin: f32,
     above: [f32; BINS],
     below: Vec<Skyline<'a>>,
 }
@@ -74,10 +79,11 @@ impl TerrainOccluder {
     pub fn new(world: &World, object: usize) -> Option<Self> {
         let patch = patch_at(world, object)?;
         let grid = Grid::read(patch)?;
+        let across = grid.transpose();
         Some(Self {
             object,
             key: patch.key,
-            grid: Arc::new(grid),
+            grid: Arc::new([across, grid]),
         })
     }
 
@@ -102,17 +108,47 @@ impl TerrainOccluder {
         // Inside this draw's bounds World::projection uses CAMERA_NEAR
         // and eye-relative depth. A parallel camera has no perspective W.
         let bounds = world.objects[self.object].bounds;
-        if vp[11] > -0.8
+        let forward = [vp[3], vp[7], vp[11]];
+        if forward.iter().all(|v| *v == 0.)
             || !vp.iter().all(|v| v.is_finite())
             || !eye.into_iter().all(f32::is_finite)
             || (0..3).any(|i| (eye[i] - bounds.center[i]).abs() > bounds.half[i])
         {
             return None;
         }
-        let grid = &self.grid;
-        // The first row must be clear of the near plane. Check ray directions
-        // against the projection W again when querying each box.
-        let mut rows = grid.rows.iter().rev().filter(|r| eye[2] - r.z >= 1.);
+        let sectors = std::array::from_fn(|i| {
+            let axis = i & 2;
+            let sign = if i % 2 == 0 { -1. } else { 1. };
+            if forward[axis] * sign < -0.5 {
+                return None;
+            }
+            let grid = &self.grid[axis / 2];
+            let local = [eye[2 - axis], eye[1], eye[axis]];
+            let rows = &grid.rows;
+            if sign < 0. {
+                Sector::build(
+                    grid,
+                    local,
+                    rows.iter().rev().filter(|r| local[2] - r.z >= 1.),
+                )
+            } else {
+                Sector::build(grid, local, rows.iter().filter(|r| r.z - local[2] >= 1.))
+            }
+        });
+        sectors.iter().any(Option::is_some).then_some(TerrainView {
+            eye,
+            forward,
+            sectors,
+        })
+    }
+}
+
+impl<'a> Sector<'a> {
+    fn build(
+        grid: &'a Grid,
+        eye: [f32; 3],
+        mut rows: impl Iterator<Item = &'a Row>,
+    ) -> Option<Self> {
         let start = rows.next()?;
         let mut above = [f32::INFINITY; BINS];
         start.scan(&grid.x, eye, |i, _, high| above[i] = high);
@@ -120,7 +156,7 @@ impl TerrainOccluder {
         let mut slopes = [f32::NEG_INFINITY; BINS];
         let mut next = 0.;
         for row in rows {
-            let depth = eye[2] - row.z;
+            let depth = (eye[2] - row.z).abs();
             if depth < next {
                 continue;
             }
@@ -129,9 +165,8 @@ impl TerrainOccluder {
             row.scan(&grid.x, eye, |i, low, _| slopes[i] = slopes[i].max(low));
             below.push(Skyline { row, slopes });
         }
-        Some(TerrainView {
-            eye,
-            forward: [vp[3], vp[7], vp[11]],
+        (!below.is_empty()).then_some(Self {
+            origin: eye[2],
             above,
             below,
         })
@@ -139,6 +174,20 @@ impl TerrainOccluder {
 }
 
 impl Grid {
+    fn transpose(&self) -> Self {
+        let x = self.rows.iter().map(|r| r.z).collect();
+        let rows = self
+            .x
+            .iter()
+            .enumerate()
+            .map(|(i, &z)| Row {
+                z,
+                heights: self.rows.iter().map(|r| r.heights[i]).collect(),
+            })
+            .collect();
+        Self { x, rows }
+    }
+
     fn read(patch: &TerrainPatch) -> Option<Self> {
         let (cells, rest) = patch.vertices.as_chunks::<6>();
         let first = cells.first()?[0].pos;
@@ -201,7 +250,7 @@ impl Row {
     // Bound the whole piecewise-linear row interval, including every interior
     // vertex. Including the outer endpoints of straddling segments is safe.
     fn scan(&self, x: &[f32], eye: [f32; 3], mut emit: impl FnMut(usize, f32, f32)) {
-        let depth = eye[2] - self.z;
+        let depth = (eye[2] - self.z).abs();
         let step = f64::from(depth / SCALE);
         let mut left = f64::from(eye[0]) - f64::from(HALF) * step;
         let mut i = 0;
@@ -230,20 +279,65 @@ impl Row {
 }
 
 impl TerrainView<'_> {
+    /// Layout for `plant_skyline.glsl`. Relative offsets for -X, +X, -Z, +Z
+    /// precede the projection and bin parameters. Each sector stores its row
+    /// count, first-row upper bounds, depths and cumulative lower bounds.
+    pub(crate) fn gpu_words(&self) -> Vec<u32> {
+        let capacity = 12
+            + self
+                .sectors
+                .iter()
+                .flatten()
+                .map(|s| (1 + BINS) * (1 + s.below.len()))
+                .sum::<usize>();
+        let mut words = Vec::with_capacity(capacity);
+        words.extend([0; 4]);
+        words.extend(self.forward.map(f32::to_bits));
+        words.extend([DEPTH_MARGIN, PAD, SCALE, HALF].map(f32::to_bits));
+        words.push(u32::try_from(BINS).unwrap_or(0));
+        for (index, sector) in self.sectors.iter().enumerate() {
+            let Some(s) = sector else { continue };
+            words[index] = u32::try_from(words.len()).unwrap_or(0);
+            words.push(u32::try_from(s.below.len()).unwrap_or(0));
+            words.extend(s.above.map(f32::to_bits));
+            words.extend(s.below.iter().map(|r| (r.row.z - s.origin).abs().to_bits()));
+            for row in &s.below {
+                words.extend(row.slopes.map(f32::to_bits));
+            }
+        }
+        words
+    }
+
     /// Reject only if all rays to this wind-padded box start above the
     /// first row and pass below the skyline before reaching the box.
     pub(crate) fn hidden(&self, bounds: Bounds) -> bool {
         let [x, y, z] = std::array::from_fn(|i| bounds.center[i] - self.eye[i]);
         let [rx, ry, rz] = bounds.half;
-        let near = -z - rz;
-        let far = -z + rz;
-        if near <= 1. {
-            return false;
-        }
         let [fx, fy, fz] = self.forward;
         let clip_w = fx * x + fy * y + fz * z;
         let radius = fx.abs() * rx + fy.abs() * ry + fz.abs() * rz;
-        if !clip_w.is_finite() || !radius.is_finite() || clip_w - radius < 0.25 * far {
+        let sector = |side: f32, rs, depth: f32, rd, base: usize| {
+            let i = base + usize::from(depth > 0.);
+            self.sectors[i]
+                .as_ref()
+                .is_some_and(|s| s.hidden([side, y, depth.abs()], [rs, ry, rd], clip_w, radius))
+        };
+        sector(x, rx, z, rz, 2) || sector(z, rz, x, rx, 0)
+    }
+}
+
+impl Sector<'_> {
+    fn hidden(
+        &self,
+        [x, y, z]: [f32; 3],
+        [rx, ry, rz]: [f32; 3],
+        clip_w: f32,
+        radius: f32,
+    ) -> bool {
+        let near = z - rz;
+        let far = z + rz;
+        if near <= 1. || !clip_w.is_finite() || !radius.is_finite() || clip_w - radius < 0.25 * far
+        {
             return false;
         }
         let inv = 1. / near;
@@ -255,11 +349,13 @@ impl TerrainView<'_> {
             return false;
         }
         // Conventional perspective depth differs along each ray by at least
-        // near_clip * (1/row_distance - 1/box_distance) / (W / -Z).
+        // near_clip * (1/row_distance - 1/box_distance) / (W / distance).
         // Leave over 32 depth steps at the far end to avoid raster ties.
-        let guard = 2.0e-6 * (clip_w + radius) * inv / genos_scene::CAMERA_NEAR;
-        let limit = self.eye[2] - 1. / (inv + guard);
-        let count = self.below.partition_point(|s| s.row.z > limit);
+        let guard = DEPTH_MARGIN * (clip_w + radius) * inv;
+        let limit = 1. / (inv + guard);
+        let count = self
+            .below
+            .partition_point(|s| (s.row.z - self.origin).abs() < limit);
         let Some(skyline) = self.below[..count].last() else {
             return false;
         };
@@ -301,10 +397,12 @@ mod tests {
         world.objects.clear();
         world.terrain_horizon_m = 6000.;
         let mut vertices = Vec::new();
-        for (row, z) in [-80., -20., -2., 2.].windows(2).enumerate() {
-            for (col, x) in [-100., -1., 0., 1., 100.].windows(2).enumerate() {
+        let axis: [i16; 9] = [-80, -20, -2, -1, 0, 1, 2, 20, 80];
+        for z in axis.windows(2) {
+            for x in axis.windows(2) {
                 let at = |u: usize, v: usize| {
-                    let height = if row + v == 1 && (!notch || col + u != 2) {
+                    let height = if (x[u].abs() == 20 || z[v].abs() == 20) && (!notch || x[u] != 0)
+                    {
                         10.
                     } else {
                         0.
@@ -314,7 +412,7 @@ mod tests {
                         normal: [0., 1., 0.],
                         color: [0.; 3],
                     };
-                    TerrainVertex::new([x[u], z[v]], point, point)
+                    TerrainVertex::new([x[u], z[v]].map(f32::from), point, point)
                 };
                 vertices.extend([at(0, 0), at(0, 1), at(1, 0), at(1, 0), at(0, 1), at(1, 1)]);
             }
@@ -328,8 +426,8 @@ mod tests {
             hidden: false,
             affects_light: false,
             bounds: Bounds {
-                center: [0., 5., -40.],
-                half: [100., 20., 60.],
+                center: [0., 5., 0.],
+                half: [80., 20., 80.],
             },
             kind: DrawKind::Terrain {
                 patch: TerrainPatch::new(vertices),
@@ -360,7 +458,7 @@ mod tests {
                 yaw: 0.,
             }],
         )?;
-        let visible = |limit, opaque| {
+        let visible = |limit, opaque: bool| {
             let mut memory = crate::FrameMemory::with_limit(limit);
             memory.begin_frame();
             let (pack, _, stats) = crate::pack::pack_frame_with_lens(
@@ -370,7 +468,10 @@ mod tests {
                 &mut memory,
                 None,
                 None,
-                opaque,
+                crate::pack::PlantRaster {
+                    opaque,
+                    indirect: false,
+                },
             );
             (
                 pack.draw_object.contains(&0),
@@ -391,11 +492,28 @@ mod tests {
         let view = hill
             .view(&world, &projection(&world), EYE)
             .ok_or("missing view")?;
-        assert!(view.hidden(PLANT));
-        assert!(!view.hidden(Bounds {
-            half: [1., 25., 1.],
-            ..PLANT
-        }));
+        for (turn, (x, z)) in (0_u8..).zip([
+            (0., -60.),
+            (60., -60.),
+            (60., 0.),
+            (60., 60.),
+            (0., 60.),
+            (-60., 60.),
+            (-60., 0.),
+            (-60., -60.),
+        ]) {
+            let yaw = f32::from(turn) * std::f32::consts::FRAC_PI_4;
+            let mut camera = Camera::new(0., 0., yaw);
+            camera.set_pose(Vec3::new(0., 3., 0.), yaw, 0.);
+            let vp = world.projection(&camera, 16. / 9.).0;
+            let turned = hill.view(&world, &vp, EYE).ok_or("missing rotated view")?;
+            let tree = |height: f32| Bounds {
+                center: [x, height * 0.5, z],
+                half: [1., height * 0.5, 1.],
+            };
+            assert!(turned.hidden(tree(20.)), "turn {turn}");
+            assert!(!turned.hidden(tree(24.)), "turn {turn}");
+        }
         assert!(!view.hidden(Bounds {
             center: [0., 3., -10.],
             ..PLANT
@@ -413,9 +531,6 @@ mod tests {
         let hill = TerrainOccluder::new(&world, 0).ok_or("missing hill")?;
         let vp = projection(&world);
         let mut camera = Camera::new(0., 0., std::f32::consts::PI);
-        assert!(hill
-            .view(&world, &world.projection(&camera, 1.).0, EYE)
-            .is_none());
         camera.parallel_half = 10.;
         assert!(hill
             .view(&world, &world.projection(&camera, 1.).0, EYE)
@@ -433,10 +548,17 @@ mod tests {
         let mut world = ridge(true);
         let hill = TerrainOccluder::new(&world, 0).ok_or("missing hill")?;
         let vp = projection(&world);
-        assert!(!hill
-            .view(&world, &vp, EYE)
-            .ok_or("missing view")?
-            .hidden(PLANT));
+        let view = hill.view(&world, &vp, EYE).ok_or("missing view")?;
+        assert!(!view.hidden(PLANT));
+        let beside_notch = Bounds {
+            center: [5., 3., -60.],
+            ..PLANT
+        };
+        assert!(view.hidden(beside_notch));
+        assert!(!view.hidden(Bounds {
+            half: [5., 1., 1.],
+            ..beside_notch
+        }));
         world.objects[0].hidden = true;
         assert!(hill.view(&world, &vp, EYE).is_none());
         world = ridge(false);

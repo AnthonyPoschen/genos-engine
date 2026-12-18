@@ -13,13 +13,32 @@ and 1 to 65,535 placements with root, uniform scale and yaw. Each variant owns a
 Remove the objects and restore the surface mark to release the placements. The
 [geometry viewer](geometry.md#instanced-comparison) exercises this path.
 
-The CPU checks the batch bounds and each placement against the view. Binding 8 carries the visible transforms.
+The CPU path checks batch and placement bounds against the view. Binding 8 carries the visible transforms.
 The high bit of `ids.w` identifies a rigid plant palette. Each record holds root XYZ and scale in the first vector,
 then cosine and sine of yaw in the second. Both main vertex shaders use the upper 16 bits of the Vulkan
 instance index for the draw record and the lower 16 for the placement. Grass still uses the low byte for stems.
 
 A reflector keeps the whole batch for secondary views. Portal views skip these batches because their shader
-has no placement buffer. These static meshes supply no GI casters, individual object IDs or wind animation.
+has no placement buffer. These static meshes supply no GI casters, individual object IDs or portal geometry.
+Both depth and colour apply the same wind bend.
+
+With `PlantCulling::Gpu`, the CPU selects LODs, admits meshes and builds a
+[terrain skyline](foliage.md). The GPU keeps one 64-byte placement record per
+plant across all LODs. Replacing a family refreshes these records after both
+frames retire. Each frame uploads placement IDs, camera and wind parameters,
+the skyline and draw metadata. [Compute](../../crates/render/shaders/plant_cull.comp)
+classifies 128 plants per workgroup, scans counts per draw, then writes the
+visible transforms in planting order into a reserved suffix of binding 8.
+Barriers make counts available to indirect draws and transforms to vertex
+shaders. Only captures wait for a CPU copy of the counts.
+
+The opaque depth and colour passes reuse the same indirect commands. The
+depth shader needs only vertex positions. Each batch respects the device's
+[draw limit](https://docs.vulkan.org/spec/latest/chapters/limits.html).
+Without multi-draw support the renderer issues one command at a time.
+Missing indirect first-instance support, oversized placement or dispatch
+counts, textured or transformed plants, reflections and unsupported views
+use CPU packing. See [capture counters](geometry.md#plant-visibility).
 
 ## GPU memory diagnostics
 

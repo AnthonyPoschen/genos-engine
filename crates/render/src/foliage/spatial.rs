@@ -16,10 +16,15 @@ pub enum PlantCulling {
     Mask,
     #[default]
     Hierarchy,
+    Gpu,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlantCullStats {
+    pub gpu_candidates: usize,
+    pub gpu_upload_bytes: usize,
+    pub gpu_record_bytes: usize,
+    pub indirect_commands: usize,
     pub nodes: usize,
     pub edge_tests: usize,
     pub terrain_rejected: usize,
@@ -132,7 +137,7 @@ impl Batch {
 }
 
 impl Index {
-    fn envelope(&self, id: u16) -> Bounds {
+    pub(crate) fn envelope(&self, id: u16) -> Bounds {
         let p = &self.plants[usize::from(id)];
         let mut bounds = p.envelope();
         for (half, add) in bounds.half.iter_mut().zip(self.extra) {

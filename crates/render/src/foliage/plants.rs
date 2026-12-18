@@ -14,18 +14,18 @@ pub struct Plant {
 #[derive(Clone, Debug)]
 pub(crate) struct Placement {
     pub(crate) bounds: Bounds,
-    pub(super) record: BoneDualQuat,
+    pub(crate) record: BoneDualQuat,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PlantWind {
-    strength: f32,
-    wave: (f32, f32),
-    ripple: (f32, f32),
+    pub(crate) strength: f32,
+    pub(crate) wave: (f32, f32),
+    pub(crate) ripple: (f32, f32),
 }
 
 // Maximum horizontal tip excursion in plant heights. Short plants are more flexible.
-fn flex(height: f32) -> f32 {
+pub(crate) fn flex(height: f32) -> f32 {
     0.025 + 0.12 * (1. - 0.2 * height).max(0.).powi(2)
 }
 
