@@ -153,6 +153,9 @@ fn mips(renderer: &Renderer) -> Vec<Value> {
 fn cull_counts(renderer: &Renderer) -> Value {
     let c = renderer.plant_cull_stats();
     object([
+        ("hiz_active", Value::Bool(c.hiz_active)),
+        ("hiz_early_triangles", int(c.hiz_early_triangles.cast_signed())),
+        ("hiz_rejected", count(c.hiz_rejected)),
         ("gpu_candidates", count(c.gpu_candidates)),
         ("gpu_upload_bytes", count(c.gpu_upload_bytes)),
         ("gpu_record_bytes", count(c.gpu_record_bytes)),

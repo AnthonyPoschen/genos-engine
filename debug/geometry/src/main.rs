@@ -21,16 +21,17 @@ use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Entry, Kind
 use genos_window::{Lifecycle, Window};
 use std::path::PathBuf;
 
-const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--zoom N] [--lens native|screen] [--flora-quality full|economy] [--branch-variants single|paired] [--wind N] [--culling linear|frustum|mask|hierarchy|gpu] [--cover-test] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
+const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--zoom N] [--lens native|screen] [--flora-quality full|economy] [--branch-variants single|paired] [--wind N] [--culling linear|frustum|mask|hierarchy|gpu|hiz] [--cover-test] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
   Replay the selected checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
   --scene NAME  ridge (original, default), forest (unique stands) or instanced (20 pines and 30 shrubs)
                 nursery (individual plants) or botanical (full source forest).
   --flora-quality full|economy  Botanical and nursery finest meshes, default full.
   --branch-variants single|paired  Screen LOD can share most limbs across two versions per woody plant.
                 Default single. The controlled cover strip always uses the original forks.
-  --culling linear|frustum|mask|hierarchy|gpu  Compare per-plant checks with spatial groups.
+  --culling linear|frustum|mask|hierarchy|gpu|hiz  Compare per-plant checks with spatial groups.
                 Mask adds native lens culling. Hierarchy also tests terrain occlusion.
                 GPU (default) tests whole plants and issues indirect draws. Falls back to hierarchy when unsupported.
+                HiZ also checks current-frame depth before submitting plants.
   --wind N      Instanced plant sway from 0 to 1. Default 0.2 in play and 0 in replay.
   --lens native|screen  Centred lens raster or screen magnification, default native.
   --cover-test  Botanical screen LOD only. Compare soldier visibility in six fixed scope captures.
@@ -284,7 +285,8 @@ impl Options {
                     "mask" => PlantCulling::Mask,
                     "hierarchy" => PlantCulling::Hierarchy,
                     "gpu" => PlantCulling::Gpu,
-                    _ => return Err("expected linear, frustum, mask, hierarchy or gpu".into()),
+                    "hiz" => PlantCulling::HiZ,
+                    _ => return Err("expected linear, frustum, mask, hierarchy, gpu or hiz".into()),
                 }
             }
             "--branch-variants" => {

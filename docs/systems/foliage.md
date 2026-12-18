@@ -101,6 +101,9 @@ hidden. Uncertain coverage leaves the draw to the depth test.
 `PlantCulling::Hierarchy` tests groups on the CPU. `PlantCulling::Gpu`
 tests individual plants in [compute](renderer.md#static-plant-batches).
 The geometry viewer requests GPU culling by default.
+`PlantCulling::HiZ` adds [current-frame depth tests](renderer.md#plant-depth-pyramid)
+against solid geometry and detailed plants. It reuses the same full bounds.
+An uncovered pixel in a tested tile can keep the whole plant.
 See the [viewer probes](geometry.md#plant-visibility).
 
 ## Try it

@@ -36,7 +36,7 @@ done
 | `--flora-quality full\|economy` | Select the finest woody meshes in nursery and botanical. Default full. Economy adds `economy/` and keeps full grass. |
 | `--branch-variants single\|paired` | Use the original planting (default) or two sets of forks per tree and shrub. Paired requires screen LOD and adds `paired/`. |
 | `--wind N` | Set instanced plant sway from 0 to 1. Replay defaults to 0. Play defaults to 0.2 for instanced scenes. |
-| `--culling linear\|frustum\|mask\|hierarchy\|gpu` | Select a [plant visibility test](#plant-visibility). Default GPU. Use separate output directories for comparisons. |
+| `--culling linear\|frustum\|mask\|hierarchy\|gpu\|hiz` | Select a [plant visibility test](#plant-visibility). Default GPU. Use separate output directories for comparisons. |
 | `--zoom N` | Set the scope and native control to a power of two from 8 to 1024. Default 8. Above 8 each mode writes into a zoom subdirectory such as `32x/`. |
 | `--cover-test` | Compare the 150 m soldier with and without foreground cover. Requires `--scene botanical --lod screen`. Uses the scope checkpoint, fixed frames and no interactive review. |
 | `--density N` | Keep 0 to 100 percent of optional vegetation. Default 100. Two trees remain at zero density. |
@@ -151,6 +151,7 @@ Use `--culling` to isolate the work in the current binary.
 | `mask` | Also skip plants that the circular native lens masks out of either projection. |
 | `hierarchy` | Also reject groups that the static terrain hides. This requires a supported view and an opaque terrain draw. |
 | `gpu` | Keep screen LOD on the CPU. Test individual plants against the frusta, lens and terrain on the GPU and draw indirectly. Unsupported batches or devices fall back to the CPU hierarchy. |
+| `hiz` | Build a [depth pyramid](renderer.md#plant-depth-pyramid) for the current view. Test the whole plant against it in each projection. Falls back to `gpu` when the extra storage binding is unavailable. |
 
 The JSON field `culling` identifies the selected mode. For the final capture,
 `plant_culling.nodes` counts group tests and `edge_tests` counts plants that
@@ -168,6 +169,14 @@ placement refresh. `indirect_commands` counts command records across both
 projections for one pass, including zero counts. Vulkan can batch many
 records in one call. Zero GPU counters on a populated capture indicate a
 CPU fallback. Readback occurs after timing.
+
+`hiz_active` confirms that the second visibility pass ran. `hiz_rejected`
+counts remaining placements that passed earlier tests but failed the depth
+test in every relevant projection. The raster counters report the final
+colour draws. `hiz_early_triangles` counts plant triangles in the first
+depth pass across both projections, including occluders that later failed
+the colour test. Smaller meshes write depth after culling. Adding the early
+count to the colour count omits that later depth work.
 
 ## Screen-space vegetation
 

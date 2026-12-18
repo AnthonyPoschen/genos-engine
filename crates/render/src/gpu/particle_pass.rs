@@ -2443,7 +2443,7 @@ pub(super) fn write_storage_bindings(gpu: &Gpu, set: Handle, buffers: &[Handle])
     write_storage_bindings_from(gpu, set, 0, buffers)
 }
 
-fn write_storage_bindings_from(
+pub(super) fn write_storage_bindings_from(
     gpu: &Gpu,
     set: Handle,
     first: u32,
@@ -2780,7 +2780,7 @@ fn alloc_hdr_set(gpu: &Gpu, layout: Handle) -> Result<(Handle, Handle), String> 
     Ok((pool, set))
 }
 
-fn write_card_image(gpu: &Gpu, set: Handle, view: Handle, sampler: Handle) {
+pub(super) fn write_card_image(gpu: &Gpu, set: Handle, view: Handle, sampler: Handle) {
     #[repr(C)]
     struct Img {
         sampler: Handle,

@@ -121,6 +121,9 @@ pub const PLANT_FORKS: &str = "plant_forks";
 /// Supply the terrain skyline to the GPU plant cull pass.
 pub const GPU_PLANT_SKYLINE: &str = "gpu_plant_skyline";
 
+/// Reject plants hidden by opaque depth in the current frame.
+pub const GPU_PLANT_HIZ: &str = "gpu_plant_hiz";
+
 /// A magnified optic is a screen-space lens: the frame is rendered once at
 /// 1x and the lens magnifies it (`scope::ScopeView::render_tan`, ADR 0052).
 ///
@@ -336,6 +339,7 @@ mod tests {
         assert!(super::guard(super::GRASS_CLUMPS));
         assert!(super::guard(super::GRASS_LOD));
         assert!(super::guard(super::GPU_PLANT_SKYLINE));
+        assert!(super::guard(super::GPU_PLANT_HIZ));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));
         assert!(super::guard("unknown_guard"));

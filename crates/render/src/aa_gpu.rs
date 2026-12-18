@@ -346,12 +346,12 @@ impl Gpu {
             clear_count: u32,
             clears: *const f32,
         }
-        let pass = if (self.store_scene_depth || self.reflection.enabled) && !self.render_pass_store.is_null() {
+        let pass = if (self.plants.hiz || self.store_scene_depth || self.reflection.enabled) && !self.render_pass_store.is_null() {
             self.render_pass_store
         } else {
             self.render_pass
         };
-        let rp = RpBegin {
+        let mut rp = RpBegin {
             s_type: 43,
             next: std::ptr::null(),
             pass,
@@ -367,7 +367,30 @@ impl Gpu {
             clears: clears.as_mut_ptr() as *const f32,
         };
         unsafe {
-            (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
+            // Render opaque occluders for both projections before testing plants.
+            // A native scope uses disjoint pixel masks in the same depth image.
+            for early in [true, false] {
+                if early && !self.plants.hiz {
+                    continue;
+                }
+                (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
+                self.raster_world(width, height, matrix, early);
+                if early {
+                    (self.fns.cmd_end_rp)(self.cmd);
+                    self.record_hiz();
+                    self.record_plants(true);
+                    rp.pass = self.keep_pass_store;
+                }
+            }
+            if overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null() {
+                self.draw_overlay_quads(width, height);
+            }
+            (self.fns.cmd_end_rp)(self.cmd);
+        }
+    }
+
+    fn raster_world(&self, width: u32, height: u32, matrix: &[f32; 16], early: bool) {
+        unsafe {
             let world_pipe = if self.wire_on {
                 self.wire_pipeline
             } else if self.lighting_active() {
@@ -402,16 +425,29 @@ impl Gpu {
                 (self.fns.cmd_push)(self.cmd, self.layout, 16, 64, crate::scope::PORTAL_BYTES, portal.as_ptr().cast::<c_void>());
                 let mut bound = std::ptr::null_mut();
                 for depth in [true, false] {
-                    if depth && !depth_first {
+                    if (depth && !depth_first) || (early && !depth) {
                         continue;
                     }
                     let standard = if depth { self.depth_pipeline } else { world_pipe };
                     (self.fns.cmd_bind_pipe)(self.cmd, 0, standard);
+                    // Commands retain their original indices across the two depth
+                    // passes. Skip complete draws without compacting the buffer.
+                    let include = |span: &DrawSpan| {
+                        if !depth || !self.plants.hiz {
+                            return true;
+                        }
+                        let occluder = !span.plants || span.count >= plant_pass::EARLY_VERTICES;
+                        early == occluder
+                    };
                     let mut command = 0;
                     let mut draws = self.draws.iter().peekable();
                     while let Some(draw) = draws.next() {
                         let copies = if zoomed { draw.lens_copies } else { draw.copies - draw.lens_only };
                         let indirect = draw.plants && self.plants.active;
+                        if !include(draw) {
+                            command += u64::from(indirect);
+                            continue;
+                        }
                         if !indirect && (draw.count == 0 || copies == 0 || (depth && !draw.shapes)) {
                             continue;
                         }
@@ -424,7 +460,9 @@ impl Gpu {
                         }
                         if indirect {
                             let mut count = 1;
-                            while count < self.plant_draw_limit && draws.next_if(|next| next.plants).is_some() {
+                            while count < self.plant_draw_limit
+                                && draws.next_if(|next| next.plants && include(next)).is_some()
+                            {
                                 count += 1;
                             }
                             (self.fns.cmd_bind_pipe)(self.cmd, 0, self.plant_pipes[usize::from(!depth)]);
@@ -441,10 +479,6 @@ impl Gpu {
             if native {
                 (self.fns.cmd_scissor)(self.cmd, 0, 1, full.as_ptr());
             }
-            if overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null() {
-                self.draw_overlay_quads(width, height);
-            }
-            (self.fns.cmd_end_rp)(self.cmd);
         }
     }
 

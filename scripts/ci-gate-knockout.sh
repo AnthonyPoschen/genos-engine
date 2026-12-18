@@ -25,6 +25,7 @@ tests=(
   "gate_presented:native_glass_resolves_the_chart_and_preserves_the_periphery:native_scope"
   "gate_presented:shared_branches_match_whole_plants:plant_forks"
   "gate_presented:gpu_culling_keeps_crowns_above_the_ridge:gpu_plant_skyline"
+  "gate_presented:hiz_keeps_plants_visible_through_a_gap:gpu_plant_hiz"
   "gate_presented:strand_guides_move_the_tips_but_leave_roots_planted:strand_bend"
   "gate_presented:grass_cover_survives_above_the_last_blades_and_respects_erasure:grass_cover"
   "gate_presented:grass_clumps_cover_a_distant_hill_and_settle_towards_the_ridge:grass_clumps"

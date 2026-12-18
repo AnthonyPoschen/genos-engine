@@ -6,6 +6,10 @@ use super::particle_pass::{
 };
 use super::{pass_sync::SHADER_READ, pod_slice, Buffer, Gpu, Handle, Memory, PLANT_CULL_SPV};
 
+// Large meshes write depth first. Smaller, numerous plants defer both
+// passes until the pyramid can reject them.
+pub(super) const EARLY_VERTICES: u32 = 96 * 3;
+
 const STORAGE_BINDINGS: u32 = 4;
 const COMPUTE_SHADER: u32 = 0x20;
 const STORAGE_BUFFER: u32 = 0x20;
@@ -19,6 +23,7 @@ const SHADER_WRITE: u32 = 0x40;
 
 pub(super) struct PlantPass {
     supported: bool,
+    pub(super) hiz_supported: bool,
     resources: Option<Box<Resources>>,
 }
 
@@ -27,6 +32,7 @@ struct Resources {
     desc_layout: Handle,
     layout: Handle,
     pipeline: Handle,
+    occlusion: Handle,
     records: Upload,
     flights: [Flight; 2],
 }
@@ -87,9 +93,10 @@ impl Upload {
 }
 
 impl PlantPass {
-    pub(super) fn new(supported: bool) -> Self {
+    pub(super) fn new(supported: bool, hiz_supported: bool) -> Self {
         Self {
             supported,
+            hiz_supported,
             resources: None,
         }
     }
@@ -111,12 +118,13 @@ impl PlantPass {
 
 impl Resources {
     fn create(&mut self, gpu: &Gpu) -> Result<(), String> {
-        let bindings = storage_bindings(STORAGE_BINDINGS, COMPUTE_SHADER);
+        let count = STORAGE_BINDINGS + u32::from(gpu.plant_pass.hiz_supported);
+        let bindings = storage_bindings(count, COMPUTE_SHADER);
         self.desc_layout = create_desc_layout(gpu, &bindings)?;
-        self.layout = create_pipe_layout(gpu, self.desc_layout, 4, COMPUTE_SHADER)?;
+        self.layout = create_pipe_layout(gpu, self.desc_layout, 16, COMPUTE_SHADER)?;
         self.pipeline = gpu.make_compute_pipe(PLANT_CULL_SPV, self.layout, "plant culling")?;
         for flight in &mut self.flights {
-            (flight.pool, flight.set) = alloc_set(gpu, self.desc_layout, STORAGE_BINDINGS)?;
+            (flight.pool, flight.set) = alloc_set(gpu, self.desc_layout, count)?;
         }
         Ok(())
     }
@@ -131,6 +139,10 @@ impl Resources {
             gpu.destroy_buffer(&mut flight.commands.allocation);
         }
         gpu.destroy_buffer(&mut self.records.allocation);
+        if !self.occlusion.is_null() {
+            // SAFETY: Both flights have retired before the pass is destroyed.
+            unsafe { (gpu.fns.destroy_pipeline)(gpu.device, self.occlusion, null()) };
+        }
         destroy_pipe(
             gpu,
             null_mut(),
@@ -218,7 +230,31 @@ impl Gpu {
         result
     }
 
-    pub(super) fn record_plants(&self) {
+    // Acquire may have rebuilt the depth targets after placement upload.
+    pub(super) fn bind_hiz(&mut self) -> Result<(), String> {
+        let pyramid = self.prepare_hiz()?;
+        let pass = self
+            .plant_pass
+            .resources
+            .as_deref()
+            .ok_or("missing plant resources")?;
+        let set = pass.flights[self.flight].set;
+        if pass.occlusion.is_null() {
+            let pipe = self.make_compute_pipe(
+                super::PLANT_OCCLUSION_SPV,
+                pass.layout,
+                "Hi-Z plant culling",
+            )?;
+            self.plant_pass
+                .resources
+                .as_mut()
+                .ok_or("missing plant resources")?
+                .occlusion = pipe;
+        }
+        super::particle_pass::write_storage_bindings_from(self, set, 4, &[pyramid])
+    }
+
+    pub(super) fn record_plants(&self, occlusion: bool) {
         let Some(pass) = &self.plant_pass.resources else {
             return;
         };
@@ -227,7 +263,20 @@ impl Gpu {
         };
         // SAFETY: The submitted slot owns the bound set and buffers until its fence signals.
         unsafe {
-            (self.fns.cmd_bind_pipe)(self.cmd, 1, pass.pipeline);
+            let pipe = if occlusion {
+                // Depth draws have consumed the original commands and transforms.
+                memory_barrier(
+                    self,
+                    COMPUTE_STAGE | DRAW_INDIRECT | VERTEX_SHADER,
+                    COMPUTE_STAGE,
+                    SHADER_WRITE | INDIRECT_READ | SHADER_READ,
+                    SHADER_ACCESS,
+                );
+                pass.occlusion
+            } else {
+                pass.pipeline
+            };
+            (self.fns.cmd_bind_pipe)(self.cmd, 1, pipe);
             (self.fns.cmd_bind_set)(
                 self.cmd,
                 1,
@@ -252,13 +301,19 @@ impl Gpu {
                         SHADER_ACCESS,
                     );
                 }
+                let threshold = if self.plants.hiz && !occlusion {
+                    EARLY_VERTICES
+                } else {
+                    0
+                };
+                let params = [phase, self.extent_w, self.extent_h, threshold];
                 (self.fns.cmd_push)(
                     self.cmd,
                     pass.layout,
                     COMPUTE_SHADER,
                     0,
-                    4,
-                    from_ref(&phase).cast(),
+                    16,
+                    params.as_ptr().cast(),
                 );
                 (self.fns.cmd_dispatch)(self.cmd, count, 1, 1);
             }
