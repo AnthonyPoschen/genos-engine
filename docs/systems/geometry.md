@@ -15,6 +15,7 @@ It needs a compositor and a Vulkan device. Recording also needs Vulkan timestamp
 
 ```sh
 cargo run --release -p genos-geometry-view -- --play --mode reference
+cargo run --release -p genos-geometry-view -- --scene forest --play --mode geometry --view canopy
 cargo build --release -p genos-geometry-view
 for mode in baseline geometry reference; do
     target/release/genos-geometry-view --mode "$mode" --height 1440 --frames 60
@@ -23,15 +24,16 @@ done
 
 | Argument | Effect |
 |---|---|
+| `--scene ridge\|forest` | Choose the original ridge (default) or the forest with five additional views. |
 | `--mode baseline` | Keep the engine's shape budget and texture streaming defaults. This is the default. |
-| `--mode geometry` | Raise only the shape budget to 512 MiB. Compare with baseline to find missing geometry. |
-| `--mode reference` | Use 512 MiB, zero texture dwell and a mip bias of −12. Check the reported mip before treating the image as full detail. |
-| `--density N` | Keep 0 to 100 percent of optional trees and grass patches. Default 100. Two trees always frame the soldier. |
+| `--mode geometry` | Raise only the shape budget to 512 MiB for ridge or 2048 MiB for forest. Compare with baseline to find missing geometry. |
+| `--mode reference` | Use the larger scene budget, zero texture dwell and a mip bias of −12. Check the reported mip before treating the image as full detail. |
+| `--density N` | Keep 0 to 100 percent of optional vegetation. Default 100. Two trees always frame the soldier. |
 | `--view NAME` | Record one checkpoint or start review there. The default records all checkpoints in file order. |
 | `--height N` | Request a 16:9 window at 360 to 2160 pixels high. Default 720. Check the actual dimensions in the report. |
 | `--frames N` | Time 1 to 10,000 frames per checkpoint. Default 60. In interactive review an explicit count saves `review.png` and exits. |
 | `--play` | Start interactive review. V advances, R returns to the initial checkpoint and Loop advances every 3 seconds. Select density and press Apply. Keys 1 and 2 select 0% and 100%. H hides the panel. Escape exits. |
-| `--out DIR` | Replace the default `./genos-debug` root. Each mode writes under `DIR/geometry/MODE/`. |
+| `--out DIR` | Replace the default `./genos-debug` root. Writes under `DIR/geometry/MODE/` for ridge or `DIR/geometry/forest/MODE/` for forest. |
 | `-h`, `--help` | Print usage without loading assets or opening a window. |
 
 Each run replaces matching `VIEW-DENSITY.png` and `all-DENSITY.json` files.
@@ -45,16 +47,37 @@ Use a different output root per repetition. A cold single view has different tex
 | ridge | Count the tree groups beside the path and check gaps against the mountains. |
 | scope | Inspect the same target through the production lens. The base projection remains at 1×. |
 | detail | Compare the center of the lens with this separate narrow-field render at 4×. The reference has no glass or reticle. |
+| canopy | Follow coverage from the valley floor to the peaks in the forest. |
+| mountain, mountain-scope, mountain-detail | Compare the same treeline at 1×, through the lens and at native 4× from the same eye. The aim point is 1,115 m ahead and 140 m higher. |
+| understory | Inspect shrub leaves and grass at eye level in the forest. |
 | clearing | Check the outline at 24 m and the grass at the edges of the trail. |
 | soldier | Check the feet, uniform and weapon silhouette at 3 m. |
 | kit | Inspect the webbing, cloth and pouches. |
 | rifle | Inspect the receiver, optic and grip. |
 
 Run the same route at densities 0, 25, 50, 75 and 100.
-Within each mode, density selects a stable prefix of each population.
-The full scene contains 58 trees and 12 grass patches. Grass root counts come from the live generator.
+Ridge density selects a stable prefix of each population.
+The full ridge contains 58 trees and 12 grass patches. Grass root counts come from the live generator.
 Keep the camera, sun and pose fixed across modes.
 Compare like resolutions. A frame that omits content cannot establish the speed of the complete scene.
+
+## Dense forest
+
+The [forest](../../debug/scenes/geometry/forest.scene) keeps the ridge encounter and adds
+[conifers](../../debug/geometry/src/forest.rs) and [shrubs](../../debug/geometry/src/shrubs.rs).
+At full density it has 31,079 trees including the two original detailed trees, and 17,540 shrubs.
+The 7,171,298 additional triangles are fixed geometry. A pine has 154 triangles and a bush has 136.
+Neither changes with zoom. Use this scene to measure coverage and submission cost.
+Individual foliage art, leaf materials and motion still need separate tests.
+
+Each stand groups 8 × 8 jittered sites into one mesh. Site spacing increases from 5 to 10 to 20 m
+at world Z coordinates −240 and −800 m. Planting reaches −2,720 m with a variable treeline around 520 m elevation.
+These bands stay put as the camera moves. Density changes the acceptance threshold at each seeded site.
+Grass uses landscape strokes with a gap along the path. The existing grass system follows each camera cut,
+uses terrain cover at distance and generates nearby blades below 510 m. Root counts vary with the eye position.
+
+Compare the default budget to geometry mode before judging zoom detail. Run the complete route first.
+Record a single checkpoint separately to detect changes caused by earlier views.
 
 ## Code
 
@@ -73,6 +96,10 @@ The report uses nearest-rank percentiles.
 - `fresh_cpu_pack` runs the production packer again with empty memory and the base camera projection.
   It reports accepted draws, subject draws, bytes and the IDs of in-view objects absent from that pack.
   This diagnostic can differ from the live draw after reuse, near-plane adjustment and jitter. Verify the missing shapes in the images.
+- `stand_trees`, `stand_bushes` and `stand_triangles` count whole forest stands, excluding the two detailed trees.
+  Inside `fresh_cpu_pack` they include every plant in an accepted stand, even those outside the frustum.
+  `forest_grass_draws` counts packed forest grass draws. Per-view `grass_roots` counts generated roots before culling.
+  `grass_focus_ms` measures grass preparation before the first draw.
 - `streamed_atlases` gives requested, resident and displayed mip levels at capture. Level 0 is finest.
 - `shape_upload_bytes` includes first draw, warmup and capture. `device_bytes` samples renderer allocations at capture.
 - Compare `scope` and `detail` at native size. A legacy byte display bypassed the lens during development.
@@ -117,7 +144,7 @@ The first test for a cheaper representation is whether it preserves the missing 
 ## Limits
 
 This is a diagnostic workload with fallback lighting, hemisphere ambient and fixed exposure.
-The soldier holds the default rest pose. Wind and animation stay frozen. Trees use their original full meshes.
+The soldier holds the default rest pose. Wind and animation stay frozen. Ridge trees use their original full meshes.
 The terrain is a procedural patch with a 6 km horizon. The soldier stands 150 m away.
 The route cuts between views and pans at each stop. It does not test continuous world streaming.
 The reference uses the same source art, material loader and renderer. It cannot certify art quality or a High preset FPS target.

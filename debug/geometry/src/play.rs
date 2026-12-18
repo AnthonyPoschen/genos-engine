@@ -24,8 +24,12 @@ fn row(label: &str, items: &[(u32, &str, bool)]) -> PanelRow {
 
 fn rows(trial: &Trial, view: &str, density: u8, cycle: bool) -> Vec<PanelRow> {
     let guide = match view {
+        "canopy" => "Inspect the treeline across the valley",
+        "mountain" => "Check silhouettes along the peaks",
+        "mountain-scope" => "Inspect the distant forest at 4x",
+        "understory" => "Inspect the grass and bushes",
         "ridge" => "Find the gap between the trees",
-        "detail" => "Compare native 4x with scope",
+        "detail" | "mountain-detail" => "Compare native 4x with scope",
         "scope" => "Compare the same gap at 4x",
         "clearing" => "Check the outline against grass",
         "soldier" => "Inspect the boots and silhouette",
@@ -49,9 +53,18 @@ fn rows(trial: &Trial, view: &str, density: u8, cycle: bool) -> Vec<PanelRow> {
         row(guide, &[]),
         slider,
         row(
-            &format!("{} trees   {} roots", trial.trees, trial.roots),
+            &format!(
+                "{} trees   {} bushes",
+                trial.trees,
+                trial.forest.as_ref().map_or(0, |f| f
+                    .stands
+                    .iter()
+                    .map(|s| s.bushes)
+                    .sum::<usize>())
+            ),
             &[(4, "Apply", density != trial.density)],
         ),
+        row(&format!("{} grass roots", trial.roots), &[]),
         row("1 sparse   2 full   H hide", &[]),
     ]
 }
@@ -145,6 +158,7 @@ pub fn run(
                 | Action::Toggle { .. } => {}
             }
         }
+        trial.focus(camera.position)?;
         ticks += 1;
         let done = options.frames == Some(ticks);
         let pixels = life
@@ -176,7 +190,7 @@ fn panel(
         frame.pointer_y,
         gated.mouse_left || gated.capture_click,
     );
-    let panel = button_panel(ui, "Ridge", rows, viewport, camera, pointer);
+    let panel = button_panel(ui, "Geometry", rows, viewport, camera, pointer);
     let overlay = panel
         .paints
         .into_iter()

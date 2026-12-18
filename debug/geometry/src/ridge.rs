@@ -116,7 +116,7 @@ fn cell(value: f32) -> (f32, f32, f32) {
     (lower, lower + step, (value - lower) / step)
 }
 
-fn ground(x: f32, z: f32) -> f32 {
+pub fn ground(x: f32, z: f32) -> f32 {
     let (left, right, u) = cell(x);
     let (back, front, v) = cell(z);
     let east = elevation(right, back);
@@ -128,7 +128,7 @@ fn ground(x: f32, z: f32) -> f32 {
     }
 }
 
-fn grove(world: &mut World, density: u8) -> usize {
+pub fn grove(world: &mut World, density: u8) -> usize {
     let mut plant = |x, z, height, seed| {
         let root = Vec3::new(x, ground(x, z) - height * 0.02, z);
         TreeDraw::new(world, &Tree::new(root, height, seed));
