@@ -483,6 +483,302 @@ fn terrain_depth_separates_nearby_surfaces_far_from_the_origin() {
     assert_eq!(gaps, 0, "road visible through paint (guard {})", genos_render::TERRAIN_DEPTH);
 }
 
+#[derive(Clone, Copy)]
+enum BounceScene {
+    Open,
+    Panel,
+    Canopy,
+    Roof,
+    Hangar { closed: bool },
+}
+
+fn bounce_quad(positions: Vec<[f32; 3]>, normal: [f32; 3], material: usize) -> genos_load::Primitive {
+    genos_load::Primitive {
+        positions,
+        normals: vec![normal; 4],
+        texcoords: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        material: Some(material),
+        ..genos_load::Primitive::default()
+    }
+}
+
+fn enclose_hangar(primitives: &mut Vec<genos_load::Primitive>, closed: bool) {
+    primitives[1].positions = vec![[-8., 0., 11.], [8., 0., 11.], [8., 0., 0.], [-8., 0., 0.]];
+    primitives.extend([
+        bounce_quad(vec![[-3., 0., 4.], [-3., 0., 0.], [-3., 4., 0.], [-3., 4., 4.]], [1., 0., 0.], 0),
+        bounce_quad(vec![[3., 0., 0.], [3., 0., 4.], [3., 4., 4.], [3., 4., 0.]], [-1., 0., 0.], 0),
+        bounce_quad(vec![[-3., 4., 0.], [3., 4., 0.], [3., 4., 4.], [-3., 4., 4.]], [0., -1., 0.], 0),
+    ]);
+    if closed {
+        primitives.push(bounce_quad(
+            vec![[3., 0., 4.], [-3., 0., 4.], [-3., 4., 4.], [3., 4., 4.]],
+            [0., 0., -1.],
+            0,
+        ));
+    }
+    // Thin canvas has an interior and an exterior.
+    for mut face in primitives.clone() {
+        let normal = face.normals[0];
+        for p in &mut face.positions {
+            *p = std::array::from_fn(|i| p[i] - normal[i] * 0.075);
+        }
+        face.normals.fill(normal.map(|v| -v));
+        face.indices.reverse();
+        primitives.push(face);
+    }
+}
+
+fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
+    use genos_load::{
+        GltfMesh, GltfScene, Image, MeshInstance, PbrMaterial, TextureSlot,
+    };
+    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Sky, Vec3};
+
+    let mut world = card::empty_world();
+    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
+    world.scene.hdr = HdrSettings::legacy_bytes();
+    world.scene.sky = Some(Sky { color: [0.5; 3] });
+    world.terrain_horizon_m = 64_000.0;
+    world.scene.push_light(Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.0, -1.0, -0.12),
+        color: [sun; 3],
+    });
+    let mut primitives = vec![
+        bounce_quad(
+            vec![[-3., 0., 0.], [3., 0., 0.], [3., 4., 0.], [-3., 4., 0.]],
+            [0., 0., 1.],
+            0,
+        ),
+        bounce_quad(
+            vec![[-5., 0., 2.8], [5., 0., 2.8], [5., 0., 0.], [-5., 0., 0.]],
+            [0., 1., 0.],
+            1,
+        ),
+    ];
+    if matches!(scene, BounceScene::Panel) {
+        // The camera faces -Z at Z=3. Only the neutral wall is in the measured
+        // pixels. Both sides of the 10 cm panel are behind the camera.
+        world.scene.light_mut(0).direction = Vec3::new(0., -1., 0.65);
+        primitives[1] = bounce_quad(
+            vec![[-4., 0., 3.25], [-4., 4., 3.25], [4., 4., 3.25], [4., 0., 3.25]],
+            [0., 0., -1.],
+            1,
+        );
+        primitives.push(bounce_quad(
+            vec![[-4., 0., 3.35], [4., 0., 3.35], [4., 4., 3.35], [-4., 4., 3.35]],
+            [0., 0., 1.],
+            0,
+        ));
+    }
+    // Identical atlas and material factors. Only the reflector UVs change.
+    for uv in &mut primitives[1].texcoords {
+        uv[0] = u_offset + 0.05 + uv[0] * 0.4;
+    }
+    if matches!(scene, BounceScene::Roof | BounceScene::Canopy) {
+        // Both cast the same shadow. Only the top of a solid roof also
+        // competes with the floor for a sample in each ground column.
+        let mut face = vec![[-6., 5., 0.], [6., 5., 0.], [6., 5., 5.], [-6., 5., 5.]];
+        primitives.push(bounce_quad(face.clone(), [0., -1., 0.], 0));
+        if matches!(scene, BounceScene::Roof) {
+            // Keep the same reflective underside in both setups. A top
+            // face alone would absorb every ray arriving from below.
+            face.reverse();
+            for vertex in &mut face {
+                vertex[1] += 0.075;
+            }
+            primitives.push(bounce_quad(face, [0., 1., 0.], 0));
+        }
+    }
+    let mut transform = genos_render::identity_pose();
+    if let BounceScene::Hangar { closed } = scene {
+        // The Long Rise sun strikes the outside of the hangar and the
+        // textured apron beyond the door, behind the camera.
+        world.scene.light_mut(0).direction = Vec3::new(0.78, -1., 0.57);
+        enclose_hangar(&mut primitives, closed);
+        // Place the camera one metre inside a room diagonal to the world grid.
+        let rotation = genos_scene::Mat4::from_axis_angle(Vec3::Y, -std::f32::consts::FRAC_PI_4);
+        transform = (rotation * genos_scene::Mat4::from_translation(Vec3::new(0., 0., -3.))).cols;
+    }
+    world.add_landscape(&GltfScene {
+        meshes: vec![GltfMesh {
+            primitives,
+            ..GltfMesh::default()
+        }],
+        instances: vec![MeshInstance {
+            mesh: 0,
+            transform,
+            node_name: None,
+            skin: None,
+        }],
+        images: vec![Image {
+            width: 16,
+            height: 16,
+            pixels: [[230, 42, 42, 85].repeat(8), [42, 42, 230, 85].repeat(8)].concat().repeat(16),
+        }],
+        materials: vec![
+            PbrMaterial {
+                metallic: 0.0,
+                base_color: [0.7, 0.7, 0.7, 1.0],
+                ..PbrMaterial::default()
+            },
+            PbrMaterial {
+                metallic: 0.0,
+                height_in_base_alpha: true,
+                base_color_texture: Some(TextureSlot {
+                    image: 0,
+                    texcoord: 0,
+                    scale: 1.,
+                    sampler: genos_load::Sampler::default(),
+                }),
+                ..PbrMaterial::default()
+            },
+        ],
+        ..GltfScene::default()
+    });
+    world
+}
+
+fn wall_bounce(owner: &mut genos_window::Lifecycle<Renderer>) -> impl FnMut(&World) -> [u32; 3] + '_ {
+    use genos_scene::Vec3;
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::new(0.0, 1.0, 3.0), 0.0, -0.27);
+    wall_bounce_from(owner, camera)
+}
+
+fn wall_bounce_from(
+    owner: &mut genos_window::Lifecycle<Renderer>,
+    camera: Camera,
+) -> impl FnMut(&World) -> [u32; 3] + '_ {
+    move |world: &World| {
+        let frame = settled(
+            &mut owner.window,
+            &mut owner.device,
+            world,
+            &camera,
+            DebugView {
+                mode: ViewMode::Bounce,
+                ..DebugView::default()
+            },
+        );
+        let mut sum = [0_u32; 3];
+        for y in 45..84 {
+            for x in 80..240 {
+                let i = (320 * y + x) * 4;
+                for (channel, total) in sum.iter_mut().enumerate() {
+                    *total += u32::from(frame.pixels[i + 2 - channel]);
+                }
+            }
+        }
+        sum.map(|s| s / (39 * 160))
+    }
+}
+
+#[test]
+fn landscape_walls_stop_sun_and_sky_bounce_when_closed() {
+    let (_gpu, mut owner) = open();
+    let mut camera = Camera::opening();
+    camera.set_pose(genos_scene::Vec3::new(0., 1., 0.), std::f32::consts::FRAC_PI_4, -0.27);
+    let mut wall = wall_bounce_from(&mut owner, camera);
+    let mut sample = |closed, sun, sky| {
+        let mut world = ground_bounce_scene(0., sun, BounceScene::Hangar { closed });
+        world.scene.sky = Some(genos_scene::Sky { color: sky });
+        wall(&world)
+    };
+    let sun = [false, true].map(|closed| sample(closed, 5., [0.; 3]));
+    let sky = [false, true].map(|closed| sample(closed, 0., [0.37, 0.48, 0.62]));
+    eprintln!("hangar indirect RGB [open, shut]: sun {sun:?}, sky {sky:?}");
+    for [open_door, closed_door] in [sun, sky] {
+        assert!(
+            open_door.iter().any(|&level| level > 10) && closed_door.iter().all(|&level| level <= 2),
+            "a closed hangar must block exterior light and an open one must admit it (guard {})",
+            genos_render::LANDSCAPE_VISIBILITY
+        );
+    }
+}
+
+#[test]
+fn landscape_side_reflects_its_texture_onto_the_wall() {
+    let (_gpu, mut owner) = open();
+    let mut wall = wall_bounce(&mut owner);
+    let red = wall(&ground_bounce_scene(0., 5., BounceScene::Panel));
+    let blue = wall(&ground_bounce_scene(0.5, 5., BounceScene::Panel));
+    let unlit = wall(&ground_bounce_scene(0., 0., BounceScene::Panel));
+    eprintln!("side indirect RGB: red {red:?}, blue {blue:?}, no sun {unlit:?}");
+    assert!(
+        red[0] > blue[0] + 10 && blue[2] > red[2] + 10 && red[0] > unlit[0] + 10,
+        "missing side reflection (guard {})",
+        genos_render::LANDSCAPE_FACES
+    );
+}
+
+#[test]
+fn terrain_under_a_roof_reflects_its_colour_in_shade() {
+    let (_gpu, mut owner) = open();
+    let mut wall = wall_bounce(&mut owner);
+    let mut covered = ground_bounce_scene(0.0, 3.0, BounceScene::Roof);
+    let red = wall(&covered);
+    let blue = wall(&ground_bounce_scene(0.5, 3.0, BounceScene::Roof));
+    let no_sun = wall(&ground_bounce_scene(0.0, 0.0, BounceScene::Roof));
+    // At this angle the rays enter below the front edge of the same roof.
+    covered.scene.light_mut(0).direction = genos_scene::Vec3::new(0., -1., -1.2);
+    let low_sun = wall(&covered);
+    eprintln!("roof indirect RGB: red {red:?}, blue {blue:?}, no sun {no_sun:?}, low sun {low_sun:?}");
+    assert!(
+        red[0] > blue[0] + 10 && blue[2] > red[2] + 10,
+        "the roof erased the floor colour (guard {})",
+        genos_render::TERRAIN_OVERHANG
+    );
+    assert!(red[0].abs_diff(no_sun[0]) < 6, "sunlight leaked through the roof");
+    assert!(low_sun[0] > red[0] + 20, "the sun cannot reach the floor through the opening");
+}
+
+#[test]
+fn terrain_bounces_sunlight_in_the_colour_of_the_sampled_texels() {
+    use genos_render::{Bounds, DrawKind, Object, Surface, TerrainPatch, TerrainSample, TerrainVertex};
+    let (_gpu, mut owner) = open();
+    let mut wall = wall_bounce(&mut owner);
+    let lit = wall(&ground_bounce_scene(0.0, 3.0, BounceScene::Open));
+    let blue = wall(&ground_bounce_scene(0.5, 3.0, BounceScene::Open));
+    let night = wall(&ground_bounce_scene(0.0, 0.0, BounceScene::Open));
+    let shade = wall(&ground_bounce_scene(0.0, 3.0, BounceScene::Canopy));
+    // The underside also intercepts skylight. Isolate the sun with the same canopy in place.
+    let shade_night = wall(&ground_bounce_scene(0.0, 0.0, BounceScene::Canopy));
+    eprintln!("wall indirect RGB: red {lit:?}, blue {blue:?}, no sun {night:?}, covered {shade:?}, covered no sun {shade_night:?}");
+    assert!(
+        lit[0] > blue[0] + 20 && blue[2] > lit[2] + 20,
+        "ground colour missing (guard {})",
+        genos_render::TERRAIN_BOUNCE
+    );
+    assert!(
+        lit[0] > night[0] + 20 && lit[0] > shade[0] + 20 && shade[0].abs_diff(shade_night[0]) < 6,
+        "reflected sunlight must stop in shade"
+    );
+
+    // Switch to a streamed tile and blend toward its parent in the same world.
+    let mut world = ground_bounce_scene(0.0, 3.0, BounceScene::Open);
+    world.objects.last_mut().expect("gravel").hidden = true;
+    let fine = TerrainSample { height: 0.0, normal: [0.,1.,0.], color: [0.8,0.02,0.02] };
+    let coarse = TerrainSample { color: [0.02,0.02,0.8], ..fine };
+    let corners = [[-5., 2.8], [5., 2.8], [5., 0.], [-5., 0.]];
+    let tile = [0, 1, 2, 0, 2, 3].map(|i| TerrainVertex::new(corners[i], fine, coarse));
+    let surface = world.surfaces.len();
+    world.surfaces.push(Surface { material_flags: genos_render::MAT_TERRAIN, ..Surface::default() });
+    world.objects.push(Object {
+        hidden: false, affects_light: false,
+        bounds: Bounds { center: [0., 0., 1.4], half: [5., 0.1, 1.4] },
+        kind: DrawKind::Terrain { patch: TerrainPatch::new(tile.to_vec()), surface, blend: 0.0 },
+    });
+    let tile_red = wall(&world);
+    if let DrawKind::Terrain { blend, .. } = &mut world.objects.last_mut().expect("tile").kind {
+        *blend = 1.0;
+    }
+    let tile_blue = wall(&world);
+    eprintln!("wall indirect RGB over tile: fine {tile_red:?}, coarse {tile_blue:?}");
+    assert!(tile_red[0] > tile_blue[0] + 20 && tile_blue[2] > tile_red[2] + 20, "stale terrain bounce");
+}
+
 #[test]
 fn terrain_sky_lights_a_lid_more_than_its_shaded_side() {
     use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};

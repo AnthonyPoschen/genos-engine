@@ -98,6 +98,40 @@ For a [moving-ray sweep](experiments/RAYS-lamp-work.md#image-checks), start with
 
 `tools/lighting/cone_stability_gate.py --view hall|sponza --size WxH` grades four failure modes with the scene paused: A, still-camera flicker no worse than the old path's; B, nothing dropped; C, every cascade-0 probe keeps its seat (by world cell) within 1 mm after a 5° yaw and after a 10 cm step; D, turning away and back changes no pixel by more than one display code; E, a point lamp moved 0.5 m changes the frame, and the frame right after the move matches the one 30 frames later to one code; F, a sideways walk of 1 cm steps with the suns off pops no more than 2.5 times the old path's pixels (a pixel pops when its second difference over three steps is over 6 codes where depth, albedo and normal held). G, a walk of 4 m forward, a frame each 10 cm, past a clip-volume rebuild, rebuilds the field and dims no frame under 80% of its neighbours. Exposure is held fixed for D, E, F and G, fog is off unless `--fog on` (it keeps its own history). A few pixels (up to 6 of 2 million in Sponza) can move by one code after a long run of camera moves; the albedo view does not change, reflections off does not stop it, and its source is not found. `crates/render/tests/cone_stability.rs` is the CI form of B, C, D and E. `lighting.cone_stats` also reports `field`: the resident voxel field's points, voxels, bricks, MiB and build seconds, prefixed "coarse levels only" while a world's first field stands in; `tools/lighting/cone_cost.py` prints the seconds to first probes and to the fine levels. `genos-single-frame-cascade --renderer-field --eye X,Y,Z` builds the field about that eye and prints its clip volumes, build times and the world layer's faces; `--sun-check --eye X,Y,Z` compares the field's sun march with the exact sun ray over floor points within 16 m (sunlit points it blocks and the faces that block them; shadowed points it leaks onto and where their ray stops). `tools/lighting/cone_grade.py` grades cone mode and the old path against a CPU path-traced reference in the hall, room A, the Sponza atrium and dark corner (`--set` a cone setting; the trace is slow here, so small references: `--width 64 --block 4`). `crates/render/tests/cone_energy.rs` (ignored; `-- --ignored --nocapture`) measures the share of a lamp's, the sky's and a sunlit floor's bounce cone mode delivers against the old path's exact light. Pause with `time` and move with `wait`, not `step`: `step` advances the scene, the hall's lamps move, and the field is rebuilt under the measurement. The plan's section 18 has the numbers.
 
+## Terrain bounce
+
+Read `lighting.cone_stats.field` after a field build. The `ground samples`
+count covers upward faces before refinement. The number `below other surfaces`
+counts those below the top of each column. Expect some under a solid roof.
+The separate `side samples` and `underside samples` count steep faces
+and downward faces on opaque landscape models. A stack of closed cases
+should contribute to all three counts. The `visibility samples` count gives
+the number of surfaces with their own diffuse paths. Zero means the voxel
+estimate is active. Check for a field with only upward faces or more than
+65,532 samples. Allow 16 rendered frames after the last field swap for
+all directions to settle. These numbers measure geometry.
+To check the light itself, change only the face toward a neutral wall and
+measure that wall in the bounce view. A lid stripe that ignores the side
+colour can indicate missing faces. For a solid rectangular shadow,
+compare the same view at `cone_cascades.theta` 2 and 4. If the edge
+moves or softens, check directional sampling in the nearest cascade.
+An empty count near mapped terrain warrants a check of draw
+visibility, winding, height and the camera position. Compare the albedo,
+direct and bounce views at a fixed camera. With `cone_cascades.sun` off,
+the sun contribution should disappear from the receiver. The sky can
+still light the ground. Use [the wall test](README.md#terrain-bounce) to
+distinguish missing colour from missing shadowing.
+
+To test an enclosure, keep the camera and exposure fixed. Capture the same
+wall with the door open and temporarily blocked by an opaque, dark box.
+Repeat with the sky black and then with the sun black. An interior patch
+that stays bright with the door blocked can reveal a leak. A patch that
+stays black with the door open can reveal missed sky directions. Check
+both the wall and the floor at its base. A continuous slab can carry light
+across the wall during interpolation even when a ray stops at the wall.
+The `landscape_walls` picture test isolates the two sources without the
+game's exposure changes.
+
 ## MCP debug endpoints
 
 Run `cargo test -p genos-debug --test lighting_mcp` on a headless display with lavapipe to check presets, setting changes, compose dispatches and GPU timings. The harness finishes each immediate command in `Tools::before_draw`, then draws six frames before issuing the next request. Starting a draw batch before accepting the request could leave `list_presets` queued for its entire 60-second deadline on a cold runner. The test still has a 180-second overall limit. Use a frame loop for commands that need a draw to complete.

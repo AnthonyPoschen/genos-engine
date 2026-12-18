@@ -14,15 +14,15 @@ vec3 landscape_inverse(vec3 d) {
     return 1.0 / mix(d, vec3(LANDSCAPE_PARALLEL), lessThan(abs(d), vec3(LANDSCAPE_PARALLEL)));
 }
 
-bool landscape_box(uint at, vec3 eye, vec3 origin, vec3 inv) {
+bool landscape_box(uint at, vec3 eye, vec3 origin, vec3 inv, float limit) {
     precise vec3 a = (landscape_point(at) - eye - origin) * inv;
     precise vec3 b = (landscape_point(at + 4u) - eye - origin) * inv;
     vec3 lo = min(a, b);
     vec3 hi = max(a, b);
-    return max(max(lo.x, lo.y), max(lo.z, LANDSCAPE_START)) <= min(hi.x, min(hi.y, hi.z));
+    return max(max(lo.x, lo.y), max(lo.z, LANDSCAPE_START)) <= min(limit, min(hi.x, min(hi.y, hi.z)));
 }
 
-bool landscape_hit(uint at, vec3 eye, vec3 origin, vec3 dir) {
+bool landscape_hit(uint at, vec3 eye, vec3 origin, vec3 dir, bool nearest, inout float limit, inout vec3 normal) {
     precise vec3 s = origin - (landscape_point(at) - eye);
     vec3 e1 = landscape_point(at + 3u);
     vec3 e2 = landscape_point(at + 6u);
@@ -30,44 +30,50 @@ bool landscape_hit(uint at, vec3 eye, vec3 origin, vec3 dir) {
     float det = dot(e1, p);
     vec3 q = cross(s, e1);
     vec3 uvt = vec3(dot(s, p), dot(dir, q), dot(e2, q)) / det;
-    return abs(det) > LANDSCAPE_PARALLEL && uvt.z > LANDSCAPE_START
-        && min(uvt.x, uvt.y) >= 0.0 && uvt.x + uvt.y <= 1.0;
+    if (abs(det) > LANDSCAPE_PARALLEL && uvt.z > LANDSCAPE_START && uvt.z < limit
+        && min(uvt.x, uvt.y) >= 0.0 && uvt.x + uvt.y <= 1.0) {
+        if (nearest) {
+            limit = uvt.z;
+            normal = cross(e1, e2) * sign(det);
+        }
+        return true;
+    }
+    return false;
 }
 
-bool landscape_mesh(uint root, vec3 eye, vec3 origin, vec3 dir) {
+bool landscape_mesh(uint root, vec3 eye, vec3 origin, vec3 dir, bool nearest, inout float limit, inout vec3 normal) {
     vec3 inv = landscape_inverse(dir);
+    float before = limit;
     uint end = root + mesh_field.words[root + 3u];
     uint at = root;
     [[dont_unroll]] while (at < end) {
         uint next = at + mesh_field.words[at + 3u];
-        if (!landscape_box(at, eye, origin, inv)) {
+        if (!landscape_box(at, eye, origin, inv, limit)) {
             at = next;
             continue;
         }
         uint count = mesh_field.words[at + 7u];
         at += LANDSCAPE_NODE;
         [[dont_unroll]] for (uint i = 0u; i < count; i++, at += LANDSCAPE_TRIANGLE) {
-            if (landscape_hit(at, eye, origin, dir)) return true;
+            if (landscape_hit(at, eye, origin, dir, nearest, limit, normal) && !nearest) return true;
         }
     }
-    return false;
+    return limit < before;
 }
 
-bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
+// Shadow queries stop at any blocker. Diffuse visibility needs the first
+// triangle and its normal facing the ray origin, including on thin walls.
+bool landscape_query(vec3 eye, vec3 origin, vec3 toward, bool nearest, inout float limit, out vec3 normal) {
+    normal = vec3(0.0);
     uint root = mesh_field.words[4];
     if (root == 0u) return false;
-    // Keep the eye separate until after subtracting it from the geometry.
-    // At 20 km, adding a close pixel's offset to the eye loses millimetres.
-    vec3 eye = lighting_eye_origin(p);
-    float distance_m = uintBitsToFloat(gbuf_word(p.y * pc.dims.x + p.x, 0u));
-    vec3 origin = lighting_eye_dir(p) * distance_m
-        + normal * (dot(normal, toward) < 0.0 ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT);
     vec3 inv = landscape_inverse(toward);
+    float before = limit;
     uint end = root + mesh_field.words[root + 3u];
     uint at = root;
     [[dont_unroll]] while (at < end) {
         uint next = at + mesh_field.words[at + 3u];
-        if (!landscape_box(at, eye, origin, inv)) {
+        if (!landscape_box(at, eye, origin, inv, limit)) {
             at = next;
             continue;
         }
@@ -77,12 +83,31 @@ bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
             mat3 rotation = transpose(mat3(landscape_point(at + 1u),
                 landscape_point(at + 5u), landscape_point(at + 9u)));
             vec3 translation = vec3(mf_f(at + 4u), mf_f(at + 8u), mf_f(at + 12u));
+            vec3 local = vec3(0.0);
             if (landscape_mesh(root + mesh_field.words[at], rotation * eye + translation,
-                               rotation * origin, rotation * toward))
-                return true;
+                               rotation * origin, rotation * toward, nearest, limit, local)) {
+                if (!nearest) return true;
+                normal = local * rotation;
+            }
         }
     }
-    return false;
+    return limit < before;
+}
+
+bool landscape_occluded(vec3 eye, vec3 origin, vec3 toward) {
+    vec3 normal;
+    float limit = 1e30;
+    return landscape_query(eye, origin, toward, false, limit, normal);
+}
+
+bool landscape_blocked(uvec2 p, vec3 normal, vec3 toward) {
+    // Keep the eye separate until after subtracting it from the geometry.
+    // At 20 km, adding a close pixel's offset to the eye loses millimetres.
+    vec3 eye = lighting_eye_origin(p);
+    float distance_m = uintBitsToFloat(gbuf_word(p.y * pc.dims.x + p.x, 0u));
+    vec3 origin = lighting_eye_dir(p) * distance_m
+        + normal * (dot(normal, toward) < 0.0 ? -LANDSCAPE_LIFT : LANDSCAPE_LIFT);
+    return landscape_occluded(eye, origin, toward);
 }
 
 vec3 landscape_sun(vec3 light, uvec2 p, vec3 normal) {

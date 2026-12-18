@@ -273,7 +273,8 @@ pub enum DrawKind {
 #[derive(Clone, Debug)]
 pub struct Object {
     pub hidden: bool,
-    /// When false, the object does not occlude and does not bounce light. It can still be drawn.
+    /// Include the object in the analytic lighting scene. Terrain and
+    /// registered landscape meshes supply their own shadows and bounce.
     pub affects_light: bool,
     pub bounds: Bounds,
     pub kind: DrawKind,

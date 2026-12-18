@@ -134,6 +134,24 @@ The source atlas scales images larger than 4096 on either axis to fit.
    A zero colored vertex count means the imported scene has no tint. A positive count still needs a visual check on the right primitive.
 6. Check the gap to the ground at triangle centers and edge midpoints with each inset level.
    Match the terrain triangle diagonal. Fix buried or competing faces before tuning the maps.
+7. Check [terrain bounce](../../docs/systems/lighting/README.md#terrain-bounce) on a neutral wall.
+   Compare a sunlit patch and a patch under a roof with the same material.
+   Change only the floor color. In the bounce view the wall should pick up that color
+   wherever light reaches the floor. Check which surface is on top first.
+   The floor panels inside the Long Rise hangars cover the yard gravel, so changing
+   the gravel alone tests the apron.
+8. To check solid props, put a stack of cases near a neutral wall. Keep the
+   camera, exposure, sun and lids fixed. In a test copy change only the
+   hidden side facing the wall from dark to light. Compare the same wall
+   pixels in the bounce view. They should brighten while distant canvas
+   stays steady. If each lid leaves a dark stripe and changing the sides
+   has no effect, check winding and the [side samples](../../docs/systems/lighting/debug-standard.md#terrain-bounce).
+   A single-sided lid cannot represent a closed case. Model the sides and
+   bottom, and reserve double-sided materials for sheets.
+9. If a shaded room looks too orange, run the [doorway test](../../docs/systems/lighting/debug-standard.md#terrain-bounce)
+   before changing the material. Save the open and blocked exposures for
+   sun alone and sky alone. Check the wall behind the cases and the narrow
+   strip where the floor passes under it. Keep AO and the texture fixed.
 
 ## Prove the change in the game
 
