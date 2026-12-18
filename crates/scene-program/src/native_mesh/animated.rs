@@ -1,0 +1,364 @@
+//! A temporary native actor in an existing world, driven by its authored animator.
+use std::{collections::BTreeMap, ops::Range, path::Path};
+
+use genos_meshkernel::Mesh;
+use genos_render::{Bounds, DrawKind, MaterialAtlas, World};
+use genos_scene::{
+    animator::{Animator, AnimatorDef},
+    MeshSnapshot, PoseSource, ViewChannel,
+};
+
+use super::{append, set_keys, CorrectedSkin, MeshDraw, Transform};
+use crate::{
+    mesh_snapshot::{native_snapshot, project_root, Rest},
+    rig_bridge::{shared_clips, Rig},
+};
+
+pub(crate) fn rest_pose(rig: &Rig) -> Rest {
+    let rest_pose = rig.rest();
+    (
+        rest_pose
+            .iter()
+            .map(|j| [j.translation.x, j.translation.y, j.translation.z])
+            .collect(),
+        rest_pose
+            .iter()
+            .map(|j| [j.rotation.x, j.rotation.y, j.rotation.z, j.rotation.w])
+            .collect(),
+        rest_pose
+            .iter()
+            .map(|j| [j.scale.x, j.scale.y, j.scale.z])
+            .collect(),
+    )
+}
+
+pub(crate) fn bind_animator(
+    mesh: &Mesh,
+    root: &Path,
+    rig: &Rig,
+    clips: &[genos_load::Clip],
+    worn: &BTreeMap<String, String>,
+) -> Result<Animator, String> {
+    let anim = mesh
+        .links
+        .anim
+        .as_ref()
+        .ok_or("the document names no animator (set_anim)")?;
+    let text = std::fs::read_to_string(root.join(&anim.path))
+        .map_err(|e| format!("{}: {e}", anim.path))?;
+    let names: Vec<String> = clips.iter().map(|c| c.name.clone()).collect();
+    let def = AnimatorDef::parse(&text, &names).map_err(|e| format!("{}: {e}", anim.path))?;
+    let skeleton = match &mesh.links.skeleton {
+        Some(sk) => {
+            let text = std::fs::read_to_string(root.join(&sk.path))
+                .map_err(|e| format!("{}: {e}", sk.path))?;
+            Some(genos_assets::anim::Skeleton::from_json(
+                &genos_mcp::json::parse(&text)?,
+            )?)
+        }
+        None => None,
+    };
+    let groups = skeleton
+        .as_ref()
+        .map(|s| s.groups.clone())
+        .unwrap_or_default();
+    let joints: Vec<String> = rig
+        .skeleton
+        .joints()
+        .iter()
+        .map(|j| j.name.clone())
+        .collect();
+    let mut animator = Animator::bind(
+        def,
+        &joints,
+        &groups,
+        crate::mesh_snapshot::animation_settings(),
+    )?;
+    animator.set_skeleton(rig.skeleton.clone());
+    // The skeleton's ranges of motion and share rules: the clamp, the look's chain and the probe.
+    if let Some(skeleton) = &skeleton {
+        animator.set_limits(crate::rig_bridge::limits_of(skeleton, &joints));
+    }
+    // The sockets with what the character wears: the outermost worn layer that gives one wins.
+    // A surface socket is skinned by its anchor's bones, at its worn rest place.
+    for socket in &genos_meshkernel::layers::resolved_sockets(mesh, worn) {
+        let bones: Vec<(String, f64)> = match &socket.surface {
+            Some(anchor) => genos_meshkernel::surface_socket::binding(mesh, anchor),
+            None => socket.bone.iter().map(|b| (b.clone(), 1.0)).collect(),
+        };
+        let binding: Vec<(usize, genos_scene::Vec3, f32)> = bones
+            .iter()
+            .filter_map(|(name, w)| {
+                let (&slot, bone) = (
+                    rig.slot.get(name)?,
+                    mesh.model.bones.iter().find(|b| &b.name == name)?,
+                );
+                let at = |k: usize| genos_math::f32_from_f64(socket.position[k] - bone.position[k]);
+                Some((
+                    slot,
+                    genos_scene::Vec3::new(at(0), at(1), at(2)),
+                    genos_math::f32_from_f64(*w),
+                ))
+            })
+            .collect();
+        animator.set_socket_skinned(&socket.name, binding);
+    }
+    // The clips' named curves (the feet's plant curves), by the clip's place in the source.
+    for (clip, curve, keys) in crate::rig_bridge::clip_curves(mesh, root, worn) {
+        if let Some(at) = clips
+            .iter()
+            .position(|c| c.name == clip)
+            .and_then(|i| u16::try_from(i).ok())
+        {
+            animator.set_curve(at, &curve, keys);
+        }
+    }
+    Ok(animator)
+}
+
+/// Prepared on a loading thread. No editor document or playback clock is shared.
+pub struct AnimatedMesh {
+    shown: MeshSnapshot,
+    positions: Vec<[f32; 3]>,
+    motion: Motion,
+}
+
+struct Motion {
+    rig: Rig,
+    clips: Vec<genos_load::Clip>,
+    rest: Rest,
+    animator: Animator,
+    skin: CorrectedSkin,
+    tick: u32,
+    due: f64,
+}
+
+/// A temporary draw and its per-instance clock. Remove it before replacing the world.
+pub struct AnimatedInstance {
+    motion: Motion,
+    objects: Range<usize>,
+    bounds: Vec<Bounds>,
+    palette: usize,
+    surfaces: Range<usize>,
+    color: AtlasMark,
+    normal: AtlasMark,
+}
+
+// The batch allocator appends complete rows. Retain the original stride and key
+// instead of keeping another copy of the terrain textures for the whole session.
+struct AtlasMark {
+    width: u32,
+    height: u32,
+    key: u64,
+}
+
+impl AtlasMark {
+    fn new(a: &MaterialAtlas) -> Self {
+        Self {
+            width: a.width,
+            height: a.height,
+            key: a.key,
+        }
+    }
+
+    fn restore(self, a: &mut MaterialAtlas) {
+        if self.key == a.key {
+            return;
+        }
+        let old = self.width as usize * 4;
+        let stride = a.width as usize * 4;
+        let rows = self.height as usize;
+        if old != stride {
+            for y in 1..rows {
+                a.rgba.copy_within(y * stride..y * stride + old, y * old);
+            }
+        }
+        a.rgba.truncate(old * rows);
+        a.width = self.width;
+        a.height = self.height;
+        a.key = self.key;
+    }
+}
+
+impl AnimatedMesh {
+    /// Load the default outfit, rig, clip sets and animation graph.
+    ///
+    /// # Errors
+    /// Returns a diagnostic for invalid assets, links, skin bindings or animation graphs.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let full = path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let name = full
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("mesh needs a file name")?;
+        let root = project_root(Some(&full));
+        let mesh = Mesh::load_file(&full)?;
+        let rig = Rig::from_mesh(&mesh)?;
+        let mut clips = mesh
+            .clips()
+            .into_iter()
+            .map(|c| rig.clip_of(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (linked, errors) = shared_clips(&mesh, &root);
+        if !errors.is_empty() {
+            return Err(errors.join(", "));
+        }
+        for (_, clip) in linked {
+            if !clips.iter().any(|c| c.name == clip.name) {
+                clips.push(rig.clip_of(&clip)?);
+            }
+        }
+        let worn = BTreeMap::new();
+        let animator = bind_animator(&mesh, &root, &rig, &clips, &worn)?;
+        let snapshot = native_snapshot(&mesh, name, 0, Some(&full), false);
+        let (mut shown, positions) =
+            snapshot.outfit(&worn, &std::collections::BTreeSet::new(), None);
+        let skin = CorrectedSkin::prepare(&mut shown)?;
+        let motion = Motion {
+            rest: rest_pose(&rig),
+            rig,
+            clips,
+            animator,
+            skin,
+            tick: 0,
+            due: 1.0,
+        };
+        Ok(Self {
+            shown,
+            positions,
+            motion,
+        })
+    }
+
+    /// Upload the default outfit once. Use the returned handle with this world only.
+    ///
+    /// # Errors
+    /// The mesh has no drawable skinned triangles or the first pose cannot be sampled.
+    pub fn attach(self, world: &mut World) -> Result<AnimatedInstance, String> {
+        let draw = MeshDraw {
+            snapshot: &self.shown,
+            rest_positions: &self.positions,
+            material: genos_scene::PreviewMaterial::default(),
+            channel: ViewChannel::Lit,
+        };
+        if !super::use_gpu_skinning(&draw) {
+            return Err("missing skinned rest positions".into());
+        }
+        let start = world.objects.len();
+        let palette = world.skins.len();
+        let surfaces = world.surfaces.len();
+        let color = AtlasMark::new(&world.color_atlas);
+        let normal = AtlasMark::new(&world.normal_atlas);
+        let _ = append(world, &draw, &set_keys(&self.shown));
+        let mut actor = AnimatedInstance {
+            motion: self.motion,
+            objects: start..world.objects.len(),
+            bounds: world.objects[start..].iter().map(|o| o.bounds).collect(),
+            palette,
+            surfaces: surfaces..world.surfaces.len(),
+            color,
+            normal,
+        };
+        if let Err(error) = actor.update(world, 0.0, Transform::IDENTITY, false) {
+            actor.remove(world);
+            return Err(error);
+        }
+        Ok(actor)
+    }
+}
+
+impl AnimatedInstance {
+    pub fn animator_mut(&mut self) -> &mut Animator {
+        &mut self.motion.animator
+    }
+
+    /// Advance at the simulation tick rate and move the resident draw without rebuilding vertices.
+    ///
+    /// # Errors
+    /// The world lost the actor or the rig returned an invalid palette.
+    pub fn update(
+        &mut self,
+        world: &mut World,
+        seconds: f32,
+        transform: Transform,
+        visible: bool,
+    ) -> Result<(), String> {
+        let m = &mut self.motion;
+        let src = PoseSource {
+            clips: &m.clips,
+            rest_t: &m.rest.0,
+            rest_r: &m.rest.1,
+            rest_s: &m.rest.2,
+        };
+        let elapsed = seconds.clamp(0.0, 1.0);
+        m.due += f64::from(elapsed) * f64::from(genos_scene::SIM_HZ);
+        let palette = world
+            .skins
+            .get_mut(self.palette)
+            .ok_or("missing animated mesh skin")?;
+        if m.due >= 1.0 {
+            m.animator.set_frame_dt(elapsed);
+            while m.due >= 1.0 {
+                let _ = m.animator.tick(
+                    &src,
+                    genos_scene::AnimFrame {
+                        tick: m.tick,
+                        distance_m: 1.0,
+                    },
+                );
+                m.tick = m.tick.wrapping_add(1);
+                m.due -= 1.0;
+            }
+            m.skin
+                .update(&m.rig.palette(m.animator.pose())?.dual_quats, palette)?;
+        }
+        let matrix = transform.pose();
+        let parts = world
+            .objects
+            .get_mut(self.objects.clone())
+            .ok_or("lost animated draw")?;
+        for (obj, bounds) in parts.iter_mut().zip(&self.bounds) {
+            let DrawKind::SkinnedMesh { pose, skin, .. } = &mut obj.kind else {
+                return Err("expected skinned draw".into());
+            };
+            if *skin != self.palette {
+                return Err("different animated draw".into());
+            }
+            *pose = matrix;
+            obj.hidden = !visible;
+            let (low, high) = super::spawn::extents(*bounds);
+            obj.bounds = crate::placed::world_bounds(pose, low, high);
+        }
+        Ok(())
+    }
+
+    /// Release the preview's append-only resources. Preserve any later scene additions.
+    pub fn remove(self, world: &mut World) {
+        let Some(parts) = world.objects.get_mut(self.objects.clone()) else {
+            return;
+        };
+        if !parts
+            .iter()
+            .all(|o| matches!(&o.kind, DrawKind::SkinnedMesh {skin,..} if *skin==self.palette))
+        {
+            return;
+        }
+        for part in parts {
+            part.hidden = true;
+        }
+        if world.objects.len() != self.objects.end {
+            return;
+        }
+        world.objects.truncate(self.objects.start);
+        if world.skins.len() == self.palette + 1 {
+            world.skins.pop();
+        }
+        if world.surfaces.len() == self.surfaces.end {
+            world.surfaces.truncate(self.surfaces.start);
+            self.color.restore(&mut world.color_atlas);
+            self.normal.restore(&mut world.normal_atlas);
+        }
+    }
+}

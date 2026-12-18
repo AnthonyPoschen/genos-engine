@@ -1,0 +1,289 @@
+//! Post-skin corrective shapes for a resident native mesh.
+use genos_math::{Quat, Vec3};
+use genos_render::BoneDualQuat;
+use genos_scene::{MeshSnapshot, SnapshotCorrective};
+
+/// Each corrected vertex gets a single palette entry for its blended rotation
+/// and corrected translation. All triangle corners at that vertex share it.
+pub struct CorrectedSkin {
+    bones: usize,
+    shapes: Vec<SnapshotCorrective>,
+    vertices: Vec<Binding>,
+    offsets: Vec<[f32; 3]>,
+}
+
+struct Binding {
+    vertex: usize,
+    joints: [u16; 4],
+    weights: [f32; 4],
+}
+
+impl CorrectedSkin {
+    /// Transfer the outfit's bone correctives to its palette before [`super::append`].
+    /// Call [`Self::update`] before drawing the first pose.
+    ///
+    /// # Errors
+    /// Reject missing vertices, bones or weights and palettes beyond the GPU joint index range.
+    pub fn prepare(snapshot: &mut MeshSnapshot) -> Result<Self, String> {
+        let bones = snapshot.bones.len();
+        let count = snapshot.positions.len();
+        if bones == 0 || count == 0 || snapshot.skin_influences.len() != count {
+            return Err("a skinned mesh needs bones and one binding per vertex".into());
+        }
+        if bones > usize::from(u16::MAX) + 1 {
+            return Err(format!("{bones} bones exceed the 16-bit joint index range"));
+        }
+        let mut slots = vec![None; count];
+        let mut vertices = Vec::new();
+        for shape in &snapshot.bone_correctives {
+            for joint in [Some(shape.bone), shape.parent].into_iter().flatten() {
+                if usize::try_from(joint).map_or(true, |i| i >= bones) {
+                    return Err(format!("corrective refers to missing bone {joint}"));
+                }
+            }
+            for &(id, _) in &shape.deltas {
+                let vertex = usize::try_from(id).map_err(|_| "corrective vertex index overflow")?;
+                let slot = slots
+                    .get_mut(vertex)
+                    .ok_or_else(|| format!("corrective refers to missing vertex {id}"))?;
+                if slot.is_none() {
+                    *slot = Some(u16::try_from(bones + vertices.len())
+                        .map_err(|_| format!("{bones} bones plus corrected vertices exceed the 16-bit joint index range"))?);
+                    let (joints, weights) = snapshot.skin_influences[vertex];
+                    vertices.push(Binding {
+                        vertex,
+                        joints,
+                        weights,
+                    });
+                }
+            }
+        }
+        if snapshot
+            .skin_influences
+            .iter()
+            .any(|(joints, _)| joints.iter().any(|&i| usize::from(i) >= bones))
+        {
+            return Err("skin binding refers to a missing bone".into());
+        }
+        for (binding, slot) in snapshot.skin_influences.iter_mut().zip(slots) {
+            if let Some(index) = slot {
+                *binding = ([index, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+            }
+        }
+        snapshot.has_correctives = false;
+        Ok(Self {
+            bones,
+            shapes: std::mem::take(&mut snapshot.bone_correctives),
+            offsets: if vertices.is_empty() {
+                Vec::new()
+            } else {
+                vec![[0.0; 3]; count]
+            },
+            vertices,
+        })
+    }
+
+    /// Write the rig and its corrected transforms to the instance's skin palette.
+    ///
+    /// # Errors
+    /// The pose must contain one dual quaternion per original bone.
+    pub fn update(
+        &mut self,
+        dqs: &[[[f32; 4]; 2]],
+        dest: &mut Vec<BoneDualQuat>,
+    ) -> Result<(), String> {
+        if dqs.len() != self.bones {
+            return Err(format!(
+                "expected {} skin bones, got {}",
+                self.bones,
+                dqs.len()
+            ));
+        }
+        self.offsets.fill([0.0; 3]);
+        MeshSnapshot::apply_bone_correctives(&self.shapes, dqs, &mut self.offsets);
+        dest.clear();
+        dest.reserve(self.bones + self.vertices.len());
+        dest.extend(dqs.iter().map(|&[real, dual]| BoneDualQuat { real, dual }));
+        dest.extend(
+            self.vertices
+                .iter()
+                .map(|binding| binding.transform(dqs, self.offsets[binding.vertex])),
+        );
+        Ok(())
+    }
+}
+
+fn quat([x, y, z, w]: [f32; 4]) -> Quat {
+    Quat::new(x, y, z, w)
+}
+
+impl Binding {
+    fn transform(&self, dqs: &[[[f32; 4]; 2]], [x, y, z]: [f32; 3]) -> BoneDualQuat {
+        let reference = quat(dqs[usize::from(self.joints[0])][0]);
+        let mut real = quat([0.0; 4]);
+        let mut dual = quat([0.0; 4]);
+        for (joint, weight) in self.joints.into_iter().zip(self.weights) {
+            if weight > 0.0 {
+                let [rotation, translation] = dqs[usize::from(joint)].map(quat);
+                let scale = if reference.dot(rotation) < 0.0 {
+                    -weight
+                } else {
+                    weight
+                };
+                real = real + rotation * scale;
+                dual = dual + translation * scale;
+            }
+        }
+        let length = real.length();
+        if length > 1e-6 {
+            real = real * length.recip();
+            dual = dual * length.recip();
+        } else {
+            real = Quat::IDENTITY;
+        }
+        // A translation after skinning adds 0.5 * (offset, 0) * real to the dual part.
+        let half = Vec3::new(x, y, z) * 0.5;
+        let axis = Vec3::new(real.x, real.y, real.z);
+        let delta = half * real.w + half.cross(axis);
+        dual = dual + Quat::new(delta.x, delta.y, delta.z, -half.dot(axis));
+        BoneDualQuat {
+            real: [real.x, real.y, real.z, real.w],
+            dual: [dual.x, dual.y, dual.z, dual.w],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_mesh::{append, set_keys, MeshDraw};
+    use genos_render::{DrawKind, World};
+    use genos_scene::{Floor, Scene, SnapshotBone, ViewChannel};
+
+    fn triangle() -> MeshSnapshot {
+        let root = SnapshotBone {
+            name: "root".into(),
+            head: [0.0; 3],
+            tail: None,
+            parent: None,
+        };
+        let child = SnapshotBone {
+            name: "hinge".into(),
+            parent: Some(0),
+            ..root.clone()
+        };
+        let fold = SnapshotCorrective {
+            bone: 1,
+            parent: Some(0),
+            axis: [1.0, 0.0, 0.0],
+            trigger_deg: 90.0,
+            falloff_deg: 45.0,
+            deltas: vec![(0, [0.1, 0.05, 0.0]), (1, [-0.1, 0.0, 0.02])],
+        };
+        let lift = SnapshotCorrective {
+            bone: 0,
+            parent: None,
+            axis: [0.0, 1.0, 0.0],
+            deltas: vec![(0, [0.0, 0.2, 0.0])],
+            ..fold.clone()
+        };
+        MeshSnapshot {
+            positions: vec![[1.0, 0.2, 0.3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            faces: vec![vec![0, 1, 2]],
+            bones: vec![root, child],
+            skin_influences: vec![
+                ([0, 1, 0, 0], [0.7, 0.3, 0.0, 0.0]),
+                ([0; 4], [0.0; 4]),
+                ([1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+            ],
+            has_correctives: true,
+            bone_correctives: vec![fold, lift],
+            ..MeshSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn resident_draw_matches_cpu_corrections_through_a_bend_and_release() -> Result<(), String> {
+        let original = triangle();
+        let mut shown = original.clone();
+        let mut skin = CorrectedSkin::prepare(&mut shown)?;
+        let draw = MeshDraw {
+            snapshot: &shown,
+            rest_positions: &shown.positions,
+            material: genos_scene::PreviewMaterial::default(),
+            channel: ViewChannel::Lit,
+        };
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 1.0,
+            half_z: 1.0,
+            color: [0.5; 3],
+        }));
+        let _ = append(&mut world, &draw, &set_keys(&shown));
+        let object = world.objects.last().ok_or("missing draw")?;
+        let DrawKind::SkinnedMesh {
+            vertices,
+            joints,
+            weights,
+            skin: index,
+            ..
+        } = &object.kind
+        else {
+            return Err("the corrected mesh lost its GPU skin".into());
+        };
+        let bindings: Vec<_> = joints
+            .iter()
+            .copied()
+            .zip(weights.iter().copied())
+            .collect();
+        // The hinge's opposite quaternion sign exercises the short-arc blend.
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let bend = [
+            [[0.0, h, 0.0, h], [h * 0.2, 0.0, h * 0.2, 0.0]],
+            [[-0.5, -0.5, 0.5, -0.5], [0.0; 4]],
+        ];
+        let rest = [[[0.0, 0.0, 0.0, 1.0], [0.0; 4]]; 2];
+        for (pose, lift) in [(bend, 0.25), (rest, 0.0)] {
+            let mut expected = Vec::new();
+            MeshSnapshot::skin_positions_cpu(
+                &original.positions,
+                &original.skin_influences,
+                &pose,
+                &mut expected,
+            );
+            let initial_y = expected[0][1];
+            MeshSnapshot::apply_bone_correctives(&original.bone_correctives, &pose, &mut expected);
+            assert!((expected[0][1] - initial_y - lift).abs() < 1e-6);
+            skin.update(&pose, &mut world.skins[*index])?;
+            let palette: Vec<_> = world.skins[*index]
+                .iter()
+                .map(|dq| [dq.real, dq.dual])
+                .collect();
+            let mut actual = Vec::new();
+            MeshSnapshot::skin_positions_cpu(vertices, &bindings, &palette, &mut actual);
+            assert_eq!(actual.len(), expected.len());
+            for (got, want) in actual.iter().flatten().zip(expected.iter().flatten()) {
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "draw {actual:?}, CPU {expected:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_palette_keeps_the_original_cpu_bindings() -> Result<(), String> {
+        let mut snapshot = triangle();
+        snapshot
+            .bones
+            .resize(usize::from(u16::MAX), snapshot.bones[0].clone());
+        let bindings = snapshot.skin_influences.clone();
+        assert!(CorrectedSkin::prepare(&mut snapshot).is_err());
+        assert_eq!(snapshot.skin_influences, bindings);
+        // Both vertices fit when the final palette entry has index 65535.
+        snapshot.bones.pop();
+        CorrectedSkin::prepare(&mut snapshot)?;
+        Ok(())
+    }
+}

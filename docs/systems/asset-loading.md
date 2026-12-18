@@ -28,6 +28,22 @@ The GPU mesh viewer and games using `genos_scene_program::native_mesh` (feature 
 - Call `spawn(path, transform)` to add a scene model and its draws. A missing preload returns an error immediately. Each instance gets independent bounds, transform and, where applicable, a skin palette. Materials stay in the world's atlases. Draws still copy vertex arrays. A mesh with pose correctives uses the same CPU geometry as the viewer at rest. The game supplies animation updates.
 - Borrow `world()` for rendering or transfer ownership with `into_world()`. Discard the scene to release the prefab cache and reload changes. GPU upload and first presentation are separate costs. Existing glTF `scene.spawn` and editable, revision-tracked `mesh_doc_place` keep their own formats and lifetimes.
 
+For a temporary actor in an existing world, run `AnimatedMesh::load(path)`
+on a worker and call `attach(world)` once on the host. Set parameters on
+`animator_mut()` and pass elapsed seconds, the world transform and
+visibility to `update`. The instance ticks its own animation graph using
+the same rig, limits, sockets and clip curves as the viewer. Call
+`remove(world)` in reverse attachment order to release the draws,
+palette and added atlas rows. Adding permanent world objects above a
+temporary actor prevents its storage from being reclaimed until unload.
+
+Post-skin bone corrections share a palette slot across the triangle
+corners of each affected vertex. This keeps vertices resident through
+playback. Bones and corrected vertices together must fit 65,536 entries.
+Run `cargo test -p genos-scene-program --features mesh corrected_skin`
+to compare bend and release against the CPU result and exercise the limit.
+
+
 For a scene capture, check for `loaded mesh` before the shot in `logs/run.log`. The `--frames` counter includes frames presented while the scene worker runs. A two-frame test can show an empty stage even when loading works.
 
 Run these with the LFS assets present in separate release processes. The viewer probe compares the default outfit's geometry and atlas keys with a spawned instance. The game probe measures first preload and 11 resident CPU spawns. The ordinary test suite also removes a source after preload and spawns twice.

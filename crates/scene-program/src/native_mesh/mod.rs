@@ -6,11 +6,15 @@ use genos_scene::{discover_sibling_maps, MeshSnapshot, PreviewMaterial, Snapshot
 use std::collections::BTreeMap;
 use std::path::Path;
 
+pub(crate) mod animated;
+mod corrected_skin;
 mod geometry;
 mod spawn;
 pub(crate) mod stage;
 pub(crate) mod textures;
 pub use crate::placed::Transform;
+pub use animated::{AnimatedInstance, AnimatedMesh};
+use corrected_skin::CorrectedSkin;
 use geometry::bounds_of;
 pub use geometry::{triangulate_snapshot, Triangulated};
 pub use spawn::{Instance, NativeScene};

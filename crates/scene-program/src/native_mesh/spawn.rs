@@ -196,7 +196,7 @@ impl NativeScene {
     }
 }
 
-fn extents(b: Bounds) -> ([f32; 3], [f32; 3]) {
+pub(super) fn extents(b: Bounds) -> ([f32; 3], [f32; 3]) {
     (
         std::array::from_fn(|i| b.center[i] - b.half[i]),
         std::array::from_fn(|i| b.center[i] + b.half[i]),

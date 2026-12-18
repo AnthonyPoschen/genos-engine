@@ -38,7 +38,7 @@ pub(crate) fn document_root(name: &str) -> PathBuf {
 /// One document revision's rig and clip-set clips, for playing a clip the
 /// document does not hold itself. Rebuilt when the document or its revision changes.
 /// Rest translations, rotations and scales per runtime slot, as `PoseSource` reads them.
-type Rest = (Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<[f32; 3]>);
+pub(crate) type Rest = (Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<[f32; 3]>);
 
 struct Shared {
     name: String,
@@ -710,7 +710,7 @@ pub(crate) use crate::native_mesh::textures::texture_at;
 /// skeleton's bone groups, with the parameters MCP set; ticked on the sim
 /// tick up to `time` seconds. A time before the last tick starts it over.
 fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) -> Result<Vec<genos_scene::JointTransform>, String> {
-    use genos_scene::animator::{Animator, AnimatorDef};
+    use genos_scene::animator::Animator;
     let target = genos_math::f32_from_f64(f64::from(time.max(0.0)) * f64::from(genos_scene::SIM_HZ));
     // A clamped whole number of ticks, read back as an integer without a lossy cast.
     let target: u32 = if target.is_finite() { format!("{:.0}", target.floor().clamp(0.0, 4.0e9)).parse().unwrap_or(0) } else { 0 };
@@ -718,48 +718,7 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
     if restart {
         let root = document_root(&shared.name);
         let built = (|| -> Result<(Animator, u32), String> {
-            let anim = mesh.links.anim.as_ref().ok_or("the document names no animator (set_anim)")?;
-            let text = std::fs::read_to_string(root.join(&anim.path)).map_err(|e| format!("{}: {e}", anim.path))?;
-            let names: Vec<String> = shared.all.iter().map(|c| c.name.clone()).collect();
-            let def = AnimatorDef::parse(&text, &names).map_err(|e| format!("{}: {e}", anim.path))?;
-            let skeleton = match &mesh.links.skeleton {
-                Some(sk) => {
-                    let text = std::fs::read_to_string(root.join(&sk.path)).map_err(|e| format!("{}: {e}", sk.path))?;
-                    Some(genos_assets::anim::Skeleton::from_json(&genos_mcp::json::parse(&text)?)?)
-                }
-                None => None,
-            };
-            let groups = skeleton.as_ref().map(|s| s.groups.clone()).unwrap_or_default();
-            let joints: Vec<String> = shared.rig.skeleton.joints().iter().map(|j| j.name.clone()).collect();
-            let mut animator = Animator::bind(def, &joints, &groups, animation_settings())?;
-            animator.set_skeleton(shared.rig.skeleton.clone());
-            // The skeleton's ranges of motion and share rules: the clamp, the look's chain and the probe.
-            if let Some(skeleton) = &skeleton {
-                animator.set_limits(crate::rig_bridge::limits_of(skeleton, &joints));
-            }
-            // The sockets with what the character wears: the outermost worn layer that gives one wins.
-            // A surface socket is skinned by its anchor's bones, at its worn rest place.
-            for socket in &genos_meshkernel::layers::resolved_sockets(mesh, &shared.worn) {
-                let bones: Vec<(String, f64)> = match &socket.surface {
-                    Some(anchor) => genos_meshkernel::surface_socket::binding(mesh, anchor),
-                    None => socket.bone.iter().map(|b| (b.clone(), 1.0)).collect(),
-                };
-                let binding: Vec<(usize, genos_scene::Vec3, f32)> = bones
-                    .iter()
-                    .filter_map(|(name, w)| {
-                        let (&slot, bone) = (shared.rig.slot.get(name)?, mesh.model.bones.iter().find(|b| &b.name == name)?);
-                        let at = |k: usize| genos_math::f32_from_f64(socket.position[k] - bone.position[k]);
-                        Some((slot, genos_scene::Vec3::new(at(0), at(1), at(2)), genos_math::f32_from_f64(*w)))
-                    })
-                    .collect();
-                animator.set_socket_skinned(&socket.name, binding);
-            }
-            // The clips' named curves (the feet's plant curves), by the clip's place in the source.
-            for (clip, curve, keys) in crate::rig_bridge::clip_curves(mesh, &root, &shared.worn) {
-                if let Some(at) = shared.all.iter().position(|c| c.name == clip).and_then(|i| u16::try_from(i).ok()) {
-                    animator.set_curve(at, &curve, keys);
-                }
-            }
+            let mut animator = crate::native_mesh::animated::bind_animator(mesh, &root, &shared.rig, &shared.all, &shared.worn)?;
             // The held weapon's own sockets (its foregrip), on the bone that holds it.
             for held in crate::held::held_meshes(mesh, &root).0 {
                 if crate::held::worn(&shared.name, mesh, &held.slot).as_deref() != Some(held.option.as_str()) {
@@ -940,12 +899,7 @@ fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &
                 all.push(c.clone());
             }
         }
-        let rest_pose = rig.rest();
-        let rest = (
-            rest_pose.iter().map(|j| [j.translation.x, j.translation.y, j.translation.z]).collect(),
-            rest_pose.iter().map(|j| [j.rotation.x, j.rotation.y, j.rotation.z, j.rotation.w]).collect(),
-            rest_pose.iter().map(|j| [j.scale.x, j.scale.y, j.scale.z]).collect(),
-        );
+        let rest = crate::native_mesh::animated::rest_pose(&rig);
         cache.insert(name.to_owned(), Shared { name: name.to_owned(), revision, rig, clips, all, rest, animator: None, worn });
     }
     let shared = cache.get_mut(name).ok_or("no rig")?;
