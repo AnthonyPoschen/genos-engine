@@ -210,7 +210,7 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
 #include "cone_landscape.glsl"
 
 vec4 land_read(vec3 local, vec3 pos, vec3 n, int ax) {
-    vec2 uv = land_uv(local,ax) / LAND_STEP - 0.5;
+    vec2 uv = land_uv(local,ax) / LAND_STEP - CONE_HALF;
     ivec2 base = ivec2(floor(uv));
     vec2 f = fract(uv);
     vec3 sum = vec3(0.0);
@@ -231,7 +231,10 @@ vec4 land_read(vec3 local, vec3 pos, vec3 n, int ax) {
 // surfaces bordering the same patch of air. A sample facing away from
 // that point or separated by a clipping plane cannot contribute.
 vec4 land_detail(vec3 local, vec3 pos, vec3 n) {
-    vec3 lift = n * (0.25*LAND_STEP);
+    const float DETAIL_LIFT = 0.25 * LAND_STEP;
+    const float DETAIL_RADIUS_SQUARED = 2.0 * LAND_STEP * LAND_STEP;
+    const float DETAIL_MIN_WEIGHT = 0.25;
+    vec3 lift = n * DETAIL_LIFT;
     vec4 light = vec4(0.0);
     for (uint side=0u; side<6u; ++side) {
         vec2 cell = land_uv(local+lift,int(side/2u))/LAND_STEP;
@@ -240,11 +243,11 @@ vec4 land_detail(vec3 local, vec3 pos, vec3 n) {
             uint point = land_point(id);
             vec3 d = pos-land_vec(point)+lift;
             vec3 face = land_vec(point+3u);
-            float weight = 1.0 - dot(d,d)/(2.0*LAND_STEP*LAND_STEP);
+            float weight = 1.0 - dot(d,d)/DETAIL_RADIUS_SQUARED;
             if (weight > 0.0 && dot(d,face) > 0.0 && land_connected(id,d)) {
                 float align = max(dot(n,face),0.0);
                 vec3 incident = lighting_unpack_rgb9e5(ccoarse.cw[land_values(id)+3u]);
-                light += vec4(incident,1.0)*weight*(0.25+align);
+                light += vec4(incident,1.0)*weight*(DETAIL_MIN_WEIGHT+align);
             }
             id = ccoarse.cw[point+9u];
         }
@@ -256,7 +259,8 @@ vec3 landscape_irradiance(vec3 pos, vec3 n, vec3 fallback) {
     if ((pc.lamp.x & (1u << 25u)) == 0u || !cone_bounce_on()) return fallback;
     vec3 local = pos - land_vec(land_base());
     vec3 edge = min(local,vec3(float(LAND_SIDE)*LAND_STEP)-local);
-    float fade = smoothstep(0.0,6.0,min(edge.x,min(edge.y,edge.z)));
+    const float LAND_FADE = 6.0;
+    float fade = smoothstep(0.0,LAND_FADE,min(edge.x,min(edge.y,edge.z)));
     if (fade == 0.0) return fallback;
     int ax = land_axis(n);
     vec4 light = land_read(local,pos,n,ax);

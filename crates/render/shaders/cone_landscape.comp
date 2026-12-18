@@ -10,6 +10,14 @@ layout(local_size_x = 64) in;
 #include "cone_environment.glsl"
 #include "cone_landscape.glsl"
 
+const float TERRAIN_HEIGHT_PAD = 0.002;
+const float FLAT_GROUND_MIN_UP = 0.999;
+const float GOLDEN_TURN = 0.618033989;
+const float TANGENT_SWITCH = 0.9;
+const float EDGE_LIFT = 0.025;
+const float EDGE_PACK_SCALE = 1.0 / LAND_EDGE_REACH;
+const float PHASE_RANGE = 4294967296.0;
+
 // A tile is not part of the landscape triangle tree. Walk the XZ
 // cells inside its height interval, stopping at any nearer mesh.
 uint terrain_hit(vec3 origin, vec3 dir, inout float limit) {
@@ -19,8 +27,8 @@ uint terrain_hit(vec3 origin, vec3 dir, inout float limit) {
     float start = LANDSCAPE_START;
     float end = limit;
     vec3 inv = landscape_inverse(dir);
-    float a = (lo-origin.y-0.002)*inv.y;
-    float b = (hi-origin.y+0.002)*inv.y;
+    float a = (lo-origin.y-TERRAIN_HEIGHT_PAD)*inv.y;
+    float b = (hi-origin.y+TERRAIN_HEIGHT_PAD)*inv.y;
     start = max(start,min(a,b));
     end = min(end,max(a,b));
     if (start > end) return 0u;
@@ -74,7 +82,7 @@ uint first_surface(vec3 pos, vec3 n, vec3 dir) {
     vec2 cell = land_uv(at-land_vec(land_base()), axis) / LAND_STEP;
     // A flat apron can extend well beyond the local field. Use its
     // border only for a real hit on the same upward plane.
-    if (normal.y > 0.999) cell = clamp(cell,0.0,float(LAND_SIDE-1u));
+    if (normal.y > FLAT_GROUND_MIN_UP) cell = clamp(cell,0.0,float(LAND_SIDE-1u));
     uint id = land_match(ivec2(floor(cell)), axis, at, normal);
     int alternate = land_alternate(normal,axis);
     if (id == 0u && alternate != axis) {
@@ -88,8 +96,8 @@ uint first_surface(vec3 pos, vec3 n, vec3 dir) {
 // a stable world-space phase so adjacent samples see different aperture edges.
 vec3 direction(vec3 n, vec3 tangent, float phase, uint j) {
     j = bitfieldReverse(j)>>25u;
-    float radius2 = (float(j)+0.5) / float(2u*LAND_LINK_PAIRS);
-    float phi = CONE_TAU * fract(phase + float(j)*0.618033989);
+    float radius2 = (float(j)+CONE_HALF) / float(2u*LAND_LINK_PAIRS);
+    float phi = CONE_TAU * fract(phase + float(j)*GOLDEN_TURN);
     return n*sqrt(1.0-radius2) + sqrt(radius2)*(tangent*cos(phi)+cross(n,tangent)*sin(phi));
 }
 
@@ -109,19 +117,19 @@ void main() {
     uint point = land_point(id);
     vec3 pos = land_vec(point);
     vec3 n = land_vec(point+3u);
-    vec3 tangent = normalize(cross(n,abs(n.y)<0.9 ? vec3(0,1,0) : vec3(1,0,0)));
+    vec3 tangent = normalize(cross(n,abs(n.y)<TANGENT_SWITCH ? vec3(0,1,0) : vec3(1,0,0)));
     if (stage == 9u) {
         // Locate discontinuities before the first exchange. A small lift
         // passes over the edge of a floor overlay and still meets the wall.
         for (uint i=0u; i<4u; ++i) {
             vec3 dir = (i<2u ? tangent : cross(n,tangent)) * ((i&1u)==0u ? 1.0 : -1.0);
             vec3 normal;
-            float t = 2.0*LAND_STEP;
+            float t = LAND_EDGE_REACH;
             uint plane = 0u;
-            if (landscape_query(pos,n*0.025,dir,true,t,normal)) {
+            if (landscape_query(pos,n*EDGE_LIFT,dir,true,t,normal)) {
                 normal = normalize(normal);
-                float d = -dot(normal,n*0.025+t*dir);
-                plane = packSnorm4x8(vec4(normal,d*2.0));
+                float d = -dot(normal,n*EDGE_LIFT+t*dir);
+                plane = packSnorm4x8(vec4(normal,d*EDGE_PACK_SCALE));
             }
             ccoarse.cw[land_values(id)+4u+i] = plane;
         }
@@ -129,7 +137,7 @@ void main() {
     }
     if (stage == 0u) {
         uvec3 cell = uvec3(ivec3(floor(pos/LAND_STEP)));
-        float phase = float(cone_hash_of(cell.x ^ (cell.y*1013u) ^ (cell.z*7013u))) / 4294967296.0;
+        float phase = float(cone_hash_of(cell.x ^ (cell.y*1013u) ^ (cell.z*7013u))) / PHASE_RANGE;
         uint k = pc.dims.w + index % batch;
         uint a = first_surface(pos,n,direction(n,tangent,phase,k*2u));
         uint b = first_surface(pos,n,direction(n,tangent,phase,k*2u+1u));
@@ -145,7 +153,7 @@ void main() {
         LampList list = lamps_at(pos);
         [[dont_unroll]] for (uint i = 0u; i < list.suns.y + list.near.y; ++i) {
             Lamp lamp = lamp_list_get(list,i);
-            bool sun = lamp.pos.w > 0.5;
+            bool sun = lamp.pos.w > CONE_HALF;
             if (sun && !cone_sun_on()) continue;
             vec3 target;
             vec3 l = lamp_light(lamp,pos,n,false,target);

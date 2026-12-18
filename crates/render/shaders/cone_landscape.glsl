@@ -5,6 +5,15 @@ const uint LAND_GROUND = 65534u;
 const uint LAND_SIDE = 128u;
 const uint LAND_LINK_PAIRS = 64u;
 const float LAND_STEP = 0.25;
+// Match the projection and grid spacing in cone_field/ground.rs.
+const float LAND_MIN_UP = 0.5;
+const float LAND_UP_TOLERANCE = 0.05;
+const float LAND_SIDE_TOLERANCE = 0.08;
+const float LAND_MIN_ALIGNMENT = 0.90;
+const float LAND_PLANE_TOLERANCE = 0.06;
+// Tangent rays store distance as a signed fraction of their reach.
+const float LAND_EDGE_REACH = 2.0 * LAND_STEP;
+const float LAND_EDGE_MIN_DISTANCE = -0.003;
 
 uint land_base() {
     return ctab.head.x * ctab.head.y * ctab.head.z * CONE_VOXEL;
@@ -25,13 +34,13 @@ uint land_links(uint id) {
     return land_values(land_count()+1u) + (id-1u) * LAND_LINK_PAIRS;
 }
 int land_axis(vec3 n) {
-    return abs(n.y) >= 0.5 ? 1 : (abs(n.x) >= abs(n.z) ? 0 : 2);
+    return abs(n.y) >= LAND_MIN_UP ? 1 : (abs(n.x) >= abs(n.z) ? 0 : 2);
 }
 // Quantized receiver normals and the original triangles can fall on
 // opposite sides of a projection boundary.
 int land_alternate(vec3 n, int axis) {
-    if (abs(abs(n.y)-0.5) < 0.05) return axis == 1 ? (abs(n.x)>=abs(n.z) ? 0 : 2) : 1;
-    if (axis != 1 && abs(abs(n.x)-abs(n.z)) < 0.08) return 2-axis;
+    if (abs(abs(n.y)-LAND_MIN_UP) < LAND_UP_TOLERANCE) return axis == 1 ? (abs(n.x)>=abs(n.z) ? 0 : 2) : 1;
+    if (axis != 1 && abs(abs(n.x)-abs(n.z)) < LAND_SIDE_TOLERANCE) return 2-axis;
     return axis;
 }
 vec2 land_uv(vec3 p, int ax) {
@@ -43,7 +52,7 @@ bool land_connected(uint id, vec3 delta) {
     uint at = land_values(id)+4u;
     for (uint i=0u; i<4u; ++i) {
         vec4 plane = unpackSnorm4x8(ccoarse.cw[at+i]);
-        if (dot(plane.xyz,delta) + 0.5*plane.w < -0.003) return false;
+        if (dot(plane.xyz,delta) + LAND_EDGE_REACH*plane.w < LAND_EDGE_MIN_DISTANCE) return false;
     }
     return true;
 }
@@ -60,7 +69,7 @@ uint land_match(ivec2 uv, int ax, vec3 pos, vec3 n) {
         uint t = land_point(id);
         vec3 normal = land_vec(t+3u);
         vec3 delta = pos-land_vec(t);
-        if (dot(n,normal) > 0.90 && abs(dot(delta,normal)) < 0.06 &&
+        if (dot(n,normal) > LAND_MIN_ALIGNMENT && abs(dot(delta,normal)) < LAND_PLANE_TOLERANCE &&
             land_connected(id,delta)) return id;
         id = ccoarse.cw[t+9u];
     }
