@@ -1,0 +1,21 @@
+[package]
+name = "genos-geometry-view"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-debug = { path = "../../crates/debug" }
+genos-foliage = { path = "../../crates/foliage" }
+genos-input = { path = "../../crates/input" }
+genos-json = { path = "../../crates/json" }
+genos-math = { path = "../../crates/math" }
+genos-render = { path = "../../crates/render" }
+genos-scene = { path = "../../crates/scene" }
+genos-scene-lib = { path = "../scene-lib" }
+genos-ui = { path = "../../crates/ui" }
+genos-window = { path = "../../crates/window" }
+genos-scene-program = { path = "../../crates/scene-program", features = ["mesh"] }

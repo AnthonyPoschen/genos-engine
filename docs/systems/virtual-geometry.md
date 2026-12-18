@@ -85,6 +85,8 @@ Keep a working reference at every step. Stop a more expensive path if the cheape
 
 ### 0. Establish the reference and cost
 
+The [ridge benchmark](geometry.md) implements the first static encounter and camera pans. Its limits identify the remaining work.
+
 Build the planned `debug/geometry` binary on [shared debug scaffolding](debugging.md).
 Use shared scenes, a picker and hotkey, checkpoints, reset, loop, deterministic replay, live sliders, guided review and headless CLI or MCP.
 Start with a ridge, one detailed tree, a soldier and a weapon. Add the dense forest after the single assets pass.

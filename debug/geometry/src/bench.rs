@@ -1,0 +1,221 @@
+use super::{jump, Options, Trial};
+use genos_debug::foliage::count;
+use genos_json::{array, encode, float, int, object, string, Value};
+use genos_render::{in_view, pack_frame, FrameMemory, Renderer};
+use genos_scene::Camera;
+use genos_scene_lib::{Checkpoint, Entry};
+use genos_window::Lifecycle;
+use std::time::Instant;
+
+fn summary(mut samples: Vec<f64>) -> Result<Value, String> {
+    if samples.is_empty() {
+        return Err("no timing samples".into());
+    }
+    samples.sort_by(f64::total_cmp);
+    let percentile = |p: usize| float(samples[(p * samples.len()).div_ceil(100) - 1]);
+    Ok(object([
+        ("samples", count(samples.len())),
+        ("median", percentile(50)),
+        ("p95", percentile(95)),
+        ("p99", percentile(99)),
+        ("worst", percentile(100)),
+    ]))
+}
+
+fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
+    let world = &trial.world;
+    let aspect =
+        genos_math::f32_from_f64(f64::from(renderer.width()) / f64::from(renderer.height()));
+    let vp = genos_scene::view_proj(camera, aspect);
+    let mut memory = FrameMemory::with_limit(world.frame_budget_bytes);
+    memory.begin_frame();
+    let eye = camera.position;
+    let pack = pack_frame(world, &vp, [eye.x, eye.y, eye.z], &mut memory);
+    let refused = world
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(i, o)| {
+            !o.hidden && in_view(&vp, o.live_bounds(&world.scene)) && !pack.draw_object.contains(i)
+        })
+        .map(|(i, _)| count(i))
+        .collect();
+    object([
+        ("packed_draws", count(pack.draws.len())),
+        (
+            "subject_draws",
+            count(
+                pack.draw_object
+                    .iter()
+                    .filter(|&&i| i < trial.subject_count)
+                    .count(),
+            ),
+        ),
+        ("unpacked_in_view_ids", array(refused)),
+        ("accounted_bytes", int(memory.accounted().cast_signed())),
+    ])
+}
+
+fn pump(life: &mut Lifecycle<Renderer>) -> Result<(), String> {
+    let frame = life.window.pump();
+    if frame.closing || frame.escape {
+        return Err("replay interrupted".into());
+    }
+    if frame.width != life.device.width() || frame.height != life.device.height() {
+        return Err("window size changed during replay".into());
+    }
+    Ok(())
+}
+
+fn measure(
+    life: &mut Lifecycle<Renderer>,
+    trial: &Trial,
+    point: &Checkpoint,
+    frames: u32,
+) -> Result<Value, String> {
+    let mut camera = jump(&mut life.device, point);
+    let world = &trial.world;
+    let before = life.device.shape_upload_bytes();
+    let start = Instant::now();
+    pump(life)?;
+    life.device.draw(world, &camera, false)?;
+    let first = start.elapsed().as_secs_f64() * 1000.;
+    for _ in 0..if point.name == "scope" { 64 } else { 5 } {
+        pump(life)?;
+        life.device.draw(world, &camera, false)?;
+    }
+    let mut gpu = Vec::new();
+    let mut wall = Vec::new();
+    for tick in 0..frames {
+        let phase = std::f64::consts::TAU * f64::from(tick) / 60.;
+        camera.yaw = point.yaw + genos_math::f32_from_f64(phase.sin() * 0.015);
+        let now = Instant::now();
+        pump(life)?;
+        let (_, profile) = life
+            .device
+            .draw_profiled(world, &camera, &[], false, false)?;
+        gpu.extend(profile.gpu);
+        gpu.extend(life.device.poll_gpu_times()?);
+        wall.push(now.elapsed().as_secs_f64() * 1000.);
+    }
+    gpu.extend(life.device.finish_gpu_times()?);
+    if gpu.len() != usize::try_from(frames).map_err(|e| e.to_string())? {
+        return Err(format!("{} GPU timestamps for {frames} frames", gpu.len()));
+    }
+    camera.yaw = point.yaw;
+    if point.name == "scope" {
+        for _ in 0..64 {
+            pump(life)?;
+            life.device.draw(world, &camera, false)?;
+        }
+    }
+    let renderer = &mut life.device;
+    let pixels = renderer
+        .draw(world, &camera, true)?
+        .ok_or("missing readback")?;
+    let file = format!("{}-{}.png", point.name, trial.density);
+    genos_debug::png::write_png(
+        &trial.output().join(&file),
+        renderer.width(),
+        renderer.height(),
+        &pixels,
+    )?;
+    let streams = renderer.stream_probe();
+    let level = |mip: Option<u32>| mip.map_or(Value::Null, |n| int(n.into()));
+    let mips = streams
+        .textures
+        .iter()
+        .map(|t| {
+            object([
+                ("kind", string(if t.color { "color" } else { "normal" })),
+                ("wanted", level(t.wanted)),
+                ("resident", level(t.resident)),
+                ("shown", level(t.shown)),
+            ])
+        })
+        .collect();
+    Ok(object([
+        ("view", string(&point.name)),
+        ("image", string(file)),
+        ("eye_m", array(point.eye.map(|n| float(n.into())).to_vec())),
+        ("view_tan", float(camera.view_tan.into())),
+        ("first_draw_wall_ms", float(first)),
+        ("wall_ms", summary(wall)?),
+        (
+            "gpu_ms",
+            summary(gpu.into_iter().map(|d| d.as_secs_f64() * 1000.).collect())?,
+        ),
+        ("device_bytes", int(renderer.device_bytes().cast_signed())),
+        (
+            "shape_upload_bytes",
+            int((renderer.shape_upload_bytes() - before).cast_signed()),
+        ),
+        ("streamed_atlases", array(mips)),
+        ("fresh_cpu_pack", admission(trial, &camera, renderer)),
+    ]))
+}
+
+pub fn run(
+    life: &mut Lifecycle<Renderer>,
+    entry: &Entry,
+    options: &Options,
+    trial: &Trial,
+) -> Result<(), String> {
+    let out = trial.output();
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let mut reports = Vec::new();
+    for point in &entry.checkpoints {
+        if options.view.as_ref().is_some_and(|v| v != &point.name) {
+            continue;
+        }
+        eprintln!("Recording {}", point.name);
+        reports.push(measure(life, trial, point, options.frames.unwrap_or(60))?);
+    }
+    let report = encode(&object([
+        ("scene", string(&entry.name)),
+        (
+            "shape_budget_bytes",
+            int(trial.world.frame_budget_bytes.cast_signed()),
+        ),
+        ("mode", string(trial.mode.name())),
+        (
+            "mip_bias",
+            float(life.device.material_settings().mip_bias.into()),
+        ),
+        (
+            "dwell_frames",
+            int(life.device.material_settings().dwell_frames.into()),
+        ),
+        ("density", int(trial.density.into())),
+        ("trees", count(trial.trees)),
+        ("grass_roots", count(trial.roots)),
+        ("subject_objects", count(trial.subject_count)),
+        ("width", int(life.device.width().into())),
+        ("height", int(life.device.height().into())),
+        ("gpu_kind", string(format!("{:?}", life.device.gpu_kind()))),
+        ("lighting", string("fallback / hemisphere / fixed AgX")),
+        ("views", array(reports)),
+    ]));
+    let path = out.join(format!(
+        "{}-{}.json",
+        options.view.as_deref().unwrap_or("all"),
+        trial.density
+    ));
+    std::fs::write(&path, &report).map_err(|e| e.to_string())?;
+    println!("{report}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_hitch_in_twenty_stays_in_the_tail() -> Result<(), String> {
+        let mut frames = vec![5.; 20];
+        frames[1] = 120.;
+        let report = summary(frames)?;
+        assert_eq!(report.get("p95").and_then(Value::as_f64), Some(5.));
+        assert_eq!(report.get("p99").and_then(Value::as_f64), Some(120.));
+        Ok(())
+    }
+}

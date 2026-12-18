@@ -1,0 +1,281 @@
+mod bench;
+mod play;
+mod ridge;
+mod subject;
+
+#[allow(
+    dead_code,
+    reason = "Use the exact calibrated optic from the scope picture gates"
+)]
+#[path = "../../../crates/render/tests/scope_fixture/mod.rs"]
+mod optic;
+
+use genos_math::Vec3;
+use genos_render::{Renderer, World};
+use genos_scene::{Camera, Sky};
+use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Entry, Kind};
+use genos_window::{Lifecycle, Window};
+use std::path::PathBuf;
+
+const HELP: &str = "genos-geometry-view [--density N] [--view NAME] [--height N] [--frames N] [--out DIR] [--play] [--mode MODE]
+  Replay the ridge checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
+  --density N   0..100 percent of optional vegetation (default 100)
+  --view NAME   Only ridge, scope, detail, clearing, soldier, kit or rifle (default all)
+  --height N    Requested 16:9 height, 360..2160 pixels (default 720)
+  --frames N    Timed frames per view after warmup, 1..10000 (default 60)
+  --out DIR     Output root instead of ./genos-debug (writes DIR/geometry/MODE)
+  --mode MODE   baseline (default), geometry (512 MiB shapes), or reference
+                (512 MiB plus a request for the finest texture mips)
+  --play        Interactive review. With --frames N, save review.png and exit.
+                V cycles views, R resets, 1/2 switch sparse/full, H toggles panel, Escape exits.
+  -h, --help    Show this help";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Baseline,
+    Geometry,
+    Reference,
+}
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Geometry => "geometry",
+            Self::Reference => "reference",
+        }
+    }
+}
+struct Options {
+    density: u8,
+    view: Option<String>,
+    height: u32,
+    frames: Option<u32>,
+    out: String,
+    mode: Mode,
+    play: bool,
+}
+
+impl Options {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut o = Self {
+            density: 100,
+            view: None,
+            height: 720,
+            frames: None,
+            out: "genos-debug".into(),
+            mode: Mode::Baseline,
+            play: false,
+        };
+        while let Some(flag) = args.next() {
+            let mut value = || {
+                args.next()
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or_else(|| format!("missing value for {flag}"))
+            };
+            match flag.as_str() {
+                "--density" => {
+                    o.density = value()?
+                        .parse()
+                        .ok()
+                        .filter(|&v| v <= 100)
+                        .ok_or("density must be 0..100")?;
+                }
+                "--height" => {
+                    o.height = value()?
+                        .parse()
+                        .ok()
+                        .filter(|v| (360..=2160).contains(v))
+                        .ok_or("height must be 360..2160")?;
+                }
+                "--frames" => {
+                    o.frames = Some(
+                        value()?
+                            .parse()
+                            .ok()
+                            .filter(|v| (1..=10000).contains(v))
+                            .ok_or("frames must be 1..10000")?,
+                    );
+                }
+                "--out" => o.out = value()?,
+                "--view" => o.view = Some(value()?),
+                "--mode" => {
+                    o.mode = match value()?.as_str() {
+                        "baseline" => Mode::Baseline,
+                        "geometry" => Mode::Geometry,
+                        "reference" => Mode::Reference,
+                        _ => return Err("mode must be baseline, geometry or reference".into()),
+                    }
+                }
+                "--play" => o.play = true,
+                _ => return Err(format!("unknown option {flag}")),
+            }
+        }
+        Ok(o)
+    }
+}
+
+struct Trial {
+    world: World,
+    trees: usize,
+    roots: usize,
+    subject_count: usize,
+    base_draws: usize,
+    base_skins: usize,
+    base_surfaces: usize,
+    density: u8,
+    mode: Mode,
+}
+impl Trial {
+    fn new(entry: &Entry, options: &Options) -> Result<Self, String> {
+        let Kind::Rhai { path } = &entry.kind else {
+            return Err("expected a ridge script".into());
+        };
+        let mut scene = genos_scene::load_path(&repo_root().join(path))?;
+        scene.debug.set_key("out", &options.out)?;
+        scene = scene.replace_parts(vec![], vec![], scene.lights_cloned());
+        scene.ceiling = None;
+        scene.hdr = genos_scene::HdrSettings::for_preset(genos_scene::LightingPreset::Fallback);
+        scene.hdr.ev100 = 0.;
+        scene.lighting.ambient.mode = genos_scene::AmbientMode::Hemisphere;
+        scene.lighting.ambient.ground = [0.46, 0.38, 0.30];
+        scene.sky = Some(Sky {
+            color: [0.44, 0.68, 0.87],
+        });
+        scene.lighting.ambient.color = [0.76, 0.81, 0.94];
+        scene.lighting.ambient.intensity = 1.15;
+        scene.floor.position.y = -100.;
+        let mut world = World::from_scene(scene);
+        world.objects.clear();
+        if options.mode != Mode::Baseline {
+            world.frame_budget_bytes = 512 << 20;
+        }
+        let mut world = subject::add(world)?;
+        let subject_count = world.objects.len();
+        ridge::landscape(&mut world);
+        let base_draws = world.objects.len();
+        let base_skins = world.skins.len();
+        let base_surfaces = world.surfaces.len();
+        let density = options.density;
+        let (trees, roots) = ridge::plant(&mut world, density)?;
+        Ok(Self {
+            world,
+            trees,
+            roots,
+            subject_count,
+            base_draws,
+            base_skins,
+            base_surfaces,
+            density,
+            mode: options.mode,
+        })
+    }
+    fn configure(&mut self, density: u8) -> Result<(), String> {
+        if self.density != density {
+            self.world.objects.truncate(self.base_draws);
+            self.world.skins.truncate(self.base_skins);
+            self.world.surfaces.truncate(self.base_surfaces);
+            (self.trees, self.roots) = ridge::plant(&mut self.world, density)?;
+            self.density = density;
+        }
+        Ok(())
+    }
+    fn output(&self) -> PathBuf {
+        let out = PathBuf::from(&self.world.scene.debug.out).join("geometry");
+        out.join(self.mode.name())
+    }
+}
+
+fn view(point: &Checkpoint) -> Camera {
+    let mut camera = Camera::opening();
+    let [x, y, z] = point.eye;
+    camera.set_pose(Vec3::new(x, y, z), point.yaw, point.pitch);
+    camera.view_tan = if point.name == "detail" {
+        optic::BASE_TAN / optic::acog().magnification
+    } else {
+        optic::BASE_TAN
+    };
+    camera.far = 8000.;
+    camera
+}
+fn jump(device: &mut Renderer, point: &Checkpoint) -> Camera {
+    device.set_scope(
+        (point.name == "scope")
+            .then(|| optic::acog_view([0.; 3], genos_scene::ScopeSettings::default())),
+    );
+    view(point)
+}
+
+fn run() -> Result<(), String> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args
+        .iter()
+        .any(|flag| matches!(flag.as_str(), "-h" | "--help"))
+    {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let options = Options::parse(args.into_iter())?;
+    let entry = parse_path(&scenes_dir().join("geometry/ridge.scene"))?;
+    if let Some(name) = &options.view {
+        if entry.checkpoint(name).is_none() {
+            return Err(format!("unknown checkpoint {name}"));
+        }
+    }
+    let trial = Trial::new(&entry, &options)?;
+    let mut window = Window::open_named(
+        options.height * 16 / 9,
+        options.height,
+        "genos-geometry-view",
+        "Genos • Ridge",
+    )?;
+    let frame = window.pump();
+    let (device, permit) =
+        Renderer::open(window.display, window.surface, frame.width, frame.height)?;
+    let mut life = Lifecycle::new(window, device, permit);
+    if options.mode == Mode::Reference {
+        let mut settings = life.device.material_settings();
+        settings.dwell_frames = 0;
+        settings.mip_bias = -12.;
+        life.device.set_material_settings(settings);
+    }
+    if options.play {
+        play::run(&mut life, &entry, &options, trial)
+    } else {
+        bench::run(&mut life, &entry, &options, &trial)
+    }
+}
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("genos-geometry-view: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ridge_and_optic_keep_the_same_eye_and_target() -> Result<(), String> {
+        let entry = parse_path(&scenes_dir().join("geometry/ridge.scene"))?;
+        let at = |name: &str| {
+            entry
+                .checkpoint(name)
+                .map(view)
+                .ok_or_else(|| format!("missing {name}"))
+        };
+        let base = at("ridge")?;
+        for (name, scale) in [("ridge", 1.), ("scope", 1.), ("detail", 4.)] {
+            let camera = at(name)?;
+            assert_eq!(camera.position, base.position);
+            let [x, y] = genos_scene::viewport_uv(&camera, 16. / 9., [0., 1.25, 0.])
+                .ok_or("soldier not visible")?;
+            assert!((x - 0.5).abs() < 0.0001 && (y - 0.5).abs() < 0.0001);
+            assert!((camera.view_tan * scale - base.view_tan).abs() < 1e-5);
+        }
+        Ok(())
+    }
+}
