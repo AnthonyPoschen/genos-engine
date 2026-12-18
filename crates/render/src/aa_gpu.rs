@@ -1,10 +1,10 @@
 impl Gpu {
     // Scene and G-buffer shaders take the high bits as the SSBO index.
-    // The low byte selects a procedural blade, with no extra draw per copy.
+    // The low 16 bits select a plant or blade, with no extra draw per copy.
     fn draw_span(&self, draw: &DrawSpan) {
-        debug_assert!((1..=256).contains(&draw.copies));
+        debug_assert!((1..=65535).contains(&draw.copies));
         unsafe {
-            (self.fns.cmd_draw)(self.cmd, draw.count, draw.copies, draw.first, draw.instance << 8);
+            (self.fns.cmd_draw)(self.cmd, draw.count, draw.copies, draw.first, draw.instance << 16);
         }
     }
 

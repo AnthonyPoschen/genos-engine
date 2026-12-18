@@ -16,6 +16,7 @@ It needs a compositor and a Vulkan device. Recording also needs Vulkan timestamp
 ```sh
 cargo run --release -p genos-geometry-view -- --play --mode reference
 cargo run --release -p genos-geometry-view -- --scene forest --play --mode geometry --view canopy
+cargo run --release -p genos-geometry-view -- --scene instanced --play --view canopy
 cargo build --release -p genos-geometry-view
 for mode in baseline geometry reference; do
     target/release/genos-geometry-view --mode "$mode" --height 1440 --frames 60
@@ -24,16 +25,16 @@ done
 
 | Argument | Effect |
 |---|---|
-| `--scene ridge\|forest` | Choose the original ridge (default) or the forest with five additional views. |
+| `--scene ridge\|forest\|instanced` | Choose the original ridge (default), unique forest stands or instanced plants on the same forest route. |
 | `--mode baseline` | Keep the engine's shape budget and texture streaming defaults. This is the default. |
-| `--mode geometry` | Raise only the shape budget to 512 MiB for ridge or 2048 MiB for forest. Compare with baseline to find missing geometry. |
+| `--mode geometry` | Raise only the shape budget to 512 MiB for ridge or 2048 MiB for either forest. Compare with baseline to find missing geometry. |
 | `--mode reference` | Use the larger scene budget, zero texture dwell and a mip bias of −12. Check the reported mip before treating the image as full detail. |
 | `--density N` | Keep 0 to 100 percent of optional vegetation. Default 100. Two trees always frame the soldier. |
 | `--view NAME` | Record one checkpoint or start review there. The default records all checkpoints in file order. |
 | `--height N` | Request a 16:9 window at 360 to 2160 pixels high. Default 720. Check the actual dimensions in the report. |
 | `--frames N` | Time 1 to 10,000 frames per checkpoint. Default 60. In interactive review an explicit count saves `review.png` and exits. |
 | `--play` | Start interactive review. V advances, R returns to the initial checkpoint and Loop advances every 3 seconds. Select density and press Apply. Keys 1 and 2 select 0% and 100%. H hides the panel. Escape exits. |
-| `--out DIR` | Replace the default `./genos-debug` root. Writes under `DIR/geometry/MODE/` for ridge or `DIR/geometry/forest/MODE/` for forest. |
+| `--out DIR` | Replace the default `./genos-debug` root. Writes under `DIR/geometry/MODE/` for ridge or `DIR/geometry/SCENE/MODE/` for either forest. |
 | `-h`, `--help` | Print usage without loading assets or opening a window. |
 
 Each run replaces matching `VIEW-DENSITY.png` and `all-DENSITY.json` files.
@@ -80,6 +81,24 @@ uses terrain cover at distance and generates nearby blades below 510 m. Root cou
 
 Compare the default budget to geometry mode before judging zoom detail. Run the complete route first.
 Record a single checkpoint separately to detect changes caused by earlier views.
+
+### Instanced comparison
+
+Use `--scene instanced` with the default 64 MiB shape budget. Compare with `--scene forest --mode geometry`
+so both runs include the full scene. [The first comparison](geometry/experiments/forest-instanced/README.md) includes three runs per scene.
+
+Both forests use the same roots, heights, density thresholds, encounter trees, grass and route.
+The instanced run assigns a deterministic variant and yaw per site. Repeated crowns and leaves change individual
+silhouettes. The 31,077 conifers share 20 meshes and the 17,540 shrubs share 30.
+The two detailed trees framing the soldier remain separate. At zero density they are the only trees.
+
+- `plant_meshes` counts stored stand meshes or populated variants. `stored_plant_triangles` counts their stored triangles.
+  Top-level `stand_triangles` counts all triangles after expanding every placement.
+- `fresh_cpu_pack.plant_draws` counts accepted plant batches for one pass. In the instanced scene
+  the three stand counters include only placements passing the frustum check. These counts precede depth testing.
+  A fully culled batch does not count as missing.
+- Compare `accounted_bytes` for shape pressure, `device_bytes` for renderer allocations and `shape_upload_bytes`
+  for vertex transfers. Placement records use a separate per-frame upload of 32 bytes per submitted plant.
 
 ## Code
 

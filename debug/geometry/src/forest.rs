@@ -2,6 +2,7 @@ use super::{ridge::ground, shrubs::bush};
 use genos_foliage::grass::{Grass, Stroke};
 use genos_json::{array, object};
 use genos_math::Vec3;
+use genos_render::foliage::Plant;
 use genos_render::{foliage::GrassDraw, identity_pose, Bounds, DrawKind, Object, Surface, World};
 use std::f32::consts::TAU;
 
@@ -121,11 +122,81 @@ pub struct Counts {
 }
 #[derive(Default)]
 pub struct Inventory {
+    pub instanced: bool,
     pub stands: Vec<Counts>,
     pub grass: Option<(Grass, GrassDraw)>,
 }
 
-fn populate(stand: &mut Stand, x: f32, z: f32, spacing: f32, density: u8, rng: &mut Seed) {
+const PINES: usize = 20;
+const SHRUBS: usize = 30;
+
+struct Site {
+    root: Vec3,
+    height: f32,
+    seed: u32,
+    tree: bool,
+}
+impl Site {
+    fn emit(&self, stand: &mut Stand) {
+        let mut emit = |p, c| stand.triangle(p, c);
+        if self.tree {
+            pine(self.root, self.height, self.seed, &mut emit);
+            stand.trees += 1;
+        } else {
+            bush(self.root, self.height, self.seed, &mut emit);
+            stand.bushes += 1;
+        }
+    }
+    fn place(&self, batches: &mut [Vec<Plant>]) {
+        let mut rng = Seed(self.seed.rotate_left(11));
+        let yaw = rng.next() * TAU;
+        let id = usize::from(rng.0.to_le_bytes()[0]);
+        let batch = if self.tree {
+            id % PINES
+        } else {
+            PINES + id % SHRUBS
+        };
+        batches[batch].push(Plant {
+            root: self.root,
+            height: self.height,
+            yaw,
+        });
+    }
+}
+
+fn add_batches(
+    world: &mut World,
+    inventory: &mut Inventory,
+    batches: Vec<Vec<Plant>>,
+) -> Result<(), String> {
+    let mut rng = Seed(0xba5e_2026);
+    for (i, plants) in batches.into_iter().enumerate() {
+        rng.next();
+        if plants.is_empty() {
+            continue;
+        }
+        let tree = i < PINES;
+        let mut mesh = Stand::default();
+        Site {
+            root: Vec3::ZERO,
+            height: 1.,
+            seed: rng.0,
+            tree,
+        }
+        .emit(&mut mesh);
+        let triangles = mesh.vertices.len() / 3;
+        let index = world.add_plants(mesh.vertices, mesh.normals, mesh.colors, &plants)?;
+        inventory.stands.push(Counts {
+            index,
+            trees: if tree { plants.len() } else { 0 },
+            bushes: if tree { 0 } else { plants.len() },
+            triangles: triangles * plants.len(),
+        });
+    }
+    Ok(())
+}
+
+fn populate(put: &mut impl FnMut(Site), x: f32, z: f32, spacing: f32, density: u8, rng: &mut Seed) {
     let trail = (x - 0.9 * (z * 0.21).sin()).abs();
     let within_pass = z > -7. && z < 160.;
     let cover = (0.014 * x + 0.021 * z).sin()
@@ -145,10 +216,12 @@ fn populate(stand: &mut Stand, x: f32, z: f32, spacing: f32, density: u8, rng: &
     let open = within_pass && (trail < radius + 1.4 || x.abs() < gap + radius);
     let threshold = f32::from(density) * 0.01;
     if !open && rng.next() < threshold * (0.81 + 0.13 * cover).clamp(0.27, 1.) {
-        pine(Vec3::new(x, level, z), height, rng.0, &mut |p, c| {
-            stand.triangle(p, c);
+        put(Site {
+            root: Vec3::new(x, level, z),
+            height,
+            seed: rng.0,
+            tree: true,
         });
-        stand.trees += 1;
     }
     let attempts = if z > -60. && x.abs() < 60. { 7 } else { 1 };
     for _ in 0..attempts {
@@ -159,28 +232,33 @@ fn populate(stand: &mut Stand, x: f32, z: f32, spacing: f32, density: u8, rng: &
             continue;
         }
         if rng.next() < threshold * (0.39 + 0.12 * cover) {
-            bush(
-                Vec3::new(bx, ground(bx, bz) - 0.04, bz),
-                size,
-                rng.0,
-                &mut |p, c| stand.triangle(p, c),
-            );
-            stand.bushes += 1;
+            put(Site {
+                root: Vec3::new(bx, ground(bx, bz) - 0.04, bz),
+                height: size,
+                seed: rng.0,
+                tree: false,
+            });
         }
     }
 }
 
-pub fn plant(world: &mut World, density: u8) -> Inventory {
-    let mut inventory = Inventory::default();
+pub fn plant(world: &mut World, density: u8, instanced: bool) -> Result<Inventory, String> {
+    let mut inventory = Inventory {
+        instanced,
+        ..Inventory::default()
+    };
     if density == 0 {
-        return inventory;
+        return Ok(inventory);
     }
     let surface = world.surfaces.len();
-    world.surfaces.push(Surface {
-        two_sided: true,
-        roughness: 0.9,
-        ..Surface::default()
-    });
+    if !instanced {
+        world.surfaces.push(Surface {
+            two_sided: true,
+            roughness: 0.9,
+            ..Surface::default()
+        });
+    }
+    let mut batches = vec![Vec::new(); PINES + SHRUBS];
     let mut placement = Seed(0xbef0_2026);
     for (back, spacing, rows, side, offset) in [
         (160., 5., 10i16, 5i16, 2),
@@ -198,14 +276,30 @@ pub fn plant(world: &mut World, density: u8) -> Inventory {
                         let z = back
                             - (f32::from(row * 8 + j) + 0.08 + placement.next() * 0.84) * spacing;
                         let mut rng = Seed(placement.0.rotate_left(13));
-                        populate(&mut stand, x, z, spacing, density, &mut rng);
+                        populate(
+                            &mut |site| {
+                                if instanced {
+                                    site.place(&mut batches);
+                                } else {
+                                    site.emit(&mut stand);
+                                }
+                            },
+                            x,
+                            z,
+                            spacing,
+                            density,
+                            &mut rng,
+                        );
                     }
                 }
                 stand.finish(world, surface, &mut inventory);
             }
         }
     }
-    inventory
+    if instanced {
+        add_batches(world, &mut inventory, batches)?;
+    }
+    Ok(inventory)
 }
 
 fn terrain(x: f32, z: f32) -> Option<f32> {
@@ -269,7 +363,7 @@ mod tests {
                 let mut stand = Stand::default();
                 for i in 1..=48u16 {
                     populate(
-                        &mut stand,
+                        &mut |site| site.emit(&mut stand),
                         30. + f32::from(i) * spacing,
                         z,
                         spacing,
@@ -301,6 +395,71 @@ mod tests {
         assert!(roots > 0);
         assert!(plants.focus(&mut world, Vec3::new(0., 235., -815.), 100)? > 0);
         assert_eq!(plants.focus(&mut world, eye, 100)?, roots);
+        Ok(())
+    }
+
+    #[test]
+    fn full_forest_reuses_fifty_meshes_and_fits_the_original_budget() -> Result<(), String> {
+        use genos_render::{pack_frame, FrameMemory};
+        let mut world = crate::optic::dark_world();
+        let original = world.objects.len();
+        let mark = world.mark_surfaces();
+        let forest = plant(&mut world, 100, true)?;
+        let stands = &forest.stands;
+        assert_eq!(stands.len(), 50);
+        assert_eq!(stands.iter().filter(|s| s.trees > 0).count(), 20);
+        assert_eq!(stands.iter().map(|s| s.trees).sum::<usize>(), 31_077);
+        assert_eq!(stands.iter().map(|s| s.bushes).sum::<usize>(), 17_540);
+        let entry = crate::parse_path(&crate::scenes_dir().join("geometry/forest.scene"))?;
+        let mut memory = FrameMemory::with_limit(64 << 20);
+        let mut visible = Vec::new();
+        for name in ["mountain", "mountain-scope", "mountain-detail", "ridge"] {
+            let camera = crate::view(entry.checkpoint(name).ok_or("missing checkpoint")?);
+            let eye = camera.position;
+            let vp = genos_scene::view_proj(&camera, 16. / 9.);
+            memory.begin_frame();
+            let pack = pack_frame(&world, &vp, [eye.x, eye.y, eye.z], &mut memory);
+            let counts = pack
+                .draw_object
+                .iter()
+                .zip(&pack.draw_skin)
+                .filter(|(index, _)| **index >= original)
+                .map(|(_, range)| range.1)
+                .collect::<Vec<_>>();
+            assert_eq!(counts.len(), 50);
+            visible.push(counts.iter().sum::<u32>());
+        }
+        assert_eq!(visible[0], visible[1]);
+        assert!(visible[2] < visible[0] && visible[0] < visible[3]);
+        assert!(visible[3] > 40_000);
+        world.objects.truncate(original);
+        world.restore_surfaces(mark);
+        assert!(plant(&mut world, 0, true)?.stands.is_empty());
+        assert_eq!(world.objects.len(), original);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_space_between_placements_is_not_a_missing_draw() -> Result<(), String> {
+        let mut world = crate::optic::dark_world();
+        let side = |x| Plant {
+            root: Vec3::new(x, 0., 0.5),
+            height: 1.,
+            yaw: 0.,
+        };
+        let index = world.add_plants(
+            vec![[0.; 3], [0., 1., 0.], [0.25, 0., 0.]],
+            vec![[0., 0., 1.]; 3],
+            vec![[1.; 3]; 3],
+            &[side(-10.), side(10.)],
+        )?;
+        let object = &world.objects[index];
+        let vp = identity_pose();
+        assert!(genos_render::in_view(&vp, object.bounds));
+        assert!(!world.object_in_view(object, &vp));
+        let mut shifted = vp;
+        shifted[12] = -10.;
+        assert!(world.object_in_view(object, &shifted));
         Ok(())
     }
 }

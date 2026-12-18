@@ -1230,6 +1230,15 @@ impl Renderer {
                     let object_id = self.gpu.mover_object_id_for_draw(occ, obj);
                     let (skin_base, skin_count) =
                         pack.draw_skin.get(draw_i).copied().unwrap_or((0, 0));
+                    let object = obj.and_then(|i| world.objects.get(i));
+                    // Only static plant batches use a nonempty palette on a rigid mesh.
+                    let plants = skin_count != 0 && matches!(
+                        object.map(|o| &o.kind), Some(crate::world::DrawKind::Mesh { .. })
+                    );
+                    let copies = if plants { skin_count } else {
+                        crate::foliage::copies(*material_flags, object)
+                    };
+                    let palette = if plants { skin_count | (1 << 31) } else { skin_count };
                     instances.push(InstanceRec {
                         model: *model,
                         // w: emitted light as shared-exponent bits (0: none) for the
@@ -1243,7 +1252,7 @@ impl Renderer {
                         atlas: *color_rect,
                         normal_atlas: *normal_rect,
                         extra: [*cutoff, *roughness, *metallic, f32::from_bits(*material_flags)],
-                        ids: [object_id, 0, skin_base, skin_count],
+                        ids: [object_id, 0, skin_base, palette],
                     });
                     // A skinned mesh's hidden regions are skipped triangle ranges.
                     let hidden: &[[u32; 2]] = match obj.and_then(|o| world.objects.get(o)).map(|o| &o.kind) {
@@ -1252,7 +1261,8 @@ impl Renderer {
                     };
                     for (first, count) in pack::shown_spans(block.offset, block.count, hidden) {
                         draws.push(DrawSpan {
-                            copies: crate::foliage::copies(*material_flags, obj.and_then(|i| world.objects.get(i))),
+                            plants,
+                            copies,
                             shapes: true,
                             first,
                             count,
@@ -1267,6 +1277,7 @@ impl Renderer {
                     let first = dynamic.len() as u32;
                     dynamic.extend_from_slice(verts);
                     draws.push(DrawSpan {
+                        plants: false,
                         copies: 1,
                         shapes: false,
                         first,
@@ -1289,6 +1300,7 @@ impl Renderer {
                 Vec::new()
             } else {
                 vec![DrawSpan {
+                    plants: false,
                     copies: 1,
                     shapes: false,
                     first: 0,
@@ -1909,6 +1921,7 @@ pub struct ScreenLine {
 }
 
 struct DrawSpan {
+    plants: bool,
     copies: u32,
     shapes: bool,
     first: u32,

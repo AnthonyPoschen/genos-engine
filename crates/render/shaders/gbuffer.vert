@@ -45,7 +45,7 @@ layout(std430, set = 0, binding = 3) readonly buffer Instances {
     Instance items[];
 } instances;
 void main() {
-    Instance item = instances.items[uint(gl_InstanceIndex) >> 8u];
+    Instance item = instances.items[uint(gl_InstanceIndex) >> 16u];
     vec3 local_pos = in_pos;
     vec3 local_normal = in_normal;
     vec3 local_albedo = in_albedo;

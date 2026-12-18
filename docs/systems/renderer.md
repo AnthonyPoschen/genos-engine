@@ -6,6 +6,21 @@ The renderer owns the Vulkan draw. It turns a world and a camera into one presen
 
 A game can submit fixed shapes today, and can submit meshes, particles, and shader draws as those features grow. Objects outside the view are not rasterized. Hidden objects are not rasterized. Both still feed the light field when `affects_light` is true.
 
+## Static plant batches
+
+[World::add_plants](../../crates/render/src/foliage/plants.rs) stores a unit-height, vertex-coloured mesh
+and 1 to 65,535 placements with root, uniform scale and yaw. Each variant owns a surface slot.
+Remove the objects and restore the surface mark to release the placements. The
+[geometry viewer](geometry.md#instanced-comparison) exercises this path.
+
+The CPU checks the batch bounds and each placement against the view. Binding 8 carries the visible transforms.
+The high bit of `ids.w` identifies a rigid plant palette. Each record holds root XYZ and scale in the first vector,
+then cosine and sine of yaw in the second. Both main vertex shaders use the upper 16 bits of the Vulkan
+instance index for the draw record and the lower 16 for the placement. Grass still uses the low byte for stems.
+
+A reflector keeps the whole batch for secondary views. Portal views skip these batches because their shader
+has no placement buffer. These static meshes supply no GI casters, individual object IDs or wind animation.
+
 ## GPU memory diagnostics
 
 The [editor session log](editor/README.md#session-logs) includes the renderer's

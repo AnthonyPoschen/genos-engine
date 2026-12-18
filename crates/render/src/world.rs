@@ -546,6 +546,7 @@ pub struct World {
     /// Terrain fades into the sky at this distance. Zero leaves other scenes unchanged.
     pub terrain_horizon_m: f32,
     pub(crate) grass_cover: grass_cover::GrassCover,
+    pub(crate) plants: std::collections::HashMap<usize, Vec<crate::foliage::plants::Placement>>,
     pub scene: Scene,
     pub objects: Vec<Object>,
     /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
@@ -595,6 +596,7 @@ pub struct StreamedTexture {
 
 // The batch allocator appends complete rows. Retain the original stride and key
 // instead of keeping another copy of the terrain textures for the whole session.
+#[derive(Clone)]
 struct AtlasMark {
     width: u32,
     height: u32,
@@ -630,6 +632,7 @@ impl AtlasMark {
 }
 
 /// End of the material data before a transient model is appended.
+#[derive(Clone)]
 pub struct SurfaceMark {
     count: usize,
     color: AtlasMark,
@@ -649,6 +652,7 @@ impl World {
     pub fn restore_surfaces(&mut self, mark: SurfaceMark) {
         self.surfaces.truncate(mark.count);
         self.occlusion.retain(|&slot, _| slot < mark.count);
+        self.plants.retain(|&slot, _| slot < mark.count);
         mark.color.restore(&mut self.color_atlas);
         mark.normal.restore(&mut self.normal_atlas);
     }
@@ -705,6 +709,7 @@ impl World {
             frame_budget_bytes: crate::budget::DEFAULT_BUDGET,
             terrain_horizon_m: 0.0,
             grass_cover: grass_cover::GrassCover::default(),
+            plants: std::collections::HashMap::new(),
             scene,
             objects,
             moving_occluders: Vec::new(),
