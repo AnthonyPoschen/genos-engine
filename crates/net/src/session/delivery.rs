@@ -35,14 +35,12 @@ impl Frame<'_> {
         candidates.extend(self.bodies.iter().map(|(id, b, written)| {
             let p = b.pos.to_f64();
             let d = ((p[0] - eye[0]).powi(2) + (p[2] - eye[2]).powi(2)).sqrt();
-            let gain = 1.0 / (1.0 + d / 50.0);
-            let prio = conn.priority.entry(*id).or_insert(0.0);
-            *prio += gain;
+            let age = tick.wrapping_sub(conn.last_sent.get(id).copied().unwrap_or(0));
             Candidate {
                 id: *id,
                 body: *b,
                 written: *written,
-                priority: *prio,
+                priority: crate::server::interest::priority(age, d),
                 must: *id == owned,
             }
         }));
@@ -65,9 +63,7 @@ impl Frame<'_> {
         }
         let encoded = snapshot::encode(&params, baseline.map(|(_, v)| v), candidates);
         for id in &encoded.written {
-            if let Some(p) = conn.priority.get_mut(id) {
-                *p = 0.0;
-            }
+            conn.last_sent.insert(*id, tick);
         }
         let s = encoded.stats;
         conn.sent.push_back((tick, encoded.view));

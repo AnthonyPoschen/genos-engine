@@ -27,6 +27,8 @@ pub mod interp;
 pub mod link;
 mod netpos;
 pub mod predict;
+pub mod replay;
+pub mod server;
 pub mod session;
 mod settings;
 pub mod snapshot;

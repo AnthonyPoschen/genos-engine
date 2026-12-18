@@ -10,3 +10,5 @@ workspace = true
 
 [dependencies]
 genos-ecs = { path = "../ecs" }
+genos-physics = { path = "../physics" }
+genos-math = { path = "../math" }

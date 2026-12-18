@@ -1,6 +1,6 @@
 # Networking
 
-Status: steps N1 to N7 of the [core-networking plan](core-networking/plan.md) are in `genos-net` (11 Dec 2026). The byte budget part of N9 and a UDP edge are also in. The plan is the contract. When this record and the plan differ, the plan wins, and this record names the difference under [Departures](#departures-from-the-plan).
+The [game server](game-server.md) runs an authoritative physics world, headless or with a local player. It exchanges movement and scoped application events over UDP and writes a world replay. The [core-networking plan](core-networking/plan.md) also describes future work. The original seeded session remains the reference for prediction and link experiments.
 
 ## Goal
 
@@ -15,14 +15,16 @@ One server is the only writer of replicated state. Clients predict their owned b
 | `NetPos` (2⁻¹⁶ m, `i64`), `NetVel` (2⁻¹⁶ m/s), `QuatQ` (smallest three), `NetBody` (a `genos-ecs` component) | `crates/net/src/netpos.rs` | N3 |
 | Bit packer, zigzag deltas with a 5-bit length | `crates/net/src/bits.rs` | N3 |
 | Snapshot codec: delta against the acknowledged baseline, change mask, full form, despawn, the ECS write tick as the dirty bit, byte budget by priority | `crates/net/src/snapshot.rs` | N3, N9 (budget only) |
-| Seeded lossy link in memory (latency, jitter, loss, forced drops); UDP edge on `std::net::UdpSocket` | `crates/net/src/link.rs` | N4, N10 (socket only) |
+| Seeded lossy link in memory (latency, jitter, loss, forced drops); UDP edge on `std::net::UdpSocket` | `crates/net/src/link.rs` | N4, N10 |
 | Datagram header, acks, reliable ordered notices, RTT | `crates/net/src/channel.rs` | N5 |
 | Owned-body step (kinematic stand-in), prediction ring, restore and replay | `crates/net/src/{body,predict}.rs` | N6 |
 | Interpolation at `now - interp_ticks` | `crates/net/src/interp.rs` | N7 |
 | One server and N clients in one process, virtual time | `crates/net/src/session.rs` | N12 harness |
 | Debug binary `genos-net-view` | `debug/networking/` | N12 |
+| Live peers, per-connection interest and event routing | `crates/net/src/server.rs` and `server/` | N8–N10, N14 |
+| Headless binary and streaming world replay | `crates/net/src/bin/genos-server.rs`, `crates/net/src/replay.rs` | N11 |
 
-N8 (interest by world cell) and N13 (server residency) wait for the world cell index (W2). N10 (handshake, content hash), N11 (`genos-server`), N14 (listen server), and N15 (relay) are not built.
+The [live server](game-server.md) implements cell-based interest, age priority, UDP admission with a manifest check, a headless host and a local client. Asset residency, class distances, relay service and a server MCP endpoint remain open. A game supplies the manifest and simulation content.
 
 ## Snapshot delivery after the simulation step
 
@@ -44,10 +46,10 @@ startup, slow workers and CPU contention count toward tick time.
 The test `uneven_batches_preserve_every_connections_datagrams` compares
 the bytes from 1 and 4 threads under loss and a tight byte budget.
 
-This changes the in-process harness. The per-connection history cost
-and all-body scan still apply. The socket edge has no simulation loop.
+The seeded harness scans all bodies. The live server shares a spatial index
+and prunes old views when a client acknowledges a newer baseline.
 
-## The wire
+## The seeded session wire format
 
 - **Datagram header, 12 bytes:** protocol version `u16`, connection `u16`, packet sequence `u16`, acknowledged sequence `u16`, and an ack bit field `u32` for the 32 packets before it. Sequence 0 is not sent. An acknowledged sequence of 0 means "nothing received yet". Then a notice block (count `u8`; each notice is id `u16`, length `u16`, bytes) and one payload block.
 - **Snapshot part block, 9 bytes plus data:** kind, tick `u32`, part, part count, length `u16`. A snapshot larger than one datagram is split. A lost part drops that snapshot. The next snapshot is a delta against the newest one the client acknowledged.
@@ -90,11 +92,11 @@ The probes are on `genos-net-view` (CLI and MCP). `net_metrics` replies with all
 | Bandwidth grows | `bytes_per_record_mean`, `bytes_per_record_p99`, `full_form_records`, `baseline_age_snapshots`, `kb_s_down_mean`, `kb_s_down_max`, `kb_s_up_mean`, `server_up_mbit_s` |
 | A remote body is drawn past its data | `interp_held_pct`, `render_delay_ticks` |
 
-`net_snapshot` writes the run (case, settings, seed, tick), the server bodies, and the checksum of every peer. `net_restore` rebuilds that run, runs it to the same tick, and compares every checksum. The session is deterministic, so this reproduces a desync. The view mode `interest` waits for N8.
+`net_snapshot` writes the run (case, settings, seed, tick), the server bodies, and the checksum of every peer. `net_restore` rebuilds that run, runs it to the same tick, and compares every checksum. The session is deterministic, so this reproduces a desync. The harness has no graphical interest view.
 
 ## Settings
 
-`NetSettings` is on `Scene.net` and implements `EngineSettings` (`crates/scene/src/settings.rs`). `get_net_settings` and `set_net_settings` are on the MCP catalogue. The Perf page of the debug menu has a Net fold with sliders for `snapshot_every`, `interp_ticks`, `snapshot_bytes`, `input_redundancy`, `link_latency_ms`, `link_jitter_ms`, and `link_loss_pct`. The session file keeps the value. `genos-net-view` takes every key with `--set KEY=VALUE` and has its own `get_net_settings` and `set_net_settings` for its session. There is no environment mirror yet. `GENOS_NET_PORT` arrives with `--port` in N10.
+`NetSettings` is on `Scene.net` and implements `EngineSettings` (`crates/scene/src/settings.rs`). `get_net_settings` and `set_net_settings` are on the MCP catalogue. The Perf page of the debug menu has a Net fold with sliders for `snapshot_every`, `interp_ticks`, `snapshot_bytes`, `input_redundancy`, `link_latency_ms`, `link_jitter_ms`, and `link_loss_pct`. The session file keeps the value. `genos-net-view` takes every key with `--set KEY=VALUE` and has its own `get_net_settings` and `set_net_settings` for its session. The standalone server takes `--bind IP:PORT` and has no port environment mirror.
 
 Keys: `snapshot_every` (2), `interp_ticks` (6), `snapshot_bytes` (3 600; 0 removes the cap), `input_redundancy` (4), `delta` (on), `interest_radius_m`, `sim_radius_m`, `relevancy_hold_ticks`, `link_latency_ms`, `link_jitter_ms`, `link_loss_pct`, `link_seed`, `max_players` (128), `max_relevant` (1 024), `relay`, `session_token`. The interest, residency, relay, and player-cap keys are stored and parsed. No code reads them yet.
 
@@ -109,14 +111,14 @@ Each test fails without its feature. These were checked by hand: no replay fails
 1. **Owned-body step.** The plan names the physics character for prediction. `genos-net` uses a kinematic walk step (`body.rs`) with the same contract: it reads snapped values and snaps its result. The physics body replaces it when the physics plan's owned-body step lands.
 2. **Snapshot acknowledgement.** The client names the newest snapshot it decoded in each input block (as Quake 3 does). The packet ack bits drive notices and RTT. The plan says "the newest snapshot the client acknowledged" and does not fix the mechanism.
 3. **Header.** The header is 12 bytes, and a datagram carries 22 bytes of header and block. The plan's model uses 16 bytes.
-4. **Baseline memory.** The server keeps, per connection, the view it sent for each of the last 32 snapshots. That is simple and exact under the byte budget, but it costs 32 × entities × 56 bytes per connection. The plan's model is one shared entity history plus 64 KB per connection. A shared history comes with interest (N8).
+4. **Baseline memory.** The server keeps, per connection, the view it sent for each of the last 32 snapshots. That is simple and exact under the byte budget, but it costs 32 × entities × 56 bytes per connection. The plan's model is one shared entity history plus 64 KB per connection. The live server shares the current world, with separate acknowledged baselines for different views.
 5. **No delta case.** `battle_full` writes every body in the full form, still bit-packed, and includes the still bodies. The plan's row has 200 records and no bit packing.
-6. **Priority.** Priority is the accumulated `1 / (1 + distance / 50 m)` since the body was last written. The view cone term waits for a camera on the server.
+6. **Priority.** Priority is `age in ticks / (50 + distance in meters)`. The live server measures age against the acknowledged view. The seeded session measures time since transmission. Neither uses a view cone.
 
 ## The five lines
 
-- Replicated state: the datagram header, acks, snapshots of `NetBody` (`NetPos`, `QuatQ`, `NetVel`, 32 state bits), input frames, and notices.
-- Authority: the server, for all replicated state. A client sends input frames only.
-- Prediction / rollback: the client's owned body, by restore and replay of its input frames. Nothing else rolls back.
+- Replicated state: the datagram header, acks, snapshots of `NetBody` (`NetPos`, `QuatQ`, `NetVel`, 32 state bits), input frames, scoped events and retained configuration.
+- Authority: the server, for all replicated state. A client sends input frames and opaque game requests.
+- Prediction / rollback: the seeded session restores the owned body and replays input frames. The live client exposes verified views for game prediction.
 - Determinism: same-process, checked by `replicated_checksum`. Quantized values cross machines, so a client never simulates a remote body.
-- Headless server: `genos-net` opens no window, no device, and no socket unless the UDP edge is used. `genos-server` is N11.
+- Headless server: `genos-net` opens no window, no device, and no socket unless the UDP edge is used. `genos-server` runs the same fixed physics step in both modes.

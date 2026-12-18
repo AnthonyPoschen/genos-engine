@@ -25,7 +25,7 @@ const BLOCK_SNAPSHOT: u8 = 1;
 const BLOCK_INPUT: u8 = 2;
 const NOTICE_OWNER: u8 = 1;
 /// Snapshot part bytes per datagram, leaving room for the header and notices.
-const PART_BYTES: usize = MTU_BYTES - 12 - 1 - 64 - 9;
+pub(crate) const PART_BYTES: usize = MTU_BYTES - 12 - 1 - 64 - 9;
 const WORLD_HISTORY: usize = 64;
 
 /// What a session runs.
@@ -94,7 +94,7 @@ struct ServerConn {
     missing_ticks: BTreeSet<u32>,
     sent: VecDeque<(u32, View)>,
     acked: Option<u32>,
-    priority: BTreeMap<NetId, f64>,
+    last_sent: BTreeMap<NetId, u32>,
     stats: ConnStats,
 }
 
@@ -127,7 +127,12 @@ impl Path {
 }
 
 /// Split a snapshot payload into datagrams. Returns them and the wire bytes.
-fn split(endpoint: &mut Endpoint, now_us: u64, tick: u32, payload: &[u8]) -> (Vec<Vec<u8>>, usize) {
+pub(crate) fn split(
+    endpoint: &mut Endpoint,
+    now_us: u64,
+    tick: u32,
+    payload: &[u8],
+) -> (Vec<Vec<u8>>, usize) {
     let parts: Vec<&[u8]> = payload.chunks(PART_BYTES).collect();
     let count = u8::try_from(parts.len()).unwrap_or(u8::MAX);
     let mut datagrams = Vec::new();
@@ -215,7 +220,7 @@ impl Server {
                 missing_ticks: BTreeSet::new(),
                 sent: VecDeque::new(),
                 acked: None,
-                priority: BTreeMap::new(),
+                last_sent: BTreeMap::new(),
                 stats: ConnStats::default(),
             });
         }

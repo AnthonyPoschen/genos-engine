@@ -234,14 +234,24 @@ impl UdpEdge {
     ///
     /// A receive fails with an error other than "would block".
     pub fn receive(&self) -> Result<Vec<(SocketAddr, Vec<u8>)>, String> {
+        self.receive_limit(usize::MAX)
+    }
+
+    /// Drain at most `limit` datagrams so a busy socket cannot starve a tick.
+    ///
+    /// # Errors
+    /// A receive fails with an error other than "would block".
+    pub fn receive_limit(&self, limit: usize) -> Result<Vec<(SocketAddr, Vec<u8>)>, String> {
         let mut out = Vec::new();
-        let mut buf = [0u8; crate::MTU_BYTES];
-        loop {
+        let mut buf = [0u8; crate::MTU_BYTES + 1];
+        for _ in 0..limit {
             match self.socket.recv_from(&mut buf) {
+                Ok((n, _)) if n > crate::MTU_BYTES => {}
                 Ok((n, from)) => out.push((from, buf.get(..n).unwrap_or(&[]).to_vec())),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(out),
                 Err(e) => return Err(format!("receive: {e}")),
             }
         }
+        Ok(out)
     }
 }
