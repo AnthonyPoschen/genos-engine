@@ -223,7 +223,7 @@ pub struct Pack {
     pub draw_object: Vec<usize>,
     /// Parallel to `draws`: occluder index in `occs` when the object affects light.
     pub draw_occluder: Vec<Option<u32>>,
-    /// Parallel to `draws`. Skins use (base, count). Painted terrain uses
+    /// Parallel to `draws`. Skins and plant batches use (base, count). Painted terrain uses
     /// (base + 1, 0) for its brush index. Distant tufts use the same offset
     /// convention for one shared wind record, with zero for still air.
     pub draw_skin: Vec<(u32, u32)>,
@@ -493,6 +493,23 @@ pub(crate) fn translation(x: f32, y: f32, z: f32) -> [f32; 16] {
     model
 }
 
+impl World {
+    /// True when a visible object has at least one candidate in the main frustum.
+    /// A plant batch can span the camera even with every placement outside.
+    #[must_use]
+    pub fn object_in_view(&self, object: &crate::world::Object, view_proj: &[f32; 16]) -> bool {
+        if object.hidden || !crate::world::in_view(view_proj, object.live_bounds(&self.scene)) {
+            return false;
+        }
+        if let DrawKind::Mesh { surface: Some(slot), .. } = &object.kind {
+            if let Some(batch) = self.plants.get(slot) {
+                return batch.iter().any(|p| crate::world::in_view(view_proj, p.bounds));
+            }
+        }
+        true
+    }
+}
+
 pub fn pack_frame(
     world: &World,
     view_proj: &[f32; 16],
@@ -518,9 +535,7 @@ pub fn pack_frame(
         // A portal destination can sit outside the main frustum. Keep it when
         // the frame will draw a reflection view.
         let reflect = !world.reflectors.is_empty();
-        if object.hidden
-            || !(reflect || crate::world::in_view(view_proj, object.live_bounds(&world.scene)))
-        {
+        if object.hidden || (!reflect && !world.object_in_view(object, view_proj)) {
             continue;
         }
         if reserved >= MAX_OBJECTS {
@@ -572,6 +587,13 @@ pub fn pack_frame(
                     }
                 }
                 let skin_range = match world.objects.get(object_index).map(|o| &o.kind) {
+                    Some(DrawKind::Mesh { surface: Some(slot), .. }) if world.plants.contains_key(slot) => {
+                        crate::foliage::plants::append_visible(
+                            &world.plants[slot],
+                            world.reflectors.is_empty().then_some(view_proj),
+                            &mut bones,
+                        )
+                    }
                     Some(DrawKind::SkinnedMesh { skin, .. }) => {
                         skin_ranges.get_mut(*skin).map_or((0, 0), |range| {
                             *range.get_or_insert_with(|| {

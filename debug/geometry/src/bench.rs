@@ -1,7 +1,7 @@
 use super::{jump, Options, Trial};
 use genos_debug::foliage::count;
 use genos_json::{array, encode, float, int, object, string, Value};
-use genos_render::{in_view, pack_frame, FrameMemory, Renderer};
+use genos_render::{pack_frame, FrameMemory, Renderer};
 use genos_scene::Camera;
 use genos_scene_lib::{Checkpoint, Entry};
 use genos_window::Lifecycle;
@@ -35,20 +35,30 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
         .objects
         .iter()
         .enumerate()
-        .filter(|(i, o)| {
-            !o.hidden && in_view(&vp, o.live_bounds(&world.scene)) && !pack.draw_object.contains(i)
-        })
+        .filter(|(i, o)| !pack.draw_object.contains(i) && world.object_in_view(o, &vp))
         .map(|(i, _)| count(i))
         .collect();
+    let mut batches = 0;
     let mut trees = 0;
     let mut bushes = 0;
     let mut triangles = 0;
     if let Some(forest) = &trial.forest {
         for s in &forest.stands {
-            if pack.draw_object.contains(&s.index) {
-                trees += s.trees;
-                bushes += s.bushes;
-                triangles += s.triangles;
+            if let Some(draw) = pack.draw_object.iter().position(|&index| index == s.index) {
+                batches += 1;
+                if forest.instanced {
+                    let copies = usize::try_from(pack.draw_skin[draw].1).unwrap_or_default();
+                    if s.trees > 0 {
+                        trees += copies;
+                    } else {
+                        bushes += copies;
+                    }
+                    triangles += copies * (s.triangles / (s.trees + s.bushes));
+                } else {
+                    trees += s.trees;
+                    bushes += s.bushes;
+                    triangles += s.triangles;
+                }
             }
         }
     }
@@ -65,6 +75,7 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
                     }),
             ),
         ),
+        ("plant_draws", count(batches)),
         ("stand_trees", count(trees)),
         ("stand_bushes", count(bushes)),
         ("stand_triangles", count(triangles)),
@@ -204,7 +215,33 @@ pub fn run(
         reports.push(measure(life, trial, point, options.frames.unwrap_or(60))?);
     }
     let mut fields = object([
-        ("scene", string(&entry.name)),
+        (
+            "scene",
+            string(if options.layout == super::Layout::Instanced {
+                "instanced"
+            } else {
+                &entry.name
+            }),
+        ),
+        (
+            "plant_meshes",
+            count(trial.forest.as_ref().map_or(0, |f| f.stands.len())),
+        ),
+        (
+            "stored_plant_triangles",
+            count(trial.forest.as_ref().map_or(0, |f| {
+                f.stands
+                    .iter()
+                    .map(|s| {
+                        if f.instanced {
+                            s.triangles / (s.trees + s.bushes)
+                        } else {
+                            s.triangles
+                        }
+                    })
+                    .sum()
+            })),
+        ),
         (
             "shape_budget_bytes",
             int(trial.world.frame_budget_bytes.cast_signed()),

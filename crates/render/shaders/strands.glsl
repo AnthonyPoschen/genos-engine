@@ -15,6 +15,16 @@ vec2 grass_fade(float d, float phase, uint grid) {
 
 void deform_vertex(Instance item, vec2 uv, uvec4 joints, vec4 weights,
                    inout vec3 position, inout vec3 normal, inout vec3 albedo) {
+    // Rigid vegetation uses one placement per Vulkan instance in binding 8.
+    if ((item.ids.w & 0x80000000u) != 0u) {
+        BoneDq plant = bones.items[item.ids.z + (uint(gl_InstanceIndex) & 65535u)];
+        vec2 cs = plant.dual.xy;
+        mat2 yaw = mat2(cs, vec2(-cs.y, cs.x));
+        position.xz = yaw * position.xz;
+        normal.xz = yaw * normal.xz;
+        position = position * plant.real.w + plant.real.xyz;
+        return;
+    }
     const uint MAT_STRAND = 1u << 25u;
     if ((floatBitsToUint(item.extra.w) & MAT_STRAND) == 0u) {
         skin_dqs(item.ids.z, item.ids.w, joints, weights, position, normal);

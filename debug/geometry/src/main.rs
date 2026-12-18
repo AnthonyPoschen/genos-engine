@@ -19,16 +19,16 @@ use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Entry, Kind
 use genos_window::{Lifecycle, Window};
 use std::path::PathBuf;
 
-const HELP: &str = "genos-geometry-view [--scene ridge|forest] [--density N] [--view NAME] [--height N] [--frames N] [--out DIR] [--play] [--mode MODE]
+const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced] [--density N] [--view NAME] [--height N] [--frames N] [--out DIR] [--play] [--mode MODE]
   Replay the selected checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
-  --scene NAME  ridge (original, default) or forest (valley and mountains)
+  --scene NAME  ridge (original, default), forest (unique stands) or instanced (20 pines and 30 shrubs)
   --density N   0..100 percent of optional vegetation (default 100)
   --view NAME   Only ridge, scope, detail, clearing, soldier, kit or rifle (default all)
-                Forest also has canopy, mountain, mountain-scope, mountain-detail and understory.
+                Both forests add canopy, mountain, mountain-scope, mountain-detail and understory.
   --height N    Requested 16:9 height, 360..2160 pixels (default 720)
   --frames N    Timed frames per view after warmup, 1..10000 (default 60)
-  --out DIR     Output root instead of ./genos-debug (writes DIR/geometry/MODE or DIR/geometry/forest/MODE)
-  --mode MODE   baseline (default), geometry (512 MiB ridge, 2048 MiB forest), or reference
+  --out DIR     Output root instead of ./genos-debug (writes DIR/geometry/MODE or DIR/geometry/SCENE/MODE)
+  --mode MODE   baseline (default), geometry (512 MiB ridge, 2048 MiB forest/instanced), or reference
                 (same larger budget plus a request for the finest texture mips)
   --play        Interactive review. With --frames N, save review.png and exit.
                 V cycles views, R resets, 1/2 switch sparse/full, H toggles panel, Escape exits.
@@ -49,8 +49,15 @@ impl Mode {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Ridge,
+    Forest,
+    Instanced,
+}
+
 struct Options {
-    forest: bool,
+    layout: Layout,
     density: u8,
     view: Option<String>,
     height: u32,
@@ -63,7 +70,7 @@ struct Options {
 impl Options {
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut o = Self {
-            forest: false,
+            layout: Layout::Ridge,
             density: 100,
             view: None,
             height: 720,
@@ -80,10 +87,11 @@ impl Options {
             };
             match flag.as_str() {
                 "--scene" => {
-                    o.forest = match value()?.as_str() {
-                        "ridge" => false,
-                        "forest" => true,
-                        _ => return Err("scene must be ridge or forest".into()),
+                    o.layout = match value()?.as_str() {
+                        "ridge" => Layout::Ridge,
+                        "forest" => Layout::Forest,
+                        "instanced" => Layout::Instanced,
+                        _ => return Err("scene must be ridge, forest or instanced".into()),
                     }
                 }
                 "--density" => {
@@ -135,7 +143,7 @@ struct Trial {
     subject_count: usize,
     base_draws: usize,
     base_skins: usize,
-    base_surfaces: usize,
+    base_surfaces: genos_render::SurfaceMark,
     density: u8,
     mode: Mode,
 }
@@ -161,16 +169,23 @@ impl Trial {
         let mut world = World::from_scene(scene);
         world.objects.clear();
         if options.mode != Mode::Baseline {
-            world.frame_budget_bytes = if options.forest { 2048 } else { 512 } << 20;
+            world.frame_budget_bytes = if options.layout == Layout::Ridge {
+                512
+            } else {
+                2048
+            } << 20;
         }
         let mut world = subject::add(world)?;
         let subject_count = world.objects.len();
         ridge::landscape(&mut world);
         let base_draws = world.objects.len();
         let base_skins = world.skins.len();
-        let base_surfaces = world.surfaces.len();
+        let base_surfaces = world.mark_surfaces();
         let density = options.density;
-        let mut forest = options.forest.then(forest::Inventory::default);
+        let mut forest = (options.layout != Layout::Ridge).then(|| forest::Inventory {
+            instanced: options.layout == Layout::Instanced,
+            ..forest::Inventory::default()
+        });
         let (trees, roots) = Self::plant(&mut world, density, &mut forest)?;
         Ok(Self {
             world,
@@ -192,7 +207,7 @@ impl Trial {
     ) -> Result<(usize, usize), String> {
         if let Some(inventory) = forest {
             let trees = ridge::grove(world, 0);
-            *inventory = forest::plant(world, density);
+            *inventory = forest::plant(world, density, inventory.instanced)?;
             return Ok((
                 trees + inventory.stands.iter().map(|s| s.trees).sum::<usize>(),
                 0,
@@ -212,7 +227,7 @@ impl Trial {
         if self.density != density {
             self.world.objects.truncate(self.base_draws);
             self.world.skins.truncate(self.base_skins);
-            self.world.surfaces.truncate(self.base_surfaces);
+            self.world.restore_surfaces(self.base_surfaces.clone());
             self.world.set_grass_cover(&[]);
             (self.trees, self.roots) = Self::plant(&mut self.world, density, &mut self.forest)?;
             self.density = density;
@@ -221,8 +236,12 @@ impl Trial {
     }
     fn output(&self) -> PathBuf {
         let out = PathBuf::from(&self.world.scene.debug.out).join("geometry");
-        let out = if self.forest.is_some() {
-            out.join("forest")
+        let out = if let Some(forest) = &self.forest {
+            out.join(if forest.instanced {
+                "instanced"
+            } else {
+                "forest"
+            })
         } else {
             out
         };
@@ -262,10 +281,10 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let options = Options::parse(args.into_iter())?;
-    let entry = parse_path(&scenes_dir().join(if options.forest {
-        "geometry/forest.scene"
-    } else {
+    let entry = parse_path(&scenes_dir().join(if options.layout == Layout::Ridge {
         "geometry/ridge.scene"
+    } else {
+        "geometry/forest.scene"
     }))?;
     if let Some(name) = &options.view {
         if entry.checkpoint(name).is_none() {

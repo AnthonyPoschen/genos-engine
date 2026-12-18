@@ -1159,7 +1159,8 @@ impl Gpu {
         let mut bound = std::ptr::null_mut();
         unsafe {
             for draw in &self.draws {
-                if draw.count == 0 {
+                // Portals have no placement buffer. Never draw the unit mesh at the origin.
+                if draw.count == 0 || (portal && draw.plants) {
                     continue;
                 }
                 let buffer = if draw.shapes {
