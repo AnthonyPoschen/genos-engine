@@ -297,6 +297,7 @@ pub struct Renderer {
     wire_on: bool,
     memory: FrameMemory,
     shapes: crate::pool::MeshPool,
+    shape_keys: Vec<Option<u64>>,
     /// Last overlay list. The same list reuses its vertices.
     overlay_rects: Vec<ScreenRect>,
     /// Lines drawn with the overlay rectangles, in the same draw.
@@ -357,6 +358,7 @@ impl Renderer {
                 water_worker: crate::water_worker::WaterWorker::default(),
                 memory: FrameMemory::default(),
                 shapes: crate::pool::MeshPool::default(),
+                shape_keys: Vec::new(),
                 overlay_rects: Vec::new(),
                 overlay_lines: Vec::new(),
                 overlay_verts: Vec::new(),
@@ -1121,6 +1123,7 @@ impl Renderer {
                 self.reset_lighting_cache();
             }
             self.world_identity = world.identity();
+            self.shape_keys.clear();
         }
         // A lamp added, removed, recoloured or dimmed is followed incrementally
         // (lighting_wrc_note_lamps: the change ring and the settle rounds drain
@@ -1155,6 +1158,7 @@ impl Renderer {
         self.memory.set_limit(world.frame_budget_bytes);
         self.memory.begin_frame();
         self.shapes.begin_frame();
+        self.shape_keys.resize(world.objects.len(), None);
         let pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
         for key in self.memory.take_dropped() {
             self.shapes.release(key);
@@ -1220,6 +1224,9 @@ impl Renderer {
                     // field KEEP index + 10001. Static / non-KEEP stays 0.
                     let occ = pack.draw_occluder.get(draw_i).copied().flatten();
                     let obj = pack.draw_object.get(draw_i).copied();
+                    if let Some(index) = obj {
+                        self.shape_keys[index] = Some(*key);
+                    }
                     let object_id = self.gpu.mover_object_id_for_draw(occ, obj);
                     let (skin_base, skin_count) =
                         pack.draw_skin.get(draw_i).copied().unwrap_or((0, 0));
@@ -1269,11 +1276,10 @@ impl Renderer {
                 }
             }
         }
+        self.memory.finish_frame();
+        let radius = self.retain_nearby_shapes(world, eye);
         self.shapes.finish_frame();
-        for key in self.memory.finish_frame() {
-            self.shapes.release(key);
-        }
-        self.gpu.upload_shapes(&mut self.shapes, &mut draws)?;
+        self.gpu.upload_shapes(&mut self.shapes, &mut draws, radius)?;
         if wireframe {
             let corners = pack::shape_corners(world, &matrix);
             let wire = crate::wire::mark_vertices(&crate::wire::marks_from_triangles(&corners));
@@ -2044,6 +2050,7 @@ struct Gpu {
     shapes: Buffer,
     /// How many shape vertices have been read by a submitted frame.
     shapes_submitted: u32,
+    shape_upload_bytes: u64,
     /// One instance buffer per frame in flight. The vertex shader reads the
     /// buffer for its flight. A moving box can update the idle flight without
     /// waiting for the frame still on the GPU.
@@ -3047,6 +3054,7 @@ impl Gpu {
                 vertices: [Buffer::empty(), Buffer::empty()],
                 shapes: Buffer::empty(),
                 shapes_submitted: 0,
+                shape_upload_bytes: 0,
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
                 draws: Vec::new(),

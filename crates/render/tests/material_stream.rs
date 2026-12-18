@@ -347,6 +347,36 @@ fn the_frame_streamer_is_read_back() {
 }
 
 #[test]
+fn a_turn_reuses_nearby_geometry_until_the_vram_reserve_is_needed() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut world = World::from_scene(scene());
+    world.objects.clear();
+    for z in [-4.0, -512.0] {
+        let mut card = stream_card(1.0, z, z);
+        card.bounds.half = [0.5, 0.5, 0.01];
+        world.objects.push(card);
+    }
+    let mut front = Camera::new(0.0, 4.0, 0.0);
+    front.far = 1024.0;
+    let mut back = front.clone();
+    back.yaw = std::f32::consts::PI;
+    let gib = 1_u64 << 30;
+    renderer.set_heap_budget_override(Some((4 * gib, gib)));
+    draw(window, renderer, &world, &front);
+    let both = renderer.shape_upload_bytes();
+    assert!(both > 0);
+    for (used, expected) in [(gib, 0), (3 * gib + gib / 4, both / 2), (4 * gib, both)] {
+        renderer.set_heap_budget_override(Some((4 * gib, used)));
+        let before = renderer.shape_upload_bytes();
+        draw(window, renderer, &world, &back);
+        draw(window, renderer, &world, &front);
+        assert_eq!(renderer.shape_upload_bytes() - before, expected, "usage {used}");
+    }
+}
+
+#[test]
 fn a_smaller_heap_budget_evicts_on_the_renderer() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
