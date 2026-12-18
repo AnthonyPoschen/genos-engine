@@ -11,6 +11,44 @@ The [geometry viewer](geometry.md#screen-space-vegetation) tests static plant le
 at fixed density. It uses the instanced mesh path. Painted grass, interactive trees,
 wind and simulation continue to use their existing paths.
 
+## Procedural plants
+
+Use [PlantRecipe](../../crates/foliage/src/procedural.rs) to grow one mesh family
+for many placements. A game supplies the kind, seed, number of primary branches
+or blades, spread, lift and stem bend. The cubic stem curve starts at the root.
+A fir grows boughs, sprays and needles. Broadleaf trees and shrubs grow forked
+limbs, shoots, buds and folded leaves. Grass uses curved, twisted blades and
+optional seed heads.
+
+```rust
+use genos_foliage::procedural::{Detail, PlantKind, PlantRecipe};
+
+let mut recipe = PlantRecipe::new(PlantKind::Broadleaf, 73);
+recipe.growth.branches = 16;
+recipe.growth.spread = 1.25;
+recipe.growth.bend = [0.05, -0.02];
+let plant = recipe.generate();
+let levels = plant.economy_levels();
+let parts = plant.branch_parts(Detail::Economy);
+```
+
+Each branch has its own repeatable sequence of random numbers. Requesting a
+coarser level first or skipping a shoot leaves the other branches unchanged.
+Store the recipe, generator version, placement and fork choice to recreate
+a plant. Repeatability is tested within a build. Floating point geometry
+is local to the client and has no cross-platform bitwise guarantee.
+
+`levels()` gives the source, near, middle and far meshes. `economy_levels()`
+replaces only the finest woody mesh. It keeps the grass blades and seed heads.
+`branch_parts(detail)` returns the common geometry, original forks and alternate
+forks for the same attachment points. Every fourth primary limb can change.
+Grass and plants with fewer than four limbs have no fork choice.
+
+Run `cargo test -p genos-foliage procedural -- --nocapture` to check repeatability,
+reconstruction from shared parts and projected cover. The cover test counts
+the intersection with the original silhouette. Equal pixel totals alone can
+hide new gaps in a bush.
+
 ## Try it
 
 ```sh
