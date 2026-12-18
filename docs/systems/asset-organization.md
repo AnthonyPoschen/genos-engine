@@ -107,6 +107,7 @@ The list is `mount::STANDARDS`. A **span** is a room parameter counted in discre
 
 | Standard | Sort | What it is | Parameters |
 |---|---|---|---|
+| `socket` | socket | Equipment interface named by the project | `profile` (required, same nonblank text on both sides) |
 | `webbing` | webbing | Load-bearing webbing | `columns` (span) |
 | `picatinny` | rail | MIL-STD-1913: 10.01 mm slot pitch, 5.23 mm slots, 21.2 mm across the top | `rail_slots` (span: free slots; the item's clamp and the body where it rests on the rail), `height_over_bore_mm` (info) |
 | `rmr_footprint` | plate | Trijicon RMR screw plate most micro reflex sights share | `height_over_bore_mm` (info) |
@@ -119,6 +120,12 @@ The list is `mount::STANDARDS`. A **span** is a room parameter counted in discre
 | `ak_mag_well` | magazine_well | AK: rock-in insert, front lug and rear catch | `caliber` (same), `rounds` (info) |
 | `ak_side_dovetail` | dovetail | AK receiver left-wall side rail (Warsaw Pact optic mount) | `height_over_bore_mm` (info) |
 | `humanoid_body` | body | A body on a humanoid skeleton: clothing and kit fit one body type | `body` (same) |
+
+For a fitted holster, put `{"mount":"socket","profile":"service_pistol"}`
+in the holster slot's `accepts` and in the pistol's `provides`.
+The profile names the interface. Several items can share it.
+`genos-assets fits holster pistol --json` reports a missing or different
+profile. The check compares names exactly and does not measure the mesh.
 
 A new standard is added in `mount.rs` and in this table in the same change.
 
@@ -203,7 +210,7 @@ Agents can query companions and filter by role through
 | Missing, fractional or oversized item span | `fits HOST SLOT --json` reports the reason. |
 | Duplicate slot or overlapping attachments | `layout HOST SLOT=ITEM ... --json` reports the conflict. |
 | An attachment, magazine or garment provides no mount; an attachment has no category | `attachment_no_mount`, `attachment_no_category` (warnings) |
-| A mount names an unknown standard or parameter | `mount_unknown` (warning) |
+| A mount names an unknown standard or parameter, or lacks a valid socket profile | `mount_unknown` (warning) |
 | A slot accepts a mount no item provides | `slot_mount_unprovided` (note) |
 | A manifest slot is not in the main mesh document | `slot_not_in_document` (warning) |
 | A mesh document option puts an item on a slot it does not fit | `slot_option_misfit` (warning, with the reasons) |

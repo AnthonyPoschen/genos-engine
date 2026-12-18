@@ -20,6 +20,8 @@ pub enum Rule {
     Span,
     /// The slot's and the item's values must be the same.
     Same,
+    /// Both sides must give the same nonblank name.
+    RequiredName,
     /// Information only: the match does not read it.
     Info,
 }
@@ -37,7 +39,7 @@ pub struct Param {
 #[derive(Clone, Copy, Debug)]
 pub struct Standard {
     pub id: &'static str,
-    /// What sort of interface: rail, thread, `magazine_well`, plate, dovetail or body.
+    /// The kind of interface, such as a rail or socket.
     pub sort: &'static str,
     pub description: &'static str,
     pub params: &'static [Param],
@@ -51,7 +53,8 @@ const CALIBER: Param = Param { name: "caliber", rule: Rule::Same, meaning: "cart
 const ROUNDS: Param = Param { name: "rounds", rule: Rule::Info, meaning: "item: magazine capacity" };
 
 /// Every mount standard the engine knows. A new one is added here and in the record.
-pub const STANDARDS: [Standard; 12] = [
+pub const STANDARDS: [Standard; 13] = [
+    Standard { id: "socket", sort: "socket", description: "Equipment socket requiring the same profile name on both sides", params: &[Param { name: "profile", rule: Rule::RequiredName, meaning: "interface name defined by the project" }] },
     Standard { id: "webbing", sort: "webbing", description: "A strip of load-bearing webbing", params: &[Param { name: "columns", rule: Rule::Span, meaning: "slot: available columns; item: consecutive columns covered" }] },
     Standard { id: "picatinny", sort: "rail", description: "MIL-STD-1913 rail: 10.01 mm slot pitch, 5.23 mm slots, 21.2 mm across the top", params: &[RAIL_SLOTS, HEIGHT] },
     Standard { id: "rmr_footprint", sort: "plate", description: "Trijicon RMR footprint: the screw plate most micro reflex sights share (risers, offset mounts, slides)", params: &[HEIGHT] },
@@ -178,8 +181,12 @@ impl Mount {
         out
     }
 
-    /// What is wrong with this mount as data: an unknown standard, or a
-    /// parameter its standard does not have.
+    fn missing_name(&self, param: &Param) -> bool {
+        param.rule == Rule::RequiredName
+            && !matches!(self.params.get(param.name), Some(Amount::Text(name)) if !name.trim().is_empty())
+    }
+
+    /// Unknown standards, unexpected parameters and missing names.
     #[must_use]
     pub fn problems(&self) -> Vec<String> {
         let Some(standard) = standard(&self.id) else {
@@ -189,6 +196,8 @@ impl Mount {
             .keys()
             .filter(|k| !standard.params.iter().any(|p| p.name == k.as_str()))
             .map(|k| format!("{} has no parameter {k}; it has {}", self.id, standard.params.iter().map(|p| p.name).collect::<Vec<_>>().join(", ")))
+            .chain(standard.params.iter().filter(|p| self.missing_name(p))
+                .map(|p| format!("{} requires a nonblank {} name", self.id, p.name)))
             .collect()
     }
 }
@@ -198,7 +207,7 @@ impl Mount {
 ///
 /// # Errors
 /// The standards differ, the item is larger than the room, or a `Same`
-/// parameter differs.
+/// parameter differs, or a required name is missing or different.
 pub fn fits(slot: &Mount, item: &Mount) -> Result<(), Vec<String>> {
     if slot.id != item.id {
         return Err(vec![format!("provides {}; the slot takes {}", item.id, slot.id)]);
@@ -208,6 +217,11 @@ pub fn fits(slot: &Mount, item: &Mount) -> Result<(), Vec<String>> {
     };
     let mut why = Vec::new();
     for param in standard.params {
+        for (side, mount) in [("slot", slot), ("item", item)] {
+            if mount.missing_name(param) {
+                why.push(format!("{side} requires a nonblank {} name", param.name));
+            }
+        }
         let (Some(room), Some(need)) = (slot.params.get(param.name), item.params.get(param.name)) else {
             continue;
         };
@@ -215,7 +229,7 @@ pub fn fits(slot: &Mount, item: &Mount) -> Result<(), Vec<String>> {
             if need > room {
                 why.push(format!("{} {need} is more than the slot's {room}", param.name));
             }
-        } else if param.rule == Rule::Same && room != need {
+        } else if matches!(param.rule, Rule::Same | Rule::RequiredName) && room != need {
             why.push(format!("{} {} differs from the slot's {}", param.name, need.show(), room.show()));
         }
     }
@@ -246,6 +260,20 @@ mod tests {
         assert!(fits(&m("picatinny"), &m("m_lok")).is_err());
         assert!(fits(&m("stanag_well,caliber=5.56x45"), &m("stanag_well,caliber=5.56x45,rounds=30")).is_ok());
         assert!(fits(&m("ak_mag_well,caliber=7.62x39"), &m("ak_mag_well,caliber=5.45x39")).is_err());
+    }
+
+    #[test]
+    fn a_socket_requires_the_same_named_profile_on_both_sides() {
+        let holster = m("socket,profile=service_pistol");
+        assert!(holster.problems().is_empty());
+        assert_eq!(fits(&holster, &m("socket,profile=service_pistol")), Ok(()));
+        assert!(fits(&holster, &m("socket,profile=compact")).is_err());
+        for invalid in [m("socket"), m("socket,profile="), m("socket,profile=1")] {
+            assert!(!invalid.problems().is_empty());
+            assert!(fits(&invalid, &holster).is_err());
+            assert!(fits(&holster, &invalid).is_err());
+            assert!(fits(&invalid, &invalid).is_err());
+        }
     }
 
     #[test]
