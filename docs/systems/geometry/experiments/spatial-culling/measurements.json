@@ -1,0 +1,720 @@
+{
+  "ridge": {
+    "png_sha256": "cbc2925c061d0438c20603e0bbf5b69e2efd7f5d5ad625bea908d78f364f41fe",
+    "lod_instances": [
+      71,
+      1660,
+      8187,
+      360561
+    ],
+    "before": {
+      "raster": {
+        "main": {
+          "draws": 175,
+          "placements": 370479,
+          "triangles": 7481377
+        },
+        "lens": {
+          "draws": 0,
+          "placements": 0,
+          "triangles": 0
+        }
+      },
+      "culling": null,
+      "median_wall_ms": [
+        26.497552,
+        27.071959,
+        30.084748
+      ],
+      "p95_wall_ms": [
+        29.172362,
+        32.644117,
+        41.314711
+      ],
+      "median_gpu_ms": [
+        15.036896,
+        15.434944,
+        15.091264
+      ],
+      "median_selection_ms": [
+        1.209225,
+        1.213595,
+        1.785493
+      ]
+    },
+    "after": {
+      "raster": {
+        "main": {
+          "draws": 175,
+          "placements": 263398,
+          "triangles": 6446207
+        },
+        "lens": {
+          "draws": 0,
+          "placements": 0,
+          "triangles": 0
+        }
+      },
+      "culling": {
+        "nodes": 53528,
+        "edge_tests": 30031,
+        "masked": 0,
+        "terrain_rejected": 107589
+      },
+      "median_wall_ms": [
+        25.813485,
+        23.837813,
+        24.6574
+      ],
+      "p95_wall_ms": [
+        30.593275,
+        25.459166,
+        32.900925
+      ],
+      "median_gpu_ms": [
+        13.118752,
+        13.154752,
+        13.706848
+      ],
+      "median_selection_ms": [
+        1.184135,
+        0.814597,
+        0.887966
+      ]
+    }
+  },
+  "scope": {
+    "png_sha256": "81e4a4688217410d2d0f5937288b8e89121042669b0038c799bbdf024f410556",
+    "lod_instances": [
+      129,
+      4735,
+      17211,
+      348404
+    ],
+    "before": {
+      "raster": {
+        "main": {
+          "draws": 195,
+          "placements": 370479,
+          "triangles": 11815176
+        },
+        "lens": {
+          "draws": 187,
+          "placements": 19312,
+          "triangles": 4804457
+        }
+      },
+      "culling": null,
+      "median_wall_ms": [
+        39.978707,
+        38.790182,
+        39.09293
+      ],
+      "p95_wall_ms": [
+        42.471147,
+        40.940553,
+        40.579565
+      ],
+      "median_gpu_ms": [
+        24.819232,
+        24.453984,
+        24.57168
+      ],
+      "median_selection_ms": [
+        3.007958,
+        2.783528,
+        2.819499
+      ]
+    },
+    "after": {
+      "raster": {
+        "main": {
+          "draws": 174,
+          "placements": 113768,
+          "triangles": 3855836
+        },
+        "lens": {
+          "draws": 177,
+          "placements": 13531,
+          "triangles": 4319266
+        }
+      },
+      "culling": {
+        "nodes": 33580,
+        "edge_tests": 67054,
+        "masked": 194761,
+        "terrain_rejected": 62458
+      },
+      "median_wall_ms": [
+        24.69347,
+        25.542166,
+        25.145137
+      ],
+      "p95_wall_ms": [
+        27.786717,
+        27.599598,
+        27.438508
+      ],
+      "median_gpu_ms": [
+        15.097248,
+        15.07808,
+        15.0872
+      ],
+      "median_selection_ms": [
+        1.354114,
+        1.720823,
+        1.457454
+      ]
+    }
+  },
+  "mountain": {
+    "png_sha256": "5832be596512b9047380908e70d533d774590c8576f779de7704c3fd8352daeb",
+    "lod_instances": [
+      0,
+      13,
+      1223,
+      192683
+    ],
+    "before": {
+      "raster": {
+        "main": {
+          "draws": 86,
+          "placements": 193919,
+          "triangles": 2582697
+        },
+        "lens": {
+          "draws": 0,
+          "placements": 0,
+          "triangles": 0
+        }
+      },
+      "culling": null,
+      "median_wall_ms": [
+        14.333551,
+        14.154282,
+        14.232532
+      ],
+      "p95_wall_ms": [
+        15.589077,
+        15.354607,
+        15.683406
+      ],
+      "median_gpu_ms": [
+        7.289504,
+        7.38656,
+        7.588768
+      ],
+      "median_selection_ms": [
+        1.199915,
+        1.128165,
+        1.068146
+      ]
+    },
+    "after": {
+      "raster": {
+        "main": {
+          "draws": 86,
+          "placements": 147116,
+          "triangles": 2177648
+        },
+        "lens": {
+          "draws": 0,
+          "placements": 0,
+          "triangles": 0
+        }
+      },
+      "culling": {
+        "nodes": 32298,
+        "edge_tests": 19560,
+        "masked": 0,
+        "terrain_rejected": 58247
+      },
+      "median_wall_ms": [
+        14.350582,
+        12.891507,
+        12.480219
+      ],
+      "p95_wall_ms": [
+        16.185884,
+        14.976519,
+        15.077689
+      ],
+      "median_gpu_ms": [
+        6.514848,
+        6.829888,
+        6.697088
+      ],
+      "median_selection_ms": [
+        1.354724,
+        0.947196,
+        1.005856
+      ]
+    }
+  },
+  "mountain-scope": {
+    "png_sha256": "d6cb3a41e414a39e0d1d64a4d0b60e61e89aeb9137c6c57d2fac9df8629949cc",
+    "lod_instances": [
+      0,
+      249,
+      1894,
+      191776
+    ],
+    "before": {
+      "raster": {
+        "main": {
+          "draws": 132,
+          "placements": 193919,
+          "triangles": 2987979
+        },
+        "lens": {
+          "draws": 114,
+          "placements": 15282,
+          "triangles": 577243
+        }
+      },
+      "culling": null,
+      "median_wall_ms": [
+        18.061767,
+        18.705134,
+        17.591478
+      ],
+      "p95_wall_ms": [
+        21.534542,
+        20.882385,
+        19.334791
+      ],
+      "median_gpu_ms": [
+        8.915808,
+        10.01744,
+        8.79264
+      ],
+      "median_selection_ms": [
+        2.300051,
+        2.117741,
+        2.29806
+      ]
+    },
+    "after": {
+      "raster": {
+        "main": {
+          "draws": 86,
+          "placements": 74875,
+          "triangles": 1252022
+        },
+        "lens": {
+          "draws": 106,
+          "placements": 4361,
+          "triangles": 460390
+        }
+      },
+      "culling": {
+        "nodes": 24776,
+        "edge_tests": 48542,
+        "masked": 83533,
+        "terrain_rejected": 46955
+      },
+      "median_wall_ms": [
+        13.204486,
+        11.788972,
+        11.881181
+      ],
+      "p95_wall_ms": [
+        15.953375,
+        13.049927,
+        13.406495
+      ],
+      "median_gpu_ms": [
+        6.284224,
+        6.24672,
+        6.407328
+      ],
+      "median_selection_ms": [
+        1.497554,
+        1.168315,
+        1.083935
+      ]
+    }
+  },
+  "prototype_scope": {
+    "before": {
+      "median_wall_ms": 38.145795,
+      "p95_wall_ms": 40.216767,
+      "median_gpu_ms": 23.441408,
+      "median_selection_ms": 2.957209,
+      "raster": {
+        "main": {
+          "draws": 195,
+          "placements": 370479,
+          "triangles": 11815176
+        },
+        "lens": {
+          "draws": 187,
+          "placements": 19312,
+          "triangles": 4804457
+        }
+      },
+      "culling": null,
+      "lod_instances": [
+        129,
+        4735,
+        17211,
+        348404
+      ],
+      "png_sha256": "81e4a4688217410d2d0f5937288b8e89121042669b0038c799bbdf024f410556"
+    },
+    "frustum": {
+      "median_wall_ms": 35.686059,
+      "p95_wall_ms": 38.452318,
+      "median_gpu_ms": 23.89568,
+      "median_selection_ms": 2.3978710000000003,
+      "raster": {
+        "main": {
+          "draws": 195,
+          "placements": 370479,
+          "triangles": 11815176
+        },
+        "lens": {
+          "draws": 187,
+          "placements": 19312,
+          "triangles": 4804457
+        }
+      },
+      "culling": null,
+      "lod_instances": [
+        129,
+        4735,
+        17211,
+        348404
+      ],
+      "png_sha256": "81e4a4688217410d2d0f5937288b8e89121042669b0038c799bbdf024f410556"
+    },
+    "main_mask": {
+      "median_wall_ms": 27.229801000000002,
+      "p95_wall_ms": 29.174304000000003,
+      "median_gpu_ms": 15.945824,
+      "median_selection_ms": 2.210341,
+      "raster": {
+        "main": {
+          "draws": 174,
+          "placements": 169889,
+          "triangles": 4440206
+        },
+        "lens": {
+          "draws": 187,
+          "placements": 19312,
+          "triangles": 4804457
+        }
+      },
+      "culling": {
+        "nodes": 39520,
+        "edge_tests": 206721,
+        "masked": 200590,
+        "terrain_rejected": 0
+      },
+      "lod_instances": [
+        129,
+        4735,
+        17211,
+        348404
+      ],
+      "png_sha256": "81e4a4688217410d2d0f5937288b8e89121042669b0038c799bbdf024f410556"
+    },
+    "terrain": {
+      "median_wall_ms": 25.479308,
+      "p95_wall_ms": 26.765973,
+      "median_gpu_ms": 14.638943999999999,
+      "median_selection_ms": 2.288641,
+      "raster": {
+        "main": {
+          "draws": 174,
+          "placements": 113768,
+          "triangles": 3855836
+        },
+        "lens": {
+          "draws": 187,
+          "placements": 18695,
+          "triangles": 4561218
+        }
+      },
+      "culling": {
+        "nodes": 34370,
+        "edge_tests": 145842,
+        "masked": 193151,
+        "terrain_rejected": 64068
+      },
+      "lod_instances": [
+        129,
+        4735,
+        17211,
+        348404
+      ],
+      "png_sha256": "81e4a4688217410d2d0f5937288b8e89121042669b0038c799bbdf024f410556"
+    },
+    "both_masks_and_terrain": {
+      "median_wall_ms": 24.285183,
+      "p95_wall_ms": 25.557387000000002,
+      "median_gpu_ms": 14.506464,
+      "median_selection_ms": 2.207611,
+      "raster": {
+        "main": {
+          "draws": 174,
+          "placements": 113768,
+          "triangles": 3855836
+        },
+        "lens": {
+          "draws": 177,
+          "placements": 13531,
+          "triangles": 4319266
+        }
+      },
+      "culling": {
+        "nodes": 33580,
+        "edge_tests": 67054,
+        "masked": 194761,
+        "terrain_rejected": 62458
+      },
+      "lod_instances": [
+        129,
+        4735,
+        17211,
+        348404
+      ],
+      "png_sha256": "81e4a4688217410d2d0f5937288b8e89121042669b0038c799bbdf024f410556"
+    },
+    "grouped_lod": {
+      "median_wall_ms": 24.162021999999997,
+      "p95_wall_ms": 26.747681999999998,
+      "median_gpu_ms": 14.724512,
+      "median_selection_ms": 1.279455,
+      "raster": {
+        "main": {
+          "draws": 174,
+          "placements": 113768,
+          "triangles": 3855836
+        },
+        "lens": {
+          "draws": 177,
+          "placements": 13531,
+          "triangles": 4319266
+        }
+      },
+      "culling": {
+        "nodes": 33580,
+        "edge_tests": 67054,
+        "masked": 194761,
+        "terrain_rejected": 62458
+      },
+      "lod_instances": [
+        129,
+        4735,
+        17211,
+        348404
+      ],
+      "png_sha256": "81e4a4688217410d2d0f5937288b8e89121042669b0038c799bbdf024f410556"
+    }
+  },
+  "eco": {
+    "before": {
+      "raster": {
+        "main": {
+          "draws": 195,
+          "placements": 370474,
+          "triangles": 8278788
+        },
+        "lens": {
+          "draws": 187,
+          "placements": 19310,
+          "triangles": 1872481
+        }
+      },
+      "culling": null,
+      "lod_instances": [
+        126,
+        4735,
+        17209,
+        348404
+      ],
+      "png_sha256": "0dd42271bcd65123fae6bf5d8619fd1c844708174f1684992185de7851920028"
+    },
+    "after": {
+      "raster": {
+        "main": {
+          "draws": 174,
+          "placements": 113761,
+          "triangles": 3205952
+        },
+        "lens": {
+          "draws": 176,
+          "placements": 13530,
+          "triangles": 1432952
+        }
+      },
+      "culling": {
+        "nodes": 33580,
+        "edge_tests": 67042,
+        "masked": 194763,
+        "terrain_rejected": 62458
+      },
+      "lod_instances": [
+        126,
+        4735,
+        17209,
+        348404
+      ],
+      "png_sha256": "0dd42271bcd65123fae6bf5d8619fd1c844708174f1684992185de7851920028"
+    }
+  },
+  "zoom": {
+    "before": {
+      "raster": {
+        "main": {
+          "draws": 262,
+          "placements": 193927,
+          "triangles": 3727793
+        },
+        "lens": {
+          "draws": 204,
+          "placements": 1177,
+          "triangles": 1159382
+        }
+      },
+      "culling": null,
+      "lod_instances": [
+        20,
+        118,
+        1442,
+        192347
+      ],
+      "png_sha256": "0b0f8f20d4fc654eaa1ee86bde3bbf6659b0a61dbe3e513f98ae970bed5f02aa"
+    },
+    "after": {
+      "raster": {
+        "main": {
+          "draws": 157,
+          "placements": 74882,
+          "triangles": 1252533
+        },
+        "lens": {
+          "draws": 115,
+          "placements": 225,
+          "triangles": 1142950
+        }
+      },
+      "culling": {
+        "nodes": 23804,
+        "edge_tests": 43605,
+        "masked": 85193,
+        "terrain_rejected": 45293
+      },
+      "lod_instances": [
+        20,
+        118,
+        1442,
+        192347
+      ],
+      "png_sha256": "0b0f8f20d4fc654eaa1ee86bde3bbf6659b0a61dbe3e513f98ae970bed5f02aa"
+    }
+  },
+  "cover": {
+    "8": {
+      "cases": [
+        {
+          "cover": "open",
+          "changed_pixels": 2948
+        },
+        {
+          "cover": "screen",
+          "changed_pixels": 1613
+        },
+        {
+          "cover": "source",
+          "changed_pixels": 1620
+        }
+      ],
+      "sha256": {
+        "open.png": "d9ec2ec39a969a4fa22abdf9ce1eb583cd808ac78948095462c75ed6866d0751",
+        "open-empty.png": "27a75cb61292ee50ddea518c4366ab242a7250b76b7f2c5bc75a7b75c936a494",
+        "screen.png": "8527c148df104c647f7590abfbc12fc220dc6522df0a085bb2297bf0d337411f",
+        "screen-empty.png": "81c94fcb12c7a137115f2d6870b5415ece1fa6350aed8c20d4ca115b378fea13",
+        "source.png": "2cba4f8d7a67dabd66c53126dd0ac65e4451d3ff7e8608ea3072aa815a7e225d",
+        "source-empty.png": "93d5887b1e31caf35d0b5a1cde88e42e90dc29335f12ed98c4581e7a3febe232",
+        "visibility.json": "5a99dbd44c50ab79f9ed79599b440a706df2e8f6d6b9228061e15ecc94e252d6"
+      }
+    },
+    "16": {
+      "cases": [
+        {
+          "cover": "open",
+          "changed_pixels": 12064
+        },
+        {
+          "cover": "screen",
+          "changed_pixels": 6580
+        },
+        {
+          "cover": "source",
+          "changed_pixels": 6581
+        }
+      ],
+      "sha256": {
+        "open.png": "fe085842d4b0514a8a738b1847b3409afcba58168091fa8d49405a48607fe5ff",
+        "open-empty.png": "9aff4973c3782cb54f1f8f3629260972a384360c2b696be90eca9219b126c66e",
+        "screen.png": "b26b7fd55fb5479df32cea64a1ce610ada76aedf8838b651a73129c522f783ff",
+        "screen-empty.png": "e72ae116a333dcdafde8e2211b9991c25033d52a4c59669505bd132cd899c96c",
+        "source.png": "4dd2a15d25d239810f6e0b9b47a6bdd1da8df76597c498a4dd4460d1e79a4c01",
+        "source-empty.png": "5ec78057e0f0c59ef711978393153e71e94b505f066365b94a9787dbf7e42f38",
+        "visibility.json": "48f335f20971e8be70839047e73f08f64fd4ae864efb6ea2a079c253b70cd18a"
+      }
+    },
+    "32": {
+      "cases": [
+        {
+          "cover": "open",
+          "changed_pixels": 49686
+        },
+        {
+          "cover": "screen",
+          "changed_pixels": 26544
+        },
+        {
+          "cover": "source",
+          "changed_pixels": 26521
+        }
+      ],
+      "sha256": {
+        "open.png": "f0691a33cb50a5bcf2794cae163cb549563a3ab57449dc8a8776fcda561c916b",
+        "open-empty.png": "c2f908c6c8352aa58e50b2dc399992a52530cc7c1a281a950104dd017718d886",
+        "screen.png": "dbc8b77ea576bc0326366825d66ef4fa9f4e1010aa6b36f242a1c3b78ec5d024",
+        "screen-empty.png": "91419bf03c70e75b7550e36f11a35fe033f98e8268bf419f69c8f23408119460",
+        "source.png": "9a8c18dc593d6c044a7676523b4108243439bc5e24ff84602c8c71c357bd74dc",
+        "source-empty.png": "2619237907bb5ce5ec3421ed4a7ae005cad0a009ae7ab7f2b5240b3419827234",
+        "visibility.json": "f0715ef773adf48276f13289ca9b7d1f7a40e47a73a596b53bcef9c7e9a69ecf"
+      }
+    },
+    "64": {
+      "cases": [
+        {
+          "cover": "open",
+          "changed_pixels": 195802
+        },
+        {
+          "cover": "screen",
+          "changed_pixels": 106689
+        },
+        {
+          "cover": "source",
+          "changed_pixels": 106691
+        }
+      ],
+      "sha256": {
+        "open.png": "7f1cb2a552f2aecfb6d2e06253ff1baf9921f062f0e2e7cd854e58a7df044a63",
+        "open-empty.png": "494da619147ec12b3c8a2e724c8e87a51ed5a863bfc0dc1a1f41b389f26b39da",
+        "screen.png": "266ca5d80c397c5e9063fd8461c290ff2bb3052e6031b83c8960629b48b9b826",
+        "screen-empty.png": "bb7a3e10c12f01fbda602e5e5405be683477a975203bf64cbcf9d1448354cdca",
+        "source.png": "0fd61c309a7442d0b54e00c886b7dfc0d44f20acdb860a95991d384ce6f7c2d4",
+        "source-empty.png": "e794b6943f699319fe7213d8aafeeb9b77234ca974f5636a59b8cbf6593ce538",
+        "visibility.json": "2f37b63de74bec4303e3b648802d13f52fb93f5f02646dbabbf0c8d3aa3e10e5"
+      }
+    }
+  }
+}

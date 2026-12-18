@@ -138,6 +138,8 @@ forks or projecting the lens. Check `native_scope_active` for the actual path.
 
 ## Plant visibility
 
+The [spatial culling experiment](geometry/experiments/spatial-culling/README.md)
+compares the same camera paths and planted forest against the previous renderer.
 Use `--culling` to isolate the work in the current binary.
 
 | Mode | Work |
