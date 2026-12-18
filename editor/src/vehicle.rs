@@ -237,7 +237,20 @@ fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
     let mass = field("mass_kg", 20., 100_000.)?;
     let spring = field("spring_n_m", 2. * mass, 100. * mass)?;
     let critical = (mass * spring).sqrt();
+    let wheel = if let Some(w) = config.get("wheel") {
+        let unsprung = setting(w, "unsprung_kg", mass * 0.005, mass * 0.125)?;
+        Some(super::road_motion::WheelTuning {
+            unsprung_kg: unsprung,
+            tyre_n_m: setting(w, "tyre_n_m", mass * 10., unsprung * 14400.)?,
+            relief_mps: setting(w, "relief_mps", 0.01, 20.)?,
+            compression_limit_n: setting(w, "compression_limit_n", 1., mass * 100.)?,
+            rebound_limit_n: setting(w, "rebound_limit_n", 1., mass * 100.)?,
+        })
+    } else {
+        None
+    };
     Ok(Tuning {
+        wheel,
         mass_kg: mass,
         spring_n_m: spring,
         compression_ns_m: field("compression_ns_m", 0.05 * critical, 1.5 * critical)?,

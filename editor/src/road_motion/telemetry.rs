@@ -59,6 +59,8 @@ impl RoadCar {
                         ("gap_m", num(hub.y - self.pose.hubs[i].y)),
                         ("loaded", flag(r.loads[i] > 0.)),
                         ("load_n", num(r.loads[i])),
+                        ("tyre_deflection_m", num(r.deflection[i])),
+                        ("wheel_vertical_mps", num(r.wheel_speed[i])),
                         (
                             "surface",
                             string(format!("{:?}", r.patches[i].surface).to_lowercase()),

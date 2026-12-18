@@ -342,7 +342,7 @@ All rates refer to displacement at the wheel.
 
 | Field | Meaning |
 | --- | --- |
-| `mass_kg` | Sprung mass with equal static loads |
+| `mass_kg` | Total mass including all four wheels, with equal static loads |
 | `spring_n_m` | Spring rate per wheel in N/m |
 | `compression_ns_m`, `rebound_ns_m` | Damping in N·s/m on compression and extension |
 | `bump_damping_ns_m` | Extra compression damping at the stop, rising quadratically from 60% travel |
@@ -350,6 +350,27 @@ All rates refer to displacement at the wheel.
 | `anti_roll_nm_rad` | Roll stiffness per axle in N·m/rad |
 | `roll_arm_m`, `cg_height_m` | Roll inertia adjustment and centre of gravity height |
 | `grip` | Tyre friction coefficient |
+
+Add an optional `wheel` object inside `suspension` for independent vertical
+wheel motion. Without it the tyre follows the road with no tyre flex or
+unsprung mass. Specify all five fields at the wheel, after linkage leverage.
+
+| Field | Meaning |
+| --- | --- |
+| `unsprung_kg` | Mass of one wheel assembly deducted from the sprung mass budget |
+| `tyre_n_m` | Vertical stiffness of one tyre in N/m |
+| `relief_mps` | Maximum suspension speed used in the damper force calculation |
+| `compression_limit_n`, `rebound_limit_n` | Positive force limits in N for each direction |
+
+The tyre supports a quarter of the vehicle weight at rest. The spring supports
+only the sprung share. The radius is the loaded radius so the initial tyre
+deflection does not change the ride height. A tyre can unload completely.
+Grip and ground reaction follow tyre load. The chassis receives spring,
+damper, anti-roll and travel-stop forces. The model splits vertical momentum
+only. Planar motion and rotational inertia still use the whole vehicle.
+The tyre mesh stays rigid. Inspect `wheels[].tyre_deflection_m` and
+`wheel_vertical_mps` alongside `spring_n`, `damper_n` and `load_n` in the
+vehicle readout. The two new measurements apply only to compliant wheels.
 
 Read `editor.context` → `camera.suspension` for steering angle, lateral
 and longitudinal acceleration, heave and road-relative pitch and roll.

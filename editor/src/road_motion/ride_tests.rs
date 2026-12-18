@@ -15,6 +15,7 @@ pub(super) fn truck_at(eye: Vec3) -> Result<RoadCar, &'static str> {
         return_seconds: 0.38,
     });
     car.suspend(Tuning {
+        wheel: None,
         mass_kg: 3000.,
         spring_n_m: 49_000.,
         compression_ns_m: 5300.,
@@ -444,5 +445,84 @@ fn tyres_roll_onto_a_tread_and_restart_on_a_flight() -> Result<(), &'static str>
         car.step(1. / 120., 1., 0., false, &stairs);
     }
     assert!(car.body()[14] < -12. && (car.body()[13] - 2.72).abs() < 0.03);
+    Ok(())
+}
+
+fn compliant_truck() -> Result<RoadCar, &'static str> {
+    let mut car = truck()?;
+    let mut tune = car.suspension().ok_or("missing suspension")?.tune;
+    tune.wheel = Some(super::WheelTuning {
+        unsprung_kg: 100.,
+        tyre_n_m: 200_000.,
+        relief_mps: 0.75,
+        compression_limit_n: 2600.,
+        rebound_limit_n: 4800.,
+    });
+    car.suspend(tune);
+    Ok(car)
+}
+
+#[test]
+fn tyre_carries_whole_corner_but_spring_only_carries_sprung_mass() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    for _ in 0..120 {
+        car.step(1. / 120., 0., 0., false, &FLAT);
+    }
+    let ride = car.suspension().ok_or("missing suspension")?;
+    for i in 0..4 {
+        assert!((ride.loads[i] - 750. * 9.81).abs() < 1.);
+        assert!((ride.spring[i] - 650. * 9.81).abs() < 1.);
+        assert!((ride.deflection[i] - 0.03679).abs() < 0.0001);
+        assert!(ride.travel[i].abs() < 0.0001);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_step_loads_the_tyre_before_the_hub_follows_and_releases_on_drop() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    let tick = 1. / 120.;
+    let raised = |_: Vec3| Some(0.12);
+    car.step(tick, 0., 0., false, &raised);
+    let ride = car.suspension().ok_or("missing suspension")?;
+    assert!((ride.loads[0] - 750. * 9.81 - 24_000.).abs() < 1.);
+    assert!((0.005..0.02).contains(&ride.travel[0]));
+    assert!((ride.damper[0] - 2600.).abs() < 1.);
+    for _ in 0..480 {
+        car.step(tick, 0., 0., false, &raised);
+    }
+    assert!((car.body()[13] - 0.12).abs() < 0.001);
+    let mut rebound = 0_f32;
+    let mut lost_contact = false;
+    for _ in 0..480 {
+        car.step(tick, 0., 0., false, &FLAT);
+        let ride = car.suspension().ok_or("missing suspension")?;
+        lost_contact |= ride.loads[0] == 0. && ride.patches[0].limit == 0.;
+        rebound = rebound.min(ride.damper[0]);
+        assert!((-0.1..=0.07).contains(&ride.travel[0]));
+    }
+    assert!(lost_contact);
+    assert!((rebound + 4800.).abs() < 1., "{rebound}");
+    assert!(car.body()[13].abs() < 0.001);
+    Ok(())
+}
+
+#[test]
+fn heavier_wheels_respond_more_slowly_to_the_same_road_step() -> Result<(), &'static str> {
+    let response = |mass| -> Result<f32, &'static str> {
+        let mut car = compliant_truck()?;
+        let mut tune = car.suspension().ok_or("missing suspension")?.tune;
+        let wheel = tune.wheel.as_mut().ok_or("missing wheel")?;
+        wheel.unsprung_kg = mass;
+        wheel.relief_mps = 0.2;
+        car.suspend(tune);
+        car.step(1. / 120., 0., 0., false, &|_| Some(0.08));
+        let ride = car.suspension().ok_or("missing suspension")?;
+        assert!((ride.damper[0] - 0.2 * tune.compression_ns_m).abs() < 1.);
+        Ok(ride.wheel_speed[0])
+    };
+    let light = response(60.)?;
+    let heavy = response(120.)?;
+    assert!(heavy > 0. && (light - 2. * heavy).abs() < 0.001);
     Ok(())
 }

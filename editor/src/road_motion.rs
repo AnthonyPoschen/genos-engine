@@ -12,7 +12,7 @@ mod tree_tests;
 mod tumble;
 mod tyre;
 use suspension::Suspension;
-pub(super) use suspension::Tuning;
+pub(super) use suspension::{Tuning, WheelTuning};
 
 use genos_foliage::{tree::Tree, Contact};
 use genos_math::f32_from_f64;

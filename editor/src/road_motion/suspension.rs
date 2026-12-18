@@ -3,9 +3,21 @@
 use super::{Axles, Ground, Pose};
 use genos_scene::Vec3;
 
+mod compliant;
+
+#[derive(Clone, Copy)]
+pub(crate) struct WheelTuning {
+    pub unsprung_kg: f32,
+    pub tyre_n_m: f32,
+    pub relief_mps: f32,
+    pub compression_limit_n: f32,
+    pub rebound_limit_n: f32,
+}
+
 const G: f32 = 9.81;
 #[derive(Clone, Copy)]
 pub(crate) struct Tuning {
+    pub wheel: Option<WheelTuning>,
     pub mass_kg: f32,
     pub spring_n_m: f32,
     pub compression_ns_m: f32,
@@ -27,6 +39,8 @@ pub(crate) struct Suspension {
     pub tune: Tuning,
     pub offset: Vec3,
     pub travel: [f32; 4],
+    pub(super) wheel_speed: [f32; 4],
+    pub(super) deflection: [f32; 4],
     pub loads: [f32; 4],
     pub(super) spring: [f32; 4],
     pub(super) damper: [f32; 4],
@@ -46,7 +60,9 @@ impl Suspension {
             offset: Vec3::ZERO,
             travel: [warp, -warp, -warp, warp].map(|d| d.clamp(-tune.droop_m, tune.bump_m)),
             loads: [preload; 4],
-            spring: [preload; 4],
+            wheel_speed: [0.; 4],
+            deflection: [tune.wheel.map_or(0., |w| preload / w.tyre_n_m); 4],
+            spring: [preload - tune.wheel.map_or(0., |w| w.unsprung_kg * G); 4],
             damper: [0.; 4],
             compression_rate: [0.; 4],
             patches: [Patch::default(); 4],
@@ -57,6 +73,15 @@ impl Suspension {
 
     pub(super) fn grip(&self) -> f32 {
         self.patches.iter().map(|p| p.limit).sum::<f32>() / self.tune.mass_kg
+    }
+
+    fn spring_force(&mut self, i: usize, track: f32, weight: f32) -> (f32, f32) {
+        let t = self.tune;
+        let x = self.travel[i];
+        let stop = ((x / t.bump_m - 0.6) / 0.4).clamp(0., 1.);
+        self.spring[i] = 0.25 * weight + t.spring_n_m * (x + 2. * t.bump_m * stop.powi(3));
+        let bar = t.anti_roll_nm_rad * (x - self.travel[i ^ 1]) / track.powi(2);
+        (bar, t.compression_ns_m + t.bump_damping_ns_m * stop.powi(2))
     }
 
     pub(super) fn support(
@@ -103,11 +128,23 @@ impl Suspension {
                 -t.droop_m - 1.
             };
             compression[i] = x;
-            self.travel[i] = x.clamp(-t.droop_m, t.bump_m);
-            *arm = mount + up * self.travel[i] + rim;
-            if up.y > 0. {
-                depth = depth.max(gap - t.bump_m * up.y);
+            if let Some(wheel) = t.wheel {
+                let loaded = t.mass_kg * G * 0.25 / wheel.tyre_n_m;
+                self.deflection[i] = if up.y > 0. {
+                    (loaded + gap - self.travel[i] * up.y).clamp(0., axles.radius)
+                } else {
+                    0.
+                };
+            } else {
+                self.travel[i] = x.clamp(-t.droop_m, t.bump_m);
+                if up.y > 0. {
+                    depth = depth.max(gap - t.bump_m * up.y);
+                }
             }
+            *arm = mount + up * self.travel[i] + rim;
+            self.patches[i].arm = *arm;
+            self.patches[i].normal =
+                super::contact::normal_at(body.position + *arm, ground, axles.radius);
         }
         let [fl, fr, rl, rr] = pose.hubs.map(|p| p.y);
         let grade = (fl - fr + rl - rr) / (2. * axles.track);
@@ -117,18 +154,20 @@ impl Suspension {
             nose.y.clamp(-1., 1.).asin() - pitch.clamp(-1., 1.).asin(),
             right.y.atan2(up.y) - grade.clamp(-1., 1.).asin(),
         );
+        if let Some(wheel) = t.wheel {
+            self.compliant_support(wheel, body, axles.track, dt);
+            return Some(());
+        }
         let weight = t.mass_kg * G;
         for (i, arm) in arms.into_iter().enumerate() {
             let x = self.travel[i];
             let speed = (x - old[i]) / dt;
-            let stop = ((x / t.bump_m - 0.6) / 0.4).clamp(0., 1.);
+            let (bar, compression_rate) = self.spring_force(i, axles.track, weight);
             let damping = if speed > 0. {
-                t.compression_ns_m + t.bump_damping_ns_m * stop.powi(2)
+                compression_rate
             } else {
                 t.rebound_ns_m
             };
-            let bar = t.anti_roll_nm_rad * (x - self.travel[i ^ 1]) / axles.track.powi(2);
-            self.spring[i] = 0.25 * weight + t.spring_n_m * (x + 2. * t.bump_m * stop.powi(3));
             self.damper[i] = (speed * damping).clamp(-weight, weight);
             self.compression_rate[i] = speed;
             self.loads[i] = if compression[i] < -t.droop_m {
@@ -136,11 +175,7 @@ impl Suspension {
             } else {
                 (self.spring[i] + self.damper[i] + bar).max(0.)
             };
-            let at = body.position + arm;
-            let normal = super::contact::normal_at(at, ground, axles.radius);
-            self.patches[i].arm = arm;
-            self.patches[i].normal = normal;
-            body.apply_impulse(arm, normal * (self.loads[i] * dt));
+            body.apply_impulse(arm, self.patches[i].normal * (self.loads[i] * dt));
         }
         // At full compression the remaining load goes through the stop.
         // Resolve relative velocity at the mount, including body rotation.

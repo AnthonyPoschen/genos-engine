@@ -84,6 +84,9 @@ impl RoadCar {
             self.handling.rubble_delta += body.velocity - before;
         }
         body.friction = 0.55;
+        if let Some(wheel) = t.wheel {
+            ride.advance_wheels(wheel, &mut body, dt);
+        }
         body.advance_rotation(dt);
         let delta = body.position - origin + body.velocity * dt + start.transform_vector(cg)
             - body.orientation.rotate(cg);
