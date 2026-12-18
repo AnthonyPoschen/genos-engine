@@ -1,0 +1,149 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// One group per 128 consecutive placements. Each draw covers one LOD and
+// one branch choice. See gpu/plant_inputs.rs for the matching buffer layout.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Pass { uint phase; };
+layout(std430, binding=0) readonly buffer Inputs { uint data[]; };
+struct Plant {
+    vec4 root;
+    vec4 yawPhase;
+    vec4 bounds; // center y, horizontal radius, half height, wind flex
+    vec4 envelope; // maximum half sizes across meshes and wind
+};
+layout(std430, binding=1) readonly buffer Records { Plant plants[]; };
+layout(std430, binding=2) writeonly buffer Palette { vec4 bones[]; };
+layout(std430, binding=3) buffer Commands { uint cmd[]; };
+uint terrainBase;
+vec3 eye;
+#include "plant_skyline.glsl"
+
+const uint DRAW = 12u;
+const uint BLOCK = 132u;
+const uint LANES = 128u;
+float param(uint i) { return uintBitsToFloat(data[i]); }
+vec4 row(uint i) {
+    return vec4(param(i),param(i+4),param(i+8),param(i+12));
+}
+bool outside(vec4 plane, vec4 center, vec3 extent) {
+    precise float d = plane.x*center.x + plane.y*center.y + plane.z*center.z + plane.w;
+    precise float r = abs(plane.x)*extent.x + abs(plane.y)*extent.y + abs(plane.z)*extent.z;
+    return d+r < 0.;
+}
+bool frustum(uint m, vec4 center, vec3 extent) {
+    vec4 w = row(m+3);
+    vec4 x = row(m);
+    vec4 y = row(m+1);
+    vec4 z = row(m+2);
+    return !outside(w+x,center,extent) && !outside(w-x,center,extent)
+        && !outside(w+y,center,extent) && !outside(w-y,center,extent)
+        && !outside(z,center,extent) && !outside(w-z,center,extent);
+}
+// +1 inside the native circle, -1 outside, 0 crossing or uncertain.
+int disk(uint m, vec4 center, vec3 extent) {
+    vec4 x=row(m), y=row(m+1), w=row(m+3);
+    float depth=dot(w,center), reach=dot(abs(w.xyz),extent);
+    if (depth<=reach) return 0;
+    vec2 p=abs(vec2(dot(x,center),dot(y,center)));
+    vec2 r=vec2(dot(abs(x.xyz),extent),dot(abs(y.xyz),extent));
+    vec2 aspect=vec2(param(35),1.);
+    if (length((p+r)*aspect)<(depth-reach)*(param(36)-0.01)) return 1;
+    if (length(max(p-r,vec2(0))*aspect)>(depth+reach)*(param(36)+0.01)) return -1;
+    return 0;
+}
+
+uint classify(Plant p) {
+    vec4 center=vec4(p.root.x,p.bounds.x,p.root.z,1.);
+    float radius=p.bounds.y + p.root.w*p.bounds.w*param(37);
+    vec3 extent=vec3(radius,p.bounds.z,radius);
+    if (!frustum(0,center,extent)) return 0;
+    bool mainView=true, lens=false;
+    if (param(36)>0.) {
+        mainView=disk(0,center,p.envelope.xyz)!=1;
+        lens=frustum(16,center,extent) && disk(16,center,p.envelope.xyz)!=-1;
+        if (!mainView && !lens) return 5;
+    }
+    if (terrain_hidden(center.xyz,p.envelope.xyz)) return 4;
+    return lens ? (mainView ? 2 : 1) : 3;
+}
+
+// Three independent 8-bit prefixes fit in one word, even at full occupancy.
+shared uint prefix[128];
+shared uint rejected[128];
+void classify_block(uint group, uint meta, uint scratch) {
+    uint lane=gl_LocalInvocationIndex;
+    uint kind=0;
+    if (lane<data[meta+2]) kind=classify(plants[data[data[meta+1]+lane]]);
+    uint value=kind==1 ? 1u : (kind==2 ? 256u : (kind==3 ? 65536u : 0u));
+    uint skips=kind==4 ? 1u : ((kind==1 || kind==5) ? 65536u : 0u);
+    for(uint stride=1;stride<LANES;stride*=2) {
+        prefix[lane]=value;
+        rejected[lane]=skips;
+        barrier();
+        if(lane>=stride) {
+            value+=prefix[lane-stride];
+            skips+=rejected[lane-stride];
+        }
+        barrier();
+    }
+    cmd[scratch+4+lane]=value | (kind<<24);
+    if(lane==LANES-1) {
+        cmd[scratch]=value;
+        cmd[scratch+1]=skips;
+    }
+}
+
+// Convert local counts to bases and two overlapping VkDrawIndirectCommands.
+// The two projections share every placement that crosses the rim.
+void scan_draw(uint draw) {
+    if (gl_LocalInvocationIndex!=0) return;
+    uint d=draw*DRAW;
+    uint first=cmd[d+8], last=first+cmd[d+9];
+    uvec3 count=uvec3(0);
+    uvec2 skipped=uvec2(0);
+    for (uint i=first;i<last;++i) {
+        uint s=data[44]+i*BLOCK;
+        uint v=cmd[s], r=cmd[s+1];
+        cmd[s]=count.x; cmd[s+1]=count.y; cmd[s+2]=count.z;
+        count+=uvec3(v,v>>8,v>>16)&255u;
+        skipped+=uvec2(r&65535u,r>>16);
+    }
+    cmd[d+1]=count.y+count.z;
+    cmd[d+3]+=count.x;
+    cmd[d+5]=count.x+count.y;
+    cmd[d+10]=skipped.x;
+    cmd[d+11]=skipped.y;
+}
+
+void scatter(uint meta, uint scratch) {
+    uint lane=gl_LocalInvocationIndex;
+    uint v=cmd[scratch+4+lane], kind=v>>24;
+    if(kind==0 || kind>3) return;
+    uint d=data[meta]*DRAW;
+    uint offset=kind==1 ? 0 : (kind==2 ? cmd[d+3]-cmd[d+7] : cmd[d+5]);
+    uint localCount=(v>>((kind-1)*8))&255u;
+    uint dst=data[meta+3]+offset+cmd[scratch+kind-1]+localCount-1;
+    Plant p=plants[data[data[meta+1]+lane]];
+    vec2 tip=vec2(0);
+    if(param(37)>0.) {
+        precise float wave=p.yawPhase.z*param(39)-p.yawPhase.w*param(38);
+        precise float ripple=p.yawPhase.y*param(41)+p.yawPhase.x*param(40);
+        precise vec2 bend=vec2(0.8*wave+0.2*ripple,0.3*wave-0.35*ripple);
+        tip=(p.bounds.w*param(37))*bend;
+    }
+    bones[dst*2]=p.root;
+    bones[dst*2+1]=vec4(p.yawPhase.xy,tip);
+}
+
+void main() {
+    uint group=gl_WorkGroupID.x;
+    uint meta=data[43]+group*4;
+    uint scratch=data[44]+group*BLOCK;
+    if(phase==0) {
+        terrainBase=data[42];
+        eye=vec3(param(32),param(33),param(34));
+        classify_block(group,meta,scratch);
+    } else if(phase==1) scan_draw(group);
+    else scatter(meta,scratch);
+}

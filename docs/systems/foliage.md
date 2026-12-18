@@ -90,11 +90,17 @@ The geometry viewer uses this path for its static ridge. The terrain must
 be a continuous rectangular grid. A changed patch, moving ground, failed
 shape admission, reflection, wireframe or unsupported camera disables this test.
 
-The terrain test currently looks toward negative Z. It needs the eye inside
-the terrain bounds and a forward Z component at most −0.8. It tests complete
-angular intervals against rows of the heightfield. A group must lie behind
-the ridge with a depth margin. A notch that exposes any part keeps the group.
-Other directions retain frustum and native lens tests.
+The eye must be inside the grid. The renderer builds a skyline from grid
+rows and columns in both directions along X and Z. Overlapping sectors
+cover diagonal views. To reject a plant, closer terrain must hide its full
+width and height across every angular bin it touches, with a depth margin.
+Bounds include the crown, larger coarse meshes and maximum wind sway.
+A visible tip or gap through a saddle keeps the plant even if the root is
+hidden. Uncertain coverage leaves the draw to the depth test.
+
+`PlantCulling::Hierarchy` tests groups on the CPU. `PlantCulling::Gpu`
+tests individual plants in [compute](renderer.md#static-plant-batches).
+The geometry viewer requests GPU culling by default.
 See the [viewer probes](geometry.md#plant-visibility).
 
 ## Try it

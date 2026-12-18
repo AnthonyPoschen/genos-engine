@@ -405,10 +405,14 @@ impl Gpu {
                     if depth && !depth_first {
                         continue;
                     }
-                    (self.fns.cmd_bind_pipe)(self.cmd, 0, if depth { self.depth_pipeline } else { world_pipe });
-                    for draw in &self.draws {
+                    let standard = if depth { self.depth_pipeline } else { world_pipe };
+                    (self.fns.cmd_bind_pipe)(self.cmd, 0, standard);
+                    let mut command = 0;
+                    let mut draws = self.draws.iter().peekable();
+                    while let Some(draw) = draws.next() {
                         let copies = if zoomed { draw.lens_copies } else { draw.copies - draw.lens_only };
-                        if draw.count == 0 || copies == 0 || (depth && !draw.shapes) {
+                        let indirect = draw.plants && self.plants.active;
+                        if !indirect && (draw.count == 0 || copies == 0 || (depth && !draw.shapes)) {
                             continue;
                         }
                         let buffer = if draw.shapes { self.shapes.buffer } else { self.vertex.buffer };
@@ -417,6 +421,17 @@ impl Gpu {
                             let off = [0u64];
                             (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
                             bound = buffer;
+                        }
+                        if indirect {
+                            let mut count = 1;
+                            while count < self.plant_draw_limit && draws.next_if(|next| next.plants).is_some() {
+                                count += 1;
+                            }
+                            (self.fns.cmd_bind_pipe)(self.cmd, 0, self.plant_pipes[usize::from(!depth)]);
+                            self.draw_plants(command, count, zoomed);
+                            (self.fns.cmd_bind_pipe)(self.cmd, 0, standard);
+                            command += u64::from(count);
+                            continue;
                         }
                         let first_copy = draw.first_copy + if zoomed { 0 } else { draw.lens_only };
                         self.draw_span(&DrawSpan { first_copy, copies, ..*draw });

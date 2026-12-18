@@ -516,7 +516,7 @@ pub fn pack_frame(
     eye: [f32; 3],
     memory: &mut FrameMemory,
 ) -> Pack {
-    pack_frame_with_lens(world, view_proj, eye, memory, None, None, false).0
+    pack_frame_with_lens(world, view_proj, eye, memory, None, None, PlantRaster::default()).0
 }
 
 /// Counts after culling. Each lens range is a prefix of the corresponding
@@ -532,6 +532,12 @@ pub(crate) struct CopyRanges {
     pub(crate) tail: u32,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PlantRaster {
+    pub opaque: bool,
+    pub indirect: bool,
+}
+
 pub(crate) fn pack_frame_with_lens(
     world: &World,
     view_proj: &[f32; 16],
@@ -539,15 +545,17 @@ pub(crate) fn pack_frame_with_lens(
     memory: &mut FrameMemory,
     lens: Option<&[f32; 16]>,
     mask: Option<[f32; 2]>,
-    opaque: bool,
+    raster: PlantRaster,
 ) -> (Pack, Vec<CopyRanges>, crate::foliage::PlantCullStats) {
     use crate::foliage::{PlantCulling, PlantCullStats, spatial::View};
     let mut stats = PlantCullStats::default();
     let mut view = View {
         vp: view_proj, lens, wind: world.plant_wind, terrain: None,
-        mask: mask.filter(|_| matches!(world.plant_culling, PlantCulling::Hierarchy | PlantCulling::Mask)),
+        mask: mask.filter(|_| matches!(world.plant_culling, PlantCulling::Gpu | PlantCulling::Hierarchy | PlantCulling::Mask)),
     };
-    let terrain_grid = world.plant_occluder.as_ref().filter(|_| opaque && world.plant_culling == PlantCulling::Hierarchy);
+    let terrain_grid = world.plant_occluder.as_ref().filter(|_| {
+        raster.opaque && !raster.indirect && matches!(world.plant_culling, PlantCulling::Gpu | PlantCulling::Hierarchy)
+    });
     let mut visibility = std::collections::HashMap::new();
     let mut ranges = Vec::new();
     let split = lens.is_some() || !world.plant_branches.is_empty();
@@ -630,6 +638,17 @@ pub(crate) fn pack_frame_with_lens(
                 }
                 let mut copies = CopyRanges::default();
                 let skin_range = match world.objects.get(object_index).map(|o| &o.kind) {
+                    Some(DrawKind::Mesh { surface: Some(slot), .. }) if raster.indirect && world.plants.contains_key(slot) => {
+                        // Reserve a range for each branch. Compute fills the palette after
+                        // shape admission. Keep the surface index until then.
+                        let length = world.plants[slot].members.len();
+                        if let Some(branch) = world.plant_branches.get(slot) {
+                            copies.alternate = u32::try_from(length - branch.original_count).unwrap_or_default();
+                            copies.head = branch.head;
+                            copies.tail = branch.tail;
+                        }
+                        (u32::try_from(*slot).unwrap_or_default(), u32::try_from(length).unwrap_or_default())
+                    }
                     Some(DrawKind::Mesh { surface: Some(slot), .. }) if world.plants.contains_key(slot) => {
                         let batch = &world.plants[slot];
                         let branches = world.plant_branches.get(slot);

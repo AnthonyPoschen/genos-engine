@@ -181,6 +181,8 @@ mod media_check;
 mod opening;
 mod particle_pass;
 mod pass_sync;
+mod plant_inputs;
+mod plant_pass;
 mod pipeline_cache;
 mod shapes;
 mod skinning;
@@ -1174,7 +1176,9 @@ impl Renderer {
         });
         let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && world.reflectors.is_empty();
         let mask = native.filter(|_| opaque).map(|r| [aspect, r]);
-        let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, opaque);
+        let indirect = opaque && self.gpu.use_indirect_plants(world);
+        let raster = pack::PlantRaster { opaque, indirect };
+        let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
         self.plant_stats = stats;
         for key in self.memory.take_dropped() {
             self.shapes.release(key);
@@ -1351,8 +1355,11 @@ impl Renderer {
             (crate::water_mesh::WaterDraw::default(), &[][..])
         };
         self.gpu.upload_parts(&dynamic, tail)?;
+        let plants = indirect.then_some(plant_inputs::Frame {
+            world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
+        });
+        self.gpu.write_palettes(&mut instances, &pack.bones, plants)?;
         self.gpu.write_instances(&instances)?;
-        self.gpu.write_bones(&pack.bones)?;
         if self.memory.image_uploaded() {
             // The particle image is one shared buffer. Both frames can sample it.
             let (width, height) = self.memory.image_size();
@@ -1416,6 +1423,7 @@ impl Renderer {
         }
         let pixels = if readback {
             self.gpu.wait_gpu()?;
+            self.gpu.collect_plants(slot, &mut self.plant_stats)?;
             let pixels = self.gpu.read_color()?;
             if !self.keep_pictures {
                 self.gpu.free_picture_host();
@@ -2158,6 +2166,10 @@ struct Gpu {
     atlas_mode: Buffer,
     atlas_linear: u32,
     atlas_lod: [u32; 2],
+    plant_pass: plant_pass::PlantPass,
+    plant_draw_limit: u32,
+    plant_pipes: [Handle; 2],
+    plants: plant_inputs::Inputs,
     /// The device enabled `textureCompressionBC`.
     bc_textures: bool,
     /// One texel copied from the colour atlas by the transfer. The CPU never
@@ -2986,6 +2998,8 @@ impl Gpu {
             get_features(physical, have.as_mut_ptr());
             let mut features = [0u32; 55];
             features[26] = 1;
+            features[9] = have[9]; // multiDrawIndirect
+            features[10] = have[10]; // drawIndirectFirstInstance
             let bc_textures = have[22] != 0;
             if bc_textures {
                 features[22] = 1;
@@ -3134,6 +3148,15 @@ impl Gpu {
                 atlas_mode: Buffer::empty(),
                 atlas_linear: 0,
                 atlas_lod: [0, 0],
+                plant_pipes: [std::ptr::null_mut(); 2],
+                plant_pass: plant_pass::PlantPass::new(have[10] != 0),
+                // VkPhysicalDeviceLimits::maxDrawIndirectCount.
+                plant_draw_limit: if have[9] == 0 {
+                    1
+                } else {
+                    u32::from_ne_bytes(prop_bytes[560..564].try_into().unwrap()).max(1)
+                },
+                plants: plant_inputs::Inputs::default(),
                 bc_textures,
                 atlas_readback: Buffer::empty(),
                 page_readback: Buffer::empty(),
@@ -3684,6 +3707,7 @@ impl Gpu {
         self.idle_device();
         self.destroy_targets();
         self.destroy_swapchain();
+        self.destroy_plant_pipes();
         self.destroy_color_pipelines();
         self.format = format;
         self.color_space = space;
@@ -3967,41 +3991,6 @@ impl Gpu {
 
     fn upload(&mut self, verts: &[GpuVertex]) -> Result<(), String> {
         self.upload_parts(verts, &[])
-    }
-
-    fn upload_parts(&mut self, verts: &[GpuVertex], water: &[GpuVertex]) -> Result<(), String> {
-        let prefix = std::mem::size_of_val(verts);
-        let tail = std::mem::size_of_val(water);
-        let bytes = (prefix + tail) as u64;
-        if bytes == 0 {
-            return Ok(());
-        }
-        if self.vertex.size < bytes {
-            unsafe {
-                if !self.vertex.buffer.is_null() {
-                    (self.fns.destroy_buffer)(self.device, self.vertex.buffer, std::ptr::null());
-                    (self.fns.free_mem)(self.device, self.vertex.memory, std::ptr::null());
-                }
-            }
-            self.vertex = self.make_buffer(bytes.max(1024), 0x80, Memory::Upload)?;
-            self.vertices[self.flight] = copy_buffer(&self.vertex);
-        }
-        unsafe {
-            let mut mapped = std::ptr::null_mut();
-            check(
-                (self.fns.map_mem)(self.device, self.vertex.memory, 0, bytes, 0, &mut mapped),
-                "map vertices",
-            )?;
-            // Map once. The water slice follows the dynamic and overlay vertices
-            // directly, without another frame-sized temporary on the CPU.
-            let dst = mapped as *mut u8;
-            copy_to_mapped(dst, verts.as_ptr().cast(), prefix);
-            if tail != 0 {
-                copy_to_mapped(dst.add(prefix), water.as_ptr().cast(), tail);
-            }
-            (self.fns.unmap_mem)(self.device, self.vertex.memory);
-        }
-        Ok(())
     }
 
     fn set_draws(&mut self, draws: Vec<DrawSpan>) {
@@ -4475,6 +4464,7 @@ impl Gpu {
                 }
                 self.frame_stamp(slot, FrameStamp::Setup);
                 self.record_particle_compute()?;
+                self.record_plants();
                 self.raster_scene(
                     self.framebuffer,
                     self.extent_w,
@@ -7020,7 +7010,10 @@ impl Gpu {
             } else {
                 self.vert_override.unwrap_or(VERT_SPV)
             })?;
-            let frag = self.shader(if depth_only {
+            let plant_depth = depth_only && self.vert_override.is_some();
+            let frag = self.shader(if plant_depth {
+                PLANT_DEPTH_FRAG
+            } else if depth_only {
                 DEPTH_MASK_SPV
             } else if additive {
                 WIRE_FRAG_SPV
@@ -7136,7 +7129,7 @@ impl Gpu {
                 flags: 0,
                 bind_count: 1,
                 binds: &bind,
-                attr_count: 7,
+                attr_count: if plant_depth { 1 } else { 7 },
                 attrs: attrs.as_ptr(),
             };
             #[repr(C)]
@@ -10071,6 +10064,8 @@ impl Gpu {
             self.destroy_buffer(&mut audio_rays);
             self.destroy_buffer(&mut audio_gains);
             self.destroy_media_check();
+            self.destroy_plant_pipes();
+            self.destroy_plant_pass();
             self.destroy_particle_pass();
             self.destroy_froxel();
             if !self.audio_fence.is_null() {
