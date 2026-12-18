@@ -2206,8 +2206,16 @@ fn waist_high_grass_keeps_texture_without_a_horizontal_seam() {
     // Retain foreground leaves. Nearby slopes can change brightness
     // across a band, but the fine leaf texture must continue through it.
     assert!(near > 8., "lost the foreground blades");
-    assert!(light < 0.28 * near, "visible grass brightness transition");
-    assert!(texture < 0.19 * near, "visible grass texture transition");
+    assert!(
+        light < 0.28 * near,
+        "visible grass brightness transition (guard {})",
+        genos_render::GRASS_CANOPY
+    );
+    assert!(
+        texture < 0.19 * near,
+        "visible grass texture transition (guard {})",
+        genos_render::GRASS_CANOPY
+    );
 }
 
 #[test]
@@ -2263,7 +2271,8 @@ fn grass_clumps_cover_a_distant_hill_and_settle_towards_the_ridge() {
     let (far, settled, ridge_pixels) = measure(290, 293);
     assert!(
         near * 2 > close_pixels && far * 2 > ridge_pixels,
-        "distant slope lost its tufts"
+        "distant slope lost its tufts (guard {})",
+        genos_render::GRASS_CLUMPS
     );
     assert!(moving * 10 > close_pixels, "no wind at 100 m");
     assert_eq!(settled, 0, "the far ridge should be still");
@@ -2311,7 +2320,11 @@ fn grass_clumps_thin_across_the_valley_from_35_m() {
     let lower = green(345);
     let upper = green(313);
     eprintln!("grass pixels out of 3600 at 35 m: lower {lower}, upper {upper}");
-    assert!(upper > 360, "grass disappeared before the far ridge");
+    assert!(
+        upper > 360,
+        "grass disappeared before the far ridge (guard {})",
+        genos_render::GRASS_CLUMPS
+    );
     assert!(upper < lower, "the grass should thin across the valley");
 
     // The flat approach projects onto row 340 + 589 * 35 / depth.
