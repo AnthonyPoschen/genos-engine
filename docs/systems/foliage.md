@@ -214,6 +214,11 @@ preparation. It excludes rendering and image readback.
 The viewer excludes drawing from that time. A missed hit returns an error.
 Snapshot before experimenting, then restore to compare the same tick.
 
+Run `bash scripts/ci-gate-knockout.sh` to check both the normal and
+disabled grass paths. The failing assertion must name the disabled guard,
+for example `(guard grass_clumps)` when the hill loses its tufts.
+CI rejects a failure without that marker, even if the test exits with 101.
+
 | Failure to check | Reproduction and evidence |
 | --- | --- |
 | A body between guides has no effect, or work scales with strand count | `cargo test -p genos-foliage` checks local pressure, recovery and matching offsets with 1 and 10,000 roots. It also checks isolated fork breaks, fallen wood and frame-rate changes. |
