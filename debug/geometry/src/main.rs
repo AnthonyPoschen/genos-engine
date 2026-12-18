@@ -1,4 +1,5 @@
 mod bench;
+mod flora;
 mod forest;
 mod play;
 mod ridge;
@@ -19,17 +20,21 @@ use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Entry, Kind
 use genos_window::{Lifecycle, Window};
 use std::path::PathBuf;
 
-const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced] [--density N] [--view NAME] [--height N] [--frames N] [--out DIR] [--play] [--mode MODE]
+const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
   Replay the selected checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
   --scene NAME  ridge (original, default), forest (unique stands) or instanced (20 pines and 30 shrubs)
+                nursery (individual plants) or botanical (full source forest).
   --density N   0..100 percent of optional vegetation (default 100)
   --view NAME   Only ridge, scope, detail, clearing, soldier, kit or rifle (default all)
-                Both forests add canopy, mountain, mountain-scope, mountain-detail and understory.
+                All forests add canopy, mountain, mountain-scope, mountain-detail and understory.
+                Nursery views: front, quarter, side, rear, needles, leaves, shrub, blades, medium, distant, distant-scope, distant-detail.
   --height N    Requested 16:9 height, 360..2160 pixels (default 720)
-  --frames N    Timed frames per view after warmup, 1..10000 (default 60)
+  --frames N    Timed frames per view after warmup, 1..10000 (default 60, botanical 3)
+  --settle N    Replay warmup and scope resettle frames, 0..1000 (default 5, scope 64)
   --out DIR     Output root instead of ./genos-debug (writes DIR/geometry/MODE or DIR/geometry/SCENE/MODE)
-  --mode MODE   baseline (default), geometry (512 MiB ridge, 2048 MiB forest/instanced), or reference
+  --mode MODE   baseline (64 MiB), geometry (512 MiB ridge, 2048 MiB for other scenes), or reference
                 (same larger budget plus a request for the finest texture mips)
+                Default baseline for ridge, forest and instanced. Default geometry for nursery and botanical.
   --play        Interactive review. With --frames N, save review.png and exit.
                 V cycles views, R resets, 1/2 switch sparse/full, H toggles panel, Escape exits.
   -h, --help    Show this help";
@@ -49,11 +54,31 @@ impl Mode {
         }
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Layout {
+    #[default]
     Ridge,
     Forest,
     Instanced,
+    Botanical,
+    Nursery,
+}
+impl Layout {
+    fn detailed(self) -> bool {
+        matches!(self, Self::Botanical | Self::Nursery)
+    }
+    fn batched(self) -> bool {
+        self.detailed() || self == Self::Instanced
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ridge => "ridge",
+            Self::Forest => "forest",
+            Self::Instanced => "instanced",
+            Self::Botanical => "botanical",
+            Self::Nursery => "nursery",
+        }
+    }
 }
 
 struct Options {
@@ -62,6 +87,7 @@ struct Options {
     view: Option<String>,
     height: u32,
     frames: Option<u32>,
+    settle: Option<u32>,
     out: String,
     mode: Mode,
     play: bool,
@@ -75,10 +101,12 @@ impl Options {
             view: None,
             height: 720,
             frames: None,
+            settle: None,
             out: "genos-debug".into(),
             mode: Mode::Baseline,
             play: false,
         };
+        let mut explicit_mode = false;
         while let Some(flag) = args.next() {
             let mut value = || {
                 args.next()
@@ -91,7 +119,9 @@ impl Options {
                         "ridge" => Layout::Ridge,
                         "forest" => Layout::Forest,
                         "instanced" => Layout::Instanced,
-                        _ => return Err("scene must be ridge, forest or instanced".into()),
+                        "botanical" => Layout::Botanical,
+                        "nursery" => Layout::Nursery,
+                        _ => return Err("unknown scene (see --help)".into()),
                     }
                 }
                 "--density" => {
@@ -108,6 +138,15 @@ impl Options {
                         .filter(|v| (360..=2160).contains(v))
                         .ok_or("height must be 360..2160")?;
                 }
+                "--settle" => {
+                    o.settle = Some(
+                        value()?
+                            .parse()
+                            .ok()
+                            .filter(|&v| v <= 1000)
+                            .ok_or("settle must be 0..1000")?,
+                    );
+                }
                 "--frames" => {
                     o.frames = Some(
                         value()?
@@ -120,6 +159,7 @@ impl Options {
                 "--out" => o.out = value()?,
                 "--view" => o.view = Some(value()?),
                 "--mode" => {
+                    explicit_mode = true;
                     o.mode = match value()?.as_str() {
                         "baseline" => Mode::Baseline,
                         "geometry" => Mode::Geometry,
@@ -130,6 +170,9 @@ impl Options {
                 "--play" => o.play = true,
                 _ => return Err(format!("unknown option {flag}")),
             }
+        }
+        if o.layout.detailed() && !explicit_mode {
+            o.mode = Mode::Geometry;
         }
         Ok(o)
     }
@@ -175,7 +218,11 @@ impl Trial {
                 2048
             } << 20;
         }
-        let mut world = subject::add(world)?;
+        let mut world = if options.layout == Layout::Nursery {
+            world
+        } else {
+            subject::add(world)?
+        };
         let subject_count = world.objects.len();
         ridge::landscape(&mut world);
         let base_draws = world.objects.len();
@@ -183,7 +230,7 @@ impl Trial {
         let base_surfaces = world.mark_surfaces();
         let density = options.density;
         let mut forest = (options.layout != Layout::Ridge).then(|| forest::Inventory {
-            instanced: options.layout == Layout::Instanced,
+            layout: options.layout,
             ..forest::Inventory::default()
         });
         let (trees, roots) = Self::plant(&mut world, density, &mut forest)?;
@@ -206,8 +253,12 @@ impl Trial {
         forest: &mut Option<forest::Inventory>,
     ) -> Result<(usize, usize), String> {
         if let Some(inventory) = forest {
-            let trees = ridge::grove(world, 0);
-            *inventory = forest::plant(world, density, inventory.instanced)?;
+            let trees = if inventory.layout.detailed() {
+                0
+            } else {
+                ridge::grove(world, 0)
+            };
+            *inventory = forest::plant(world, density, inventory.layout)?;
             return Ok((
                 trees + inventory.stands.iter().map(|s| s.trees).sum::<usize>(),
                 0,
@@ -237,11 +288,7 @@ impl Trial {
     fn output(&self) -> PathBuf {
         let out = PathBuf::from(&self.world.scene.debug.out).join("geometry");
         let out = if let Some(forest) = &self.forest {
-            out.join(if forest.instanced {
-                "instanced"
-            } else {
-                "forest"
-            })
+            out.join(forest.layout.name())
         } else {
             out
         };
@@ -281,10 +328,10 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let options = Options::parse(args.into_iter())?;
-    let entry = parse_path(&scenes_dir().join(if options.layout == Layout::Ridge {
-        "geometry/ridge.scene"
-    } else {
-        "geometry/forest.scene"
+    let entry = parse_path(&scenes_dir().join(match options.layout {
+        Layout::Ridge => "geometry/ridge.scene",
+        Layout::Nursery => "geometry/nursery.scene",
+        Layout::Forest | Layout::Instanced | Layout::Botanical => "geometry/forest.scene",
     }))?;
     if let Some(name) = &options.view {
         if entry.checkpoint(name).is_none() {
@@ -365,6 +412,40 @@ mod tests {
             assert_eq!(camera.position, Vec3::new(0., 235., -815.));
             let [x, y] = genos_scene::viewport_uv(&camera, 16. / 9., [0., 375., -1930.])
                 .ok_or("missing treeline")?;
+            assert!((x - 0.5).abs() < 0.0001 && (y - 0.5).abs() < 0.0001);
+            assert!((camera.view_tan * scale - optic::BASE_TAN).abs() < 1e-5);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn source_replays_use_the_larger_budget_unless_overridden() -> Result<(), String> {
+        for scene in ["nursery", "botanical"] {
+            let options = Options::parse(["--scene", scene].map(str::to_owned).into_iter())?;
+            assert!(options.mode == Mode::Geometry);
+            let baseline = Options::parse(
+                ["--mode", "baseline", "--scene", scene, "--settle", "0"]
+                    .map(str::to_owned)
+                    .into_iter(),
+            )?;
+            assert!(baseline.mode == Mode::Baseline);
+            assert_eq!(baseline.settle, Some(0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nursery_distance_views_keep_the_same_aim_point() -> Result<(), String> {
+        let entry = parse_path(&scenes_dir().join("geometry/nursery.scene"))?;
+        for (name, scale) in [
+            ("distant", 1.),
+            ("distant-scope", 1.),
+            ("distant-detail", 4.),
+        ] {
+            let camera = view(entry.checkpoint(name).ok_or("missing nursery view")?);
+            assert_eq!(camera.position, Vec3::new(0., 6., 150.));
+            let [x, y] = genos_scene::viewport_uv(&camera, 16. / 9., [0., 3.3, -3.])
+                .ok_or("missing nursery specimens")?;
             assert!((x - 0.5).abs() < 0.0001 && (y - 0.5).abs() < 0.0001);
             assert!((camera.view_tan * scale - optic::BASE_TAN).abs() < 1e-5);
         }

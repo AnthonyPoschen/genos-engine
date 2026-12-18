@@ -1,4 +1,4 @@
-use super::{ridge::ground, shrubs::bush};
+use super::{ridge::ground, shrubs::bush, Layout};
 use genos_foliage::grass::{Grass, Stroke};
 use genos_json::{array, object};
 use genos_math::Vec3;
@@ -6,9 +6,9 @@ use genos_render::foliage::Plant;
 use genos_render::{foliage::GrassDraw, identity_pose, Bounds, DrawKind, Object, Surface, World};
 use std::f32::consts::TAU;
 
-struct Seed(u32);
+pub(super) struct Seed(pub(super) u32);
 impl Seed {
-    fn next(&mut self) -> f32 {
+    pub(super) fn next(&mut self) -> f32 {
         self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let [_, _, a, b] = self.0.to_le_bytes();
         f32::from(u16::from_le_bytes([a, b])) / 65536.
@@ -59,10 +59,10 @@ fn pine(root: Vec3, height: f32, seed: u32, emit: &mut impl FnMut([Vec3; 3], [f3
     }
 }
 #[derive(Default)]
-struct Stand {
-    vertices: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    colors: Vec<[f32; 3]>,
+pub(super) struct Stand {
+    pub(super) vertices: Vec<[f32; 3]>,
+    pub(super) normals: Vec<[f32; 3]>,
+    pub(super) colors: Vec<[f32; 3]>,
     trees: usize,
     bushes: usize,
 }
@@ -91,9 +91,11 @@ impl Stand {
         let center = std::array::from_fn(|i| f32::midpoint(lo[i], hi[i]));
         let half = std::array::from_fn(|i| (hi[i] - lo[i]) * 0.5);
         inventory.stands.push(Counts {
+            variant: None,
             index: world.objects.len(),
             trees: self.trees,
             bushes: self.bushes,
+            clumps: 0,
             triangles: self.vertices.len() / 3,
         });
         world.objects.push(Object {
@@ -115,14 +117,28 @@ impl Stand {
 }
 
 pub struct Counts {
+    pub variant: Option<usize>,
     pub index: usize,
     pub trees: usize,
     pub bushes: usize,
+    pub clumps: usize,
     pub triangles: usize,
+}
+impl Counts {
+    pub fn instances(&self) -> usize {
+        if self.variant.is_some() {
+            self.trees + self.bushes + self.clumps
+        } else {
+            1
+        }
+    }
+    pub fn stored_triangles(&self) -> usize {
+        self.triangles / self.instances()
+    }
 }
 #[derive(Default)]
 pub struct Inventory {
-    pub instanced: bool,
+    pub layout: Layout,
     pub stands: Vec<Counts>,
     pub grass: Option<(Grass, GrassDraw)>,
 }
@@ -177,19 +193,29 @@ fn add_batches(
         }
         let tree = i < PINES;
         let mut mesh = Stand::default();
-        Site {
-            root: Vec3::ZERO,
-            height: 1.,
-            seed: rng.0,
-            tree,
+        if inventory.layout.detailed() {
+            super::flora::plant(&mut mesh, i, rng.0);
+        } else {
+            Site {
+                root: Vec3::ZERO,
+                height: 1.,
+                seed: rng.0,
+                tree,
+            }
+            .emit(&mut mesh);
         }
-        .emit(&mut mesh);
         let triangles = mesh.vertices.len() / 3;
         let index = world.add_plants(mesh.vertices, mesh.normals, mesh.colors, &plants)?;
         inventory.stands.push(Counts {
+            variant: Some(i),
             index,
             trees: if tree { plants.len() } else { 0 },
-            bushes: if tree { 0 } else { plants.len() },
+            bushes: if (PINES..PINES + SHRUBS).contains(&i) {
+                plants.len()
+            } else {
+                0
+            },
+            clumps: if i >= PINES + SHRUBS { plants.len() } else { 0 },
             triangles: triangles * plants.len(),
         });
     }
@@ -242,12 +268,13 @@ fn populate(put: &mut impl FnMut(Site), x: f32, z: f32, spacing: f32, density: u
     }
 }
 
-pub fn plant(world: &mut World, density: u8, instanced: bool) -> Result<Inventory, String> {
+pub fn plant(world: &mut World, density: u8, layout: Layout) -> Result<Inventory, String> {
+    let instanced = layout.batched();
     let mut inventory = Inventory {
-        instanced,
+        layout,
         ..Inventory::default()
     };
-    if density == 0 {
+    if density == 0 && !layout.detailed() {
         return Ok(inventory);
     }
     let surface = world.surfaces.len();
@@ -259,6 +286,13 @@ pub fn plant(world: &mut World, density: u8, instanced: bool) -> Result<Inventor
         });
     }
     let mut batches = vec![Vec::new(); PINES + SHRUBS];
+    if layout.detailed() {
+        super::flora::specimens(&mut batches, density, layout == Layout::Nursery);
+        if layout == Layout::Nursery || density == 0 {
+            add_batches(world, &mut inventory, batches)?;
+            return Ok(inventory);
+        }
+    }
     let mut placement = Seed(0xbef0_2026);
     for (back, spacing, rows, side, offset) in [
         (160., 5., 10i16, 5i16, 2),
@@ -404,7 +438,7 @@ mod tests {
         let mut world = crate::optic::dark_world();
         let original = world.objects.len();
         let mark = world.mark_surfaces();
-        let forest = plant(&mut world, 100, true)?;
+        let forest = plant(&mut world, 100, Layout::Instanced)?;
         let stands = &forest.stands;
         assert_eq!(stands.len(), 50);
         assert_eq!(stands.iter().filter(|s| s.trees > 0).count(), 20);
@@ -434,7 +468,7 @@ mod tests {
         assert!(visible[3] > 40_000);
         world.objects.truncate(original);
         world.restore_surfaces(mark);
-        assert!(plant(&mut world, 0, true)?.stands.is_empty());
+        assert!(plant(&mut world, 0, Layout::Instanced)?.stands.is_empty());
         assert_eq!(world.objects.len(), original);
         Ok(())
     }

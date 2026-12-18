@@ -1,0 +1,17 @@
+name nursery
+kind rhai
+rhai debug/scenes/foliage.rhai
+review Inspect needles, branch connections, folded leaves and grass from ground level. Compare the same two trees on approach.
+checkpoint front 0 3.9 7 look 0 3.9 -3
+checkpoint quarter 6.3 3.9 6 look 0 3.9 -3
+checkpoint side 12 4 -6 look 0 4 -3
+checkpoint rear 0 4 -14 look 0 4 -3
+checkpoint needles -3.8 3.35 -0.22 look -3.8 3.15 -2.6
+checkpoint leaves 5 5.5 -0.6 look 5 5.5 -4.1
+checkpoint shrub 1.15 1.01 2.01 look 2.45 0.76 0.75
+checkpoint blades 1.2 0.34 2.4 look 2.1 0.19 2.1
+checkpoint medium 0 2 22 look 0 3.3 -3
+checkpoint distant 0 6 150 look 0 3.3 -3
+checkpoint distant-scope 0 6 150 look 0 3.3 -3
+checkpoint distant-detail 0 6 150 look 0 3.3 -3
+check front mean 10
