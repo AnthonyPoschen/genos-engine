@@ -345,6 +345,7 @@ Supply a vehicle-level `surfaces` object to select [rotating wheels](../../../cr
 Use the same contact and suspension. The solver adds no ground queries.
 Each [surface name](../terrain.md) needs a row with
 `adhesion`, `engagement`, `firmness`, `rolling`, `sliding` and `moisture`.
+Older profiles without a metal row use pavement for metal.
 Firmness blends from tread engagement at zero to compound adhesion at one.
 Rolling resistance applies torque opposing wheel spin. Moisture reduces
 grip according to the tyre's wet ratio.
@@ -421,7 +422,10 @@ damper, anti-roll and travel-stop forces. The model splits vertical momentum
 only. Planar motion and yaw inertia use the whole vehicle. The chassis
 inertia excludes the roll and pitch moments carried by independent wheel
 vertical motion, up to the limit the equivalent box can represent.
-The tyre mesh stays rigid. Inspect `wheels[].tyre_deflection_m` and
+The tyre mesh stays rigid. Its model radius corresponds to the static
+load. The drawn wheel and its linkages compensate for the change from
+static tyre deflection within the travel stops. This leaves physical hub
+motion and contact forces unchanged. Inspect `wheels[].tyre_deflection_m` and
 `wheel_vertical_mps` alongside `spring_n`, `damper_n` and `load_n` in the
 vehicle readout. The two new measurements apply only to compliant wheels.
 

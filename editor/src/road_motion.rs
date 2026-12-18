@@ -286,12 +286,28 @@ impl RoadCar {
         }
     }
 
+    /// The rigid mesh has the loaded radius. Account for changes in tyre
+    /// deflection in the drawing only. At zero load the correction stops
+    /// growing, so an airborne wheel still separates from the ground.
+    pub(super) fn drawn_travel(&self, i: usize) -> f32 {
+        let Some(ride) = &self.ride else { return 0. };
+        let travel = ride.travel[i];
+        let Some(wheel) = ride.tune.wheel else { return travel; };
+        let nominal = ride.tune.mass_kg * 9.81 * 0.25 / wheel.tyre_n_m;
+        (travel + ride.deflection[i] - nominal).clamp(-ride.tune.droop_m, ride.tune.bump_m)
+    }
+
     /// Front left, front right, rear left, rear right. Each mesh faces local +X.
     pub(super) fn wheels(&self) -> [[f32; 16]; 4] {
         let paths = self.axles.wheel_paths(self.rack_curvature());
         std::array::from_fn(|i| {
             let mut wheel = if self.ride.is_some() { self.pose.body } else { self.pose.road };
-            let hub = self.hub(i);
+            let hub = if self.ride.is_some() {
+                let center = self.axles.offsets()[i] + Vec3::Y * (self.axles.radius + self.drawn_travel(i));
+                self.pose.body.transform_point(center)
+            } else {
+                self.pose.hubs[i]
+            };
             wheel.cols[12..15].copy_from_slice(&[hub.x, hub.y, hub.z]);
             let turn = paths[i].y.atan2(paths[i].x);
             let face = if i % 2 == 0 { PI } else { 0.0 };

@@ -644,3 +644,26 @@ fn partial_pedals_produce_intermediate_acceleration_and_braking() -> Result<(), 
     assert!(car.speed().abs() < 0.001);
     Ok(())
 }
+
+#[test]
+fn rigid_tyre_reaches_the_road_as_the_inside_wheel_unloads() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    car.speed = 6.;
+    let mut checked = false;
+    for _ in 0..360 {
+        let throttle = (0.02 + (6. - car.speed) * 4.).clamp(0.001, 1.);
+        car.step(1. / 120., throttle, 0.8, false, &FLAT);
+        let ride = car.suspension().ok_or("missing suspension")?;
+        if (1500.0..5500.).contains(&ride.loads[3]) && ride.travel[3] > -0.06 {
+            checked = true;
+            let gap = car.wheels()[3][13] - car.pose.hubs[3].y;
+            assert!(gap.abs() < 0.004, "rigid tyre gap {gap} at {} N", ride.loads[3]);
+        }
+    }
+    assert!(checked);
+    let mut airborne = car.clone();
+    airborne.pose.body.cols[13] += 1.;
+    airborne.step(1. / 120., 0., 0., false, &FLAT);
+    assert!(airborne.wheels()[3][13] > airborne.pose.hubs[3].y + 0.8);
+    Ok(())
+}
