@@ -147,7 +147,7 @@ pub(super) fn live_memory(types: &[u32; 32]) -> String {
     for block in book.live.iter().filter(|b| local(b.index)) {
         match block.kind {
             Memory::Device => device += block.size,
-            Memory::Upload => upload += block.size,
+            Memory::Upload | Memory::Staging => upload += block.size,
             Memory::Readback => readback += block.size,
         }
         if largest.is_none_or(|b: &Allocation| block.size > b.size) {

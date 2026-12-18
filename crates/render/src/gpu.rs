@@ -182,6 +182,7 @@ mod opening;
 mod particle_pass;
 mod pass_sync;
 mod pipeline_cache;
+mod shapes;
 mod skinning;
 mod stage;
 mod stream_probe;
@@ -1272,7 +1273,7 @@ impl Renderer {
         for key in self.memory.finish_frame() {
             self.shapes.release(key);
         }
-        self.gpu.upload_shapes(&self.shapes)?;
+        self.gpu.upload_shapes(&mut self.shapes, &mut draws)?;
         if wireframe {
             let corners = pack::shape_corners(world, &matrix);
             let wire = crate::wire::mark_vertices(&crate::wire::marks_from_triangles(&corners));
@@ -2032,7 +2033,7 @@ struct Gpu {
     /// Alias of `vertices[flight]`. Drop destroys `vertices`, not this copy.
     vertex: Buffer,
     vertices: [Buffer; 2],
-    /// Shared shape pool. Offsets stay put for the life of a block.
+    /// Shared shape pool. Compaction remaps the current draws before submission.
     shapes: Buffer,
     /// How many shape vertices have been read by a submitted frame.
     shapes_submitted: u32,
@@ -3962,52 +3963,12 @@ impl Gpu {
         self.draws = draws;
     }
 
-    /// Copy dirty shape ranges into device-local VRAM. A new tail does not wait.
-    /// A reused span waits for both frames.
-    fn upload_shapes(&mut self, pool: &crate::pool::MeshPool) -> Result<(), String> {
-        let verts = pool.vertices();
-        if verts.is_empty() {
-            return Ok(());
-        }
-        let stride = std::mem::size_of::<GpuVertex>() as u64;
-        let bytes = verts.len() as u64 * stride;
-        let grow = self.shapes.size < bytes;
-        let dirty = pool.dirty();
-        if !grow && dirty.is_empty() {
-            return Ok(());
-        }
-        let reuse = dirty
-            .iter()
-            .any(|(offset, _)| *offset < self.shapes_submitted);
-        if reuse || grow {
-            self.wait_all_inflight()?;
-        }
-        if grow {
-            // A later growth copies this buffer directly into its successor.
-            let mut next = self.make_buffer(
-                bytes.max(self.shapes.size.saturating_mul(2)).max(4096),
-                0x80 | 0x2 | 0x1,
-                Memory::Device,
-            )?;
-            if let Err(err) = self.upload_verts_to_device(&next, verts, dirty) {
-                self.destroy_buffer(&mut next);
-                return Err(err);
-            }
-            let mut old = std::mem::replace(&mut self.shapes, next);
-            self.destroy_buffer(&mut old);
-        } else {
-            let shapes = copy_buffer(&self.shapes);
-            self.upload_verts_to_device(&shapes, verts, dirty)?;
-        }
-        self.shapes_submitted = verts.len() as u32;
-        Ok(())
-    }
-
     fn upload_verts_to_device(
         &self,
         dst: &Buffer,
         verts: &[GpuVertex],
         spans: &[(u32, u32)],
+        retain_prefix: bool,
     ) -> Result<(), String> {
         #[repr(C)]
         struct BufferCopy {
@@ -4030,7 +3991,7 @@ impl Gpu {
         if total == 0 {
             return Ok(());
         }
-        let mut staging = self.make_buffer(total, 0x1, Memory::Upload)?;
+        let mut staging = self.make_buffer(total, 0x1, Memory::Staging)?;
         let mut copies = Vec::with_capacity(spans.len());
         let upload_res = (|| -> Result<(), String> {
             unsafe {
@@ -4069,7 +4030,7 @@ impl Gpu {
                     return Err(err);
                 }
             };
-            if dst.buffer != self.shapes.buffer
+            if retain_prefix
                 && self.shapes_submitted > 0
                 && crate::gate::guard(crate::gate::SHAPE_GROWTH)
             {
@@ -6690,7 +6651,7 @@ impl Gpu {
         }
         // TRANSFER_SRC for the page copy, TRANSFER_DST so the submit can wipe it
         // before the atlas blit. The wipe is what makes a staging-to-atlas copy black.
-        let staging = self.make_buffer(packed.len() as u64, 0x1 | 0x2, Memory::Upload)?;
+        let staging = self.make_buffer(packed.len() as u64, 0x1 | 0x2, Memory::Staging)?;
         self.write_buffer(&staging, &packed)?;
         Ok((staging, mip_offset))
     }
@@ -7793,11 +7754,21 @@ impl Gpu {
             let align = u64::from_ne_bytes(req[8..16].try_into().unwrap());
             let bits = u32::from_ne_bytes(req[16..20].try_into().unwrap());
             let memory_kind = memory;
-            let memory = self.alloc(req_size, bits, memory_kind, "buffer")?;
-            check(
+            let memory = match self.alloc(req_size, bits, memory_kind, "buffer") {
+                Ok(memory) => memory,
+                Err(err) => {
+                    (self.fns.destroy_buffer)(self.device, buffer, std::ptr::null());
+                    return Err(err);
+                }
+            };
+            if let Err(err) = check(
                 (self.fns.bind_buffer)(self.device, buffer, memory, 0),
                 "bind buffer",
-            )?;
+            ) {
+                (self.fns.destroy_buffer)(self.device, buffer, std::ptr::null());
+                (self.fns.free_mem)(self.device, memory, std::ptr::null());
+                return Err(err);
+            }
             let created = Buffer {
                 buffer,
                 memory,
@@ -7868,7 +7839,7 @@ impl Gpu {
         // device has it (resizable BAR, or the 256 MB BAR window): from plain host memory
         // every probe, scene and tier read crossed PCIe. Readbacks want cached host memory.
         let first = match memory {
-            Memory::Device => None,
+            Memory::Device | Memory::Staging => None,
             Memory::Upload => Some(1 | 2 | 4),
             Memory::Readback => Some(2 | 4 | 8),
         };
@@ -7890,7 +7861,13 @@ impl Gpu {
         }
         let host = memory != Memory::Device;
         let want = if host { 2 | 4 } else { 1 };
-        let mut index = self.memory_index(type_bits, want);
+        let mut index = if memory == Memory::Staging {
+            (0..self.memory_props.count).find(|&i| {
+                type_bits & (1 << i) != 0 && self.memory_props.types[i as usize] & 7 == 6
+            })
+        } else {
+            None
+        }.or_else(|| self.memory_index(type_bits, want));
         if index.is_none() && !host {
             for i in 0..self.memory_props.count {
                 if type_bits & (1 << i) != 0 {
@@ -10707,6 +10684,7 @@ fn pass_times(span: &[f64; FRAME_SPANS]) -> PassTimes {
 pub(crate) enum Memory {
     Device,
     Upload,
+    Staging,
     Readback,
 }
 

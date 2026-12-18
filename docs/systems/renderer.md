@@ -67,7 +67,21 @@ One Vulkan path serves Linux, Windows, and macOS. macOS uses MoltenVK. The rende
 
 A level keeps one shape pool on the GPU. Identical shapes share one block and the same pointers. The draw uploads a new block once. A later frame reuses that block. A shape with no users returns to the free list. Particles and the overlay stay in a separate patch.
 
-When the pool grows, the GPU copies the previous vertices into the new buffer before the draw uploads changed spans. A span may reuse a hole in the copied range. Uploading the entire pool on a terrain descent moved 319 MB through staging for a 6.7 MB change. Run `cargo test --release -p genos-render --test gate_presented shape_growth -- --nocapture` to check the existing and new shapes in the same frame after growth.
+The pool merges adjacent free spans after in-flight draws retire. Before a
+growth, it packs live blocks together and remaps each draw, including partial
+draws. The buffer grows only if those blocks still need more space. Spare
+capacity is at most 25% or 128 MiB, whichever is smaller, with a 4 KiB
+minimum when the budget permits.
+
+A normal growth copies the existing prefix on the GPU and uploads changed
+spans. If both buffers cannot fit above the VRAM reserve, or allocation fails,
+the renderer waits for old draws, releases the old buffer and retries at the
+required size. Compaction and recovery upload from the CPU copy in chunks
+of up to 32 MiB. Transfer buffers for shapes and atlas data prefer coherent
+system memory on discrete GPUs.
+
+Run `cargo test --release -p genos-render --test gate_presented shape_growth -- --nocapture`
+to check the presented image across normal growth and an allocation failure.
 
 Particle image pixels stay in one resident buffer. The draw uploads those pixels when the image is first admitted or when the pixels change. A later frame can move particles, age them, or select another frame of the same image. That frame does not upload the pixels again. The per-frame write is the positions, the ages, or the frame selection.
 

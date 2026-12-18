@@ -1138,8 +1138,12 @@ fn shape_growth_preserves_the_previous_draw() {
     owner.device.set_debug_view(DebugView { mode: ViewMode::Albedo, ..DebugView::default() });
     let mut counts = Vec::new();
     // The second card exceeds the initial 4 KiB vertex allocation.
-    for (x, copies, rgb) in [(-1.0, 1, [0.0, 1.0, 0.0]), (1.0, 32, [1.0, 0.0, 1.0])] {
-        let mut panel = card::card(0, x, camera.position.y, -4.0, 1.5, 1.0);
+    for (x, copies, rgb) in [
+        (-1.0, 1, [0.0, 1.0, 0.0]),
+        (1.0, 32, [1.0, 0.0, 1.0]),
+        (0.0, 128, [0.0, 0.0, 1.0]),
+    ] {
+        let mut panel = card::card(0, x, camera.position.y, -4.0, 0.8, 1.0);
         if let genos_render::DrawKind::Mesh { vertices, texcoords, color, surface, .. } = &mut panel.kind {
             *surface = None;
             *color = rgb;
@@ -1147,14 +1151,18 @@ fn shape_growth_preserves_the_previous_draw() {
             texcoords.clear();
         }
         world.objects.push(panel);
+        if copies == 128 {
+            owner.device.fail_next_device_allocs(1);
+        }
         let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
         let green = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[1] > 220 && c[0] < 30).count();
-        let magenta = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[1] < 30 && c[0] > 220).count();
+        let magenta = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[1] < 30 && c[0] > 220 && c[2] > 220).count();
         counts.push((green, magenta));
     }
     eprintln!("shape growth (resident, added): {counts:?}");
     assert!(counts[0].0 > 100 && counts[0].1 == 0 && counts[1].1 > 100);
     assert_eq!(counts[0].0, counts[1].0, "lost resident shape (guard {})", genos_render::SHAPE_GROWTH);
+    assert_eq!(counts[1], counts[2], "resident cards changed after allocation retry");
 }
 
 fn river_bed_and_deck() -> World {
