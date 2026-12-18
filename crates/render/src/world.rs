@@ -539,6 +539,10 @@ pub struct MovingOccluder {
     pub cylinder: bool,
 }
 
+// An object slot can never have this index. Distinguish a leader (its own
+// index) from a standalone draw so removing one draw stays constant-time.
+const NO_TEXTURE_GROUP: usize = usize::MAX;
+
 #[derive(Clone, Debug)]
 pub struct World {
     /// Upper bound on resident shape blocks and particle images. This is
@@ -554,6 +558,9 @@ pub struct World {
     pub(crate) plant_wind: crate::foliage::plants::PlantWind,
     pub scene: Scene,
     pub objects: Vec<Object>,
+    // Indexed by object, just like the per-frame visibility lists. Entries
+    // beyond the last assigned draw implicitly refer to their own object.
+    texture_groups: Vec<usize>,
     /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
     pub moving_occluders: Vec<MovingOccluder>,
     /// Planar mirrors, portals, and flat water. Scene water uses the same pass.
@@ -726,6 +733,7 @@ impl World {
             plant_wind: crate::foliage::plants::PlantWind::default(),
             scene,
             objects,
+            texture_groups: Vec::new(),
             moving_occluders: Vec::new(),
             reflectors: Vec::new(),
             water_motions: Vec::new(),
@@ -743,6 +751,70 @@ impl World {
             skins: Vec::new(),
             correctives: std::collections::HashMap::new(),
             identity,
+        }
+    }
+
+    /// Object index used to collect a single texture footprint for related draws.
+    /// An ungrouped object supplies its own bounds.
+    #[must_use]
+    pub fn texture_group(&self, object: usize) -> usize {
+        self.texture_groups.get(object).copied()
+            .filter(|&leader| object < self.objects.len() && leader < self.objects.len())
+            .unwrap_or(object)
+    }
+
+    /// Share a texture projection across a range of draws. Repeat with the
+    /// same leader for disjoint ranges. Clear membership before reusing slots.
+    ///
+    /// # Errors
+    /// The range or its leader is outside the current object list.
+    pub fn set_texture_group(&mut self, objects: std::ops::Range<usize>, leader: usize) -> Result<(), String> {
+        if self.objects.get(objects.clone()).is_none() || leader >= self.objects.len() {
+            return Err("missing texture group draw".into());
+        }
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let end = objects.end.max(leader + 1);
+        if end > self.texture_groups.len() {
+            self.texture_groups.resize(end, NO_TEXTURE_GROUP);
+        }
+        if self.texture_groups[leader] == leader && self.texture_groups[objects.clone()].iter().all(|&id| id == leader) {
+            return Ok(());
+        }
+        // A formerly independent group can join a larger actor. Detach its
+        // earlier members first so none retain a reference to a non-leader.
+        if objects.clone().any(|i| i != leader && self.texture_groups[i] == i) {
+            self.detach_texture_members(&objects, Some(leader));
+        }
+        self.texture_groups[leader] = leader;
+        self.texture_groups[objects].fill(leader);
+        Ok(())
+    }
+
+    /// Detach draws before removing them. If a leader disappears first,
+    /// surviving objects regain their individual texture projections.
+    pub fn clear_texture_group(&mut self, objects: std::ops::Range<usize>) {
+        let end = objects.end.min(self.texture_groups.len());
+        if objects.start >= end {
+            return;
+        }
+        let had_leader = (objects.start..end).any(|i| self.texture_groups[i] == i);
+        if end == self.texture_groups.len() {
+            self.texture_groups.truncate(objects.start);
+        } else {
+            self.texture_groups[objects.start..end].fill(NO_TEXTURE_GROUP);
+        }
+        if had_leader {
+            self.detach_texture_members(&objects, None);
+        }
+    }
+
+    fn detach_texture_members(&mut self, removed: &std::ops::Range<usize>, retain: Option<usize>) {
+        for group in &mut self.texture_groups {
+            if removed.contains(group) && Some(*group) != retain {
+                *group = NO_TEXTURE_GROUP;
+            }
         }
     }
 

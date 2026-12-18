@@ -370,6 +370,7 @@ impl AnimatedInstance {
         }
         let start = world.objects.len();
         world.objects.extend_from_within(self.objects.clone());
+        world.clear_texture_group(start..world.objects.len());
         for object in &mut world.objects[start..] {
             object.hidden = true;
             if let DrawKind::SkinnedMesh { skin, .. } = &mut object.kind {
@@ -443,7 +444,9 @@ impl AnimatedInstance {
             .ok_or("missing animated mesh skin")?;
         self.pending.clear();
         self.motion.sample(seconds, adjust, palette)?;
-        self.place(world, transform, visible)
+        self.place(world, transform, visible)?;
+        world.clear_texture_group(self.objects.clone());
+        Ok(())
     }
 
     /// Evaluate a layered actor on a worker without borrowing its world. Each
@@ -493,6 +496,7 @@ impl AnimatedInstance {
 
     /// Swap worker-built palettes into the world and place the actor.
     /// Without a new sample, only the transform and visibility change.
+    /// All layers, including independent attachments, share a texture footprint.
     ///
     /// # Errors
     /// The world lost a mesh draw or palette.
@@ -502,6 +506,7 @@ impl AnimatedInstance {
         transform: Transform,
         visible: bool,
     ) -> Result<(), String> {
+        let leader = layers.iter().find_map(|layer| layer.objects.clone().next());
         for layer in layers {
             if !layer.pending.is_empty() {
                 let palette = world
@@ -512,6 +517,9 @@ impl AnimatedInstance {
                 layer.pending.clear();
             }
             layer.place(world, transform, visible)?;
+            if let Some(leader) = leader {
+                world.set_texture_group(layer.objects.clone(), leader)?;
+            }
         }
         Ok(())
     }
@@ -568,6 +576,7 @@ impl AnimatedInstance {
         for part in parts {
             part.hidden = true;
         }
+        world.clear_texture_group(self.objects.clone());
         if world.objects.len() != self.objects.end {
             return;
         }

@@ -1208,9 +1208,10 @@ impl Renderer {
         let overlay_verts = self.overlay_verts.clone();
         self.wire_on = wireframe;
         checkpoint("pack");
-        let demand = crate::material_stream::frame_views(
-            world, camera, self.width, self.height, &matrix,
+        let demand = self.gpu.demand_cache.views(
+            world, camera, ([self.width, self.height], &matrix),
             zoom.as_ref().map(|vp| (vp, f32::from_bits(self.gpu.scope_lens[2]))),
+            &pack, &self.gpu.streamer,
         );
         checkpoint("views");
         self.gpu.tick_materials(self.memory.accounted(), &demand.views)?;
@@ -2384,6 +2385,7 @@ struct Gpu {
     /// per-pass GPU times of every frame and light build,
     /// averaged and printed every `frames` frames ([`GPU_TIMES_FRAMES`] by default).
     gpu_times: Option<Box<GpuTimes>>,
+    demand_cache: crate::material_stream::DemandCache,
     profile_submit: bool,
     stamp_pending: [bool; 2],
     inflight: VecDeque<usize>,
@@ -3297,6 +3299,7 @@ impl Gpu {
                 gpu_kind,
                 query_pool: std::ptr::null_mut(),
                 hdr_time_pool: std::ptr::null_mut(),
+                demand_cache: crate::material_stream::DemandCache::new(std::env::var("GENOS_MIP_MODE").ok().as_deref()),
                 gpu_times: {
                     let args: Vec<String> = std::env::args().skip(1).collect();
                     let refs: Vec<&str> = args.iter().map(String::as_str).collect();

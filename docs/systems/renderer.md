@@ -453,7 +453,52 @@ For a validation check, open a scene with a 4096 × 512 RGBA atlas and a full mi
 
 ## Texture detail per frame
 
-`material_stream::frame_views` converts the viewport dimensions once per frame. It samples up to 4,096 triangles per visible textured draw and shares the projected UV steps across textures. For large views, up to eight workers share the ordinary and skinned mesh projections. The renderer divides the jobs by the estimated number of triangles sampled and combines the results in object order. Terrain retains its world-space projection. Each atlas scales those steps to its own rectangle. A standalone texture uses the original steps. The next frame measures the draw again so changes to the pose, visibility and camera take effect immediately.
+The default path in `material_stream/projected.rs` estimates texture
+residency from world bounds. The shader still selects samples per pixel.
+The renderer computes UV density once per new packed geometry key using
+the bind mesh. Up to eight workers prepare new entries while the render
+thread evaluates the visible groups. The frame waits for those jobs before
+submitting requests. A world change resets the cache. Every 120 frames it
+removes entries unused for more than 240 frames.
+
+`AnimatedInstance::present_group` registers the body and attachments as a
+single projection group. Other modular objects can call
+`World::set_texture_group(range, leader)` for each range. Clear the group
+before removing or repurposing those object slots. Each frame the renderer
+combines visible bounds, projects the group once and adjusts each draw for
+model scale, UV density, atlas rectangle and scope magnification. Terrain
+keeps its world-space calculation. Tiny static triangles and quads, alternate
+occlusion UVs and meshes without reliable density use direct sampling.
+
+New and approaching groups request finer detail immediately. The pending
+list contains only visible groups that can drop detail. Each frame the
+oldest requests go first, with larger projected objects winning ties. Up
+to a quarter of the visible group count, rounded up, can drop detail per
+frame. No pending request overrides a new need for sharper texture. A
+request still depends on transfer bandwidth and available texture memory.
+
+The projection includes the near side of the bounds and perspective
+stretch. For coordinates of magnitude 8192 metres or more it requests one
+extra mip to guard against rounding of short edges in world space. This
+can increase residency. The closest tested disagreement before this guard
+was an attachment near world Z −16365 m. Use the following checks when
+changing the estimate.
+
+- `GENOS_MIP_MODE=reference` uses the old projected triangle sampler
+  (up to 4,096 triangles per draw) for the whole frame.
+- `GENOS_MIP_MODE=validate` renders the estimate and evaluates the old
+  sampler for the same camera and draws. `mip_check` counts visible part
+  requests, finer and coarser requests, losses within 12 m of the camera
+  and losses after combining atlas views. `mip_loss` locates the first
+  coarser part per frame. These counts compare requested levels. Use
+  the stream probe to inspect the resident and displayed levels.
+- With validation off, `GENOS_GPU_TIMES=1` reports the CPU cost in
+  `RENDER_US views`. Unset both variables for FPS comparisons.
+- Run `cargo test -p genos-render --lib material_stream` and
+  `cargo test -p genos-render --test atlas_stream --test material_stream`
+  for projection, lens, queue, texture sharpness and eviction checks.
+
+### Earlier triangle sampling measurements
 
 Previously the CPU converted both dimensions for every vertex and sampled the same draw again for each texture. In the Sponza atrium the median CPU time in `frame_views` fell from 5.30 to 1.32 ms over 720 frames per build. The table compares release builds against `02a78525` on a Ryzen 7 9800X3D and RTX 4070. Each range covers two 120-frame runs per action at 1920×1080 on headless Weston.
 

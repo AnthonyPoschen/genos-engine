@@ -4,6 +4,10 @@
 //! that mip into a device-local image; the CPU chain is not what the shader
 //! loads. A missing page is that coarser mip, never an empty texel.
 
+mod density;
+mod projected;
+pub(crate) use projected::DemandCache;
+
 use std::collections::HashMap;
 
 use genos_load::{Derivatives, TextureView};
@@ -150,6 +154,17 @@ pub(crate) fn frame_views(
     view_proj: &[f32; 16],
     lens: Option<(&[f32; 16], f32)>,
 ) -> FrameDemand {
+    calculate(world, camera, [width, height], view_proj, lens, None)
+}
+
+fn calculate(
+    world: &World,
+    camera: &Camera,
+    [width, height]: [u32; 2],
+    view_proj: &[f32; 16],
+    lens: Option<(&[f32; 16], f32)>,
+    projected: Option<(&mut DemandCache, &crate::pack::Pack)>,
+) -> FrameDemand {
     let color = atlas_live(&world.color_atlas);
     let normal = atlas_live(&world.normal_atlas);
     let mut out = FrameDemand {
@@ -165,7 +180,9 @@ pub(crate) fn frame_views(
         camera,
         hits: HashMap::new(),
     };
-    if color || normal {
+    if let Some((cache, pack)) = projected {
+        cache.prepare(&mut frame, pack);
+    } else if color || normal {
         frame.sample_crowd(color, normal);
     }
     if let Some(index) = texture_index(color, normal, true) {
@@ -207,6 +224,7 @@ struct Frame<'a> {
 
 #[derive(Clone, Copy)]
 struct Hit {
+    projected: bool,
     distance: f32,
     visible: bool,
     derivatives: Option<Derivatives>,
@@ -214,6 +232,7 @@ struct Hit {
 
 impl Hit {
     const FAR: Self = Self {
+        projected: false,
         distance: 1.0e6,
         visible: false,
         derivatives: None,
@@ -279,6 +298,7 @@ impl Frame<'_> {
                 uv: texcoords,
                 pose,
                 hit: Hit {
+                    projected: false,
                     distance: bounds_distance(object.bounds, self.eye),
                     visible: true,
                     derivatives: None,
@@ -361,6 +381,7 @@ impl Frame<'_> {
         };
         let step = 2.0 * half / (self.viewport[1] * WIDEST_PERIOD_M);
         Hit {
+            projected: false,
             distance,
             visible: true,
             derivatives: Some(Derivatives { dudx: step, dvdx: 0.0, dudy: 0.0, dvdy: step }),
@@ -404,6 +425,7 @@ impl Frame<'_> {
                 None
             };
             Hit {
+                projected: false,
                 distance: bounds_distance(object.bounds, self.eye),
                 visible,
                 derivatives,
@@ -460,7 +482,15 @@ fn atlas_view(
             }
             frame.apply_lens(object, &mut hit);
             hit.derivatives = hit.derivatives
-                .map(|deriv| scale_to_atlas(deriv, rect[2], rect[3], atlas.width, atlas.height));
+                .map(|deriv| {
+                    let mut d = scale_to_atlas(deriv, rect[2], rect[3], atlas.width, atlas.height);
+                    // A scalar bound has no preferred UV direction. Use the
+                    // smaller chart scale so thin strips keep their detail.
+                    if hit.projected && coords.is_empty() {
+                        if rect[2] <= rect[3] { d.dvdy = 0.; } else { d.dudx = 0.; }
+                    }
+                    d
+                });
             parts.push(PartDemand {
                 texture: index,
                 object,

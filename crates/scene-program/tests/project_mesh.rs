@@ -426,3 +426,79 @@ fn one_body_pose_drives_clothing_after_an_independent_attachment() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn texture_projection_follows_the_actor_across_copy_removal_and_slot_reuse() -> Result<(), String> {
+    use genos_scene_program::native_mesh::{AnimatedInstance, Transform};
+
+    let (file, mesh) = linked_box();
+    mesh.save_file(&file)?;
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO,
+        half_x: 1.0,
+        half_z: 1.0,
+        color: [0.5; 3],
+    }));
+    let base = world.objects.len();
+    let body = AnimatedMesh::load(&file)?.attach_gpu(&mut world)?;
+    let gear = body.duplicate(&mut world)?;
+    let weapon = body.duplicate(&mut world)?;
+    let mut original = [body, gear, weapon];
+    assert_eq!(AnimatedInstance::share_skeleton(&mut original[..2]), 1);
+    let show = |layers: &mut [AnimatedInstance], world: &mut World| {
+        AnimatedInstance::present_group(layers, world, Transform::IDENTITY, true)
+    };
+    show(&mut original, &mut world)?;
+    let second = world.objects.len();
+    let mut copy = original
+        .iter()
+        .map(|l| l.duplicate(&mut world))
+        .collect::<Result<Vec<_>, _>>()?;
+    for i in second..world.objects.len() {
+        assert_eq!(world.texture_group(i), i);
+    }
+    show(&mut copy, &mut world)?;
+    show(&mut copy, &mut world)?;
+    for i in 0..world.objects.len() {
+        let expected = if i < base {
+            i
+        } else if i < second {
+            base
+        } else {
+            second
+        };
+        assert_eq!(world.texture_group(i), expected);
+    }
+    assert!(world.set_texture_group(copy[0].objects(), world.objects.len()).is_err());
+    // Reassigning a former leader cannot leave a chain of group references.
+    world.set_texture_group(copy[0].objects(), base)?;
+    assert_eq!(world.texture_group(second), base);
+    for i in copy[1].objects().chain(copy[2].objects()) {
+        assert_eq!(world.texture_group(i), i);
+    }
+    show(&mut copy, &mut world)?;
+    for layer in copy.into_iter().rev() {
+        layer.remove(&mut world);
+    }
+    let mut loose = original[0].duplicate(&mut world)?;
+    let reused = original[0].duplicate(&mut world)?;
+    assert_eq!(loose.objects().start, second);
+    for i in reused.objects() {
+        assert_eq!(world.texture_group(i), i);
+    }
+    // A standalone update detaches a member, even in a non-contiguous group.
+    world.set_texture_group(loose.objects(), base)?;
+    loose.update(&mut world, 0., Transform::IDENTITY, true)?;
+    assert_eq!(world.texture_group(second), second);
+    reused.remove(&mut world);
+    loose.remove(&mut world);
+    // A hidden leader left in an interior slot must release dependent draws.
+    let [body, gear, weapon] = original;
+    body.remove(&mut world);
+    for i in gear.objects().chain(weapon.objects()) {
+        assert_eq!(world.texture_group(i), i);
+    }
+    weapon.remove(&mut world);
+    gear.remove(&mut world);
+    Ok(())
+}

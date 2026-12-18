@@ -1,0 +1,466 @@
+//! Cache local UV density per resident geometry. A moving actor needs only
+//! one projection regardless of how many materials or skin layers it uses.
+use super::{
+    bounds_distance, calculate, density, frame_views, in_view, Bounds, Camera, Derivatives,
+    DrawKind, Frame, FrameDemand, HashMap, Hit, World,
+};
+use crate::pack::{Pack, PackedDraw};
+use genos_load::Streamer;
+
+type Missing<'a> = HashMap<u64, (&'a [[f32; 3]], &'a [[f32; 2]])>;
+
+#[derive(Default)]
+pub(crate) struct DemandCache {
+    reference: bool,
+    validate: bool,
+    densities: HashMap<u64, (Option<f32>, u64)>,
+    groups: HashMap<usize, Group>,
+    tick: u64,
+    world: u64,
+    hits: usize,
+    misses: usize,
+}
+
+struct Group {
+    bounds: Bounds,
+    seen: u64,
+    pixels: f32,
+    pending: Option<u64>,
+}
+
+fn union(a: Bounds, b: Bounds) -> Bounds {
+    let mut result = a;
+    for i in 0..3 {
+        let low = (a.center[i] - a.half[i]).min(b.center[i] - b.half[i]);
+        let high = (a.center[i] + a.half[i]).max(b.center[i] + b.half[i]);
+        result.center[i] = low.midpoint(high);
+        result.half[i] = (high - low) * 0.5;
+    }
+    result
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+// Square root of the largest absolute row sum of the Gram matrix bounds
+// the maximum stretch, including nonuniform scale and shear.
+fn stretch(pose: &[f32; 16]) -> f32 {
+    let axes = [0, 4, 8].map(|i| [pose[i], pose[i + 1], pose[i + 2]]);
+    axes.iter()
+        .map(|a| axes.iter().map(|b| dot(*a, *b).abs()).sum::<f32>())
+        .fold(0., f32::max)
+        .sqrt()
+}
+
+fn pixels_per_metre(bounds: Bounds, matrix: &[f32; 16], viewport: [f32; 2]) -> f32 {
+    let row = |i: usize| [matrix[i], matrix[i + 4], matrix[i + 8]];
+    let radius = |axis: [f32; 3]| dot(axis.map(f32::abs), bounds.half);
+    let center = |i: usize| dot(row(i), bounds.center) + matrix[i + 12];
+    let near = center(3) - radius(row(3));
+    if near <= 0.001 {
+        return 1.0e10;
+    }
+    // Bound the screen derivative over the whole box, including the
+    // perspective term near the edges of the screen. The spectral norm
+    // of the two rows is convex in x/w and y/w, so test the four extremes.
+    let range = |i: usize| {
+        let c = center(i);
+        let r = radius(row(i));
+        [(c - r).min(0.) / near, (c + r).max(0.) / near]
+    };
+    let gradient = |i: usize, ndc: f32| {
+        std::array::from_fn(|j| (row(i)[j] - ndc * row(3)[j]) * viewport[i] * 0.5)
+    };
+    let mut max_sq = 0.0f32;
+    for u in range(0) {
+        let x = gradient(0, u);
+        for v in range(1) {
+            let y = gradient(1, v);
+            max_sq = max_sq.max(dot(x, x).max(dot(y, y)) + dot(x, y).abs());
+        }
+    }
+    // At 8 km and beyond f32 world coordinates round to millimetres.
+    // Very short projected edges in the reference can cross a mip boundary.
+    // Reserve one extra level there, including during a camera flight.
+    let guard = if bounds.center.iter().any(|v| v.abs() >= 8192.) {
+        2.
+    } else {
+        1.
+    };
+    max_sq.sqrt() * 1.01 * guard / near
+}
+
+impl DemandCache {
+    pub(crate) fn new(mode: Option<&str>) -> Self {
+        Self {
+            reference: mode == Some("reference"),
+            validate: mode == Some("validate"),
+            ..Self::default()
+        }
+    }
+
+    // Rebuild the queue from this view. Upgrades and new objects always
+    // run immediately. Only reductions can wait for a later frame.
+    fn schedule(&mut self, matrix: &[f32; 16], viewport: [f32; 2]) {
+        let tick = self.tick;
+        self.groups.retain(|_, g| g.seen == tick);
+        let mut queue = Vec::new();
+        for (&id, g) in &mut self.groups {
+            let pixels = pixels_per_metre(g.bounds, matrix, viewport);
+            if pixels >= g.pixels {
+                g.pixels = pixels;
+                g.pending = None;
+            } else {
+                let since = *g.pending.get_or_insert(tick);
+                let area = pixels * g.bounds.half.into_iter().fold(0., f32::max);
+                queue.push((id, since, area, pixels));
+            }
+        }
+        queue.sort_unstable_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| b.2.total_cmp(&a.2))
+                .then(a.0.cmp(&b.0))
+        });
+        let budget = self.groups.len().div_ceil(4);
+        for (id, _, _, pixels) in queue.into_iter().take(budget) {
+            if let Some(g) = self.groups.get_mut(&id) {
+                g.pixels = pixels;
+                g.pending = None;
+            }
+        }
+    }
+
+    fn begin(&mut self, world: &World) {
+        if self.world != world.identity() {
+            *self = Self {
+                world: world.identity(),
+                reference: self.reference,
+                validate: self.validate,
+                ..Self::default()
+            };
+        }
+        self.tick = self.tick.wrapping_add(1);
+        if self.tick.is_multiple_of(120) {
+            self.densities
+                .retain(|_, (_, seen)| self.tick.wrapping_sub(*seen) <= 240);
+        }
+        self.hits = 0;
+        self.misses = 0;
+    }
+
+    pub(super) fn prepare(&mut self, frame: &mut Frame<'_>, pack: &Pack) {
+        self.begin(frame.world);
+        let mut draws = Vec::new();
+        let mut missing = HashMap::new();
+        for (&index, draw) in pack.draw_object.iter().zip(&pack.draws) {
+            let PackedDraw::Shape { key, model, .. } = draw else {
+                continue;
+            };
+            let Some(object) = frame.world.objects.get(index) else {
+                continue;
+            };
+            // Projecting a triangle or quad directly costs less than building
+            // a group. This also handles billboards with loose culling bounds.
+            if matches!(&object.kind,DrawKind::Mesh{vertices,..} if vertices.len()<=6) {
+                continue;
+            }
+            let (vertices, uv, slot) = match &object.kind {
+                DrawKind::Mesh {
+                    vertices,
+                    texcoords,
+                    surface,
+                    ..
+                } => (&vertices[..], &texcoords[..], *surface),
+                DrawKind::SkinnedMesh {
+                    vertices,
+                    texcoords,
+                    surface,
+                    ..
+                } => (&vertices[..], &texcoords[..], *surface),
+                DrawKind::Terrain { .. }
+                | DrawKind::Fixed(_)
+                | DrawKind::Particles { .. }
+                | DrawKind::Shader { .. } => continue,
+            };
+            if object.hidden
+                || uv.len() != vertices.len()
+                || uv.is_empty()
+                || !in_view(frame.view_proj, object.bounds)
+            {
+                continue;
+            }
+            if slot
+                .and_then(|s| frame.world.surfaces.get(s))
+                .is_some_and(|s| s.material_flags & crate::MAT_TERRAIN != 0)
+            {
+                continue;
+            }
+            let id = frame.world.texture_group(index);
+            let g = self.groups.entry(id).or_insert(Group {
+                bounds: object.bounds,
+                seen: 0,
+                pixels: 0.,
+                pending: None,
+            });
+            g.bounds = if g.seen == self.tick {
+                union(g.bounds, object.bounds)
+            } else {
+                object.bounds
+            };
+            g.seen = self.tick;
+            if let Some((_, seen)) = self.densities.get_mut(key) {
+                *seen = self.tick;
+            } else {
+                missing.entry(*key).or_insert((vertices, uv));
+            }
+            draws.push((index, id, *key, stretch(model)));
+        }
+        self.misses = missing.len();
+        self.build(frame, missing);
+        for (index, id, key, scale) in draws {
+            let Some(density) = self.densities[&key].0 else {
+                continue;
+            };
+            let step = (density / (self.groups[&id].pixels * scale)).clamp(1.0e-12, 1.0e10);
+            if !step.is_finite() {
+                continue;
+            }
+            self.hits += 1;
+            frame.hits.insert(
+                index,
+                Hit {
+                    projected: true,
+                    distance: bounds_distance(frame.world.objects[index].bounds, frame.eye),
+                    visible: true,
+                    derivatives: Some(Derivatives {
+                        dudx: step,
+                        dvdx: 0.,
+                        dudy: 0.,
+                        dvdy: step,
+                    }),
+                },
+            );
+        }
+    }
+
+    fn build(&mut self, frame: &Frame<'_>, missing: Missing<'_>) {
+        // Keyed by the same bind geometry and UV data used for upload.
+        // Process each new shape once, even if hundreds of actors share it.
+        let mut jobs: Vec<_> = missing
+            .into_iter()
+            .map(|(key, (v, uv))| (key, v, uv, None))
+            .collect();
+        if jobs.is_empty() {
+            self.schedule(frame.view_proj, frame.viewport);
+        } else {
+            let size = jobs.len().div_ceil(8);
+            std::thread::scope(|scope| {
+                for chunk in jobs.chunks_mut(size) {
+                    scope.spawn(|| {
+                        for (_, v, uv, value) in chunk {
+                            *value = density::uv_per_metre(v, uv);
+                        }
+                    });
+                }
+                self.schedule(frame.view_proj, frame.viewport);
+            });
+            for (key, _, _, value) in jobs {
+                self.densities.insert(key, (value, self.tick));
+            }
+        }
+    }
+
+    pub(crate) fn views(
+        &mut self,
+        world: &World,
+        camera: &Camera,
+        (size, matrix): ([u32; 2], &[f32; 16]),
+        lens: Option<(&[f32; 16], f32)>,
+        pack: &Pack,
+        streamer: &Streamer,
+    ) -> FrameDemand {
+        let reference = || frame_views(world, camera, size[0], size[1], matrix, lens);
+        if self.reference {
+            return reference();
+        }
+        let demand = calculate(world, camera, size, matrix, lens, Some((self, pack)));
+        if self.validate {
+            let old = reference();
+            assert_eq!(old.parts.len(), demand.parts.len());
+            assert_eq!(old.views.len(), demand.views.len());
+            let mut compared = 0;
+            let mut coarser = 0;
+            let mut finer = 0;
+            let mut close = 0;
+            let mut close_losses = 0;
+            let mip = |index, d: Option<Derivatives>| {
+                d.and_then(|d| streamer.wanted_for(index, d))
+                    .unwrap_or(u32::MAX)
+            };
+            for (a, b) in old.parts.iter().zip(&demand.parts) {
+                assert_eq!(
+                    (a.object, a.texture, a.visible),
+                    (b.object, b.texture, b.visible)
+                );
+                if !a.visible || a.derivatives.is_none() {
+                    continue;
+                }
+                compared += 1;
+                let nearby = bounds_distance(
+                    world.objects[a.object].bounds,
+                    [camera.position.x, camera.position.y, camera.position.z],
+                ) <= 12.;
+                if nearby {
+                    close += 1;
+                }
+                let before = mip(a.texture, a.derivatives);
+                let after = mip(b.texture, b.derivatives);
+                if after > before && coarser == 0 {
+                    eprintln!("mip_loss object={} before={before} after={after} nearby={nearby} bounds={:?}",a.object,world.objects[a.object].bounds);
+                }
+                coarser += usize::from(after > before);
+                close_losses += usize::from(nearby && after > before);
+                finer += usize::from(after < before);
+            }
+            let lost = old
+                .views
+                .iter()
+                .zip(&demand.views)
+                .filter(|(a, b)| {
+                    a.visible && mip(a.index, a.derivatives) < mip(b.index, b.derivatives)
+                })
+                .count();
+            eprintln!("mip_check frame={} groups={} fast={} built={} compared={compared} close={close} coarser={coarser} close_losses={close_losses} finer={finer} atlas_losses={lost}",self.tick,self.groups.len(),self.hits,self.misses);
+        }
+        demand
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{identity_pose, MaterialAtlas, Object, Surface};
+    use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn queue_discards_departures_promotes_approaches_and_drains() {
+        let mut cache = DemandCache {
+            tick: 1,
+            ..Default::default()
+        };
+        for i in 0..9_u16 {
+            cache.groups.insert(
+                usize::from(i),
+                Group {
+                    bounds: Bounds {
+                        center: [0.; 3],
+                        half: [f32::from(i); 3],
+                    },
+                    seen: u64::from(i != 0),
+                    pixels: 1000.,
+                    pending: None,
+                },
+            );
+        }
+        let matrix = identity_pose();
+        cache.schedule(&matrix, [100.; 2]);
+        assert_eq!(cache.groups.len(), 8);
+        assert!(cache.groups[&8].pixels < 100.);
+        assert!(cache.groups[&1].pending.is_some());
+        for t in 2..=4 {
+            cache.tick = t;
+            for g in cache.groups.values_mut() {
+                g.seen = t;
+            }
+            cache.schedule(&matrix, [100.; 2]);
+        }
+        assert!(cache.groups.values().all(|g| g.pixels < 100.));
+        cache.schedule(&matrix, [1000.; 2]);
+        assert!(cache.groups.values().all(|g| g.pixels >= 500.));
+    }
+
+    #[test]
+    fn grouped_materials_share_projection_keep_distinct_uv_scales_and_respond_to_zoom() {
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 1.,
+            half_z: 1.,
+            color: [0.; 3],
+        }));
+        world.color_atlas = MaterialAtlas::from_rgba(32, 32, vec![255; 32 * 32 * 4]);
+        world.surfaces.push(Surface {
+            color: [0, 0, 16, 32],
+            ..Default::default()
+        });
+        let first = world.objects.len();
+        for scale in [1., 0.25] {
+            world.objects.push(Object {
+                hidden: false,
+                affects_light: false,
+                bounds: Bounds {
+                    center: [0., 0., 0.5],
+                    half: [0.5, 0.5, 0.1],
+                },
+                kind: DrawKind::Mesh {
+                    vertices: [[0., 0., 0.5], [0.5, 0., 0.5], [0., 0.5, 0.5]].repeat(3),
+                    texcoords: [[0., 0.], [scale, 0.], [0., scale]].repeat(3),
+                    surface: Some(0),
+                    normals: Vec::new(),
+                    colors: Vec::new(),
+                    pose: identity_pose(),
+                    color: [1.; 3],
+                    emission: [0.; 3],
+                },
+            });
+        }
+        world.set_texture_group(first..first + 2, first).unwrap();
+        let camera = Camera::new(0., 0., 0.);
+        let matrix = identity_pose();
+        let pack = crate::pack::pack_frame(
+            &world,
+            &matrix,
+            [0.; 3],
+            &mut crate::budget::FrameMemory::default(),
+        );
+        let mut cache = DemandCache::default();
+        let base = calculate(
+            &world,
+            &camera,
+            [8, 8],
+            &matrix,
+            None,
+            Some((&mut cache, &pack)),
+        );
+        assert_eq!((cache.groups.len(), cache.hits, cache.misses), (1, 2, 2));
+        let detail = |part: &super::super::PartDemand| {
+            genos_load::texel_rho(32, 32, part.derivatives.unwrap())
+        };
+        assert!(detail(&base.parts[1]) < detail(&base.parts[0]));
+        let scoped = calculate(
+            &world,
+            &camera,
+            [8, 8],
+            &matrix,
+            Some((&matrix, 4.)),
+            Some((&mut cache, &pack)),
+        );
+        assert_eq!(cache.misses, 0);
+        let old = frame_views(&world, &camera, 8, 8, &matrix, Some((&matrix, 4.)));
+        for ((new, reference), plain) in scoped.parts.iter().zip(&old.parts).zip(&base.parts) {
+            assert!(detail(new) <= detail(reference));
+            assert!((detail(new) * 4. - detail(plain)).abs() < 0.0001);
+        }
+        world.objects[first].hidden = true;
+        let hidden = calculate(
+            &world,
+            &camera,
+            [8, 8],
+            &matrix,
+            None,
+            Some((&mut cache, &pack)),
+        );
+        assert!(!hidden.parts[0].visible);
+        assert!(hidden.parts[1].visible);
+    }
+}
