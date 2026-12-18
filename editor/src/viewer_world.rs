@@ -201,7 +201,8 @@ impl ViewerWorld {
         // The renderer admits whole map sets. Its GpuVertex size is fixed in render/src/pack.rs.
         const GPU_VERTEX_BYTES: u64 = 64;
         let vertices: usize = self.world.objects.iter().map(|object| match &object.kind {
-            DrawKind::Mesh { vertices, .. } | DrawKind::SkinnedMesh { vertices, .. } => vertices.len(),
+            DrawKind::Mesh { vertices, .. } => vertices.len(),
+            DrawKind::SkinnedMesh { vertices, .. } => vertices.len(),
             DrawKind::Fixed(_) | DrawKind::Terrain { .. } | DrawKind::Particles { .. } | DrawKind::Shader { .. } => 0,
         }).sum();
         let bytes = u64::try_from(vertices).unwrap_or(u64::MAX).saturating_mul(GPU_VERTEX_BYTES);

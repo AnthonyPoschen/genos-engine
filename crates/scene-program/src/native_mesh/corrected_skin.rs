@@ -1,14 +1,17 @@
 //! Post-skin corrective shapes for a resident native mesh.
+use std::sync::Arc;
+
 use genos_math::{Quat, Vec3};
 use genos_render::BoneDualQuat;
 use genos_scene::{MeshSnapshot, SnapshotCorrective};
 
 /// Each corrected vertex gets a single palette entry for its blended rotation
 /// and corrected translation. All triangle corners at that vertex share it.
+#[derive(Clone)]
 pub struct CorrectedSkin {
     bones: usize,
-    shapes: Vec<SnapshotCorrective>,
-    vertices: Vec<Binding>,
+    shapes: Arc<[SnapshotCorrective]>,
+    vertices: Arc<[Binding]>,
     offsets: Vec<[f32; 3]>,
 }
 
@@ -73,13 +76,13 @@ impl CorrectedSkin {
         snapshot.has_correctives = false;
         Ok(Self {
             bones,
-            shapes: std::mem::take(&mut snapshot.bone_correctives),
+            shapes: std::mem::take(&mut snapshot.bone_correctives).into(),
             offsets: if vertices.is_empty() {
                 Vec::new()
             } else {
                 vec![[0.0; 3]; count]
             },
-            vertices,
+            vertices: vertices.into(),
         })
     }
 

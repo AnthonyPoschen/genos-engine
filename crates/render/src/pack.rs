@@ -823,14 +823,12 @@ pub(crate) fn shape_vertex_bytes(world: &World, source: &ShapeSource) -> u64 {
         if let Some(DrawKind::Terrain { patch, .. }) = world.objects.get(*object_index).map(|o| &o.kind) {
             return std::mem::size_of_val(patch.vertices.as_slice()) as u64;
         }
-        if let Some(
-            DrawKind::Mesh { vertices, .. } | DrawKind::SkinnedMesh { vertices, .. },
-        ) = world.objects.get(*object_index).map(|o| &o.kind)
-        {
-            let count = (vertices.len() / 3) * 3;
-            return (count * std::mem::size_of::<GpuVertex>()) as u64;
-        }
-        return 0;
+        let len = match world.objects.get(*object_index).map(|o| &o.kind) {
+            Some(DrawKind::Mesh { vertices, .. }) => vertices.len(),
+            Some(DrawKind::SkinnedMesh { vertices, .. }) => vertices.len(),
+            _ => 0,
+        };
+        return (len / 3 * 3 * std::mem::size_of::<GpuVertex>()) as u64;
     }
     (build_shape(world, source).len() * std::mem::size_of::<GpuVertex>()) as u64
 }
@@ -972,32 +970,14 @@ fn pack_draw(
                 }
             }
         }
-        DrawKind::Mesh {
-            vertices,
-            texcoords,
-            colors,
-            pose,
-            emission,
-            surface,
-            ..
-        }
-        | DrawKind::SkinnedMesh {
-            vertices,
-            texcoords,
-            colors,
-            pose,
-            emission,
-            surface,
-            ..
-        } => {
-            let tag = if matches!(object.kind, DrawKind::SkinnedMesh { .. }) {
-                6
-            } else {
-                4
-            };
-            let morph: &[[f32; 3]] = match &object.kind {
-                DrawKind::SkinnedMesh { morph, .. } => morph,
-                _ => &[],
+        DrawKind::Mesh { pose, emission, surface, .. }
+        | DrawKind::SkinnedMesh { pose, emission, surface, .. } => {
+            let (tag, vertices, texcoords, colors, morph) = match &object.kind {
+                DrawKind::Mesh { vertices, texcoords, colors, .. } =>
+                    (4, &vertices[..], &texcoords[..], &colors[..], &[][..]),
+                DrawKind::SkinnedMesh { vertices, texcoords, colors, morph, .. } =>
+                    (6, &vertices[..], &texcoords[..], &colors[..], &morph[..]),
+                _ => return None,
             };
             let shade = world
                 .surfaces
@@ -1140,10 +1120,10 @@ fn shape_key_mesh(
     shade.to_bits().hash(&mut hasher);
     if let DrawKind::SkinnedMesh { normals, joints, weights, .. } = kind {
         joints.hash(&mut hasher);
-        for normal in normals {
+        for normal in normals.iter() {
             normal.map(f32::to_bits).hash(&mut hasher);
         }
-        for blend in weights {
+        for blend in weights.iter() {
             blend.map(unorm16).hash(&mut hasher);
         }
     }

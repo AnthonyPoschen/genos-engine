@@ -1,5 +1,5 @@
 //! A temporary native actor in an existing world, driven by its authored animator.
-use std::{collections::BTreeMap, ops::Range, path::Path};
+use std::{collections::BTreeMap, ops::Range, path::Path, sync::Arc};
 
 use genos_meshkernel::Mesh;
 use genos_render::{Bounds, DrawKind, SurfaceMark, World};
@@ -123,10 +123,11 @@ pub struct AnimatedMesh {
     motion: Motion,
 }
 
+#[derive(Clone)]
 struct Motion {
-    rig: Rig,
-    clips: Vec<genos_load::Clip>,
-    rest: Rest,
+    rig: Arc<Rig>,
+    clips: Arc<[genos_load::Clip]>,
+    rest: Arc<Rest>,
     animator: Animator,
     skin: CorrectedSkin,
     tick: u32,
@@ -191,9 +192,9 @@ impl AnimatedMesh {
             snapshot.outfit(worn, &std::collections::BTreeSet::new(), None);
         let skin = CorrectedSkin::prepare(&mut shown)?;
         let motion = Motion {
-            rest: rest_pose(&rig),
-            rig,
-            clips,
+            rest: Arc::new(rest_pose(&rig)),
+            rig: Arc::new(rig),
+            clips: clips.into(),
             animator,
             skin,
             tick: 0,
@@ -241,6 +242,47 @@ impl AnimatedMesh {
 }
 
 impl AnimatedInstance {
+    /// Start a hidden copy at this actor's current animation state. The copy
+    /// has its own clock and palette. Remove copies in reverse creation order.
+    ///
+    /// # Errors
+    /// The source draw or its palette is missing from this world.
+    pub fn duplicate(&self, world: &mut World) -> Result<Self, String> {
+        let parts = world
+            .objects
+            .get(self.objects.clone())
+            .ok_or("lost animated draw")?;
+        if !parts
+            .iter()
+            .all(|o| matches!(&o.kind, DrawKind::SkinnedMesh {skin,..} if *skin==self.palette))
+        {
+            return Err("different animated draw".into());
+        }
+        let bones = world
+            .skins
+            .get(self.palette)
+            .ok_or("missing animated mesh skin")?
+            .clone();
+        let palette = world.skins.len();
+        world.skins.push(bones);
+        let start = world.objects.len();
+        world.objects.extend_from_within(self.objects.clone());
+        for object in &mut world.objects[start..] {
+            object.hidden = true;
+            if let DrawKind::SkinnedMesh { skin, .. } = &mut object.kind {
+                *skin = palette;
+            }
+        }
+        Ok(Self {
+            motion: self.motion.clone(),
+            objects: start..world.objects.len(),
+            bounds: self.bounds.clone(),
+            palette,
+            surfaces: world.mark_surfaces(),
+            surface_end: world.surfaces.len(),
+        })
+    }
+
     pub fn animator_mut(&mut self) -> &mut Animator {
         &mut self.motion.animator
     }

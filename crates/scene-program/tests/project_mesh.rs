@@ -147,3 +147,67 @@ fn load_wearing_applies_a_shape_only_slot_to_the_draw_and_binds_its_socket() -> 
     }
     Ok(())
 }
+
+#[test]
+fn duplicates_share_materials_and_move_independently() -> Result<(), String> {
+    use genos_scene_program::native_mesh::Transform;
+
+    let (file, mesh) = linked_box();
+    mesh.save_file(&file)?;
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO,
+        half_x: 1.0,
+        half_z: 1.0,
+        color: [0.5; 3],
+    }));
+    let base = world.objects.len();
+    let mut original = AnimatedMesh::load(&file)?.attach(&mut world)?;
+    original.update(&mut world, 0.0, Transform::IDENTITY, true)?;
+    let first_copy = world.objects.len();
+    let surfaces = world.surfaces.len();
+    let atlas = world.color_atlas.rgba.len();
+    let first_pose = world.skins[0].clone();
+    let mut copy = original.duplicate(&mut world)?;
+    for (a, b) in world.objects[base..first_copy]
+        .iter()
+        .zip(&world.objects[first_copy..])
+    {
+        let DrawKind::SkinnedMesh {
+            vertices: source, ..
+        } = &a.kind
+        else {
+            return Err("expected original skinned draw".into());
+        };
+        let DrawKind::SkinnedMesh {
+            vertices: shared, ..
+        } = &b.kind
+        else {
+            return Err("expected duplicate skinned draw".into());
+        };
+        assert!(std::sync::Arc::ptr_eq(source, shared));
+    }
+    assert_eq!(world.surfaces.len(), surfaces);
+    assert_eq!(world.color_atlas.rgba.len(), atlas);
+    assert!(world.objects[first_copy..].iter().all(|o| o.hidden));
+    let moved = Transform {
+        translation: [3.0, 0.0, 0.0],
+        ..Transform::IDENTITY
+    };
+    copy.update(&mut world, 0.5, moved, true)?;
+    assert_eq!(world.skins[0], first_pose);
+    assert_ne!(world.skins[1], first_pose);
+    assert!(world.objects[base..first_copy]
+        .iter()
+        .all(|o| !o.hidden && o.bounds.center[0] < 1.0));
+    assert!(world.objects[first_copy..]
+        .iter()
+        .all(|o| !o.hidden && o.bounds.center[0] > 2.0));
+    copy.remove(&mut world);
+    assert_eq!(world.objects.len(), first_copy);
+    assert_eq!(world.surfaces.len(), surfaces);
+    original.update(&mut world, 0.5, Transform::IDENTITY, true)?;
+    original.remove(&mut world);
+    assert_eq!(world.objects.len(), base);
+    assert!(world.skins.is_empty());
+    Ok(())
+}

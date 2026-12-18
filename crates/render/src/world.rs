@@ -239,17 +239,18 @@ pub enum DrawKind {
         surface: Option<usize>,
     },
     /// GPU Dual-Quaternion skinned mesh. Bind-pose geometry stays resident in the
-    /// vertex pool across animation frames; only [`World::skins`] updates per frame.
+    /// vertex pool across animation frames. Instances share immutable bind-pose
+    /// arrays and update their own palette in [`World::skins`].
     SkinnedMesh {
-        vertices: Vec<[f32; 3]>,
-        normals: Vec<[f32; 3]>,
-        texcoords: Vec<[f32; 2]>,
+        vertices: std::sync::Arc<[[f32; 3]]>,
+        normals: std::sync::Arc<[[f32; 3]]>,
+        texcoords: std::sync::Arc<[[f32; 2]]>,
         color: [f32; 3],
-        colors: Vec<[f32; 3]>,
+        colors: std::sync::Arc<[[f32; 3]]>,
         /// Four bone indices per vertex into `World::skins[skin]`.
-        joints: Vec<[u16; 4]>,
+        joints: std::sync::Arc<[[u16; 4]]>,
         /// Four bone weights per vertex (normalized on GPU).
-        weights: Vec<[f32; 4]>,
+        weights: std::sync::Arc<[[f32; 4]]>,
         pose: [f32; 16],
         emission: [f32; 3],
         surface: Option<usize>,

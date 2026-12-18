@@ -10,6 +10,17 @@ The rifle aim (soldier A7) is bladed and upright: at every aim grid pose and thr
 
 The body moves, not the neck (soldier A8). At every aim grid pose, through a shot and a reload, and in the two-handed carry (idle, walk, run, crouch walk): the head on the chest (and the neck bone on the chest) flexes at most 20 degrees, bends at most 10 to the side and twists at most 15; the neck skin and the collar edge stretch against 1.15 times rest is reported (`STRETCH` lines; it becomes a gate when the neck is split into two bones); each clavicle turns at most 15 degrees forward and 10 up. Aimed 45 down the torso leans at most 25 forward (the knees bend); aimed 45 up it leans at most 10 back. In the carry the chest turns 10 to 25 degrees right of the root, and the stock and the receiver lie on the worn armour and pouches (the least gap at most 0.5 cm, pressed in at most 3 mm, within 1 cm of it over at least 8 cm). Tests: `aim_stance_gates.rs` and `held_carry_gates.rs` with the shared measures in `body_rom_gates.rs`; the authoring side is `body.py` `neck_rom` and `clavicles` and `upper.py` `solve_aim`, `grid_clip`, `carry_pose`.
 
+## Duplicating an animated mesh
+
+`AnimatedInstance::duplicate` starts a hidden copy in the same world. A crowd
+wearing one outfit can share its rig, clips, corrective bindings and material
+surfaces. Each actor advances its own animator, bone palette and transform.
+The renderer keys resident geometry by shape. Each copy shares the immutable
+bind-pose arrays on the CPU through `Arc`. Remove actors in reverse creation
+order to reclaim the appended draws.
+Run `cargo test -p genos-scene-program --features mesh --test project_mesh`
+to check independent poses, surface reuse and cleanup.
+
 ## 1. Goal
 Play glTF skinned characters with blended clips, a data-driven state machine, root motion and later IK, on the GPU, deterministic enough that a server and clients agree on poses that matter to gameplay.
 

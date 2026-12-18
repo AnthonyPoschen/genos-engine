@@ -290,20 +290,12 @@ impl Frame<'_> {
         if terrain {
             return self.terrain_hit(object.bounds, object.hidden);
         }
-        let (DrawKind::Mesh {
-            vertices,
-            texcoords,
-            pose,
-            ..
-        }
-        | DrawKind::SkinnedMesh {
-            vertices,
-            texcoords,
-            pose,
-            ..
-        }) = &object.kind
-        else {
-            return Hit::FAR;
+        let (vertices, texcoords, pose) = match &object.kind {
+            DrawKind::Mesh { vertices, texcoords, pose, .. } =>
+                (&vertices[..], &texcoords[..], pose),
+            DrawKind::SkinnedMesh { vertices, texcoords, pose, .. } =>
+                (&vertices[..], &texcoords[..], pose),
+            _ => return Hit::FAR,
         };
         *self.hits.entry(index).or_insert_with(|| {
             let visible = !object.hidden && in_view(self.view_proj, object.bounds);
