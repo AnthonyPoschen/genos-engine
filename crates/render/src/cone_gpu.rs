@@ -1058,19 +1058,22 @@ impl Gpu {
         let ahead = cone_eye_ahead(eye, self.cone.eye_velocity, self.cone.build_seconds);
         let stale = new_world || mover_held || !self.cone.has_fine || cone_clip_stale(self.cone.clip_eye, ahead);
         let eye = ahead;
+        let field = self.cone.dispatch.distant;
+        let anchor = (field.key != 0).then_some(field.anchor);
         if self.cone.building.is_none() && self.cone.next.is_empty() && self.cone.pending.is_empty()
-            && (stale || self.cone.ground_key != crate::cone_field::ground_key(world, self.cone.clip_eye))
+            && (stale || self.cone.ground_key != crate::cone_field::ground_key(world, self.cone.clip_eye, anchor))
         {
             self.cone.build_started = Some(now);
             let scene = cone_without_solids(&world.scene, &movers);
             self.cone.building_movers = movers;
             let gltf = world.gltf_surface.clone();
             let fine = !new_world;
-            self.cone.ground_key = crate::cone_field::ground_key(world, eye);
             let raster = crate::cone_field::GroundRaster::capture(world, eye);
             let resident = (self.cone.ready && !new_world && !mover_held && self.cone.visibility_pairs == LANDSCAPE_PAIRS)
                 .then_some(self.cone.dispatch.distant);
             let distant = DistantLandscape::capture(world, eye, resident);
+            let anchor = (distant.0.key != 0).then_some(distant.0.anchor);
+            self.cone.ground_key = crate::cone_field::ground_key(world, eye, anchor);
             let handle = std::thread::Builder::new()
                 .name("cone-field".into())
                 .spawn(move || cone_build(&scene, gltf.as_deref(), eye, fine, &raster.resolve()).with_distant(distant))

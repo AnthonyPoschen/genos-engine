@@ -12,7 +12,9 @@ fn grid_side(distant: bool) -> u16 {
 }
 
 const STEP: f32 = 0.25;
-const HALF: f32 = 16.0;
+fn half_extent(distant: bool) -> f32 {
+    f32::from(grid_side(distant)) * spacing(distant) * 0.5
+}
 const FADE: f32 = 6.0;
 const MIN_UP: f32 = 0.5;
 
@@ -138,9 +140,8 @@ impl GroundRaster {
     }
 
     fn rasterize(world: &World, eye: V3, distant: bool) -> Self {
-        let side = grid_side(distant);
         let step = spacing(distant);
-        let half = f32::from(side) * step * 0.5;
+        let half = half_extent(distant);
         let origin = eye.map(|v| (v / step).floor() * step - half);
         if !enabled(world) {
             return Self::default();
@@ -540,11 +541,11 @@ fn enabled(world: &World) -> bool {
                 .any(|s| s.material_flags & MAT_TERRAIN != 0))
 }
 
-pub(crate) fn ground_key(world: &World, eye: V3) -> u64 {
-    geometry_key(world, Some(eye))
+pub(crate) fn ground_key(world: &World, eye: V3, distant: Option<V3>) -> u64 {
+    geometry_key(world, Some(eye), distant)
 }
 
-pub(crate) fn geometry_key(world: &World, eye: Option<V3>) -> u64 {
+pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: Option<V3>) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     if !enabled(world) {
         return 0;
@@ -575,10 +576,10 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>) -> u64 {
             }
         }
     }
-    for obj in world.objects.iter().filter(|o| !o.hidden) {
+    for obj in &world.objects {
+        let local = eye.is_some_and(|at| nearby(obj, at, half_extent(false)));
         match &obj.kind {
-            DrawKind::Terrain { patch, blend, .. } => {
-                if !eye.is_some_and(|at| nearby(obj, at, HALF)) { continue; }
+            DrawKind::Terrain { patch, blend, .. } if local => {
                 patch.key.hash(&mut hash);
                 blend.to_bits().hash(&mut hash);
             }
@@ -589,7 +590,8 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>) -> u64 {
                 color,
                 colors,
                 ..
-            } if world.surfaces[*index].material_flags & MAT_TERRAIN != 0 => {
+            } if (local || distant.is_some_and(|at| nearby(obj, at, half_extent(true))))
+                && world.surfaces[*index].material_flags & MAT_TERRAIN != 0 => {
                 pose.map(f32::to_bits).hash(&mut hash);
                 color.map(f32::to_bits).hash(&mut hash);
                 for v in vertices.iter().chain(colors) {
@@ -597,6 +599,7 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>) -> u64 {
                 }
             }
             DrawKind::Fixed(_)
+            | DrawKind::Terrain { .. }
             | DrawKind::Mesh { .. }
             | DrawKind::SkinnedMesh { .. }
             | DrawKind::Particles { .. }
@@ -689,8 +692,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn distant_regional_ground_keeps_its_colour_in_a_local_field() {
+    fn regional_ground() -> (World, [f32; 3]) {
         let mut world = World::from_scene(Scene::empty(Floor {
             position: Vec3::ZERO,
             half_x: 0.01,
@@ -729,6 +731,29 @@ mod tests {
             },
         });
         let eye = [center[0], center[1] + 1.6, center[2]];
+        (world, eye)
+    }
+
+    #[test]
+    fn terrain_colour_invalidates_only_fields_that_sample_the_tile() {
+        let (mut world, eye) = regional_ground();
+        let outside = [eye[0] + 512., eye[1], eye[2]];
+        let edge = [eye[0] + 180., eye[1], eye[2]];
+        let local = super::ground_key(&world, eye, None);
+        let far = super::ground_key(&world, outside, Some(edge));
+        let missed = super::ground_key(&world, edge, Some(outside));
+        let DrawKind::Mesh { colors, .. } = &mut world.objects.last_mut().unwrap().kind else {
+            unreachable!()
+        };
+        colors.fill([0.; 3]);
+        assert_ne!(local, super::ground_key(&world, eye, None));
+        assert_ne!(far, super::ground_key(&world, outside, Some(edge)));
+        assert_eq!(missed, super::ground_key(&world, edge, Some(outside)));
+    }
+
+    #[test]
+    fn distant_regional_ground_keeps_its_colour_in_a_local_field() {
+        let (world, eye) = regional_ground();
         let ground = GroundRaster::capture(&world, eye).resolve();
         let field = FieldVoxels::with_ground(&world.scene, None, eye, false, &ground);
         assert!(!field.cells.is_empty());

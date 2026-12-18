@@ -25,8 +25,9 @@ impl DistantLandscape {
         if world.landscape.is_empty() || !crate::gate::guard(crate::gate::LANDSCAPE_DISTANT) {
             return (Self::default(), None);
         }
-        let key = crate::cone_field::geometry_key(world, None);
-        let previous = resident.filter(|old| old.key == key);
+        let previous = resident.filter(|old| {
+            old.key == crate::cone_field::geometry_key(world, None, Some(old.anchor))
+        });
         if let Some(old) = previous {
             if (0..3).all(|i| (eye[i] - old.selected_at[i]).abs() <= 16.) {
                 return (
@@ -55,7 +56,7 @@ impl DistantLandscape {
             Self {
                 anchor,
                 selected_at: eye,
-                key,
+                key: crate::cone_field::geometry_key(world, None, Some(anchor)),
                 ..Self::default()
             },
             Some(crate::cone_field::GroundRaster::distant(world, anchor)),

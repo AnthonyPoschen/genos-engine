@@ -355,6 +355,12 @@ The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.
 
 ## Terrain bounce
 
+The lighting cache checks terrain mesh vertices and colours only for tiles
+that intersect the local field or the resident distant field. Streamed patches
+affect only the local field. Shadow casters can block sunlight from outside
+either field, so the cache still checks all their keys. Checking every loaded
+terrain vertex used to cost about 69 ms per stationary frame at Long Rise.
+
 The cone renderer samples nearby ground in world space. A wall can pick up
 the colour of sunlit gravel even when the gravel is outside the view. The
 [ground samples](../../../crates/render/src/cone_field/ground.rs) enter
