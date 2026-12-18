@@ -185,6 +185,7 @@ mod pipeline_cache;
 mod skinning;
 mod stage;
 mod stream_probe;
+mod memory_log;
 mod traffic;
 
 pub use stream_probe::{StreamPartProbe, StreamProbe, StreamTextureProbe};
@@ -5270,6 +5271,9 @@ impl Gpu {
         let result = self.queue_present()?;
         if result != OUT_OF_DATE {
             self.presented += 1;
+            if self.presented == 1 || self.presented.is_multiple_of(300) {
+                self.log_memory("sample");
+            }
         }
         Ok(result)
     }
@@ -7448,6 +7452,7 @@ impl Gpu {
         compute_batch::Compiler::new(self).shader(code)
     }
 
+    #[track_caller]
     fn make_image(
         &self,
         format: i32,
@@ -7516,7 +7521,7 @@ impl Gpu {
             (self.fns.image_reqs)(self.device, image, req.as_mut_ptr());
             let size = u64::from_ne_bytes(req[0..8].try_into().unwrap());
             let bits = u32::from_ne_bytes(req[16..20].try_into().unwrap());
-            let memory = self.alloc(size, bits, Memory::Device)?;
+            let memory = self.alloc(size, bits, Memory::Device, "image")?;
             check(
                 (self.fns.bind_image)(self.device, image, memory, 0),
                 "bind image",
@@ -7531,6 +7536,7 @@ impl Gpu {
     }
 
     /// Device-local atlas the fragment shader fetches. Transfer is the only writer.
+    #[track_caller]
     fn make_atlas_image(
         &self,
         width: u32,
@@ -7605,7 +7611,7 @@ impl Gpu {
             (self.fns.image_reqs)(self.device, image, req.as_mut_ptr());
             let size = u64::from_ne_bytes(req[0..8].try_into().unwrap());
             let bits = u32::from_ne_bytes(req[16..20].try_into().unwrap());
-            let memory = self.alloc(size, bits, Memory::Device)?;
+            let memory = self.alloc(size, bits, Memory::Device, "atlas")?;
             check(
                 (self.fns.bind_image)(self.device, image, memory, 0),
                 "bind atlas",
@@ -7738,10 +7744,12 @@ impl Gpu {
         Ok(fb)
     }
 
+    #[track_caller]
     fn make_buffer(&self, size: u64, usage: u32, memory: Memory) -> Result<Buffer, String> {
         self.make_buffer_queues(size, usage, memory, &[])
     }
 
+    #[track_caller]
     fn make_buffer_queues(
         &self,
         size: u64,
@@ -7792,7 +7800,7 @@ impl Gpu {
             let align = u64::from_ne_bytes(req[8..16].try_into().unwrap());
             let bits = u32::from_ne_bytes(req[16..20].try_into().unwrap());
             let memory_kind = memory;
-            let memory = self.alloc(req_size, bits, memory_kind)?;
+            let memory = self.alloc(req_size, bits, memory_kind, "buffer")?;
             check(
                 (self.fns.bind_buffer)(self.device, buffer, memory, 0),
                 "bind buffer",
@@ -7853,11 +7861,13 @@ impl Gpu {
         self.overlay_count = count;
     }
 
-    fn alloc(&self, size: u64, type_bits: u32, memory: Memory) -> Result<Handle, String> {
+    #[track_caller]
+    fn alloc(&self, size: u64, type_bits: u32, memory: Memory, resource: &'static str) -> Result<Handle, String> {
         if memory == Memory::Device {
             let pending = self.fail_device_allocs.get();
             if pending > 0 {
                 self.fail_device_allocs.set(pending - 1);
+                self.log_failure(size, memory, resource, None, "injected");
                 return Err("out of device memory".into());
             }
         }
@@ -7875,7 +7885,7 @@ impl Gpu {
         }
         if let Some(want) = first {
             if let Some(index) = self.memory_index(type_bits, want) {
-                if let Ok(handle) = self.alloc_index(size, index) {
+                if let Ok(handle) = self.alloc_index(size, index, memory, resource) {
                     self.note_memory_type(index);
                     if memory == Memory::Upload {
                         let [local, all] = self.upload_local.get();
@@ -7899,7 +7909,7 @@ impl Gpu {
         let Some(index) = index else {
             return Err("no memory type".into());
         };
-        let handle = self.alloc_index(size, index)?;
+        let handle = self.alloc_index(size, index, memory, resource)?;
         self.note_memory_type(index);
         if memory == Memory::Device {
             self.device_bytes
@@ -7923,7 +7933,8 @@ impl Gpu {
         })
     }
 
-    fn alloc_index(&self, size: u64, index: u32) -> Result<Handle, String> {
+    #[track_caller]
+    fn alloc_index(&self, size: u64, index: u32, kind: Memory, resource: &'static str) -> Result<Handle, String> {
         #[repr(C)]
         struct Info {
             s_type: i32,
@@ -7945,10 +7956,14 @@ impl Gpu {
                 std::ptr::null(),
                 &mut memory,
             );
+            if result != VK_SUCCESS {
+                self.log_failure(size, kind, resource, Some(index), &result.to_string());
+            }
             if result == VK_ERROR_OUT_OF_DEVICE_MEMORY {
                 return Err("out of device memory".into());
             }
             check(result, "allocate")?;
+            traffic::label_memory(memory, kind, resource);
         }
         Ok(memory)
     }
@@ -8041,52 +8056,12 @@ impl Gpu {
     }
 
     fn query_heaps(&mut self) {
-        let Some(query) = self.memory_budget_query else {
-            self.budget_extension = false;
-            return;
-        };
-        #[repr(C)]
-        struct BudgetProps {
-            s_type: i32,
-            pad: u32,
-            next: *const c_void,
-            heap_budget: [u64; 16],
-            heap_usage: [u64; 16],
+        self.budget_extension = false;
+        if let Some((budget, usage)) = self.heap_usage() {
+            self.cached_budget = budget;
+            self.cached_usage = usage;
+            self.budget_extension = true;
         }
-        let mut budget = BudgetProps {
-            s_type: 1000237000,
-            pad: 0,
-            next: std::ptr::null(),
-            heap_budget: [0; 16],
-            heap_usage: [0; 16],
-        };
-        let mut raw = vec![0u8; 16 + 520];
-        raw[..4].copy_from_slice(&1_000_059_006i32.to_ne_bytes());
-        let next = &mut budget as *mut BudgetProps as usize;
-        raw[8..16].copy_from_slice(&next.to_ne_bytes());
-        unsafe { query(self.physical, raw.as_mut_ptr()) };
-        let props = parse_mem_props(&raw[16..]);
-        let heap_count =
-            u32::from_ne_bytes(raw[16 + 260..16 + 264].try_into().unwrap_or([0; 4])).min(16);
-        let mut heap_budget = 0u64;
-        let mut heap_usage = 0u64;
-        for index in 0..heap_count {
-            let base = 16 + 264 + index as usize * 16;
-            if raw.len() < base + 12 {
-                break;
-            }
-            let flags = u32::from_ne_bytes(raw[base + 8..base + 12].try_into().unwrap_or([0; 4]));
-            if flags & 1 == 0 {
-                continue;
-            }
-            let slot = index as usize;
-            heap_budget = heap_budget.saturating_add(budget.heap_budget[slot]);
-            heap_usage = heap_usage.saturating_add(budget.heap_usage[slot]);
-        }
-        let _ = props;
-        self.cached_budget = heap_budget;
-        self.cached_usage = heap_usage;
-        self.budget_extension = true;
     }
 
     fn transfer_signaled(&self) -> bool {
@@ -9192,7 +9167,7 @@ impl Gpu {
     fn allocate_texture(&mut self, size: u64, type_bits: u32) -> Result<Handle, String> {
         let mut left = 4u32;
         loop {
-            match self.alloc(size, type_bits, Memory::Device) {
+            match self.alloc(size, type_bits, Memory::Device, "texture") {
                 Ok(memory) => return Ok(memory),
                 Err(err)
                     if err == "out of device memory" && left > 0 && self.evict_for_device() =>
@@ -9789,6 +9764,7 @@ impl Gpu {
         self.lifecycle_release = true;
         match self.teardown {
             0 => {
+                self.log_memory("shutdown");
                 self.teardown = 1;
                 false
             }

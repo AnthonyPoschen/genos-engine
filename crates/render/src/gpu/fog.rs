@@ -1397,7 +1397,7 @@ impl Gpu {
             (self.fns.image_reqs)(self.device, image, req.as_mut_ptr());
             let bytes = u64::from_ne_bytes(req[0..8].try_into().unwrap_or([0; 8]));
             let bits = u32::from_ne_bytes(req[16..20].try_into().unwrap_or([0; 4]));
-            let memory = match self.alloc(bytes, bits, Memory::Device) {
+            let memory = match self.alloc(bytes, bits, Memory::Device, "fog") {
                 Ok(memory) => memory,
                 Err(err) => {
                     (self.fns.destroy_image)(self.device, image, std::ptr::null());

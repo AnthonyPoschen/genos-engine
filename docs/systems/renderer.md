@@ -6,6 +6,36 @@ The renderer owns the Vulkan draw. It turns a world and a camera into one presen
 
 A game can submit fixed shapes today, and can submit meshes, particles, and shader draws as those features grow. Objects outside the view are not rasterized. Hidden objects are not rasterized. Both still feed the light field when `affects_light` is true.
 
+## GPU memory diagnostics
+
+The [editor session log](editor/README.md#session-logs) includes the renderer's
+stderr. Search for `gpu_memory` and `gpu_allocation_failed`. The renderer
+samples at the first present, every 300 presents and before teardown.
+Each sample includes the frame number and Unix time in milliseconds.
+
+- Vulkan reports the process usage and budget across device-local heaps.
+  Headroom is the remaining budget. These fields say `unknown` without
+  `VK_EXT_memory_budget`. Capacity alone cannot tell you what is available.
+- `local_bytes` counts live allocations on device-local memory types.
+  The device, upload and readback counters divide that total by purpose.
+  `parked_local_bytes` counts blocks held for reuse separately.
+  `live_bytes` and `peak_live_bytes` cover all memory types, including host memory.
+- Compare samples from the same view over time. If usage grows while local
+  and parked bytes stay flat, check driver allocations outside the tracker.
+  A lower budget can also reduce headroom.
+
+After a driver memory error, `gpu_memory_retry` reports the result of
+the retry after Genos releases parked blocks. Zero means success.
+If an allocation attempt fails, `gpu_allocation_failed` identifies the
+request size, resource, memory type, flags, source location and Vulkan result.
+A fresh sample and the eight largest live allocations follow.
+The renderer can still recover through a fallback memory type or texture
+eviction. Check the editor error and exit code to identify a fatal failure.
+
+Run `cargo test -p genos-render --test material_stream an_out_of_device_memory_retry_frees_device_memory -- --nocapture`
+to see a 4096-byte texture failure with `result=injected` and successful recovery.
+This check uses the renderer's failure injection before memory type selection.
+
 ## Startup
 
 `Renderer::open_with_overlay` presents the opening rectangles using the
