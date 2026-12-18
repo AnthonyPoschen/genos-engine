@@ -66,6 +66,7 @@ Each record uses these headings:
 These are plans. They are not system records. A step edits the matching record when it changes a goal, an intent, a game use, or a limit.
 
 - [Core networking](core-networking/plan.md): the server and clients, the tick, `NetId`, `InputFrame`, snapshots, interest by world cell, prediction of the owned body, and the headless server. Proposed 11 Dec 2026. Every other plan reads it first.
+- [Virtual geometry](virtual-geometry.md) covers detail across terrain, foliage, characters, gear and optics, with scene density tests for each frame budget.
 - [World plan](world/plan.md): a 16 km × 16 km streamed world in phases W0 to W10: 64-bit positions, world cells, GPU-driven rendering, view distance, terrain, large-scale lighting by distance bands, foliage and wind, physics, navigation and audio at scale, editor world tools, and water, road and weather hooks ([ADR 0048](../adr/0048-64-bit-world-positions-camera-relative-rendering.md), [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md), [ADR 0050](../adr/0050-gpu-driven-rendering.md), proposed).
 
 - [Humanoid animation](animation/plan.md): layers with per-bone masks, an aim offset, 8-direction locomotion with phase sync and warping, finger bones and hand poses, weapon sockets with off-hand IK, and foot IK, built on the pose runtime and the shared humanoid skeleton. Decided 8 Dec 2026; stages 0 to 6.

@@ -2,6 +2,8 @@
 
 Status: proposed, 27 Oct 2026. Owner: Engine. Binds to [ADR 0012](../adr/0012-gi.md), [GI design](gi-design.md), [asset plan](assets/plan.md) steps 8+, [rendering extras plan](rendering/extras-plan.md) "LOD and culling", and texture streaming (#77, `crates/load/src/stream.rs`, `crates/render/src/material_stream.rs`).
 
+See the [virtual geometry plan](virtual-geometry.md) for delivery order, content budgets, scope sampling and cross-system tests.
+
 ## 1. Goal
 Draw scenes with far more triangles than the GPU can raster by picking, per object or per cluster, the coarsest geometry whose screen-space error is under ~1 pixel, with no cracks and no visible pops, culled on the GPU, and streamed like texture pages.
 
@@ -30,26 +32,25 @@ Draw scenes with far more triangles than the GPU can raster by picking, per obje
 | GTX 1060 floor | yes | yes | no (fallback = B) | yes but costly |
 | Cost to build | S | L | L + M | XL |
 | GI/BLAS fit | one BLAS per level (GI design) | BLAS per a fixed coarse level; raster uses DAG | same | same |
-| ADR fit | yes | yes (asset plan already plans this) | **deviation** from ADR 0012 non-goal | **deviation** |
+| ADR fit | yes | yes (asset plan already plans this) | optional tier 2 under ADR 0050 | optional tier 3 under ADR 0050 |
 
 ## 5. Recommendation: staged
 1. **Stage 1 – discrete chain + GPU cull.** Cook 4 LODs with `meshopt_simplify` (target 50/25/12.5%, error in object-space metres, store it). Select by projected error `e * H / (2 d tan(fov/2)) < τ` (τ = 1 px High, 2 px Low). Dithered cross-fade over 0.25 s on a switch. Compute instance cull (frustum + two-pass HiZ) fills `vkCmdDrawIndexedIndirectCount` (core in Vulkan 1.2). Ships value soon and is the BLAS source for GI.
 
    The cook and the CPU selector are in. `meshopt_simplify` runs with `meshopt_SimplifyErrorAbsolute` and `LockBorder`, so primitives that share an edge do not open a seam. An open n×n sheet has 4n boundary vertices; LockBorder keeps them, and a triangulation of that loop has at least 4n−2 triangles, so a level cannot fall below that floor even when the ratio target does. The simplifier residual can sit above or below the distance between the two surfaces, so it is not the stored error. The stored metres are a two-sided upper bound. Distance to one onto triangle is convex, so its maximum on a sub-triangle is attained at a vertex, and distance to the surface is at most that. The cook keeps the tighter of that vertex certificate and the Lipschitz value `distance(centroid) + r` (float-padded). Where the onto triangles that meet a region are coplanar and subtracting their projections from the query polygon leaves no remainder, distance to that plane is the certificate instead. A duplicate or an overlap cannot add area, and a positive remainder does not close the region. The clip grows by a tolerance perpendicular to each edge; at an interior angle `a` the mitre reaches `tolerance / sin(a/2)`, and that reach is what the close adds. A flat sheet stops at the other mesh's triangle size rather than at `LOD_COVER_STOP_M` (1/256 m). `LOD_COVER_QUERY_BUDGET` caps the queries per mesh; past it the cook stores the largest upper still on the heap and `lod_cover_budget_hits` counts the hit. A non-finite sample is stored as non-finite, not as zero. The chain is the length-delimited LOD block in `.gcook` version 2 (`GCOOK_VERSION`). `select_lod` projects `e * s * H / (2 d tan(fov/2))`, where `s` is an upper bound on the instance transform's operator norm (largest singular value of the 3×3; a column length is short of that once the transform shears) and `d` is the view-space depth of the nearest bounds corner (the perspective divide's depth, not the distance to the centre). A non-positive depth projects a positive error to infinity, so the pick stays on the finest level. `lod_bias` is then a level offset (Low +1). The previous level is kept until the projected error has crossed τ by 10% (`LOD_HYSTERESIS`), so a camera on the switch depth does not flip. That hold is the CPU stand-in for the 0.25 s dither fade; the fade, the compute cull, and the draw switching off level 0 are not in this code.
 2. **Stage 2 – cluster DAG.** Same cook adds 64v/64t meshlets (`meshopt_buildMeshlets`), group-of-~8 locked-boundary simplify, parent error spheres (Karis 2021). Compute cluster cull and LOD cut, indexed indirect on the hardware rasterizer. Cluster pages stream through the #77 page/VRAM budget; hierarchy stays resident.
-3. **Stage 3 – optional `VK_EXT_mesh_shader` path** only if Stage 2 timings on the 4070 show the index-expansion compute is >15% of geometry ms. Needs an ADR amendment. Compute stays the default and the Low path.
-Software raster (D) stays out.
+3. **Optional acceleration.** [ADR 0050, decision 5](../adr/0050-gpu-driven-rendering.md) permits mesh shaders and software rasterization behind the indirect fallback. Use the [measurement gates](virtual-geometry.md#6-accelerate-only-measured-bottlenecks) before enabling either path.
 
-**Deviation flags.** Stage 3 contradicts ADR 0012 non-goals and needs Anthony's ruling. Dither fade is not in Karis 2021 (Nanite does not fade); it is only for Stage 1.
+The dither fade applies only to discrete levels. It is a departure from Karis 2021.
 
 ## 6. Data and settings
-`settings.geometry`: `lod_error_px` (Low 2.0 / Med 1.25 / High 1.0), `lod_bias`, `fade_seconds`, `hiz` (on), `cluster_lod` (off until Stage 2), `max_resident_cluster_mb` (Low 128, Med 256, High 512), `mesh_shader` (auto/off). Runtime-settable, no restart. Cook settings in `.gcook` header, so cook bytes are deterministic (asset plan hash rule).
+`settings.geometry`: `lod_error_px` (Low 2.0 / Med 1.25 / High 1.0), `lod_bias`, `fade_seconds`, `hiz` (on), `cluster_lod` (off until Stage 2), `max_resident_cluster_mb` (Low 128, Med 256, High 512), `raster_path` (auto/indirect/mesh/software). Runtime-settable, no restart. Cook settings in `.gcook` header, so cook bytes are deterministic (asset plan hash rule).
 
 ## 7. Per-frame stats
 `geom.cull_ms`, `geom.hiz_ms`, `geom.draw_ms`, `geom.tris_drawn`, `geom.instances_{tested,visible}`, `geom.clusters_{tested,visible}`, `geom.lod_hist[0..4]`, `geom.resident_mb`, `geom.page_misses`, `geom.fading`. VRAM through the shared budget helper (`budget.rs`).
 
 ## 8. Low preset, GTX 1060 6GB, 1080p
-Budget: geometry ≤ 3.0 ms, cull+HiZ ≤ 0.4 ms, resident clusters ≤ 128 MB, `lod_error_px` 2. Vulkan 1.3 core only (draw-indirect-count, descriptor indexing, sync2). No mesh shaders.
+Budget: geometry ≤ 3.0 ms, cull+HiZ ≤ 0.4 ms, resident clusters ≤ 128 MB, `lod_error_px` 2. Vulkan 1.3 core only (draw-indirect-count, descriptor indexing, sync2). Use the indirect fallback.
 
 ## 9. Verification harness and mutation tests
 Harness `crates/render/tests/geometry_lod.rs` + `scripts/assets-lod.rhai` (asset plan row). Oracles are independent of the selector:
@@ -62,7 +63,7 @@ Planted mutations (each must fail, thresholds ≥ 2/255): drop the distance term
 
 ## 10. Agent control and verification
 - CLI: `--lod-error-px`, `--lod-force N`, `--hiz off`, `--cluster-lod on`.
-- MCP: `geometry.set {..}`, `geometry.stats`, `view lod|meshlet|residency|hiz` (asset plan view modes), `geometry.pick` returns instance id, LOD level, cluster id under the cursor.
+- MCP: `geometry.set {..}`, `geom_metrics`, `view lod|meshlet|residency|hiz` (asset plan view modes), `geom_pick` returns instance id, LOD level, cluster id under the cursor.
 - An agent verifies by running the harness, reading `geom.*` stats, and grading the `lod` view screenshot; no GUI.
 
 ## 11. Networking
@@ -70,5 +71,4 @@ Render-only. Server loads the Sim subset (collision mesh), never LODs or cluster
 
 ## 12. Decisions for Anthony
 1. Accept the staged path (discrete chain first, cluster DAG second)?
-2. Allow a later `VK_EXT_mesh_shader` path (ADR 0012 amendment) or keep it out permanently?
-3. Pop limit 16/255 and τ = 1 px High / 2 px Low OK?
+2. Pop limit 16/255 and τ = 1 px High / 2 px Low OK?
