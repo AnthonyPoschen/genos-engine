@@ -417,6 +417,7 @@ impl Preview {
                 "steering",
                 "suspension",
                 "tyres",
+                "surfaces",
                 "drivetrain",
                 "impact",
                 "collision_width_m",
@@ -473,7 +474,11 @@ impl Preview {
             car.set_drive(config)?;
         }
         if let Some(config) = command.get("tyres") {
-            car.set_tyres(config)?;
+            if let Some(surfaces) = command.get("surfaces") {
+                car.set_rolling(config, surfaces)?;
+            } else {
+                car.set_tyres(config)?;
+            }
         }
         let (exposure, tuning) = Self::inspection(command)?;
         if let Some(impact) = command.get("impact") {

@@ -296,7 +296,8 @@ at speed. When opposite steering keys overlap, the latest press wins.
 A reversal moves at a constant angular rate through centre until the
 wheels reach the matching angle on the other side. Only releasing both
 directions uses `return_seconds`. The front wheels follow separate arcs.
-Acceleration and cornering share the friction available at each wheel. Braking reserves
+Acceleration and cornering share the friction available at each wheel.
+The original tyre model reserves
 some force for steering. Compare Space and reverse input from 25 m/s with
 `cargo test -p genos-editor --lib braking_at_full_lock`.
 
@@ -325,7 +326,7 @@ grip. Load sensitivity reduces the gain in grip as wheel load increases
 towards saturation. The water film is uniform. Pressure, tread drainage
 and speed determine the estimated loss of grip to water lift.
 
-The [tyre contact model](../../../editor/src/road_motion/traction.rs)
+With no `surfaces` table, the [tyre contact model](../../../editor/src/road_motion/traction.rs)
 uses a curved rise in side force. Half of `peak_slip_rad` requests 75%
 of peak force. Beyond the peak, the force falls toward `sliding_ratio`.
 Slip angle also limits how much traction the motor can use. The contact
@@ -337,6 +338,36 @@ the peak. Below 4 m/s it smoothly fades the previous force as the contact
 slows. Since all wheels read the same initial body motion, loaded wheels
 share the impulse needed to arrest sideways drift. This avoids repeatedly
 correcting the same velocity near rest.
+
+#### Rolling tyres
+
+Supply a vehicle-level `surfaces` object to select [rotating wheels](../../../crates/physics/src/tyre/rolling.rs).
+Use the same contact and suspension. The solver adds no ground queries.
+Each [surface name](../terrain.md) needs a row with
+`adhesion`, `engagement`, `firmness`, `rolling`, `sliding` and `moisture`.
+Firmness blends from tread engagement at zero to compound adhesion at one.
+Rolling resistance applies torque opposing wheel spin. Moisture reduces
+grip according to the tyre's wet ratio.
+
+Keep the tyre load, pressure, drainage, wet ratio, sliding ratio and film fields.
+Replace the three surface multipliers and `peak_slip_rad` with these settings.
+
+| Tyre field | Meaning |
+|---|---|
+| `compound`, `tread` | Multipliers on adhesion and engagement respectively |
+| `inertia_kg_m2` | Spin inertia of the wheel and tyre together |
+| `rear_pressure_kpa` | Rear pressure for water lift. Front uses `pressure_kpa` |
+| `relaxation_m` | Travel distance for side force to close 63% of the gap to its target at speed |
+| `longitudinal_stiffness_per_n`, `cornering_stiffness_per_n` | Initial slopes per unit load against slip ratio and angle in radians |
+| `peak_ratio`, `peak_angle_rad` | Slip ratio and angle at peak force |
+
+Supply the slopes and peaks as pairs at reference and double reference load.
+Read `tuning` to check inputs. In `wheels`, compare `surface`, `load_n`,
+`wheel_rad_s`, `slip_ratio`, `slip_rad`, `grip_limit_n` and `grip_used`.
+A locked wheel has zero spin and a slip ratio near −1 in forward travel.
+The slip denominator has a 1 m/s floor. The test
+`cargo test -p genos-editor --lib loose_gravel` covers spin, recovery,
+braking and reverse.
 
 [Off-road tyre tests](https://vtechworks.lib.vt.edu/bitstream/handle/10919/36129/Hopkins_BM_T_2009.pdf#page=86)
 distinguish peak force from cornering stiffness. The

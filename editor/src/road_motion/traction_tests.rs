@@ -297,3 +297,65 @@ fn reversing_a_drift_cannot_turn_stored_shear_into_thrust() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn loose_gravel_allows_spin_then_recovers_and_brakes_without_reversing() -> Result<(), String> {
+    let mut car = runway("loose_gravel", "loose_gravel")?;
+    // Apply enough torque to pass peak slip even as the rear axle loads up.
+    car.set_drive(&genos_json::parse(r#"{"low_torque_nm":16000,"cruise_torque_nm":11000,"shift_mps":6,"forward_mps":34,"reverse_mps":9,"rear_share":0.65}"#)?)?;
+    let tyre = genos_json::parse(
+        r#"{
+        "reference_n":7500,"saturation_n":17000,"sensitivity":0.11,
+        "compound":1,"tread":1,"inertia_kg_m2":7.3,"relaxation_m":0.35,
+        "longitudinal_stiffness_per_n":[18,15],"cornering_stiffness_per_n":[10,8],
+        "peak_ratio":[0.11,0.12],"peak_angle_rad":[0.15,0.18],"sliding_ratio":0.94,
+        "drainage_mm":5,"pressure_kpa":103,"rear_pressure_kpa":124,"wet_ratio":0.83,"water_mm":0
+    }"#,
+    )?;
+    let road = genos_json::parse(
+        r#"{"adhesion":0.5,"engagement":0.8,"firmness":0.25,
+        "rolling":0.045,"sliding":0.98,"moisture":0}"#,
+    )?;
+    let roads = genos_json::object(
+        ["pavement", "dirt", "gravel", "loose_gravel", "grass", "mud"]
+            .map(|name| (name, road.clone())),
+    );
+    car.set_rolling(&tyre, &roads)?;
+    let mut peak = 0_f32;
+    for _ in 0..240 {
+        car.step(DT, 1., 0., false, &FLAT);
+        for patch in car.ride.ok_or("missing suspension")?.patches {
+            peak = peak.max(patch.spin.slip_ratio);
+        }
+    }
+    assert!(
+        peak > 0.12 && car.speed > 5.,
+        "peak {peak}, speed {}",
+        car.speed
+    );
+    for _ in 0..120 {
+        car.step(DT, 0., 0., false, &FLAT);
+    }
+    for patch in car.ride.ok_or("missing suspension")?.patches {
+        assert_eq!(patch.surface, Surface::LooseGravel);
+        assert!(
+            patch.spin.slip_ratio.abs() < 0.03,
+            "slip {}",
+            patch.spin.slip_ratio
+        );
+    }
+    for _ in 0..480 {
+        car.step(DT, 0., 0., true, &FLAT);
+        // The chassis can rock around the stationary contact during rebound.
+        for patch in car.ride.ok_or("missing suspension")?.patches {
+            assert!(patch.spin.omega >= -0.001, "spin {}", patch.spin.omega);
+        }
+    }
+    assert!(car.speed.abs() < 0.001);
+    car.park();
+    for _ in 0..120 {
+        car.step(DT, -0.5, 0., false, &FLAT);
+    }
+    assert!(car.speed < -1.);
+    Ok(())
+}

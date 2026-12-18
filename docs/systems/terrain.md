@@ -218,8 +218,11 @@ hit fields are null for a clear segment. It tests only the supplied model. In
 
 **Tyre surfaces** use the last node suffix or the first word of the
 glTF material name. A suffix takes priority. For decks, put the surface
-before `.deck`, for example `shoulder.dirt.deck`. Use `asphalt` or `pavement`,
-`gravel` or `dirt`, and `grass`. The nearest labelled triangle within
+before `.deck`, for example `shoulder.loose_gravel.deck`. Use `asphalt` or
+`pavement` for paved ground, `gravel` for compacted gravel, `loose_gravel`
+for loose gravel, and `dirt`, `grass` or `mud` for the other surfaces.
+Use the full material name `mud` or a `.mud` suffix to mark mud so that
+materials such as `Mud brick` stay unmarked. The nearest labelled triangle within
 0.5 m vertically supplies the surface at the contact. The editor uses
 dirt where no triangle matches.
 

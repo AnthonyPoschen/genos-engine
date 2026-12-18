@@ -200,6 +200,11 @@ impl RoadCar {
     }
 
     pub(super) fn park(&mut self) {
+        if let Some(ride) = &mut self.ride {
+            for patch in &mut ride.patches {
+                patch.spin = genos_physics::tyre::Spin::default();
+            }
+        }
         self.speed = 0.0;
         self.slide = Vec3::ZERO;
     }

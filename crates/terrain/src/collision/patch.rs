@@ -2,20 +2,39 @@ use super::{Bounds, Index, Mat4, Obstacles, Triangle, Vec3};
 use genos_load::{GltfMesh, PbrMaterial};
 
 /// A node suffix takes priority over the first word of the glTF material name.
-/// Asphalt and pavement are paved. Gravel and dirt use the dirt surface.
+/// Gravel denotes a compacted surface. Loose gravel has a separate label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Surface {
     Pavement,
     #[default]
     Dirt,
+    Gravel,
+    LooseGravel,
+    Mud,
     Grass,
 }
 
 impl Surface {
+    /// Canonical surface name in terrain probes and per-wheel telemetry.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pavement => "pavement",
+            Self::Dirt => "dirt",
+            Self::Gravel => "gravel",
+            Self::LooseGravel => "loose_gravel",
+            Self::Mud => "mud",
+            Self::Grass => "grass",
+        }
+    }
+
     fn label(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "asphalt" | "pavement" => Some(Self::Pavement),
-            "dirt" | "gravel" => Some(Self::Dirt),
+            "dirt" => Some(Self::Dirt),
+            "gravel" => Some(Self::Gravel),
+            "loose_gravel" => Some(Self::LooseGravel),
+            "mud" => Some(Self::Mud),
             "grass" => Some(Self::Grass),
             _ => None,
         }
@@ -42,7 +61,9 @@ impl Patches {
         for part in &mesh.primitives {
             let Some(surface) = tag.or_else(|| {
                 let name = materials.get(part.material?)?.name.as_deref()?;
-                Surface::label(name.split_whitespace().next()?)
+                // A building material such as "Mud brick" is not soft ground.
+                let label = Surface::label(name.split_whitespace().next()?)?;
+                (label != Surface::Mud || name.trim().eq_ignore_ascii_case("mud")).then_some(label)
             }) else {
                 continue;
             };
@@ -122,10 +143,15 @@ mod tests {
         let mut obstacles = Obstacles::default();
         obstacles.add_model(&GltfScene {
             meshes: vec![GltfMesh {
-                primitives: vec![triangle(0., 0., 0), triangle(1., 0.4, 1)],
+                primitives: vec![
+                    triangle(0., 0., 0),
+                    triangle(1., 0.4, 1),
+                    triangle(2., 0., 2),
+                    triangle(3., 0., 3),
+                ],
                 ..GltfMesh::default()
             }],
-            materials: ["Asphalt", "Grass reeds"]
+            materials: ["Asphalt", "Grass reeds", "Gravel track", "Mud brick"]
                 .map(|name| PbrMaterial {
                     name: Some(name.into()),
                     ..PbrMaterial::default()
@@ -133,8 +159,10 @@ mod tests {
                 .into(),
             instances: vec![
                 place("street", 0., 0.),
-                place("shoulder.dirt", -2., 0.),
+                place("shoulder.dirt", -4., 0.),
                 place("bank.grass", 0., 0.4),
+                place("shoulder.loose_gravel", 4., 0.),
+                place("rut.mud", 8., 0.),
             ],
             ..GltfScene::default()
         })?;
@@ -146,10 +174,16 @@ mod tests {
             Some(Surface::Grass)
         );
         assert_eq!(
-            obstacles.surface_at(road - Vec3::X * 2.),
+            obstacles.surface_at(road - Vec3::X * 4.),
             Some(Surface::Dirt)
         );
         assert_eq!(obstacles.surface_at(road + Vec3::X), Some(Surface::Grass));
+        let brick = road + Vec3::X * 3. - Vec3::Y * 0.2;
+        assert_eq!(obstacles.surface_at(brick), None);
+        for (offset, label) in [(2., "gravel"), (4., "loose_gravel"), (8., "mud")] {
+            let surface = obstacles.surface_at(road + Vec3::X * offset);
+            assert_eq!(surface.map(Surface::as_str), Some(label));
+        }
         assert_eq!(obstacles.surface_at(road + Vec3::Z * 0.6), None);
         assert_eq!(obstacles.surface_at(road + Vec3::Y), None);
         assert_eq!(obstacles.ground_height(road), None);
