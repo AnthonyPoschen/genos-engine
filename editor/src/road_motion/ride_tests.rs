@@ -526,3 +526,18 @@ fn heavier_wheels_respond_more_slowly_to_the_same_road_step() -> Result<(), &'st
     assert!(heavy > 0. && (light - 2. * heavy).abs() < 0.001);
     Ok(())
 }
+
+#[test]
+fn steering_through_centre_slews_at_the_commanded_rate_until_release() -> Result<(), &'static str> {
+    let mut car = truck()?;
+    car.step(1., 0., 1., false, &FLAT);
+    car.step(0.42, 0., -1., false, &FLAT);
+    assert!(car.inner_degrees() > 10.);
+    car.step(0.42, 0., -1., false, &FLAT);
+    assert!(car.inner_degrees().abs() < 0.1);
+    car.step(0.85, 0., -1., false, &FLAT);
+    assert!((car.inner_degrees() + 43.).abs() < 0.1);
+    car.step(0.39, 0., 0., false, &FLAT);
+    assert!(car.inner_degrees().abs() < 0.1);
+    Ok(())
+}

@@ -204,15 +204,13 @@ impl RoadCar {
 
     fn steer(&mut self, input: f32, dt: f32) {
         let target = input.clamp(-1., 1.);
-        let reversing = target * self.steering < 0.;
-        let time = if target == 0. || reversing {
+        let time = if target == 0. {
             self.rack.return_seconds
         } else {
             self.rack.lock_seconds * (1. + 0.3 * (self.speed.abs() / 23.).min(1.))
         };
         let step = dt / time;
-        let goal = if reversing { 0. } else { target };
-        self.steering += (goal - self.steering).clamp(-step, step);
+        self.steering += (target - self.steering).clamp(-step, step);
     }
 
     pub(super) fn steering_lock(&self) -> f32 {

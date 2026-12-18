@@ -285,7 +285,8 @@ not run on a game server. Accessories have no mass or collision hull.
 The optional `steering` object sets `inner_degrees`, `lock_seconds`
 and `return_seconds`. A short key press makes a small correction. Holding
 the key reaches full lock at any speed. The input takes up to 30% longer
-at speed. The front wheels follow separate arcs. Acceleration and
+at speed. Reversing input uses the same rate through centre. Only releasing
+the control uses `return_seconds`. The front wheels follow separate arcs. Acceleration and
 cornering share the friction available at each wheel. Braking reserves
 some force for steering. Compare Space and reverse input from 25 m/s with
 `cargo test -p genos-editor --lib braking_at_full_lock`.
