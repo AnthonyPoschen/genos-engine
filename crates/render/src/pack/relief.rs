@@ -5,7 +5,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 const REFINED: u32 = 1 << 30;
 const CELL: f32 = 0.25;
-const RADIUS: f32 = 2.25;
+// Cover the 1.25 m shader fade plus half the cell diagonal.
+const RADIUS: f32 = 1.5;
 const EXTRA_VERTICES: usize = 600_000;
 
 pub(super) fn bounds(world: &World, object: &Object) -> crate::Bounds {
@@ -135,9 +136,9 @@ impl Refinement {
     }
 
     pub(super) fn build(&self, base: &[GpuVertex]) -> Option<Vec<GpuVertex>> {
-        [1.0, 1.6, 3.2].into_iter().find_map(|spacing| {
-            Self { spacing, ..*self }.try_build(base)
-        })
+        [1.0, 1.6, 3.2]
+            .into_iter()
+            .find_map(|spacing| Self { spacing, ..*self }.try_build(base))
     }
 
     fn try_build(&self, base: &[GpuVertex]) -> Option<Vec<GpuVertex>> {
@@ -173,7 +174,9 @@ impl Refinement {
                 continue;
             }
             let distance = ((p[i] + p[j]) * 0.5).length() - len * 0.5;
-            if distance < RADIUS && len > self.spacing * (0.040 * distance).max(0.003) {
+            // Keep the finest gravel around the eye and relax spacing beyond 20 cm.
+            let target = (0.040 * distance).max(0.003) + 0.08 * (distance - 0.2).max(0.0);
+            if distance < RADIUS && len > self.spacing * target {
                 longest = len;
                 edge = Some(i);
             }

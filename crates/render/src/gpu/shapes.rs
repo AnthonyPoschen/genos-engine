@@ -80,7 +80,14 @@ impl Gpu {
                 .size
                 .saturating_sub(pool.live_vertices() * STRIDE)
                 > 64 << 20;
-        let compact = (span > self.shapes.size || shrink) && pool.fragmented();
+        // A moving relief patch briefly leaves holes while older frames retire.
+        // Copy on device if those holes fit within normal growth slack.
+        let live = pool.live_vertices() * STRIDE;
+        let compact = (span > self.shapes.size || shrink)
+            && pool.fragmented()
+            && (shrink
+                || span > growth_target(live, u64::MAX)
+                || self.shape_room().unwrap_or(0) < span);
         if compact {
             let relocate = pool.compact();
             for draw in draws.iter_mut().filter(|d| d.shapes) {
@@ -91,7 +98,6 @@ impl Gpu {
         let bytes = std::mem::size_of_val(verts) as u64;
         let grow = bytes > self.shapes.size;
         if compact || grow || shrink || self.presented.is_multiple_of(300) {
-            let live = pool.live_vertices() * STRIDE;
             let shared = pool.shared_vertices() * STRIDE;
             let cached = pool.retained_vertices() * STRIDE;
             eprintln!("gpu_shapes frame={} live_bytes={live} shared_bytes={shared} span_bytes={span} capacity_bytes={} cached_bytes={cached} radius_m={radius} uploaded_bytes={} compact={compact} grow={grow} shrink={shrink}",
@@ -156,15 +162,18 @@ impl Gpu {
         Ok(buffer)
     }
 
+    fn shape_room(&self) -> Option<u64> {
+        self.heap_override
+            .or_else(|| self.heap_usage())
+            .map(|(budget, usage)| {
+                budget
+                    .saturating_sub(usage)
+                    .saturating_sub(self.vram.headroom)
+            })
+    }
+
     fn grow_shapes(&mut self, required: u64) -> Result<Buffer, String> {
-        let available =
-            self.heap_override
-                .or_else(|| self.heap_usage())
-                .map_or(required, |(budget, usage)| {
-                    budget
-                        .saturating_sub(usage)
-                        .saturating_sub(self.vram.headroom)
-                });
+        let available = self.shape_room().unwrap_or(required);
         if available >= required {
             match self.shape_buffer(growth_target(required, available)) {
                 Err(err) if err == "out of device memory" => {}

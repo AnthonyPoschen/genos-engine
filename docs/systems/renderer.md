@@ -163,12 +163,18 @@ when two surfaces overlap.
 
 The [frame packer](../../crates/render/src/pack/relief.rs) subdivides static
 mesh and terrain edges near the camera. It caches the result per 25 cm
-camera cell. The finest target edge is 3 mm. A draw can add up to 600,000
+camera cell. The finest target edge is 3 mm. Spacing increases
+more quickly beyond 20 cm from the cell centre. A draw can add up to 600,000
 vertices. If it exceeds that budget the packer retries at coarser spacing,
 then falls back to parallax. Skinned draws retain parallax.
 
+Moving between cells can leave temporary gaps in the vertex buffer.
+When the gaps fit within the usual growth allowance and VRAM can hold
+both buffers, the renderer copies existing vertices on the GPU. Otherwise
+it compacts fragmented buffers on overflow and uploads the packed data.
+
 Both vertex passes sample the resident colour atlas. Displacement is full
-through 0.65 m and fades into parallax by 2 m. The depth buffer and silhouettes
+through 0.65 m and fades into parallax by 1.25 m. The depth buffer and silhouettes
 follow the displaced surface. Collision and shadow casters retain the original
 triangles. Landscape sun rays start above the original mesh in recesses.
 Check the silhouette with

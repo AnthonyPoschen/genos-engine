@@ -12,7 +12,7 @@ float detail_span(uint flags) {
 }
 
 float geometry_weight(uint flags, float distance_m) {
-    return (flags & MAT_REFINED) == 0u ? 0.0 : 1.0 - smoothstep(0.65, 2.0, distance_m);
+    return (flags & MAT_REFINED) == 0u ? 0.0 : 1.0 - smoothstep(0.65, 1.25, distance_m);
 }
 
 // Four corners of one horizontal slice of a 3D value-noise lattice.
