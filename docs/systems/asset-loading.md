@@ -92,6 +92,7 @@ States per asset: `Requested → Reading → Decoding → Uploading → Resident
 - Missing geometry draws nothing in the main view and keeps its bounds for culling; an optional placeholder box draws in `view residency` only. Coarsest LOD loads first, finer LODs on demand.
 - Missing texture mips read the next coarser resident mip, or the factor colour (ADR 0014 §4). Never black, never a half-written page.
 - Priority: screen importance (projected size), then distance; scripted `asset.preload` requests outrank both.
+- A new atlas starts with the first frame's upload estimate and keeps measured disk and decode rates. Fence times from the old images include the previous draw’s latency. Reusing a one-byte rate after slow frames left newly attached actors and their surroundings at coarse mips. Check with `cargo test -p genos-load a_replacement_atlas` and compare the yard immediately after Play with the settled view.
 - Budget: the single device-local budget from `vram.rs` (`heapBudget` minus other allocations minus `max(5%, 256 MB)` headroom). Geometry and textures share it; geometry takes at most `geometry_share` of it.
 - Per-frame caps: `upload_mb_per_frame` and `decode_ms_per_frame`, so a load never stalls the frame. A page or LOD flips visible only after its transfer submit's fence.
 

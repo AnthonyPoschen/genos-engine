@@ -14,6 +14,12 @@ The CraftPBR links explain the techniques. The Genos limits below apply to
    In `stream`, match each visible `texture_stream_part` to its `texture_stream` by `texture`.
    Check `kind=color` and `kind=normal` separately where present.
    Save the probe lines with the cropped views before and after each change.
+4. When Play adds a character, capture the same view on entry and after
+   streaming settles. Repeat after Stop. If a detailed yard and a new
+   character both turn blurry, check the shared atlas. A slow preceding
+   view once left the next upload limited to one byte per frame. Check
+   the [atlas replacement test](../../docs/systems/asset-loading.md#4-async-streaming)
+   before changing UVs or rebaking either asset.
 
 Each mip halves the previous level's dimensions. Level 0 has the most detail.
 The draw's `wanted` estimates its own need. Another draw can request finer detail for the shared atlas.

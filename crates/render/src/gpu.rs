@@ -6541,7 +6541,9 @@ impl Gpu {
         }
         self.idle_device();
         self.drop_stream_resources();
-        self.streamer.clear();
+        self.streamer.replace_atlas();
+        // The last draw timed the old atlas. Give the new one its normal first frame.
+        self.draw_ms = None;
         self.bind_atlas(true, &world.color_atlas, true)?;
         self.bind_atlas(false, &world.normal_atlas, true)?;
         self.stream_keys.clear();
