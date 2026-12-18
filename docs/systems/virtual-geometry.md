@@ -12,8 +12,10 @@ The forest outside the glass stays at 1×.
 On approach, the soldier's straps lift away from the cloth, the weapon has distinct parts, and the grass bends underfoot.
 Wind, movement and a sudden turn must all work in this shot.
 
-Use [Bellum gameplay](https://www.youtube.com/watch?v=JdSwyXl3Mmk) as the visual reference.
-The [developer](https://playbellum.com/) confirms UE5, Nanite and Lumen.
+Use [Bellum gameplay](https://www.youtube.com/watch?v=JdSwyXl3Mmk) for forest density, soldier equipment and weapon detail.
+Use [Ghost Recon Breakpoint](https://www.youtube.com/shorts/2hr38s51iTU) as an additional target for individual plant quality.
+Judge grass clumps, shrub leaves and branch silhouettes separately from the number of plants on screen.
+The [Bellum developer](https://playbellum.com/) confirms UE5, Nanite and Lumen.
 The specific foliage and optic algorithms remain unknown.
 Use original Genos assets for the comparison.
 Record the reference timestamps, matching crops, display resolution and differences before grading the art.
@@ -85,7 +87,8 @@ Keep a working reference at every step. Stop a more expensive path if the cheape
 
 ### 0. Establish the reference and cost
 
-The [ridge benchmark](geometry.md) implements the first static encounter and camera pans. Its limits identify the remaining work.
+The [geometry benchmark](geometry.md) includes the original ridge and a dense forest stress test.
+The forest uses simplified stand meshes to expose budget failures while individual plant art remains under development.
 
 Build the planned `debug/geometry` binary on [shared debug scaffolding](debugging.md).
 Use shared scenes, a picker and hotkey, checkpoints, reset, loop, deterministic replay, live sliders, guided review and headless CLI or MCP.

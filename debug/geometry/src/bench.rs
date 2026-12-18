@@ -40,7 +40,34 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
         })
         .map(|(i, _)| count(i))
         .collect();
+    let mut trees = 0;
+    let mut bushes = 0;
+    let mut triangles = 0;
+    if let Some(forest) = &trial.forest {
+        for s in &forest.stands {
+            if pack.draw_object.contains(&s.index) {
+                trees += s.trees;
+                bushes += s.bushes;
+                triangles += s.triangles;
+            }
+        }
+    }
     object([
+        (
+            "forest_grass_draws",
+            count(
+                trial
+                    .forest
+                    .as_ref()
+                    .and_then(|f| f.stands.last())
+                    .map_or(0, |last| {
+                        pack.draw_object.iter().filter(|&&i| i > last.index).count()
+                    }),
+            ),
+        ),
+        ("stand_trees", count(trees)),
+        ("stand_bushes", count(bushes)),
+        ("stand_triangles", count(triangles)),
         ("packed_draws", count(pack.draws.len())),
         (
             "subject_draws",
@@ -69,18 +96,21 @@ fn pump(life: &mut Lifecycle<Renderer>) -> Result<(), String> {
 
 fn measure(
     life: &mut Lifecycle<Renderer>,
-    trial: &Trial,
+    trial: &mut Trial,
     point: &Checkpoint,
     frames: u32,
 ) -> Result<Value, String> {
     let mut camera = jump(&mut life.device, point);
+    let setup = Instant::now();
+    trial.focus(camera.position)?;
+    let focus_ms = setup.elapsed().as_secs_f64() * 1000.;
     let world = &trial.world;
     let before = life.device.shape_upload_bytes();
     let start = Instant::now();
     pump(life)?;
     life.device.draw(world, &camera, false)?;
     let first = start.elapsed().as_secs_f64() * 1000.;
-    for _ in 0..if point.name == "scope" { 64 } else { 5 } {
+    for _ in 0..if point.name.ends_with("scope") { 64 } else { 5 } {
         pump(life)?;
         life.device.draw(world, &camera, false)?;
     }
@@ -103,7 +133,7 @@ fn measure(
         return Err(format!("{} GPU timestamps for {frames} frames", gpu.len()));
     }
     camera.yaw = point.yaw;
-    if point.name == "scope" {
+    if point.name.ends_with("scope") {
         for _ in 0..64 {
             pump(life)?;
             life.device.draw(world, &camera, false)?;
@@ -137,6 +167,8 @@ fn measure(
     Ok(object([
         ("view", string(&point.name)),
         ("image", string(file)),
+        ("grass_focus_ms", float(focus_ms)),
+        ("grass_roots", count(trial.roots)),
         ("eye_m", array(point.eye.map(|n| float(n.into())).to_vec())),
         ("view_tan", float(camera.view_tan.into())),
         ("first_draw_wall_ms", float(first)),
@@ -159,7 +191,7 @@ pub fn run(
     life: &mut Lifecycle<Renderer>,
     entry: &Entry,
     options: &Options,
-    trial: &Trial,
+    trial: &mut Trial,
 ) -> Result<(), String> {
     let out = trial.output();
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -171,7 +203,7 @@ pub fn run(
         eprintln!("Recording {}", point.name);
         reports.push(measure(life, trial, point, options.frames.unwrap_or(60))?);
     }
-    let report = encode(&object([
+    let mut fields = object([
         ("scene", string(&entry.name)),
         (
             "shape_budget_bytes",
@@ -188,14 +220,37 @@ pub fn run(
         ),
         ("density", int(trial.density.into())),
         ("trees", count(trial.trees)),
-        ("grass_roots", count(trial.roots)),
+        (
+            "bushes",
+            count(
+                trial
+                    .forest
+                    .as_ref()
+                    .map_or(0, |f| f.stands.iter().map(|s| s.bushes).sum()),
+            ),
+        ),
+        (
+            "stand_triangles",
+            count(
+                trial
+                    .forest
+                    .as_ref()
+                    .map_or(0, |f| f.stands.iter().map(|s| s.triangles).sum()),
+            ),
+        ),
         ("subject_objects", count(trial.subject_count)),
         ("width", int(life.device.width().into())),
         ("height", int(life.device.height().into())),
         ("gpu_kind", string(format!("{:?}", life.device.gpu_kind()))),
         ("lighting", string("fallback / hemisphere / fixed AgX")),
         ("views", array(reports)),
-    ]));
+    ]);
+    if let Value::Object(pairs) = &mut fields {
+        if trial.forest.is_none() {
+            pairs.push(("grass_roots".into(), count(trial.roots)));
+        }
+    }
+    let report = encode(&fields);
     let path = out.join(format!(
         "{}-{}.json",
         options.view.as_deref().unwrap_or("all"),

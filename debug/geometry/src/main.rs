@@ -1,6 +1,8 @@
 mod bench;
+mod forest;
 mod play;
 mod ridge;
+mod shrubs;
 mod subject;
 
 #[allow(
@@ -17,15 +19,17 @@ use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Entry, Kind
 use genos_window::{Lifecycle, Window};
 use std::path::PathBuf;
 
-const HELP: &str = "genos-geometry-view [--density N] [--view NAME] [--height N] [--frames N] [--out DIR] [--play] [--mode MODE]
-  Replay the ridge checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
+const HELP: &str = "genos-geometry-view [--scene ridge|forest] [--density N] [--view NAME] [--height N] [--frames N] [--out DIR] [--play] [--mode MODE]
+  Replay the selected checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
+  --scene NAME  ridge (original, default) or forest (valley and mountains)
   --density N   0..100 percent of optional vegetation (default 100)
   --view NAME   Only ridge, scope, detail, clearing, soldier, kit or rifle (default all)
+                Forest also has canopy, mountain, mountain-scope, mountain-detail and understory.
   --height N    Requested 16:9 height, 360..2160 pixels (default 720)
   --frames N    Timed frames per view after warmup, 1..10000 (default 60)
-  --out DIR     Output root instead of ./genos-debug (writes DIR/geometry/MODE)
-  --mode MODE   baseline (default), geometry (512 MiB shapes), or reference
-                (512 MiB plus a request for the finest texture mips)
+  --out DIR     Output root instead of ./genos-debug (writes DIR/geometry/MODE or DIR/geometry/forest/MODE)
+  --mode MODE   baseline (default), geometry (512 MiB ridge, 2048 MiB forest), or reference
+                (same larger budget plus a request for the finest texture mips)
   --play        Interactive review. With --frames N, save review.png and exit.
                 V cycles views, R resets, 1/2 switch sparse/full, H toggles panel, Escape exits.
   -h, --help    Show this help";
@@ -46,6 +50,7 @@ impl Mode {
     }
 }
 struct Options {
+    forest: bool,
     density: u8,
     view: Option<String>,
     height: u32,
@@ -58,6 +63,7 @@ struct Options {
 impl Options {
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut o = Self {
+            forest: false,
             density: 100,
             view: None,
             height: 720,
@@ -73,6 +79,13 @@ impl Options {
                     .ok_or_else(|| format!("missing value for {flag}"))
             };
             match flag.as_str() {
+                "--scene" => {
+                    o.forest = match value()?.as_str() {
+                        "ridge" => false,
+                        "forest" => true,
+                        _ => return Err("scene must be ridge or forest".into()),
+                    }
+                }
                 "--density" => {
                     o.density = value()?
                         .parse()
@@ -116,6 +129,7 @@ impl Options {
 
 struct Trial {
     world: World,
+    forest: Option<forest::Inventory>,
     trees: usize,
     roots: usize,
     subject_count: usize,
@@ -147,7 +161,7 @@ impl Trial {
         let mut world = World::from_scene(scene);
         world.objects.clear();
         if options.mode != Mode::Baseline {
-            world.frame_budget_bytes = 512 << 20;
+            world.frame_budget_bytes = if options.forest { 2048 } else { 512 } << 20;
         }
         let mut world = subject::add(world)?;
         let subject_count = world.objects.len();
@@ -156,9 +170,11 @@ impl Trial {
         let base_skins = world.skins.len();
         let base_surfaces = world.surfaces.len();
         let density = options.density;
-        let (trees, roots) = ridge::plant(&mut world, density)?;
+        let mut forest = options.forest.then(forest::Inventory::default);
+        let (trees, roots) = Self::plant(&mut world, density, &mut forest)?;
         Ok(Self {
             world,
+            forest,
             trees,
             roots,
             subject_count,
@@ -169,18 +185,47 @@ impl Trial {
             mode: options.mode,
         })
     }
+    fn plant(
+        world: &mut World,
+        density: u8,
+        forest: &mut Option<forest::Inventory>,
+    ) -> Result<(usize, usize), String> {
+        if let Some(inventory) = forest {
+            let trees = ridge::grove(world, 0);
+            *inventory = forest::plant(world, density);
+            return Ok((
+                trees + inventory.stands.iter().map(|s| s.trees).sum::<usize>(),
+                0,
+            ));
+        }
+        ridge::plant(world, density)
+    }
+
+    fn focus(&mut self, eye: Vec3) -> Result<(), String> {
+        if let Some(forest) = &mut self.forest {
+            self.roots = forest.focus(&mut self.world, eye, self.density)?;
+        }
+        Ok(())
+    }
+
     fn configure(&mut self, density: u8) -> Result<(), String> {
         if self.density != density {
             self.world.objects.truncate(self.base_draws);
             self.world.skins.truncate(self.base_skins);
             self.world.surfaces.truncate(self.base_surfaces);
-            (self.trees, self.roots) = ridge::plant(&mut self.world, density)?;
+            self.world.set_grass_cover(&[]);
+            (self.trees, self.roots) = Self::plant(&mut self.world, density, &mut self.forest)?;
             self.density = density;
         }
         Ok(())
     }
     fn output(&self) -> PathBuf {
         let out = PathBuf::from(&self.world.scene.debug.out).join("geometry");
+        let out = if self.forest.is_some() {
+            out.join("forest")
+        } else {
+            out
+        };
         out.join(self.mode.name())
     }
 }
@@ -189,7 +234,7 @@ fn view(point: &Checkpoint) -> Camera {
     let mut camera = Camera::opening();
     let [x, y, z] = point.eye;
     camera.set_pose(Vec3::new(x, y, z), point.yaw, point.pitch);
-    camera.view_tan = if point.name == "detail" {
+    camera.view_tan = if point.name.ends_with("detail") {
         optic::BASE_TAN / optic::acog().magnification
     } else {
         optic::BASE_TAN
@@ -199,7 +244,9 @@ fn view(point: &Checkpoint) -> Camera {
 }
 fn jump(device: &mut Renderer, point: &Checkpoint) -> Camera {
     device.set_scope(
-        (point.name == "scope")
+        point
+            .name
+            .ends_with("scope")
             .then(|| optic::acog_view([0.; 3], genos_scene::ScopeSettings::default())),
     );
     view(point)
@@ -215,18 +262,22 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let options = Options::parse(args.into_iter())?;
-    let entry = parse_path(&scenes_dir().join("geometry/ridge.scene"))?;
+    let entry = parse_path(&scenes_dir().join(if options.forest {
+        "geometry/forest.scene"
+    } else {
+        "geometry/ridge.scene"
+    }))?;
     if let Some(name) = &options.view {
         if entry.checkpoint(name).is_none() {
             return Err(format!("unknown checkpoint {name}"));
         }
     }
-    let trial = Trial::new(&entry, &options)?;
+    let mut trial = Trial::new(&entry, &options)?;
     let mut window = Window::open_named(
         options.height * 16 / 9,
         options.height,
         "genos-geometry-view",
-        "Genos • Ridge",
+        "Genos Geometry",
     )?;
     let frame = window.pump();
     let (device, permit) =
@@ -241,7 +292,7 @@ fn run() -> Result<(), String> {
     if options.play {
         play::run(&mut life, &entry, &options, trial)
     } else {
-        bench::run(&mut life, &entry, &options, &trial)
+        bench::run(&mut life, &entry, &options, &mut trial)
     }
 }
 fn main() -> std::process::ExitCode {
@@ -275,6 +326,28 @@ mod tests {
                 .ok_or("soldier not visible")?;
             assert!((x - 0.5).abs() < 0.0001 && (y - 0.5).abs() < 0.0001);
             assert!((camera.view_tan * scale - base.view_tan).abs() < 1e-5);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mountain_optic_and_control_share_the_treeline() -> Result<(), String> {
+        let entry = parse_path(&scenes_dir().join("geometry/forest.scene"))?;
+        for (name, scale) in [
+            ("mountain", 1.),
+            ("mountain-scope", 1.),
+            ("mountain-detail", 4.),
+        ] {
+            let camera = view(
+                entry
+                    .checkpoint(name)
+                    .ok_or_else(|| format!("missing {name}"))?,
+            );
+            assert_eq!(camera.position, Vec3::new(0., 235., -815.));
+            let [x, y] = genos_scene::viewport_uv(&camera, 16. / 9., [0., 375., -1930.])
+                .ok_or("missing treeline")?;
+            assert!((x - 0.5).abs() < 0.0001 && (y - 0.5).abs() < 0.0001);
+            assert!((camera.view_tan * scale - optic::BASE_TAN).abs() < 1e-5);
         }
         Ok(())
     }
