@@ -24,6 +24,29 @@ One server is the only writer of replicated state. Clients predict their owned b
 
 N8 (interest by world cell) and N13 (server residency) wait for the world cell index (W2). N10 (handshake, content hash), N11 (`genos-server`), N14 (listen server), and N15 (relay) are not built.
 
+## Snapshot delivery after the simulation step
+
+The server applies inputs and changes the world in serial order as required
+by [ADR 0031](../adr/0031-job-system.md). After that step, it sorts the
+bodies once. The encoder in `crates/net/src/session/delivery.rs` borrows
+that immutable slice for every connection. No worker accesses the ECS.
+
+The caller processes the first batch. Scoped threads process disjoint
+connection slices. Each batch reuses one candidate buffer. Each connection
+owns its priority counters, acknowledged baseline, history and channel.
+The caller collects packets and statistics in connection order before
+the next step. A worker error fails the tick. Discard the failed session.
+
+The session chooses the smaller of available parallelism and one thread
+per 16 connections, with a minimum of one. Below 32 connections the
+caller does all the work. The threads last one snapshot pass. Thread
+startup, slow workers and CPU contention count toward tick time.
+The test `uneven_batches_preserve_every_connections_datagrams` compares
+the bytes from 1 and 4 threads under loss and a tight byte budget.
+
+This changes the in-process harness. The per-connection history cost
+and all-body scan still apply. The socket edge has no simulation loop.
+
 ## The wire
 
 - **Datagram header, 12 bytes:** protocol version `u16`, connection `u16`, packet sequence `u16`, acknowledged sequence `u16`, and an ack bit field `u32` for the 32 packets before it. Sequence 0 is not sent. An acknowledged sequence of 0 means "nothing received yet". Then a notice block (count `u8`; each notice is id `u16`, length `u16`, bytes) and one payload block.
@@ -61,6 +84,7 @@ The probes are on `genos-net-view` (CLI and MCP). `net_metrics` replies with all
 | Two peers disagree | `position_bit_mismatches`, `replicated_checksum_mismatches`, `replicated_checksum`, `net_dump` |
 | Lost input | `input_missing`, `input_late` |
 | A notice is stuck | `notices_unacked`, `notice_oldest_ms` |
+| Threads including the caller on the last snapshot pass | `encode_threads` (0 before delivery) |
 | The server tick is over budget | `tick_ms_p50`, `tick_ms_p99`, `ticks_behind` |
 | The link is bad | `rtt_ms`, `jitter_ms`, `loss_pct`, `relayed` (always false), `snapshots_dropped` |
 | Bandwidth grows | `bytes_per_record_mean`, `bytes_per_record_p99`, `full_form_records`, `baseline_age_snapshots`, `kb_s_down_mean`, `kb_s_down_max`, `kb_s_up_mean`, `server_up_mbit_s` |
