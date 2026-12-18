@@ -23,6 +23,7 @@
 //! as joints of the snapshot ([`crate::held::dress`]), and takes the Weapon
 //! drawer's and MCP's commands ([`command`]).
 
+use crate::cartridge::{self, Cartridge};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -836,6 +837,7 @@ pub enum ExtraKind {
     Flash([f64; 3]),
     /// The live round a rack clears, built at the park point.
     Round([f64; 3]),
+    Projectile(Frame),
     /// The spare magazine (the role bone it copies): the one the hand draws
     /// from the pouch while an empty change drops the old one.
     Spare(String),
@@ -875,10 +877,6 @@ pub fn mechanism_for(root: &Path, key: &str) -> Option<Mechanism> {
     paths.into_iter().find_map(|p| Mechanism::parse(&std::fs::read_to_string(&p).ok()?).ok().filter(|m| m.mesh_key.as_deref() == Some(key)))
 }
 
-const BRASS: [f32; 3] = [0.72, 0.52, 0.2];
-const FLASH_COLOUR: [f32; 3] = [1.0, 0.78, 0.3];
-const COPPER: [f32; 3] = [0.72, 0.36, 0.2];
-
 /// Add a held weapon's joints to the character's snapshot: one per role bone
 /// of its document (at the bone's rest head), then the pooled casings and the
 /// flash, built at the mechanism's park point and drawn as faces of the
@@ -903,53 +901,27 @@ pub fn dress_weapon(snapshot: &mut genos_scene::MeshSnapshot, mech: &Mechanism, 
         joints.insert(rig.bone.clone(), joint);
     }
     let park = mech.park;
-    snapshot.held_maps.push(genos_scene::SnapshotMaps::default());
-    let set = u16::try_from(snapshot.held_maps.len()).unwrap_or(u16::MAX);
-    snapshot.face_maps.resize(snapshot.faces.len(), 0);
-    let (len, radius) = (mech.ejection.length, mech.ejection.radius);
+    let locate = |p| {
+        let v = place.point(v3(p));
+        [v.x, v.y, v.z]
+    };
+    let metal = cartridge::material(snapshot);
     for k in 0..CASINGS {
         let case = Extra { slot: slot.to_owned(), option: option.to_owned(), kind: ExtraKind::Casing(k, park), holder: usize::from(holder), rest: place };
         let joint = add(snapshot, case, v3(park));
-        // An eight-sided case along the bore, centred on the park point.
-        let ring: Vec<[f64; 2]> = (0..8).map(|i| (std::f64::consts::TAU * f64::from(i) / 8.0).sin_cos()).map(|(s, c)| [c * radius, s * radius]).collect();
-        let mut verts = Vec::new();
-        for z in [-len * 0.5, len * 0.5] {
-            verts.extend(ring.iter().map(|r| place.point(v3([park[0] + r[0], park[1] + r[1], park[2] + z]))));
-        }
-        let mut shape: Vec<Vec<usize>> = (0..8).map(|i| vec![i, (i + 1) % 8, 8 + (i + 1) % 8, 8 + i]).collect();
-        shape.push((0..8).rev().collect());
-        shape.push((8..16).collect());
-        append_shape(snapshot, joint, &verts, &shape, BRASS, set, faces);
+        faces.extend(Cartridge::Spent.append(snapshot, mech, joint, metal, locate));
     }
     let flash = Extra { slot: slot.to_owned(), option: option.to_owned(), kind: ExtraKind::Flash(park), holder: usize::from(holder), rest: place };
     let joint = add(snapshot, flash, v3(park));
-    // Two crossed fins along the bore: half width and length, m.
-    let (half, long) = (0.009, 0.03);
-    let [px, py, pz] = park;
-    let verts: Vec<Vec3> = [
-        [px - half, py, pz], [px + half, py, pz], [px + half * 0.3, py, pz + long], [px - half * 0.3, py, pz + long],
-        [px, py - half, pz], [px, py + half, pz], [px, py + half * 0.3, pz + long], [px, py - half * 0.3, pz + long],
-    ]
-    .into_iter()
-    .map(|corner| place.point(v3(corner)))
-    .collect();
-    let shape = vec![vec![0, 1, 2, 3], vec![3, 2, 1, 0], vec![4, 5, 6, 7], vec![7, 6, 5, 4]];
-    append_shape(snapshot, joint, &verts, &shape, FLASH_COLOUR, set, faces);
+    faces.extend(cartridge::flash(snapshot, park, joint, locate));
     // The live round: the case and a bullet ahead of it along the bore.
     let round = Extra { slot: slot.to_owned(), option: option.to_owned(), kind: ExtraKind::Round(park), holder: usize::from(holder), rest: place };
     let joint = add(snapshot, round, v3(park));
-    let ring: Vec<[f64; 2]> = (0..8).map(|i| (std::f64::consts::TAU * f64::from(i) / 8.0).sin_cos()).map(|(s, c)| [c * radius, s * radius]).collect();
-    let mut verts = Vec::new();
-    for z in [-len * 0.5, len * 0.5] {
-        verts.extend(ring.iter().map(|r| place.point(v3([park[0] + r[0], park[1] + r[1], park[2] + z]))));
-    }
-    let mut shape: Vec<Vec<usize>> = (0..8).map(|i| vec![i, (i + 1) % 8, 8 + (i + 1) % 8, 8 + i]).collect();
-    shape.push((0..8).rev().collect());
-    append_shape(snapshot, joint, &verts, &shape, BRASS, set, faces);
-    let mut tip: Vec<Vec3> = ring.iter().map(|r| place.point(v3([park[0] + r[0] * 0.8, park[1] + r[1] * 0.8, park[2] + len * 0.5]))).collect();
-    tip.push(place.point(v3([park[0], park[1], park[2] + len * 0.5 + len * 0.55])));
-    let shape: Vec<Vec<usize>> = (0..8).map(|i| vec![i, (i + 1) % 8, 8]).collect();
-    append_shape(snapshot, joint, &tip, &shape, COPPER, set, faces);
+    faces.extend(Cartridge::Live.append(snapshot, mech, joint, metal, locate));
+    let offset = place.point(v3(park)) - place.point(v3(cartridge::projectile_park(mech)));
+    let tip = Extra { slot: slot.to_owned(), option: option.to_owned(), kind: ExtraKind::Projectile(Frame::new(Quat::IDENTITY, offset)), holder: usize::from(holder), rest: place };
+    let joint = add(snapshot, tip, v3(park));
+    faces.extend(Cartridge::Projectile.append(snapshot, mech, joint, metal, locate));
     joints
 }
 
@@ -965,27 +937,6 @@ pub fn add_spare(snapshot: &mut genos_scene::MeshSnapshot, doc: &Mesh, bone: &st
     snapshot.bones.push(genos_scene::SnapshotBone { name: extra_name(&joint), head: [head.x, head.y, head.z], tail: None, parent: None });
     extra.push(joint);
     u16::try_from(snapshot.bones.len() - 1).unwrap_or(u16::MAX)
-}
-
-/// Append a shape (vertices in the snapshot's rest frame) skinned whole to `joint`.
-fn append_shape(snapshot: &mut genos_scene::MeshSnapshot, joint: u16, verts: &[Vec3], shape: &[Vec<usize>], color: [f32; 3], set: u16, faces: &mut Vec<u32>) {
-    let base = snapshot.positions.len();
-    for v in verts {
-        snapshot.positions.push([v.x, v.y, v.z]);
-        snapshot.weights.push(Some((u32::from(joint), 1.0)));
-        snapshot.skin_influences.push(([joint, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
-    }
-    for face in shape {
-        faces.push(u32::try_from(snapshot.faces.len()).unwrap_or(u32::MAX));
-        snapshot.faces.push(face.iter().filter_map(|i| u32::try_from(base + i).ok()).collect());
-        snapshot.face_maps.push(set);
-        if !snapshot.face_colors.is_empty() {
-            snapshot.face_colors.push(Some(color));
-        }
-        if !snapshot.face_uvs.is_empty() {
-            snapshot.face_uvs.push(Vec::new());
-        }
-    }
 }
 
 /// Record the joints `crate::held::dress` added for document `name`.
@@ -1087,7 +1038,7 @@ pub fn settle(name: &str, frames: &[(Quat, Vec3)]) {
         run.round = weapon.round_frame(park);
         if weapon.flashing() {
             let m = weapon.muzzle();
-            let p = weapon.mech.park;
+            let p = cartridge::flash_park(weapon.mech.park);
             let to = Frame::new(Quat::IDENTITY, Vec3::new(genos_math::f32_from_f64(m[0] - p[0]), genos_math::f32_from_f64(m[1] - p[1]), genos_math::f32_from_f64(m[2] - p[2] + 0.004)));
             run.flash = Some(world.then(to).then(rest.inverse()));
         }
@@ -1114,6 +1065,7 @@ pub fn extend_pose(name: &str, pose: &mut genos_scene::SnapshotPose, driven: boo
             ExtraKind::Casing(k, _) if mine => run.casings.iter().find(|(i, _)| i == k).map(|(_, f)| *f),
             ExtraKind::Flash(_) if mine => run.flash,
             ExtraKind::Round(_) if mine => run.round,
+            ExtraKind::Projectile(offset) if mine => run.round.map(|round| round.then(*offset)),
             ExtraKind::Spare(_) if mine => run.spare.map(|f| f.then(e.rest.inverse())),
             _ => None,
         };
@@ -1133,6 +1085,7 @@ pub fn extra_name(e: &Extra) -> String {
         ExtraKind::Role(bone) => format!("{}/{}:{bone}", e.slot, e.option),
         ExtraKind::Casing(k, _) => format!("{}/{}:casing_{k}", e.slot, e.option),
         ExtraKind::Flash(_) => format!("{}/{}:muzzle_flash", e.slot, e.option),
+        ExtraKind::Projectile(_) => format!("{}/{}:projectile", e.slot, e.option),
         ExtraKind::Round(_) => format!("{}/{}:live_round", e.slot, e.option),
         ExtraKind::Spare(bone) => format!("{}/{}:{bone}_spare", e.slot, e.option),
     }

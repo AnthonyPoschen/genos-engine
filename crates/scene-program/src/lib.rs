@@ -404,6 +404,8 @@ pub use held::view_wear as mesh_view_wear;
 #[cfg(feature = "mesh")]
 pub mod weapon_view;
 #[cfg(feature = "mesh")]
+mod cartridge;
+#[cfg(feature = "mesh")]
 pub mod weapon_finish;
 #[cfg(feature = "mesh")]
 pub use weapon_view::command as mesh_view_weapon;
