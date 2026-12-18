@@ -15,7 +15,6 @@ const float FLAT_GROUND_MIN_UP = 0.999;
 const float GOLDEN_TURN = 0.618033989;
 const float TANGENT_SWITCH = 0.9;
 const float EDGE_LIFT = 0.025;
-const float EDGE_PACK_SCALE = 1.0 / LAND_EDGE_REACH;
 const float PHASE_RANGE = 4294967296.0;
 
 // A tile is not part of the landscape triangle tree. Walk the XZ
@@ -33,12 +32,12 @@ uint terrain_hit(vec3 origin, vec3 dir, inout float limit) {
     end = min(end,max(a,b));
     if (start > end) return 0u;
     vec2 local = origin.xz-land_vec(land_base()).xz;
-    ivec2 uv = ivec2(floor((local+start*dir.xz)/LAND_STEP));
+    ivec2 uv = ivec2(floor((local+start*dir.xz)/land_step()));
     ivec2 step_uv = ivec2(sign(inv.xz));
-    vec2 next = ((vec2(uv)+step(vec2(0.0),inv.xz))*LAND_STEP-local)*inv.xz;
+    vec2 next = ((vec2(uv)+step(vec2(0.0),inv.xz))*land_step()-local)*inv.xz;
     [[dont_unroll]] while (start <= end && all(greaterThanEqual(uv,ivec2(0))) &&
-                           all(lessThan(uv,ivec2(LAND_SIDE)))) {
-        uint id = ccoarse.cw[land_base()+6u+6u*LAND_SIDE*LAND_SIDE+uint(uv.y)*LAND_SIDE+uint(uv.x)];
+                           all(lessThan(uv,ivec2(land_side())))) {
+        uint id = ccoarse.cw[land_base()+6u+6u*land_side()*land_side()+uint(uv.y)*land_side()+uint(uv.x)];
         int axis = next.x < next.y ? 0 : 1;
         if (id != 0u) {
             uint point = land_point(id);
@@ -51,7 +50,7 @@ uint terrain_hit(vec3 origin, vec3 dir, inout float limit) {
             }
         }
         start = next[axis];
-        next[axis] += abs(inv.xz[axis])*LAND_STEP;
+        next[axis] += abs(inv.xz[axis])*land_step();
         uv[axis] += step_uv[axis];
     }
     return 0u;
@@ -79,14 +78,14 @@ uint first_surface(vec3 pos, vec3 n, vec3 dir) {
     normal = normalize(normal);
     vec3 at = pos + (lift + dir*t);
     int axis = land_axis(normal);
-    vec2 cell = land_uv(at-land_vec(land_base()), axis) / LAND_STEP;
+    vec2 cell = land_uv(at-land_vec(land_base()), axis) / land_step();
     // A flat apron can extend well beyond the local field. Use its
     // border only for a real hit on the same upward plane.
-    if (normal.y > FLAT_GROUND_MIN_UP) cell = clamp(cell,0.0,float(LAND_SIDE-1u));
+    if (normal.y > FLAT_GROUND_MIN_UP) cell = clamp(cell,0.0,float(land_side()-1u));
     uint id = land_match(ivec2(floor(cell)), axis, at, normal);
     int alternate = land_alternate(normal,axis);
     if (id == 0u && alternate != axis) {
-        cell = land_uv(at-land_vec(land_base()),alternate)/LAND_STEP;
+        cell = land_uv(at-land_vec(land_base()),alternate)/land_step();
         id = land_match(ivec2(floor(cell)),alternate,at,normal);
     }
     return id;
@@ -109,6 +108,7 @@ vec3 received(uint link, uint src, vec3 sky, vec3 ground) {
 }
 
 void main() {
+    land_level = pc.params.y;
     uint stage = pc.params.x;
     uint index = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y*gl_NumWorkGroups.x*64u;
     uint batch = pc.lamp.w - pc.dims.w;
@@ -124,19 +124,19 @@ void main() {
         for (uint i=0u; i<4u; ++i) {
             vec3 dir = (i<2u ? tangent : cross(n,tangent)) * ((i&1u)==0u ? 1.0 : -1.0);
             vec3 normal;
-            float t = LAND_EDGE_REACH;
+            float t = land_reach();
             uint plane = 0u;
             if (landscape_query(pos,n*EDGE_LIFT,dir,true,t,normal)) {
                 normal = normalize(normal);
                 float d = -dot(normal,n*EDGE_LIFT+t*dir);
-                plane = packSnorm4x8(vec4(normal,d*EDGE_PACK_SCALE));
+                plane = packSnorm4x8(vec4(normal,d/land_reach()));
             }
             ccoarse.cw[land_values(id)+4u+i] = plane;
         }
         return;
     }
     if (stage == 0u) {
-        uvec3 cell = uvec3(ivec3(floor(pos/LAND_STEP)));
+        uvec3 cell = uvec3(ivec3(floor(pos/land_step())));
         float phase = float(cone_hash_of(cell.x ^ (cell.y*1013u) ^ (cell.z*7013u))) / PHASE_RANGE;
         uint k = pc.dims.w + index % batch;
         uint a = first_surface(pos,n,direction(n,tangent,phase,k*2u));

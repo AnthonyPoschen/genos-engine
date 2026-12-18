@@ -527,6 +527,7 @@ enum BounceScene {
     Canopy,
     Roof,
     Hangar { closed: bool },
+    LongHangar,
     FloorJoint,
 }
 
@@ -584,6 +585,30 @@ fn add_floor_panels(primitives: &mut Vec<genos_load::Primitive>) {
         }
         primitives.push(bounce_quad(face, [normal, 0., 0.], 0));
     }
+}
+
+fn hangar_transform(world: &mut World, primitives: &mut Vec<genos_load::Primitive>, scene: BounceScene) -> [f32; 16] {
+    use genos_scene::{Mat4, Vec3};
+    if let BounceScene::Hangar { closed } = scene {
+        // The Long Rise sun strikes the outside of the hangar and the
+        // textured apron beyond the door, behind the camera.
+        world.scene.light_mut(0).direction = Vec3::new(0.78, -1., 0.57);
+        enclose_hangar(primitives, closed);
+        // Place the camera one metre inside a room diagonal to the world grid.
+        let rotation = Mat4::from_axis_angle(Vec3::Y, -std::f32::consts::FRAC_PI_4);
+        return (rotation * Mat4::from_translation(Vec3::new(0., 0., -3.))).cols;
+    }
+    if matches!(scene, BounceScene::LongHangar) {
+        enclose_hangar(primitives, true);
+        // The apron alone covers more cells than fit in the visibility table.
+        primitives.push(bounce_quad(
+            vec![[-80., -0.1, 40.], [80., -0.1, 40.], [80., -0.1, -40.], [-80., -0.1, -40.]],
+            [0., 1., 0.],
+            0,
+        ));
+        return Mat4::from_scale(Vec3::new(2., 2., 5.)).cols;
+    }
+    genos_render::identity_pose()
 }
 
 fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
@@ -651,16 +676,7 @@ fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
             primitives.push(bounce_quad(face, [0., 1., 0.], 0));
         }
     }
-    let mut transform = genos_render::identity_pose();
-    if let BounceScene::Hangar { closed } = scene {
-        // The Long Rise sun strikes the outside of the hangar and the
-        // textured apron beyond the door, behind the camera.
-        world.scene.light_mut(0).direction = Vec3::new(0.78, -1., 0.57);
-        enclose_hangar(&mut primitives, closed);
-        // Place the camera one metre inside a room diagonal to the world grid.
-        let rotation = genos_scene::Mat4::from_axis_angle(Vec3::Y, -std::f32::consts::FRAC_PI_4);
-        transform = (rotation * genos_scene::Mat4::from_translation(Vec3::new(0., 0., -3.))).cols;
-    }
+    let transform = hangar_transform(&mut world, &mut primitives, scene);
     world.add_landscape(&GltfScene {
         meshes: vec![GltfMesh {
             primitives,
@@ -812,6 +828,55 @@ fn landscape_bounce_stays_steady_when_the_field_moves() {
     }
     eprintln!("hangar wall absolute change: {delta} over 18720 channels");
     assert!(delta < 39 * 160 * 3, "the replacement field flashed (guard landscape_ready)");
+}
+
+#[test]
+fn landscape_hangar_keeps_its_shade_from_first_approach_to_exit() {
+    let (_gpu, mut owner) = open();
+    let mut world = ground_bounce_scene(0., 5., BounceScene::LongHangar);
+    let door = |world: &mut World, open: bool| {
+        for object in &mut world.objects {
+            let bounds = object.bounds;
+            if (bounds.center[2] - 20.).abs() < 0.5 && bounds.half[2] < 0.1 {
+                object.hidden = open;
+            }
+        }
+    };
+    door(&mut world, true);
+    let mut camera = Camera::opening();
+    let mut rear = |world: &World, distance: f32| {
+        camera.set_pose(genos_scene::Vec3::new(0., 3., distance), 0., 0.);
+        let frame = settled(&mut owner.window, &mut owner.device, world, &camera, DebugView {
+            mode: ViewMode::Bounce,
+            ..DebugView::default()
+        });
+        let mut rgb = [0_u32; 3];
+        for y in 87..93 {
+            for x in 157..163 {
+                for (channel, sum) in rgb.iter_mut().enumerate() {
+                    *sum += u32::from(frame.pixels[(320 * y + x) * 4 + 2 - channel]);
+                }
+            }
+        }
+        rgb.map(|sum| sum / 36)
+    };
+    let walk = [100., 40., 20., 14., 6., 14., 20., 40., 100.].map(|d| rear(&world, d));
+    let daylight = world.scene.sky.take();
+    world.scene.light_mut(0).color = [0.; 3];
+    let night = rear(&world, 100.);
+    world.scene.sky = daylight;
+    world.scene.light_mut(0).color = [5.; 3];
+    let lit = rear(&world, 18.);
+    door(&mut world, false);
+    let shut = rear(&world, 18.);
+    eprintln!("hangar rear wall RGB {walk:?}, night {night:?}, shut {shut:?}");
+    for rgb in walk {
+        for (level, reference) in rgb.into_iter().zip(walk[4]) {
+            assert!(level.abs_diff(reference) <= 8, "rear wall changed on approach (guard landscape_distant)");
+        }
+    }
+    assert!(lit[0] > 10 && walk[4][0] > 10 && shut.iter().all(|&c| c <= 2), "the doorway must admit and block light (guard landscape_distant)");
+    assert!(night.iter().all(|&c| c <= 2), "the distant wall retained daylight");
 }
 
 #[test]

@@ -384,7 +384,28 @@ so direct shadows still use the pixel position.
   even on a 7.5 cm canvas wall. A double-sided material supplies both
   orientations. A single face still blocks light from behind.
 - Coverage fades over the outer 6 m. The [terrain sky light](#terrain-sky-light)
-  supplies the distant estimate. The heightfield itself still casts no sun shadow.
+  supplies the estimate outside both fields. The heightfield itself still casts no sun shadow.
+
+A hangar can extend beyond the entire near field. On first approach the
+renderer looks for broad downward faces on resident opaque meshes. It ranks
+their projected areas by distance squared and caps each area at the mesh
+footprint or 1,024 m², whichever is smaller. A double-sided roof counts
+from below. This needs no room tags or previous visit.
+
+The [distant field](../../../crates/render/src/cone_gpu/landscape.rs) covers
+one 256 m cube on a 1 m grid. The anchor follows the selected structure
+in 16 m steps. The renderer checks the selection again after 16 m of travel
+along any axis. Neighboring structures share the field. A separate cluster
+outside the cube can still use the voxel estimate. The distant field samples
+opaque models and terrain meshes. Streamed heightfield patches stay local.
+
+When a near field changes, the GPU copies the distant directory and completed
+paths into the replacement if the geometry and coverage still match.
+The light passes evaluate the current lamps and sky against those paths.
+The gather blends detail into distant light from 6 to 12 m along the largest
+axis from the eye. The near field boundary also limits its contribution.
+Use `cone_stats` to inspect the distant sample count, bytes, anchor and path
+reuse. The first field still needs time to load and trace.
 
 In a field with sides or undersides, the [landscape pass](../../../crates/render/shaders/cone_landscape.comp)
 also computes diffuse light at the individual surfaces. Nearby faces can
@@ -414,10 +435,12 @@ along the plane locate barriers to interpolation, such as a wall cutting
 across a continuous slab. Ambient occlusion still acts on the received
 light at the pixel.
 
-The directory and paths cost about 448 KiB plus 328 bytes per sample.
-The renderer uses the existing voxel estimate for fields with more than
-65,532 samples, for surfaces without local coverage and across the outer
-fade. Expect less reliable enclosure there. Thin trim and very small
+The directories cost about 448 KiB nearby and 1.75 MiB at distance.
+Each field adds 328 bytes per sample. If a distant field exceeds 65,532
+samples, it keeps upward surfaces in 8 m tiles beneath roofs and one ring
+of adjacent tiles. It retains walls and undersides. A field still over
+budget contributes no samples. The voxel estimate fills uncovered areas.
+Expect less reliable enclosure there. Thin trim and very small
 openings can fall between samples. The paths describe the static field.
 Moving objects retain their separate visibility pass.
 
@@ -431,11 +454,11 @@ tables. Finer angular settings and the farther cascades keep one trace
 per bin.
 
 On Wayland run the following checks of the presented indirect view.
-The wall checks average 6,240 pixels. The floor check samples strips
+The close wall checks average 6,240 pixels. The floor check samples strips
 along the joint and on both panels.
 
 ```sh
-cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_under_a_roof landscape_side landscape_walls landscape_floor_joint landscape_bounce_stays --nocapture --test-threads=1
+cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_under_a_roof landscape_side landscape_walls landscape_floor_joint landscape_bounce_stays landscape_hangar --nocapture --test-threads=1
 ```
 
 - `terrain_bounces` switches the UVs between red and blue gravel and blends a
@@ -448,6 +471,13 @@ cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_unde
   RGB (48, 47, 47). The wall must follow both the colour of the face toward
   it and the sunlight on that face. The `landscape_faces` knockout removes
   the side reflection.
+- `landscape_hangar` starts 80 m outside a 20 m hangar. It reads the central
+  36 pixels of the rear wall at nine positions on approach and retreat.
+  It switches off daylight, restores it and closes the door in the same
+  world. The large apron exercises the sample limit. On lavapipe, the red
+  channel stayed at 29–30 with the door open and fell to 0 when closed.
+  Use `--features knockout` and `GENOS_KNOCKOUT=landscape_distant`
+  to reproduce the bright rear wall on first approach.
 - `landscape_walls` rotates a hangar 45 degrees. Its walls are 7.5 cm thick.
   With the door sealed, the old field gave RGB (28, 8, 8) from the sun
   and (12, 7, 9) from the sky. The same wall now reads (0, 0, 0) in each
