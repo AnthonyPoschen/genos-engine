@@ -20,7 +20,18 @@ pub(super) struct Play {
     pub open: OpenPreview,
 }
 
+/// Pointer in window pixels, relative to the top left.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct ScreenInput {
+    pub size: [u32; 2],
+    pub position: [f32; 2],
+    pub down: bool,
+    /// Vertical wheel notches, positive for scrolling up.
+    pub wheel: f32,
+}
+
 pub struct Controls<'a> {
+    pub screen: ScreenInput,
     /// Elapsed time, capped so a hitch cannot advance a whole journey.
     pub seconds: f32,
     /// Right, forward and up. Opposing inputs cancel.
@@ -59,6 +70,7 @@ impl<'a> Controls<'a> {
             movement: input.map_or([0.; 3], super::walk),
             look: if input.is_some() { look } else { [0.; 2] },
             menu_choice: None,
+            screen: ScreenInput::default(),
             input,
             pad,
         };
@@ -144,6 +156,7 @@ impl super::Rig {
     pub(super) fn step_preview(
         &mut self,
         now_ms: u64,
+        screen: ScreenInput,
         input: Option<&InputSystem>,
     ) -> Result<(), String> {
         if let Some(play) = self.play {
@@ -162,14 +175,18 @@ impl super::Rig {
         let elapsed = now_ms.saturating_sub(self.preview_ms);
         self.preview_ms = now_ms;
         let mut controls = Controls::new(elapsed, input, self.editor.play_look());
+        controls.screen = screen;
         controls.menu_choice = self.editor.take_play_choice();
-        if self.play.is_none() && controls.pressed(InputCode::key_escape) {
+        if self.play.is_none() && project.screen().is_none() && controls.pressed(InputCode::key_escape) {
             self.leave_preview();
         } else if !self.live.loading() {
             let view = project.update(&mut self.live, controls)?;
             self.editor.look_from(view.eye, view.yaw, view.pitch);
             self.editor.show_preview(Some(view.hint));
             self.editor.show_play_menu(project.menu());
+            if project.screen().is_some() {
+                self.editor.cancel_play_look();
+            }
         }
         Ok(())
     }
@@ -188,6 +205,12 @@ pub trait Preview {
     /// # Errors
     /// Return the cause if the scene can no longer support the preview.
     fn update(&mut self, live: &mut LiveScene, controls: Controls<'_>) -> Result<View, String>;
+
+    /// Replace the scene and dock with opaque top-down BGRA8 pixels at
+    /// Controls::screen.size. The project keeps receiving input and updates.
+    fn screen(&self) -> Option<&[u8]> {
+        None
+    }
 
     fn menu(&self) -> Option<PlayMenu> {
         None

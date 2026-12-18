@@ -495,6 +495,13 @@ An enabled row sends its zero-based index to `Controls::menu_choice` once
 per click. The project handles key presses and decides when to close
 the menu. Return `None` to hide it.
 
+Return a full window of opaque BGRA8 pixels from `Preview::screen` to
+replace the world and dock during Play. Use `Controls::screen` for the
+current window size, pointer position, left button and wheel. The dock
+ignores clicks until the project returns `None`. Sound, scene updates
+and project controls continue. The screenshot command captures the
+project screen while it is visible.
+
 Use `PreviewVehicle::spawn` with the terrain vehicle settings, model
 directory, eye position and yaw. It returns a parked vehicle or an
 error that leaves the scene intact. Pass the other vehicles’ hulls to

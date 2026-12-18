@@ -670,6 +670,11 @@ impl PointerLock {
 
 /// One frame. `Some(code)` ends the run.
 fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
+    // Each presentation advances the simulation one fixed tick. A flat
+    // screen can otherwise run thousands of ticks per second without vsync.
+    if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
+        wait_deadline(std::time::Duration::from_secs_f64(1. / 60.).saturating_sub(session.clock.elapsed()));
+    }
     let window = &mut *session.owner.window;
     let renderer = &mut *session.owner.device;
     let frame = window.pump();
@@ -735,7 +740,11 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         settings: session.rig.live.scene().fps_counter.effective(),
         frame_seconds,
     };
-    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate);
+    let overlay = if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
+        Vec::new()
+    } else {
+        paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate)
+    };
     session.drawn = session.drawn.saturating_add(1);
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
@@ -783,7 +792,10 @@ fn draw_frame(
     if let Some(prepared) = rig.editor.take_prepared_mesh() {
         rig.viewer_world = prepared;
     }
-    let pixels = if let Some(state) = rig.editor.viewer_state() {
+    let pixels = if let Some(screen) = rig.preview.as_ref().and_then(|p| p.screen()) {
+        renderer.present_pixels(renderer.width(), renderer.height(), screen)?;
+        want.then(|| screen.to_vec())
+    } else if let Some(state) = rig.editor.viewer_state() {
         if rig.viewer_gpu {
             rig.viewer_world.sync(&state);
             let settings = rig.live.scene().scope;
@@ -909,7 +921,10 @@ fn step(
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
     rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
     let height = |eye| rig.live.terrain_height(eye);
-    let result = if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
+    let takeover = rig.preview.as_ref().and_then(|p| p.screen()).is_some();
+    let result = if takeover {
+        Ok(())
+    } else if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
         rig.editor.window_input_on_terrain(&pointer, &height)
     } else {
         rig.editor.input_on_terrain(&pointer, &height)
@@ -917,8 +932,14 @@ fn step(
     if let Err(err) = result {
         eprintln!("genos-editor: {err}");
     }
-    let active = preview_input && rig.editor.viewport_keys();
-    if let Err(error) = rig.step_preview(now_ms, active.then_some(input)) {
+    let active = if takeover { frame.focused } else { preview_input && rig.editor.viewport_keys() };
+    let screen = preview::ScreenInput {
+        size: [renderer.width(), renderer.height()],
+        position: at,
+        down: left,
+        wheel: gated.wheel_y,
+    };
+    if let Err(error) = rig.step_preview(now_ms, screen, active.then_some(input)) {
         if rig.play.is_none() {
             return Err(error);
         }

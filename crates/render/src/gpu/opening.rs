@@ -1,11 +1,12 @@
-//! Present the editor dock while the lighting shaders are still cold.
+//! Present the opening dock or a complete image without a world draw.
+mod pixels;
 use super::{check, identity_instance, note_startup, screen_quads, Gpu, Handle, ScreenRect, OUT_OF_DATE, SUBOPTIMAL, VK_SUCCESS};
 use std::{ffi::c_void, time::Instant};
 
 impl Gpu {
     pub(super) fn present_opening(&mut self, overlay: &[ScreenRect]) -> Result<(), String> {
         let start = Instant::now();
-        self.present_loading_frame(overlay)?;
+        self.present_flat_frame(overlay, None)?;
         note_startup(
             if overlay.is_empty() {
                 "first present (clear)"
@@ -17,12 +18,12 @@ impl Gpu {
         Ok(())
     }
 
-    fn present_loading_frame(&mut self, overlay: &[ScreenRect]) -> Result<(), String> {
+    fn present_flat_frame(&mut self, overlay: &[ScreenRect], pixels: Option<&[u8]>) -> Result<super::VkResult, String> {
         if self.cmd.is_null() || self.swapchain.is_null() || self.render_done.is_null() {
-            return Ok(());
+            return Ok(VK_SUCCESS);
         }
         if self.flight_live[self.flight] {
-            self.wait_fence(self.fence, "loading present wait")?;
+            self.wait_fence(self.fence, "flat frame wait")?;
             self.flight_live[self.flight] = false;
         }
         if !overlay.is_empty() {
@@ -31,9 +32,15 @@ impl Gpu {
             self.upload(&vertices)?;
             self.note_overlay_count(u32::try_from(vertices.len()).map_err(|_| "opening overlay is too large")?);
         }
+        // SAFETY: the flight fence above protects this command buffer.
+        unsafe {
+            check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
+        }
+        self.begin_reused(self.cmd)?;
+        let upload = pixels.map(|bytes| self.stage_pixels(bytes)).transpose()?;
         let (acquire, index) = self.acquire_index();
         if acquire == OUT_OF_DATE {
-            return Ok(());
+            return Ok(acquire);
         }
         if acquire != VK_SUCCESS && acquire != SUBOPTIMAL {
             return Err(format!("acquire failed: {acquire}"));
@@ -41,16 +48,17 @@ impl Gpu {
         let Some(&swap) = self.swap_images.get(index as usize) else {
             return Err("swapchain image missing".into());
         };
+        self.render_done = *self.present_sems.get(index as usize).ok_or("missing present semaphore")?;
         let fences = [self.fence];
         // SAFETY: all handles belong to this device. The submission owns this
-        // command slot until its fence is waited before returning.
+        // command slot until the next fence wait, before reuse.
         unsafe {
             check((self.fns.reset_fences)(self.device, 1, fences.as_ptr()), "reset fence")?;
-            check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
-            self.begin_reused(self.cmd)?;
             // Match the acquire wait stage before transitioning the first image.
             self.image_barrier(swap, 0, 7, super::pass_sync::TRANSFER, 0x1000, 0, 0x1000);
-            if overlay.is_empty() {
+            if let Some((source, offset)) = upload {
+                self.copy_image_buffer(swap, 7, source, self.extent_w, self.extent_h, false, offset);
+            } else if overlay.is_empty() {
                 let color = [0.04f32, 0.04, 0.05, 1.0];
                 #[repr(C)]
                 struct Range {
@@ -106,12 +114,16 @@ impl Gpu {
             };
             check(
                 (self.fns.queue_submit)(self.queue, 1, &submit as *const Submit as *const u8, self.fence),
-                "loading present submit",
+                "flat frame submit",
             )?;
         }
         self.present_index = index;
-        let _ = self.queue_present()?;
+        if upload.is_some() {
+            self.flight_live[self.flight] = true;
+            return self.present();
+        }
+        let result = self.queue_present()?;
         self.wait_fence(self.fence, "loading present")?;
-        Ok(())
+        Ok(result)
     }
 }
