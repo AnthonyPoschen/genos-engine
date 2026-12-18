@@ -1363,7 +1363,7 @@ impl Renderer {
         let plants = indirect.then_some(plant_inputs::Frame {
             world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
         });
-        self.gpu.write_palettes(&mut instances, &pack.bones, plants)?;
+        self.gpu.write_palettes(&mut instances, &pack.bones, &pack.tables, plants)?;
         pack.bones.clear();
         self.memory.bone_scratch = std::mem::take(&mut pack.bones);
         self.gpu.write_instances(&instances)?;
@@ -2097,6 +2097,7 @@ struct Gpu {
     /// waiting for the frame still on the GPU.
     instance_bufs: [Buffer; 2],
     bone_bufs: [Buffer; 2],
+    table_keys: [Vec<u64>; 2],
     draws: Vec<DrawSpan>,
     vertex_count: u32,
     overlay_count: u32,
@@ -3106,6 +3107,7 @@ impl Gpu {
                 shape_upload_bytes: 0,
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
+                table_keys: Default::default(),
                 draws: Vec::new(),
                 vertex_count: 0,
                 overlay_count: 0,

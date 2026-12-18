@@ -9,6 +9,8 @@ use std::path::Path;
 pub(crate) mod animated;
 mod corrected_skin;
 mod geometry;
+mod lod;
+pub use lod::SkinLod;
 mod spawn;
 pub(crate) mod stage;
 pub(crate) mod textures;

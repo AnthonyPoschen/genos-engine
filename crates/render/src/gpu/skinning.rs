@@ -69,6 +69,7 @@ impl Gpu {
     }
 
     pub(super) fn make_bone_buffers(&mut self, share: &[u32]) -> Result<(), String> {
+        self.table_keys = Default::default();
         self.bone_bufs = [
             self.make_buffer_queues(INITIAL_BONE_BYTES, 0x20, Memory::Upload, share)?,
             self.make_buffer_queues(INITIAL_BONE_BYTES, 0x20, Memory::Upload, share)?,
@@ -110,6 +111,11 @@ impl Gpu {
         self.lighting.draw_key = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            // write_bones starts a fresh key for this frame. Retain it so a
+            // driver-only pose change ends quiet lighting even for a still camera.
+            if self.lighting.draw_key != 0 {
+                self.lighting.draw_key.hash(&mut hasher);
+            }
             bytes.hash(&mut hasher);
             hasher.finish()
         };
@@ -126,17 +132,18 @@ impl Gpu {
         Ok(())
     }
 
-    pub(super) fn write_bones(&mut self, bones: &[BoneDualQuat], reserved: usize) -> Result<(), String> {
+    pub(super) fn write_bones(&mut self, bones: &[BoneDualQuat], tables: &crate::correctives::Tables, reserved: usize) -> Result<(), String> {
+        self.lighting.draw_key = 0;
         if bones.is_empty() && reserved == 0 {
             return Ok(());
         }
         // BoneDualQuat is repr(C), two adjacent [f32; 4] arrays with no
         // padding. The binding takes these native-endian bytes directly.
         let bytes = super::pod_slice(bones);
-        self.lighting.draw_key = palette_key(self.lighting.draw_key, bytes);
+        self.lighting.draw_key = palette_key(0, bytes);
         let slot = self.flight;
-        // The CPU writes the prefix. Compute owns the reserved suffix for this flight.
-        let need = u64::try_from(bytes.len() + reserved * BONE_REC_BYTES)
+        // Compute writes directly after the dynamic palettes, before the tables.
+        let need = u64::try_from(bytes.len() + (reserved + tables.len) * BONE_REC_BYTES)
             .map_err(|_| "bone buffer overflow".to_owned())?
             .next_multiple_of(4096);
         if need > u64::from(self.max_storage_range) {
@@ -145,9 +152,26 @@ impl Gpu {
         if self.bone_bufs[slot].size < need {
             self.wait_all_inflight()?;
             let next = self.grow_upload(need.max(INITIAL_BONE_BYTES))?;
+            self.table_keys[slot].clear();
             let mut old = std::mem::replace(&mut self.bone_bufs[slot], next);
             self.destroy_buffer(&mut old);
             self.write_raster_sets()?;
+        }
+        // The dynamic prefix plus compute reservations never overlap the
+        // immutable suffix. Each flight keeps its own copy until layout changes.
+        let keys = tables.entries.iter().map(|(table, _)| table.key);
+        if self.table_keys[slot].iter().copied().ne(keys.clone()) {
+            self.table_keys[slot].clear();
+            let buffer = &self.bone_bufs[slot];
+            for (table, end) in &tables.entries {
+                let back = u64::try_from(end * BONE_REC_BYTES).map_err(|_| "corrective table overflow")?;
+                let offset = buffer.size / 32 * 32 - back;
+                self.write_buffer_at(buffer, offset, super::pod_slice(&table.records))?;
+            }
+            self.table_keys[slot].extend(keys);
+        }
+        if !tables.entries.is_empty() {
+            self.lighting.draw_key = palette_key(self.lighting.draw_key, super::pod_slice(&self.table_keys[slot]));
         }
         if !bytes.is_empty() {
             self.write_buffer(&self.bone_bufs[slot], bytes)?;

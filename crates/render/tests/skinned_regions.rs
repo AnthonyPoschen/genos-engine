@@ -150,4 +150,40 @@ fn a_hidden_region_draws_nothing_and_a_slot_shape_moves_the_skinned_vertices() {
     assert!(tucked.0.abs_diff(worn.0) < 50, "the hand has no offset and stays: {tucked:?} vs {worn:?}");
     assert!(tucked.2 < worn.2 / 4, "the lifted ear leaves the lower half: {tucked:?} vs {worn:?}");
     assert!(tucked.1 > worn.1, "and fills more of the upper half: {tucked:?} vs {worn:?}");
+
+    // Two bones blend to +0.2 m. Two half-weight drivers add +0.3 m
+    // each, one turning the X offset into Y through the parent's rotation.
+    let mut corrected = world(Vec::new(), Vec::new());
+    let mut joints = vec![[0; 4]; 6];
+    joints.extend((2..8).map(|id| [id, 0, 0, 0]));
+    if let Some(Object { kind: DrawKind::SkinnedMesh { joints: ids, .. }, .. }) = corrected.objects.last_mut() {
+        *ids = joints.into();
+    }
+    let shape = |delta| genos_scene::SnapshotCorrective {
+        bone: 1,
+        parent: Some(0),
+        axis: [0., 0., 1.],
+        trigger_deg: 90.,
+        falloff_deg: 90.,
+        deltas: (0..6).map(|i| (i, delta)).collect(),
+    };
+    let table = genos_render::CorrectiveTable::new(
+        2,
+        &[([0, 1, 0, 0], [0.75, 0.25, 0., 0.]); 6],
+        &[shape([0.6, 0., 0.]), shape([0., 0.6, 0.])],
+    ).expect("valid corrective table");
+    corrected.correctives.insert(0, table.into());
+    let q = std::f32::consts::FRAC_1_SQRT_2;
+    corrected.skins[0].extend([
+        BoneDualQuat { dual: [0., 0.4, 0., 0.], ..BoneDualQuat::IDENTITY },
+        BoneDualQuat { real: [0., 0., q, q], dual: [0.5, 0., 0., 0.] },
+        BoneDualQuat { dual: [0.5, 0., 0., 0.], ..BoneDualQuat::IDENTITY },
+    ]);
+    let full = draw(&corrected);
+    eprintln!("skinned_regions GPU correctives: {full:?} reference: {tucked:?}");
+    assert!(full.0.abs_diff(worn.0) < 50 && full.1.abs_diff(tucked.1) < 50 && full.2.abs_diff(tucked.2) < 50);
+    corrected.skins[0].truncate(2);
+    let blended = draw(&corrected);
+    eprintln!("skinned_regions bones only: {blended:?}");
+    assert!(full.2 < blended.2 && blended.2 < worn.2, "bones alone still lift the ear by 0.2 m");
 }

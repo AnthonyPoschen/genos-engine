@@ -231,6 +231,7 @@ pub struct Pack {
     pub draw_skin: Vec<(u32, u32)>,
     /// Binding 8 stores skin palettes, grass cover and distant wind.
     pub bones: Vec<crate::world::BoneDualQuat>,
+    pub(crate) tables: crate::correctives::Tables,
     /// Cells over the occluders and the lamps the light passes walk.
     pub grid: SceneGrid,
 }
@@ -622,6 +623,7 @@ pub(crate) fn pack_frame_with_lens(
     memory.admit_shapes(&shape_bytes);
     let places = resident_atlas(memory, world, view_proj);
     let mut bones = std::mem::take(&mut memory.bone_scratch);
+    let mut tables = crate::correctives::Tables::default();
     let mut skin_ranges = vec![None; world.skins.len()];
     let mut cover_base = None;
     let mut wind_base = None;
@@ -691,6 +693,9 @@ pub(crate) fn pack_frame_with_lens(
                         skin_ranges.get_mut(*skin).map_or((0, 0), |range| {
                             *range.get_or_insert_with(|| {
                                 let palette = &world.skins[*skin];
+                                if let Some(table) = world.correctives.get(skin) {
+                                    return tables.append(table, palette, &mut bones);
+                                }
                                 // Static tuft draws share one wind sample, regardless of root count.
                                 // A one-based index leaves zero for calm air.
                                 if palette.is_empty() && matches!(&draw, PackedDraw::Shape { material_flags, .. } if material_flags & crate::foliage::MAT_STRAND != 0) {
@@ -789,6 +794,7 @@ pub(crate) fn pack_frame_with_lens(
         draw_occluder,
         draw_skin,
         bones,
+        tables,
     };
     (pack, ranges, stats)
 }

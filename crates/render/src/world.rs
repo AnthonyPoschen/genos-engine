@@ -585,6 +585,10 @@ pub struct World {
     pub stream_textures: Vec<StreamedTexture>,
     /// Per-instance bone dual-quaternion palettes indexed by [`DrawKind::SkinnedMesh::skin`].
     pub skins: Vec<Vec<BoneDualQuat>>,
+    /// Skin index to resident corrective table. After the real bones, a pose
+    /// carries one record per shape (parent rotation in real, weight in dual.x).
+    /// Omit all driver records for ordinary blended skinning at distance.
+    pub correctives: std::collections::HashMap<usize, std::sync::Arc<crate::CorrectiveTable>>,
     /// Which scene this is, from its fixed layout (see `scene_identity`). The
     /// same scene built twice gets the same value. The renderer drops the surface cache when the
     /// value changes. The light key cannot do that: it changes every frame with
@@ -737,6 +741,7 @@ impl World {
             normal_atlas: MaterialAtlas::empty(),
             stream_textures: Vec::new(),
             skins: Vec::new(),
+            correctives: std::collections::HashMap::new(),
             identity,
         }
     }

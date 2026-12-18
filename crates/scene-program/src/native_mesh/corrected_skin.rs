@@ -2,14 +2,16 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use genos_math::{Quat, Vec3};
-use genos_render::BoneDualQuat;
+use genos_render::{BoneDualQuat, CorrectiveTable};
 use genos_scene::{MeshSnapshot, SnapshotCorrective};
 
-/// Each corrected vertex gets a single palette entry for its blended rotation
-/// and corrected translation. All triangle corners at that vertex share it.
+/// All corners of a corrected vertex share a synthetic joint. It addresses
+/// either an expanded CPU palette entry or a static GPU binding.
 #[derive(Clone)]
 pub struct CorrectedSkin {
     bones: usize,
+    gpu: bool,
+    enabled: bool,
     shapes: Arc<[SnapshotCorrective]>,
     vertices: Arc<[Binding]>,
     offsets: Vec<[f32; 3]>,
@@ -91,12 +93,42 @@ impl CorrectedSkin {
         snapshot.has_correctives = false;
         Ok(Self {
             bones,
+            gpu: false,
+            enabled: true,
             groups: groups.into(),
             signed: Vec::new(),
             shapes: std::mem::take(&mut snapshot.bone_correctives).into(),
             offsets: vec![[0.0; 3]; vertices.len()],
             vertices: vertices.into(),
         })
+    }
+
+    /// Convert once, before the first pose or any instance copies. The render
+    /// table owns the static deltas. Workers need only the driver parameters.
+    pub(super) fn prepare_gpu(&mut self) -> Result<Option<CorrectiveTable>, String> {
+        if self.vertices.is_empty() {
+            return Ok(None);
+        }
+        let bindings: Vec<_> = self
+            .vertices
+            .iter()
+            .map(|v| (self.groups[v.group], v.weights))
+            .collect();
+        let table = CorrectiveTable::new(self.bones, &bindings, &self.shapes)?;
+        for shape in Arc::make_mut(&mut self.shapes) {
+            shape.deltas = Vec::new();
+        }
+        self.vertices = Arc::default();
+        self.groups = Arc::default();
+        self.offsets = Vec::new();
+        self.gpu = true;
+        Ok(Some(table))
+    }
+
+    pub(super) fn set_enabled(&mut self, enabled: bool) -> bool {
+        let changed = self.enabled != enabled;
+        self.enabled = enabled;
+        changed
     }
 
     /// Write the rig and its corrected transforms to the instance's skin palette.
@@ -115,8 +147,33 @@ impl CorrectedSkin {
                 dqs.len()
             ));
         }
+        dest.clear();
+        dest.reserve(
+            self.bones
+                + if self.gpu {
+                    self.shapes.len()
+                } else {
+                    self.vertices.len()
+                },
+        );
+        dest.extend(dqs.iter().map(|&[real, dual]| BoneDualQuat { real, dual }));
+        if self.gpu {
+            // A bones-only palette keeps the original skin blend at lower LOD.
+            if self.enabled {
+                dest.extend(self.shapes.iter().map(|shape| {
+                    let (real, weight) = shape.driver(dqs);
+                    BoneDualQuat {
+                        real,
+                        dual: [weight, 0.0, 0.0, 0.0],
+                    }
+                }));
+            }
+            return Ok(());
+        }
         self.offsets.fill([0.0; 3]);
-        MeshSnapshot::apply_bone_correctives(&self.shapes, dqs, &mut self.offsets);
+        if self.enabled {
+            MeshSnapshot::apply_bone_correctives(&self.shapes, dqs, &mut self.offsets);
+        }
         // Neighbouring vertices often share all four joint indices but have
         // different weights. Align each tuple to its first quaternion once per
         // pose. Keep the original influence order and the per-vertex weights.
@@ -132,9 +189,6 @@ impl CorrectedSkin {
                 }
             })
         }));
-        dest.clear();
-        dest.reserve(self.bones + self.vertices.len());
-        dest.extend(dqs.iter().map(|&[real, dual]| BoneDualQuat { real, dual }));
         dest.extend(
             self.vertices
                 .iter()
@@ -293,6 +347,28 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn compact_palette_follows_the_parent_and_resets_after_a_bend() -> Result<(), String> {
+        let mut skin = CorrectedSkin::prepare(&mut triangle())?;
+        let _table = skin.prepare_gpu()?.ok_or("missing GPU table")?;
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let bend = [
+            [[0.0, h, 0.0, h], [h * 0.2, 0.0, h * 0.2, 0.0]],
+            [[-0.5, -0.5, 0.5, -0.5], [0.0; 4]],
+        ];
+        let mut palette = Vec::new();
+        skin.update(&bend, &mut palette)?;
+        assert_eq!(palette[2].real, bend[0][0]);
+        assert_eq!(palette[3].real, BoneDualQuat::IDENTITY.real);
+        for driver in &palette[2..] {
+            assert!((driver.dual[0] - 1.0).abs() < 1e-6);
+        }
+        let rest = [[[0.0, 0.0, 0.0, 1.0], [0.0; 4]]; 2];
+        skin.update(&rest, &mut palette)?;
+        assert_eq!(palette, [BoneDualQuat::IDENTITY; 4]);
         Ok(())
     }
 

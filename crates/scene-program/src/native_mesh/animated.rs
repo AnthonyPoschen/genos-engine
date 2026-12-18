@@ -131,6 +131,7 @@ struct Motion {
     animator: Animator,
     sampled: Vec<genos_scene::JointTransform>,
     skin: CorrectedSkin,
+    skin_dirty: bool,
     tick: u32,
     due: f64,
 }
@@ -143,6 +144,7 @@ pub struct AnimatedInstance {
     palette: usize,
     // Only groups sampled off the world need a back buffer.
     pending: Vec<BoneDualQuat>,
+    lods: Arc<[super::lod::Chain]>,
     surfaces: SurfaceMark,
     surface_end: usize,
 }
@@ -201,6 +203,7 @@ impl AnimatedMesh {
             animator,
             sampled: Vec::new(),
             skin,
+            skin_dirty: false,
             tick: 0,
             due: 1.0,
         };
@@ -215,6 +218,20 @@ impl AnimatedMesh {
     #[must_use]
     pub fn rest_positions(&self) -> &[[f32; 3]] {
         &self.positions
+    }
+
+    /// Attach with GPU evaluation of post-skin vertex corrections. Copies
+    /// share the same immutable table and retain independent driver palettes.
+    ///
+    /// # Errors
+    /// Invalid corrective table or an error from [`Self::attach`].
+    pub fn attach_gpu(mut self, world: &mut World) -> Result<AnimatedInstance, String> {
+        let table = self.motion.skin.prepare_gpu()?;
+        let actor = self.attach(world)?;
+        if let Some(table) = table {
+            world.correctives.insert(actor.palette, Arc::new(table));
+        }
+        Ok(actor)
     }
 
     /// Upload the selected outfit once. Use the returned handle with this world only.
@@ -241,6 +258,7 @@ impl AnimatedMesh {
             bounds: world.objects[start..].iter().map(|o| o.bounds).collect(),
             palette,
             pending: Vec::new(),
+            lods: world.objects[start..].iter().map(|o| super::lod::Chain::new(&o.kind)).collect(),
             surfaces,
             surface_end: world.surfaces.len(),
         };
@@ -253,6 +271,30 @@ impl AnimatedMesh {
 }
 
 impl AnimatedInstance {
+    /// Select shared bind geometry without replacing the pose, material or palette.
+    ///
+    /// # Errors
+    /// The animated draws were removed from the world.
+    pub fn select_lod(&self, world: &mut World, level: super::SkinLod) -> Result<(), String> {
+        let draws = world.objects.get_mut(self.objects.clone()).ok_or("lost animated draw")?;
+        for (draw, chain) in draws.iter_mut().zip(self.lods.iter()) {
+            chain.select(&mut draw.kind, level);
+        }
+        Ok(())
+    }
+
+    /// Draws owned by this instance, in material order.
+    #[must_use]
+    pub fn objects(&self) -> Range<usize> {
+        self.objects.clone()
+    }
+
+    /// Select whether to add pose-space offsets on the next sample.
+    /// Ordinary joint blending remains active at every detail level.
+    pub fn set_correctives_enabled(&mut self, enabled: bool) {
+        self.motion.skin_dirty |= self.motion.skin.set_enabled(enabled);
+    }
+
     /// Start a hidden copy at this actor's current animation state. The copy
     /// has its own clock and palette. Remove copies in reverse creation order.
     ///
@@ -276,6 +318,9 @@ impl AnimatedInstance {
             .clone();
         let palette = world.skins.len();
         world.skins.push(bones);
+        if let Some(table) = world.correctives.get(&self.palette).cloned() {
+            world.correctives.insert(palette, table);
+        }
         let start = world.objects.len();
         world.objects.extend_from_within(self.objects.clone());
         for object in &mut world.objects[start..] {
@@ -290,6 +335,7 @@ impl AnimatedInstance {
             bounds: self.bounds.clone(),
             palette,
             pending: Vec::new(),
+            lods: self.lods.clone(),
             surfaces: world.mark_surfaces(),
             surface_end: world.surfaces.len(),
         })
@@ -460,6 +506,7 @@ impl AnimatedInstance {
         world.objects.truncate(self.objects.start);
         if world.skins.len() == self.palette + 1 {
             world.skins.pop();
+            world.correctives.remove(&self.palette);
         }
         if world.surfaces.len() == self.surface_end {
             world.restore_surfaces(self.surfaces);
@@ -509,9 +556,10 @@ impl Motion {
             m.sampled.extend_from_slice(m.animator.pose());
             adjust(&mut m.animator);
         }
-        if changed {
+        if changed || m.skin_dirty {
             m.skin
                 .update(&m.rig.palette(m.animator.pose())?.dual_quats, palette)?;
+            m.skin_dirty = false;
         }
         Ok(())
     }

@@ -17,7 +17,7 @@ const float SKIN_WEIGHT_EPS = 1e-6;
 const float SKIN_NORM_EPS = 1e-12;
 const float SKIN_DOUBLE = 2.0;
 
-void skin_dqs(
+void blend_dqs(
     uint base,
     uint count,
     uvec4 joints,
@@ -68,4 +68,38 @@ void skin_dqs(
     vec3 t = SKIN_DOUBLE * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qr.xyz, qd.xyz));
     pos = pos + SKIN_DOUBLE * cross(qr.xyz, cross(qr.xyz, pos) + qr.w * pos) + t;
     norm = norm + SKIN_DOUBLE * cross(qr.xyz, cross(qr.xyz, norm) + qr.w * norm);
+}
+
+// Draws carrying bit 30 have a one-record header followed by bones and,
+// at full detail, one driver (parent rotation and weight) per shape.
+// Shared immutable tables grow down from the end of the same buffer.
+void skin_dqs(uint base, uint count, uvec4 joints, vec4 weights,
+              inout vec3 pos, inout vec3 norm) {
+    if ((count & 0x40000000u) == 0u) {
+        blend_dqs(base, count, joints, weights, pos, norm);
+        return;
+    }
+    uvec4 header = floatBitsToUint(bones.items[base].real);
+    base += 1u;
+    uint vertex = joints.x - header.x;
+    if (vertex >= header.y) {
+        blend_dqs(base, header.x, joints, weights, pos, norm);
+        return;
+    }
+    uint table = uint(bones.items.length()) - header.z;
+    BoneDq binding = bones.items[table + vertex];
+    uvec4 data = floatBitsToUint(binding.real);
+    uvec4 original = uvec4(data.x & 65535u, data.x >> 16u, data.y & 65535u, data.y >> 16u);
+    blend_dqs(base, header.x, original, binding.dual, pos, norm);
+    if (header.w == 0u) return;
+    for (uint i = data.z; i < data.z + data.w; ++i) {
+        BoneDq pair = bones.items[table + header.y + (i >> 1u)];
+        vec4 delta = (i & 1u) == 0u ? pair.real : pair.dual;
+        BoneDq driver = bones.items[base + header.x + floatBitsToUint(delta.w)];
+        if (driver.dual.x > SKIN_WEIGHT_EPS) {
+            vec4 q = driver.real;
+            vec3 rotated = delta.xyz + SKIN_DOUBLE * cross(q.xyz, cross(q.xyz, delta.xyz) + q.w * delta.xyz);
+            pos += driver.dual.x * rotated;
+        }
+    }
 }

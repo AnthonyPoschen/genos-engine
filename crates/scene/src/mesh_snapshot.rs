@@ -81,6 +81,20 @@ pub struct SnapshotCorrective {
     pub deltas: Vec<(u32, [f32; 3])>,
 }
 
+impl SnapshotCorrective {
+    /// Parent rotation and effective shape weight shared by CPU and GPU skinning.
+    #[must_use]
+    pub fn driver(&self, dqs: &[[[f32; 4]; 2]]) -> ([f32; 4], f32) {
+        let real = |at: Option<u32>| -> [f32; 4] {
+            at.and_then(|at| usize::try_from(at).ok()).and_then(|at| dqs.get(at)).map_or([0.0, 0.0, 0.0, 1.0], |dq| dq[0])
+        };
+        let parent = real(self.parent);
+        let local = quat_mul(quat_conj(parent), real(Some(self.bone)));
+        let weight = corrective_weight(self, local);
+        (parent, if weight <= 1e-6 { 0.0 } else { weight })
+    }
+}
+
 /// One check and what it found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotCheck {
@@ -674,14 +688,9 @@ impl MeshSnapshot {
     /// turn from its parent about the shape's axis, and each offset turns by
     /// the parent's skinning rotation. `dqs` is the pose's bone palette.
     pub fn apply_bone_correctives(correctives: &[SnapshotCorrective], dqs: &[[[f32; 4]; 2]], dst: &mut [[f32; 3]]) {
-        let real = |at: Option<u32>| -> [f32; 4] {
-            at.and_then(|at| usize::try_from(at).ok()).and_then(|at| dqs.get(at)).map_or([0.0, 0.0, 0.0, 1.0], |dq| dq[0])
-        };
         for shape in correctives {
-            let parent = real(shape.parent);
-            let local = quat_mul(quat_conj(parent), real(Some(shape.bone)));
-            let weight = corrective_weight(shape, local);
-            if weight <= 1e-6 {
+            let (parent, weight) = shape.driver(dqs);
+            if weight == 0.0 {
                 continue;
             }
             for &(at, delta) in &shape.deltas {

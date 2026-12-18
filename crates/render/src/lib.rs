@@ -22,6 +22,8 @@ mod mesh;
 mod mesh_field;
 mod landscape;
 mod occ_grid;
+mod correctives;
+pub use correctives::CorrectiveTable;
 mod pack;
 mod particle_sim;
 mod particles;

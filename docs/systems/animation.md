@@ -69,6 +69,31 @@ order to reclaim the appended draws.
 Run `cargo test -p genos-scene-program --features mesh --test project_mesh`
 to check independent poses, surface reuse and cleanup.
 
+## Native GPU correctives and geometry detail
+
+Use `AnimatedMesh::attach_gpu` for an animated native mesh in a raster
+world. The mesh viewer and the CPU reference path still support inspection
+of the deformed vertices. A shape driver supplies the parent rotation and
+weight once per sampled pose. Both raster passes blend the original skin
+weights, then apply the vertex's sparse offsets in the parent frames.
+A corrected joint index addresses a static binding shared by duplicates.
+The upload stores that table at the end of each flight's bone buffer and
+the moving palettes at the front. The storage range limit covers both.
+
+`AnimatedInstance::select_lod` selects full geometry or lazily builds
+shared variants using 14, 28 and 56 mm cells. Only connected corners in a
+cell can collapse. Splits in UVs, weights and colour and hard edges stay
+fixed. Tiny draws, dynamic masks and per-corner morphs use full geometry.
+The caller controls distance and can disable offsets independently with
+`set_correctives_enabled` before sampling. A bones-only palette still
+resolves the original four weights. The display policy has no effect on
+the simulated pose or network state.
+
+Run `cargo test -p genos-render --test skinned_regions` for the Vulkan
+readback with overlapping offsets and a rotated parent. Run
+`cargo test -p genos-scene-program --features mesh --lib native_mesh::lod`
+for corner bindings and `--test project_mesh` for pose and copy lifetimes.
+
 ## 1. Goal
 Play glTF skinned characters with blended clips, a data-driven state machine, root motion and later IK, on the GPU, deterministic enough that a server and clients agree on poses that matter to gameplay.
 

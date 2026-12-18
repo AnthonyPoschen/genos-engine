@@ -305,3 +305,65 @@ fn sampling_on_workers_matches_the_individual_layer_updates() -> Result<(), Stri
     assert_eq!(world.skins.len(), 0);
     Ok(())
 }
+
+#[test]
+fn gpu_copies_share_offsets_but_choose_detail_independently() -> Result<(), String> {
+    use genos_scene_program::native_mesh::Transform;
+    use std::sync::Arc;
+
+    let (file, mut mesh) = linked_box();
+    let deltas = mesh
+        .model
+        .vertices
+        .keys()
+        .map(|id| format!(r#""{id}":[0.0,0.25,0.0]"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    mesh.run(&genos_json::parse(&format!(
+        r#"{{"command":"add_corrective_shape","name":"tip","bone":"root","axis":"z","trigger_deg":90,"falloff_deg":45,"deltas":{{{deltas}}}}}"#
+    ))?)?;
+    mesh.save_file(&file)?;
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO,
+        half_x: 1.0,
+        half_z: 1.0,
+        color: [0.5; 3],
+    }));
+    let original = AnimatedMesh::load(&file)?.attach_gpu(&mut world)?;
+    let mut copy = original.duplicate(&mut world)?;
+    assert_eq!(original.objects().end, copy.objects().start);
+    assert!(Arc::ptr_eq(&world.correctives[&0], &world.correctives[&1]));
+    // All eight vertices share one driver. A copy only adds one bone and one driver.
+    assert_eq!(world.skins[0].len(), 2);
+    assert_eq!(world.skins[0][1].dual, [0.0; 4]);
+    copy.set_correctives_enabled(false);
+    copy.update(&mut world, 0.0, Transform::IDENTITY, true)?;
+    assert_eq!(world.skins[1].len(), 1);
+    assert_eq!(world.skins[0].len(), 2);
+    copy.set_correctives_enabled(true);
+    copy.update(&mut world, 0.0, Transform::IDENTITY, true)?;
+    assert_eq!(world.skins[1], world.skins[0]);
+    let mut frames = Vec::new();
+    copy.update_with_pose(&mut world, 0.0, Transform::IDENTITY, true, |animator| {
+        let (skeleton, pose) = animator.pose_mut().expect("bound rig");
+        genos_scene::ik::turn_end(
+            skeleton,
+            pose,
+            0,
+            genos_math::Quat::new(0.0, 0.0, 1.0, 0.0),
+            0.5,
+            &mut frames,
+        );
+    })?;
+    assert!((world.skins[1][1].dual[0] - 1.0).abs() < 1e-5);
+    assert_eq!(world.skins[0][1].dual, [0.0; 4]);
+    copy.remove(&mut world);
+    assert_eq!(world.correctives.len(), 1);
+    original.remove(&mut world);
+    assert!(world.correctives.is_empty());
+    let cpu = AnimatedMesh::load(&file)?.attach(&mut world)?;
+    assert!(world.correctives.is_empty());
+    assert_eq!(world.skins[0].len(), 9);
+    cpu.remove(&mut world);
+    Ok(())
+}
