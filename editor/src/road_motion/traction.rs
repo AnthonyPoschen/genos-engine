@@ -252,7 +252,11 @@ impl RoadCar {
                 .drive_demand(load, i, speed, dt, ride)
                 .clamp(-longitudinal_limit, longitudinal_limit);
             let reserve = (p.limit.powi(2) - p.drive.powi(2)).max(0.).sqrt().min(stop);
-            p.side = lateral_demand.clamp(-reserve, reserve);
+            p.side = if lateral_demand * side > 0. {
+                0.
+            } else {
+                lateral_demand.clamp(-reserve, reserve)
+            };
             let impulse = (forward * p.drive + lateral * p.side) * dt;
             body.apply_impulse(p.arm, impulse);
             p.impulse = impulse + p.normal * (load * dt);

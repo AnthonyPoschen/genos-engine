@@ -281,3 +281,19 @@ fn a_small_sideways_drift_cannot_oscillate_under_braking_at_walking_speed() -> R
     }
     Ok(())
 }
+
+#[test]
+fn reversing_a_drift_cannot_turn_stored_shear_into_thrust() -> Result<(), String> {
+    let mut car = runway("pavement", "pavement")?;
+    car.speed = 20.;
+    car.slide = Vec3::X * 2.;
+    for _ in 0..6 {
+        car.step(DT, 0., 0., false, &FLAT);
+    }
+    car.slide = -Vec3::X;
+    car.step(DT, 0., 0., false, &FLAT);
+    for p in car.ride.ok_or("springs")?.patches {
+        assert!(p.slip < 0. && p.side * p.slip <= 0.);
+    }
+    Ok(())
+}
