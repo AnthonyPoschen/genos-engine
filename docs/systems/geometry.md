@@ -63,6 +63,8 @@ Compare like resolutions. A frame that omits content cannot establish the speed 
 
 ## Dense forest
 
+See the [frozen 1440p measurements and images](geometry/experiments/forest-before/README.md) for the first three repetitions and the missing soldier control.
+
 The [forest](../../debug/scenes/geometry/forest.scene) keeps the ridge encounter and adds
 [conifers](../../debug/geometry/src/forest.rs) and [shrubs](../../debug/geometry/src/shrubs.rs).
 At full density it has 31,079 trees including the two original detailed trees, and 17,540 shrubs.
