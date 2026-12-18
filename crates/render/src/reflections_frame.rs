@@ -1176,7 +1176,7 @@ impl Gpu {
                 }
                 if portal {
                     // The portal shader reads the original, unshifted instance index.
-                    (self.fns.cmd_draw)(self.cmd, draw.count, 1, draw.first, draw.instance);
+                    self.draw_geometry(draw, 1, draw.instance);
                 } else {
                     self.draw_span(draw);
                 }

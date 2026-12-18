@@ -85,6 +85,7 @@ impl Gpu {
     }
 
     pub(super) fn destroy_bone_buffers(&mut self) {
+        self.destroy_skin_cache();
         let mut bone_bufs =
             std::mem::replace(&mut self.bone_bufs, [Buffer::empty(), Buffer::empty()]);
         self.destroy_buffer(&mut bone_bufs[0]);
@@ -179,12 +180,129 @@ impl Gpu {
         Ok(())
     }
 
+    pub(super) fn make_desc_layout(&self) -> Result<Handle, String> {
+        #[repr(C)]
+        struct Binding {
+            binding: u32,
+            kind: u32,
+            count: u32,
+            stages: u32,
+            samplers: *const c_void,
+        }
+        #[repr(C)]
+        struct Info {
+            s_type: i32,
+            next: *const c_void,
+            flags: u32,
+            count: u32,
+            bindings: *const Binding,
+        }
+        let bindings = [
+            Binding {
+                binding: 0,
+                kind: 7,
+                count: 1,
+                stages: 0x1 | 0x10 | 0x20,
+                samplers: std::ptr::null(),
+            },
+            Binding {
+                binding: 2,
+                kind: 7,
+                count: 1,
+                stages: 0x10,
+                samplers: std::ptr::null(),
+            },
+            Binding {
+                binding: 3,
+                kind: 7,
+                count: 1,
+                stages: 0x1,
+                samplers: std::ptr::null(),
+            },
+            // Atlas mode and base colour feed both displacement and shading.
+            Binding {
+                binding: 1,
+                kind: 6,
+                count: 1,
+                stages: 0x1 | 0x10,
+                samplers: std::ptr::null(),
+            },
+            Binding {
+                binding: 4,
+                kind: 1,
+                count: 1,
+                stages: 0x1 | 0x10,
+                samplers: std::ptr::null(),
+            },
+            Binding {
+                binding: 5,
+                kind: 7,
+                count: 1,
+                stages: 0x10 | 0x20,
+                samplers: std::ptr::null(),
+            },
+            // GI G-buffer (gbuffer.frag writes it).
+            Binding {
+                binding: 6,
+                kind: 7,
+                count: 1,
+                stages: 0x10,
+                samplers: std::ptr::null(),
+            },
+            // Device-local normal atlas. Same readers as binding 4.
+            Binding {
+                binding: 7,
+                kind: 1,
+                count: 1,
+                stages: 0x10,
+                samplers: std::ptr::null(),
+            },
+            // Vertex skin palettes and fragment terrain cover share the upload.
+            Binding {
+                binding: 8,
+                kind: 7,
+                count: 1,
+                stages: 0x1 | 0x10 | 0x20,
+                samplers: std::ptr::null(),
+            },
+            // Device-local post-skin transforms shared by all vertex passes.
+            Binding {
+                binding: 9,
+                kind: 7,
+                count: 1,
+                stages: 0x1 | 0x20,
+                samplers: std::ptr::null(),
+            },
+        ];
+        let info = Info {
+            s_type: 32,
+            next: std::ptr::null(),
+            flags: 0,
+            count: u32::try_from(bindings.len()).unwrap_or_default(),
+            bindings: bindings.as_ptr(),
+        };
+        let mut layout = std::ptr::null_mut();
+        unsafe {
+            super::check(
+                (self.fns.create_desc_layout)(
+                    self.device,
+                    std::ptr::from_ref(&info).cast(),
+                    std::ptr::null(),
+                    &mut layout,
+                ),
+                "descriptor layout",
+            )?;
+        }
+        Ok(layout)
+    }
+
     pub(super) fn write_descriptors(
         &self,
         set: Handle,
         scene: &Buffer,
         instances: &Buffer,
         bones: &Buffer,
+        transforms: &Buffer,
     ) -> Result<(), String> {
         #[repr(C)]
         struct BufInfo {
@@ -228,6 +346,7 @@ impl Gpu {
             buf(self.mesh_field.buffer),
             buf(gbuf),
             buf(bones.buffer),
+            buf(transforms.buffer),
         ];
         let mode = BufInfo {
             buffer: self.atlas_mode.buffer,
@@ -275,6 +394,7 @@ impl Gpu {
             ssbo(5, &infos[3]),
             ssbo(6, &infos[4]),
             ssbo(8, &infos[5]),
+            ssbo(9, &infos[6]),
             Write {
                 s_type: 35,
                 next: std::ptr::null(),

@@ -9,13 +9,19 @@
 //! no users returns to the free list. The free span stays untouched until the
 //! in-flight frames can no longer read it.
 
+mod indexed;
+pub(crate) use indexed::WORDS;
+
 use crate::pack::GpuVertex;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Block {
     pub offset: u32,
+    /// Original corner count, independent of physical storage.
     pub count: u32,
+    /// Unique vertices before the index suffix, or None for a direct draw.
+    pub vertices: Option<u32>,
 }
 
 struct Live {
@@ -23,6 +29,17 @@ struct Live {
     offset: u32,
     count: u32,
     used: bool,
+    indexed_corners: Option<u32>,
+}
+
+impl Live {
+    fn draw(&self) -> Block {
+        Block {
+            offset: self.offset,
+            count: self.indexed_corners.unwrap_or(self.count),
+            vertices: self.indexed_corners.map(|n| self.count - n.div_ceil(WORDS)),
+        }
+    }
 }
 
 struct Free {
@@ -88,11 +105,12 @@ impl MeshPool {
                 self.shared_vertices += u64::from(block.count);
             }
             block.used = true;
-            return Some(Block {
-                offset: block.offset,
-                count: block.count,
-            });
+            return Some(block.draw());
         }
+        self.insert(key, verts, None)
+    }
+
+    fn insert(&mut self, key: u64, verts: &[GpuVertex], indexed_corners: Option<u32>) -> Option<Block> {
         if verts.is_empty() {
             return None;
         }
@@ -105,9 +123,10 @@ impl MeshPool {
             offset,
             count,
             used: true,
+            indexed_corners,
         });
         self.dirty.push((offset, count));
-        Some(Block { offset, count })
+        self.live.last().map(Live::draw)
     }
 
     pub fn keep_nearby(
@@ -187,6 +206,18 @@ impl MeshPool {
 
     pub fn live_vertices(&self) -> u64 {
         self.live.iter().map(|b| u64::from(b.count)).sum()
+    }
+
+    /// Original corners and unique vertices of resident indexed skins.
+    pub fn indexed_counts(&self) -> (u64, u64) {
+        let mut counts = (0, 0);
+        for block in &self.live {
+            if let Some(corners) = block.indexed_corners {
+                counts.0 += u64::from(corners);
+                counts.1 += u64::from(block.count - corners.div_ceil(WORDS));
+            }
+        }
+        counts
     }
 
     pub fn fragmented(&self) -> bool {

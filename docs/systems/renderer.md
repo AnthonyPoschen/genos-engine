@@ -152,6 +152,14 @@ geometry key share one vertex range. Particles and the overlay use separate
 buffers. The renderer admits visible shapes first. A turn can reuse the CPU
 vertices and GPU range of a nearby shape without another upload.
 
+On a cache miss, the renderer compares all 64 bytes of each packed skinned
+corner after bind-pose morphs. Matching corners share a vertex. UV seams,
+hard normals, colours, weights and corrective joints can still split it.
+When the new block is smaller, it holds unique vertices followed by local
+32-bit indices in the original triangle order. Depth, colour and reflection
+draws skip hidden triangle ranges in this same order. Compaction moves the
+whole block, so the indices stay valid.
+
 The renderer keeps previously drawn shapes within the terrain horizon or
 1,024 m, whichever is greater. It measures distance from the eye to the
 nearest point on each object's bounds. It never loads unseen shapes to fill
@@ -163,15 +171,22 @@ radius. At the reserve the cache empties. The renderer also releases excess
 GPU buffer capacity above 64 MiB at that point. The scene's frame budget
 limits the combined size of visible shapes, cached shapes and particle images.
 
-Each `gpu_shapes` log entry gives the radius in metres and the following
-sizes in bytes before that frame's transfers.
+Each `gpu_shapes` log entry gives the radius in metres and pool statistics
+before that frame's transfers.
 
 - `live_bytes` includes `cached_bytes` for off-camera shapes.
 - `shared_bytes` counts vertex data that repeated instances share.
 - `span_bytes` includes holes before compaction. `capacity_bytes` is the
   current GPU buffer size.
-- `uploaded_bytes` counts cumulative CPU-to-GPU vertex transfers.
+- `indexed_corners` and `indexed_vertices` count original corners and stored
+  vertices across resident indexed skins. Each shared block counts once.
+  Hardware vertex shader invocations also depend on index order and caching.
+- `uploaded_bytes` counts cumulative CPU-to-GPU vertex and index transfers.
   Subtract two samples to measure traffic across a turn or a lap.
+
+Run `cargo test -p genos-render --lib pool::indexed` to check exact seam
+preservation and relocation. Run `cargo test -p genos-render --test skinned_regions`
+for GPU readback of a hidden region and a morphed quad.
 
 Run `cargo test -p genos-render --test material_stream a_turn_reuses`
 to check a turn with space for both meshes, only the nearer mesh and neither.

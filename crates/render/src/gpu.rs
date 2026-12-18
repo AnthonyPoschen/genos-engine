@@ -187,6 +187,7 @@ mod plant_pass;
 mod pipeline_cache;
 mod shapes;
 mod skinning;
+mod skin_cache;
 mod stage;
 mod stream_probe;
 mod memory_log;
@@ -1233,13 +1234,7 @@ impl Renderer {
                     if !self.memory.contains_shape(*key) {
                         continue;
                     }
-                    let block = if self.shapes.contains(*key) {
-                        self.shapes.use_mesh(*key, &[])
-                    } else {
-                        let local = pack::build_shape(world, source);
-                        self.shapes.use_mesh(*key, &local)
-                    };
-                    let Some(block) = block else {
+                    let Some(block) = self.resident_shape(*key, world, source) else {
                         continue;
                     };
                     let instance = instances.len() as u32;
@@ -1282,18 +1277,8 @@ impl Renderer {
                         Some(crate::world::DrawKind::SkinnedMesh { hidden, .. }) => hidden,
                         _ => &[],
                     };
-                    for (first, count) in pack::shown_spans(block.offset, block.count, hidden) {
-                        let span = DrawSpan {
-                            plants,
-                            lens_only: 0,
-                            lens_copies: 0,
-                            first_copy: 0,
-                            copies,
-                            shapes: true,
-                            first,
-                            count,
-                            instance,
-                        };
+                    let spans = DrawSpan::shape(block, hidden, plants, copies, instance);
+                    for span in spans {
                         span.append(&mut draws, ranges.get(draw_i).copied().unwrap_or_default());
                     }
                 }
@@ -1310,6 +1295,7 @@ impl Renderer {
                         first_copy: 0,
                         copies: 1,
                         shapes: false,
+                        index_bytes: None,
                         first,
                         count: verts.len() as u32,
                         instance: 0,
@@ -1336,6 +1322,7 @@ impl Renderer {
                     first_copy: 0,
                     copies: 1,
                     shapes: false,
+                    index_bytes: None,
                     first: 0,
                     count,
                     instance: 0,
@@ -1360,6 +1347,7 @@ impl Renderer {
         if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
             pack.relative_z = relative_z;
         }
+        self.gpu.prepare_skin_cache(&mut pack.bones, &pack.tables)?;
         let plants = indirect.then_some(plant_inputs::Frame {
             world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
         });
@@ -1952,6 +1940,7 @@ struct DrawSpan {
     first_copy: u32,
     copies: u32,
     shapes: bool,
+    index_bytes: Option<u64>,
     first: u32,
     count: u32,
     instance: u32,
@@ -2098,6 +2087,7 @@ struct Gpu {
     instance_bufs: [Buffer; 2],
     bone_bufs: [Buffer; 2],
     table_keys: [Vec<u64>; 2],
+    skin_cache: skin_cache::Cache,
     draws: Vec<DrawSpan>,
     vertex_count: u32,
     overlay_count: u32,
@@ -2517,6 +2507,8 @@ struct Fns {
     cmd_end_rp: FnCmd,
     cmd_bind_pipe: FnBindPipe,
     cmd_bind_vb: FnBindVb,
+    cmd_bind_index: unsafe extern "system" fn(Handle, Handle, u64, u32),
+    cmd_draw_indexed: unsafe extern "system" fn(Handle, u32, u32, u32, i32, u32),
     cmd_draw: FnDraw,
     cmd_draw_indirect: FnDrawIndirect,
     cmd_push: FnPush,
@@ -3108,6 +3100,7 @@ impl Gpu {
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
                 table_keys: Default::default(),
+                skin_cache: skin_cache::Cache::default(),
                 draws: Vec::new(),
                 vertex_count: 0,
                 overlay_count: 0,
@@ -4109,8 +4102,8 @@ impl Gpu {
                     copies.as_ptr().cast::<u8>(),
                 );
             }
-            // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ.
-            self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x4);
+            // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ | INDEX_READ.
+            self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x6);
             let ended = unsafe { check((self.fns.end_cmd)(cmd), "end shape copy") };
             let submitted = ended.and_then(|()| self.oracle_submit(cmd));
             self.drop_copy_pool(pool);
@@ -4477,6 +4470,7 @@ impl Gpu {
                 }
                 self.frame_stamp(slot, FrameStamp::Setup);
                 self.record_particle_compute()?;
+                self.record_skin_cache();
                 self.record_plants(false);
                 self.raster_scene(
                     self.framebuffer,
@@ -5598,114 +5592,6 @@ impl Gpu {
         Ok(sem)
     }
 
-    fn make_desc_layout(&self) -> Result<Handle, String> {
-        #[repr(C)]
-        struct Binding {
-            binding: u32,
-            kind: u32,
-            count: u32,
-            stages: u32,
-            samplers: *const c_void,
-        }
-        #[repr(C)]
-        struct Info {
-            s_type: i32,
-            next: *const c_void,
-            flags: u32,
-            count: u32,
-            bindings: *const Binding,
-        }
-        let bindings = [
-            Binding {
-                binding: 0,
-                kind: 7,
-                count: 1,
-                stages: 0x1 | 0x10 | 0x20,
-                samplers: std::ptr::null(),
-            },
-            Binding {
-                binding: 2,
-                kind: 7,
-                count: 1,
-                stages: 0x10,
-                samplers: std::ptr::null(),
-            },
-            Binding {
-                binding: 3,
-                kind: 7,
-                count: 1,
-                stages: 0x1,
-                samplers: std::ptr::null(),
-            },
-            // Atlas mode and base colour feed both displacement and shading.
-            Binding {
-                binding: 1,
-                kind: 6,
-                count: 1,
-                stages: 0x1 | 0x10,
-                samplers: std::ptr::null(),
-            },
-            Binding {
-                binding: 4,
-                kind: 1,
-                count: 1,
-                stages: 0x1 | 0x10,
-                samplers: std::ptr::null(),
-            },
-            Binding {
-                binding: 5,
-                kind: 7,
-                count: 1,
-                stages: 0x10 | 0x20,
-                samplers: std::ptr::null(),
-            },
-            // GI G-buffer (gbuffer.frag writes it).
-            Binding {
-                binding: 6,
-                kind: 7,
-                count: 1,
-                stages: 0x10,
-                samplers: std::ptr::null(),
-            },
-            // Device-local normal atlas. Same readers as binding 4.
-            Binding {
-                binding: 7,
-                kind: 1,
-                count: 1,
-                stages: 0x10,
-                samplers: std::ptr::null(),
-            },
-            // Vertex skin palettes and fragment terrain cover share the upload.
-            Binding {
-                binding: 8,
-                kind: 7,
-                count: 1,
-                stages: 0x1 | 0x10,
-                samplers: std::ptr::null(),
-            },
-        ];
-        let info = Info {
-            s_type: 32,
-            next: std::ptr::null(),
-            flags: 0,
-            count: bindings.len() as u32,
-            bindings: bindings.as_ptr(),
-        };
-        let mut layout = std::ptr::null_mut();
-        unsafe {
-            check(
-                (self.fns.create_desc_layout)(
-                    self.device,
-                    &info as *const Info as *const u8,
-                    std::ptr::null(),
-                    &mut layout,
-                ),
-                "descriptor layout",
-            )?;
-        }
-        Ok(layout)
-    }
-
     fn make_scene_buffers(&mut self) -> Result<(), String> {
         self.scene_buf = self.make_buffer(pack::SCENE_CAPACITY as u64, 0x20, Memory::Upload)?;
         let share = self.light_families();
@@ -5863,6 +5749,7 @@ impl Gpu {
                 &self.frame_scene[slot],
                 &self.instance_bufs[slot],
                 &self.bone_bufs[slot],
+                self.skin_cache.output(slot, &self.bone_bufs[slot]),
             )?;
         }
         Ok(())
@@ -10433,6 +10320,8 @@ fn load_fns(
             cmd_end_rp: d!("vkCmdEndRenderPass"),
             cmd_bind_pipe: d!("vkCmdBindPipeline"),
             cmd_bind_vb: d!("vkCmdBindVertexBuffers"),
+            cmd_bind_index: d!("vkCmdBindIndexBuffer"),
+            cmd_draw_indexed: d!("vkCmdDrawIndexed"),
             cmd_draw: d!("vkCmdDraw"),
             cmd_draw_indirect: d!("vkCmdDrawIndirect"),
             cmd_push: d!("vkCmdPushConstants"),

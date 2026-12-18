@@ -3,8 +3,20 @@ impl Gpu {
     // The low 16 bits select a plant or blade, with no extra draw per copy.
     fn draw_span(&self, draw: &DrawSpan) {
         debug_assert!((1..=65535).contains(&draw.copies));
+        self.draw_geometry(draw, draw.copies, (draw.instance << 16) | draw.first_copy);
+    }
+
+    fn draw_geometry(&self, draw: &DrawSpan, copies: u32, instance: u32) {
+        // SAFETY: upload_shapes validates signed base offsets. The local u32
+        // stream belongs to this resident vertex block and shares its lifetime.
         unsafe {
-            (self.fns.cmd_draw)(self.cmd, draw.count, draw.copies, draw.first, (draw.instance << 16) | draw.first_copy);
+            if let Some(index) = draw.index_bytes {
+                let offset = u64::from(draw.first) * shapes::STRIDE + index;
+                (self.fns.cmd_bind_index)(self.cmd, self.shapes.buffer, offset, 1);
+                (self.fns.cmd_draw_indexed)(self.cmd, draw.count, copies, 0, draw.first.cast_signed(), instance);
+            } else {
+                (self.fns.cmd_draw)(self.cmd, draw.count, copies, draw.first, instance);
+            }
         }
     }
 

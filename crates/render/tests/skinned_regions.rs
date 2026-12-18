@@ -124,20 +124,23 @@ fn a_hidden_region_draws_nothing_and_a_slot_shape_moves_the_skinned_vertices() {
     let renderer = &mut *owner.device;
     renderer.set_debug_view(DebugView { mode: ViewMode::Albedo, lamp: 0 });
     let camera = Camera::new(0.0, 3.0, 0.0);
-    let mut draw = |world: &World| {
+    let mut draw = |world: &World, expected_cache: Option<u32>| {
+        renderer.set_skin_cache_enabled(expected_cache.is_some());
         let mut pixels = Vec::new();
         for _ in 0..3 {
             let _ = window.pump();
             pixels = renderer.draw(world, &camera, true).expect("draw").expect("readback");
         }
+        assert_eq!(renderer.skin_cache_failure(), None);
+        assert_eq!(renderer.skin_cache_vertices(), expected_cache.unwrap_or_default());
         count(&pixels, width)
     };
-    let worn = draw(&world(Vec::new(), Vec::new()));
+    let worn = draw(&world(Vec::new(), Vec::new()), Some(0));
     eprintln!("skinned_regions bare: hand {} ear top {} ear low {}", worn.0, worn.1, worn.2);
     assert!(worn.0 > 1000 && worn.1 + worn.2 > 1000, "both quads draw: {worn:?}");
     assert!(worn.1 > 100 && worn.2 > 100, "the ear straddles the middle row: {worn:?}");
 
-    let gloved = draw(&world(vec![[0, 2]], Vec::new()));
+    let gloved = draw(&world(vec![[0, 2]], Vec::new()), Some(0));
     eprintln!("skinned_regions gloved: hand {} ear top {} ear low {}", gloved.0, gloved.1, gloved.2);
     assert_eq!(gloved.0, 0, "the hidden hand draws nothing: {gloved:?}");
     assert!((gloved.1 + gloved.2).abs_diff(worn.1 + worn.2) < 50, "the ear still draws: {gloved:?} vs {worn:?}");
@@ -145,7 +148,7 @@ fn a_hidden_region_draws_nothing_and_a_slot_shape_moves_the_skinned_vertices() {
     // The ear's slot shape lifts it 0.8 m before skinning.
     let mut morph = vec![[0.0; 3]; 6];
     morph.extend(vec![[0.0, 0.8, 0.0]; 6]);
-    let tucked = draw(&world(Vec::new(), morph));
+    let tucked = draw(&world(Vec::new(), morph), Some(0));
     eprintln!("skinned_regions tucked: hand {} ear top {} ear low {}", tucked.0, tucked.1, tucked.2);
     assert!(tucked.0.abs_diff(worn.0) < 50, "the hand has no offset and stays: {tucked:?} vs {worn:?}");
     assert!(tucked.2 < worn.2 / 4, "the lifted ear leaves the lower half: {tucked:?} vs {worn:?}");
@@ -179,11 +182,42 @@ fn a_hidden_region_draws_nothing_and_a_slot_shape_moves_the_skinned_vertices() {
         BoneDualQuat { real: [0., 0., q, q], dual: [0.5, 0., 0., 0.] },
         BoneDualQuat { dual: [0.5, 0., 0., 0.], ..BoneDualQuat::IDENTITY },
     ]);
-    let full = draw(&corrected);
+    let full = draw(&corrected, Some(6));
     eprintln!("skinned_regions GPU correctives: {full:?} reference: {tucked:?}");
     assert!(full.0.abs_diff(worn.0) < 50 && full.1.abs_diff(tucked.1) < 50 && full.2.abs_diff(tucked.2) < 50);
+    assert_eq!(draw(&corrected, None), full, "direct and cached poses match");
+    let pose = corrected.skins[0].clone();
     corrected.skins[0].truncate(2);
-    let blended = draw(&corrected);
+    let blended = draw(&corrected, Some(0));
     eprintln!("skinned_regions bones only: {blended:?}");
     assert!(full.2 < blended.2 && blended.2 < worn.2, "bones alone still lift the ear by 0.2 m");
+
+    // The body only draws the green hand. Its *last* six bindings also
+    // drive the garment's first six, exercising both halves of a remap word.
+    let mut layered = world(vec![[2, 4]], Vec::new());
+    let mut garment = corrected.objects.last().expect("ear").clone();
+    if let DrawKind::SkinnedMesh { skin, hidden, .. } = &mut garment.kind {
+        *skin = 1;
+        *hidden = vec![[0, 2]];
+    }
+    layered.objects.push(garment);
+    layered.skins = vec![pose.clone(), pose];
+    let binding = ([0, 1, 0, 0], [0.75, 0.25, 0., 0.]);
+    let mut shapes = [shape([0.6, 0., 0.]), shape([0., 0.6, 0.])];
+    shapes[1].trigger_deg = 45.;
+    let mut layer = genos_render::CorrectiveTable::new(2, &[binding; 6], &shapes).expect("garment");
+    for driver in &mut shapes {
+        for (i, _) in &mut driver.deltas {
+            *i += 6;
+        }
+    }
+    let body = std::sync::Arc::new(genos_render::CorrectiveTable::new(2, &[binding; 12], &shapes).expect("body"));
+    assert!(layer.share_with(&body));
+    layered.correctives.insert(0, body);
+    layered.correctives.insert(1, layer.into());
+    assert_eq!(draw(&layered, Some(12)), full, "garment reuses the lifted ear from the body");
+    assert_eq!(draw(&layered, None), full, "garment fallback uses original deltas");
+    layered.skins[1][3].dual[0] = 0.;
+    let split = draw(&layered, Some(18));
+    assert_eq!(split, draw(&layered, None), "divergent layer uses its own pose");
 }

@@ -1,8 +1,10 @@
 //! Sparse post-skin deltas shared across poses and both raster passes.
 //! See `skin_dqs.glsl` for the matching binding 8 decoder.
 
+mod sharing;
 use crate::BoneDualQuat;
 use genos_scene::SnapshotCorrective;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -16,6 +18,13 @@ pub struct CorrectiveTable {
     bones: u32,
     vertices: u32,
     drivers: usize,
+    definitions: Vec<[u32; 7]>,
+    alias: Option<sharing::Alias>,
+}
+
+// GPU offsets fit in u32 and address arrays allocated on this host.
+fn index_of(word: u32) -> usize {
+    usize::try_from(word).unwrap_or_default()
 }
 
 fn word(value: usize) -> Result<u32, String> {
@@ -94,6 +103,22 @@ impl CorrectiveTable {
             bones: word(bone_count)?,
             vertices: word(bindings.len())?,
             drivers: shapes.len(),
+            definitions: shapes
+                .iter()
+                .map(|s| {
+                    let [x, y, z] = s.axis.map(f32::to_bits);
+                    [
+                        s.bone,
+                        s.parent.unwrap_or(u32::MAX),
+                        x,
+                        y,
+                        z,
+                        s.trigger_deg.to_bits(),
+                        s.falloff_deg.to_bits(),
+                    ]
+                })
+                .collect(),
+            alias: None,
         })
     }
 }
@@ -104,9 +129,27 @@ impl CorrectiveTable {
 pub(crate) struct Tables {
     pub entries: Vec<(Arc<CorrectiveTable>, usize)>,
     pub len: usize,
+    pub jobs: Vec<(u32, u32)>,
+    // Pose addresses are local to this frame's upload.
+    poses: HashMap<(usize, u64), u32>,
+    latest: HashMap<usize, u32>,
+    shared: usize,
+    reused: usize,
 }
 
 impl Tables {
+    pub fn report(&self) {
+        if !self.entries.is_empty() {
+            let vertices: usize = self.jobs.iter().map(|v| index_of(v.1)).sum();
+            eprintln!(
+                "skin_plan jobs={} vertices={vertices} shared={} reused={}",
+                self.jobs.len(),
+                self.shared,
+                self.reused
+            );
+        }
+    }
+
     pub fn append(
         &mut self,
         table: &Arc<CorrectiveTable>,
@@ -126,7 +169,47 @@ impl Tables {
         };
         // A bones-only pose keeps the DQS blend and skips all delta reads.
         let active = palette.len() == count + table.drivers;
+        let identity = Arc::as_ptr(table).addr();
+        let mut digest = std::collections::hash_map::DefaultHasher::new();
+        for record in palette {
+            record.real.map(f32::to_bits).hash(&mut digest);
+            record.dual.map(f32::to_bits).hash(&mut digest);
+        }
+        let key = (identity, digest.finish());
+        if let Some(&base) = self.poses.get(&key) {
+            let start = index_of(base) + 1;
+            if bones[start - 1].real[3].to_bits() == u32::from(active)
+                && bones.get(start..start + palette.len()) == Some(palette)
+            {
+                self.latest.insert(identity, base);
+                self.reused += index_of(table.vertices);
+                return (base, table.bones | (1 << 30));
+            }
+        }
         let base = u32::try_from(bones.len()).unwrap_or_default();
+        self.poses.insert(key, base);
+        self.latest.insert(identity, base);
+        let mut dual = [0.; 4];
+        if active {
+            let alias = table.alias.as_ref().and_then(|alias| {
+                let id = alias.source.as_ptr().addr();
+                let &src = self.latest.get(&id)?;
+                let record = bones[index_of(src)];
+                if record.real[3].to_bits() == 0 {
+                    return None;
+                }
+                alias
+                    .matches(palette, &bones[index_of(src) + 1..])
+                    .then_some((src, alias.offset))
+            });
+            if let Some((src, offset)) = alias {
+                dual[1] = f32::from_bits(src + 1);
+                dual[2] = f32::from_bits(offset);
+                self.shared += index_of(table.vertices);
+            } else if table.vertices > 0 {
+                self.jobs.push((base, table.vertices));
+            }
+        }
         let header = [
             table.bones,
             table.vertices,
@@ -135,7 +218,7 @@ impl Tables {
         ];
         bones.push(BoneDualQuat {
             real: header.map(f32::from_bits),
-            dual: [0.; 4],
+            dual,
         });
         bones.extend_from_slice(if active { palette } else { &palette[..count] });
         (base, table.bones | (1 << 30))
@@ -170,11 +253,12 @@ mod tests {
         }
         assert_eq!(tables.len, 5); // 3 bindings and 3 half-records, padded once.
         assert_eq!(tables.entries.len(), 1);
-        assert_eq!(bones.len(), 600); // Header, bone and driver per pose.
+        assert_eq!(bones.len(), 3); // All copies have exactly the same pose.
+        assert_eq!(tables.jobs, [(0, 3)]);
         let (base, _) = tables.append(&mesh, &pose[..1], &mut bones);
-        assert_eq!(base, 600);
-        assert_eq!(bones.len(), 602);
-        assert_eq!(bones[600].real[3].to_bits(), 0);
+        assert_eq!(base, 3);
+        assert_eq!(bones.len(), 5);
+        assert_eq!(bones[3].real[3].to_bits(), 0);
         driver.deltas[0].0 = 3;
         assert!(CorrectiveTable::new(1, &bindings, &[driver]).is_err());
         Ok(())

@@ -1,5 +1,6 @@
-//! Shared bind-pose geometry for native actors. A collapse always takes a
-//! complete original corner, including the reference to its corrective data.
+//! Shared bind-pose geometry for native actors. Positions retain their original
+//! skin bindings. UVs and normals follow their own side of each seam.
+use genos_math::Vec3;
 use genos_render::DrawKind;
 use std::{
     collections::HashMap,
@@ -76,9 +77,9 @@ impl Chain {
         let g = if hidden.is_empty() && morph.is_empty() {
             match level {
                 SkinLod::Full => full,
-                SkinLod::Medium => self.reduced[0].get_or_init(|| full.cluster(0.014)),
-                SkinLod::Low => self.reduced[1].get_or_init(|| full.cluster(0.028)),
-                SkinLod::Distant => self.reduced[2].get_or_init(|| full.cluster(0.056)),
+                SkinLod::Medium => self.reduced[0].get_or_init(|| full.cluster(0.014, true)),
+                SkinLod::Low => self.reduced[1].get_or_init(|| full.cluster(0.028, true)),
+                SkinLod::Distant => self.reduced[2].get_or_init(|| full.cluster(0.056, false)),
             }
         } else {
             full
@@ -107,65 +108,122 @@ fn gather<T: Copy>(values: &[T], indices: &[usize]) -> Arc<[T]> {
     indices.iter().map(|&i| values[i]).collect()
 }
 
+fn join(parent: &mut [usize], a: usize, b: usize) {
+    let (a, b) = (root(parent, a), root(parent, b));
+    parent[a.max(b)] = a.min(b);
+}
+
+// Place a cell boundary through the middle of each connected component.
+// Even a pouch smaller than one cell can retain its opposite sides.
+fn cells(vertices: &[[f32; 3]], ids: &[usize], width: f32) -> (Vec<usize>, Vec<[u32; 3]>) {
+    let mut components = ids.to_vec();
+    for t in ids.chunks_exact(3) {
+        join(&mut components, t[0], t[1]);
+        join(&mut components, t[0], t[2]);
+    }
+    let mut bounds = HashMap::new();
+    for (i, &v) in vertices.iter().enumerate() {
+        let part = root(&mut components, i);
+        let (lo, hi) = bounds.entry(part).or_insert((v, v));
+        for k in 0..3 {
+            lo[k] = lo[k].min(v[k]);
+            hi[k] = hi[k].max(v[k]);
+        }
+    }
+    let grid = vertices
+        .iter()
+        .zip(&components)
+        .map(|(v, part)| {
+            let (lo, hi) = bounds[part];
+            std::array::from_fn(|k| ((v[k] - lo[k].midpoint(hi[k])) / width).floor().to_bits())
+        })
+        .collect();
+    (components, grid)
+}
+
 impl Geometry {
-    fn cluster(&self, width: f32) -> Self {
+    fn cluster(&self, width: f32, preserve_creases: bool) -> Self {
         let n = self.vertices.len();
-        if n < 96 {
+        if n < 96 || !n.is_multiple_of(3) {
             return self.clone();
         }
+        // A geometric vertex can occur in several UV islands. Collapse the
+        // position and binding together, but keep each island's own attributes.
         let mut first = HashMap::with_capacity(n / 4);
-        let mut pinned = vec![false; n];
+        let mut charts = HashMap::with_capacity(n / 4);
         let mut ids = Vec::with_capacity(n);
-        // Leave UV splits, hard edges and skin seams fixed. Adjacent faces
-        // must agree on a single position even when their attributes differ.
+        let mut creases = vec![false; n];
+        let mut attributes = Vec::with_capacity(n);
         for (i, p) in self.vertices.iter().enumerate() {
-            let j = *first.entry(p.map(f32::to_bits)).or_insert(i);
-            pinned[j] |= self.texcoords.get(i) != self.texcoords.get(j)
-                || self.colors.get(i) != self.colors.get(j)
-                || self.joints[i] != self.joints[j]
-                || self.weights[i].map(f32::to_bits) != self.weights[j].map(f32::to_bits)
-                || self.normals[i]
-                    .iter()
-                    .zip(self.normals[j])
-                    .map(|(a, b)| a * b)
-                    .sum::<f32>()
-                    < 0.95;
-            ids.push(j);
+            let key = (
+                p.map(f32::to_bits),
+                self.joints[i],
+                self.weights[i].map(f32::to_bits),
+            );
+            let id = *first.entry(key).or_insert(i);
+            ids.push(id);
+            let uv = self.texcoords.get(i).map(|uv| uv.map(f32::to_bits));
+            let color = self.colors.get(i).map(|c| c.map(f32::to_bits));
+            let j = *charts.entry((id, uv, color)).or_insert(i);
+            let smooth = self.normals[i]
+                .iter()
+                .zip(self.normals[id])
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+                >= 0.95;
+            // Preserve both sides of folded straps and thin shells while
+            // they are still large enough to see their individual edges.
+            creases[id] |= preserve_creases && !smooth;
+            attributes.push(if smooth { j } else { i });
         }
-        // Only contract actual edges within the cell. Nearby disconnected
-        // surfaces (a pouch and its contents, fingers, etc.) stay separate.
-        let mut parent: Vec<_> = (0..n).collect();
-        let cell = |i: usize| self.vertices[i].map(|x| (x / width).floor().to_bits());
-        for t in ids.chunks_exact(3) {
-            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-                if !pinned[a] && !pinned[b] && cell(a) == cell(b) {
-                    let a = root(&mut parent, a);
-                    let b = root(&mut parent, b);
-                    parent[a.max(b)] = a.min(b);
+        drop(first);
+        drop(charts);
+        let (parts, grid) = cells(&self.vertices, &ids, width);
+        let mut positions = ids.clone();
+        for i in (0..n).step_by(3) {
+            for (a, b) in [(i, i + 1), (i + 1, i + 2), (i + 2, i)] {
+                if grid[a] == grid[b] && !creases[ids[a]] && !creases[ids[b]] {
+                    join(&mut positions, a, b);
+                    join(&mut attributes, a, b);
                 }
             }
         }
-        let mut keep = Vec::with_capacity(n);
-        for (k, t) in ids.chunks_exact(3).enumerate() {
-            let [a, b, c] = [0, 1, 2].map(|i| {
-                if pinned[t[i]] {
-                    k * 3 + i
-                } else {
-                    root(&mut parent, t[i])
-                }
-            });
+        let mut survives = vec![false; n];
+        let mut keep = Vec::new();
+        let mut surface = Vec::new();
+        for i in (0..n).step_by(3) {
+            let face = [i, i + 1, i + 2];
+            let [a, b, c] = face.map(|k| root(&mut positions, k));
             if a != b && b != c && a != c {
+                // Distinct representatives can still be collinear.
+                let [origin, second, third] = [a, b, c].map(|index| {
+                    let position = self.vertices[index];
+                    Vec3::new(position[0], position[1], position[2])
+                });
+                if (second - origin).cross(third - origin).length_squared() <= 1.0e-18 {
+                    continue;
+                }
+                survives[parts[i]] = true;
                 keep.extend([a, b, c]);
+                surface.extend(face.map(|k| root(&mut attributes, k)));
             }
         }
-        if keep.len() < 24 || keep.len() == n {
+        // A thin, diagonal strip can still collapse to a line. Restore only
+        // that component rather than discarding it or restoring the whole kit.
+        for i in (0..n).step_by(3) {
+            if !survives[parts[i]] {
+                keep.extend(i..i + 3);
+                surface.extend(i..i + 3);
+            }
+        }
+        if keep.len() == n {
             return self.clone();
         }
         Self {
             vertices: gather(&self.vertices, &keep),
-            normals: gather(&self.normals, &keep),
-            texcoords: gather(&self.texcoords, &keep),
-            colors: gather(&self.colors, &keep),
+            normals: gather(&self.normals, &surface),
+            texcoords: gather(&self.texcoords, &surface),
+            colors: gather(&self.colors, &surface),
             joints: gather(&self.joints, &keep),
             weights: gather(&self.weights, &keep),
         }
@@ -206,7 +264,7 @@ mod tests {
         };
         let mut count = n;
         for width in [0.014, 0.028, 0.056] {
-            let small = full.cluster(width);
+            let small = full.cluster(width, true);
             assert!(small.vertices.len() < count);
             count = small.vertices.len();
             assert_eq!(count % 3, 0);
@@ -222,5 +280,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn seams_reduce_together_and_disconnected_gear_survives() {
+        let mut vertices = Vec::new();
+        let mut texcoords = Vec::new();
+        // Two material strips meet along x = 0 with different atlas islands.
+        for x in [-0.04, 0.] {
+            let u = if x < 0. { 0. } else { 0.75 };
+            for row in 0u16..32 {
+                for (dx, dy) in [(0., 0.), (1., 0.), (0., 1.), (0., 1.), (1., 0.), (1., 1.)] {
+                    let y = (f32::from(row) + dy) * 0.01;
+                    vertices.push([x + dx * 0.04, y, 0.]);
+                    texcoords.push([u + dx * 0.25, y]);
+                }
+            }
+        }
+        let tag = [[1., 1., 0.], [1.001, 1.002, 0.], [1.01, 1.01, 0.]];
+        vertices.extend(tag);
+        texcoords.extend([[0.5, 0.5]; 3]);
+        let n = vertices.len();
+        let full = Geometry {
+            vertices: vertices.into(),
+            normals: vec![[0., 0., 1.]; n].into(),
+            texcoords: texcoords.into(),
+            colors: Arc::default(),
+            joints: vec![[0; 4]; n].into(),
+            weights: vec![[1., 0., 0., 0.]; n].into(),
+        };
+        let reduced = full.cluster(0.028, true);
+        assert!(reduced.vertices.len() < n / 2);
+        assert!(reduced.vertices.chunks_exact(3).any(|t| t == tag));
+        let mut sides = [false; 2];
+        for (tri, uv) in reduced
+            .vertices
+            .chunks_exact(3)
+            .zip(reduced.texcoords.chunks_exact(3))
+        {
+            if tri == tag {
+                continue;
+            }
+            if tri.iter().any(|p| p[0] < 0.) {
+                assert!(uv.iter().all(|p| p[0] <= 0.25));
+                sides[0] = true;
+            } else {
+                assert!(uv.iter().all(|p| p[0] >= 0.75));
+                sides[1] = true;
+            }
+        }
+        assert_eq!(sides, [true, true]);
     }
 }

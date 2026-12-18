@@ -74,16 +74,37 @@ to check independent poses, surface reuse and cleanup.
 Use `AnimatedMesh::attach_gpu` for an animated native mesh in a raster
 world. The mesh viewer and the CPU reference path still support inspection
 of the deformed vertices. A shape driver supplies the parent rotation and
-weight once per sampled pose. Both raster passes blend the original skin
-weights, then apply the vertex's sparse offsets in the parent frames.
+weight once per sampled pose. A compute pass blends the original skin
+weights and adds sparse offsets in parent frames. The depth and colour
+passes read the same rotation and translation from binding 9 and apply
+each corner's bind position and normal. The cache holds corrected bindings
+for one frame. Ordinary bones and uncached bindings use the vertex shader.
+If the compute pipeline or allocation fails, or a job exceeds the available
+space, the direct path evaluates the same transform.
 A corrected joint index addresses a static binding shared by duplicates.
 The upload stores that table at the end of each flight's bone buffer and
 the moving palettes at the front. The storage range limit covers both.
 
+Call `AnimatedInstance::share_correctives` once on a new outfit before
+duplicating it. The first layer supplies the reference bindings. Each
+eligible garment stores a remap for its complete set of bindings with the
+same ordered weights, joints, drivers and offsets. The frame checks the
+used bone transforms and driver records before reusing the result.
+An independently posed layer or missing reference gets its own job.
+Duplicates with equal palettes can share an upload and job.
+
+Every 300 frames `skin_plan` reports requested jobs, bindings shared by
+garments and bindings on duplicate poses. `skin_cache` reports scheduled
+work and any fallback. Compare `gpu_shapes` indexed corner and vertex
+counts for resident geometry. The Vulkan readback checks the direct
+path, the cache, a reordered garment and an independent pose.
+
 `AnimatedInstance::select_lod` selects full geometry or lazily builds
 shared variants using 14, 28 and 56 mm cells. Only connected corners in a
-cell can collapse. Splits in UVs, weights and colour and hard edges stay
-fixed. Tiny draws, dynamic masks and per-corner morphs use full geometry.
+cell can collapse. Each connected component centres its own grid.
+A position carries its binding, while split corners retain their chart
+attributes. Components that lose every triangle revert to the original
+geometry. Tiny draws, dynamic masks and per-corner morphs use full geometry.
 The caller controls distance and can disable offsets independently with
 `set_correctives_enabled` before sampling. A bones-only palette still
 resolves the original four weights. The display policy has no effect on

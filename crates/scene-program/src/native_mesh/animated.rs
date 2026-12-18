@@ -283,6 +283,18 @@ impl AnimatedInstance {
         Ok(())
     }
 
+    /// Match newly attached layers against the first layer before duplicating
+    /// the outfit. Copies inherit the map. Each frame still checks the pose.
+    pub fn share_correctives(layers: &[Self], world: &mut World) -> usize {
+        let Some((body, clothing)) = layers.split_first() else { return 0 };
+        let Some(source) = world.correctives.get(&body.palette).cloned() else { return 0 };
+        clothing.iter().filter(|layer| {
+            world.correctives.get_mut(&layer.palette)
+                .and_then(Arc::get_mut)
+                .is_some_and(|table| table.share_with(&source))
+        }).count()
+    }
+
     /// Draws owned by this instance, in material order.
     #[must_use]
     pub fn objects(&self) -> Range<usize> {

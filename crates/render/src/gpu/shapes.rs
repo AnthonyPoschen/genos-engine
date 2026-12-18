@@ -1,8 +1,8 @@
 use super::{traffic, Buffer, DrawSpan, Gpu, GpuVertex, Memory, Renderer};
 use crate::pool::MeshPool;
 
-const STRIDE: u64 = std::mem::size_of::<GpuVertex>() as u64;
-const USAGE: u32 = 0x80 | 0x2 | 0x1;
+pub(super) const STRIDE: u64 = std::mem::size_of::<GpuVertex>() as u64;
+const USAGE: u32 = 0x80 | 0x40 | 0x2 | 0x1; // vertex, index, transfer dst/src
 
 pub(super) fn growth_target(required: u64, available: u64) -> u64 {
     let spare = (required / 4).min(128 << 20);
@@ -22,6 +22,24 @@ fn radius_m(budget: genos_load::VramBudget, horizon_m: f32) -> f32 {
 }
 
 impl Renderer {
+    pub(super) fn resident_shape(
+        &mut self,
+        key: u64,
+        world: &crate::World,
+        source: &crate::pack::ShapeSource,
+    ) -> Option<crate::pool::Block> {
+        if self.shapes.contains(key) {
+            return self.shapes.use_mesh(key, &[]);
+        }
+        let local = crate::pack::build_shape(world, source);
+        if let crate::pack::ShapeSource::MeshRef { object_index, .. } = source {
+            if matches!(world.objects.get(*object_index).map(|o| &o.kind), Some(crate::DrawKind::SkinnedMesh { .. })) {
+                return self.shapes.insert_skinned(key, &local);
+            }
+        }
+        self.shapes.use_mesh(key, &local)
+    }
+
     /// CPU visibility work for the last frame, or GPU counters after a capture.
     #[must_use]
     pub fn plant_cull_stats(&self) -> crate::foliage::PlantCullStats {
@@ -125,11 +143,13 @@ impl Gpu {
         }
         let verts = pool.vertices();
         let bytes = std::mem::size_of_val(verts) as u64;
+        i32::try_from(verts.len()).map_err(|_| "shape vertex base exceeds Vulkan signed offset")?;
         let grow = bytes > self.shapes.size;
         if compact || grow || shrink || self.presented.is_multiple_of(300) {
             let shared = pool.shared_vertices() * STRIDE;
             let cached = pool.retained_vertices() * STRIDE;
-            eprintln!("gpu_shapes frame={} live_bytes={live} shared_bytes={shared} span_bytes={span} capacity_bytes={} cached_bytes={cached} radius_m={radius} uploaded_bytes={} compact={compact} grow={grow} shrink={shrink}",
+            let (indexed_corners, indexed_vertices) = pool.indexed_counts();
+            eprintln!("gpu_shapes frame={} live_bytes={live} shared_bytes={shared} span_bytes={span} capacity_bytes={} cached_bytes={cached} radius_m={radius} uploaded_bytes={} compact={compact} grow={grow} shrink={shrink} indexed_corners={indexed_corners} indexed_vertices={indexed_vertices}",
                 self.presented, self.shapes.size, self.shape_upload_bytes);
         }
         let dirty = pool.dirty();
@@ -233,6 +253,32 @@ impl Gpu {
 }
 
 impl DrawSpan {
+    pub(super) fn shape(
+        block: crate::pool::Block,
+        hidden: &[[u32; 2]],
+        plants: bool,
+        copies: u32,
+        instance: u32,
+    ) -> impl Iterator<Item = Self> {
+        // Keep first in pool slots for compaction. Index offsets stay local
+        // to the block so hidden spans can move with their vertex prefix.
+        crate::pack::shown_spans(0, block.count, hidden).into_iter().map(move |(start, count)| {
+            let index_bytes = block.vertices.map(|n| STRIDE * u64::from(n) + 4 * u64::from(start));
+            Self {
+                plants,
+                lens_only: 0,
+                lens_copies: 0,
+                first_copy: 0,
+                copies,
+                shapes: true,
+                first: block.offset + if index_bytes.is_some() { 0 } else { start },
+                index_bytes,
+                count,
+                instance,
+            }
+        })
+    }
+
     /// [original, common, alternate] gives each variant a contiguous draw.
     /// The low 16 instance bits address its placements in the shared palette.
     pub(super) fn append(self, out: &mut Vec<Self>, ranges: crate::pack::CopyRanges) {
