@@ -353,15 +353,106 @@ The [cone shader](../../../crates/render/shaders/cone_common.glsl) can address p
 
 The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.eye.w`. A zero value disables the fade. Both full composition paths blend lit surfaces toward the sky at the horizon. The [direct and bounce checks](../terrain.md#check-the-horizon) show the unfaded contributions. The larger probe range leaves shadow tracing distances and terrain casting unchanged.
 
+## Terrain bounce
+
+The cone renderer samples nearby ground in world space. A wall can pick up
+the colour of sunlit gravel even when the gravel is outside the view. The
+[ground samples](../../../crates/render/src/cone_field/ground.rs) enter
+the same voxel field as other diffuse surfaces. The [light pass](../../../crates/render/shaders/cone_light.comp)
+uses the incident light, the orientation of each voxel face and the linear
+diffuse reflectance. A change in sun direction refreshes the stored sun
+visibility. Opaque landscape triangles can block the sun at the reflector.
+Their shadow bits stay separate from the sun shares used for direct light,
+so direct shadows still use the pixel position.
+
+- A terrain model samples its repeating base colour through the mesh UVs.
+  The material factor, vertex tint and metallic fraction determine the
+  diffuse colour. Height in alpha leaves that colour intact.
+- A heightfield uses the linear colours of the terrain samples. Refined
+  patches blend colour and height toward the parent. Fine grain, mapped
+  normals and parallax stay in the visible material.
+- The field covers a 32 m cube on a 25 cm grid. Upward faces with
+  a vertical normal component of at least 0.5 share the heightfield's XZ
+  grid. Downward faces use the same grid from below. Steeper faces project
+  along X or Z, whichever has the larger normal component. Each sample
+  carries its actual surface area, orientation and diffuse colour. Refining
+  the field places the smaller samples on that same plane.
+- The worker scans inward from each of the six directions separately.
+  Within a column it keeps the outer surface and each layer at least 25 cm
+  behind the last one kept. A thin floor panel replaces the gravel under
+  it. A roof and its floor can both reflect light. Opposite faces survive
+  even on a 7.5 cm canvas wall. A double-sided material supplies both
+  orientations. A single face still blocks light from behind.
+- Coverage fades over the outer 6 m. The [terrain sky light](#terrain-sky-light)
+  supplies the distant estimate. The heightfield itself still casts no sun shadow.
+
+In a field with sides or undersides, the [landscape pass](../../../crates/render/shaders/cone_landscape.comp)
+also computes diffuse light at the individual surfaces. Nearby faces can
+share a voxel even when one faces outside and one faces inside. Each sample
+traces 128 cosine-weighted directions, eight per frame for the first 16
+frames of a field. A ray stops at the nearest opaque triangle, a nearer
+streamed tile or a solid blocker. The triangle normal selects the face toward
+the origin. A hit with no matching reflector absorbs the ray. A flat apron
+that continues beyond the grid can use a coplanar sample on the border.
+
+Only directions that escape reach the [environment](#terrain-sky-light).
+Sun and point lamps have their own shadow checks at the reflector. Seven
+passes exchange diffuse radiance along the saved paths. Changing the lights,
+sky or horizon reuses the paths. Moving a landscape model rebuilds them with
+the field. The final [gather](../../../crates/render/shaders/cone_gather.glsl)
+uses the geometric normal and distance from the plane. Four short rays
+along the plane locate barriers to interpolation, such as a wall cutting
+across a continuous slab. Ambient occlusion still acts on the received
+light at the pixel.
+
+The directory and paths cost about 448 KiB plus 328 bytes per sample.
+The renderer uses the existing voxel estimate for fields with more than
+65,532 samples, for surfaces without local coverage and across the outer
+fade. Expect less reliable enclosure there. Thin trim and very small
+openings can fall between samples. The paths describe the static field.
+Moving objects retain their separate visibility pass.
+
+At the default `cone_cascades.theta=2` the nearest cascade has eight
+direction bins. One stacked case could block an entire bin and leave a
+sharp rectangle on the canvas. In terrain scenes the [trace pass](../../../crates/render/shaders/cone_trace.comp)
+now traces the four child directions in each of those bins, each at half
+width. It averages radiance, transmission and the first moment into the
+existing record. This adds near-field tracing work without growing the
+tables. Finer angular settings and the farther cascades keep one trace
+per bin.
+
+On Wayland run the following checks with the same neutral wall. They average
+6,240 pixels of the presented indirect view.
+
+```sh
+cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_under_a_roof landscape_side landscape_walls --nocapture --test-threads=1
+```
+
+- `terrain_bounces` switches the UVs between red and blue gravel and blends a
+  streamed patch to its parent colour. The downward-facing canopy intercepts
+  skylight too, so the sun-off control keeps the canopy in place.
+- `terrain_under_a_roof` adds the roof top over the same underside. The wall must follow
+  the floor colour in shade. Lowering the sun lets light in through the opening.
+- `landscape_side` puts a textured panel behind the camera. Its two sides
+  are 10 cm apart. Before side capture, red, blue and sun off all gave
+  RGB (48, 47, 47). The wall must follow both the colour of the face toward
+  it and the sunlight on that face. The `landscape_faces` knockout removes
+  the side reflection.
+- `landscape_walls` rotates a hangar 45 degrees. Its walls are 7.5 cm thick.
+  With the door sealed, the old field gave RGB (28, 8, 8) from the sun
+  and (12, 7, 9) from the sky. The same wall now reads (0, 0, 0) in each
+  control and admits both sources when open. Run with `--features knockout`
+  and `GENOS_KNOCKOUT=landscape_visibility` to reproduce the leak.
+
+See [the lighting probes](debug-standard.md#terrain-bounce) to inspect a scene.
+
 ## Terrain sky light
 
-The streamed heightfield is absent from the voxel field. With a terrain
-horizon, a cone that escapes below the horizontal plane sees sky radiance
-multiplied by `ambient_ground` (linear RGB clamped to 0–1). This estimates
-diffuse reflection from level ground. It ignores local slopes, ground
-textures and sunlight reflected by the ground. Glossy cones blend across
-the horizon according to their width. Cones that hit geometry keep that
-contribution. In open space, the sky still surrounds the scene.
+With a terrain horizon, the uncovered part of a cone that escapes below
+the horizontal plane sees sky radiance multiplied by `ambient_ground`
+(linear RGB clamped to 0–1). This estimates distant ground reflection.
+Glossy cones blend across the horizon according to their width. In open
+space without a terrain horizon, the sky surrounds the scene.
 
 Run `cargo test -p genos-render --test gate_presented terrain_sky -- --nocapture`
 on Wayland. The test compares indirect light on the lid and side of a case
