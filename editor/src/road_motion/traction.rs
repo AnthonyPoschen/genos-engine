@@ -176,9 +176,9 @@ impl RoadCar {
         let (throttle, _, brake) = self.input;
         let t = ride.tune;
         let drag = 0.0035 * self.speed.powi(2);
-        if brake || throttle * self.speed < -0.05 || throttle == 0. {
-            let rate = if brake {
-                9.
+        if brake > 0. || throttle * self.speed < -0.05 || throttle == 0. {
+            let rate = if brake > 0. {
+                self.braking_rate(drag)
             } else if throttle == 0. {
                 1.25 + drag
             } else {
@@ -267,7 +267,7 @@ impl RoadCar {
             // Project the peak force onto the rolling direction. Even
             // under power a skidding tyre retains a lateral component.
             let mut longitudinal_limit = p.limit * p.slip.cos().max(0.);
-            if self.input.2 || self.input.0 * self.speed < -0.05 {
+            if self.input.2 > 0. || self.input.0 * self.speed < -0.05 {
                 let slip = (p.slip.abs() / profile.slip_peak).min(1.);
                 longitudinal_limit = longitudinal_limit.min(p.limit * (1. - 0.65 * slip));
             }

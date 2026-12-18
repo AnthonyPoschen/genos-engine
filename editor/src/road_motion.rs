@@ -108,7 +108,7 @@ pub(super) struct RoadCar {
     tree_hit: Option<trees::TreeHit>,
     slide: Vec3,
     impact: Option<impact::Damage>,
-    input: (f32, f32, bool),
+    input: (f32, f32, f32),
     missing_ground: bool,
     tyres: traction::Profile,
     drive: traction::Drive,
@@ -158,7 +158,7 @@ impl RoadCar {
             tree_hit: None,
             slide: Vec3::ZERO,
             impact: None,
-            input: (0., 0., false),
+            input: (0., 0., 0.),
             missing_ground: false,
             tyres: traction::Profile::default(),
             drive: traction::Drive::default(),
@@ -214,7 +214,7 @@ impl RoadCar {
         // Cross the centre on a straight line between the current angle
         // and its mirror. The tap curve resumes outside that interval.
         if target * self.steering < 0. && self.reversal_span == 0. {
-            self.reversal_span = self.steering.abs();
+            self.reversal_span = self.steering.abs().min(target.abs());
         }
         let step = dt / time;
         self.steering += (target - self.steering).clamp(-step, step);
@@ -298,13 +298,18 @@ impl RoadCar {
         })
     }
 
+    fn braking_rate(&self, drag: f32) -> f32 {
+        let coast = (1.25 + drag).min(9.);
+        coast + self.input.2 * (9. - coast)
+    }
+
     // Model-only previews without suspension follow the authoring surface.
     fn preview(&mut self, dt: f32, ground: &Ground<'_>, trees: &mut [&mut Tree]) {
         let (throttle, _, brake) = self.input;
         let drag = 0.0035 * self.speed.powi(2);
-        let speed = if brake || throttle == 0. || self.speed * throttle < 0. {
-            let rate = if brake {
-                9.
+        let speed = if brake > 0. || throttle == 0. || self.speed * throttle < 0. {
+            let rate = if brake > 0. {
+                self.braking_rate(drag)
             } else if throttle == 0. {
                 1.25 + drag
             } else {
@@ -356,7 +361,7 @@ impl RoadCar {
 
     #[cfg(test)]
     fn step(&mut self, dt: f32, throttle: f32, steer: f32, brake: bool, ground: &Ground<'_>) {
-        self.step_with_trees(dt, throttle, steer, brake, ground, &mut []);
+        self.step_with_trees(dt, throttle, steer, f32::from(u8::from(brake)), ground, &mut []);
     }
 
     /// Positive throttle drives forward along local -Z. Positive steering turns right.
@@ -365,7 +370,7 @@ impl RoadCar {
         dt: f32,
         throttle: f32,
         steer: f32,
-        brake: bool,
+        brake: f32,
         ground: &Ground<'_>,
         trees: &mut [&mut Tree],
     ) {

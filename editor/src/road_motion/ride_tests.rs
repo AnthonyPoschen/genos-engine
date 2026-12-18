@@ -620,3 +620,27 @@ fn wheel_motion_cancels_contact_scrub_at_the_roll_centre() -> Result<(), &'stati
     }
     Ok(())
 }
+
+#[test]
+fn partial_pedals_produce_intermediate_acceleration_and_braking() -> Result<(), &'static str> {
+    let speed = |start, throttle, brake, seconds| -> Result<f32, &'static str> {
+        let mut car = compliant_truck()?;
+        car.speed = start;
+        car.step_with_trees(seconds, throttle, 0., brake, &FLAT, &mut []);
+        Ok(car.speed())
+    };
+    let half = speed(0., 0.5, 0., 0.5)?;
+    assert!(half > 0. && half < speed(0., 1., 0., 0.5)?);
+    let coast = speed(12., 0., 0., 0.5)?;
+    let light = speed(12., 0., 0.25, 0.5)?;
+    let firm = speed(12., 0., 0.75, 0.5)?;
+    let full = speed(12., 0., 1., 0.5)?;
+    assert!(coast > light && light > firm && firm > full);
+    let mut car = compliant_truck()?;
+    car.speed = 1.;
+    for _ in 0..3 {
+        car.step_with_trees(1., 0., 0., 1., &FLAT, &mut []);
+    }
+    assert!(car.speed().abs() < 0.001);
+    Ok(())
+}

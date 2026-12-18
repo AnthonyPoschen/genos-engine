@@ -105,7 +105,8 @@ impl RoadCar {
                 ),
                 ("throttle", num(self.input.0)),
                 ("steer", num(self.input.1)),
-                ("brake", flag(self.input.2)),
+                ("brake", flag(self.input.2 > 0.)),
+                ("brake_pressure", num(self.input.2)),
             ]),
             "wheels" => self.wheel_readout(),
             "collision" => object([

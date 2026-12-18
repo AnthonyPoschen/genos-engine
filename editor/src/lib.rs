@@ -704,6 +704,9 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     let gated = session.focus.gate(&frame);
     session.input.begin_frame();
     window.write_devices(&mut session.input, &gated);
+    if session.rig.play.is_some() || session.rig.preview.is_some() || session.rig.vehicle.is_some() {
+        session.input.poll_gamepads();
+    }
     let clicks = scripted_press(&opts.presses, session.drawn);
     // A scripted press runs at a fixed 60 Hz, whatever the frame took.
     let now_ms = match clicks {
@@ -863,6 +866,14 @@ fn step(
     refresh_components(rig);
     let eye = rig.editor.camera().eye();
     let preview_input = frame.focused && rig.editor.viewport_keys() && !pointer.ctrl;
+    if preview_input && rig.play.is_some() && !rig.editor.playing()
+        && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
+        && input.gamepads.iter().any(|pad| pad.view.connected && pad.pressed(InputCode::gamepad_start))
+    {
+        if let Err(error) = rig.editor.drive(r#"{"do":"command","id":"play"}"#) {
+            eprintln!("genos-editor: {error}");
+        }
+    }
     let previewing = rig.preview.is_some() || rig.editor.playing();
     if previewing {
         if preview_input {

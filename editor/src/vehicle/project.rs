@@ -86,16 +86,11 @@ impl PreviewVehicle {
     ) -> Result<View, String> {
         let vehicle = &mut self.vehicle;
         vehicle.active = true;
-        vehicle.cab ^= controls.pressed(Key::key_c);
+        vehicle.cab ^= controls.pressed(Key::key_c) || controls.pressed(Key::gamepad_right_stick_press);
         vehicle.look[0] += controls.look[0];
         vehicle.look[1] = (vehicle.look[1] + controls.look[1]).clamp(-1., 0.6);
         vehicle.car.set_parked(parked);
-        vehicle.drive(
-            live,
-            controls.seconds,
-            controls.movement,
-            controls.down(Key::key_space),
-        );
+        vehicle.drive(live, controls);
         live.sync_terrain_damage(controls.seconds);
         self.hull = vehicle.car.hull().ok_or("vehicle has no chassis")?;
         if !vehicle.place(live, Some(self.shadow_depth)) {
@@ -107,7 +102,11 @@ impl PreviewVehicle {
             eye,
             yaw,
             pitch,
-            hint: format!("{speed:.0} km/h    WASD drive    Space brake    C view"),
+            hint: if controls.using_gamepad() {
+                format!("{speed:.0} km/h    RT drive    LT brake    LB + RT reverse    RS view")
+            } else {
+                format!("{speed:.0} km/h    WASD drive    Space brake    C view")
+            },
         })
     }
 

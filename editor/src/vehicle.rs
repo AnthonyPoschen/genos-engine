@@ -3,6 +3,7 @@
 mod linkages;
 mod poses;
 mod project;
+use super::preview::Controls;
 use super::road_motion::{RoadCar, Steering, Tuning};
 use genos_audio::environment::Drive;
 use genos_editor_dock::{Editor, EditorInput};
@@ -594,16 +595,19 @@ impl Preview {
         self.drag.is_some()
     }
 
-    fn turn_view(&mut self, pointer: &EditorInput, enabled: bool) {
+    fn turn_view(&mut self, pointer: &EditorInput, enabled: bool, look: [f32; 2]) {
         if enabled && pointer.buttons[1] {
             let at = [pointer.x, pointer.y];
             let last = self.drag.replace(at).unwrap_or(at);
             let [dx, dy] = pointer.motion.unwrap_or([at[0] - last[0], at[1] - last[1]]);
             self.look[0] += 0.005 * dx;
             self.look[1] = (self.look[1] - 0.005 * dy).clamp(-1., 0.6);
-        } else {
-            self.drag = None;
+        } else if self.drag.take().is_some() {
             self.look = [0.; 2];
+        }
+        if enabled {
+            self.look[0] += look[0];
+            self.look[1] = (self.look[1] + look[1]).clamp(-1., 0.6);
         }
     }
 
@@ -703,13 +707,14 @@ impl Preview {
                 .all(|control| control.place(&self.car, world))
     }
 
-    fn drive(&mut self, live: &mut LiveScene, dt: f32, movement: [f32; 3], brake: bool) {
-        let [steer, throttle, _] = movement;
+    fn drive(&mut self, live: &mut LiveScene, controls: &Controls<'_>) {
+        let (steer, throttle, brake) = controls.driving(&mut self.steer);
+        let dt = controls.seconds;
         live.with_terrain_physics(|ground, trees| {
             self.car
                 .step_with_trees(dt, throttle, steer, brake, ground, trees);
         });
-        self.throttle = if !brake && self.car.speed() * throttle >= 0. {
+        self.throttle = if brake == 0. && self.car.speed() * throttle >= 0. {
             throttle.abs()
         } else {
             0.
@@ -727,7 +732,8 @@ impl Preview {
         let dt = Duration::from_millis(pointer.now_ms.saturating_sub(self.last_ms).min(100))
             .as_secs_f32();
         self.last_ms = pointer.now_ms;
-        let press = |key| focused && input.keyboard.pressed(key);
+        let controls = Controls::sample(dt, focused.then_some(input), [0.; 2]);
+        let press = |key| controls.pressed(key);
         let toggle = press(Key::key_h) && !pointer.ctrl && editor.viewport_keys();
         for control in &mut self.controls {
             control.motion.advance(toggle, dt);
@@ -739,21 +745,22 @@ impl Preview {
                 dt,
             );
         }
-        let leave = self.active && (press(Key::key_escape) || press(Key::key_v));
-        if !self.active && (!press(Key::key_v) || pointer.ctrl || !editor.viewport_keys()) {
+        let toggle_drive = press(Key::key_v) || press(Key::gamepad_face_west);
+        let leave = self.active && (press(Key::key_escape) || toggle_drive);
+        if !self.active && (!toggle_drive || pointer.ctrl || !editor.viewport_keys()) {
             // The camera can stream a more detailed patch under a parked model.
             live.with_terrain_physics(|ground, trees| {
-                self.car.step_with_trees(dt, 0., 0., true, ground, trees);
+                self.car.step_with_trees(dt, 0., 0., 1., ground, trees);
             });
             live.sync_terrain_damage(dt);
             return self.place(live, None);
         }
         self.active = !leave;
-        self.turn_view(pointer, self.active && focused);
+        self.turn_view(pointer, self.active && focused, controls.look);
         if leave {
             self.car.park();
         }
-        if press(Key::key_c) {
+        if press(Key::key_c) || press(Key::gamepad_right_stick_press) {
             self.cab = !self.cab;
         }
         if press(Key::key_r) {
@@ -761,9 +768,7 @@ impl Preview {
             self.car = self.spawn.clone();
         }
         if focused && !leave {
-            self.steer = super::vehicle_steering(input, self.steer);
-            pointer.walk[0] = self.steer;
-            self.drive(live, dt, pointer.walk, input.keyboard.down(Key::key_space));
+            self.drive(live, &controls);
         } else {
             self.steer = 0.;
             self.throttle = 0.;

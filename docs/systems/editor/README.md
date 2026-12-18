@@ -136,6 +136,13 @@ V or Escape parks the vehicle and releases the camera. V resumes driving.
 In `editor.context`, `camera.mode` reports `chase` or `cab` and `speed_mps`
 reports signed velocity. The viewport shows km/h.
 
+On Xbox, press Menu in a focused project viewport to start Play. In the
+vehicle preview, X parks or resumes driving. Steer with the left stick,
+look with the right stick and click it to change camera. RT applies
+throttle, LB with RT reverses and LT applies the brake. The first 1%
+of trigger travel counts as released. Braking overrides throttle and
+telemetry records the applied fraction in `brake_pressure`.
+
 [RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain,
 steps and decks below each wheel. Missing ground stops travel. With
 suspension enabled, a 120 Hz step integrates linear and angular velocity,
