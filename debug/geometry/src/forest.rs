@@ -193,7 +193,7 @@ impl Site {
     }
 }
 
-fn add_batches(
+pub(super) fn add_batches(
     world: &mut World,
     inventory: &mut Inventory,
     batches: Vec<Vec<Plant>>,
@@ -377,6 +377,9 @@ pub fn plant(
             }
         }
     }
+    if layout == Layout::Botanical {
+        super::flora::mountain(&mut batches, density);
+    }
     if instanced {
         add_batches(world, &mut inventory, batches, screen)?;
     }
@@ -495,7 +498,7 @@ mod tests {
         let mut memory = FrameMemory::with_limit(64 << 20);
         let mut visible = Vec::new();
         for name in ["mountain", "mountain-scope", "mountain-detail", "ridge"] {
-            let camera = crate::view(entry.checkpoint(name).ok_or("missing checkpoint")?);
+            let camera = crate::view(entry.checkpoint(name).ok_or("missing checkpoint")?, 8);
             let eye = camera.position;
             let vp = genos_scene::view_proj(&camera, 16. / 9.);
             memory.begin_frame();
@@ -564,7 +567,7 @@ fn scope_promotes_only_the_target_and_keeps_each_placement_once() -> Result<(), 
         colors: vec![[1.; 3]; 3],
     });
     let mut lod = PlantLods::add(&mut world, meshes, &plants, [0., 0.01, 0.02, 0.05])?;
-    let scope = crate::benchmark_scope();
+    let scope = crate::benchmark_scope(8);
     let mut memory = FrameMemory::with_limit(1 << 20);
     for (lens, height, expected) in [
         (None, 1000, [2, 2]),

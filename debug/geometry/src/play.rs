@@ -30,7 +30,7 @@ fn rows(trial: &Trial, view: &str, density: u8, cycle: bool) -> Vec<PanelRow> {
         "shrub" => "Look for gaps between leaf layers",
         "blades" => "Inspect curved blades and roots",
         "medium" | "distant" => "Check the same crowns on approach",
-        "distant-scope" => "Check crown detail in the optic",
+        "distant-scope" => "Inspect crowns at 8x",
         "distant-detail" => "Compare with the native 8x image",
         "canopy" => "Inspect the treeline across the valley",
         "mountain" => "Check silhouettes along the peaks",
@@ -66,7 +66,7 @@ fn rows(trial: &Trial, view: &str, density: u8, cycle: bool) -> Vec<PanelRow> {
             view,
             &[(1, "Next", false), (2, "Reset", false), (3, "Loop", cycle)],
         ),
-        row(guide, &[]),
+        row(&guide.replace("8x", &format!("{}x", trial.zoom)), &[]),
         slider,
         row(
             &format!(
@@ -89,7 +89,7 @@ fn rows(trial: &Trial, view: &str, density: u8, cycle: bool) -> Vec<PanelRow> {
             },
             &[],
         ),
-        row("1 sparse   2 full   H hide", &[]),
+        row("1 sparse  2 full  Z zoom  H hide", &[]),
     ]
 }
 
@@ -112,7 +112,7 @@ pub fn run(
     let mut ui = State::default();
     let initial = initial_view(entry, options);
     let mut index = initial;
-    let mut camera = jump(&mut life.device, &entry.checkpoints[index]);
+    let mut camera = jump(&mut life.device, &entry.checkpoints[index], trial.zoom);
     let mut hidden = false;
     let mut cycle = false;
     let mut since = Instant::now();
@@ -123,9 +123,7 @@ pub fn run(
         if frame.closing || frame.escape {
             return Ok(());
         }
-        if frame.resized {
-            life.device.resize(frame.width, frame.height)?;
-        }
+        resize(life, &frame)?;
         let gated = focus.gate(&frame);
         input.begin_frame();
         life.window.write_devices(&mut input, &gated);
@@ -156,8 +154,12 @@ pub fn run(
                     } else {
                         initial
                     };
-                    camera = jump(&mut life.device, &entry.checkpoints[index]);
+                    camera = jump(&mut life.device, &entry.checkpoints[index], trial.zoom);
                     since = Instant::now();
+                }
+                Action::Press(8) => {
+                    trial.zoom = next_zoom(trial.zoom);
+                    camera = jump(&mut life.device, &entry.checkpoints[index], trial.zoom);
                 }
                 Action::Press(3) => {
                     cycle ^= true;
@@ -234,12 +236,28 @@ fn panel(
     (overlay, panel.actions)
 }
 
+fn resize(life: &mut Lifecycle<Renderer>, frame: &genos_window::Frame) -> Result<(), String> {
+    if frame.resized {
+        life.device.resize(frame.width, frame.height)?;
+    }
+    Ok(())
+}
+
+fn next_zoom(zoom: u16) -> u16 {
+    if zoom == 1024 {
+        8
+    } else {
+        zoom * 2
+    }
+}
+
 fn shortcuts(input: &InputSystem, actions: &mut Vec<Action>, advance: bool) {
     for (key, id) in [
         (InputCode::key_v, 1),
         (InputCode::key_r, 2),
         (InputCode::key_1, 6),
         (InputCode::key_2, 7),
+        (InputCode::key_z, 8),
     ] {
         if input.keyboard.pressed(key) {
             actions.push(Action::Press(id));

@@ -1,4 +1,5 @@
 mod bench;
+mod cover;
 mod flora;
 mod forest;
 mod play;
@@ -20,10 +21,13 @@ use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Entry, Kind
 use genos_window::{Lifecycle, Window};
 use std::path::PathBuf;
 
-const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
+const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--zoom N] [--cover-test] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
   Replay the selected checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
   --scene NAME  ridge (original, default), forest (unique stands) or instanced (20 pines and 30 shrubs)
                 nursery (individual plants) or botanical (full source forest).
+  --cover-test  Botanical screen LOD only. Compare soldier visibility in six fixed scope captures.
+  --zoom N      Optic and native detail magnification, powers of two from 8 to 1024 (default 8).
+                Above 8, output goes under a zoom subdirectory such as 16x/.
   --lod MODE    source (default) or screen (per-placement levels in botanical and nursery)
   --density N   0..100 percent of optional vegetation (default 100)
   --view NAME   Only ridge, scope, detail, clearing, soldier, kit or rifle (default all)
@@ -37,7 +41,7 @@ const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|
                 (same larger budget plus a request for the finest texture mips)
                 Default baseline for ridge, forest and instanced. Default geometry for nursery and botanical.
   --play        Interactive review. With --frames N, save review.png and exit.
-                V cycles views, R resets, 1/2 switch sparse/full, H toggles panel, Escape exits.
+                Z doubles zoom and wraps at 1024, V cycles views, R resets, 1/2 switch sparse/full, H toggles panel, Escape exits.
   -h, --help    Show this help";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +97,8 @@ struct Options {
     mode: Mode,
     screen: bool,
     play: bool,
+    cover: bool,
+    zoom: u16,
 }
 
 impl Options {
@@ -108,6 +114,8 @@ impl Options {
             mode: Mode::Baseline,
             screen: false,
             play: false,
+            cover: false,
+            zoom: 8,
         };
         let mut explicit_mode = false;
         while let Some(flag) = args.next() {
@@ -126,6 +134,13 @@ impl Options {
                         "nursery" => Layout::Nursery,
                         _ => return Err("unknown scene (see --help)".into()),
                     }
+                }
+                "--zoom" => {
+                    o.zoom = value()?
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|n| (8..=1024).contains(n) && n.is_power_of_two())
+                        .ok_or("--zoom must be a power of two from 8 to 1024")?;
                 }
                 "--lod" => {
                     o.screen = match value()?.as_str() {
@@ -177,6 +192,7 @@ impl Options {
                         _ => return Err("mode must be baseline, geometry or reference".into()),
                     }
                 }
+                "--cover-test" => o.cover = true,
                 "--play" => o.play = true,
                 _ => return Err(format!("unknown option {flag}")),
             }
@@ -184,10 +200,24 @@ impl Options {
         if o.layout.detailed() && !explicit_mode {
             o.mode = Mode::Geometry;
         }
-        if o.screen && !o.layout.detailed() {
+        o.validate()?;
+        Ok(o)
+    }
+    fn validate(&self) -> Result<(), String> {
+        if self.screen && !self.layout.detailed() {
             return Err("screen LOD needs botanical or nursery".into());
         }
-        Ok(o)
+        if self.cover
+            && (!self.screen
+                || self.layout != Layout::Botanical
+                || self.play
+                || self.frames.is_some()
+                || self.settle.is_some()
+                || self.view.as_deref().is_some_and(|v| v != "scope"))
+        {
+            return Err("use --cover-test with --scene botanical --lod screen, fixed scope and frame counts".into());
+        }
+        Ok(())
     }
 }
 
@@ -203,6 +233,7 @@ struct Trial {
     density: u8,
     mode: Mode,
     screen: bool,
+    zoom: u16,
 }
 impl Trial {
     fn new(entry: &Entry, options: &Options) -> Result<Self, String> {
@@ -260,6 +291,7 @@ impl Trial {
             density,
             mode: options.mode,
             screen: options.screen,
+            zoom: options.zoom,
         })
     }
     fn plant(
@@ -324,38 +356,40 @@ impl Trial {
             out
         };
         let out = out.join(self.mode.name());
-        if self.screen {
-            out.join("screen")
-        } else {
+        let out = if self.screen { out.join("screen") } else { out };
+        if self.zoom == 8 {
             out
+        } else {
+            out.join(format!("{}x", self.zoom))
         }
     }
 }
 
-fn benchmark_scope() -> genos_render::scope::ScopeView {
+fn benchmark_scope(zoom: u16) -> genos_render::scope::ScopeView {
     let mut scope = optic::acog_view([0.; 3], genos_scene::ScopeSettings::default());
     let field = scope.base_tan * 0.8;
-    scope.optic.magnification = 8.;
+    scope.optic.magnification = f32::from(zoom);
+    scope.optic.reticle_moa *= 8. / scope.optic.magnification;
     scope.optic.true_field_deg = 2. * (field / scope.optic.magnification).atan().to_degrees();
     scope.optic.lens_half = [scope.optic.eye_relief * scope.base_tan * 0.86; 2];
     scope
 }
 
-fn view(point: &Checkpoint) -> Camera {
+fn view(point: &Checkpoint, zoom: u16) -> Camera {
     let mut camera = Camera::opening();
     let [x, y, z] = point.eye;
     camera.set_pose(Vec3::new(x, y, z), point.yaw, point.pitch);
     camera.view_tan = if point.name.ends_with("detail") {
-        optic::BASE_TAN / benchmark_scope().magnification()
+        optic::BASE_TAN / f32::from(zoom)
     } else {
         optic::BASE_TAN
     };
     camera.far = 8000.;
     camera
 }
-fn jump(device: &mut Renderer, point: &Checkpoint) -> Camera {
-    device.set_scope(point.name.ends_with("scope").then(benchmark_scope));
-    view(point)
+fn jump(device: &mut Renderer, point: &Checkpoint, zoom: u16) -> Camera {
+    device.set_scope(point.name.ends_with("scope").then(|| benchmark_scope(zoom)));
+    view(point, zoom)
 }
 
 fn run() -> Result<(), String> {
@@ -395,7 +429,9 @@ fn run() -> Result<(), String> {
         settings.mip_bias = -12.;
         life.device.set_material_settings(settings);
     }
-    if options.play {
+    if options.cover {
+        cover::run(&mut life, &entry, &mut trial)
+    } else if options.play {
         play::run(&mut life, &entry, &options, trial)
     } else {
         bench::run(&mut life, &entry, &options, &mut trial)
@@ -417,7 +453,7 @@ mod tests {
 
     #[test]
     fn ridge_and_optic_keep_the_same_eye_and_target() -> Result<(), String> {
-        let lens = benchmark_scope();
+        let lens = benchmark_scope(8);
         let field = lens.magnification() * (lens.optic.true_field_deg.to_radians() * 0.5).tan();
         assert!((field / lens.base_tan - 0.8).abs() < 1.0e-5);
         assert!(lens.optic.lens_half[1] >= field * lens.pose.lens[2]);
@@ -425,7 +461,7 @@ mod tests {
         let at = |name: &str| {
             entry
                 .checkpoint(name)
-                .map(view)
+                .map(|point| view(point, 8))
                 .ok_or_else(|| format!("missing {name}"))
         };
         let base = at("ridge")?;
@@ -436,6 +472,25 @@ mod tests {
                 .ok_or("soldier not visible")?;
             assert!((x - 0.5).abs() < 0.0001 && (y - 0.5).abs() < 0.0001);
             assert!((camera.view_tan * scale - base.view_tan).abs() < 1e-5);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zoom_keeps_the_same_aperture_and_matches_the_control() -> Result<(), String> {
+        let entry = parse_path(&scenes_dir().join("geometry/forest.scene"))?;
+        for level in 3..=10 {
+            let zoom = 1u16 << level;
+            let lens = benchmark_scope(zoom);
+            let native = view(
+                entry
+                    .checkpoint("mountain-detail")
+                    .ok_or("missing control")?,
+                zoom,
+            );
+            let field = lens.magnification() * (lens.optic.true_field_deg.to_radians() * 0.5).tan();
+            assert!((field / lens.base_tan - 0.8).abs() < 1.0e-5);
+            assert!((native.view_tan * lens.magnification() - lens.base_tan).abs() < 1.0e-5);
         }
         Ok(())
     }
@@ -452,6 +507,7 @@ mod tests {
                 entry
                     .checkpoint(name)
                     .ok_or_else(|| format!("missing {name}"))?,
+                8,
             );
             assert_eq!(camera.position, Vec3::new(0., 235., -815.));
             let [x, y] = genos_scene::viewport_uv(&camera, 16. / 9., [0., 375., -1930.])
@@ -486,7 +542,7 @@ mod tests {
             ("distant-scope", 1.),
             ("distant-detail", 8.),
         ] {
-            let camera = view(entry.checkpoint(name).ok_or("missing nursery view")?);
+            let camera = view(entry.checkpoint(name).ok_or("missing nursery view")?, 8);
             assert_eq!(camera.position, Vec3::new(0., 6., 150.));
             let [x, y] = genos_scene::viewport_uv(&camera, 16. / 9., [0., 3.3, -3.])
                 .ok_or("missing nursery specimens")?;

@@ -1,0 +1,1274 @@
+[
+  {
+    "zoom": 8,
+    "scope": {
+      "view": "mountain-scope",
+      "settle_frames": 64,
+      "image": "mountain-scope-100.png",
+      "grass_focus_ms": 12.443716,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.5773502588272095,
+      "scope_magnification": 8,
+      "scope_field_deg": 6.608610153198242,
+      "first_draw_wall_ms": 499.054014,
+      "selection_ms": {
+        "samples": 12,
+        "median": 2.1502499999999998,
+        "p95": 2.652078,
+        "p99": 2.652078,
+        "worst": 2.652078
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 15.621212,
+        "p95": 16.607198,
+        "p99": 16.607198,
+        "worst": 16.607198
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 7.365664,
+        "p95": 9.408288,
+        "p99": 9.408288,
+        "worst": 9.408288
+      },
+      "device_bytes": 1647221472,
+      "shape_upload_bytes": 32449344,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 137,
+        "lod_instances": [
+          0,
+          249,
+          1894,
+          191776
+        ],
+        "source_trees": 0,
+        "source_shrubs": 0,
+        "source_clumps": 0,
+        "clumps": 128759,
+        "plant_draws": 132,
+        "stand_trees": 6756,
+        "stand_bushes": 58404,
+        "stand_triangles": 2987979,
+        "packed_draws": 270,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 32441856
+      }
+    },
+    "detail": {
+      "view": "mountain-detail",
+      "settle_frames": 5,
+      "image": "mountain-detail-100.png",
+      "grass_focus_ms": 11.968228,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.07216878235340118,
+      "scope_magnification": 1,
+      "scope_field_deg": 0,
+      "first_draw_wall_ms": 493.983316,
+      "selection_ms": {
+        "samples": 12,
+        "median": 1.4255039999999999,
+        "p95": 2.19212,
+        "p99": 2.19212,
+        "worst": 2.19212
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 11.946668,
+        "p95": 12.607425000000001,
+        "p99": 12.607425000000001,
+        "worst": 12.607425000000001
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 7.018016,
+        "p95": 7.830399999999999,
+        "p99": 7.830399999999999,
+        "worst": 7.830399999999999
+      },
+      "device_bytes": 1526720112,
+      "shape_upload_bytes": 30415680,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 21,
+        "lod_instances": [
+          0,
+          552,
+          204,
+          14526
+        ],
+        "source_trees": 0,
+        "source_shrubs": 0,
+        "source_clumps": 0,
+        "clumps": 10079,
+        "plant_draws": 87,
+        "stand_trees": 553,
+        "stand_bushes": 4650,
+        "stand_triangles": 1031755,
+        "packed_draws": 109,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 30412608
+      }
+    },
+    "cover": [
+      {
+        "cover": "open",
+        "changed_pixels": 3759
+      },
+      {
+        "cover": "screen",
+        "changed_pixels": 1913
+      },
+      {
+        "cover": "source",
+        "changed_pixels": 2081
+      }
+    ],
+    "screen_only_pixels": 234,
+    "source_only_pixels": 402
+  },
+  {
+    "zoom": 16,
+    "scope": {
+      "view": "mountain-scope",
+      "settle_frames": 64,
+      "image": "mountain-scope-100.png",
+      "grass_focus_ms": 12.553665,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.5773502588272095,
+      "scope_magnification": 16,
+      "scope_field_deg": 3.3070549964904785,
+      "first_draw_wall_ms": 523.649088,
+      "selection_ms": {
+        "samples": 12,
+        "median": 2.549589,
+        "p95": 3.145557,
+        "p99": 3.145557,
+        "worst": 3.145557
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 16.024290999999998,
+        "p95": 17.068906,
+        "p99": 17.068906,
+        "worst": 17.068906
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 7.809664,
+        "p95": 8.529536,
+        "p99": 8.529536,
+        "worst": 8.529536
+      },
+      "device_bytes": 1671643872,
+      "shape_upload_bytes": 52632384,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 137,
+        "lod_instances": [
+          2,
+          98,
+          2041,
+          191778
+        ],
+        "source_trees": 2,
+        "source_shrubs": 0,
+        "source_clumps": 0,
+        "clumps": 128759,
+        "plant_draws": 140,
+        "stand_trees": 6756,
+        "stand_bushes": 58404,
+        "stand_triangles": 2834342,
+        "packed_draws": 278,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 51979776
+      }
+    },
+    "detail": {
+      "view": "mountain-detail",
+      "settle_frames": 5,
+      "image": "mountain-detail-100.png",
+      "grass_focus_ms": 11.63196,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.03608439117670059,
+      "scope_magnification": 1,
+      "scope_field_deg": 0,
+      "first_draw_wall_ms": 484.52754799999997,
+      "selection_ms": {
+        "samples": 12,
+        "median": 1.8324019999999999,
+        "p95": 2.36241,
+        "p99": 2.36241,
+        "worst": 2.36241
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 10.640513,
+        "p95": 11.468781000000002,
+        "p99": 11.468781000000002,
+        "worst": 11.468781000000002
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 5.479104,
+        "p95": 6.095136,
+        "p99": 6.095136,
+        "worst": 6.095136
+      },
+      "device_bytes": 1526634672,
+      "shape_upload_bytes": 30344256,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 17,
+        "lod_instances": [
+          0,
+          207,
+          1656,
+          2671
+        ],
+        "source_trees": 0,
+        "source_shrubs": 0,
+        "source_clumps": 0,
+        "clumps": 2918,
+        "plant_draws": 92,
+        "stand_trees": 207,
+        "stand_bushes": 1409,
+        "stand_triangles": 449817,
+        "packed_draws": 110,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 30344256
+      }
+    },
+    "cover": [
+      {
+        "cover": "open",
+        "changed_pixels": 16812
+      },
+      {
+        "cover": "screen",
+        "changed_pixels": 10392
+      },
+      {
+        "cover": "source",
+        "changed_pixels": 10403
+      }
+    ],
+    "screen_only_pixels": 6,
+    "source_only_pixels": 17
+  },
+  {
+    "zoom": 32,
+    "scope": {
+      "view": "mountain-scope",
+      "settle_frames": 64,
+      "image": "mountain-scope-100.png",
+      "grass_focus_ms": 11.60946,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.5773502588272095,
+      "scope_magnification": 32,
+      "scope_field_deg": 1.6538718938827515,
+      "first_draw_wall_ms": 579.351377,
+      "selection_ms": {
+        "samples": 12,
+        "median": 2.652758,
+        "p95": 3.219915,
+        "p99": 3.219915,
+        "worst": 3.219915
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 18.066921,
+        "p95": 33.944053000000004,
+        "p99": 33.944053000000004,
+        "worst": 33.944053000000004
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 8.843392,
+        "p95": 10.246048,
+        "p99": 10.246048,
+        "worst": 10.246048
+      },
+      "device_bytes": 2036055792,
+      "shape_upload_bytes": 193408704,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 137,
+        "lod_instances": [
+          20,
+          118,
+          1441,
+          192340
+        ],
+        "source_trees": 20,
+        "source_shrubs": 0,
+        "source_clumps": 0,
+        "clumps": 128759,
+        "plant_draws": 162,
+        "stand_trees": 6756,
+        "stand_bushes": 58404,
+        "stand_triangles": 3727307,
+        "packed_draws": 300,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 150425472
+      }
+    },
+    "detail": {
+      "view": "mountain-detail",
+      "settle_frames": 5,
+      "image": "mountain-detail-100.png",
+      "grass_focus_ms": 12.772684,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.018042195588350296,
+      "scope_magnification": 1,
+      "scope_field_deg": 0,
+      "first_draw_wall_ms": 611.5734259999999,
+      "selection_ms": {
+        "samples": 12,
+        "median": 1.719742,
+        "p95": 2.1521600000000003,
+        "p99": 2.1521600000000003,
+        "worst": 2.1521600000000003
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 12.629835,
+        "p95": 20.275921999999998,
+        "p99": 20.275921999999998,
+        "worst": 20.275921999999998
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 7.133664,
+        "p95": 9.702304,
+        "p99": 9.702304,
+        "worst": 9.702304
+      },
+      "device_bytes": 1767691632,
+      "shape_upload_bytes": 236135232,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 16,
+        "lod_instances": [
+          35,
+          114,
+          960,
+          67
+        ],
+        "source_trees": 35,
+        "source_shrubs": 0,
+        "source_clumps": 0,
+        "clumps": 746,
+        "plant_draws": 113,
+        "stand_trees": 79,
+        "stand_bushes": 351,
+        "stand_triangles": 2063561,
+        "packed_draws": 130,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 223189824
+      }
+    },
+    "cover": [
+      {
+        "cover": "open",
+        "changed_pixels": 69782
+      },
+      {
+        "cover": "screen",
+        "changed_pixels": 43640
+      },
+      {
+        "cover": "source",
+        "changed_pixels": 43640
+      }
+    ],
+    "screen_only_pixels": 0,
+    "source_only_pixels": 0
+  },
+  {
+    "zoom": 64,
+    "scope": {
+      "view": "mountain-scope",
+      "settle_frames": 64,
+      "image": "mountain-scope-100.png",
+      "grass_focus_ms": 11.835349,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.5773502588272095,
+      "scope_magnification": 64,
+      "scope_field_deg": 0.8269789814949036,
+      "first_draw_wall_ms": 581.223518,
+      "selection_ms": {
+        "samples": 12,
+        "median": 2.463679,
+        "p95": 4.738989,
+        "p99": 4.738989,
+        "worst": 4.738989
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 18.344911,
+        "p95": 32.049350999999994,
+        "p99": 32.049350999999994,
+        "worst": 32.049350999999994
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 8.59808,
+        "p95": 10.414784,
+        "p99": 10.414784,
+        "worst": 10.414784
+      },
+      "device_bytes": 1956730272,
+      "shape_upload_bytes": 186881856,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 137,
+        "lod_instances": [
+          17,
+          85,
+          1233,
+          192584
+        ],
+        "source_trees": 15,
+        "source_shrubs": 2,
+        "source_clumps": 0,
+        "clumps": 128759,
+        "plant_draws": 127,
+        "stand_trees": 6756,
+        "stand_bushes": 58404,
+        "stand_triangles": 3438789,
+        "packed_draws": 265,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 122198784
+      }
+    },
+    "detail": {
+      "view": "mountain-detail",
+      "settle_frames": 5,
+      "image": "mountain-detail-100.png",
+      "grass_focus_ms": 12.535496,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.009021097794175148,
+      "scope_magnification": 1,
+      "scope_field_deg": 0,
+      "first_draw_wall_ms": 602.043308,
+      "selection_ms": {
+        "samples": 12,
+        "median": 1.566513,
+        "p95": 2.413719,
+        "p99": 2.413719,
+        "worst": 2.413719
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 13.358362,
+        "p95": 32.38335,
+        "p99": 32.38335,
+        "worst": 32.38335
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 6.298719999999999,
+        "p95": 8.66112,
+        "p99": 8.66112,
+        "worst": 8.66112
+      },
+      "device_bytes": 1956933792,
+      "shape_upload_bytes": 230502528,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 13,
+        "lod_instances": [
+          30,
+          171,
+          90,
+          0
+        ],
+        "source_trees": 30,
+        "source_shrubs": 0,
+        "source_clumps": 0,
+        "clumps": 173,
+        "plant_draws": 66,
+        "stand_trees": 30,
+        "stand_bushes": 88,
+        "stand_triangles": 1664918,
+        "packed_draws": 80,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 156930432
+      }
+    },
+    "cover": [
+      {
+        "cover": "open",
+        "changed_pixels": 260146
+      },
+      {
+        "cover": "screen",
+        "changed_pixels": 173485
+      },
+      {
+        "cover": "source",
+        "changed_pixels": 173485
+      }
+    ],
+    "screen_only_pixels": 0,
+    "source_only_pixels": 0
+  },
+  {
+    "zoom": 128,
+    "scope": {
+      "view": "mountain-scope",
+      "settle_frames": 64,
+      "image": "mountain-scope-100.png",
+      "grass_focus_ms": 11.722779,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.5773502588272095,
+      "scope_magnification": 128,
+      "scope_field_deg": 0.41349488496780396,
+      "first_draw_wall_ms": 559.266104,
+      "selection_ms": {
+        "samples": 12,
+        "median": 2.697889,
+        "p95": 3.663294,
+        "p99": 3.663294,
+        "worst": 3.663294
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 18.700768999999998,
+        "p95": 31.113365,
+        "p99": 31.113365,
+        "worst": 31.113365
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 7.910208,
+        "p95": 9.651872000000001,
+        "p99": 9.651872000000001,
+        "worst": 9.651872000000001
+      },
+      "device_bytes": 2133747312,
+      "shape_upload_bytes": 177750336,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 137,
+        "lod_instances": [
+          18,
+          30,
+          1223,
+          192648
+        ],
+        "source_trees": 9,
+        "source_shrubs": 5,
+        "source_clumps": 4,
+        "clumps": 128759,
+        "plant_draws": 109,
+        "stand_trees": 6756,
+        "stand_bushes": 58404,
+        "stand_triangles": 3138403,
+        "packed_draws": 247,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 106972032
+      }
+    },
+    "detail": {
+      "view": "mountain-detail",
+      "settle_frames": 5,
+      "image": "mountain-detail-100.png",
+      "grass_focus_ms": 12.053858,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.004510548897087574,
+      "scope_magnification": 1,
+      "scope_field_deg": 0,
+      "first_draw_wall_ms": 569.4935800000001,
+      "selection_ms": {
+        "samples": 12,
+        "median": 1.255104,
+        "p95": 1.762692,
+        "p99": 1.762692,
+        "worst": 1.762692
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 13.75318,
+        "p95": 30.729877,
+        "p99": 30.729877,
+        "worst": 30.729877
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 6.145088,
+        "p95": 7.238208,
+        "p99": 7.238208,
+        "worst": 7.238208
+      },
+      "device_bytes": 1995723552,
+      "shape_upload_bytes": 187539456,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 13,
+        "lod_instances": [
+          18,
+          64,
+          0,
+          0
+        ],
+        "source_trees": 11,
+        "source_shrubs": 5,
+        "source_clumps": 2,
+        "clumps": 43,
+        "plant_draws": 34,
+        "stand_trees": 11,
+        "stand_bushes": 28,
+        "stand_triangles": 682718,
+        "packed_draws": 48,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 102582144
+      }
+    }
+  },
+  {
+    "zoom": 256,
+    "scope": {
+      "view": "mountain-scope",
+      "settle_frames": 64,
+      "image": "mountain-scope-100.png",
+      "grass_focus_ms": 11.728589,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.5773502588272095,
+      "scope_magnification": 256,
+      "scope_field_deg": 0.2067481130361557,
+      "first_draw_wall_ms": 563.934213,
+      "selection_ms": {
+        "samples": 12,
+        "median": 2.30286,
+        "p95": 3.670054,
+        "p99": 3.670054,
+        "worst": 3.670054
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 18.402821,
+        "p95": 26.650425,
+        "p99": 26.650425,
+        "worst": 26.650425
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 8.308767999999999,
+        "p95": 9.417088,
+        "p99": 9.417088,
+        "worst": 9.417088
+      },
+      "device_bytes": 1881449952,
+      "shape_upload_bytes": 148663104,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 137,
+        "lod_instances": [
+          18,
+          14,
+          1223,
+          192664
+        ],
+        "source_trees": 8,
+        "source_shrubs": 6,
+        "source_clumps": 4,
+        "clumps": 128759,
+        "plant_draws": 101,
+        "stand_trees": 6756,
+        "stand_bushes": 58404,
+        "stand_triangles": 3082910,
+        "packed_draws": 239,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 96384768
+      }
+    },
+    "detail": {
+      "view": "mountain-detail",
+      "settle_frames": 5,
+      "image": "mountain-detail-100.png",
+      "grass_focus_ms": 11.952469,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.002255274448543787,
+      "scope_magnification": 1,
+      "scope_field_deg": 0,
+      "first_draw_wall_ms": 554.910523,
+      "selection_ms": {
+        "samples": 12,
+        "median": 1.157705,
+        "p95": 2.195211,
+        "p99": 2.195211,
+        "worst": 2.195211
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 10.790523,
+        "p95": 21.885725,
+        "p99": 21.885725,
+        "worst": 21.885725
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 5.226655999999999,
+        "p95": 6.97216,
+        "p99": 6.97216,
+        "worst": 6.97216
+      },
+      "device_bytes": 1797880512,
+      "shape_upload_bytes": 161243904,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 13,
+        "lod_instances": [
+          26,
+          6,
+          0,
+          0
+        ],
+        "source_trees": 8,
+        "source_shrubs": 12,
+        "source_clumps": 6,
+        "clumps": 10,
+        "plant_draws": 25,
+        "stand_trees": 8,
+        "stand_bushes": 14,
+        "stand_triangles": 588996,
+        "packed_draws": 39,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 107855616
+      }
+    }
+  },
+  {
+    "zoom": 512,
+    "scope": {
+      "view": "mountain-scope",
+      "settle_frames": 64,
+      "image": "mountain-scope-100.png",
+      "grass_focus_ms": 12.230967,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.5773502588272095,
+      "scope_magnification": 512,
+      "scope_field_deg": 0.10337413847446442,
+      "first_draw_wall_ms": 556.985574,
+      "selection_ms": {
+        "samples": 12,
+        "median": 2.1262109999999996,
+        "p95": 2.755488,
+        "p99": 2.755488,
+        "worst": 2.755488
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 18.128392,
+        "p95": 28.469426,
+        "p99": 28.469426,
+        "worst": 28.469426
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 8.643072,
+        "p95": 10.574656,
+        "p99": 10.574656,
+        "worst": 10.574656
+      },
+      "device_bytes": 1860231552,
+      "shape_upload_bytes": 142814016,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 137,
+        "lod_instances": [
+          11,
+          13,
+          1223,
+          192672
+        ],
+        "source_trees": 7,
+        "source_shrubs": 3,
+        "source_clumps": 1,
+        "clumps": 128759,
+        "plant_draws": 95,
+        "stand_trees": 6756,
+        "stand_bushes": 58404,
+        "stand_triangles": 2989360,
+        "packed_draws": 233,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 87964800
+      }
+    },
+    "detail": {
+      "view": "mountain-detail",
+      "settle_frames": 5,
+      "image": "mountain-detail-100.png",
+      "grass_focus_ms": 11.775919,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.0011276372242718935,
+      "scope_magnification": 1,
+      "scope_field_deg": 0,
+      "first_draw_wall_ms": 589.2338649999999,
+      "selection_ms": {
+        "samples": 12,
+        "median": 1.617893,
+        "p95": 5.308397,
+        "p99": 5.308397,
+        "worst": 5.308397
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 12.523966,
+        "p95": 32.27704,
+        "p99": 32.27704,
+        "worst": 32.27704
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 4.942463999999999,
+        "p95": 6.053888000000001,
+        "p99": 6.053888000000001,
+        "worst": 6.053888000000001
+      },
+      "device_bytes": 1918444032,
+      "shape_upload_bytes": 145784832,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 13,
+        "lod_instances": [
+          18,
+          0,
+          0,
+          0
+        ],
+        "source_trees": 8,
+        "source_shrubs": 5,
+        "source_clumps": 5,
+        "clumps": 5,
+        "plant_draws": 14,
+        "stand_trees": 8,
+        "stand_bushes": 5,
+        "stand_triangles": 486656,
+        "packed_draws": 28,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 88368768
+      }
+    }
+  },
+  {
+    "zoom": 1024,
+    "scope": {
+      "view": "mountain-scope",
+      "settle_frames": 64,
+      "image": "mountain-scope-100.png",
+      "grass_focus_ms": 11.800589,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.5773502588272095,
+      "scope_magnification": 1024,
+      "scope_field_deg": 0.051687080413103104,
+      "first_draw_wall_ms": 539.420801,
+      "selection_ms": {
+        "samples": 12,
+        "median": 2.128551,
+        "p95": 2.979457,
+        "p99": 2.979457,
+        "worst": 2.979457
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 15.93132,
+        "p95": 24.204515999999998,
+        "p99": 24.204515999999998,
+        "worst": 24.204515999999998
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 7.9595199999999995,
+        "p95": 9.668192000000001,
+        "p99": 9.668192000000001,
+        "worst": 9.668192000000001
+      },
+      "device_bytes": 1855496112,
+      "shape_upload_bytes": 113932608,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 137,
+        "lod_instances": [
+          9,
+          13,
+          1223,
+          192674
+        ],
+        "source_trees": 6,
+        "source_shrubs": 2,
+        "source_clumps": 1,
+        "clumps": 128759,
+        "plant_draws": 94,
+        "stand_trees": 6756,
+        "stand_bushes": 58404,
+        "stand_triangles": 2925614,
+        "packed_draws": 232,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 85203840
+      }
+    },
+    "detail": {
+      "view": "mountain-detail",
+      "settle_frames": 5,
+      "image": "mountain-detail-100.png",
+      "grass_focus_ms": 12.362087,
+      "grass_roots": 13680,
+      "eye_m": [
+        0,
+        235,
+        -815
+      ],
+      "view_tan": 0.0005638186121359468,
+      "scope_magnification": 1,
+      "scope_field_deg": 0,
+      "first_draw_wall_ms": 596.1051649999999,
+      "selection_ms": {
+        "samples": 12,
+        "median": 1.175745,
+        "p95": 3.416675,
+        "p99": 3.416675,
+        "worst": 3.416675
+      },
+      "wall_ms": {
+        "samples": 12,
+        "median": 9.958977,
+        "p95": 36.59886100000001,
+        "p99": 36.59886100000001,
+        "worst": 36.59886100000001
+      },
+      "gpu_ms": {
+        "samples": 12,
+        "median": 5.5475840000000005,
+        "p95": 6.5821760000000005,
+        "p99": 6.5821760000000005,
+        "worst": 6.5821760000000005
+      },
+      "device_bytes": 1727711712,
+      "shape_upload_bytes": 123634944,
+      "streamed_atlases": [
+        {
+          "kind": "color",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        },
+        {
+          "kind": "normal",
+          "wanted": 13,
+          "resident": 13,
+          "shown": 13
+        }
+      ],
+      "fresh_cpu_pack": {
+        "forest_grass_draws": 13,
+        "lod_instances": [
+          10,
+          0,
+          0,
+          0
+        ],
+        "source_trees": 7,
+        "source_shrubs": 2,
+        "source_clumps": 1,
+        "clumps": 1,
+        "plant_draws": 8,
+        "stand_trees": 7,
+        "stand_bushes": 2,
+        "stand_triangles": 392714,
+        "packed_draws": 22,
+        "subject_draws": 0,
+        "unpacked_in_view_ids": [],
+        "accounted_bytes": 79899264
+      }
+    }
+  }
+]

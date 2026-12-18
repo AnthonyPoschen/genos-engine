@@ -253,6 +253,52 @@ pub(super) fn specimens(batches: &mut Vec<Vec<Plant>>, density: u8, nursery: boo
     }
 }
 
+pub(super) fn mountain(batches: &mut [Vec<Plant>], density: u8) {
+    let mut rng = Seed(0xbed5_3481);
+    let fraction = f32::from(density) * 0.01;
+    for row in 0..192i16 {
+        for col in -240..240i16 {
+            let x = (f32::from(col) + rng.next()) * 8.;
+            let z = -1120. - (f32::from(row) + rng.next()) * 8.;
+            let mut scatter = Seed(rng.0.rotate_left(13));
+            let moisture = (x * 0.038 + z * 0.022).sin()
+                + (z * 0.087 - x * 0.047).cos()
+                + (x * 0.16 + z * 0.098).sin() * 0.65;
+            let elevation = ground(x, z);
+            let fringe =
+                ((elevation - 48.) / 75.).clamp(0., 1.) * ((558. - elevation) / 72.).clamp(0., 1.);
+            let thicket = (0.42 + moisture * 0.29).clamp(0.05, 0.98);
+            let brush = scatter.next() < thicket;
+            for i in 0..7 {
+                let shrub = i < 3;
+                let angle = scatter.next() * TAU;
+                let radius = scatter.next().sqrt() * if shrub { 3.9 } else { 6.8 };
+                let px = x + angle.cos() * radius;
+                let pz = z + angle.sin() * radius;
+                let yaw = scatter.next() * TAU;
+                let id = usize::from(scatter.0.to_le_bytes()[0]);
+                let size = scatter.next();
+                let (batch, height, weight) = if shrub {
+                    (
+                        20 + id % 30,
+                        1.3 + size * 3.1,
+                        if brush { 0.96 } else { 0.04 },
+                    )
+                } else {
+                    (50 + id % 6, 0.61 + size * 0.94, 0.91 - 0.32 * thicket)
+                };
+                if scatter.next() < fraction * fringe * weight {
+                    batches[batch].push(Plant {
+                        root: Vec3::new(px, ground(px, pz) - height * 0.045, pz),
+                        height,
+                        yaw,
+                    });
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,7 +353,14 @@ mod tests {
         let valley = forest::plant(&mut world, 100, Layout::Botanical, false)?;
         assert_eq!(valley.stands.len(), 56);
         assert_eq!(valley.stands.iter().map(|s| s.trees).sum::<usize>(), 31079);
-        assert_eq!(valley.stands.iter().map(|s| s.bushes).sum::<usize>(), 17540);
+        assert_eq!(
+            valley.stands.iter().map(|s| s.bushes).sum::<usize>(),
+            112_232
+        );
+        assert_eq!(
+            valley.stands.iter().map(|s| s.clumps).sum::<usize>(),
+            263_445
+        );
         assert!(valley.stands.iter().map(|s| s.triangles).sum::<usize>() > 1_000_000_000);
         for s in &valley.stands {
             let vertices = positions(&world, s.index)?;
@@ -333,6 +386,30 @@ mod tests {
                 .eq(full.iter().map(|v| v.map(f32::to_bits))));
         }
         Ok(())
+    }
+
+    #[test]
+    fn mountain_clearings_keep_both_layers_as_density_changes() {
+        let sites = |density| {
+            let mut batches = vec![Vec::new(); 56];
+            mountain(&mut batches, density);
+            batches
+        };
+        let all = sites(100);
+        let sparse = sites(35);
+        for range in [20..50, 50..56] {
+            let mut near_aim = 0;
+            for i in range {
+                let mut dense = all[i].iter();
+                for plant in &sparse[i] {
+                    assert!(dense.any(|p| p.root == plant.root));
+                    if plant.root.x.abs() < 60. && (plant.root.z + 1930.).abs() < 100. {
+                        near_aim += 1;
+                    }
+                }
+            }
+            assert!(near_aim > 50);
+        }
     }
 
     #[test]

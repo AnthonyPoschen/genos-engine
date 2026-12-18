@@ -44,6 +44,7 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
     let mut bushes = 0;
     let mut triangles = 0;
     let mut levels = [0; 4];
+    let mut original = [0; 3];
     if let Some(forest) = &trial.forest {
         for s in &forest.stands {
             for (level, (index, faces)) in s.levels(world).enumerate() {
@@ -54,6 +55,15 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
                 if forest.layout.batched() {
                     let copies = usize::try_from(pack.draw_skin[draw].1).unwrap_or_default();
                     levels[level] += copies;
+                    if level == 0 {
+                        original[if s.trees > 0 {
+                            0
+                        } else if s.bushes > 0 {
+                            1
+                        } else {
+                            2
+                        }] += copies;
+                    }
                     if s.trees > 0 {
                         trees += copies;
                     } else if s.clumps > 0 {
@@ -89,6 +99,9 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
             ),
         ),
         ("lod_instances", array(levels.map(count).to_vec())),
+        ("source_trees", count(original[0])),
+        ("source_shrubs", count(original[1])),
+        ("source_clumps", count(original[2])),
         ("clumps", count(clumps)),
         ("plant_draws", count(batches)),
         ("stand_trees", count(trees)),
@@ -109,7 +122,7 @@ fn admission(trial: &Trial, camera: &Camera, renderer: &Renderer) -> Value {
     ])
 }
 
-fn pump(life: &mut Lifecycle<Renderer>) -> Result<(), String> {
+pub(super) fn pump(life: &mut Lifecycle<Renderer>) -> Result<(), String> {
     let frame = life.window.pump();
     if frame.closing || frame.escape {
         return Err("replay interrupted".into());
@@ -144,7 +157,7 @@ fn measure(
     frames: u32,
     settle: u32,
 ) -> Result<Value, String> {
-    let mut camera = jump(&mut life.device, point);
+    let mut camera = jump(&mut life.device, point, trial.zoom);
     let setup = Instant::now();
     trial.focus(camera.position)?;
     let focus_ms = setup.elapsed().as_secs_f64() * 1000.;
@@ -296,6 +309,7 @@ pub fn run(
     }
     let mut fields = object([
         ("scene", string(options.layout.name())),
+        ("zoom", int(trial.zoom.into())),
         (
             "clumps",
             count(

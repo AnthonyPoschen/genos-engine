@@ -32,12 +32,14 @@ done
 | `--mode geometry` | Raise only the shape budget to 512 MiB for ridge or 2048 MiB for other scenes. Nursery and botanical default to this mode. Compare with baseline to find missing geometry. |
 | `--mode reference` | Use the larger scene budget, zero texture dwell and a mip bias of −12. Check the reported mip before treating the image as full detail. |
 | `--lod source\|screen` | Default source keeps the original geometry. Screen selects a level per plant for botanical and nursery and appends `screen/` to the mode directory. |
+| `--zoom N` | Set the scope and native control to a power of two from 8 to 1024. Default 8. Above 8 each mode writes into a zoom subdirectory such as `32x/`. |
+| `--cover-test` | Compare the 150 m soldier with and without foreground cover. Requires `--scene botanical --lod screen`. Uses the scope checkpoint, fixed frames and no interactive review. |
 | `--density N` | Keep 0 to 100 percent of optional vegetation. Default 100. Two trees remain at zero density. |
 | `--view NAME` | Record one checkpoint or start review there. The default records all checkpoints in file order. |
 | `--height N` | Request a 16:9 window at 360 to 2160 pixels high. Default 720. Check the actual dimensions in the report. |
 | `--frames N` | Time 1 to 10,000 frames per checkpoint. Default 60, or 3 for botanical with source geometry. In interactive review an explicit count saves `review.png` and exits. |
 | `--settle N` | Override the 0 to 1,000 untimed frames before replay timing and after the scope pan. Defaults to 5 for standard views and 64 for lenses. |
-| `--play` | Start interactive review. V advances, R returns to the initial checkpoint and Loop advances every 3 seconds. Select density and press Apply. Keys 1 and 2 select 0% and 100%. H hides the panel. Escape exits. |
+| `--play` | Start interactive review. Z doubles the optic and native control zoom, wrapping to 8 after 1024. V advances, R returns to the initial checkpoint and Loop advances every 3 seconds. Select density and press Apply. Keys 1 and 2 select 0% and 100%. H hides the panel. Escape exits. |
 | `--out DIR` | Replace the default `./genos-debug` root. Writes under `DIR/geometry/MODE/` for ridge or `DIR/geometry/SCENE/MODE/` for every other scene. |
 | `-h`, `--help` | Print usage without loading assets or opening a window. |
 
@@ -106,7 +108,7 @@ The two detailed trees framing the soldier remain separate. At zero density they
 
 ## Screen-space vegetation
 
-Press V to step from the ridge to the 8× optic and then to the native 8× control.
+At default zoom, press V to step from the ridge to the 8× optic and then to the native 8× control.
 The mountain and nursery distance views use the same sequence. The lens covers 80% of
 the image height. The benchmark changes the fixture locally. The game optic and
 [earlier 4× captures](geometry/experiments/flora-source/README.md) stay unchanged.
@@ -131,7 +133,7 @@ During a pan, the selector holds changes across a 10% band. Replay cuts and stil
 captures start with no history. The scope tests a conservative projected box against
 the circular field. Within it the selection uses the optic magnification. The extra
 detail factor falls from 2 at the reticle to 1 at the field edge with squared radius.
-Only the choice of geometry gets this extra factor. The image stays at 8× in the glass.
+Only the choice of geometry gets this extra factor. The image stays at the requested magnification in the glass.
 
 Read `lod_instances` from finest to coarsest in each fresh pack. Compare their sum
 with the trees, bushes and clumps. Check `unpacked_in_view_ids` for budget losses.
@@ -140,6 +142,30 @@ Stored mesh and triangle counts include the entire chain. Top-level `stand_trian
 remains the full planting at source quality. The fresh pack counts the selected triangles.
 `selection_ms` measures CPU selection during the pan and is included in `wall_ms`.
 Check `scope_magnification`, `scope_field_deg` and `view_tan` before comparing views.
+
+## Mountain zoom and soldier cover
+
+The [zoom sweep](geometry/experiments/mountain-zoom/README.md) compares the same
+centre crop through the screen lens and through a native projection. The aperture
+stays at 80% of the viewport height. Reticle angular size decreases with zoom so
+the chevron stays the same size on screen. The camera outside the glass stays at 1×.
+Read `source_trees`, `source_shrubs` and `source_clumps` in the fresh pack to check
+how many instances reached the original mesh. They include the whole camera frustum.
+
+```sh
+target/release/genos-geometry-view --scene botanical --lod screen --height 1440 --play --view mountain-scope
+target/release/genos-geometry-view --scene botanical --lod screen --height 1440 --zoom 16 --cover-test
+```
+
+The cover test adds a fixed strip of two shrubs and 80 grass clumps in the normally
+open trail. Density adjusts the surrounding forest. The test writes six frames
+and `visibility.json` in `cover-DENSITY/` below the normal output directory.
+Each pair shows the same scene with the soldier present and hidden. `open` omits
+the strip, `screen` selects levels on it and `source` forces the original strip
+meshes. All surrounding vegetation keeps screen LOD. Each capture clears lens
+history with an unscoped frame, then uses one complete 64-frame jitter cycle.
+A pixel counts if any RGB channel changes by at least 12 of 255 when the soldier
+is hidden. Use the same zoom and resolution for both sides of a comparison.
 
 ## Full source geometry
 
@@ -158,6 +184,12 @@ The [source generator](../../debug/geometry/src/flora.rs) gives each variant a s
 The valley keeps the original tree and shrub sites and replaces the two framing trees with a fir and a broadleaf.
 The existing landscape grass remains active. Six fixed clump meshes add a finer layer beside the trail from
 Z −15.6 m to 160 m. These clumps share the world-space planting in both scenes. They are separate from camera-following grass.
+
+The botanical scene also scatters mountain vegetation on an 8 m grid with jitter,
+clusters and elevation falloff. The independent seed preserves the existing tree
+and trail sites. At full density, 94,692 additional shrubs and 220,647 grass clumps
+reuse the same 30 shrub and six grass meshes. The nursery and the older forest
+scenes omit this mountain layer. The original 8× timing archive predates the layer.
 
 Read `variants` for each mesh ID, species group, placement count and triangle count.
 Here `stand_triangles` includes trees, shrubs and clumps, excluding the terrain, soldier and landscape grass.
