@@ -420,6 +420,7 @@ pub(crate) struct Lighting {
     world_cmd: Handle,
     world_fence: Handle,
     world_set: Handle,
+    next_field_sets: [Handle; 2],
     world_qp: Handle,
     /// Its own copy of the scene block and counters, both queues' sharing.
     world_scene: Buffer,
@@ -855,6 +856,7 @@ impl Default for Lighting {
             world_cmd: std::ptr::null_mut(),
             world_fence: std::ptr::null_mut(),
             world_set: std::ptr::null_mut(),
+            next_field_sets: [std::ptr::null_mut(); 2],
             world_qp: std::ptr::null_mut(),
             world_scene: Buffer::empty(),
             world_stats: Buffer::empty(),
@@ -1167,13 +1169,13 @@ impl Gpu {
                 ),
                 "lighting pipeline layout",
             )?;
-            // 3 sets × one storage buffer per binding of the layout.
-            let size = Size { kind: 7, count: 3 * set_info.count };
+            // Two flights each for the resident and replacement fields, plus the world.
+            let size = Size { kind: 7, count: 5 * set_info.count };
             let pool = PoolInfo {
                 s_type: 33,
                 next: std::ptr::null(),
                 flags: 0,
-                max_sets: 3,
+                max_sets: 5,
                 size_count: 1,
                 sizes: &size,
             };
@@ -1186,15 +1188,15 @@ impl Gpu {
                 ),
                 "lighting descriptor pool",
             )?;
-            let layouts = [self.lighting.desc_layout; 3];
+            let layouts = [self.lighting.desc_layout; 5];
             let alloc = Alloc {
                 s_type: 34,
                 next: std::ptr::null(),
                 pool: self.lighting.pool,
-                count: 3,
+                count: 5,
                 layouts: layouts.as_ptr(),
             };
-            let mut sets = [std::ptr::null_mut(); 3];
+            let mut sets = [std::ptr::null_mut(); 5];
             check(
                 (self.fns.alloc_desc)(
                     self.device,
@@ -1204,6 +1206,7 @@ impl Gpu {
                 "lighting descriptor sets",
             )?;
             self.lighting.sets = [sets[0], sets[1]];
+            self.lighting.next_field_sets = [sets[3], sets[4]];
             self.lighting.world_set = sets[2];
         }
         self.make_lighting_world()?;
@@ -1690,6 +1693,11 @@ impl Gpu {
     }
 
     fn write_lighting_sets(&self) -> Result<(), String> {
+        self.write_field_sets(0..3, false);
+        Ok(())
+    }
+
+    fn write_field_sets(&self, slots: std::ops::Range<usize>, next: bool) {
         #[repr(C)]
         struct BufInfo {
             buffer: Handle,
@@ -1709,12 +1717,12 @@ impl Gpu {
             buffer: *const BufInfo,
             texel: *const c_void,
         }
-        for slot in 0..3 {
+        for slot in slots {
             let (scene, stats, set, meter) = if slot < 2 {
                 (
                     self.frame_scene[slot].buffer,
                     self.lighting.stats_dev[slot].buffer,
-                    self.lighting.sets[slot],
+                    if next { self.lighting.next_field_sets[slot] } else { self.lighting.sets[slot] },
                     self.lighting.meter_dev[slot].buffer,
                 )
             } else {
@@ -1746,10 +1754,10 @@ impl Gpu {
                 (19, self.lighting.restir_buf.buffer),
                 (20, self.bound_or_standin(&self.lighting.area_mean)),
                 (21, self.bound_or_standin(&self.lens_hist)),
-                (1, self.bound_or_standin(&self.cone.table)),
+                (1, self.bound_or_standin(if next { &self.cone.next[0] } else { &self.cone.table })),
                 (2, self.bound_or_standin(&self.cone.fine)),
                 (3, self.bound_or_standin(&self.cone.records)),
-                (4, self.bound_or_standin(&self.cone.coarse)),
+                (4, self.bound_or_standin(if next { &self.cone.next[3] } else { &self.cone.coarse })),
                 (15, self.bound_or_standin(&self.cone.work)),
             ];
             let infos: Vec<BufInfo> = buffers
@@ -1786,7 +1794,6 @@ impl Gpu {
                 );
             }
         }
-        Ok(())
     }
 
     /// Settle state for the debug tools, in the tier's terms: one "brick", settled

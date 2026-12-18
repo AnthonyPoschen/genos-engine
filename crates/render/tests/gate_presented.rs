@@ -683,6 +683,46 @@ fn wall_bounce_from(
 }
 
 #[test]
+fn landscape_bounce_stays_steady_when_the_field_moves() {
+    let (_gpu, mut owner) = open();
+    let world = ground_bounce_scene(0., 5., BounceScene::Hangar { closed: false });
+    let mut camera = Camera::opening();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let yaw = std::f32::consts::FRAC_PI_4;
+    camera.set_pose(genos_scene::Vec3::new(-4., 1., 0.), yaw, -0.27);
+    settled(window, renderer, &world, &camera, DebugView {
+        mode: ViewMode::Bounce,
+        ..DebugView::default()
+    });
+    camera.set_pose(genos_scene::Vec3::new(0., 1., 0.), yaw, -0.27);
+    // Compare the first picture from the replacement field with the same
+    // wall after a full visibility sweep. Hold the camera and lights still.
+    let mut changed = false;
+    let first = (0..3000).find_map(|_| {
+        let frame = PresentedFrame::from_draw(window, renderer, &world, &camera);
+        let ready = renderer.cone_field_fine();
+        changed |= !ready;
+        (changed && ready).then_some(frame)
+    }).expect("the walk must replace the field");
+    let mut last = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    for _ in 1..SETTLE_FRAMES {
+        last = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    }
+    let mut delta = 0_u32;
+    for y in 45..84 {
+        for x in 80..240 {
+            for c in 0..3 {
+                let i = (320 * y + x) * 4 + c;
+                delta += u32::from(first.pixels[i].abs_diff(last.pixels[i]));
+            }
+        }
+    }
+    eprintln!("hangar wall absolute change: {delta} over 18720 channels");
+    assert!(delta < 39 * 160 * 3, "the replacement field flashed (guard landscape_ready)");
+}
+
+#[test]
 fn landscape_walls_stop_sun_and_sky_bounce_when_closed() {
     let (_gpu, mut owner) = open();
     let mut camera = Camera::opening();
