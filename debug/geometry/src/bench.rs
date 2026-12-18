@@ -150,6 +150,16 @@ fn mips(renderer: &Renderer) -> Vec<Value> {
         .collect()
 }
 
+fn cull_counts(renderer: &Renderer) -> Value {
+    let c = renderer.plant_cull_stats();
+    object([
+        ("nodes", count(c.nodes)),
+        ("edge_tests", count(c.edge_tests)),
+        ("masked", count(c.masked)),
+        ("terrain_rejected", count(c.terrain_rejected)),
+    ])
+}
+
 fn raster_counts(renderer: &Renderer) -> Value {
     let [main, lens] = renderer
         .plant_raster_counts()
@@ -243,6 +253,7 @@ fn measure(
     Ok(object([
         ("view", string(&point.name)),
         ("plant_raster", raster_counts(renderer)),
+        ("plant_culling", cull_counts(renderer)),
         (
             "native_scope_active",
             Value::Bool(renderer.native_scope_active()),
@@ -356,6 +367,10 @@ pub fn run(
         ("scene", string(options.layout.name())),
         ("zoom", int(trial.zoom.into())),
         ("lens", string(trial.lens())),
+        (
+            "culling",
+            string(format!("{:?}", trial.world.plant_culling).to_lowercase()),
+        ),
         ("paired_branches", Value::Bool(trial.flora.paired)),
         ("flora_quality", string(trial.quality())),
         ("wind", float(f64::from(trial.wind))),

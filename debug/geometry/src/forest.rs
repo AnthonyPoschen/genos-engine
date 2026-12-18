@@ -654,3 +654,53 @@ fn scope_promotes_only_the_target_and_keeps_each_placement_once() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn grouped_lod_matches_each_plant_through_aim_and_zoom_changes() -> Result<(), String> {
+    use genos_render::{foliage::PlantCulling, pack_frame, FrameMemory};
+    let plants: Vec<_> = (0..2048_u16)
+        .map(|id| Plant {
+            root: Vec3::new(
+                f32::from(id % 64) - 32.,
+                0.,
+                -10. - 25. * f32::from(id / 64),
+            ),
+            height: 0.3 + 0.25 * f32::from(id % 13),
+            yaw: 0.,
+        })
+        .collect();
+    let build = |policy| -> Result<_, String> {
+        let mut world = crate::optic::dark_world();
+        world.plant_culling = policy;
+        let meshes = std::array::from_fn(|_| PlantMesh {
+            vertices: vec![[-0.1, 0., 0.], [0.1, 0., 0.], [0., 1., 0.]],
+            normals: vec![[0., 0., 1.]; 3],
+            colors: vec![[1.; 3]; 3],
+        });
+        let lod = PlantLods::add(&mut world, meshes, &plants, [0., 0.005, 0.015, 0.04])?;
+        Ok((world, lod))
+    };
+    let mut linear = build(PlantCulling::Linear)?;
+    let mut grouped = build(PlantCulling::Hierarchy)?;
+    let mut camera = genos_scene::Camera::new(0., 0., 0.);
+    for (step, zoom) in [1, 8, 16, 64, 8, 1, 32, 1].into_iter().enumerate() {
+        let scope = (zoom > 1).then(|| crate::benchmark_scope(zoom));
+        camera.yaw += 0.012;
+        camera.position.z -= 7.;
+        let compare = |(world, lod): &mut (World, PlantLods)| -> Result<_, String> {
+            world.set_plant_wind(2., 1.);
+            lod.select(world, &camera, 1440, scope.as_ref(), step == 0)?;
+            let mut memory = FrameMemory::with_limit(1 << 20);
+            memory.begin_frame();
+            let pack = pack_frame(
+                world,
+                &genos_scene::view_proj(&camera, 1.6),
+                [0., camera.position.y, camera.position.z],
+                &mut memory,
+            );
+            Ok((pack.draw_object, pack.draw_skin, pack.bones))
+        };
+        assert_eq!(compare(&mut linear)?, compare(&mut grouped)?, "step {step}");
+    }
+    Ok(())
+}

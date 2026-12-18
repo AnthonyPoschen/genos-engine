@@ -21,6 +21,12 @@ skip history and temporal jitter. The texture streamer requests finer mips for
 bounds inside the magnified frustum. An atlas shared by several parts uses the
 finest visible demand.
 
+With [plant culling](geometry.md#plant-visibility), a fully covered plant
+can skip the 1× draw. The magnified draw can skip plants wholly outside the
+circle. A guard band keeps plants near the rim. The renderer packs lens-only,
+shared and main-only placements into two overlapping ranges of the same buffer.
+Each branch choice has its own pair of ranges.
+
 An offset eye, an aperture too small for refraction and filtering, an orthographic
 camera or wireframe falls back to the screen path. Read `native_scope_active()`
 after drawing. This experiment covers opaque scene geometry and foliage. The

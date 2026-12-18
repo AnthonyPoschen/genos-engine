@@ -90,6 +90,7 @@ pub(super) fn run(
                 super::Flora {
                     economy: trial.flora.economy && name == "screen",
                     paired: false,
+                    culling: trial.flora.culling,
                 },
             )?;
             for lod in cover.stands.iter_mut().filter_map(|s| s.lod.as_mut()) {

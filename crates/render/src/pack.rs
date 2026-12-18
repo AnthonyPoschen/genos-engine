@@ -524,7 +524,7 @@ pub fn pack_frame(
     eye: [f32; 3],
     memory: &mut FrameMemory,
 ) -> Pack {
-    pack_frame_with_lens(world, view_proj, eye, memory, None).0
+    pack_frame_with_lens(world, view_proj, eye, memory, None, None, false).0
 }
 
 /// Counts after culling. Each lens range is a prefix of the corresponding
@@ -533,6 +533,8 @@ pub fn pack_frame(
 pub(crate) struct CopyRanges {
     pub(crate) lens: u32,
     pub(crate) alternate_lens: u32,
+    pub(crate) inner: u32,
+    pub(crate) alternate_inner: u32,
     pub(crate) alternate: u32,
     pub(crate) head: u32,
     pub(crate) tail: u32,
@@ -544,7 +546,17 @@ pub(crate) fn pack_frame_with_lens(
     eye: [f32; 3],
     memory: &mut FrameMemory,
     lens: Option<&[f32; 16]>,
-) -> (Pack, Vec<CopyRanges>) {
+    mask: Option<[f32; 2]>,
+    opaque: bool,
+) -> (Pack, Vec<CopyRanges>, crate::foliage::PlantCullStats) {
+    use crate::foliage::{PlantCulling, PlantCullStats, spatial::View};
+    let mut stats = PlantCullStats::default();
+    let mut view = View {
+        vp: view_proj, lens, wind: world.plant_wind, terrain: None,
+        mask: mask.filter(|_| matches!(world.plant_culling, PlantCulling::Hierarchy | PlantCulling::Mask)),
+    };
+    let terrain_grid = world.plant_occluder.as_ref().filter(|_| opaque && world.plant_culling == PlantCulling::Hierarchy);
+    let mut visibility = std::collections::HashMap::new();
     let mut ranges = Vec::new();
     let split = lens.is_some() || !world.plant_branches.is_empty();
     memory.clear_frames();
@@ -622,27 +634,38 @@ pub(crate) fn pack_frame_with_lens(
                         continue;
                     }
                 }
+                if let Some(grid) = terrain_grid.filter(|g| g.object() == object_index) {
+                    view.terrain = grid.view(world, view_proj, eye);
+                }
                 let mut copies = CopyRanges::default();
                 let skin_range = match world.objects.get(object_index).map(|o| &o.kind) {
                     Some(DrawKind::Mesh { surface: Some(slot), .. }) if world.plants.contains_key(slot) => {
                         let batch = &world.plants[slot];
                         let branches = world.plant_branches.get(slot);
-                        let (original, other) = batch.split_at(branches.map_or(batch.len(), |b| b.original_count));
-                        let mut append = |plants: &[crate::foliage::plants::Placement]| {
+                        let flags = (world.plant_culling != PlantCulling::Linear).then(|| {
+                            visibility.entry(batch.family).or_insert_with(|| {
+                                batch.index.classify(&view, &mut stats)
+                            }).as_slice()
+                        });
+                        let (original, other) = batch.members.split_at(branches.map_or(batch.members.len(), |b| b.original_count));
+                        let mut append = |plants: &[u16]| {
                             crate::foliage::plants::append_visible(
-                                plants, view_proj,
+                                batch, plants, flags, view_proj,
                                 lens, world.plant_wind, &mut bones,
                             )
                         };
-                        let ((base, count), hits) = append(original);
+                        let ((base, count), hits, inner) = append(original);
+                        copies.inner = inner;
                         copies.lens = hits;
                         if let Some(branch) = branches {
-                            let ((_, alternates), hits) = append(other);
+                            let ((_, alternates), hits, inner) = append(other);
+                            copies.alternate_inner = inner;
                             copies.alternate = alternates;
                             copies.alternate_lens = hits;
                             copies.head = branch.head;
                             copies.tail = branch.tail;
                         }
+                        if count + copies.alternate == 0 { continue; }
                         (base, count + copies.alternate)
                     }
                     Some(DrawKind::SkinnedMesh { skin, .. }) => {
@@ -748,7 +771,7 @@ pub(crate) fn pack_frame_with_lens(
         draw_skin,
         bones,
     };
-    (pack, ranges)
+    (pack, ranges, stats)
 }
 
 enum StagedDraw {

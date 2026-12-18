@@ -21,13 +21,15 @@ use genos_scene_lib::{parse_path, repo_root, scenes_dir, Checkpoint, Entry, Kind
 use genos_window::{Lifecycle, Window};
 use std::path::PathBuf;
 
-const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--zoom N] [--lens native|screen] [--flora-quality full|economy] [--branch-variants single|paired] [--wind N] [--cover-test] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
+const HELP: &str = "genos-geometry-view [--scene ridge|forest|instanced|nursery|botanical] [--lod source|screen] [--zoom N] [--lens native|screen] [--flora-quality full|economy] [--branch-variants single|paired] [--wind N] [--culling linear|frustum|mask|hierarchy] [--cover-test] [--density N] [--view NAME] [--height N] [--frames N] [--settle N] [--out DIR] [--play] [--mode MODE]
   Replay the selected checkpoints and save PNGs and timing JSON under ./genos-debug/geometry.
   --scene NAME  ridge (original, default), forest (unique stands) or instanced (20 pines and 30 shrubs)
                 nursery (individual plants) or botanical (full source forest).
   --flora-quality full|economy  Botanical and nursery finest meshes, default full.
   --branch-variants single|paired  Screen LOD can share most limbs across two versions per woody plant.
                 Default single. The controlled cover strip always uses the original forks.
+  --culling linear|frustum|mask|hierarchy  Compare per-plant checks with spatial groups.
+                Mask adds native lens culling. Hierarchy also tests terrain occlusion (default).
   --wind N      Instanced plant sway from 0 to 1. Default 0.2 in play and 0 in replay.
   --lens native|screen  Centred lens raster or screen magnification, default native.
   --cover-test  Botanical screen LOD only. Compare soldier visibility in six fixed scope captures.
@@ -93,6 +95,7 @@ impl Layout {
 
 #[derive(Clone, Copy, Default)]
 struct Flora {
+    culling: genos_render::foliage::PlantCulling,
     economy: bool,
     paired: bool,
 }
@@ -152,7 +155,8 @@ impl Options {
                     .ok_or_else(|| format!("missing value for {flag}"))
             };
             match flag.as_str() {
-                "--scene" | "--flora-quality" | "--branch-variants" | "--lens" | "--wind" => {
+                "--culling" | "--scene" | "--flora-quality" | "--branch-variants" | "--lens"
+                | "--wind" => {
                     o.scene_option(&flag, &value()?, &mut wind)?;
                 }
                 "--zoom" => {
@@ -268,6 +272,16 @@ impl Options {
                         .ok_or("expected --wind from 0 to 1")?,
                 );
             }
+            "--culling" => {
+                use genos_render::foliage::PlantCulling;
+                self.flora.culling = match value {
+                    "linear" => PlantCulling::Linear,
+                    "frustum" => PlantCulling::Frustum,
+                    "mask" => PlantCulling::Mask,
+                    "hierarchy" => PlantCulling::Hierarchy,
+                    _ => return Err("expected linear, frustum, mask or hierarchy".into()),
+                }
+            }
             "--branch-variants" => {
                 self.flora.paired = match value {
                     "paired" => true,
@@ -356,8 +370,10 @@ impl Trial {
         } else {
             subject::add(world)?
         };
+        world.plant_culling = options.flora.culling;
         let subject_count = world.objects.len();
         ridge::landscape(&mut world);
+        world.plant_occluder = genos_render::foliage::TerrainOccluder::new(&world, subject_count);
         let base_draws = world.objects.len();
         let base_skins = world.skins.len();
         let base_surfaces = world.mark_surfaces();

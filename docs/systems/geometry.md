@@ -36,6 +36,7 @@ done
 | `--flora-quality full\|economy` | Select the finest woody meshes in nursery and botanical. Default full. Economy adds `economy/` and keeps full grass. |
 | `--branch-variants single\|paired` | Use the original planting (default) or two sets of forks per tree and shrub. Paired requires screen LOD and adds `paired/`. |
 | `--wind N` | Set instanced plant sway from 0 to 1. Replay defaults to 0. Play defaults to 0.2 for instanced scenes. |
+| `--culling linear\|frustum\|mask\|hierarchy` | Select a [plant visibility test](#plant-visibility). Default hierarchy. Use separate output directories for comparisons. |
 | `--zoom N` | Set the scope and native control to a power of two from 8 to 1024. Default 8. Above 8 each mode writes into a zoom subdirectory such as `32x/`. |
 | `--cover-test` | Compare the 150 m soldier with and without foreground cover. Requires `--scene botanical --lod screen`. Uses the scope checkpoint, fixed frames and no interactive review. |
 | `--density N` | Keep 0 to 100 percent of optional vegetation. Default 100. Two trees remain at zero density. |
@@ -134,6 +135,25 @@ In the view report, `plant_raster.main` and `plant_raster.lens` list plant
 draws, placements and triangles before depth testing. Each counts the colour
 pass once. `fresh_cpu_pack.plant_draws` counts accepted batches before splitting
 forks or projecting the lens. Check `native_scope_active` for the actual path.
+
+## Plant visibility
+
+Use `--culling` to isolate the work in the current binary.
+
+| Mode | Work |
+|---|---|
+| `linear` | Check each plant against each frustum. This uses the current storage format. |
+| `frustum` | Test groups against both frusta. Select the last LOD for a group only when every member qualifies. |
+| `mask` | Also skip plants that the circular native lens masks out of either projection. |
+| `hierarchy` | Also reject groups that the static terrain hides. This requires a supported view and an opaque terrain draw. |
+
+The JSON field `culling` identifies the selected mode. For the final capture,
+`plant_culling.nodes` counts group tests and `edge_tests` counts plants that
+need individual tests in leaves. `masked` counts candidates behind the lens
+in the main view. `terrain_rejected` counts candidates in hidden groups.
+Group counts can include plants outside the frustum. Use `plant_raster`
+to compare actual submissions. The independent `fresh_cpu_pack` has no
+native lens mask or terrain occlusion. It still reports admission failures.
 
 ## Screen-space vegetation
 

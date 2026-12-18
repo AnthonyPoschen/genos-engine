@@ -1,4 +1,4 @@
-use super::{plants::Placement, Plant, Vec3, World};
+use super::{spatial::Index, Plant, Vec3, World};
 use crate::scope::{basis, ScopeView};
 use genos_load::LOD_HYSTERESIS;
 use genos_scene::Camera;
@@ -14,9 +14,9 @@ pub struct PlantMesh {
 pub struct PlantLods {
     objects: [usize; 4],
     slots: [usize; 4],
-    source: Vec<Placement>,
+    source: std::sync::Arc<Index>,
     branch_start: Option<usize>,
-    held: Vec<Option<usize>>,
+    held: Vec<Option<u8>>,
     errors: [f32; 4],
 }
 
@@ -35,12 +35,31 @@ impl PlantLods {
         if errors[0] != 0. || !errors.windows(2).all(|a| a[1].is_finite() && a[1] > a[0]) {
             return Err("expected increasing plant errors from zero".into());
         }
+        // Some coarse sprays extend past the source. Include them in the
+        // spatial envelope without changing the original LOD metric.
+        let extent = |mesh: &PlantMesh| {
+            mesh.vertices
+                .iter()
+                .fold([0.0_f32, f32::MIN, f32::MIN], |[r, lo, hi], &[x, y, z]| {
+                    [r.max(x.hypot(z)), lo.max(-y), hi.max(y)]
+                })
+        };
+        let original = extent(&meshes[0]);
+        let mut extra = [0.0_f32; 3];
+        for mesh in &meshes[1..] {
+            let [r, low, high] = extent(mesh);
+            extra[0] = extra[0].max(r - original[0]);
+            extra[1] = extra[1].max(low - original[1]).max(high - original[2]);
+        }
+        extra[2] = extra[0];
         let start = world.objects.len();
         let mark = world.mark_surfaces();
         let mut slots = [0; 4];
         for (i, mesh) in meshes.into_iter().enumerate() {
             slots[i] = world.surfaces.len();
-            match world.add_plants(mesh.vertices, mesh.normals, mesh.colors, plants) {
+            // Remaining levels borrow the first level's immutable hierarchy.
+            let initial = if i == 0 { plants } else { &plants[..1] };
+            match world.register_plants(mesh.vertices, mesh.normals, mesh.colors, initial, extra) {
                 Ok(id) => world.objects[id].bounds = world.objects[start].bounds,
                 Err(e) => {
                     world.objects.truncate(start);
@@ -49,10 +68,12 @@ impl PlantLods {
                 }
             }
         }
-        let source = world.plants[&slots[0]].clone();
+        let source = world.plants[&slots[0]].index.clone();
         for slot in &slots[1..] {
             if let Some(batch) = world.plants.get_mut(slot) {
-                batch.clear();
+                batch.index = source.clone();
+                batch.family = slots[0];
+                batch.members.clear();
             }
         }
         Ok(Self {
@@ -152,6 +173,53 @@ impl PlantLods {
         else {
             return Err("missing plant LOD batch".into());
         };
+        let changed = self.update_levels(
+            camera,
+            height,
+            scope,
+            reset,
+            world.plant_culling,
+            world.plant_wind,
+        );
+        if changed {
+            let mut batches = [source, near, mid, far_batch];
+            for batch in &mut batches {
+                batch.members.clear();
+            }
+            let split = self.branch_start.unwrap_or(self.source.plants.len());
+            let mut entries = (0..u16::MAX).zip(&self.held);
+            for (p, level) in entries.by_ref().take(split) {
+                batches[usize::from(level.unwrap_or_default())]
+                    .members
+                    .push(p);
+            }
+            if self.branch_start.is_some() {
+                for (slot, batch) in self.slots.iter().zip(&batches) {
+                    let range = world
+                        .plant_branches
+                        .get_mut(slot)
+                        .ok_or("missing branch range")?;
+                    range.original_count = batch.members.len();
+                }
+                for (p, level) in entries {
+                    batches[usize::from(level.unwrap_or_default())]
+                        .members
+                        .push(p);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn update_levels(
+        &mut self,
+        camera: &Camera,
+        height: u32,
+        scope: Option<&ScopeView>,
+        reset: bool,
+        policy: super::PlantCulling,
+        wind: super::plants::PlantWind,
+    ) -> bool {
         let (right, up, forward) = basis(camera);
         let absolute = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
         let extent = absolute(forward);
@@ -173,10 +241,41 @@ impl PlantLods {
         };
         let errors = self.errors.map(|e| e * height_px / (2. * projection));
         let mut changed = false;
-        for (p, current) in self.source.iter().zip(&mut self.held) {
+        let distant = |bounds: super::Bounds, mut tallest: f32| {
+            let [x, y, z] = bounds.center;
+            let delta = Vec3::new(x, y, z) - camera.position;
+            let [x, y, z] = bounds.half;
+            let half = Vec3::new(x, y, z);
+            let centre = delta.dot(forward);
+            let reach = half.dot(extent);
+            // Use the nearest depth and the worst magnification in any
+            // intersecting node. Keep a margin beyond the hysteresis band.
+            let guard = 0.001 * (1. + delta.x.abs() + delta.y.abs() + delta.z.abs() + x + y + z);
+            let nearest = centre - reach - guard;
+            if nearest <= 0. {
+                return false;
+            }
+            if let Some((mag, tan)) = lens {
+                let radius = (centre + reach + guard) * tan.abs() + guard;
+                if delta.dot(right).abs() <= half.dot(lateral) + radius
+                    && delta.dot(up).abs() <= half.dot(vertical) + radius
+                {
+                    tallest *= 2. * mag;
+                }
+            }
+            errors[3] * tallest < nearest * (1. - LOD_HYSTERESIS)
+        };
+        let mut visit = |id: usize, far: bool| {
+            let current = &mut self.held[id];
+            if far {
+                changed |= *current != Some(3);
+                *current = Some(3);
+                return;
+            }
+            let p = &self.source.plants[id];
             let [x, y, z] = p.bounds.center;
             let delta = Vec3::new(x, y, z) - camera.position;
-            let [x, y, z] = p.wind_bounds(world.plant_wind).half;
+            let [x, y, z] = p.wind_bounds(wind).half;
             let half = Vec3::new(x, y, z);
             let depth = delta.dot(forward);
             let depth_m = if parallel {
@@ -199,34 +298,28 @@ impl PlantLods {
                     scale *= mag * (1. + (1. - offset_sq / radius_sq).max(0.));
                 }
             }
-            let next = pick(errors, depth_m, scale, if reset { None } else { *current });
+            let next = pick(
+                errors,
+                depth_m,
+                scale,
+                if reset {
+                    None
+                } else {
+                    current.map(usize::from)
+                },
+            );
+            let next = u8::try_from(next).unwrap_or_default();
             changed |= *current != Some(next);
             *current = Some(next);
+        };
+        if parallel || policy == super::PlantCulling::Linear {
+            for id in 0..self.source.plants.len() {
+                visit(id, false);
+            }
+        } else {
+            self.source.visit_lod(distant, visit);
         }
-        if changed {
-            let mut batches = [source, near, mid, far_batch];
-            for batch in &mut batches {
-                batch.clear();
-            }
-            let split = self.branch_start.unwrap_or(self.source.len());
-            let mut entries = self.source.iter().zip(&self.held);
-            for (p, level) in entries.by_ref().take(split) {
-                batches[level.unwrap_or_default()].push(p.clone());
-            }
-            if self.branch_start.is_some() {
-                for (slot, batch) in self.slots.iter().zip(&batches) {
-                    let range = world
-                        .plant_branches
-                        .get_mut(slot)
-                        .ok_or("missing branch range")?;
-                    range.original_count = batch.len();
-                }
-                for (p, level) in entries {
-                    batches[level.unwrap_or_default()].push(p.clone());
-                }
-            }
-        }
-        Ok(())
+        changed
     }
 }
 

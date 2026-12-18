@@ -407,7 +407,7 @@ impl Gpu {
                     }
                     (self.fns.cmd_bind_pipe)(self.cmd, 0, if depth { self.depth_pipeline } else { world_pipe });
                     for draw in &self.draws {
-                        let copies = if zoomed { draw.lens_copies } else { draw.copies };
+                        let copies = if zoomed { draw.lens_copies } else { draw.copies - draw.lens_only };
                         if draw.count == 0 || copies == 0 || (depth && !draw.shapes) {
                             continue;
                         }
@@ -418,7 +418,8 @@ impl Gpu {
                             (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
                             bound = buffer;
                         }
-                        self.draw_span(&DrawSpan { copies, ..*draw });
+                        let first_copy = draw.first_copy + if zoomed { 0 } else { draw.lens_only };
+                        self.draw_span(&DrawSpan { first_copy, copies, ..*draw });
                     }
                 }
             }

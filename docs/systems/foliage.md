@@ -70,6 +70,33 @@ This is cosmetic movement with a fixed prevailing direction. Individual
 branches follow the stem. It has no collision response or replicated pose.
 A headless server can omit the meshes and wind entirely.
 
+### Plant visibility
+
+Each plant family shares one binary tree across its four mesh levels.
+The builder splits the longer horizontal axis at the median until a leaf
+has at most 16 placements. Node bounds include all mesh levels and maximum
+sway. The tree stores placement indices. The renderer retains the original
+plant order for each level and branch choice before it partitions the lens records.
+
+For perspective views, the nearest depth and tallest member can prove that a
+whole group uses the last level. A group that intersects the lens uses the
+maximum possible magnification for this test. The test respects LOD hysteresis.
+Other groups descend to the original selector. Parallel views use individual LOD tests.
+
+`World::plant_culling` defaults to `PlantCulling::Hierarchy`. To enable
+terrain occlusion, assign `TerrainOccluder::new(&world, index)` to
+`world.plant_occluder` after the opaque terrain and before the plant draws.
+The geometry viewer uses this path for its static ridge. The terrain must
+be a continuous rectangular grid. A changed patch, moving ground, failed
+shape admission, reflection, wireframe or unsupported camera disables this test.
+
+The terrain test currently looks toward negative Z. It needs the eye inside
+the terrain bounds and a forward Z component at most −0.8. It tests complete
+angular intervals against rows of the heightfield. A group must lie behind
+the ridge with a depth margin. A notch that exposes any part keeps the group.
+Other directions retain frustum and native lens tests.
+See the [viewer probes](geometry.md#plant-visibility).
+
 ## Try it
 
 ```sh
