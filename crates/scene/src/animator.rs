@@ -634,6 +634,22 @@ impl Animator {
         self.base_rate = if rate.is_finite() { rate.clamp(0.0, 4.0) } else { 1.0 };
     }
 
+    fn base_frame(&mut self, frame: AnimFrame) -> AnimFrame {
+        // Accumulate elapsed ticks so changing speed never rescales the
+        // clip's history. Keep the fractional remainder across changes.
+        let elapsed = frame.tick.wrapping_sub(self.last_tick);
+        self.last_tick = frame.tick;
+        let advance = if self.base_rate.to_bits() == 1.0_f32.to_bits() {
+            elapsed
+        } else {
+            let due = self.base_fraction + f64::from(elapsed) * f64::from(self.base_rate);
+            self.base_fraction = due.fract();
+            u32::try_from(genos_math::floor_i32(due)).unwrap_or_default()
+        };
+        self.base_tick = self.base_tick.wrapping_add(advance);
+        AnimFrame { tick: self.base_tick, ..frame }
+    }
+
     /// Advance one sim tick and return the pose: the base graph, then each
     /// layer through its mask at its current weight.
     pub fn tick(&mut self, source: &PoseSource<'_>, frame: AnimFrame) -> &[JointTransform] {
@@ -694,19 +710,7 @@ impl Animator {
             blend_weighted(&self.active, &self.walk, &mut self.pose);
         } else {
             self.base.params.clone_from(&self.params);
-            // Accumulate elapsed ticks so changing speed never rescales the
-            // clip's history. Keep the fractional remainder across changes.
-            let elapsed = frame.tick.wrapping_sub(self.last_tick);
-            self.last_tick = frame.tick;
-            let advance = if self.base_rate == 1.0 {
-                elapsed
-            } else {
-                let due = self.base_fraction + f64::from(elapsed) * f64::from(self.base_rate);
-                self.base_fraction = due.fract();
-                u32::try_from(genos_math::floor_i32(due)).unwrap_or_default()
-            };
-            self.base_tick = self.base_tick.wrapping_add(advance);
-            let base_frame = AnimFrame { tick: self.base_tick, ..frame };
+            let base_frame = self.base_frame(frame);
             tick(&self.def.base, source, &mut self.base, base_frame, None, &mut self.no_events);
             unpack(&self.base.pose, &mut self.pose);
         }
