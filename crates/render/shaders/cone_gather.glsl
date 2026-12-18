@@ -221,7 +221,7 @@ vec4 land_read(vec3 local, vec3 pos, vec3 n, int ax) {
         if (id != 0u) {
             vec2 w = mix(1.0-f,f,vec2(offset));
             weight += w.x*w.y;
-            sum += w.x*w.y*lighting_unpack_rgb9e5(ccoarse.cw[land_values(id)+3u]);
+            sum += w.x*w.y*lighting_unpack_rgb9e5(land_word(land_values(id)+3u));
         }
     }
     return vec4(sum,weight);
@@ -248,10 +248,10 @@ vec4 land_detail(vec3 local, vec3 pos, vec3 n) {
                 float weight = 1.0 - dot(d,d)/radius_squared;
                 if (weight > 0.0 && dot(d,face) > 0.0 && land_connected(id,d)) {
                     float align = max(dot(n,face),0.0);
-                    vec3 incident = lighting_unpack_rgb9e5(ccoarse.cw[land_values(id)+3u]);
+                    vec3 incident = lighting_unpack_rgb9e5(land_word(land_values(id)+3u));
                     light += vec4(incident,1.0)*weight*(DETAIL_MIN_WEIGHT+align);
                 }
-                id = ccoarse.cw[point+9u];
+                id = land_word(point+9u);
             }
         }
     }
@@ -281,8 +281,22 @@ vec3 landscape_irradiance(vec3 pos, vec3 n, vec3 fallback) {
     float distance_to_eye = max(delta.x,max(delta.y,delta.z));
     float near_weight = 1.0-smoothstep(6.0,12.0,distance_to_eye);
     if (detail.w == 1.0 && near_weight == 1.0) return detail.rgb;
-    land_level = 1u;
-    vec4 distant = land_sample(pos,n);
+    uint table = land_regions();
+    uint count = ccoarse.cw[table];
+    float nearest = 128.0;
+    uint selected = 0u;
+    for (uint level=1u;level<=count;level++) {
+        uint at = ccoarse.cw[table+level];
+        land_level = level;
+        vec3 offset = abs(pos-land_vec(at)-vec3(128.0));
+        float extent = max(offset.x,max(offset.y,offset.z));
+        if (extent < nearest) {
+            nearest = extent;
+            selected = level;
+        }
+    }
+    land_level = selected;
+    vec4 distant = selected == 0u ? vec4(0.0) : land_sample(pos,n);
     float weight = mix(detail.w,min(near_weight,detail.w),distant.w);
     return mix(mix(fallback,distant.rgb,distant.w),detail.rgb,weight);
 }

@@ -37,6 +37,7 @@ tests=(
   "gate_presented:landscape_side_reflects_its_texture_onto_the_wall:landscape_faces"
   "gate_presented:landscape_floor_joint_keeps_the_panel_tops_bright:landscape_plane"
   "gate_presented:landscape_hangar_keeps_its_shade_from_first_approach_to_exit:landscape_distant"
+  "gate_presented:landscape_hangars_relight_on_return:landscape_distant"
   "gate_presented:landscape_bounce_stays_steady_when_the_field_moves:landscape_ready"
   "gate_presented:landscape_walls_stop_sun_and_sky_bounce_when_closed:landscape_visibility"
   "gate_presented:landscape_props_block_the_sun_until_hidden:landscape_sun"

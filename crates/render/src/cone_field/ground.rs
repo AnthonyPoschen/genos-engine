@@ -94,9 +94,8 @@ impl GroundRaster {
 
     // Prefer a broad underside to isolated trim. Bound the area by the
     // footprint so a dense model cannot win just by having more layers.
-    pub(crate) fn roof_anchor(world: &World, eye: V3) -> V3 {
-        let mut anchor = eye;
-        let mut best = 0.;
+    pub(crate) fn roof_anchors(world: &World, eye: V3, limit: usize) -> Vec<V3> {
+        let mut candidates = Vec::new();
         for caster in &world.landscape {
             let Some(obj) = world.objects.get(caster.object).filter(|o| !o.hidden) else {
                 continue;
@@ -108,7 +107,7 @@ impl GroundRaster {
             let footprint = (4. * half[0] * half[2]).min(32. * 32.);
             let delta = sub(obj.bounds.center, eye);
             let distance2 = dot(delta, delta).max(1.);
-            if footprint < 4. || footprint <= best * distance2 {
+            if footprint < 4. {
                 continue;
             }
             let both = surface.is_some_and(|s| world.surfaces[s].two_sided);
@@ -124,15 +123,23 @@ impl GroundRaster {
                 }
             }
             let score = area.min(footprint) / distance2;
-            if area >= 4. && score > best {
-                best = score;
-                anchor = std::array::from_fn(|i| {
+            if area >= 4. {
+                let anchor: V3 = std::array::from_fn(|i| {
                     let inset = (half[i] - 32.).max(0.);
                     obj.bounds.center[i] + (eye[i] - obj.bounds.center[i]).clamp(-inset, inset)
                 });
+                candidates.push((score, anchor.map(|v| (v / 16.).round() * 16.)));
             }
         }
-        anchor.map(|v| (v / 16.).round() * 16.)
+        candidates.sort_by(|a,b| b.0.total_cmp(&a.0));
+        let mut anchors: Vec<V3> = Vec::new();
+        for (_, anchor) in candidates {
+            if anchors.len() >= limit { break; }
+            if !anchors.iter().any(|other| (0..3).all(|i| (other[i]-anchor[i]).abs() <= 96.)) {
+                anchors.push(anchor);
+            }
+        }
+        anchors
     }
 
     pub(crate) fn distant(world: &World, anchor: V3) -> Self {
@@ -541,11 +548,11 @@ fn enabled(world: &World) -> bool {
                 .any(|s| s.material_flags & MAT_TERRAIN != 0))
 }
 
-pub(crate) fn ground_key(world: &World, eye: V3, distant: Option<V3>) -> u64 {
+pub(crate) fn ground_key(world: &World, eye: V3, distant: &[V3]) -> u64 {
     geometry_key(world, Some(eye), distant)
 }
 
-pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: Option<V3>) -> u64 {
+pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: &[V3]) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     if !enabled(world) {
         return 0;
@@ -590,7 +597,7 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: Option<V3>) 
                 color,
                 colors,
                 ..
-            } if (local || distant.is_some_and(|at| nearby(obj, at, half_extent(true))))
+            } if (local || distant.iter().any(|&at| nearby(obj, at, half_extent(true))))
                 && world.surfaces[*index].material_flags & MAT_TERRAIN != 0 => {
                 pose.map(f32::to_bits).hash(&mut hash);
                 color.map(f32::to_bits).hash(&mut hash);
@@ -739,16 +746,16 @@ mod tests {
         let (mut world, eye) = regional_ground();
         let outside = [eye[0] + 512., eye[1], eye[2]];
         let edge = [eye[0] + 180., eye[1], eye[2]];
-        let local = super::ground_key(&world, eye, None);
-        let far = super::ground_key(&world, outside, Some(edge));
-        let missed = super::ground_key(&world, edge, Some(outside));
-        let DrawKind::Mesh { colors, .. } = &mut world.objects.last_mut().unwrap().kind else {
+        let local = super::ground_key(&world, eye, &[]);
+        let far = super::ground_key(&world, outside, &[edge]);
+        let missed = super::ground_key(&world, edge, &[outside]);
+        let Some(DrawKind::Mesh { colors, .. }) = world.objects.last_mut().map(|o| &mut o.kind) else {
             unreachable!()
         };
         colors.fill([0.; 3]);
-        assert_ne!(local, super::ground_key(&world, eye, None));
-        assert_ne!(far, super::ground_key(&world, outside, Some(edge)));
-        assert_eq!(missed, super::ground_key(&world, edge, Some(outside)));
+        assert_ne!(local, super::ground_key(&world, eye, &[]));
+        assert_ne!(far, super::ground_key(&world, outside, &[edge]));
+        assert_eq!(missed, super::ground_key(&world, edge, &[outside]));
     }
 
     #[test]

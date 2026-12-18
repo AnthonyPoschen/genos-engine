@@ -369,7 +369,7 @@ impl ConeLayout {
 }
 
 /// Dispatch sizes travel with their field, including during a clip swap.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct ConeFieldDispatch {
     surfaces: u32,
     distant: DistantLandscape,
@@ -393,10 +393,13 @@ struct ConeGpu {
     /// The eye the resident field's clip volumes are about.
     clip_eye: [f32; 3],
     ground_key: u64,
+    landscape: Buffer,
+    landscape_capacity: u64,
+    retire_regions: bool,
     /// The resident field has its fine levels (not the coarse levels alone).
     has_fine: bool,
-    /// Bytes still to upload: (buffer 0..3, bytes, cursor).
-    pending: Vec<(usize, Vec<u8>, usize)>,
+    /// Buffer index, bytes, cursor and destination offset. Index 4 is the region cache.
+    pending: Vec<(usize, Vec<u8>, usize, u64)>,
     /// A field built while another is resident (the clip volumes about a
     /// moved eye): its four buffers fill here while the resident field stays
     /// bound, and take its place before a frame once they are full.
@@ -511,6 +514,9 @@ impl ConeGpu {
             building: None,
             clip_eye: [0.0; 3],
             ground_key: 0,
+            landscape: Buffer::empty(),
+            landscape_capacity: 0,
+            retire_regions: false,
             has_fine: false,
             pending: Vec::new(),
             next: Vec::new(),
@@ -824,7 +830,7 @@ fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::Glt
             clip[k * 4 + a] = v.cast_unsigned();
         }
     }
-    ConeBuilt { bytes, directory, report: if fine { report } else { format!("coarse levels only: {report}") }, fine, dispatch, clip }
+    ConeBuilt { bytes, directory, uploads: Vec::new(), report: if fine { report } else { format!("coarse levels only: {report}") }, fine, dispatch, clip }
 }
 
 include!("cone_gpu/landscape.rs");
@@ -832,6 +838,7 @@ include!("cone_gpu/landscape.rs");
 /// A built field as the GPU takes it, packed on the build thread.
 struct ConeBuilt {
     directory: usize,
+    uploads: Vec<(u64, Vec<u8>)>,
     bytes: [Vec<u8>; 4],
     report: String,
     /// False for the coarse levels alone ([`cone_build`]).
@@ -1058,10 +1065,13 @@ impl Gpu {
         let ahead = cone_eye_ahead(eye, self.cone.eye_velocity, self.cone.build_seconds);
         let stale = new_world || mover_held || !self.cone.has_fine || cone_clip_stale(self.cone.clip_eye, ahead);
         let eye = ahead;
-        let field = self.cone.dispatch.distant;
-        let anchor = (field.key != 0).then_some(field.anchor);
-        if self.cone.building.is_none() && self.cone.next.is_empty() && self.cone.pending.is_empty()
-            && (stale || self.cone.ground_key != crate::cone_field::ground_key(world, self.cone.clip_eye, anchor))
+        let budget = (u64::from(cone.landscape_cache_mib) << 20).min(u64::from(self.max_storage_range) & !0xfffff);
+        let field = &self.cone.dispatch.distant;
+        // Let the first visibility pass finish so the fine build can reuse its regions.
+        let tracing = self.cone.ready && cone.bounce && !new_world && !field.regions.is_empty()
+            && self.cone.visibility_pairs < LANDSCAPE_PAIRS;
+        if !tracing && self.cone.building.is_none() && self.cone.next.is_empty() && self.cone.pending.is_empty()
+            && (stale || budget != field.budget || self.cone.ground_key != crate::cone_field::ground_key(world, self.cone.clip_eye, &field.candidates))
         {
             self.cone.build_started = Some(now);
             let scene = cone_without_solids(&world.scene, &movers);
@@ -1070,10 +1080,9 @@ impl Gpu {
             let fine = !new_world;
             let raster = crate::cone_field::GroundRaster::capture(world, eye);
             let resident = (self.cone.ready && !new_world && !mover_held && self.cone.visibility_pairs == LANDSCAPE_PAIRS)
-                .then_some(self.cone.dispatch.distant);
-            let distant = DistantLandscape::capture(world, eye, resident);
-            let anchor = (distant.0.key != 0).then_some(distant.0.anchor);
-            self.cone.ground_key = crate::cone_field::ground_key(world, eye, anchor);
+                .then_some(field);
+            let distant = DistantLandscape::capture(world, eye, budget, resident);
+            self.cone.ground_key = crate::cone_field::ground_key(world, eye, &distant.field.candidates);
             let handle = std::thread::Builder::new()
                 .name("cone-field".into())
                 .spawn(move || cone_build(&scene, gltf.as_deref(), eye, fine, &raster.resolve()).with_distant(distant))
@@ -1163,19 +1172,18 @@ impl Gpu {
 
     /// A built field: new buffers, and its bytes queued for upload.
     fn cone_take_field(&mut self, key: u64, built: ConeBuilt) -> Result<(), String> {
-        let ConeBuilt { bytes, report, dispatch, clip, .. } = built;
+        let ConeBuilt { bytes, report, dispatch, clip, uploads, .. } = built;
+        self.prepare_landscape(&dispatch.distant)?;
+        self.cone.pending = uploads.into_iter().map(|(at,b)| (4,b,0,at)).collect();
         let share = self.light_families();
         if self.cone.ready && self.cone.next.is_empty() {
             // A field is resident and lighting: fill the new one beside it.
-            for (index, b) in bytes.iter().enumerate() {
-                let mut size = u64::try_from(b.len().max(16)).unwrap_or(16);
-                if index == 3 && dispatch.distant.reused {
-                    size += dispatch.distant.size;
-                }
+            for b in &bytes {
+                let size = u64::try_from(b.len().max(16)).unwrap_or(16);
                 let made = self.make_buffer_queues(size, 0x20 | 0x2 | 0x1, Memory::Device, &share)?;
                 self.cone.next.push(made);
             }
-            self.cone.pending = bytes.into_iter().enumerate().map(|(k, b)| (k, b, 0)).collect();
+            self.cone.pending.extend(bytes.into_iter().enumerate().map(|(k, b)| (k, b, 0, 0)));
             self.cone.next_full = false;
             self.cone.next_report = report;
             self.cone.next_pairs = 0;
@@ -1203,7 +1211,7 @@ impl Gpu {
                 _ => self.cone.coarse = made,
             }
         }
-        self.cone.pending = bytes.into_iter().enumerate().map(|(k, b)| (k, b, 0)).collect();
+        self.cone.pending.extend(bytes.into_iter().enumerate().map(|(k, b)| (k, b, 0, 0)));
         self.cone.report = report;
         self.cone.visibility_pairs = 0;
         self.cone.dispatch = dispatch;
@@ -1224,10 +1232,11 @@ impl Gpu {
         if self.cone.pending.is_empty() {
             return Ok(());
         }
+        self.retire_landscape()?;
         let mut budget = CONE_UPLOAD_STEP;
         let cmd = self.cmd;
         let mut pending = std::mem::take(&mut self.cone.pending);
-        for (k, bytes, cursor) in &mut pending {
+        for (k, bytes, cursor, offset) in &mut pending {
             if budget == 0 {
                 break;
             }
@@ -1238,24 +1247,24 @@ impl Gpu {
                     (None, 0) => self.cone.table.buffer,
                     (None, 1) => self.cone.fine.buffer,
                     (None, 2) => self.cone.records.buffer,
+                    (None, 4) => self.cone.landscape.buffer,
                     (None, _) => self.cone.coarse.buffer,
                 };
-                self.write_device(cmd, dst, u64::try_from(*cursor).unwrap_or(0), &bytes[*cursor..end])?;
+                self.write_device(cmd, dst, *offset + u64::try_from(*cursor).unwrap_or(0), &bytes[*cursor..end])?;
                 budget -= end - *cursor;
                 *cursor = end;
             }
         }
-        pending.retain(|(_, bytes, cursor)| *cursor < bytes.len());
+        pending.retain(|(_, bytes, cursor, _)| *cursor < bytes.len());
         self.cone.pending = pending;
         if self.cone.pending.is_empty() {
-            let field = self.cone.next_dispatch.distant;
-            self.copy_distant_paths(field);
+            let field = &self.cone.next_dispatch.distant;
             self.memory_barrier(0x1000, 0x800, 0x1000, 0x20 | 0x40);
             if self.cone.next.is_empty() {
                 self.cone.ready = true;
             } else {
-                let cached = self.cone.next_dispatch.surfaces == 0 && (field.samples == 0 || field.reused);
-                if cached && field.reused { self.cone.next_pairs = LANDSCAPE_PAIRS; }
+                let cached = self.cone.next_dispatch.surfaces == 0 && field.regions.iter().all(|r| r.reused);
+                if cached && !field.regions.is_empty() { self.cone.next_pairs = LANDSCAPE_PAIRS; }
                 self.cone.next_full = cached
                     || !self.lighting.settings.cone.bounce
                     || !crate::gate::guard(crate::gate::LANDSCAPE_READY);
@@ -1295,7 +1304,7 @@ impl Gpu {
         self.cone.next_full = false;
         self.cone.report = std::mem::take(&mut self.cone.next_report);
         self.cone.visibility_pairs = self.cone.next_pairs;
-        self.cone.dispatch = self.cone.next_dispatch;
+        self.cone.dispatch = std::mem::take(&mut self.cone.next_dispatch);
         self.cone.field_clip = self.cone.next_clip;
         self.cone.fresh = true;
         self.cone.lamps_frozen = false;
@@ -1454,7 +1463,7 @@ impl Gpu {
             && crate::gate::guard(crate::gate::CONE_SPECULAR)
             && matches!(view, 0 | 3);
         let flags = flags
-            | if self.cone.dispatch.surfaces > 0 || self.cone.dispatch.distant.samples > 0 { CONE_LANDSCAPE_FLAG } else { 0 }
+            | if self.cone.dispatch.surfaces > 0 || !self.cone.dispatch.distant.regions.is_empty() { CONE_LANDSCAPE_FLAG } else { 0 }
             | if crate::gate::guard(crate::gate::LANDSCAPE_PLANE) { CONE_LANDSCAPE_PLANE_FLAG } else { 0 }
             | (view << CONE_VIEW_SHIFT)
             | if specular { CONE_SPECULAR_FLAG } else { 0 }
@@ -1531,7 +1540,7 @@ impl Gpu {
             }
         }
         self.memory_barrier(0x1000, 0x800, 0x1000, 0x20 | 0x40);
-        let ConeFieldDispatch { light_voxels, coarse_bricks, surfaces, distant } = self.cone.dispatch;
+        let ConeFieldDispatch { light_voxels, coarse_bricks, surfaces, .. } = self.cone.dispatch;
         let now = std::time::Instant::now();
         // The lamp maps' head: where they are, the time, the frame's and
         // the scene geometry's numbers, the frame's budget of tiles.
@@ -1601,16 +1610,17 @@ impl Gpu {
                 let slot = self.flight;
                 self.write_field_sets(slot..slot + 1, true);
                 self.bind_cone_field(self.lighting.next_field_sets[slot]);
-                let next = self.cone.next_dispatch;
+                let next = &self.cone.next_dispatch;
                 let start = self.cone.next_pairs;
                 let mut pass = push(0);
                 if next.surfaces != 0 {
                     pass[5] = 0;
                     self.cone.next_pairs = self.trace_landscape(pass, next.surfaces, start);
                 }
-                if !next.distant.reused && next.distant.samples != 0 {
-                    pass[5] = 1;
-                    self.cone.next_pairs = self.trace_landscape(pass, next.distant.samples, start);
+                for (level, region) in (1..).zip(&next.distant.regions) {
+                    if region.reused { continue; }
+                    pass[5] = level;
+                    self.cone.next_pairs = self.trace_landscape(pass, region.samples, start);
                 }
                 self.bind_cone_field(self.lighting.sets[slot]);
             }
@@ -1623,7 +1633,8 @@ impl Gpu {
             self.cone.visibility_pairs = 0;
         }
         let start = self.cone.visibility_pairs;
-        for (level, samples) in [(0, surfaces), (1, distant.samples)] {
+        let distant = &self.cone.dispatch.distant;
+        for (level, samples) in (0..).zip(std::iter::once(surfaces).chain(distant.regions.iter().map(|r| r.samples))) {
             if samples == 0 || !cone.bounce || !(fresh || start < LANDSCAPE_PAIRS || flushing) {
                 continue;
             }
@@ -1636,7 +1647,7 @@ impl Gpu {
             pass[10] = ground;
             pass[11] = self.cone.visibility_pairs;
             let n = u64::from(samples);
-            for stage in 1..=8 {
+            for stage in (1..=8).chain([10,11]) {
                 pass[4] = stage;
                 self.cone_dispatch(21, pass, cone_line(n));
                 self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
@@ -2034,13 +2045,14 @@ impl Gpu {
                 *pipe = std::ptr::null_mut();
             }
         }
-        for k in 0..5 {
+        for k in 0..6 {
             let mut old = std::mem::replace(
                 match k {
                     0 => &mut self.cone.table,
                     1 => &mut self.cone.fine,
                     2 => &mut self.cone.records,
                     3 => &mut self.cone.coarse,
+                    4 => &mut self.cone.landscape,
                     _ => &mut self.cone.work,
                 },
                 Buffer::empty(),
@@ -2061,6 +2073,8 @@ impl Gpu {
         self.cone.key = 0;
         self.cone.has_fine = false;
         self.cone.pending.clear();
+        self.cone.landscape_capacity = 0;
+        self.cone.dispatch = ConeFieldDispatch::default();
     }
 }
 

@@ -379,6 +379,14 @@ pub fn lighting_knobs(lighting: &LightingSettings) -> Vec<Knob> {
             64.0,
             "",
         ),
+        Knob::number(
+            "lighting_cone_landscape_cache_mib",
+            "Landscape cache",
+            f64::from(lighting.cone.landscape_cache_mib),
+            (0.0, f64::from(genos_scene::ConeCascadeSettings::LANDSCAPE_CACHE_MAX_MIB)),
+            1.0,
+            " MiB",
+        ),
         Knob::switch("lighting_sky", "Lighting sky", lighting.sky),
         Knob::switch("lighting_emissive", "Emissive", lighting.emissive),
         Knob::switch(
@@ -583,6 +591,7 @@ pub fn apply_lighting_knob(
         ),
         "lighting_cone_lamp_radius" => ("cone_cascades.lamp_radius", format!("{v}")),
         "lighting_cone_lamp_map_tiles" => ("cone_cascades.lamp_map_tiles", whole.min(4096).to_string()),
+        "lighting_cone_landscape_cache_mib" => ("cone_cascades.landscape_cache_mib", whole.to_string()),
         "lighting_prefill" => ("prefill", on_off(v)),
         "lighting_full_effort" => ("full_effort", on_off(v)),
         "lighting_ambient" => (
@@ -823,6 +832,7 @@ mod tests {
         "lighting_cone_shade_scale",
         "lighting_cone_lamp_radius",
         "lighting_cone_lamp_map_tiles",
+        "lighting_cone_landscape_cache_mib",
         "lighting_sky",
         "lighting_emissive",
         "lighting_full_effort",

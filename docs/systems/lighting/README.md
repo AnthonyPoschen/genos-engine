@@ -356,7 +356,7 @@ The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.
 ## Terrain bounce
 
 The lighting cache checks terrain mesh vertices and colours only for tiles
-that intersect the local field or the resident distant field. Streamed patches
+that intersect the local field or a resident distant field. Streamed patches
 affect only the local field. Shadow casters can block sunlight from outside
 either field, so the cache still checks all their keys. Checking every loaded
 terrain vertex used to cost about 69 ms per stationary frame at Long Rise.
@@ -398,20 +398,26 @@ their projected areas by distance squared and caps each area at the mesh
 footprint or 1,024 m², whichever is smaller. A double-sided roof counts
 from below. This needs no room tags or previous visit.
 
-The [distant field](../../../crates/render/src/cone_gpu/landscape.rs) covers
-one 256 m cube on a 1 m grid. The anchor follows the selected structure
-in 16 m steps. The renderer checks the selection again after 16 m of travel
-along any axis. Neighboring structures share the field. A separate cluster
-outside the cube can still use the voxel estimate. The distant field samples
-opaque models and terrain meshes. Streamed heightfield patches stay local.
+The [landscape cache](../../../crates/render/src/cone_gpu/landscape.rs)
+stores multiple 256 m cubes on a 1 m grid. Nearby roofs share a region.
+The renderer snaps anchors to 16 m and checks priorities again after
+16 m of travel along any axis. Regions sample opaque models and terrain
+meshes. Streamed heightfield patches stay local.
 
-When a near field changes, the GPU copies the distant directory and completed
-paths into the replacement if the geometry and coverage still match.
-The light passes evaluate the current lamps and sky against those paths.
-The gather blends detail into distant light from 6 to 12 m along the largest
-axis from the eye. The near field boundary also limits its contribution.
-Use `cone_stats` to inspect the distant sample count, bytes, anchor and path
-reuse. The first field still needs time to load and trace.
+Set `cone_cascades.landscape_cache_mib` to 0–1024 MiB. Zero disables
+distant regions and keeps the near field. The renderer reserves the
+configured size (default 128 MiB, capped by the device storage buffer
+range) when it has a region to store. Near fields have separate buffers.
+Use `cone_stats` to compare occupied bytes with the reservation and see
+how many regions the renderer retained. A higher priority roof can evict
+lower priority regions when space runs out.
+
+Completed paths stay in the same GPU buffer across near field changes
+while geometry and coverage match. The light passes evaluate the current
+lamps and sky against those paths. The gather picks the closest covering
+region and blends near detail into distant light from 6 to 12 m along the
+largest axis from the eye. The near field boundary also limits its
+contribution. The first field still needs time to load and trace.
 
 In a field with sides or undersides, the [landscape pass](../../../crates/render/shaders/cone_landscape.comp)
 also computes diffuse light at the individual surfaces. Nearby faces can
@@ -438,7 +444,9 @@ and the path lookup reject samples 1.5 cm or more from the plane. A
 sample on the slab below a narrow joint can otherwise darken both panel
 tops across a 25 cm cell. Four short rays
 along the plane locate barriers to interpolation, such as a wall cutting
-across a continuous slab. Ambient occlusion still acts on the received
+across a continuous slab. To reduce blotches from the finite ray count,
+two five-tap passes smooth indirect light along the surface axes. They
+reject neighbors off the plane and stop at barriers. Ambient occlusion still acts on the received
 light at the pixel.
 
 The directories cost about 448 KiB nearby and 1.75 MiB at distance.
@@ -484,6 +492,11 @@ cargo test -p genos-render --test gate_presented -- terrain_bounces terrain_unde
   channel stayed at 29–30 with the door open and fell to 0 when closed.
   Use `--features knockout` and `GENOS_KNOCKOUT=landscape_distant`
   to reproduce the bright rear wall on first approach.
+- `landscape_hangars_relight_on_return` places three hangars 400 m
+  apart. It reads the rear walls every metre from 100 m to 6 m, changes
+  the sun direction, intensity and sky, then repeats the approaches.
+  It also drops the budget to 6 MiB to force eviction and then to zero
+  to check near lighting alone.
 - `landscape_walls` rotates a hangar 45 degrees. Its walls are 7.5 cm thick.
   With the door sealed, the old field gave RGB (28, 8, 8) from the sun
   and (12, 7, 9) from the sky. The same wall now reads (0, 0, 0) in each

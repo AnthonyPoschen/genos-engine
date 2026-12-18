@@ -68,6 +68,22 @@ fn the_text_form_round_trips_every_preset() {
 }
 
 #[test]
+fn distant_landscape_cache_budget_round_trips_and_caps_direct_writes() {
+    let mut settings = LightingSettings::default();
+    let key = "cone_cascades.landscape_cache_mib";
+    assert_eq!(settings.cone.landscape_cache_mib, 128);
+    for (value, expected) in [("-1", 0), ("0", 0), ("257", 257), ("2048", 1024)] {
+        settings.set_key(key, value).unwrap();
+        assert_eq!(settings.cone.landscape_cache_mib, expected);
+        assert_eq!(LightingSettings::parse(&settings.to_text()).unwrap(), settings);
+    }
+    assert!(settings.set_key(key, "many").is_err());
+    settings.cone.landscape_cache_mib = u32::MAX;
+    settings.sanitize();
+    assert_eq!(settings.cone.landscape_cache_mib, 1024);
+}
+
+#[test]
 fn cone_isolation_switches_and_views_round_trip() {
     let mut settings = LightingSettings::preset(LightingPreset::High);
     assert!(settings.cone.enabled);

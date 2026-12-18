@@ -482,31 +482,24 @@ pub struct ConeCascadeSettings {
     pub count: u32,
     /// A point lamp's glowing sphere, in metres (0.02..=1).
     pub lamp_radius: f32,
-    /// The finest voxel-layer probe, in metres: 0.0625, 0.125, 0.25, 0.5 or 1
-    /// (key `cone_cascades.finest_probe`). Each step up has four times fewer
-    /// probes on a surface, and so cones in every cascade.
+    /// Probe spacing in metres (0.0625, 0.125, 0.25, 0.5 or 1).
+    /// Each doubling cuts surface probes and cones to a quarter.
     pub finest_probe: f32,
-    /// What the shade draws: the light, or a debug view of the system.
+    /// Lit picture or debug view.
     pub view: ConeView,
-    /// The side, in pixels, of the square one pixel gathers the probes'
-    /// light for (key `cone_cascades.shade_scale`: 1, 2 or 4). The other
-    /// pixels of the square take it from the gathered pixels about them
-    /// that lie on their surface; a pixel with none gathers for itself.
+    /// Gather every 1, 2 or 4 pixels per axis. Other pixels share a
+    /// gather on the same surface or gather for themselves.
     pub shade_scale: u32,
-    /// The most tiles of the lamp maps a frame traces past each lamp's
-    /// coarsest level (key `cone_cascades.lamp_map_tiles`; a tile is 64
-    /// cells). 0: no lamp maps, each probe casts a ray at each lamp and the
-    /// pixels blend the probes' shares.
+    /// Lamp map tiles (64 cells each) per frame beyond the coarsest level.
+    /// At zero, probes trace each lamp and pixels blend the results.
     pub lamp_map_tiles: u32,
-    /// Rays a lamp-map cell takes while its lamp is on the move (key
-    /// `cone_cascades.moving_rays`, [`MOVING_RAYS_MIN`] to [`MOVING_RAYS_MAX`]).
-    /// The four corners and the centre come first; the rest are spread
-    /// inside the cell. [`MOVING_RAYS_MAX`] is the still-lamp count, so a
-    /// moving lamp's tiles are as good as a still one's.
+    /// Distant landscape cache budget in MiB. Zero keeps only the local field.
+    pub landscape_cache_mib: u32,
+    /// Rays per moving lamp cell, from the four corners and centre
+    /// up to the still lamp count. Extra rays sample the cell interior.
     pub moving_rays: u32,
-    /// Metres from the eye within which a moving lamp's finer map tiles are
-    /// traced whatever the tile budget says (key `cone_cascades.moving_near`,
-    /// 0 to 64; 0 leaves the budget to cut them all alike).
+    /// Distance from the eye (0 to 64 m) where moving lamp tiles bypass
+    /// the budget. Zero applies the budget everywhere.
     pub moving_near: f32,
     /// A metal's specular light (key `cone_cascades.specular`).
     pub specular: bool,
@@ -532,6 +525,8 @@ pub const MOVING_RAYS_DEFAULT: u32 = 21;
 pub const MOVING_NEAR_DEFAULT: f32 = 8.0;
 
 impl ConeCascadeSettings {
+    pub const LANDSCAPE_CACHE_MAX_MIB: u32 = 1024;
+
     /// The field level of the finest probe (2 is 6.25 cm, 4 is 25 cm).
     #[must_use]
     pub fn finest_probe_level(&self) -> u32 {
@@ -575,6 +570,7 @@ impl Default for ConeCascadeSettings {
             view: ConeView::Light,
             shade_scale: 2,
             lamp_map_tiles: 1024,
+            landscape_cache_mib: 128,
             moving_rays: MOVING_RAYS_DEFAULT,
             moving_near: MOVING_NEAR_DEFAULT,
             specular: true,
@@ -1144,6 +1140,7 @@ impl LightingSettings {
         self.cone.count = self.cone.count.clamp(1, 5);
         self.cone.finest_probe = probe_metres(self.cone.finest_probe);
         self.cone.shade_scale = shade_scale(self.cone.shade_scale);
+        self.cone.landscape_cache_mib = self.cone.landscape_cache_mib.min(ConeCascadeSettings::LANDSCAPE_CACHE_MAX_MIB);
         self.cone.moving_rays = self.cone.moving_rays.clamp(MOVING_RAYS_MIN, MOVING_RAYS_MAX);
         self.cone.moving_near = if self.cone.moving_near.is_finite() { self.cone.moving_near.clamp(0.0, 64.0) } else { MOVING_NEAR_DEFAULT };
         self.cone.lamp_radius = if self.cone.lamp_radius.is_finite() { self.cone.lamp_radius.clamp(0.02, 1.0) } else { 0.1 };
@@ -1455,6 +1452,7 @@ impl LightingSettings {
         let _ = writeln!(out, "cone_cascades.view={}", self.cone.view.name());
         let _ = writeln!(out, "cone_cascades.shade_scale={}", self.cone.shade_scale);
         let _ = writeln!(out, "cone_cascades.lamp_map_tiles={}", self.cone.lamp_map_tiles);
+        let _ = writeln!(out, "cone_cascades.landscape_cache_mib={}", self.cone.landscape_cache_mib);
         let _ = writeln!(out, "cone_cascades.moving_rays={}", self.cone.moving_rays);
         let _ = writeln!(out, "cone_cascades.moving_near={}", num_text(self.cone.moving_near));
         let _ = writeln!(out, "cone_cascades.specular={}", bit(self.cone.specular));
@@ -1557,6 +1555,7 @@ impl LightingSettings {
             "cone_cascades.finest_probe" => self.cone.finest_probe = probe_metres(num_f32(value)?),
             "cone_cascades.shade_scale" => self.cone.shade_scale = shade_scale(num_u32(value)?),
             "cone_cascades.lamp_map_tiles" => self.cone.lamp_map_tiles = num_u32(value)?.min(4096),
+            "cone_cascades.landscape_cache_mib" => self.cone.landscape_cache_mib = num_u32(value)?,
             "cone_cascades.moving_near" => self.cone.moving_near = num_f32(value)?.clamp(0.0, 64.0),
             "cone_cascades.moving_rays" => {
                 self.cone.moving_rays = num_u32(value)?.clamp(MOVING_RAYS_MIN, MOVING_RAYS_MAX);

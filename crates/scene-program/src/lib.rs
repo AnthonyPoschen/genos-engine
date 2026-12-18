@@ -465,6 +465,7 @@ const SLIDER_KNOBS: &[&str] = &[
     "limit_side_hi",
     "limit_twist_lo",
     "limit_twist_hi",
+    "lighting_cone_landscape_cache_mib",
 ];
 /// Unordered choices. A long list of scenes uses the same dropdown.
 const DROP_KNOBS: &[&str] = &[
