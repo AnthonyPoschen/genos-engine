@@ -214,7 +214,7 @@ fn duplicates_share_materials_and_move_independently() -> Result<(), String> {
     original.update(&mut world, 0.5, Transform::IDENTITY, true)?;
     original.remove(&mut world);
     assert_eq!(world.objects.len(), base);
-    assert!(world.skins.is_empty());
+    assert_eq!(world.skins.len(), 0);
     Ok(())
 }
 
@@ -250,5 +250,58 @@ fn weighted_ik_reaches_the_palette_without_accumulating_between_ticks() -> Resul
     }
     actor.update(&mut world, 0.0, Transform::IDENTITY, true)?;
     assert_eq!(world.skins[0], original);
+    Ok(())
+}
+
+#[test]
+fn sampling_on_workers_matches_the_individual_layer_updates() -> Result<(), String> {
+    use genos_scene_program::native_mesh::{AnimatedInstance, Transform};
+
+    let (file, mesh) = linked_box();
+    mesh.save_file(&file)?;
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO,
+        half_x: 1.0,
+        half_z: 1.0,
+        color: [0.5; 3],
+    }));
+    let original = AnimatedMesh::load(&file)?.attach(&mut world)?;
+    let mut worker = [
+        original.duplicate(&mut world)?,
+        original.duplicate(&mut world)?,
+    ];
+    let mut direct = [
+        original.duplicate(&mut world)?,
+        original.duplicate(&mut world)?,
+    ];
+    let adjust = |index: usize, animator: &mut genos_scene::animator::Animator| {
+        let (_, pose) = animator.pose_mut().expect("bound skeleton");
+        pose[0].translation.x += if index == 0 { 0.2 } else { -0.1 };
+    };
+    for elapsed in [0.05, 0.0, 0.02, 0.2] {
+        let before = world.skins.clone();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| AnimatedInstance::sample_group(&mut worker, elapsed, adjust))
+                .join()
+                .expect("worker")
+        })?;
+        assert_eq!(world.skins, before);
+        for (index, layer) in direct.iter_mut().rev().enumerate() {
+            layer.update_with_pose(&mut world, elapsed, Transform::IDENTITY, true, |a| {
+                adjust(index, a);
+            })?;
+        }
+        AnimatedInstance::present_group(&mut worker, &mut world, Transform::IDENTITY, true)?;
+        assert_ne!(world.skins[1], world.skins[2]);
+        assert_eq!(world.skins[1..3], world.skins[3..5]);
+        AnimatedInstance::present_group(&mut worker, &mut world, Transform::IDENTITY, false)?;
+        assert_eq!(world.skins[1..3], world.skins[3..5]);
+    }
+    for layer in direct.into_iter().rev().chain(worker.into_iter().rev()) {
+        layer.remove(&mut world);
+    }
+    original.remove(&mut world);
+    assert_eq!(world.skins.len(), 0);
     Ok(())
 }

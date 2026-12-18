@@ -41,6 +41,23 @@ the result that the renderer receives. These visual edits add no replicated
 state. The `project_mesh` test below checks the palette after two partial
 turns at the same time and after the game removes the adjustment.
 
+## Sampling an actor on a worker
+
+A client can call `AnimatedInstance::sample_group` on a worker for each
+actor. Give the worker all the actor's mesh layers in attachment order.
+The adjustment callback runs from the last layer to the first, so an
+attachment can drive a pose correction on the body. Each mesh retains
+its own rig, clips and vertex corrections.
+
+After the workers finish, call `AnimatedInstance::present_group` on the
+world owner to swap in the prepared palettes and place the draws.
+Presenting again moves the actor with the same pose. The worker path
+holds one extra palette per mesh. `AnimatedInstance::update_group`
+updates directly in the world without allocating that second palette.
+The project mesh test compares both the order and the final skin
+transforms against the individual mesh updates, including frames
+between simulation ticks. No animation data enters replication.
+
 ## Duplicating an animated mesh
 
 `AnimatedInstance::duplicate` starts a hidden copy in the same world. A crowd

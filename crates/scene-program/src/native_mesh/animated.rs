@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, ops::Range, path::Path, sync::Arc};
 
 use genos_meshkernel::Mesh;
-use genos_render::{Bounds, DrawKind, SurfaceMark, World};
+use genos_render::{BoneDualQuat, Bounds, DrawKind, SurfaceMark, World};
 use genos_scene::{
     animator::{Animator, AnimatorDef},
     MeshSnapshot, PoseSource, ViewChannel,
@@ -141,6 +141,8 @@ pub struct AnimatedInstance {
     objects: Range<usize>,
     bounds: Vec<Bounds>,
     palette: usize,
+    // Only groups sampled off the world need a back buffer.
+    pending: Vec<BoneDualQuat>,
     surfaces: SurfaceMark,
     surface_end: usize,
 }
@@ -238,6 +240,7 @@ impl AnimatedMesh {
             objects: start..world.objects.len(),
             bounds: world.objects[start..].iter().map(|o| o.bounds).collect(),
             palette,
+            pending: Vec::new(),
             surfaces,
             surface_end: world.surfaces.len(),
         };
@@ -286,6 +289,7 @@ impl AnimatedInstance {
             objects: start..world.objects.len(),
             bounds: self.bounds.clone(),
             palette,
+            pending: Vec::new(),
             surfaces: world.mark_surfaces(),
             surface_end: world.surfaces.len(),
         })
@@ -340,49 +344,82 @@ impl AnimatedInstance {
         visible: bool,
         adjust: Option<impl FnOnce(&mut Animator)>,
     ) -> Result<(), String> {
-        let m = &mut self.motion;
-        let src = PoseSource {
-            clips: &m.clips,
-            rest_t: &m.rest.0,
-            rest_r: &m.rest.1,
-            rest_s: &m.rest.2,
-        };
-        let elapsed = seconds.clamp(0.0, 1.0);
-        m.due += f64::from(elapsed) * f64::from(genos_scene::SIM_HZ);
         let palette = world
             .skins
             .get_mut(self.palette)
             .ok_or("missing animated mesh skin")?;
-        let restore = !m.sampled.is_empty();
-        if restore {
-            let (_, pose) = m.animator.pose_mut().ok_or("missing bound skeleton")?;
-            pose.copy_from_slice(&m.sampled);
-            m.sampled.clear();
+        self.pending.clear();
+        self.motion.sample(seconds, adjust, palette)?;
+        self.place(world, transform, visible)
+    }
+
+    /// Evaluate a layered actor on a worker without borrowing its world. Each
+    /// adjustment sees its own sampled pose. Index zero is the last attached
+    /// layer, so an attachment can drive corrections on earlier layers.
+    /// Follow with [`Self::present_group`] on the world owner.
+    ///
+    /// # Errors
+    /// The rig returned an invalid palette or lost its bound skeleton.
+    pub fn sample_group(
+        layers: &mut [Self],
+        seconds: f32,
+        mut adjust: impl FnMut(usize, &mut Animator),
+    ) -> Result<(), String> {
+        for (index, layer) in layers.iter_mut().rev().enumerate() {
+            layer.motion.sample(
+                seconds,
+                Some(|animator: &mut Animator| adjust(index, animator)),
+                &mut layer.pending,
+            )?;
         }
-        let tick = m.due >= 1.0;
-        if tick {
-            m.animator.set_frame_dt(elapsed);
-            while m.due >= 1.0 {
-                let _ = m.animator.tick(
-                    &src,
-                    genos_scene::AnimFrame {
-                        tick: m.tick,
-                        distance_m: 1.0,
-                    },
-                );
-                m.tick = m.tick.wrapping_add(1);
-                m.due -= 1.0;
+        Ok(())
+    }
+
+    /// Swap worker-built palettes into the world and place the actor.
+    /// Without a new sample, only the transform and visibility change.
+    ///
+    /// # Errors
+    /// The world lost a mesh draw or palette.
+    pub fn present_group(
+        layers: &mut [Self],
+        world: &mut World,
+        transform: Transform,
+        visible: bool,
+    ) -> Result<(), String> {
+        for layer in layers {
+            if !layer.pending.is_empty() {
+                let palette = world
+                    .skins
+                    .get_mut(layer.palette)
+                    .ok_or("missing animated mesh skin")?;
+                std::mem::swap(palette, &mut layer.pending);
+                layer.pending.clear();
             }
+            layer.place(world, transform, visible)?;
         }
-        let changed = tick || restore || adjust.is_some();
-        if let Some(adjust) = adjust {
-            m.sampled.extend_from_slice(m.animator.pose());
-            adjust(&mut m.animator);
+        Ok(())
+    }
+
+    /// Advance and place the layers of one actor on the world owner.
+    /// Adjustments follow the same order as [`Self::sample_group`].
+    ///
+    /// # Errors
+    /// The world lost an actor or the rig returned an invalid palette.
+    pub fn update_group(
+        layers: &mut [Self],
+        world: &mut World,
+        seconds: f32,
+        transform: Transform,
+        visible: bool,
+        mut adjust: impl FnMut(usize, &mut Animator),
+    ) -> Result<(), String> {
+        for (index, layer) in layers.iter_mut().rev().enumerate() {
+            layer.update_with_pose(world, seconds, transform, visible, |a| adjust(index, a))?;
         }
-        if changed {
-            m.skin
-                .update(&m.rig.palette(m.animator.pose())?.dual_quats, palette)?;
-        }
+        Ok(())
+    }
+
+    fn place(&self, world: &mut World, transform: Transform, visible: bool) -> Result<(), String> {
         let matrix = transform.pose();
         let parts = world
             .objects
@@ -427,5 +464,55 @@ impl AnimatedInstance {
         if world.surfaces.len() == self.surface_end {
             world.restore_surfaces(self.surfaces);
         }
+    }
+}
+
+impl Motion {
+    fn sample(
+        &mut self,
+        seconds: f32,
+        adjust: Option<impl FnOnce(&mut Animator)>,
+        palette: &mut Vec<BoneDualQuat>,
+    ) -> Result<(), String> {
+        let m = self;
+        let src = PoseSource {
+            clips: &m.clips,
+            rest_t: &m.rest.0,
+            rest_r: &m.rest.1,
+            rest_s: &m.rest.2,
+        };
+        let elapsed = seconds.clamp(0.0, 1.0);
+        m.due += f64::from(elapsed) * f64::from(genos_scene::SIM_HZ);
+        let restore = !m.sampled.is_empty();
+        if restore {
+            let (_, pose) = m.animator.pose_mut().ok_or("missing bound skeleton")?;
+            pose.copy_from_slice(&m.sampled);
+            m.sampled.clear();
+        }
+        let tick = m.due >= 1.0;
+        if tick {
+            m.animator.set_frame_dt(elapsed);
+            while m.due >= 1.0 {
+                let _ = m.animator.tick(
+                    &src,
+                    genos_scene::AnimFrame {
+                        tick: m.tick,
+                        distance_m: 1.0,
+                    },
+                );
+                m.tick = m.tick.wrapping_add(1);
+                m.due -= 1.0;
+            }
+        }
+        let changed = tick || restore || adjust.is_some();
+        if let Some(adjust) = adjust {
+            m.sampled.extend_from_slice(m.animator.pose());
+            adjust(&mut m.animator);
+        }
+        if changed {
+            m.skin
+                .update(&m.rig.palette(m.animator.pose())?.dual_quats, palette)?;
+        }
+        Ok(())
     }
 }
