@@ -10,6 +10,15 @@ The rifle aim (soldier A7) is bladed and upright: at every aim grid pose and thr
 
 The body moves, not the neck (soldier A8). At every aim grid pose, through a shot and a reload, and in the two-handed carry (idle, walk, run, crouch walk): the head on the chest (and the neck bone on the chest) flexes at most 20 degrees, bends at most 10 to the side and twists at most 15; the neck skin and the collar edge stretch against 1.15 times rest is reported (`STRETCH` lines; it becomes a gate when the neck is split into two bones); each clavicle turns at most 15 degrees forward and 10 up. Aimed 45 down the torso leans at most 25 forward (the knees bend); aimed 45 up it leans at most 10 back. In the carry the chest turns 10 to 25 degrees right of the root, and the stock and the receiver lie on the worn armour and pouches (the least gap at most 0.5 cm, pressed in at most 3 mm, within 1 cm of it over at least 8 cm). Tests: `aim_stance_gates.rs` and `held_carry_gates.rs` with the shared measures in `body_rom_gates.rs`; the authoring side is `body.py` `neck_rom` and `clavicles` and `upper.py` `solve_aim`, `grid_clip`, `carry_pose`.
 
+## Matching a gait to movement
+
+A client can call `Animator::set_base_rate` to vary playback of the
+non-directional base graph between zero and four times normal speed.
+Fractional simulation ticks carry over across speed changes. Weapon layers,
+one-shots and turns keep simulation time. Directional locomotion already uses
+the speed and stride of its blended samples. The rate is local presentation
+state and adds no network traffic.
+
 ## Duplicating an animated mesh
 
 `AnimatedInstance::duplicate` starts a hidden copy in the same world. A crowd

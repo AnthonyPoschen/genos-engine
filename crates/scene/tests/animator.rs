@@ -475,3 +475,25 @@ fn a_one_shot_layer_plays_its_state_once_when_asked_and_blends_out_before_the_cl
     assert_eq!(ended, Some(90), "it ends when the one-second clip does");
     assert!(weight(&a) <= 0.0 && !a.busy("action"), "and stays off");
 }
+
+#[test]
+fn gait_speed_changes_preserve_phase_and_leave_the_weapon_on_sim_time() {
+    let source = Source::new();
+    let mut gait = animator("0");
+    let mut reference = animator("0");
+    let mut weapon = animator("0");
+    gait.set("firing", 1.0).expect("firing");
+    weapon.set("firing", 1.0).expect("firing");
+
+    // Half a tick remains through the pause and contributes to the next step.
+    for (tick, rate, base) in [
+        (0, 1.0, 0), (1, 0.5, 0), (2, 0.5, 1), (3, 0.5, 1),
+        (4, 0.0, 1), (5, 1.5, 3), (6, 2.0, 5), (7, 1.0, 6),
+        (8, 9.0, 10), (9, -1.0, 10), (10, f32::NAN, 11),
+    ] {
+        gait.set_base_rate(rate);
+        let pose = gait.tick(&source.get(), frame(tick));
+        assert_eq!(pose[0], reference.tick(&source.get(), frame(base))[0], "pelvis at {tick}");
+        assert_eq!(pose[2], weapon.tick(&source.get(), frame(tick))[2], "chest at {tick}");
+    }
+}

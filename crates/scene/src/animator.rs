@@ -453,6 +453,10 @@ pub struct Animator {
     pub def: AnimatorDef,
     pub params: Vec<f32>,
     base: AnimCharacter,
+    base_rate: f32,
+    base_tick: u32,
+    base_fraction: f64,
+    last_tick: u32,
     layers: Vec<LayerRun>,
     pose: Vec<JointTransform>,
     no_events: Vec<Option<crate::animation::FiredCue>>,
@@ -552,6 +556,10 @@ impl Animator {
         Ok(Animator {
             params: def.defaults.clone(),
             base: make(def.params.len()),
+            base_rate: 1.0,
+            base_tick: 0,
+            base_fraction: 0.0,
+            last_tick: 0,
             layers,
             pose: vec![JointTransform::IDENTITY; joints.len()],
             no_events: Vec::new(),
@@ -619,6 +627,13 @@ impl Animator {
         }
     }
 
+    /// Set playback speed for the non-directional base graph. A rate of
+    /// zero pauses it. The default is 1 and the maximum is 4. Layers, turns
+    /// and directional locomotion always use the original simulation clock.
+    pub fn set_base_rate(&mut self, rate: f32) {
+        self.base_rate = if rate.is_finite() { rate.clamp(0.0, 4.0) } else { 1.0 };
+    }
+
     /// Advance one sim tick and return the pose: the base graph, then each
     /// layer through its mask at its current weight.
     pub fn tick(&mut self, source: &PoseSource<'_>, frame: AnimFrame) -> &[JointTransform] {
@@ -679,7 +694,20 @@ impl Animator {
             blend_weighted(&self.active, &self.walk, &mut self.pose);
         } else {
             self.base.params.clone_from(&self.params);
-            tick(&self.def.base, source, &mut self.base, frame, None, &mut self.no_events);
+            // Accumulate elapsed ticks so changing speed never rescales the
+            // clip's history. Keep the fractional remainder across changes.
+            let elapsed = frame.tick.wrapping_sub(self.last_tick);
+            self.last_tick = frame.tick;
+            let advance = if self.base_rate == 1.0 {
+                elapsed
+            } else {
+                let due = self.base_fraction + f64::from(elapsed) * f64::from(self.base_rate);
+                self.base_fraction = due.fract();
+                u32::try_from(genos_math::floor_i32(due)).unwrap_or_default()
+            };
+            self.base_tick = self.base_tick.wrapping_add(advance);
+            let base_frame = AnimFrame { tick: self.base_tick, ..frame };
+            tick(&self.def.base, source, &mut self.base, base_frame, None, &mut self.no_events);
             unpack(&self.base.pose, &mut self.pose);
         }
         self.turn_in_place(source, step);
