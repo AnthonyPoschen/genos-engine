@@ -1,4 +1,4 @@
-use super::{Patch, Profile, RoadCar, Surface, Tyre, Value};
+use super::{Axle, Patch, Profile, RoadCar, Surface, Suspension, Tyre, Value};
 use genos_physics::tyre::{Contact, Response, Road};
 
 #[derive(Clone, Copy)]
@@ -46,6 +46,43 @@ fn slot(surface: Surface) -> usize {
 }
 
 impl RoadCar {
+    pub(super) fn distribute(&self, ride: &mut Suspension, axles: [Axle; 2], dt: f32) {
+        let Some(model) = self.tyres.rolling else {
+            return;
+        };
+        let (throttle, _, brake) = self.input;
+        let radius = self.axles.radius;
+        let rear = self.drive.rear;
+        let damage = self.impact.as_ref().map_or(1., |d| d.rear_condition()[1]);
+        let [fl, fr, rl, rr] = ride.patches.map(|p| p.spin.omega);
+        let shaft = (1. - rear) * fl.midpoint(fr) + rear * rl.midpoint(rr);
+        let torque = if brake > 0. || self.speed * throttle < -0.05 {
+            0.
+        } else {
+            self.output_torque(shaft.abs() * radius)
+        };
+        for ((pair, axle), share) in ride
+            .patches
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(axles)
+            .zip([1. - rear, rear * damage])
+        {
+            let wheels = [pair[0].spin, pair[1].spin];
+            let output = axle.drive(
+                torque * share,
+                wheels.map(|w| w.omega),
+                wheels.map(|w| w.longitudinal_n * radius),
+                model.response.inertia,
+                dt,
+            );
+            for (patch, nm) in pair.iter_mut().zip(output) {
+                patch.torque_nm = nm;
+            }
+        }
+    }
+
     pub(super) fn rolling_contact(
         &self,
         ride: &super::Suspension,

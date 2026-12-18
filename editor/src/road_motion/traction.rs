@@ -3,6 +3,7 @@
 mod rolling;
 use super::{RoadCar, Suspension, Vec3};
 use genos_json::Value;
+use genos_physics::differential::Axle;
 use genos_physics::tyre::Spin;
 use genos_physics::{tyre::Tyre, Body};
 use genos_terrain::collision::Surface;
@@ -10,6 +11,7 @@ use genos_terrain::collision::Surface;
 #[derive(Clone, Copy)]
 pub(super) struct Patch {
     pub spin: Spin,
+    pub torque_nm: f32,
     pub arm: Vec3,
     pub travel_axis: Vec3,
     pub point: Vec3,
@@ -114,6 +116,7 @@ pub(super) struct Drive {
     forward: f32,
     reverse: f32,
     pub rear: f32,
+    pub(super) axles: Option<[Axle; 2]>,
 }
 
 impl Default for Drive {
@@ -125,6 +128,7 @@ impl Default for Drive {
             forward: 34.,
             reverse: 9.,
             rear: 0.5,
+            axles: None,
         }
     }
 }
@@ -146,6 +150,21 @@ impl RoadCar {
             forward: field("forward_mps", 0.01, 500.)?,
             reverse: field("reverse_mps", 0.01, 500.)?,
             rear: field("rear_share", 0., 1.)?,
+            axles: if config.get("front_bias").is_some() || config.get("rear_bias").is_some() {
+                if self.tyres.rolling.is_none() || self.ride.is_none() {
+                    return Err("axle bias requires suspension, tyres and surfaces".into());
+                }
+                Some([
+                    Axle {
+                        bias: field("front_bias", 1., 20.)?,
+                    },
+                    Axle {
+                        bias: field("rear_bias", 1., 20.)?,
+                    },
+                ])
+            } else {
+                None
+            },
         };
         Ok(())
     }
@@ -199,13 +218,8 @@ impl RoadCar {
         self.motor_force(load, index, ride) - t.mass_kg * 0.25 * drag.copysign(self.speed)
     }
 
-    fn motor_force(&self, load: f32, index: usize, ride: &Suspension) -> f32 {
+    fn output_torque(&self, rim_speed: f32) -> f32 {
         let throttle = self.input.0;
-        let share = if index < 2 {
-            1. - self.drive.rear
-        } else {
-            self.drive.rear
-        };
         let power = self
             .impact
             .as_ref()
@@ -215,16 +229,29 @@ impl RoadCar {
         } else {
             self.drive.forward
         };
-        let rim_speed = ride.patches[index].spin.omega.abs() * self.axles.radius;
+
         let taper = ((limit - self.speed.abs().max(rim_speed)) / 2.).clamp(0., 1.);
         let low = (1. - self.speed.abs().max(rim_speed) / self.drive.shift).clamp(0., 1.);
         let torque = self.drive.cruise + (self.drive.low - self.drive.cruise) * low;
+        torque * power * taper * throttle
+    }
+
+    fn motor_force(&self, load: f32, index: usize, ride: &Suspension) -> f32 {
+        if self.drive.axles.is_some() {
+            return ride.patches[index].torque_nm / self.axles.radius;
+        }
+        let share = if index < 2 {
+            1. - self.drive.rear
+        } else {
+            self.drive.rear
+        };
+        let rim_speed = ride.patches[index].spin.omega.abs() * self.axles.radius;
         let axle = if index >= 2 {
             self.impact.as_ref().map_or(1., |d| d.rear_condition()[1])
         } else {
             1.
         };
-        let engine = torque * power * taper * throttle * axle / self.axles.radius;
+        let engine = self.output_torque(rim_speed) * axle / self.axles.radius;
         // In low range a coupled axle can send torque to whichever
         // wheel is carrying load. Above walking speed use the centre split.
         let carried = load / ride.loads.iter().sum::<f32>().max(1.);
@@ -247,6 +274,9 @@ impl RoadCar {
             .fold(0_f32, |count, _| count + 1.)
             .max(1.);
         let wheel_speed = ride.wheel_speed;
+        if let Some(axles) = self.drive.axles {
+            self.distribute(ride, axles, dt);
+        }
         for (i, path) in paths.into_iter().enumerate() {
             let mut p = ride.patches[i];
             let at = p.point;
@@ -331,6 +361,7 @@ impl Default for Patch {
     fn default() -> Self {
         Self {
             spin: Spin::default(),
+            torque_nm: 0.,
             arm: Vec3::ZERO,
             travel_axis: Vec3::ZERO,
             point: Vec3::ZERO,

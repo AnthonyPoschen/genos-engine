@@ -319,7 +319,16 @@ take complete sets of values. Omit either object to use its defaults.
 }
 ```
 
-Wheel torque blends from low to cruise up to `shift_mps`. Below 4 m/s
+Wheel torque blends from low to cruise up to `shift_mps`. With suspension,
+rolling tyres and surfaces, set both `front_bias` and `rear_bias` in
+`drivetrain` to enable [axle differentials](../../../crates/physics/src/differential.rs).
+Each ratio ranges from 1 (open) to 20. A ratio of 1.5 allows up to a 60/40
+split in either direction. The centre uses `rear_share` at all speeds.
+Wheel speeds and tyre reactions determine how much torque transfers.
+The wheels can still spin. The wheels readout reports each shaft's signed
+`axle_torque_nm` before tyre forces and brakes.
+
+Omit both ratios for the legacy model. Below 4 m/s
 the split moves toward the wheels carrying the load. At higher speeds
 `rear_share` controls the rear fraction. Surface factors multiply the base
 grip. Load sensitivity reduces the gain in grip as wheel load increases

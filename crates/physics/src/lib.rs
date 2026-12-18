@@ -41,6 +41,7 @@ mod buoyancy;
 mod ccd;
 mod contact;
 mod destruction;
+pub mod differential;
 mod island;
 mod mesh;
 pub mod point;

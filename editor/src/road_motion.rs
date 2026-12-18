@@ -202,6 +202,7 @@ impl RoadCar {
     pub(super) fn park(&mut self) {
         if let Some(ride) = &mut self.ride {
             for patch in &mut ride.patches {
+                patch.torque_nm = 0.;
                 patch.spin = genos_physics::tyre::Spin::default();
             }
         }

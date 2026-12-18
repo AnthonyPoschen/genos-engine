@@ -470,15 +470,15 @@ impl Preview {
         if let Some(settings) = command.get("suspension") {
             car.suspend(suspension(settings, track)?);
         }
-        if let Some(config) = command.get("drivetrain") {
-            car.set_drive(config)?;
-        }
         if let Some(config) = command.get("tyres") {
             if let Some(surfaces) = command.get("surfaces") {
                 car.set_rolling(config, surfaces)?;
             } else {
                 car.set_tyres(config)?;
             }
+        }
+        if let Some(config) = command.get("drivetrain") {
+            car.set_drive(config)?;
         }
         let (exposure, tuning) = Self::inspection(command)?;
         if let Some(impact) = command.get("impact") {

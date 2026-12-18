@@ -298,11 +298,8 @@ fn reversing_a_drift_cannot_turn_stored_shear_into_thrust() -> Result<(), String
     Ok(())
 }
 
-#[test]
-fn loose_gravel_allows_spin_then_recovers_and_brakes_without_reversing() -> Result<(), String> {
+fn loose_car() -> Result<RoadCar, String> {
     let mut car = runway("loose_gravel", "loose_gravel")?;
-    // Apply enough torque to pass peak slip even as the rear axle loads up.
-    car.set_drive(&genos_json::parse(r#"{"low_torque_nm":16000,"cruise_torque_nm":11000,"shift_mps":6,"forward_mps":34,"reverse_mps":9,"rear_share":0.65}"#)?)?;
     let tyre = genos_json::parse(
         r#"{
         "reference_n":7500,"saturation_n":17000,"sensitivity":0.11,
@@ -321,6 +318,39 @@ fn loose_gravel_allows_spin_then_recovers_and_brakes_without_reversing() -> Resu
             .map(|name| (name, road.clone())),
     );
     car.set_rolling(&tyre, &roads)?;
+    Ok(car)
+}
+
+#[test]
+fn rear_bias_redirects_drive_when_one_wheel_spins() -> Result<(), String> {
+    let mut car = loose_car()?;
+    car.set_drive(&genos_json::parse(r#"{"low_torque_nm":8000,"cruise_torque_nm":8000,"shift_mps":6,"forward_mps":34,"reverse_mps":9,"rear_share":0.6,"front_bias":1,"rear_bias":3}"#)?)?;
+    let ride = car.ride.as_mut().ok_or("missing suspension")?;
+    for i in [0, 2] {
+        ride.patches[i].spin.omega = 30.;
+    }
+    car.step(DT, 1., 0., false, &FLAT);
+    let wheels = car.ride.ok_or("missing suspension")?.patches;
+    let actual = wheels.map(|p| p.torque_nm);
+    for (got, want) in actual.into_iter().zip([1600., 1600., 1200., 3600.]) {
+        assert!((got - want).abs() < 0.1, "{actual:?}");
+    }
+    assert!(wheels[2].spin.omega > wheels[3].spin.omega);
+    car.step(DT, 0., 0., true, &FLAT);
+    assert!(car
+        .ride
+        .ok_or("missing suspension")?
+        .patches
+        .iter()
+        .all(|p| p.torque_nm == 0.));
+    Ok(())
+}
+
+#[test]
+fn loose_gravel_allows_spin_then_recovers_and_brakes_without_reversing() -> Result<(), String> {
+    let mut car = loose_car()?;
+    // Apply enough torque to pass peak slip even as the rear axle loads up.
+    car.set_drive(&genos_json::parse(r#"{"low_torque_nm":16000,"cruise_torque_nm":11000,"shift_mps":6,"forward_mps":34,"reverse_mps":9,"rear_share":0.65}"#)?)?;
     let mut peak = 0_f32;
     for _ in 0..240 {
         car.step(DT, 1., 0., false, &FLAT);

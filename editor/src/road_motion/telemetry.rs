@@ -70,6 +70,7 @@ impl RoadCar {
                         ("grip_limit_n", num(r.patches[i].limit)),
                         ("lateral_n", num(r.patches[i].side)),
                         ("longitudinal_n", num(r.patches[i].drive)),
+                        ("axle_torque_nm", self.drive.axles.map_or(Value::Null, |_| num(r.patches[i].torque_nm))),
                         ("wheel_rad_s", num(r.patches[i].spin.omega)),
                         ("slip_ratio", num(r.patches[i].spin.slip_ratio)),
                         ("grip_used", num(r.patches[i].drive.hypot(r.patches[i].side) / r.patches[i].limit.max(0.001))),
