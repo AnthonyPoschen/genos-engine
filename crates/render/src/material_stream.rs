@@ -165,6 +165,9 @@ pub(crate) fn frame_views(
         camera,
         hits: HashMap::new(),
     };
+    if color || normal {
+        frame.sample_crowd(color, normal);
+    }
     if let Some(index) = texture_index(color, normal, true) {
         let view = atlas_view(&mut frame, index, true, &mut out.parts);
         out.views.push(view);
@@ -226,7 +229,91 @@ impl Hit {
     }
 }
 
+struct Projection<'a> {
+    index: usize,
+    vertices: &'a [[f32; 3]],
+    uv: &'a [[f32; 2]],
+    pose: &'a [f32; 16],
+    hit: Hit,
+}
+
 impl Frame<'_> {
+    // A crowd can share bind-pose geometry but each projected footprint
+    // still depends on its own transform. Split only the independent samples.
+    // atlas_view folds the results in draw order just as on the serial path.
+    fn sample_crowd(&mut self, color: bool, normal: bool) {
+        let mut jobs = Vec::new();
+        let mut samples = 0;
+        for (index, object) in self.world.objects.iter().enumerate() {
+            let DrawKind::SkinnedMesh {
+                vertices,
+                texcoords,
+                pose,
+                surface: Some(slot),
+                ..
+            } = &object.kind
+            else {
+                continue;
+            };
+            if object.hidden || vertices.len() != texcoords.len() || vertices.len() < 3 {
+                continue;
+            }
+            let Some(surface) = self.world.surfaces.get(*slot) else {
+                continue;
+            };
+            let used = |rect: [u32; 4]| rect[2] > 0 && rect[3] > 0;
+            if !(color && used(surface.color) || normal && used(surface.normal))
+                || !in_view(self.view_proj, object.bounds)
+            {
+                continue;
+            }
+            samples += (vertices.len() / 3).min(DEMAND_SAMPLES);
+            jobs.push(Projection {
+                index,
+                vertices,
+                uv: texcoords,
+                pose,
+                hit: Hit {
+                    distance: bounds_distance(object.bounds, self.eye),
+                    visible: true,
+                    derivatives: None,
+                },
+            });
+        }
+        // Keep small views on the lazy path. One worker needs enough
+        // projections to cover the cost of starting a thread.
+        let chunks = samples / (4 * DEMAND_SAMPLES);
+        if chunks < 2 {
+            return;
+        }
+        let workers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(8)
+            .min(chunks);
+        if workers < 2 {
+            return;
+        }
+        let size = jobs.len().div_ceil(workers);
+        let sample = |job: &mut Projection<'_>| {
+            job.hit.derivatives = triangle_derivatives(
+                job.vertices,
+                job.uv,
+                job.pose,
+                self.viewport,
+                self.view_proj,
+            );
+        };
+        std::thread::scope(|scope| {
+            let (first, rest) = jobs.split_at_mut(size);
+            for group in rest.chunks_mut(size) {
+                scope.spawn(|| group.iter_mut().for_each(sample));
+            }
+            first.iter_mut().for_each(sample);
+        });
+        self.hits
+            .extend(jobs.into_iter().map(|job| (job.index, job.hit)));
+    }
+
     // The centred lens multiplies both screen axes by the same amount.
     // UV steps therefore shrink by 1/M. Adjust the final UV set once, before
     // the finest visible part wins the shared atlas.
@@ -295,7 +382,7 @@ impl Frame<'_> {
                 (&vertices[..], &texcoords[..], pose),
             DrawKind::SkinnedMesh { vertices, texcoords, pose, .. } =>
                 (&vertices[..], &texcoords[..], pose),
-            _ => return Hit::FAR,
+            DrawKind::Fixed(_) | DrawKind::Terrain { .. } | DrawKind::Particles { .. } | DrawKind::Shader { .. } => return Hit::FAR,
         };
         *self.hits.entry(index).or_insert_with(|| {
             let visible = !object.hidden && in_view(self.view_proj, object.bounds);
@@ -423,18 +510,14 @@ fn triangle_derivatives(
     let mut best: Option<(f32, Derivatives)> = None;
     let mut index = 0;
     while index + 2 < vertices.len() {
-        let p0 = project(view_proj, transform_pose(pose, vertices[index]), viewport);
-        let p1 = project(
-            view_proj,
-            transform_pose(pose, vertices[index + 1]),
-            viewport,
-        );
-        let p2 = project(
-            view_proj,
-            transform_pose(pose, vertices[index + 2]),
-            viewport,
-        );
-        if let (Some(s0), Some(s1), Some(s2)) = (p0, p1, p2) {
+        // Project the three corners together so the compiler can vectorize
+        // the matrix operations. Preserve world-space rounding before clip
+        // projection and reject the whole triangle if any w is invalid.
+        let [(w0, s0), (w1, s1), (w2, s2)] =
+            [vertices[index], vertices[index + 1], vertices[index + 2]]
+                .map(|p| project(view_proj, transform_pose(pose, p), viewport));
+        let valid = |w: f32| w > 1.0e-4 && w.is_finite();
+        if valid(w0) && valid(w1) && valid(w2) {
             if let Some(deriv) = screen_derivatives(
                 s0,
                 s1,
@@ -443,9 +526,18 @@ fn triangle_derivatives(
                 texcoords[index + 1],
                 texcoords[index + 2],
             ) {
-                let rho = footprint(deriv);
-                if rho > 0.0 && best.as_ref().is_none_or(|(b, _)| rho < *b) {
-                    best = Some((rho, deriv));
+                // Each component bounds its axis length from below. A tie
+                // keeps the prior triangle, so most candidates need no hypot.
+                let bound = best.map_or(f32::INFINITY, |(rho, _)| rho);
+                if deriv.dudx.abs() < bound
+                    && deriv.dvdx.abs() < bound
+                    && deriv.dudy.abs() < bound
+                    && deriv.dvdy.abs() < bound
+                {
+                    let rho = footprint(deriv);
+                    if rho > 0.0 && rho < bound {
+                        best = Some((rho, deriv));
+                    }
                 }
             }
         }
@@ -510,22 +602,14 @@ fn scale_to_atlas(
     }
 }
 
-fn project(view_proj: &[f32; 16], world: [f32; 3], viewport: [f32; 2]) -> Option<[f32; 2]> {
-    let x = world[0];
-    let y = world[1];
-    let z = world[2];
-    let clip_w = view_proj[3] * x + view_proj[7] * y + view_proj[11] * z + view_proj[15];
-    if !clip_w.is_finite() || clip_w <= 1.0e-4 {
-        return None;
-    }
-    let clip_x = view_proj[0] * x + view_proj[4] * y + view_proj[8] * z + view_proj[12];
-    let clip_y = view_proj[1] * x + view_proj[5] * y + view_proj[9] * z + view_proj[13];
-    let ndc_x = clip_x / clip_w;
-    let ndc_y = clip_y / clip_w;
-    Some([
-        (ndc_x * 0.5 + 0.5) * viewport[0],
-        (ndc_y * 0.5 + 0.5) * viewport[1],
-    ])
+fn project(view_proj: &[f32; 16], world: [f32; 3], viewport: [f32; 2]) -> (f32, [f32; 2]) {
+    let [x, y, z] = world;
+    let clip = |i: usize| {
+        view_proj[i] * x + view_proj[i + 4] * y + view_proj[i + 8] * z + view_proj[i + 12]
+    };
+    let w = clip(3);
+    let screen = |i| (clip(i) / w * 0.5 + 0.5) * viewport[i];
+    (w, [screen(0), screen(1)])
 }
 
 fn bounds_distance(bounds: Bounds, eye: [f32; 3]) -> f32 {
@@ -594,6 +678,80 @@ mod tests {
     use genos_load::Derivatives;
 
     use super::*;
+
+    #[test]
+    fn a_crowd_keeps_each_transform_and_the_finest_shared_mip() {
+        use crate::world::{identity_pose, MaterialAtlas, Object, Surface};
+        use genos_scene::{Floor, Scene, Vec3};
+
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 1.0,
+            half_z: 1.0,
+            color: [0.0; 3],
+        }));
+        world.color_atlas = MaterialAtlas::from_rgba(8, 8, vec![255; 8 * 8 * 4]);
+        world.surfaces.push(Surface {
+            color: [0, 0, 8, 8],
+            ..Surface::default()
+        });
+        let actor = Object {
+            hidden: false,
+            affects_light: false,
+            bounds: Bounds {
+                center: [0.0; 3],
+                half: [1.0; 3],
+            },
+            kind: DrawKind::SkinnedMesh {
+                vertices: [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+                    .repeat(DEMAND_SAMPLES)
+                    .into(),
+                texcoords: [[0.0; 2], [1.0, 0.0], [0.0, 1.0]]
+                    .repeat(DEMAND_SAMPLES)
+                    .into(),
+                normals: Default::default(),
+                colors: Default::default(),
+                joints: Default::default(),
+                weights: Default::default(),
+                color: [1.0; 3],
+                pose: identity_pose(),
+                emission: [0.0; 3],
+                surface: Some(0),
+                skin: 0,
+                morph: Vec::new(),
+                hidden: Vec::new(),
+            },
+        };
+        let camera = Camera::new(0.0, 0.0, 0.0);
+        let demand = |world: &World| frame_views(world, &camera, 8, 8, &identity_pose(), None);
+        let first = world.objects.len();
+        let mut expected = Vec::new();
+        for i in 1..=16u16 {
+            let mut copy = actor.clone();
+            if let DrawKind::SkinnedMesh { pose, .. } = &mut copy.kind {
+                pose[0] = f32::from(i) / 16.0;
+                pose[5] = pose[0];
+            }
+            world.objects.push(copy);
+            let single = demand(&world);
+            expected.push(single.views[0].derivatives);
+            world.objects[first + usize::from(i - 1)].hidden = true;
+        }
+        for copy in &mut world.objects[first..] {
+            copy.hidden = false;
+        }
+        let crowd = demand(&world);
+        assert_ne!(expected[0], expected[15]);
+        assert_eq!(crowd.views[0].derivatives, expected[15]);
+        assert_eq!(
+            crowd
+                .parts
+                .iter()
+                .map(|p| p.derivatives)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
 
     #[test]
     fn a_flat_image_stays_flat_down_the_chain_and_stretches_back() {

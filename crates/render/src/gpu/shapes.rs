@@ -4,7 +4,7 @@ use crate::pool::MeshPool;
 const STRIDE: u64 = std::mem::size_of::<GpuVertex>() as u64;
 const USAGE: u32 = 0x80 | 0x2 | 0x1;
 
-fn growth_target(required: u64, available: u64) -> u64 {
+pub(super) fn growth_target(required: u64, available: u64) -> u64 {
     let spare = (required / 4).min(128 << 20);
     required
         .saturating_add(spare)

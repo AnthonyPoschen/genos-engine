@@ -1364,6 +1364,8 @@ impl Renderer {
             world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
         });
         self.gpu.write_palettes(&mut instances, &pack.bones, plants)?;
+        pack.bones.clear();
+        self.memory.bone_scratch = std::mem::take(&mut pack.bones);
         self.gpu.write_instances(&instances)?;
         if self.memory.image_uploaded() {
             // The particle image is one shared buffer. Both frames can sample it.

@@ -11,7 +11,63 @@ const BONE_REC_BYTES: usize = 32;
 
 const _: () = assert!(std::mem::size_of::<BoneDualQuat>() == BONE_REC_BYTES);
 
+fn palette_key(draw_key: u64, bytes: &[u8]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    // Large animated palettes get the same block boundaries on every machine.
+    // Fold the ordered digests on the owner, including any partial final block.
+    const BLOCK: usize = 1 << 20;
+    let mut key = DefaultHasher::new();
+    draw_key.hash(&mut key);
+    if bytes.len() < 4 * BLOCK {
+        bytes.hash(&mut key);
+        return key.finish();
+    }
+    let count = bytes.len().div_ceil(BLOCK);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(8)
+        .min(count);
+    let mut hashes = vec![0; count];
+    let size = count.div_ceil(workers);
+    let hash = |(group, output): (&[u8], &mut [u64])| {
+        for (data, result) in group.chunks(BLOCK).zip(output) {
+            let mut block = DefaultHasher::new();
+            data.hash(&mut block);
+            *result = block.finish();
+        }
+    };
+    std::thread::scope(|scope| {
+        let mut batches = bytes.chunks(size * BLOCK).zip(hashes.chunks_mut(size));
+        let first = batches.next();
+        for batch in batches {
+            scope.spawn(move || hash(batch));
+        }
+        if let Some(batch) = first {
+            hash(batch);
+        }
+    });
+    hashes.hash(&mut key);
+    key.finish()
+}
+
 impl Gpu {
+    // Rebinding waits for both flights. Leave room for more visible draws
+    // without asking for a descriptor larger than maxStorageBufferRange.
+    fn grow_upload(&self, need: u64) -> Result<Buffer, String> {
+        let share = self.light_families();
+        let limit = u64::from(self.max_storage_range);
+        if need > limit {
+            return Err("upload exceeds Vulkan storage range".into());
+        }
+        let target = super::shapes::growth_target(need, limit);
+        let allocate = |size| self.make_buffer_queues(size, 0x20, Memory::Upload, &share);
+        match allocate(target) {
+            Err(_) if target > need => allocate(need),
+            other => other,
+        }
+    }
+
     pub(super) fn make_bone_buffers(&mut self, share: &[u32]) -> Result<(), String> {
         self.bone_bufs = [
             self.make_buffer_queues(INITIAL_BONE_BYTES, 0x20, Memory::Upload, share)?,
@@ -61,13 +117,7 @@ impl Gpu {
         let need = u64::try_from(bytes.len()).map_err(|_| "instance buffer overflow".to_owned())?;
         if self.instance_bufs[slot].size < need {
             self.wait_all_inflight()?;
-            let share = self.light_families();
-            let next = self.make_buffer_queues(
-                need.max(5120),
-                0x20,
-                Memory::Upload,
-                &share,
-            )?;
+            let next = self.grow_upload(need.max(5120))?;
             let mut old = std::mem::replace(&mut self.instance_bufs[slot], next);
             self.destroy_buffer(&mut old);
             self.write_raster_sets()?;
@@ -80,19 +130,10 @@ impl Gpu {
         if bones.is_empty() && reserved == 0 {
             return Ok(());
         }
-        let mut bytes = Vec::with_capacity(bones.len() * BONE_REC_BYTES);
-        for bone in bones {
-            for value in bone.real.into_iter().chain(bone.dual) {
-                bytes.extend_from_slice(&value.to_ne_bytes());
-            }
-        }
-        self.lighting.draw_key = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            self.lighting.draw_key.hash(&mut hasher);
-            bytes.hash(&mut hasher);
-            hasher.finish()
-        };
+        // BoneDualQuat is repr(C), two adjacent [f32; 4] arrays with no
+        // padding. The binding takes these native-endian bytes directly.
+        let bytes = super::pod_slice(bones);
+        self.lighting.draw_key = palette_key(self.lighting.draw_key, bytes);
         let slot = self.flight;
         // The CPU writes the prefix. Compute owns the reserved suffix for this flight.
         let need = u64::try_from(bytes.len() + reserved * BONE_REC_BYTES)
@@ -103,19 +144,13 @@ impl Gpu {
         }
         if self.bone_bufs[slot].size < need {
             self.wait_all_inflight()?;
-            let share = self.light_families();
-            let next = self.make_buffer_queues(
-                need.max(INITIAL_BONE_BYTES),
-                0x20,
-                Memory::Upload,
-                &share,
-            )?;
+            let next = self.grow_upload(need.max(INITIAL_BONE_BYTES))?;
             let mut old = std::mem::replace(&mut self.bone_bufs[slot], next);
             self.destroy_buffer(&mut old);
             self.write_raster_sets()?;
         }
         if !bytes.is_empty() {
-            self.write_buffer(&self.bone_bufs[slot], &bytes)?;
+            self.write_buffer(&self.bone_bufs[slot], bytes)?;
         }
         Ok(())
     }
@@ -241,5 +276,35 @@ impl Gpu {
             );
         }
         Ok(())
+    }
+}
+
+#[test]
+fn palette_layout_is_two_native_endian_vec4s_per_bone() {
+    let bones = [
+        BoneDualQuat::IDENTITY,
+        BoneDualQuat {
+            real: [-0.0, -1.25, 0.5, 0.75],
+            dual: [2.0, 3.0, -4.0, 5.0],
+        },
+    ];
+    let expected = bones
+        .iter()
+        .flat_map(|bone| bone.real.into_iter().chain(bone.dual))
+        .flat_map(f32::to_ne_bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(super::pod_slice(&bones), expected);
+}
+
+#[test]
+fn every_palette_block_including_the_tail_affects_the_draw_key() {
+    let mut bytes = vec![0; (4 << 20) + 17];
+    let initial = palette_key(10, &bytes);
+    assert_eq!(palette_key(10, &bytes), initial);
+    assert_ne!(palette_key(11, &bytes), initial);
+    for index in [0, (1 << 20) - 1, 1 << 20, 2 << 20, 3 << 20, bytes.len() - 1] {
+        bytes[index] = 7;
+        assert_ne!(palette_key(10, &bytes), initial);
+        bytes[index] = 0;
     }
 }

@@ -621,7 +621,7 @@ pub(crate) fn pack_frame_with_lens(
     }
     memory.admit_shapes(&shape_bytes);
     let places = resident_atlas(memory, world, view_proj);
-    let mut bones = Vec::new();
+    let mut bones = std::mem::take(&mut memory.bone_scratch);
     let mut skin_ranges = vec![None; world.skins.len()];
     let mut cover_base = None;
     let mut wind_base = None;
