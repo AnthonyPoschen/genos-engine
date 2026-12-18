@@ -17,3 +17,10 @@ struct Instance {
     vec4 extra;
     uvec4 ids;
 };
+
+// Direct draws reserve the low half for blade/plant copies. Only the
+// identity draw uses slot zero, so nonzero low-only ids are available
+// to densely index the compute-compacted skinned instances.
+uint raster_instance(uint encoded) {
+    return encoded < 65536u ? encoded : encoded >> 16u;
+}

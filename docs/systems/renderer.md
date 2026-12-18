@@ -72,6 +72,27 @@ The test compares presented masks with `Gpu`, checks that the hidden
 draw disappeared and removes the panel to catch stale occlusion.
 The `gpu_plant_hiz` knockout keeps the image but fails the submission check.
 
+## Skinned crowds
+
+After the resident mesh arena is compacted, the renderer groups visible
+skin draws by their final vertex and index ranges. One compute workgroup
+per range copies the surviving instance records into a separate part of
+the current frame buffer. Each instance still selects its own material,
+bone palette and correctives. The GPU writes one indirect command per
+range. Wireframe, reflection and native scope views use direct draws.
+
+With at least 16 candidates in a supported opaque view, the compute pass
+checks each world bound against this frame's opaque depth pyramid. A box
+crossing the camera or covering too many tiles stays visible. The pyramid
+can serve both vegetation and soldiers in one frame. Culling saves raster
+work after CPU animation and palette preparation.
+
+Use `Renderer::set_skin_draws_enabled(false)` for a direct comparison.
+`Renderer::skin_draw_stats()` reports candidates, batches, indexed batches
+and pyramid use. Visible counts require a readback frame. Run
+`cargo test -p genos-render --test skinned_regions` to compare coverage
+with a wall hiding half of a batch.
+
 ## GPU memory diagnostics
 
 The [editor session log](editor/README.md#session-logs) includes the renderer's
@@ -390,6 +411,13 @@ The swapchain uses mailbox when the surface lists mailbox. The next choice is im
 A write into a live pool block waits until both frames are done. A new block at the end of the pool does not wait. An unused block can be reused after those frames finish.
 
 The profile is not part of `Renderer::draw`. There is no per-shader GPU time. The timestamp span does not include a CPU wait.
+
+With `GENOS_GPU_TIMES=1` each draw also reports CPU wall time in
+microseconds as `RENDER_US`. Compare packing, texture demand (`views`),
+streaming policy (`stream`), transfer preparation (`materials`), flight
+waits, field updates, draw preparation, geometry uploads, palette preparation,
+scene updates, submission and presentation. Submission includes any requested
+readback. CPU and GPU execution overlap. Disable these probes for FPS tests.
 
 `--gpu-times N` prints a `GPU_MS` line every N frames. `GENOS_GPU_TIMES` is the mirror and applies only when that argument was omitted (`GENOS_GPU_TIMES=N`: every N; a value that is not a number uses 120). The line names the picture size and the present mode (`mailbox`, `immediate`, or `fifo`). It splits the non-lighting passes from the lighting span: `setup` (resident scene and mesh-field updates, the swapchain barrier, and the lighting header fill), `gbuffer` (the depth prepass and the shaded raster), `aa` (the antialias resolve), `overlay`, `copy` (the swapchain copy, and the host copy when a readback asked for it), `nonlight` (those five added), `lighting` (everything `lighting_passes` records), and `frame` (`nonlight` + `lighting`). `LIGHTING_MS` splits that lighting span. An overlay drawn inside the scene pass, which happens only when lighting is off and antialias is off, stays in `gbuffer` and `overlay` reads zero. A frame copies its picture to the swapchain; only a readback draw also copies it into host memory, and `read_picture` copies the last picture when called (`set_keep_pictures` copies every frame, for `read_earlier_frame`). It also gives each light build's passes: the tier copy, the world direct and bounce passes, and the tier rays, with builds per frame and rays per build. After a `|` come wall-clock builds per second (all builds, and those that ran tier work), the most tier rays one build traced, the ray budget of the last batch (`settle` while settling), `seen_settled`, the bricks in view with no work left out of all bricks in view, and frames per second. `GENOS_NEAR_RAYS=N` sets the near-field rays per pixel (0 turns the near field off), so the raster difference is the near field's share. `GENOS_TIER_MS` is the least GPU time a build may take (1.5 ms); a build may take as long as the running time between pictures, since it runs on its own queue and its measured time holds the frames it overlapped. The first line is preceded by `GPU_MEM`: how many of the buffers the CPU writes went to device-local memory (resizable BAR or the BAR window) rather than host memory the GPU reads over PCIe. `GENOS_PASS_TIMES=1` prints every light build. The tier learns what a ray costs from its timed builds: a faster build is taken at once and a slower one moves the cost only a little, since a build that shares the GPU with the picture only ever looks slower; only a build that used most of its budget can raise the cost, since a small build cannot fill the GPU. The budget holds in every scene: a pass bigger than what is left of it runs the share of the brick's probes that fits, and the rest in the next builds, so no build passes its budget by more than one probe's rays. A new brick shows once all its probes have their first light.
 

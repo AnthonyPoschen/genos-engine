@@ -188,6 +188,8 @@ mod pipeline_cache;
 mod shapes;
 mod skinning;
 mod skin_cache;
+mod skin_draws;
+pub use skin_draws::SkinDrawStats;
 mod stage;
 mod stream_probe;
 mod memory_log;
@@ -1124,6 +1126,17 @@ impl Renderer {
         wireframe: bool,
         prepared: Option<&crate::WaterFrame>,
     ) -> Result<Option<Vec<u8>>, String> {
+        let mut timings = self.gpu.gpu_times.as_ref()
+            .filter(|times| times.print && times.every == 1)
+            .map(|_| (std::time::Instant::now(), String::new()));
+        let mut checkpoint = |phase: &str| {
+            if let Some((last, line)) = &mut timings {
+                use std::fmt::Write;
+                let now = std::time::Instant::now();
+                let _ = write!(line, " {phase}={}", now.duration_since(*last).as_micros());
+                *last = now;
+            }
+        };
         // A different world is a scene switch: the cached texels belong to the
         // old one (docs/systems/lighting/surface-cache-wall-leak.md).
         if world.identity() != self.world_identity {
@@ -1180,6 +1193,7 @@ impl Renderer {
         let mask = native.filter(|_| opaque).map(|r| [aspect, r]);
         let indirect = opaque && self.gpu.use_indirect_plants(world);
         let raster = pack::PlantRaster { opaque, indirect };
+        checkpoint("setup");
         let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
         self.plant_stats = stats;
         for key in self.memory.take_dropped() {
@@ -1193,29 +1207,36 @@ impl Renderer {
         }
         let overlay_verts = self.overlay_verts.clone();
         self.wire_on = wireframe;
+        checkpoint("pack");
         let demand = crate::material_stream::frame_views(
             world, camera, self.width, self.height, &matrix,
             zoom.as_ref().map(|vp| (vp, f32::from_bits(self.gpu.scope_lens[2]))),
         );
+        checkpoint("views");
         self.gpu.tick_materials(self.memory.accounted(), &demand.views)?;
+        checkpoint("stream");
         self.stream_parts = demand.parts;
         self.fund_stream_pages()?;
         self.gpu.submit_transfer()?;
         let overlay_count = overlay_verts.len() as u32;
         // The dynamic patch belongs to the frame that is about to record.
+        checkpoint("materials");
         let slot = self.gpu.flight;
         // A reset fence with no submit is not live. Waiting it hangs. An
         // OUT_OF_DATE acquire leaves the slot in that state.
         if self.gpu.flight_live[slot] {
             self.gpu.wait_flight(slot)?;
         }
+        checkpoint("wait");
         self.gpu.bind_flight();
         // Field movers must be noted before instance oid tagging so mesh KEEP
         // ids (10001+) match this frame's live set.
         self.sync_fields(world)?;
+        checkpoint("fields");
         let mut dynamic = Vec::new();
         let mut draws = Vec::new();
         let mut instances = vec![identity_instance()];
+        let mut skin_bounds = vec![None];
         for (draw_i, item) in pack.draws.iter().enumerate() {
             match item {
                 pack::PackedDraw::Shape {
@@ -1257,6 +1278,10 @@ impl Renderer {
                         crate::foliage::copies(*material_flags, object)
                     };
                     let palette = if plants { skin_count | (1 << 31) } else { skin_count };
+                    skin_bounds.push(object.filter(|o| {
+                        copies == 1 && skin_count != 0 && material_flags & crate::foliage::MAT_STRAND == 0
+                            && matches!(o.kind, crate::DrawKind::SkinnedMesh { .. })
+                    }).map(|o| o.live_bounds(&world.scene)));
                     instances.push(InstanceRec {
                         model: *model,
                         // w: emitted light as shared-exponent bits (0: none) for the
@@ -1306,7 +1331,9 @@ impl Renderer {
         self.memory.finish_frame();
         let radius = self.retain_nearby_shapes(world, eye);
         self.shapes.finish_frame();
+        checkpoint("draws");
         self.gpu.upload_shapes(&mut self.shapes, &mut draws, radius)?;
+        checkpoint("shapes");
         if wireframe {
             let corners = pack::shape_corners(world, &matrix);
             let wire = crate::wire::mark_vertices(&crate::wire::marks_from_triangles(&corners));
@@ -1347,13 +1374,17 @@ impl Renderer {
         if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
             pack.relative_z = relative_z;
         }
+        checkpoint("parts");
         self.gpu.prepare_skin_cache(&mut pack.bones, &pack.tables)?;
+        let batch = !wireframe && zoom.is_none() && world.reflectors.is_empty();
+        self.gpu.prepare_skin_draws(&mut draws, &skin_bounds, batch, opaque, pack.relative_z)?;
         let plants = indirect.then_some(plant_inputs::Frame {
             world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
         });
         self.gpu.write_palettes(&mut instances, &pack.bones, &pack.tables, plants)?;
         pack.bones.clear();
         self.memory.bone_scratch = std::mem::take(&mut pack.bones);
+        checkpoint("palettes");
         self.gpu.write_instances(&instances)?;
         if self.memory.image_uploaded() {
             // The particle image is one shared buffer. Both frames can sample it.
@@ -1409,12 +1440,14 @@ impl Renderer {
         self.gpu.sync_lighting_settings(&world.scene)?;
         self.gpu.sync_cone(world, [camera.position.x, camera.position.y, camera.position.z])?;
         self.gpu.set_froxel_frame(&world.scene, camera, aspect);
+        checkpoint("scene");
         if !self.gpu.record_and_submit(&matrix)? {
             return Ok(None);
         }
         let pixels = if readback {
             self.gpu.wait_gpu()?;
             self.gpu.collect_plants(slot, &mut self.plant_stats)?;
+            self.gpu.collect_skin_draws(slot)?;
             let pixels = self.gpu.read_color()?;
             if !self.keep_pictures {
                 self.gpu.free_picture_host();
@@ -1423,7 +1456,12 @@ impl Renderer {
         } else {
             None
         };
+        checkpoint("submit");
         let result = self.gpu.present()?;
+        checkpoint("present");
+        if let Some((_, line)) = timings {
+            eprintln!("RENDER_US frame={}{}", self.gpu.presented, line);
+        }
         if result == OUT_OF_DATE || result == SUBOPTIMAL {
             self.gpu.recreate(self.width, self.height)?;
             self.width = self.gpu.extent_w;
@@ -2088,6 +2126,7 @@ struct Gpu {
     bone_bufs: [Buffer; 2],
     table_keys: [Vec<u64>; 2],
     skin_cache: skin_cache::Cache,
+    skin_draws: skin_draws::Pass,
     draws: Vec<DrawSpan>,
     vertex_count: u32,
     overlay_count: u32,
@@ -2511,6 +2550,7 @@ struct Fns {
     cmd_draw_indexed: unsafe extern "system" fn(Handle, u32, u32, u32, i32, u32),
     cmd_draw: FnDraw,
     cmd_draw_indirect: FnDrawIndirect,
+    cmd_draw_indexed_indirect: FnDrawIndirect,
     cmd_push: FnPush,
     cmd_viewport: FnViewport,
     cmd_scissor: FnScissor,
@@ -3101,6 +3141,7 @@ impl Gpu {
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
                 table_keys: Default::default(),
                 skin_cache: skin_cache::Cache::default(),
+                skin_draws: skin_draws::Pass::default(),
                 draws: Vec::new(),
                 vertex_count: 0,
                 overlay_count: 0,
@@ -4433,6 +4474,7 @@ impl Gpu {
                 check(acquire, "acquire")?;
             }
             if self.plants.hiz { self.bind_hiz()?; }
+            self.bind_skin_draws(matrix)?;
             let image = usize::try_from(index).unwrap_or(usize::MAX);
             let Some(present_sem) = self.present_sems.get(image).copied() else {
                 return Err(format!(
@@ -4471,6 +4513,7 @@ impl Gpu {
                 self.frame_stamp(slot, FrameStamp::Setup);
                 self.record_particle_compute()?;
                 self.record_skin_cache();
+                if !self.skin_draws.hiz { self.record_skin_draws(); }
                 self.record_plants(false);
                 self.raster_scene(
                     self.framebuffer,
@@ -9914,6 +9957,7 @@ impl Gpu {
             self.destroy_buffer(&mut shapes);
             self.destroy_buffer(&mut instance_bufs[0]);
             self.destroy_buffer(&mut instance_bufs[1]);
+            self.destroy_skin_draws();
             self.destroy_bone_buffers();
             self.destroy_buffer(&mut scene_buf);
             // [1] names the same buffer as [0] (S70C).
@@ -10324,6 +10368,7 @@ fn load_fns(
             cmd_draw_indexed: d!("vkCmdDrawIndexed"),
             cmd_draw: d!("vkCmdDraw"),
             cmd_draw_indirect: d!("vkCmdDrawIndirect"),
+            cmd_draw_indexed_indirect: d!("vkCmdDrawIndexedIndirect"),
             cmd_push: d!("vkCmdPushConstants"),
             cmd_viewport: d!("vkCmdSetViewport"),
             cmd_scissor: d!("vkCmdSetScissor"),

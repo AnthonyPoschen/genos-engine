@@ -227,6 +227,8 @@ fn write_shader_glue(
         );
         append_shader(&mut glue_text, name, &spv);
     }
+    let batches = compile("shaders/skin_draws.comp", &out.join("skin_draws.comp.spv"));
+    append_shader(&mut glue_text, "SKIN_DRAWS_SPV", &batches);
     let skin = compile("shaders/skin_cache.comp", &out.join("skin_cache.comp.spv"));
     append_shader(&mut glue_text, "SKIN_CACHE_SPV", &skin);
     let plants = compile("shaders/plant_cull.comp", &out.join("plant_cull.comp.spv"));
@@ -369,10 +371,12 @@ fn rerun_shader_pieces() {
         "scope_portal.glsl",
         "transmit.comp",
         "fxaa.comp",
+        "skin_draws.comp",
         "skin_cache.comp",
         "plant_cull.comp",
         "plant_hiz.comp",
         "plant_occlusion.glsl",
+        "skin_occlusion.glsl",
         "plant_depth.vert",
         "plant_depth.frag",
         "plant_skyline.glsl",

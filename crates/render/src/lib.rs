@@ -89,7 +89,7 @@ pub use gpu::{
     LampShadeGate, LightingAtrousStats,
     LightingChangeHead, LightingSunStats, MaterialStats, Renderer, ScreenLine, ScreenRect,
     SettleStats, StreamPartProbe, StreamProbe, StreamTextureProbe, UnfilledControl, UnfilledStats,
-    ViewMode, VkTraffic,
+    SkinDrawStats, ViewMode, VkTraffic,
 };
 pub use hdr_output::{
     aces2_rec709, agx_display_linear, agx_rec709, bloom_commute_error, bloom_downsample,

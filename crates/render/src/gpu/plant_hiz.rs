@@ -81,6 +81,20 @@ impl Gpu {
         (self.extent_w.div_ceil(TILE), self.extent_h.div_ceil(TILE))
     }
 
+    // Avoid splitting the render pass for a handful of attachments.
+    pub(super) fn skin_hiz(&mut self, candidates: usize) -> Option<Handle> {
+        if candidates < 16
+            || !self.plant_pass.hiz_supported
+            || self.wire_on
+            || self.depth_pipeline.is_null()
+            || self.render_pass_store.is_null()
+            || self.keep_pass_store.is_null()
+        {
+            return None;
+        }
+        self.prepare_hiz().ok()
+    }
+
     pub(super) fn prepare_hiz(&mut self) -> Result<Handle, String> {
         let (x, y) = self.hiz_groups();
         let bytes = u64::from(x) * u64::from(y) * WORDS_PER_TILE * 4;

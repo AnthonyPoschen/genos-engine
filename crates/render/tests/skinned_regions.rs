@@ -220,4 +220,56 @@ fn a_hidden_region_draws_nothing_and_a_slot_shape_moves_the_skinned_vertices() {
     layered.skins[1][3].dual[0] = 0.;
     let split = draw(&layered, Some(18));
     assert_eq!(split, draw(&layered, None), "divergent layer uses its own pose");
+
+    check_crowd(renderer, window, &camera, width);
+}
+
+fn check_crowd(renderer: &mut Renderer, window: &mut Window, camera: &Camera, width: usize) {
+    // More actors than two compute lane blocks. The near wall completely
+    // covers the left column. Only the right column should reach raster.
+    let mut crowd = world(Vec::new(), Vec::new());
+    let actor = crowd.objects.pop().expect("actor");
+    for n in 0..130 {
+        let x = if n % 2 == 0 { -2.5 } else { 2.5 };
+        let mut member = actor.clone();
+        member.bounds = Bounds { center: [x, 1.7, -3.], half: [1.21, 0.51, 0.05] };
+        if let DrawKind::SkinnedMesh { pose, .. } = &mut member.kind {
+            pose[12] = x;
+            pose[14] = -3.;
+        }
+        crowd.objects.push(member);
+    }
+    crowd.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds { center: [-1.3, 1.7, 0.], half: [1.1, 1.1, 0.01] },
+        kind: DrawKind::Mesh {
+            vertices: quad([-2.4, 0.6], [-0.2, 2.8]),
+            normals: Vec::new(),
+            texcoords: Vec::new(),
+            color: [0.3; 3],
+            colors: Vec::new(),
+            pose: identity_pose(),
+            emission: [0.; 3],
+            surface: None,
+        },
+    });
+    let mut draw = |renderer: &mut Renderer| {
+        let mut pixels = Vec::new();
+        for _ in 0..3 {
+            let _ = window.pump();
+            pixels = renderer.draw(&crowd, camera, true).expect("draw").expect("pixels");
+        }
+        count(&pixels, width)
+    };
+    let batched = draw(renderer);
+    let stats = renderer.skin_draw_stats();
+    eprintln!("skinned_regions crowd: {batched:?} {stats:?}");
+    assert_eq!(stats.candidates, 130);
+    assert_eq!(stats.batches, 1);
+    assert!(stats.hiz);
+    assert_eq!(stats.visible, Some(65));
+    assert!(batched.0 > 1000 && batched.1 + batched.2 > 1000);
+    renderer.set_skin_draws_enabled(false);
+    assert_eq!(draw(renderer), batched, "direct and indirect match");
 }
