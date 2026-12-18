@@ -138,6 +138,9 @@ forks or projecting the lens. Check `native_scope_active` for the actual path.
 
 ## Plant visibility
 
+[Current-frame Hi-Z](geometry/experiments/hi-z/README.md) compares the two
+GPU modes at full density and checks soldier cover with settled textures.
+
 See [GPU culling and indirect draws](geometry/experiments/gpu-culling/README.md)
 for 1440p timings, eight ridge headings and soldier visibility at 8× to 64×.
 The [spatial culling experiment](geometry/experiments/spatial-culling/README.md)
