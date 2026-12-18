@@ -30,7 +30,7 @@ Check `editor.ui` → `effective.inspectors` before adding controls. The default
 - Start the editor: `genos-editor` (MCP on `http://127.0.0.1:8765/mcp`, `--mcp-port` changes it). In the engine repository, `make editor` does the same.
 - Add the server to your agent's MCP config as `genos-editor` (HTTP). If the tools do not answer, the editor is not running; ask the user to start it. Do not open windows or move the pointer on the user's desktop yourself.
 - Command-line tools work with no editor running:
-  - `genos-assets` - the asset index: `catalogue`, `search`, `related`, `fits`, `new`, `refs`, `check`, `actions`, `key`, `sync`, `forget`.
+  - `genos-assets` - the asset index: `catalogue`, `search`, `related`, `fits`, `layout`, `new`, `refs`, `check`, `actions`, `key`, `sync`, `forget`.
   - `genos-mesh-build` - bakes a high-poly master onto a game mesh with PBR maps.
 - Give a trial bake an explicit `--out`. In this repository the positional `genos-mesh-build NAME` form targets `assets/built/NAME`. The `--source` form defaults to the debug directory.
 

@@ -16,6 +16,8 @@ use genos_json::{float, string, Value};
 pub enum Rule {
     /// The slot's value is the room; the item's value must not be larger.
     Room,
+    /// Like room, measured in discrete positions along a shared strip.
+    Span,
     /// The slot's and the item's values must be the same.
     Same,
     /// Information only: the match does not read it.
@@ -41,7 +43,7 @@ pub struct Standard {
     pub params: &'static [Param],
 }
 
-const RAIL_SLOTS: Param = Param { name: "rail_slots", rule: Rule::Room, meaning: "slot: free rail slots; item: rail slots its clamp and body cover" };
+const RAIL_SLOTS: Param = Param { name: "rail_slots", rule: Rule::Span, meaning: "slot: free rail slots; item: rail slots its clamp and body cover" };
 const HEIGHT: Param = Param { name: "height_over_bore_mm", rule: Rule::Info, meaning: "item: optical or light axis over the bore, mm" };
 const THREAD_LENGTH: Param = Param { name: "thread_length_mm", rule: Rule::Info, meaning: "threaded length, mm" };
 const DIAMETER: Param = Param { name: "max_diameter_mm", rule: Rule::Room, meaning: "slot: largest body diameter clear of the handguard; item: body diameter, mm" };
@@ -49,10 +51,11 @@ const CALIBER: Param = Param { name: "caliber", rule: Rule::Same, meaning: "cart
 const ROUNDS: Param = Param { name: "rounds", rule: Rule::Info, meaning: "item: magazine capacity" };
 
 /// Every mount standard the engine knows. A new one is added here and in the record.
-pub const STANDARDS: [Standard; 11] = [
+pub const STANDARDS: [Standard; 12] = [
+    Standard { id: "webbing", sort: "webbing", description: "A strip of load-bearing webbing", params: &[Param { name: "columns", rule: Rule::Span, meaning: "slot: available columns; item: consecutive columns covered" }] },
     Standard { id: "picatinny", sort: "rail", description: "MIL-STD-1913 rail: 10.01 mm slot pitch, 5.23 mm slots, 21.2 mm across the top", params: &[RAIL_SLOTS, HEIGHT] },
     Standard { id: "rmr_footprint", sort: "plate", description: "Trijicon RMR footprint: the screw plate most micro reflex sights share (risers, offset mounts, slides)", params: &[HEIGHT] },
-    Standard { id: "m_lok", sort: "rail", description: "M-LOK slots: 32 mm long on a 40 mm pitch, T-nut clamp from inside the handguard", params: &[Param { name: "mlok_slots", rule: Rule::Room, meaning: "slot: free M-LOK slots; item: slots it covers" }] },
+    Standard { id: "m_lok", sort: "rail", description: "M-LOK slots: 32 mm long on a 40 mm pitch, T-nut clamp from inside the handguard", params: &[Param { name: "mlok_slots", rule: Rule::Span, meaning: "slot: free M-LOK slots; item: slots it covers" }] },
     Standard { id: "thread_1_2x28", sort: "thread", description: "1/2-28 UNEF muzzle thread, right hand (5.56 mm AR-15 and M4)", params: &[THREAD_LENGTH, DIAMETER] },
     Standard { id: "thread_5_8x24", sort: "thread", description: "5/8-24 UNEF muzzle thread, right hand (7.62x51 rifles)", params: &[THREAD_LENGTH, DIAMETER] },
     Standard { id: "thread_14x1_lh", sort: "thread", description: "M14x1 left-hand muzzle thread (AKM, 7.62x39)", params: &[THREAD_LENGTH, DIAMETER] },
@@ -106,6 +109,17 @@ pub struct Mount {
 }
 
 impl Mount {
+    pub(crate) fn span_param(&self) -> Option<&'static str> {
+        standard(&self.id)?.params.iter().find(|p| p.rule == Rule::Span).map(|p| p.name)
+    }
+
+    pub(crate) fn span(&self) -> Result<u32, String> {
+        let key = self.span_param().ok_or_else(|| format!("{} does not measure a shared space", self.id))?;
+        self.params.get(key).and_then(|v| v.to_json().as_u64())
+            .and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
+            .ok_or_else(|| format!("{} needs a positive whole number of {key}", self.id))
+    }
+
     /// Read `{"mount": "picatinny", "rail_slots": 4}`. Unknown standards
     /// and parameters are kept: [`Mount::problems`] names them.
     ///
@@ -197,7 +211,7 @@ pub fn fits(slot: &Mount, item: &Mount) -> Result<(), Vec<String>> {
         let (Some(room), Some(need)) = (slot.params.get(param.name), item.params.get(param.name)) else {
             continue;
         };
-        if let (Rule::Room, Amount::Number(room), Amount::Number(need)) = (param.rule, room, need) {
+        if let (Rule::Room | Rule::Span, Amount::Number(room), Amount::Number(need)) = (param.rule, room, need) {
             if need > room {
                 why.push(format!("{} {need} is more than the slot's {room}", param.name));
             }

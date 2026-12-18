@@ -111,13 +111,35 @@ pub struct Hit {
     pub score: i32,
 }
 
-/// One weapon slot and one item, judged.
+/// Positions reserved on one host, with the end excluded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Footprint {
+    pub space: String,
+    pub positions: std::ops::Range<u32>,
+}
+
+impl Footprint {
+    fn on(space: &manifest::Space, mount: &Mount) -> Result<Self, String> {
+        let width = mount.span()?;
+        if width > space.length - space.start {
+            return Err(format!("{} at {} needs {width} positions, length is {}", space.name, space.start, space.length));
+        }
+        Ok(Self { space: space.name.clone(), positions: space.start..space.start + width })
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        self.space == other.space && self.positions.start < other.positions.end && other.positions.start < self.positions.end
+    }
+}
+
+/// One slot and one item, judged.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fit {
     pub weapon: usize,
     pub slot: String,
     pub item: usize,
     pub fits: bool,
+    pub footprint: Option<Footprint>,
     pub why: Vec<String>,
     /// The option of the weapon's mesh document that puts this item on this slot.
     pub option: Option<String>,
@@ -569,17 +591,27 @@ impl Catalogue {
         if !slot.categories.is_empty() && !it.category.as_ref().is_some_and(|c| slot.categories.contains(c)) {
             why.push(format!("category {}; the slot takes {}", it.category.as_deref().unwrap_or("none"), slot.categories.join(", ")));
         }
+        let mut footprint = None;
         if it.provides.is_empty() {
             why.push("it provides no mount".into());
         } else if !slot.accepts.is_empty() {
             let mut reasons = Vec::new();
             let any = slot.accepts.iter().any(|a| {
-                it.provides.iter().any(|p| match mount::fits(a, p) {
-                    Ok(()) => true,
-                    Err(r) => {
+                it.provides.iter().any(|p| {
+                    if let Err(r) = mount::fits(a, p) {
                         reasons.extend(r);
-                        false
+                        return false;
                     }
+                    if let Some(space) = &slot.space {
+                        match Footprint::on(space, p) {
+                            Ok(range) => footprint = Some(range),
+                            Err(reason) => {
+                                reasons.push(reason);
+                                return false;
+                            }
+                        }
+                    }
+                    true
                 })
             });
             if !any {
@@ -588,7 +620,41 @@ impl Catalogue {
         }
         let option = self.options.get(&(weapon, slot.name.clone())).and_then(|list| list.iter().find(|(_, p)| self.owner.get(p) == Some(&item)).map(|(o, _)| o.clone()));
         let offset = slot.fit.iter().find(|(n, _)| n == &it.name).map(|(_, o)| *o);
-        Fit { weapon, slot: slot.name.clone(), item, fits: why.is_empty(), why, option, offset }
+        Fit { weapon, slot: slot.name.clone(), item, fits: why.is_empty(), footprint, why, option, offset }
+    }
+
+    /// Check the complete selection for one host instance. Repeat the same
+    /// catalogue item at different slots to fit several copies. Omitting an
+    /// assignment frees that space on the next check.
+    ///
+    /// # Errors
+    /// An unknown host, slot or item, an incompatible fit or a conflict.
+    pub fn check_layout(&self, host: usize, assignments: &[(&str, usize)]) -> Result<Vec<Fit>, String> {
+        let owner = self.assets.get(host).ok_or_else(|| format!("unknown host {host}"))?;
+        let mut placed: Vec<Fit> = Vec::new();
+        for &(name, item) in assignments {
+            let slot = owner.slots.iter().find(|s| s.name == name).ok_or_else(|| format!("{} has no slot {name}", owner.name))?;
+            let asset = self.assets.get(item).ok_or_else(|| format!("{name}: unknown item {item}"))?;
+            if item == host {
+                return Err(format!("{} cannot mount on itself", owner.name));
+            }
+            let fit = self.judge(host, slot, item);
+            if !fit.fits {
+                return Err(format!("{name}={}: {}", asset.name, fit.why.join("; ")));
+            }
+            for prior in &placed {
+                if prior.slot == name {
+                    return Err(format!("{name} is already occupied by {}", self.assets[prior.item].name));
+                }
+                if let (Some(a), Some(b)) = (&prior.footprint, &fit.footprint) {
+                    if a.overlaps(b) {
+                        return Err(format!("{}={} {:?} and {name}={} {:?} overlap on {}", prior.slot, self.assets[prior.item].name, a.positions, asset.name, b.positions, a.space));
+                    }
+                }
+            }
+            placed.push(fit);
+        }
+        Ok(placed)
     }
 
     /// Every item that provides a mount, or is an option of the slot, judged
@@ -833,6 +899,7 @@ impl Catalogue {
                                 ("name", string(s.name.clone())),
                                 ("accepts", array(s.accepts.iter().map(Mount::to_json).collect())),
                                 ("categories", texts(&s.categories)),
+                                ("space", s.space.as_ref().map_or(Value::Null, manifest::Space::to_json)),
                                 ("exclude", texts(&s.exclude)),
                             ])
                         })
@@ -851,6 +918,9 @@ impl Catalogue {
             ("item", string(self.assets[f.item].name.clone())),
             ("path", string(self.assets[f.item].id.clone())),
             ("fits", Value::Bool(f.fits)),
+            ("footprint", f.footprint.as_ref().map_or(Value::Null, |p| object([
+                ("space", string(p.space.clone())), ("start", int(p.positions.start.into())), ("end", int(p.positions.end.into())),
+            ]))),
             ("why", texts(&f.why)),
             ("option", opt(f.option.as_deref())),
             ("offset", f.offset.map_or(Value::Null, |o| array(o.iter().map(|v| float(*v)).collect()))),

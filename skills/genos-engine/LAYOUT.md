@@ -59,6 +59,11 @@ Fit is a match of mount standards, not a list of parts. The standards and their 
 
 Check every slot: `genos-assets fits <weapon> [slot]` judges each item with the reason for each refusal; `fits --attachment <item>` lists the slots it fits. A clash the numbers cannot see (a scope bell on a sight post) goes in `exclude`, and the weapon's fit check proves it.
 
+For slots sharing a rail or webbing, declare [shared attachment space](../../docs/systems/asset-organization.md#shared-attachment-space).
+Two items can each pass `fits` and still overlap. Check them together with
+`genos-assets layout vest left=double middle=single --json`. Try a collision
+and an adjacent pair. The collision must name both ranges and exit 1.
+
 ## 5. Finish
 
 1. `genos-assets sync`, then `genos-assets check`: 0 findings. Warnings name a manifest with no role or description, an attachment with no mount, a slot the mesh document lacks, and a slot option that does not fit its slot.
