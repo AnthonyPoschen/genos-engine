@@ -1,0 +1,145 @@
+# Flora generation
+
+A plant has two parts. A **recipe** defines the shape that many plants can share.
+A **placement** gives one plant a root, height, yaw and optional fork choice.
+The camera can change the mesh detail and skip hidden draws. It never changes the planting.
+
+The full botanical valley has **406,756 placements** from 56 recipes.
+The test asks whether a soldier 150 m away stays behind the same cover as you zoom in.
+The [visual targets](virtual-geometry.md#the-picture-to-deliver) combine Bellum's forest density with Ghost Recon Breakpoint's individual plant detail.
+The soldier, gear and rifle provide a scale and visibility reference.
+This work covers procedural vegetation and the viewer's optic. General virtual geometry remains in the [engine plan](virtual-geometry.md).
+
+[Experiment history and results](geometry/flora-progress.md) · [Viewer options and counters](geometry.md) · [Interactive foliage and wind](foliage.md)
+
+## Inspect the forest
+
+Use Linux with Wayland, Vulkan and the soldier and M4 Git LFS assets.
+Run these commands from the repository root.
+
+```sh
+cargo build --release -p genos-geometry-view
+viewer=target/release/genos-geometry-view
+"$viewer" --scene botanical --lod screen --height 1440 --view mountain-scope --play
+```
+
+Press **Z** to double magnification from 8× through 1024×.
+Watch the gaps between trunks and the ground below them. The exterior stays at 1×.
+Press **V** for the next checkpoint or **R** to return to the start.
+Use **H** to hide the panel and **Escape** to exit.
+
+| Question | Run with the same viewer |
+|---|---|
+| Can I see individual needles, leaves and blades? | `--scene nursery --lod screen --view needles --play` |
+| Do repeated trees look alike in motion? | `--scene botanical --lod screen --branch-variants paired --wind 0.2 --play` |
+| Do coarse leaves open gaps in shrubs? | `--scene nursery --lod screen --flora-quality economy --play`, then repeat with `full`. |
+| Can I see the soldier with and without cover? | `--scene botanical --lod screen --height 1440 --zoom 32 --cover-test` |
+| How much work does occlusion save? | Run the [paired GPU and Hi-Z sweeps](geometry/experiments/hi-z/README.md#reproduce). |
+
+Specify `--lod screen` for the dense valley. The viewer defaults to `source` for reference captures.
+The [full source run](geometry/experiments/flora-source/README.md) took over a second per ridge frame on the GPU.
+Use separate `--out` directories for comparisons. Repeating a view in the same directory replaces its captures.
+
+## Generate a shape once
+
+The [recipe generator](../../crates/foliage/src/procedural.rs) builds a plant in local coordinates with a nominal height of one.
+The [valley palette](../../debug/geometry/src/flora.rs) selects a kind and a 32-bit seed per slot.
+
+| Slots | Kind | Default primary count | Shape |
+|---|---|---:|---|
+| 0–11 | Fir | 84 | [Boughs, sprays and individual needles](../../crates/foliage/src/procedural/fir.rs) |
+| 12–19 | Broadleaf | 18 | [Trunk, forks and leaves](../../crates/foliage/src/procedural/deciduous.rs) |
+| 20–49 | Shrub | 10 | Several woody stems from the root collar |
+| 50–55 | Grass | 36 | Blades with optional seed heads |
+
+`Growth` controls primary branches or blades (2–255), spread (0.25–2), extra rise per reach (±0.5) and tip bend along local X and Z (±0.4).
+Bend uses fractions of plant height. Zero bend keeps the natural lean.
+The generator bounds each input. Separate random sequences keep one branch stable when another loses detail.
+
+The palette starts from `0xba5e_2026`. The [forest](../../debug/geometry/src/forest.rs) uses `0xbef0_2026` for placement.
+The extra mountain shrubs and grass use `0xbed5_3481`.
+Changing camera direction or the order of mesh requests leaves the recipes intact.
+
+For a repeatable world, save the generator revision, kind, seed, growth values, placement and fork choice.
+The tests establish repeatability within one build. Floating-point meshes can differ across platforms or generator revisions.
+A server can omit cosmetic geometry and wind. The [foliage system](foliage.md) handles breakable trees and contact with painted grass separately.
+
+## Add a batch to a game
+
+This example registers one shrub recipe for many sites. Each site has a finite world root, positive uniform height and yaw in radians.
+Use 1 to 65,535 sites per batch.
+
+```rust
+use genos_foliage::procedural::{PlantKind, PlantRecipe};
+use genos_render::foliage::{Plant, PlantLods, PlantMesh};
+use genos_render::World;
+
+fn add_shrubs(world: &mut World, sites: &[Plant]) -> Result<PlantLods, String> {
+    let mut recipe = PlantRecipe::new(PlantKind::Shrub, 1531);
+    recipe.growth.branches = 16;
+    recipe.growth.spread = 1.25;
+    let meshes = recipe.generate().levels().map(|mesh| PlantMesh {
+        vertices: mesh.vertices,
+        normals: mesh.normals,
+        colors: mesh.colors,
+    });
+    let errors = [0.0, 1.0 / 360.0, 1.0 / 95.0, 1.0 / 32.0];
+    PlantLods::add(world, meshes, sites, errors)
+}
+```
+
+Keep the returned [PlantLods](../../crates/render/src/foliage/plant_lod.rs) with the world that owns its surface slots.
+Discard the handle when you restore the surface mark.
+For a fixed mesh, use [World::add_plants](../../crates/render/src/foliage/plants.rs).
+These vertex-coloured meshes have no individual object IDs, portal geometry or global illumination casters.
+
+Before you pack each frame, call `world.set_plant_wind(seconds, strength)` once with absolute time.
+Then call `lod.select(world, camera, renderer.height(), renderer.scope(), reset)?` for each batch.
+Set `reset` on the first frame and camera cuts. Pass `false` during motion to keep the previous level within the 10% transition band.
+See the [viewer integration](../../debug/geometry/src/main.rs) and [replay loop](../../debug/geometry/src/bench.rs).
+
+### Choose variety, motion and cost independently
+
+- **Forks.** For paired woody variants, call `branch_parts` at each level and pass the four triples to `PlantLods::add_branched`.
+  Supply one stable boolean per site. The viewer combines root X and Z bits with the seed.
+  Every fourth primary limb gets an alternative. Two vertex ranges overlap at the common trunk and limbs.
+  Each placement draws one fork set. Grass and plants with fewer than four limbs use the single mesh path.
+- **Idle movement.** Strength 0 freezes the plant, 0.2 gives a light sway and 1 gives full sway.
+  Two waves drive a [cubic bend](../../crates/render/shaders/strands.glsl). The root and its tangent stay fixed.
+  The normal follows the bend. Both projections share the phase and pose. Limbs follow the stem without individual physics.
+- **Quality.** `economy_levels()` replaces only the finest woody meshes.
+  Broader sprays and simpler leaves preserve much of the projected area. Gaps can still move.
+  Grass keeps its finest blades and seed heads in both quality modes. Lower levels use fewer, wider blades.
+- **Density.** At 100%, the botanical scene plants 31,079 trees, 112,232 shrubs and 263,445 grass clumps.
+  These counts exclude the separate landscape grass. At 0%, the two framing trees remain.
+  Density is an explicit comparison control. The farthest level keeps a mesh at each site.
+
+## Follow a plant through the renderer
+
+1. **Select detail.** The CPU chooses source, near, middle or far from projected size and the estimated error for that plant family.
+   The errors start at zero and increase in units of plant height.
+   The [viewer thresholds](geometry.md#screen-space-vegetation) use a one-pixel target.
+   A plant in the lens can gain detail. The reticle gets up to twice the selection weight of the rim.
+2. **Test visibility.** The [spatial index](foliage.md#plant-visibility) groups up to 16 sites per leaf.
+   Bounds include coarse branches, crowns and maximum wind sway. The terrain must hide the entire width and height before rejection.
+   A visible crown above a ridge keeps the tree. For a static grid, register `TerrainOccluder` after the terrain draw.
+3. **Build draws.** [GPU culling](renderer.md#static-plant-batches) tests individual bounds, compacts visible placements and writes indirect commands.
+   A placement can contribute to the main view, the lens or both. Both views use the same fork and level.
+   Unsupported batches and devices fall back to CPU culling.
+4. **Test depth when enabled.** [Hi-Z](renderer.md#plant-depth-pyramid) uses this frame's opaque depth and plants with at least 96 triangles.
+   Each 4 × 4 and 16 × 16 tile stores the farthest depth. A hole or uncertain projection keeps the candidate.
+   Smaller surviving meshes write depth after the test. Moving the camera can reveal a hidden plant on the next frame.
+5. **Draw the optic.** The [native lens](scopes.md#native-detail-in-the-geometry-viewer) uses complementary masks in one G-buffer.
+   The magnified field fills 80% of the viewer height. Its texture requests include the soldier's gear and rifle.
+   A finer mesh alone cannot fix undersampling or a late texture.
+
+| Control | Geometry viewer | Game integration |
+|---|---|---|
+| Visibility | `--culling gpu` by default. Compare with `hiz`. | `World::plant_culling` defaults to `PlantCulling::Hierarchy`. Select `Gpu` or `HiZ` explicitly. |
+| Optic | `--lens native` by default. Use `screen` for the earlier lens. | Opt in with `Renderer::set_native_scope(true)`. Check `native_scope_active()` for fallback. |
+| Shape | Full quality, single forks, still replay and 0.2 wind in interactive instanced scenes. | Choose the recipe, levels, fork mask and wind in game code. |
+
+For missing vegetation, inspect `unpacked_in_view_ids` before tuning detail.
+For unexpected speed, confirm `gpu_candidates`, `hiz_active` and the actual resolution.
+For a change in concealment, compare the six [cover captures](geometry.md#mountain-zoom-and-soldier-cover) with matching texture levels.
+The [progress record](geometry/flora-progress.md) explains what each test can establish.
