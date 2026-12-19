@@ -87,6 +87,21 @@ fn history_reads_need_no_selection_and_invalid_patches_leave_all_limits_intact()
     sandbox.stop(&root).unwrap();
 }
 
+fn assert_recovery_status(status: &Value, document: &Value) {
+    // Protocol 3 supervisors compare these rows verbatim during a live upgrade.
+    let restored = field(status, "documents")
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| text(row, "scene") == "yard")
+        .unwrap();
+    let identity = ["scene", "path", "revision", "saved_revision", "dirty"];
+    assert_eq!(
+        restored,
+        &json::object(identity.map(|key| (key, field(document, key).clone())))
+    );
+}
+
 #[test]
 fn history_limits_trim_undo_and_receipts_independently_and_survive_restart() {
     let sandbox = Sandbox::new();
@@ -129,19 +144,7 @@ fn history_limits_trim_undo_and_receipts_independently_and_survive_restart() {
     assert_eq!(field(document, "oldest_revision"), &json::int(latest));
     assert!(field(document, "history_bytes").as_i64().unwrap() > 0);
     assert_eq!(field(document, "receipt_count"), &json::int(2));
-    // Protocol 3 supervisors compare these rows verbatim during a live upgrade.
-    let status = sandbox.status(&root);
-    let restored = field(&status, "documents")
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| text(row, "scene") == "yard")
-        .unwrap();
-    let identity = ["scene", "path", "revision", "saved_revision", "dirty"];
-    assert_eq!(
-        restored,
-        &json::object(identity.map(|key| (key, field(document, key).clone())))
-    );
+    assert_recovery_status(&sandbox.status(&root), document);
     assert_eq!(text(&receipt(&mut editor, &first), "outcome"), "unknown");
     assert_eq!(revision(&receipt(&mut editor, &second)), base + 2);
     let summary = observer
