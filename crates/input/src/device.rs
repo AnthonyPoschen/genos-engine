@@ -451,6 +451,7 @@ pub fn from_evdev(code: u32) -> Option<InputCode> {
         43 => InputCode::key_backslash,
         40 => InputCode::key_quote,
         14 => InputCode::key_backspace,
+        111 => InputCode::key_delete,
         15 => InputCode::key_tab,
         28 => InputCode::key_enter,
         57 => InputCode::key_space,

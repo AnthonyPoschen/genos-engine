@@ -136,6 +136,7 @@ mod tests {
         assert_eq!(InputCode::key_grave as u16, 192);
         assert_eq!(parse("key_grave"), Some(InputCode::key_grave));
         assert_eq!(name(InputCode::key_grave), "key_grave");
+        assert_eq!(device::from_evdev(111), Some(InputCode::key_delete));
         assert_eq!(device::from_evdev(41), Some(InputCode::key_grave));
         assert_eq!(InputCode::key_left_bracket as u16, 219);
         assert_eq!(InputCode::key_right_bracket as u16, 221);
