@@ -26,7 +26,6 @@ impl Renderer {
             ));
         }
         let pixels = encode(self.gpu.format, bgra)?;
-        self.gpu.bind_flight();
         let result = self.gpu.present_flat_frame(&[], Some(&pixels))?;
         if matches!(result, OUT_OF_DATE | SUBOPTIMAL) {
             self.gpu.recreate(width, height)?;

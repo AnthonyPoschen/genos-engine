@@ -19,6 +19,10 @@ impl Gpu {
     }
 
     fn present_flat_frame(&mut self, overlay: &[ScreenRect], pixels: Option<&[u8]>) -> Result<super::VkResult, String> {
+        let target = self.presentation.ok_or("flat frame requires a window")?;
+        if pixels.is_some() {
+            self.bind_flight();
+        }
         if self.cmd.is_null() || self.swapchain.is_null() || self.render_done.is_null() {
             return Ok(VK_SUCCESS);
         }
@@ -38,7 +42,7 @@ impl Gpu {
         }
         self.begin_reused(self.cmd)?;
         let upload = pixels.map(|bytes| self.stage_pixels(bytes)).transpose()?;
-        let (acquire, index) = self.acquire_index();
+        let (acquire, index) = self.acquire_index(target);
         if acquire == OUT_OF_DATE {
             return Ok(acquire);
         }

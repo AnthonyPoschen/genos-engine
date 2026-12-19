@@ -143,13 +143,65 @@ fn load_instance_proc() -> Result<GetProc, String> {
     }
 }
 
-unsafe extern "system" fn unused_wayland_surface(
-    _instance: Handle,
-    _info: *const u8,
-    _alloc: *const c_void,
-    _out: *mut Handle,
-) -> VkResult {
-    -1
+struct OpeningInstance {
+    instance: Handle,
+    destroy_instance: FnDestroy,
+    presentation: Option<Presentation>,
+}
+
+impl Drop for OpeningInstance {
+    fn drop(&mut self) {
+        if let Some(presentation) = self.presentation.take() {
+            presentation.close(self.instance);
+        }
+        unsafe { (self.destroy_instance)(self.instance, std::ptr::null()) };
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Presentation {
+    surface: Handle,
+    destroy_surface: Fn2,
+    surface_support: FnSupport,
+    surface_caps: FnCaps,
+    surface_formats: FnCount,
+    surface_modes: FnCount,
+    create_swapchain: FnSwapchain,
+    destroy_swapchain: Fn2,
+    swapchain_images: FnCount,
+    acquire: FnAcquire,
+    present: FnPresent,
+}
+
+impl Presentation {
+    unsafe fn open(get: GetProc, instance: Handle, display: Handle, native: Handle) -> Result<Self, String> {
+        macro_rules! entry {
+            ($name:literal, $ty:ty) => {{
+                let ptr = get(instance, concat!($name, "\0").as_ptr().cast());
+                if ptr.is_null() {
+                    return Err(concat!("missing Vulkan entry point ", $name).into());
+                }
+                transmute::<$ty>(ptr)
+            }};
+        }
+        Ok(Self {
+            destroy_surface: entry!("vkDestroySurfaceKHR", Fn2),
+            surface_support: entry!("vkGetPhysicalDeviceSurfaceSupportKHR", FnSupport),
+            surface_caps: entry!("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", FnCaps),
+            surface_formats: entry!("vkGetPhysicalDeviceSurfaceFormatsKHR", FnCount),
+            surface_modes: entry!("vkGetPhysicalDeviceSurfacePresentModesKHR", FnCount),
+            create_swapchain: entry!("vkCreateSwapchainKHR", FnSwapchain),
+            destroy_swapchain: entry!("vkDestroySwapchainKHR", Fn2),
+            swapchain_images: entry!("vkGetSwapchainImagesKHR", FnCount),
+            acquire: entry!("vkAcquireNextImageKHR", FnAcquire),
+            present: entry!("vkQueuePresentKHR", FnPresent),
+            surface: create_surface(get, instance, display, native)?,
+        })
+    }
+
+    fn close(self, instance: Handle) {
+        unsafe { (self.destroy_surface)(instance, self.surface, std::ptr::null()) };
+    }
 }
 
 fn load_surface_proc(get_instance: GetProc, instance: Handle, symbol: &[u8]) -> Result<FnWayland, String> {

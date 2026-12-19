@@ -57,7 +57,11 @@ impl Gpu {
             ),
             None => "budget_bytes=unknown usage_bytes=unknown headroom_bytes=unknown".into(),
         };
-        let live = super::traffic::live_memory(&self.memory_props.types);
+        let live = if self.presentation.is_some() {
+            super::traffic::live_memory(&self.memory_props.types)
+        } else {
+            format!("offscreen_device_bytes={}", self.device_bytes.get())
+        };
         eprintln!(
             "gpu_memory event={event} frame={} unix_ms={unix_ms} capacity_bytes={} {heaps} {live}",
             self.presented, self.memory_props.device_local_bytes
@@ -78,6 +82,8 @@ impl Gpu {
         let flags = index.map_or(0, |i| self.memory_props.types[i as usize]);
         eprintln!("gpu_allocation_failed frame={} result={result} requested_bytes={bytes} resource={resource} memory={kind:?} type={memory_type} flags={flags:#x} site={location}", self.presented);
         self.log_memory("failure");
-        super::traffic::log_largest_allocations(self.presented);
+        if self.presentation.is_some() {
+            super::traffic::log_largest_allocations(self.presented);
+        }
     }
 }

@@ -139,6 +139,16 @@ Inserting an absolute Windows path into a Rust string used to fail on
 the `\U` in `\Users`. This check exercises the generated Rust. Run the
 game on Windows to check the native window and Vulkan driver.
 
+## Display-free capture
+
+`Renderer::open_offscreen(width, height)` creates a Vulkan device and
+render targets without a native window, surface, presentation queue
+requirement or swapchain. Draw with readback enabled to obtain BGRA
+pixels. Presentation is unavailable. Each renderer owns its temporal
+history. The [project server](project-server.md#capture-a-view) bounds
+resident views. Run `cargo test --locked -p genos-render --test offscreen`
+for resize and readback without either display.
+
 ## Startup
 
 `Renderer::open_with_overlay` presents the opening rectangles using the
