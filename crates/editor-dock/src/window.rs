@@ -47,6 +47,7 @@ mod finder;
 mod target;
 mod tools;
 mod workspace;
+pub use workspace::AskInbox;
 mod lamps;
 mod live;
 mod viewer;

@@ -1070,7 +1070,7 @@ fn the_light_picker_is_a_page_with_a_live_title_and_a_single_back_step() -> Resu
 }
 
 #[test]
-fn embedded_inspection_survives_a_shared_edit_and_routes_ask_to_the_host() -> Result<(), String> {
+fn embedded_inspection_survives_a_shared_edit_and_opens_ask_on_the_selection() -> Result<(), String> {
     let mut editor = Editor::embedded();
     editor.open_demo();
     let solid = editor.scene().solid_handle(0).ok_or("missing solid")?;
@@ -1090,8 +1090,9 @@ fn embedded_inspection_survives_a_shared_edit_and_routes_ask_to_the_host() -> Re
         Some("Crossing")
     );
     click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Ask)))?;
-    assert_eq!(editor.take_ask(), Some(solid));
-    assert!(editor.take_ask().is_none());
+    assert!(editor.ask_open());
+    assert_eq!(editor.selection().first(), Some(&solid));
+    editor.toggle_ask()?;
     assert!(editor.take_scene_edits().is_empty());
     editor.show_find()?;
     assert_eq!(

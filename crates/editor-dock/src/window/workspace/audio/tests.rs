@@ -289,3 +289,48 @@ fn a_full_audio_queue_frees_only_the_acknowledged_slot() -> Result<(), String> {
     key(&mut editor, EditorKey::Clear)?;
     Ok(())
 }
+
+#[test]
+fn embedded_walkthrough_stays_private_until_sent_and_follows_the_project_queue(
+) -> Result<(), String> {
+    let mut inbox = crate::AskInbox::default();
+    let mut editor = Editor::embedded();
+    editor.set_viewport([1280., 720.]);
+    editor.set_scene_name("studio");
+    editor.toggle_ask()?;
+    assert!(editor.handles_escape());
+    click(&mut editor, |a| matches!(a, Act::Record), live_source)?;
+    wait_for(&mut editor, "duration_ms", &int(1000))?;
+    assert!(editor.recording_active());
+    click(
+        &mut editor,
+        |a| matches!(a, Act::StopRecording),
+        live_source,
+    )?;
+    editor.swap_inbox(&mut inbox);
+    assert!(!inbox.has_audio());
+    let audio = object([("audio", int(1))]);
+    assert!(inbox.request_context(&audio).is_err());
+    editor.swap_inbox(&mut inbox);
+    click(&mut editor, |a| matches!(a, Act::Send), live_source)?;
+    editor.swap_inbox(&mut inbox);
+    editor.close_ask();
+    drop(editor);
+
+    assert!(inbox.has_audio());
+    let chunk = inbox.request_context(&audio)?;
+    assert_eq!(chunk.get("bytes"), Some(&int(32044)));
+    let events = object([("events", int(1))]);
+    assert_eq!(inbox.request_context(&events)?.get("count"), Some(&int(2)));
+    let mut reopened = Editor::embedded();
+    reopened.set_viewport([1280., 720.]);
+    reopened.swap_inbox(&mut inbox);
+    reopened.toggle_ask()?;
+    assert_eq!(reopened.ask_count(), 1);
+    click(&mut reopened, |a| matches!(a, Act::Cancel(1)), live_source)?;
+    reopened.swap_inbox(&mut inbox);
+    assert!(!inbox.has_audio());
+    assert!(inbox.request_context(&audio).is_err());
+    assert!(inbox.request_context(&events).is_err());
+    Ok(())
+}

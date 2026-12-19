@@ -28,7 +28,7 @@ impl Editor {
         objects: impl IntoIterator<Item = ExposedObject>,
     ) -> Result<Value, String> {
         if args.get("audio").is_some() || args.get("events").is_some() {
-            return self.request_context(args);
+            return super::inbox::read_attachment(&self.workspace.requests, args);
         }
         let objects = ExposedObject::list(objects)?;
         let mut reply = self.context_reply(args)?;

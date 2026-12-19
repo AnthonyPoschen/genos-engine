@@ -110,7 +110,7 @@ impl Views {
             || self
                 .workspace
                 .as_ref()
-                .is_some_and(|w| w.editor.interacting())
+                .is_some_and(|w| w.editor.interacting() || w.editor.ask_open())
     }
 
     pub fn checkpoint(&self) -> Value {
@@ -197,8 +197,10 @@ impl Views {
         });
         workspace.attach(&project.root, system, &window.menu.prefs);
         workspace.sync(&picture);
-        window
-            .present(&picture, 0., workspace)
+        workspace
+            .with_inbox(&mut self.ask.inbox, |dock| {
+                window.present(&picture, 0., dock)
+            })
             .inspect_err(|e| self.error = Some(e.clone()))?;
         self.frames += 1;
         self.error = None;
@@ -210,6 +212,7 @@ impl Views {
     pub fn close(&mut self) {
         if self.window.take().is_some() {
             if let Some(w) = &mut self.workspace {
+                w.editor.close_ask();
                 let _ = w.editor.cancel_interaction();
                 w.revision_reset();
             }
@@ -253,14 +256,21 @@ impl Views {
             return Ok(window::Frame::Minimized);
         };
         let mut picture = self.author.picture(None)?;
-        let frame = window.draw(
-            &mut picture,
-            self.game.is_some(),
-            project,
-            &self.author,
-            &mut self.ask,
-            self.workspace.as_mut().ok_or("Window has no workspace")?,
-        )?;
+        let dock = self.workspace.as_mut().ok_or("Window has no workspace")?;
+        let before = (self.ask.inbox.serial, self.ask.inbox.ids().len());
+        let frame = dock.with_inbox(&mut self.ask.inbox, |dock| {
+            window.draw(
+                &mut picture,
+                self.game.is_some(),
+                project,
+                &self.author,
+                dock,
+            )
+        });
+        if before != (self.ask.inbox.serial, self.ask.inbox.ids().len()) {
+            self.ask.reconcile(&picture);
+        }
+        let frame = frame?;
         if window.requested_play() && self.game.is_none() {
             match window.play(project, &self.display) {
                 Ok(mut child) => {

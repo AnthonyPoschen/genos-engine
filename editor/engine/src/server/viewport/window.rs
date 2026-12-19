@@ -5,7 +5,6 @@ use super::{
     toolbar::{hit, Action, Paint, Toolbar},
     Workspace, Worlds,
 };
-use crate::server::ask::Ask;
 use crate::{project::Project, wire};
 use genos_gizmo::Pixel;
 use genos_input::{InputCode, InputSystem};
@@ -64,8 +63,6 @@ pub(super) struct Viewport {
     down: bool,
     moving: Option<Drag>,
     keys: InputSystem,
-    draft: Option<String>,
-    queue: (usize, usize),
     play_hit: bool,
     notice: Option<String>,
     overlay: Vec<ScreenRect>,
@@ -127,8 +124,6 @@ impl Viewport {
             down: false,
             moving: None,
             keys: InputSystem::new(),
-            draft: None,
-            queue: (0, 0),
             play_hit: false,
             notice: None,
             overlay: Vec::new(),
@@ -190,7 +185,7 @@ impl Viewport {
         let fps = self.menu.prefs.fps();
         self.fps.note(fps.enabled, fps.rate_hz, elapsed, size);
         self.overlay.clear();
-        if self.menu.visible() || self.draft.is_some() {
+        if self.menu.visible() {
             renderer.set_overlay_lines(&[]);
         } else {
             dock.paint(renderer, &mut self.overlay);
@@ -209,10 +204,12 @@ impl Viewport {
         };
         Toolbar {
             width,
+            height,
             label: &label,
             notice,
-            draft: self.draft.as_deref(),
-            queue: self.queue,
+            ask_open: dock.editor.ask_open(),
+            theme: dock.editor.workspace_theme(),
+            queued: dock.editor.ask_count(),
             settings: self.menu.visible(),
             held: self.menu.holding,
             hover: hit(width, at.x, at.y),
@@ -300,7 +297,7 @@ impl Viewport {
     }
 
     pub fn editing(&self) -> bool {
-        self.moving.is_some() || self.draft.is_some()
+        self.moving.is_some()
     }
 
     fn cancel(&mut self, session: &ProjectSession) {
@@ -309,35 +306,8 @@ impl Viewport {
         }
     }
 
-    fn type_request(&mut self, ask: &mut Ask, view: &ProjectPicture) -> Result<(), String> {
-        let Some(draft) = self.draft.as_mut() else {
-            return Ok(());
-        };
-        let keys = &self.keys.keyboard;
-        if keys.pressed(InputCode::key_enter) {
-            ask.submit(view, draft)?;
-            self.draft = None;
-            self.queue = ask.summary();
-            self.notice = None;
-            return Ok(());
-        } else if keys.pressed(InputCode::key_backspace) {
-            draft.pop();
-        } else if let Some(c) = genos_ui::typed_char(&self.keys) {
-            if draft.len() < 500 {
-                draft.push(c);
-            }
-        } else {
-            return Ok(());
-        }
-        self.notice = None;
-        Ok(())
-    }
-
     pub fn actions(&mut self, dock: &mut Workspace) -> Result<(), String> {
-        if dock.editor.take_ask().is_some() {
-            self.draft = Some(String::new());
-        }
-        if dock.editor.take_settings() {
+        if dock.editor.take_settings() && !dock.editor.recording_active() {
             self.menu.open();
         }
         for action in dock.editor.take_ui_actions() {
@@ -382,9 +352,18 @@ impl Viewport {
         if pressed && !dock.editor.pointer_captured() {
             self.notice = None;
             if let Some(action) = hit(size[0], at.x, at.y) {
+                // A held toolbar press must not become a second click outside
+                // the newly opened composer on the next native frame.
+                dock.suppress_until_release = self.down;
                 match action {
-                    Action::Play => self.play_hit = true,
-                    Action::Ask => self.draft = Some(String::new()),
+                    Action::Play => {
+                        dock.editor.cancel_recording();
+                        self.play_hit = true;
+                    }
+                    Action::Ask => dock.editor.toggle_ask()?,
+                    Action::Settings if dock.editor.recording_active() => {
+                        return Err("Stop the recording before opening settings".into());
+                    }
                     Action::Settings => self.menu.open(),
                     Action::Find => dock.editor.show_find()?,
                     Action::Panel => (),
@@ -401,7 +380,7 @@ impl Viewport {
             )?;
             return Ok(());
         }
-        dock.editor.input(&input)?;
+        dock.editor.window_input(&input)?;
         let picked = dock.editor.take_picture_press().is_some();
         dock.flush(project, session, view, false)?;
         self.actions(dock)?;
@@ -420,11 +399,13 @@ impl Viewport {
         playing: bool,
         project: &Project,
         session: &ProjectSession,
-        ask: &mut Ask,
         dock: &mut Workspace,
     ) -> Result<Frame, String> {
         let frame = self.owner.window.pump();
         let input = self.focus.gate(&frame);
+        if !frame.focused || frame.minimized || playing {
+            dock.editor.cancel_recording();
+        }
         self.keys.begin_frame();
         self.owner.window.write_devices(&mut self.keys, &input);
         let escape = self.keys.keyboard.pressed(InputCode::key_escape);
@@ -459,7 +440,6 @@ impl Viewport {
             }
             self.cancel(session);
             if input.escape || escape {
-                self.draft = None;
                 self.notice = None;
             }
         }
@@ -477,23 +457,18 @@ impl Viewport {
             renderer.resize(frame.width, frame.height)?;
         }
         let at = Pixel::new(frame.pointer_x, frame.pointer_y);
-        if self.queue != ask.summary() {
-            self.queue = ask.summary();
-        }
         let pressed = !self.down && (input.mouse_left || input.capture_click);
         self.down = input.mouse_left;
         self.pointer = at;
         if dock.suppress_until_release {
             dock.suppress_until_release = self.down;
-        } else if !escape && !input.escape && (frame.focused || input.capture_click) {
+        } else if !escape && !input.escape && frame.focused {
             let result = if was_open {
                 let result = self.settings(project, session, picture, pressed, input.wheel_y);
                 if !self.menu.visible() {
                     dock.refresh(&self.menu.prefs);
                 }
                 result
-            } else if self.draft.is_some() {
-                self.type_request(ask, picture)
             } else {
                 self.interact(session, picture, pressed, project, dock, input.wheel_y)
             };

@@ -12,13 +12,18 @@ pub(super) enum Action {
 
 pub(super) const GAP: f32 = 14.;
 pub(super) type Color = [f32; 3];
-pub(super) const DARK: Color = [0.009, 0.016, 0.022];
-pub(super) const SOFT: Color = [0.022, 0.037, 0.05];
-pub(super) const HOT: Color = [0.038, 0.066, 0.085];
-pub(super) const LINE: Color = [0.054, 0.087, 0.106];
-pub(super) const LIGHT: Color = [0.89, 0.95, 0.96];
-pub(super) const MUTED: Color = [0.48, 0.59, 0.65];
-pub(super) const MINT: Color = [0.20, 0.78, 0.62];
+// Like the dock theme, overlay RGB is already display encoded. The overlay
+// shader writes it directly, without the scene's tone mapping.
+const fn rgb(r: f32, g: f32, b: f32) -> Color {
+    [r / 255., g / 255., b / 255.]
+}
+pub(super) const DARK: Color = rgb(22., 32., 41.);
+pub(super) const SOFT: Color = rgb(38., 52., 63.);
+pub(super) const HOT: Color = rgb(52., 71., 83.);
+pub(super) const LINE: Color = rgb(58., 74., 85.);
+pub(super) const LIGHT: Color = rgb(242., 249., 250.);
+pub(super) const MUTED: Color = rgb(182., 199., 209.);
+pub(super) const MINT: Color = rgb(122., 228., 206.);
 
 fn right(width: f32) -> f32 {
     (width - GAP).min(GAP + 360.)
@@ -116,31 +121,35 @@ impl Paint<'_> {
 
 pub(super) struct Toolbar<'a> {
     pub width: f32,
+    pub height: f32,
     pub label: &'a str,
     pub notice: Option<&'a str>,
-    pub draft: Option<&'a str>,
-    pub queue: (usize, usize),
+    pub ask_open: bool,
+    pub theme: [Color; 8],
+    pub queued: usize,
     pub settings: bool,
     pub held: bool,
     pub hover: Option<Action>,
 }
 impl Toolbar<'_> {
     pub fn paint(&self, ui: &mut Paint<'_>) {
+        let [background, surface, hover, line, text, muted, accent, on_accent] = self.theme;
         let end = right(self.width);
-        ui.card(GAP, GAP, end - GAP, 44.);
+        ui.round(GAP - 1., GAP - 1., end - GAP + 2., 47., line);
+        ui.round(GAP, GAP, end - GAP, 44., background);
         if end > 248. {
             if self.hover == Some(Action::Find) {
-                ui.round(19., 19., 32., 34., HOT);
+                ui.round(19., 19., 32., 34., hover);
             }
             for i in -6i8..=6 {
                 let dx = f32::from(i);
                 let dy = (36. - dx * dx).sqrt().round();
                 for sign in [-1., 1.] {
-                    ui.fill(33. + dx, 33. + sign * dy, 2., 2., MINT);
-                    ui.fill(33. + sign * dy, 33. + dx, 2., 2., MINT);
+                    ui.fill(33. + dx, 33. + sign * dy, 2., 2., accent);
+                    ui.fill(33. + sign * dy, 33. + dx, 2., 2., accent);
                 }
                 if i >= 0 {
-                    ui.fill(37. + dx, 37. + dx, 2., 2., MINT);
+                    ui.fill(37. + dx, 37. + dx, 2., 2., accent);
                 }
             }
             ui.text(
@@ -152,20 +161,20 @@ impl Toolbar<'_> {
                 } else {
                     self.label
                 },
-                LIGHT,
-                DARK,
+                text,
+                background,
             );
         }
-        let (queued, listeners) = self.queue;
+        let queued = self.queued;
         let ask = if queued > 0 {
             format!("Ask {queued}")
         } else {
             "Ask".into()
         };
-        let ask_bg = if self.hover == Some(Action::Ask) || self.draft.is_some() {
-            SOFT
+        let ask_bg = if self.hover == Some(Action::Ask) || self.ask_open {
+            surface
         } else {
-            DARK
+            background
         };
         ui.round(end - 190., 19., 69., 34., ask_bg);
         ui.text(
@@ -173,29 +182,29 @@ impl Toolbar<'_> {
             36.,
             66.,
             &ask,
-            if queued > 0 { MINT } else { LIGHT },
+            if queued > 0 { accent } else { text },
             ask_bg,
         );
         let x = end - 118.;
         let active = self.settings || self.hover == Some(Action::Settings);
         if active {
-            ui.round(x, 19., 40., 34., HOT);
+            ui.round(x, 19., 40., 34., hover);
         }
         let icon = if self.held {
             [1., 0.6, 0.22]
         } else if active {
-            MINT
+            accent
         } else {
-            MUTED
+            muted
         };
         for (dy, knob) in [(0., 16.), (9., 24.)] {
             ui.fill(x + 11., 30. + dy, 18., 2., icon);
             ui.fill(x + knob - 2., 28. + dy, 4., 6., icon);
         }
         let play = if self.hover == Some(Action::Play) {
-            [0.32, 0.89, 0.75]
+            text
         } else {
-            MINT
+            accent
         };
         ui.round(end - 73., 20., 67., 32., play);
         ui.text(
@@ -203,25 +212,18 @@ impl Toolbar<'_> {
             36.,
             59.,
             "Play",
-            DARK,
+            on_accent,
             play,
         );
         let card = (self.width - 2. * GAP).min(434.);
-        if let Some(line) = self.draft {
-            ui.card(GAP, 68., card, 66.);
-            let tail = ui.font.tail(line, card - 42.);
-            ui.text(28., 88., card - 24., &format!("{tail}_"), LIGHT, DARK);
-            ui.text(
-                28.,
-                115.,
-                card - 24.,
-                &format!("Enter to queue    Esc to cancel    {listeners} listening"),
-                MINT,
-                DARK,
-            );
-        }
         if let Some(msg) = self.notice {
-            let y = if self.draft.is_some() { 144. } else { 68. };
+            // Leave the composer header and recording controls accessible
+            // while terrain streams or the host reports an error.
+            let y = if self.ask_open {
+                (self.height - 110.).max(68.)
+            } else {
+                68.
+            };
             ui.message(y, card, msg);
         }
     }
