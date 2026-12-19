@@ -417,8 +417,8 @@ pub fn run(project: &Project, runtime: &Path) -> Result<(), String> {
             wake = sweep;
             if owner.views.open() {
                 if now >= next {
-                    next = now + Duration::from_micros(16_667);
-                    owner.views.frame(project);
+                    // A zero delay still polls the command channel between frames.
+                    next = now + owner.views.frame(project);
                     owner.resume_edits(project);
                 }
                 wake = wake.min(next);

@@ -224,11 +224,17 @@ Before 26 Nov 2026 the target moved from an anchor, the metered EV averaged over
 
 HDR10 and scRGB output (`hdr_agx.comp`, `nits_of_colour`) scale a display colour into nits by the factor its brightest channel takes, so the stretch above graphics white keeps the colour's hue. Stretching each channel apart turned a bright warm light's red toward the peak while its blue stayed under white, and the lamp glowed orange-red on an HDR display (Anthony, 25 Nov 2026).
 
-### Camera cut
+### Continuous exposure
 
-The editor calls `Renderer::follow_camera_motion` for continuous navigation. Zoom, drag, glide and travel keep the meter active at any speed. To check this, alternate wheel directions with steps over 2 m and inspect `render.get_hdr` → `scales`. Repeated steps used to multiply the exposure by 0.25 until the screen went black.
+Auto exposure adapts from the preceding frame at every speed. Checkpoint jumps,
+teleports and scene changes keep the last scale. A renderer starts at scale 1.
+Only a call to `Renderer::reset_exposure()` clears its meter history and returns
+it to that starting state. Pending readings from before the reset are discarded.
+This state belongs to each renderer and is never replicated.
 
-Auto exposure starts again at a camera cut. A cut is an untracked camera move of more than 2 m in one frame (`EXPOSURE_CUT_DISTANCE`): a checkpoint jump, a teleport, a scene load. For 4 frames (`EXPOSURE_CUT_FRAMES`, the meter's delay) the scale is a quarter of the scale before the cut. Then it is half the new view's target, one stop under, and the usual adaptation brings it up. Until 23 Nov 2026 a cut kept the old scale: a jump from Sponza's dark corner to the atrium started at 3.9 times the atrium's exposure, with the bloom that goes with it, and fell for 40 frames. Now the peak after that jump is 1.0 times the settled value. Fixed and camera modes are not changed. The three numbers are constants, not settings. Failure modes: a fast vehicle that covers 2 m in a frame reads as a cut and dips, and a cut shorter than 2 m keeps the old scale. Probe: `render.get_hdr` returns the exposure scale each frame; the `jump` line of `make sponza-gate` grades it; `a_camera_cut_starts_exposure_under_the_new_view_and_never_over_it` is the unit test. Replicated state: none. Authority: the machine that shades. Prediction / rollback: none. Determinism: the same camera path and meter readings give the same scale. Headless server: a server that does not shade has no exposure.
+Run `cargo test -p genos-render --test hdr_readback fast_travel` to check the
+scale after consecutive jumps and a long frame. The Sponza jump check reads
+`render.get_hdr` before and after a checkpoint change.
 
 ### Look transition
 
@@ -549,7 +555,6 @@ Causes:
 1. **The step was a constant 1/60 s.** Fixed on 23 Nov 2026: the step is the wall time between frames (§5). The session ran at 40 to 53 fps, so the effective `adapt_down` was about 0.8 s.
 2. **The adaptation is exponential on the linear scale, not in stops.** The time to cross a jump is `τ × ln(ratio)`. A fall of 12 stops is 8.4 time constants, and each stop costs the same time. A rise is the opposite: the scale covers most of the linear distance in the first fraction of `adapt_up`, so 0.1 s in the gap is already about 9 stops over the room's exposure and 0.5 s is within about one stop of the gap's. An eye is slow to adapt to the dark and quick to recover from the light. The engine does the reverse.
 3. **Auto exposure has no limit.** An unlit view drives the meter to EV100 −11 and the scale to about 2,000.
-4. **The camera-cut rule does not see a walk.** It applies only when the camera moves more than `EXPOSURE_CUT_DISTANCE` (2 m) in one frame.
 
 The settings today are `adapt_down` and `adapt_up` only. They set the speed. Nothing sets the shape or the range.
 
@@ -558,7 +563,6 @@ Work to do, in this order:
 1. **Adapt in stops.** Step `log2(scale)`, not the scale. A jump then takes time in proportion to the stops it crosses, in both directions, and a short pass through a dark place moves the exposure only part of the way.
 2. **A range for auto exposure.** A minimum and a maximum EV100 (or a maximum scale) for the meter's result, so an unlit view cannot ask for a scale of thousands.
 3. **A curve a person can define and edit.** The owner asked for this. Candidates: a speed in stops per second for each direction in place of a time constant; a different speed for a large gap than for a small one; a delay before the dark adaptation starts; a meter curve that maps the metered EV100 to the target EV100 (the compensation curve of Unreal and Frostbite). Each value follows `docs/engine/settings-principles.md`: a serializable setting, on the MCP catalogue, on the Output page, with a probe.
-4. **A metered jump as a cut.** A change of more than a set number of stops in one frame can start the exposure near the new target, as the 2 m rule does.
-5. **A gate.** A scripted walk from a lit view through an unlit one and back, with a ceiling on the seconds the picture is above a set share of white pixels.
+4. **A gate.** A scripted walk from a lit view through an unlit one and back, with a ceiling on the seconds the picture is above a set share of white pixels.
 
-Also open: the frame-counted constants that a person sees as time are not yet in seconds. `EXPOSURE_CUT_FRAMES` is one. The lighting ones (`CASCADE_CHANGE_FRAMES`, `LIGHTING_WRC_REFRESH_FRAMES`, `LIGHTING_WRC_CHANGE_FRAMES`, `LIGHTING_BOOST_FRAMES`, `LIGHTING_SETTLE_FRAMES`) and the loader's `STARVE_FRAMES` need a check each.
+Also open: the frame-counted constants that a person sees as time are not yet in seconds. The lighting ones (`CASCADE_CHANGE_FRAMES`, `LIGHTING_WRC_REFRESH_FRAMES`, `LIGHTING_WRC_CHANGE_FRAMES`, `LIGHTING_BOOST_FRAMES`, `LIGHTING_SETTLE_FRAMES`) and the loader's `STARVE_FRAMES` need a check each.

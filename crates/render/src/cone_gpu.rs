@@ -393,6 +393,7 @@ struct ConeGpu {
     /// The eye the resident field's clip volumes are about.
     clip_eye: [f32; 3],
     ground_key: u64,
+    ground_atlas: std::sync::Arc<crate::MaterialAtlas>,
     landscape: Buffer,
     landscape_capacity: u64,
     retire_regions: bool,
@@ -514,6 +515,7 @@ impl ConeGpu {
             building: None,
             clip_eye: [0.0; 3],
             ground_key: 0,
+            ground_atlas: std::sync::Arc::default(),
             landscape: Buffer::empty(),
             landscape_capacity: 0,
             retire_regions: false,
@@ -1078,25 +1080,31 @@ impl Gpu {
             self.cone.building_movers = movers;
             let gltf = world.gltf_surface.clone();
             let fine = !new_world;
-            let raster = crate::cone_field::GroundRaster::capture(world, eye);
             let resident = (self.cone.ready && !new_world && !mover_held && self.cone.visibility_pairs == LANDSCAPE_PAIRS)
                 .then_some(field);
             let distant = DistantLandscape::capture(world, eye, budget, resident);
-            self.cone.ground_key = crate::cone_field::ground_key(world, eye, &distant.field.candidates);
+            let anchors: Vec<_> = distant.regions.iter().filter(|r| !r.reused).map(|r| r.anchor).collect();
+            let input = crate::cone_field::GroundSnapshot::capture(world, eye, &anchors, &mut self.cone.ground_atlas);
+            self.cone.ground_key = crate::cone_field::ground_key(world, eye, &distant.candidates);
             let handle = std::thread::Builder::new()
                 .name("cone-field".into())
-                .spawn(move || cone_build(&scene, gltf.as_deref(), eye, fine, &raster.resolve()).with_distant(distant))
+                .spawn(move || {
+                    let ground = input.resolve(eye, false);
+                    cone_build(&scene, gltf.as_deref(), eye, fine, &ground).with_distant(distant, &input)
+                })
                 .map_err(|e| format!("cone field thread: {e}"))?;
             self.cone.building = Some((key, eye, handle));
         }
         if self.cone.building.as_ref().is_some_and(|(_, _, h)| h.is_finished()) {
             if let Some((k, at, handle)) = self.cone.building.take() {
                 let built = handle.join().map_err(|_| "cone field thread panicked".to_string())?;
-                let fine = built.fine;
-                self.cone_take_field(k, built)?;
-                self.cone.clip_eye = at;
-                self.cone.has_fine = fine;
-                self.cone.field_movers = std::mem::take(&mut self.cone.building_movers);
+                if k == key {
+                    let fine = built.fine;
+                    self.cone_take_field(k, built)?;
+                    self.cone.clip_eye = at;
+                    self.cone.has_fine = fine;
+                    self.cone.field_movers = std::mem::take(&mut self.cone.building_movers);
+                }
             }
         }
         let screen = ConeScreen::new(self.lighting.dims, cone.shade_scale);

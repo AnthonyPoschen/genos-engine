@@ -150,7 +150,6 @@ fn play(
             controls.menu_choice = PlayMenu::game_overlay(menu.as_ref(), "", viewport, position).1;
         }
         let view = project.update(live, controls)?;
-        renderer.follow_camera_motion(camera.position, view.eye);
         camera.set_pose(view.eye, view.yaw, view.pitch);
         live.pump(camera, renderer)?;
         if let Some(sound) = &mut sound {

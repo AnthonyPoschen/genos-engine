@@ -20,6 +20,7 @@ use genos_render::World;
 use genos_scene::Scene;
 use std::path::Path;
 use std::sync::mpsc;
+use std::time::Duration;
 pub(super) use window::display_request;
 use window::Viewport;
 use workspace::Workspace;
@@ -217,11 +218,18 @@ impl Views {
         self.display = Value::Null;
     }
 
-    pub fn frame(&mut self, project: &Project) {
-        if let Err(e) = self.draw(project) {
-            eprintln!("window: {e}");
-            self.error = Some(e);
-            self.close();
+    /// Active presentation is paced by the device. During Play or minimization
+    /// keep pumping window events without spinning on an idle viewport.
+    pub fn frame(&mut self, project: &Project) -> Duration {
+        match self.draw(project) {
+            Ok(window::Frame::Presented | window::Frame::Closed) => Duration::ZERO,
+            Ok(window::Frame::Minimized) => Duration::from_millis(16),
+            Err(e) => {
+                eprintln!("window: {e}");
+                self.error = Some(e);
+                self.close();
+                Duration::ZERO
+            }
         }
     }
 
@@ -239,10 +247,10 @@ impl Views {
         }
     }
 
-    fn draw(&mut self, project: &Project) -> Result<(), String> {
+    fn draw(&mut self, project: &Project) -> Result<window::Frame, String> {
         self.check_game();
         let Some(window) = self.window.as_mut() else {
-            return Ok(());
+            return Ok(window::Frame::Minimized);
         };
         let mut picture = self.author.picture(None)?;
         let frame = window.draw(
@@ -284,7 +292,7 @@ impl Views {
             }
             window::Frame::Minimized => (),
         }
-        Ok(())
+        Ok(frame)
     }
 
     pub fn detach(&mut self, token: &str) {

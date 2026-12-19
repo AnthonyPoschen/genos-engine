@@ -82,3 +82,32 @@ fn an_hdr_readback_matches_the_sdr_picture() {
         "HDR readback is not the SDR picture: mean gap {mean:.3}"
     );
 }
+
+#[test]
+fn fast_travel_keeps_adapting_from_the_last_frame() -> Result<(), String> {
+    use genos_render::{exposure_with_compensation, step_exposure};
+    use genos_scene::Vec3;
+
+    let mut renderer = Renderer::open_offscreen(160, 90)?;
+    let mut world = hall(OutputMode::Sdr);
+    world.scene.hdr = HdrSettings::for_preset(LightingPreset::Medium);
+    let hdr = &world.scene.hdr;
+    let mut camera = Camera::opening();
+    for (x, dt) in [(0., 0.016), (12., 0.016), (4000., 0.2), (0., 0.016), (40., 0.1)] {
+        let before = renderer.hdr_exposure();
+        camera.set_pose(Vec3::new(x, 2., 5.), 0., 0.);
+        renderer.set_frame_dt(dt);
+        renderer.draw(&world, &camera, true)?;
+        let target = exposure_with_compensation(renderer.hdr_ev100(), hdr.compensation);
+        let expected = step_exposure(before, target, f64::from(dt), hdr.adapt_down, hdr.adapt_up);
+        assert!((renderer.hdr_exposure() - expected).abs() < 1e-5, "jump to {x} m");
+    }
+    assert_ne!(renderer.hdr_histogram(), []);
+    renderer.reset_exposure();
+    assert_eq!(renderer.hdr_histogram(), []);
+    assert_eq!(renderer.hdr_scales(), []);
+    assert!((renderer.hdr_exposure() - 1.).abs() < f64::EPSILON);
+    renderer.draw(&world, &camera, true)?;
+    assert!(renderer.hdr_ev100().abs() < f64::EPSILON);
+    Ok(())
+}

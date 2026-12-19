@@ -24,30 +24,24 @@ struct DistantLandscape {
     key: u64,
 }
 
-struct LandscapePlan {
-    field: DistantLandscape,
-    grids: Vec<crate::cone_field::GroundRaster>,
-}
-
 impl DistantLandscape {
     fn capture(
         world: &World,
         eye: [f32; 3],
         budget: u64,
         resident: Option<&Self>,
-    ) -> LandscapePlan {
+    ) -> Self {
         use crate::cone_field::{geometry_key, GroundRaster};
         let mut field = Self {
             budget,
             selected_at: eye,
             ..Self::default()
         };
-        let mut grids = Vec::new();
         if budget == 0
             || world.landscape.is_empty()
             || !crate::gate::guard(crate::gate::LANDSCAPE_DISTANT)
         {
-            return LandscapePlan { field, grids };
+            return field;
         }
         let previous = resident.filter(|old| {
             old.budget == budget && old.key == geometry_key(world, None, &old.candidates)
@@ -58,7 +52,7 @@ impl DistantLandscape {
                 for region in &mut field.regions {
                     region.reused = true;
                 }
-                return LandscapePlan { field, grids };
+                return field;
             }
         }
         let limit = usize::try_from(budget / (7 * 256 * 256 * 4)).unwrap_or(0);
@@ -74,7 +68,6 @@ impl DistantLandscape {
                     ..*region
                 });
             } else {
-                grids.push(GroundRaster::distant(world, anchor));
                 field.regions.push(LandscapeRegion {
                     anchor,
                     offset: 0,
@@ -86,7 +79,7 @@ impl DistantLandscape {
         }
         field.candidates = field.regions.iter().map(|r| r.anchor).collect();
         field.key = geometry_key(world, None, &field.candidates);
-        LandscapePlan { field, grids }
+        field
     }
 
     fn table(&self) -> Vec<u8> {
@@ -119,16 +112,15 @@ impl DistantLandscape {
 }
 
 impl ConeBuilt {
-    fn with_distant(mut self, LandscapePlan { mut field, grids }: LandscapePlan) -> Self {
+    fn with_distant(mut self, mut field: DistantLandscape, input: &crate::cone_field::GroundSnapshot) -> Self {
         use std::fmt::Write as _;
-        let mut grids = grids.into_iter();
         for i in 0..field.regions.len() {
             if field.regions[i].reused {
                 continue;
             }
-            let Some(grid) = grids.next() else { break };
+            let grid = input.resolve(field.regions[i].anchor, true);
             let mut data = Vec::new();
-            let samples = grid.resolve().append_visibility(&mut data);
+            let samples = grid.append_visibility(&mut data);
             if samples == 0 {
                 continue;
             }

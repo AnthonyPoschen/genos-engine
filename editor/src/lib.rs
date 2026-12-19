@@ -727,7 +727,6 @@ fn step(
     let mut pointer = editor_input(at, left, gated, input, now_ms);
     pointer.motion = rig.motion;
     refresh_components(rig);
-    let eye = rig.editor.camera().eye();
     let preview_input = frame.focused && rig.editor.viewport_keys() && !pointer.ctrl;
     if preview_input && rig.play.is_some() && !rig.editor.playing()
         && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
@@ -798,7 +797,6 @@ fn step(
         rig.leave_preview();
         rig.editor.play_failed(error);
     }
-    renderer.follow_camera_motion(eye, rig.editor.camera().eye());
     save_edits(&mut rig.editor, &mut rig.live);
     for open in rig.editor.take_opens() {
         eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
