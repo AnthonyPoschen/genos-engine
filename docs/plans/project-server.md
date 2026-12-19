@@ -53,13 +53,64 @@ independently on every connection.
    directory ownership, peer credentials, full root, protocol version and
    backend identity before admitting a client. Reject mismatches. Never
    select the first live PID, a default port or an engine sample scene.
-5. Pin that root for the connection. Return it in status and editor context.
-   An explicit project switch opens another connection.
+5. Pin each backend socket to one root. Keep the Codex stdio connection
+   open when the agent selects a different socket.
 
-Test the actual Codex desktop client with a root chat, a nested chat and two
-worktrees. Count physical MCP connections. If Codex pools a connection across
-chats, require an explicit session handle for independent views on that
-connection. Never infer a chat ID from an agent name.
+## Select a worktree without restarting Codex
+
+In the same app-server test, fresh threads started MCP children in their
+respective worktrees. Resuming a running thread with a different `cwd`
+left the thread and its child in the original checkout. Test desktop
+Handoff separately. Treat the startup root as a read-only suggestion
+until the agent explicitly selects its intended checkout.
+
+Expose three MCP tools in the stdio bridge. Keep them available even
+when the suggested backend fails to start.
+
+| Tool | Result |
+| --- | --- |
+| `worktree.list` | List the repository's registered checkouts, absolute project paths, branches or detached HEADs, commits and availability. Start no backends. |
+| `worktree.current` | Return the suggested and selected paths, Git identity, backend instance and whether this session can write. |
+| `worktree.select` | Select an absolute project path for this session. Return the verified identity and a fresh `selection_id` for edits. |
+
+For example, a chat starts on the main checkout. The agent calls
+`worktree.list`, matches the assigned worktree and calls `worktree.select`
+with the exact path from the list.
+
+```json
+{"path": "/home/author/.codex/worktrees/river/assault-element"}
+```
+
+The agent checks the returned root and calls `editor.context` to verify
+the scene before editing. To return, call `worktree.select` with the main
+checkout's path. This changes only the agent's Genos target. Codex shell
+commands and Git commits still need their own working directory.
+
+1. Resolve the canonical path and verify the Git worktree, common repository,
+   project location within the checkout and trust before launching code.
+   Support detached HEADs. Reject missing, pruned or unrelated targets.
+   For a project outside Git, allow only its configured root.
+2. Serialize switches per agent. Block new edits and finish or resolve
+   pending writes on the old backend. Leave unsaved edits, undo history
+   and durable jobs there. Never replay an old request on the new socket.
+3. Attach to or start the target backend. Verify its root, protocol and
+   tool schemas before changing the route. On failure, report the reason
+   and keep the old view read-only until an explicit selection succeeds.
+4. On success, move only this agent's route. Release its old claims and
+   subscriptions. Discard stale events and invalidate old object handles.
+   Load the target's view and revision. Keep other agents and GUI windows
+   on their existing projects. Apply the idle policy to the old backend.
+5. Require the caller's current `selection_id` on each mutation, including
+   saves and asset exports. The bridge checks it before forwarding the
+   original engine command. Bind it to the agent, checkout and selection.
+   Reject stale IDs even after a round trip to the same path. If the
+   checkout disappears or changes branch, require a new selection.
+   Reconnect to the selected root after a backend restart. Never fall back
+   to the launch directory.
+
+Count physical MCP connections in desktop tests. If Codex shares one
+connection across chats, require an explicit session handle on selection
+and all routed calls. Never use a process-wide current worktree.
 
 ## Implementation sequence
 
@@ -84,8 +135,9 @@ writer lock for the backend lifetime. Publish readiness after the backend
 can service requests. Bound startup waits and return the log path on failure.
 Test the real Codex process tree for cleanup when the first chat exits.
 
-Use stdio for Codex, with protocol messages alone on stdout. Forward requests
-over the local socket. Keep the tool catalog and dispatch in
+Use stdio for Codex, with protocol messages alone on stdout. Handle
+`worktree.*` in the bridge. Forward engine requests over the selected
+socket. Keep the engine tool catalog and dispatch in
 `crates/mcp/src/rpc.rs`. Reuse the existing command names, schemas, errors,
 resources and notifications. Keep the PID records in
 `crates/mcp/src/discover.rs` for existing HTTP clients.
@@ -93,6 +145,15 @@ resources and notifications. Keep the PID records in
 **Exit check.** Race two cold starts. Both report the same backend instance
 and distinct client IDs. Stop the first stdio client. The second still reads the
 scene. A second project with the same scene name returns different content.
+
+**Worktree check.** Run two chats on the main checkout. Switch one to a
+linked worktree and back through the same stdio process. Verify the PID
+and MCP connection stay unchanged. Use identical scene and object names.
+Save an edit in the linked worktree and compare both files and live scenes.
+Only the selected worktree changes. Verify the second chat stays on main.
+Repeat with a detached HEAD, a stale selection ID, a failed attach and
+a switch during a save. Test desktop Handoff with the original bridge
+still running. Verify explicit selection works without a Codex restart.
 
 ### 2. Give the backend ownership of edits and recovery
 
@@ -203,8 +264,9 @@ revision and author camera. Verify no background frames during idle time.
 
 ### 5. Let the author watch agents
 
-Extend the existing Ask roster with the agent's active scene, asset,
-selection, last completed action and current job. Distinguish an attached
+Show the agent's worktree path and branch or detached HEAD in the Ask roster.
+Include the active scene, asset, selection, last completed action and
+current job. Distinguish an attached
 agent from an Ask listener. Label stale previews with the captured revision.
 
 - **Preview** requests a thumbnail without moving the author's camera.
@@ -227,7 +289,8 @@ way to launch the existing editor during rollout.
 
 ## Agent control and verification
 
-Expose the same status through `genos-engine mcp status --json` and MCP. Include root,
+Expose the same backend status through `genos-engine mcp status --json`
+and MCP. Include root, branch or detached HEAD, commit,
 instance, builds, client and job counts, document revisions, active views,
 idle deadline, frame count, GPU bytes, recovery state and last failure.
 Expose per-client activity and view requests through the same commands the
