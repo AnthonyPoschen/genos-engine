@@ -687,6 +687,10 @@ fn draw_frame(
                 false,
             )?
         }
+    } else if let Some(studio) = rig.preview.as_ref().and_then(|p| p.world()) {
+        renderer.set_scope(None);
+        renderer.set_antialias(Antialias::Fxaa);
+        renderer.draw_with_overlay(studio, &rig.camera, overlay, want, false)?
     } else {
         renderer.set_scope(None);
         renderer.set_antialias(if rig.vehicle.is_some() { Antialias::Fxaa } else { Antialias::Off });

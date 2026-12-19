@@ -230,6 +230,12 @@ pub trait Preview {
         None
     }
 
+    /// Optional dedicated 3D Vulkan [`genos_render::World`] (e.g. an isolated studio stage)
+    /// drawn instead of the scene world while active.
+    fn world(&self) -> Option<&genos_render::World> {
+        None
+    }
+
     fn menu(&self) -> Option<PlayMenu> {
         None
     }

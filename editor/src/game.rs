@@ -170,7 +170,8 @@ fn play(
             last.then(|| screen.to_vec())
         } else if let Some((rects, lines)) = project.overlay(viewport) {
             renderer.set_overlay_lines(&lines);
-            renderer.draw_with_overlay(live.world(), camera, &rects, last, false)?
+            let world = project.world().unwrap_or_else(|| live.world());
+            renderer.draw_with_overlay(world, camera, &rects, last, false)?
         } else {
             renderer.set_overlay_lines(&[]);
             let overlay = menu_overlay(menu.as_ref(), &view.hint, viewport, position);
