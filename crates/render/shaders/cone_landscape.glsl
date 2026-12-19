@@ -6,7 +6,8 @@ const uint LAND_LINK_PAIRS = 64u;
 uint land_level = 0u;
 uint land_side() { return land_level == 0u ? 128u : 256u; }
 float land_step() {
-    return land_level == 0u ? 0.25 : 1.0;
+    const float LAND_NEAR_STEP = 0.25;
+    return land_level == 0u ? LAND_NEAR_STEP : 1.0;
 }
 // Match the projection and grid spacing in cone_field/ground.rs.
 const float LAND_MIN_UP = 0.5;
@@ -18,7 +19,8 @@ const float LAND_PLANE_TOLERANCE = 0.015;
 const float LAND_OLD_PLANE_TOLERANCE = 0.06;
 const uint CONE_LANDSCAPE_PLANE_FLAG = 1u << 26u;
 // Tangent rays store distance as a signed fraction of their reach.
-float land_reach() { return 2.0 * land_step(); }
+const float LAND_REACH_STEPS = 2.0;
+float land_reach() { return LAND_REACH_STEPS * land_step(); }
 const float LAND_EDGE_MIN_DISTANCE = -0.003;
 
 layout(std430, set = 0, binding = 22) buffer LandscapeCache {

@@ -231,9 +231,11 @@ vec4 land_read(vec3 local, vec3 pos, vec3 n, int ax) {
 // surfaces bordering the same patch of air. A sample facing away from
 // that point or separated by a clipping plane cannot contribute.
 vec4 land_detail(vec3 local, vec3 pos, vec3 n) {
-    float lift_distance = 0.25 * land_step();
-    float radius_squared = 2.0 * land_step() * land_step();
+    const float DETAIL_LIFT_STEPS = 0.25;
+    const float DETAIL_RADIUS_SQUARED_STEPS = 2.0;
     const float DETAIL_MIN_WEIGHT = 0.25;
+    float lift_distance = DETAIL_LIFT_STEPS * land_step();
+    float radius_squared = DETAIL_RADIUS_SQUARED_STEPS * land_step() * land_step();
     vec3 lift = n * lift_distance;
     vec4 light = vec4(0.0);
     for (uint side=0u; side<6u; ++side) {
@@ -279,16 +281,19 @@ vec3 landscape_irradiance(vec3 pos, vec3 n, vec3 fallback) {
     vec4 detail = land_sample(pos,n);
     vec3 delta = abs(scene.eye.xyz-pos);
     float distance_to_eye = max(delta.x,max(delta.y,delta.z));
-    float near_weight = 1.0-smoothstep(6.0,12.0,distance_to_eye);
+    const float NEAR_FADE_START = 6.0;
+    const float NEAR_FADE_END = 12.0;
+    float near_weight = 1.0-smoothstep(NEAR_FADE_START,NEAR_FADE_END,distance_to_eye);
     if (detail.w == 1.0 && near_weight == 1.0) return detail.rgb;
     uint table = land_regions();
     uint count = ccoarse.cw[table];
-    float nearest = 128.0;
+    const float REGION_HALF_EXTENT = 128.0;
+    float nearest = REGION_HALF_EXTENT;
     uint selected = 0u;
     for (uint level=1u;level<=count;level++) {
         uint at = ccoarse.cw[table+level];
         land_level = level;
-        vec3 offset = abs(pos-land_vec(at)-vec3(128.0));
+        vec3 offset = abs(pos-land_vec(at)-vec3(REGION_HALF_EXTENT));
         float extent = max(offset.x,max(offset.y,offset.z));
         if (extent < nearest) {
             nearest = extent;

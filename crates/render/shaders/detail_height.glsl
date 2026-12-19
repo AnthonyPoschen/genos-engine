@@ -7,12 +7,15 @@ const float warp_metres = 0.48;
 const float near_period = 4.0;
 
 float detail_span(uint flags) {
+    const float metres_per_mm = 0.001;
     uint mm = ((flags >> 16u) & 255u) | (((flags >> 28u) & 3u) << 8u);
-    return float(mm == 0u ? 16u : mm) * 0.001;
+    return float(mm == 0u ? 16u : mm) * metres_per_mm;
 }
 
 float geometry_weight(uint flags, float distance_m) {
-    return (flags & MAT_REFINED) == 0u ? 0.0 : 1.0 - smoothstep(0.65, 1.25, distance_m);
+    const float fade_start_m = 0.65;
+    const float fade_end_m = 1.25;
+    return (flags & MAT_REFINED) == 0u ? 0.0 : 1.0 - smoothstep(fade_start_m, fade_end_m, distance_m);
 }
 
 // Four corners of one horizontal slice of a 3D value-noise lattice.
@@ -57,7 +60,8 @@ void displace_detail(Instance item, vec2 uv, vec3 normal, inout vec3 local) {
         float warp = terrain_noise(turn * world * coarse_frequency).w * warp_metres;
         vec3 p = (world + vec3(warp, -warp, warp)) / near_period;
         vec3 w = normal * normal;
-        w = max(w * w - 0.01, vec3(0));
+        const float triplanar_weight_cutoff = 0.01;
+        w = max(w * w - triplanar_weight_cutoff, vec3(0));
         w /= w.x + w.y + w.z;
         height = 0.0;
         if (w.x > 0.0) height += w.x * material_fetch(item.atlas, fract(p.zy)).a;
