@@ -276,6 +276,14 @@ impl Gpu {
                 stages: 0x1 | 0x20,
                 samplers: std::ptr::null(),
             },
+            // Textured 2D UI overlay atlas (RGBA8888, overlay.frag binding 10).
+            Binding {
+                binding: 10,
+                kind: 7,
+                count: 1,
+                stages: 0x10,
+                samplers: std::ptr::null(),
+            },
         ];
         let info = Info {
             s_type: 32,
@@ -342,6 +350,11 @@ impl Gpu {
         } else {
             self.lighting.gbuf.buffer
         };
+        let overlay_atlas = if self.overlay_atlas_buf.buffer.is_null() {
+            self.particle_buf.buffer
+        } else {
+            self.overlay_atlas_buf.buffer
+        };
         let infos = [
             buf(scene.buffer),
             buf(self.particle_buf.buffer),
@@ -350,6 +363,7 @@ impl Gpu {
             buf(gbuf),
             buf(bones.buffer),
             buf(transforms.buffer),
+            buf(overlay_atlas),
         ];
         let mode = BufInfo {
             buffer: self.atlas_mode.buffer,
@@ -398,6 +412,7 @@ impl Gpu {
             ssbo(6, &infos[4]),
             ssbo(8, &infos[5]),
             ssbo(9, &infos[6]),
+            ssbo(10, &infos[7]),
             Write {
                 s_type: 35,
                 next: std::ptr::null(),

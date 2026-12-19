@@ -166,14 +166,25 @@ fn play(
         renderer.set_frame_dt(dt);
         let pixels = if let Some(screen) = project.screen() {
             renderer.set_overlay_lines(&[]);
+            renderer.set_overlay_quads(&[]);
             renderer.present_pixels(size[0], size[1], screen)?;
             last.then(|| screen.to_vec())
-        } else if let Some((rects, lines)) = project.overlay(viewport) {
-            renderer.set_overlay_lines(&lines);
+        } else if project.has_overlay() {
+            renderer.set_overlay_atlas(project.overlay_atlas())?;
+            let quads = project.overlay_quads(viewport).unwrap_or_default();
+            renderer.set_overlay_quads(&quads);
+            let rects = if let Some((rects, lines)) = project.overlay(viewport) {
+                renderer.set_overlay_lines(&lines);
+                rects
+            } else {
+                renderer.set_overlay_lines(&[]);
+                Vec::new()
+            };
             let world = project.world().unwrap_or_else(|| live.world());
             renderer.draw_with_overlay(world, camera, &rects, last, false)?
         } else {
             renderer.set_overlay_lines(&[]);
+            renderer.set_overlay_quads(&[]);
             let overlay = menu_overlay(menu.as_ref(), &view.hint, viewport, position);
             renderer.draw_with_overlay(live.world(), camera, &overlay, last, false)?
         };

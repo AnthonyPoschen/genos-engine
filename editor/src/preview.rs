@@ -4,9 +4,9 @@ use genos_scene::Vec3;
 
 pub use genos_audio::environment::{Drive, Motorboat};
 pub use genos_editor_dock::{ExposedObject, ObjectExposure, PlayMenu};
-pub use genos_render::{ScreenLine, ScreenRect};
+pub use genos_render::{OverlayAtlas, ScreenLine, ScreenQuad, ScreenRect};
 pub use genos_scene_program::LiveScene;
-pub use genos_ui::{Rect, WorkspaceFont};
+pub use genos_ui::{desktop_face_at, AtlasGlyph, OutlineFont, Rect, WorkspaceFont};
 
 pub type OpenPreview = fn(&mut LiveScene) -> Result<Box<dyn Preview>, String>;
 
@@ -227,6 +227,16 @@ pub trait Preview {
 
     /// 2D rectangles and vector lines drawn over the live 3D Vulkan world.
     fn overlay(&self, _viewport: [f32; 2]) -> Option<(Vec<ScreenRect>, Vec<ScreenLine>)> {
+        None
+    }
+
+    /// Rich 2D overlay quads (premultiplied alpha, SDF rounded rects/glows, and textured atlas sprites).
+    fn overlay_quads(&self, _viewport: [f32; 2]) -> Option<Vec<ScreenQuad>> {
+        None
+    }
+
+    /// Optional RGBA8888 sprite atlas referenced by [`Self::overlay_quads`].
+    fn overlay_atlas(&self) -> Option<&OverlayAtlas> {
         None
     }
 

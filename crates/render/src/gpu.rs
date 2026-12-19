@@ -309,6 +309,8 @@ pub struct Renderer {
     overlay_rects: Vec<ScreenRect>,
     /// Lines drawn with the overlay rectangles, in the same draw.
     overlay_lines: Vec<ScreenLine>,
+    /// Alpha-blended SDF rounded quads and textured RGBA sprites drawn over the overlay.
+    overlay_quads: Vec<ScreenQuad>,
     overlay_verts: Vec<crate::pack::GpuVertex>,
     /// Every frame copies its picture into host memory, for `read_earlier_frame`.
     keep_pictures: bool,
@@ -401,6 +403,7 @@ impl Renderer {
             shape_keys: Vec::new(),
             overlay_rects: Vec::new(),
             overlay_lines: Vec::new(),
+            overlay_quads: Vec::new(),
             overlay_verts: Vec::new(),
             keep_pictures: false,
             debug: debug_view::DebugState {
@@ -446,6 +449,51 @@ impl Renderer {
                 color: [0.0; 3],
             });
         }
+    }
+
+    /// Alpha-blended SDF rounded rectangles, radial glows, and textured RGBA
+    /// sprites drawn in the same overlay pass. They stay until replaced.
+    pub fn set_overlay_quads(&mut self, quads: &[ScreenQuad]) {
+        if self.overlay_quads.as_slice() != quads {
+            self.overlay_quads.clear();
+            self.overlay_quads.extend_from_slice(quads);
+            self.overlay_rects.clear();
+            self.overlay_rects.push(ScreenRect {
+                x: f32::NAN,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+                color: [0.0; 3],
+            });
+        }
+    }
+
+    /// Upload an RGBA8888 sprite atlas for textured [`ScreenQuad`] overlays.
+    /// Uploads only when `atlas.key` changes.
+    pub fn set_overlay_atlas(&mut self, atlas: Option<&OverlayAtlas>) -> Result<(), String> {
+        let Some(atlas) = atlas else {
+            return Ok(());
+        };
+        if atlas.key == self.gpu.overlay_atlas_key
+            || atlas.width == 0
+            || atlas.height == 0
+        {
+            return Ok(());
+        }
+        let expected = atlas.width as usize * atlas.height as usize * 4;
+        if atlas.rgba.len() != expected {
+            return Err("overlay atlas RGBA size mismatch".into());
+        }
+        let total = 16 + expected;
+        let mut bytes = Vec::with_capacity(total);
+        bytes.extend_from_slice(&atlas.width.to_le_bytes());
+        bytes.extend_from_slice(&atlas.height.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&atlas.rgba);
+        self.gpu.upload_overlay_atlas(&bytes)?;
+        self.gpu.overlay_atlas_key = atlas.key;
+        Ok(())
     }
 
     /// True when the last submit left its fence unsignaled. The caller can continue.
@@ -1235,6 +1283,7 @@ impl Renderer {
         if self.overlay_rects.as_slice() != overlay {
             self.overlay_verts = screen_quads(overlay);
             self.overlay_verts.extend(screen_lines(&self.overlay_lines));
+            self.overlay_verts.extend(screen_quads_ext(&self.overlay_quads));
             self.overlay_rects.clear();
             self.overlay_rects.extend_from_slice(overlay);
         }
@@ -2004,6 +2053,31 @@ pub struct ScreenLine {
     pub color: [f32; 3],
 }
 
+/// An alpha-blended SDF rounded rectangle, radial glow, or textured RGBA sprite
+/// in window pixels (origin top-left).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenQuad {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub color: [f32; 3],
+    pub alpha: f32,
+    /// Corner radius in pixels (`>= 0.0` for SDF rounded rect, `< 0.0` for soft radial glow).
+    pub radius: f32,
+    /// Atlas UV `[u0, v0, u1, v1]` when sampling the overlay sprite atlas, or `None` for SDF shape.
+    pub uv: Option<[f32; 4]>,
+}
+
+/// CPU-side RGBA8888 sprite sheet uploaded to `overlay.frag` binding 10 on key change.
+#[derive(Clone, Debug)]
+pub struct OverlayAtlas {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub key: u64,
+}
+
 #[derive(Clone, Copy)]
 struct DrawSpan {
     plants: bool,
@@ -2092,6 +2166,63 @@ fn screen_lines(lines: &[ScreenLine]) -> Vec<GpuVertex> {
             corner(line.b, -1.0),
         );
         verts.extend([a0, b0, b1, a0, b1, a1]);
+    }
+    verts
+}
+
+fn screen_quads_ext(quads: &[ScreenQuad]) -> Vec<GpuVertex> {
+    let mut verts = Vec::with_capacity(quads.len() * 6);
+    for q in quads {
+        if q.w <= 0.0 || q.h <= 0.0 || q.alpha <= 0.001 {
+            continue;
+        }
+        let x0 = q.x;
+        let y0 = q.y;
+        let x1 = q.x + q.w;
+        let y1 = q.y + q.h;
+        let alpha = q.alpha.clamp(0.0, 1.0);
+        if let Some([u0, v0, u1, v1]) = q.uv {
+            let shade = -(3.0 + alpha);
+            let corner = |x: f32, y: f32, u: f32, v: f32| GpuVertex {
+                pos: [x, y, 0.0],
+                albedo: q.color,
+                normal: [0.0; 3],
+                shade,
+                uv: [u, v],
+                joints: [0; 4],
+                weights: [0; 4],
+            };
+            verts.extend([
+                corner(x0, y0, u0, v0),
+                corner(x1, y0, u1, v0),
+                corner(x1, y1, u1, v1),
+                corner(x0, y0, u0, v0),
+                corner(x1, y1, u1, v1),
+                corner(x0, y1, u0, v1),
+            ]);
+        } else {
+            let hw = q.w * 0.5;
+            let hh = q.h * 0.5;
+            let shade = -(1.0 + alpha);
+            let normal = [hw, hh, q.radius];
+            let corner = |x: f32, y: f32, lx: f32, ly: f32| GpuVertex {
+                pos: [x, y, 0.0],
+                albedo: q.color,
+                normal,
+                shade,
+                uv: [lx, ly],
+                joints: [0; 4],
+                weights: [0; 4],
+            };
+            verts.extend([
+                corner(x0, y0, -hw, -hh),
+                corner(x1, y0, hw, -hh),
+                corner(x1, y1, hw, hh),
+                corner(x0, y0, -hw, -hh),
+                corner(x1, y1, hw, hh),
+                corner(x0, y1, -hw, hh),
+            ]);
+        }
     }
     verts
 }
@@ -2217,6 +2348,8 @@ struct Gpu {
     /// differ, from the staging buffer, in the frame's command stream.
     scene_shadow: Vec<u8>,
     particle_buf: Buffer,
+    overlay_atlas_buf: Buffer,
+    overlay_atlas_key: u64,
     /// Device-local atlases the fragment shader loads (bindings 4 and 7).
     /// The transfer queue copies a resident mip and blits it here. The CPU
     /// does not write these texels.
@@ -3215,6 +3348,8 @@ impl Gpu {
                 flight: 0,
                 scene_buf: Buffer::empty(),
                 particle_buf: Buffer::empty(),
+                overlay_atlas_buf: Buffer::empty(),
+                overlay_atlas_key: 0,
                 sampled_color: Image::empty(),
                 sampled_normal: Image::empty(),
                 sampled_size: [(0, 0), (0, 0)],
@@ -3586,7 +3721,7 @@ impl Gpu {
         self.depth_pipeline = block(|| self.make_depth_pipeline())?;
         self.note_pipeline_time("depth", start);
         let start = Instant::now();
-        self.overlay_pipeline = block(|| self.make_pipeline(false, false, false))?;
+        self.overlay_pipeline = block(|| self.make_pipeline(false, true, false))?;
         self.note_pipeline_time("overlay", start);
         let start = Instant::now();
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
@@ -3795,7 +3930,7 @@ impl Gpu {
         self.keep_pass_store = self.make_render_pass(true, true)?;
         self.pipeline = block(|| self.make_pipeline(true, true, false))?;
         self.depth_pipeline = block(|| self.make_depth_pipeline())?;
-        self.overlay_pipeline = block(|| self.make_pipeline(false, false, false))?;
+        self.overlay_pipeline = block(|| self.make_pipeline(false, true, false))?;
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
         self.remake_gbuffer_pipe()?;
         self.create_targets(self.extent_w, self.extent_h)
@@ -5681,6 +5816,8 @@ impl Gpu {
         self.make_bone_buffers(&share)?;
         self.particle_buf =
             self.make_buffer_queues(16 + 256 * 256 * 4, 0x20, Memory::Upload, &share)?;
+        self.overlay_atlas_buf = self.make_buffer_queues(16, 0x20, Memory::Upload, &share)?;
+        self.write_buffer(&self.overlay_atlas_buf, &[0u8; 16])?;
         self.atlas_sampler = self.make_sampler()?;
         self.atlas_mode = self.make_buffer(16, 0x10, Memory::Upload)?;
         self.write_buffer(&self.atlas_mode, &[0u8; 16])?;
@@ -5724,7 +5861,7 @@ impl Gpu {
         }
         // Two raster sets: storage buffers, the atlas-mode uniform, and two samplers.
         let sizes = [
-            Size { kind: 7, count: 16 },
+            Size { kind: 7, count: 20 },
             Size { kind: 6, count: 4 },
             Size { kind: 1, count: 8 },
         ];
@@ -6447,6 +6584,19 @@ impl Gpu {
 
     fn upload_image(&self, bytes: &[u8]) -> Result<(), String> {
         self.write_buffer(&self.particle_buf, bytes)
+    }
+
+    fn upload_overlay_atlas(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let need = bytes.len() as u64;
+        if self.overlay_atlas_buf.size < need {
+            self.wait_all_inflight()?;
+            let share = self.light_families();
+            let next = self.make_buffer_queues(need.next_multiple_of(4096), 0x20, Memory::Upload, &share)?;
+            let mut old = std::mem::replace(&mut self.overlay_atlas_buf, next);
+            self.destroy_buffer(&mut old);
+            self.write_raster_sets()?;
+        }
+        self.write_buffer(&self.overlay_atlas_buf, bytes)
     }
 
     /// S70C: bring the resident scene up to this frame's bytes, copying only the
@@ -9982,6 +10132,8 @@ impl Gpu {
             let mut frame_scene =
                 std::mem::replace(&mut self.frame_scene, [Buffer::empty(), Buffer::empty()]);
             let mut particle_buf = std::mem::replace(&mut self.particle_buf, Buffer::empty());
+            let mut overlay_atlas_buf =
+                std::mem::replace(&mut self.overlay_atlas_buf, Buffer::empty());
             let mut mesh_field = std::mem::replace(&mut self.mesh_field, Buffer::empty());
             let mut audio_rays = std::mem::replace(&mut self.audio_rays, Buffer::empty());
             let mut audio_gains = std::mem::replace(&mut self.audio_gains, Buffer::empty());
@@ -9999,6 +10151,7 @@ impl Gpu {
             // [1] names the same buffer as [0] (S70C).
             self.destroy_buffer(&mut frame_scene[0]);
             self.destroy_buffer(&mut particle_buf);
+            self.destroy_buffer(&mut overlay_atlas_buf);
             let mut sampled_color = std::mem::replace(&mut self.sampled_color, Image::empty());
             let mut sampled_normal = std::mem::replace(&mut self.sampled_normal, Image::empty());
             let mut atlas_readback = std::mem::replace(&mut self.atlas_readback, Buffer::empty());
