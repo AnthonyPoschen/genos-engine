@@ -81,7 +81,7 @@ pub(super) fn refine(
         *source = ShapeSource::Refined {
             object_index,
             shade,
-            spec,
+            spec: Box::new(spec),
         };
     } else {
         let base = build_shape(world, source);
