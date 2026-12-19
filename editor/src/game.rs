@@ -1,6 +1,6 @@
 use super::{
     f32_of,
-    preview::{Controls, LiveScene, OpenPreview, PlayMenu, ScreenInput},
+    preview::{Controls, LiveScene, OpenPreview, PlayMenu, Preview, ScreenInput},
     sound::Sound,
     PointerLock,
 };
@@ -46,7 +46,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
             }
             Some("--out") => {
                 out = std::path::absolute(args.next().ok_or("--out needs a directory")?)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
             }
             _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
         }
@@ -68,11 +68,29 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     let (renderer, permit) =
         Renderer::open(window.display, window.surface, first.width, first.height)?;
     let mut owner = Lifecycle::new(window, renderer, permit);
+    play(
+        &mut owner,
+        &mut live,
+        &mut camera,
+        project.as_mut(),
+        frames,
+        &out,
+    )
+}
+
+fn play(
+    owner: &mut Lifecycle<Renderer>,
+    live: &mut LiveScene,
+    camera: &mut Camera,
+    project: &mut dyn Preview,
+    mut frames: Option<u32>,
+    out: &Path,
+) -> Result<(), String> {
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
     let mut focus = FocusGate::default();
     let mut input = InputSystem::new();
-    let mut lock = PointerLock::default();
+    let mut pointer = PointerLock::default();
     let mut previous: Option<[f32; 2]> = None;
     let mut clock = Instant::now();
     let mut sound = Sound::project(None);
@@ -87,9 +105,9 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
             sound.output.mute(!active);
         }
         if frame.minimized {
-            lock.follow(window, false, [0.; 2]);
+            pointer.follow(window, false, [0.; 2]);
             previous = None;
-            std::thread::sleep(Duration::from_millis(16));
+            super::wait_deadline(Duration::from_millis(16));
             continue;
         }
         if frame.resized
@@ -111,14 +129,14 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
         let viewport = size.map(f32_of);
         let looking =
             active && project.screen().is_none() && input.mouse.down(InputCode::mouse_right);
-        let (position, motion) = lock.input(at, &gated);
+        let (position, motion) = pointer.input(at, &gated);
         let mut look = [0.; 2];
         if let (true, Some([x, y])) = (looking, previous) {
             let [dx, dy] = motion.unwrap_or([at[0] - x, at[1] - y]);
             look = [dx * 0.008, -dy * 0.008];
         }
         previous = looking.then_some(at);
-        lock.follow(window, looking, at);
+        pointer.follow(window, looking, at);
         let dt = clock.elapsed().as_secs_f32().min(0.1);
         clock = Instant::now();
         let mut controls = Controls::sample(dt, active.then_some(&input), look);
@@ -131,14 +149,14 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
         if active && input.mouse.pressed(InputCode::mouse_left) {
             controls.menu_choice = PlayMenu::game_overlay(menu.as_ref(), "", viewport, position).1;
         }
-        let view = project.update(&mut live, controls)?;
+        let view = project.update(live, controls)?;
         renderer.follow_camera_motion(camera.position, view.eye);
         camera.set_pose(view.eye, view.yaw, view.pitch);
-        live.pump(&mut camera, renderer)?;
+        live.pump(camera, renderer)?;
         if let Some(sound) = &mut sound {
-            let (listener, mut environment) = sound.sample(&camera, Some(&live), None);
+            let (listener, mut environment) = sound.sample(camera, Some(live), None);
             environment.boat = project.motorboat();
-            environment.drive = project.drive_sound(&live);
+            environment.drive = project.drive_sound(live);
             sound.output.update(live.epoch(), dt, listener, environment);
         }
         menu = project.menu();
@@ -148,18 +166,8 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
             renderer.present_pixels(size[0], size[1], screen)?;
             last.then(|| screen.to_vec())
         } else {
-            let (paints, _) = PlayMenu::game_overlay(menu.as_ref(), &view.hint, viewport, position);
-            let overlay: Vec<_> = paints
-                .into_iter()
-                .map(|p| ScreenRect {
-                    x: p.x,
-                    y: p.y,
-                    w: p.w,
-                    h: p.h,
-                    color: p.color,
-                })
-                .collect();
-            renderer.draw_with_overlay(live.world(), &camera, &overlay, last, false)?
+            let overlay = menu_overlay(menu.as_ref(), &view.hint, viewport, position);
+            renderer.draw_with_overlay(live.world(), camera, &overlay, last, false)?
         };
         if last {
             genos_debug::png::write_png(
@@ -175,6 +183,25 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
         }
         live.advance(dt);
     }
-    project.leave(&mut live);
+    project.leave(live);
     Ok(())
+}
+
+fn menu_overlay(
+    menu: Option<&PlayMenu>,
+    hint: &str,
+    viewport: [f32; 2],
+    position: [f32; 2],
+) -> Vec<ScreenRect> {
+    let (paints, _) = PlayMenu::game_overlay(menu, hint, viewport, position);
+    paints
+        .into_iter()
+        .map(|p| ScreenRect {
+            x: p.x,
+            y: p.y,
+            w: p.w,
+            h: p.h,
+            color: p.color,
+        })
+        .collect()
 }

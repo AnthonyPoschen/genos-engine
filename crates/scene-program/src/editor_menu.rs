@@ -105,7 +105,7 @@ fn every_control_the_editor_dropped_still_has_an_mcp_path() {
     let dropped: Vec<&(String, String)> =
         all.iter().filter(|(tab, setting)| !KEPT.contains(&(tab.as_str(), setting.as_str()))).collect();
     assert_eq!(all.len() - dropped.len(), KEPT.len(), "a kept row is not in menu.txt");
-    assert_eq!(dropped.len(), 82, "the dropped set changed: {dropped:?}");
+    assert_eq!(dropped.len(), 83, "the dropped set changed: {dropped:?}");
 
     let mut unreachable = Vec::new();
     for (tab, setting) in dropped {
@@ -126,7 +126,7 @@ fn every_control_the_editor_dropped_still_has_an_mcp_path() {
 fn the_lighting_menu_is_whole() {
     let rows = lighting_rows();
     assert!(rows.len() >= 77, "menu.txt lost rows: {}", rows.len());
-    for (tab, setting) in [("Fog", "lighting_preset"), ("Output", "hdr_save"), ("Cascades", "lighting_cone_reset")] {
+    for (tab, setting) in [("Fog", "lighting_preset"), ("Output", "hdr_save"), ("Cascades", "lighting_cone_landscape_cache_mib"), ("Cascades", "lighting_cone_reset")] {
         assert!(rows.iter().any(|row| row.0 == tab && row.1 == setting), "{tab}/{setting} left menu.txt");
     }
 }

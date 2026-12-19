@@ -265,11 +265,11 @@ mod tests {
     #[test]
     fn a_socket_requires_the_same_named_profile_on_both_sides() {
         let holster = m("socket,profile=service_pistol");
-        assert!(holster.problems().is_empty());
+        assert_eq!(holster.problems(), Vec::<String>::new());
         assert_eq!(fits(&holster, &m("socket,profile=service_pistol")), Ok(()));
         assert!(fits(&holster, &m("socket,profile=compact")).is_err());
         for invalid in [m("socket"), m("socket,profile="), m("socket,profile=1")] {
-            assert!(!invalid.problems().is_empty());
+            assert_ne!(invalid.problems(), Vec::<String>::new());
             assert!(fits(&invalid, &holster).is_err());
             assert!(fits(&holster, &invalid).is_err());
             assert!(fits(&invalid, &invalid).is_err());

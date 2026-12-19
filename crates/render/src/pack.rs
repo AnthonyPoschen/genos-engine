@@ -390,7 +390,7 @@ pub enum ShapeSource {
         /// 1 lights the face. Above 1.15 marks it two-sided in the G-buffer.
         shade: f32,
     },
-    Refined { object_index: usize, shade: f32, spec: relief::Refinement },
+    Refined { object_index: usize, shade: f32, spec: Box<relief::Refinement> },
     Baked(Vec<GpuVertex>),
 }
 

@@ -40,7 +40,8 @@ impl Gpu {
         let slot = self
             .stage_slot(self.cmd)
             .ok_or("pixel upload has no staging slot")?;
-        let (source, offset, mapped) = self.stage_reserve(slot, bytes.len() as u64)?;
+        let size = u64::try_from(bytes.len()).map_err(|_| "pixel upload size overflow")?;
+        let (source, offset, mapped) = self.stage_reserve(slot, size)?;
         copy_to_mapped(mapped, bytes.as_ptr(), bytes.len());
         Ok((source, offset))
     }

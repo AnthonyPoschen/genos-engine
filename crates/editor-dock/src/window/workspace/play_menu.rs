@@ -100,10 +100,8 @@ impl PlayMenu {
             }
         }
         let choice = ui.hits.iter().find_map(|(row, action)| {
-            let Act::PlayChoice(index) = action else {
-                return None;
-            };
-            ui.hot(*row).then_some(*index)
+            let Act::PlayChoice(i) = action else { return None };
+            ui.hot(*row).then_some(*i)
         });
         (ui.paints, choice)
     }

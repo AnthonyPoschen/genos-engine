@@ -30,8 +30,9 @@ void deform_vertex(Instance item, vec2 uv, uvec4 joints, vec4 weights,
             const vec2 a = vec2(1.2, 0.6);
             vec2 b = h * (1. - a);
             position.xz += tip * (h * h) * (a + b);
+            const vec2 derivative = vec2(2., 3.);
             if (position.y <= 1.)
-                normal.y -= dot(normal.xz, tip * h * (2. * a + 3. * b));
+                normal.y -= dot(normal.xz, tip * h * (derivative.x * a + derivative.y * b));
         }
         position = position * plant.real.w + plant.real.xyz;
         return;

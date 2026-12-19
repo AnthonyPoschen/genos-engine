@@ -15,7 +15,7 @@ fn present_pixels_across_resize() -> Result<(), String> {
         let count = usize::try_from(w * h).map_err(|_| "frame too large")?;
         let mut data = [0, 0, 255, 255].repeat(count);
         let split = data.len() / 8 * 4;
-        for pixel in data[split..].chunks_exact_mut(4) {
+        for pixel in data[split..].as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&[255, 0, 0, 255]);
         }
         let before = renderer.frames_presented();

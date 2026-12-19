@@ -13,6 +13,9 @@ Painted grass and interactive trees keep their own simulation.
 
 ## Procedural plants
 
+See [Flora generation](flora-generation.md) for a game integration example and the
+[experiment history](geometry/flora-progress.md) for measured changes in cover and frame cost.
+
 Use [PlantRecipe](../../crates/foliage/src/procedural.rs) to grow one mesh family
 for many placements. A game supplies the kind, seed, number of primary branches
 or blades, spread, lift and stem bend. The cubic stem curve starts at the root.

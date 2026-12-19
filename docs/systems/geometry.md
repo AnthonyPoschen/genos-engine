@@ -7,6 +7,9 @@ Measure what the current renderer draws as an author adds vegetation to the same
 The player looks across a valley at a soldier between two trees.
 Compare the outline at 150 m, through an 8× optic, in a native 8× view and on approach.
 
+See [Flora generation](flora-generation.md) for a first run and the
+[experiment history](geometry/flora-progress.md) for the original captures and later comparisons.
+
 ## Game use
 
 Run from the repository root with the soldier and M4 Git LFS assets present.
@@ -354,7 +357,7 @@ The first test for a cheaper representation is whether it preserves the missing 
 ## Limits
 
 This is a diagnostic workload with fallback lighting, hemisphere ambient and fixed exposure.
-The soldier holds the default rest pose. Wind and animation stay frozen. Ridge trees use their original full meshes.
+The soldier holds the default rest pose. Replay freezes plant wind unless you set `--wind`. Ridge trees use their original full meshes.
 The terrain is a procedural patch with a 6 km horizon. The soldier stands 150 m away.
 The route cuts between views and pans at each stop. It does not test continuous world streaming.
 The reference uses the same source art, material loader and renderer. It cannot certify art quality or a High preset FPS target.

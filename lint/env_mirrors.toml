@@ -108,6 +108,11 @@ kind = "mirror"
 detail = "--target-faces"
 
 [[var]]
+name = "GENOS_MIP_MODE"
+kind = "mirror"
+detail = "--mip-mode"
+
+[[var]]
 name = "GENOS_GPU_TIMES"
 kind = "mirror"
 detail = "--gpu-times"

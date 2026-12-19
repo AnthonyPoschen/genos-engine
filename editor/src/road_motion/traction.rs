@@ -64,7 +64,7 @@ impl Default for Profile {
 impl Profile {
     // Curve for the fraction of peak lateral force. The initial slope
     // increases small-angle grip and falls to zero at peak slip.
-    fn lateral_fraction(self, slip: f32) -> f32 {
+    fn lateral_fraction(&self, slip: f32) -> f32 {
         let angle = slip.abs();
         let adhesion = (angle / self.slip_peak).min(1.);
         let sliding = ((angle - self.slip_peak) / (1. - self.slip_peak)).clamp(0., 1.);
@@ -94,7 +94,7 @@ impl Patch {
             + vertical.powi(2) / wheel.unsprung_kg
     }
 
-    fn lateral_force(self, profile: Profile, speed: f32, radius: f32, dt: f32) -> f32 {
+    fn lateral_force(self, profile: &Profile, speed: f32, radius: f32, dt: f32) -> f32 {
         let target = -self.limit * profile.lateral_fraction(self.slip).copysign(self.slip);
         // Approximate relaxation length by one radius at small slip,
         // shortening towards half a radius as more of the tread slides.
@@ -261,7 +261,7 @@ impl RoadCar {
     }
 
     pub(super) fn traction(&mut self, body: &mut Body, ride: &mut Suspension, dt: f32) {
-        let profile = self.tyres;
+        let profile = &self.tyres;
         let paths = self.axles.wheel_paths(self.rack_curvature());
         let start = body.velocity;
         let initial = *body;
@@ -283,8 +283,7 @@ impl RoadCar {
             let hit = self
                 .obstacles
                 .as_ref()
-                .map(|o| o.surface_contact(at))
-                .unwrap_or_default();
+                .map_or_else(Default::default, |o| o.surface_contact(at));
             p.surface = hit.surface.unwrap_or_default();
             p.source = hit.source();
             p.labelled = hit.surface.is_some();

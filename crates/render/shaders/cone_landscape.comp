@@ -155,12 +155,14 @@ void main() {
         uint src = stage == 10u ? 3u : 2u;
         vec3 sum = vec3(0.0);
         float total = 0.0;
+        const float FILTER_CENTER_WEIGHT = 6.0;
+        const float FILTER_NEIGHBOR_WEIGHT = 4.0;
         for (int i=-2;i<=2;i++) {
             uint other = i == 0 ? id : land_match(cell+i*axis,ax,pos,n);
             if (other == 0u) continue;
             vec3 delta = land_vec(land_point(other))-pos;
             if (!land_connected(id,delta)) continue;
-            float w = i == 0 ? 6.0 : (abs(i) == 1 ? 4.0 : 1.0);
+            float w = i == 0 ? FILTER_CENTER_WEIGHT : (abs(i) == 1 ? FILTER_NEIGHBOR_WEIGHT : 1.0);
             sum += w*lighting_unpack_rgb9e5(land_word(land_values(other)+src));
             total += w;
         }

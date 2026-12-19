@@ -33,6 +33,7 @@ Each record uses these headings:
 - [Scene](scene.md) owns the camera, the scripted layout, the coordinate frame, and the agent endpoint.
 - [Project server](project-server.md) lets MCP clients select worktrees and share saved scene edits without a window.
 - [Renderer](renderer.md) owns the Vulkan draw, the world, and culling.
+- [Flora generation](flora-generation.md) covers seeded plants, shared branches, wind and visibility. The [experiment history](geometry/flora-progress.md) tracks density, cover and frame cost.
 - [Geometry benchmark](geometry.md) compares a ridge, scope, soldier and weapon at fixed vegetation densities and memory budgets.
 - [UI](ui.md) owns layout, pointer hits, the lighting panel, and the editor dock prototype ([ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md)).
 - [Lighting](lighting/README.md): how GI lights the picture (direct, shadows, GI, references, checks), each component against Lumen and the papers. Its debug tooling is the reference standard, inventoried in [the debug standard](lighting/debug-standard.md). The path-trace picture check is [the reference check](lighting/reference-check.md).

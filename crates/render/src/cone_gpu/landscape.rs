@@ -132,7 +132,7 @@ impl ConeBuilt {
             if samples == 0 {
                 continue;
             }
-            let size = data.len() as u64;
+            let Ok(size) = u64::try_from(data.len()) else { continue };
             // The list is in approach priority order. Only displace a lower
             // priority region, and only when this surface set fits at all.
             if size + 4 > field.budget {
@@ -166,7 +166,7 @@ impl ConeBuilt {
         }
         field.regions.retain(|r| r.size != 0);
         let bytes = &mut self.bytes[3];
-        field.directory = bytes.len() as u64;
+        field.directory = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         bytes[self.directory + 4..self.directory + 8]
             .copy_from_slice(&landscape_address(field.directory).to_le_bytes());
         bytes.extend(field.table());

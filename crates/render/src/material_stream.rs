@@ -751,10 +751,10 @@ mod tests {
                 texcoords: [[0.0; 2], [1.0, 0.0], [0.0, 1.0]]
                     .repeat(DEMAND_SAMPLES)
                     .into(),
-                normals: Default::default(),
-                colors: Default::default(),
-                joints: Default::default(),
-                weights: Default::default(),
+                normals: std::sync::Arc::default(),
+                colors: std::sync::Arc::default(),
+                joints: std::sync::Arc::default(),
+                weights: std::sync::Arc::default(),
                 color: [1.0; 3],
                 pose: identity_pose(),
                 emission: [0.0; 3],

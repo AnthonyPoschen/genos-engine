@@ -60,12 +60,7 @@ pub(super) fn uv_per_metre(vertices: &[[f32; 3]], uv: &[[f32; 2]]) -> Option<f32
     if !finest_squared.is_finite() {
         return None;
     }
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "the streamer consumes f32; round down and reject an unusable bound"
-    )]
-    let density = (finest_squared.sqrt() as f32).next_down();
+    let density = genos_math::f32_from_f64(finest_squared.sqrt()).next_down();
     (density > 0. && density.is_finite()).then_some(density)
 }
 

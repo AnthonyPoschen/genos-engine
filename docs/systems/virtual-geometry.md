@@ -106,9 +106,9 @@ Record a baseline with the current path, including refused objects and missing d
 
 ### 1. Make whole-object rendering scale
 
-The [screen-space trial](geometry/experiments/screen-lod/README.md) covers static plant
-instances and the 8× lens. It uses CPU selection and direct draws. GPU culling,
-indirect submission and general cooked mesh selection remain open.
+[Procedural plants](flora-generation.md) now use CPU detail selection with optional GPU visibility, indirect draws and current-frame Hi-Z.
+The [experiment history](geometry/flora-progress.md) tracks the ridge, soldier and mountain comparisons.
+General cooked mesh selection and a persistent GPU scene remain open.
 
 Wire the cooked levels into real depth and color draws. Compare each choice with the CPU selector.
 Keep a stable instance ID through moves, hiding, breakage and editor picks.
@@ -167,8 +167,9 @@ Report the actual error and time above tolerance during fallback.
 ### 4. Prove the ridge and the scope together
 
 Run the sampling experiment in parallel with step 1. Use a fixed, fully resident scene to isolate sampling from streaming.
-[The current lens](scopes.md) magnifies one 1× render. Extra triangles alone cannot reveal missing samples.
-Compare it against an offline narrow-field reference at the same eye and pose.
+The game lens magnifies one 1× render. Extra triangles alone cannot reveal missing samples.
+The [geometry viewer](scopes.md#native-detail-in-the-geometry-viewer) now tests a magnified projection and a 1× exterior in one G-buffer.
+Compare both paths against a narrow-field reference at the same eye and pose.
 
 Prototype a single projection with more raster samples per degree inside the lens cone.
 Use an invertible mapping and bound triangle distortion through subdivision near the transition.
