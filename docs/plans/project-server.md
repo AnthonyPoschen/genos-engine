@@ -16,18 +16,18 @@ Use a real scene read and edit before moving the renderer. This separates
 process and recovery failures from Vulkan and window lifecycle failures.
 
 Keep the current editor and HTTP entry points available throughout migration.
-Switch a game to the new launcher only after its project-specific Play mode,
+Switch a game to the new commands only after its project-specific Play mode,
 scene paths and editor tools pass the same checks.
 
 ## How Codex finds the game
 
-Install a small Rust launcher on PATH. Use the same project-local
+Put the built `genos-engine` binary on PATH. Use the same project-local
 `.codex/config.toml` in each trusted game checkout.
 
 ```toml
 [mcp_servers.genos-editor]
-command = "genos"
-args = ["mcp"]
+command = "genos-engine"
+args = ["mcp", "serve"]
 ```
 
 Leave `cwd` unset. In a local Codex 0.177.4 app-server test, a chat in
@@ -65,9 +65,17 @@ connection. Never infer a chat ID from an agent name.
 
 ### 1. Establish ownership and discovery
 
-Add `genos mcp`, `genos editor` and `genos status` to the native launcher.
-The first two attach or start. Status only inspects. Keep the launcher small
-enough to answer process and compatibility questions without loading assets.
+Keep all MCP commands under `genos-engine mcp` in the existing binary.
+Run `genos-engine mcp` without arguments to list its subcommands.
+
+| Command | Behavior |
+| --- | --- |
+| `genos-engine mcp serve` | Attach to the project backend or start it. Serve MCP over stdio for this client. |
+| `genos-engine mcp status` | Inspect the project backend without starting it or loading assets. |
+| `genos-engine mcp restart` | Replace the project backend under the rules in step 3. |
+
+The separate GUI command `genos-engine editor` attaches to the same backend
+or starts it. Neither entry point requires a separate launcher binary.
 
 Serialize startup with a per-project lock. Probe again under the lock.
 Only the lock owner can clear a stale socket. Start a detached backend with
@@ -83,7 +91,7 @@ resources and notifications. Keep the PID records in
 `crates/mcp/src/discover.rs` for existing HTTP clients.
 
 **Exit check.** Race two cold starts. Both report the same backend instance
-and distinct client IDs. Kill the first launcher. The second still reads the
+and distinct client IDs. Stop the first stdio client. The second still reads the
 scene. A second project with the same scene name returns different content.
 
 ### 2. Give the backend ownership of edits and recovery
@@ -136,10 +144,10 @@ that remains usable across changes to the MCP tools.
 - On attach, reuse an identical build. Automatically replace an idle stale
   build after the recovery check. For a busy server, report the pending
   update and allow compatible clients to continue on the current build.
-- Offer `genos restart` for an explicit same-build restart or an immediate
+- Offer `genos-engine mcp restart` for an explicit same-build restart or an immediate
   upgrade. Show affected clients and jobs first. Require explicit confirmation
   to interrupt active work. An incompatible client gets an actionable error.
-- Offer `genos restart --when-idle` to queue a replacement after a rebuild.
+- Offer `genos-engine mcp restart --when-idle` to queue a replacement after a rebuild.
   Pin the requested artifact digest and expose it in status. Recheck it
   before activation. If another build replaced it, report the change and
   keep the current owner until the caller selects a build.
@@ -173,7 +181,7 @@ The existing `--headless` opens a proof window. Split offscreen targets
 from presentation in `crates/render`. Load GPU resources on demand. Keep
 inspection and editing available if GPU initialization fails.
 
-For the first GUI, have `genos editor` request a native window in the
+For the first GUI, have `genos-engine editor` request a native window in the
 running backend. The launcher can exit once the window opens. This keeps
 Vulkan resources in one process and avoids streaming frames between
 processes. The backend owns the window only while the author wants it.
@@ -219,7 +227,7 @@ way to launch the existing editor during rollout.
 
 ## Agent control and verification
 
-Expose the same status through `genos status --json` and MCP. Include root,
+Expose the same status through `genos-engine mcp status --json` and MCP. Include root,
 instance, builds, client and job counts, document revisions, active views,
 idle deadline, frame count, GPU bytes, recovery state and last failure.
 Expose per-client activity and view requests through the same commands the
