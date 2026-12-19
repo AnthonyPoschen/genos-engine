@@ -100,7 +100,7 @@ Call `editor.tool` to offer controls on one or more scene objects. For example, 
 }
 ```
 
-Pass the scene name to reject registration after a scene switch. Each target requires a unique name or a pair such as `{"kind":"light","id":"91:2"}`. Copy the actual kind and id from the request. A tool accepts 1–64 distinct targets and 1–4 sliders. Tool names and slider labels have a limit of 40 characters. An object can have eight tools. A deleted target invalidates the tool.
+Pass the scene name to reject registration after a scene switch. A target accepts a stable `handle`, a unique name or a pair such as `{"kind":"light","id":"91:2"}`. Copy the actual kind and id from the request. A tool accepts 1–64 distinct targets and 1–4 sliders. Tool names and slider labels have a limit of 40 characters. An object can have eight one-time offers. A deleted target invalidates a one-time offer. For [reusable presets](workspace-ui.md#target-and-reuse-controls), specify a scope or replace `targets` with `when`.
 
 Choose a field every target supports. For `x`, `y`, `z`, `height`, `size`, `base`, `half_x`, `half_z` and `absorption`, the bounds must include the current values. Lights also accept [Brightness and Warmth](../../lighting/GLOSSARY.md#glossary). Brightness ranges from 0 to 4 and must include 1. Warmth ranges from 0 to 1 and must include 0.5.
 

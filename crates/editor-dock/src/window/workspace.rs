@@ -327,6 +327,7 @@ impl Editor {
                     let row = self.rows.iter().find(|r| r.handle == h)?;
                     Some(object([
                         ("id", string(format!("{}:{}", h.index(), h.generation()))),
+                        ("handle", string(self.row_id(h, row.kind))),
                         ("name", string(&row.name)),
                         ("kind", string(row.kind)),
                     ]))
@@ -448,7 +449,13 @@ impl Editor {
     /// Reject stale targets and invalid controls before exposing a tool.
     pub fn agent_tool(&mut self, args: &Value) -> Result<Value, String> {
         self.register_tool(args)?;
-        self.notify("Agent tool ready");
+        self.notify(
+            if args.get("enabled").and_then(Value::as_bool) == Some(false) {
+                "Tool added (inactive)"
+            } else {
+                "Agent tool ready"
+            },
+        );
         Ok(self.tools_json())
     }
 

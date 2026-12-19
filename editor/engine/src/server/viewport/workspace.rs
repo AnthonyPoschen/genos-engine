@@ -91,6 +91,9 @@ impl Workspace {
                 .sync_scene((*view.scene).clone(), &view.overrides);
             self.revision = view.revision;
         }
+        if !std::sync::Arc::ptr_eq(&self.ids, &view.solid_ids) {
+            self.editor.set_solid_ids(&view.solid_ids);
+        }
         self.ids = std::sync::Arc::clone(&view.solid_ids);
         let camera = &view.camera;
         let current = self.editor.camera();

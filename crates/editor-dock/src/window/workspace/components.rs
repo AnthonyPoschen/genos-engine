@@ -1,5 +1,5 @@
 use super::super::{
-    custom::{Binding, Component, Kind, Range},
+    custom::{Binding, Component, InspectRow, Kind, Range},
     px, Rect, SceneHandle,
 };
 use super::controls::Act;
@@ -38,9 +38,14 @@ impl Drag {
                 editor
                     .kind_of(self.selection)
                     .and_then(|kind| editor.custom.layout.inspectors.get(kind))
-                    .is_some_and(|rows| {
-                        rows.iter()
-                            .any(|row| row.bind == self.binding && row.widget == "slider")
+                    .zip(self.selection)
+                    .is_some_and(|(rows, h)| {
+                        rows.iter().enumerate().any(|(index, row)| {
+                            row.bind == self.binding
+                                && row.widget == "slider"
+                                && InspectRow::control_id(h, index) == self.id
+                                && row.visible(editor, h)
+                        })
                     })
             } else {
                 editor.custom.layout.components.iter().any(|c| {
@@ -83,12 +88,7 @@ impl Editor {
         c.visible
             && (c.widget != "color" || self.light_selected())
             && self.workspace.surface == surface
-            && c.kind
-                .as_deref()
-                .is_none_or(|k| self.kind_of(self.selection) == Some(k))
-            && c.scene
-                .as_deref()
-                .is_none_or(|name| self.scene_name() == name)
+            && c.target.matches(self, self.selection)
     }
 
     fn component_rect(&self, c: &Component, next: &mut f32) -> Option<Rect> {

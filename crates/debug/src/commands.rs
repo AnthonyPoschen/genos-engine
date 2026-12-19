@@ -299,11 +299,11 @@ fn editor_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "editor_ui",
-            "Inspect UI configuration, customize Inspect by object kind and query bindings, including types, bounds and availability. Validate a patch, apply it live, then save session changes to system or project to load on startup. Use describe for examples.",
+            "Inspect UI configuration, customize Inspect by object kind and query bindings, including types, bounds and availability. Use patch.tools to toggle presets and patch.objects to label objects. Validate a patch, apply it live, then save session changes to system or project to load on startup. Use describe for examples.",
         ),
         spec(
             "editor_tool",
-            "Offer the author a tool with 1 to 4 sliders to preview in genos-editor. Use the scene from editor.context to guard against a scene switch. Identify each target by a unique name or by kind and id.",
+            "Offer the author a tool with 1 to 4 sliders to preview in genos-editor. Use the scene from editor.context to guard against a scene switch. Pass either targets by handle, unique name or kind and id, or a when selector. Use scope to save a project or system preset.",
         ),
         spec(
             "editor_gizmo_list",

@@ -3,7 +3,11 @@ use super::{
     registry::{Kind, Range},
     InspectRow, Registry, Submenu,
 };
-use crate::window::px;
+use crate::window::{
+    px,
+    target::{Objects, Target},
+    tools::{self, Template},
+};
 use genos_json::Value;
 use std::collections::BTreeMap;
 
@@ -35,6 +39,8 @@ pub(in crate::window) struct Layout {
     pub theme: Theme,
     pub panels: BTreeMap<String, Panel>,
     pub components: Vec<Component>,
+    pub tools: Vec<Template>,
+    pub objects: Objects,
     pub inspectors: BTreeMap<String, Vec<InspectRow>>,
     pub keys: Vec<String>,
 }
@@ -57,8 +63,7 @@ pub(in crate::window) struct Component {
     pub accent: Option<Rgb>,
     pub visible: bool,
     pub settings: bool,
-    pub scene: Option<String>,
-    pub kind: Option<String>,
+    pub target: Target,
     pub range: Option<Range>,
 }
 
@@ -218,16 +223,11 @@ impl Component {
             ],
         )?;
         let bind = text(v, "bind")?.ok_or("missing bind")?;
-        let (scene, kind) = if let Some(when) = v.get("when") {
-            fields(when, &["scene", "kind"])?;
-            (text(when, "scene")?, text(when, "kind")?)
-        } else {
-            (None, None)
-        };
+        let target = Target::parse(v.get("when"))?;
         let (widget, range) = if bind == "selection.color"
             && v.get("widget").and_then(Value::as_str) == Some("color")
         {
-            if kind.as_deref().is_some_and(|kind| kind != "light") {
+            if target.kind.as_deref().is_some_and(|kind| kind != "light") {
                 return Err("the color widget requires a light".into());
             }
             widget(v, &bind, "color", None)?
@@ -254,8 +254,7 @@ impl Component {
             accent: v.get("accent").map(rgb).transpose()?,
             visible,
             settings,
-            scene,
-            kind,
+            target,
             range,
         })
     }
@@ -263,8 +262,22 @@ impl Component {
 
 impl Layout {
     pub(super) fn parse(v: &Value, registry: &Registry) -> Result<Self, String> {
-        fields(v, &["theme", "panels", "components", "inspectors"])?;
-        let mut result = Self::default();
+        fields(
+            v,
+            &[
+                "theme",
+                "panels",
+                "components",
+                "inspectors",
+                "tools",
+                "objects",
+            ],
+        )?;
+        let mut result = Self {
+            tools: tools::templates(v.get("tools"))?,
+            objects: Objects::parse(v.get("objects"))?,
+            ..Self::default()
+        };
         let colors = required(v, "theme")?;
         fields(colors, &COLORS)?;
         for (i, key) in COLORS.iter().enumerate() {

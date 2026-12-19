@@ -59,6 +59,102 @@ component can be hidden with `"visible":false`. Use `{"action":"reload"}`
 after a manual file edit. Session changes stay active. `--drive` accepts
 the same operations with `"do":"ui"` added to the request.
 
+## Target and reuse controls
+
+Use the same `when` conditions on inspector rows, components and tool
+presets. Each pinned panel tests its own object. A tool opens on the
+selected object. It never changes the scene just by appearing.
+
+| Condition | Matches |
+|---|---|
+| `scene` | One declared scene name |
+| `kind` | One of `solid`, `wall`, `floor`, `light` or `model` |
+| `objects` | Any listed handle in the required `scene` |
+| `groups` | Membership in any listed group |
+| `tags`, `components` | All listed tags and all listed components |
+
+All supplied conditions must match. Each list takes 1–64 distinct entries.
+Scene and label names are case-sensitive. Use `editor.context` to get the
+selection's `handle`. For the project server, read `author.selection` or
+use `read_scene` for `solid:N`. For a standalone document the editor
+reports `kind:index:generation`. Use the returned handle instead of the
+object's display name or its position in a list.
+
+### Save a preset for later
+
+For example, this `editor.ui` request labels two blocks and saves a disabled
+preset in `.genos/editor.json`. The project server requires the current
+`selection_id` on changes. Omit that field for the standalone HTTP editor.
+
+```json
+{
+  "selection_id": "…",
+  "action": "apply",
+  "scope": "project",
+  "patch": {
+    "objects": {
+      "yard": {
+        "solid:1": {"groups":["Courtyard"], "tags":["stone"], "components":["Cover"]},
+        "solid:7": {"groups":["Courtyard"], "tags":["wood"], "components":["Cover"]}
+      }
+    },
+    "tools": {
+      "Cover height": {
+        "enabled": false,
+        "when": {"scene":"yard", "kind":"solid", "groups":["Courtyard"], "components":["Cover"]},
+        "sliders": [{"field":"height", "label":"Height", "min":0.25, "max":8}]
+      }
+    }
+  }
+}
+```
+
+The labels are editor metadata. They do not add runtime components or
+inspect a game's ECS. Add `"tags":["stone"]` to the selector to restrict
+this example to the stone block. Use `"when":{"scene":"yard","objects":["solid:7"]}`
+for the wooden block alone, or `"when":{"kind":"solid"}` for all solids,
+including ones added later. A preset needs at least one condition beyond
+the scene. To reuse it for this session, call `editor.ui` again.
+
+```json
+{
+  "selection_id": "…",
+  "action": "apply",
+  "scope": "session",
+  "patch": {"tools": {"Cover height": {"enabled": true}}}
+}
+```
+
+Set `enabled` to `false` to hide it or to `null` to clear the override and
+return to the saved choice. To delete a definition in a layer, set its
+name to `null` in that layer after clearing any higher overrides. Lists
+replace the previous list. Look in `effective.tools` and `effective.objects`
+before editing. Inspect `layers.origins` if an override seems to have no
+effect. Session changes last until the editor or project worker exits.
+Closing a project window can leave its worker running.
+
+### Offer a preview with editor.tool
+
+Use `editor.tool` with `name`, `sliders` and either `targets` or `when`.
+The optional top-level `scene` checks the current document when registering.
+Use `when.scene` to restrict future matches. With explicit `targets`,
+supplying `scope` converts the current objects to a scene and handle list.
+For example, pass `"targets":[{"handle":"solid:7"}],"scope":"project"`.
+The server also accepts a unique name or a native kind and ID.
+
+- Omit `scope` and `enabled` with explicit targets for a one-time offer.
+  **Pin** keeps that offer in the open document.
+- Use `scope: session` for a reusable temporary tool. Selectors default to
+  this scope. Use `project` or `system` to keep it across restarts. System
+  scope applies across projects, including scenes with the same name.
+- New presets default to enabled. Use `editor.ui` to change a named preset.
+  A layout can contain up to 64 presets. The selection card lists active
+  matches. `tools.presets` also lists inactive presets.
+- A preview uses the matching objects that support its fields when opened.
+  Each slider range must include the targets' current values. **All** is
+  opt-in for 2–64 targets. Larger sets offer single-object editing only.
+  **Done** or **Discard** closes a preview and leaves its preset available.
+
 ## Customize Inspect by object kind
 
 Use `editor.ui` with `{}` to see `effective.inspectors`, `inspector_fields` and
@@ -93,7 +189,7 @@ scope to keep it. Each of `light`, `solid`, `wall`, `floor` and `model` accepts
 up to 64 ordered rows. Each pin resolves the rows against its own object.
 
 - Use `bindings` to query widgets, limits and availability. Rows accept
-  `bind`, `widget`, `label`, slider `min`, `max` and `step`, and `when.scene`.
+  `bind`, `widget`, `label`, slider `min`, `max` and `step`, and [target conditions](#target-and-reuse-controls).
   Light rows can also filter by `when.mode`. Both conditions must match.
 - To show only RGB controls, omit `light.mode` and use unconditional
   `light.brightness` and `selection.color` rows. For white lights use
@@ -207,7 +303,7 @@ one edit on release.
 
 - **Theme** accepts the eight `#RRGGBB` color roles in the shipped file. They style the floating workspace, including Settings. The game keeps its own styles.
 - **Panels** accept `x`, `y` and `width` in window pixels. See the defaults for their names. Unspecified positions retain automatic placement. The editor keeps the panel inside the window where space permits.
-- **Components** accept `bind`, an optional `surface`, `widget`, `label`, `visible`, `accent`, `x`, `y`, `width` and `height`. Up to 64 IDs can be defined. Without coordinates, controls stack on the right while there is room. Use `when.scene` and `when.kind` to restrict them to a scene or the primary selection. Floating controls hide while a workspace panel or preview is open.
+- **Components** accept `bind`, an optional `surface`, `widget`, `label`, `visible`, `accent`, `x`, `y`, `width` and `height`. Up to 64 IDs can be defined. Without coordinates, controls stack on the right while there is room. Use [target conditions](#target-and-reuse-controls) to restrict them to a scene or the primary selection. Floating controls hide while a workspace panel or preview is open.
 - **Widgets** default to the first supported widget. Use a readout, button, toggle, choice, slider or light color widget. A choice can cycle or open a [submenu](#place-a-submenu). A slider can narrow the binding's range with `min`, `max` and `step`. The number follows a drag, release commits it, and Escape cancels the drag.
 - **Values** use `{"action":"read","binding":"setting.fog_on"}` and `{"action":"write","binding":"setting.fog_on","value":true}`. Use a choice's numeric value. Omit the value for a button. Query again after writing to check the live result.
 

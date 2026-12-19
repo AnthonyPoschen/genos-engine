@@ -570,7 +570,7 @@ impl Editor {
         let count = px(preview.sliders.len());
         let built_in = preview.choice.built_in();
         let header = if built_in { 67.0 } else { 96.0 };
-        let actions = if built_in { 37.0 } else { 71.0 };
+        let actions = if preview.pin.is_none() { 37.0 } else { 71.0 };
         let fixed = header + actions + 46.0;
         let dy = if built_in { self.light_row_height() } else {
             ((self.viewport[1] - fixed - 12.0) / count.max(1.0)).clamp(33.0, 59.0)
@@ -613,16 +613,16 @@ impl Editor {
             Act::Before(false),
             if preview.before { SOFT } else { MINT },
         );
-        if !built_in {
+        if let Some(pinned) = preview.pin {
             ui.button(
                 rect(x, y + 36.0, width, 30.0),
-                if preview.pinned {
+                if pinned {
                     "Pinned to targets"
                 } else {
                     "Pin tool to targets"
                 },
-                Act::Pin(!preview.pinned),
-                if preview.pinned { MINT } else { BG },
+                Act::Pin(!pinned),
+                if pinned { MINT } else { BG },
             );
         }
         ui.button(rect(x, y + actions, half, 33.0), "Discard", Act::Finish(false), SOFT);

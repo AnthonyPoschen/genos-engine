@@ -27,8 +27,12 @@ to claim a request on the selected worktree.
 
 For [native controls](../../docs/systems/project-server.md#inspect-and-customize-a-solid),
 check `editor.context` → `author`. Selecting a solid in your private view
-leaves the author's selection alone. Use `editor.tool` for a temporary
-offer or `editor.ui` for reusable controls. Pass `selection_id` on changes.
+leaves the author's selection alone. Read `editor.ui` → `effective.tools` before adding a tool.
+If a [preset](../../docs/systems/editor/workspace-ui.md#target-and-reuse-controls)
+already exists, apply a session patch to its `enabled` field and clear that
+override with `null` when finished. For new controls use `editor.tool` with
+explicit targets or a `when` selector. Use `scope: project` only for saved
+controls. Set `enabled: false` to store one for later. Pass `selection_id` on changes.
 A direct `editor.ui` write also requires `expected_revision` and saves scene
 changes immediately. Use `set_object` for a specific handle if the author
 might select a different object.

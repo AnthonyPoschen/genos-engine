@@ -382,6 +382,10 @@ fn a_failed_attach_leaves_the_previous_view_read_only_until_reselected() {
     sandbox.stop(&main).unwrap();
 }
 
+fn field<'a>(value: &'a Value, path: &str) -> &'a Value {
+    path.split('.').try_fold(value, Value::get).expect(path)
+}
+
 #[test]
 fn native_controls_are_discoverable_and_writes_need_the_active_selection() {
     let sandbox = Sandbox::new();
@@ -402,13 +406,45 @@ fn native_controls_are_discoverable_and_writes_need_the_active_selection() {
     for property in ["selection_id", "expected_revision", "binding", "patch"] {
         assert!(ui.get(property).is_some(), "{property}");
     }
-    let required = schema("editor.tool")
-        .get("required")
-        .unwrap()
-        .as_array()
-        .unwrap();
-    for key in ["selection_id", "targets", "sliders"] {
+    let patch = field(ui, "patch.properties");
+    let preset = field(patch, "tools.additionalProperties");
+    let scene = field(patch, "objects.additionalProperties");
+    let labels = field(scene, "additionalProperties");
+    for schema in [
+        preset,
+        field(preset, "properties.enabled"),
+        scene,
+        labels,
+        field(labels, "properties.tags"),
+    ] {
+        assert!(field(schema, "type")
+            .as_array()
+            .unwrap()
+            .contains(&json::string("null")));
+    }
+    let tool = schema("editor.tool");
+    let required = field(tool, "required").as_array().unwrap();
+    for key in ["selection_id", "name", "sliders"] {
         assert!(required.contains(&json::string(key)), "{key}");
+    }
+    let options = field(tool, "oneOf").as_array().unwrap();
+    for key in ["targets", "when"] {
+        assert!(!required.contains(&json::string(key)), "{key}");
+        assert!(
+            options.iter().any(|choice| {
+                field(choice, "required").as_array() == Some(&[json::string(key)][..])
+            }),
+            "{key}"
+        );
+    }
+    let selector = field(tool, "properties.when.properties");
+    for key in ["scene", "kind", "objects", "groups", "tags", "components"] {
+        assert!(selector.get(key).is_some(), "{key}");
+    }
+    assert_eq!(field(tool, "properties.enabled.default"), &json::bool(true));
+    let scopes = field(tool, "properties.scope.enum").as_array().unwrap();
+    for scope in ["session", "project", "system"] {
+        assert!(scopes.contains(&json::string(scope)), "{scope}");
     }
     for action in ["apply", "save", "reload", "write"] {
         let args = json::object([
@@ -438,6 +474,10 @@ fn native_controls_are_discoverable_and_writes_need_the_active_selection() {
     sandbox.stop(&root).unwrap();
 }
 
+fn height_sliders() -> Value {
+    json::parse(r#"[{"label":"Height","field":"height","min":1,"max":8}]"#).unwrap()
+}
+
 #[test]
 fn inspector_offers_reach_the_author_without_changing_the_scene() {
     let sandbox = Sandbox::new();
@@ -454,20 +494,67 @@ fn inspector_offers_reach_the_author_without_changing_the_scene() {
     );
     let selection = select(&mut client, &root);
     let initial = read(&mut client);
-    let offer = json::object([
+    for (name, targets) in [
+        ("Adjust height", r#"[{"name":"Solid 1"}]"#),
+        ("Adjust by handle", r#"[{"handle":"solid:1"}]"#),
+    ] {
+        let offer = json::object([
+            ("selection_id", json::string(&selection)),
+            ("scene", json::string("yard")),
+            ("name", json::string(name)),
+            ("targets", json::parse(targets).unwrap()),
+            ("sliders", height_sliders()),
+        ]);
+        let reply = client.call("editor.tool", offer).unwrap();
+        let tools = field(&reply, "registered").as_array().unwrap();
+        let tool = tools.iter().find(|t| text(t, "name") == name).unwrap();
+        let targets = field(tool, "targets").as_array().unwrap();
+        assert_eq!(text(&targets[0], "name"), "Solid 1");
+        assert_eq!(text(&targets[0], "handle"), "solid:1");
+    }
+    assert_eq!(read(&mut client), initial);
+    client.disconnect();
+    sandbox.stop(&root).unwrap();
+}
+
+#[test]
+fn project_tool_survives_restart_without_the_session_override() {
+    fn check_raise(client: &mut Client, enabled: bool) {
+        let ui = client.call("editor.ui", json::object([])).unwrap();
+        let raise = field(&ui, "effective.tools.Raise");
+        assert_eq!(raise.get("enabled"), Some(&json::bool(enabled)));
+        assert_eq!(text(field(raise, "when"), "kind"), "solid");
+        let sliders = field(raise, "sliders").as_array().unwrap();
+        assert_eq!(text(&sliders[0], "field"), "height");
+    }
+
+    let sandbox = Sandbox::new();
+    let root = project(&sandbox, "presets", 2);
+    let (mut client, selection) = connect(&sandbox, &root);
+    let preset = json::object([
+        ("selection_id", json::string(&selection)),
+        ("name", json::string("Raise")),
+        ("scope", json::string("project")),
+        ("enabled", json::bool(false)),
+        ("when", json::object([("kind", json::string("solid"))])),
+        ("sliders", height_sliders()),
+    ]);
+    client.call("editor.tool", preset).unwrap();
+    check_raise(&mut client, false);
+    let enable = json::object([
         ("selection_id", json::string(selection)),
-        ("scene", json::string("yard")),
-        ("name", json::string("Adjust height")),
-        ("targets", json::parse(r#"[{"name":"Solid 1"}]"#).unwrap()),
+        ("action", json::string("apply")),
+        ("scope", json::string("session")),
         (
-            "sliders",
-            json::parse(r#"[{"label":"Height","field":"height","min":1,"max":8}]"#).unwrap(),
+            "patch",
+            json::parse(r#"{"tools":{"Raise":{"enabled":true}}}"#).unwrap(),
         ),
     ]);
-    let reply = client.call("editor.tool", offer).unwrap();
-    let tools = reply.get("registered").unwrap().as_array().unwrap();
-    assert_eq!(text(&tools[0], "name"), "Adjust height");
-    assert_eq!(read(&mut client), initial);
+    client.call("editor.ui", enable).unwrap();
+    check_raise(&mut client, true);
+
+    sandbox.run(&root, &["restart", "--confirm"]).unwrap();
+    check_raise(&mut client, false);
     client.disconnect();
     sandbox.stop(&root).unwrap();
 }

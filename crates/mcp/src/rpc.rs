@@ -222,12 +222,12 @@ fn workspace_tool(name: &str, description: &str, native: &str) -> Option<Value> 
 fn add_workspace_tools(tools: &mut Vec<Value>) {
     tools.extend(workspace_tool(
         "editor.ui",
-        "Inspect the native editor's controls. Describe, bindings, read and validate are read-only. Apply, save, reload and write need selection_id. For write also pass expected_revision from read_scene.",
+        "Inspect native controls and effective.tools. Use patch.tools to toggle presets and patch.objects to label objects. Describe, bindings, read and validate are read-only. Apply, save, reload and write need selection_id. For write also pass expected_revision from read_scene.",
         crate::command::EDITOR_UI_SCHEMA,
     ));
     tools.extend(workspace_tool(
         "editor.tool",
-        "Offer 1 to 4 preview sliders in the native editor. Pass selection_id, an optional scene name to guard the author's view, and targets by name or native kind and index:generation ID.",
+        "Offer 1 to 4 preview sliders. Pass selection_id and either targets or a when selector. Use scene to guard the author's view. Use scope to save a project or system preset.",
         crate::command::EDITOR_TOOL_SCHEMA,
     ));
 }

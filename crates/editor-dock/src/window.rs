@@ -44,6 +44,7 @@ mod assets_tree;
 mod camera;
 mod custom;
 mod finder;
+mod target;
 mod tools;
 mod workspace;
 mod lamps;

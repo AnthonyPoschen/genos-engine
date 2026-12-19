@@ -109,6 +109,41 @@ fn adjust(editor: &mut Editor, h: SceneHandle, field: &str, fraction: f32) -> Re
 }
 
 #[test]
+fn inspector_filters_follow_the_pinned_solid_after_selection_changes() -> Result<(), String> {
+    let mut editor = Editor::workspace();
+    editor.open_demo();
+    let mut scene = editor.scene().clone();
+    scene.push_solid(scene.solid_at(0).ok_or("solid")?.clone());
+    let first = scene.solid_handle(0).ok_or("first solid")?;
+    let second = scene.solid_handle(1).ok_or("second solid")?;
+    editor.open_scene(scene);
+    editor.set_scene_name("room");
+    editor.set_solid_ids(&[1, 2]);
+    editor.set_viewport([1280., 720.]);
+    editor.ui_call(&genos_json::parse(
+        r#"{"action":"apply","patch":{"inspectors":{"solid":[
+            {"bind":"selection.name","label":"First","when":{"scene":"room","objects":["solid:1"]}},
+            {"bind":"selection.name","label":"Second","when":{"scene":"room","objects":["solid:2"]}},
+            {"bind":"selection.name","label":"Other scene","when":{"scene":"other","objects":["solid:1"]}}
+        ]}}}"#,
+    )?)?;
+    pin(&mut editor, first)?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Inspect)))?;
+    editor.select(second)?;
+    editor.run("inspect")?;
+    let rows = editor.workspace_frame().inspector_rows;
+    let labels = |handle| {
+        rows.iter()
+            .filter(|(h, _, _)| *h == Some(handle))
+            .map(|(_, label, _)| label.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(first), ["First"]);
+    assert_eq!(labels(second), ["Second"]);
+    Ok(())
+}
+
+#[test]
 fn pins_keep_their_own_light_baselines_and_one_undo_per_drag() -> Result<(), String> {
     let (mut editor, a, b) = two_lights()?;
     let colors = |e: &Editor| [0, 1].map(|i| e.scene().light_at(i).map_or([0.; 3], |l| l.color));

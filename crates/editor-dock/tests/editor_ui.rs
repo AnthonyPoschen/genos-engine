@@ -146,6 +146,37 @@ fn component_visibility_and_panel_position_govern_pointer_hits() -> Result<(), S
 }
 
 #[test]
+fn group_membership_controls_both_floating_buttons_and_settings_rows() -> Result<(), String> {
+    let mut e = demo();
+    e.set_solid_ids(&[1]);
+    call(
+        &mut e,
+        r#"{"action":"apply","patch":{
+            "objects":{"room":{"solid:1":{"groups":["platforms"]}}},
+            "components":{
+                "ask":{"bind":"editor.ask","x":920,"y":74,"when":{"groups":["platforms"]}},
+                "rise":{"surface":"settings","bind":"selection.y","label":"Platform height",
+                    "when":{"groups":["platforms"]}}
+            }
+        }}"#,
+    )?;
+    for (selection, visible) in [("Light 1", false), ("Solid 1", true)] {
+        e.drive(&format!(r#"{{"do":"select_name","name":"{selection}"}}"#))?;
+        e.run("settings")?;
+        let has_row = e
+            .debug_widgets()
+            .iter()
+            .any(|w| w.text == "Platform height");
+        assert_eq!(has_row, visible);
+        e.run("viewport")?;
+        click(&mut e, 976., 96.)?;
+        let asked = e.agent_context(&object([]))?.get("panel") == Some(&string("ask"));
+        assert_eq!(asked, visible);
+    }
+    Ok(())
+}
+
+#[test]
 fn live_setting_widgets_send_only_typed_actions_using_the_current_menu_ids() -> Result<(), String> {
     let mut e = demo();
     let row = PanelRow {

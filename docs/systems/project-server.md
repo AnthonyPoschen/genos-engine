@@ -180,6 +180,12 @@ to Solid 2 without changing its height.
 }
 ```
 
+For a [reusable preset](editor/workspace-ui.md#target-and-reuse-controls),
+add `"scope":"project"` to that request. Use `"enabled":false` to store
+it for later. Select by handle, group, kind, tag or component label.
+Use `editor.ui` to toggle the preset for just this session. The session
+belongs to the worker, so all chats attached to this author see the change.
+
 For reusable [controls](editor/workspace-ui.md), call `editor.ui` with
 `{}` and check `effective.inspectors.solid`. Keep existing rows when
 adding a row. The patch replaces that entire array. For example, insert
