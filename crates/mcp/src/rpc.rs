@@ -140,7 +140,10 @@ fn host_tool(host: &Host, name: &str, arguments: &Value) -> Reply {
 
 #[must_use]
 pub fn project_read_only(name: &str) -> bool {
-    matches!(name, "read_scene" | "editor.context" | "scene.request_status")
+    matches!(
+        name,
+        "read_scene" | "editor.context" | "scene.request_status" | "screenshot"
+    )
 }
 
 pub(crate) fn document_write(name: &str) -> bool {
@@ -177,8 +180,33 @@ fn project_tool(
     tool(name, description, schema(&required, fields))
 }
 
+fn project_context_tool() -> Value {
+    project_tool(
+            "editor.context",
+            "Read this view and the project's Ask queue. Include selection_id to register a listener or change a request. Use the returned agent for claim, release or ack.",
+            vec![],
+            vec![
+                ("selection_id", string_schema()),
+                ("register", string_schema()),
+                ("agent", string_schema()),
+                ("listening", json::object([("type", json::string("boolean"))])),
+                ("disconnect", json::object([("type", json::string("boolean"))])),
+                ("claim", revision_schema()),
+                ("release", revision_schema()),
+                ("ack", revision_schema()),
+            ],
+        )
+}
+
 #[must_use]
 pub fn project_tools() -> Vec<Value> {
+    let pixels = |maximum| {
+        json::object([
+            ("type", json::string("integer")),
+            ("minimum", json::int(64)),
+            ("maximum", json::int(maximum)),
+        ])
+    };
     let solid = || {
         vec![
             ("handle", string_schema()),
@@ -188,17 +216,18 @@ pub fn project_tools() -> Vec<Value> {
         ]
     };
     vec![
-        project_tool(
-            "editor.context",
-            "Read the active scene, client, revision, private view and recovery state.",
-            vec![],
-            vec![],
-        ),
+        project_context_tool(),
         project_tool(
             "read_scene",
             "Read saved solids and the client camera. Pass scene for a background file.",
             vec![],
             vec![],
+        ),
+        project_tool(
+            "screenshot",
+            "Render this client's scene, preview and camera to a private PNG without a window.",
+            vec![],
+            vec![("width", pixels(1920)), ("height", pixels(1080))],
         ),
         project_tool(
             "scene.open",
@@ -418,7 +447,8 @@ fn subscribe(host: &Host, session: &str, params: &Value, on: bool) -> Reply {
     }
 }
 
-fn tool_content(text: String, is_error: bool) -> Value {
+#[must_use]
+pub fn tool_content(text: String, is_error: bool) -> Value {
     json::object([
         (
             "content",
@@ -445,7 +475,8 @@ fn screenshot(arguments: &Value) -> Reply {
     }
 }
 
-fn tool_image(png: &[u8], text: String) -> Value {
+#[must_use]
+pub fn tool_image(png: &[u8], text: String) -> Value {
     json::object([
         (
             "content",

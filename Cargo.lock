@@ -548,13 +548,18 @@ version = "0.1.0"
 name = "genos-mcp"
 version = "0.1.0"
 dependencies = [
+ "genos-ask",
  "genos-ecs",
+ "genos-gizmo",
+ "genos-input",
  "genos-json",
  "genos-load",
  "genos-physics",
  "genos-render",
  "genos-scene",
  "genos-scene-lib",
+ "genos-ui",
+ "genos-window",
 ]
 
 [[package]]

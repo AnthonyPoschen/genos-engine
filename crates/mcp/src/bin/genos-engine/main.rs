@@ -35,7 +35,7 @@ fn run() -> Result<(), String> {
   serve          Provide MCP on stdin/stdout and attach to or start the project server
   backend [--idle-seconds N]  Run the supervisor directly (default grace period 300 seconds)
   status [--json]  Inspect the server without starting it
-  stop           Stop a server with no clients or unsaved edits
+  stop           Stop a server with no clients, unsaved edits or pending Ask requests
   restart [--json] [--confirm | --when-idle]
                    Replace the worker with this build, preserving unsaved edits
   --confirm        Allow restart with active clients
@@ -44,15 +44,20 @@ fn run() -> Result<(), String> {
   --project ROOT   Use this exact project root instead of searching from the current directory
   --help           Show this help";
     let mut args = env::args().skip(1);
-    match args.next().as_deref() {
+    let command = match args.next().as_deref() {
         None | Some("--help" | "-h") => {
-            println!("genos-engine mcp    Manage project servers and serve MCP over stdio");
+            println!(
+                "genos-engine mcp       Manage project servers and serve MCP over stdio
+genos-engine editor    Open a native project viewport"
+            );
             return Ok(());
         }
-        Some("mcp") => (),
+        Some("mcp") => args.next().unwrap_or_default(),
+        Some("editor") => "editor".to_owned(),
         Some(other) => return Err(format!("unknown command {other}; try genos-engine --help")),
-    }
-    let command = args.next().unwrap_or_default();
+    };
+    let mut size = None;
+    let mut close = false;
     let mut root = None;
     let mut idle = None;
     let mut json = false;
@@ -68,6 +73,21 @@ fn run() -> Result<(), String> {
                     .and_then(|s| s.parse::<std::num::NonZeroU32>().ok())
                     .ok_or("--idle-seconds needs a positive integer")?;
                 idle = Some(u64::from(seconds.get()));
+            }
+            "--size" if command == "editor" && size.is_none() && !close => {
+                size = Some(args.next().ok_or("missing --size WxH")?);
+            }
+            "--close" if command == "editor" && size.is_none() => close = true,
+            "--help" | "-h" if command == "editor" => {
+                println!(
+                    "genos-engine editor [--project ROOT] [--size WxH | --close]
+  --project ROOT   Use this exact project root
+  --size WxH       Initial window size (default 1280x720)
+  --close          Close only the project window
+Drag a solid to move and save it. Ctrl+Z undoes, Ctrl+S saves the shared scene.
+Ask queues text for agents. Play runs the game executable in .genos/project.toml."
+                );
+                return Ok(());
             }
             "--json" if matches!(command.as_str(), "status" | "restart") => json = true,
             "--confirm" if command == "restart" && restart == "restart" => restart = "confirm",
@@ -95,6 +115,7 @@ fn run() -> Result<(), String> {
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
     let project = Project::discover(root.as_deref().unwrap_or(&cwd), root.is_some())?;
     match command.as_str() {
+        "editor" => server::editor(&project, &runtime, size.as_deref(), close),
         "serve" => bridge::serve(project, &runtime),
         "status" | "stop" => server::inspect(&project, &runtime, &command, json),
         "restart" => server::inspect(&project, &runtime, restart, json),

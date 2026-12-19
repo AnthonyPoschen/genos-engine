@@ -1,6 +1,8 @@
 mod artifact;
+mod ask;
 mod endpoint;
 mod lifecycle;
+mod viewport;
 pub mod worker;
 use lifecycle::Supervisor;
 
@@ -35,7 +37,13 @@ impl Connection {
         let endpoint = Endpoint::new(project, runtime)?;
         let connect = || {
             let stream = endpoint.connect(project)?;
-            Self::handshake(project, BufReader::new(stream), "attach", identity)
+            Self::handshake(
+                project,
+                BufReader::new(stream),
+                "attach",
+                identity,
+                Value::Null,
+            )
         };
         // An idle shutdown can unlink the socket after connect but before the
         // supervisor accepts this handshake. No scene command has been sent.
@@ -51,6 +59,7 @@ impl Connection {
         mut reader: BufReader<UnixStream>,
         op: &str,
         identity: &str,
+        display: Value,
     ) -> Result<Self, String> {
         wire::send(
             reader.get_mut(),
@@ -59,6 +68,7 @@ impl Connection {
                 ("op", string(op)),
                 ("control", string(CONTROL)),
                 ("bridge", string(identity)),
+                ("display", display),
                 ("root", string(project.root.display().to_string())),
                 ("scene", string(project.scene.display().to_string())),
             ]),
@@ -132,12 +142,38 @@ fn edit_hint(method: &str, params: &mut Value) -> Result<String, String> {
     ))
 }
 
+pub fn editor(
+    project: &Project,
+    runtime: &Path,
+    size: Option<&str>,
+    close: bool,
+) -> Result<(), String> {
+    let endpoint = Endpoint::new(project, runtime)?;
+    let (op, display, stream) = if close {
+        let Some(stream) = endpoint.probe()? else {
+            return Ok(());
+        };
+        ("close-window", Value::Null, stream)
+    } else {
+        (
+            "editor",
+            viewport::display_request(size)?,
+            endpoint.connect(project)?,
+        )
+    };
+    let status = Connection::handshake(project, BufReader::new(stream), op, "", display)?.status;
+    println!("{}", json::encode(&status));
+    Ok(())
+}
+
 pub fn inspect(project: &Project, runtime: &Path, op: &str, as_json: bool) -> Result<(), String> {
     let endpoint = Endpoint::new(project, runtime)?;
     let inspect = || {
         endpoint
             .probe()?
-            .map(|stream| Connection::handshake(project, BufReader::new(stream), op, ""))
+            .map(|stream| {
+                Connection::handshake(project, BufReader::new(stream), op, "", Value::Null)
+            })
             .transpose()
     };
     let generation = endpoint.generation();
@@ -223,14 +259,25 @@ fn handshake(
     {
         return Err("project root or control protocol mismatch. Reload the Genos MCP connection using the current binary".into());
     }
-    if op == "attach"
+    if matches!(op.as_str(), "attach" | "editor" | "close-window")
         && (wire::text(hello, "protocol")? != PROTOCOL
             || Path::new(&wire::text(hello, "scene")?) != state.project.scene)
     {
         return Err("incompatible scene or protocol. Upgrade with mcp restart and reload the Genos MCP connection".into());
     }
     let caller = state.artifact(pid)?;
-    state.control(&op, &caller)?;
+    if matches!(op.as_str(), "editor" | "close-window") {
+        state.window(
+            &op,
+            hello
+                .get("display")
+                .ok_or("missing display details")?
+                .clone(),
+            &caller,
+        )?;
+    } else {
+        state.control(&op, &caller)?;
+    }
     if op != "attach" {
         return Ok((state.status(&caller.digest)?, None));
     }

@@ -478,7 +478,7 @@ fn document_at(inner: &Inner, camera: &Camera) -> Value {
     ])
 }
 
-pub(crate) fn camera_value(camera: &Camera) -> Value {
+pub fn camera_value(camera: &Camera) -> Value {
     json::object([
         ("position", vec3_value(camera.position)),
         ("yaw", json::float(f64::from(camera.yaw))),

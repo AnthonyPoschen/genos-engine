@@ -26,10 +26,10 @@ pub use discover::{discovery_dir, endpoint_at, live_endpoints, Endpoint};
 pub use http::Server;
 pub use json::{encode, parse, Value};
 pub use lighting::publish as publish_lighting;
-pub use live::{Host, SCENE_URI};
-pub use project::{ProjectScene, ProjectSession};
+pub use live::{camera_value, Host, SCENE_URI};
+pub use project::{ProjectPicture, ProjectScene, ProjectSession};
 pub use rpc::{
-    command_timeout as rpc_timeout, project_initialize, project_read_only, project_tools,
+    command_timeout as rpc_timeout, project_initialize, project_read_only, project_tools, tool_content, tool_image,
 };
 
 /// The loopback port the picture serves. `GENOS_MCP_PORT` overrides it.

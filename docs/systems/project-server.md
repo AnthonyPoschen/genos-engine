@@ -13,7 +13,7 @@ cargo build --release --locked --bin genos-engine
 ```
 
 Put the directory that contains the built binary on PATH for Codex.
-In each game checkout, create `.genos/project.toml` with one entry.
+In each game checkout, create `.genos/project.toml` with a scene entry.
 
 ```toml
 scene = "assets/scenes/main.scene"
@@ -40,7 +40,7 @@ the nearest project file. It stops at the Git checkout boundary. Use
 | `genos-engine mcp serve` | Speak newline-delimited MCP JSON-RPC on stdio. Attach or start a detached backend. |
 | `genos-engine mcp status` | Report the running instance, client count and unsaved state. Start no backend. |
 | `genos-engine mcp status --json` | Include the root, branch, commit, protocol, process ID and revision of each open document when running. |
-| `genos-engine mcp stop` | Stop only when all clients have disconnected and the scene has no unsaved changes. |
+| `genos-engine mcp stop` | Stop only when all clients have disconnected and there are no unsaved changes or pending Ask requests. |
 | `genos-engine mcp restart` | Restart an idle worker with the invoking binary. If clients are connected, list affected views and jobs and leave the worker running. |
 | `genos-engine mcp restart --confirm` | Replace the worker now, including when clients are connected. |
 | `genos-engine mcp restart --when-idle` | Pin this build and replace the worker when the last client leaves. |
@@ -98,13 +98,92 @@ Use `set_camera`, `editor.select` and `editor.preview` with `selection_id`.
 A preview takes the same solid fields as `set_object`. Only your reads show
 the preview. Clear it by omitting the patch or by changing the revision.
 Omit the handle to clear selection. `editor.context` reports the client's
-reserved `capture_dir`. Rendering still requires the separate editor.
+private `capture_dir`.
 
 Use `scene.undo` to reverse your most recent outstanding edit. A later
 change to another field survives. A later change to the same field blocks
 undo, as does any outstanding edit to a solid you want to remove by undoing
 its creation. Reselecting the same worktree on one stdio connection retains
 authorship. A new bridge receives a new identity.
+
+## Open a window and play
+
+From the checkout you want to edit, run `genos-engine editor`. Use
+`--project ROOT` to choose it explicitly and `--size 1280x720` to request
+an initial size. The launcher passes the display name to the worker and
+returns after the first frame. A second launch uses the existing window.
+A named Wayland connection takes priority. X11 needs a display that the
+worker can authenticate to. The author and the bridges must share the
+same private runtime directory.
+
+- Drag a solid to move it in the plane facing the camera. While you hold
+  the button, only the author sees the preview. Release applies one edit
+  and saves the scene in the launch checkout. This saves **all** accepted
+  changes in that scene, including pending agent edits. Other clients'
+  private previews stay private. Switching a chat's worktree leaves the
+  window on its original project.
+- Escape during a drag or loss of focus cancels it. If an agent changes
+  the revision during the drag, pick again. A disk conflict leaves the
+  file alone. Check the recovery journal and the unsaved marker (`*`).
+  Ctrl+Z undoes and saves the author's latest eligible change. Ctrl+S
+  saves the current shared scene.
+- Drag empty space to look around. Use WASD or the wheel to move.
+  Close the window with the desktop close button, Escape outside a drag
+  or draft, or `genos-engine editor --close`. Agents remain connected.
+  Reopening in the same worker restores the author camera.
+
+To enable **Play**, add an optional `game` line to the trusted project's
+`.genos/project.toml`. For example, a game packaged beside its assets can use
+`game = "ae-game"`. The executable must resolve inside this project.
+It starts in the project root, without a shell, arguments or an MCP
+connection. It owns its window, input and game loop. It reads its usual
+saved data. Play leaves unsaved edits alone. The editor pauses drawing
+while the game runs and resumes when the game exits. Closing the editor
+leaves the game running. Check `game_pid`, `last_render_error` and the
+backend log if launch fails.
+
+## Ask an agent
+
+Click **Ask**, type a request and press Enter. Escape cancels the draft.
+The request records the author's scene path, revision, selection and
+camera at submission. A listener polls the same project's
+`editor.context` over stdio. Submitting a request does not start a
+Codex turn. Check the listener count before expecting a response.
+
+1. Read `editor.context` with `{}` to see `requests` and `agents`.
+2. After selecting the worktree, register with
+   `{"selection_id":"…","register":"terrain","listening":true}`.
+   Keep the returned `agent` on this connection.
+3. Poll with `{"selection_id":"…","agent":"…"}` at intervals below 30
+   seconds. Add one operation per call, such as `"claim":1`, `"release":1`,
+   `"ack":1`, `"listening":false` or `"disconnect":true`. Check the
+   request's path and revision before editing. Acknowledge a request
+   after completing it. Claims expire when a listener times out or leaves.
+4. Pending requests keep the worker alive after the last disconnect.
+   A planned replacement transfers the queue and claims. Finish a drag
+   or draft first. Requests live in memory and can be lost in a crash.
+
+The original HTTP editor still has its own session, queue and save policy.
+Its voice and walkthrough tools are separate from this text queue.
+
+## Capture a view
+
+Use `screenshot` with optional `width` (64–1920), `height` (64–1080)
+and project-relative `scene`. The default is 960×540. The result includes
+a PNG and its path, client, document, revision, preview flag, dimensions
+and camera. Images go under the client's `capture_dir` in the project.
+The inspection light and sky affect only the rendered copy.
+
+The worker creates Vulkan resources on the first capture or window open.
+A failed render leaves scene reads and edits available. Two offscreen
+targets retain separate histories. The least recently used one goes first.
+Changing size or switching between a preview and a shared view replaces
+the target. Detach releases the client's targets. Closed windows produce
+no frames. With `mcp status --json`, compare `frame_count`, `gpu_bytes`,
+`capture_targets`, `window_open` and `author_camera`. The byte count
+covers tracked device allocations, excluding driver overhead and host
+uploads. On lavapipe two 320×180 captures used 37,492,768 tracked bytes.
+The count dropped to zero after both clients left.
 
 ## Recover unsaved edits
 
@@ -217,16 +296,15 @@ external changes. It can reload a clean workspace after all clients leave.
 
 Each connected transport counts as one client, even when idle. Closing
 stdio releases its socket and private views. After five minutes without
-clients the supervisor rechecks under the startup lock, checkpoints even
+clients or pending Ask requests the supervisor rechecks under the startup lock, checkpoints even
 unsaved scenes and exits. A checkpoint failure keeps it alive with an
 error in status. Explicit `mcp stop` still requires a clean worker.
 
-The first three [milestones](../plans/project-server.md) support saved
+The first four [milestones](../plans/project-server.md) support saved
 solids and the first checkpoint. The floor is a placeholder. The worker
 preserves model and material rows without loading their assets. Commands
-run synchronously, so the job count stays zero. There is no renderer,
-script execution, GUI client or resource subscription yet. The HTTP
-editor still owns its own scene and save policy.
+run synchronously. The worker has no script execution or resource
+subscriptions. The standalone game may load its own assets and scripts.
 
 ## Networking and verification
 
@@ -237,7 +315,7 @@ editor still owns its own scene and save policy.
   for a failed activation. There is no client-side prediction.
 - **Determinism** comes from serial dispatch per bridge and exclusive
   document access per call. Concurrent clients can arrive in either order.
-- **Headless operation** needs no GPU, window or gameplay network.
+- **Headless editing** needs no GPU, window or gameplay network. Captures need Vulkan.
 
 Run `cargo test --locked -p genos-mcp`. The process tests launch the real
 binary, race clients, switch linked worktrees and compare the scene files.
@@ -252,3 +330,13 @@ exercise live replacement, rollback and a changed queued digest. Run
 `cargo test --locked -p genos-mcp --test project_server idle::` to exercise
 the [idle probe](../../debug/project-server/idle.rs). It records status
 snapshots and a durable receipt in `genos-debug/project-server/idle.json`.
+
+
+Run `cargo test --locked -p genos-mcp --test project_server captures::`
+for display-free capture, idle measurements and failure cases. With Weston
+and Vulkan installed, run
+`cargo test --locked -p genos-mcp --test project_server window:: -- --include-ignored`.
+This opens a private compositor. It catches shutdown diagnostics corrupting
+worker replies by checking the original connection after close, edit,
+capture and reopen. The worker uses one duplex socket for commands and
+replies. Window lifecycle messages on stdout stay outside that socket.

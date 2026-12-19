@@ -97,8 +97,8 @@ impl Endpoint {
             return Err("project socket owner mismatch".into());
         }
         stream
-            .set_read_timeout(Some(TIMEOUT))
-            .and_then(|()| stream.set_write_timeout(Some(TIMEOUT)))
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(60))))
             .map(|()| peer.pid)
             .map_err(|e| e.to_string())
     }

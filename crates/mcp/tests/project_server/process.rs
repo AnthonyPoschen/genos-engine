@@ -30,9 +30,14 @@ fn launch(command: &mut Command) -> Child {
 pub struct Sandbox {
     pub dir: PathBuf,
     pub executable: PathBuf,
+    pub vulkan_drivers: Option<std::ffi::OsString>,
 }
 
 impl Sandbox {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "forward the test runner's Vulkan driver choice without inheriting a display"
+    )]
     pub fn new() -> Self {
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -43,33 +48,31 @@ impl Sandbox {
         Self {
             dir: dir.canonicalize().unwrap(),
             executable: PathBuf::from(env!("CARGO_BIN_EXE_genos-engine")),
+            vulkan_drivers: std::env::var_os("VK_DRIVER_FILES")
+                .or_else(|| std::env::var_os("VK_ICD_FILENAMES")),
         }
     }
 
-    fn engine(&self, cwd: &Path) -> Command {
+    pub fn command(&self, cwd: &Path) -> Command {
         let mut command = Command::new(&self.executable);
         command
             .env_clear()
             .env("XDG_RUNTIME_DIR", &self.dir)
-            .current_dir(cwd)
-            .arg("mcp");
+            .current_dir(cwd);
+        if let Some(drivers) = &self.vulkan_drivers {
+            command.env("VK_DRIVER_FILES", drivers);
+        }
+        command
+    }
+
+    fn engine(&self, cwd: &Path) -> Command {
+        let mut command = self.command(cwd);
+        command.arg("mcp");
         command
     }
 
     pub fn run(&self, root: &Path, args: &[&str]) -> Result<String, String> {
-        let mut child = launch(
-            self.engine(root)
-                .args(args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped()),
-        );
-        wait(&mut child).unwrap();
-        let response = child.wait_with_output().unwrap();
-        if response.status.success() {
-            Ok(String::from_utf8(response.stdout).unwrap())
-        } else {
-            Err(String::from_utf8(response.stderr).unwrap())
-        }
+        run(self.engine(root).args(args))
     }
 
     pub fn status(&self, root: &Path) -> Value {
@@ -144,6 +147,17 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub fn run(command: &mut Command) -> Result<String, String> {
+    let mut child = launch(command.stdout(Stdio::piped()).stderr(Stdio::piped()));
+    wait(&mut child).unwrap();
+    let response = child.wait_with_output().unwrap();
+    if response.status.success() {
+        Ok(String::from_utf8(response.stdout).unwrap())
+    } else {
+        Err(String::from_utf8(response.stderr).unwrap())
     }
 }
 
@@ -247,7 +261,7 @@ impl Client {
         );
     }
 
-    fn reply(&self, id: i64) -> Value {
+    pub fn reply(&self, id: i64) -> Value {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let response = self.receive(deadline);

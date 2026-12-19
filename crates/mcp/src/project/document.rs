@@ -15,6 +15,7 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
 };
 
 pub(super) struct Document {
@@ -28,10 +29,12 @@ pub(super) struct Document {
     journal: Journal,
     record: Record,
     history: History,
+    rendered: OnceLock<Arc<Scene>>,
+    solid_ids: OnceLock<Arc<[u64]>>,
 }
 
 pub(super) struct View {
-    camera: Camera,
+    pub(super) camera: Camera,
     selection: Option<String>,
     preview: Option<Preview>,
 }
@@ -40,6 +43,7 @@ struct Preview {
     revision: u64,
     patch: Value,
     host: Host,
+    rendered: OnceLock<Arc<Scene>>,
 }
 
 impl Document {
@@ -94,6 +98,8 @@ impl Document {
             journal,
             record,
             history,
+            rendered: OnceLock::new(),
+            solid_ids: OnceLock::new(),
         })
     }
 
@@ -102,6 +108,35 @@ impl Document {
             camera: self.initial.clone(),
             selection: None,
             preview: None,
+        }
+    }
+
+    pub fn picture(&self, view: &mut View) -> super::ProjectPicture {
+        self.refresh(view);
+        let scene = match &view.preview {
+            Some(preview) => Arc::clone(
+                preview
+                    .rendered
+                    .get_or_init(|| Arc::new(preview.host.scene_clone())),
+            ),
+            None => Arc::clone(
+                self.rendered
+                    .get_or_init(|| Arc::new(self.host.scene_clone())),
+            ),
+        };
+        super::ProjectPicture {
+            path: self.path.clone(),
+            name: self.name.clone(),
+            revision: self.record.revision,
+            dirty: self.dirty(),
+            preview: view.preview.is_some(),
+            selection: view.selection.clone(),
+            solid_ids: Arc::clone(
+                self.solid_ids
+                    .get_or_init(|| self.host.solid_ids().0.into()),
+            ),
+            scene,
+            camera: view.camera.clone(),
         }
     }
 
@@ -170,6 +205,7 @@ impl Document {
             revision: self.record.revision,
             patch,
             host,
+            rendered: OnceLock::new(),
         })
     }
 
@@ -413,6 +449,8 @@ impl Document {
         genos_scene_lib::parse_str(&record.text)?;
         self.journal.store(&self.source, &record)?;
         self.record = record;
+        self.rendered.take();
+        self.solid_ids.take();
         self.host = staged;
         self.solids = edited.solids;
         self.history.push(change);

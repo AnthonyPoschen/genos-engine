@@ -5,6 +5,8 @@
     reason = "a failed fixture or protocol exchange aborts the test"
 )]
 
+#[path = "../../../debug/project-server/captures.rs"]
+mod captures;
 #[path = "project_server/edits.rs"]
 mod edits;
 #[path = "../../../debug/project-server/idle.rs"]
@@ -13,6 +15,8 @@ mod idle;
 mod process;
 #[path = "project_server/upgrades.rs"]
 mod upgrades;
+#[path = "../../../debug/project-server/window.rs"]
+mod window;
 
 use genos_json::{self as json, Value};
 use process::{Client, Sandbox};

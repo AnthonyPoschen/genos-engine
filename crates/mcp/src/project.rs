@@ -24,6 +24,19 @@ pub struct ProjectScene {
     documents: Arc<Mutex<Documents>>,
 }
 
+/// A frozen document and client camera for the render thread.
+pub struct ProjectPicture {
+    pub path: PathBuf,
+    pub name: String,
+    pub revision: u64,
+    pub dirty: bool,
+    pub preview: bool,
+    pub selection: Option<String>,
+    pub solid_ids: Arc<[u64]>,
+    pub scene: Arc<genos_scene::Scene>,
+    pub camera: genos_scene::Camera,
+}
+
 pub struct ProjectSession {
     project: ProjectScene,
     client: String,
@@ -201,6 +214,40 @@ impl ProjectScene {
 }
 
 impl ProjectSession {
+    /// Read the current view or a background scene without changing the active scene.
+    /// # Errors
+    /// Reject a scene outside this project or one whose recovery failed.
+    pub fn picture(&self, scene: Option<&str>) -> Result<ProjectPicture, String> {
+        let mut workspace = lock(&self.workspace);
+        let path = match scene {
+            Some(name) => self.project.resolve(name)?,
+            None => workspace.active.clone(),
+        };
+        let doc = self.project.document(&path)?;
+        let doc = lock(&doc);
+        let view = workspace.views.entry(path).or_insert_with(|| doc.view());
+        Ok(doc.picture(view))
+    }
+
+    /// The active camera, if the client has already used this view.
+    #[must_use]
+    pub fn active_camera(&self) -> Option<genos_scene::Camera> {
+        let workspace = lock(&self.workspace);
+        workspace
+            .views
+            .get(&workspace.active)
+            .map(|view| view.camera.clone())
+    }
+
+    /// Update the author's private camera from focused window input.
+    pub fn move_camera(&self, camera: genos_scene::Camera) {
+        let mut workspace = lock(&self.workspace);
+        let path = workspace.active.clone();
+        if let Some(view) = workspace.views.get_mut(&path) {
+            view.camera = camera;
+        }
+    }
+
     #[must_use]
     pub fn active_path(&self) -> PathBuf {
         lock(&self.workspace).active.clone()
@@ -262,7 +309,11 @@ impl ProjectSession {
         }
     }
 
-    pub(crate) fn execute(&self, name: &str, args: &Value) -> Result<Value, String> {
+    /// Run an operation on this session, including its private view.
+    ///
+    /// # Errors
+    /// Rejects unknown operations, invalid arguments and conflicting edits.
+    pub fn execute(&self, name: &str, args: &Value) -> Result<Value, String> {
         let mut workspace = lock(&self.workspace);
         let opening = name == "scene.open";
         let path = match (opening, args.get("scene")) {

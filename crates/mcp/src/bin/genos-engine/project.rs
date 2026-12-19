@@ -12,6 +12,7 @@ const CONFIG: &str = ".genos/project.toml";
 pub struct Project {
     pub root: PathBuf,
     pub scene: PathBuf,
+    pub game: Option<PathBuf>,
     directory: (u64, u64),
     worktree: Option<git::Worktree>,
 }
@@ -65,9 +66,11 @@ impl Project {
         let meta = root
             .metadata()
             .map_err(|e| format!("{}: {e}", root.display()))?;
+        let (scene, game) = configuration(root)?;
         Ok(Self {
             root: root.into(),
-            scene: configured_scene(root)?,
+            scene,
+            game,
             directory: (meta.dev(), meta.ino()),
             worktree,
         })
@@ -127,6 +130,17 @@ impl Project {
 
     pub fn identity(&self) -> Value {
         identity(&self.root, self.worktree.as_ref())
+    }
+
+    pub fn game_executable(&self) -> Result<PathBuf, String> {
+        let relative = self
+            .game
+            .as_deref()
+            .ok_or("set game in .genos/project.toml")?;
+        if self.verify()?.game != self.game {
+            return Err("game path changed. Restart the project worker".into());
+        }
+        project_file(&self.root, relative)
     }
 
     pub fn verify(&self) -> Result<Self, String> {
@@ -195,46 +209,54 @@ fn project_file(root: &Path, relative: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn configured_scene(root: &Path) -> Result<PathBuf, String> {
+fn configuration(root: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
     let config = project_file(root, Path::new(CONFIG))?;
     let text = fs::read_to_string(&config).map_err(|e| format!("{}: {e}", config.display()))?;
     let mut scene = None;
+    let mut game = None;
     for line in text
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('#'))
     {
-        let value = line
-            .split_once('=')
-            .filter(|(key, _)| key.trim() == "scene" && scene.is_none())
-            .and_then(|(_, value)| value.trim().strip_prefix('"'))
+        let (key, value) = line.split_once('=').ok_or("expected scene or game path")?;
+        let key = key.trim();
+        let value = value
+            .trim()
+            .strip_prefix('"')
             .and_then(|s| s.split_once('"'))
             .filter(|(_, tail)| tail.trim().is_empty() || tail.trim().starts_with('#'))
             .map(|(value, _)| value)
             .ok_or_else(|| {
                 format!(
-                    "{} requires one scene = \"path/to/file.scene\"",
+                    "{} requires a double-quoted path for {key}",
                     config.display()
                 )
             })?;
         let relative = Path::new(value);
         if value.contains('\\')
-            || relative.extension().is_none_or(|ext| ext != "scene")
+            || value.is_empty()
+            || (key == "scene" && relative.extension().is_none_or(|ext| ext != "scene"))
             || relative
                 .components()
                 .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
         {
             return Err(format!(
-                "{} requires a relative .scene path inside the project",
+                "{} requires a relative {key} path inside the project",
                 config.display()
             ));
         }
-        scene = Some(relative);
+        match key {
+            "scene" if scene.is_none() => scene = Some(relative),
+            "game" if game.is_none() => game = Some(relative.to_owned()),
+            _ => return Err(format!("unknown or duplicate project key {key}")),
+        }
     }
-    project_file(
+    let scene = project_file(
         root,
         scene.ok_or_else(|| format!("No scene in {}", config.display()))?,
-    )
+    )?;
+    Ok((scene, game))
 }
 
 #[cfg(test)]

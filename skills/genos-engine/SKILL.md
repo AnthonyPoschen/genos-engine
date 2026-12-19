@@ -19,7 +19,11 @@ read the changed targets before retrying. Only `scene.save` updates the
 source file. After a lost edit reply, check `scene.request_status` with
 the original `request_id` in the same document before retrying. After a
 worker upgrade, check `worktree.current` for `reload_required` and
-`reload_reason`. This server supports saved solids. Use the editor for rendered views.
+`reload_reason`. Use `screenshot` for your private view of saved solids.
+Check the returned path, camera and revision. The native author's drag
+saves the whole shared scene on release. Use a private preview for
+speculative changes. Follow the [Ask protocol](../../docs/systems/project-server.md#ask-an-agent)
+to claim a request on the selected worktree.
 
 For a direct HTTP client, send JSON-RPC `initialize` first and reuse the returned `Mcp-Session-Id` header on later calls, including `tools/list`. An HTTP 400 without this header can mean a live server with no session. Read `editor.viewer` without arguments to see the current document, slots, overlays and clip before changing a view. In the engine repository, [record clips in a private editor](../../docs/systems/animation.md#record-and-inspect-a-viewer-clip) to leave a person's view intact.
 

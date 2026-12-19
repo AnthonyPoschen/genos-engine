@@ -53,3 +53,25 @@ fn standalone_project_rejects_other_roots_and_redirected_scene_files(
     assert!(Project::discover(&game.0, true).is_err());
     Ok(())
 }
+
+#[test]
+fn play_uses_only_the_configured_executable_in_this_checkout(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home = Sandbox::new("play")?;
+    let other = Sandbox::new("play-other")?;
+    let config = home.0.join(".genos/project.toml");
+    let program = home.0.join("game");
+    let scene = "scene = \"main.scene\"\n";
+    assert!(Project::discover(&home.0, true)?.game_executable().is_err());
+    fs::write(&config, format!("{scene}game = \"game\""))?;
+    let project = Project::discover(&home.0, true)?;
+    assert!(project.game_executable().is_err());
+    fs::write(&program, "")?;
+    assert_eq!(project.game_executable()?, program);
+    fs::remove_file(&program)?;
+    symlink(other.0.join("main.scene"), &program)?;
+    assert!(project.game_executable().is_err());
+    fs::write(&config, format!("{scene}game = \"../game\""))?;
+    assert!(Project::discover(&home.0, true).is_err());
+    Ok(())
+}

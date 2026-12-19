@@ -2,11 +2,13 @@
 
 Proposed implementation plan for Linux. The commands, project file and panel below are design targets.
 
-Milestones 1 to 3 have a [Linux implementation and setup guide](../systems/project-server.md).
+Milestones 1 to 4 have a [Linux implementation and setup guide](../systems/project-server.md).
 The project supervisor keeps stdio clients connected while it replaces
 the worker. Use `genos-engine mcp restart --when-idle` to queue a rebuild.
-The current scope covers saved solids. GUI attachment, agent observation
-and game integration remain later milestones.
+The native project window renders saved solids, saves author drags,
+queues text requests and launches a configured game in its own process.
+Watching an agent and migrating project-specific editor tools remain
+later milestones.
 
 An author opens the editor while two Codex chats work on the same project.
 One agent adjusts a wheel. The other inspects terrain. The author follows

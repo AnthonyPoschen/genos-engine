@@ -65,6 +65,14 @@ impl Supervisor {
             .and_then(Value::as_u64)
             .unwrap_or(0)
     }
+    fn queued_requests(&self) -> bool {
+        self.worker
+            .info
+            .get("ask_pending")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > 0
+    }
     fn dirty(&self) -> bool {
         self.worker
             .info
@@ -113,8 +121,6 @@ impl Supervisor {
                 self.last_error.as_ref().map_or(Value::Null, string),
             ),
             ("jobs".into(), int(0)),
-            ("frame_count".into(), int(0)),
-            ("gpu_bytes".into(), int(0)),
             (
                 "idle_remaining_ms".into(),
                 self.idle_since
@@ -137,7 +143,40 @@ impl Supervisor {
         Ok(status)
     }
 
+    pub fn window(&mut self, op: &str, display: Value, caller: &Artifact) -> Result<(), String> {
+        if op == "editor" {
+            self.control("attach", caller)?;
+        }
+        self.worker.command(op, display)?;
+        self.update_idle();
+        Ok(())
+    }
+
+    fn refresh_window(&mut self) -> Result<(), String> {
+        if self.worker.info.get("window_open") == Some(&json::bool(true))
+            || self
+                .worker
+                .info
+                .get("game_pid")
+                .and_then(Value::as_u64)
+                .is_some()
+            || self
+                .worker
+                .info
+                .get("ask_listeners")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0)
+        {
+            self.worker.command("view-status", Value::Null)?;
+            self.update_idle();
+        }
+        Ok(())
+    }
+
     pub fn control(&mut self, op: &str, artifact: &Artifact) -> Result<(), String> {
+        if !self.unavailable {
+            self.refresh_window()?;
+        }
         if op == "status" {
             return Ok(());
         }
@@ -151,6 +190,9 @@ impl Supervisor {
                 .unwrap_or_else(|| "worker unavailable".into()));
         }
         if op == "stop" {
+            if self.queued_requests() {
+                return Err("server has pending Ask requests".into());
+            }
             if self.clients() != 0 || self.dirty() {
                 return Err("server has active clients or unsaved edits".into());
             }
@@ -213,6 +255,9 @@ impl Supervisor {
         let pending = self.pending.take().ok_or("no pending build")?;
         let result = self.swap(&pending.artifact, queued);
         if let Err(error) = &result {
+            if !self.unavailable {
+                let _ = self.worker.command("resume", Value::Null);
+            }
             self.last_error = Some(error.clone());
             if pending.explicit || queued {
                 self.pending = Some(Pending {
@@ -240,7 +285,13 @@ impl Supervisor {
             .map_err(|e| format!("checkpoint failed: {e}"))?;
         let mut candidate = Worker::start(&self.project, build, &checkpoint)
             .map_err(|e| format!("candidate rejected: {e}"))?;
-        for key in ["documents", "dirty", "clients", "active_views"] {
+        for key in [
+            "documents",
+            "dirty",
+            "clients",
+            "active_views",
+            "ask_pending",
+        ] {
             if candidate.info.get(key) != self.worker.info.get(key) {
                 return Err(format!("candidate did not restore {key}"));
             }
@@ -353,7 +404,13 @@ impl Supervisor {
             }
             return;
         }
-        if self.clients() == 0 {
+        self.update_idle();
+    }
+
+    fn update_idle(&mut self) {
+        if self.clients() > 0 || self.queued_requests() {
+            self.idle_since = None;
+        } else if self.idle_since.is_none() {
             self.idle_since = Some(Instant::now());
             if self.pending.as_ref().is_some_and(|p| !p.blocked) {
                 if let Err(e) = self.replace(true) {
@@ -383,6 +440,12 @@ impl Supervisor {
     }
 
     pub fn idle(&mut self) {
+        if !self.closing && !self.unavailable {
+            if let Err(e) = self.refresh_window() {
+                self.last_error = Some(e);
+            }
+            self.update_idle();
+        }
         if !self.unavailable && self.worker.exited() {
             eprintln!("engine worker exited. Reconnect and check outstanding edit IDs");
             self.closing = true;

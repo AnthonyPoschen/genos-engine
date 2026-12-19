@@ -191,7 +191,9 @@ impl Bridge<'_> {
                 if name.starts_with("worktree.") {
                     return Ok(tool_result(self.worktree(&name, &args)));
                 }
-                if !project_read_only(&name) {
+                let ask = name == "editor.context"
+                    && matches!(&args, Value::Object(fields) if fields.iter().any(|(k,_)| k != "scene"));
+                if !project_read_only(&name) || ask {
                     if let Err(error) = self.authorize(&mut args) {
                         return Ok(tool_result(Err(error)));
                     }

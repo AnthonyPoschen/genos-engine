@@ -1,5 +1,6 @@
 //! A replaceable engine behind the supervisor's private socket pair.
 //! Only the active worker holds the writer lease or accepts scene commands.
+use super::viewport::Views;
 use super::{artifact::Artifact, endpoint::Endpoint, nonce, CONTROL, PROTOCOL};
 use crate::{project::Project, wire};
 use genos_mcp::{
@@ -9,11 +10,12 @@ use genos_mcp::{
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 pub(super) struct Worker {
     pub artifact: Artifact,
@@ -37,18 +39,17 @@ impl Worker {
         checkpoint: &Value,
     ) -> Result<Self, String> {
         let (local, remote) = UnixStream::pair().map_err(|e| e.to_string())?;
-        let timeout = Some(Duration::from_secs(6));
+        let timeout = Some(Duration::from_secs(50));
         local
             .set_read_timeout(timeout)
             .and_then(|()| local.set_write_timeout(timeout))
             .map_err(|e| e.to_string())?;
-        let input = remote.try_clone().map_err(|e| e.to_string())?;
         let child = Command::new(artifact.executable())
             .args(["mcp", "worker", "--project"])
             .arg(&project.root)
             .current_dir(&project.root)
-            .stdin(Stdio::from(OwnedFd::from(input)))
-            .stdout(Stdio::from(OwnedFd::from(remote)))
+            .stdin(Stdio::from(OwnedFd::from(remote)))
+            .stdout(Stdio::null())
             .spawn()
             .map_err(|e| format!("launch worker: {e}"))?;
         let mut worker = Self {
@@ -96,10 +97,12 @@ impl Worker {
             // A late reply must never be mistaken for the next client's result.
             let _ = self.pipe.get_mut().shutdown(std::net::Shutdown::Both);
         })?;
+        if let Some(info) = reply.get("info") {
+            self.info = info.clone();
+        }
         if let Some(message) = reply.get("error").and_then(Value::as_str) {
             return Err(message.into());
         }
-        self.info = reply.get("info").ok_or("worker sent no status")?.clone();
         reply
             .get("result")
             .cloned()
@@ -112,6 +115,8 @@ struct Engine {
     sessions: BTreeMap<String, (String, ProjectSession)>,
     writer: Option<File>,
     catalog: String,
+    views: Views,
+    frozen: bool,
 }
 
 impl Engine {
@@ -142,12 +147,17 @@ impl Engine {
         };
         let catalog = super::catalog_digest();
         let mut engine = Self {
+            frozen: false,
+            views: Views::new(&scene),
             writer,
             scene,
             sessions: BTreeMap::new(),
             catalog,
         };
         if !checkpoint.is_null() {
+            if let Some(views) = checkpoint.get("views") {
+                engine.views.restore(views)?;
+            }
             for entry in checkpoint
                 .get("sessions")
                 .and_then(Value::as_array)
@@ -164,31 +174,55 @@ impl Engine {
         Ok(engine)
     }
 
+    fn context(
+        ask: &mut super::ask::Ask,
+        token: &str,
+        session: &ProjectSession,
+        params: &Value,
+    ) -> Result<Value, String> {
+        let mut args = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| object([]));
+        let doc = args
+            .get("scene")
+            .map_or_else(|| object([]), |scene| object([("scene", scene.clone())]));
+        wire::fields(&mut args)?.retain(|(key, _)| key != "scene");
+        let mut context = session.execute("editor.context", &doc)?;
+        wire::fields(&mut context)?.append(wire::fields(&mut ask.context(token, &args)?)?);
+        Ok(context)
+    }
+
     fn info(&self) -> Value {
-        object([
+        let mut active: Vec<_> = self
+            .sessions
+            .values()
+            .map(|(client, session)| {
+                object([
+                    ("client", string(client)),
+                    ("path", string(session.active_path().display().to_string())),
+                ])
+            })
+            .collect();
+        if self.views.open() {
+            active.push(object([
+                ("client", string("author")),
+                ("path", string(self.views.path().display().to_string())),
+            ]));
+        }
+        let mut info = object([
             ("dirty", json::bool(self.scene.dirty())),
             ("documents", self.scene.status()),
             ("catalog_digest", string(&self.catalog)),
             ("writer", json::bool(self.writer.is_some())),
             (
-                "active_views",
-                json::array(
-                    self.sessions
-                        .values()
-                        .map(|(client, session)| {
-                            object([
-                                ("client", string(client)),
-                                ("path", string(session.active_path().display().to_string())),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-            (
                 "clients",
-                json::int(i64::try_from(self.sessions.len()).unwrap_or(i64::MAX)),
+                json::int(i64::try_from(active.len()).unwrap_or(i64::MAX)),
             ),
-        ])
+            ("active_views", json::array(active)),
+        ]);
+        self.views.info(&mut info);
+        info
     }
 
     fn command(
@@ -204,23 +238,33 @@ impl Engine {
             // The source and journals must still match the preflight read when
             // we acquire the lease, including after a failed candidate activation.
             ProjectScene::resume(&project.root, &project.scene, data)?;
+            self.views.activate()?;
+            self.frozen = false;
             self.writer = Some(lease);
             return Ok(Value::Null);
         }
         // A failed handover can leave both workers inactive. Disconnected
         // transports must still release their views without masking the failure.
         if op == "detach" {
-            self.sessions.remove(&wire::text(data, "token")?);
+            let token = wire::text(data, "token")?;
+            self.sessions.remove(&token);
+            self.views.detach(&token);
             return Ok(Value::Null);
         }
         if self.writer.is_none() {
             return Err("worker is inactive".into());
         }
         match op {
+            "view-status" => self.views.check_game(),
+            "resume" => self.frozen = false,
+            "close-window" => self.views.close(),
             "release" => {
                 self.writer = None;
             }
             "checkpoint" => {
+                if self.views.editing() {
+                    return Err("finish the drag or Ask draft before restarting".into());
+                }
                 let documents = self.scene.checkpoint()?;
                 let sessions = self
                     .sessions
@@ -233,17 +277,27 @@ impl Engine {
                         ])
                     })
                     .collect();
+                // Hold input still until the replacement owns the lease or we roll back.
+                self.frozen = true;
                 return Ok(object([
                     ("documents", documents),
                     ("sessions", json::array(sessions)),
+                    ("views", self.views.checkpoint()),
                 ]));
             }
-            "attach" => {
+            "attach" | "editor" => {
                 if let Err(error) = self.scene.check_source() {
-                    if !self.sessions.is_empty() || self.scene.dirty() {
+                    if self.views.open() || !self.sessions.is_empty() || self.scene.dirty() {
                         return Err(format!("{error}. Resolve the conflict before attaching."));
                     }
                     self.scene = ProjectScene::open_in(&project.root, &project.scene)?;
+                    let mut fresh = Views::new(&self.scene);
+                    std::mem::swap(&mut fresh.ask, &mut self.views.ask);
+                    self.views = fresh;
+                }
+                if op == "editor" {
+                    self.views.show(data)?;
+                    return Ok(Value::Null);
                 }
                 let client = wire::text(data, "client")?;
                 self.sessions.insert(
@@ -252,14 +306,27 @@ impl Engine {
                 );
             }
             "dispatch" => {
-                let (_, session) = self
-                    .sessions
-                    .get(&wire::text(data, "token")?)
-                    .ok_or("unknown resume token")?;
-                let result = session.dispatch(
-                    &wire::text(data, "method")?,
-                    data.get("params").ok_or("missing params")?,
-                );
+                let token = wire::text(data, "token")?;
+                let (client, session) = self.sessions.get(&token).ok_or("unknown resume token")?;
+                let method = wire::text(data, "method")?;
+                let params = data.get("params").ok_or("missing params")?;
+                let result = if method == "tools/call"
+                    && params.get("name").and_then(Value::as_str) == Some("editor.context")
+                {
+                    let result = Self::context(&mut self.views.ask, &token, session, params);
+                    Ok(match result {
+                        Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
+                        Err(error) => genos_mcp::tool_content(error, true),
+                    })
+                } else if method == "tools/call"
+                    && params.get("name").and_then(Value::as_str) == Some("screenshot")
+                {
+                    Ok(self
+                        .views
+                        .capture(&project.root, &token, client, session, params))
+                } else {
+                    session.dispatch(&method, params)
+                };
                 return Ok(wire::response(Value::Null, result));
             }
             _ => return Err(format!("unknown worker operation {op}")),
@@ -270,11 +337,45 @@ impl Engine {
 
 pub fn run(project: &Project, runtime: &Path) -> Result<(), String> {
     let endpoint = Endpoint::new(project, runtime)?;
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
-    let mut engine = None;
-    while let Some(line) = wire::read(&mut input).map_err(|e| e.to_string())? {
-        let message = json::parse(&line)?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut input = io::stdin().lock();
+        while let Ok(message) = wire::receive(&mut input) {
+            if tx.send(message).is_err() {
+                break;
+            }
+        }
+    });
+    // Lifecycle diagnostics use stdout. Keep replies on the full-duplex
+    // supervisor socket even during window destruction.
+    let mut output = UnixStream::from(
+        io::stdin()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|e| e.to_string())?,
+    );
+    let mut engine: Option<Engine> = None;
+    let mut next = Instant::now();
+    loop {
+        let message = if let Some(owner) = engine
+            .as_mut()
+            .filter(|e| !e.frozen && e.writer.is_some() && e.views.open())
+        {
+            if Instant::now() >= next {
+                next = Instant::now() + Duration::from_micros(16_667);
+                owner.views.frame(project);
+            }
+            match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(message) => message,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            let Ok(message) = rx.recv() else {
+                break;
+            };
+            message
+        };
         let op = wire::text(&message, "op")?;
         let data = message.get("data").ok_or("missing worker data")?;
         let result = if let Some(current) = &mut engine {
@@ -298,7 +399,10 @@ pub fn run(project: &Project, runtime: &Path) -> Result<(), String> {
                 ("info", engine.as_ref().map_or(Value::Null, Engine::info)),
                 ("result", value),
             ]),
-            Err(error) => object([("error", string(error))]),
+            Err(error) => object([
+                ("error", string(error)),
+                ("info", engine.as_ref().map_or(Value::Null, Engine::info)),
+            ]),
         };
         wire::send(&mut output, &response)?;
     }
