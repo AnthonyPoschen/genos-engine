@@ -144,6 +144,7 @@ fn play(
             size,
             position,
             down: gated.mouse_left,
+            right_down: active && input.mouse.down(InputCode::mouse_right),
             wheel: gated.wheel_y,
         };
         if active && input.mouse.pressed(InputCode::mouse_left) {

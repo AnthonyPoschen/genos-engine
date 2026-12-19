@@ -26,6 +26,7 @@ pub struct ScreenInput {
     pub size: [u32; 2],
     pub position: [f32; 2],
     pub down: bool,
+    pub right_down: bool,
     /// Vertical wheel notches, positive for scrolling up.
     pub wheel: f32,
 }
