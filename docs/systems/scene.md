@@ -28,6 +28,10 @@ The viewport origin is the top-left `(0, 0)`. The bottom-right is `(1, 1)`. Vulk
 
 The running camera serves that scene on a loopback MCP endpoint. An agent can read the floor, the walls, the solids, the lights, and the camera. An agent can change a stored field, add an object, or remove an object. The picture and the colliders use that same scene. The script file stays unchanged.
 
+The [project server](project-server.md) offers a separate stdio MCP connection.
+It shares saved solids between agents in one checkout and writes them on
+`scene.save`. It does not run the script or update the camera process.
+
 The first script is `examples/camera/scene.rhai`. `floor` and `wall` take ground X and depth Z. `light` takes X, height Y, and depth Z. `solid` takes a shape name, ground X, depth Z, size, and a color.
 
 The floor, each wall, and each square solid are boxes. The circle solid is a cylinder mesh reduced to a convex hull. Lights have no collider.

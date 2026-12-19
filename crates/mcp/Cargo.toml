@@ -11,6 +11,7 @@ workspace = true
 genos-ecs = { path = "../ecs" }
 genos-json = { path = "../json" }
 genos-load = { path = "../load" }
+genos-scene-lib = { path = "../../debug/scene-lib" }
 genos-physics = { path = "../physics" }
 genos-scene = { path = "../scene" }
 

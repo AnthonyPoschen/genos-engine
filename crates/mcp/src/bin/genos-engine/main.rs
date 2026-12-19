@@ -1,0 +1,86 @@
+//! Native Codex entry point. The editor server is Linux-first, like the editor.
+#[cfg(target_os = "linux")]
+mod bridge;
+#[cfg(target_os = "linux")]
+mod project;
+#[cfg(target_os = "linux")]
+mod server;
+#[cfg(target_os = "linux")]
+mod wire;
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("genos-engine mcp requires Linux");
+    std::process::exit(1);
+}
+
+#[cfg(target_os = "linux")]
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("genos-engine: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "read the per-user runtime directory once at process startup"
+)]
+fn run() -> Result<(), String> {
+    use project::Project;
+    use std::env;
+    use std::path::PathBuf;
+    const HELP: &str = "genos-engine mcp <command> [--project ROOT]
+  serve          Provide MCP on stdin/stdout and attach to or start the project server
+  status [--json]  Inspect the server without starting it
+  stop           Stop a server with no clients or unsaved edits
+  --project ROOT   Use this exact project root instead of searching from the current directory
+  --help           Show this help";
+    let mut args = env::args().skip(1);
+    match args.next().as_deref() {
+        None | Some("--help" | "-h") => {
+            println!("genos-engine mcp    Manage project servers and serve MCP over stdio");
+            return Ok(());
+        }
+        Some("mcp") => (),
+        Some(other) => return Err(format!("unknown command {other}; try genos-engine --help")),
+    }
+    let command = args.next().unwrap_or_default();
+    let mut root = None;
+    let mut json = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--project" if root.is_none() => {
+                root = Some(PathBuf::from(args.next().ok_or("missing --project ROOT")?));
+            }
+            "--json" if command == "status" => json = true,
+            "--help" | "-h" => {
+                println!("{HELP}");
+                return Ok(());
+            }
+            _ => return Err(format!("unexpected {arg}\n{HELP}")),
+        }
+    }
+    if matches!(command.as_str(), "" | "--help" | "-h" | "help") {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let runtime = if let Some(dir) = env::var_os("XDG_RUNTIME_DIR") {
+        PathBuf::from(dir)
+    } else {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata("/proc/self")
+            .map_err(|e| e.to_string())?
+            .uid();
+        PathBuf::from(format!("/run/user/{uid}"))
+    };
+    let cwd = env::current_dir().map_err(|e| e.to_string())?;
+    let project = Project::discover(root.as_deref().unwrap_or(&cwd), root.is_some())?;
+    match command.as_str() {
+        "serve" => bridge::serve(project, &runtime),
+        "status" | "stop" => server::inspect(&project, &runtime, &command, json),
+        "backend" => server::run(project, &runtime),
+        _ => Err(format!("unknown mcp command {command}\n{HELP}")),
+    }
+}

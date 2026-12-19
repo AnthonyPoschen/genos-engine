@@ -25,6 +25,20 @@ pub fn known_version(version: &str) -> bool {
 }
 
 pub fn initialize_result(params: &Value) -> Value {
+    initialize(params, true, "Read and edit the live scene at genos://scene. A handle stays the same until that object is removed. Before editing meshes, load the agent skills in the genos-engine repository: skills/mesh-editing/SKILL.md first, skills/session-retro/SKILL.md at the end (index: skills/README.md).")
+}
+
+/// Capabilities the stdio bridge can advertise before selecting a worktree.
+#[must_use]
+pub fn project_initialize(params: &Value) -> Value {
+    initialize(
+        params,
+        false,
+        "Select a checkout with worktree.select before editing. Check editor.context and read_scene for saved solids. Scripts and assets stay unloaded. Pass the current selection_id to each edit and scene.save.",
+    )
+}
+
+fn initialize(params: &Value, subscribe: bool, instructions: &str) -> Value {
     json::object([
         ("protocolVersion", json::string(negotiate(params))),
         (
@@ -34,7 +48,7 @@ pub fn initialize_result(params: &Value) -> Value {
                 (
                     "resources",
                     json::object([
-                        ("subscribe", json::bool(true)),
+                        ("subscribe", json::bool(subscribe)),
                         ("listChanged", json::bool(false)),
                     ]),
                 ),
@@ -47,12 +61,7 @@ pub fn initialize_result(params: &Value) -> Value {
                 ("version", json::string("0.1.0")),
             ]),
         ),
-        (
-            "instructions",
-            json::string(
-                "Read and edit the live scene at genos://scene. A handle stays the same until that object is removed. Before editing meshes, load the agent skills in the genos-engine repository: skills/mesh-editing/SKILL.md first, skills/session-retro/SKILL.md at the end (index: skills/README.md).",
-            ),
-        ),
+        ("instructions", json::string(instructions)),
     ])
 }
 
@@ -61,7 +70,7 @@ pub fn dispatch(host: &Host, session: &str, method: &str, params: &Value) -> Rep
         "ping" => Reply::Result(json::object([])),
         "tools/list" => Reply::Result(json::object([("tools", tools())])),
         "tools/call" => call_tool(host, params),
-        "resources/list" => Reply::Result(json::object([("resources", resources())])),
+        "resources/list" => Reply::Result(json::object([("resources", resources("Live floor, walls, solids, lights, and camera."))])),
         "resources/read" => read_resource(host, params),
         "resources/subscribe" => subscribe(host, session, params, true),
         "resources/unsubscribe" => subscribe(host, session, params, false),
@@ -113,6 +122,10 @@ fn call_tool(host: &Host, params: &Value) -> Reply {
             crate::command::Outcome::Running(job) => tool_content(json::encode(&running(job, &registered, timeout)), false),
         });
     }
+    host_tool(host, name, arguments)
+}
+
+fn host_tool(host: &Host, name: &str, arguments: &Value) -> Reply {
     match host.call_tool(name, arguments) {
         ToolResult::Unknown => Reply::Error {
             code: -32602,
@@ -120,6 +133,132 @@ fn call_tool(host: &Host, params: &Value) -> Reply {
         },
         ToolResult::Done(Ok(text)) => Reply::Result(tool_content(text, false)),
         ToolResult::Done(Err(text)) => Reply::Result(tool_content(text, true)),
+    }
+}
+
+#[must_use]
+pub fn project_read_only(name: &str) -> bool {
+    matches!(name, "read_scene" | "editor.context")
+}
+
+/// Only advertise edits that round-trip through a saved solid row.
+#[must_use]
+pub fn project_tools() -> Vec<Value> {
+    vec![
+        tool(
+            "editor.context",
+            "Read the scene name, file, revision and unsaved status.",
+            schema(&[], vec![]),
+        ),
+        tool(
+            "read_scene",
+            "Read saved solids and the initial camera. The floor is a placeholder.",
+            schema(&[], vec![]),
+        ),
+        tool(
+            "set_object",
+            "Edit a saved solid by its read_scene handle.",
+            solid_schema("handle", string_schema()),
+        ),
+        tool(
+            "spawn_object",
+            "Add a solid and return its handle.",
+            solid_schema("kind", enum_schema(&["solid"])),
+        ),
+        tool(
+            "scene.save",
+            "Save edits to the selected scene file.",
+            schema(&["selection_id"], vec![("selection_id", string_schema())]),
+        ),
+    ]
+}
+
+fn solid_schema(key: &str, target: Value) -> Value {
+    schema(
+        &[key, "selection_id"],
+        vec![
+            ("selection_id", string_schema()),
+            (key, target),
+            ("position", vec3_schema()),
+            ("size", number_schema()),
+            ("height", number_schema()),
+        ],
+    )
+}
+
+pub(crate) fn project_dispatch(
+    host: &Host,
+    document: &mut crate::project::Document,
+    session: &str,
+    method: &str,
+    params: &Value,
+) -> Reply {
+    match method {
+        "initialize" => Reply::Result(project_initialize(params)),
+        "tools/list" => Reply::Result(json::object([("tools", json::array(project_tools()))])),
+        "tools/call" => project_call(host, document, params),
+        "resources/list" => Reply::Result(json::object([(
+            "resources",
+            resources("Saved solids and the initial camera. Scripts and assets stay unloaded."),
+        )])),
+        "ping" | "resources/read" => dispatch(host, session, method, params),
+        _ => Reply::Error {
+            code: -32601,
+            message: format!("unknown method {method}"),
+        },
+    }
+}
+
+fn project_call(host: &Host, document: &mut crate::project::Document, params: &Value) -> Reply {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return Reply::Error {
+            code: -32602,
+            message: "missing tool name".into(),
+        };
+    };
+    let empty = json::object([]);
+    let arguments = params.get("arguments").unwrap_or(&empty);
+    let Value::Object(fields) = arguments else {
+        return Reply::Result(tool_content("arguments must be an object".into(), true));
+    };
+    let allowed: &[&str] = match name {
+        "editor.context" | "read_scene" | "scene.save" => &[],
+        "set_object" => &["handle", "position", "size", "height"],
+        "spawn_object" => &["kind", "position", "size", "height"],
+        _ => {
+            return Reply::Error {
+                code: -32602,
+                message: format!("unknown tool {name}"),
+            }
+        }
+    };
+    if let Some((field, _)) = fields
+        .iter()
+        .find(|(key, _)| !allowed.contains(&key.as_str()))
+    {
+        return Reply::Result(tool_content(format!("unknown field {field}"), true));
+    }
+    match name {
+        "editor.context" => Reply::Result(tool_content(document.context(host), false)),
+        "scene.save" => Reply::Result(match document.save(host) {
+            Ok(text) => tool_content(text, false),
+            Err(message) => tool_content(message, true),
+        }),
+        "set_object"
+            if !arguments
+                .get("handle")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.starts_with("solid:")) =>
+        {
+            Reply::Result(tool_content(
+                "set_object needs a saved solid handle".into(),
+                true,
+            ))
+        }
+        "spawn_object" if arguments.get("kind").and_then(Value::as_str) != Some("solid") => {
+            Reply::Result(tool_content("spawn_object needs kind solid".into(), true))
+        }
+        _ => host_tool(host, name, arguments),
     }
 }
 
@@ -392,13 +531,13 @@ fn builtin_tools() -> Vec<Value> {
     ]
 }
 
-fn resources() -> Value {
+fn resources(description: &str) -> Value {
     json::array(vec![json::object([
         ("uri", json::string(SCENE_URI)),
         ("name", json::string("scene")),
         (
             "description",
-            json::string("Live floor, walls, solids, lights, and camera."),
+            json::string(description),
         ),
         ("mimeType", json::string("application/json")),
     ])])

@@ -546,6 +546,7 @@ dependencies = [
  "genos-physics",
  "genos-render",
  "genos-scene",
+ "genos-scene-lib",
 ]
 
 [[package]]

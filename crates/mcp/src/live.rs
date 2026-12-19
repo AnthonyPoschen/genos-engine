@@ -118,7 +118,13 @@ pub enum ToolResult {
 impl Host {
     pub fn new(scene: Scene, camera: Camera) -> Self {
         crate::inspect::publish_scene(&scene, &camera, f64::from(crate::inspect::aspect()));
-        let host = Self {
+        let host = Self::detached(scene, camera);
+        crate::inspect::bind_host(host.clone());
+        host
+    }
+
+    pub(crate) fn detached(scene: Scene, camera: Camera) -> Self {
+        Self {
             shared: std::sync::Arc::new(Shared {
                 inner: Mutex::new(Inner {
                     handles: Handles::index(&scene),
@@ -131,9 +137,7 @@ impl Host {
                 }),
                 changed: Condvar::new(),
             }),
-        };
-        crate::inspect::bind_host(host.clone());
-        host
+        }
     }
 
     /// The frame's scene and camera replace the copy this host is holding.

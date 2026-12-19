@@ -9,6 +9,12 @@ Genos Engine is a game engine and a Linux editor. An agent works through the edi
 
 ## Connect
 
+If `worktree.current` is available, use the [project server](../../docs/systems/project-server.md).
+Check `worktree.list` against the assigned checkout and call `worktree.select`
+with its absolute project path before editing. A resumed chat can still point
+at the main checkout. Verify `editor.context` and pass the new `selection_id`
+on writes. This server supports saved solids. Use the editor for rendered views.
+
 For a direct HTTP client, send JSON-RPC `initialize` first and reuse the returned `Mcp-Session-Id` header on later calls, including `tools/list`. An HTTP 400 without this header can mean a live server with no session. Read `editor.viewer` without arguments to see the current document, slots, overlays and clip before changing a view. In the engine repository, [record clips in a private editor](../../docs/systems/animation.md#record-and-inspect-a-viewer-clip) to leave a person's view intact.
 
 For [terrain foliage](../../docs/systems/terrain.md#paint-grass-and-place-trees), call `scene.foliage_snapshot` before editing. Read `scene.foliage_stats` with `{"tree":0,"dump":true}` to locate a joint or recover the paint. Capture the same view before and after a hit or wind change. Guide offsets alone cannot show that the tips moved and roots stayed planted.

@@ -2,6 +2,11 @@
 
 Proposed implementation plan for Linux. The commands, project file and panel below are design targets.
 
+Milestone 1 now has a [Linux implementation and setup guide](../systems/project-server.md).
+It supports stdio, worktree switching and saved solids. Use `genos-engine mcp stop`
+to shut down a clean server with no clients. The restart command, GUI
+attachment and game integration remain later milestones.
+
 An author opens the editor while two Codex chats work on the same project.
 One agent adjusts a wheel. The other inspects terrain. The author follows
 the wheel edit, closes the window, and returns later. Both agents keep their
@@ -49,7 +54,7 @@ independently on every connection.
 3. Derive the socket name from a stable digest of the canonical root path.
    Keep builds out of the name. Symlinks converge, separate worktrees diverge,
    and a rebuild still finds the old owner.
-4. Use a private per-user directory under `$XDG_RUNTIME_DIR/genos`. Check
+4. Use a private per-user directory under `$XDG_RUNTIME_DIR/genos-projects`. Check
    directory ownership, peer credentials, full root, protocol version and
    backend identity before admitting a client. Reject mismatches. Never
    select the first live PID, a default port or an engine sample scene.
