@@ -350,6 +350,59 @@ fn channels_of(color_type: u8) -> usize {
     }
 }
 
+/// PNG of tightly packed RGB8 rows.
+#[must_use]
+pub fn encode_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(rgb.len());
+    for y in 0..height {
+        raw.push(0);
+        let row = usize::try_from(y * width * 3).unwrap_or_default();
+        for i in row..row + usize::try_from(width * 3).unwrap_or_default() {
+            raw.push(rgb.get(i).copied().unwrap_or(0));
+        }
+    }
+    let mut zlib = Vec::new();
+    zlib.extend_from_slice(&[0x78, 0x01]);
+    let mut adler_s1: u32 = 1;
+    let mut adler_s2: u32 = 0;
+    let mut rest = raw.as_slice();
+    while !rest.is_empty() {
+        let take = rest.len().min(65535);
+        let last = take == rest.len();
+        zlib.push(u8::from(last));
+        let length = u16::try_from(take).unwrap_or(u16::MAX);
+        zlib.extend_from_slice(&length.to_le_bytes());
+        zlib.extend_from_slice(&(!length).to_le_bytes());
+        zlib.extend_from_slice(&rest[..take]);
+        for byte in &rest[..take] {
+            adler_s1 = (adler_s1 + u32::from(*byte)) % 65521;
+            adler_s2 = (adler_s2 + adler_s1) % 65521;
+        }
+        rest = &rest[take..];
+    }
+    zlib.extend_from_slice(&((adler_s2 << 16) | adler_s1).to_be_bytes());
+
+    let mut png = Vec::new();
+    png.extend_from_slice(SIGNATURE);
+    write_chunk(&mut png, b"IHDR", &{
+        let mut hdr = Vec::new();
+        hdr.extend_from_slice(&width.to_be_bytes());
+        hdr.extend_from_slice(&height.to_be_bytes());
+        hdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        hdr
+    });
+    write_chunk(&mut png, b"IDAT", &zlib);
+    write_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&u32::try_from(data.len()).unwrap_or(u32::MAX).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&png_crc(kind, data).to_be_bytes());
+}
+
 fn png_crc(kind: &[u8; 4], body: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for &byte in kind.iter().chain(body.iter()) {
