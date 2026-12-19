@@ -68,6 +68,13 @@ in `genos-render`, `genos-stress`, `genos-debug` (except a whitelist), and
 `LP_NUM_THREADS=1`. Each shard runs one test process at a time (the `ci`
 profile in `.config/nextest.toml`), because a house pod has 16 GiB.
 
+The `ci` profile kills a test that runs 4 slow-timeout periods (240 s), and one
+in `genos-render`, `genos-stress`, `genos-debug` or `genos-restir-ref` that runs
+8 (480 s). The test fails with its own name, so an oversized fixture is a named
+failure in minutes, not a 45-minute job timeout. The limits sit at 3.3x and 2.3x
+the slowest test measured on the house runners (8 Dec 2026). Shrink the
+fixture; do not raise the limit.
+
 A `harness = false` test target must answer the libtest list protocol, as
 `crates/bake/tests/materials_gate.rs` does: `--list` prints `<name>: test`,
 `--list --ignored` prints nothing, and a name filter that does not match exits
