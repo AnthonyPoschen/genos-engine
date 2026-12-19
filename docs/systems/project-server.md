@@ -206,6 +206,11 @@ can change local preferences.
 
 ## Native Settings
 
+The active editor draws as fast as the GPU and display allow. It polls for
+MCP requests between frames. During Play and while minimized it only pumps
+window events. Closing the window stops viewport rendering. **FPS update
+rate** controls how often the counter refreshes.
+
 Click the sliders between **Ask** and **Play**. The first switch shows FPS and
 frame time at the bottom right. **Performance** sets the update rate and
 light markers and lists live timings and work counts. **Rendering** groups
