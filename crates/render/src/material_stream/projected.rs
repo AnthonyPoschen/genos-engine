@@ -92,7 +92,9 @@ fn pixels_per_metre(bounds: Bounds, matrix: &[f32; 16], viewport: [f32; 2]) -> f
 }
 
 impl DemandCache {
-    pub(crate) fn new(mode: Option<&str>) -> Self {
+    pub(crate) fn new(args: &[&str], mirror: Option<&str>) -> Self {
+        let mode = args.windows(2).rev().find(|pair| pair[0] == "--mip-mode")
+            .map(|pair| pair[1]).or(mirror);
         Self {
             reference: mode == Some("reference"),
             validate: mode == Some("validate"),
@@ -342,6 +344,16 @@ mod tests {
     use super::*;
     use crate::world::{identity_pose, MaterialAtlas, Object, Surface};
     use genos_scene::{Floor, Scene, Vec3};
+
+    #[test]
+    fn explicit_mip_mode_overrides_the_environment() {
+        let mirror = Some("reference");
+        assert!(DemandCache::new(&[], mirror).reference);
+        let estimate = DemandCache::new(&["--mip-mode", "estimate"], mirror);
+        assert!(!estimate.reference && !estimate.validate);
+        let check = DemandCache::new(&["--mip-mode", "validate"], mirror);
+        assert!(!check.reference && check.validate);
+    }
 
     #[test]
     fn queue_discards_departures_promotes_approaches_and_drains() {

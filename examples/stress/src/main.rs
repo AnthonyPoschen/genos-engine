@@ -208,6 +208,7 @@ genos-stress noise-gate [--size WxH] [--settle N] [--frames N] [--preset NAME]
                             uses screen. The other presets keep hash. This flag and the
                             variable override the preset
   --denoise-screen on|off   alias of --denoise-launch (on is screen, off is hash)
+  --mip-mode MODE           estimate (default), reference or validate (overrides GENOS_MIP_MODE)
   --gpu-times N             print GPU times every N frames (GENOS_GPU_TIMES)
   --profile-passes FILE     write GPU pass times as CSV (GENOS_PROFILE_PASSES).
                             The argument wins. When --gpu-times was omitted
@@ -638,6 +639,12 @@ fn options() -> Result<Options, String> {
             "--denoise-variance" => opts.denoise_variance = Some(value()?),
             "--denoise-launch" => opts.denoise_launch = Some(value()?),
             "--denoise-screen" => opts.denoise_screen = Some(value()?),
+            "--mip-mode" => {
+                let mode = value()?;
+                if !matches!(mode.as_str(), "estimate" | "reference" | "validate") {
+                    return Err(format!("unknown --mip-mode {mode}"));
+                }
+            }
             "--gpu-times" => opts.gpu_times = Some(value()?),
             "--profile-passes" => opts.profile_passes = Some(PathBuf::from(value()?)),
             arg if arg.starts_with("--profile-passes=") => {

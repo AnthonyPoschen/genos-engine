@@ -3108,6 +3108,8 @@ impl Gpu {
             let transfer_queue = queue;
             let materials = genos_load::MaterialSettings::default();
 
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let mut gpu = Self {
                 get_instance,
                 get_device,
@@ -3299,10 +3301,10 @@ impl Gpu {
                 gpu_kind,
                 query_pool: std::ptr::null_mut(),
                 hdr_time_pool: std::ptr::null_mut(),
-                demand_cache: crate::material_stream::DemandCache::new(std::env::var("GENOS_MIP_MODE").ok().as_deref()),
+                demand_cache: {
+                    crate::material_stream::DemandCache::new(&refs, std::env::var("GENOS_MIP_MODE").ok().as_deref())
+                },
                 gpu_times: {
-                    let args: Vec<String> = std::env::args().skip(1).collect();
-                    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                     let env = std::env::var("GENOS_GPU_TIMES").ok();
                     let metrics_env = std::env::var("GENOS_GI_METRICS").ok();
                     let every = gpu_times_every(&refs, env.as_deref())?;

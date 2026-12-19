@@ -513,9 +513,12 @@ can increase residency. The closest tested disagreement before this guard
 was an attachment near world Z −16365 m. Use the following checks when
 changing the estimate.
 
-- `GENOS_MIP_MODE=reference` uses the old projected triangle sampler
+In `genos-stress`, `--mip-mode` overrides `GENOS_MIP_MODE`. The default
+is `estimate`. The environment accepts the same three values.
+
+- `--mip-mode reference` uses the old projected triangle sampler
   (up to 4,096 triangles per draw) for the whole frame.
-- `GENOS_MIP_MODE=validate` renders the estimate and evaluates the old
+- `--mip-mode validate` renders the estimate and evaluates the old
   sampler for the same camera and draws. `mip_check` counts visible part
   requests, finer and coarser requests, losses within 12 m of the camera
   and losses after combining atlas views. `mip_loss` locates the first
