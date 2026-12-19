@@ -198,6 +198,45 @@ fn project_context_tool() -> Value {
         )
 }
 
+fn integer_range(minimum: i64, maximum: i64) -> Value {
+    json::object([
+        ("type", json::string("integer")),
+        ("minimum", json::int(minimum)),
+        ("maximum", json::int(maximum)),
+    ])
+}
+
+fn project_history_tool() -> Value {
+    let limits =
+        crate::project::HISTORY_LIMITS.map(|(key, maximum)| (key, integer_range(1, maximum)));
+    let patch = json::object([
+        ("type", json::string("object")),
+        ("properties", json::object(limits)),
+        ("additionalProperties", json::bool(false)),
+        ("minProperties", json::int(1)),
+    ]);
+    let mut input = schema(
+        &[],
+        vec![
+            ("selection_id", string_schema()),
+            ("patch", patch),
+            ("limit", integer_range(0, 1024)),
+            ("offset", integer_range(0, 1024)),
+        ],
+    );
+    if let Value::Object(fields) = &mut input {
+        fields.push((
+            "dependentRequired".into(),
+            json::object([("patch", json::array(vec![json::string("selection_id")]))]),
+        ));
+    }
+    tool(
+        "project.history",
+        "Read project limits, history usage per open scene and recent activity, newest first. Use offset and limit (default 20, zero for counts only). Pass selection_id and a partial patch to save new limits. Lower limits can discard undo history and request receipts.",
+        input,
+    )
+}
+
 // The bridge adds its own guards to the same native controls the HTTP editor lists.
 fn workspace_tool(name: &str, description: &str, native: &str) -> Option<Value> {
     let mut input = json::parse(native).ok()?;
@@ -234,13 +273,7 @@ fn add_workspace_tools(tools: &mut Vec<Value>) {
 
 #[must_use]
 pub fn project_tools() -> Vec<Value> {
-    let pixels = |maximum| {
-        json::object([
-            ("type", json::string("integer")),
-            ("minimum", json::int(64)),
-            ("maximum", json::int(maximum)),
-        ])
-    };
+    let pixels = |maximum| integer_range(64, maximum);
     let solid = || {
         vec![
             ("handle", string_schema()),
@@ -251,6 +284,7 @@ pub fn project_tools() -> Vec<Value> {
     };
     let mut tools = vec![
         project_context_tool(),
+        project_history_tool(),
         project_tool(
             "read_scene",
             "Read saved solids and the client camera. Pass scene for a background file.",
@@ -353,6 +387,7 @@ pub(crate) fn project_dispatch(
                 name,
                 "scene.open"
                     | "scene.request_status"
+                    | "project.history"
                     | "editor.context"
                     | "editor.select"
                     | "editor.preview"

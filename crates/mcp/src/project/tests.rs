@@ -707,3 +707,178 @@ fn saving_an_old_unsaved_journal_carries_its_ids_into_the_scene() -> Result<(), 
     assert_eq!(&*copy_scene(&file.0, "new").picture(None)?.solid_ids, &[2]);
     Ok(())
 }
+
+#[test]
+fn candidate_keeps_the_old_checkpoint_until_activation_and_migrates_receipts() -> Result<(), String>
+{
+    use super::journal::{Journal, OpenMode, Record};
+    use super::{Document, HistorySettings};
+    let file = Fixture::new("legacy-history");
+    let root = file.0.parent().unwrap();
+    let journal = Journal::new(root, &file.0, OpenMode::Recover)?;
+    let record = Record {
+        revision: 3,
+        saved_revision: 1,
+        text: FILE.into(),
+        history: json::parse(
+            r#"{"ids":[1,2],"next":3,"edits":[
+            {"revision":2,"client":"author","target":"solid:1","request_id":"height",
+             "inverse":{"handle":"solid:1","height":4},"undo_of":null},
+            {"revision":3,"client":"author","target":"solid:1","request_id":"reverse",
+             "inverse":{"handle":"solid:1","height":5},"undo_of":2}
+        ]}"#,
+        )?,
+    };
+    journal.store(FILE, &record)?;
+    let manifest = journal.checkpoint(FILE, &record)?;
+    let settings = HistorySettings {
+        undo_limit: 1,
+        ..HistorySettings::default()
+    };
+    let mut candidate = Document::open(root, &file.0, OpenMode::Resume(&manifest), settings)?;
+    journal.load(FILE, OpenMode::Resume(&manifest))?;
+    candidate.set_limits(settings)?;
+    drop(candidate);
+
+    let recovered = file.open();
+    let author = recovered.connect_as("author".into());
+    let status = author.execute("editor.context", &json::object([]))?;
+    assert_eq!(status.get("oldest_revision"), Some(&json::int(3)));
+    let stale = json::parse(&author.execute("scene.undo", &at(1)).unwrap_err())?;
+    assert_eq!(
+        stale.get("changed_targets_complete"),
+        Some(&json::bool(false))
+    );
+    assert_eq!(
+        stale.get("changed_targets"),
+        Some(&json::array(vec![json::string("solid:1")]))
+    );
+    author.execute("scene.redo", &at(3))?;
+    author.execute("scene.save", &at(4))?;
+    assert_eq!(
+        fs::read_to_string(&file.0).unwrap(),
+        FILE.replace("0.3 1 4", "0.3 1 5")
+    );
+    let retry = json::parse(r#"{"expected_revision":4,"kind":"solid","request_id":"height"}"#)?;
+    let error = file
+        .open()
+        .connect()
+        .execute("spawn_object", &retry)
+        .unwrap_err();
+    let receipt = json::parse(&error)?;
+    assert_eq!(receipt.get("revision"), Some(&json::int(2)));
+    assert_eq!(receipt.get("handle"), Some(&json::string("solid:1")));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_compaction_or_edit_keeps_the_undo_window_and_request_ids() -> Result<(), String> {
+    use super::{Document, HistorySettings, OpenMode};
+    let file = Fixture::new("history-rollback");
+    let root = file.0.parent().unwrap();
+    let mut doc = Document::open(root, &file.0, OpenMode::Recover, HistorySettings::default())?;
+    let mut view = doc.view();
+    let spawn = |rev, id: &str| {
+        json::object([
+            ("kind", json::string("solid")),
+            ("expected_revision", json::int(rev)),
+            ("request_id", json::string(id)),
+        ])
+    };
+    doc.execute("agent", &mut view, "spawn_object", &spawn(1, "spawn"))?;
+    doc.execute("author", &mut view, "scene.undo_agent", &at(2))?;
+    let manifest = doc.checkpoint()?;
+    let path = manifest.get("journal").unwrap().as_str().unwrap();
+    let permissions = fs::metadata(path).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(path, readonly).unwrap();
+
+    let settings = HistorySettings {
+        undo_limit: 1,
+        ..HistorySettings::default()
+    };
+    assert!(doc.set_limits(settings).unwrap_err().contains("read-only"));
+    assert!(doc
+        .execute("agent", &mut view, "spawn_object", &spawn(3, "retry"))
+        .unwrap_err()
+        .contains("read-only"));
+    fs::set_permissions(path, permissions).unwrap();
+    assert_eq!(doc.checkpoint()?, manifest);
+    let result = doc.execute("agent", &mut view, "spawn_object", &spawn(3, "retry"))?;
+    assert_eq!(result.get("undo_count"), Some(&json::int(3)));
+    assert_eq!(result.get("handle"), Some(&json::string("solid:4")));
+    doc.set_limits(settings)?;
+    let restored = file.open().connect_as("author".into());
+    restored.execute("scene.undo_agent", &at(4))?;
+    let result = restored.execute("spawn_object", &spawn(5, "next"))?;
+    assert_eq!(result.get("handle"), Some(&json::string("solid:5")));
+    Ok(())
+}
+
+#[test]
+fn oversized_gesture_keeps_all_unsaved_changes_and_starts_a_new_undo_window() -> Result<(), String>
+{
+    use super::{Document, HistorySettings, OpenMode};
+    use std::fmt::Write;
+    let file = Fixture::new("large-gesture");
+    let mut source = FILE.to_owned();
+    for index in 10..1034 {
+        writeln!(source, "solid {index}:1 2 0 0 0 1 4").unwrap();
+    }
+    fs::write(&file.0, &source).unwrap();
+    let settings = HistorySettings {
+        history_mib: 1,
+        ..HistorySettings::default()
+    };
+    let mut doc = Document::open(
+        file.0.parent().unwrap(),
+        &file.0,
+        OpenMode::Recover,
+        settings,
+    )?;
+    let mut view = doc.view();
+    let spawn = json::parse(r#"{"expected_revision":1,"kind":"solid","request_id":"first"}"#)?;
+    doc.execute("agent", &mut view, "spawn_object", &spawn)?;
+    let picture = doc.picture(&mut view);
+    let mut edited = (*picture.scene).clone();
+    for i in 0..edited.solid_len() {
+        edited.solid_mut(i).height = 12.;
+    }
+    doc.edit_solids(
+        "author",
+        &picture,
+        &edited,
+        &genos_scene::saved::Overrides::default(),
+    )?;
+    assert_eq!(doc.status().get("history_bytes"), Some(&json::int(0)));
+    assert_eq!(
+        doc.last_edit(),
+        Some((
+            3,
+            "author",
+            "solid:1",
+            "edit",
+            ["height".to_owned()].as_slice()
+        ))
+    );
+    drop(doc);
+
+    assert_eq!(fs::read_to_string(&file.0).unwrap(), source);
+    let author = file.open().connect_as("author".into());
+    let recovered = author.picture(None)?;
+    assert!(recovered.dirty);
+    assert_eq!(recovered.scene.solid_len(), 1027);
+    assert!((0..1027).all(|i| recovered.scene.solid(i).height.to_bits() == 12f32.to_bits()));
+    assert!(author.execute("scene.undo_agent", &at(3)).is_err());
+    let patch = json::parse(r#"{"expected_revision":3,"handle":"solid:1","height":7}"#)?;
+    let result = author.execute("set_object", &patch)?;
+    assert_eq!(result.get("oldest_revision"), Some(&json::int(4)));
+    author.execute("scene.undo", &at(4))?;
+    assert_eq!(
+        author.picture(None)?.scene.solid(0).height.to_bits(),
+        12f32.to_bits()
+    );
+    Ok(())
+}

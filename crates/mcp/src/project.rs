@@ -2,6 +2,10 @@
 mod document;
 mod history;
 mod journal;
+mod retention;
+pub use retention::HistorySettings;
+pub(crate) use retention::HISTORY_LIMITS;
+use retention::{Retention, Timeline};
 mod solids;
 #[cfg(test)]
 mod tests;
@@ -23,6 +27,8 @@ pub struct ProjectScene {
     root: PathBuf,
     initial: PathBuf,
     documents: Arc<Mutex<Documents>>,
+    retention: Arc<Mutex<Retention>>,
+    timeline: Arc<Mutex<Timeline>>,
 }
 
 /// A frozen document and client camera for the render thread.
@@ -42,7 +48,7 @@ pub struct ProjectPicture {
 pub struct ProjectSession {
     project: ProjectScene,
     client: String,
-    workspace: Mutex<Workspace>,
+    workspace: Arc<Mutex<Workspace>>,
 }
 
 struct Workspace {
@@ -70,12 +76,18 @@ impl ProjectScene {
     pub fn open_in(root: &Path, path: &Path) -> Result<Self, String> {
         let project = Self::empty(root, path)?;
         project.document(&project.initial)?;
+        project.load_activity();
         Ok(project)
     }
 
     fn empty(root: &Path, initial: &Path) -> Result<Self, String> {
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let mut retention = Retention::default();
+        retention.settings = HistorySettings::load(&root)?;
         Ok(Self {
-            root: root.canonicalize().map_err(|e| e.to_string())?,
+            root,
+            retention: Arc::new(Mutex::new(retention)),
+            timeline: Arc::default(),
             initial: initial.canonicalize().map_err(|e| e.to_string())?,
             documents: Arc::default(),
         })
@@ -85,11 +97,12 @@ impl ProjectScene {
     /// # Errors
     /// Report external changes, inconsistent records and recovery write failures.
     pub fn checkpoint(&self) -> Result<Value, String> {
-        lock(&self.documents)
+        let manifest = lock(&self.documents)
             .values()
             .map(|doc| lock(doc).checkpoint())
-            .collect::<Result<_, _>>()
-            .map(json::array)
+            .collect::<Result<_, _>>()?;
+        self.store_activity()?;
+        Ok(json::array(manifest))
     }
 
     /// Open the exact document revisions in a checkpoint without changing recovery files.
@@ -105,21 +118,30 @@ impl ProjectScene {
             }
             let document = project.load_document(path, OpenMode::Resume(entry))?;
             documents.insert(path.to_owned(), document);
+            lock(&project.retention)
+                .used
+                .insert(path.to_owned(), std::time::Instant::now());
         }
         if !documents.contains_key(&project.initial) {
             return Err("checkpoint omits the initial scene".into());
         }
         drop(documents);
+        project.load_activity();
         Ok(project)
     }
 
     fn document(&self, path: &Path) -> Result<Arc<Mutex<Document>>, String> {
         let mut documents = lock(&self.documents);
-        if let Some(document) = documents.get(path) {
-            return Ok(Arc::clone(document));
-        }
-        let document = self.load_document(path, OpenMode::Recover)?;
-        documents.insert(path.to_owned(), Arc::clone(&document));
+        let document = if let Some(document) = documents.get(path) {
+            Arc::clone(document)
+        } else {
+            let document = self.load_document(path, OpenMode::Recover)?;
+            documents.insert(path.to_owned(), Arc::clone(&document));
+            document
+        };
+        lock(&self.retention)
+            .used
+            .insert(path.to_owned(), std::time::Instant::now());
         Ok(document)
     }
 
@@ -144,9 +166,12 @@ impl ProjectScene {
                 return Err("scene crosses a checkout or project boundary".into());
             }
         }
-        Ok(Arc::new(Mutex::new(Document::open(
-            &self.root, path, mode,
-        )?)))
+        let settings = lock(&self.retention).settings;
+        let mut document = Document::open(&self.root, path, mode, settings)?;
+        if matches!(mode, OpenMode::Recover) {
+            document.set_limits(settings)?;
+        }
+        Ok(Arc::new(Mutex::new(document)))
     }
 
     fn resolve(&self, name: &str) -> Result<PathBuf, String> {
@@ -180,14 +205,16 @@ impl ProjectScene {
 
     #[must_use]
     pub fn connect_as(&self, client: String) -> ProjectSession {
-        ProjectSession {
+        let session = ProjectSession {
             project: self.clone(),
             client,
-            workspace: Mutex::new(Workspace {
+            workspace: Arc::new(Mutex::new(Workspace {
                 active: self.initial.clone(),
                 views: BTreeMap::new(),
-            }),
-        }
+            })),
+        };
+        self.register(&session);
+        session
     }
 
     #[must_use]
@@ -248,7 +275,10 @@ impl ProjectSession {
         }
         let document = self.project.document(&workspace.active)?;
         let mut doc = lock(&document);
-        doc.edit_solids(&self.client, before, after, changes)
+        let previous = doc.revision();
+        let revision = doc.edit_solids(&self.client, before, after, changes)?;
+        self.record_activity(&doc, previous);
+        Ok(revision)
     }
 
     /// The active camera, if the client has already used this view.
@@ -336,6 +366,9 @@ impl ProjectSession {
     /// # Errors
     /// Rejects unknown operations, invalid arguments and conflicting edits.
     pub fn execute(&self, name: &str, args: &Value) -> Result<Value, String> {
+        if name == "project.history" {
+            return self.history_call(args);
+        }
         let mut workspace = lock(&self.workspace);
         let opening = name == "scene.open";
         let path = match (opening, args.get("scene")) {
@@ -350,7 +383,9 @@ impl ProjectSession {
             .views
             .entry(path.clone())
             .or_insert_with(|| doc.view());
+        let previous = doc.revision();
         let result = doc.execute(&self.client, view, name, args)?;
+        self.record_activity(&doc, previous);
         if opening {
             workspace.active = path;
         }

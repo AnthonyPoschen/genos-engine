@@ -9,6 +9,8 @@
 mod captures;
 #[path = "project_server/edits.rs"]
 mod edits;
+#[path = "project_server/history.rs"]
+mod history;
 #[path = "../../../debug/project-server/idle.rs"]
 mod idle;
 #[path = "project_server/process.rs"]

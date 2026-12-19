@@ -237,6 +237,15 @@ impl Engine {
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if method == "tools/call"
+            && tool == "project.history"
+            && params
+                .get("arguments")
+                .and_then(|a| a.get("patch"))
+                .is_some()
+        {
+            project.verify()?;
+        }
         let result = if method == "tools/call"
             && self.views.holding()
             && matches!(
@@ -291,6 +300,7 @@ impl Engine {
             // we acquire the lease, including after a failed candidate activation.
             ProjectScene::resume(&project.root, &project.scene, data)?;
             self.views.activate(project)?;
+            self.scene.activate_history()?;
             self.frozen = false;
             self.writer = Some(lease);
             return Ok(Value::Null);
@@ -395,26 +405,29 @@ pub fn run(project: &Project, runtime: &Path) -> Result<(), String> {
     );
     let mut engine: Option<Engine> = None;
     let mut next = Instant::now();
+    let mut sweep = next;
     loop {
-        let message = if let Some(owner) = engine
-            .as_mut()
-            .filter(|e| !e.frozen && e.writer.is_some() && e.views.open())
-        {
-            if Instant::now() >= next {
-                next = Instant::now() + Duration::from_micros(16_667);
-                owner.views.frame(project);
-                owner.resume_edits(project);
+        let now = Instant::now();
+        let mut wake = now + Duration::from_secs(5);
+        if let Some(owner) = engine.as_mut().filter(|e| !e.frozen && e.writer.is_some()) {
+            if now >= sweep {
+                owner.scene.maintain_history();
+                sweep = wake;
             }
-            match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                Ok(message) => message,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            wake = sweep;
+            if owner.views.open() {
+                if now >= next {
+                    next = now + Duration::from_micros(16_667);
+                    owner.views.frame(project);
+                    owner.resume_edits(project);
+                }
+                wake = wake.min(next);
             }
-        } else {
-            let Ok(message) = rx.recv() else {
-                break;
-            };
-            message
+        }
+        let message = match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+            Ok(message) => message,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let op = wire::text(&message, "op")?;
         let data = message.get("data").ok_or("missing worker data")?;

@@ -120,6 +120,32 @@ impl Journal {
         }
     }
 
+    fn activity(root: &Path) -> Self {
+        Self {
+            scene: root.into(),
+            path: root.join("genos-debug/project-server/activity.log"),
+        }
+    }
+
+    pub(super) fn load_activity(root: &Path) -> Result<Value, String> {
+        let log = Self::activity(root);
+        let Some(meta) = log.check_path()? else {
+            return Ok(json::array(Vec::new()));
+        };
+        if meta.len() > 4 * 1024 * 1024 {
+            return Err(log.failure("activity log exceeds 4 MiB"));
+        }
+        json::parse(&fs::read_to_string(&log.path).map_err(|e| log.failure(e))?)
+    }
+
+    pub(super) fn store_activity(root: &Path, rows: &Value) -> Result<(), String> {
+        let log = Self::activity(root);
+        if log.check_path()?.is_none() && rows.as_array().is_some_and(<[Value]>::is_empty) {
+            return Ok(());
+        }
+        replace(&log.path, json::encode(rows).as_bytes()).map_err(|e| log.failure(e))
+    }
+
     pub(super) fn load(&self, base: &str, mode: OpenMode<'_>) -> Result<Option<Record>, String> {
         if self.check_path()?.is_none() {
             return match mode {

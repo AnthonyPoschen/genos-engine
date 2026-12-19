@@ -165,6 +165,12 @@ impl Bridge<'_> {
     }
 
     fn guard_tool(&mut self, name: &str, args: &mut Value) -> Result<(), String> {
+        if name == "project.history"
+            && args.get("patch").is_none()
+            && args.get("selection_id").is_none()
+        {
+            return Ok(());
+        }
         if name == "editor.ui" {
             let action = args
                 .get("action")

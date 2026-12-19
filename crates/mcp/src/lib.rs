@@ -27,7 +27,7 @@ pub use http::Server;
 pub use json::{encode, parse, Value};
 pub use lighting::publish as publish_lighting;
 pub use live::{camera_value, Host, SCENE_URI};
-pub use project::{ProjectPicture, ProjectScene, ProjectSession};
+pub use project::{HistorySettings, ProjectPicture, ProjectScene, ProjectSession};
 pub use rpc::{
     command_timeout as rpc_timeout, project_initialize, project_read_only, project_tools, tool_content, tool_image,
 };

@@ -291,10 +291,73 @@ covers tracked device allocations, excluding driver overhead and host
 uploads. On lavapipe two 320×180 captures used 37,492,768 tracked bytes.
 The count dropped to zero after both clients left.
 
+## Retain recent edits and activity
+
+Open **Settings → Changes → History**. Each row accepts a preset or an
+integer followed by Enter. Use the filter to find an agent, scene, field or
+revision. Select a scene for exact byte estimates or an activity for the
+full client ID. The panel refreshes every second while open.
+
+These settings belong to the checkout. The editor and agents see the same
+limits. The worker writes changes to `.genos/history.json`. A missing file
+uses the defaults. A reduction can discard older history immediately.
+Increasing a limit later cannot recover entries that were discarded.
+
+| Setting | Default | Range | Effect |
+|---|---:|---:|---|
+| `undo_limit` | 200 | 1–10,000 | Newest edit, undo and redo entries per document |
+| `history_mib` | 32 | 1–512 | Estimated MiB of undo history per document |
+| `receipt_limit` | 4096 | 1–65,536 | Newest committed request IDs per document |
+| `activity_minutes` | 60 | 1–1440 | Time since an edit appeared in the review list |
+| `disconnected_minutes` | 30 | 1–1440 | Time since the client's last connection closed |
+| `idle_minutes` | 10 | 1–1440 | Time since a saved background scene was used |
+
+Call `project.history` with `{}` to see settings, usage for open documents
+and the newest 20 activity entries. Set `limit` to zero for a summary.
+Use `offset` and `limit` to page through `activity_count` entries. Both
+accept 0–1024. A new edit moves older entries down. Match by scene and
+revision when reviewing a changing list.
+
+For example, after selecting the worktree, call `project.history` with
+this partial update to keep a shorter undo window. This leaves the scene
+revision and all other limits alone.
+
+```json
+{"selection_id":"…","patch":{"undo_limit":100,"history_mib":16}}
+```
+
+The current scene snapshot is the recovery checkpoint. Each successful
+edit keeps a suffix of history that meets both undo limits. If one edit
+exceeds the byte limit, its scene changes still apply and the undo window
+starts again after it. Unsaved changes stay in the journal. A stale
+revision error reports `changed_targets_complete: false` when the server
+cannot describe every intervening change. Read the current scene again.
+
+- `undo_count` includes undo and redo records. `oldest_revision` is null
+  for an empty window. `history_bytes` estimates retained entries, inverse
+  data and the journal's in-memory JSON. `receipt_bytes` estimates the
+  separate receipt index and its journal copy. Neither measures total
+  process memory, scene data, renderer allocations or transient buffers.
+- The review list keeps up to 1024 summaries across the project. Entries
+  include client, scene, revision, action, target and up to 12 field names.
+  They expire at the earlier time limit. Expiry leaves undo and request receipts intact. A checkpoint writes the list to the private
+  `genos-debug/project-server/activity.log`. A crash can lose summaries
+  since the last checkpoint. Accepted edits recover independently.
+- The worker checks for idle scenes every five seconds, including when
+  headless. It releases clean inactive documents and their cached private
+  views. It retains the initial scene, active scenes and all unsaved scenes.
+  Opening an unloaded scene recovers its saved history and starts a fresh
+  private view. The project server's own idle shutdown remains separate.
+
+Run `cargo test --locked -p genos-engine --test project_server history::`
+to exercise the MCP path, worktree guard, independent receipt limit and
+restart. Run `cargo test --locked -p genos-mcp --lib project::` for
+disconnect expiry, private view eviction, oversized edits and recovery.
+
 ## Recover unsaved edits
 
-Before acknowledging an edit, the backend writes the full scene and edit
-history to a private journal under `genos-debug/project-server/` in the
+Before acknowledging an edit, the backend writes the full scene, retained
+history and request receipts to a private journal under `genos-debug/project-server/` in the
 project root. Keep this directory out of version control. Each file name
 uses the hash of the canonical scene path. Keep the checkout in place
 while edits are unsaved.
@@ -322,10 +385,12 @@ ID with the edit and returns it on success. After a lost reply, check
 from a fresh connection after checking the worktree.
 
 A committed receipt includes the original client, handle and revision,
-even after a later undo. Reusing a committed ID in that document returns
+even after a later undo. Reusing an ID while its receipt is retained returns
 the receipt as a tool error without applying a change. An `unknown`
-outcome means the current history has no receipt. Inspect the document
-before deciding what to do. For an interrupted save, check
+outcome means the server has no retained receipt. The request might have
+committed and expired. Inspect the document
+before deciding what to do. Older workers cannot read the separate receipt
+index after a downgrade. For an interrupted save, check
 `saved_revision` and the source file. The bridge never resends edits.
 
 ## Restart or upgrade

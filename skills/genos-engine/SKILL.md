@@ -25,6 +25,13 @@ saves the whole shared scene on release. Use a private preview for
 speculative changes. Follow the [Ask protocol](../../docs/systems/project-server.md#ask-an-agent)
 to claim a request on the selected worktree.
 
+Use [`project.history`](../../docs/systems/project-server.md#retain-recent-edits-and-activity)
+with `{"limit":0}` to check retention and per-scene usage. Omit the limit
+to review the newest 20 edits. If a receipt is `unknown`, inspect the
+current objects before retrying. An old receipt may have expired even if
+the edit committed. A partial settings patch requires `selection_id` and
+can shorten history for all clients.
+
 For [native controls](../../docs/systems/project-server.md#inspect-and-customize-a-solid),
 check `editor.context` → `author`. Selecting a solid in your private view
 leaves the author's selection alone. Read `editor.ui` → `effective.tools` before adding a tool.

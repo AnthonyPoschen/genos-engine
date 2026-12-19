@@ -4,7 +4,7 @@ use super::{
     journal::{Journal, OpenMode, Record},
     number,
     solids::{self, Rows},
-    text,
+    text, HistorySettings,
 };
 use crate::{
     json::{self, object, string, Value},
@@ -32,8 +32,16 @@ pub(super) struct Document {
     journal: Journal,
     record: Record,
     history: History,
+    last_edit: Option<LastEdit>,
     rendered: OnceLock<Arc<Scene>>,
     solid_ids: OnceLock<Arc<[u64]>>,
+}
+
+struct LastEdit {
+    client: String,
+    target: String,
+    action: &'static str,
+    fields: Vec<String>,
 }
 
 pub(super) struct View {
@@ -50,7 +58,12 @@ struct Preview {
 }
 
 impl Document {
-    pub fn open(root: &Path, path: &Path, mode: OpenMode<'_>) -> Result<Self, String> {
+    pub fn open(
+        root: &Path,
+        path: &Path,
+        mode: OpenMode<'_>,
+        settings: HistorySettings,
+    ) -> Result<Self, String> {
         let journal = Journal::new(root, path, mode)?;
         let source = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let record = journal.load(&source, mode)?.unwrap_or_else(|| Record {
@@ -66,7 +79,7 @@ impl Document {
         let mut camera = Camera::new(x, z, checkpoint.yaw);
         camera.set_pose(Vec3::new(x, y, z), checkpoint.yaw, checkpoint.pitch);
         let host = Self::host_from_solids(&entry.saved.solids, &entry.overrides, camera.clone())?;
-        let history = History::restore(&record.history, &host, record.revision)?;
+        let history = History::restore(&record.history, &host, record.revision, settings)?;
         if let Some(ids) = solids::saved_ids(&record.text, &entry.saved.solids)? {
             if record.history.is_null() {
                 host.restore_solid_ids(ids.0, ids.1)?;
@@ -86,6 +99,7 @@ impl Document {
             journal,
             record,
             history,
+            last_edit: None,
             rendered: OnceLock::new(),
             solid_ids: OnceLock::new(),
         })
@@ -159,6 +173,42 @@ impl Document {
             scene,
             camera: view.camera.clone(),
         }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.record.revision
+    }
+
+    pub fn last_edit(&self) -> Option<(u64, &str, &str, &'static str, &[String])> {
+        let edit = self.last_edit.as_ref()?;
+        Some((
+            self.revision(),
+            &edit.client,
+            &edit.target,
+            edit.action,
+            &edit.fields,
+        ))
+    }
+
+    pub fn set_limits(&mut self, settings: HistorySettings) -> Result<(), String> {
+        let mut history = self.history.clone();
+        if history.set_limits(settings) {
+            self.check_source()?;
+            let record = Record {
+                revision: self.record.revision,
+                saved_revision: self.record.saved_revision,
+                text: self.record.text.clone(),
+                history: history.snapshot(&self.host),
+            };
+            self.journal.store(&self.source, &record)?;
+            self.record = record;
+        }
+        self.history = history;
+        Ok(())
     }
 
     pub fn dirty(&self) -> bool {
@@ -373,13 +423,17 @@ impl Document {
     }
 
     pub fn status(&self) -> Value {
-        object([
+        let mut status = object([
             ("scene", string(&self.name)),
             ("path", string(self.path.display().to_string())),
             ("revision", number(self.record.revision)),
             ("saved_revision", number(self.record.saved_revision)),
             ("dirty", json::bool(self.dirty())),
-        ])
+        ]);
+        for (key, value) in self.history.status() {
+            append(&mut status, key, value);
+        }
+        status
     }
 
     fn index(&self, handle: &str) -> Result<usize, String> {
@@ -403,7 +457,13 @@ impl Document {
                 let edit = self
                     .history
                     .undo((name == "scene.undo").then_some(client))?;
-                (Action::Undo(edit.revision), Some(edit))
+                (
+                    Action::Undo {
+                        id: edit.revision,
+                        author: edit.client == AUTHOR,
+                    },
+                    Some(edit),
+                )
             }
             "scene.redo" => {
                 let undo = self.history.redo()?;
@@ -509,14 +569,19 @@ impl Document {
             .checked_add(1)
             .filter(|r| i64::try_from(*r).is_ok())
             .ok_or("revision exhausted")?;
+        let activity = match action {
+            Action::Edit => "edit",
+            Action::Undo { .. } => "undo",
+            Action::Redo(_) => "redo",
+        };
         let change = Change {
             client: client.into(),
             revision,
             target: target.clone(),
             inverse: Inverse::Batch(deltas),
             action,
-            request_id: request_id.map(str::to_owned),
         };
+        let fields = change.fields();
         let edited = rows.solids();
         let overrides = rows.overrides()?;
         let staged = Self::host_from_solids(&edited.solids, &overrides, self.initial.clone())?;
@@ -526,11 +591,13 @@ impl Document {
             text = overrides.merge_into(&text);
         }
         rows.append_ids(&mut text)?;
+        let mut history = self.history.clone();
+        history.push(change, request_id);
         let record = Record {
             revision,
             saved_revision: self.record.saved_revision,
             text,
-            history: self.history.snapshot(&staged, &change),
+            history: history.snapshot(&staged),
         };
         genos_scene_lib::parse_str(&record.text)?;
         self.journal.store(&self.source, &record)?;
@@ -540,7 +607,13 @@ impl Document {
         self.host = staged;
         self.overrides = Arc::new(overrides);
         self.solids = edited.solids;
-        self.history.push(change);
+        self.history = history;
+        self.last_edit = Some(LastEdit {
+            client: client.to_owned(),
+            target: target.clone(),
+            action: activity,
+            fields,
+        });
         Ok(Some(target))
     }
 
