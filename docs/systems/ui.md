@@ -6,6 +6,13 @@ The UI owns layout, pointer hits, and the lighting panel. A menu and an in-game 
 
 A game places UI on the viewport or on a world point. Focus, hover, and press change the look of an element. A player can drag a panel. On Omarchy, the lighting panel uses the current theme colors. A theme change updates those colors without a process restart. A camera frame shows the current frame rate and a line graph of stage time. The editor dock, the curve editor, and the node wires live in the same crate. [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md) is proposed. The live editor still uses the drawer below.
 
+## Desktop text
+
+Both Linux editor windows load `genos_ui::desktop_face` once per window.
+[WorkspaceFont](../../crates/ui/src/workspace_font.rs) measures, wraps and paints
+the labels from the same glyphs. Use its `tail` method to keep the end of a
+long path or the text at a typing cursor visible.
+
 ## Intent
 
 Children in the flow use Clay sizing. A child with a place stays out of that flow.
