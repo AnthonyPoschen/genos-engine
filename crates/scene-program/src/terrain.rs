@@ -3,6 +3,8 @@
 mod damage;
 mod foliage;
 mod inset;
+mod project;
+pub use project::ProjectTerrain;
 mod refinement;
 mod tessellation;
 use super::Show;

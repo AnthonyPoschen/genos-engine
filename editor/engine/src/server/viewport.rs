@@ -19,40 +19,15 @@ use genos_mcp::{
 use genos_render::World;
 use genos_scene::Scene;
 use std::path::Path;
-use std::sync::{mpsc, Arc};
+use std::sync::mpsc;
 pub(super) use window::display_request;
 use window::Viewport;
 use workspace::Workspace;
 
-#[derive(Default)]
-struct Worlds(Option<(Arc<Scene>, World)>);
+mod worlds;
+use worlds::Worlds;
 
-impl Worlds {
-    fn get(&mut self, picture: &ProjectPicture) -> &World {
-        self.get_with(picture, None)
-    }
-    fn get_with(
-        &mut self,
-        picture: &ProjectPicture,
-        prefs: Option<&preferences::Preferences>,
-    ) -> &World {
-        let scene = &picture.scene;
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|(last, _)| !Arc::ptr_eq(last, scene))
-        {
-            self.0 = None;
-        }
-        &self
-            .0
-            .get_or_insert_with(|| (Arc::clone(scene), studio((**scene).clone(), prefs)))
-            .1
-    }
-}
-
-// The project document currently loads only saved solids. Light the inspection
-// copy so an empty scene program still shows shape and depth.
+// Give saved solids a studio light when there is no authored environment.
 fn studio(mut scene: Scene, prefs: Option<&preferences::Preferences>) -> World {
     use genos_scene::{AmbientMode, Light, LightingPreset, LightingSettings, Sky, Vec3};
     scene.sky = Some(Sky {
@@ -315,6 +290,9 @@ impl Views {
     pub fn detach(&mut self, token: &str) {
         self.ask.detach(token);
         self.captures.release(token);
+        if self.captures.len() == 0 {
+            self.worlds = Worlds::default();
+        }
     }
 
     pub fn capture(

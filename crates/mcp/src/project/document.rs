@@ -21,6 +21,7 @@ use std::{
 };
 
 pub(super) struct Document {
+    terrain: Option<Arc<genos_scene_lib::Entry>>,
     path: PathBuf,
     name: String,
     source: String,
@@ -87,7 +88,13 @@ impl Document {
                 return Err("genos-solid-ids disagree with the recovery journal".into());
             }
         }
+        let terrain = matches!(entry.kind, genos_scene_lib::Kind::Terrain { .. }).then(|| {
+            let mut source = entry.clone();
+            source.path = Some(path.to_owned());
+            Arc::new(source)
+        });
         Ok(Self {
+            terrain,
             path: path.into(),
             name: entry.name,
             source,
@@ -159,6 +166,7 @@ impl Document {
             ),
         };
         super::ProjectPicture {
+            terrain: self.terrain.clone(),
             path: self.path.clone(),
             name: self.name.clone(),
             revision: self.record.revision,

@@ -65,11 +65,16 @@ fn native_search_and_reopen_keep_the_agents_picture_and_source_intact(
     let restored = Menu::new(Some(config));
     assert!(restored.prefs.fps().enabled);
     let mut author_world = Worlds::default();
-    let world = author_world.get_with(&picture, Some(&restored.prefs));
+    let world = author_world.get(
+        &picture,
+        &mut picture.camera.clone(),
+        Some(&restored.prefs),
+        None,
+    )?;
     assert!(world.scene.sky.is_none());
     let mut captures = Worlds::default();
     let agent = other.picture(None)?;
-    let world = captures.get(&agent);
+    let world = captures.get(&agent, &mut agent.camera.clone(), None, None)?;
     assert!(world.scene.sky.is_some());
     assert!(!world.scene.fps_counter.enabled);
     assert_eq!(agent.revision, 1);

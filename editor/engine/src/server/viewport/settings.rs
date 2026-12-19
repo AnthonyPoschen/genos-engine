@@ -311,6 +311,7 @@ impl Menu {
             Page::Scenes => {
                 self.catalog.open_scene(index, author)?;
                 self.close();
+                return Ok(Effect::Redraw);
             }
             Page::Checkpoints => {
                 let mut picture = author.picture(None)?;
