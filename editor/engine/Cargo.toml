@@ -1,0 +1,25 @@
+[package]
+name = "genos-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+genos-render = { path = "../../crates/render" }
+genos-ask = { path = "../../crates/ask" }
+genos-editor-dock = { path = "../../crates/editor-dock" }
+genos-gizmo = { path = "../../crates/gizmo" }
+genos-input = { path = "../../crates/input" }
+genos-ui = { path = "../../crates/ui" }
+genos-window = { path = "../../crates/window" }
+
+genos-mcp = { path = "../../crates/mcp" }
+genos-load = { path = "../../crates/load" }
+genos-scene-lib = { path = "../../debug/scene-lib" }
+genos-scene = { path = "../../crates/scene" }
+
+[dev-dependencies]
+genos-json = { path = "../../crates/json" }

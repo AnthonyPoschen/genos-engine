@@ -164,6 +164,35 @@ impl Bridge<'_> {
         Ok(())
     }
 
+    fn guard_tool(&mut self, name: &str, args: &mut Value) -> Result<(), String> {
+        if name == "editor.ui" {
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("describe");
+            let write = action == "write";
+            let read = matches!(action, "describe" | "bindings" | "read" | "validate");
+            if !read || args.get("selection_id").is_some() {
+                self.authorize(args)?;
+            }
+            if write
+                && args
+                    .get("expected_revision")
+                    .and_then(Value::as_u64)
+                    .is_none_or(|rev| rev == 0)
+            {
+                return Err("editor.ui write requires expected_revision from read_scene".into());
+            }
+        } else {
+            let ask = name == "editor.context"
+                && matches!(args, Value::Object(fields) if fields.iter().any(|(k,_)| k != "scene"));
+            if !project_read_only(name) || ask {
+                self.authorize(args)?;
+            }
+        }
+        Ok(())
+    }
+
     fn forward(&mut self, method: &str, params: Value) -> wire::Rpc {
         let connection = self.connection.as_mut().map_err(|e| (-32000, e.clone()))?;
         let result = connection.call(method, params);
@@ -191,12 +220,8 @@ impl Bridge<'_> {
                 if name.starts_with("worktree.") {
                     return Ok(tool_result(self.worktree(&name, &args)));
                 }
-                let ask = name == "editor.context"
-                    && matches!(&args, Value::Object(fields) if fields.iter().any(|(k,_)| k != "scene"));
-                if !project_read_only(&name) || ask {
-                    if let Err(error) = self.authorize(&mut args) {
-                        return Ok(tool_result(Err(error)));
-                    }
+                if let Err(error) = self.guard_tool(&name, &mut args) {
+                    return Ok(tool_result(Err(error)));
                 }
                 self.forward(
                     method,

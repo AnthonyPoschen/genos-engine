@@ -77,7 +77,7 @@ impl Setting {
     pub const PERF: &'static [Self] = &[Self::Fps, Self::FpsHz, Self::Lights];
     pub const LIMITS: &'static [Self] = &[Self::Clamp];
 
-    fn all() -> impl Iterator<Item = Self> {
+    pub fn all() -> impl Iterator<Item = Self> {
         [
             Self::SCENE,
             Self::FEATURES,
@@ -96,7 +96,7 @@ impl Setting {
             .filter(|mode| *mode != ViewMode::Light)
     }
 
-    fn definition(self) -> (&'static str, &'static str, Scale) {
+    pub(super) fn definition(self) -> (&'static str, &'static str, Scale) {
         use Scale::{Multiplier, Ratio, Toggle};
         match self {
             Self::View => ("view", "View", Scale::View),
@@ -143,7 +143,7 @@ impl Setting {
 }
 
 #[derive(Clone, Copy)]
-enum Scale {
+pub(super) enum Scale {
     Toggle,
     View,
     Preset,

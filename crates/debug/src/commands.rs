@@ -155,41 +155,8 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
                 "ack":{"type":"integer","minimum":1,"description":"Complete the pending request and discard its attached audio and events."}
             }
         }"#,
-        "editor_ui" => r#"{
-            "type":"object","additionalProperties":false,
-            "properties":{
-                "action":{"enum":["describe","bindings","read","write","validate","apply","save","reload"],"description":"Default describe returns configuration, sources and examples. Query bindings first."},
-                "binding":{"type":"string","description":"Probe a binding by ID or target a read/write."},
-                "value":{"description":"Typed value for write. Omit for a button."},
-                "scope":{"enum":["session","system","project"],"description":"Default session. save requires system or project."},
-                "patch":{"type":"object","description":"Merge theme, panels or components by ID. inspectors replaces an ordered row array per object kind. Null removes an override from this layer."}
-            }
-        }"#,
-        "editor_tool" => r#"{
-            "type":"object","additionalProperties":false,"required":["name","targets","sliders"],
-            "properties":{
-                "name":{"type":"string","minLength":1,"maxLength":40,"description":"Unique tool name without leading or trailing spaces."},
-                "scene":{"type":"string","description":"Reject the tool if the author now views a different scene."},
-                "targets":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"oneOf":[
-                    {"type":"object","additionalProperties":false,"required":["name"],
-                     "properties":{"name":{"type":"string","minLength":1}}},
-                    {"type":"object","additionalProperties":false,"required":["kind","id"],
-                     "properties":{
-                        "kind":{"type":"string","minLength":1},
-                        "id":{"type":"string","minLength":1,"description":"Scene handle (index:generation)."}
-                     }}
-                ]}},
-                "sliders":{"type":"array","minItems":1,"maxItems":4,"items":{
-                    "type":"object","additionalProperties":false,"required":["label","field","min","max"],
-                    "properties":{
-                        "label":{"type":"string","minLength":1,"maxLength":40,"description":"Unique slider label without leading or trailing spaces."},
-                        "field":{"type":"string","minLength":1,"description":"Use x, y, z, height, base, size, half_x, half_z or absorption. Include every target's current value in the range. Lights also support brightness (0 to 4, include 1) and warmth (0 to 1, include 0.5)."},
-                        "min":{"type":"number"},
-                        "max":{"type":"number","description":"Must exceed min."}
-                    }
-                }}
-            }
-        }"#,
+        "editor_ui" => genos_mcp::command::EDITOR_UI_SCHEMA,
+        "editor_tool" => genos_mcp::command::EDITOR_TOOL_SCHEMA,
         "editor_anim_params" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open mesh document with an animator (set_anim)."},"params":{"type":"object","additionalProperties":{"type":"number"},"description":"Parameter name to value, for example speed, aiming, firing, reloading. They hold until changed."},"ground":{"type":"object","description":"The viewer's test ground under the feet: kind flat, slope (degrees, rising forward), step (height, under the left side) or stairs (height, run).","properties":{"kind":{"type":"string","enum":["flat","slope","step","stairs"]},"degrees":{"type":"number"},"height":{"type":"number"},"run":{"type":"number"}},"required":["kind"]}},"required":["document"]}"#,
         "editor_anim_state" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open mesh document with an animator."}},"required":["document"]}"#,
         "editor_anim_limits" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open native mesh document that links a skeleton."},"bones":{"type":"array","items":{"type":"string"},"description":"The bones whose limits the viewer draws: names of bones with a limit, or [\"all\"]. An empty list stops the draw. Omit it to read only."}},"required":["document"]}"#,

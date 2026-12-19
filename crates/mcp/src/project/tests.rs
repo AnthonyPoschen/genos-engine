@@ -504,3 +504,110 @@ fn native_redo_recovers_spawn_and_edit_without_renumbering_other_solids() -> Res
     assert_eq!(fs::read_to_string(&file.0).unwrap(), saved);
     Ok(())
 }
+
+#[test]
+fn inspector_gesture_reopens_and_undo_keeps_another_clients_edit() -> Result<(), String> {
+    use genos_scene::{saved::Overrides, Quat, Vec3};
+    let file = Fixture::new("inspector-gesture");
+    let source = format!("{FILE}override model 0 name Packing box\noverride solid 0 x 8\n");
+    fs::write(&file.0, &source).unwrap();
+    let scene = file.open();
+    let author = scene.connect_as("author".into());
+    let agent = scene.connect();
+    let before = author.picture(None)?;
+    let mut after = (*before.scene).clone();
+    let h = after.solid_handle(0).unwrap();
+    let mut edits = Overrides::default();
+    assert_eq!(author.edit_solids(&before, &after, &edits)?, 1);
+    let rotation = Quat::from_axis_angle(Vec3::X, 1.25);
+    let scale = Vec3::new(2., 3., 4.);
+    let color = [0.2, 0.4, 0.6];
+    after.set_rotation(h, rotation).unwrap();
+    after.set_scale(h, scale).unwrap();
+    after.solid_mut(0).color = color;
+    after.solid_mut(1).position = Vec3::new(4., 2., 3.);
+    edits.rename(&after, h, "Red team")?;
+    assert_eq!(author.edit_solids(&before, &after, &edits)?, 2);
+    assert!(agent
+        .edit_solids(&before, &after, &edits)
+        .unwrap_err()
+        .contains("solid:2"));
+    agent.execute(
+        "set_object",
+        &json::parse(r#"{"handle":"solid:1","height":9,"expected_revision":2}"#).unwrap(),
+    )?;
+    author.execute("scene.save", &at(3))?;
+    let saved = fs::read_to_string(&file.0).unwrap();
+    assert!(saved.contains("override model 0 name Packing box"));
+    let recovered = file.open().connect_as("author".into());
+    let picture = recovered.picture(None)?;
+    let pose = picture.scene.local_transform(h);
+    assert!((pose.rotation.x - rotation.x).abs() < 1e-5);
+    assert_eq!(pose.scale, scale);
+    assert_eq!(
+        picture.scene.solid(0).color.map(f32::to_bits),
+        color.map(f32::to_bits)
+    );
+    assert_eq!(
+        picture.overrides.instance_names(&picture.scene).next(),
+        Some((h, "Red team"))
+    );
+    recovered.execute("scene.undo", &at(3))?;
+    let reverted = recovered.picture(None)?;
+    assert_eq!(reverted.scene.solid(0).height.to_bits(), 9f32.to_bits());
+    assert_eq!(reverted.scene.solid(0).position, Vec3::new(8., 0., 0.));
+    assert_eq!(reverted.scene.solid(1).position, Vec3::new(0., 0., 3.));
+    assert_eq!(
+        reverted.scene.local_transform(h).scale,
+        Vec3::new(1., 1., 1.)
+    );
+    assert!(reverted
+        .overrides
+        .instance_names(&reverted.scene)
+        .next()
+        .is_none());
+    recovered.execute("scene.redo", &at(4))?;
+    recovered.execute("scene.save", &at(5))?;
+    assert_eq!(fs::read_to_string(&file.0).unwrap(), saved);
+    Ok(())
+}
+
+#[test]
+fn deleting_and_duplicating_retargets_only_the_right_overrides() -> Result<(), String> {
+    use genos_scene::{saved::Overrides, Vec3};
+    let file = Fixture::new("inspector-delete");
+    fs::write(&file.0,format!("{FILE}override solid 0 name Box A\noverride solid 1 name Box B\noverride solid 1 scale_y 4\n")).unwrap();
+    let scene = file.open();
+    let author = scene.connect_as("author".into());
+    let agent = scene.connect();
+    let before = agent.picture(None)?;
+    let mut after = (*before.scene).clone();
+    after.remove_solid(0);
+    after.push_solid(after.solid(0).clone());
+    let changes = Overrides::default();
+    assert_eq!(agent.edit_solids(&before, &after, &changes)?, 2);
+    let visible = author.picture(None)?;
+    assert_eq!(&*visible.solid_ids, &[2, 3]);
+    let remaining = visible.scene.solid_handle(0).unwrap();
+    assert_eq!(
+        visible.scene.local_transform(remaining).scale,
+        Vec3::new(1., 4., 1.)
+    );
+    assert_eq!(
+        visible.overrides.instance_names(&visible.scene).next(),
+        Some((remaining, "Box B"))
+    );
+    author.execute("scene.undo_agent", &at(2))?;
+    author.execute("scene.save", &at(3))?;
+    let restored = file.open().connect().picture(None)?;
+    assert_eq!(&*restored.solid_ids, &[1, 2]);
+    assert_eq!(
+        restored
+            .overrides
+            .instance_names(&restored.scene)
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>(),
+        ["Box A", "Box B"]
+    );
+    Ok(())
+}

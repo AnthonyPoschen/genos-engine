@@ -175,6 +175,7 @@ pub(crate) struct Live {
     pub(super) prev: [bool; 3],
     pub(super) last: [f32; 2],
     drag: Drag,
+    picture_press: Option<SceneHandle>,
     play: Play,
     tune_start: Option<Box<Scene>>,
     pub(super) edits: Overrides,
@@ -195,6 +196,7 @@ impl Live {
             prev: [false; 3],
             last: [0.0, 0.0],
             drag: Drag::None,
+            picture_press: None,
             play: Play::Unavailable,
             tune_start: None,
             edits: Overrides::default(),
@@ -329,7 +331,9 @@ impl Editor {
         }
         let old = std::mem::replace(&mut self.scene, scene);
         self.rebuild();
-        self.record_outside_edit(old);
+        if self.workspace.host.is_none() {
+            self.record_outside_edit(old);
+        }
         let alive =
             |editor: &Self, handle: SceneHandle| editor.rows.iter().any(|row| row.handle == handle);
         if self.selection.is_some_and(|handle| !alive(self, handle)) {
@@ -403,6 +407,7 @@ impl Editor {
         self.tuning.clear();
         self.redo.clear();
         self.live.drag = Drag::None;
+        self.live.picture_press = None;
         self.live.tune_start = None;
         self.live.edits = Overrides::default();
         self.live.save_error = None;
@@ -611,6 +616,7 @@ impl Editor {
         input: &EditorInput,
         height: &dyn Fn(Vec3) -> Option<f32>,
     ) -> Result<(), String> {
+        self.live.picture_press = None;
         self.sync_gizmos();
         let before = self.live.camera;
         let result = self.input_inner(input, height);
@@ -854,6 +860,8 @@ impl Editor {
         };
         if hit && double && !toggle {
             self.focus_selection()?;
+        } else if hit && !toggle {
+            self.live.picture_press = self.selection;
         }
         Ok(())
     }
@@ -907,6 +915,29 @@ impl Editor {
 
     pub(super) fn dragging_gizmo(&self) -> bool {
         matches!(self.live.drag, Drag::Gizmo(_))
+    }
+
+    /// Return a plain object press once, after panels and handles have had priority.
+    pub fn take_picture_press(&mut self) -> Option<SceneHandle> {
+        self.live.picture_press.take()
+    }
+
+    pub(super) fn dragging_picture(&self) -> bool {
+        !matches!(self.live.drag, Drag::None)
+    }
+
+    pub(super) fn cancel_picture_drag(&mut self) {
+        self.live.picture_press = None;
+        self.live.prev = [false; 3];
+        if let Drag::Gizmo(starts) = std::mem::replace(&mut self.live.drag, Drag::None) {
+            for start in starts {
+                let _ = self.scene.set_local(start.handle, start.pose);
+            }
+            self.sync_gizmos();
+        }
+        if let Some(scene) = self.live.tune_start.take() {
+            self.scene = *scene;
+        }
     }
 
     pub(super) fn press_bill_row(&mut self, row: usize, x: f32) -> Result<(), String> {

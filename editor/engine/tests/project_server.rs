@@ -383,6 +383,96 @@ fn a_failed_attach_leaves_the_previous_view_read_only_until_reselected() {
 }
 
 #[test]
+fn native_controls_are_discoverable_and_writes_need_the_active_selection() {
+    let sandbox = Sandbox::new();
+    let root = project(&sandbox, "controls", 2);
+    let (mut client, stale) = connect(&sandbox, &root);
+    let current = select(&mut client, &root);
+    let catalog = client.tools();
+    let tools = catalog.get("tools").unwrap().as_array().unwrap();
+    let schema = |name| {
+        tools
+            .iter()
+            .find(|tool| text(tool, "name") == name)
+            .unwrap()
+            .get("inputSchema")
+            .unwrap()
+    };
+    let ui = schema("editor.ui").get("properties").unwrap();
+    for property in ["selection_id", "expected_revision", "binding", "patch"] {
+        assert!(ui.get(property).is_some(), "{property}");
+    }
+    let required = schema("editor.tool")
+        .get("required")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    for key in ["selection_id", "targets", "sliders"] {
+        assert!(required.contains(&json::string(key)), "{key}");
+    }
+    for action in ["apply", "save", "reload", "write"] {
+        let args = json::object([
+            ("selection_id", json::string(&stale)),
+            ("action", json::string(action)),
+        ]);
+        assert!(client
+            .call("editor.ui", args)
+            .unwrap_err()
+            .contains("selection_id"));
+    }
+    assert!(client
+        .call("editor.tool", json::object([]))
+        .unwrap_err()
+        .contains("selection_id"));
+    let args = json::object([
+        ("action", json::string("write")),
+        ("binding", json::string("selection.y")),
+        ("value", json::int(2)),
+        ("selection_id", json::string(current)),
+    ]);
+    assert!(client
+        .call("editor.ui", args)
+        .unwrap_err()
+        .contains("expected_revision"));
+    client.disconnect();
+    sandbox.stop(&root).unwrap();
+}
+
+#[test]
+fn inspector_offers_reach_the_author_without_changing_the_scene() {
+    let sandbox = Sandbox::new();
+    let root = project(&sandbox, "offer", 2);
+    let mut client = sandbox.serve(&root);
+    client.initialize();
+    let probe = json::object([
+        ("action", json::string("read")),
+        ("binding", json::string("scene.name")),
+    ]);
+    assert_eq!(
+        text(&client.call("editor.ui", probe).unwrap(), "value"),
+        "yard"
+    );
+    let selection = select(&mut client, &root);
+    let initial = read(&mut client);
+    let offer = json::object([
+        ("selection_id", json::string(selection)),
+        ("scene", json::string("yard")),
+        ("name", json::string("Adjust height")),
+        ("targets", json::parse(r#"[{"name":"Solid 1"}]"#).unwrap()),
+        (
+            "sliders",
+            json::parse(r#"[{"label":"Height","field":"height","min":1,"max":8}]"#).unwrap(),
+        ),
+    ]);
+    let reply = client.call("editor.tool", offer).unwrap();
+    let tools = reply.get("registered").unwrap().as_array().unwrap();
+    assert_eq!(text(&tools[0], "name"), "Adjust height");
+    assert_eq!(read(&mut client), initial);
+    client.disconnect();
+    sandbox.stop(&root).unwrap();
+}
+
+#[test]
 fn a_branch_change_revokes_write_access_and_a_dirty_scene_survives_disconnect() {
     let sandbox = Sandbox::new();
     let main = repository(&sandbox);

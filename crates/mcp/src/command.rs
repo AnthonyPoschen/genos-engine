@@ -33,6 +33,45 @@ use std::time::{Duration, Instant};
 
 use crate::json::Value;
 
+/// Workspace layouts and binding calls shared by the live and project editors.
+pub const EDITOR_UI_SCHEMA: &str = r#"{
+    "type":"object","additionalProperties":false,
+    "properties":{
+        "action":{"enum":["describe","bindings","read","write","validate","apply","save","reload"],"description":"Default describe returns configuration, sources and examples. Query bindings first."},
+        "binding":{"type":"string","description":"Probe a binding by ID or target a read/write."},
+        "value":{"description":"Typed value for write. Omit for a button."},
+        "scope":{"enum":["session","system","project"],"description":"Default session. save requires system or project."},
+        "patch":{"type":"object","description":"Merge theme, panels or components by ID. inspectors replaces an ordered row array per object kind. Null removes an override from this layer."}
+    }
+}"#;
+
+/// Targeted slider offers accepted by the native inspector.
+pub const EDITOR_TOOL_SCHEMA: &str = r#"{
+    "type":"object","additionalProperties":false,"required":["name","targets","sliders"],
+    "properties":{
+        "name":{"type":"string","minLength":1,"maxLength":40,"description":"Unique tool name without leading or trailing spaces."},
+        "scene":{"type":"string","description":"Reject the tool if the author now views a different scene."},
+        "targets":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"oneOf":[
+            {"type":"object","additionalProperties":false,"required":["name"],
+             "properties":{"name":{"type":"string","minLength":1}}},
+            {"type":"object","additionalProperties":false,"required":["kind","id"],
+             "properties":{
+                "kind":{"type":"string","minLength":1},
+                "id":{"type":"string","minLength":1,"description":"Scene handle (index:generation)."}
+             }}
+        ]}},
+        "sliders":{"type":"array","minItems":1,"maxItems":4,"items":{
+            "type":"object","additionalProperties":false,"required":["label","field","min","max"],
+            "properties":{
+                "label":{"type":"string","minLength":1,"maxLength":40,"description":"Unique slider label without leading or trailing spaces."},
+                "field":{"type":"string","minLength":1,"description":"Use x, y, z, height, base, size, half_x, half_z or absorption. Include every target's current value in the range. Lights also support brightness (0 to 4, include 1) and warmth (0 to 1, include 0.5)."},
+                "min":{"type":"number"},
+                "max":{"type":"number","description":"Must exceed min."}
+            }
+        }}
+    }
+}"#;
+
 /// One command the frame thread can run, as `tools/list` describes it.
 #[derive(Clone, Debug)]
 pub struct CommandSpec {

@@ -381,10 +381,29 @@ dependencies = [
  "genos-assets",
  "genos-ecs",
  "genos-gizmo",
+ "genos-input",
  "genos-json",
  "genos-scene",
  "genos-terrain",
  "genos-ui",
+]
+
+[[package]]
+name = "genos-engine"
+version = "0.1.0"
+dependencies = [
+ "genos-ask",
+ "genos-editor-dock",
+ "genos-gizmo",
+ "genos-input",
+ "genos-json",
+ "genos-load",
+ "genos-mcp",
+ "genos-render",
+ "genos-scene",
+ "genos-scene-lib",
+ "genos-ui",
+ "genos-window",
 ]
 
 [[package]]
@@ -548,18 +567,13 @@ version = "0.1.0"
 name = "genos-mcp"
 version = "0.1.0"
 dependencies = [
- "genos-ask",
  "genos-ecs",
- "genos-gizmo",
- "genos-input",
  "genos-json",
  "genos-load",
  "genos-physics",
  "genos-render",
  "genos-scene",
  "genos-scene-lib",
- "genos-ui",
- "genos-window",
 ]
 
 [[package]]

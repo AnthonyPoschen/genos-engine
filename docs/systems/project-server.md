@@ -142,6 +142,54 @@ while the game runs and resumes when the game exits. Closing the editor
 leaves the game running. Check `game_pid`, `last_render_error` and the
 backend log if launch fails.
 
+## Inspect and customize a solid
+
+Select a solid to open its card. Use **Inspect** for fields, **Move** for
+gizmos and **Ask** for a request about the selection. Press **1**, **2**
+or **3** to move, rotate or scale. Pin a panel to keep it visible as you
+change selection. Use **Ctrl+F** to find an object. The worker commits a
+completed gesture as one change in the shared history and saves the scene.
+An intervening revision cancels a stale drag. Undo follows the same field
+conflict rules as an agent edit.
+
+For agent controls, verify the worktree and read `editor.context`. The
+`author` object describes the native editor. Its selection is independent
+of the agent's `editor.select`. Open the same scene in the bridge before
+changing the author's controls. Include the current `selection_id` on each
+change. The inspector is available while the window is closed.
+
+For a temporary [tool](editor/agent-inspection.md#contextual-tools), call
+`editor.tool` with the actual scene and target. This example adds a button
+to Solid 2 without changing its height.
+
+```json
+{
+  "selection_id": "…",
+  "scene": "yard",
+  "name": "Shape block",
+  "targets": [{"name": "Solid 2"}],
+  "sliders": [{"label": "Height", "field": "height", "min": 0.25, "max": 8}]
+}
+```
+
+For reusable [controls](editor/workspace-ui.md), call `editor.ui` with
+`{}` and check `effective.inspectors.solid`. Keep existing rows when
+adding a row. The patch replaces that entire array. For example, insert
+`{"bind":"selection.x","label":"Side offset","min":-4,"max":4}`.
+Check `{"action":"bindings","binding":"selection.x"}`, then use
+`validate` and `apply` with the new array in `patch.inspectors.solid`
+and `scope` set to `session`. To keep the session layout in
+`.genos/editor.json`, send
+`{"action":"save","scope":"project","selection_id":"…"}`.
+This saves all session changes. System scope applies to the current user.
+
+A direct `editor.ui` write uses the author's selection. Verify the target
+and include `expected_revision` from `read_scene`. A successful scene
+change saves the shared scene, including pending edits. Use `set_object`
+with an explicit handle to target a solid independently of the author's
+selection. Agents can offer bound display controls, but only the author
+can change local preferences.
+
 ## Native Settings
 
 Click the sliders between **Ask** and **Play**. The first switch shows FPS and
@@ -361,7 +409,7 @@ subscriptions. The standalone game may load its own assets and scripts.
   document access per call. Concurrent clients can arrive in either order.
 - **Headless editing** needs no GPU, window or gameplay network. Captures need Vulkan.
 
-Run `cargo test --locked -p genos-mcp`. The process tests launch the real
+Run `cargo test --locked -p genos-mcp -p genos-engine`. The process tests launch the real
 binary, race clients, switch linked worktrees and compare the scene files.
 One test kills the backend after a contested spawn, reopens the scene,
 checks for one new solid and verifies the source stays unchanged until save.
@@ -371,21 +419,21 @@ of unrelated rows.
 
 The upgrade tests run distinct artifacts built from the same revision and
 exercise live replacement, rollback and a changed queued digest. Run
-`cargo test --locked -p genos-mcp --test project_server idle::` to exercise
+`cargo test --locked -p genos-engine --test project_server idle::` to exercise
 the [idle probe](../../debug/project-server/idle.rs). It records status
 snapshots and a durable receipt in `genos-debug/project-server/idle.json`.
 
 
-Run `cargo test --locked -p genos-mcp --test project_server captures::`
+Run `cargo test --locked -p genos-engine --test project_server captures::`
 for display-free capture, idle measurements and failure cases. With Weston
 and Vulkan installed, run
-`cargo test --locked -p genos-mcp --test project_server window:: -- --include-ignored`.
+`cargo test --locked -p genos-engine --test project_server window:: -- --include-ignored`.
 This opens a private compositor. It catches shutdown diagnostics corrupting
 worker replies by checking the original connection after close, edit,
 capture and reopen. The worker uses one duplex socket for commands and
 replies. Window lifecycle messages on stdout stay outside that socket.
 
-Run `cargo test --locked -p genos-mcp --bin genos-engine server::viewport`
+Run `cargo test --locked -p genos-engine --bin genos-engine server::viewport`
 to check private settings, search, catalog navigation and preference
 recovery. For a visual check, filter a long scene list down to one row.
 The shorter panel must expose the scene below it. Stale overlay rectangles

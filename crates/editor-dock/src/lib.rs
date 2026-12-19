@@ -15,11 +15,13 @@
 //!   [`Editor::remember`] and [`Editor::restore`] snapshot the selection.
 //! - Determinism: the same `drive` text on the same scene writes the same
 //!   `inspect` text.
-//! - Headless server: this crate opens no window. A server links no editor crate.
+//! - This crate opens no window. The project editor can host the dock headlessly.
+//!   The project worker owns shared history and persists accepted scene changes.
 
 mod checks;
 mod debug_panel;
 mod exposure;
+pub mod input;
 mod pages;
 use genos_scene::pick;
 mod ui_layers;

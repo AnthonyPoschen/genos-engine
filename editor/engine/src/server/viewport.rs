@@ -7,6 +7,7 @@ mod preferences;
 mod settings;
 mod toolbar;
 mod window;
+mod workspace;
 
 use crate::project::Project;
 use capture::Captures;
@@ -21,6 +22,7 @@ use std::path::Path;
 use std::sync::{mpsc, Arc};
 pub(super) use window::display_request;
 use window::Viewport;
+use workspace::Workspace;
 
 #[derive(Default)]
 struct Worlds(Option<(Arc<Scene>, World)>);
@@ -77,6 +79,7 @@ pub(super) struct Views {
     pub(super) ask: super::ask::Ask,
     display: Value,
     window: Option<Viewport>,
+    workspace: Option<Workspace>,
     worlds: Worlds,
     captures: Captures,
     frames: u64,
@@ -91,6 +94,7 @@ impl Views {
             author: scene.connect_as("author".into()),
             display: Value::Null,
             window: None,
+            workspace: None,
             worlds: Worlds::default(),
             captures: Captures::default(),
             frames: 0,
@@ -127,6 +131,10 @@ impl Views {
 
     pub fn editing(&self) -> bool {
         self.window.as_ref().is_some_and(Viewport::editing)
+            || self
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.editor.interacting())
     }
 
     pub fn checkpoint(&self) -> Value {
@@ -191,21 +199,30 @@ impl Views {
         }
     }
 
-    pub fn activate(&mut self) -> Result<(), String> {
+    pub fn activate(&mut self, project: &Project) -> Result<(), String> {
         if self.open() && self.window.is_none() {
-            self.show(&self.display.clone())?;
+            self.show(project, &self.display.clone())?;
         }
         Ok(())
     }
 
-    pub fn show(&mut self, display: &Value) -> Result<(), String> {
+    pub fn show(&mut self, project: &Project, display: &Value) -> Result<(), String> {
         if self.window.is_some() {
             return Ok(());
         }
         let mut window = Viewport::open(display).inspect_err(|e| self.error = Some(e.clone()))?;
         let picture = self.author.picture(None)?;
+        let system = display
+            .get("preferences")
+            .and_then(Value::as_str)
+            .map(|p| Path::new(p).with_file_name("editor.json"));
+        let workspace = self.workspace.get_or_insert_with(|| {
+            Workspace::new(&project.root, system.clone(), &window.menu.prefs)
+        });
+        workspace.attach(&project.root, system, &window.menu.prefs);
+        workspace.sync(&picture);
         window
-            .present(&picture, 0.)
+            .present(&picture, 0., workspace)
             .inspect_err(|e| self.error = Some(e.clone()))?;
         self.frames += 1;
         self.error = None;
@@ -216,6 +233,10 @@ impl Views {
 
     pub fn close(&mut self) {
         if self.window.take().is_some() {
+            if let Some(w) = &mut self.workspace {
+                let _ = w.editor.cancel_interaction();
+                w.revision_reset();
+            }
             let _ = self.author.execute("editor.preview", &object([]));
         }
         self.display = Value::Null;
@@ -255,6 +276,7 @@ impl Views {
             project,
             &self.author,
             &mut self.ask,
+            self.workspace.as_mut().ok_or("Window has no workspace")?,
         )?;
         if window.requested_play() && self.game.is_none() {
             match window.play(project, &self.display) {

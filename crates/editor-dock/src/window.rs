@@ -617,6 +617,18 @@ impl Editor {
         if self.tools.active() && matches!(id, "undo" | "redo" | "undo_agent" | "duplicate" | "delete") {
             return Err("keep or discard the tool preview first".into());
         }
+        if let Some(host) = &mut self.workspace.host {
+            let request = match id {
+                "undo" => Some("undo"),
+                "redo" => Some("redo"),
+                "undo_agent" => Some("undo_agent"),
+                _ => None,
+            };
+            if request.is_some() {
+                host.history = request;
+                return Ok(());
+            }
+        }
         match id {
             "find" | "ask" | "inspect" | "settings" | "viewport" => self.show_surface(id)?,
             "open_demo" => self.open_demo(),

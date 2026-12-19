@@ -12,6 +12,7 @@ genos-ask = { path = "../ask" }
 genos-assets = { path = "../assets" }
 genos-ecs = { path = "../ecs" }
 genos-gizmo = { path = "../gizmo" }
+genos-input = { path = "../input" }
 genos-json = { path = "../json" }
 genos-scene = { path = "../scene" }
 genos-terrain = { path = "../terrain" }

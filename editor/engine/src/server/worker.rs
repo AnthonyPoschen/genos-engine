@@ -249,10 +249,18 @@ impl Engine {
                 Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
                 Err(message) => genos_mcp::tool_content(message, true),
             })
-        } else if method == "tools/call"
-            && params.get("name").and_then(Value::as_str) == Some("editor.context")
-        {
-            let result = Self::context(&mut self.views.ask, &token, session, params);
+        } else if method == "tools/call" && matches!(tool, "editor.ui" | "editor.tool") {
+            Ok(
+                match self.views.inspector_call(project, session, tool, params) {
+                    Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
+                    Err(error) => genos_mcp::tool_content(error, true),
+                },
+            )
+        } else if method == "tools/call" && tool == "editor.context" {
+            let mut result = Self::context(&mut self.views.ask, &token, session, params);
+            if let Ok(Value::Object(fields)) = &mut result {
+                fields.push(("author".into(), self.views.inspector_context()));
+            }
             Ok(match result {
                 Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
                 Err(error) => genos_mcp::tool_content(error, true),
@@ -282,7 +290,7 @@ impl Engine {
             // The source and journals must still match the preflight read when
             // we acquire the lease, including after a failed candidate activation.
             ProjectScene::resume(&project.root, &project.scene, data)?;
-            self.views.activate()?;
+            self.views.activate(project)?;
             self.frozen = false;
             self.writer = Some(lease);
             return Ok(Value::Null);
@@ -348,7 +356,7 @@ impl Engine {
                     self.views = fresh;
                 }
                 if op == "editor" {
-                    self.views.show(data)?;
+                    self.views.show(project, data)?;
                     return Ok(Value::Null);
                 }
                 let client = wire::text(data, "client")?;

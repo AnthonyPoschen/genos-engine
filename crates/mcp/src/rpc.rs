@@ -198,6 +198,40 @@ fn project_context_tool() -> Value {
         )
 }
 
+// The bridge adds its own guards to the same native controls the HTTP editor lists.
+fn workspace_tool(name: &str, description: &str, native: &str) -> Option<Value> {
+    let mut input = json::parse(native).ok()?;
+    let Value::Object(fields) = &mut input else {
+        return None;
+    };
+    for (key, value) in fields {
+        match (key.as_str(), value) {
+            ("properties", Value::Object(inputs)) => {
+                inputs.push(("selection_id".into(), string_schema()));
+                if name == "editor.ui" {
+                    inputs.push(("expected_revision".into(), revision_schema()));
+                }
+            }
+            ("required", Value::Array(required)) => required.push(json::string("selection_id")),
+            _ => (),
+        }
+    }
+    Some(tool(name, description, input))
+}
+
+fn add_workspace_tools(tools: &mut Vec<Value>) {
+    tools.extend(workspace_tool(
+        "editor.ui",
+        "Inspect the native editor's controls. Describe, bindings, read and validate are read-only. Apply, save, reload and write need selection_id. For write also pass expected_revision from read_scene.",
+        crate::command::EDITOR_UI_SCHEMA,
+    ));
+    tools.extend(workspace_tool(
+        "editor.tool",
+        "Offer 1 to 4 preview sliders in the native editor. Pass selection_id, an optional scene name to guard the author's view, and targets by name or native kind and index:generation ID.",
+        crate::command::EDITOR_TOOL_SCHEMA,
+    ));
+}
+
 #[must_use]
 pub fn project_tools() -> Vec<Value> {
     let pixels = |maximum| {
@@ -215,7 +249,7 @@ pub fn project_tools() -> Vec<Value> {
             ("height", number_schema()),
         ]
     };
-    vec![
+    let mut tools = vec![
         project_context_tool(),
         project_tool(
             "read_scene",
@@ -293,7 +327,9 @@ pub fn project_tools() -> Vec<Value> {
             vec![],
             vec![],
         ),
-    ]
+    ];
+    add_workspace_tools(&mut tools);
+    tools
 }
 
 pub(crate) fn project_dispatch(

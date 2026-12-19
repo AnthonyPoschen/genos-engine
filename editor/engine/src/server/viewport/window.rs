@@ -3,7 +3,7 @@ use super::{
     drag::{revision, Drag},
     settings::{Effect, Input, Menu},
     toolbar::{hit, Action, Paint, Toolbar},
-    Worlds,
+    Workspace, Worlds,
 };
 use crate::server::ask::Ask;
 use crate::{project::Project, wire};
@@ -16,7 +16,7 @@ use genos_mcp::{
 };
 use genos_render::{Renderer, ScreenRect, World};
 use genos_scene::{look_direction, Camera};
-use genos_window::{extent_changed, FocusGate, GatedInput, Lifecycle, Window};
+use genos_window::{extent_changed, FocusGate, Lifecycle, Window};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
@@ -62,7 +62,6 @@ pub(super) struct Viewport {
     focus: FocusGate,
     clock: Instant,
     down: bool,
-    drag: Option<(f32, f32)>,
     moving: Option<Drag>,
     keys: InputSystem,
     draft: Option<String>,
@@ -126,7 +125,6 @@ impl Viewport {
             focus: FocusGate::default(),
             clock: Instant::now(),
             down: false,
-            drag: None,
             moving: None,
             keys: InputSystem::new(),
             draft: None,
@@ -152,13 +150,25 @@ impl Viewport {
         self.owner.device.device_bytes()
     }
 
-    pub fn present(&mut self, picture: &ProjectPicture, elapsed: f32) -> Result<(), String> {
+    pub fn present(
+        &mut self,
+        picture: &ProjectPicture,
+        elapsed: f32,
+        dock: &mut Workspace,
+    ) -> Result<(), String> {
         let renderer = &mut self.owner.device;
         let width = pixels(renderer.width());
         let height = pixels(renderer.height());
         let size = [width, height];
         let at = self.pointer;
-        let world = self.worlds.get_with(picture, Some(&self.menu.prefs));
+        dock.editor.set_viewport(size);
+        let preview;
+        let world = if !picture.preview && dock.editor.interacting() {
+            preview = super::studio(dock.editor.scene().clone(), Some(&self.menu.prefs));
+            &preview
+        } else {
+            self.worlds.get_with(picture, Some(&self.menu.prefs))
+        };
         renderer.set_debug_view(genos_render::DebugView {
             mode: self.menu.prefs.view(),
             lamp: 0,
@@ -168,6 +178,11 @@ impl Viewport {
         let fps = self.menu.prefs.fps();
         self.fps.note(fps.enabled, fps.rate_hz, elapsed, size);
         self.overlay.clear();
+        if self.menu.visible() || self.draft.is_some() {
+            renderer.set_overlay_lines(&[]);
+        } else {
+            dock.paint(renderer, &mut self.overlay);
+        }
         let mut ui = Paint {
             font: &self.font,
             rects: &mut self.overlay,
@@ -277,7 +292,6 @@ impl Viewport {
     }
 
     fn cancel(&mut self, session: &ProjectSession) {
-        self.drag = None;
         if self.moving.take().is_some() {
             let _ = session.execute("editor.preview", &object([]));
         }
@@ -307,74 +321,84 @@ impl Viewport {
         Ok(())
     }
 
+    pub fn actions(&mut self, dock: &mut Workspace) -> Result<(), String> {
+        if dock.editor.take_ask().is_some() {
+            self.draft = Some(String::new());
+        }
+        if dock.editor.take_settings() {
+            self.menu.open();
+        }
+        for action in dock.editor.take_ui_actions() {
+            let result = super::workspace::bindings::apply(&mut self.menu.prefs, action);
+            self.worlds = Worlds::default();
+            self.owner.device.reset_lighting_cache();
+            dock.refresh(&self.menu.prefs);
+            result?;
+        }
+        Ok(())
+    }
+
     fn interact(
         &mut self,
         session: &ProjectSession,
         view: &ProjectPicture,
-        at: Pixel,
         pressed: bool,
         project: &Project,
+        dock: &mut Workspace,
+        wheel: f32,
     ) -> Result<(), String> {
-        let width = pixels(self.owner.device.width());
+        let at = self.pointer;
+        let size = [
+            pixels(self.owner.device.width()),
+            pixels(self.owner.device.height()),
+        ];
+        dock.editor.set_viewport(size);
         if let Some(drag) = &mut self.moving {
             if !self.down {
                 project.verify()?;
             }
             drag.update(session, view, at, self.down)?;
-            if !self.down {
-                self.moving = None;
+            if self.down {
+                return Ok(());
             }
+            self.moving = None;
+            let release = dock.input(at, &self.keys, false, 0.);
+            dock.editor.input(&release)?;
             return Ok(());
         }
-        let keys = &self.keys.keyboard;
-        let control =
-            keys.down(InputCode::key_control_left) || keys.down(InputCode::key_control_right);
-        let action = if pressed {
+        let input = dock.input(at, &self.keys, self.down || pressed, wheel);
+        if pressed && !dock.editor.pointer_captured() {
             self.notice = None;
-            hit(width, at.x, at.y)
-        } else if control && keys.pressed(InputCode::key_s) {
-            Some(Action::Save)
-        } else if control && keys.pressed(InputCode::key_z) {
-            Some(Action::Undo)
-        } else if control && keys.pressed(InputCode::key_y) {
-            Some(Action::Redo)
-        } else {
-            None
-        };
-        match action {
-            Some(Action::Play) => self.play_hit = true,
-            Some(Action::Ask) => self.draft = Some(String::new()),
-            Some(Action::Settings) => self.menu.open(),
-            Some(which @ (Action::Undo | Action::Redo | Action::Save)) => {
-                project.verify()?;
-                let args = object([("expected_revision", revision(view.revision)?)]);
-                if matches!(which, Action::Save) {
-                    session.execute("scene.save", &args)?;
-                } else {
-                    super::drag::edit_and_save(
-                        session,
-                        if which == Action::Undo {
-                            "scene.undo"
-                        } else {
-                            "scene.redo"
-                        },
-                        &args,
-                    )?;
+            if let Some(action) = hit(size[0], at.x, at.y) {
+                match action {
+                    Action::Play => self.play_hit = true,
+                    Action::Ask => self.draft = Some(String::new()),
+                    Action::Settings => self.menu.open(),
+                    Action::Find => dock.editor.show_find()?,
+                    Action::Panel => (),
                 }
-                self.notice = None;
+                return Ok(());
             }
-            None if pressed => {
-                let picked =
-                    Drag::pick(session, view, at, width, pixels(self.owner.device.height()))?;
-                if self.down {
-                    if picked.is_none() {
-                        self.drag = Some((at.x, at.y));
-                    }
-                    self.moving = picked;
-                }
-            }
-            Some(Action::Panel) | None => (),
         }
+        if input.ctrl && self.keys.keyboard.pressed(InputCode::key_s) && !dock.editor.interacting()
+        {
+            project.verify()?;
+            session.execute(
+                "scene.save",
+                &object([("expected_revision", revision(view.revision)?)]),
+            )?;
+            return Ok(());
+        }
+        dock.editor.input(&input)?;
+        let picked = dock.editor.take_picture_press().is_some();
+        dock.flush(project, session, view, false)?;
+        self.actions(dock)?;
+        if picked && self.down {
+            self.moving = Drag::pick(session, view, at, size[0], size[1])?;
+        }
+        let mut camera = view.camera.clone();
+        dock.place(&mut camera);
+        session.move_camera(camera);
         Ok(())
     }
 
@@ -385,6 +409,7 @@ impl Viewport {
         project: &Project,
         session: &ProjectSession,
         ask: &mut Ask,
+        dock: &mut Workspace,
     ) -> Result<Frame, String> {
         let frame = self.owner.window.pump();
         let input = self.focus.gate(&frame);
@@ -392,16 +417,34 @@ impl Viewport {
         self.owner.window.write_devices(&mut self.keys, &input);
         let escape = self.keys.keyboard.pressed(InputCode::key_escape);
         let was_open = self.menu.visible();
-        if frame.closing || (escape && !self.editing() && !was_open) {
+        dock.sync(picture);
+        let dock_escape = escape && !was_open && !self.editing() && dock.editor.handles_escape();
+        if frame.closing || (escape && !self.editing() && !was_open && !dock_escape) {
             return Ok(Frame::Closed);
         }
         let dt = self.clock.elapsed().as_secs_f32();
         self.clock = Instant::now();
         if escape && was_open {
             self.menu.back();
+            dock.refresh(&self.menu.prefs);
         }
         if !frame.focused || frame.minimized || input.escape || escape {
             self.menu.cancel_drag();
+            if dock.editor.pointer_captured() {
+                dock.suppress_until_release = true;
+                if let Err(error) = dock.editor.cancel_interaction() {
+                    self.message(&error);
+                }
+            } else if dock_escape {
+                let clear = dock.input(self.pointer, &self.keys, false, 0.);
+                if let Err(error) = dock
+                    .editor
+                    .input(&clear)
+                    .and_then(|()| dock.flush(project, session, picture, false))
+                {
+                    self.message(&error);
+                }
+            }
             self.cancel(session);
             if input.escape || escape {
                 self.draft = None;
@@ -409,7 +452,6 @@ impl Viewport {
             }
         }
         if frame.minimized || playing {
-            self.drag = None;
             return Ok(Frame::Minimized);
         }
         let renderer = &mut self.owner.device;
@@ -429,13 +471,19 @@ impl Viewport {
         let pressed = !self.down && (input.mouse_left || input.capture_click);
         self.down = input.mouse_left;
         self.pointer = at;
-        if !escape && !input.escape && (frame.focused || input.capture_click) {
+        if dock.suppress_until_release {
+            dock.suppress_until_release = self.down;
+        } else if !escape && !input.escape && (frame.focused || input.capture_click) {
             let result = if was_open {
-                self.settings(project, session, picture, pressed, input.wheel_y)
+                let result = self.settings(project, session, picture, pressed, input.wheel_y);
+                if !self.menu.visible() {
+                    dock.refresh(&self.menu.prefs);
+                }
+                result
             } else if self.draft.is_some() {
                 self.type_request(ask, picture)
             } else {
-                self.interact(session, picture, at, pressed, project)
+                self.interact(session, picture, pressed, project, dock, input.wheel_y)
             };
             if let Err(error) = result {
                 self.cancel(session);
@@ -443,43 +491,17 @@ impl Viewport {
             }
         }
         *picture = session.picture(None)?;
-        if !self.editing()
-            && !was_open
-            && !self.menu.visible()
-            && !input.escape
-            && !self.keys.keyboard.down(InputCode::key_control_left)
-            && !self.keys.keyboard.down(InputCode::key_control_right)
-        {
-            if !self.down {
-                self.drag = None;
-            }
-            let motion = self.drag.as_mut().map_or((0., 0.), |last| {
-                let delta = (at.x - last.0, at.y - last.1);
-                *last = (at.x, at.y);
-                delta
-            });
-            navigate(&mut picture.camera, &input, motion, dt.min(0.05));
+        dock.sync(picture);
+        if let Err(error) = dock.select(session, picture) {
+            self.message(&error);
         }
-        self.present(picture, dt)?;
+        self.present(picture, dt, dock)?;
         Ok(Frame::Presented)
     }
 }
 
 fn pixels(value: u32) -> f32 {
     f32::from(u16::try_from(value).unwrap_or(u16::MAX))
-}
-
-fn navigate(camera: &mut Camera, keys: &GatedInput, (dx, dy): (f32, f32), dt: f32) {
-    let yaw = camera.yaw + dx * 0.004;
-    let pitch =
-        (camera.pitch - dy * 0.004).clamp(-genos_scene::PITCH_LIMIT, genos_scene::PITCH_LIMIT);
-    let axis = |a, b| f32::from(u8::from(a)) - f32::from(u8::from(b));
-    let forward = look_direction(yaw, pitch);
-    let right = look_direction(yaw + std::f32::consts::FRAC_PI_2, 0.);
-    let position = camera.position
-        + forward * (axis(keys.key_w, keys.key_s) * dt * 5. + keys.wheel_y * 0.5)
-        + right * (axis(keys.key_d, keys.key_a) * dt * 5.);
-    camera.set_pose(position, yaw, pitch);
 }
 
 fn launch(command: &mut Command, display: &Value) -> std::io::Result<Child> {

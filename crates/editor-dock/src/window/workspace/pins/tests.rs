@@ -1033,3 +1033,76 @@ fn the_light_picker_is_a_page_with_a_live_title_and_a_single_back_step() -> Resu
     assert!(e.take_scene_edits().is_empty());
     Ok(())
 }
+
+#[test]
+fn embedded_inspection_survives_a_shared_edit_and_routes_ask_to_the_host() -> Result<(), String> {
+    let mut editor = Editor::embedded();
+    editor.open_demo();
+    let solid = editor.scene().solid_handle(0).ok_or("missing solid")?;
+    pin(&mut editor, solid)?;
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Inspect)))?;
+    let mut names = genos_scene::saved::Overrides::default();
+    names.rename(editor.scene(), solid, "Crossing")?;
+    editor.sync_scene(editor.scene().clone(), &names);
+    assert_eq!(
+        panel(&mut editor, solid)?
+            .get("page")
+            .and_then(Value::as_str),
+        Some("inspect")
+    );
+    assert_eq!(
+        editor.select_json().get("name").and_then(Value::as_str),
+        Some("Crossing")
+    );
+    click(&mut editor, |a| matches!(a, Act::Panel(_, Action::Ask)))?;
+    assert_eq!(editor.take_ask(), Some(solid));
+    assert!(editor.take_ask().is_none());
+    assert!(editor.take_scene_edits().is_empty());
+    editor.show_find()?;
+    assert_eq!(
+        editor
+            .workspace_context()
+            .get("panel")
+            .and_then(Value::as_str),
+        Some("find")
+    );
+    editor.run("settings")?;
+    assert!(editor.take_settings());
+    assert!(!editor.take_settings());
+    Ok(())
+}
+
+#[test]
+fn embedded_gizmo_capture_does_not_start_a_second_drag_and_escape_reverts_it() -> Result<(), String>
+{
+    let mut editor = Editor::embedded();
+    editor.open_demo();
+    let light = editor.scene().light_handle(0).ok_or("missing lamp")?;
+    editor.look_from(genos_scene::Vec3::new(0., 2., 5.), 0., 0.);
+    pointer(&mut editor, 640., 360., true)?;
+    assert_eq!(editor.take_picture_press(), Some(light));
+    pointer(&mut editor, 640., 360., false)?;
+    click(&mut editor, |a| matches!(a, Act::Gizmo("translate")))?;
+    assert!(editor.handles_escape());
+    let [x, y] = editor
+        .gizmo_handle_pixel("translate.x")
+        .ok_or("missing X")?;
+    let start = editor.scene().local_transform(light);
+    pointer(&mut editor, x, y, true)?;
+    assert!(editor.pointer_captured());
+    assert!(editor.take_picture_press().is_none());
+    pointer(&mut editor, x + 45., y, true)?;
+    assert_ne!(editor.scene().local_transform(light), start);
+    editor.cancel_interaction()?;
+    assert_eq!(editor.scene().local_transform(light), start);
+    assert!(!editor.pointer_captured());
+    assert!(editor.take_scene_edits().is_empty());
+    editor.drag_gizmo([x, y], [x + 45., y])?;
+    assert!(!editor.take_scene_edits().is_empty());
+    let moved = editor.scene().local_transform(light);
+    click(&mut editor, |a| matches!(a, Act::Command("undo")))?;
+    assert_eq!(editor.take_history(), Some("undo"));
+    assert!(editor.take_history().is_none());
+    assert_eq!(editor.scene().local_transform(light), moved);
+    Ok(())
+}

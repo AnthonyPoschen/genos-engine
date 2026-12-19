@@ -177,6 +177,7 @@ mod tests {
             dirty: false,
             preview: false,
             selection: None,
+            overrides: std::sync::Arc::default(),
             solid_ids: [].into(),
             scene: Scene::empty(Floor {
                 position: Vec3::new(0., 0., 0.),

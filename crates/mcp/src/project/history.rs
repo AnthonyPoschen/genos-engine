@@ -1,4 +1,4 @@
-use super::{number, text};
+use super::{number, solids::Delta, text};
 use crate::{
     json::{self, array, object, string, Value},
     Host,
@@ -18,6 +18,7 @@ pub(super) enum Inverse {
     Remove,
     Restore(SavedSolid),
     Set(Value),
+    Batch(Vec<Delta>),
 }
 
 impl Inverse {
@@ -35,6 +36,11 @@ impl Inverse {
                 saved.solids.pop().ok_or("missing removed solid")?,
             ));
         }
+        if let Some(rows) = value.as_array() {
+            return Ok(Self::Batch(
+                rows.iter().map(Delta::restore).collect::<Result<_, _>>()?,
+            ));
+        }
         Ok(Self::Set(value.clone()))
     }
 
@@ -49,6 +55,7 @@ impl Inverse {
                 string(&saved.lines()[0])
             }
             Self::Set(patch) => patch.clone(),
+            Self::Batch(rows) => array(rows.iter().map(Delta::value).collect()),
         }
     }
 }
@@ -81,18 +88,38 @@ impl Change {
         ])
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
-        if self.target != other.target {
-            return false;
+    fn targets(&self) -> Vec<(&str, BTreeSet<&str>)> {
+        match &self.inverse {
+            Inverse::Batch(rows) => rows
+                .iter()
+                .map(|d| {
+                    (
+                        d.target.as_str(),
+                        d.fields.iter().map(String::as_str).collect(),
+                    )
+                })
+                .collect(),
+            Inverse::Set(Value::Object(fields)) => vec![(
+                &self.target,
+                fields
+                    .iter()
+                    .map(|(k, _)| k.as_str())
+                    .filter(|key| *key != "handle")
+                    .collect(),
+            )],
+            Inverse::Remove | Inverse::Restore(_) | Inverse::Set(_) => {
+                vec![(&self.target, BTreeSet::new())]
+            }
         }
-        let (Inverse::Set(Value::Object(fields)), Inverse::Set(patch)) =
-            (&self.inverse, &other.inverse)
-        else {
-            return true;
-        };
-        fields
-            .iter()
-            .any(|(key, _)| key != "handle" && patch.get(key).is_some())
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        let later = other.targets();
+        self.targets().iter().any(|(a, fields)| {
+            later.iter().any(|(b, keys)| {
+                a == b && (fields.is_empty() || keys.is_empty() || !fields.is_disjoint(keys))
+            })
+        })
     }
 }
 
@@ -195,7 +222,7 @@ impl History {
             .0
             .iter()
             .filter(|e| e.revision > expected)
-            .map(|e| e.target.as_str())
+            .flat_map(|e| e.targets().into_iter().map(|(id, _)| id))
             .collect();
         Err(json::encode(&object([
             ("error", string("stale revision")),
@@ -238,14 +265,11 @@ impl History {
     }
 
     pub fn reserved_indices(&self) -> impl Iterator<Item = u32> + '_ {
-        self.0
-            .iter()
-            .rev()
-            .take_while(|edit| edit.client != AUTHOR || !matches!(edit.action, Action::Edit))
-            .filter_map(|edit| match &edit.inverse {
-                Inverse::Restore(solid) if edit.client == AUTHOR => Some(solid.handle.0),
-                Inverse::Restore(_) | Inverse::Set(_) | Inverse::Remove => None,
-            })
+        self.0.iter().flat_map(|edit| match &edit.inverse {
+            Inverse::Batch(rows) => rows.iter().filter_map(Delta::index).collect::<Vec<_>>(),
+            Inverse::Restore(solid) => vec![solid.handle.0],
+            Inverse::Remove | Inverse::Set(_) => Vec::new(),
+        })
     }
 
     pub fn redo(&self) -> Result<&Change, String> {

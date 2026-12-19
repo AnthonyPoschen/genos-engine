@@ -99,9 +99,11 @@ impl PlayMenu {
                 );
             }
         }
-        let choice = ui.hits.iter().find_map(|(row, action)| match action {
-            Act::PlayChoice(i) if ui.hot(*row) => Some(*i),
-            _ => None,
+        let choice = ui.hits.iter().find_map(|(row, action)| {
+            let Act::PlayChoice(index) = action else {
+                return None;
+            };
+            ui.hot(*row).then_some(*index)
         });
         (ui.paints, choice)
     }

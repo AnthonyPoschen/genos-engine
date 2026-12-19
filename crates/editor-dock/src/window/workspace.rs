@@ -8,6 +8,7 @@ mod components;
 mod composer;
 mod controls;
 mod draw;
+mod embedded;
 mod inspector;
 mod palette;
 mod picker;
@@ -47,7 +48,15 @@ impl Surface {
 }
 
 #[derive(Default)]
+pub(super) struct HostRequests {
+    pub(super) history: Option<&'static str>,
+    settings: bool,
+    ask_subject: Option<super::SceneHandle>,
+}
+
+#[derive(Default)]
 pub(super) struct Workspace {
+    pub(super) host: Option<HostRequests>,
     pub(super) surface: Surface,
     pub(super) dirty: bool,
     eye: Option<OrbitCamera>,
@@ -149,6 +158,9 @@ impl Workspace {
     }
 
     pub(super) fn reset(&mut self) {
+        if let Some(host) = &mut self.host {
+            *host = HostRequests::default();
+        }
         self.clear_draft();
         self.reset_navigation();
     }
@@ -207,6 +219,16 @@ impl Editor {
         }
         if self.tools.active() {
             return Err("keep or discard the preview first".into());
+        }
+        if let Some(host) = &mut self.workspace.host {
+            if name == "ask" && self.selection.is_some() {
+                host.ask_subject = self.selection;
+                return Ok(());
+            }
+            if name == "settings" {
+                host.settings = true;
+                return Ok(());
+            }
         }
         let surface = match name {
             "viewport" => Surface::Scene,

@@ -15,14 +15,6 @@ genos-scene-lib = { path = "../../debug/scene-lib" }
 genos-physics = { path = "../physics" }
 genos-scene = { path = "../scene" }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-genos-render = { path = "../render" }
-genos-ask = { path = "../ask" }
-genos-gizmo = { path = "../gizmo" }
-genos-input = { path = "../input" }
-genos-ui = { path = "../ui" }
-genos-window = { path = "../window" }
-
 [dev-dependencies]
 genos-physics = { path = "../physics" }
 genos-render = { path = "../render" }

@@ -4,11 +4,9 @@ use genos_ui::{Rect, WorkspaceFont};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Play,
-    Save,
-    Undo,
-    Redo,
     Ask,
     Settings,
+    Find,
     Panel,
 }
 
@@ -37,6 +35,8 @@ pub(super) fn hit(width: f32, x: f32, y: f32) -> Option<Action> {
         Action::Settings
     } else if x >= end - 190. {
         Action::Ask
+    } else if x < 55. {
+        Action::Find
     } else {
         Action::Panel
     })
@@ -129,12 +129,32 @@ impl Toolbar<'_> {
         let end = right(self.width);
         ui.card(GAP, GAP, end - GAP, 44.);
         if end > 248. {
-            for (dy, w) in [(0., 16.), (5., 10.), (10., 16.)] {
-                ui.fill(27., 30. + dy, w, 2., MINT);
+            if self.hover == Some(Action::Find) {
+                ui.round(19., 19., 32., 34., HOT);
             }
-            ui.fill(27., 31., 2., 10., MINT);
-            ui.fill(41., 35., 2., 6., MINT);
-            ui.text(54., 36., end - 250., self.label, LIGHT, DARK);
+            for i in -6i8..=6 {
+                let dx = f32::from(i);
+                let dy = (36. - dx * dx).sqrt().round();
+                for sign in [-1., 1.] {
+                    ui.fill(33. + dx, 33. + sign * dy, 2., 2., MINT);
+                    ui.fill(33. + sign * dy, 33. + dx, 2., 2., MINT);
+                }
+                if i >= 0 {
+                    ui.fill(37. + dx, 37. + dx, 2., 2., MINT);
+                }
+            }
+            ui.text(
+                54.,
+                36.,
+                end - 250.,
+                if self.hover == Some(Action::Find) {
+                    "Find  Ctrl+F"
+                } else {
+                    self.label
+                },
+                LIGHT,
+                DARK,
+            );
         }
         let (queued, listeners) = self.queue;
         let ask = if queued > 0 {

@@ -85,7 +85,9 @@ impl Editor {
         if let Some(menu) = self.play_menu() {
             menu.draw(&mut ui, self.viewport[0]);
         }
-        self.draw_bar(&mut ui);
+        if self.workspace.host.is_none() {
+            self.draw_bar(&mut ui);
+        }
         self.draw_pins(&mut ui);
         if let Some(preview) = preview {
             self.draw_preview(&mut ui, &preview);

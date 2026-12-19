@@ -2,6 +2,7 @@
 mod document;
 mod history;
 mod journal;
+mod solids;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +33,7 @@ pub struct ProjectPicture {
     pub dirty: bool,
     pub preview: bool,
     pub selection: Option<String>,
+    pub overrides: Arc<genos_scene::saved::Overrides>,
     pub solid_ids: Arc<[u64]>,
     pub scene: Arc<genos_scene::Scene>,
     pub camera: genos_scene::Camera,
@@ -227,6 +229,26 @@ impl ProjectSession {
         let doc = lock(&doc);
         let view = workspace.views.entry(path).or_insert_with(|| doc.view());
         Ok(doc.picture(view))
+    }
+
+    /// Commit the completed solid gesture as one revision for this session.
+    /// The caller keeps intermediate frames local and saves the accepted revision.
+    ///
+    /// # Errors
+    /// Rejects a stale or foreign picture, invalid changes or a journal failure.
+    pub fn edit_solids(
+        &self,
+        before: &ProjectPicture,
+        after: &genos_scene::Scene,
+        changes: &genos_scene::saved::Overrides,
+    ) -> Result<u64, String> {
+        let workspace = lock(&self.workspace);
+        if workspace.active != before.path || before.preview {
+            return Err("Choose the active scene before editing".into());
+        }
+        let document = self.project.document(&workspace.active)?;
+        let mut doc = lock(&document);
+        doc.edit_solids(&self.client, before, after, changes)
     }
 
     /// The active camera, if the client has already used this view.
