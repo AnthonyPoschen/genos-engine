@@ -21,7 +21,7 @@ mod checks;
 mod debug_panel;
 mod exposure;
 mod pages;
-mod pick;
+use genos_scene::pick;
 mod ui_layers;
 mod widgets;
 mod window;

@@ -2,6 +2,11 @@
 
 The scene owns the camera and the scripted layout. The ground is a plane. The view rides one capsule on that plane.
 
+The native project window and the editor dock share
+[`pick::pick_ray`](../../crates/scene/src/pick.rs). The nearest live hit
+identifies the scene handle. The project worker maps that handle to a
+stable saved solid before it starts a drag.
+
 ## Goal
 
 A player can walk through a scripted room and look around. The picture matches the coordinate rules. The script places the floor, the walls, the solids, and the lights. The view stops on those colliders. A solid can also move through fixed positions on a loop. A wall or another solid can stop that move.

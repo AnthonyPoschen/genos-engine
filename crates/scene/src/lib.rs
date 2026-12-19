@@ -25,6 +25,7 @@ mod menu;
 mod model;
 mod objects;
 mod particles;
+pub mod pick;
 mod pose;
 mod reflections;
 mod scope;

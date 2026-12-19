@@ -1668,27 +1668,7 @@ fn walk(children: &mut BTreeMap<Option<SceneHandle>, Vec<Row>>, parent: Option<S
     }
 }
 
-pub(crate) fn local_position(scene: &Scene, handle: SceneHandle) -> Option<Vec3> {
-    if handle == scene.floor_handle() {
-        return Some(scene.floor.position);
-    }
-    for index in 0..scene.wall_len() {
-        if scene.wall_handle(index) == Some(handle) {
-            return scene.wall_at(index).map(|wall| wall.position);
-        }
-    }
-    for index in 0..scene.solid_len() {
-        if scene.solid_handle(index) == Some(handle) {
-            return scene.solid_at(index).map(|solid| solid.position);
-        }
-    }
-    for index in 0..scene.light_len() {
-        if scene.light_handle(index) == Some(handle) {
-            return scene.light_at(index).map(|light| light.position);
-        }
-    }
-    None
-}
+use genos_scene::pick::local_position;
 
 fn handle_from_id(id: &str) -> Result<SceneHandle, String> {
     let (index, generation) = id
