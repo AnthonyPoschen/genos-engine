@@ -10,7 +10,8 @@ use crate::{
     rpc,
 };
 use document::{Document, View};
-use std::collections::{BTreeMap, HashMap};
+use journal::OpenMode;
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -31,7 +32,7 @@ pub struct ProjectSession {
 
 struct Workspace {
     active: PathBuf,
-    views: HashMap<PathBuf, View>,
+    views: BTreeMap<PathBuf, View>,
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -52,14 +53,48 @@ impl ProjectScene {
     /// # Errors
     /// Reject an invalid project, scene or recovery record.
     pub fn open_in(root: &Path, path: &Path) -> Result<Self, String> {
-        let root = root.canonicalize().map_err(|e| e.to_string())?;
-        let initial = path.canonicalize().map_err(|e| e.to_string())?;
-        let project = Self {
-            root,
-            initial,
-            documents: Arc::default(),
-        };
+        let project = Self::empty(root, path)?;
         project.document(&project.initial)?;
+        Ok(project)
+    }
+
+    fn empty(root: &Path, initial: &Path) -> Result<Self, String> {
+        Ok(Self {
+            root: root.canonicalize().map_err(|e| e.to_string())?,
+            initial: initial.canonicalize().map_err(|e| e.to_string())?,
+            documents: Arc::default(),
+        })
+    }
+
+    /// Flush every open document after the owner has stopped dispatch.
+    /// # Errors
+    /// Report external changes, inconsistent records and recovery write failures.
+    pub fn checkpoint(&self) -> Result<Value, String> {
+        lock(&self.documents)
+            .values()
+            .map(|doc| lock(doc).checkpoint())
+            .collect::<Result<_, _>>()
+            .map(json::array)
+    }
+
+    /// Open the exact document revisions in a checkpoint without changing recovery files.
+    /// # Errors
+    /// Reject a missing, changed or unreadable document before the owner can retire.
+    pub fn resume(root: &Path, initial: &Path, manifest: &Value) -> Result<Self, String> {
+        let project = Self::empty(root, initial)?;
+        let mut documents = lock(&project.documents);
+        for entry in manifest.as_array().ok_or("invalid checkpoint manifest")? {
+            let path = Path::new(text(entry, "path")?);
+            if documents.contains_key(path) {
+                return Err(format!("duplicate checkpoint for {}", path.display()));
+            }
+            let document = project.load_document(path, OpenMode::Resume(entry))?;
+            documents.insert(path.to_owned(), document);
+        }
+        if !documents.contains_key(&project.initial) {
+            return Err("checkpoint omits the initial scene".into());
+        }
+        drop(documents);
         Ok(project)
     }
 
@@ -68,10 +103,21 @@ impl ProjectScene {
         if let Some(document) = documents.get(path) {
             return Ok(Arc::clone(document));
         }
+        let document = self.load_document(path, OpenMode::Recover)?;
+        documents.insert(path.to_owned(), Arc::clone(&document));
+        Ok(document)
+    }
+
+    fn load_document(
+        &self,
+        path: &Path,
+        mode: OpenMode<'_>,
+    ) -> Result<Arc<Mutex<Document>>, String> {
         if !path.starts_with(&self.root)
             || path.starts_with(self.root.join("genos-debug"))
             || path.extension().is_none_or(|ext| ext != "scene")
             || !path.is_file()
+            || path.canonicalize().as_deref().ok() != Some(path)
         {
             return Err("expected a .scene file inside the project".into());
         }
@@ -83,9 +129,9 @@ impl ProjectScene {
                 return Err("scene crosses a checkout or project boundary".into());
             }
         }
-        let document = Arc::new(Mutex::new(Document::open(&self.root, path)?));
-        documents.insert(path.to_owned(), Arc::clone(&document));
-        Ok(document)
+        Ok(Arc::new(Mutex::new(Document::open(
+            &self.root, path, mode,
+        )?)))
     }
 
     fn resolve(&self, name: &str) -> Result<PathBuf, String> {
@@ -124,7 +170,7 @@ impl ProjectScene {
             client,
             workspace: Mutex::new(Workspace {
                 active: self.initial.clone(),
-                views: HashMap::new(),
+                views: BTreeMap::new(),
             }),
         }
     }
@@ -155,6 +201,58 @@ impl ProjectScene {
 }
 
 impl ProjectSession {
+    #[must_use]
+    pub fn active_path(&self) -> PathBuf {
+        lock(&self.workspace).active.clone()
+    }
+
+    /// Capture the client's active scene and each document's private view.
+    #[must_use]
+    pub fn snapshot(&self) -> Value {
+        let mut workspace = lock(&self.workspace);
+        let documents = lock(&self.project.documents);
+        let views = workspace
+            .views
+            .iter_mut()
+            .map(|(path, view)| lock(&documents[path]).snapshot_view(view))
+            .collect();
+        json::object([
+            (
+                "active",
+                json::string(workspace.active.display().to_string()),
+            ),
+            ("views", json::array(views)),
+        ])
+    }
+
+    /// Restore a client's private views on an already resumed project.
+    /// # Errors
+    /// Reject invalid views or unknown paths without changing the session.
+    pub fn restore(&self, state: &Value) -> Result<(), String> {
+        let mut workspace = lock(&self.workspace);
+        let documents = lock(&self.project.documents);
+        let active = PathBuf::from(text(state, "active")?);
+        if !documents.contains_key(&active) {
+            return Err(format!("unknown active scene {}", active.display()));
+        }
+        let mut views = BTreeMap::new();
+        for row in state
+            .get("views")
+            .and_then(Value::as_array)
+            .ok_or("missing views")?
+        {
+            let path = PathBuf::from(text(row, "path")?);
+            let doc = documents
+                .get(&path)
+                .ok_or_else(|| format!("unknown view for {}", path.display()))?;
+            if views.insert(path, lock(doc).restore_view(row)?).is_some() {
+                return Err("duplicate scene view".into());
+            }
+        }
+        *workspace = Workspace { active, views };
+        Ok(())
+    }
+
     /// # Errors
     /// Returns a JSON-RPC code and message for protocol errors.
     pub fn dispatch(&self, method: &str, params: &Value) -> Result<Value, (i64, String)> {

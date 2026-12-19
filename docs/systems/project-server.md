@@ -41,8 +41,15 @@ the nearest project file. It stops at the Git checkout boundary. Use
 | `genos-engine mcp status` | Report the running instance, client count and unsaved state. Start no backend. |
 | `genos-engine mcp status --json` | Include the root, branch, commit, protocol, process ID and revision of each open document when running. |
 | `genos-engine mcp stop` | Stop only when all clients have disconnected and the scene has no unsaved changes. |
+| `genos-engine mcp restart` | Restart an idle worker with the invoking binary. If clients are connected, list affected views and jobs and leave the worker running. |
+| `genos-engine mcp restart --confirm` | Replace the worker now, including when clients are connected. |
+| `genos-engine mcp restart --when-idle` | Pin this build and replace the worker when the last client leaves. |
 
-Use `--help` for command syntax. The launcher runs `mcp backend` internally.
+Use `--json` on any restart command for the resulting status. Use `--help`
+for command syntax. For a direct foreground supervisor, run
+`genos-engine mcp backend [--idle-seconds N]`. The default is 300 seconds.
+The launcher normally starts this process and its private `mcp worker`
+child for you.
 
 ## Choose the checkout before editing
 
@@ -121,6 +128,80 @@ merge the changes into the source and move the old journal aside before
 reopening. Avoid other writers during a save. An external writer can still
 race the final file check and replacement.
 
+## Resolve an interrupted call
+
+For a spawn, edit or undo, supply an optional unique `request_id` of 1 to
+128 bytes. The bridge generates one if omitted. The server journals the
+ID with the edit and returns it on success. After a lost reply, check
+`scene.request_status` with that ID in the same scene. You can do this
+from a fresh connection after checking the worktree.
+
+A committed receipt includes the original client, handle and revision,
+even after a later undo. Reusing a committed ID in that document returns
+the receipt as a tool error without applying a change. An `unknown`
+outcome means the current history has no receipt. Inspect the document
+before deciding what to do. For an interrupted save, check
+`saved_revision` and the source file. The bridge never resends edits.
+
+## Restart or upgrade
+
+Build the new executable and run these commands from the target checkout.
+Use the same runtime directory as the connected clients.
+
+```sh
+genos-engine mcp status --json
+genos-engine mcp restart --when-idle
+```
+
+For an immediate switch, inspect `clients`, `active_views` and `jobs`
+first. Use `mcp restart --confirm` when clients are connected. A restart
+works with the same build too. Check the new `instance` and `worker_pid`,
+the restored document revisions and `ready`. The supervisor's `pid`
+stays the same.
+
+| Status field | Meaning |
+| --- | --- |
+| `running_build`, `requested_build` | SHA-256 of the active engine executable and of the calling CLI or bridge. The digest covers linked code and local changes. |
+| `pending_build`, `pending_blocked` | Requested replacement and whether a failure requires another explicit restart. |
+| `control`, `protocol_min`, `protocol_max`, `recovery_format` | Lifecycle protocol, supported worker protocol range and recovery schema. |
+| `catalog_digest` | Digest of the worker's MCP tool descriptions and schemas. |
+| `previous`, `last_error` | Backup directory for the last successful swap and the latest lifecycle failure. |
+| `idle_remaining_ms` | Time until the idle checkpoint. A connected client or pending replacement suspends this countdown. |
+
+Attaching the same build reuses the worker. A new build replaces an idle
+worker after validation. With active clients it waits for disconnect
+while compatible callers use the current worker. An older bridge from
+a previous worker can reconnect without queuing a downgrade. To return
+to that build, run its restart command explicitly. A queued restart
+checks the binary at the original path again before activation. If
+another build replaced it, inspect `last_error` and issue a new restart
+from the intended binary.
+
+The supervisor keeps the client sockets open and serializes replacement
+with startup. It finishes the current call, pauses dispatch and checkpoints
+all open scenes. The candidate reads those journals without writing. It
+restores each connection's private views and resume token. The supervisor
+checks the project, revisions and clients and backs up the old executable
+and checkpoint in the private runtime directory. The old worker releases
+the writer lock before the candidate takes it and verifies recovery again.
+A failed checkpoint or candidate check leaves the old writer active.
+If activation fails, the supervisor retires the candidate and returns the
+lock to the original worker. If both attempts fail, writes stop. Preserve
+the backup named in `last_error` and the project journals for review.
+
+The bridge sends `notifications/tools/list_changed` after initialization
+when the worker catalog changes. On Codex CLI 0.177.4, an existing
+app-server thread kept its cached list during a live upgrade. Check
+`worktree.current` for `reload_required` and `reload_reason`. Fetch
+`tools/list` again where supported. Otherwise reload the MCP connection
+or start a fresh thread. A fresh bridge also picks up changes to the
+stdio executable. Select the worktree again on the new connection.
+
+The supervisor itself stays on the original build. To replace it or
+migrate from the older protocol without lifecycle control, explicitly save
+all documents, disconnect clients and use the original executable's
+`mcp stop`. Then start the new bridge.
+
 ## Ownership and limits
 
 The launcher derives the socket name from the canonical root under
@@ -129,29 +210,31 @@ environment omits the variable. Both directories must be private to the
 current user. Keep the same runtime directory across clients.
 The existing HTTP discovery directory stays separate.
 
-A startup lock serializes cold starts. The server holds a writer lock,
-checks Unix peer credentials and verifies the root, protocol and scene.
-If startup fails, inspect the log path in `worktree.current`.
-Closing a stdio connection releases its socket. The server exits after
-five idle minutes when no clients remain and all open documents are clean.
-A dirty backend stays available after the last client disconnects.
-On attach, the server checks every open scene for external changes.
-It reloads a clean workspace when all previous clients have disconnected.
+The supervisor checks Linux peer credentials and reads the caller's
+executable through `/proc`. On startup failure, inspect the log path in
+`worktree.current`. On attach the worker checks all open scenes for
+external changes. It can reload a clean workspace after all clients leave.
 
-The first two [milestones](../plans/project-server.md) cover saved solid
-rows and the first checkpoint. The floor is a placeholder. The backend
-preserves model and material rows without loading their assets. It runs no
-scripts, opens no window and sends no subscription updates. The GUI and
-HTTP tools still use a separate scene and save policy. Backend upgrades
-and GUI attachment come later.
+Each connected transport counts as one client, even when idle. Closing
+stdio releases its socket and private views. After five minutes without
+clients the supervisor rechecks under the startup lock, checkpoints even
+unsaved scenes and exits. A checkpoint failure keeps it alive with an
+error in status. Explicit `mcp stop` still requires a clean worker.
+
+The first three [milestones](../plans/project-server.md) support saved
+solids and the first checkpoint. The floor is a placeholder. The worker
+preserves model and material rows without loading their assets. Commands
+run synchronously, so the job count stays zero. There is no renderer,
+script execution, GUI client or resource subscription yet. The HTTP
+editor still owns its own scene and save policy.
 
 ## Networking and verification
 
 - **Replicated state** consists of scene snapshots returned on request.
 - **Authority** belongs to the project backend. The bridge checks the
   checkout and selection ID before it forwards a write.
-- **Prediction and rollback** are absent. After a lost reply, inspect the
-  scene before retrying a mutation.
+- **Recovery** uses the journal for accepted edits and the prior worker
+  for a failed activation. There is no client-side prediction.
 - **Determinism** comes from serial dispatch per bridge and exclusive
   document access per call. Concurrent clients can arrive in either order.
 - **Headless operation** needs no GPU, window or gameplay network.
@@ -162,3 +245,10 @@ One test kills the backend after a contested spawn, reopens the scene,
 checks for one new solid and verifies the source stays unchanged until save.
 Other tests cover private previews, undo, conflicting saves and preservation
 of unrelated rows.
+
+
+The upgrade tests run distinct artifacts built from the same revision and
+exercise live replacement, rollback and a changed queued digest. Run
+`cargo test --locked -p genos-mcp --test project_server idle::` to exercise
+the [idle probe](../../debug/project-server/idle.rs). It records status
+snapshots and a durable receipt in `genos-debug/project-server/idle.json`.

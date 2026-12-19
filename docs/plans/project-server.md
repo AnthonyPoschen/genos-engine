@@ -2,11 +2,11 @@
 
 Proposed implementation plan for Linux. The commands, project file and panel below are design targets.
 
-Milestones 1 and 2 have a [Linux implementation and setup guide](../systems/project-server.md).
-The server supports stdio, worktree switching, revision checks, client undo
-and crash recovery for saved solids. Use `genos-engine mcp stop`
-to shut down a clean server with no clients. The restart command, GUI
-attachment and game integration remain later milestones.
+Milestones 1 to 3 have a [Linux implementation and setup guide](../systems/project-server.md).
+The project supervisor keeps stdio clients connected while it replaces
+the worker. Use `genos-engine mcp restart --when-idle` to queue a rebuild.
+The current scope covers saved solids. GUI attachment, agent observation
+and game integration remain later milestones.
 
 An author opens the editor while two Codex chats work on the same project.
 One agent adjusts a wheel. The other inspects terrain. The author follows

@@ -12,6 +12,7 @@ pub(super) struct Change {
     // A spawn has no prior fields. Its inverse removes the new solid.
     pub inverse: Value,
     pub undo_of: Option<u64>,
+    pub request_id: Option<String>,
 }
 
 impl Change {
@@ -22,6 +23,10 @@ impl Change {
             ("target", string(&self.target)),
             ("inverse", self.inverse.clone()),
             ("undo_of", self.undo_of.map_or(Value::Null, number)),
+            (
+                "request_id",
+                self.request_id.as_ref().map_or(Value::Null, string),
+            ),
         ])
     }
 
@@ -78,9 +83,28 @@ impl History {
                 target: text(row, "target")?.into(),
                 inverse: row.get("inverse").ok_or(invalid)?.clone(),
                 undo_of: row.get("undo_of").and_then(Value::as_u64),
+                request_id: row
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             });
         }
         Ok(Self(changes))
+    }
+
+    pub fn receipt(&self, id: &str) -> Option<Value> {
+        let change = self
+            .0
+            .iter()
+            .rev()
+            .find(|c| c.request_id.as_deref() == Some(id))?;
+        Some(object([
+            ("request_id", string(id)),
+            ("outcome", string("committed")),
+            ("client", string(&change.client)),
+            ("revision", number(change.revision)),
+            ("handle", string(&change.target)),
+        ]))
     }
 
     pub fn push(&mut self, edit: Change) {

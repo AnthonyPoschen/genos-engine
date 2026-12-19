@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "a failed fixture stops the test")]
 
-use super::{Journal, Record};
+use super::{Journal, OpenMode, Record};
 use crate::json::{self, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -31,14 +31,14 @@ impl Project {
     }
 
     fn open(&self) -> Journal {
-        Journal::new(&self.0, &self.0.join("main.scene")).unwrap()
+        Journal::new(&self.0, &self.0.join("main.scene"), OpenMode::Recover).unwrap()
     }
 
     fn recover(&self) -> Result<Record, String> {
         let journal = self.open();
         let base = fs::read_to_string(&journal.scene).unwrap();
         journal
-            .load(&base)?
+            .load(&base, OpenMode::Recover)?
             .ok_or_else(|| "missing recovery".into())
     }
 }

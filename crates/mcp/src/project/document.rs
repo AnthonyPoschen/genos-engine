@@ -1,7 +1,7 @@
 use super::{
     append,
     history::{Change, History},
-    journal::{Journal, Record},
+    journal::{Journal, OpenMode, Record},
     number, text,
 };
 use crate::{
@@ -33,14 +33,20 @@ pub(super) struct Document {
 pub(super) struct View {
     camera: Camera,
     selection: Option<String>,
-    preview: Option<(u64, Host)>,
+    preview: Option<Preview>,
+}
+
+struct Preview {
+    revision: u64,
+    patch: Value,
+    host: Host,
 }
 
 impl Document {
-    pub fn open(root: &Path, path: &Path) -> Result<Self, String> {
-        let journal = Journal::new(root, path)?;
+    pub fn open(root: &Path, path: &Path, mode: OpenMode<'_>) -> Result<Self, String> {
+        let journal = Journal::new(root, path, mode)?;
         let source = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let record = journal.load(&source)?.unwrap_or_else(|| Record {
+        let record = journal.load(&source, mode)?.unwrap_or_else(|| Record {
             revision: 1,
             saved_revision: 1,
             text: source.clone(),
@@ -103,6 +109,70 @@ impl Document {
         self.record.revision != self.record.saved_revision
     }
 
+    pub fn checkpoint(&self) -> Result<Value, String> {
+        self.journal.checkpoint(&self.source, &self.record)
+    }
+
+    pub fn snapshot_view(&self, view: &mut View) -> Value {
+        self.refresh(view);
+        object([
+            ("path", string(self.path.display().to_string())),
+            ("revision", number(self.record.revision)),
+            ("camera", camera_value(&view.camera)),
+            (
+                "selection",
+                view.selection.as_ref().map_or(Value::Null, string),
+            ),
+            (
+                "preview",
+                view.preview
+                    .as_ref()
+                    .map_or(Value::Null, |p| p.patch.clone()),
+            ),
+        ])
+    }
+
+    pub fn restore_view(&self, state: &Value) -> Result<View, String> {
+        if state.get("revision").and_then(Value::as_u64) != Some(self.record.revision) {
+            return Err(format!("stale view for {}", self.path.display()));
+        }
+        let mut view = self.view();
+        let camera = state.get("camera").ok_or("missing camera")?;
+        if ["position", "yaw", "pitch"]
+            .iter()
+            .any(|key| camera.get(key).is_none())
+        {
+            return Err("incomplete camera pose".into());
+        }
+        let host = self.host.project_copy(view.camera);
+        host.apply_project_edit("set_camera", camera)?;
+        view.camera = host.camera();
+        match state.get("selection") {
+            Some(Value::Null) => (),
+            Some(Value::String(target)) => {
+                self.index(target)?;
+                view.selection = Some(target.clone());
+            }
+            _ => return Err("invalid selection".into()),
+        }
+        let patch = state.get("preview").ok_or("missing preview")?;
+        if !patch.is_null() {
+            view.preview = Some(self.preview(&view.camera, arguments("editor.preview", patch)?)?);
+        }
+        Ok(view)
+    }
+
+    fn preview(&self, camera: &Camera, patch: Value) -> Result<Preview, String> {
+        self.index(text(&patch, "handle")?)?;
+        let host = self.host.project_copy(camera.clone());
+        host.apply_project_edit("set_object", &patch)?;
+        Ok(Preview {
+            revision: self.record.revision,
+            patch,
+            host,
+        })
+    }
+
     pub fn check_source(&self) -> Result<(), String> {
         if self.path.canonicalize().as_ref().ok() != Some(&self.path)
             || fs::read_to_string(&self.path).map_err(|e| e.to_string())? != self.source
@@ -119,10 +189,25 @@ impl Document {
         name: &str,
         args: &Value,
     ) -> Result<Value, String> {
+        let patch = arguments(name, args)?;
+        let request_id = args
+            .get("request_id")
+            .map(|_| text(args, "request_id"))
+            .transpose()?;
+        if let Some(id) = request_id {
+            if id.is_empty() || id.len() > 128 {
+                return Err("request_id must be 1 to 128 bytes".into());
+            }
+            if let Some(receipt) = self.history.receipt(id) {
+                if name == "scene.request_status" {
+                    return Ok(receipt);
+                }
+                return Err(json::encode(&receipt));
+            }
+        }
         if rpc::document_write(name) {
             self.history.check(args, self.record.revision, client)?;
         }
-        let patch = arguments(name, args)?;
         let mut handle = None;
         match name {
             "editor.select" => {
@@ -143,10 +228,7 @@ impl Document {
                 view.preview = if patch == object([]) {
                     None
                 } else {
-                    self.index(text(&patch, "handle")?)?;
-                    let host = self.host.project_copy(view.camera.clone());
-                    host.apply_project_edit("set_object", &patch)?;
-                    Some((self.record.revision, host))
+                    Some(self.preview(&view.camera, patch)?)
                 };
             }
             "scene.save" => {
@@ -158,7 +240,16 @@ impl Document {
                 }
             }
             "set_object" | "spawn_object" | "scene.undo" => {
-                handle = Some(self.edit(client, name, &patch)?);
+                handle = Some(self.edit(client, name, &patch, request_id)?);
+            }
+            "scene.request_status" => {
+                return Ok(object([
+                    (
+                        "request_id",
+                        string(request_id.ok_or("missing request_id")?),
+                    ),
+                    ("outcome", string("unknown")),
+                ]))
             }
             "editor.context" | "read_scene" | "scene.open" => (),
             _ => return Err(format!("unknown tool {name}")),
@@ -168,17 +259,20 @@ impl Document {
             client,
             name == "read_scene" || name == "editor.preview",
         );
+        if let Some(id) = request_id {
+            append(&mut result, "request_id", string(id));
+        }
         if let Some(target) = handle {
             append(&mut result, "handle", string(target));
         }
         Ok(result)
     }
 
-    fn describe(&self, view: &mut View, client: &str, full: bool) -> Value {
+    fn refresh(&self, view: &mut View) {
         if view
             .preview
             .as_ref()
-            .is_some_and(|(rev, _)| *rev != self.record.revision)
+            .is_some_and(|preview| preview.revision != self.record.revision)
         {
             view.preview = None;
         }
@@ -189,7 +283,11 @@ impl Document {
         {
             view.selection = None;
         }
-        let host = view.preview.as_ref().map_or(&self.host, |(_, host)| host);
+    }
+
+    fn describe(&self, view: &mut View, client: &str, full: bool) -> Value {
+        self.refresh(view);
+        let host = view.preview.as_ref().map_or(&self.host, |p| &p.host);
         let mut result = if full {
             host.project_view(&view.camera)
         } else {
@@ -230,7 +328,13 @@ impl Document {
             .ok_or_else(|| format!("unknown saved solid {handle}"))
     }
 
-    fn edit(&mut self, client: &str, name: &str, args: &Value) -> Result<String, String> {
+    fn edit(
+        &mut self,
+        client: &str,
+        name: &str,
+        args: &Value,
+        request_id: Option<&str>,
+    ) -> Result<String, String> {
         self.check_source()?;
         let revision = self
             .record
@@ -294,7 +398,28 @@ impl Document {
             target: target.clone(),
             inverse,
             undo_of,
+            request_id: request_id.map(str::to_owned),
         };
+        let edited = self.saved_objects(&staged, &solids)?;
+        if self.solids == edited.solids {
+            return Err("edit did not change the document".into());
+        }
+        let record = Record {
+            revision,
+            saved_revision: self.record.saved_revision,
+            text: self.with_solids(&edited),
+            history: self.history.snapshot(&staged, &change),
+        };
+        genos_scene_lib::parse_str(&record.text)?;
+        self.journal.store(&self.source, &record)?;
+        self.record = record;
+        self.host = staged;
+        self.solids = edited.solids;
+        self.history.push(change);
+        Ok(target)
+    }
+
+    fn saved_objects(&self, staged: &Host, solids: &[SavedSolid]) -> Result<SavedObjects, String> {
         let mut edited = staged.with_scene(|scene| SavedObjects::from_scene(scene));
         let used: HashSet<_> = self
             .model_indices
@@ -315,22 +440,7 @@ impl Document {
                 );
             }
         }
-        if self.solids == edited.solids {
-            return Err("edit did not change the document".into());
-        }
-        let record = Record {
-            revision,
-            saved_revision: self.record.saved_revision,
-            text: self.with_solids(&edited),
-            history: self.history.snapshot(&staged, &change),
-        };
-        genos_scene_lib::parse_str(&record.text)?;
-        self.journal.store(&self.source, &record)?;
-        self.record = record;
-        self.host = staged;
-        self.solids = edited.solids;
-        self.history.push(change);
-        Ok(target)
+        Ok(edited)
     }
 
     fn with_solids(&self, edited: &SavedObjects) -> String {
@@ -378,7 +488,14 @@ fn arguments(name: &str, args: &Value) -> Result<Value, String> {
     };
     let mut patch = Vec::new();
     for (key, value) in fields {
-        if key == "scene" || (key == "expected_revision" && rpc::document_write(name)) {
+        if key == "scene"
+            || (key == "expected_revision" && rpc::document_write(name))
+            || (key == "request_id"
+                && matches!(
+                    name,
+                    "spawn_object" | "set_object" | "scene.undo" | "scene.request_status"
+                ))
+        {
             continue;
         }
         if !allowed.contains(&key.as_str()) {

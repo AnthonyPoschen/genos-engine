@@ -33,8 +33,14 @@ fn run() -> Result<(), String> {
     use std::path::PathBuf;
     const HELP: &str = "genos-engine mcp <command> [--project ROOT]
   serve          Provide MCP on stdin/stdout and attach to or start the project server
+  backend [--idle-seconds N]  Run the supervisor directly (default grace period 300 seconds)
   status [--json]  Inspect the server without starting it
   stop           Stop a server with no clients or unsaved edits
+  restart [--json] [--confirm | --when-idle]
+                   Replace the worker with this build, preserving unsaved edits
+  --confirm        Allow restart with active clients
+  --when-idle      Pin this build and restart after the last client disconnects
+  --json           Report status or restart as JSON
   --project ROOT   Use this exact project root instead of searching from the current directory
   --help           Show this help";
     let mut args = env::args().skip(1);
@@ -48,13 +54,24 @@ fn run() -> Result<(), String> {
     }
     let command = args.next().unwrap_or_default();
     let mut root = None;
+    let mut idle = None;
     let mut json = false;
+    let mut restart = "restart";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--project" if root.is_none() => {
                 root = Some(PathBuf::from(args.next().ok_or("missing --project ROOT")?));
             }
-            "--json" if command == "status" => json = true,
+            "--idle-seconds" if command == "backend" && idle.is_none() => {
+                let seconds = args
+                    .next()
+                    .and_then(|s| s.parse::<std::num::NonZeroU32>().ok())
+                    .ok_or("--idle-seconds needs a positive integer")?;
+                idle = Some(u64::from(seconds.get()));
+            }
+            "--json" if matches!(command.as_str(), "status" | "restart") => json = true,
+            "--confirm" if command == "restart" && restart == "restart" => restart = "confirm",
+            "--when-idle" if command == "restart" && restart == "restart" => restart = "queue",
             "--help" | "-h" => {
                 println!("{HELP}");
                 return Ok(());
@@ -80,7 +97,13 @@ fn run() -> Result<(), String> {
     match command.as_str() {
         "serve" => bridge::serve(project, &runtime),
         "status" | "stop" => server::inspect(&project, &runtime, &command, json),
-        "backend" => server::run(project, &runtime),
+        "restart" => server::inspect(&project, &runtime, restart, json),
+        "worker" => server::worker::run(&project, &runtime),
+        "backend" => server::run(
+            project,
+            &runtime,
+            std::time::Duration::from_secs(idle.unwrap_or(300)),
+        ),
         _ => Err(format!("unknown mcp command {command}\n{HELP}")),
     }
 }

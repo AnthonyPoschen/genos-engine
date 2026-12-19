@@ -9,6 +9,14 @@ use genos_mcp::{
 };
 use std::io;
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+enum ToolNotifications {
+    Disabled,
+    Negotiated,
+    Ready { announced: String },
+}
 
 struct Bridge<'a> {
     runtime: &'a Path,
@@ -17,9 +25,54 @@ struct Bridge<'a> {
     target: Project,
     connection: Result<Connection, String>,
     selection: Option<String>,
+    notifications: ToolNotifications,
+    listed: Option<String>,
 }
 
 impl Bridge<'_> {
+    fn digest(&self) -> &str {
+        self.connection
+            .as_ref()
+            .ok()
+            .and_then(|c| c.status.get("catalog_digest"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                static FALLBACK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                FALLBACK.get_or_init(server::catalog_digest)
+            })
+    }
+
+    fn tool_change(&mut self) -> Option<Value> {
+        let ToolNotifications::Ready { announced } = &self.notifications else {
+            return None;
+        };
+        let digest = self.digest();
+        if announced == digest {
+            return None;
+        }
+        self.notifications = ToolNotifications::Ready {
+            announced: digest.to_owned(),
+        };
+        Some(object([
+            ("jsonrpc", string("2.0")),
+            ("method", string("notifications/tools/list_changed")),
+        ]))
+    }
+
+    fn tools(&mut self, params: Value) -> wire::Rpc {
+        let tools = match self.forward("tools/list", params) {
+            Ok(result) => result
+                .get("tools")
+                .and_then(Value::as_array)
+                .ok_or_else(|| (-32603, "invalid project tool catalog".into()))?
+                .to_vec(),
+            Err((-32000, _)) => project_tools(),
+            Err(error) => return Err(error),
+        };
+        self.listed = Some(self.digest().to_owned());
+        Ok(catalog(tools))
+    }
+
     fn current(&mut self) -> Result<Value, String> {
         let mut status = match self.target.verify() {
             Ok(project) => project.identity(),
@@ -34,8 +87,33 @@ impl Bridge<'_> {
         if let Err((_, error)) = self.forward("ping", object([])) {
             fields.push(("error".into(), string(error)));
         } else if let Ok(connection) = &self.connection {
-            for key in ["instance", "client"] {
-                fields.push((key.into(), string(wire::text(&connection.status, key)?)));
+            let Value::Object(entries) = &connection.status else {
+                return Err("invalid project status".into());
+            };
+            for (key, value) in entries {
+                if !fields.iter().any(|(name, _)| name == key) {
+                    fields.push((key.clone(), value.clone()));
+                }
+            }
+            let stale = self
+                .listed
+                .as_deref()
+                .is_some_and(|listed| listed != self.digest());
+            let bridge = connection.status.get("bridge_build");
+            let update = bridge != connection.status.get("running_build")
+                && bridge != connection.status.get("pending_build");
+            fields.push(("reload_required".into(), json::bool(stale)));
+            fields.push(("bridge_update_available".into(), json::bool(update)));
+            if stale {
+                fields.push((
+                    "reload_reason".into(),
+                    string("The tool list changed. Request tools/list or reload the MCP connection to clear cached tools."),
+                ));
+            } else if update {
+                fields.push((
+                    "reload_reason".into(),
+                    string("The worker and bridge use different builds. Reload the MCP connection to update the bridge."),
+                ));
             }
         }
         fields.extend([
@@ -98,9 +176,12 @@ impl Bridge<'_> {
 
     fn dispatch(&mut self, method: &str, params: Value) -> wire::Rpc {
         match method {
-            "initialize" => Ok(project_initialize(&params)),
+            "initialize" => {
+                self.notifications = ToolNotifications::Negotiated;
+                Ok(project_initialize(&params))
+            }
             "ping" => Ok(object([])),
-            "tools/list" => Ok(catalog()),
+            "tools/list" => self.tools(params),
             "tools/call" => {
                 let name = wire::text(&params, "name").map_err(|e| (-32602, e))?;
                 let mut args = params
@@ -140,6 +221,14 @@ impl Bridge<'_> {
                 Err((-32600, "invalid JSON-RPC request".into())),
             ));
         };
+        if id.is_none()
+            && method == "notifications/initialized"
+            && matches!(self.notifications, ToolNotifications::Negotiated)
+        {
+            self.notifications = ToolNotifications::Ready {
+                announced: self.digest().to_owned(),
+            };
+        }
         let id = id?.clone();
         let params = request.get("params").cloned().unwrap_or_else(|| object([]));
         Some(wire::response(id, self.dispatch(method, params)))
@@ -164,7 +253,7 @@ fn tool_result(outcome: Result<Value, String>) -> Value {
     ])
 }
 
-fn catalog() -> Value {
+fn catalog(mut tools: Vec<Value>) -> Value {
     let path = object([
         ("type", string("string")),
         (
@@ -172,20 +261,36 @@ fn catalog() -> Value {
             string("Absolute project root from worktree.list"),
         ),
     ]);
-    let mut tools = project_tools();
-    for (name,description) in [
-        ("worktree.list","List project paths in this repository, including detached worktrees."),
-        ("worktree.current","Check this Genos session's project root, branch, backend and write selection."),
-        ("worktree.select","Select the intended Genos project before editing. Use the returned selection_id for writes. Does not switch the Codex shell or Git."),
+    for (name, description) in [
+        (
+            "worktree.list",
+            "List project paths in this repository, including detached worktrees.",
+        ),
+        (
+            "worktree.current",
+            "Check the project root, branch, write selection, builds and whether the tool list needs a reload.",
+        ),
+        (
+            "worktree.select",
+            "Select the intended Genos project before editing. Use the returned selection_id for writes. Does not switch the Codex shell or Git.",
+        ),
     ] {
-        let select=name=="worktree.select";
-        let schema=object([
-            ("type",string("object")),
-            ("properties",if select {object([("path",path.clone())])}else{object([])}),
-            ("required",array(if select {vec![string("path")]}else{vec![]})),
-            ("additionalProperties",json::bool(false)),
+        let (properties, required) = if name == "worktree.select" {
+            (object([("path", path.clone())]), vec![string("path")])
+        } else {
+            (object([]), vec![])
+        };
+        let schema = object([
+            ("type", string("object")),
+            ("properties", properties),
+            ("required", array(required)),
+            ("additionalProperties", json::bool(false)),
         ]);
-        tools.push(object([("name",string(name)),("description",string(description)),("inputSchema",schema)]));
+        tools.push(object([
+            ("name", string(name)),
+            ("description", string(description)),
+            ("inputSchema", schema),
+        ]));
     }
     object([("tools", array(tools))])
 }
@@ -203,13 +308,42 @@ pub fn serve(project: Project, runtime: &Path) -> Result<(), String> {
         suggested: project.clone(),
         target: project,
         selection: None,
+        notifications: ToolNotifications::Disabled,
+        listed: None,
     };
-    let mut input = io::stdin().lock();
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut input = io::stdin().lock();
+        while let Some(line) = wire::read(&mut input).transpose() {
+            let failed = line.is_err();
+            if tx.send(line).is_err() || failed {
+                break;
+            }
+        }
+    });
     let mut output = io::stdout().lock();
-    while let Some(line) = wire::read(&mut input).map_err(|e| e.to_string())? {
-        if let Some(response) = bridge.handle(&line) {
-            wire::send(&mut output, &response)?;
+    let interval = Duration::from_secs(1);
+    let mut next_poll = Instant::now() + interval;
+    loop {
+        match rx.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                if let Some(response) = bridge.handle(&line.map_err(|e| e.to_string())?) {
+                    wire::send(&mut output, &response)?;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => (),
+        }
+        if Instant::now() >= next_poll {
+            if matches!(bridge.notifications, ToolNotifications::Ready { .. })
+                && bridge.connection.is_ok()
+            {
+                let _ = bridge.forward("ping", object([]));
+            }
+            next_poll = Instant::now() + interval;
+        }
+        if let Some(change) = bridge.tool_change() {
+            wire::send(&mut output, &change)?;
         }
     }
-    Ok(())
 }

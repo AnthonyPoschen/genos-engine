@@ -1,41 +1,9 @@
 use super::{
-    at_revision, current, project, read, resize, revision, select, size, text, Client, Sandbox,
-    SCENE,
+    at_revision, connect, context, current, project, read, resize, revision, select, size, sizes,
+    spawn, text, Sandbox, SCENE,
 };
 use genos_json::{self as json, Value};
 use std::fs;
-use std::path::Path;
-
-fn connect(sandbox: &Sandbox, root: &Path) -> (Client, String) {
-    let mut client = sandbox.serve(root);
-    client.initialize();
-    let token = select(&mut client, root);
-    (client, token)
-}
-
-fn context(client: &mut Client) -> Value {
-    client.call("editor.context", json::object([])).unwrap()
-}
-
-fn spawn(token: &str, expected: i64, size: i64) -> Value {
-    json::object([
-        ("selection_id", json::string(token)),
-        ("expected_revision", json::int(expected)),
-        ("kind", json::string("solid")),
-        ("size", json::int(size)),
-    ])
-}
-
-fn sizes(scene: &Value) -> Vec<i64> {
-    scene
-        .get("solids")
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|solid| solid.get("size").unwrap().as_i64().unwrap())
-        .collect()
-}
 
 #[test]
 fn only_one_concurrent_spawn_commits_and_it_survives_a_crash_exactly_once() {

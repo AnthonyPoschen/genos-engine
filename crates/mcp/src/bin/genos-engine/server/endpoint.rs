@@ -66,7 +66,7 @@ impl Endpoint {
         }
     }
 
-    pub fn check(&self, stream: &UnixStream) -> Result<(), String> {
+    pub fn check(&self, stream: &UnixStream) -> Result<i32, String> {
         #[repr(C)]
         struct Credentials {
             pid: i32,
@@ -99,7 +99,15 @@ impl Endpoint {
         stream
             .set_read_timeout(Some(TIMEOUT))
             .and_then(|()| stream.set_write_timeout(Some(TIMEOUT)))
+            .map(|()| peer.pid)
             .map_err(|e| e.to_string())
+    }
+
+    pub fn generation(&self) -> Option<(u64, u64)> {
+        self.socket
+            .symlink_metadata()
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
     }
 
     pub fn probe(&self) -> Result<Option<UnixStream>, String> {

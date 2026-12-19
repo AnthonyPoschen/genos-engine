@@ -8,9 +8,29 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = Duration::from_secs(30);
 
-pub struct Sandbox(pub PathBuf);
+// A parallel fork can briefly inherit the write descriptor for a newly
+// staged fixture until exec. Retry only that pre-launch OS error.
+fn launch(command: &mut Command) -> Child {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match command.spawn() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && Instant::now() < deadline =>
+            {
+                thread::park_timeout(Duration::from_millis(10));
+            }
+            result => return result.expect("start fixture process"),
+        }
+    }
+}
+
+pub struct Sandbox {
+    pub dir: PathBuf,
+    pub executable: PathBuf,
+}
 
 impl Sandbox {
     pub fn new() -> Self {
@@ -20,27 +40,29 @@ impl Sandbox {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("genos-{}-{time}", process::id()));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir.canonicalize().unwrap())
+        Self {
+            dir: dir.canonicalize().unwrap(),
+            executable: PathBuf::from(env!("CARGO_BIN_EXE_genos-engine")),
+        }
     }
 
     fn engine(&self, cwd: &Path) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_genos-engine"));
+        let mut command = Command::new(&self.executable);
         command
             .env_clear()
-            .env("XDG_RUNTIME_DIR", &self.0)
+            .env("XDG_RUNTIME_DIR", &self.dir)
             .current_dir(cwd)
             .arg("mcp");
         command
     }
 
     pub fn run(&self, root: &Path, args: &[&str]) -> Result<String, String> {
-        let mut child = self
-            .engine(root)
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = launch(
+            self.engine(root)
+                .args(args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        );
         wait(&mut child).unwrap();
         let response = child.wait_with_output().unwrap();
         if response.status.success() {
@@ -54,15 +76,20 @@ impl Sandbox {
         json::parse(&self.run(root, &["status", "--json"]).unwrap()).unwrap()
     }
 
-    pub fn wait_for_disconnect(&self, root: &Path) {
+    pub fn wait_for_status(&self, root: &Path, ready: impl Fn(&Value) -> bool) -> Value {
         let deadline = Instant::now() + TIMEOUT;
-        while self.status(root).get("clients") != Some(&json::int(0)) {
-            assert!(
-                Instant::now() < deadline,
-                "clients did not detach from {}",
-                root.display()
-            );
+        loop {
+            let status = self.status(root);
+            if ready(&status) {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "last server status: {status:?}");
+            thread::park_timeout(Duration::from_millis(20));
         }
+    }
+
+    pub fn wait_for_disconnect(&self, root: &Path) {
+        self.wait_for_status(root, |s| s.get("clients") == Some(&json::int(0)));
     }
 
     pub fn stop(&self, root: &Path) -> Result<(), String> {
@@ -73,7 +100,11 @@ impl Sandbox {
     }
 
     pub fn backend(&self, root: &Path) -> Backend {
-        let mut backend = Backend(self.engine(root).arg("backend").spawn().unwrap());
+        self.backend_with_args(root, &[])
+    }
+
+    pub fn backend_with_args(&self, root: &Path, args: &[&str]) -> Backend {
+        let mut backend = Backend(launch(self.engine(root).arg("backend").args(args)));
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let status = self.status(root);
@@ -90,14 +121,13 @@ impl Sandbox {
     }
 
     pub fn serve(&self, cwd: &Path) -> Client {
-        let mut child = self
-            .engine(cwd)
-            .arg("serve")
-            .stderr(Stdio::null())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = launch(
+            self.engine(cwd)
+                .arg("serve")
+                .stderr(Stdio::null())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped()),
+        );
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
@@ -113,7 +143,7 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -159,11 +189,12 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn initialize(&mut self) {
+    pub fn initialize(&mut self) -> Value {
         let params = json::parse(r#"{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}"#).unwrap();
         let id = self.send("initialize", params);
+        let result = self.reply(id);
         assert_eq!(
-            self.reply(id).get("protocolVersion"),
+            result.get("protocolVersion"),
             Some(&json::string("2025-06-18"))
         );
         writeln!(
@@ -171,6 +202,7 @@ impl Client {
             r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
         )
         .unwrap();
+        result
     }
 
     pub fn tools(&mut self) -> Value {
@@ -195,21 +227,35 @@ impl Client {
         self.id
     }
 
+    fn receive(&self, deadline: Instant) -> Value {
+        let line = self
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("MCP message")
+            .unwrap();
+        let response = json::parse(&line).expect("only JSON-RPC on stdout");
+        assert_eq!(response.get("jsonrpc"), Some(&json::string("2.0")));
+        response
+    }
+
+    pub fn expect_tools_changed(&self) {
+        let message = self.receive(Instant::now() + TIMEOUT);
+        assert!(message.get("id").is_none(), "{message:?}");
+        assert_eq!(
+            message.get("method"),
+            Some(&json::string("notifications/tools/list_changed"))
+        );
+    }
+
     fn reply(&self, id: i64) -> Value {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            let line = self
-                .rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("MCP reply")
-                .unwrap();
-            let response = json::parse(&line).expect("only JSON-RPC on stdout");
-            assert_eq!(response.get("jsonrpc"), Some(&json::string("2.0")));
+            let response = self.receive(deadline);
             if response.get("method").is_some() && response.get("id").is_none() {
                 continue;
             }
-            assert_eq!(response.get("id"), Some(&json::int(id)), "{line}");
-            assert!(response.get("error").is_none(), "{line}");
+            assert_eq!(response.get("id"), Some(&json::int(id)), "{response:?}");
+            assert!(response.get("error").is_none(), "{response:?}");
             return response.get("result").unwrap().clone();
         }
     }

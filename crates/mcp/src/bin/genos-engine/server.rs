@@ -1,19 +1,29 @@
+mod artifact;
 mod endpoint;
+mod lifecycle;
+pub mod worker;
+use lifecycle::Supervisor;
 
 use crate::{project::Project, wire};
 use endpoint::Endpoint;
 use genos_mcp::{
-    json::{self, int, object, string, Value},
-    ProjectScene,
+    json::{self, object, string, Value},
+    project_tools,
 };
 use std::fs;
 use std::io::{BufReader, ErrorKind};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
-const PROTOCOL: &str = "genos-project/2";
+const PROTOCOL: &str = "genos-project/3";
+const CONTROL: &str = "genos-control/1";
+
+pub fn catalog_digest() -> String {
+    let tools = json::array(project_tools());
+    genos_load::hex(&genos_load::sha256(json::encode(&tools).as_bytes()))
+}
 
 pub struct Connection {
     reader: BufReader<UnixStream>,
@@ -22,9 +32,18 @@ pub struct Connection {
 
 impl Connection {
     pub fn attach(project: &Project, runtime: &Path, identity: &str) -> Result<Self, String> {
-        let stream = Endpoint::new(project, runtime)?.connect(project)?;
-        let reader = BufReader::new(stream);
-        Self::handshake(project, reader, "attach", identity)
+        let endpoint = Endpoint::new(project, runtime)?;
+        let connect = || {
+            let stream = endpoint.connect(project)?;
+            Self::handshake(project, BufReader::new(stream), "attach", identity)
+        };
+        // An idle shutdown can unlink the socket after connect but before the
+        // supervisor accepts this handshake. No scene command has been sent.
+        let generation = endpoint.generation();
+        match connect() {
+            Err(_) if generation.is_some() && generation != endpoint.generation() => connect(),
+            result => result,
+        }
     }
 
     fn handshake(
@@ -38,6 +57,7 @@ impl Connection {
             &object([
                 ("protocol", string(PROTOCOL)),
                 ("op", string(op)),
+                ("control", string(CONTROL)),
                 ("bridge", string(identity)),
                 ("root", string(project.root.display().to_string())),
                 ("scene", string(project.scene.display().to_string())),
@@ -45,9 +65,13 @@ impl Connection {
         )?;
         let status = wire::receive(&mut reader)?;
         if let Some(message) = status.get("error").and_then(Value::as_str) {
+            if message.contains("protocol mismatch") {
+                return Err(format!("{message}. Save edits and stop the previous backend with its original binary, then reload Genos MCP"));
+            }
             return Err(message.into());
         }
-        if wire::text(&status, "protocol")? != PROTOCOL
+        if wire::text(&status, "control")? != CONTROL
+            || (op == "attach" && wire::text(&status, "protocol")? != PROTOCOL)
             || Path::new(&wire::text(&status, "root")?) != project.root
         {
             return Err("wrong project or incompatible backend".into());
@@ -55,21 +79,25 @@ impl Connection {
         Ok(Self { reader, status })
     }
 
-    pub fn call(&mut self, method: &str, params: Value) -> wire::Rpc {
+    pub fn call(&mut self, method: &str, mut params: Value) -> wire::Rpc {
+        let recovery = edit_hint(method, &mut params).map_err(|e| (-32602, e))?;
         let request = object([("method", string(method)), ("params", params)]);
         let result = wire::send(self.reader.get_mut(), &request)
             .and_then(|()| wire::receive(&mut self.reader));
         let reply = result.map_err(|e| {
             let _ = self.reader.get_mut().shutdown(std::net::Shutdown::Both);
-            (
-                -32000,
-                format!("{e}; check the edit outcome and select the worktree again"),
-            )
+            (-32000, format!("{e}. Select the worktree again.{recovery}"))
         })?;
+        if let Some(status) = reply.get("status") {
+            self.status = status.clone();
+        }
         if let Some(error) = reply.get("error") {
             return Err((
                 error.get("code").and_then(Value::as_i64).unwrap_or(-32603),
-                wire::text(error, "message").unwrap_or_default(),
+                format!(
+                    "{}{recovery}",
+                    wire::text(error, "message").unwrap_or_default()
+                ),
             ));
         }
         reply
@@ -79,11 +107,50 @@ impl Connection {
     }
 }
 
+fn edit_hint(method: &str, params: &mut Value) -> Result<String, String> {
+    if method != "tools/call"
+        || !matches!(
+            params.get("name").and_then(Value::as_str),
+            Some("set_object" | "spawn_object" | "scene.undo")
+        )
+    {
+        return Ok(String::new());
+    }
+    let (_, args) = wire::fields(params)?
+        .iter_mut()
+        .find(|(k, _)| k == "arguments")
+        .ok_or("missing arguments")?;
+    let id = if args.get("request_id").is_some() {
+        wire::text(args, "request_id")?
+    } else {
+        let id = nonce()?;
+        wire::fields(args)?.push(("request_id".into(), string(&id)));
+        id
+    };
+    Ok(format!(
+        " Check scene.request_status with request_id {id} in the same scene before retrying."
+    ))
+}
+
 pub fn inspect(project: &Project, runtime: &Path, op: &str, as_json: bool) -> Result<(), String> {
     let endpoint = Endpoint::new(project, runtime)?;
-    let status = if let Some(stream) = endpoint.probe()? {
-        Connection::handshake(project, BufReader::new(stream), op, "")?.status
+    let inspect = || {
+        endpoint
+            .probe()?
+            .map(|stream| Connection::handshake(project, BufReader::new(stream), op, ""))
+            .transpose()
+    };
+    let generation = endpoint.generation();
+    let connection = match inspect() {
+        Err(_) if op == "status" && generation != endpoint.generation() => inspect()?,
+        result => result?,
+    };
+    let status = if let Some(connection) = connection {
+        connection.status
     } else {
+        if matches!(op, "restart" | "queue" | "confirm") {
+            return Err("no running backend. Start genos-engine mcp serve first".into());
+        }
         let mut status = project.identity();
         wire::fields(&mut status)?.push(("running".into(), json::bool(false)));
         status
@@ -101,140 +168,147 @@ pub fn inspect(project: &Project, runtime: &Path, op: &str, as_json: bool) -> Re
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         );
+        for key in [
+            "running_build",
+            "requested_build",
+            "pending_build",
+            "last_error",
+        ] {
+            if let Some(value) = status.get(key).and_then(Value::as_str) {
+                println!("{key} {value}");
+            }
+        }
     } else {
         println!("{} stopped", project.root.display());
     }
     Ok(())
 }
 
-struct Backend {
-    project: Project,
-    scene: Arc<ProjectScene>,
-    instance: String,
+pub fn nonce() -> Result<String, String> {
+    fs::read_to_string("/proc/sys/kernel/random/uuid")
+        .map(|s| s.trim().to_owned())
+        .map_err(|e| e.to_string())
 }
 
-impl Backend {
-    fn clients(&self) -> usize {
-        Arc::strong_count(&self.scene) - 1
-    }
+type Shared = Arc<Mutex<Supervisor>>;
+fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Supervisor> {
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
-    fn accept(&mut self, mut reader: BufReader<UnixStream>) -> Result<bool, String> {
-        let hello = wire::receive(&mut reader)?;
-        let op = wire::text(&hello, "op")?;
-        if wire::text(&hello, "protocol")? != PROTOCOL
-            || Path::new(&wire::text(&hello, "root")?) != self.project.root
-            || (op == "attach" && Path::new(&wire::text(&hello, "scene")?) != self.project.scene)
-        {
-            return reject(&mut reader, "project root, scene or protocol mismatch");
-        }
-        let stop = op == "stop";
-        let attach = op == "attach";
-        if !stop && !attach && op != "status" {
-            return reject(&mut reader, "unknown operation");
-        }
-        if stop && (self.clients() != 0 || self.scene.dirty()) {
-            return reject(&mut reader, "server has active clients or unsaved edits");
-        }
-        if attach {
-            if let Err(error) = self.refresh() {
-                return reject(&mut reader, &error);
-            }
-        }
-        let mut status = self.project.identity();
-        let fields = wire::fields(&mut status)?;
-        fields.extend([
-            ("protocol".into(), string(PROTOCOL)),
-            ("pid".into(), int(i64::from(std::process::id()))),
-            ("instance".into(), string(&self.instance)),
-            ("running".into(), json::bool(!stop)),
-            (
-                "clients".into(),
-                int(i64::try_from(self.clients()).map_err(|e| e.to_string())? + i64::from(attach)),
-            ),
-            ("dirty".into(), json::bool(self.scene.dirty())),
-            ("documents".into(), self.scene.status()),
-        ]);
-        if attach {
-            // A selection expires on reconnect. Authorship follows this stdio bridge.
-            let bridge = wire::text(&hello, "bridge")?;
-            if bridge.is_empty() {
-                return reject(&mut reader, "missing bridge identity");
-            }
-            let key = format!("{bridge}\0{}", self.project.root.display());
-            let id = genos_load::sha256(key.as_bytes());
-            fields.push(("client".into(), string(genos_load::hex(&id[..16]))));
-        }
-        wire::send(reader.get_mut(), &status)?;
-        if attach {
+fn session_status(state: &Supervisor, caller: &str, client: &str) -> Result<Value, String> {
+    let mut status = state.status(caller)?;
+    wire::fields(&mut status)?.extend([
+        ("client".into(), string(client)),
+        ("bridge_build".into(), string(caller)),
+    ]);
+    Ok(status)
+}
+
+struct Session {
+    token: String,
+    client: String,
+    caller: String,
+}
+
+fn handshake(
+    state: &mut Supervisor,
+    hello: &Value,
+    pid: i32,
+) -> Result<(Value, Option<Session>), String> {
+    let op = wire::text(hello, "op")?;
+    if hello.get("control").and_then(Value::as_str) != Some(CONTROL)
+        || Path::new(&wire::text(hello, "root")?) != state.project.root
+    {
+        return Err("project root or control protocol mismatch. Reload the Genos MCP connection using the current binary".into());
+    }
+    if op == "attach"
+        && (wire::text(hello, "protocol")? != PROTOCOL
+            || Path::new(&wire::text(hello, "scene")?) != state.project.scene)
+    {
+        return Err("incompatible scene or protocol. Upgrade with mcp restart and reload the Genos MCP connection".into());
+    }
+    let caller = state.artifact(pid)?;
+    state.control(&op, &caller)?;
+    if op != "attach" {
+        return Ok((state.status(&caller.digest)?, None));
+    }
+    let bridge = wire::text(hello, "bridge")?;
+    if bridge.is_empty() {
+        return Err("missing bridge identity".into());
+    }
+    let key = format!("{bridge}\0{}", state.project.root.display());
+    let id = genos_load::sha256(key.as_bytes());
+    let client = genos_load::hex(&id[..16]);
+    let token = nonce()?;
+    state.attach(&token, &client)?;
+    let status = session_status(state, &caller.digest, &client)?;
+    Ok((
+        status,
+        Some(Session {
+            token,
+            client,
+            caller: caller.digest,
+        }),
+    ))
+}
+
+fn accept(shared: &Shared, stream: UnixStream) -> Result<(), String> {
+    let pid = lock(shared).endpoint.check(&stream)?;
+    let mut reader = BufReader::new(stream);
+    let hello = wire::receive(&mut reader)?;
+    let result = handshake(&mut lock(shared), &hello, pid);
+    let (status, session) = match result {
+        Ok(reply) => reply,
+        Err(error) => return wire::send(reader.get_mut(), &object([("error", string(error))])),
+    };
+    let Some(Session {
+        token,
+        client,
+        caller,
+    }) = session
+    else {
+        return wire::send(reader.get_mut(), &status);
+    };
+    let shared = Arc::clone(shared);
+    std::thread::spawn(move || {
+        let mut serve = || -> Result<(), String> {
             reader
                 .get_mut()
                 .set_read_timeout(None)
                 .map_err(|e| e.to_string())?;
-            let scene = Arc::clone(&self.scene);
-            let client = wire::text(&status, "client")?;
-            std::thread::spawn(move || {
-                let session = scene.connect_as(client);
-                while let Ok(request) = wire::receive(&mut reader) {
-                    let Ok(method) = wire::text(&request, "method") else {
-                        break;
-                    };
-                    let Some(params) = request.get("params") else {
-                        break;
-                    };
-                    let result = session.dispatch(&method, params);
-                    if wire::send(reader.get_mut(), &wire::response(Value::Null, result)).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        Ok(stop)
-    }
-
-    fn refresh(&mut self) -> Result<(), String> {
-        let current = match self.project.verify() {
-            Ok(current) => current,
-            Err(error) if self.scene.dirty() => {
-                return Err(format!(
-                    "{error} Restore the original checkout to save outstanding edits."
-                ));
+            wire::send(reader.get_mut(), &status)?;
+            while let Ok(request) = wire::receive(&mut reader) {
+                let mut state = lock(&shared);
+                let mut reply = state
+                    .call(&token, request)
+                    .unwrap_or_else(|e| wire::response(Value::Null, Err((-32000, e))));
+                let status = session_status(&state, &caller, &client)?;
+                drop(state);
+                wire::fields(&mut reply)?.push(("status".into(), status));
+                wire::send(reader.get_mut(), &reply)?;
             }
-            Err(_) => self.project.select(&self.project.root)?,
+            Ok(())
         };
-        if current.scene != self.project.scene {
-            return Err("project changed while attaching".into());
+        if let Err(e) = serve() {
+            eprintln!("client: {e}");
         }
-        if let Err(error) = self.scene.check_source() {
-            if self.clients() != 0 || self.scene.dirty() {
-                return Err(format!("{error}. Resolve the conflict before attaching."));
-            }
-            self.scene = Arc::new(ProjectScene::open_in(&current.root, &current.scene)?);
-        }
-        self.project = current;
-        Ok(())
-    }
+        lock(&shared).detach(&token);
+    });
+    Ok(())
 }
 
-fn reject(reader: &mut BufReader<UnixStream>, message: &str) -> Result<bool, String> {
-    wire::send(reader.get_mut(), &object([("error", string(message))]))?;
-    Ok(false)
-}
-
-pub fn run(project: Project, runtime: &Path) -> Result<(), String> {
+pub fn run(project: Project, runtime: &Path, grace: Duration) -> Result<(), String> {
     let endpoint = Endpoint::new(&project, runtime)?;
-    let _writer = endpoint.lock("writer")?;
-    let scene = Arc::new(ProjectScene::open_in(&project.root, &project.scene)?);
-    let mut backend = Backend {
-        project,
-        scene,
-        instance: nonce()?,
-    };
-    match fs::remove_file(&endpoint.socket) {
+    let socket = endpoint.socket.clone();
+    let state = Arc::new(Mutex::new(Supervisor::start(project, endpoint, grace)?));
+    match fs::remove_file(&socket) {
         Ok(()) => (),
         Err(e) if e.kind() == ErrorKind::NotFound => (),
         Err(e) => return Err(e.to_string()),
     }
-    let listener = UnixListener::bind(&endpoint.socket).map_err(|e| e.to_string())?;
+    let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::sync_channel(8);
     std::thread::spawn(move || {
         for incoming in listener.incoming() {
@@ -243,36 +317,21 @@ pub fn run(project: Project, runtime: &Path) -> Result<(), String> {
             }
         }
     });
-    let mut last_active = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(Ok(stream)) => {
-                if let Err(error) = endpoint.check(&stream) {
-                    eprintln!("rejected connection: {error}");
-                    continue;
-                }
-                match backend.accept(BufReader::new(stream)) {
-                    Ok(true) => break,
-                    Ok(false) => (),
-                    Err(err) => eprintln!("client handshake: {err}"),
+                if let Err(e) = accept(&state, stream) {
+                    eprintln!("client handshake: {e}");
                 }
             }
             Ok(Err(e)) => return Err(e.to_string()),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err("socket closed".into()),
             Err(mpsc::RecvTimeoutError::Timeout) => (),
         }
-        if backend.clients() > 0 || backend.scene.dirty() {
-            last_active = Instant::now();
-        }
-        if !endpoint.socket.exists() || last_active.elapsed() >= Duration::from_secs(300) {
-            break;
+        let mut supervisor = lock(&state);
+        supervisor.idle();
+        if supervisor.closing || !socket.exists() {
+            return Ok(());
         }
     }
-    fs::remove_file(&endpoint.socket).map_err(|e| e.to_string())
-}
-
-pub fn nonce() -> Result<String, String> {
-    fs::read_to_string("/proc/sys/kernel/random/uuid")
-        .map(|s| s.trim().to_owned())
-        .map_err(|e| e.to_string())
 }

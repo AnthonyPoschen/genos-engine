@@ -25,7 +25,7 @@ pub fn known_version(version: &str) -> bool {
 }
 
 pub fn initialize_result(params: &Value) -> Value {
-    initialize(params, true, "Read and edit the live scene at genos://scene. A handle stays the same until that object is removed. Before editing meshes, load the agent skills in the genos-engine repository: skills/mesh-editing/SKILL.md first, skills/session-retro/SKILL.md at the end (index: skills/README.md).")
+    initialize(params, true, false, "Read and edit the live scene at genos://scene. A handle stays the same until that object is removed. Before editing meshes, load the agent skills in the genos-engine repository: skills/mesh-editing/SKILL.md first, skills/session-retro/SKILL.md at the end (index: skills/README.md).")
 }
 
 /// Capabilities the stdio bridge can advertise before selecting a worktree.
@@ -34,17 +34,18 @@ pub fn project_initialize(params: &Value) -> Value {
     initialize(
         params,
         false,
+        true,
         "Select a checkout with worktree.select before editing. Check editor.context and read_scene for saved solids. Scripts and assets stay unloaded. Pass selection_id on writes. Include expected_revision from read_scene on edits, undo and save. Supply scene to address a background document.",
     )
 }
 
-fn initialize(params: &Value, subscribe: bool, instructions: &str) -> Value {
+fn initialize(params: &Value, subscribe: bool, tool_changes: bool, instructions: &str) -> Value {
     json::object([
         ("protocolVersion", json::string(negotiate(params))),
         (
             "capabilities",
             json::object([
-                ("tools", json::object([("listChanged", json::bool(false))])),
+                ("tools", json::object([("listChanged", json::bool(tool_changes))])),
                 (
                     "resources",
                     json::object([
@@ -139,7 +140,7 @@ fn host_tool(host: &Host, name: &str, arguments: &Value) -> Reply {
 
 #[must_use]
 pub fn project_read_only(name: &str) -> bool {
-    matches!(name, "read_scene" | "editor.context")
+    matches!(name, "read_scene" | "editor.context" | "scene.request_status")
 }
 
 pub(crate) fn document_write(name: &str) -> bool {
@@ -167,6 +168,9 @@ fn project_tool(
         required.push("selection_id");
     }
     if document_write(name) {
+        if name != "scene.save" {
+            fields.push(("request_id", string_schema()));
+        }
         fields.push(("expected_revision", revision_schema()));
         required.push("expected_revision");
     }
@@ -243,6 +247,12 @@ pub fn project_tools() -> Vec<Value> {
             ],
         ),
         project_tool(
+            "scene.request_status",
+            "Check a durable edit ID in this scene before retrying an interrupted request.",
+            vec!["request_id"],
+            vec![("request_id", string_schema())],
+        ),
+        project_tool(
             "scene.undo",
             "Undo your latest edit if no later edit depends on it.",
             vec![],
@@ -277,6 +287,7 @@ pub(crate) fn project_dispatch(
             if !matches!(
                 name,
                 "scene.open"
+                    | "scene.request_status"
                     | "editor.context"
                     | "editor.select"
                     | "editor.preview"

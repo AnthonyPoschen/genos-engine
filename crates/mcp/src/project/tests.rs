@@ -197,3 +197,197 @@ fn a_failed_scene_switch_keeps_the_original_view() {
         first.0.canonicalize().unwrap().to_str()
     );
 }
+
+fn transfer(value: &Value) -> Value {
+    json::parse(&json::encode(value)).unwrap()
+}
+
+#[test]
+fn replacement_keeps_unsaved_background_edits_and_private_views() {
+    let file = Fixture::new("replacement");
+    let root = file.0.parent().unwrap();
+    fs::write(
+        root.join("garage.scene"),
+        FILE.replace("workshop", "garage"),
+    )
+    .unwrap();
+    let owner = file.open();
+    let session = owner.connect_as("artist".into());
+    for (tool, args) in [
+        ("set_camera", r#"{"position":[4,2,1],"yaw":0.5}"#),
+        ("editor.select", r#"{"handle":"solid:1"}"#),
+        ("scene.open", r#"{"path":"garage.scene"}"#),
+        ("set_camera", r#"{"position":[9,3,2],"pitch":0.25}"#),
+        ("editor.select", r#"{"handle":"solid:2"}"#),
+        ("editor.preview", r#"{"handle":"solid:1","size":8}"#),
+        (
+            "set_object",
+            r#"{"scene":"workshop.scene","expected_revision":1,"handle":"solid:1","height":7}"#,
+        ),
+    ] {
+        session.execute(tool, &json::parse(args).unwrap()).unwrap();
+    }
+    let manifest = transfer(&owner.checkpoint().unwrap());
+    let state = transfer(&session.snapshot());
+    let resumed = ProjectScene::resume(root, &file.0, &manifest).unwrap();
+    assert!(resumed.dirty());
+    assert_eq!(fs::read_to_string(&file.0).unwrap(), FILE);
+    let client = resumed.connect_as("artist".into());
+    client.restore(&state).unwrap();
+    let active = client.execute("read_scene", &json::object([])).unwrap();
+    assert_eq!(active.get("scene"), Some(&json::string("garage")));
+    assert_eq!(active.get("selection"), Some(&json::string("solid:2")));
+    assert_eq!(
+        active
+            .get("camera")
+            .unwrap()
+            .get("pitch")
+            .and_then(Value::as_f64),
+        Some(0.25)
+    );
+    let size = |scene: &Value| {
+        scene.get("solids").unwrap().as_array().unwrap()[0]
+            .get("size")
+            .and_then(Value::as_f64)
+    };
+    assert_eq!(size(&active), Some(8.0));
+    let shared = resumed
+        .connect()
+        .execute(
+            "read_scene",
+            &json::parse(r#"{"scene":"garage.scene"}"#).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(size(&shared), Some(1.0));
+    let background = client
+        .execute(
+            "read_scene",
+            &json::parse(r#"{"scene":"workshop.scene"}"#).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(background.get("selection"), Some(&json::string("solid:1")));
+    assert_eq!(
+        background
+            .get("camera")
+            .unwrap()
+            .get("yaw")
+            .and_then(Value::as_f64),
+        Some(0.5)
+    );
+    assert_eq!(background.get("revision"), Some(&json::int(2)));
+    assert_eq!(
+        background.get("solids").unwrap().as_array().unwrap()[0]
+            .get("height")
+            .and_then(Value::as_f64),
+        Some(7.0)
+    );
+    let invalid = json::encode(&state).replace("workshop.scene", "unknown.scene");
+    assert!(client.restore(&json::parse(&invalid).unwrap()).is_err());
+    assert_eq!(
+        client.execute("read_scene", &json::object([])).unwrap(),
+        active
+    );
+}
+
+fn journal_path(manifest: &Value) -> PathBuf {
+    PathBuf::from(
+        manifest.as_array().unwrap()[0]
+            .get("journal")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn a_view_cannot_replay_a_preview_after_another_clients_edit() {
+    let file = Fixture::new("stale-view");
+    let project = file.open();
+    let viewer = project.connect();
+    let preview = json::parse(r#"{"handle":"solid:1","size":7}"#).unwrap();
+    viewer.execute("editor.preview", &preview).unwrap();
+    let stale = viewer.snapshot();
+    let edit = json::parse(r#"{"expected_revision":1,"handle":"solid:1","size":9}"#).unwrap();
+    project.connect().execute("set_object", &edit).unwrap();
+    let next = project.connect();
+    assert!(next.restore(&stale).is_err());
+    next.restore(&viewer.snapshot()).unwrap();
+    let view = next.execute("read_scene", &json::object([])).unwrap();
+    assert_eq!(view.get("preview"), Some(&json::bool(false)));
+    assert_eq!(
+        view.get("solids").unwrap().as_array().unwrap()[0]
+            .get("size")
+            .and_then(Value::as_f64),
+        Some(9.0)
+    );
+}
+
+#[test]
+fn neither_writer_nor_candidate_accepts_other_contents_at_the_same_revision() {
+    let file = Fixture::new("mismatched");
+    let root = file.0.parent().unwrap();
+    let edited = |size| {
+        let project = file.open();
+        let args = json::object([
+            ("expected_revision", json::int(1)),
+            ("handle", json::string("solid:1")),
+            ("size", json::int(size)),
+        ]);
+        project.connect().execute("set_object", &args).unwrap();
+        project
+    };
+    let owner = edited(8);
+    let manifest = owner.checkpoint().unwrap();
+    let path = journal_path(&manifest);
+    fs::remove_file(&path).unwrap();
+    assert!(owner.checkpoint().is_err());
+    assert!(ProjectScene::resume(root, &file.0, &manifest).is_err());
+    let other = edited(4).checkpoint().unwrap();
+    let alternate = fs::read(&path).unwrap();
+    assert!(ProjectScene::resume(root, &file.0, &other).is_ok());
+    assert!(ProjectScene::resume(root, &file.0, &manifest).is_err());
+    assert!(owner.checkpoint().is_err());
+    assert_eq!(fs::read(&path).unwrap(), alternate);
+}
+
+#[test]
+fn clean_checkpoint_requires_writable_storage_and_preflight_cannot_rebase_it() {
+    let file = Fixture::new("preflight");
+    let root = file.0.parent().unwrap();
+    let owner = file.open();
+    let manifest = owner.checkpoint().unwrap();
+    let path = journal_path(&manifest);
+    let clean = fs::read(&path).unwrap();
+    let blocked = path.with_extension("tmp");
+    fs::create_dir(&blocked).unwrap();
+    assert!(owner.checkpoint().is_err());
+    fs::remove_dir(&blocked).unwrap();
+    fs::write(&file.0, format!("{FILE}# changed externally\n")).unwrap();
+    assert!(owner.checkpoint().is_err());
+    assert!(ProjectScene::resume(root, &file.0, &manifest).is_err());
+    assert_eq!(fs::read(&path).unwrap(), clean);
+    let reopened = file
+        .open()
+        .connect()
+        .execute("read_scene", &json::object([]))
+        .unwrap();
+    assert_eq!(reopened.get("revision"), Some(&json::int(2)));
+}
+
+#[cfg(unix)]
+#[test]
+fn checkpoint_rechecks_private_storage_before_replacing_a_journal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let file = Fixture::new("storage");
+    let owner = file.open();
+    let path = journal_path(&owner.checkpoint().unwrap());
+    let parent = path.parent().unwrap();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(owner.checkpoint().is_err());
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(owner.checkpoint().is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    owner.checkpoint().unwrap();
+}

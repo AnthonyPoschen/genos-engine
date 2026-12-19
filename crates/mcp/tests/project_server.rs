@@ -7,8 +7,12 @@
 
 #[path = "project_server/edits.rs"]
 mod edits;
+#[path = "../../../debug/project-server/idle.rs"]
+mod idle;
 #[path = "project_server/process.rs"]
 mod process;
+#[path = "project_server/upgrades.rs"]
+mod upgrades;
 
 use genos_json::{self as json, Value};
 use process::{Client, Sandbox};
@@ -20,7 +24,7 @@ use std::process::Command;
 const SCENE: &str = "assets/scenes/main.scene";
 
 fn project(sandbox: &Sandbox, name: &str, size: u32) -> PathBuf {
-    let root = sandbox.0.join(name);
+    let root = sandbox.dir.join(name);
     fs::create_dir_all(root.join(".genos")).unwrap();
     fs::create_dir_all(root.join("assets/scenes")).unwrap();
     fs::write(
@@ -71,7 +75,7 @@ fn repository(sandbox: &Sandbox) -> PathBuf {
 }
 
 fn text<'a>(object: &'a Value, key: &str) -> &'a str {
-    let value = object.get(key).and_then(Value::as_str).unwrap();
+    let value = object.get(key).and_then(Value::as_str).unwrap_or_default();
     assert!(!value.is_empty(), "{object:?} lacks {key}");
     value
 }
@@ -127,13 +131,44 @@ fn at_revision(token: &str, expected: i64) -> Value {
     ])
 }
 
+fn connect(sandbox: &Sandbox, root: &Path) -> (Client, String) {
+    let mut client = sandbox.serve(root);
+    client.initialize();
+    let token = select(&mut client, root);
+    (client, token)
+}
+
+fn context(client: &mut Client) -> Value {
+    client.call("editor.context", json::object([])).unwrap()
+}
+
+fn spawn(token: &str, expected: i64, size: i64) -> Value {
+    json::object([
+        ("selection_id", json::string(token)),
+        ("expected_revision", json::int(expected)),
+        ("kind", json::string("solid")),
+        ("size", json::int(size)),
+    ])
+}
+
+fn sizes(scene: &Value) -> Vec<i64> {
+    scene
+        .get("solids")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|solid| solid.get("size").unwrap().as_i64().unwrap())
+        .collect()
+}
+
 #[test]
 fn two_cold_starts_share_one_backend_and_a_second_project_has_its_own_scene() {
     let sandbox = Sandbox::new();
-    fs::create_dir_all(sandbox.0.join("genos/mcp")).unwrap();
+    fs::create_dir_all(sandbox.dir.join("genos/mcp")).unwrap();
     let main = project(&sandbox, "main", 3);
     let other = project(&sandbox, "other", 29);
-    let alias = sandbox.0.join("alias");
+    let alias = sandbox.dir.join("alias");
     symlink(&main, &alias).unwrap();
     assert_eq!(
         sandbox.status(&main).get("running"),
@@ -220,7 +255,7 @@ fn save_then_switch_only_edits_the_selected_worktree() {
     let worktrees = listed.get("worktrees").unwrap().as_array().unwrap();
 
     for (name, detached) in [("river", false), ("detached", true)] {
-        let target = sandbox.0.join(name);
+        let target = sandbox.dir.join(name);
         let row = worktrees
             .iter()
             .find(|row| Path::new(text(row, "root")) == target)
@@ -282,7 +317,7 @@ fn a_failed_attach_leaves_the_previous_view_read_only_until_reselected() {
     let sandbox = Sandbox::new();
     let main = repository(&sandbox);
     git(&main, &["worktree", "add", "--detach", "../broken"]);
-    let broken = sandbox.0.join("broken");
+    let broken = sandbox.dir.join("broken");
     fs::write(broken.join(SCENE), "invalid scene\n").unwrap();
 
     let mut client = sandbox.serve(&broken);
