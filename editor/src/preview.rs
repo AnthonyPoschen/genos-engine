@@ -207,7 +207,7 @@ pub trait Preview {
     fn update(&mut self, live: &mut LiveScene, controls: Controls<'_>) -> Result<View, String>;
 
     /// Replace the scene and dock with opaque top-down BGRA8 pixels at
-    /// Controls::screen.size. The project keeps receiving input and updates.
+    /// `Controls::screen.size`. The project keeps receiving input and updates.
     fn screen(&self) -> Option<&[u8]> {
         None
     }
