@@ -9,16 +9,19 @@ mod server;
 mod wire;
 
 #[cfg(not(target_os = "linux"))]
-fn main() {
+fn main() -> std::process::ExitCode {
     eprintln!("genos-engine mcp requires Linux");
-    std::process::exit(1);
+    std::process::ExitCode::FAILURE
 }
 
 #[cfg(target_os = "linux")]
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("genos-engine: {error}");
-        std::process::exit(1);
+    match run() {
+        Ok(()) => genos_window::exit(0),
+        Err(error) => {
+            eprintln!("genos-engine: {error}");
+            genos_window::exit(1)
+        }
     }
 }
 
