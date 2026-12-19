@@ -381,6 +381,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::expect_used, reason = "the fixture requires a valid group and projected derivatives")]
     fn grouped_materials_share_projection_keep_distinct_uv_scales_and_respond_to_zoom() {
         let mut world = World::from_scene(Scene::empty(Floor {
             position: Vec3::ZERO,
@@ -414,7 +415,7 @@ mod tests {
                 },
             });
         }
-        world.set_texture_group(first..first + 2, first).unwrap();
+        world.set_texture_group(first..first + 2, first).expect("valid texture group");
         let camera = Camera::new(0., 0., 0.);
         let matrix = identity_pose();
         let pack = crate::pack::pack_frame(
@@ -434,7 +435,7 @@ mod tests {
         );
         assert_eq!((cache.groups.len(), cache.hits, cache.misses), (1, 2, 2));
         let detail = |part: &super::super::PartDemand| {
-            genos_load::texel_rho(32, 32, part.derivatives.unwrap())
+            genos_load::texel_rho(32, 32, part.derivatives.expect("visible part has derivatives"))
         };
         assert!(detail(&base.parts[1]) < detail(&base.parts[0]));
         let scoped = calculate(
