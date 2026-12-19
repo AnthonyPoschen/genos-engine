@@ -125,11 +125,11 @@ same private runtime directory.
 - Escape during a drag or loss of focus cancels it. If an agent changes
   the revision during the drag, pick again. A disk conflict leaves the
   file alone. Check the recovery journal and the unsaved marker (`*`).
-  Ctrl+Z undoes and saves the author's latest eligible change. Ctrl+S
-  saves the current shared scene.
+  Ctrl+Z undoes and saves the author's latest eligible change. Ctrl+Y
+  redoes it. Ctrl+S saves the current shared scene.
 - Drag empty space to look around. Use WASD or the wheel to move.
-  Close the window with the desktop close button, Escape outside a drag
-  or draft, or `genos-engine editor --close`. Agents remain connected.
+  Close the window with the desktop close button, Escape outside a drag,
+  menu or draft, or `genos-engine editor --close`. Agents remain connected.
   Reopening in the same worker restores the author camera.
 
 To enable **Play**, add an optional `game` line to the trusted project's
@@ -141,6 +141,50 @@ saved data. Play leaves unsaved edits alone. The editor pauses drawing
 while the game runs and resumes when the game exits. Closing the editor
 leaves the game running. Check `game_pid`, `last_render_error` and the
 backend log if launch fails.
+
+## Native Settings
+
+Click the sliders between **Ask** and **Play**. The first switch shows FPS and
+frame time at the bottom right. **Performance** sets the update rate and
+light markers and lists live timings and work counts. **Rendering** groups
+the effect switches, with a separate **Scope** page. **Scene** includes the
+view mode, lighting preset, sky and animation clamp. Effects such as scope
+glass require matching content in the viewport. The project inspection
+view currently renders saved solids under studio lighting.
+
+Start typing to find a control or filter a list. Scroll with the wheel or
+use Up, Down and Enter. Left and Right adjust a selected control. Drag a
+slider and release to save, or click its label to pick a value. Escape
+cancels a drag, clears the filter or goes back one level. Click outside
+the panel to dismiss it.
+
+Each window starts with the launching user's preferences from
+`$XDG_CONFIG_HOME/genos/editor-display.conf` or
+`$HOME/.config/genos/editor-display.conf`. A change updates one key by
+atomic replacement. Other open windows keep their current views. Newly
+opened windows use the saved values. **Reset preferences** asks before
+restoring display defaults. If a file cannot be read or written, the
+window reports the error and changes still work for that session.
+Display settings leave the scene, agent captures and Play process alone.
+
+The other menu entries act on the project.
+
+- Pick a scene or camera checkpoint for the author. Each bridge keeps
+  its own view. **Meshes** opens a saved project mesh in the adjacent
+  `genos-editor` executable. Build both binaries to use this path.
+  For a skeleton, close the mesh viewer inside that window and open
+  **Settings → Joint limits**. Bone edits belong to the mesh document.
+- **Changes** offers author undo and redo and **Undo agent change**.
+  These actions save the current scene and check for intervening changes.
+  Old journals can lack the inverse needed to redo a pre-upgrade undo.
+- **Hold agent edits** queues up to 64 set, spawn or undo requests for
+  connected bridges across scenes. A reply with `outcome=held` and
+  `applied=false` means the edit is pending. Saves must wait. Resume runs
+  the queue in order against the original scenes and checks revisions at
+  that point. Read the scene or check a request receipt before relying on
+  the edit. Disconnecting drops that client's pending edits. Closing the
+  window cancels the queue. Resume before restarting the worker. Check
+  `hold` and `held` in `mcp status --json`.
 
 ## Ask an agent
 
@@ -340,3 +384,9 @@ This opens a private compositor. It catches shutdown diagnostics corrupting
 worker replies by checking the original connection after close, edit,
 capture and reopen. The worker uses one duplex socket for commands and
 replies. Window lifecycle messages on stdout stay outside that socket.
+
+Run `cargo test --locked -p genos-mcp --bin genos-engine server::viewport`
+to check private settings, search, catalog navigation and preference
+recovery. For a visual check, filter a long scene list down to one row.
+The shorter panel must expose the scene below it. Stale overlay rectangles
+once left the previous rows visible after filtering.

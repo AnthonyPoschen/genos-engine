@@ -351,7 +351,24 @@ impl Renderer {
         height: u32,
         overlay: &[ScreenRect],
     ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        let mut gpu = Gpu::open(Some((display, surface)), width, height, overlay)?;
+        Self::open_window(display, surface, width, height, overlay, false)
+    }
+
+    /// Open one window with GI counters for its performance panel.
+    ///
+    /// # Errors
+    /// Returns the device, swapchain or pipeline error that prevented startup.
+    pub fn open_with_metrics(
+        display: *mut c_void, surface: *mut c_void, width: u32, height: u32,
+    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
+        Self::open_window(display, surface, width, height, &[], true)
+    }
+
+    fn open_window(
+        display: *mut c_void, surface: *mut c_void, width: u32, height: u32,
+        overlay: &[ScreenRect], metrics: bool,
+    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
+        let mut gpu = Gpu::open(Some((display, surface)), width, height, overlay, metrics)?;
         gpu.window_owned = true;
         Ok((Self::from_gpu(gpu), genos_window::ShutdownPermit::issue()))
     }
@@ -364,7 +381,7 @@ impl Renderer {
         if width == 0 || height == 0 {
             return Err("offscreen dimensions must be positive".into());
         }
-        Gpu::open(None, width, height, &[]).map(Self::from_gpu)
+        Gpu::open(None, width, height, &[], false).map(Self::from_gpu)
     }
 
     fn from_gpu(gpu: Gpu) -> Self {
@@ -2726,6 +2743,7 @@ impl Gpu {
         width: u32,
         height: u32,
         opening: &[ScreenRect],
+        metrics: bool,
     ) -> Result<Self, String> {
         unsafe {
             let get_instance = load_instance_proc()?;
@@ -3316,7 +3334,7 @@ impl Gpu {
                     let env = std::env::var("GENOS_GPU_TIMES").ok();
                     let metrics_env = std::env::var("GENOS_GI_METRICS").ok();
                     let every = gpu_times_every(&refs, env.as_deref())?;
-                    let record = gi_metrics_enabled(&refs, metrics_env.as_deref())?;
+                    let record = metrics || gi_metrics_enabled(&refs, metrics_env.as_deref())?;
                     if every.is_none() && !record {
                         None
                     } else {

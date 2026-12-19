@@ -1,7 +1,10 @@
 //! Window and capture targets live on the worker's event thread. Document
 //! snapshots are immutable; each target owns its own temporal history.
 mod capture;
+mod catalog;
 mod drag;
+mod preferences;
+mod settings;
 mod toolbar;
 mod window;
 
@@ -24,6 +27,13 @@ struct Worlds(Option<(Arc<Scene>, World)>);
 
 impl Worlds {
     fn get(&mut self, picture: &ProjectPicture) -> &World {
+        self.get_with(picture, None)
+    }
+    fn get_with(
+        &mut self,
+        picture: &ProjectPicture,
+        prefs: Option<&preferences::Preferences>,
+    ) -> &World {
         let scene = &picture.scene;
         if self
             .0
@@ -34,14 +44,14 @@ impl Worlds {
         }
         &self
             .0
-            .get_or_insert_with(|| (Arc::clone(scene), studio((**scene).clone())))
+            .get_or_insert_with(|| (Arc::clone(scene), studio((**scene).clone(), prefs)))
             .1
     }
 }
 
 // The project document currently loads only saved solids. Light the inspection
 // copy so an empty scene program still shows shape and depth.
-fn studio(mut scene: Scene) -> World {
+fn studio(mut scene: Scene, prefs: Option<&preferences::Preferences>) -> World {
     use genos_scene::{AmbientMode, Light, LightingPreset, LightingSettings, Sky, Vec3};
     scene.sky = Some(Sky {
         color: [0.075, 0.11, 0.16],
@@ -56,6 +66,9 @@ fn studio(mut scene: Scene) -> World {
         direction: Vec3::new(0.4, -0.8, -0.45),
         color: [1.45, 1.29, 1.14],
     });
+    if let Some(prefs) = prefs {
+        prefs.apply(&mut scene);
+    }
     World::from_scene(scene)
 }
 
@@ -94,6 +107,22 @@ impl Views {
         }
         self.display = state.get("display").ok_or("missing window state")?.clone();
         Ok(())
+    }
+
+    pub fn holding(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.menu.holding)
+    }
+
+    pub fn held(&mut self, count: usize) {
+        if let Some(w) = &mut self.window {
+            w.menu.held = count;
+        }
+    }
+
+    pub fn report(&mut self, message: &str) {
+        if let Some(w) = &mut self.window {
+            w.message(message);
+        }
     }
 
     pub fn editing(&self) -> bool {
@@ -135,6 +164,15 @@ impl Views {
                         .as_ref()
                         .map_or(Value::Null, |(id, _)| number(u64::from(*id))),
                 ),
+                ("hold".into(), json::bool(self.holding())),
+                (
+                    "held".into(),
+                    number(
+                        self.window
+                            .as_ref()
+                            .map_or(0, |w| u64::try_from(w.menu.held).unwrap_or(u64::MAX)),
+                    ),
+                ),
                 ("window_open".into(), json::bool(self.window.is_some())),
                 ("frame_count".into(), number(self.frames)),
                 ("gpu_bytes".into(), number(gpu)),
@@ -167,7 +205,7 @@ impl Views {
         let mut window = Viewport::open(display).inspect_err(|e| self.error = Some(e.clone()))?;
         let picture = self.author.picture(None)?;
         window
-            .first(&picture, self.worlds.get(&picture))
+            .present(&picture, 0.)
             .inspect_err(|e| self.error = Some(e.clone()))?;
         self.frames += 1;
         self.error = None;
@@ -213,7 +251,6 @@ impl Views {
         let mut picture = self.author.picture(None)?;
         let frame = window.draw(
             &mut picture,
-            &mut self.worlds,
             self.game.is_some(),
             project,
             &self.author,

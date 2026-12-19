@@ -1,5 +1,6 @@
 //! A replaceable engine behind the supervisor's private socket pair.
 //! Only the active worker holds the writer lease or accepts scene commands.
+mod hold;
 use super::viewport::Views;
 use super::{artifact::Artifact, endpoint::Endpoint, nonce, CONTROL, PROTOCOL};
 use crate::{project::Project, wire};
@@ -117,6 +118,7 @@ struct Engine {
     catalog: String,
     views: Views,
     frozen: bool,
+    held: hold::Queue,
 }
 
 impl Engine {
@@ -148,6 +150,7 @@ impl Engine {
         let catalog = super::catalog_digest();
         let mut engine = Self {
             frozen: false,
+            held: hold::Queue::default(),
             views: Views::new(&scene),
             writer,
             scene,
@@ -225,6 +228,47 @@ impl Engine {
         info
     }
 
+    fn dispatch(&mut self, project: &Project, data: &Value) -> Result<Value, String> {
+        let token = wire::text(data, "token")?;
+        let (client, session) = self.sessions.get(&token).ok_or("unknown resume token")?;
+        let method = wire::text(data, "method")?;
+        let params = data.get("params").ok_or("missing params")?;
+        let tool = params
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let result = if method == "tools/call"
+            && self.views.holding()
+            && matches!(
+                tool,
+                "set_object" | "spawn_object" | "scene.undo" | "scene.save"
+            ) {
+            let response = self.held.enqueue(project, session, &token, tool, params);
+            self.views.held(self.held.len());
+            Ok(match response {
+                Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
+                Err(message) => genos_mcp::tool_content(message, true),
+            })
+        } else if method == "tools/call"
+            && params.get("name").and_then(Value::as_str) == Some("editor.context")
+        {
+            let result = Self::context(&mut self.views.ask, &token, session, params);
+            Ok(match result {
+                Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
+                Err(error) => genos_mcp::tool_content(error, true),
+            })
+        } else if method == "tools/call"
+            && params.get("name").and_then(Value::as_str) == Some("screenshot")
+        {
+            Ok(self
+                .views
+                .capture(&project.root, &token, client, session, params))
+        } else {
+            session.dispatch(&method, params)
+        };
+        Ok(wire::response(Value::Null, result))
+    }
+
     fn command(
         &mut self,
         project: &Project,
@@ -248,6 +292,8 @@ impl Engine {
         if op == "detach" {
             let token = wire::text(data, "token")?;
             self.sessions.remove(&token);
+            self.held.detach(&token);
+            self.views.held(self.held.len());
             self.views.detach(&token);
             return Ok(Value::Null);
         }
@@ -257,11 +303,17 @@ impl Engine {
         match op {
             "view-status" => self.views.check_game(),
             "resume" => self.frozen = false,
-            "close-window" => self.views.close(),
+            "close-window" => {
+                self.views.close();
+                self.held = hold::Queue::default();
+            }
             "release" => {
                 self.writer = None;
             }
             "checkpoint" => {
+                if self.views.holding() {
+                    return Err("resume agent edits before restarting".into());
+                }
                 if self.views.editing() {
                     return Err("finish the drag or Ask draft before restarting".into());
                 }
@@ -306,28 +358,7 @@ impl Engine {
                 );
             }
             "dispatch" => {
-                let token = wire::text(data, "token")?;
-                let (client, session) = self.sessions.get(&token).ok_or("unknown resume token")?;
-                let method = wire::text(data, "method")?;
-                let params = data.get("params").ok_or("missing params")?;
-                let result = if method == "tools/call"
-                    && params.get("name").and_then(Value::as_str) == Some("editor.context")
-                {
-                    let result = Self::context(&mut self.views.ask, &token, session, params);
-                    Ok(match result {
-                        Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
-                        Err(error) => genos_mcp::tool_content(error, true),
-                    })
-                } else if method == "tools/call"
-                    && params.get("name").and_then(Value::as_str) == Some("screenshot")
-                {
-                    Ok(self
-                        .views
-                        .capture(&project.root, &token, client, session, params))
-                } else {
-                    session.dispatch(&method, params)
-                };
-                return Ok(wire::response(Value::Null, result));
+                return self.dispatch(project, data);
             }
             _ => return Err(format!("unknown worker operation {op}")),
         }
@@ -364,6 +395,7 @@ pub fn run(project: &Project, runtime: &Path) -> Result<(), String> {
             if Instant::now() >= next {
                 next = Instant::now() + Duration::from_micros(16_667);
                 owner.views.frame(project);
+                owner.resume_edits(project);
             }
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(message) => message,

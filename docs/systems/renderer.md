@@ -6,6 +6,13 @@ The renderer owns the Vulkan draw. It turns a world and a camera into one presen
 
 A game can submit fixed shapes today, and can submit meshes, particles, and shader draws as those features grow. Objects outside the view are not rasterized. Hidden objects are not rasterized. Both still feed the light field when `affects_light` is true.
 
+## Window performance counters
+
+The [project editor](project-server.md#native-settings) opens its renderer
+with `Renderer::open_with_metrics` so the Performance panel can read
+`gi_metrics_samples` without setting a process-wide flag. Agent captures
+and other windows keep their own metric configuration.
+
 ## Static plant batches
 
 [World::add_plants](../../crates/render/src/foliage/plants.rs) stores a unit-height, vertex-coloured mesh

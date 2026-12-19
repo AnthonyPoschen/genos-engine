@@ -1,7 +1,8 @@
 //! One native seat for the author. The game owns a separate event loop.
 use super::{
     drag::{revision, Drag},
-    toolbar::{hit, toolbar, Action},
+    settings::{Effect, Input, Menu},
+    toolbar::{hit, Action, Paint, Toolbar},
     Worlds,
 };
 use crate::server::ask::Ask;
@@ -42,6 +43,12 @@ pub(in crate::server) fn display_request(size: Option<&str>) -> Result<Value, St
         return Err("no Wayland or X11 display in the editor session".into());
     }
     Ok(object([
+        (
+            "preferences",
+            super::preferences::config_path()
+                .and_then(|p| p.to_str().map(string))
+                .unwrap_or(Value::Null),
+        ),
         ("width", int(i64::from(dimension(w)?))),
         ("height", int(i64::from(dimension(h)?))),
         ("WAYLAND_DISPLAY", wayland.map_or(Value::Null, string)),
@@ -63,7 +70,12 @@ pub(super) struct Viewport {
     play_hit: bool,
     notice: Option<String>,
     overlay: Vec<ScreenRect>,
-    label: String,
+    font: genos_ui::WorkspaceFont,
+    fps: genos_ui::FpsOverlay,
+    worlds: Worlds,
+    pointer: Pixel,
+    display: Value,
+    pub menu: Menu,
 }
 
 pub(super) enum Frame {
@@ -107,7 +119,7 @@ impl Viewport {
         }
         Renderer::set_blocker(genos_window::seat_enter, genos_window::seat_leave);
         let (renderer, permit) =
-            Renderer::open(window.display, window.surface, first.width, first.height)
+            Renderer::open_with_metrics(window.display, window.surface, first.width, first.height)
                 .inspect_err(|_| Renderer::clear_blocker())?;
         Ok(Self {
             owner: Lifecycle::new(window, renderer, permit),
@@ -122,7 +134,17 @@ impl Viewport {
             play_hit: false,
             notice: None,
             overlay: Vec::new(),
-            label: String::new(),
+            font: genos_ui::WorkspaceFont::new(&genos_ui::desktop_face()),
+            fps: genos_ui::FpsOverlay::new(),
+            worlds: Worlds::default(),
+            pointer: Pixel::new(0., 0.),
+            display: display.clone(),
+            menu: Menu::new(
+                display
+                    .get("preferences")
+                    .and_then(Value::as_str)
+                    .map(Into::into),
+            ),
         })
     }
 
@@ -130,53 +152,112 @@ impl Viewport {
         self.owner.device.device_bytes()
     }
 
-    pub fn first(&mut self, picture: &ProjectPicture, world: &World) -> Result<(), String> {
-        self.present(picture, world)
-    }
-
-    fn present(&mut self, picture: &ProjectPicture, world: &World) -> Result<(), String> {
-        let width = self.owner.device.width();
+    pub fn present(&mut self, picture: &ProjectPicture, elapsed: f32) -> Result<(), String> {
+        let renderer = &mut self.owner.device;
+        let width = pixels(renderer.width());
+        let height = pixels(renderer.height());
+        let size = [width, height];
+        let at = self.pointer;
+        let world = self.worlds.get_with(picture, Some(&self.menu.prefs));
+        renderer.set_debug_view(genos_render::DebugView {
+            mode: self.menu.prefs.view(),
+            lamp: 0,
+        });
+        self.menu
+            .performance(renderer, world, self.owner.window.stall().longest_ms());
+        let fps = self.menu.prefs.fps();
+        self.fps.note(fps.enabled, fps.rate_hz, elapsed, size);
+        self.overlay.clear();
+        let mut ui = Paint {
+            font: &self.font,
+            rects: &mut self.overlay,
+        };
+        if world.scene.debug.light_gizmos {
+            lights(&mut ui, world, &picture.camera, size);
+        }
         let label = if picture.dirty {
             format!("* {}", picture.name)
         } else {
             picture.name.clone()
         };
-        if self.label != label || self.overlay.is_empty() {
-            self.overlay = toolbar(
-                pixels(width),
-                &label,
-                self.notice.as_deref(),
-                self.draft.as_deref(),
-                self.queue,
-            );
-            self.label = label;
+        Toolbar {
+            width,
+            label: &label,
+            notice: self.notice.as_deref(),
+            draft: self.draft.as_deref(),
+            queue: self.queue,
+            settings: self.menu.visible(),
+            held: self.menu.holding,
+            hover: hit(width, at.x, at.y),
         }
-        self.owner
-            .device
-            .draw_with_overlay(world, &picture.camera, &self.overlay, false, false)?;
+        .paint(&mut ui);
+        if self.menu.visible() {
+            self.menu.paint(&mut ui, size, at);
+        }
+        self.overlay
+            .extend(self.fps.paints().iter().map(|p| ScreenRect {
+                x: p.x,
+                y: p.y,
+                w: p.w,
+                h: p.h,
+                color: p.color,
+            }));
+        renderer.draw_with_overlay(world, &picture.camera, &self.overlay, false, false)?;
+        Ok(())
+    }
+
+    fn settings(
+        &mut self,
+        project: &Project,
+        session: &ProjectSession,
+        view: &ProjectPicture,
+        pressed: bool,
+        wheel: f32,
+    ) -> Result<(), String> {
+        let input = Input {
+            keys: &self.keys,
+            at: self.pointer,
+            pressed,
+            down: self.down,
+            wheel,
+            size: [
+                pixels(self.owner.device.width()),
+                pixels(self.owner.device.height()),
+            ],
+        };
+        match self.menu.drive(&input, project, view, session)? {
+            Effect::Redraw => {
+                self.worlds = Worlds::default();
+                self.owner.device.reset_lighting_cache();
+            }
+            Effect::Edit(name) => {
+                project.verify()?;
+                super::drag::edit_and_save(
+                    session,
+                    name,
+                    &object([("expected_revision", revision(view.revision)?)]),
+                )?;
+                self.menu.close();
+            }
+            Effect::Mesh(mut command) => {
+                let mut child = launch(&mut command, &self.display).map_err(|e| e.to_string())?;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Effect::Hold => self.menu.close(),
+            Effect::None => (),
+        }
         Ok(())
     }
 
     pub fn play(&mut self, project: &Project, display: &Value) -> Result<Child, String> {
         self.play_hit = false;
         self.notice = None;
-        self.overlay.clear();
         let executable = project.game_executable()?;
         let mut command = Command::new(&executable);
-        command
-            .current_dir(&project.root)
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null());
-        for key in ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"] {
-            command.env_remove(key);
-            if let Some(value) = display.get(key).and_then(Value::as_str) {
-                command.env(key, value);
-            }
-        }
-        command
-            .spawn()
-            .map_err(|e| format!("{}: {e}", executable.display()))
+        command.current_dir(&project.root);
+        launch(&mut command, display).map_err(|e| format!("{}: {e}", executable.display()))
     }
 
     pub fn requested_play(&self) -> bool {
@@ -184,8 +265,11 @@ impl Viewport {
     }
 
     pub fn message(&mut self, message: &str) {
-        self.notice = Some(message.into());
-        self.overlay.clear();
+        if self.menu.visible() {
+            self.menu.message = Some(message.into());
+        } else {
+            self.notice = Some(message.into());
+        }
     }
 
     pub fn editing(&self) -> bool {
@@ -209,7 +293,6 @@ impl Viewport {
             self.draft = None;
             self.queue = ask.summary();
             self.notice = None;
-            self.overlay.clear();
             return Ok(());
         } else if keys.pressed(InputCode::key_backspace) {
             draft.pop();
@@ -221,7 +304,6 @@ impl Viewport {
             return Ok(());
         }
         self.notice = None;
-        self.overlay.clear();
         Ok(())
     }
 
@@ -249,28 +331,37 @@ impl Viewport {
             keys.down(InputCode::key_control_left) || keys.down(InputCode::key_control_right);
         let action = if pressed {
             self.notice = None;
-            self.overlay.clear();
             hit(width, at.x, at.y)
         } else if control && keys.pressed(InputCode::key_s) {
             Some(Action::Save)
         } else if control && keys.pressed(InputCode::key_z) {
             Some(Action::Undo)
+        } else if control && keys.pressed(InputCode::key_y) {
+            Some(Action::Redo)
         } else {
             None
         };
         match action {
             Some(Action::Play) => self.play_hit = true,
             Some(Action::Ask) => self.draft = Some(String::new()),
-            Some(which @ (Action::Undo | Action::Save)) => {
+            Some(Action::Settings) => self.menu.open(),
+            Some(which @ (Action::Undo | Action::Redo | Action::Save)) => {
                 project.verify()?;
                 let args = object([("expected_revision", revision(view.revision)?)]);
                 if matches!(which, Action::Save) {
                     session.execute("scene.save", &args)?;
                 } else {
-                    super::drag::edit_and_save(session, "scene.undo", &args)?;
+                    super::drag::edit_and_save(
+                        session,
+                        if which == Action::Undo {
+                            "scene.undo"
+                        } else {
+                            "scene.redo"
+                        },
+                        &args,
+                    )?;
                 }
                 self.notice = None;
-                self.overlay.clear();
             }
             None if pressed => {
                 let picked =
@@ -290,7 +381,6 @@ impl Viewport {
     pub fn draw(
         &mut self,
         picture: &mut ProjectPicture,
-        worlds: &mut Worlds,
         playing: bool,
         project: &Project,
         session: &ProjectSession,
@@ -300,17 +390,22 @@ impl Viewport {
         let input = self.focus.gate(&frame);
         self.keys.begin_frame();
         self.owner.window.write_devices(&mut self.keys, &input);
-        if frame.closing || (self.keys.keyboard.pressed(InputCode::key_escape) && !self.editing()) {
+        let escape = self.keys.keyboard.pressed(InputCode::key_escape);
+        let was_open = self.menu.visible();
+        if frame.closing || (escape && !self.editing() && !was_open) {
             return Ok(Frame::Closed);
         }
-        let dt = self.clock.elapsed().as_secs_f32().min(0.05);
+        let dt = self.clock.elapsed().as_secs_f32();
         self.clock = Instant::now();
-        if !frame.focused || frame.minimized || input.escape {
+        if escape && was_open {
+            self.menu.back();
+        }
+        if !frame.focused || frame.minimized || input.escape || escape {
+            self.menu.cancel_drag();
             self.cancel(session);
-            if input.escape {
+            if input.escape || escape {
                 self.draft = None;
                 self.notice = None;
-                self.overlay.clear();
             }
         }
         if frame.minimized || playing {
@@ -326,17 +421,18 @@ impl Viewport {
         ) || frame.resized
         {
             renderer.resize(frame.width, frame.height)?;
-            self.overlay.clear();
         }
         let at = Pixel::new(frame.pointer_x, frame.pointer_y);
         if self.queue != ask.summary() {
             self.queue = ask.summary();
-            self.overlay.clear();
         }
         let pressed = !self.down && (input.mouse_left || input.capture_click);
         self.down = input.mouse_left;
-        if !input.escape && (frame.focused || input.capture_click) {
-            let result = if self.draft.is_some() {
+        self.pointer = at;
+        if !escape && !input.escape && (frame.focused || input.capture_click) {
+            let result = if was_open {
+                self.settings(project, session, picture, pressed, input.wheel_y)
+            } else if self.draft.is_some() {
                 self.type_request(ask, picture)
             } else {
                 self.interact(session, picture, at, pressed, project)
@@ -348,6 +444,8 @@ impl Viewport {
         }
         *picture = session.picture(None)?;
         if !self.editing()
+            && !was_open
+            && !self.menu.visible()
             && !input.escape
             && !self.keys.keyboard.down(InputCode::key_control_left)
             && !self.keys.keyboard.down(InputCode::key_control_right)
@@ -360,9 +458,9 @@ impl Viewport {
                 *last = (at.x, at.y);
                 delta
             });
-            navigate(&mut picture.camera, &input, motion, dt);
+            navigate(&mut picture.camera, &input, motion, dt.min(0.05));
         }
-        self.present(picture, worlds.get(picture))?;
+        self.present(picture, dt)?;
         Ok(Frame::Presented)
     }
 }
@@ -382,4 +480,41 @@ fn navigate(camera: &mut Camera, keys: &GatedInput, (dx, dy): (f32, f32), dt: f3
         + forward * (axis(keys.key_w, keys.key_s) * dt * 5. + keys.wheel_y * 0.5)
         + right * (axis(keys.key_d, keys.key_a) * dt * 5.);
     camera.set_pose(position, yaw, pitch);
+}
+
+fn launch(command: &mut Command, display: &Value) -> std::io::Result<Child> {
+    command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    for key in ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"] {
+        command.env_remove(key);
+        if let Some(value) = display.get(key).and_then(Value::as_str) {
+            command.env(key, value);
+        }
+    }
+    command.spawn()
+}
+
+fn lights(ui: &mut Paint<'_>, world: &World, c: &Camera, [width, height]: [f32; 2]) {
+    let projection = genos_gizmo::Picture::looking(
+        c.position,
+        look_direction(c.yaw, c.pitch),
+        width,
+        height,
+        c.view_tan,
+        c.parallel_half,
+    );
+    for lamp in world.scene.lights() {
+        if let Some(pos) = projection.project(lamp.position) {
+            let x = pos.x.round();
+            let y = pos.y.round();
+            let gold = [1., 0.78, 0.23];
+            ui.round(x - 6., y - 6., 12., 12., gold);
+            for d in [-10., 7.] {
+                ui.fill(x + d, y - 1., 3., 2., gold);
+                ui.fill(x - 1., y + d, 2., 3., gold);
+            }
+        }
+    }
 }
