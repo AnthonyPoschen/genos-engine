@@ -489,7 +489,10 @@ static void pump_events(struct GenosWindow *win) {
     pfd.events = POLLIN;
     pfd.revents = 0;
     while (wl_display_prepare_read(win->display) != 0) {
-        wl_display_dispatch_pending(win->display);
+        if (wl_display_dispatch_pending(win->display) < 0) {
+            win->closing = 1;
+            return;
+        }
     }
     wl_display_flush(win->display);
     /* Timeout 0: an idle socket must not sleep. The frame rate owns the wait. */
@@ -498,7 +501,9 @@ static void pump_events(struct GenosWindow *win) {
     } else {
         wl_display_cancel_read(win->display);
     }
-    wl_display_dispatch_pending(win->display);
+    if (wl_display_dispatch_pending(win->display) < 0) {
+        win->closing = 1;
+    }
 }
 
 static void on_locked(void *data, struct zwp_locked_pointer_v1 *lock) {
@@ -768,7 +773,8 @@ struct GenosWindow *genos_wayland_open_on(
     wl_surface_commit(win->surface);
     while (!win->configured) {
         if (wl_display_dispatch(win->display) < 0) {
-            break;
+            genos_wayland_destroy(win);
+            return NULL;
         }
     }
     return win;

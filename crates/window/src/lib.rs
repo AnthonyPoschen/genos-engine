@@ -136,6 +136,14 @@ extern "C" {
         title: *const i8,
         wayland_display: *const i8,
     ) -> *mut c_void;
+    #[cfg(target_os = "linux")]
+    fn genos_window_open_x11(
+        width: c_int,
+        height: c_int,
+        app_id: *const i8,
+        title: *const i8,
+        display: *const i8,
+    ) -> *mut c_void;
     fn genos_window_pump(window: *mut c_void, out: *mut RawPump);
     #[cfg_attr(not(test), allow(dead_code))]
     fn genos_window_pump_size() -> c_int;
@@ -175,6 +183,16 @@ pub struct Frame {
     pub wheel_y: f32,
     /// The Win32 or X11 window is minimized. The frame skips the draw until it returns.
     pub minimized: bool,
+}
+
+type OpenWindow = unsafe extern "C" fn(c_int, c_int, *const i8, *const i8, *const i8) -> *mut c_void;
+
+#[derive(Clone, Copy)]
+enum DisplayTarget<'a> {
+    Session,
+    Wayland(&'a str),
+    #[cfg(target_os = "linux")]
+    X11(&'a str),
 }
 
 pub struct Window {
@@ -229,11 +247,41 @@ impl Window {
         title: &str,
         wayland_display: Option<&str>,
     ) -> Result<Self, String> {
+        let target = wayland_display.map_or(DisplayTarget::Session, DisplayTarget::Wayland);
+        Self::open_display(width, height, app_id, title, target)
+    }
+
+    /// Open only on this X11 display. Xlib uses this process's `XAUTHORITY`.
+    /// Keep one window active at a time. Xlib shares its I/O handler across the process.
+    #[cfg(target_os = "linux")]
+    pub fn open_named_x11(
+        width: u32,
+        height: u32,
+        app_id: &str,
+        title: &str,
+        display: &str,
+    ) -> Result<Self, String> {
+        Self::open_display(width, height, app_id, title, DisplayTarget::X11(display))
+    }
+
+    fn open_display(
+        width: u32,
+        height: u32,
+        app_id: &str,
+        title: &str,
+        target: DisplayTarget<'_>,
+    ) -> Result<Self, String> {
         let app_id =
             std::ffi::CString::new(app_id).map_err(|_| "app id contains a null".to_string())?;
         let title =
             std::ffi::CString::new(title).map_err(|_| "title contains a null".to_string())?;
-        let display = match wayland_display {
+        let (name, open): (_, OpenWindow) = match target {
+            DisplayTarget::Session => (None, genos_window_open_on),
+            DisplayTarget::Wayland(name) => (Some(name), genos_window_open_on),
+            #[cfg(target_os = "linux")]
+            DisplayTarget::X11(name) => (Some(name), genos_window_open_x11),
+        };
+        let display = match name {
             None => None,
             Some("") => return Err("display name is empty".into()),
             Some(name) => Some(
@@ -245,7 +293,7 @@ impl Window {
             .as_ref()
             .map_or(std::ptr::null(), |name| name.as_ptr());
         let raw = unsafe {
-            genos_window_open_on(
+            open(
                 width as c_int,
                 height as c_int,
                 app_id.as_ptr(),
@@ -254,6 +302,12 @@ impl Window {
             )
         };
         if raw.is_null() {
+            #[cfg(target_os = "linux")]
+            if let DisplayTarget::X11(name) = target {
+                return Err(format!(
+                    "X11 window failed to open on {name}. Check the display and XAUTHORITY."
+                ));
+            }
             return Err(open_failed());
         }
         let pump = unsafe {
