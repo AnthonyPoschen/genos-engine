@@ -206,3 +206,97 @@ fn new_scaffolds_an_item_and_refuses_a_duplicate_without_force() {
     let (code, text) = cli(&root, &["search", "scoep"]);
     assert_eq!((code, text.contains("close words: scope")), (1, true), "{text}");
 }
+
+fn webbing() -> PathBuf {
+    let root = scratch::unique_temp_dir();
+    write(&root, "assets/kit/kit.manifest", &manifest(r#""name":"equipment","role":"kit","items":[
+        {"name":"belt","slots":[
+            {"name":"left","categories":["pouch"],"accepts":{"mount":"webbing"},"space":{"name":"front","start":0,"length":3}},
+            {"name":"middle","accepts":{"mount":"webbing"},"space":{"name":"front","start":1,"length":3}},
+            {"name":"right","accepts":{"mount":"webbing"},"space":{"name":"front","start":2,"length":3}},
+            {"name":"back","accepts":{"mount":"webbing"},"space":{"name":"rear","start":0,"length":2}}
+        ]},
+        {"name":"single","category":"pouch","provides":{"mount":"webbing","columns":1}},
+        {"name":"double","category":"pouch","provides":{"mount":"webbing","columns":2}},
+        {"name":"holster","category":"holster","provides":{"mount":"webbing","columns":1}},
+        {"name":"missing","category":"pouch","provides":{"mount":"webbing"}},
+        {"name":"invalid","category":"pouch","provides":{"mount":"webbing","columns":1.5}}
+    ]"#));
+    root
+}
+
+#[test]
+fn a_wide_item_blocks_its_neighbour_in_either_order_but_leaves_other_strips_free() {
+    let root = webbing();
+    for assignments in [["left=double", "middle=single"], ["middle=single", "left=double"]] {
+        let (code, report) = cli(&root, &["layout", "belt", assignments[0], assignments[1], "--json"]);
+        assert_eq!(code, 1, "{report}");
+        for detail in ["overlap", "middle", "left", "front"] {
+            assert!(report.contains(detail), "{report}");
+        }
+    }
+    let (code, report) = cli(&root, &["layout", "belt", "left=double", "right=single", "back=double", "--json"]);
+    assert_eq!(code, 0, "{report}");
+    assert!(report.contains("rear") && report.contains("front"), "{report}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn individual_fit_and_layout_agree_on_width_bounds_and_category() {
+    let root = webbing();
+    let (_, cat) = built(&root);
+    let belt = cat.find("belt").expect("belt");
+    let item = |name| cat.find(name).expect("attachment");
+    for (slot, name, why) in [
+        ("left", "holster", "category"),
+        ("left", "missing", "columns"),
+        ("left", "invalid", "columns"),
+        ("right", "double", "length"),
+    ] {
+        let candidates = cat.fits_slot(belt, slot).expect("slot");
+        let fit = candidates.iter().find(|f| f.item == item(name)).expect("listed candidate");
+        assert!(!fit.fits && fit.why.join(" ").contains(why), "{fit:?}");
+        let error = cat.check_layout(belt, &[(slot, item(name))]).expect_err("invalid fit");
+        assert!(error.contains(why), "{error}");
+    }
+    let single = item("single");
+    assert!(cat.check_layout(belt, &[("left", single), ("left", single)]).is_err());
+    assert!(cat.check_layout(belt, &[("missing", single)]).is_err());
+    assert!(cat.check_layout(belt, &[("left", single), ("middle", single), ("right", single)]).is_ok());
+    assert!(cat.check_layout(belt, &[("middle", item("double"))]).is_ok());
+    assert!(cat.check_layout(belt, &[]).is_ok());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn spaces_require_consistent_lengths_and_valid_anchor_positions() {
+    let root = scratch::unique_temp_dir();
+    for (start, length) in [(-1, 3), (3, 3), (0, 0), (1, 4)] {
+        let fields = format!(r#""name":"belt","role":"kit","slots":[
+            {{"name":"left","accepts":{{"mount":"webbing"}},"space":{{"name":"front","start":0,"length":3}}}},
+            {{"name":"right","accepts":{{"mount":"webbing"}},"space":{{"name":"front","start":{start},"length":{length}}}}}
+        ]"#);
+        write(&root, "assets/kit/belt.manifest", &manifest(&fields));
+        let (code, report) = cli(&root, &["check"]);
+        assert_eq!(code, 1, "{report}");
+        assert!(report.contains("manifest_unreadable") && report.contains("space"), "{report}");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn only_slots_opted_into_shared_space_contend_on_an_existing_rail() {
+    let root = project();
+    write(&root, "assets/meshes/rail.manifest", &manifest(r#""name":"upper","role":"weapon","slots":[
+        {"name":"first","accepts":{"mount":"picatinny"},"space":{"name":"rail","start":0,"length":8}},
+        {"name":"offset","accepts":{"mount":"picatinny"},"space":{"name":"rail","start":3,"length":8}},
+        {"name":"last","accepts":{"mount":"picatinny"},"space":{"name":"rail","start":4,"length":8}},
+        {"name":"independent","accepts":{"mount":"picatinny"}}
+    ]"#));
+    let (_, cat) = built(&root);
+    let upper = cat.find("upper").expect("upper");
+    let scope = cat.find("acog").expect("scope");
+    assert!(cat.check_layout(upper, &[("first", scope), ("offset", scope)]).is_err());
+    assert!(cat.check_layout(upper, &[("first", scope), ("last", scope), ("independent", scope)]).is_ok());
+    let _ = std::fs::remove_dir_all(root);
+}

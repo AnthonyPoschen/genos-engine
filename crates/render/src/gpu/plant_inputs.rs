@@ -212,12 +212,13 @@ impl Gpu {
         &mut self,
         instances: &mut [InstanceRec],
         bones: &[BoneDualQuat],
+        tables: &crate::correctives::Tables,
         frame: Option<Frame<'_>>,
     ) -> Result<(), String> {
         self.plants.active = false;
         self.plants.hiz = false;
         let Some(frame) = frame.filter(|f| f.draws.iter().any(|d| d.plants)) else {
-            self.write_bones(bones, 0)?;
+            self.write_bones(bones, tables, 0)?;
             return self.prepare_plants(&[], None, &[], 0, 0);
         };
         self.ensure_plant_pipes()?;
@@ -227,7 +228,7 @@ impl Gpu {
             && crate::gate::guard(crate::gate::GPU_PLANT_HIZ);
         let records = input.refresh(frame.world)?;
         input.build(&frame, instances, bones.len())?;
-        self.write_bones(bones, input.candidates)?;
+        self.write_bones(bones, tables, input.candidates)?;
         self.prepare_plants(
             &input.data,
             records.as_deref(),

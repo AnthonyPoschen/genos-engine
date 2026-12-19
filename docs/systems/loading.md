@@ -78,7 +78,9 @@ glTF: triangle lists, strips and fans; points and lines are skipped. A primitive
 
 FBX is not decoded. A face with more than three vertices becomes a triangle fan.
 
-For [terrain detail height](terrain.md), a direct glTF material can declare `"extras":{"genosHeightInBaseAlpha":true}`. It requires opaque coverage, a base color texture and explicit `metallicFactor` zero. The source raster keeps that texture's alpha for linear height, leaving roughness in the normal atlas alpha. The loader reports the material index for an invalid combination. The cooked path omits this metadata. Use an ordinary RGB base texture without the flag for a flat material.
+For [terrain detail height](terrain.md), a direct glTF material can declare `"extras":{"genosHeightInBaseAlpha":true}`. It requires opaque coverage, a base color texture and explicit `metallicFactor` zero. The source raster keeps that texture's alpha for linear height, leaving roughness in the normal atlas alpha.
+
+Set `extras.genosHeightSpanMm` to specify the height difference in millimetres between alpha 0 and 1. The span defaults to 16 mm. An explicit span requires `genosHeightInBaseAlpha` set to `true` and must be an integer from 1 to 1000 inclusive. The loader reports the material index and field for invalid values. The cooked path omits both fields. Use an ordinary RGB base texture without the flag for a flat material.
 
 An editable source directory (`gsrc`, [ADR 0044](../adr/0044-agent-source-assets.md)) is not a loader input. `genos-source` turns that directory into the import document the cook already reads. This crate still reads OBJ, the text material, and glTF.
 

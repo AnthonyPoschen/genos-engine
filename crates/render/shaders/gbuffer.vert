@@ -5,6 +5,9 @@
 #include "skin_dqs.glsl"
 #include "strands.glsl"
 #include "terrain_morph.glsl"
+#define HEIGHT_VERTEX
+#include "material_atlas.glsl"
+#include "detail_height.glsl"
 // GI G-buffer vertices (lighting_gpu.rs): scene.vert's positions, colour and normal,
 // computed the same way so the depth prepass's depth holds, plus the instance's
 // emitted light (instance colour w, shared-exponent RGB bits; 0 for none).
@@ -31,6 +34,7 @@ layout(location = 12) flat out uint v_object_id;
 layout(location = 13) flat out uint v_grass_cover;
 layout(location = 14) out vec2 v_occlusion_uv;
 layout(location = 15) flat out vec4 v_occlusion_rect;
+layout(location = 16) out vec3 v_displacement;
 invariant gl_Position;
 // Below this determinant the model matrix has no inverse: normals keep mat3(model).
 const float SINGULAR_DET = 1.0e-12;
@@ -41,16 +45,20 @@ layout(std430, set = 0, binding = 3) readonly buffer Instances {
     Instance items[];
 } instances;
 void main() {
-    Instance item = instances.items[uint(gl_InstanceIndex) >> 16u];
+    Instance item = instances.items[raster_instance(uint(gl_InstanceIndex))];
     vec3 local_pos = in_pos;
     vec3 local_normal = in_normal;
     vec3 local_albedo = in_albedo;
 #ifdef PLANT_DRAW
     item.ids.w |= 0x80000000u;
+    v_displacement = vec3(0);
     deform_vertex(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
     vec3 spun = local_normal;
 #else
     terrain_morph(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
+    vec3 base_pos = local_pos;
+    displace_detail(item, in_uv, local_normal, local_pos);
+    v_displacement = mat3(item.model) * (local_pos - base_pos);
     deform_vertex(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
     // The inverse transpose: a weapon squeezed for a zoomed optic (scope.rs
     // viewmodel_pose) keeps its true normals.

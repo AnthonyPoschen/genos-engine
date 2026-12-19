@@ -2,9 +2,13 @@
 // transfer data to the coarse field. IDs start at one. Zero is a black hit.
 const uint LAND_SKY = 65535u;
 const uint LAND_GROUND = 65534u;
-const uint LAND_SIDE = 128u;
 const uint LAND_LINK_PAIRS = 64u;
-const float LAND_STEP = 0.25;
+uint land_level = 0u;
+uint land_side() { return land_level == 0u ? 128u : 256u; }
+float land_step() {
+    const float LAND_NEAR_STEP = 0.25;
+    return land_level == 0u ? LAND_NEAR_STEP : 1.0;
+}
 // Match the projection and grid spacing in cone_field/ground.rs.
 const float LAND_MIN_UP = 0.5;
 const float LAND_UP_TOLERANCE = 0.05;
@@ -15,20 +19,38 @@ const float LAND_PLANE_TOLERANCE = 0.015;
 const float LAND_OLD_PLANE_TOLERANCE = 0.06;
 const uint CONE_LANDSCAPE_PLANE_FLAG = 1u << 26u;
 // Tangent rays store distance as a signed fraction of their reach.
-const float LAND_EDGE_REACH = 2.0 * LAND_STEP;
+const float LAND_REACH_STEPS = 2.0;
+float land_reach() { return LAND_REACH_STEPS * land_step(); }
 const float LAND_EDGE_MIN_DISTANCE = -0.003;
 
-uint land_base() {
+layout(std430, set = 0, binding = 22) buffer LandscapeCache {
+    uint words[];
+} landscape_cache;
+
+uint land_directory() {
     return ctab.head.x * ctab.head.y * ctab.head.z * CONE_VOXEL;
 }
+uint land_regions() {
+    return ccoarse.cw[land_directory()+1u];
+}
+uint land_base() {
+    return land_level == 0u ? ccoarse.cw[land_directory()] : ccoarse.cw[land_regions()+land_level];
+}
+uint land_word(uint at) {
+    return land_level == 0u ? ccoarse.cw[at] : landscape_cache.words[at];
+}
+void land_store(uint at, uint value) {
+    if (land_level == 0u) ccoarse.cw[at] = value;
+    else landscape_cache.words[at] = value;
+}
 vec3 land_vec(uint i) {
-    return uintBitsToFloat(uvec3(ccoarse.cw[i], ccoarse.cw[i+1u], ccoarse.cw[i+2u]));
+    return uintBitsToFloat(uvec3(land_word(i), land_word(i+1u), land_word(i+2u)));
 }
 uint land_point(uint id) {
-    return land_base() + 6u + 7u * LAND_SIDE * LAND_SIDE + (id - 1u) * 10u;
+    return land_base() + 6u + 7u * land_side() * land_side() + (id - 1u) * 10u;
 }
 uint land_count() {
-    return ccoarse.cw[land_base()+3u];
+    return land_word(land_base()+3u);
 }
 uint land_values(uint id) {
     return land_point(land_count()+1u) + (id-1u) * 8u;
@@ -54,15 +76,15 @@ vec2 land_uv(vec3 p, int ax) {
 bool land_connected(uint id, vec3 delta) {
     uint at = land_values(id)+4u;
     for (uint i=0u; i<4u; ++i) {
-        vec4 plane = unpackSnorm4x8(ccoarse.cw[at+i]);
-        if (dot(plane.xyz,delta) + LAND_EDGE_REACH*plane.w < LAND_EDGE_MIN_DISTANCE) return false;
+        vec4 plane = unpackSnorm4x8(land_word(at+i));
+        if (dot(plane.xyz,delta) + land_reach()*plane.w < LAND_EDGE_MIN_DISTANCE) return false;
     }
     return true;
 }
 uint land_column(ivec2 uv, uint side) {
-    if (any(lessThan(uv,ivec2(0))) || any(greaterThanEqual(uv,ivec2(LAND_SIDE)))) return 0u;
-    uint column = (side * LAND_SIDE + uint(uv.y))*LAND_SIDE + uint(uv.x);
-    return ccoarse.cw[land_base()+6u+column];
+    if (any(lessThan(uv,ivec2(0))) || any(greaterThanEqual(uv,ivec2(land_side())))) return 0u;
+    uint column = (side * land_side() + uint(uv.y))*land_side() + uint(uv.x);
+    return land_word(land_base()+6u+column);
 }
 // Test distance from the actual plane. A parallel surface just behind a
 // thin sheet cannot lend it light, even if both share a voxel.
@@ -76,7 +98,7 @@ uint land_match(ivec2 uv, int ax, vec3 pos, vec3 n) {
         vec3 delta = pos-land_vec(t);
         if (dot(n,normal) > LAND_MIN_ALIGNMENT && abs(dot(delta,normal)) < tolerance &&
             land_connected(id,delta)) return id;
-        id = ccoarse.cw[t+9u];
+        id = land_word(t+9u);
     }
     return 0u;
 }

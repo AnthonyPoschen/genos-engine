@@ -3,8 +3,20 @@ impl Gpu {
     // The low 16 bits select a plant or blade, with no extra draw per copy.
     fn draw_span(&self, draw: &DrawSpan) {
         debug_assert!((1..=65535).contains(&draw.copies));
+        self.draw_geometry(draw, draw.copies, (draw.instance << 16) | draw.first_copy);
+    }
+
+    fn draw_geometry(&self, draw: &DrawSpan, copies: u32, instance: u32) {
+        // SAFETY: upload_shapes validates signed base offsets. The local u32
+        // stream belongs to this resident vertex block and shares its lifetime.
         unsafe {
-            (self.fns.cmd_draw)(self.cmd, draw.count, draw.copies, draw.first, (draw.instance << 16) | draw.first_copy);
+            if let Some(index) = draw.index_bytes {
+                let offset = u64::from(draw.first) * shapes::STRIDE + index;
+                (self.fns.cmd_bind_index)(self.cmd, self.shapes.buffer, offset, 1);
+                (self.fns.cmd_draw_indexed)(self.cmd, draw.count, copies, 0, draw.first.cast_signed(), instance);
+            } else {
+                (self.fns.cmd_draw)(self.cmd, draw.count, copies, draw.first, instance);
+            }
         }
     }
 
@@ -346,7 +358,7 @@ impl Gpu {
             clear_count: u32,
             clears: *const f32,
         }
-        let pass = if (self.plants.hiz || self.store_scene_depth || self.reflection.enabled) && !self.render_pass_store.is_null() {
+        let pass = if (self.plants.hiz || self.skin_draws.hiz || self.store_scene_depth || self.reflection.enabled) && !self.render_pass_store.is_null() {
             self.render_pass_store
         } else {
             self.render_pass
@@ -370,7 +382,7 @@ impl Gpu {
             // Render opaque occluders for both projections before testing plants.
             // A native scope uses disjoint pixel masks in the same depth image.
             for early in [true, false] {
-                if early && !self.plants.hiz {
+                if early && !(self.plants.hiz || self.skin_draws.hiz) {
                     continue;
                 }
                 (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
@@ -378,7 +390,12 @@ impl Gpu {
                 if early {
                     (self.fns.cmd_end_rp)(self.cmd);
                     self.record_hiz();
-                    self.record_plants(true);
+                    if self.plants.hiz {
+                        self.record_plants(true);
+                    }
+                    if self.skin_draws.hiz {
+                        self.record_skin_draws();
+                    }
                     rp.pass = self.keep_pass_store;
                 }
             }
@@ -433,10 +450,10 @@ impl Gpu {
                     // Commands retain their original indices across the two depth
                     // passes. Skip complete draws without compacting the buffer.
                     let include = |span: &DrawSpan| {
-                        if !depth || !self.plants.hiz {
+                        if !depth || !(self.plants.hiz || self.skin_draws.hiz) {
                             return true;
                         }
-                        let occluder = !span.plants || span.count >= plant_pass::EARLY_VERTICES;
+                        let occluder = !self.plants.hiz || !span.plants || span.count >= plant_pass::EARLY_VERTICES;
                         early == occluder
                     };
                     let mut command = 0;
@@ -473,6 +490,10 @@ impl Gpu {
                         }
                         let first_copy = draw.first_copy + if zoomed { 0 } else { draw.lens_only };
                         self.draw_span(&DrawSpan { first_copy, copies, ..*draw });
+                    }
+                    if !early && self.skin_draws.stats.batches != 0 {
+                        self.draw_skin_batches();
+                        bound = std::ptr::null_mut();
                     }
                 }
             }

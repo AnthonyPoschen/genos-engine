@@ -263,6 +263,7 @@ fn each_setting_uses_a_dropdown_a_slider_or_a_toggle() {
         "Cascade count",
         "Lamp radius",
         "Lamp map tiles",
+        "Landscape cache",
     ] {
         assert!(sliders.contains(&label), "missing slider {label}");
     }

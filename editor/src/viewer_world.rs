@@ -145,6 +145,7 @@ impl ViewerWorld {
                 },
             });
         }
+        self.fit_mesh_budget();
         (aim.scope, Some(aim.report))
     }
 
@@ -183,6 +184,7 @@ impl ViewerWorld {
             self.update_skin_palette(state.snapshot);
             self.look = Some(state.look);
         }
+        self.fit_mesh_budget();
         let controls = genos_scene_program::finish_maps::controls(state.doc);
         for surface in &mut self.world.surfaces {
             surface.set_finish(controls);
@@ -193,6 +195,18 @@ impl ViewerWorld {
         } else {
             self.world.scene.clear_lights();
         }
+    }
+
+    fn fit_mesh_budget(&mut self) {
+        // The renderer admits whole map sets. Its GpuVertex size is fixed in render/src/pack.rs.
+        const GPU_VERTEX_BYTES: u64 = 64;
+        let vertices: usize = self.world.objects.iter().map(|object| match &object.kind {
+            DrawKind::Mesh { vertices, .. } => vertices.len(),
+            DrawKind::SkinnedMesh { vertices, .. } => vertices.len(),
+            DrawKind::Fixed(_) | DrawKind::Terrain { .. } | DrawKind::Particles { .. } | DrawKind::Shader { .. } => 0,
+        }).sum();
+        let bytes = u64::try_from(vertices).unwrap_or(u64::MAX).saturating_mul(GPU_VERTEX_BYTES);
+        self.world.frame_budget_bytes = self.world.frame_budget_bytes.max(bytes);
     }
 
     pub(crate) fn world(&self) -> &World {
@@ -429,6 +443,41 @@ mod tests {
             faces,
             ..MeshSnapshot::default()
         }
+    }
+
+    #[test]
+    fn large_document_keeps_both_map_sets_in_the_gpu_frame() {
+        let mut snap = MeshSnapshot::default();
+        for y in 0..=420_u16 {
+            for x in 0..=420_u16 {
+                snap.positions.push([f32::from(x) / 420.0 - 0.5, f32::from(y) / 420.0 - 0.5, 0.0]);
+                if x < 420 && y < 420 {
+                    let i = u32::from(y) * 421 + u32::from(x);
+                    snap.faces.push(vec![i, i + 1, i + 422, i + 421]);
+                    snap.face_maps.push(u16::from(x >= 210));
+                }
+            }
+        }
+        snap.held_maps.push(genos_scene::SnapshotMaps::default());
+        let viewer = ViewerWorld::prepare(&ViewerState {
+            doc: "two-material-grid",
+            look: 1,
+            topology: 1,
+            rest_positions: &snap.positions,
+            snapshot: &snap,
+            camera: OrbitCamera::new(),
+            solid: true,
+            material: PreviewMaterial::default(),
+            channel: ViewChannel::Lit,
+            ads: None,
+        });
+        let world = viewer.world();
+        let camera = viewer.camera();
+        let eye = camera.position;
+        let mut memory = genos_render::FrameMemory::with_limit(world.frame_budget_bytes);
+        memory.begin_frame();
+        let frame = genos_render::pack_frame(world, &genos_scene::view_proj(camera, 1.0), [eye.x, eye.y, eye.z], &mut memory);
+        assert_eq!(frame.draw_object, [1, 2]);
     }
 
     #[test]

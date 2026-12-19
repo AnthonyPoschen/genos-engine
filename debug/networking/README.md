@@ -14,6 +14,13 @@ cargo run --release -p genos-net-view -- --case duel --loss-pct 10 --knockout re
 cargo run --release -p genos-net-view -- --mcp                       # MCP on 127.0.0.1:8768
 ```
 
+## Live server check
+
+Run `cargo run --release -p genos-net-view --example town -- --ticks 600`
+to check 256 players and 512 scripted movers in one region. See the
+[game server](../../docs/systems/game-server.md) for the measured work,
+UDP startup, listen mode and replay checks.
+
 ## Cases
 
 | Name | What it shows |

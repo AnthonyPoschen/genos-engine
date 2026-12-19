@@ -1,6 +1,8 @@
 //! Approximate peak tangential force at one pneumatic contact.
 //! Parameters are fitted per tyre. The support solver supplies the actual
 //! normal force. This is a reduced model, with no soil or fluid simulation.
+mod rolling;
+pub use rolling::{Contact, Response, Road, Spin};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Tyre {

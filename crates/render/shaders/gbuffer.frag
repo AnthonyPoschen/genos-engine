@@ -27,6 +27,7 @@ layout(location = 12) flat in uint v_object_id;
 layout(location = 13) flat in uint v_grass_cover;
 layout(location = 14) in vec2 v_occlusion_uv;
 layout(location = 15) flat in vec4 v_occlusion_rect;
+layout(location = 16) in vec3 v_displacement;
 layout(location = 0) out vec4 out_color;
 
 #include "scene_data.glsl"
@@ -38,42 +39,8 @@ layout(location = 0) out vec4 out_color;
 const float kSnormToSigned = 2.0;
 const float kSignedToSnorm = 0.5;
 
-// Four corners of one horizontal slice of a 3D value-noise lattice.
-vec4 terrain_corners(uint cell) {
-    uvec4 h = cell + uvec4(0u, 1u, 0x9e3779b9u, 0x9e3779bau);
-    h = (h ^ (h >> 16u)) * 0x7feb352du;
-    h = (h ^ (h >> 15u)) * 0x846ca68bu;
-    const float signed_scale = 1.0 / 2147483648.0;
-    return vec4(h ^ (h >> 16u)) * signed_scale - 1.0;
-}
-
-// xyz is the analytic gradient. Its projection onto the ground gives a
-// normal perturbation independent of pixel size, even along a silhouette.
-vec4 terrain_noise(vec3 p) {
-    uvec3 cell = uvec3(ivec3(floor(p)));
-    const uint slice = 0x85ebca6bu;
-    uint key = cell.x + cell.y * 0x9e3779b9u + cell.z * slice;
-    vec4 lo = terrain_corners(key);
-    vec4 hi = terrain_corners(key + slice);
-    vec3 f = fract(p);
-    vec3 t = smoothstep(vec3(0), vec3(1), f);
-    vec4 xy = mix(lo, hi, t.z);
-    vec2 row = mix(xy.xz, xy.yw, t.x);
-    vec2 dz = mix(hi.xz - lo.xz, hi.yw - lo.yw, t.x);
-    vec3 gradient = vec3(mix(xy.y - xy.x, xy.w - xy.z, t.y),
-                         row.y - row.x, mix(dz.x, dz.y, t.y));
-    const float cubic_derivative = 6.0;
-    return vec4(gradient * cubic_derivative * f * (1.0 - f), mix(row.x, row.y, t.y));
-}
-
+#include "detail_height.glsl"
 #include "grass_cover.glsl"
-
-// Linear alpha covers 16 mm. The authored surface passes through byte 85.
-// Only move texture coordinates: the depth prepass, contacts and silhouettes
-// all continue to use the surface the game supplied.
-const uint MAT_DETAIL_HEIGHT = 1u << 27u;
-const float detail_height_span = 0.016;
-const float detail_plane = 1.0 / 3.0;
 
 vec3 detail_ray(vec3 from_eye, vec3 n) {
     // Keep the walkable foreground at full relief. Spread the transition
@@ -87,7 +54,8 @@ vec3 detail_ray(vec3 from_eye, vec3 n) {
     float cosine = dot(eye, n);
     if (cosine <= 0.0) return vec3(0);
     float fade = 1.0 - smoothstep(fade_from, fade_to, distance_m);
-    return (eye - cosine * n) * (detail_height_span * fade / max(cosine, minimum_cosine));
+    fade *= 1.0 - geometry_weight(v_mat, distance_m);
+    return (eye - cosine * n) * (detail_span(v_mat) * fade / max(cosine, minimum_cosine));
 }
 
 // Intersect the view ray with the first raised layer, then interpolate the
@@ -135,15 +103,12 @@ vec3 terrain_grain(vec2 uv) {
 }
 
 void terrain_material(vec3 world, vec3 from_eye, inout vec3 albedo, inout vec3 n) {
-    const mat3 turn = mat3(2, 2, 1, -2, 1, 2, 1, -2, 2) / 3.0;
-    const float coarse_frequency = 0.29;
     const float frequency_ratio = 4.37;
     const float filter_start = 0.19;
     const float filter_end = 0.65;
     const float flat_contrast = 0.15;
     const float rock_contrast = 0.35;
     const float normal_strength = 0.095;
-    const float warp_metres = 0.48;
     float footprint = max(length(dFdx(v_pos)), length(dFdy(v_pos)));
     float slope = 1.0 - abs(n.y);
     float contrast = mix(flat_contrast, rock_contrast, slope);
@@ -170,7 +135,6 @@ void terrain_material(vec3 world, vec3 from_eye, inout vec3 albedo, inout vec3 n
 
     // Only one atlas mip is resident. Suppress grain as a pixel grows
     // beyond its texels. Broader bands above keep their own footprint.
-    const float near_period = 4.0;
     const float band_scale = 5.3;
     const float grain_begin = 0.65;
     const float grain_end = 3.0;
@@ -372,7 +336,7 @@ void main() {
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
     if (textured && (v_mat & MAT_TERRAIN) != 0u) {
         surface_normal = lighting_pack_surface_normal(n);
-        terrain_material(world, from_eye, albedo, n);
+        terrain_material(world - v_displacement, from_eye, albedo, n);
     } else if (textured) {
         vec2 uv = v_uv;
         if ((v_mat & MAT_DETAIL_HEIGHT) != 0u && v_cutoff == 0.0) {
@@ -403,7 +367,7 @@ void main() {
                     float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
                     vec3 mapped = vec3(norm_tex.xy, z * kSignedToSnorm + kSignedToSnorm);
                     surface_normal = lighting_pack_surface_normal(n);
-                    n = material_perturb(n, v_pos, v_uv, mapped);
+                    n = material_perturb(n, v_pos - v_displacement, v_uv, mapped);
                 }
                 if (want_rough) {
                     rough = norm_tex.a;
@@ -465,6 +429,12 @@ void main() {
     atomicMin(gbuf.words[i * GBUF_STRIDE + 2u], color);
     const uint gbuf_mat_pbr = 16u;
     uint flags = ((v_mat & 1u) != 0u ? GBUF_FLAG_BASE : 0u) | ((v_mat & gbuf_mat_pbr) != 0u ? GBUF_FLAG_PBR : 0u);
+    if ((v_mat & MAT_REFINED) != 0u && metal == 0.0 && dot(v_displacement, v_normal) < 0.0) {
+        flags &= ~GBUF_FLAG_BASE;
+    }
+    if ((flags & GBUF_FLAG_BASE) == 0u) {
+        metal = max(0.0, -dot(v_displacement, normalize(v_normal))) / GBUF_RECESS_RANGE;
+    }
     const float gbuf_flag_byte = 255.0;
     uint material = packUnorm4x8(vec4(clamp(rough, 0.0, 1.0), clamp(metal, 0.0, 1.0), 0.0, float(flags) / gbuf_flag_byte));
     atomicMin(gbuf.words[i * GBUF_STRIDE + 4u], material | surface_normal);

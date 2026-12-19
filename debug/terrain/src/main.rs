@@ -1,5 +1,5 @@
 mod trace;
-use genos_terrain::collision::{Hull, Obstacles, Surface};
+use genos_terrain::collision::{Hull, Obstacles};
 use genos_terrain::{pack, pack_with_albedo, Terrain, CELL_M, PAYLOAD_OFFSET, SPACING_M, VERSION};
 use std::path::Path;
 use std::process::ExitCode;
@@ -76,14 +76,14 @@ fn run(args: &[String]) -> Result<(), String> {
             let terrain = metres(terrain)?;
             let index = obstacles(path)?;
             at.y = index.support_height(at, terrain);
-            let surface = match index.surface_at(at) {
-                Some(Surface::Pavement) => r#""pavement""#,
-                Some(Surface::Dirt) => r#""dirt""#,
-                Some(Surface::Grass) => r#""grass""#,
-                None => "null",
-            };
+            let contact = index.surface_contact(at);
+            let source = contact.source();
+            let surface = contact.surface.map_or_else(
+                || "null".to_owned(),
+                |surface| format!(r#""{}""#, surface.as_str()),
+            );
             println!(
-                r#"{{"deck_triangles":{},"support_y":{},"surface":{surface}}}"#,
+                r#"{{"deck_triangles":{},"support_y":{},"surface":{surface},"surface_source":"{source}"}}"#,
                 index.deck_triangles(),
                 at.y
             );

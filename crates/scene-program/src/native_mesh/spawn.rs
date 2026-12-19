@@ -93,9 +93,12 @@ impl NativeScene {
                 low[axis] = low[axis].min(min[axis]);
                 high[axis] = high[axis].max(max[axis]);
             }
-            if let DrawKind::Mesh { vertices: v, .. } | DrawKind::SkinnedMesh { vertices: v, .. } = &part.kind {
-                vertices += u64::try_from(v.len()).unwrap_or_default();
-            }
+            let count = match &part.kind {
+                DrawKind::Mesh { vertices, .. } => vertices.len(),
+                DrawKind::SkinnedMesh { vertices, .. } => vertices.len(),
+                _ => 0,
+            };
+            vertices += u64::try_from(count).unwrap_or_default();
         }
         let model = Model {
             name: name.to_owned(),

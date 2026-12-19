@@ -16,6 +16,7 @@ pub enum LoadError {
     /// The bytes ended before the asset was complete.
     Truncated,
     InvalidHeightInBaseAlpha { material: usize, reason: &'static str },
+    InvalidHeightSpan { material: usize, reason: &'static str },
     /// The bytes are not a file of the requested kind.
     Unrecognized,
 }
@@ -33,6 +34,9 @@ impl std::fmt::Display for LoadError {
             Self::Truncated => f.write_str("truncated asset"),
             Self::InvalidHeightInBaseAlpha { material, reason } => {
                 write!(f, "materials[{material}].extras.genosHeightInBaseAlpha {reason}")
+            }
+            Self::InvalidHeightSpan { material, reason } => {
+                write!(f, "materials[{material}].extras.genosHeightSpanMm {reason}")
             }
             Self::Unrecognized => f.write_str("unrecognized asset"),
         }

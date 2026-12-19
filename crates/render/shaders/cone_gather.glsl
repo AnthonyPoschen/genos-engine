@@ -210,7 +210,7 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
 #include "cone_landscape.glsl"
 
 vec4 land_read(vec3 local, vec3 pos, vec3 n, int ax) {
-    vec2 uv = land_uv(local,ax) / LAND_STEP - CONE_HALF;
+    vec2 uv = land_uv(local,ax) / land_step() - CONE_HALF;
     ivec2 base = ivec2(floor(uv));
     vec2 f = fract(uv);
     vec3 sum = vec3(0.0);
@@ -221,7 +221,7 @@ vec4 land_read(vec3 local, vec3 pos, vec3 n, int ax) {
         if (id != 0u) {
             vec2 w = mix(1.0-f,f,vec2(offset));
             weight += w.x*w.y;
-            sum += w.x*w.y*lighting_unpack_rgb9e5(ccoarse.cw[land_values(id)+3u]);
+            sum += w.x*w.y*lighting_unpack_rgb9e5(land_word(land_values(id)+3u));
         }
     }
     return vec4(sum,weight);
@@ -231,43 +231,79 @@ vec4 land_read(vec3 local, vec3 pos, vec3 n, int ax) {
 // surfaces bordering the same patch of air. A sample facing away from
 // that point or separated by a clipping plane cannot contribute.
 vec4 land_detail(vec3 local, vec3 pos, vec3 n) {
-    const float DETAIL_LIFT = 0.25 * LAND_STEP;
-    const float DETAIL_RADIUS_SQUARED = 2.0 * LAND_STEP * LAND_STEP;
+    const float DETAIL_LIFT_STEPS = 0.25;
+    const float DETAIL_RADIUS_SQUARED_STEPS = 2.0;
     const float DETAIL_MIN_WEIGHT = 0.25;
-    vec3 lift = n * DETAIL_LIFT;
+    float lift_distance = DETAIL_LIFT_STEPS * land_step();
+    float radius_squared = DETAIL_RADIUS_SQUARED_STEPS * land_step() * land_step();
+    vec3 lift = n * lift_distance;
     vec4 light = vec4(0.0);
     for (uint side=0u; side<6u; ++side) {
-        vec2 cell = land_uv(local+lift,int(side/2u))/LAND_STEP;
-        uint id = land_column(ivec2(floor(cell)),side);
-        while (id != 0u) {
-            uint point = land_point(id);
-            vec3 d = pos-land_vec(point)+lift;
-            vec3 face = land_vec(point+3u);
-            float weight = 1.0 - dot(d,d)/DETAIL_RADIUS_SQUARED;
-            if (weight > 0.0 && dot(d,face) > 0.0 && land_connected(id,d)) {
-                float align = max(dot(n,face),0.0);
-                vec3 incident = lighting_unpack_rgb9e5(ccoarse.cw[land_values(id)+3u]);
-                light += vec4(incident,1.0)*weight*(DETAIL_MIN_WEIGHT+align);
+        vec2 cell = land_uv(local+lift,int(side/2u))/land_step();
+        ivec2 base = ivec2(floor(cell-CONE_HALF));
+        for (int corner=0;corner<4;corner++) {
+            uint id = land_column(base+ivec2(corner&1,corner>>1),side);
+            while (id != 0u) {
+                uint point = land_point(id);
+                vec3 d = pos-land_vec(point)+lift;
+                vec3 face = land_vec(point+3u);
+                float weight = 1.0 - dot(d,d)/radius_squared;
+                if (weight > 0.0 && dot(d,face) > 0.0 && land_connected(id,d)) {
+                    float align = max(dot(n,face),0.0);
+                    vec3 incident = lighting_unpack_rgb9e5(land_word(land_values(id)+3u));
+                    light += vec4(incident,1.0)*weight*(DETAIL_MIN_WEIGHT+align);
+                }
+                id = land_word(point+9u);
             }
-            id = ccoarse.cw[point+9u];
         }
     }
     return light;
 }
 
-vec3 landscape_irradiance(vec3 pos, vec3 n, vec3 fallback) {
-    if ((pc.lamp.x & (1u << 25u)) == 0u || !cone_bounce_on()) return fallback;
+vec4 land_sample(vec3 pos, vec3 n) {
+    if (land_base() == 0u) return vec4(0.0);
     vec3 local = pos - land_vec(land_base());
-    vec3 edge = min(local,vec3(float(LAND_SIDE)*LAND_STEP)-local);
+    vec3 edge = min(local,vec3(float(land_side())*land_step())-local);
     const float LAND_FADE = 6.0;
     float fade = smoothstep(0.0,LAND_FADE,min(edge.x,min(edge.y,edge.z)));
-    if (fade == 0.0) return fallback;
+    if (fade == 0.0) return vec4(0.0);
     int ax = land_axis(n);
     vec4 light = land_read(local,pos,n,ax);
     int alternate = land_alternate(n,ax);
     if (alternate != ax && light.w == 0.0) light = land_read(local,pos,n,alternate);
     if (light.w == 0.0) light = land_detail(local,pos,n);
-    return light.w > 0.0 ? mix(fallback,light.rgb/light.w,fade) : fallback;
+    return light.w > 0.0 ? vec4(light.rgb/light.w,fade) : vec4(0.0);
+}
+
+vec3 landscape_irradiance(vec3 pos, vec3 n, vec3 fallback) {
+    if ((pc.lamp.x & (1u << 25u)) == 0u || !cone_bounce_on()) return fallback;
+    land_level = 0u;
+    vec4 detail = land_sample(pos,n);
+    vec3 delta = abs(scene.eye.xyz-pos);
+    float distance_to_eye = max(delta.x,max(delta.y,delta.z));
+    const float NEAR_FADE_START = 6.0;
+    const float NEAR_FADE_END = 12.0;
+    float near_weight = 1.0-smoothstep(NEAR_FADE_START,NEAR_FADE_END,distance_to_eye);
+    if (detail.w == 1.0 && near_weight == 1.0) return detail.rgb;
+    uint table = land_regions();
+    uint count = ccoarse.cw[table];
+    const float REGION_HALF_EXTENT = 128.0;
+    float nearest = REGION_HALF_EXTENT;
+    uint selected = 0u;
+    for (uint level=1u;level<=count;level++) {
+        uint at = ccoarse.cw[table+level];
+        land_level = level;
+        vec3 offset = abs(pos-land_vec(at)-vec3(REGION_HALF_EXTENT));
+        float extent = max(offset.x,max(offset.y,offset.z));
+        if (extent < nearest) {
+            nearest = extent;
+            selected = level;
+        }
+    }
+    land_level = selected;
+    vec4 distant = selected == 0u ? vec4(0.0) : land_sample(pos,n);
+    float weight = mix(detail.w,min(near_weight,detail.w),distant.w);
+    return mix(mix(fallback,distant.rgb,distant.w),detail.rgb,weight);
 }
 
 // The probe light of the surface at `pixel` (`pos`, facing `n`): the

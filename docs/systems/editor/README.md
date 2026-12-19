@@ -136,6 +136,13 @@ V or Escape parks the vehicle and releases the camera. V resumes driving.
 In `editor.context`, `camera.mode` reports `chase` or `cab` and `speed_mps`
 reports signed velocity. The viewport shows km/h.
 
+On Xbox, press Menu in a focused project viewport to start Play. In the
+vehicle preview, X parks or resumes driving. Steer with the left stick,
+look with the right stick and click it to change camera. RT applies
+throttle, LB with RT reverses and LT applies the brake. The first 1%
+of trigger travel counts as released. Braking overrides throttle and
+telemetry records the applied fraction in `brake_pressure`.
+
 [RoadCar](../../../editor/src/road_motion.rs) uses the resident terrain,
 steps and decks below each wheel. Missing ground stops travel. With
 suspension enabled, a 120 Hz step integrates linear and angular velocity,
@@ -285,8 +292,12 @@ not run on a game server. Accessories have no mass or collision hull.
 The optional `steering` object sets `inner_degrees`, `lock_seconds`
 and `return_seconds`. A short key press makes a small correction. Holding
 the key reaches full lock at any speed. The input takes up to 30% longer
-at speed. The front wheels follow separate arcs. Acceleration and
-cornering share the friction available at each wheel. Braking reserves
+at speed. When opposite steering keys overlap, the latest press wins.
+A reversal moves at a constant angular rate through centre until the
+wheels reach the matching angle on the other side. Only releasing both
+directions uses `return_seconds`. The front wheels follow separate arcs.
+Acceleration and cornering share the friction available at each wheel.
+The original tyre model reserves
 some force for steering. Compare Space and reverse input from 25 m/s with
 `cargo test -p genos-editor --lib braking_at_full_lock`.
 
@@ -308,14 +319,23 @@ take complete sets of values. Omit either object to use its defaults.
 }
 ```
 
-Wheel torque blends from low to cruise up to `shift_mps`. Below 4 m/s
+Wheel torque blends from low to cruise up to `shift_mps`. With suspension,
+rolling tyres and surfaces, set both `front_bias` and `rear_bias` in
+`drivetrain` to enable [axle differentials](../../../crates/physics/src/differential.rs).
+Each ratio ranges from 1 (open) to 20. A ratio of 1.5 allows up to a 60/40
+split in either direction. The centre uses `rear_share` at all speeds.
+Wheel speeds and tyre reactions determine how much torque transfers.
+The wheels can still spin. The wheels readout reports each shaft's signed
+`axle_torque_nm` before tyre forces and brakes.
+
+Omit both ratios for the legacy model. Below 4 m/s
 the split moves toward the wheels carrying the load. At higher speeds
 `rear_share` controls the rear fraction. Surface factors multiply the base
 grip. Load sensitivity reduces the gain in grip as wheel load increases
 towards saturation. The water film is uniform. Pressure, tread drainage
 and speed determine the estimated loss of grip to water lift.
 
-The [tyre contact model](../../../editor/src/road_motion/traction.rs)
+With no `surfaces` table, the [tyre contact model](../../../editor/src/road_motion/traction.rs)
 uses a curved rise in side force. Half of `peak_slip_rad` requests 75%
 of peak force. Beyond the peak, the force falls toward `sliding_ratio`.
 Slip angle also limits how much traction the motor can use. The contact
@@ -327,6 +347,37 @@ the peak. Below 4 m/s it smoothly fades the previous force as the contact
 slows. Since all wheels read the same initial body motion, loaded wheels
 share the impulse needed to arrest sideways drift. This avoids repeatedly
 correcting the same velocity near rest.
+
+#### Rolling tyres
+
+Supply a vehicle-level `surfaces` object to select [rotating wheels](../../../crates/physics/src/tyre/rolling.rs).
+Use the same contact and suspension. The solver adds no ground queries.
+Each [surface name](../terrain.md) needs a row with
+`adhesion`, `engagement`, `firmness`, `rolling`, `sliding` and `moisture`.
+Older profiles without a metal row use pavement for metal.
+Firmness blends from tread engagement at zero to compound adhesion at one.
+Rolling resistance applies torque opposing wheel spin. Moisture reduces
+grip according to the tyre's wet ratio.
+
+Keep the tyre load, pressure, drainage, wet ratio, sliding ratio and film fields.
+Replace the three surface multipliers and `peak_slip_rad` with these settings.
+
+| Tyre field | Meaning |
+|---|---|
+| `compound`, `tread` | Multipliers on adhesion and engagement respectively |
+| `inertia_kg_m2` | Spin inertia of the wheel and tyre together |
+| `rear_pressure_kpa` | Rear pressure for water lift. Front uses `pressure_kpa` |
+| `relaxation_m` | Travel distance for side force to close 63% of the gap to its target at speed |
+| `longitudinal_stiffness_per_n`, `cornering_stiffness_per_n` | Initial slopes per unit load against slip ratio and angle in radians |
+| `peak_ratio`, `peak_angle_rad` | Slip ratio and angle at peak force |
+
+Supply the slopes and peaks as pairs at reference and double reference load.
+Read `tuning` to check inputs. In `wheels`, compare `surface`, `load_n`,
+`wheel_rad_s`, `slip_ratio`, `slip_rad`, `grip_limit_n` and `grip_used`.
+A locked wheel has zero spin and a slip ratio near −1 in forward travel.
+The slip denominator has a 1 m/s floor. The test
+`cargo test -p genos-editor --lib loose_gravel` covers spin, recovery,
+braking and reverse.
 
 [Off-road tyre tests](https://vtechworks.lib.vt.edu/bitstream/handle/10919/36129/Hopkins_BM_T_2009.pdf#page=86)
 distinguish peak force from cornering stiffness. The
@@ -342,7 +393,7 @@ All rates refer to displacement at the wheel.
 
 | Field | Meaning |
 | --- | --- |
-| `mass_kg` | Sprung mass with equal static loads |
+| `mass_kg` | Total mass including all four wheels, with equal static loads |
 | `spring_n_m` | Spring rate per wheel in N/m |
 | `compression_ns_m`, `rebound_ns_m` | Damping in N·s/m on compression and extension |
 | `bump_damping_ns_m` | Extra compression damping at the stop, rising quadratically from 60% travel |
@@ -350,6 +401,42 @@ All rates refer to displacement at the wheel.
 | `anti_roll_nm_rad` | Roll stiffness per axle in N·m/rad |
 | `roll_arm_m`, `cg_height_m` | Roll inertia adjustment and centre of gravity height |
 | `grip` | Tyre friction coefficient |
+
+Add an optional `wheel` object inside `suspension` for independent vertical
+wheel motion. Without it the tyre follows the road with no tyre flex or
+unsprung mass. Specify all five fields at the wheel, after linkage leverage.
+
+| Field | Meaning |
+| --- | --- |
+| `unsprung_kg` | Mass of one wheel assembly deducted from the sprung mass budget |
+| `tyre_n_m` | Vertical stiffness of one tyre in N/m |
+| `relief_mps` | Maximum suspension speed used in the damper force calculation |
+| `compression_limit_n`, `rebound_limit_n` | Positive force limits in N for each direction |
+
+Two optional heights, `front_roll_center_m` and `rear_roll_center_m`, set
+the roll centres above the road at loaded ride height. Both default to
+zero. Each height divided by half the track gives the outward contact
+motion per unit of compression. This fixed slope approximates the
+[roll centre](https://www.racecar-engineering.com/tech-explained/tech-explained-roll-centre/)
+near the nominal pose. It does not model migration or camber gain.
+The same slope projects the contact velocity and splits each tyre impulse
+between the wheel and chassis. This preserves the tyre's work and the
+total overturning moment while transferring some load through the links.
+
+The tyre supports a quarter of the vehicle weight at rest. The spring supports
+only the sprung share. The radius is the loaded radius so the initial tyre
+deflection does not change the ride height. A tyre can unload completely.
+Grip and ground reaction follow tyre load. The chassis receives spring,
+damper, anti-roll and travel-stop forces. The model splits vertical momentum
+only. Planar motion and yaw inertia use the whole vehicle. The chassis
+inertia excludes the roll and pitch moments carried by independent wheel
+vertical motion, up to the limit the equivalent box can represent.
+The tyre mesh stays rigid. Its model radius corresponds to the static
+load. The drawn wheel and its linkages compensate for the change from
+static tyre deflection within the travel stops. This leaves physical hub
+motion and contact forces unchanged. Inspect `wheels[].tyre_deflection_m` and
+`wheel_vertical_mps` alongside `spring_n`, `damper_n` and `load_n` in the
+vehicle readout. The two new measurements apply only to compliant wheels.
 
 Read `editor.context` → `camera.suspension` for steering angle, lateral
 and longitudinal acceleration, heave and road-relative pitch and roll.
@@ -392,6 +479,8 @@ Keep editor dependencies out of the game runtime. The editor calls `Scene::from_
 
 ### Preview project controls
 
+For a separate game executable, use [launch_game](../packaging.md#start-a-game-that-uses-play). It runs the project callback without the editor interface or MCP server.
+
 A project's development binary can depend on `genos-editor` and call
 `genos_editor::launch(Some(open))`. The regular editor calls `launch(None)`.
 Both run the [same host](../../../editor/src/lib.rs) with the same command
@@ -416,6 +505,13 @@ The panel shows the title and status even when the list is empty.
 An enabled row sends its zero-based index to `Controls::menu_choice` once
 per click. The project handles key presses and decides when to close
 the menu. Return `None` to hide it.
+
+Return a full window of opaque BGRA8 pixels from `Preview::screen` to
+replace the world and dock during Play. Use `Controls::screen` for the
+current window size, pointer position, left button and wheel. The dock
+ignores clicks until the project returns `None`. Sound, scene updates
+and project controls continue. The screenshot command captures the
+project screen while it is visible.
 
 Use `PreviewVehicle::spawn` with the terrain vehicle settings, model
 directory, eye position and yaw. It returns a parked vehicle or an

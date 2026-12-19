@@ -718,3 +718,28 @@ fn the_ak_on_the_soldier_keeps_the_hands_on_its_grips() {
         format!("ak reload, no magazine and an empty chamber: plays {:?} (the magazine, then the right-hand charge), after chamber {:?}; right wrist {} cm from the handle at the pull; {}", t.kinds, w.state.chamber, t.right_pull.map_or("-".into(), |(m, _)| format!("{:.2}", m * 100.0)), line(&t)));
     assert!(fails.is_empty(), "AK gates fail: {fails:?}");
 }
+
+#[test]
+fn spent_rifle_case_has_an_open_neck_and_parked_effects_fit_inside_the_case_length() {
+    let mech = Mechanism::parse(include_str!("../../../assets/test/weapons/test_side_rifle.weapon")).expect("rifle");
+    let mut snapshot = genos_scene::MeshSnapshot::default();
+    let mut faces = Vec::new();
+    crate::held_weapon::dress_weapon(&mut snapshot, &mech, &genos_meshkernel::Mesh::default(), "hand", "rifle", 0, genos_scene::attach::Frame::IDENTITY, &mut Vec::new(), &mut faces);
+    let mouth = genos_math::f32_from_f64(mech.park[2] + mech.ejection.length * 0.5);
+    let joint = |name: &str| snapshot.bones.iter().position(|b| b.name.ends_with(name)).expect("joint");
+    let points = |bone| snapshot.positions.iter().zip(&snapshot.skin_influences).filter_map(move |(p, (j, _))| (usize::from(j[0]) == bone).then_some(*p));
+    let case = joint("casing_0");
+    assert!(points(case).all(|p| p[2] <= mouth + 1e-6));
+    assert!(points(case).any(|p| p[2] >= mouth - 1e-6 && p[0].hypot(p[1]) < 0.004), "the rifle neck narrows");
+    for face in &snapshot.faces {
+        let vertices = face.iter().map(|i| usize::try_from(*i).expect("index"));
+        if vertices.clone().all(|i| usize::from(snapshot.skin_influences[i].0[0]) == case && snapshot.positions[i][2] >= mouth - 0.001) {
+            let clears_bore = (0..2).any(|axis| {
+                [-1.0, 1.0].into_iter().any(|sign| vertices.clone().all(|i| sign * snapshot.positions[i][axis] >= -1e-6))
+            });
+            assert!(clears_bore, "a cap blocks the mouth");
+        }
+    }
+    let base = genos_math::f32_from_f64(mech.park[2] - mech.ejection.length * 0.5);
+    assert!(snapshot.positions.iter().all(|p| (base - 1e-6..=mouth + 1e-6).contains(&p[2])), "an idle effect protrudes from the grip");
+}

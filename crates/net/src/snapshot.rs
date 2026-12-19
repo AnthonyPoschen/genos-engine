@@ -244,7 +244,7 @@ fn classify(
     view: &mut View,
     stats: &mut EncodeStats,
 ) -> Vec<Record> {
-    let mut records: Vec<Record> = Vec::new();
+    let mut records: Vec<Record> = Vec::with_capacity(current.len());
     for c in current {
         let fresh = ViewEntry {
             body: c.body,
@@ -253,7 +253,6 @@ fn classify(
         match base.get(&c.id) {
             Some(old) if !changed_since(c.written, old.clock) => {
                 stats.clean_skipped += 1;
-                view.insert(c.id, *old);
             }
             Some(old) if old.body == c.body => {
                 view.insert(c.id, fresh);
@@ -266,7 +265,6 @@ fn classify(
                     op = OP_FULL;
                     let _ = write_full(&mut bits, c.id, &c.body);
                 }
-                view.insert(c.id, *old);
                 records.push(Record {
                     id: c.id,
                     op,
@@ -290,8 +288,14 @@ fn classify(
             }
         }
     }
-    let alive: std::collections::BTreeSet<NetId> = current.iter().map(|c| c.id).collect();
-    for id in base.keys().filter(|id| !alive.contains(id)) {
+    let mut alive = current.iter().map(|c| c.id).peekable();
+    for id in base.keys() {
+        while alive.peek().is_some_and(|candidate| candidate < id) {
+            alive.next();
+        }
+        if alive.peek() == Some(id) {
+            continue;
+        }
         let mut bits = BitWriter::new();
         bits.write(u64::from(id.generation), 32);
         records.push(Record {
@@ -311,21 +315,24 @@ const HEADER_BITS: usize = 32 + 1 + 32 + 5 + 32;
 
 /// Choose records under the budget: required records first, then by priority.
 fn choose(budget_bytes: usize, records: &[Record], stats: &mut EncodeStats) -> Vec<bool> {
+    if budget_bytes == 0 || records.iter().all(|r| r.must) {
+        return vec![true; records.len()];
+    }
     let mut order: Vec<usize> = (0..records.len()).collect();
-    order.sort_by(|&a, &b| {
+    order.sort_unstable_by(|&a, &b| {
         let (ra, rb) = (&records[a], &records[b]);
         rb.must
             .cmp(&ra.must)
             .then(rb.priority.total_cmp(&ra.priority))
             .then(ra.id.cmp(&rb.id))
     });
-    let budget_bits = budget_bytes * 8;
+    let budget_bits = budget_bytes.saturating_mul(8);
     let mut used = HEADER_BITS;
     let mut keep = vec![false; records.len()];
     for i in order {
         let r = &records[i];
         let cost = r.bits.len_bits() + 2 + INDEX_ALLOWANCE_BITS;
-        if r.must || budget_bytes == 0 || used + cost <= budget_bits {
+        if r.must || used + cost <= budget_bits {
             used += cost;
             keep[i] = true;
         } else {
@@ -344,7 +351,7 @@ pub fn encode(params: &EncodeParams, baseline: Option<&View>, current: &[Candida
         _ => (&empty, None),
     };
     let mut stats = EncodeStats::default();
-    let mut view = View::new();
+    let mut view = base.clone();
     let records = classify(params.clock, base, current, &mut view, &mut stats);
     let keep = choose(params.budget_bytes, &records, &mut stats);
     let mut chosen: Vec<&Record> = records
@@ -489,10 +496,13 @@ pub fn checksum(view: &View) -> u64 {
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
     };
+    let mut bytes = Vec::new();
     for (id, entry) in view {
         eat(&id.index.to_le_bytes());
         eat(&id.generation.to_le_bytes());
-        eat(&entry.body.to_bytes());
+        bytes.clear();
+        entry.body.encode(&mut bytes);
+        eat(&bytes);
     }
     h
 }

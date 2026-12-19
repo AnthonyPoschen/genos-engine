@@ -5,6 +5,7 @@
 
 mod animation;
 pub mod ik;
+pub mod suspended;
 pub mod limits;
 pub mod attach;
 pub mod animator;
@@ -38,7 +39,7 @@ mod types;
 
 pub use animation::{
     pose_time, tick, AnimCharacter, AnimCue, AnimFrame, AnimGraph, AnimQuality, AnimState,
-    AnimationSettings, FiredCue, PoseSource, Predicate, TickReport, JOINT_BYTES, SIM_HZ,
+    AnimationSettings, FiredCue, PoseSource, Predicate, SharedPoses, TickReport, JOINT_BYTES, SIM_HZ,
     SKIN_BUDGET_BYTES, VERTEX_BYTES,
 };
 pub use camera::{

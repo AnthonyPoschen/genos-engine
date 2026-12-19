@@ -339,6 +339,8 @@ simulation, runtime blending or collisions.
 
 ### Poses and animation
 
+- Check the angle between elbow-to-wrist and wrist-to-middle-knuckle at keys and between them. An 85° swing cone let a 76° palm bend pass during a rifle switch. [Calibrate the joint frame](../humanoid/RIG.md#calibrate-the-joint-frame) and release or change the grip when the reach fails.
+
 - **Pinch across a single quad.** A sprint passed the edge and average
   face normal checks while a quad folded 87° across its diagonal.
   [Sweep the clip and save the peak heat map](../../docs/systems/mesh-checks.md#animated-surface-deformation).

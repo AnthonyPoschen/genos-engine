@@ -12,7 +12,7 @@ mod tree_tests;
 mod tumble;
 mod tyre;
 use suspension::Suspension;
-pub(super) use suspension::Tuning;
+pub(super) use suspension::{Tuning, WheelTuning};
 
 use genos_foliage::{tree::Tree, Contact};
 use genos_math::f32_from_f64;
@@ -98,6 +98,7 @@ pub(super) struct RoadCar {
     speed: f32,
     rack: Steering,
     steering: f32,
+    reversal_span: f32,
     roll: [f32; 4],
     bounds: Option<(Vec3, Vec3)>,
     obstacles: Option<Arc<Obstacles>>,
@@ -107,7 +108,7 @@ pub(super) struct RoadCar {
     tree_hit: Option<trees::TreeHit>,
     slide: Vec3,
     impact: Option<impact::Damage>,
-    input: (f32, f32, bool),
+    input: (f32, f32, f32),
     missing_ground: bool,
     tyres: traction::Profile,
     drive: traction::Drive,
@@ -147,6 +148,7 @@ impl RoadCar {
                 return_seconds: 0.38,
             },
             steering: 0.0,
+            reversal_span: 0.,
             roll: [0.0; 4],
             bounds: None,
             obstacles: None,
@@ -156,7 +158,7 @@ impl RoadCar {
             tree_hit: None,
             slide: Vec3::ZERO,
             impact: None,
-            input: (0., 0., false),
+            input: (0., 0., 0.),
             missing_ground: false,
             tyres: traction::Profile::default(),
             drive: traction::Drive::default(),
@@ -198,25 +200,37 @@ impl RoadCar {
     }
 
     pub(super) fn park(&mut self) {
+        if let Some(ride) = &mut self.ride {
+            for patch in &mut ride.patches {
+                patch.torque_nm = 0.;
+                patch.spin = genos_physics::tyre::Spin::default();
+            }
+        }
         self.speed = 0.0;
         self.slide = Vec3::ZERO;
     }
 
     fn steer(&mut self, input: f32, dt: f32) {
         let target = input.clamp(-1., 1.);
-        let reversing = target * self.steering < 0.;
-        let time = if target == 0. || reversing {
+        let time = if target == 0. {
             self.rack.return_seconds
         } else {
             self.rack.lock_seconds * (1. + 0.3 * (self.speed.abs() / 23.).min(1.))
         };
+        // Cross the centre on a straight line between the current angle
+        // and its mirror. The tap curve resumes outside that interval.
+        if target * self.steering < 0. && self.reversal_span == 0. {
+            self.reversal_span = self.steering.abs().min(target.abs());
+        }
         let step = dt / time;
-        let goal = if reversing { 0. } else { target };
-        self.steering += (goal - self.steering).clamp(-step, step);
+        self.steering += (target - self.steering).clamp(-step, step);
+        if self.steering.abs() >= self.reversal_span || (target == 0. && self.steering == 0.) {
+            self.reversal_span = 0.;
+        }
     }
 
     pub(super) fn steering_lock(&self) -> f32 {
-        self.steering * (0.08 + 0.92 * self.steering.abs())
+        self.steering * (0.08 + 0.92 * self.steering.abs().max(self.reversal_span))
     }
 
     pub(super) fn inner_degrees(&self) -> f32 {
@@ -273,12 +287,28 @@ impl RoadCar {
         }
     }
 
+    /// The rigid mesh has the loaded radius. Account for changes in tyre
+    /// deflection in the drawing only. At zero load the correction stops
+    /// growing, so an airborne wheel still separates from the ground.
+    pub(super) fn drawn_travel(&self, i: usize) -> f32 {
+        let Some(ride) = &self.ride else { return 0. };
+        let travel = ride.travel[i];
+        let Some(wheel) = ride.tune.wheel else { return travel; };
+        let nominal = ride.tune.mass_kg * 9.81 * 0.25 / wheel.tyre_n_m;
+        (travel + ride.deflection[i] - nominal).clamp(-ride.tune.droop_m, ride.tune.bump_m)
+    }
+
     /// Front left, front right, rear left, rear right. Each mesh faces local +X.
     pub(super) fn wheels(&self) -> [[f32; 16]; 4] {
         let paths = self.axles.wheel_paths(self.rack_curvature());
         std::array::from_fn(|i| {
             let mut wheel = if self.ride.is_some() { self.pose.body } else { self.pose.road };
-            let hub = self.hub(i);
+            let hub = if self.ride.is_some() {
+                let center = self.axles.offsets()[i] + Vec3::Y * (self.axles.radius + self.drawn_travel(i));
+                self.pose.body.transform_point(center)
+            } else {
+                self.pose.hubs[i]
+            };
             wheel.cols[12..15].copy_from_slice(&[hub.x, hub.y, hub.z]);
             let turn = paths[i].y.atan2(paths[i].x);
             let face = if i % 2 == 0 { PI } else { 0.0 };
@@ -290,13 +320,18 @@ impl RoadCar {
         })
     }
 
+    fn braking_rate(&self, drag: f32) -> f32 {
+        let coast = (1.25 + drag).min(9.);
+        coast + self.input.2 * (9. - coast)
+    }
+
     // Model-only previews without suspension follow the authoring surface.
     fn preview(&mut self, dt: f32, ground: &Ground<'_>, trees: &mut [&mut Tree]) {
         let (throttle, _, brake) = self.input;
         let drag = 0.0035 * self.speed.powi(2);
-        let speed = if brake || throttle == 0. || self.speed * throttle < 0. {
-            let rate = if brake {
-                9.
+        let speed = if brake > 0. || throttle == 0. || self.speed * throttle < 0. {
+            let rate = if brake > 0. {
+                self.braking_rate(drag)
             } else if throttle == 0. {
                 1.25 + drag
             } else {
@@ -340,6 +375,45 @@ impl RoadCar {
         }
         self.yaw += turn;
         self.speed = speed;
+        self.roll_by(travel);
+    }
+
+    pub(super) fn present(
+        &mut self,
+        center: Vec3,
+        yaw: f32,
+        speed: f32,
+        steer: f32,
+        ground: &Ground<'_>,
+    ) -> Result<(), &'static str> {
+        if ![center.x, center.y, center.z, yaw, speed, steer].into_iter().all(f32::is_finite) {
+            return Err("non-finite vehicle pose");
+        }
+        // Local terrain supplies slope only. A different streamed level of
+        // detail must never move the supplied chassis centre.
+        let base = ground(center);
+        let pose = self.axles.place(center, yaw, &|p| {
+            Some(base.zip(ground(p)).map_or(center.y, |(origin, y)| center.y + (y - origin)))
+        }).ok_or("cannot place vehicle")?;
+        let old = self.pose.body.transform_point(Vec3::ZERO);
+        let travel = (center - old).dot(pose.body.transform_vector(-Vec3::Z));
+        self.x = f64::from(center.x);
+        self.z = f64::from(center.z);
+        self.yaw = yaw;
+        self.speed = speed;
+        self.reversal_span = 0.;
+        self.steering = steer.clamp(-1., 1.);
+        if let Some(ride) = &mut self.ride {
+            *ride = Suspension::new(ride.tune, &pose);
+        }
+        self.pose = pose;
+        if travel.abs() <= self.axles.wheelbase {
+            self.roll_by(travel);
+        }
+        Ok(())
+    }
+
+    fn roll_by(&mut self, travel: f32) {
         let paths = self.axles.wheel_paths(self.rack_curvature());
         for (roll, path) in self.roll.iter_mut().zip(paths) {
             *roll = (*roll + travel * path.length() / self.axles.radius) % TAU;
@@ -348,7 +422,7 @@ impl RoadCar {
 
     #[cfg(test)]
     fn step(&mut self, dt: f32, throttle: f32, steer: f32, brake: bool, ground: &Ground<'_>) {
-        self.step_with_trees(dt, throttle, steer, brake, ground, &mut []);
+        self.step_with_trees(dt, throttle, steer, f32::from(u8::from(brake)), ground, &mut []);
     }
 
     /// Positive throttle drives forward along local -Z. Positive steering turns right.
@@ -357,7 +431,7 @@ impl RoadCar {
         dt: f32,
         throttle: f32,
         steer: f32,
-        brake: bool,
+        brake: f32,
         ground: &Ground<'_>,
         trees: &mut [&mut Tree],
     ) {
@@ -469,6 +543,28 @@ mod tests {
             car.step(1.0 / 60.0, 0.01, 0.0, false, &flat);
         }
         assert!(car.body()[12] > eye.x + 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn presented_vehicle_tracks_the_external_center_and_rolls_only_with_motion() -> Result<(), &'static str> {
+        let origin = Vec3::new(22_000., 3., -140.);
+        let mut car = super::ride_tests::truck_at(origin)?;
+        let center = origin - Vec3::Z * 0.25;
+        car.present(center, 0., 4., 1., &|_| None)?;
+        let body = Mat4::from_cols(car.body());
+        assert!((body.transform_point(Vec3::ZERO) - center).length() < 1e-5);
+        let [fl, fr, rl, rr] = car.wheels();
+        assert!(fr[2] > -fl[2] && fl[2] < -0.1);
+        assert!(rl[6] < -0.4 && rr[6] < -0.4);
+        car.present(center, 0., 4., 1., &|_| None)?;
+        assert!((car.wheels()[3][6] - rr[6]).abs() < 1e-5);
+        car.present(origin, 0., -4., 1., &|_| None)?;
+        assert!(car.wheels()[3][6].abs() < 1e-5);
+        car.present(center, FRAC_PI_2, 0., 0., &|p| Some(0.2 * (p.x - origin.x)))?;
+        let tilted = Mat4::from_cols(car.body());
+        assert!((tilted.transform_point(Vec3::ZERO) - center).length() < 1e-5);
+        assert!(tilted.transform_vector(-Vec3::Z).y > 0.15);
         Ok(())
     }
 

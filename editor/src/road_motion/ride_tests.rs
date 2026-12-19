@@ -15,6 +15,7 @@ pub(super) fn truck_at(eye: Vec3) -> Result<RoadCar, &'static str> {
         return_seconds: 0.38,
     });
     car.suspend(Tuning {
+        wheel: None,
         mass_kg: 3000.,
         spring_n_m: 49_000.,
         compression_ns_m: 5300.,
@@ -444,5 +445,225 @@ fn tyres_roll_onto_a_tread_and_restart_on_a_flight() -> Result<(), &'static str>
         car.step(1. / 120., 1., 0., false, &stairs);
     }
     assert!(car.body()[14] < -12. && (car.body()[13] - 2.72).abs() < 0.03);
+    Ok(())
+}
+
+fn compliant_truck() -> Result<RoadCar, &'static str> {
+    let mut car = truck()?;
+    let mut tune = car.suspension().ok_or("missing suspension")?.tune;
+    tune.wheel = Some(super::WheelTuning {
+        roll_centers_m: [0.; 2],
+        unsprung_kg: 100.,
+        tyre_n_m: 200_000.,
+        relief_mps: 0.75,
+        compression_limit_n: 2600.,
+        rebound_limit_n: 4800.,
+    });
+    car.suspend(tune);
+    Ok(car)
+}
+
+#[test]
+fn tyre_carries_whole_corner_but_spring_only_carries_sprung_mass() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    for _ in 0..120 {
+        car.step(1. / 120., 0., 0., false, &FLAT);
+    }
+    let ride = car.suspension().ok_or("missing suspension")?;
+    for i in 0..4 {
+        assert!((ride.loads[i] - 750. * 9.81).abs() < 1.);
+        assert!((ride.spring[i] - 650. * 9.81).abs() < 1.);
+        assert!((ride.deflection[i] - 0.03679).abs() < 0.0001);
+        assert!(ride.travel[i].abs() < 0.0001);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_step_loads_the_tyre_before_the_hub_follows_and_releases_on_drop() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    let tick = 1. / 120.;
+    let raised = |_: Vec3| Some(0.12);
+    car.step(tick, 0., 0., false, &raised);
+    let ride = car.suspension().ok_or("missing suspension")?;
+    assert!((ride.loads[0] - 750. * 9.81 - 24_000.).abs() < 1.);
+    assert!((0.005..0.02).contains(&ride.travel[0]));
+    assert!((ride.damper[0] - 2600.).abs() < 1.);
+    for _ in 0..480 {
+        car.step(tick, 0., 0., false, &raised);
+    }
+    assert!((car.body()[13] - 0.12).abs() < 0.001);
+    let mut rebound = 0_f32;
+    let mut lost_contact = false;
+    for _ in 0..480 {
+        car.step(tick, 0., 0., false, &FLAT);
+        let ride = car.suspension().ok_or("missing suspension")?;
+        lost_contact |= ride.loads[0] == 0. && ride.patches[0].limit == 0.;
+        rebound = rebound.min(ride.damper[0]);
+        assert!((-0.1..=0.07).contains(&ride.travel[0]));
+    }
+    assert!(lost_contact);
+    assert!((rebound + 4800.).abs() < 1., "{rebound}");
+    assert!(car.body()[13].abs() < 0.001);
+    Ok(())
+}
+
+#[test]
+fn heavier_wheels_respond_more_slowly_to_the_same_road_step() -> Result<(), &'static str> {
+    let response = |mass| -> Result<f32, &'static str> {
+        let mut car = compliant_truck()?;
+        let mut tune = car.suspension().ok_or("missing suspension")?.tune;
+        let wheel = tune.wheel.as_mut().ok_or("missing wheel")?;
+        wheel.unsprung_kg = mass;
+        wheel.relief_mps = 0.2;
+        car.suspend(tune);
+        car.step(1. / 120., 0., 0., false, &|_| Some(0.08));
+        let ride = car.suspension().ok_or("missing suspension")?;
+        assert!((ride.damper[0] - 0.2 * tune.compression_ns_m).abs() < 1.);
+        Ok(ride.wheel_speed[0])
+    };
+    let light = response(60.)?;
+    let heavy = response(120.)?;
+    assert!(heavy > 0. && (light - 2. * heavy).abs() < 0.001);
+    Ok(())
+}
+
+#[test]
+fn steering_through_centre_slews_at_the_commanded_rate_until_release() -> Result<(), &'static str> {
+    let mut car = truck()?;
+    car.step(1., 0., 1., false, &FLAT);
+    for _ in 0..10 {
+        let before = car.inner_degrees();
+        car.step(0.1, 0., -1., false, &FLAT);
+        let change = before - car.inner_degrees();
+        assert!((4.9..5.3).contains(&change), "from {before} moved {change}");
+    }
+    car.step(0.69, 0., -1., false, &FLAT);
+    assert!((car.inner_degrees() + 43.).abs() < 0.1);
+    car.step(0.39, 0., 0., false, &FLAT);
+    assert!(car.inner_degrees().abs() < 0.1);
+    Ok(())
+}
+
+#[test]
+fn locked_wheel_motion_recovers_the_whole_vehicle_inertia() -> Result<(), &'static str> {
+    use genos_physics::Body;
+    let car = compliant_truck()?;
+    let ride = car.suspension().ok_or("missing suspension")?;
+    let t = ride.tune;
+    let wheel = t.wheel.ok_or("missing wheel")?;
+    let half = Vec3::new(1.1, 0.8, 2.5);
+    let mut chassis = Body::cuboid(Vec3::ZERO, t.mass_kg, car.inertia_box(ride, half));
+    let mut whole = Body::cuboid(
+        Vec3::ZERO,
+        t.mass_kg,
+        Vec3::new(half.x, half.y.hypot(t.roll_arm_m), half.z),
+    );
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        chassis.angular_velocity = axis;
+        whole.angular_velocity = axis;
+        let wheel_energy = car
+            .axles
+            .offsets()
+            .into_iter()
+            .map(|arm| 0.5 * wheel.unsprung_kg * axis.cross(arm).y.powi(2))
+            .sum::<f32>();
+        assert!(
+            (chassis.rotational_energy() + wheel_energy - whole.rotational_energy()).abs() < 0.01
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_higher_roll_centre_reduces_lean_without_removing_load_transfer() -> Result<(), &'static str> {
+    let turn = |height| -> Result<_, &'static str> {
+        let mut car = compliant_truck()?;
+        let mut tune = car.suspension().ok_or("missing suspension")?.tune;
+        tune.wheel.as_mut().ok_or("missing wheel")?.roll_centers_m = [height; 2];
+        car.suspend(tune);
+        car.speed = 5.;
+        for _ in 0..480 {
+            let throttle = (0.02 + (5. - car.speed) * 4.).clamp(0.001, 1.);
+            car.step(1. / 120., throttle, 0.7, false, &FLAT);
+        }
+        let r = car.suspension().ok_or("missing suspension")?;
+        let [fl, fr, rl, rr] = r.loads;
+        let transfer = (fl + rl - fr - rr) * car.axles.track * 0.5;
+        let moment = tune.mass_kg * r.lateral * tune.cg_height_m;
+        assert!(
+            r.lateral > 2. && (transfer / moment - 1.).abs() < 0.2,
+            "{transfer} {moment}"
+        );
+        Ok(r.offset.z)
+    };
+    let ground = turn(0.)?;
+    let raised = turn(0.4)?;
+    assert!(raised > 0. && raised < ground * 0.85, "{raised} {ground}");
+    Ok(())
+}
+
+#[test]
+fn wheel_motion_cancels_contact_scrub_at_the_roll_centre() -> Result<(), &'static str> {
+    use genos_physics::Body;
+    let mut car = compliant_truck()?;
+    let mut tune = car.suspension().ok_or("missing suspension")?.tune;
+    tune.wheel.as_mut().ok_or("missing wheel")?.roll_centers_m = [0.3, 0.4];
+    car.suspend(tune);
+    car.step(1. / 120., 0., 0., false, &FLAT);
+    let ride = car.suspension().ok_or("missing suspension")?;
+    let mut body = Body::cuboid(Vec3::Y * tune.cg_height_m, tune.mass_kg, Vec3::Y);
+    body.angular_velocity = Vec3::Z;
+    for (patch, height) in ride.patches.iter().zip([0.3, 0.3, 0.4, 0.4]) {
+        body.velocity = Vec3::X * (height - tune.cg_height_m);
+        assert!(patch.contact_velocity(&body, 0.).length() < 0.001);
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_pedals_produce_intermediate_acceleration_and_braking() -> Result<(), &'static str> {
+    let speed = |start, throttle, brake, seconds| -> Result<f32, &'static str> {
+        let mut car = compliant_truck()?;
+        car.speed = start;
+        car.step_with_trees(seconds, throttle, 0., brake, &FLAT, &mut []);
+        Ok(car.speed())
+    };
+    let half = speed(0., 0.5, 0., 0.5)?;
+    assert!(half > 0. && half < speed(0., 1., 0., 0.5)?);
+    let coast = speed(12., 0., 0., 0.5)?;
+    let light = speed(12., 0., 0.25, 0.5)?;
+    let firm = speed(12., 0., 0.75, 0.5)?;
+    let full = speed(12., 0., 1., 0.5)?;
+    assert!(coast > light && light > firm && firm > full);
+    let mut car = compliant_truck()?;
+    car.speed = 1.;
+    for _ in 0..3 {
+        car.step_with_trees(1., 0., 0., 1., &FLAT, &mut []);
+    }
+    assert!(car.speed().abs() < 0.001);
+    Ok(())
+}
+
+#[test]
+fn rigid_tyre_reaches_the_road_as_the_inside_wheel_unloads() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    car.speed = 6.;
+    let mut checked = false;
+    for _ in 0..360 {
+        let throttle = (0.02 + (6. - car.speed) * 4.).clamp(0.001, 1.);
+        car.step(1. / 120., throttle, 0.8, false, &FLAT);
+        let ride = car.suspension().ok_or("missing suspension")?;
+        if (1500.0..5500.).contains(&ride.loads[3]) && ride.travel[3] > -0.06 {
+            checked = true;
+            let gap = car.wheels()[3][13] - car.pose.hubs[3].y;
+            assert!(gap.abs() < 0.004, "rigid tyre gap {gap} at {} N", ride.loads[3]);
+        }
+    }
+    assert!(checked);
+    let mut airborne = car.clone();
+    airborne.pose.body.cols[13] += 1.;
+    airborne.step(1. / 120., 0., 0., false, &FLAT);
+    assert!(airborne.wheels()[3][13] > airborne.pose.hubs[3].y + 0.8);
     Ok(())
 }

@@ -374,7 +374,9 @@ fn scene(text: &str, path: &str, root: &Path, known: &BTreeSet<String>) -> Vec<E
             _ => None,
         };
         if let Some((skip, kind)) = terrain {
-            let name = words.skip(skip).collect::<Vec<_>>().join(" ");
+            let name = words.skip(skip)
+                .take_while(|part| word != "terrain-detail" || !part.starts_with("span-mm="))
+                .collect::<Vec<_>>().join(" ");
             if !name.is_empty() {
                 let target = AssetRef::path(slash(&dir.join(name)));
                 out.push(Edge::new(format!("line {} {word}", n + 1), target).expecting(&[kind]));

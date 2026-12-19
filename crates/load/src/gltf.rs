@@ -209,6 +209,7 @@ pub struct PbrMaterial {
     pub base_color_texture: Option<TextureSlot>,
     /// Direct glTF only. Opaque dielectrics can store linear height in base color alpha.
     pub height_in_base_alpha: bool,
+    pub height_span_mm: u16,
     pub metallic: f32,
     pub roughness: f32,
     /// Roughness in G, metallic in B (linear).
@@ -230,6 +231,7 @@ impl Default for PbrMaterial {
             base_color: [1.0; 4],
             base_color_texture: None,
             height_in_base_alpha: false,
+            height_span_mm: Self::DEFAULT_HEIGHT_SPAN_MM,
             metallic: 1.0,
             roughness: 1.0,
             metallic_roughness_texture: None,
@@ -245,6 +247,8 @@ impl Default for PbrMaterial {
 }
 
 impl PbrMaterial {
+    pub const DEFAULT_HEIGHT_SPAN_MM: u16 = 16;
+
     /// Diffuse albedo with no textures: base colour times (1 - metallic).
     ///
     /// Textured hits use [`crate::shade_uv`], which is this product per texel.
@@ -855,10 +859,23 @@ fn material(doc: &Value, index: usize, m: &Value, images: usize) -> Result<PbrMa
     let default_pbr = Value::Object(Vec::new());
     let pbr = m.get("pbrMetallicRoughness").unwrap_or(&default_pbr);
     let invalid_height = |reason| LoadError::InvalidHeightInBaseAlpha { material: index, reason };
-    let height_in_base_alpha = match m.get("extras").and_then(|e| e.get("genosHeightInBaseAlpha")) {
+    let extras = m.get("extras");
+    let height_in_base_alpha = match extras.and_then(|e| e.get("genosHeightInBaseAlpha")) {
         None => false,
         Some(Value::Bool(flag)) => *flag,
         Some(_) => return Err(invalid_height("must be a boolean")),
+    };
+    let invalid_span = |reason| LoadError::InvalidHeightSpan { material: index, reason };
+    let height_span_mm = match extras.and_then(|e| e.get("genosHeightSpanMm")) {
+        None => PbrMaterial::DEFAULT_HEIGHT_SPAN_MM,
+        Some(_) if !height_in_base_alpha => {
+            return Err(invalid_span("requires genosHeightInBaseAlpha true"));
+        }
+        Some(value) => value
+            .as_u64()
+            .and_then(|mm| u16::try_from(mm).ok())
+            .filter(|mm| (1..=1000).contains(mm))
+            .ok_or_else(|| invalid_span("must be an integer from 1 to 1000"))?,
     };
     if height_in_base_alpha {
         if m.get("alphaMode").is_some_and(|mode| mode.as_str() != Some("OPAQUE")) {
@@ -896,6 +913,7 @@ fn material(doc: &Value, index: usize, m: &Value, images: usize) -> Result<PbrMa
         base_color: floats(pbr, "baseColorFactor", [1.0; 4])?,
         base_color_texture,
         height_in_base_alpha,
+        height_span_mm,
         metallic: f32_of(pbr, "metallicFactor", 1.0)?,
         roughness: f32_of(pbr, "roughnessFactor", 1.0)?,
         metallic_roughness_texture: texture_slot(

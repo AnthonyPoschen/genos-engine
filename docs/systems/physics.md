@@ -72,6 +72,17 @@ For a character, set `motor` and write the desired horizontal velocity in `wish`
 
 For a bullet whose gap at the start of the step is inside the margin, set `motion` to `MotionQuality::Speculative`. `World.speculative_margin` is the cap, 0.25 m unless a caller changes it. For a ship, set `motion` to `MotionQuality::Swept`. `World.swept_pair_cap` is the pair cap, 8 unless a caller changes it. `step_stats.ccd_applied` is true when any body is speculative or swept. `step_stats.toi_failed`, `toi_deferred`, `pair_slices`, and `dynamic_pair_impulses` are the counters for that step.
 
+The [editor rolling tyre](editor/README.md#rolling-tyres) uses
+`tyre::Response::step` on one contact per wheel. The two-load parameter
+format follows [TMeasy](https://api.projectchrono.org/wheeled_tire.html).
+This approximation uses a rational rise and smooth fall on each axis,
+then scales both forces into one friction circle. A bounded implicit
+solve balances spin against contact torque. At brake lock the friction
+opposes travel. A wheel in the air keeps its spin and exerts no force.
+Run `cargo test -p genos-physics --lib tyre::` for the load sweep,
+combined force limit and forward and reverse lock recovery. This is local
+preview state. The separate `Vehicle` payload and network contract are unchanged.
+
 For a wheeled chassis, insert one dynamic body and push a `Vehicle` whose `chassis` is that index. Set `ground` to `GroundContact::Wheeled` with four `Wheel` rays. `direction` is in the chassis frame. `step` casts each ray against a plane or a box, excluding the chassis, and pushes a spring-damper along the ray. It does not set `Body.spring` or `Body.motor`. `step_stats.wheel_rays` is the cast count. A sleeping chassis casts 0. `chassis_rest_world` is the 1 200 kg fixture.
 
 For an aircraft, set `aircraft` and leave `ground` and `space` empty. Forward is local +X. `q = 0.5 * air_density * speed * speed`. Lift is `cl * q * wing_area` along world +Y. Drag is `cd * q * wing_area` with `cd = cd0 + induced * cl * cl`, along `-velocity`, and it is zero when that speed is zero. Thrust is `throttle * thrust_max` along local +X. All three act at the centre of mass, so the aircraft adds no torque. The ADR's `speed = |v|` is the chassis velocity from before this step's gravity increment. `apply_forces` has already added `gravity * dt` when the sample runs, so the code subtracts that increment. The trim identity uses that pre-increment speed. The thruster and the ground push run after that sample, so neither is part of `|v|`. A sleeping chassis with finite fields and a positive throttle whose thrust is a finite non-zero force wakes, with the rest of its island, before gravity, so the ignition step integrates both. A closed, zero, negative, or non-finite throttle leaves the sleeper asleep and does not hold an awake chassis. `Body.motor` stays unset. `aero_trim_world` stores the `f32` trim where lift equals weight and thrust equals drag at 50 m/s.

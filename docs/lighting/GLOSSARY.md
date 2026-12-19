@@ -201,6 +201,9 @@ Role: GATHER · Literature: world-space radiance probes (DDGI's grid, Lumen's wo
 **Terrain bounce** (cone-traced cascades) is diffuse light that nearby terrain reflects into the voxel field. Its colour follows the sampled ground material and the light that reaches it.
 Role: GATHER · Literature: diffuse interreflection, voxel cone tracing · More detail: [terrain bounce](../systems/lighting/README.md#terrain-bounce)
 
+**Landscape cache** (cone-traced cascades) stores distant surface samples and paths for terrain bounce. The budget in MiB excludes the local field.
+Role: STORE · Literature: world-space surface caching, light transport paths · More detail: [terrain bounce](../systems/lighting/README.md#terrain-bounce)
+
 **Sun share** (cone-traced cascades): the share of the sun a field voxel face sees, marched toward the sun through the field as a thin ray (fine planes inside the clip volumes, each coarse face's plane crossed inside its cell past them) and kept per face. It depends on the field and the sun's direction alone: every face is marched when a field becomes resident, and an eighth of the faces a frame for eight frames after a sun turns. A face sends its albedo times the sun times its share as bounce; a pixel reads the share of the faces around it, and a pixel whose faces see part of the sun marches its own ray through the field for a crisp edge, in the **sun pass**.
 Role: SHADOW · Literature: voxel sun visibility (option B of the plan), a shadow volume in a voxel field · More detail: [cone-traced cascades plan](../systems/lighting/cone-traced-cascades-plan.md) section 18
 

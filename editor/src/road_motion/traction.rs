@@ -1,17 +1,25 @@
 //! The contact frame follows the steered wheel. Acceleration and cornering
 //! spend the same finite friction budget in that frame.
+mod rolling;
 use super::{RoadCar, Suspension, Vec3};
 use genos_json::Value;
+use genos_physics::differential::Axle;
+use genos_physics::tyre::Spin;
 use genos_physics::{tyre::Tyre, Body};
 use genos_terrain::collision::Surface;
 
 #[derive(Clone, Copy)]
 pub(super) struct Patch {
+    pub spin: Spin,
+    pub torque_nm: f32,
     pub arm: Vec3,
+    pub travel_axis: Vec3,
     pub point: Vec3,
     pub impulse: Vec3,
     pub normal: Vec3,
     pub surface: Surface,
+    pub source: &'static str,
+    pub labelled: bool,
     pub limit: f32,
     pub lift: f32,
     pub slip: f32,
@@ -21,6 +29,7 @@ pub(super) struct Patch {
 
 #[derive(Clone, Copy)]
 pub(super) struct Profile {
+    rolling: Option<rolling::Rolling>,
     pub tyre: Tyre,
     pub pavement: f32,
     pub dirt: f32,
@@ -33,6 +42,7 @@ pub(super) struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            rolling: None,
             tyre: Tyre {
                 reference_n: 7357.5,
                 sensitivity: 0.13,
@@ -54,7 +64,7 @@ impl Default for Profile {
 impl Profile {
     // Curve for the fraction of peak lateral force. The initial slope
     // increases small-angle grip and falls to zero at peak slip.
-    fn lateral_fraction(self, slip: f32) -> f32 {
+    fn lateral_fraction(&self, slip: f32) -> f32 {
         let angle = slip.abs();
         let adhesion = (angle / self.slip_peak).min(1.);
         let sliding = ((angle - self.slip_peak) / (1. - self.slip_peak)).clamp(0., 1.);
@@ -63,7 +73,28 @@ impl Profile {
 }
 
 impl Patch {
-    fn lateral_force(self, profile: Profile, speed: f32, radius: f32, dt: f32) -> f32 {
+    // The tyre moves along the local suspension tangent relative to the
+    // chassis. Project impulses onto that same tangent to preserve work.
+    pub(super) fn contact_velocity(self, body: &Body, wheel_speed: f32) -> Vec3 {
+        let at = body.velocity_at(self.arm);
+        at + self.travel_axis * (wheel_speed - at.y)
+    }
+
+    fn contact_mobility(self, body: &Body, direction: Vec3, tune: super::Tuning) -> f32 {
+        let Some(wheel) = tune.wheel else {
+            return body.inverse_effective_mass(self.arm, direction);
+        };
+        let vertical = direction.dot(self.travel_axis);
+        let chassis = direction - Vec3::Y * vertical;
+        let sprung = tune.mass_kg - 4. * wheel.unsprung_kg;
+        let angular = body.inverse_effective_mass(self.arm, chassis) - body.inverse_mass;
+        angular
+            + (chassis.x.powi(2) + chassis.z.powi(2)) * body.inverse_mass
+            + chassis.y.powi(2) / sprung
+            + vertical.powi(2) / wheel.unsprung_kg
+    }
+
+    fn lateral_force(self, profile: &Profile, speed: f32, radius: f32, dt: f32) -> f32 {
         let target = -self.limit * profile.lateral_fraction(self.slip).copysign(self.slip);
         // Approximate relaxation length by one radius at small slip,
         // shortening towards half a radius as more of the tread slides.
@@ -85,6 +116,7 @@ pub(super) struct Drive {
     forward: f32,
     reverse: f32,
     pub rear: f32,
+    pub(super) axles: Option<[Axle; 2]>,
 }
 
 impl Default for Drive {
@@ -96,6 +128,7 @@ impl Default for Drive {
             forward: 34.,
             reverse: 9.,
             rear: 0.5,
+            axles: None,
         }
     }
 }
@@ -117,6 +150,21 @@ impl RoadCar {
             forward: field("forward_mps", 0.01, 500.)?,
             reverse: field("reverse_mps", 0.01, 500.)?,
             rear: field("rear_share", 0., 1.)?,
+            axles: if config.get("front_bias").is_some() || config.get("rear_bias").is_some() {
+                if self.tyres.rolling.is_none() || self.ride.is_none() {
+                    return Err("axle bias requires suspension, tyres and surfaces".into());
+                }
+                Some([
+                    Axle {
+                        bias: field("front_bias", 1., 20.)?,
+                    },
+                    Axle {
+                        bias: field("rear_bias", 1., 20.)?,
+                    },
+                ])
+            } else {
+                None
+            },
         };
         Ok(())
     }
@@ -132,6 +180,7 @@ impl RoadCar {
         };
         let reference_n = field("reference_n", 1., 1e6)?;
         self.tyres = Profile {
+            rolling: None,
             tyre: Tyre {
                 reference_n,
                 saturation_n: field("saturation_n", reference_n, 4e6)?,
@@ -154,9 +203,9 @@ impl RoadCar {
         let (throttle, _, brake) = self.input;
         let t = ride.tune;
         let drag = 0.0035 * self.speed.powi(2);
-        if brake || throttle * self.speed < -0.05 || throttle == 0. {
-            let rate = if brake {
-                9.
+        if brake > 0. || throttle * self.speed < -0.05 || throttle == 0. {
+            let rate = if brake > 0. {
+                self.braking_rate(drag)
             } else if throttle == 0. {
                 1.25 + drag
             } else {
@@ -166,11 +215,11 @@ impl RoadCar {
             let max = load * rate / 9.81;
             return stop.clamp(-max, max);
         }
-        let share = if index < 2 {
-            1. - self.drive.rear
-        } else {
-            self.drive.rear
-        };
+        self.motor_force(load, index, ride) - t.mass_kg * 0.25 * drag.copysign(self.speed)
+    }
+
+    fn output_torque(&self, rim_speed: f32) -> f32 {
+        let throttle = self.input.0;
         let power = self
             .impact
             .as_ref()
@@ -180,25 +229,39 @@ impl RoadCar {
         } else {
             self.drive.forward
         };
-        let taper = ((limit - self.speed.abs()) / 2.).clamp(0., 1.);
-        let low = (1. - self.speed.abs() / self.drive.shift).clamp(0., 1.);
+
+        let taper = ((limit - self.speed.abs().max(rim_speed)) / 2.).clamp(0., 1.);
+        let low = (1. - self.speed.abs().max(rim_speed) / self.drive.shift).clamp(0., 1.);
         let torque = self.drive.cruise + (self.drive.low - self.drive.cruise) * low;
+        torque * power * taper * throttle
+    }
+
+    fn motor_force(&self, load: f32, index: usize, ride: &Suspension) -> f32 {
+        if self.drive.axles.is_some() {
+            return ride.patches[index].torque_nm / self.axles.radius;
+        }
+        let share = if index < 2 {
+            1. - self.drive.rear
+        } else {
+            self.drive.rear
+        };
+        let rim_speed = ride.patches[index].spin.omega.abs() * self.axles.radius;
         let axle = if index >= 2 {
             self.impact.as_ref().map_or(1., |d| d.rear_condition()[1])
         } else {
             1.
         };
-        let engine = torque * power * taper * throttle * axle / self.axles.radius;
+        let engine = self.output_torque(rim_speed) * axle / self.axles.radius;
         // In low range a coupled axle can send torque to whichever
         // wheel is carrying load. Above walking speed use the centre split.
         let carried = load / ride.loads.iter().sum::<f32>().max(1.);
         let coupling = (1. - self.speed.abs() / 4.).clamp(0., 1.);
         let split = 0.5 * share * (1. - coupling) + carried * coupling;
-        split * engine - t.mass_kg * 0.25 * drag.copysign(self.speed)
+        split * engine
     }
 
     pub(super) fn traction(&mut self, body: &mut Body, ride: &mut Suspension, dt: f32) {
-        let profile = self.tyres;
+        let profile = &self.tyres;
         let paths = self.axles.wheel_paths(self.rack_curvature());
         let start = body.velocity;
         let initial = *body;
@@ -210,55 +273,80 @@ impl RoadCar {
             .filter(|n| **n > 0.)
             .fold(0_f32, |count, _| count + 1.)
             .max(1.);
+        let wheel_speed = ride.wheel_speed;
+        if let Some(axles) = self.drive.axles {
+            self.distribute(ride, axles, dt);
+        }
         for (i, path) in paths.into_iter().enumerate() {
             let mut p = ride.patches[i];
             let at = p.point;
-            p.surface = self
+            let hit = self
                 .obstacles
                 .as_ref()
-                .and_then(|o| o.surface_at(at))
-                .unwrap_or_default();
-            let factor = match p.surface {
-                Surface::Pavement => profile.pavement,
-                Surface::Dirt => profile.dirt,
-                Surface::Grass => profile.grass,
-            };
+                .map_or_else(Default::default, |o| o.surface_contact(at));
+            p.surface = hit.surface.unwrap_or_default();
+            p.source = hit.source();
+            p.labelled = hit.surface.is_some();
             let heading = body.orientation.rotate(Vec3::new(path.y, 0., -path.x));
             let lateral = heading.cross(p.normal).normalize();
             let forward = p.normal.cross(lateral);
-            let velocity = initial.velocity_at(p.arm);
+            let velocity = p.contact_velocity(&initial, wheel_speed[i]);
             let speed = velocity.dot(forward);
             let side = velocity.dot(lateral);
             let load = ride.loads[i];
             let patch_speed = speed.hypot(side);
-            let capacity =
-                profile
-                    .tyre
-                    .capacity(load, ride.tune.grip * factor, profile.film, patch_speed);
-            p.limit = capacity.limit_n;
-            p.lift = capacity.lift_fraction;
             p.slip = side.atan2(speed.abs().max(1.));
             let stop =
-                side.abs() / (contacts * dt * initial.inverse_effective_mass(p.arm, lateral));
-            let lateral_demand = p.lateral_force(profile, patch_speed, self.axles.radius, dt);
-            // Project the peak force onto the rolling direction. Even
-            // under power a skidding tyre retains a lateral component.
-            let mut longitudinal_limit = p.limit * p.slip.cos().max(0.);
-            if self.input.2 || self.input.0 * self.speed < -0.05 {
-                let slip = (p.slip.abs() / profile.slip_peak).min(1.);
-                longitudinal_limit = longitudinal_limit.min(p.limit * (1. - 0.65 * slip));
+                side.abs() / (contacts * dt * p.contact_mobility(&initial, lateral, ride.tune));
+            if let Some(model) = profile.rolling {
+                let contact = self.rolling_contact(ride, i, [speed, side], contacts, stop, dt);
+                model.resolve(&mut p, profile.tyre, i >= 2, contact);
+                self.roll[i] = (self.roll[i] + p.spin.omega * dt) % super::TAU;
+            } else {
+                let factor = match p.surface {
+                    Surface::Pavement | Surface::Metal => profile.pavement,
+                    Surface::Dirt | Surface::Gravel | Surface::LooseGravel | Surface::Mud => {
+                        profile.dirt
+                    }
+                    Surface::Grass => profile.grass,
+                };
+                let capacity =
+                    profile
+                        .tyre
+                        .capacity(load, ride.tune.grip * factor, profile.film, patch_speed);
+                p.limit = capacity.limit_n;
+                p.lift = capacity.lift_fraction;
+
+                let lateral_demand = p.lateral_force(profile, patch_speed, self.axles.radius, dt);
+                // Project the peak force onto the rolling direction. Even
+                // under power a skidding tyre retains a lateral component.
+                let mut longitudinal_limit = p.limit * p.slip.cos().max(0.);
+                if self.input.2 > 0. || self.input.0 * self.speed < -0.05 {
+                    let slip = (p.slip.abs() / profile.slip_peak).min(1.);
+                    longitudinal_limit = longitudinal_limit.min(p.limit * (1. - 0.65 * slip));
+                }
+                p.drive = self
+                    .drive_demand(load, i, speed, dt, ride)
+                    .clamp(-longitudinal_limit, longitudinal_limit);
+                let reserve = (p.limit.powi(2) - p.drive.powi(2)).max(0.).sqrt().min(stop);
+                p.side = if lateral_demand * side > 0. {
+                    0.
+                } else {
+                    lateral_demand.clamp(-reserve, reserve)
+                };
+                if load > 0. {
+                    self.roll[i] = (self.roll[i] + speed * dt / self.axles.radius) % super::TAU;
+                }
             }
-            p.drive = self
-                .drive_demand(load, i, speed, dt, ride)
-                .clamp(-longitudinal_limit, longitudinal_limit);
-            let reserve = (p.limit.powi(2) - p.drive.powi(2)).max(0.).sqrt().min(stop);
-            p.side = lateral_demand.clamp(-reserve, reserve);
             let impulse = (forward * p.drive + lateral * p.side) * dt;
-            body.apply_impulse(p.arm, impulse);
-            p.impulse = impulse + p.normal * (load * dt);
-            if load > 0. {
-                self.roll[i] = (self.roll[i] + speed * dt / self.axles.radius) % super::TAU;
+            if let Some(wheel) = ride.tune.wheel {
+                let vertical = p.travel_axis.dot(impulse);
+                ride.wheel_speed[i] += vertical / wheel.unsprung_kg;
+                ride.apply_chassis(body, wheel, i, impulse - Vec3::Y * vertical);
+            } else {
+                body.apply_impulse(p.arm, impulse);
             }
+            p.impulse = impulse + p.normal * (load * dt);
             ride.patches[i] = p;
         }
         let accel = (body.velocity - start) / dt;
@@ -271,11 +359,16 @@ impl RoadCar {
 impl Default for Patch {
     fn default() -> Self {
         Self {
+            spin: Spin::default(),
+            torque_nm: 0.,
             arm: Vec3::ZERO,
+            travel_axis: Vec3::ZERO,
             point: Vec3::ZERO,
             impulse: Vec3::ZERO,
             normal: Vec3::Y,
             surface: Surface::default(),
+            source: "terrain",
+            labelled: false,
             limit: 0.,
             lift: 0.,
             slip: 0.,

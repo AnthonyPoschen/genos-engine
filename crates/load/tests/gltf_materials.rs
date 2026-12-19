@@ -47,6 +47,7 @@ fn height_in_base_alpha_is_opt_in_per_material() {
     "#).unwrap();
     assert!(!scene.materials[0].height_in_base_alpha);
     assert!(scene.materials[1].height_in_base_alpha);
+    assert_eq!(scene.materials[1].height_span_mm, 16);
     assert!(!scene.materials[2].height_in_base_alpha);
 }
 
@@ -65,6 +66,44 @@ fn height_in_base_alpha_requires_opaque_textured_dielectrics() {
     }
     let error = load_materials(r#"{"extras":{"genosHeightInBaseAlpha":"true"}}"#).unwrap_err();
     assert!(error.to_string().contains("boolean"));
+}
+
+#[test]
+fn height_span_requires_base_alpha_and_whole_millimetres() {
+    let load = |extras: &str| {
+        load_materials(&format!(
+            r#"{{}},{{"extras":{{{extras}}},
+                "pbrMetallicRoughness":{{"metallicFactor":0,"baseColorTexture":{{"index":0}}}}}}"#
+        ))
+    };
+    let enabled = |span: &str| {
+        load(&format!(
+            r#""genosHeightInBaseAlpha":true,"genosHeightSpanMm":{span}"#
+        ))
+    };
+    for mm in [1, 240, 1000] {
+        assert_eq!(
+            enabled(&mm.to_string()).unwrap().materials[1].height_span_mm,
+            mm
+        );
+    }
+    for span in ["0", "-1", "1001", "65537", "1.5", r#""16""#, "null"] {
+        let error = enabled(span).unwrap_err().to_string();
+        assert!(
+            error.contains("materials[1].extras.genosHeightSpanMm") && error.contains("1 to 1000"),
+            "{error}"
+        );
+    }
+    for extras in [
+        r#""genosHeightSpanMm":16"#,
+        r#""genosHeightInBaseAlpha":false,"genosHeightSpanMm":16"#,
+    ] {
+        let error = load(extras).unwrap_err().to_string();
+        assert!(
+            error.contains("requires genosHeightInBaseAlpha true"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

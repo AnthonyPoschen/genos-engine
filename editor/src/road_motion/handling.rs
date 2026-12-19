@@ -47,6 +47,37 @@ impl RoadCar {
         self.pose.body.cols[14] = f32_from_f64(self.z);
     }
 
+    // Wheel vertical speeds already carry m * distance² about roll and pitch.
+    // Subtract those moments from the chassis proxy without changing yaw.
+    pub(super) fn inertia_box(&self, ride: &Suspension, half: Vec3) -> Vec3 {
+        let t = ride.tune;
+        let height = half.y.hypot(t.roll_arm_m);
+        let Some(wheel) = t.wheel else {
+            return Vec3::new(half.x, height, half.z);
+        };
+        let fraction = 4. * wheel.unsprung_kg / t.mass_kg;
+        let roll = (0.5 * self.axles.track).powi(2);
+        let pitch = (0.5 * self.axles.wheelbase).powi(2);
+        // A box cannot represent arbitrary principal moments. Limit the
+        // subtraction if a squared dimension would otherwise go negative.
+        let shift = roll.midpoint(pitch);
+        let adjust = 0.5 * (pitch - roll);
+        let scale = (3. * fraction)
+            .min(height.powi(2) / shift)
+            .min(if adjust > 0. {
+                half.z.powi(2) / adjust
+            } else if adjust < 0. {
+                half.x.powi(2) / -adjust
+            } else {
+                f32::INFINITY
+            });
+        Vec3::new(
+            (half.x.powi(2) + scale * adjust).max(0.).sqrt(),
+            (height.powi(2) - scale * shift).max(0.).sqrt(),
+            (half.z.powi(2) - scale * adjust).max(0.).sqrt(),
+        )
+    }
+
     pub(super) fn integrate(
         &mut self,
         dt: f32,
@@ -66,7 +97,7 @@ impl RoadCar {
             ),
             |b| b.1,
         );
-        let inertia = Vec3::new(half.x, half.y.hypot(t.roll_arm_m), half.z);
+        let inertia = self.inertia_box(&ride, half);
         let mut body = Body::cuboid(start.transform_point(cg), t.mass_kg, inertia);
         body.orientation = Hull::new(start, Vec3::ZERO, half).orientation();
         body.velocity = self.velocity();
@@ -74,9 +105,15 @@ impl RoadCar {
         body.restitution = self.impact.as_ref().map_or(0.15, |d| d.restitution);
         body.friction = 0.23;
         let origin = body.position;
-        body.velocity.y -= 9.81 * dt;
+        if t.wheel.is_none() {
+            body.velocity.y -= 9.81 * dt;
+        }
         ride.support(&self.axles, &mut self.pose, &mut body, ground, dt)?;
         self.traction(&mut body, &mut ride, dt);
+        if let Some(wheel) = t.wheel {
+            body.velocity.y -= 9.81 * dt;
+            ride.compliant_support(wheel, &mut body, self.axles.track, dt);
+        }
         if let (Some(index), Some(hull)) = (&self.obstacles, self.hull()) {
             let before = body.velocity;
             let reactions = ride.patches.map(|patch| (patch.point, -patch.impulse));
@@ -84,6 +121,9 @@ impl RoadCar {
             self.handling.rubble_delta += body.velocity - before;
         }
         body.friction = 0.55;
+        if let Some(wheel) = t.wheel {
+            ride.advance_wheels(wheel, &mut body, dt);
+        }
         body.advance_rotation(dt);
         let delta = body.position - origin + body.velocity * dt + start.transform_vector(cg)
             - body.orientation.rotate(cg);

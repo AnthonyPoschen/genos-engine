@@ -29,7 +29,13 @@ The GPU mesh viewer and games using `genos_scene_program::native_mesh` (feature 
 - Borrow `world()` for rendering or transfer ownership with `into_world()`. Discard the scene to release the prefab cache and reload changes. GPU upload and first presentation are separate costs. Existing glTF `scene.spawn` and editable, revision-tracked `mesh_doc_place` keep their own formats and lifetimes.
 
 For a temporary actor in an existing world, run `AnimatedMesh::load(path)`
-on a worker and call `attach(world)` once on the host. Set parameters on
+on a worker or use `AnimatedMesh::load_wearing(path, &choices)` to override
+slot defaults for just that instance. Map each slot name to an option
+name in a `BTreeMap<String, String>`. Use `none` to clear an optional
+slot. The loader validates each choice before binding the selected clip
+sets, curves and sockets. [Slot hides and shapes](slot-hides-and-shapes.md)
+apply to the uploaded rest mesh, including options with empty `parts`.
+Call `attach(world)` once on the host. Set parameters on
 `animator_mut()` and pass elapsed seconds, the world transform and
 visibility to `update`. The instance ticks its own animation graph using
 the same rig, limits, sockets and clip curves as the viewer. Call
@@ -176,6 +182,7 @@ Built before the feature, each step lands with its gate red first.
 
 | Failure | Probe |
 |---|---|
+| Animated actor ignores a slot or keeps the wrong rest shape | `cargo test -p genos-scene-program --features mesh --test project_mesh load_wearing` checks the uploaded vertices, selected socket, linked clip errors and invalid choices. |
 | Hitch during load | A6, `assets decode_ms`, `jobs.over_budget` |
 | Only sky and lamp icons remain in Sponza when the editor copies back a scene | `cargo test -p genos-scene-program an_editor_light_edit_keeps_the_imported_draws` checks that a light edit retains the mesh and reference surface. Check the picture with `genos-editor --scene sponza --headless --frames 40`. `LiveScene::replace_scene` preserves the imported world while the fixed draw layout stays the same. |
 | Black or wrong material | A5, `view material_channel` |

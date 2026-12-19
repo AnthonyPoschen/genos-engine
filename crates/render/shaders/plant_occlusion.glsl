@@ -3,11 +3,10 @@
 // from the root, centre or a subset of the intersecting depth tiles.
 layout(std430, binding=4) readonly buffer Pyramid { float depths[]; };
 
-bool occluded(uint m, vec4 center, vec3 extent) {
-    vec4 x=row(m), y=row(m+1), z=row(m+2), w=row(m+3);
+bool depth_occluded(vec4 x, vec4 y, vec4 z, vec4 w, vec4 center, vec3 extent,
+                    vec3 cameraEye, float relativeZ, uvec2 pixels) {
     // Match scene_project, including the eye-relative projection on terrain.
-    float relativeZ=param(45);
-    if (relativeZ!=0.) center=vec4(center.xyz-eye,0.);
+    if (relativeZ!=0.) center=vec4(center.xyz-cameraEye,0.);
     float d=dot(w,center);
     float radius=dot(abs(w.xyz),extent);
     float nearest=d-radius;
@@ -25,7 +24,7 @@ bool occluded(uint m, vec4 center, vec3 extent) {
     vec2 r=vec2(dot(abs(x.xyz),extent),dot(abs(y.xyz),extent));
     vec2 lo=min((c-r)/nearest,(c-r)/(d+radius));
     vec2 hi=max((c+r)/nearest,(c+r)/(d+radius));
-    vec2 size=vec2(width,height);
+    vec2 size=vec2(pixels);
     const float halfRange = 0.5;
     vec2 lower=(lo*halfRange+halfRange)*size-1.;
     vec2 upper=(hi*halfRange+halfRange)*size+1.;
@@ -37,7 +36,7 @@ bool occluded(uint m, vec4 center, vec3 extent) {
     if (any(greaterThan(b-a,uvec2(12)))) return false;
     for (uint j=a.y;j<=b.y;++j) {
         for (uint i=a.x;i<=b.x;++i) {
-            uint tile=(j*((width+15)/16)+i)*17;
+            uint tile=(j*((pixels.x+15)/16)+i)*17;
             if (depths[tile+16]<depth) continue;
             uvec2 origin=uvec2(i,j)*4;
             uvec2 start=max(first,origin)-origin, end=min(last-origin,uvec2(3));
@@ -49,3 +48,10 @@ bool occluded(uint m, vec4 center, vec3 extent) {
     }
     return true;
 }
+
+#ifndef SKIN_OCCLUSION
+bool occluded(uint m, vec4 center, vec3 extent) {
+    return depth_occluded(row(m),row(m+1),row(m+2),row(m+3),center,extent,
+                          eye,param(45),uvec2(width,height));
+}
+#endif

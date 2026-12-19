@@ -380,6 +380,103 @@ pub struct PoseSource<'a> {
     pub rest_s: &'a [[f32; 3]],
 }
 
+/// One rig's immutable clips and rest pose. Duplicate actors share the sampled
+/// local transforms, while each actor owns its graph, overlays and pose edits.
+pub struct SharedPoses {
+    clips: Vec<Clip>,
+    rest_t: Vec<[f32; 3]>,
+    rest_r: Vec<[f32; 4]>,
+    rest_s: Vec<[f32; 3]>,
+    samples: Vec<Vec<Sample>>,
+}
+
+type Sample = std::sync::OnceLock<Box<[[f32; 10]]>>;
+
+// A cycle need not be a whole number of ticks. For example, a 0.56 s clip
+// repeats its sample times every five cycles (168 ticks). Irregular and long
+// clips use the original sampler instead of rounding their playback speed.
+fn repeat_ticks(duration: f32) -> Option<u32> {
+    for cycles in 1..=16_u16 {
+        let ticks = f64::from(duration) * f64::from(cycles) * f64::from(SIM_HZ);
+        if (1.0..=600.0).contains(&ticks) && (ticks.round() - ticks).abs() < 0.0001 {
+            return u32::try_from(genos_math::floor_i32(ticks.round())).ok();
+        }
+    }
+    None
+}
+
+impl SharedPoses {
+    /// Samples are populated once on first use, with a 4 MiB ceiling per
+    /// shared source. Oversized clips continue to sample directly.
+    #[must_use]
+    pub fn new(clips: Vec<Clip>, rest_t: Vec<[f32; 3]>, rest_r: Vec<[f32; 4]>, rest_s: Vec<[f32; 3]>) -> Self {
+        let bytes = rest_t.len().saturating_mul(size_of::<[f32; 10]>()).saturating_add(size_of::<Sample>());
+        let mut remaining = 4 * 1024 * 1024 / bytes;
+        let samples = clips.iter().map(|clip| {
+            let Some(period) = repeat_ticks(clip.duration) else { return Vec::new() };
+            let count = usize::try_from(period + 1).unwrap_or(usize::MAX);
+            if count > remaining {
+                return Vec::new();
+            }
+            remaining -= count;
+            (0..count).map(|_| Sample::new()).collect()
+        }).collect();
+        Self { clips, rest_t, rest_r, rest_s, samples }
+    }
+
+    /// Matching clip tracks and rest channels permit a garment to follow
+    /// a body with extra trailing attachment joints.
+    #[must_use]
+    pub fn can_follow(&self, leader: &Self) -> bool {
+        leader.rest_t.starts_with(&self.rest_t)
+            && leader.rest_r.starts_with(&self.rest_r)
+            && leader.rest_s.starts_with(&self.rest_s)
+            && self.clips == leader.clips
+    }
+
+    #[must_use]
+    pub fn source(&self) -> PoseSource<'_> {
+        PoseSource { clips: &self.clips, rest_t: &self.rest_t, rest_r: &self.rest_r, rest_s: &self.rest_s }
+    }
+
+    /// Number of distinct clip samples retained across all instances.
+    #[must_use]
+    pub fn resident_samples(&self) -> usize {
+        self.samples.iter().flatten().filter(|slot| slot.get().is_some()).count()
+    }
+
+    // Animator graphs never consume root motion or emit gameplay cues. Keep
+    // those and partial (distance-throttled) updates on the regular tick path.
+    pub(crate) fn sample(&self, graph: &AnimGraph, character: &mut AnimCharacter, frame: AnimFrame) -> bool {
+        let joints = character.pose.len();
+        if frame.distance_m > character.settings.far_distance_m || character.blend.is_some()
+            || joints != self.rest_t.len() || joints != self.rest_r.len() || joints != self.rest_s.len() {
+            return false;
+        }
+        let Some(clip) = graph.states.get(usize::from(character.state)).and_then(AnimState::clip) else { return false };
+        let Some(slots) = self.samples.get(usize::from(clip)).filter(|slots| !slots.is_empty()) else { return false };
+        consider_transition(graph, character, frame.tick);
+        if character.blend.is_some() {
+            return false;
+        }
+        let elapsed = frame.tick.saturating_sub(character.entered_tick);
+        let period = u32::try_from(slots.len() - 1).unwrap_or(1);
+        // A clip plays its last key at the exact end of a loop. Only the
+        // first tick uses its first key, even when those keys differ.
+        let phase = if elapsed == 0 { 0 } else { 1 + (elapsed - 1) % period };
+        let slot = &slots[usize::try_from(phase).unwrap_or_default()];
+        let pose = slot.get_or_init(|| {
+            let mut pose = vec![[0.; 10]; joints].into_boxed_slice();
+            let duration = self.clips[usize::from(clip)].duration;
+            let time = if phase == period { duration } else { state_time(phase, 0, duration) };
+            write_clip(&self.source(), clip, time, &mut pose);
+            pose
+        });
+        character.pose.copy_from_slice(pose);
+        true
+    }
+}
+
 /// The sim tick and the distance from the camera, in metres.
 #[derive(Clone, Copy, Debug)]
 pub struct AnimFrame {

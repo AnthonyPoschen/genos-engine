@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use genos_json::Value;
 
 use crate::fade::{ease_from, Ease, Fade};
-use crate::animation::{tick, AnimCharacter, AnimFrame, AnimGraph, AnimationSettings, PoseSource, SIM_HZ};
+use crate::animation::{tick, AnimCharacter, AnimFrame, AnimGraph, AnimationSettings, PoseSource, SharedPoses, SIM_HZ};
 use crate::pose::{apply_layers, JointTransform, LayerMode, LayerSample};
 
 pub const FORMAT: &str = "genos-anim";
@@ -453,6 +453,10 @@ pub struct Animator {
     pub def: AnimatorDef,
     pub params: Vec<f32>,
     base: AnimCharacter,
+    base_rate: f32,
+    base_tick: u32,
+    base_fraction: f64,
+    last_tick: u32,
     layers: Vec<LayerRun>,
     pose: Vec<JointTransform>,
     no_events: Vec<Option<crate::animation::FiredCue>>,
@@ -552,6 +556,10 @@ impl Animator {
         Ok(Animator {
             params: def.defaults.clone(),
             base: make(def.params.len()),
+            base_rate: 1.0,
+            base_tick: 0,
+            base_fraction: 0.0,
+            last_tick: 0,
             layers,
             pose: vec![JointTransform::IDENTITY; joints.len()],
             no_events: Vec::new(),
@@ -619,9 +627,42 @@ impl Animator {
         }
     }
 
+    /// Set playback speed for the non-directional base graph. A rate of
+    /// zero pauses it. The default is 1 and the maximum is 4. Layers, turns
+    /// and directional locomotion always use the original simulation clock.
+    pub fn set_base_rate(&mut self, rate: f32) {
+        self.base_rate = if rate.is_finite() { rate.clamp(0.0, 4.0) } else { 1.0 };
+    }
+
+    fn base_frame(&mut self, frame: AnimFrame) -> AnimFrame {
+        // Accumulate elapsed ticks so changing speed never rescales the
+        // clip's history. Keep the fractional remainder across changes.
+        let elapsed = frame.tick.wrapping_sub(self.last_tick);
+        self.last_tick = frame.tick;
+        let advance = if self.base_rate.to_bits() == 1.0_f32.to_bits() {
+            elapsed
+        } else {
+            let due = self.base_fraction + f64::from(elapsed) * f64::from(self.base_rate);
+            self.base_fraction = due.fract();
+            u32::try_from(genos_math::floor_i32(due)).unwrap_or_default()
+        };
+        self.base_tick = self.base_tick.wrapping_add(advance);
+        AnimFrame { tick: self.base_tick, ..frame }
+    }
+
     /// Advance one sim tick and return the pose: the base graph, then each
     /// layer through its mask at its current weight.
     pub fn tick(&mut self, source: &PoseSource<'_>, frame: AnimFrame) -> &[JointTransform] {
+        self.evaluate(source, frame, None)
+    }
+
+    /// Evaluate a shared asset at this actor's own gait and action times.
+    /// The first request for a clip phase initializes its immutable pose.
+    pub fn tick_shared(&mut self, shared: &SharedPoses, frame: AnimFrame) -> &[JointTransform] {
+        self.evaluate(&shared.source(), frame, Some(shared))
+    }
+
+    fn evaluate(&mut self, source: &PoseSource<'_>, frame: AnimFrame, shared: Option<&SharedPoses>) -> &[JointTransform] {
         let step = 1.0 / f32::from(u16::try_from(SIM_HZ).unwrap_or(60));
         if let Some(directional) = &self.def.directional {
             let angle = self.params.get(directional.angle).copied().unwrap_or(0.0);
@@ -679,7 +720,10 @@ impl Animator {
             blend_weighted(&self.active, &self.walk, &mut self.pose);
         } else {
             self.base.params.clone_from(&self.params);
-            tick(&self.def.base, source, &mut self.base, frame, None, &mut self.no_events);
+            let base_frame = self.base_frame(frame);
+            if !shared.is_some_and(|bank| bank.sample(&self.def.base, &mut self.base, base_frame)) {
+                tick(&self.def.base, source, &mut self.base, base_frame, None, &mut self.no_events);
+            }
             unpack(&self.base.pose, &mut self.pose);
         }
         self.turn_in_place(source, step);
@@ -704,7 +748,9 @@ impl Animator {
                 aim_delta(aim, &self.params, source, &mut run.scratch, &mut run.pose);
             } else {
                 run.character.params.clone_from(&self.params);
-                tick(&def.graph, source, &mut run.character, frame, None, &mut self.no_events);
+                if !shared.is_some_and(|bank| bank.sample(&def.graph, &mut run.character, frame)) {
+                    tick(&def.graph, source, &mut run.character, frame, None, &mut self.no_events);
+                }
                 unpack(&run.character.pose, &mut run.pose);
             }
             let layer = [LayerSample { mode: def.mode, weight: run.weight, mask: &run.mask, pose: &run.pose }];
@@ -1122,6 +1168,21 @@ impl Animator {
     #[must_use]
     pub fn pose(&self) -> &[JointTransform] {
         &self.pose
+    }
+
+    /// Local transforms in joint order, after the animator's IK and limits.
+    /// Returns `None` until the host binds a skeleton.
+    pub fn pose_mut(&mut self) -> Option<(&crate::pose::Skeleton, &mut [JointTransform])> {
+        Some((self.skeleton.as_ref()?, &mut self.pose))
+    }
+
+    /// The active override layer's local pose before masking or blending.
+    /// An inactive layer has no current sample.
+    #[must_use]
+    pub fn layer_pose(&self, name: &str) -> Option<&[JointTransform]> {
+        let index = self.def.layers.iter().position(|l| l.name == name && matches!(l.mode, LayerMode::Override))?;
+        let run = self.layers.get(index)?;
+        (run.weight > 0.0).then_some(run.pose.as_slice())
     }
 
     /// Each layer's name, current weight and target weight.

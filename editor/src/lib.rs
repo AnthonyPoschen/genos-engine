@@ -18,6 +18,8 @@ use genos_scene::{Camera, Scene};
 use genos_scene_program::{LiveScene, Program};
 
 mod docs;
+mod game;
+pub use game::launch_game;
 pub mod preview;
 pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
@@ -250,17 +252,36 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     out
 }
 
+fn lateral_keys(input: &InputSystem, key: impl Fn(InputCode) -> bool) -> (bool, bool) {
+    use InputCode as K;
+    let duplicate = held(input, K::key_control_left, K::key_control_right)
+        && held(input, K::key_shift_left, K::key_shift_right);
+    (
+        (key(K::key_d) && !duplicate) || key(K::key_l) || key(K::key_right),
+        key(K::key_a) || key(K::key_j) || key(K::key_left),
+    )
+}
+
+fn vehicle_steering(input: &InputSystem, previous: f32) -> f32 {
+    match lateral_keys(input, |k| input.keyboard.down(k)) {
+        (true, false) => 1.,
+        (false, true) => -1.,
+        (false, false) => 0.,
+        (true, true) => match lateral_keys(input, |k| input.keyboard.pressed(k)) {
+            (true, false) => 1.,
+            (false, true) => -1.,
+            _ => previous,
+        },
+    }
+}
+
 fn walk(input: &InputSystem) -> [f32; 3] {
     use InputCode as K;
     let down = |code| input.keyboard.down(code);
-    let duplicate = held(input, K::key_control_left, K::key_control_right)
-        && held(input, K::key_shift_left, K::key_shift_right);
+    let (right, left) = lateral_keys(input, down);
     let axis = |positive, negative| f32::from(i8::from(positive) - i8::from(negative));
     [
-        axis(
-            (down(K::key_d) && !duplicate) || down(K::key_l) || down(K::key_right),
-            down(K::key_a) || down(K::key_j) || down(K::key_left),
-        ),
+        axis(right, left),
         axis(
             down(K::key_w) || down(K::key_i) || down(K::key_up),
             down(K::key_s) || down(K::key_k) || down(K::key_down),
@@ -651,6 +672,11 @@ impl PointerLock {
 
 /// One frame. `Some(code)` ends the run.
 fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
+    // Each presentation advances the simulation one fixed tick. A flat
+    // screen can otherwise run thousands of ticks per second without vsync.
+    if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
+        wait_deadline(std::time::Duration::from_secs_f64(1. / 60.).saturating_sub(session.clock.elapsed()));
+    }
     let window = &mut *session.owner.window;
     let renderer = &mut *session.owner.device;
     let frame = window.pump();
@@ -685,6 +711,9 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     let gated = session.focus.gate(&frame);
     session.input.begin_frame();
     window.write_devices(&mut session.input, &gated);
+    if session.rig.play.is_some() || session.rig.preview.is_some() || session.rig.vehicle.is_some() {
+        session.input.poll_gamepads();
+    }
     let clicks = scripted_press(&opts.presses, session.drawn);
     // A scripted press runs at a fixed 60 Hz, whatever the frame took.
     let now_ms = match clicks {
@@ -713,7 +742,11 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         settings: session.rig.live.scene().fps_counter.effective(),
         frame_seconds,
     };
-    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate);
+    let overlay = if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
+        Vec::new()
+    } else {
+        paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate)
+    };
     session.drawn = session.drawn.saturating_add(1);
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
@@ -761,7 +794,10 @@ fn draw_frame(
     if let Some(prepared) = rig.editor.take_prepared_mesh() {
         rig.viewer_world = prepared;
     }
-    let pixels = if let Some(state) = rig.editor.viewer_state() {
+    let pixels = if let Some(screen) = rig.preview.as_ref().and_then(|p| p.screen()) {
+        renderer.present_pixels(renderer.width(), renderer.height(), screen)?;
+        want.then(|| screen.to_vec())
+    } else if let Some(state) = rig.editor.viewer_state() {
         if rig.viewer_gpu {
             rig.viewer_world.sync(&state);
             let settings = rig.live.scene().scope;
@@ -844,6 +880,14 @@ fn step(
     refresh_components(rig);
     let eye = rig.editor.camera().eye();
     let preview_input = frame.focused && rig.editor.viewport_keys() && !pointer.ctrl;
+    if preview_input && rig.play.is_some() && !rig.editor.playing()
+        && !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active)
+        && input.gamepads.iter().any(|pad| pad.view.connected && pad.pressed(InputCode::gamepad_start))
+    {
+        if let Err(error) = rig.editor.drive(r#"{"do":"command","id":"play"}"#) {
+            eprintln!("genos-editor: {error}");
+        }
+    }
     let previewing = rig.preview.is_some() || rig.editor.playing();
     if previewing {
         if preview_input {
@@ -879,7 +923,10 @@ fn step(
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
     rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
     let height = |eye| rig.live.terrain_height(eye);
-    let result = if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
+    let takeover = rig.preview.as_ref().and_then(|p| p.screen()).is_some();
+    let result = if takeover {
+        Ok(())
+    } else if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
         rig.editor.window_input_on_terrain(&pointer, &height)
     } else {
         rig.editor.input_on_terrain(&pointer, &height)
@@ -887,8 +934,14 @@ fn step(
     if let Err(err) = result {
         eprintln!("genos-editor: {err}");
     }
-    let active = preview_input && rig.editor.viewport_keys();
-    if let Err(error) = rig.step_preview(now_ms, active.then_some(input)) {
+    let active = if takeover { frame.focused } else { preview_input && rig.editor.viewport_keys() };
+    let screen = preview::ScreenInput {
+        size: [renderer.width(), renderer.height()],
+        position: at,
+        down: left,
+        wheel: gated.wheel_y,
+    };
+    if let Err(error) = rig.step_preview(now_ms, screen, active.then_some(input)) {
         if rig.play.is_none() {
             return Err(error);
         }
@@ -1149,6 +1202,25 @@ fn f32_of(value: u32) -> f32 {
 mod navigation_tests {
     use super::{editor_input, Editor, EditorKey, InputCode, InputSystem};
     use genos_scene::Vec3;
+
+    #[test]
+    fn overlapping_steering_keys_follow_the_latest_press_until_release() {
+        use InputCode as K;
+        let mut input = InputSystem::new();
+        let mut steer = 0.;
+        for (key, down, expected) in [
+            (K::key_a, true, -1.), (K::key_d, true, 1.),
+            (K::key_d, true, 1.), (K::key_d, false, -1.),
+            (K::key_a, false, 0.), (K::key_d, true, 1.),
+            (K::key_a, true, -1.), (K::key_d, false, -1.),
+            (K::key_a, false, 0.),
+        ] {
+            input.begin_frame();
+            input.set_key(key, down);
+            steer = super::vehicle_steering(&input, steer);
+            assert_eq!(steer, expected);
+        }
+    }
 
     fn travel(codes: &[InputCode]) -> Result<Vec3, String> {
         let mut input = InputSystem::new();

@@ -14,7 +14,8 @@ use crate::channel::Endpoint;
 use crate::interp;
 use crate::link::{LinkConfig, MemLink, Rng};
 use crate::predict::Prediction;
-use crate::snapshot::{self, Candidate, EncodeParams, View};
+use crate::snapshot::{self, View};
+mod delivery;
 use crate::{
     InputFrame, NetBody, NetId, NetPos, NetSettings, NetVel, QuatQ, TickClock, INPUT_WIRE_BYTES,
     MTU_BYTES, SIM_HZ, SNAPSHOT_HISTORY, UDP_IP_OVERHEAD,
@@ -24,7 +25,7 @@ const BLOCK_SNAPSHOT: u8 = 1;
 const BLOCK_INPUT: u8 = 2;
 const NOTICE_OWNER: u8 = 1;
 /// Snapshot part bytes per datagram, leaving room for the header and notices.
-const PART_BYTES: usize = MTU_BYTES - 12 - 1 - 64 - 9;
+pub(crate) const PART_BYTES: usize = MTU_BYTES - 12 - 1 - 64 - 9;
 const WORLD_HISTORY: usize = 64;
 
 /// What a session runs.
@@ -93,7 +94,7 @@ struct ServerConn {
     missing_ticks: BTreeSet<u32>,
     sent: VecDeque<(u32, View)>,
     acked: Option<u32>,
-    priority: BTreeMap<NetId, f64>,
+    last_sent: BTreeMap<NetId, u32>,
     stats: ConnStats,
 }
 
@@ -126,7 +127,12 @@ impl Path {
 }
 
 /// Split a snapshot payload into datagrams. Returns them and the wire bytes.
-fn split(endpoint: &mut Endpoint, now_us: u64, tick: u32, payload: &[u8]) -> (Vec<Vec<u8>>, usize) {
+pub(crate) fn split(
+    endpoint: &mut Endpoint,
+    now_us: u64,
+    tick: u32,
+    payload: &[u8],
+) -> (Vec<Vec<u8>>, usize) {
     let parts: Vec<&[u8]> = payload.chunks(PART_BYTES).collect();
     let count = u8::try_from(parts.len()).unwrap_or(u8::MAX);
     let mut datagrams = Vec::new();
@@ -149,6 +155,8 @@ fn split(endpoint: &mut Endpoint, now_us: u64, tick: u32, payload: &[u8]) -> (Ve
 /// Server-wide counters.
 #[derive(Clone, Debug, Default)]
 pub struct ServerStats {
+    /// Threads including the caller used by the last snapshot pass.
+    pub encode_threads: usize,
     /// Wall time of each tick, in ms (simulation plus snapshot encode).
     pub tick_ms: Vec<f64>,
     /// Payload bytes of each snapshot.
@@ -172,6 +180,7 @@ pub struct Server {
     world: World,
     tick: u32,
     conns: Vec<ServerConn>,
+    encode_threads: usize,
     objects: Vec<(SceneHandle, Path)>,
     history: VecDeque<(u32, View)>,
     settings: NetSettings,
@@ -211,7 +220,7 @@ impl Server {
                 missing_ticks: BTreeSet::new(),
                 sent: VecDeque::new(),
                 acked: None,
-                priority: BTreeMap::new(),
+                last_sent: BTreeMap::new(),
                 stats: ConnStats::default(),
             });
         }
@@ -238,6 +247,9 @@ impl Server {
         Ok(Self {
             world,
             tick: 0,
+            encode_threads: std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min((conns.len() / 16).max(1)),
             conns,
             objects,
             history: VecDeque::new(),
@@ -399,7 +411,7 @@ impl Server {
     }
 
     /// Encode one snapshot per connection. Returns the datagrams per connection.
-    fn snapshots(&mut self, now_us: u64) -> Vec<Vec<Vec<u8>>> {
+    fn snapshots(&mut self, now_us: u64) -> Result<Vec<Vec<Vec<u8>>>, String> {
         let tick = self.tick;
         let clock = self.world.clock();
         let mut all: Vec<(NetId, NetBody, u32)> = Vec::new();
@@ -416,82 +428,14 @@ impl Server {
         while self.history.len() > WORLD_HISTORY {
             self.history.pop_front();
         }
-        let mut out = Vec::with_capacity(self.conns.len());
-        for conn in &mut self.conns {
-            let owned = NetId::from(conn.player);
-            let eye = self
-                .world
-                .get::<NetBody>(conn.player)
-                .map_or([0.0; 3], |b| b.pos.to_f64());
-            let candidates: Vec<Candidate> = all
-                .iter()
-                .map(|(id, b, written)| {
-                    let p = b.pos.to_f64();
-                    let d = ((p[0] - eye[0]).powi(2) + (p[2] - eye[2]).powi(2)).sqrt();
-                    let gain = 1.0 / (1.0 + d / 50.0);
-                    let prio = conn.priority.entry(*id).or_insert(0.0);
-                    *prio += gain;
-                    Candidate {
-                        id: *id,
-                        body: *b,
-                        written: *written,
-                        priority: *prio,
-                        must: *id == owned,
-                    }
-                })
-                .collect();
-            let baseline = conn
-                .acked
-                .and_then(|a| conn.sent.iter().find(|(t, _)| *t == a));
-            let params = EncodeParams {
-                tick,
-                baseline_tick: baseline.map(|(t, _)| *t),
-                budget_bytes: usize::try_from(self.settings.snapshot_bytes).unwrap_or(0),
-                delta: self.settings.delta,
-                clock,
-            };
-            let snapshot_every = self.settings.snapshot_every.max(1);
-            match baseline {
-                Some((t, _)) => {
-                    conn.stats.baseline_age_sum +=
-                        u64::from(tick.wrapping_sub(*t) / snapshot_every);
-                }
-                None => conn.stats.full_snapshots += 1,
-            }
-            let encoded = snapshot::encode(&params, baseline.map(|(_, v)| v), &candidates);
-            for id in &encoded.written {
-                if let Some(p) = conn.priority.get_mut(id) {
-                    *p = 0.0;
-                }
-            }
-            let s = encoded.stats;
-            self.stats.full_form_records += u64::from(s.full_form);
-            self.stats.records_deferred += u64::from(s.deferred);
-            self.stats.clean_skipped += u64::from(s.clean_skipped);
-            self.stats.records.push(s.records);
-            if s.records > 0 {
-                self.stats
-                    .bits_per_record
-                    .push(f64::from(s.bits) / f64::from(s.records));
-            }
-            conn.sent.push_back((tick, encoded.view));
-            while conn.sent.len() > SNAPSHOT_HISTORY {
-                conn.sent.pop_front();
-            }
-            let (datagrams, wire) = split(&mut conn.endpoint, now_us, tick, &encoded.payload);
-            let wire_u64 = u64::try_from(wire).unwrap_or(0);
-            conn.stats.bytes_down += wire_u64;
-            conn.stats.snapshots += 1;
-            conn.stats.datagrams_down += u64::try_from(datagrams.len()).unwrap_or(0);
-            self.stats
-                .snapshot_payload
-                .push(u32::try_from(encoded.payload.len()).unwrap_or(u32::MAX));
-            self.stats
-                .snapshot_wire
-                .push(u32::try_from(wire).unwrap_or(u32::MAX));
-            out.push(datagrams);
+        delivery::Frame {
+            tick,
+            clock,
+            now_us,
+            settings: &self.settings,
+            bodies: &all,
         }
-        out
+        .send(&mut self.conns, &mut self.stats, self.encode_threads)
     }
 }
 
@@ -984,7 +928,7 @@ impl Session {
         }
         self.server.step()?;
         if self.server.tick.is_multiple_of(every) {
-            let out = self.server.snapshots(now);
+            let out = self.server.snapshots(now)?;
             for (c, datagrams) in out.into_iter().enumerate() {
                 if let Some(link) = self.down.get_mut(c) {
                     for d in datagrams {

@@ -18,7 +18,7 @@ fn car(suspended: bool, speed: f32) -> Result<RoadCar, &'static str> {
 
 fn drive(car: &mut RoadCar, tree: &mut Tree, frames: u16, dt: f32, throttle: f32) {
     for _ in 0..frames {
-        car.step_with_trees(dt, throttle, 0., false, &FLAT, &mut [tree]);
+        car.step_with_trees(dt, throttle, 0., 0., &FLAT, &mut [tree]);
         for (tick, _) in car.foliage_steps() {
             tree.step(tick, 0., &Wind::default(), &[]);
         }
@@ -126,7 +126,7 @@ fn terrain_foliage_resolves_two_trunks_in_one_fast_substep() -> Result<(), &'sta
     let mut car = car(true, 34.)?;
     let mut a = Tree::new(Vec3::new(-0.5, 0., -2.36), 3., 3);
     let mut b = Tree::new(Vec3::new(0.5, 0., -2.49), 3., 4);
-    car.step_with_trees(1. / 120., 1., 0., false, &FLAT, &mut [&mut b, &mut a]);
+    car.step_with_trees(1. / 120., 1., 0., 0., &FLAT, &mut [&mut b, &mut a]);
     assert!(a.segments()[0].broken && b.segments()[0].broken);
     let readout = car.readout("collision");
     let hit = readout.get("last_tree_impact").ok_or("missing tree hit")?;

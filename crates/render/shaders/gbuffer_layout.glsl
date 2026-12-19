@@ -5,7 +5,8 @@
 //   3 emission, then the direct pass overwrites it with direct light
 //   4 roughness and metallic (unorm8), material flags in bits 24-25,
 //     mesh normal for mapped surfaces in bits 16-23 and 26-31. Flag bit 0:
-//     rgb is base colour, and readers scale it by (1 - metallic). Flag bit 1:
+//     rgb is base colour, and readers scale it by (1 - metallic). Without
+//     bit 0 the metallic byte holds the recess below the shadow caster. Bit 1:
 //     glTF PBR surface (exact 1 / pi diffuse BRDF instead of 0.8 / pi).
 //   5 object / transform id (0 = none). Skinned meshes store the top-weight
 //     bone id so mover texels attach like GIBS §1.5.
@@ -59,6 +60,13 @@ const float GBUF_UNORM_BYTE = 255.0;
 const float GBUF_UNORM_ROUND = 0.5;
 const uint GBUF_FLAG_BASE = 1u;
 const uint GBUF_FLAG_PBR = 2u;
+const float GBUF_RECESS_RANGE = 1.0 / 3.0;
+
+float gbuf_recess(uint pixel) {
+    uint material = gbuf_word(pixel, 4u);
+    if (((material >> 24u) & GBUF_FLAG_BASE) != 0u) return 0.0;
+    return float((material >> 8u) & 255u) * (GBUF_RECESS_RANGE / GBUF_UNORM_BYTE);
+}
 
 void gbuf_material(uint pixel, out vec3 base, out float rough, out float metal) {
     vec4 albedo = unpackUnorm4x8(gbuf.words[pixel * GBUF_STRIDE + 2u]);

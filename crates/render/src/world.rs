@@ -147,8 +147,29 @@ pub const MAT_PBR: u32 = 16;
 pub const MAT_VIEWMODEL: u32 = 32;
 /// Upward-wound heightfield with an optional repeating detail map over its vertex albedo.
 pub const MAT_TERRAIN: u32 = 1 << 24;
-/// Opaque material with 0–16 mm of linear relief in the colour texture's alpha.
+/// Opaque material with linear height in the colour texture's alpha.
 pub const MAT_DETAIL_HEIGHT: u32 = 1 << 27;
+
+// Height and finish layers are mutually exclusive. Leave 8..15 for occlusion.
+const HEIGHT_BITS: u32 = (255 << 16) | (3 << 28);
+
+impl Surface {
+    pub fn set_height_span_mm(&mut self, span: u16) {
+        let mm = u32::from(span.clamp(1, 1000));
+        self.material_flags = (self.material_flags & !HEIGHT_BITS) | MAT_DETAIL_HEIGHT
+            | ((mm & 255) << 16) | ((mm >> 8) << 28);
+    }
+
+    #[must_use]
+    pub fn height_span_mm(&self) -> u16 {
+        let flags = self.material_flags;
+        let mm = ((flags >> 16) & 255) | ((flags >> 28) & 3) << 8;
+        match u16::try_from(mm) {
+            Ok(span @ 1..=1000) => span,
+            _ => genos_load::PbrMaterial::DEFAULT_HEIGHT_SPAN_MM,
+        }
+    }
+}
 
 /// A rectangle in a [`MaterialAtlas`], in texels. `w == 0` means no texture.
 #[derive(Clone, Copy, Debug, Default)]
@@ -218,17 +239,18 @@ pub enum DrawKind {
         surface: Option<usize>,
     },
     /// GPU Dual-Quaternion skinned mesh. Bind-pose geometry stays resident in the
-    /// vertex pool across animation frames; only [`World::skins`] updates per frame.
+    /// vertex pool across animation frames. Instances share immutable bind-pose
+    /// arrays and update their own palette in [`World::skins`].
     SkinnedMesh {
-        vertices: Vec<[f32; 3]>,
-        normals: Vec<[f32; 3]>,
-        texcoords: Vec<[f32; 2]>,
+        vertices: std::sync::Arc<[[f32; 3]]>,
+        normals: std::sync::Arc<[[f32; 3]]>,
+        texcoords: std::sync::Arc<[[f32; 2]]>,
         color: [f32; 3],
-        colors: Vec<[f32; 3]>,
+        colors: std::sync::Arc<[[f32; 3]]>,
         /// Four bone indices per vertex into `World::skins[skin]`.
-        joints: Vec<[u16; 4]>,
+        joints: std::sync::Arc<[[u16; 4]]>,
         /// Four bone weights per vertex (normalized on GPU).
-        weights: Vec<[f32; 4]>,
+        weights: std::sync::Arc<[[f32; 4]]>,
         pose: [f32; 16],
         emission: [f32; 3],
         surface: Option<usize>,
@@ -517,6 +539,10 @@ pub struct MovingOccluder {
     pub cylinder: bool,
 }
 
+// An object slot can never have this index. Distinguish a leader (its own
+// index) from a standalone draw so removing one draw stays constant-time.
+const NO_TEXTURE_GROUP: usize = usize::MAX;
+
 #[derive(Clone, Debug)]
 pub struct World {
     /// Upper bound on resident shape blocks and particle images. This is
@@ -532,6 +558,9 @@ pub struct World {
     pub(crate) plant_wind: crate::foliage::plants::PlantWind,
     pub scene: Scene,
     pub objects: Vec<Object>,
+    // Indexed by object, just like the per-frame visibility lists. Entries
+    // beyond the last assigned draw implicitly refer to their own object.
+    texture_groups: Vec<usize>,
     /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
     pub moving_occluders: Vec<MovingOccluder>,
     /// Planar mirrors, portals, and flat water. Scene water uses the same pass.
@@ -563,6 +592,10 @@ pub struct World {
     pub stream_textures: Vec<StreamedTexture>,
     /// Per-instance bone dual-quaternion palettes indexed by [`DrawKind::SkinnedMesh::skin`].
     pub skins: Vec<Vec<BoneDualQuat>>,
+    /// Skin index to resident corrective table. After the real bones, a pose
+    /// carries one record per shape (parent rotation in real, weight in dual.x).
+    /// Omit all driver records for ordinary blended skinning at distance.
+    pub correctives: std::collections::HashMap<usize, std::sync::Arc<crate::CorrectiveTable>>,
     /// Which scene this is, from its fixed layout (see `scene_identity`). The
     /// same scene built twice gets the same value. The renderer drops the surface cache when the
     /// value changes. The light key cannot do that: it changes every frame with
@@ -700,6 +733,7 @@ impl World {
             plant_wind: crate::foliage::plants::PlantWind::default(),
             scene,
             objects,
+            texture_groups: Vec::new(),
             moving_occluders: Vec::new(),
             reflectors: Vec::new(),
             water_motions: Vec::new(),
@@ -715,7 +749,72 @@ impl World {
             normal_atlas: MaterialAtlas::empty(),
             stream_textures: Vec::new(),
             skins: Vec::new(),
+            correctives: std::collections::HashMap::new(),
             identity,
+        }
+    }
+
+    /// Object index used to collect a single texture footprint for related draws.
+    /// An ungrouped object supplies its own bounds.
+    #[must_use]
+    pub fn texture_group(&self, object: usize) -> usize {
+        self.texture_groups.get(object).copied()
+            .filter(|&leader| object < self.objects.len() && leader < self.objects.len())
+            .unwrap_or(object)
+    }
+
+    /// Share a texture projection across a range of draws. Repeat with the
+    /// same leader for disjoint ranges. Clear membership before reusing slots.
+    ///
+    /// # Errors
+    /// The range or its leader is outside the current object list.
+    pub fn set_texture_group(&mut self, objects: std::ops::Range<usize>, leader: usize) -> Result<(), String> {
+        if self.objects.get(objects.clone()).is_none() || leader >= self.objects.len() {
+            return Err("missing texture group draw".into());
+        }
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let end = objects.end.max(leader + 1);
+        if end > self.texture_groups.len() {
+            self.texture_groups.resize(end, NO_TEXTURE_GROUP);
+        }
+        if self.texture_groups[leader] == leader && self.texture_groups[objects.clone()].iter().all(|&id| id == leader) {
+            return Ok(());
+        }
+        // A formerly independent group can join a larger actor. Detach its
+        // earlier members first so none retain a reference to a non-leader.
+        if objects.clone().any(|i| i != leader && self.texture_groups[i] == i) {
+            self.detach_texture_members(&objects, Some(leader));
+        }
+        self.texture_groups[leader] = leader;
+        self.texture_groups[objects].fill(leader);
+        Ok(())
+    }
+
+    /// Detach draws before removing them. If a leader disappears first,
+    /// surviving objects regain their individual texture projections.
+    pub fn clear_texture_group(&mut self, objects: std::ops::Range<usize>) {
+        let end = objects.end.min(self.texture_groups.len());
+        if objects.start >= end {
+            return;
+        }
+        let had_leader = (objects.start..end).any(|i| self.texture_groups[i] == i);
+        if end == self.texture_groups.len() {
+            self.texture_groups.truncate(objects.start);
+        } else {
+            self.texture_groups[objects.start..end].fill(NO_TEXTURE_GROUP);
+        }
+        if had_leader {
+            self.detach_texture_members(&objects, None);
+        }
+    }
+
+    fn detach_texture_members(&mut self, removed: &std::ops::Range<usize>, retain: Option<usize>) {
+        for group in &mut self.texture_groups {
+            if removed.contains(group) && Some(*group) != retain {
+                *group = NO_TEXTURE_GROUP;
+            }
         }
     }
 

@@ -82,6 +82,18 @@ impl LiveScene {
         Self::open_catalog(out, scene, scene_entries()?)
     }
 
+    /// Load only the installed game's scene. The root also resolves script paths.
+    ///
+    /// # Errors
+    /// The scene, its assets or the session directory could not be opened.
+    pub fn open_game(root: &Path, scene: &Path, out: &Path) -> Result<Self, String> {
+        let entry = genos_scene_lib::parse_path(&root.join(scene))?;
+        std::fs::create_dir_all(out).map_err(|err| err.to_string())?;
+        let log = std::fs::File::create(out.join("game.log")).map_err(|err| err.to_string())?;
+        let app = App::open(vec![entry], root.to_path_buf(), log)?;
+        Ok(Self::from_app(app, out, Vec::new(), bindings::Registry::default()))
+    }
+
     fn open_catalog(out: &Path, scene: &str, mut entries: Vec<genos_scene_lib::Entry>) -> Result<Self, String> {
         std::fs::create_dir_all(out).map_err(|err| err.to_string())?;
         entries.retain(|entry| !matches!(entry.kind, Kind::Mesh { .. }));
@@ -98,16 +110,22 @@ impl LiveScene {
         app.overlay_fog();
         app.overlay_particles();
         let menu = editor_layout()?;
-        let folds = menu_folds(&menu);
+
         if let Some(names) = load_menu_folds(out) {
             app.scene().menu.collapsed = names;
         }
         if let Some(name) = load_menu_tab(out) {
             app.scene().menu.tab = name;
         }
-        Ok(Self {
+        let bindings = bindings::Registry::new(&menu)?;
+        Ok(Self::from_app(app, out, menu, bindings))
+    }
+
+    fn from_app(app: App, out: &Path, menu: Vec<MenuLine>, bindings: bindings::Registry) -> Self {
+        let folds = menu_folds(&menu);
+        Self {
             app,
-            bindings: bindings::Registry::new(&menu)?,
+            bindings,
             menu,
             folds,
             out: out.to_path_buf(),
@@ -115,7 +133,7 @@ impl LiveScene {
             tracked_tab: None,
             load_world: loading_world(),
             pending_edits: None,
-        })
+        }
     }
 
     /// Save only the fields the person just changed. A failed write stays

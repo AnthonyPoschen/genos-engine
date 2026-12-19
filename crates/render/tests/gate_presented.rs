@@ -12,6 +12,8 @@
 #[path = "common/card.rs"]
 mod card;
 mod common;
+#[path = "gate_presented/hangar.rs"]
+mod hangar;
 #[path = "gate_presented/plant_hiz.rs"]
 mod plant_hiz;
 #[path = "gate_presented/plant_skyline.rs"]
@@ -293,6 +295,36 @@ fn detail_height_shifts_raised_and_recessed_edges() {
     assert_eq!(end, flat, "relief still visible beyond the fade");
 }
 
+#[test]
+fn height_changes_the_silhouette_of_a_uniform_card() {
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let camera = Camera::new(0.0, 0.5, 0.0);
+    let mut rgba = vec![255; 64 * 64 * 4];
+    for (i, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        texel[3] = if (24..40).contains(&(i / 64)) { 255 } else { 85 };
+    }
+    let surface = world.add_color_surface(64, 64, rgba).expect("white ridged card");
+    world.objects.push(card::card(surface, 0.0, camera.position.y, 0.0, 0.32, 1.0));
+    let view = DebugView { mode: ViewMode::Albedo, ..DebugView::default() };
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let mid = usize::try_from(owner.device.height() / 2).expect("middle row");
+    let edge = |frame: PresentedFrame| {
+        (width / 2..width).find(|&x| frame.pixels[(mid * width + x) * 4] < 127)
+            .expect("background beyond the card")
+    };
+    let flat = edge(settled(&mut owner.window, &mut owner.device, &world, &camera, view));
+    let mut draw = |mm| {
+        world.surfaces[surface].set_height_span_mm(mm);
+        edge(PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera))
+    };
+    let shallow = draw(48);
+    let deep = draw(120);
+    eprintln!("silhouette columns: flat {flat}, 48 mm {shallow}, 120 mm {deep}");
+    assert!(flat < shallow && shallow < deep, "ridge did not extend the silhouette (guard {})", genos_render::DETAIL_HEIGHT);
+}
+
 /// At a shallow angle, each pixel covers more than one fine grain. The
 /// coarser bands must still respond to the relief of the shared tile.
 #[test]
@@ -503,6 +535,7 @@ enum BounceScene {
     Canopy,
     Roof,
     Hangar { closed: bool },
+    LongHangar(&'static [f32]),
     FloorJoint,
 }
 
@@ -560,6 +593,30 @@ fn add_floor_panels(primitives: &mut Vec<genos_load::Primitive>) {
         }
         primitives.push(bounce_quad(face, [normal, 0., 0.], 0));
     }
+}
+
+fn hangar_transform(world: &mut World, primitives: &mut Vec<genos_load::Primitive>, scene: BounceScene) -> [f32; 16] {
+    use genos_scene::{Mat4, Vec3};
+    if let BounceScene::Hangar { closed } = scene {
+        // The Long Rise sun strikes the outside of the hangar and the
+        // textured apron beyond the door, behind the camera.
+        world.scene.light_mut(0).direction = Vec3::new(0.78, -1., 0.57);
+        enclose_hangar(primitives, closed);
+        // Place the camera one metre inside a room diagonal to the world grid.
+        let rotation = Mat4::from_axis_angle(Vec3::Y, -std::f32::consts::FRAC_PI_4);
+        return (rotation * Mat4::from_translation(Vec3::new(0., 0., -3.))).cols;
+    }
+    if matches!(scene, BounceScene::LongHangar(_)) {
+        enclose_hangar(primitives, true);
+        // The apron alone covers more cells than fit in the visibility table.
+        primitives.push(bounce_quad(
+            vec![[-80., -0.1, 40.], [80., -0.1, 40.], [80., -0.1, -40.], [-80., -0.1, -40.]],
+            [0., 1., 0.],
+            0,
+        ));
+        return Mat4::from_scale(Vec3::new(2., 2., 5.)).cols;
+    }
+    genos_render::identity_pose()
 }
 
 fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
@@ -627,27 +684,22 @@ fn ground_bounce_scene(u_offset: f32, sun: f32, scene: BounceScene) -> World {
             primitives.push(bounce_quad(face, [0., 1., 0.], 0));
         }
     }
-    let mut transform = genos_render::identity_pose();
-    if let BounceScene::Hangar { closed } = scene {
-        // The Long Rise sun strikes the outside of the hangar and the
-        // textured apron beyond the door, behind the camera.
-        world.scene.light_mut(0).direction = Vec3::new(0.78, -1., 0.57);
-        enclose_hangar(&mut primitives, closed);
-        // Place the camera one metre inside a room diagonal to the world grid.
-        let rotation = genos_scene::Mat4::from_axis_angle(Vec3::Y, -std::f32::consts::FRAC_PI_4);
-        transform = (rotation * genos_scene::Mat4::from_translation(Vec3::new(0., 0., -3.))).cols;
-    }
+    let transform = hangar_transform(&mut world, &mut primitives, scene);
+    let offsets: &[f32] = match scene {
+        BounceScene::LongHangar(xs) => xs,
+        BounceScene::Open | BounceScene::Panel | BounceScene::Canopy | BounceScene::Roof
+        | BounceScene::Hangar { .. } | BounceScene::FloorJoint => &[0.],
+    };
     world.add_landscape(&GltfScene {
         meshes: vec![GltfMesh {
             primitives,
             ..GltfMesh::default()
         }],
-        instances: vec![MeshInstance {
-            mesh: 0,
-            transform,
-            node_name: None,
-            skin: None,
-        }],
+        instances: offsets.iter().map(|&x| {
+            let mut pose = transform;
+            pose[12] += x;
+            MeshInstance { mesh: 0, transform: pose, node_name: None, skin: None }
+        }).collect(),
         images: vec![Image {
             width: 16,
             height: 16,
@@ -788,6 +840,54 @@ fn landscape_bounce_stays_steady_when_the_field_moves() {
     }
     eprintln!("hangar wall absolute change: {delta} over 18720 channels");
     assert!(delta < 39 * 160 * 3, "the replacement field flashed (guard landscape_ready)");
+}
+
+#[test]
+fn landscape_hangar_keeps_its_shade_from_first_approach_to_exit() {
+    let (_gpu, mut owner) = open();
+    let mut world = ground_bounce_scene(0., 5., BounceScene::LongHangar(&[0.]));
+    hangar::doors(&mut world, true);
+    let mut rear = |world: &World, distance| hangar::rear(&mut owner, world, 0., distance);
+    let walk = [100., 40., 20., 14., 6., 14., 20., 40., 100.].map(|d| rear(&world, d));
+    let daylight = world.scene.sky.take();
+    world.scene.light_mut(0).color = [0.; 3];
+    let night = rear(&world, 100.);
+    world.scene.sky = daylight;
+    world.scene.light_mut(0).color = [5.; 3];
+    let lit = rear(&world, 18.);
+    hangar::doors(&mut world, false);
+    let shut = rear(&world, 18.);
+    eprintln!("hangar rear wall RGB {walk:?}, night {night:?}, shut {shut:?}");
+    for rgb in walk {
+        for (level, reference) in rgb.into_iter().zip(walk[4]) {
+            assert!(level.abs_diff(reference) <= 8, "rear wall changed on approach (guard landscape_distant)");
+        }
+    }
+    assert!(lit[0] > 10 && walk[4][0] > 10 && shut.iter().all(|&c| c <= 2), "the doorway must admit and block light (guard landscape_distant)");
+    assert!(night.iter().all(|&c| c <= 2), "the distant wall retained daylight");
+}
+
+#[test]
+fn landscape_hangars_relight_on_return() {
+    const SITES: [f32; 3] = [0., 400., 800.];
+    let (_gpu, mut owner) = open();
+    let mut world = ground_bounce_scene(0., 5., BounceScene::LongHangar(&SITES));
+    hangar::doors(&mut world, true);
+    let daylight = SITES.map(|x| hangar::approach(&mut owner, &world, x));
+    let report = owner.device.cone_field_report();
+    assert!(report.contains("3 cached regions"), "{report} (guard landscape_distant)");
+
+    world.scene.light_mut(0).color = [1.; 3];
+    world.scene.light_mut(0).direction = genos_scene::Vec3::new(0.7, -0.5, -0.12);
+    world.scene.sky = Some(genos_scene::Sky { color: [0.1; 3] });
+    for (x, day) in SITES.into_iter().zip(daylight) {
+        let dusk = hangar::approach(&mut owner, &world, x);
+        assert!(dusk > 0 && dusk + 4 < day,
+            "rear wall at x={x} measured {day} by day and {dusk} at dusk (guard landscape_distant)");
+    }
+    let report = owner.device.cone_field_report();
+    assert!(report.contains("3 reused regions"), "{report} (guard landscape_distant)");
+    hangar::pressure(&mut owner, &mut world);
 }
 
 #[test]

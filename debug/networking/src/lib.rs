@@ -468,6 +468,10 @@ pub fn report(run: &Run, session: &Session, start: &Mark) -> Result<Report, Stri
         ("notices_unacked", uint(u64::try_from(unacked).unwrap_or(0))),
         ("notice_oldest_ms", num(oldest)),
         ("snapshots_dropped", uint(dropped_snapshots)),
+        (
+            "encode_threads",
+            uint(u64::try_from(server.stats.encode_threads).unwrap_or(0)),
+        ),
         ("tick_ms_p50", num(percentile(tick_ms, 50))),
         ("tick_ms_p99", num(percentile(tick_ms, 99))),
         ("ticks_behind", uint(session.ticks_behind())),

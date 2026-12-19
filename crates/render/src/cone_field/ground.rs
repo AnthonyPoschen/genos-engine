@@ -6,10 +6,15 @@ use crate::{
     MAT_TERRAIN,
 };
 
-// Match the coarsest clip volume in all three axes.
-const SIDE: u16 = 128;
+const MAX_SURFACES: usize = 65532;
+fn grid_side(distant: bool) -> u16 {
+    if distant { 256 } else { 128 }
+}
+
 const STEP: f32 = 0.25;
-const HALF: f32 = 16.0;
+fn half_extent(distant: bool) -> f32 {
+    f32::from(grid_side(distant)) * spacing(distant) * 0.5
+}
 const FADE: f32 = 6.0;
 const MIN_UP: f32 = 0.5;
 
@@ -24,6 +29,7 @@ struct Vertex {
 pub(crate) struct Ground {
     pub(super) omit_floor: bool,
     origin: V3,
+    distant: bool,
     samples: Vec<FieldPoint>,
     terrain: Vec<bool>,
     pub(crate) lower_samples: usize,
@@ -35,6 +41,7 @@ pub(crate) struct Ground {
 pub(crate) struct GroundRaster {
     omit_floor: bool,
     origin: V3,
+    distant: bool,
     hits: Vec<(Column, FieldPoint, bool)>,
 }
 
@@ -74,21 +81,89 @@ fn projection(n: V3) -> [usize; 3] {
     }
 }
 
+const DISTANT_STEP: f32 = 1.0;
+
+fn spacing(distant: bool) -> f32 {
+    if distant { DISTANT_STEP } else { STEP }
+}
+
 impl GroundRaster {
     pub(crate) fn capture(world: &World, eye: V3) -> Self {
-        let origin = eye.map(|v| (v / STEP).floor() * STEP - HALF);
+        Self::rasterize(world, eye, false)
+    }
+
+    // Prefer a broad underside to isolated trim. Bound the area by the
+    // footprint so a dense model cannot win just by having more layers.
+    pub(crate) fn roof_anchors(world: &World, eye: V3, limit: usize) -> Vec<V3> {
+        let mut candidates = Vec::new();
+        for caster in &world.landscape {
+            let Some(obj) = world.objects.get(caster.object).filter(|o| !o.hidden) else {
+                continue;
+            };
+            let DrawKind::Mesh { vertices, pose, surface, .. } = &obj.kind else {
+                continue;
+            };
+            let half = obj.bounds.half;
+            let footprint = (4. * half[0] * half[2]).min(32. * 32.);
+            let delta = sub(obj.bounds.center, eye);
+            let distance2 = dot(delta, delta).max(1.);
+            if footprint < 4. {
+                continue;
+            }
+            let both = surface.is_some_and(|s| world.surfaces[s].two_sided);
+            let mut area = 0.;
+            for tri in vertices.as_chunks::<3>().0 {
+                let [a, b, c] = tri.map(|v| crate::world::transform_pose(pose, v));
+                let n = cross(sub(b, a), sub(c, a));
+                if (both || n[1] < 0.) && n[1]*n[1] >= MIN_UP*MIN_UP*dot(n, n) {
+                    area += 0.5 * n[1].abs();
+                }
+                if area >= footprint {
+                    break;
+                }
+            }
+            let score = area.min(footprint) / distance2;
+            if area >= 4. {
+                let anchor: V3 = std::array::from_fn(|i| {
+                    let inset = (half[i] - 32.).max(0.);
+                    obj.bounds.center[i] + (eye[i] - obj.bounds.center[i]).clamp(-inset, inset)
+                });
+                candidates.push((score, anchor.map(|v| (v / 16.).round() * 16.)));
+            }
+        }
+        candidates.sort_by(|a,b| b.0.total_cmp(&a.0));
+        let mut anchors: Vec<V3> = Vec::new();
+        for (_, anchor) in candidates {
+            if anchors.len() >= limit { break; }
+            if !anchors.iter().any(|other| (0..3).all(|i| (other[i]-anchor[i]).abs() <= 96.)) {
+                anchors.push(anchor);
+            }
+        }
+        anchors
+    }
+
+    pub(crate) fn distant(world: &World, anchor: V3) -> Self {
+        Self::rasterize(world, anchor, true)
+    }
+
+    fn rasterize(world: &World, eye: V3, distant: bool) -> Self {
+        let step = spacing(distant);
+        let half = half_extent(distant);
+        let origin = eye.map(|v| (v / step).floor() * step - half);
         if !enabled(world) {
             return Self::default();
         }
         let mut grid = Self {
             omit_floor: hidden_floor(world),
             origin,
+            distant,
             hits: Vec::new(),
         };
         let linear = crate::gltf_draw::srgb_lut();
-        for obj in world.objects.iter().filter(|o| nearby(o, eye)) {
+        for obj in world.objects.iter().filter(|o| nearby(o, eye, half)) {
             match &obj.kind {
                 DrawKind::Terrain { patch, blend, .. } => {
+                    if distant { continue; }
                     for face in patch.vertices.as_chunks::<3>().0 {
                         let vertices = face.map(|v| {
                             let mut pos = v.pos;
@@ -120,7 +195,7 @@ impl GroundRaster {
         }
         let all_faces = crate::gate::guard(crate::LANDSCAPE_FACES);
         for caster in &world.landscape {
-            let Some(obj) = world.objects.get(caster.object).filter(|o| nearby(o, eye)) else {
+            let Some(obj) = world.objects.get(caster.object).filter(|o| nearby(o, eye, half)) else {
                 continue;
             };
             let DrawKind::Mesh { surface, .. } = &obj.kind else {
@@ -162,6 +237,9 @@ impl GroundRaster {
     }
 
     fn triangle(&mut self, face: [Vertex; 3], texture: Option<Texture<'_>>, all_faces: bool) {
+        let side = grid_side(self.distant);
+        let step = spacing(self.distant);
+        let half = f32::from(side) * step * 0.5;
         let [start, second, third] = face.map(|v| sub(v.pos, self.origin));
         let ab = sub(second, start);
         let ac = sub(third, start);
@@ -177,10 +255,10 @@ impl GroundRaster {
         }
         let range = |axis: usize| {
             let index = |n: f32| {
-                u16::try_from(floor_i32(n / STEP).clamp(0, i32::from(SIDE))).unwrap_or(SIDE)
+                u16::try_from(floor_i32(n / step).clamp(0, i32::from(side))).unwrap_or(side)
             };
             index(start[axis].min(second[axis]).min(third[axis]))
-                ..index(start[axis].max(second[axis]).max(third[axis]) + STEP)
+                ..index(start[axis].max(second[axis]).max(third[axis]) + step)
         };
         let xs = range(horizontal);
         let zs = range(vertical);
@@ -188,9 +266,9 @@ impl GroundRaster {
             return;
         }
         if self.hits.is_empty() {
-            self.hits.reserve(usize::from(SIDE).pow(2));
+            self.hits.reserve(usize::from(side).pow(2));
         }
-        let centre = |index: u16| (f32::from(index) + 0.5) * STEP;
+        let centre = |index: u16| (f32::from(index) + 0.5) * step;
         for row in zs {
             let dz = centre(row) - start[vertical];
             for column in xs.clone() {
@@ -202,7 +280,7 @@ impl GroundRaster {
                     continue;
                 }
                 let distance = start[depth] + u * ab[depth] + v * ac[depth];
-                if !(0.0..2.0 * HALF).contains(&distance) {
+                if !(0.0..2.0 * half).contains(&distance) {
                     continue;
                 }
                 let mut local = [0.; 3];
@@ -219,15 +297,15 @@ impl GroundRaster {
                 }
                 let edge = local
                     .into_iter()
-                    .map(|v| v.min(2.0 * HALF - v))
-                    .fold(HALF, f32::min);
+                    .map(|v| v.min(2.0 * half - v))
+                    .fold(half, f32::min);
                 let t = (edge / FADE).clamp(0., 1.);
                 let coverage = t * t * (3.0 - 2.0 * t);
-                let area = coverage * STEP * STEP / facing.abs();
+                let area = coverage * step * step / facing.abs();
                 let key = Column {
                     axis: depth,
                     negative: facing < 0.,
-                    cell: row * SIDE + column,
+                    cell: row * side + column,
                 };
                 self.hits.push((key, (at, normal, area, color), !all_faces));
                 if all_faces && texture.is_some_and(|t| t.surface.two_sided) {
@@ -252,8 +330,9 @@ impl GroundRaster {
         });
         let mut ground = Ground {
             origin: self.origin,
+            distant: self.distant,
             omit_floor: self.omit_floor,
-            samples: Vec::with_capacity(self.hits.len().min(usize::from(SIDE).pow(2))),
+            samples: Vec::with_capacity(self.hits.len().min(usize::from(grid_side(self.distant)).pow(2))),
             ..Ground::default()
         };
         let mut previous = None;
@@ -276,23 +355,64 @@ impl GroundRaster {
             ground.samples.push(point);
             ground.terrain.push(terrain);
         }
+        if ground.distant && ground.samples.len() > MAX_SURFACES {
+            ground.keep_sheltered_ground();
+        }
         ground
     }
 }
 
 impl Ground {
+    // An uninterrupted apron can exhaust the 16-bit link table by itself.
+    // Keep the floor beneath each roof and a ring of sunlit ground outside.
+    fn keep_sheltered_ground(&mut self) {
+        const TILE: usize = 8;
+        let width = usize::from(grid_side(true)) / TILE;
+        let mut covered = vec![false; width * width];
+        let origin = self.origin;
+        let tile = |at: V3| {
+            [0, 2].map(|axis| {
+                let cell = floor_i32((at[axis] - origin[axis]) / DISTANT_STEP);
+                (usize::try_from(cell).unwrap_or(0) / TILE).min(width - 1)
+            })
+        };
+        for &(at, normal, ..) in &self.samples {
+            if normal[1] <= -MIN_UP {
+                let [x, z] = tile(at);
+                for row in z.saturating_sub(1)..=(z + 1).min(width - 1) {
+                    for col in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                        covered[row * width + col] = true;
+                    }
+                }
+            }
+        }
+        let mut terrain = self.terrain.iter().copied();
+        let mut retained = Vec::new();
+        self.samples.retain(|&(at, normal, ..)| {
+            let [x, z] = tile(at);
+            let keep = normal[1] < MIN_UP || covered[z * width + x];
+            let ground = terrain.next().unwrap_or(false);
+            if keep { retained.push(ground); }
+            keep
+        });
+        self.terrain = retained;
+    }
+
     // The coarse buffer ends with a directory of oriented surface columns.
     // Two 16-bit first hits per word, with zero for a blocked ray and
     // reserved codes above the sample range. Never upload a partial enclosure.
     pub(crate) fn append_visibility(&self, bytes: &mut Vec<u8>) -> u32 {
         let count = u32::try_from(self.samples.len()).unwrap_or(u32::MAX);
         if !crate::gate::guard(crate::LANDSCAPE_VISIBILITY)
+            || (self.distant && self.underside_samples == 0)
             || self.side_samples + self.underside_samples == 0
-            || count > 65532
+            || self.samples.len() > MAX_SURFACES
         {
             return 0;
         }
-        let plane = usize::from(SIDE).pow(2);
+        let side = grid_side(self.distant);
+        let step = spacing(self.distant);
+        let plane = usize::from(side).pow(2);
         let mut words = Vec::with_capacity(6 + plane * 7 + self.samples.len() * 10);
         words.extend(self.origin.map(f32::to_bits));
         words.push(count);
@@ -304,15 +424,15 @@ impl Ground {
         for (id, (&(at, normal, _, color), &terrain)) in (1..=count).zip(self.samples.iter().zip(&self.terrain)) {
             let [u, axis, v] = projection(normal);
             let cell = |i: usize| {
-                usize::try_from(floor_i32((at[i] - self.origin[i]) / STEP))
-                    .unwrap_or(0).min(usize::from(SIDE) - 1)
+                usize::try_from(floor_i32((at[i] - self.origin[i]) / step))
+                    .unwrap_or(0).min(usize::from(side) - 1)
             };
-            let side = 2 * axis + usize::from(normal[axis] < 0.);
-            let offset = cell(v) * usize::from(SIDE) + cell(u);
-            let column = 6 + plane * side + offset;
+            let orientation = 2 * axis + usize::from(normal[axis] < 0.);
+            let offset = cell(v) * usize::from(side) + cell(u);
+            let column = 6 + plane * orientation + offset;
             if terrain {
                 words[6 + 6 * plane + offset] = id;
-                let half = 0.5 * STEP * (normal[0].abs() + normal[2].abs()) / normal[1];
+                let half = 0.5 * step * (normal[0].abs() + normal[2].abs()) / normal[1];
                 low = low.min(at[1] - half);
                 high = high.max(at[1] + half);
             }
@@ -365,9 +485,9 @@ impl Ground {
     }
 }
 
-fn nearby(obj: &Object, eye: V3) -> bool {
+fn nearby(obj: &Object, eye: V3, half: f32) -> bool {
     !obj.hidden
-        && (0..3).all(|a| (eye[a] - obj.bounds.center[a]).abs() <= HALF + obj.bounds.half[a])
+        && (0..3).all(|a| (eye[a] - obj.bounds.center[a]).abs() <= half + obj.bounds.half[a])
 }
 
 #[derive(Clone, Copy)]
@@ -428,7 +548,11 @@ fn enabled(world: &World) -> bool {
                 .any(|s| s.material_flags & MAT_TERRAIN != 0))
 }
 
-pub(crate) fn ground_key(world: &World, eye: V3) -> u64 {
+pub(crate) fn ground_key(world: &World, eye: V3, distant: &[V3]) -> u64 {
+    geometry_key(world, Some(eye), distant)
+}
+
+pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: &[V3]) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     if !enabled(world) {
         return 0;
@@ -459,23 +583,30 @@ pub(crate) fn ground_key(world: &World, eye: V3) -> u64 {
             }
         }
     }
-    for obj in world.objects.iter().filter(|o| nearby(o, eye)) {
+    for obj in &world.objects {
+        let local = eye.is_some_and(|at| nearby(obj, at, half_extent(false)));
         match &obj.kind {
-            DrawKind::Terrain { patch, blend, .. } => {
+            DrawKind::Terrain { patch, blend, .. } if local => {
                 patch.key.hash(&mut hash);
                 blend.to_bits().hash(&mut hash);
             }
             DrawKind::Mesh {
                 surface: Some(index),
                 vertices,
+                pose,
+                color,
                 colors,
                 ..
-            } if world.surfaces[*index].material_flags & MAT_TERRAIN != 0 => {
+            } if (local || distant.iter().any(|&at| nearby(obj, at, half_extent(true))))
+                && world.surfaces[*index].material_flags & MAT_TERRAIN != 0 => {
+                pose.map(f32::to_bits).hash(&mut hash);
+                color.map(f32::to_bits).hash(&mut hash);
                 for v in vertices.iter().chain(colors) {
                     v.map(f32::to_bits).hash(&mut hash);
                 }
             }
             DrawKind::Fixed(_)
+            | DrawKind::Terrain { .. }
             | DrawKind::Mesh { .. }
             | DrawKind::SkinnedMesh { .. }
             | DrawKind::Particles { .. }
@@ -568,8 +699,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn distant_regional_ground_keeps_its_colour_in_a_local_field() {
+    fn regional_ground() -> (World, [f32; 3]) {
         let mut world = World::from_scene(Scene::empty(Floor {
             position: Vec3::ZERO,
             half_x: 0.01,
@@ -608,6 +738,29 @@ mod tests {
             },
         });
         let eye = [center[0], center[1] + 1.6, center[2]];
+        (world, eye)
+    }
+
+    #[test]
+    fn terrain_colour_invalidates_only_fields_that_sample_the_tile() {
+        let (mut world, eye) = regional_ground();
+        let outside = [eye[0] + 512., eye[1], eye[2]];
+        let edge = [eye[0] + 180., eye[1], eye[2]];
+        let local = super::ground_key(&world, eye, &[]);
+        let far = super::ground_key(&world, outside, &[edge]);
+        let missed = super::ground_key(&world, edge, &[outside]);
+        let Some(DrawKind::Mesh { colors, .. }) = world.objects.last_mut().map(|o| &mut o.kind) else {
+            unreachable!()
+        };
+        colors.fill([0.; 3]);
+        assert_ne!(local, super::ground_key(&world, eye, &[]));
+        assert_ne!(far, super::ground_key(&world, outside, &[edge]));
+        assert_eq!(missed, super::ground_key(&world, edge, &[outside]));
+    }
+
+    #[test]
+    fn distant_regional_ground_keeps_its_colour_in_a_local_field() {
+        let (world, eye) = regional_ground();
         let ground = GroundRaster::capture(&world, eye).resolve();
         let field = FieldVoxels::with_ground(&world.scene, None, eye, false, &ground);
         assert!(!field.cells.is_empty());

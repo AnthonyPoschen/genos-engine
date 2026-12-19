@@ -130,7 +130,7 @@ impl Linkage {
     }
 
     pub(super) fn place(&self, car: &RoadCar, world: &mut World) -> bool {
-        let travel = car.suspension().map_or(0., |ride| ride.travel[self.corner]);
+        let travel = car.drawn_travel(self.corner);
         let pose = Mat4::from_cols(car.body()) * self.motion.transform(travel);
         self.part.place(world, pose).is_some()
     }

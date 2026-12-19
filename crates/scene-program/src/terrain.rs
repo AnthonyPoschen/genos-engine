@@ -132,7 +132,7 @@ fn vertices(object: &Object) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
 }
 
-fn detail_surface(world: &mut World, image: &genos_load::Image) -> Option<usize> {
+fn detail_surface(world: &mut World, image: &genos_load::Image, span_mm: u16) -> Option<usize> {
     let (width, height) = (image.width, image.height);
     let gutter = DETAIL_GUTTER.min(width).min(height);
     let (w, h) = (width + 2 * gutter, height + 2 * gutter);
@@ -149,7 +149,7 @@ fn detail_surface(world: &mut World, image: &genos_load::Image) -> Option<usize>
     // alpha supplies relief, so ordinary grain keeps the cheaper path.
     let first = image.pixel(0, 0)?[3];
     if image.pixels.chunks_exact(4).any(|rgba| rgba[3] != first) {
-        world.surfaces[id].material_flags |= genos_render::MAT_DETAIL_HEIGHT;
+        world.surfaces[id].set_height_span_mm(span_mm);
     }
     let rect = &mut world.surfaces[id].color;
     for i in 0..2 {
@@ -170,11 +170,14 @@ fn terrain_detail_uses_varying_alpha_for_relief_and_keeps_the_gutter_out_of_the_
             height: 1,
             pixels: vec![128, 128, 128, 255, 128, 128, 128, right],
         };
-        let Some(id) = detail_surface(&mut world, &image) else {
+        let Some(id) = detail_surface(&mut world, &image, 48) else {
             panic!("valid terrain detail");
         };
         let surface = world.surfaces[id];
         assert_eq!(surface.material_flags & genos_render::MAT_DETAIL_HEIGHT != 0, height);
+        if height {
+            assert_eq!(surface.height_span_mm(), 48);
+        }
         assert_eq!(surface.color[2..], [2, 1]);
     }
 }
@@ -314,10 +317,11 @@ impl Stream {
             damage.add_model(world, &model, fixed, &obstacles);
         }
         obstacles.build();
-        let id = if let Some(path) = detail {
+        let id = if let Some(detail) = detail {
+            let path = &detail.path;
             let bytes = std::fs::read(dir.join(path)).map_err(|e| format!("{path}: {e}"))?;
             let image = genos_load::decode_image(&bytes).map_err(|e| format!("{path}: {e:?}"))?;
-            detail_surface(world, &image)
+            detail_surface(world, &image, detail.span_mm)
                 .ok_or_else(|| format!("cannot add terrain detail {path}"))?
         } else {
             let id = world.surfaces.len();

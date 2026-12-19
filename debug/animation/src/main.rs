@@ -1,6 +1,8 @@
 //! `genos-animation`: the animation debug binary. Headless import dump.
 //! See `debug/animation/README.md`.
 
+mod suspended;
+
 use std::process::ExitCode;
 
 use genos_animation_debug::{apply_setting, dump, dump_gskin, replay_root_x, settings_text};
@@ -14,6 +16,7 @@ const USAGE: &str = "genos-animation: headless animation debug binary (import du
   --set key=value        edit one knob on the Low row and print the text
   --replay               print body x after 60 ticks of a 1 m root translation
   --pose                 print the CPU palette probe (rest identity, child, parent order)
+  --suspended            measure prop swing, tether stretch, final speed, contacts and tip depth
   -h, --help             this text
 
 The object lists skins (joint name, parent, node, notes), clips (name, duration,
@@ -54,6 +57,10 @@ fn run() -> Result<(), String> {
     }
     if path == "--replay" {
         println!("root_x {}", replay_root_x());
+        return Ok(());
+    }
+    if path == "--suspended" {
+        suspended::probe();
         return Ok(());
     }
     if path == "--pose" {

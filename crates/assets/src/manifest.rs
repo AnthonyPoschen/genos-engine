@@ -45,12 +45,42 @@ pub fn known_role(role: &str) -> bool {
     ROLES.iter().any(|(r, _)| *r == role)
 }
 
-/// A weapon slot or a body slot: the mounts it accepts, and the per-item
+/// One anchor on a named strip of discrete positions local to this item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub name: String,
+    /// Zero-based first position occupied when mounting here.
+    pub start: u32,
+    /// Total positions on the strip, shared by all its anchors.
+    pub length: u32,
+}
+
+impl Space {
+    fn parse(v: &Value, at: &str) -> Result<Self, String> {
+        let name = text(v, "name").ok_or_else(|| format!("{at}.space needs a name"))?;
+        let number = |key: &str| v.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| format!("{at}.space.{key} must be a nonnegative integer"));
+        let start = number("start")?;
+        let length = number("length")?;
+        if start >= length {
+            return Err(format!("{at}.space: start {start} is outside {name} of length {length}"));
+        }
+        Ok(Self { name, start, length })
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        genos_json::object([("name", string(self.name.clone())), ("start", genos_json::int(self.start.into())), ("length", genos_json::int(self.length.into()))])
+    }
+}
+
+/// A slot on a weapon, body or equipment item and the per-item
 /// overrides of this one owner.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Slot {
     /// The slot's name in the main mesh document.
     pub name: String,
+    /// Slots without a space are independent.
+    pub space: Option<Space>,
     /// Any one of these mounts will do.
     pub accepts: Vec<Mount>,
     /// The attachment categories the slot takes; empty takes any.
@@ -123,7 +153,12 @@ fn slot(v: &Value) -> Result<Slot, String> {
             .collect::<Result<Vec<_>, _>>()?,
         _ => Vec::new(),
     };
-    Ok(Slot { accepts: mounts(v.get("accepts"), &format!("{at}.accepts"))?, categories: texts(v.get("categories")), exclude: texts(v.get("exclude")), fit, name })
+    let space = v.get("space").map(|s| Space::parse(s, &at)).transpose()?;
+    let accepts = mounts(v.get("accepts"), &format!("{at}.accepts"))?;
+    if space.is_some() && (accepts.is_empty() || accepts.iter().any(|m| m.span_param().is_none())) {
+        return Err(format!("{at}.space requires mounts with a discrete footprint"));
+    }
+    Ok(Slot { space, accepts, categories: texts(v.get("categories")), exclude: texts(v.get("exclude")), fit, name })
 }
 
 fn item(v: &Value, library: Option<(&str, Option<&str>)>) -> Result<Item, String> {
@@ -133,7 +168,13 @@ fn item(v: &Value, library: Option<(&str, Option<&str>)>) -> Result<Item, String
         Some(Value::Array(list)) => list.iter().enumerate().map(|(i, f)| AssetRef::from_json(f).map_err(|e| format!("{name}: files[{i}]: {e}"))).collect::<Result<_, _>>()?,
         Some(_) => return Err(format!("{name}: files is a list of references")),
     };
-    let slots = v.get("slots").and_then(Value::as_array).map_or(&[][..], |l| l).iter().map(slot).collect::<Result<_, _>>().map_err(|e| format!("{name}: {e}"))?;
+    let slots: Vec<Slot> = v.get("slots").and_then(Value::as_array).map_or(&[][..], |l| l).iter().map(slot).collect::<Result<_, _>>().map_err(|e| format!("{name}: {e}"))?;
+    let mut lengths = std::collections::BTreeMap::new();
+    for space in slots.iter().filter_map(|s| s.space.as_ref()) {
+        if lengths.insert(&space.name, space.length).is_some_and(|n| n != space.length) {
+            return Err(format!("{name}: inconsistent lengths for shared space {}", space.name));
+        }
+    }
     Ok(Item {
         role: text(v, "role").or_else(|| library.and_then(|(_, role)| role.map(str::to_owned))).unwrap_or_default(),
         description: text(v, "description").unwrap_or_default(),
@@ -193,6 +234,9 @@ impl Manifest {
                 .iter()
                 .map(|s| {
                     let mut pairs = vec![("name".to_owned(), string(s.name.clone())), ("accepts".to_owned(), array(s.accepts.iter().map(Mount::to_json).collect()))];
+                    if let Some(space) = &s.space {
+                        pairs.push(("space".to_owned(), space.to_json()));
+                    }
                     if !s.categories.is_empty() {
                         pairs.push(("categories".to_owned(), array(s.categories.iter().cloned().map(string).collect())));
                     }
@@ -222,7 +266,7 @@ mod tests {
             family: None,
             files: vec![AssetRef::path("assets/attachments/optics/elcan/elcan.json")],
             provides: vec![Mount::parse("picatinny,rail_slots=5").unwrap_or_default()],
-            slots: vec![Slot { name: "rail".into(), accepts: vec![Mount::parse("picatinny,rail_slots=2").unwrap_or_default()], categories: vec!["light".into()], ..Slot::default() }],
+            slots: vec![Slot { name: "rail".into(), space: Some(Space { name: "top".into(), start: 1, length: 3 }), accepts: vec![Mount::parse("picatinny,rail_slots=2").unwrap_or_default()], categories: vec!["light".into()], ..Slot::default() }],
         };
         let text = Manifest::item_text(&key, &written);
         let read = genos_json::parse(&text).and_then(|v| Manifest::from_json(&v)).unwrap_or_default();

@@ -10,6 +10,7 @@
 //! genos-assets catalogue [--json] [--root DIR]
 //! genos-assets search [QUERY...] [--role R] [--family F] [--mount M] [--slot S] [--limit N] [--json]
 //! genos-assets related PATH|KEY|NAME [--json]
+//! genos-assets layout HOST [SLOT=ITEM ...] [--json]
 //! genos-assets fits WEAPON [SLOT] | fits --attachment ITEM [--json]
 //! genos-assets new KIND NAME --description TEXT [--role R] [--category C] [--tags A,B]
 //!     [--mount ID[,param=value]...]... [--slot NAME=ID[,param=value]...]... [--force]
@@ -73,6 +74,10 @@ logical assets (docs/systems/asset-organization.md):
       Mount matching: every item judged against the weapon's slots (one
       slot, or all), or every weapon slot the item fits, with the reason
       for each refusal and the mesh document option that equips it.
+  genos-assets layout HOST [SLOT=ITEM ...] [--json]
+      Check one complete selection on a host. Show occupied ranges with
+      exclusive ends. A misfit or an overlap exits 1. Use names, paths or
+      keys for HOST and ITEM. Example: layout vest left=case right=case
   genos-assets new KIND NAME --description TEXT [--role R] [--category C] [--tags A,B]
                    [--mount ID[,param=value]...]... [--slot NAME=ID[,param=value]...]... [--force]
       Make a family or library item: the folder (assets/weapons/NAME,
@@ -264,8 +269,8 @@ fn run() -> Result<ExitCode, String> {
             println!("forgot {} key {}", gone.path, gone.key);
             Ok(ExitCode::SUCCESS)
         }
-        "catalogue" | "search" | "related" | "fits" | "new" => logical(&args, &root, &index),
-        other => Err(format!("unknown command {other}; the commands are refs, check, actions, key, sync, forget, catalogue, search, related, fits and new")),
+        "catalogue" | "search" | "related" | "fits" | "layout" | "new" => logical(&args, &root, &index),
+        other => Err(format!("unknown command {other}; the commands are refs, check, actions, key, sync, forget, catalogue, search, related, fits, layout and new")),
     }
 }
 
@@ -273,7 +278,7 @@ fn print_json(value: &genos_json::Value) {
     println!("{}", genos_json::encode(value));
 }
 
-/// The logical-asset commands: catalogue, search, related, fits and new.
+/// The logical-asset commands: catalogue, search, related, fits, layout and new.
 fn logical(args: &Args, root: &std::path::Path, index: &Index) -> Result<ExitCode, String> {
     let cat = Catalogue::build(index);
     match args.command.as_str() {
@@ -311,6 +316,7 @@ fn logical(args: &Args, root: &std::path::Path, index: &Index) -> Result<ExitCod
             Ok(ExitCode::SUCCESS)
         }
         "fits" => fits_cmd(args, &cat),
+        "layout" => layout_cmd(args, &cat),
         _ => new_cmd(args, root, &cat),
     }
 }
@@ -366,6 +372,39 @@ fn search_cmd(args: &Args, cat: &Catalogue) -> Result<ExitCode, String> {
         }
     }
     Ok(if hits.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
+fn layout_cmd(args: &Args, cat: &Catalogue) -> Result<ExitCode, String> {
+    use genos_json::{array, object, string, Value};
+    let (host, choices) = args.paths.split_first().ok_or("layout takes HOST [SLOT=ITEM ...]")?;
+    let host = cat.find(host)?;
+    let mut assignments = Vec::new();
+    for choice in choices {
+        let (slot, item) = choice.split_once('=').ok_or("layout takes SLOT=ITEM")?;
+        assignments.push((slot, cat.find(item)?));
+    }
+    match cat.check_layout(host, &assignments) {
+        Ok(placements) => {
+            if args.has("--json") {
+                print_json(&object([("fits", Value::Bool(true)), ("placements", array(placements.iter().map(|f| cat.fit_json(f)).collect()))]));
+            } else {
+                for fit in &placements {
+                    let range = fit.footprint.as_ref().map_or(String::new(), |p| format!(" on {} {:?}", p.space, p.positions));
+                    println!("{}{range}", cat.fit_line(fit, true));
+                }
+                println!("{} placed", placements.len());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(why) => {
+            if args.has("--json") {
+                print_json(&object([("fits", Value::Bool(false)), ("why", string(why))]));
+            } else {
+                println!("{why}");
+            }
+            Ok(ExitCode::FAILURE)
+        }
+    }
 }
 
 fn fits_cmd(args: &Args, cat: &Catalogue) -> Result<ExitCode, String> {

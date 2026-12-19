@@ -1080,7 +1080,7 @@ impl Gpu {
             count: u32,
             bindings: *const Binding,
         }
-        let bindings: Vec<Binding> = [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+        let bindings: Vec<Binding> = [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
             .iter()
             .map(|&b| Binding {
                 binding: b,
@@ -1754,6 +1754,7 @@ impl Gpu {
                 (19, self.lighting.restir_buf.buffer),
                 (20, self.bound_or_standin(&self.lighting.area_mean)),
                 (21, self.bound_or_standin(&self.lens_hist)),
+                (22, self.bound_or_standin(&self.cone.landscape)),
                 (1, self.bound_or_standin(if next { &self.cone.next[0] } else { &self.cone.table })),
                 (2, self.bound_or_standin(&self.cone.fine)),
                 (3, self.bound_or_standin(&self.cone.records)),

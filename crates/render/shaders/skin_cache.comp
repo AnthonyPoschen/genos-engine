@@ -1,0 +1,20 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define SKIN_COMPUTE
+#include "skin_dqs.glsl"
+
+layout(local_size_x = 128) in;
+layout(push_constant) uniform Pose {
+    uint base;
+} pose;
+layout(std430, set = 0, binding = 9) writeonly buffer Transforms {
+    SkinTransform items[];
+} transforms;
+
+void main() {
+    uint vertex = gl_GlobalInvocationID.x;
+    uvec4 header = floatBitsToUint(bones.items[pose.base].real);
+    if (vertex >= header.y) return;
+    uint outputBase = floatBitsToUint(bones.items[pose.base].dual.x) - 1u;
+    transforms.items[outputBase + vertex] = corrected_dqs(pose.base + 1u, header, vertex);
+}

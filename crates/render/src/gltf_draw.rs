@@ -141,8 +141,10 @@ impl SurfaceBatch<'_> {
         if !accepts(self.color, &color) || normal_rough.as_ref().is_some_and(|n| !accepts(self.normal, n)) {
             return None;
         }
-        let color = Shelf::append(self.color, color);
-        let normal = normal_rough.map_or([0; 4], |image| Shelf::append(self.normal, image));
+        let color = Shelf::append(self.color, color, self.surfaces.iter().map(|s| s.packed_tiles().0));
+        let normal = normal_rough.map_or([0; 4], |image| {
+            Shelf::append(self.normal, image, self.surfaces.iter().map(|s| s.packed_tiles().1))
+        });
         self.surfaces.push(Surface {
             color,
             normal,
@@ -637,9 +639,18 @@ impl Shelf {
         }
     }
 
-    fn append(atlas: &mut MaterialAtlas, image: RgbaImage) -> [u32; 4] {
+    fn append(
+        atlas: &mut MaterialAtlas,
+        (width, height, rgba): RgbaImage,
+        tiles: impl Iterator<Item = [u32; 4]>,
+    ) -> [u32; 4] {
+        let (w, h, pixels) = fit_shelf(width, height, rgba);
+        // Check before widening a compact atlas. Reuse leaves its stride and content key intact.
+        if let Some(rect) = Self::resident(atlas.width, &atlas.rgba, tiles, w, h, &pixels) {
+            return rect;
+        }
         let mut shelf = Self::from_atlas(atlas);
-        let rect = place_image(&mut shelf, Some(image));
+        let rect = shelf.tile(w, h, &pixels);
         atlas.width = shelf.width;
         atlas.height = shelf.height;
         atlas.rgba = shelf.rgba;
@@ -662,19 +673,30 @@ impl Shelf {
         shelf
     }
 
-    fn tile(&mut self, w: u32, h: u32, pixels: &[u8]) -> [u32; 4] {
+    fn resident(
+        stride: u32,
+        rgba: &[u8],
+        mut tiles: impl Iterator<Item = [u32; 4]>,
+        w: u32,
+        h: u32,
+        pixels: &[u8],
+    ) -> Option<[u32; 4]> {
+        let last_x = stride.checked_sub(w)?;
+        let pitch = stride as usize * 4;
+        let last_y = rgba.len().checked_div(pitch)?.checked_sub(h as usize)?;
         let row = w as usize * 4;
-        for &[x, y, width, height] in &self.tiles {
-            if width != w || height != h {
-                continue;
-            }
-            if (0..h).all(|i| {
-                let offset = ((y + i) * self.width + x) as usize * 4;
-                let from = i as usize * row;
-                self.rgba.get(offset..offset + row) == Some(&pixels[from..from + row])
-            }) {
-                return [x, y, w, h];
-            }
+        tiles.find(|&[x, y, width, height]| {
+            width == w && height == h && x <= last_x && y as usize <= last_y
+                && (0..h as usize).all(|i| {
+                    let start = (y as usize + i) * pitch + x as usize * 4;
+                    rgba[start..start + row] == pixels[i * row..(i + 1) * row]
+                })
+        })
+    }
+
+    fn tile(&mut self, w: u32, h: u32, pixels: &[u8]) -> [u32; 4] {
+        if let Some(rect) = Self::resident(self.width, &self.rgba, self.tiles.iter().copied(), w, h, pixels) {
+            return rect;
         }
         let (x, y) = self.place(w, h);
         self.blit(x, y, w, h, pixels);
@@ -744,7 +766,7 @@ fn build_surface(
     if flat_normal {
         flags |= MAT_FLAT_NORMAL;
     }
-    Surface {
+    let mut surface = Surface {
         color: color_rect,
         normal: normal_rect,
         cutoff: alpha_cutoff(m.alpha_mode),
@@ -758,7 +780,11 @@ fn build_surface(
             m.metallic
         },
         material_flags: flags,
+    };
+    if flags & MAT_DETAIL_HEIGHT != 0 {
+        surface.set_height_span_mm(m.height_span_mm);
     }
+    surface
 }
 
 /// The metallic a masked or blended material shades with. Its atlas alpha is
@@ -1483,6 +1509,55 @@ mod tests {
         assert_eq!(px(0), [255, 0, 0, 255]);
         assert_eq!(px(1), [0, 0, 255, 128]);
         assert_ne!(world.color_atlas.key, 0);
+    }
+
+    #[test]
+    fn surface_batch_reuses_animated_textures_across_loads_and_restores() {
+        let mut world = empty_world();
+        let append = |batch: &mut SurfaceBatch<'_>, last, flags| {
+            let mut pixels = vec![23; 16];
+            pixels[15] = last;
+            batch.add_pbr_surface(
+                (2, 2, pixels), Some((2, 2, vec![71; 16])), 0.7, 0.0, flags,
+            ).unwrap()
+        };
+        let original = world.batch_surfaces(|batch| append(batch, 23, MAT_BASE));
+        let first = world.surfaces[original];
+        let stamp = |atlas: &MaterialAtlas| (atlas.width, atlas.height, atlas.key);
+        let old = (stamp(&world.color_atlas), stamp(&world.normal_atlas));
+        let mark = world.mark_surfaces();
+        world.batch_surfaces(|batch| {
+            for _ in 0..64 {
+                let copy = append(batch, 23, MAT_PBR);
+                assert_ne!(copy, original);
+                assert_eq!(batch.surfaces[copy].color, first.color);
+                assert_eq!(batch.surfaces[copy].normal, first.normal);
+                assert_eq!(batch.surfaces[copy].material_flags, MAT_PBR);
+            }
+        });
+        assert_eq!(world.surfaces[original].material_flags, MAT_BASE);
+        assert_eq!((stamp(&world.color_atlas), stamp(&world.normal_atlas)), old);
+        let changed = world.batch_surfaces(|batch| append(batch, 24, MAT_BASE));
+        assert_ne!(world.surfaces[changed].color, first.color);
+        assert_eq!(world.surfaces[changed].normal, first.normal);
+        world.restore_surfaces(mark);
+        assert_eq!(world.surfaces.len(), 1);
+        assert_eq!((stamp(&world.color_atlas), stamp(&world.normal_atlas)), old);
+    }
+
+    #[test]
+    fn surface_batch_compares_every_finish_layer() {
+        let mut world = empty_world();
+        let mut texel = crate::FinishTexel::default();
+        let first = world.add_finish_surface(1, 1, &[texel]).unwrap();
+        let copy = world.add_finish_surface(1, 1, &[texel]).unwrap();
+        assert_eq!(world.surfaces[copy].color, world.surfaces[first].color);
+        assert_eq!(world.surfaces[copy].normal, world.surfaces[first].normal);
+        texel.dirt[3] = 1;
+        texel.params[3] = 2;
+        let changed = world.add_finish_surface(1, 1, &[texel]).unwrap();
+        assert_ne!(world.surfaces[changed].color, world.surfaces[first].color);
+        assert_ne!(world.surfaces[changed].normal, world.surfaces[first].normal);
     }
 
     #[test]

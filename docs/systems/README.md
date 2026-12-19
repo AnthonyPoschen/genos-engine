@@ -19,6 +19,8 @@ Each record uses these headings:
 
 ## Records
 
+- [Game packaging](packaging.md) builds a release executable and bundles its project files for one desktop target.
+
 - [Input](input.md) owns the keyboard, the mouse, the gamepad slots, the touch points, and the action maps.
 - [Window](window.md) owns the Wayland seat, the X11 fallback, focus, pointer lock, and fullscreen.
 - [Math](math.md) owns positions, directions, matrices, quaternions, the headless exposure curves, and the proposed bloom chain.
@@ -27,7 +29,7 @@ Each record uses these headings:
 - [Fracture](fracture.md) owns the offline Voronoi cook and the `.gfract` asset. The step does not cook.
 - [Scopes](scopes.md) owns the optic data, the aim-down-sights eye and the lens pass: the world is rendered once at 1x, a magnified optic is a screen-space lens that traces the eye's ray through a model of the optic (magnification, exit pupil, parallax, glass) and reads the 1x frame, with a bicubic sample and a jittered lens history; the lens is a hole in the weapon; a reflex dot is drawn at its parallax-free distance. No picture-in-picture (ADR 0052). Debug binary: `debug/scopes`.
 - [Weapons](weapons.md) owns the weapon rigs (a bone per standard role), the `.weapon` mechanism data, the replicable weapon state model, the firing cycle and the cosmetic casings. Debug binary: `debug/weapons`.
-- [Networking](networking.md) owns the tick, `NetId`, `InputFrame`, `NetPos`, the snapshot delta codec, the datagram, the seeded link, owned-body prediction, and interpolation (steps N1 to N7 of the [core-networking plan](core-networking/plan.md)). Debug binary: `debug/networking`.
+- [Networking](networking.md) owns the tick, `NetId`, `InputFrame`, `NetPos`, the snapshot delta codec, the datagram, the seeded link, owned-body prediction, and interpolation (steps N1 to N7 of the [core-networking plan](core-networking/plan.md)). Debug binary: `debug/networking`. The [game server](game-server.md) covers UDP hosting, physics, scoped events and replay.
 - [Scene](scene.md) owns the camera, the scripted layout, the coordinate frame, and the agent endpoint.
 - [Renderer](renderer.md) owns the Vulkan draw, the world, and culling.
 - [Flora generation](flora-generation.md) covers seeded plants, shared branches, wind and visibility. The [experiment history](geometry/flora-progress.md) tracks density, cover and frame cost.

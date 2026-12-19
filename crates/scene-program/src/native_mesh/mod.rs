@@ -9,6 +9,8 @@ use std::path::Path;
 pub(crate) mod animated;
 mod corrected_skin;
 mod geometry;
+mod lod;
+pub use lod::SkinLod;
 mod spawn;
 pub(crate) mod stage;
 pub(crate) mod textures;
@@ -280,13 +282,13 @@ fn push_mesh_object(objects: &mut Vec<Object>, mesh: Triangulated, surface: Cach
     let texcoords = if surface.textured { mesh.texcoords } else { Vec::new() };
     let kind = if let Some(skin) = skin {
         DrawKind::SkinnedMesh {
-            vertices: mesh.vertices,
-            normals: mesh.normals,
-            texcoords,
+            vertices: mesh.vertices.into(),
+            normals: mesh.normals.into(),
+            texcoords: texcoords.into(),
             color: surface.flat_color,
-            colors: vertex_colors,
-            joints: mesh.joints,
-            weights: mesh.weights,
+            colors: vertex_colors.into(),
+            joints: mesh.joints.into(),
+            weights: mesh.weights.into(),
             pose: genos_render::identity_pose(),
             emission: [0.0; 3],
             surface: surface.index,

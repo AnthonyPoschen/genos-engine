@@ -5,6 +5,9 @@
 #include "skin_dqs.glsl"
 #include "strands.glsl"
 #include "terrain_morph.glsl"
+#define HEIGHT_VERTEX
+#include "material_atlas.glsl"
+#include "detail_height.glsl"
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec3 in_albedo;
 layout(location = 2) in vec3 in_normal;
@@ -33,11 +36,12 @@ layout(std430, set = 0, binding = 3) readonly buffer Instances {
     Instance items[];
 } instances;
 void main() {
-    Instance item = instances.items[uint(gl_InstanceIndex) >> 16u];
+    Instance item = instances.items[raster_instance(uint(gl_InstanceIndex))];
     vec3 local_pos = in_pos;
     vec3 local_normal = in_normal;
     vec3 local_albedo = in_albedo;
     terrain_morph(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
+    displace_detail(item, in_uv, local_normal, local_pos);
     deform_vertex(item, in_uv, in_joints, in_weights, local_pos, local_normal, local_albedo);
     // The inverse transpose: a weapon squeezed for a zoomed optic (scope.rs
     // viewmodel_pose) keeps its true normals.

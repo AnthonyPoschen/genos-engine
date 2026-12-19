@@ -404,6 +404,8 @@ pub use held::view_wear as mesh_view_wear;
 #[cfg(feature = "mesh")]
 pub mod weapon_view;
 #[cfg(feature = "mesh")]
+mod cartridge;
+#[cfg(feature = "mesh")]
 pub mod weapon_finish;
 #[cfg(feature = "mesh")]
 pub use weapon_view::command as mesh_view_weapon;
@@ -465,6 +467,7 @@ const SLIDER_KNOBS: &[&str] = &[
     "limit_side_hi",
     "limit_twist_lo",
     "limit_twist_hi",
+    "lighting_cone_landscape_cache_mib",
 ];
 /// Unordered choices. A long list of scenes uses the same dropdown.
 const DROP_KNOBS: &[&str] = &[

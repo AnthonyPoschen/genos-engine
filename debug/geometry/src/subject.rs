@@ -29,8 +29,8 @@ pub fn add(world: World) -> Result<World, String> {
                 vertices,
                 texcoords,
                 ..
-            }
-            | DrawKind::SkinnedMesh {
+            } => !texcoords.is_empty() && vertices.iter().any(|point| point[2] > KIT_FRONT_Z),
+            DrawKind::SkinnedMesh {
                 vertices,
                 texcoords,
                 ..

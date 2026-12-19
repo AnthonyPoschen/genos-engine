@@ -103,13 +103,15 @@ The M4 manifest (`assets/meshes/m4_rifle.manifest`) is the worked example of slo
 
 ## Mount standards
 
-The list is `mount::STANDARDS`. A parameter is **room** (the slot's value is the room, the item's must not be larger), **same** (must be equal) or **info** (not matched).
+The list is `mount::STANDARDS`. A **span** is a room parameter counted in discrete positions. A parameter is **room** (the slot's value is the room, the item's must not be larger), **same** (must be equal) or **info** (not matched).
 
 | Standard | Sort | What it is | Parameters |
 |---|---|---|---|
-| `picatinny` | rail | MIL-STD-1913: 10.01 mm slot pitch, 5.23 mm slots, 21.2 mm across the top | `rail_slots` (room: free slots; the item's clamp and the body where it rests on the rail), `height_over_bore_mm` (info) |
+| `socket` | socket | Equipment interface named by the project | `profile` (required, same nonblank text on both sides) |
+| `webbing` | webbing | Load-bearing webbing | `columns` (span) |
+| `picatinny` | rail | MIL-STD-1913: 10.01 mm slot pitch, 5.23 mm slots, 21.2 mm across the top | `rail_slots` (span: free slots; the item's clamp and the body where it rests on the rail), `height_over_bore_mm` (info) |
 | `rmr_footprint` | plate | Trijicon RMR screw plate most micro reflex sights share | `height_over_bore_mm` (info) |
-| `m_lok` | rail | M-LOK: 32 mm slots on a 40 mm pitch | `mlok_slots` (room) |
+| `m_lok` | rail | M-LOK: 32 mm slots on a 40 mm pitch | `mlok_slots` (span) |
 | `thread_1_2x28` | thread | 1/2-28 UNEF, right hand (5.56 mm AR-15, M4) | `thread_length_mm` (info), `max_diameter_mm` (room) |
 | `thread_5_8x24` | thread | 5/8-24 UNEF, right hand (7.62x51) | as above |
 | `thread_14x1_lh` | thread | M14x1 left hand (AKM, 7.62x39) | as above |
@@ -118,6 +120,12 @@ The list is `mount::STANDARDS`. A parameter is **room** (the slot's value is the
 | `ak_mag_well` | magazine_well | AK: rock-in insert, front lug and rear catch | `caliber` (same), `rounds` (info) |
 | `ak_side_dovetail` | dovetail | AK receiver left-wall side rail (Warsaw Pact optic mount) | `height_over_bore_mm` (info) |
 | `humanoid_body` | body | A body on a humanoid skeleton: clothing and kit fit one body type | `body` (same) |
+
+For a fitted holster, put `{"mount":"socket","profile":"service_pistol"}`
+in the holster slot's `accepts` and in the pistol's `provides`.
+The profile names the interface. Several items can share it.
+`genos-assets fits holster pistol --json` reports a missing or different
+profile. The check compares names exactly and does not measure the mesh.
 
 A new standard is added in `mount.rs` and in this table in the same change.
 
@@ -130,6 +138,40 @@ An item fits a slot when all of these hold:
 3. Some mount the slot accepts and some mount the item provides are the same standard, no room parameter of the item is larger than the slot's, and every same parameter is equal.
 
 `fits` lists each refusal's reasons (`rail_slots 16 is more than the slot's 11`; `category optic; the slot takes laser, light, sight`; `m4 excludes it on top`) and the option of the weapon's mesh document that equips the item. A physical clash the mount data cannot see (a scope bell that hits a sight post) is the fit check's job: `assets/source/m4/build/fit_check.py` places every option; the follow-up below runs it over every weapon and option pair that `fits` reports.
+
+### Shared attachment space
+
+A host can have several slots along one strip of webbing or rail. Add a
+`space` to each slot on the strip. Each slot gives the same strip name
+and total length, plus the zero-based position where an item starts.
+
+```json
+{
+  "name": "left",
+  "accepts": [{"mount": "webbing"}],
+  "categories": ["pouch"],
+  "space": {"name": "front", "start": 0, "length": 3}
+}
+```
+
+A pouch providing `{"mount":"webbing","columns":2}` at `left` occupies
+positions 0 and 1. A second pouch can start at 2 if it covers one column.
+Use a new strip name across a gap such as a buckle. For Picatinny or
+M-LOK the item gives `rail_slots` or `mlok_slots` respectively. The
+first matching mount pair with a positive whole span that fits determines
+the footprint. Slots without `space` stay independent.
+
+`fits` checks one candidate against an empty strip. Use
+`genos-assets layout vest left=double middle=single --json` to check
+the combination. If `middle` starts at 1, the command exits 1 and names
+the overlapping ranges. Ranges exclude the end. A valid selection
+returns each placement and exits 0. Omit a placement to free its space.
+
+Call `Catalogue::check_layout(host, &[(slot_name, item_index)])` with
+the full proposed selection for **one host instance** before applying it.
+Two instances of the same vest each have their own space. The caller owns
+the selection. The check has no side effects and does not drive mesh slots
+or detect geometric intersections.
 
 ## Search
 
@@ -145,6 +187,7 @@ Filters: `role` (with synonyms), `family`, `mount` (provided or accepted), `slot
 | `genos-assets search [QUERY] [--role] [--family] [--mount] [--slot] [--limit N] [--json]` | `editor_assets_search` (`query`, `role`, `family`, `mount`, `slot`, `offset`, `limit`) | Ranked results: name, role, description, path, key, family, category, thumbnail, member count. Suggestions on a miss; the CLI exits 1. |
 | `genos-assets related PATH\|KEY\|NAME [--json]` | `editor_assets_related` (`target`, `slot`) | Files, tags, materials, mounts, slots, uses, used by, family, fits. |
 | `genos-assets fits WEAPON [SLOT]`, `fits --attachment ITEM` | `editor_assets_related` with `slot` | Every item judged against the slot, or every weapon slot the item fits. |
+| `genos-assets layout HOST [SLOT=ITEM ...] [--json]` | CLI | Check a complete selection. Use names, paths or keys for the host and items. |
 | `genos-assets new KIND NAME --description TEXT [--role] [--category] [--tags A,B] [--mount ID,param=value]... [--slot NAME=ID,param=value]... [--force]` | none (an agent runs the CLI) | The folder in the right place, `NAME.manifest`, a `CREDITS.md` stub, the manifest's registry line. Refuses an existing name, or a close name of the same role, and prints similar assets; `--force` makes it anyway. `--slot` takes `categories=optic\|sight` among its parameters. |
 
 The arguments are the only input. There is no environment variable. `new` writes inside the project (`--root`, default the current directory); it is not an output-writing debug command.
@@ -163,8 +206,11 @@ Agents can query companions and filter by role through
 | A manifest does not parse | `manifest_unreadable` (error) |
 | A manifest item has no role, an unknown role, or no description | `manifest_no_role`, `manifest_role_unknown`, `manifest_no_description` (warnings) |
 | A manifest lists no file yet | `manifest_no_files` (note) |
+| Missing or conflicting strip length, invalid start or mount without discrete positions | `genos-assets check` reports `manifest_unreadable`. Inspect valid spaces with `related HOST --json`. |
+| Missing, fractional or oversized item span | `fits HOST SLOT --json` reports the reason. |
+| Duplicate slot or overlapping attachments | `layout HOST SLOT=ITEM ... --json` reports the conflict. |
 | An attachment, magazine or garment provides no mount; an attachment has no category | `attachment_no_mount`, `attachment_no_category` (warnings) |
-| A mount names an unknown standard or parameter | `mount_unknown` (warning) |
+| A mount names an unknown standard or parameter, or lacks a valid socket profile | `mount_unknown` (warning) |
 | A slot accepts a mount no item provides | `slot_mount_unprovided` (note) |
 | A manifest slot is not in the main mesh document | `slot_not_in_document` (warning) |
 | A mesh document option puts an item on a slot it does not fit | `slot_option_misfit` (warning, with the reasons) |
@@ -196,7 +242,7 @@ The catalogue is built from the index it reads (`Index::build`), plus one read o
 
 ## Limits and follow-ups
 
-- Rail occupancy is one number per slot. Two slots on one rail (`rail_top` and `optic_offset` on the RAS top rail) do not yet share a rail range; a later change gives a slot a rail name and a slot range.
+- Shared space measures one contiguous strip. Separate rows do not reserve positions on each other.
 - The fit check (`fit_check.py`) is per weapon and Python. A follow-up reads `genos-assets fits --json` and places every weapon and option pair that fits.
 - Thumbnails are the main texture's albedo; meshes need a rendered thumbnail (see [asset browser](asset-browser.md)).
 - The panel shows roles and descriptions in rows of the existing tree. A grouped view by family, a fits view for a selected slot, and thumbnails in rows are later UI work.

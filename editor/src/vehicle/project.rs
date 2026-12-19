@@ -84,31 +84,72 @@ impl PreviewVehicle {
         controls: &Controls<'_>,
         parked: &[Hull],
     ) -> Result<View, String> {
+        self.look(controls);
+        self.vehicle.car.set_parked(parked);
+        self.vehicle.drive(live, controls);
+        live.sync_terrain_damage(controls.seconds);
+        self.place(live)?;
+        Ok(self.view(live, controls, parked))
+    }
+
+    /// Present an externally simulated vehicle without stepping local physics.
+    /// Supply the ground point between the axles, yaw in radians and
+    /// signed speed in m/s paired with steering from -1 left to +1 right.
+    /// Only the driver supplies controls and receives a camera.
+    ///
+    /// # Errors
+    /// The pose is invalid or the vehicle is no longer resident.
+    pub fn present(
+        &mut self,
+        live: &mut LiveScene,
+        center: Vec3,
+        yaw: f32,
+        [speed, steer]: [f32; 2],
+        controls: Option<&Controls<'_>>,
+        parked: &[Hull],
+    ) -> Result<Option<View>, String> {
+        self.vehicle.car.present(center, yaw, speed, steer, &|p| live.terrain_height(p))?;
+        if let Some(driver) = controls {
+            self.look(driver);
+            let (_, throttle, _) = driver.driving(&mut self.vehicle.steer);
+            self.vehicle.throttle = throttle.abs();
+        } else {
+            self.vehicle.active = false;
+            self.vehicle.look = [0.; 2];
+        }
+        self.place(live)?;
+        Ok(controls.map(|driver| self.view(live, driver, parked)))
+    }
+
+    fn look(&mut self, controls: &Controls<'_>) {
         let vehicle = &mut self.vehicle;
         vehicle.active = true;
-        vehicle.cab ^= controls.pressed(Key::key_c);
+        vehicle.cab ^= controls.pressed(Key::key_c) || controls.pressed(Key::gamepad_right_stick_press);
         vehicle.look[0] += controls.look[0];
         vehicle.look[1] = (vehicle.look[1] + controls.look[1]).clamp(-1., 0.6);
-        vehicle.car.set_parked(parked);
-        vehicle.drive(
-            live,
-            controls.seconds,
-            controls.movement,
-            controls.down(Key::key_space),
-        );
-        live.sync_terrain_damage(controls.seconds);
-        self.hull = vehicle.car.hull().ok_or("vehicle has no chassis")?;
-        if !vehicle.place(live, Some(self.shadow_depth)) {
+    }
+
+    fn place(&mut self, live: &mut LiveScene) -> Result<(), String> {
+        self.hull = self.vehicle.car.hull().ok_or("vehicle has no chassis")?;
+        if !self.vehicle.place(live, Some(self.shadow_depth)) {
             return Err("vehicle is no longer resident".into());
         }
-        let (eye, yaw, pitch) = vehicle.camera(live, parked);
-        let speed = vehicle.car.speed() * 3.6;
-        Ok(View {
+        Ok(())
+    }
+
+    fn view(&self, live: &LiveScene, controls: &Controls<'_>, parked: &[Hull]) -> View {
+        let (eye, yaw, pitch) = self.vehicle.camera(live, parked);
+        let speed = self.vehicle.car.speed() * 3.6;
+        View {
             eye,
             yaw,
             pitch,
-            hint: format!("{speed:.0} km/h    WASD drive    Space brake    C view"),
-        })
+            hint: if controls.using_gamepad() {
+                format!("{speed:.0} km/h    RT drive    LT brake    LB + RT reverse    RS view")
+            } else {
+                format!("{speed:.0} km/h    WASD drive    Space brake    C view")
+            },
+        }
     }
 
     /// Stop without moving the vehicle or resetting its condition.

@@ -1,0 +1,207 @@
+use super::{
+    f32_of,
+    preview::{Controls, LiveScene, OpenPreview, PlayMenu, Preview, ScreenInput},
+    sound::Sound,
+    PointerLock,
+};
+use genos_input::{InputCode, InputSystem};
+use genos_render::{Renderer, ScreenRect};
+use genos_scene::Camera;
+use genos_window::{FocusGate, Lifecycle, Window};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// Start the project's Play session directly from an installed directory.
+pub fn launch_game(id: &str, title: &str, scene: &str, open: OpenPreview) -> ! {
+    genos_window::release_driver_on_process_exit();
+    match run(id, title, Path::new(scene), open) {
+        Ok(()) => genos_window::exit(0),
+        Err(error) => {
+            eprintln!("{title}: {error}");
+            genos_window::exit(1)
+        }
+    }
+}
+
+fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), String> {
+    let mut frames = None;
+    let mut out = PathBuf::from("genos-debug/game");
+    let mut args = env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--help" | "-h") => {
+                println!("{title}\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
+                return Ok(());
+            }
+            Some("--frames") => {
+                frames = Some(
+                    args.next()
+                        .and_then(|n| n.to_str()?.parse::<u32>().ok())
+                        .filter(|n| *n > 0)
+                        .ok_or("--frames needs a positive count")?,
+                );
+            }
+            Some("--out") => {
+                out = std::path::absolute(args.next().ok_or("--out needs a directory")?)
+                    .map_err(|e| e.to_string())?;
+            }
+            _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
+        }
+    }
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let root = exe.parent().ok_or("missing game directory")?;
+    env::set_current_dir(root).map_err(|e| e.to_string())?;
+    let mut live = LiveScene::open_game(root, scene, &out)?;
+    let mut camera = Camera::opening();
+    live.opening_view(&mut camera)?;
+    let mut project = open(&mut live)?;
+    let mut window = Window::open_named_on(1280, 720, id, title, None)?;
+    window.install_seat_pump();
+    Renderer::set_blocker(genos_window::seat_enter, genos_window::seat_leave);
+    let first = window.pump();
+    if first.closing {
+        return Ok(());
+    }
+    let (renderer, permit) =
+        Renderer::open(window.display, window.surface, first.width, first.height)?;
+    let mut owner = Lifecycle::new(window, renderer, permit);
+    play(
+        &mut owner,
+        &mut live,
+        &mut camera,
+        project.as_mut(),
+        frames,
+        &out,
+    )
+}
+
+fn play(
+    owner: &mut Lifecycle<Renderer>,
+    live: &mut LiveScene,
+    camera: &mut Camera,
+    project: &mut dyn Preview,
+    mut frames: Option<u32>,
+    out: &Path,
+) -> Result<(), String> {
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut focus = FocusGate::default();
+    let mut input = InputSystem::new();
+    let mut pointer = PointerLock::default();
+    let mut previous: Option<[f32; 2]> = None;
+    let mut clock = Instant::now();
+    let mut sound = Sound::project(None);
+    let mut menu = None;
+    loop {
+        let frame = window.pump();
+        if frame.closing {
+            break;
+        }
+        let active = frame.focused && !frame.minimized;
+        if let Some(sound) = &sound {
+            sound.output.mute(!active);
+        }
+        if frame.minimized {
+            pointer.follow(window, false, [0.; 2]);
+            previous = None;
+            super::wait_deadline(Duration::from_millis(16));
+            continue;
+        }
+        if frame.resized
+            || genos_window::extent_changed(
+                renderer.width(),
+                renderer.height(),
+                frame.width,
+                frame.height,
+            )
+        {
+            renderer.resize(frame.width, frame.height)?;
+        }
+        let gated = focus.gate(&frame);
+        input.begin_frame();
+        window.write_devices(&mut input, &gated);
+        input.poll_gamepads();
+        let at = [frame.pointer_x, frame.pointer_y];
+        let size = [renderer.width(), renderer.height()];
+        let viewport = size.map(f32_of);
+        let looking =
+            active && project.screen().is_none() && input.mouse.down(InputCode::mouse_right);
+        let (position, motion) = pointer.input(at, &gated);
+        let mut look = [0.; 2];
+        if let (true, Some([x, y])) = (looking, previous) {
+            let [dx, dy] = motion.unwrap_or([at[0] - x, at[1] - y]);
+            look = [dx * 0.008, -dy * 0.008];
+        }
+        previous = looking.then_some(at);
+        pointer.follow(window, looking, at);
+        let dt = clock.elapsed().as_secs_f32().min(0.1);
+        clock = Instant::now();
+        let mut controls = Controls::sample(dt, active.then_some(&input), look);
+        controls.screen = ScreenInput {
+            size,
+            position,
+            down: gated.mouse_left,
+            wheel: gated.wheel_y,
+        };
+        if active && input.mouse.pressed(InputCode::mouse_left) {
+            controls.menu_choice = PlayMenu::game_overlay(menu.as_ref(), "", viewport, position).1;
+        }
+        let view = project.update(live, controls)?;
+        renderer.follow_camera_motion(camera.position, view.eye);
+        camera.set_pose(view.eye, view.yaw, view.pitch);
+        live.pump(camera, renderer)?;
+        if let Some(sound) = &mut sound {
+            let (listener, mut environment) = sound.sample(camera, Some(live), None);
+            environment.boat = project.motorboat();
+            environment.drive = project.drive_sound(live);
+            sound.output.update(live.epoch(), dt, listener, environment);
+        }
+        menu = project.menu();
+        let last = frames == Some(1);
+        renderer.set_frame_dt(dt);
+        let pixels = if let Some(screen) = project.screen() {
+            renderer.present_pixels(size[0], size[1], screen)?;
+            last.then(|| screen.to_vec())
+        } else {
+            let overlay = menu_overlay(menu.as_ref(), &view.hint, viewport, position);
+            renderer.draw_with_overlay(live.world(), camera, &overlay, last, false)?
+        };
+        if last {
+            genos_debug::png::write_png(
+                &out.join("game.png"),
+                size[0],
+                size[1],
+                &pixels.ok_or("no frame readback")?,
+            )?;
+            break;
+        }
+        if let Some(count) = &mut frames {
+            *count -= 1;
+        }
+        live.advance(dt);
+    }
+    project.leave(live);
+    Ok(())
+}
+
+fn menu_overlay(
+    menu: Option<&PlayMenu>,
+    hint: &str,
+    viewport: [f32; 2],
+    position: [f32; 2],
+) -> Vec<ScreenRect> {
+    let (paints, _) = PlayMenu::game_overlay(menu, hint, viewport, position);
+    paints
+        .into_iter()
+        .map(|p| ScreenRect {
+            x: p.x,
+            y: p.y,
+            w: p.w,
+            h: p.h,
+            color: p.color,
+        })
+        .collect()
+}

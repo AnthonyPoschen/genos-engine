@@ -9,6 +9,7 @@
 //! (the mechanism's `park` point), because a dual quaternion cannot hide a
 //! vertex.
 
+use crate::cartridge::{self, Cartridge};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -25,8 +26,6 @@ pub const CLIP: &str = "weapon";
 const CASINGS: usize = 4;
 /// Seconds the muzzle-flash marker shows after a shot.
 const FLASH_SECONDS: f64 = 0.03;
-const BRASS: [f32; 3] = [0.72, 0.52, 0.2];
-const FLASH: [f32; 3] = [1.0, 0.78, 0.3];
 
 struct View {
     mech: Mechanism,
@@ -36,6 +35,7 @@ struct View {
     /// Deferred events: (tick, event).
     queue: Vec<(u32, Event)>,
     casings: Vec<Casing>,
+    round: Option<Casing>,
     flashes: Vec<f64>,
     overrides: Vec<(Role, f64)>,
     bones: Vec<String>,
@@ -96,31 +96,17 @@ pub fn dress(snapshot: &mut MeshSnapshot, name: &str, mesh: &genos_meshkernel::M
     let port = socket_at(mesh, Some(&found.ejection.socket)).unwrap_or(park);
     let muzzle = socket_at(mesh, found.socket("muzzle")).unwrap_or(park);
     snapshot.clips.push(SnapshotClip { name: CLIP.into(), duration: 3600.0 });
-    snapshot.held_maps.push(genos_scene::SnapshotMaps::default());
-    let set = u16::try_from(snapshot.held_maps.len()).unwrap_or(u16::MAX);
-    snapshot.face_maps.resize(snapshot.faces.len(), 0);
-    let (len, radius) = (found.ejection.length, found.ejection.radius);
+    let metal = cartridge::material(snapshot);
     for k in 0..CASINGS {
         let joint = add_bone(snapshot, &format!("casing_{k}"), park);
-        // An eight-sided case along z, centred on the park point.
-        let ring: Vec<[f64; 2]> = (0..8).map(|i| (std::f64::consts::TAU * f64::from(i) / 8.0).sin_cos()).map(|(s, c)| [c * radius, s * radius]).collect();
-        let mut verts = Vec::new();
-        for z in [-len * 0.5, len * 0.5] {
-            verts.extend(ring.iter().map(|r| [park[0] + r[0], park[1] + r[1], park[2] + z]));
-        }
-        let mut faces: Vec<Vec<usize>> = (0..8).map(|i| vec![i, (i + 1) % 8, 8 + (i + 1) % 8, 8 + i]).collect();
-        faces.push((0..8).rev().collect());
-        faces.push((8..16).collect());
-        append(snapshot, joint, &verts, &faces, BRASS, set);
+        Cartridge::Spent.append(snapshot, &found, joint, metal, f32s);
     }
+    let joint = add_bone(snapshot, "live_round", park);
+    Cartridge::Live.append(snapshot, &found, joint, metal, f32s);
+    let joint = add_bone(snapshot, "projectile", park);
+    Cartridge::Projectile.append(snapshot, &found, joint, metal, f32s);
     let joint = add_bone(snapshot, "muzzle_flash", park);
-    let (w, l) = (0.009, 0.03);
-    let verts = vec![
-        [park[0] - w, park[1], park[2]], [park[0] + w, park[1], park[2]], [park[0] + w * 0.3, park[1], park[2] + l], [park[0] - w * 0.3, park[1], park[2] + l],
-        [park[0], park[1] - w, park[2]], [park[0], park[1] + w, park[2]], [park[0], park[1] + w * 0.3, park[2] + l], [park[0], park[1] - w * 0.3, park[2] + l],
-    ];
-    let faces = vec![vec![0, 1, 2, 3], vec![3, 2, 1, 0], vec![4, 5, 6, 7], vec![7, 6, 5, 4]];
-    append(snapshot, joint, &verts, &faces, FLASH, set);
+    cartridge::flash(snapshot, park, joint, f32s);
     let bones = snapshot.bones.iter().map(|b| b.name.clone()).collect();
     let mut all = views();
     if let Some(view) = all.get_mut(name).filter(|v| v.mech.key == found.key) {
@@ -131,7 +117,7 @@ pub fn dress(snapshot: &mut MeshSnapshot, name: &str, mesh: &genos_meshkernel::M
         let state = WeaponState::loaded(&found);
         all.insert(
             name.to_owned(),
-            View { mech: found, state, now: 0.0, last_time: 0.0, queue: Vec::new(), casings: Vec::new(), flashes: Vec::new(), overrides: Vec::new(), bones, park, port, muzzle, ground, log: Vec::new() },
+            View { mech: found, state, now: 0.0, last_time: 0.0, queue: Vec::new(), casings: Vec::new(), round: None, flashes: Vec::new(), overrides: Vec::new(), bones, park, port, muzzle, ground, log: Vec::new() },
         );
     }
 }
@@ -139,25 +125,6 @@ pub fn dress(snapshot: &mut MeshSnapshot, name: &str, mesh: &genos_meshkernel::M
 fn add_bone(snapshot: &mut MeshSnapshot, name: &str, at: [f64; 3]) -> u16 {
     snapshot.bones.push(SnapshotBone { name: name.to_owned(), head: f32s(at), tail: None, parent: None });
     u16::try_from(snapshot.bones.len() - 1).unwrap_or(u16::MAX)
-}
-
-fn append(snapshot: &mut MeshSnapshot, joint: u16, verts: &[[f64; 3]], faces: &[Vec<usize>], color: [f32; 3], set: u16) {
-    let base = snapshot.positions.len();
-    for v in verts {
-        snapshot.positions.push(f32s(*v));
-        snapshot.weights.push(Some((u32::from(joint), 1.0)));
-        snapshot.skin_influences.push(([joint, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
-    }
-    for f in faces {
-        snapshot.faces.push(f.iter().filter_map(|i| u32::try_from(base + i).ok()).collect());
-        snapshot.face_maps.push(set);
-        if !snapshot.face_colors.is_empty() {
-            snapshot.face_colors.push(Some(color));
-        }
-        if !snapshot.face_uvs.is_empty() {
-            snapshot.face_uvs.push(Vec::new());
-        }
-    }
 }
 
 /// Move the clock to `time` (the viewer's clip time): a step back or a long
@@ -186,12 +153,9 @@ fn apply(view: &mut View, event: Event, tick: u32) -> Outcome {
         }
         view.flashes = vec![at];
     }
-    if out == Outcome::Started(Action::Rack) && view.state.current.is_some_and(|c| c.ejected != Chamber::Empty) {
+    if out == Outcome::Started(Action::Rack) && view.state.current.is_some_and(|c| c.ejected == Chamber::Loaded) {
         let at = f64::from(tick) / f64::from(view.mech.tick_hz) + view.mech.durations.rack * 0.5;
-        view.casings.push(casing::spawn(&view.mech, view.port, view.state.shots.wrapping_add(0x8000_0000), at));
-        if view.casings.len() > CASINGS {
-            view.casings.remove(0);
-        }
+        view.round = Some(casing::spawn(&view.mech, view.port, view.state.shots.wrapping_add(0x8000_0000), at));
     }
     view.log.push(format!("{event:?} -> {out:?}"));
     if view.log.len() > 8 {
@@ -215,8 +179,15 @@ pub fn pose(name: &str, time: f32) -> Result<SnapshotPose, String> {
             rigid.insert(format!("casing_{k}"), casing::transform(c, &at, view.park));
         }
     }
+    if let Some(round) = &view.round {
+        if let Some(at) = casing::at(round, view.ground, view.now) {
+            rigid.insert("live_round".into(), casing::transform(round, &at, view.park));
+            rigid.insert("projectile".into(), casing::transform(round, &at, cartridge::projectile_park(&view.mech)));
+        }
+    }
     if view.flashes.iter().any(|t| (0.0..FLASH_SECONDS).contains(&(view.now - t))) {
-        let to = [view.muzzle[0] - view.park[0], view.muzzle[1] - view.park[1], view.muzzle[2] - view.park[2] + 0.004];
+        let [x, y, z] = cartridge::flash_park(view.park);
+        let to = [view.muzzle[0] - x, view.muzzle[1] - y, view.muzzle[2] - z + 0.004];
         rigid.insert("muzzle_flash".into(), Rigid { rot: Rigid::IDENTITY.rot, trans: to });
     }
     let bone_dual_quats = view
@@ -253,6 +224,7 @@ fn state_json(view: &View, outcome: Option<String>) -> Value {
         ("reload", string(s.reload_kind())),
         ("shots", int(i64::from(s.shots))),
         ("time", float(view.now)),
+        ("round", flag(view.round.is_some_and(|c| casing::at(&c, view.ground, view.now).is_some()))),
         ("casings", int(i64::try_from(view.casings.iter().filter(|c| casing::at(c, view.ground, view.now).is_some()).count()).unwrap_or(0))),
         (
             "roles",
@@ -358,6 +330,7 @@ pub fn command(name: &str, args: &Value) -> Result<Value, String> {
                 view.state = WeaponState::loaded(&view.mech);
                 view.queue.clear();
                 view.casings.clear();
+                view.round = None;
                 view.flashes.clear();
                 view.overrides.clear();
                 Outcome::Set

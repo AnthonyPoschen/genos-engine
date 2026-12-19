@@ -10,6 +10,7 @@ use crate::{
     ID_LIGHT_GIZMOS,
 };
 
+#[derive(Default)]
 pub(super) struct Registry(BTreeMap<String, (MenuLine, Part)>);
 
 enum Part {

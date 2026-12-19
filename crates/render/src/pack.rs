@@ -72,6 +72,8 @@
 //! lamp above an object colors the floor all around, a side lamp does not
 //! color the far side, and a lit wall brightens the near floor shadow.
 
+mod relief;
+
 use genos_scene::{Shape, Vec3};
 
 use crate::budget::FrameMemory;
@@ -229,6 +231,7 @@ pub struct Pack {
     pub draw_skin: Vec<(u32, u32)>,
     /// Binding 8 stores skin palettes, grass cover and distant wind.
     pub bones: Vec<crate::world::BoneDualQuat>,
+    pub(crate) tables: crate::correctives::Tables,
     /// Cells over the occluders and the lamps the light passes walk.
     pub grid: SceneGrid,
 }
@@ -387,6 +390,7 @@ pub enum ShapeSource {
         /// 1 lights the face. Above 1.15 marks it two-sided in the G-buffer.
         shade: f32,
     },
+    Refined { object_index: usize, shade: f32, spec: Box<relief::Refinement> },
     Baked(Vec<GpuVertex>),
 }
 
@@ -452,6 +456,11 @@ pub(crate) fn build_shape<'a>(world: &'a World, source: &'a ShapeSource) -> std:
             }
             _ => {}
         },
+        ShapeSource::Refined { object_index, shade, spec } => {
+            let original = ShapeSource::MeshRef { object_index: *object_index, shade: *shade };
+            let base = build_shape(world, &original);
+            return spec.build(&base).unwrap_or_else(|| base.into_owned()).into();
+        }
         ShapeSource::Baked(verts_in) => return verts_in.as_slice().into(),
     }
     verts.into()
@@ -498,7 +507,7 @@ impl World {
     /// A plant batch can span the camera even with every placement outside.
     #[must_use]
     pub fn object_in_view(&self, object: &crate::world::Object, view_proj: &[f32; 16]) -> bool {
-        if object.hidden || !crate::world::in_view(view_proj, object.live_bounds(&self.scene)) {
+        if object.hidden || !crate::world::in_view(view_proj, relief::bounds(self, object)) {
             return false;
         }
         if let DrawKind::Mesh { surface: Some(slot), .. } = &object.kind {
@@ -594,9 +603,10 @@ pub(crate) fn pack_frame_with_lens(
             reserved += 1;
             continue;
         }
-        let Some(draw) = pack_draw(world, index, object, eye, None, color, memory) else {
+        let Some(mut draw) = pack_draw(world, index, object, eye, None, color, memory) else {
             continue;
         };
+        relief::refine(world, object, eye, memory, &mut draw);
         if let PackedDraw::Shape { key, source, .. } = &draw {
             let bytes = memory
                 .shape_bytes(*key)
@@ -612,7 +622,8 @@ pub(crate) fn pack_frame_with_lens(
     }
     memory.admit_shapes(&shape_bytes);
     let places = resident_atlas(memory, world, view_proj);
-    let mut bones = Vec::new();
+    let mut bones = std::mem::take(&mut memory.bone_scratch);
+    let mut tables = crate::correctives::Tables::default();
     let mut skin_ranges = vec![None; world.skins.len()];
     let mut cover_base = None;
     let mut wind_base = None;
@@ -682,6 +693,9 @@ pub(crate) fn pack_frame_with_lens(
                         skin_ranges.get_mut(*skin).map_or((0, 0), |range| {
                             *range.get_or_insert_with(|| {
                                 let palette = &world.skins[*skin];
+                                if let Some(table) = world.correctives.get(skin) {
+                                    return tables.append(table, palette, &mut bones);
+                                }
                                 // Static tuft draws share one wind sample, regardless of root count.
                                 // A one-based index leaves zero for calm air.
                                 if palette.is_empty() && matches!(&draw, PackedDraw::Shape { material_flags, .. } if material_flags & crate::foliage::MAT_STRAND != 0) {
@@ -780,6 +794,7 @@ pub(crate) fn pack_frame_with_lens(
         draw_occluder,
         draw_skin,
         bones,
+        tables,
     };
     (pack, ranges, stats)
 }
@@ -814,14 +829,12 @@ pub(crate) fn shape_vertex_bytes(world: &World, source: &ShapeSource) -> u64 {
         if let Some(DrawKind::Terrain { patch, .. }) = world.objects.get(*object_index).map(|o| &o.kind) {
             return std::mem::size_of_val(patch.vertices.as_slice()) as u64;
         }
-        if let Some(
-            DrawKind::Mesh { vertices, .. } | DrawKind::SkinnedMesh { vertices, .. },
-        ) = world.objects.get(*object_index).map(|o| &o.kind)
-        {
-            let count = (vertices.len() / 3) * 3;
-            return (count * std::mem::size_of::<GpuVertex>()) as u64;
-        }
-        return 0;
+        let len = match world.objects.get(*object_index).map(|o| &o.kind) {
+            Some(DrawKind::Mesh { vertices, .. }) => vertices.len(),
+            Some(DrawKind::SkinnedMesh { vertices, .. }) => vertices.len(),
+            _ => 0,
+        };
+        return (len / 3 * 3 * std::mem::size_of::<GpuVertex>()) as u64;
     }
     (build_shape(world, source).len() * std::mem::size_of::<GpuVertex>()) as u64
 }
@@ -963,32 +976,14 @@ fn pack_draw(
                 }
             }
         }
-        DrawKind::Mesh {
-            vertices,
-            texcoords,
-            colors,
-            pose,
-            emission,
-            surface,
-            ..
-        }
-        | DrawKind::SkinnedMesh {
-            vertices,
-            texcoords,
-            colors,
-            pose,
-            emission,
-            surface,
-            ..
-        } => {
-            let tag = if matches!(object.kind, DrawKind::SkinnedMesh { .. }) {
-                6
-            } else {
-                4
-            };
-            let morph: &[[f32; 3]] = match &object.kind {
-                DrawKind::SkinnedMesh { morph, .. } => morph,
-                _ => &[],
+        DrawKind::Mesh { pose, emission, surface, .. }
+        | DrawKind::SkinnedMesh { pose, emission, surface, .. } => {
+            let (tag, vertices, texcoords, colors, morph) = match &object.kind {
+                DrawKind::Mesh { vertices, texcoords, colors, .. } =>
+                    (4, &vertices[..], &texcoords[..], &colors[..], &[][..]),
+                DrawKind::SkinnedMesh { vertices, texcoords, colors, morph, .. } =>
+                    (6, &vertices[..], &texcoords[..], &colors[..], &morph[..]),
+                _ => return None,
             };
             let shade = world
                 .surfaces
@@ -1131,10 +1126,10 @@ fn shape_key_mesh(
     shade.to_bits().hash(&mut hasher);
     if let DrawKind::SkinnedMesh { normals, joints, weights, .. } = kind {
         joints.hash(&mut hasher);
-        for normal in normals {
+        for normal in normals.iter() {
             normal.map(f32::to_bits).hash(&mut hasher);
         }
-        for blend in weights {
+        for blend in weights.iter() {
             blend.map(unorm16).hash(&mut hasher);
         }
     }
@@ -1244,7 +1239,7 @@ fn push_floor_local(out: &mut Vec<GpuVertex>, half_x: f32, half_z: f32, color: [
 pub(crate) fn shape_corners(world: &World, view_proj: &[f32; 16]) -> Vec<[f32; 3]> {
     let mut verts = Vec::new();
     for object in &world.objects {
-        if object.hidden || !crate::world::in_view(view_proj, object.live_bounds(&world.scene)) {
+        if object.hidden || !crate::world::in_view(view_proj, relief::bounds(world, object)) {
             continue;
         }
         if !matches!(object.kind, DrawKind::Fixed(_)) {

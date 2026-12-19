@@ -10,6 +10,130 @@ The rifle aim (soldier A7) is bladed and upright: at every aim grid pose and thr
 
 The body moves, not the neck (soldier A8). At every aim grid pose, through a shot and a reload, and in the two-handed carry (idle, walk, run, crouch walk): the head on the chest (and the neck bone on the chest) flexes at most 20 degrees, bends at most 10 to the side and twists at most 15; the neck skin and the collar edge stretch against 1.15 times rest is reported (`STRETCH` lines; it becomes a gate when the neck is split into two bones); each clavicle turns at most 15 degrees forward and 10 up. Aimed 45 down the torso leans at most 25 forward (the knees bend); aimed 45 up it leans at most 10 back. In the carry the chest turns 10 to 25 degrees right of the root, and the stock and the receiver lie on the worn armour and pouches (the least gap at most 0.5 cm, pressed in at most 3 mm, within 1 cm of it over at least 8 cm). Tests: `aim_stance_gates.rs` and `held_carry_gates.rs` with the shared measures in `body_rom_gates.rs`; the authoring side is `body.py` `neck_rom` and `clavicles` and `upper.py` `solve_aim`, `grid_clip`, `carry_pose`.
 
+## Matching a gait to movement
+
+A client can call `Animator::set_base_rate` to vary playback of the
+non-directional base graph between zero and four times normal speed.
+Fractional simulation ticks carry over across speed changes. Weapon layers,
+one-shots and turns keep simulation time. Directional locomotion already uses
+the speed and stride of its blended samples. The rate is local presentation
+state and adds no network traffic.
+
+Native actor duplicates share `SharedPoses` for the same rig, rest transforms
+and clips. Each actor selects an immutable local pose at its own simulation
+tick before applying masks, aim, IK and attachment edits. The first actor to
+reach a phase fills its entry. `SharedPoses::resident_samples` counts these
+entries. The sample budget is 4 MiB per asset. Crossfades, blend trees,
+directional motion, long or irregular periods and over-budget clips use the
+ordinary sampler. The cache stores no actor state and adds no network data.
+
+## Adjusting a pose before skinning
+
+`AnimatedMesh::rest_positions` exposes the selected outfit's vertices in
+model space. A game can use these positions for collision bounds before it
+attaches the mesh. See [Suspended props](animation/suspended.md).
+
+`AnimatedInstance::update_with_pose` calls the game's adjustment once after
+the last simulation tick and before it writes the skin palette. The callback
+also runs between ticks. Each call starts with the animator's original pose,
+so partial IK weights do not accumulate. An ordinary `update` removes the
+adjustment even when the clock stays still.
+
+`Animator::playing` reports the active one-shot and its time in seconds.
+`Animator::layer_pose` exposes an active override layer before masking or blending.
+`Animator::pose_mut` returns the bound skeleton and its local transforms,
+or `None` without a skeleton. The callback runs after the built-in joint
+limits. The game controls the final reach and wrist rotation.
+`ik::two_bone_toward` reports the target miss. `Animator::pose` exposes
+the result that the renderer receives. These visual edits add no replicated
+state. The `project_mesh` test below checks the palette after two partial
+turns at the same time and after the game removes the adjustment.
+
+## Sampling an actor on a worker
+
+A client can call `AnimatedInstance::sample_group` on a worker for each
+actor. Give the worker all the actor's mesh layers in attachment order.
+The adjustment callback runs from the last layer to the first, so an
+attachment can drive a pose correction on the body.
+
+Call `AnimatedInstance::share_skeleton` once at assembly with the body
+first and only clothing or equipment that should follow the same controls.
+Keep independently animated weapons outside that slice. The engine checks
+the rig, animation graph and clip data. A garment may omit trailing weapon
+joints if the remaining joints and skin palette keep their original order.
+Matching layers use the body's
+final joint transforms after IK and apply their own vertex corrections.
+Each keeps its sockets and visibility. Send controls only to layers where
+`drives_pose()` is true. Sample the entire group, including independent
+attachments. The callback skips followers and keeps the original reverse
+layer indices. A mismatch keeps its own animator.
+
+After the workers finish, call `AnimatedInstance::present_group` on the
+world owner to swap in the prepared palettes and place the draws.
+Presenting again moves the actor with the same pose. Each layer holds
+one extra palette. `AnimatedInstance::update_group` runs both steps on
+the world owner.
+The project mesh test compares both the order and the final skin
+transforms against the individual mesh updates, including frames
+between simulation ticks. No animation data enters replication.
+
+## Duplicating an animated mesh
+
+`AnimatedInstance::duplicate` starts a hidden copy in the same world. A crowd
+wearing one outfit can share its rig, clips, corrective bindings and material
+surfaces. Each actor advances its own animator, bone palette and transform.
+The renderer keys resident geometry by shape. Each copy shares the immutable
+bind-pose arrays on the CPU through `Arc`. Remove actors in reverse creation
+order to reclaim the appended draws.
+Run `cargo test -p genos-scene-program --features mesh --test project_mesh`
+to check independent poses, surface reuse and cleanup.
+
+## Native GPU correctives and geometry detail
+
+Use `AnimatedMesh::attach_gpu` for an animated native mesh in a raster
+world. The mesh viewer and the CPU reference path still support inspection
+of the deformed vertices. A shape driver supplies the parent rotation and
+weight once per sampled pose. A compute pass blends the original skin
+weights and adds sparse offsets in parent frames. The depth and colour
+passes read the same rotation and translation from binding 9 and apply
+each corner's bind position and normal. The cache holds corrected bindings
+for one frame. Ordinary bones and uncached bindings use the vertex shader.
+If the compute pipeline or allocation fails, or a job exceeds the available
+space, the direct path evaluates the same transform.
+A corrected joint index addresses a static binding shared by duplicates.
+The upload stores that table at the end of each flight's bone buffer and
+the moving palettes at the front. The storage range limit covers both.
+
+Call `AnimatedInstance::share_correctives` once on a new outfit before
+duplicating it. The first layer supplies the reference bindings. Each
+eligible garment stores a remap for its complete set of bindings with the
+same ordered weights, joints, drivers and offsets. The frame checks the
+used bone transforms and driver records before reusing the result.
+An independently posed layer or missing reference gets its own job.
+Duplicates with equal palettes can share an upload and job.
+
+Every 300 frames `skin_plan` reports requested jobs, bindings shared by
+garments and bindings on duplicate poses. `skin_cache` reports scheduled
+work and any fallback. Compare `gpu_shapes` indexed corner and vertex
+counts for resident geometry. The Vulkan readback checks the direct
+path, the cache, a reordered garment and an independent pose.
+
+`AnimatedInstance::select_lod` selects full geometry or lazily builds
+shared variants using 14, 28 and 56 mm cells. Only connected corners in a
+cell can collapse. Each connected component centres its own grid.
+A position carries its binding, while split corners retain their chart
+attributes. Components that lose every triangle revert to the original
+geometry. Tiny draws, dynamic masks and per-corner morphs use full geometry.
+The caller controls distance and can disable offsets independently with
+`set_correctives_enabled` before sampling. A bones-only palette still
+resolves the original four weights. The display policy has no effect on
+the simulated pose or network state.
+
+Run `cargo test -p genos-render --test skinned_regions` for the Vulkan
+readback with overlapping offsets and a rotated parent. Run
+`cargo test -p genos-scene-program --features mesh --lib native_mesh::lod`
+for corner bindings and `--test project_mesh` for pose and copy lifetimes.
+
 ## 1. Goal
 Play glTF skinned characters with blended clips, a data-driven state machine, root motion and later IK, on the GPU, deterministic enough that a server and clients agree on poses that matter to gameplay.
 

@@ -1,17 +1,17 @@
 //! A temporary native actor in an existing world, driven by its authored animator.
-use std::{collections::BTreeMap, ops::Range, path::Path};
+use std::{collections::BTreeMap, ops::Range, path::Path, sync::Arc};
 
 use genos_meshkernel::Mesh;
-use genos_render::{Bounds, DrawKind, SurfaceMark, World};
+use genos_render::{BoneDualQuat, Bounds, DrawKind, SurfaceMark, World};
 use genos_scene::{
     animator::{Animator, AnimatorDef},
-    MeshSnapshot, PoseSource, ViewChannel,
+    MeshSnapshot, SharedPoses, ViewChannel,
 };
 
 use super::{append, set_keys, CorrectedSkin, MeshDraw, Transform};
 use crate::{
     mesh_snapshot::{native_snapshot, project_root, Rest},
-    rig_bridge::{shared_clips, Rig},
+    rig_bridge::{shared_clips_worn, Rig},
 };
 
 pub(crate) fn rest_pose(rig: &Rig) -> Rest {
@@ -123,12 +123,15 @@ pub struct AnimatedMesh {
     motion: Motion,
 }
 
+#[derive(Clone)]
 struct Motion {
-    rig: Rig,
-    clips: Vec<genos_load::Clip>,
-    rest: Rest,
+    rig: Arc<Rig>,
+    source: Arc<SharedPoses>,
     animator: Animator,
+    sampled: Vec<genos_scene::JointTransform>,
     skin: CorrectedSkin,
+    skin_dirty: bool,
+    follows_body: bool,
     tick: u32,
     due: f64,
 }
@@ -139,6 +142,9 @@ pub struct AnimatedInstance {
     objects: Range<usize>,
     bounds: Vec<Bounds>,
     palette: usize,
+    // Only groups sampled off the world need a back buffer.
+    pending: Vec<BoneDualQuat>,
+    lods: Arc<[super::lod::Chain]>,
     surfaces: SurfaceMark,
     surface_end: usize,
 }
@@ -149,6 +155,15 @@ impl AnimatedMesh {
     /// # Errors
     /// Returns a diagnostic for invalid assets, links, skin bindings or animation graphs.
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_wearing(path, &BTreeMap::new())
+    }
+
+    /// Load one actor with slot overrides. Unspecified slots keep their
+    /// document defaults. Use `none` to clear an optional slot.
+    ///
+    /// # Errors
+    /// As for [`Self::load`], or a slot or option is invalid.
+    pub fn load_wearing(path: &Path, worn: &BTreeMap<String, String>) -> Result<Self, String> {
         let full = path
             .canonicalize()
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -157,14 +172,17 @@ impl AnimatedMesh {
             .and_then(|s| s.to_str())
             .ok_or("mesh needs a file name")?;
         let root = project_root(Some(&full));
-        let mesh = Mesh::load_file(&full)?;
+        let mut mesh = Mesh::load_file(&full)?;
+        for (slot, option) in worn {
+            mesh.set_active(slot, option)?;
+        }
         let rig = Rig::from_mesh(&mesh)?;
         let mut clips = mesh
             .clips()
             .into_iter()
             .map(|c| rig.clip_of(c))
             .collect::<Result<Vec<_>, _>>()?;
-        let (linked, errors) = shared_clips(&mesh, &root);
+        let (linked, errors) = shared_clips_worn(&mesh, &root, worn);
         if !errors.is_empty() {
             return Err(errors.join(", "));
         }
@@ -173,18 +191,20 @@ impl AnimatedMesh {
                 clips.push(rig.clip_of(&clip)?);
             }
         }
-        let worn = BTreeMap::new();
-        let animator = bind_animator(&mesh, &root, &rig, &clips, &worn)?;
+        let animator = bind_animator(&mesh, &root, &rig, &clips, worn)?;
         let snapshot = native_snapshot(&mesh, name, 0, Some(&full), false);
         let (mut shown, positions) =
-            snapshot.outfit(&worn, &std::collections::BTreeSet::new(), None);
+            snapshot.outfit(worn, &std::collections::BTreeSet::new(), None);
         let skin = CorrectedSkin::prepare(&mut shown)?;
+        let (translations, rotations, scales) = rest_pose(&rig);
         let motion = Motion {
-            rest: rest_pose(&rig),
-            rig,
-            clips,
+            source: Arc::new(SharedPoses::new(clips, translations, rotations, scales)),
+            rig: Arc::new(rig),
             animator,
+            sampled: Vec::new(),
             skin,
+            skin_dirty: false,
+            follows_body: false,
             tick: 0,
             due: 1.0,
         };
@@ -195,7 +215,27 @@ impl AnimatedMesh {
         })
     }
 
-    /// Upload the default outfit once. Use the returned handle with this world only.
+    /// Model-space vertices of the selected outfit before skinning.
+    #[must_use]
+    pub fn rest_positions(&self) -> &[[f32; 3]] {
+        &self.positions
+    }
+
+    /// Attach with GPU evaluation of post-skin vertex corrections. Copies
+    /// share the same immutable table and retain independent driver palettes.
+    ///
+    /// # Errors
+    /// Invalid corrective table or an error from [`Self::attach`].
+    pub fn attach_gpu(mut self, world: &mut World) -> Result<AnimatedInstance, String> {
+        let table = self.motion.skin.prepare_gpu()?;
+        let actor = self.attach(world)?;
+        if let Some(table) = table {
+            world.correctives.insert(actor.palette, Arc::new(table));
+        }
+        Ok(actor)
+    }
+
+    /// Upload the selected outfit once. Use the returned handle with this world only.
     ///
     /// # Errors
     /// The mesh has no drawable skinned triangles or the first pose cannot be sampled.
@@ -218,6 +258,8 @@ impl AnimatedMesh {
             objects: start..world.objects.len(),
             bounds: world.objects[start..].iter().map(|o| o.bounds).collect(),
             palette,
+            pending: Vec::new(),
+            lods: world.objects[start..].iter().map(|o| super::lod::Chain::new(&o.kind)).collect(),
             surfaces,
             surface_end: world.surfaces.len(),
         };
@@ -230,6 +272,123 @@ impl AnimatedMesh {
 }
 
 impl AnimatedInstance {
+    /// Select shared bind geometry without replacing the pose, material or palette.
+    ///
+    /// # Errors
+    /// The animated draws were removed from the world.
+    pub fn select_lod(&self, world: &mut World, level: super::SkinLod) -> Result<(), String> {
+        let draws = world.objects.get_mut(self.objects.clone()).ok_or("lost animated draw")?;
+        for (draw, chain) in draws.iter_mut().zip(self.lods.iter()) {
+            chain.select(&mut draw.kind, level);
+        }
+        Ok(())
+    }
+
+    /// Match newly attached layers against the first layer before duplicating
+    /// the outfit. Copies inherit the map. Each frame still checks the pose.
+    pub fn share_correctives(layers: &[Self], world: &mut World) -> usize {
+        let Some((body, clothing)) = layers.split_first() else { return 0 };
+        let Some(source) = world.correctives.get(&body.palette).cloned() else { return 0 };
+        clothing.iter().filter(|layer| {
+            world.correctives.get_mut(&layer.palette)
+                .and_then(Arc::get_mut)
+                .is_some_and(|table| table.share_with(&source))
+        }).count()
+    }
+
+    /// Bind clothing to the first layer's visual skeleton. Only pass layers
+    /// driven by the same controls and pose edits. Keep independent attachments
+    /// outside this slice. Clothing can omit trailing attachment joints.
+    /// Rig, graph and clip mismatches retain their own clock.
+    /// Bind once on assembly, then sample the whole group together.
+    ///
+    /// Returns the number of layers that now follow the first.
+    pub fn share_skeleton(layers: &mut [Self]) -> usize {
+        let Some((body, clothing)) = layers.split_first_mut() else { return 0 };
+        let source = &body.motion;
+        let mut followers = 0;
+        for layer in clothing {
+            let target = &mut layer.motion;
+            if (!Arc::ptr_eq(&target.rig, &source.rig) && !source.rig.covers(&target.rig))
+                || target.animator.def != source.animator.def
+                || (!Arc::ptr_eq(&target.source, &source.source) && !target.source.can_follow(&source.source))
+            {
+                continue;
+            }
+            target.follows_body = true;
+            target.rig = Arc::clone(&source.rig);
+            target.source = Arc::clone(&source.source);
+            followers += 1;
+        }
+        followers
+    }
+
+    /// Only drivers advance an animation graph. Followers retain their own
+    /// sockets and receive the driver's final joint pose and bone transforms.
+    #[must_use]
+    pub fn drives_pose(&self) -> bool {
+        !self.motion.follows_body
+    }
+
+    /// Draws owned by this instance, in material order.
+    #[must_use]
+    pub fn objects(&self) -> Range<usize> {
+        self.objects.clone()
+    }
+
+    /// Select whether to add pose-space offsets on the next sample.
+    /// Ordinary joint blending remains active at every detail level.
+    pub fn set_correctives_enabled(&mut self, enabled: bool) {
+        self.motion.skin_dirty |= self.motion.skin.set_enabled(enabled);
+    }
+
+    /// Start a hidden copy at this actor's current animation state. The copy
+    /// has its own clock and palette. Remove copies in reverse creation order.
+    ///
+    /// # Errors
+    /// The source draw or its palette is missing from this world.
+    pub fn duplicate(&self, world: &mut World) -> Result<Self, String> {
+        let parts = world
+            .objects
+            .get(self.objects.clone())
+            .ok_or("lost animated draw")?;
+        if !parts
+            .iter()
+            .all(|o| matches!(&o.kind, DrawKind::SkinnedMesh {skin,..} if *skin==self.palette))
+        {
+            return Err("different animated draw".into());
+        }
+        let bones = world
+            .skins
+            .get(self.palette)
+            .ok_or("missing animated mesh skin")?
+            .clone();
+        let palette = world.skins.len();
+        world.skins.push(bones);
+        if let Some(table) = world.correctives.get(&self.palette).cloned() {
+            world.correctives.insert(palette, table);
+        }
+        let start = world.objects.len();
+        world.objects.extend_from_within(self.objects.clone());
+        world.clear_texture_group(start..world.objects.len());
+        for object in &mut world.objects[start..] {
+            object.hidden = true;
+            if let DrawKind::SkinnedMesh { skin, .. } = &mut object.kind {
+                *skin = palette;
+            }
+        }
+        Ok(Self {
+            motion: self.motion.clone(),
+            objects: start..world.objects.len(),
+            bounds: self.bounds.clone(),
+            palette,
+            pending: Vec::new(),
+            lods: self.lods.clone(),
+            surfaces: world.mark_surfaces(),
+            surface_end: world.surfaces.len(),
+        })
+    }
+
     pub fn animator_mut(&mut self) -> &mut Animator {
         &mut self.motion.animator
     }
@@ -245,35 +404,144 @@ impl AnimatedInstance {
         transform: Transform,
         visible: bool,
     ) -> Result<(), String> {
-        let m = &mut self.motion;
-        let src = PoseSource {
-            clips: &m.clips,
-            rest_t: &m.rest.0,
-            rest_r: &m.rest.1,
-            rest_s: &m.rest.2,
-        };
-        let elapsed = seconds.clamp(0.0, 1.0);
-        m.due += f64::from(elapsed) * f64::from(genos_scene::SIM_HZ);
+        self.advance(
+            world,
+            seconds,
+            transform,
+            visible,
+            None::<fn(&mut Animator)>,
+        )
+    }
+
+    /// Edit the sampled pose once before skinning, even between simulation ticks.
+    /// Each edit starts from the unadjusted pose. Use [`Animator::playing`] for
+    /// clip time and [`Animator::pose_mut`] for local joint transforms.
+    ///
+    /// # Errors
+    /// The world lost the actor or the rig returned an invalid palette.
+    pub fn update_with_pose(
+        &mut self,
+        world: &mut World,
+        seconds: f32,
+        transform: Transform,
+        visible: bool,
+        adjust: impl FnOnce(&mut Animator),
+    ) -> Result<(), String> {
+        self.advance(world, seconds, transform, visible, Some(adjust))
+    }
+
+    fn advance(
+        &mut self,
+        world: &mut World,
+        seconds: f32,
+        transform: Transform,
+        visible: bool,
+        adjust: Option<impl FnOnce(&mut Animator)>,
+    ) -> Result<(), String> {
         let palette = world
             .skins
             .get_mut(self.palette)
             .ok_or("missing animated mesh skin")?;
-        if m.due >= 1.0 {
-            m.animator.set_frame_dt(elapsed);
-            while m.due >= 1.0 {
-                let _ = m.animator.tick(
-                    &src,
-                    genos_scene::AnimFrame {
-                        tick: m.tick,
-                        distance_m: 1.0,
-                    },
-                );
-                m.tick = m.tick.wrapping_add(1);
-                m.due -= 1.0;
-            }
-            m.skin
-                .update(&m.rig.palette(m.animator.pose())?.dual_quats, palette)?;
+        self.pending.clear();
+        self.motion.sample(seconds, adjust, palette)?;
+        self.place(world, transform, visible)?;
+        world.clear_texture_group(self.objects.clone());
+        Ok(())
+    }
+
+    /// Evaluate a layered actor on a worker without borrowing its world. Each
+    /// adjustment sees its own sampled pose. Index zero is the last attached
+    /// layer, so an attachment can drive corrections on earlier layers.
+    /// Followers skip the callback and inherit the body's final adjustments.
+    /// Callback indices always refer to the original reverse layer order.
+    /// Follow with [`Self::present_group`] on the world owner.
+    ///
+    /// # Errors
+    /// The rig returned an invalid palette or lost its bound skeleton.
+    pub fn sample_group(
+        layers: &mut [Self],
+        seconds: f32,
+        mut adjust: impl FnMut(usize, &mut Animator),
+    ) -> Result<(), String> {
+        let Some((body, layers)) = layers.split_first_mut() else { return Ok(()) };
+        if !body.drives_pose() {
+            return Err("missing skeleton driver at start of group".into());
         }
+        for (index, layer) in layers.iter_mut().rev().enumerate() {
+            if layer.drives_pose() {
+                layer.motion.sample(
+                    seconds,
+                    Some(|animator: &mut Animator| adjust(index, animator)),
+                    &mut layer.pending,
+                )?;
+            }
+        }
+        let palette = body.motion.sample(
+            seconds,
+            Some(|animator: &mut Animator| adjust(layers.len(), animator)),
+            &mut body.pending,
+        )?.ok_or("missing sampled body palette")?;
+        for layer in layers.iter_mut().filter(|layer| !layer.drives_pose()) {
+            if !Arc::ptr_eq(&layer.motion.rig, &body.motion.rig) {
+                return Err("clothing attached to a different skeleton".into());
+            }
+            let (_, pose) = layer.motion.animator.pose_mut().ok_or("missing clothing skeleton")?;
+            let count = pose.len();
+            pose.copy_from_slice(&body.motion.animator.pose()[..count]);
+            layer.motion.skin.update(&palette.dual_quats[..count], &mut layer.pending)?;
+            layer.motion.skin_dirty = false;
+        }
+        Ok(())
+    }
+
+    /// Swap worker-built palettes into the world and place the actor.
+    /// Without a new sample, only the transform and visibility change.
+    /// All layers, including independent attachments, share a texture footprint.
+    ///
+    /// # Errors
+    /// The world lost a mesh draw or palette.
+    pub fn present_group(
+        layers: &mut [Self],
+        world: &mut World,
+        transform: Transform,
+        visible: bool,
+    ) -> Result<(), String> {
+        let leader = layers.iter().find_map(|layer| layer.objects.clone().next());
+        for layer in layers {
+            if !layer.pending.is_empty() {
+                let palette = world
+                    .skins
+                    .get_mut(layer.palette)
+                    .ok_or("missing animated mesh skin")?;
+                std::mem::swap(palette, &mut layer.pending);
+                layer.pending.clear();
+            }
+            layer.place(world, transform, visible)?;
+            if let Some(leader) = leader {
+                world.set_texture_group(layer.objects.clone(), leader)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Advance and place the layers of one actor on the world owner.
+    /// Adjustments follow the same order as [`Self::sample_group`].
+    ///
+    /// # Errors
+    /// The world lost an actor or the rig returned an invalid palette.
+    pub fn update_group(
+        layers: &mut [Self],
+        world: &mut World,
+        seconds: f32,
+        transform: Transform,
+        visible: bool,
+        adjust: impl FnMut(usize, &mut Animator),
+    ) -> Result<(), String> {
+        Self::sample_group(layers, seconds, adjust)?;
+        Self::present_group(layers, world, transform, visible)
+    }
+
+    fn place(&self, world: &mut World, transform: Transform, visible: bool) -> Result<(), String> {
         let matrix = transform.pose();
         let parts = world
             .objects
@@ -308,15 +576,66 @@ impl AnimatedInstance {
         for part in parts {
             part.hidden = true;
         }
+        world.clear_texture_group(self.objects.clone());
         if world.objects.len() != self.objects.end {
             return;
         }
         world.objects.truncate(self.objects.start);
         if world.skins.len() == self.palette + 1 {
             world.skins.pop();
+            world.correctives.remove(&self.palette);
         }
         if world.surfaces.len() == self.surface_end {
             world.restore_surfaces(self.surfaces);
         }
+    }
+}
+
+impl Motion {
+    fn sample(
+        &mut self,
+        seconds: f32,
+        adjust: Option<impl FnOnce(&mut Animator)>,
+        palette: &mut Vec<BoneDualQuat>,
+    ) -> Result<Option<crate::rig_bridge::Palette>, String> {
+        let m = self;
+        if m.follows_body {
+            return Err("sample a skeleton follower with its group".into());
+        }
+        let elapsed = seconds.clamp(0.0, 1.0);
+        m.due += f64::from(elapsed) * f64::from(genos_scene::SIM_HZ);
+        let restore = !m.sampled.is_empty();
+        if restore {
+            let (_, pose) = m.animator.pose_mut().ok_or("missing bound skeleton")?;
+            pose.copy_from_slice(&m.sampled);
+            m.sampled.clear();
+        }
+        let tick = m.due >= 1.0;
+        if tick {
+            m.animator.set_frame_dt(elapsed);
+            while m.due >= 1.0 {
+                let _ = m.animator.tick_shared(
+                    &m.source,
+                    genos_scene::AnimFrame {
+                        tick: m.tick,
+                        distance_m: 1.0,
+                    },
+                );
+                m.tick = m.tick.wrapping_add(1);
+                m.due -= 1.0;
+            }
+        }
+        let changed = tick || restore || adjust.is_some();
+        if let Some(adjust) = adjust {
+            m.sampled.extend_from_slice(m.animator.pose());
+            adjust(&mut m.animator);
+        }
+        if changed || m.skin_dirty {
+            let pose = m.rig.palette(m.animator.pose())?;
+            m.skin.update(&pose.dual_quats, palette)?;
+            m.skin_dirty = false;
+            return Ok(Some(pose));
+        }
+        Ok(None)
     }
 }

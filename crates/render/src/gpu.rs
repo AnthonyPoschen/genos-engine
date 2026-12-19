@@ -187,6 +187,9 @@ mod plant_pass;
 mod pipeline_cache;
 mod shapes;
 mod skinning;
+mod skin_cache;
+mod skin_draws;
+pub use skin_draws::SkinDrawStats;
 mod stage;
 mod stream_probe;
 mod memory_log;
@@ -1123,6 +1126,17 @@ impl Renderer {
         wireframe: bool,
         prepared: Option<&crate::WaterFrame>,
     ) -> Result<Option<Vec<u8>>, String> {
+        let mut timings = self.gpu.gpu_times.as_ref()
+            .filter(|times| times.print && times.every == 1)
+            .map(|_| (std::time::Instant::now(), String::new()));
+        let mut checkpoint = |phase: &str| {
+            if let Some((last, line)) = &mut timings {
+                use std::fmt::Write;
+                let now = std::time::Instant::now();
+                let _ = write!(line, " {phase}={}", now.duration_since(*last).as_micros());
+                *last = now;
+            }
+        };
         // A different world is a scene switch: the cached texels belong to the
         // old one (docs/systems/lighting/surface-cache-wall-leak.md).
         if world.identity() != self.world_identity {
@@ -1179,6 +1193,7 @@ impl Renderer {
         let mask = native.filter(|_| opaque).map(|r| [aspect, r]);
         let indirect = opaque && self.gpu.use_indirect_plants(world);
         let raster = pack::PlantRaster { opaque, indirect };
+        checkpoint("setup");
         let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
         self.plant_stats = stats;
         for key in self.memory.take_dropped() {
@@ -1192,29 +1207,37 @@ impl Renderer {
         }
         let overlay_verts = self.overlay_verts.clone();
         self.wire_on = wireframe;
-        let demand = crate::material_stream::frame_views(
-            world, camera, self.width, self.height, &matrix,
+        checkpoint("pack");
+        let demand = self.gpu.demand_cache.views(
+            world, camera, ([self.width, self.height], &matrix),
             zoom.as_ref().map(|vp| (vp, f32::from_bits(self.gpu.scope_lens[2]))),
+            &pack, &self.gpu.streamer,
         );
+        checkpoint("views");
         self.gpu.tick_materials(self.memory.accounted(), &demand.views)?;
+        checkpoint("stream");
         self.stream_parts = demand.parts;
         self.fund_stream_pages()?;
         self.gpu.submit_transfer()?;
         let overlay_count = overlay_verts.len() as u32;
         // The dynamic patch belongs to the frame that is about to record.
+        checkpoint("materials");
         let slot = self.gpu.flight;
         // A reset fence with no submit is not live. Waiting it hangs. An
         // OUT_OF_DATE acquire leaves the slot in that state.
         if self.gpu.flight_live[slot] {
             self.gpu.wait_flight(slot)?;
         }
+        checkpoint("wait");
         self.gpu.bind_flight();
         // Field movers must be noted before instance oid tagging so mesh KEEP
         // ids (10001+) match this frame's live set.
         self.sync_fields(world)?;
+        checkpoint("fields");
         let mut dynamic = Vec::new();
         let mut draws = Vec::new();
         let mut instances = vec![identity_instance()];
+        let mut skin_bounds = vec![None];
         for (draw_i, item) in pack.draws.iter().enumerate() {
             match item {
                 pack::PackedDraw::Shape {
@@ -1233,13 +1256,7 @@ impl Renderer {
                     if !self.memory.contains_shape(*key) {
                         continue;
                     }
-                    let block = if self.shapes.contains(*key) {
-                        self.shapes.use_mesh(*key, &[])
-                    } else {
-                        let local = pack::build_shape(world, source);
-                        self.shapes.use_mesh(*key, &local)
-                    };
-                    let Some(block) = block else {
+                    let Some(block) = self.resident_shape(*key, world, source) else {
                         continue;
                     };
                     let instance = instances.len() as u32;
@@ -1262,6 +1279,10 @@ impl Renderer {
                         crate::foliage::copies(*material_flags, object)
                     };
                     let palette = if plants { skin_count | (1 << 31) } else { skin_count };
+                    skin_bounds.push(object.filter(|o| {
+                        copies == 1 && skin_count != 0 && material_flags & crate::foliage::MAT_STRAND == 0
+                            && matches!(o.kind, crate::DrawKind::SkinnedMesh { .. })
+                    }).map(|o| o.live_bounds(&world.scene)));
                     instances.push(InstanceRec {
                         model: *model,
                         // w: emitted light as shared-exponent bits (0: none) for the
@@ -1282,18 +1303,8 @@ impl Renderer {
                         Some(crate::world::DrawKind::SkinnedMesh { hidden, .. }) => hidden,
                         _ => &[],
                     };
-                    for (first, count) in pack::shown_spans(block.offset, block.count, hidden) {
-                        let span = DrawSpan {
-                            plants,
-                            lens_only: 0,
-                            lens_copies: 0,
-                            first_copy: 0,
-                            copies,
-                            shapes: true,
-                            first,
-                            count,
-                            instance,
-                        };
+                    let spans = DrawSpan::shape(block, hidden, plants, copies, instance);
+                    for span in spans {
                         span.append(&mut draws, ranges.get(draw_i).copied().unwrap_or_default());
                     }
                 }
@@ -1310,6 +1321,7 @@ impl Renderer {
                         first_copy: 0,
                         copies: 1,
                         shapes: false,
+                        index_bytes: None,
                         first,
                         count: verts.len() as u32,
                         instance: 0,
@@ -1320,7 +1332,9 @@ impl Renderer {
         self.memory.finish_frame();
         let radius = self.retain_nearby_shapes(world, eye);
         self.shapes.finish_frame();
+        checkpoint("draws");
         self.gpu.upload_shapes(&mut self.shapes, &mut draws, radius)?;
+        checkpoint("shapes");
         if wireframe {
             let corners = pack::shape_corners(world, &matrix);
             let wire = crate::wire::mark_vertices(&crate::wire::marks_from_triangles(&corners));
@@ -1336,6 +1350,7 @@ impl Renderer {
                     first_copy: 0,
                     copies: 1,
                     shapes: false,
+                    index_bytes: None,
                     first: 0,
                     count,
                     instance: 0,
@@ -1360,10 +1375,17 @@ impl Renderer {
         if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
             pack.relative_z = relative_z;
         }
+        checkpoint("parts");
+        self.gpu.prepare_skin_cache(&mut pack.bones, &pack.tables)?;
+        let batch = !wireframe && zoom.is_none() && world.reflectors.is_empty();
+        self.gpu.prepare_skin_draws(&mut draws, &skin_bounds, batch, opaque, pack.relative_z)?;
         let plants = indirect.then_some(plant_inputs::Frame {
             world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
         });
-        self.gpu.write_palettes(&mut instances, &pack.bones, plants)?;
+        self.gpu.write_palettes(&mut instances, &pack.bones, &pack.tables, plants)?;
+        pack.bones.clear();
+        self.memory.bone_scratch = std::mem::take(&mut pack.bones);
+        checkpoint("palettes");
         self.gpu.write_instances(&instances)?;
         if self.memory.image_uploaded() {
             // The particle image is one shared buffer. Both frames can sample it.
@@ -1419,12 +1441,14 @@ impl Renderer {
         self.gpu.sync_lighting_settings(&world.scene)?;
         self.gpu.sync_cone(world, [camera.position.x, camera.position.y, camera.position.z])?;
         self.gpu.set_froxel_frame(&world.scene, camera, aspect);
+        checkpoint("scene");
         if !self.gpu.record_and_submit(&matrix)? {
             return Ok(None);
         }
         let pixels = if readback {
             self.gpu.wait_gpu()?;
             self.gpu.collect_plants(slot, &mut self.plant_stats)?;
+            self.gpu.collect_skin_draws(slot)?;
             let pixels = self.gpu.read_color()?;
             if !self.keep_pictures {
                 self.gpu.free_picture_host();
@@ -1433,7 +1457,12 @@ impl Renderer {
         } else {
             None
         };
+        checkpoint("submit");
         let result = self.gpu.present()?;
+        checkpoint("present");
+        if let Some((_, line)) = timings {
+            eprintln!("RENDER_US frame={}{}", self.gpu.presented, line);
+        }
         if result == OUT_OF_DATE || result == SUBOPTIMAL {
             self.gpu.recreate(self.width, self.height)?;
             self.width = self.gpu.extent_w;
@@ -1950,6 +1979,7 @@ struct DrawSpan {
     first_copy: u32,
     copies: u32,
     shapes: bool,
+    index_bytes: Option<u64>,
     first: u32,
     count: u32,
     instance: u32,
@@ -2095,6 +2125,9 @@ struct Gpu {
     /// waiting for the frame still on the GPU.
     instance_bufs: [Buffer; 2],
     bone_bufs: [Buffer; 2],
+    table_keys: [Vec<u64>; 2],
+    skin_cache: skin_cache::Cache,
+    skin_draws: skin_draws::Pass,
     draws: Vec<DrawSpan>,
     vertex_count: u32,
     overlay_count: u32,
@@ -2352,6 +2385,7 @@ struct Gpu {
     /// per-pass GPU times of every frame and light build,
     /// averaged and printed every `frames` frames ([`GPU_TIMES_FRAMES`] by default).
     gpu_times: Option<Box<GpuTimes>>,
+    demand_cache: crate::material_stream::DemandCache,
     profile_submit: bool,
     stamp_pending: [bool; 2],
     inflight: VecDeque<usize>,
@@ -2514,8 +2548,11 @@ struct Fns {
     cmd_end_rp: FnCmd,
     cmd_bind_pipe: FnBindPipe,
     cmd_bind_vb: FnBindVb,
+    cmd_bind_index: unsafe extern "system" fn(Handle, Handle, u64, u32),
+    cmd_draw_indexed: unsafe extern "system" fn(Handle, u32, u32, u32, i32, u32),
     cmd_draw: FnDraw,
     cmd_draw_indirect: FnDrawIndirect,
+    cmd_draw_indexed_indirect: FnDrawIndirect,
     cmd_push: FnPush,
     cmd_viewport: FnViewport,
     cmd_scissor: FnScissor,
@@ -3071,6 +3108,8 @@ impl Gpu {
             let transfer_queue = queue;
             let materials = genos_load::MaterialSettings::default();
 
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let mut gpu = Self {
                 get_instance,
                 get_device,
@@ -3104,6 +3143,9 @@ impl Gpu {
                 shape_upload_bytes: 0,
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
+                table_keys: Default::default(),
+                skin_cache: skin_cache::Cache::default(),
+                skin_draws: skin_draws::Pass::default(),
                 draws: Vec::new(),
                 vertex_count: 0,
                 overlay_count: 0,
@@ -3259,9 +3301,10 @@ impl Gpu {
                 gpu_kind,
                 query_pool: std::ptr::null_mut(),
                 hdr_time_pool: std::ptr::null_mut(),
+                demand_cache: {
+                    crate::material_stream::DemandCache::new(&refs, std::env::var("GENOS_MIP_MODE").ok().as_deref())
+                },
                 gpu_times: {
-                    let args: Vec<String> = std::env::args().skip(1).collect();
-                    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                     let env = std::env::var("GENOS_GPU_TIMES").ok();
                     let metrics_env = std::env::var("GENOS_GI_METRICS").ok();
                     let every = gpu_times_every(&refs, env.as_deref())?;
@@ -4105,8 +4148,8 @@ impl Gpu {
                     copies.as_ptr().cast::<u8>(),
                 );
             }
-            // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ.
-            self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x4);
+            // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ | INDEX_READ.
+            self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x6);
             let ended = unsafe { check((self.fns.end_cmd)(cmd), "end shape copy") };
             let submitted = ended.and_then(|()| self.oracle_submit(cmd));
             self.drop_copy_pool(pool);
@@ -4436,6 +4479,7 @@ impl Gpu {
                 check(acquire, "acquire")?;
             }
             if self.plants.hiz { self.bind_hiz()?; }
+            self.bind_skin_draws(matrix)?;
             let image = usize::try_from(index).unwrap_or(usize::MAX);
             let Some(present_sem) = self.present_sems.get(image).copied() else {
                 return Err(format!(
@@ -4473,6 +4517,8 @@ impl Gpu {
                 }
                 self.frame_stamp(slot, FrameStamp::Setup);
                 self.record_particle_compute()?;
+                self.record_skin_cache();
+                if !self.skin_draws.hiz { self.record_skin_draws(); }
                 self.record_plants(false);
                 self.raster_scene(
                     self.framebuffer,
@@ -4530,7 +4576,7 @@ impl Gpu {
             self.signal_particle_depth(slot);
             check((self.fns.end_cmd)(self.cmd), "end cmd")?;
 
-            let mut wait_stage = [0x400u32, 0x80];
+            let wait_stage = [0x400u32, pass_sync::ATLAS_READERS];
             #[repr(C)]
             struct Submit {
                 s_type: i32,
@@ -4546,7 +4592,6 @@ impl Gpu {
             let wait_sem = [self.image_ready, self.transfer_done];
             let mut wait_count = 1u32;
             if self.transfer_wait {
-                wait_stage[1] = 0x80;
                 wait_count = 2;
                 self.transfer_wait = false;
             }
@@ -5595,115 +5640,6 @@ impl Gpu {
         Ok(sem)
     }
 
-    fn make_desc_layout(&self) -> Result<Handle, String> {
-        #[repr(C)]
-        struct Binding {
-            binding: u32,
-            kind: u32,
-            count: u32,
-            stages: u32,
-            samplers: *const c_void,
-        }
-        #[repr(C)]
-        struct Info {
-            s_type: i32,
-            next: *const c_void,
-            flags: u32,
-            count: u32,
-            bindings: *const Binding,
-        }
-        let bindings = [
-            Binding {
-                binding: 0,
-                kind: 7,
-                count: 1,
-                stages: 0x1 | 0x10 | 0x20,
-                samplers: std::ptr::null(),
-            },
-            Binding {
-                binding: 2,
-                kind: 7,
-                count: 1,
-                stages: 0x10,
-                samplers: std::ptr::null(),
-            },
-            Binding {
-                binding: 3,
-                kind: 7,
-                count: 1,
-                stages: 0x1,
-                samplers: std::ptr::null(),
-            },
-            // Atlas mode: color_linear and the resident lods. Fragment only.
-            Binding {
-                binding: 1,
-                kind: 6,
-                count: 1,
-                stages: 0x10,
-                samplers: std::ptr::null(),
-            },
-            // Device-local colour atlas. Fragment only: the depth mask and the G-buffer.
-            Binding {
-                binding: 4,
-                kind: 1,
-                count: 1,
-                stages: 0x10,
-                samplers: std::ptr::null(),
-            },
-            Binding {
-                binding: 5,
-                kind: 7,
-                count: 1,
-                stages: 0x10 | 0x20,
-                samplers: std::ptr::null(),
-            },
-            // GI G-buffer (gbuffer.frag writes it).
-            Binding {
-                binding: 6,
-                kind: 7,
-                count: 1,
-                stages: 0x10,
-                samplers: std::ptr::null(),
-            },
-            // Device-local normal atlas. Same readers as binding 4.
-            Binding {
-                binding: 7,
-                kind: 1,
-                count: 1,
-                stages: 0x10,
-                samplers: std::ptr::null(),
-            },
-            // Vertex skin palettes and fragment terrain cover share the upload.
-            Binding {
-                binding: 8,
-                kind: 7,
-                count: 1,
-                stages: 0x1 | 0x10,
-                samplers: std::ptr::null(),
-            },
-        ];
-        let info = Info {
-            s_type: 32,
-            next: std::ptr::null(),
-            flags: 0,
-            count: bindings.len() as u32,
-            bindings: bindings.as_ptr(),
-        };
-        let mut layout = std::ptr::null_mut();
-        unsafe {
-            check(
-                (self.fns.create_desc_layout)(
-                    self.device,
-                    &info as *const Info as *const u8,
-                    std::ptr::null(),
-                    &mut layout,
-                ),
-                "descriptor layout",
-            )?;
-        }
-        Ok(layout)
-    }
-
     fn make_scene_buffers(&mut self) -> Result<(), String> {
         self.scene_buf = self.make_buffer(pack::SCENE_CAPACITY as u64, 0x20, Memory::Upload)?;
         let share = self.light_families();
@@ -5861,6 +5797,7 @@ impl Gpu {
                 &self.frame_scene[slot],
                 &self.instance_bufs[slot],
                 &self.bone_bufs[slot],
+                self.skin_cache.output(slot, &self.bone_bufs[slot]),
             )?;
         }
         Ok(())
@@ -8340,7 +8277,7 @@ impl Gpu {
                 image,
                 old,
                 7,
-                pass_sync::FRAGMENT_SHADER | pass_sync::TRANSFER,
+                pass_sync::ATLAS_READERS | pass_sync::TRANSFER,
                 pass_sync::TRANSFER,
                 src_access,
                 0x1000,
@@ -8375,7 +8312,7 @@ impl Gpu {
             if !block_texel(self.sampled_format[slot]) {
                 self.clear_color(self.cmd, image, 7);
             }
-            self.cmd_image_barrier(self.cmd, image, 7, 1, 0x1000, 0x80, 0x1000, 0x20);
+            self.cmd_image_barrier(self.cmd, image, 7, 1, 0x1000, pass_sync::ATLAS_READERS, 0x1000, 0x20);
             self.sampled_layout[slot] = 1;
             self.sampled_cleared[slot] = true;
         }
@@ -10025,6 +9962,7 @@ impl Gpu {
             self.destroy_buffer(&mut shapes);
             self.destroy_buffer(&mut instance_bufs[0]);
             self.destroy_buffer(&mut instance_bufs[1]);
+            self.destroy_skin_draws();
             self.destroy_bone_buffers();
             self.destroy_buffer(&mut scene_buf);
             // [1] names the same buffer as [0] (S70C).
@@ -10431,8 +10369,11 @@ fn load_fns(
             cmd_end_rp: d!("vkCmdEndRenderPass"),
             cmd_bind_pipe: d!("vkCmdBindPipeline"),
             cmd_bind_vb: d!("vkCmdBindVertexBuffers"),
+            cmd_bind_index: d!("vkCmdBindIndexBuffer"),
+            cmd_draw_indexed: d!("vkCmdDrawIndexed"),
             cmd_draw: d!("vkCmdDraw"),
             cmd_draw_indirect: d!("vkCmdDrawIndirect"),
+            cmd_draw_indexed_indirect: d!("vkCmdDrawIndexedIndirect"),
             cmd_push: d!("vkCmdPushConstants"),
             cmd_viewport: d!("vkCmdSetViewport"),
             cmd_scissor: d!("vkCmdSetScissor"),
