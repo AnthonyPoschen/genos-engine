@@ -179,7 +179,7 @@ impl Editor {
             Act::StopRecording => self.workspace.recording.stop(),
             Act::RemoveRecording => self.discard_audio(),
             Act::Send => self.ask(&self.workspace.draft.clone())?,
-            Act::AgentPage(index) => self.workspace.agents.page = index,
+            Act::AgentPage(index) => self.workspace.agent_page = index,
             Act::Cancel(id) => self.acknowledge(id)?,
             Act::Start(tool) => self.begin_preview(&tool)?,
             Act::Adjust(track) => {

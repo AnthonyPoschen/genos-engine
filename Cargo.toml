@@ -23,6 +23,7 @@ members = [
     "crates/jobs",
     "crates/scene",
     "crates/mcp",
+    "crates/ask",
     "crates/debug",
     "crates/docstore",
     "crates/meshasset",

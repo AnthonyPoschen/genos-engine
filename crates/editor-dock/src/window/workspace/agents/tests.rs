@@ -1,5 +1,6 @@
-use super::{Editor, Instant};
+use super::Editor;
 use genos_json::{array, bool as flag, int, object, string, Value};
+use std::time::{Duration, Instant};
 
 fn register(editor: &mut Editor, name: &str, listening: bool) -> Result<Value, String> {
     editor
@@ -93,7 +94,10 @@ fn expiry_releases_work_even_before_the_next_poll() -> Result<(), String> {
     let token = register(&mut editor, "Ada", true)?;
     let held = editor.agent_context(&object([("agent", token.clone()), ("claim", int(1))]))?;
     assert_eq!(request(&held)?.get("claimed_by"), Some(&string("Ada")));
-    editor.workspace.agents.clients[0].expires = Instant::now();
+    editor
+        .workspace
+        .agents
+        .expire(Instant::now() + Duration::from_secs(31));
     let idle = editor.workspace_json();
     assert_eq!(roster(&idle)?.get("connected"), Some(&int(0)));
     assert_eq!(request(&idle)?.get("claimed_by"), Some(&Value::Null));
@@ -167,7 +171,7 @@ fn narrow_ask_can_page_through_all_clients_without_changing_listening_state() ->
         input.buttons[0] = false;
         editor.input(&input)?;
         seen += 1;
-        if editor.workspace.agents.page == 0 {
+        if editor.workspace.agent_page == 0 {
             break;
         }
     }

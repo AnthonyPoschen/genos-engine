@@ -1,93 +1,12 @@
 use super::controls::Act;
 use super::draw::{rect, Frame, BG, MINT, MUTED, SOFT, TEXT};
-use super::{index, Editor, Rect};
+use super::{Editor, Rect};
 use crate::ExposedObject;
-use genos_json::{array, bool as flag, int, object, string, Value};
-use std::hash::{BuildHasher, RandomState};
-use std::time::{Duration, Instant};
+use genos_ask::AgentAction;
+use genos_json::{string, Value};
 
 #[cfg(test)]
 mod tests;
-
-const TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_AGENTS: usize = 16;
-
-#[derive(Default)]
-pub(in crate::window) struct Agents {
-    clients: Vec<Client>,
-    pub(super) page: usize,
-}
-
-struct Client {
-    token: String,
-    name: String,
-    listening: bool,
-    expires: Instant,
-    claims: Vec<i64>,
-}
-
-impl Agents {
-    fn active(&self) -> impl Iterator<Item = &Client> {
-        let now = Instant::now();
-        self.clients.iter().filter(move |a| a.expires > now)
-    }
-
-    fn owner(&self, id: i64) -> Option<&Client> {
-        self.active().find(|client| client.claims.contains(&id))
-    }
-
-    pub(super) fn forget(&mut self, id: i64) {
-        for client in &mut self.clients {
-            client.claims.retain(|&other| other != id);
-        }
-    }
-
-    fn register(&mut self, name: &str, listening: bool) -> Result<String, String> {
-        if name.is_empty()
-            || name.len() > 32
-            || name.trim() != name
-            || !name.bytes().all(|ch| ch.is_ascii_graphic() || ch == b' ')
-        {
-            return Err("use 1 to 32 printable ASCII characters without outer spaces".into());
-        }
-        if self
-            .clients
-            .iter()
-            .any(|a| a.name.eq_ignore_ascii_case(name))
-        {
-            return Err(format!(
-                "{name} is already connected. Choose a distinct name"
-            ));
-        }
-        if self.clients.len() >= MAX_AGENTS {
-            return Err(format!(
-                "already at the limit of {MAX_AGENTS} connected agents"
-            ));
-        }
-        let token = format!("{:016x}", RandomState::new().hash_one(name));
-        self.clients.push(Client {
-            token: token.clone(),
-            name: name.to_owned(),
-            listening,
-            expires: Instant::now() + TIMEOUT,
-            claims: Vec::new(),
-        });
-        Ok(token)
-    }
-}
-
-fn request_id(key: &str, value: &Value) -> Result<i64, String> {
-    value
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| format!("{key} needs a positive request id"))
-}
-
-fn listening(value: &Value) -> Result<bool, String> {
-    value
-        .as_bool()
-        .ok_or_else(|| "listening must be true or false".into())
-}
 
 impl Editor {
     /// Read Ask, register a listener, or claim a pending request.
@@ -109,7 +28,7 @@ impl Editor {
         objects: impl IntoIterator<Item = ExposedObject>,
     ) -> Result<Value, String> {
         if args.get("audio").is_some() || args.get("events").is_some() {
-            return self.context_reply(args);
+            return self.request_context(args);
         }
         let objects = ExposedObject::list(objects)?;
         let mut reply = self.context_reply(args)?;
@@ -120,122 +39,27 @@ impl Editor {
     }
 
     fn context_reply(&mut self, args: &Value) -> Result<Value, String> {
-        let Value::Object(pairs) = args else {
-            return Err("editor.context needs an object".into());
-        };
-        let now = Instant::now();
-        self.workspace.agents.clients.retain(|a| a.expires > now);
-        if let Some(name) = args.get("register") {
-            let name = name.as_str().ok_or("register needs an agent name")?;
-            let status = args.get("listening");
-            if pairs.len() != 1 + usize::from(status.is_some()) {
-                return Err("register takes only an optional listening flag".into());
-            }
-            let token = self
-                .workspace
-                .agents
-                .register(name, status.map_or(Ok(true), listening)?)?;
-            let mut reply = self.workspace_json();
-            if let Value::Object(fields) = &mut reply {
-                fields.push(("agent".into(), string(token)));
-            }
-            return Ok(reply);
-        }
-        if let Some(token) = args.get("agent") {
-            let token = token.as_str().ok_or("agent needs the id from register")?;
-            let action = pairs.iter().find(|(key, _)| key != "agent");
-            if pairs.len() != 1 + usize::from(action.is_some()) {
-                return Err("provide one agent id and at most one operation".into());
-            }
-            return self.agent_poll(token, action.map(|(k, v)| (k.as_str(), v)));
-        }
-        if let Some(id) = args.get("ack") {
-            if let Some(owner) = self.workspace.agents.owner(request_id("ack", id)?) {
-                return Err(format!("only {} can acknowledge this claim", owner.name));
-            }
-        }
-        if pairs
-            .iter()
-            .any(|(key, _)| !matches!(key.as_str(), "audio" | "events" | "offset" | "ack"))
-        {
-            return Err("register first, then include the returned agent id".into());
-        }
-        self.request_context(args)
-    }
-
-    fn agent_poll(&mut self, token: &str, action: Option<(&str, &Value)>) -> Result<Value, String> {
-        let agents = &mut self.workspace.agents;
-        let slot = agents
-            .clients
-            .iter()
-            .position(|a| a.token == token)
-            .ok_or("unknown or expired agent. Register again")?;
+        let ids = self.workspace.requests.iter().map(|request| request.id);
+        let action = self.workspace.agents.apply(None, args, ids)?;
         match action {
-            None => (),
-            Some(("listening", value)) => agents.clients[slot].listening = listening(value)?,
-            Some(("disconnect", Value::Bool(true))) => {
-                agents.clients.remove(slot);
-                return Ok(self.workspace_json());
+            AgentAction::Registered(token) => {
+                let mut reply = self.workspace_json();
+                if let Value::Object(fields) = &mut reply {
+                    fields.push(("agent".into(), string(token)));
+                }
+                return Ok(reply);
             }
-            Some((key @ ("claim" | "release" | "ack"), value)) => {
-                let id = request_id(key, value)?;
-                if !self
-                    .workspace
-                    .requests
-                    .iter()
-                    .any(|request| request.id == id)
-                {
-                    return Err(format!("no pending request with id {id}"));
-                }
-                let owner = agents.owner(id);
-                if let Some(other) = owner.filter(|a| a.token != token) {
-                    return Err(format!("request {id} is already claimed by {}", other.name));
-                }
-                if key == "claim" && owner.is_none() {
-                    agents.clients[slot].claims.push(id);
-                    let name = &agents.clients[slot].name;
-                    let message = format!("{name} picked up request #{id}");
-                    self.notify(&message);
-                } else if key == "release" {
-                    if owner.is_none() {
-                        return Err(format!("request {id} is not claimed"));
-                    }
-                    agents.forget(id);
-                } else if key == "ack" {
-                    self.acknowledge(id)?;
-                }
+            AgentAction::Claimed { name, id } => {
+                self.notify(&format!("{name} picked up request #{id}"));
             }
-            Some(_) => return Err("use listening, claim, release, ack or disconnect=true".into()),
+            AgentAction::Acknowledge(id) => self.acknowledge(id)?,
+            AgentAction::Current => (),
         }
-        self.workspace.agents.clients[slot].expires = Instant::now() + TIMEOUT;
         Ok(self.workspace_json())
     }
 
     pub(super) fn agent_claim(&self, id: i64) -> Option<String> {
-        self.workspace.agents.owner(id).map(|a| a.name.clone())
-    }
-
-    pub(super) fn agents_json(&self) -> Value {
-        let mut waiting = 0;
-        let clients: Vec<_> = self
-            .workspace
-            .agents
-            .active()
-            .map(|a| {
-                waiting += usize::from(a.listening);
-                object([("name", string(&a.name)), ("listening", flag(a.listening))])
-            })
-            .collect();
-        object([
-            ("connected", index(clients.len())),
-            ("listening", index(waiting)),
-            (
-                "timeout_s",
-                int(i64::try_from(TIMEOUT.as_secs()).unwrap_or_default()),
-            ),
-            ("poll_s", int(10)),
-            ("clients", array(clients)),
-        ])
+        self.workspace.agents.claimed_by(id).map(str::to_owned)
     }
 
     pub(super) fn roster_height(&self) -> f32 {
@@ -282,7 +106,7 @@ impl Editor {
         if ui.font.width(&names) > line.w {
             line.w = (line.w - 99.0).max(1.);
             let pages = ui.font.lines(&names, line.w);
-            let page = self.workspace.agents.page % pages.len();
+            let page = self.workspace.agent_page % pages.len();
             shown = pages[page];
             ui.button(
                 rect(row.x + row.w - 94., row.y + 19., 90., 26.),

@@ -12,6 +12,9 @@ clears both.
 
 ## Connect and take a request
 
+For `genos-engine editor`, use the [project server queue](../project-server.md#ask-an-agent).
+Both editors use `genos-ask` for registrations, leases and ownership.
+
 Use `editor.context` on the editor's loopback MCP endpoint. Each row is a
 separate call. Replace `ID` with the `agent` string from your registration
 and `7` with the request id.
