@@ -132,7 +132,10 @@ impl Setting {
         let step = index.min(scale.range().1);
         match scale {
             Scale::View => Self::views().nth(step).unwrap_or_default().name().into(),
-            Scale::Preset => LightingPreset::all()[step].name().into(),
+            Scale::Preset => LightingPreset::all()
+                .get(step)
+                .map_or("scene", |preset| preset.name())
+                .into(),
             Scale::Quality => [ScopeQuality::Low, ScopeQuality::High][step].name().into(),
             Scale::Multiplier => format!("{}.{}", step / 10, step % 10),
             Scale::Ratio => format!("{}.{:02}", step / 20, step % 20 * 5),
@@ -157,7 +160,7 @@ impl Scale {
     fn range(self) -> (Kind, usize) {
         match self {
             Self::View => (Kind::Choice, Setting::views().count() - 1),
-            Self::Preset => (Kind::Choice, LightingPreset::all().len() - 1),
+            Self::Preset => (Kind::Choice, LightingPreset::all().len()),
             Self::Quality => (Kind::Choice, 1),
             Self::Multiplier | Self::Ratio => (Kind::Slider, 20),
             Self::Hz => (Kind::Slider, 29),
@@ -173,7 +176,7 @@ impl Scale {
 #[derive(PartialEq)]
 struct Display {
     view: ViewMode,
-    preset: LightingPreset,
+    preset: Option<LightingPreset>,
     sky: bool,
     emissive: bool,
     reflections: ReflectionSettings,
@@ -189,7 +192,7 @@ impl Default for Display {
     fn default() -> Self {
         Self {
             view: ViewMode::default(),
-            preset: LightingPreset::Fallback,
+            preset: None,
             sky: true,
             emissive: LightingSettings::preset(LightingPreset::Fallback).emissive,
             reflections: ReflectionSettings::default(),
@@ -214,8 +217,8 @@ impl Display {
             Setting::View => Setting::views().position(|v| v == self.view).unwrap_or(0),
             Setting::Preset => LightingPreset::all()
                 .iter()
-                .position(|v| *v == self.preset)
-                .unwrap_or(0),
+                .position(|v| Some(*v) == self.preset)
+                .unwrap_or(LightingPreset::all().len()),
             Setting::Sky => self.sky.into(),
             Setting::Emissive => self.emissive.into(),
             Setting::Reflections => self.reflections.enabled.into(),
@@ -264,7 +267,10 @@ impl Display {
                     .ok_or("unknown view")?;
             }
             Setting::Preset => {
-                self.preset = LightingPreset::parse(value).ok_or("unknown lighting preset")?;
+                self.preset = match value {
+                    "scene" => None,
+                    _ => Some(LightingPreset::parse(value).ok_or("unknown lighting preset")?),
+                };
             }
             Setting::Sky => self.sky = enabled()?,
             Setting::Emissive => self.emissive = enabled()?,
@@ -380,11 +386,11 @@ impl Preferences {
         result
     }
 
-    /// Apply to a fresh copy of the studio scene before building the viewport world.
+    /// Keep the scene lighting unless this client explicitly selected a preset.
     pub fn apply(&self, scene: &mut Scene) {
         let display = &self.display;
-        if scene.lighting.preset != display.preset {
-            scene.lighting = LightingSettings::preset(display.preset);
+        if let Some(preset) = display.preset.filter(|p| *p != scene.lighting.preset) {
+            scene.lighting = LightingSettings::preset(preset);
         }
         if !display.sky {
             scene.sky = None;

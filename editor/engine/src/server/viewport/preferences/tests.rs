@@ -50,6 +50,11 @@ fn fresh_viewport_uses_the_saved_display_without_editing_the_project() -> Result
         color: [1.; 3],
     });
     studio.sky = Some(Sky { color: [1.; 3] });
+    let original = studio.lighting.preset;
+    let client = Preferences::load(None);
+    assert_eq!(client.control(Setting::Preset).text, "scene");
+    client.apply(&mut studio);
+    assert_eq!(studio.lighting.preset, original);
     reopened.apply(&mut studio);
     assert!(studio.fps_counter.enabled);
     assert_eq!(studio.lighting.preset, LightingPreset::Low);
