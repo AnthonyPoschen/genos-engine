@@ -222,12 +222,18 @@ impl ProjectScene {
         lock(&self.documents).values().any(|doc| lock(doc).dirty())
     }
 
+    /// Protocol 3 compares these rows exactly across worker builds. Keep
+    /// diagnostics such as retention estimates in the history response.
     #[must_use]
     pub fn status(&self) -> Value {
+        self.document_rows(Document::recovery_status)
+    }
+
+    fn document_rows(&self, report: fn(&Document) -> Value) -> Value {
         json::array(
             lock(&self.documents)
                 .values()
-                .map(|doc| lock(doc).status())
+                .map(|doc| report(&lock(doc)))
                 .collect(),
         )
     }

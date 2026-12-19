@@ -136,7 +136,7 @@ impl ProjectSession {
     }
 
     fn history_page(&self, offset: usize, limit: usize) -> Value {
-        let documents = self.project.status();
+        let documents = self.project.document_rows(Document::status);
         let settings = lock(&self.project.retention).settings;
         let mut timeline = lock(&self.project.timeline);
         let time = now();

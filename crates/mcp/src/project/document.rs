@@ -422,14 +422,18 @@ impl Document {
         result
     }
 
-    pub fn status(&self) -> Value {
-        let mut status = object([
+    pub fn recovery_status(&self) -> Value {
+        object([
             ("scene", string(&self.name)),
             ("path", string(self.path.display().to_string())),
             ("revision", number(self.record.revision)),
             ("saved_revision", number(self.record.saved_revision)),
             ("dirty", json::bool(self.dirty())),
-        ]);
+        ])
+    }
+
+    pub fn status(&self) -> Value {
+        let mut status = self.recovery_status();
         for (key, value) in self.history.status() {
             append(&mut status, key, value);
         }
