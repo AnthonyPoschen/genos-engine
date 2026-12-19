@@ -171,6 +171,7 @@ mod tests {
 
     fn picture() -> ProjectPicture {
         ProjectPicture {
+            terrain: None,
             name: "workshop".into(),
             path: "/studio/workshop.scene".into(),
             revision: 5,

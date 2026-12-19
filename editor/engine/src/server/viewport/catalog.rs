@@ -277,6 +277,58 @@ mod tests {
     }
 
     #[test]
+    fn switching_to_a_terrain_scene_loads_the_landscape_only_for_that_view() -> Result<()> {
+        let project = Fixture::new("landscape")?;
+        let heights = project.0.join("flat.r16");
+        fs::write(&heights, vec![0; 257 * 257 * 2])?;
+        genos_terrain::pack(
+            &heights,
+            &project.0.join("flat.terrain"),
+            [0; 2],
+            [1; 2],
+            [0., 1.],
+        )?;
+        let source = "name hill\nkind terrain\nterrain ../flat.terrain\nterrain-spacing 19.53125\nhdr bloom_intensity 0.005\ncheckpoint plan 128 5000 130 look 128 0 128\ncheck plan mean 1\n";
+        let path = project.0.join("assets/plan.scene");
+        fs::write(&path, source)?;
+        let (mut catalog, author, agent) = project.open()?;
+        let mut worlds = super::super::Worlds::default();
+        let landscape = |w: &genos_render::World| {
+            w.objects.iter().any(|draw| {
+                let genos_render::DrawKind::Mesh {
+                    surface: Some(id),
+                    vertices,
+                    ..
+                } = &draw.kind
+                else {
+                    return false;
+                };
+                !draw.hidden
+                    && !vertices.is_empty()
+                    && w.surfaces[*id].material_flags & genos_render::MAT_TERRAIN != 0
+            })
+        };
+        let picture = catalog.open_scene(0, &author)?;
+        assert!(!worlds.prepare(&picture)?);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !worlds.prepare(&picture)? {
+            assert!(std::time::Instant::now() < deadline, "terrain did not load");
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        }
+        let mut camera = picture.camera.clone();
+        let region = worlds.get(&picture, &mut camera, None, None)?;
+        assert!(landscape(region));
+        assert!(!region.scene.hdr.legacy_bytes);
+        assert!((region.scene.hdr.bloom_intensity - 0.005).abs() < f64::EPSILON);
+        assert!(camera.far > 5000.);
+        assert_eq!(agent.picture(None)?.name, "entry");
+        let yard = catalog.open_scene(1, &author)?;
+        assert!(!landscape(worlds.get(&yard, &mut camera, None, None)?));
+        assert_eq!(fs::read_to_string(path)?, source);
+        Ok(())
+    }
+
+    #[test]
     fn choosing_a_scene_and_checkpoint_moves_only_the_author() -> Result<()> {
         let project = Fixture::new("camera")?;
         fs::write(project.0.join("assets/second.scene"),

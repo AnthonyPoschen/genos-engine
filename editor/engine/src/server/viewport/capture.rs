@@ -103,8 +103,10 @@ impl Captures {
             .transpose()?;
         let picture = session.picture(scene.as_deref())?;
         let renderer = self.target(token, &picture, width, height)?;
+        let mut camera = picture.camera.clone();
+        let world = worlds.get(&picture, &mut camera, None, None)?;
         let pixels = renderer
-            .draw(worlds.get(&picture), &picture.camera, true)?
+            .draw(world, &camera, true)?
             .ok_or("no pixels returned from GPU")?;
         let rgb: Vec<u8> = pixels
             .as_chunks::<4>()

@@ -33,6 +33,8 @@ pub struct ProjectScene {
 
 /// A frozen document and client camera for the render thread.
 pub struct ProjectPicture {
+    /// Immutable source for the renderer. Reading a document never loads the tiles.
+    pub terrain: Option<Arc<genos_scene_lib::Entry>>,
     pub path: PathBuf,
     pub name: String,
     pub revision: u64,

@@ -162,12 +162,23 @@ impl Viewport {
         let size = [width, height];
         let at = self.pointer;
         dock.editor.set_viewport(size);
-        let preview;
-        let world = if !picture.preview && dock.editor.interacting() {
-            preview = super::studio(dock.editor.scene().clone(), Some(&self.menu.prefs));
-            &preview
-        } else {
-            self.worlds.get_with(picture, Some(&self.menu.prefs))
+        let mut camera = picture.camera.clone();
+        let prefs = Some(&self.menu.prefs);
+        let preview = (!picture.preview && dock.editor.interacting()).then(|| dock.editor.scene());
+        let result = self.worlds.prepare(picture).and_then(|ready| {
+            if ready {
+                self.worlds.get(picture, &mut camera, prefs, preview)
+            } else {
+                Err("Loading terrain...".into())
+            }
+        });
+        let fallback;
+        let (world, notice) = match result {
+            Ok(world) => (world, self.notice.as_deref()),
+            Err(ref error) => {
+                fallback = super::studio((*picture.scene).clone(), prefs);
+                (&fallback, Some(error.as_str()))
+            }
         };
         renderer.set_debug_view(genos_render::DebugView {
             mode: self.menu.prefs.view(),
@@ -188,7 +199,7 @@ impl Viewport {
             rects: &mut self.overlay,
         };
         if world.scene.debug.light_gizmos {
-            lights(&mut ui, world, &picture.camera, size);
+            lights(&mut ui, world, &camera, size);
         }
         let label = if picture.dirty {
             format!("* {}", picture.name)
@@ -198,7 +209,7 @@ impl Viewport {
         Toolbar {
             width,
             label: &label,
-            notice: self.notice.as_deref(),
+            notice,
             draft: self.draft.as_deref(),
             queue: self.queue,
             settings: self.menu.visible(),
@@ -217,7 +228,7 @@ impl Viewport {
                 h: p.h,
                 color: p.color,
             }));
-        renderer.draw_with_overlay(world, &picture.camera, &self.overlay, false, false)?;
+        renderer.draw_with_overlay(world, &camera, &self.overlay, false, false)?;
         Ok(())
     }
 
@@ -242,7 +253,7 @@ impl Viewport {
         };
         match self.menu.drive(&input, project, view, session)? {
             Effect::Redraw => {
-                self.worlds = Worlds::default();
+                self.worlds.invalidate();
                 self.owner.device.reset_lighting_cache();
             }
             Effect::Edit(name) => {
@@ -330,7 +341,7 @@ impl Viewport {
         }
         for action in dock.editor.take_ui_actions() {
             let result = super::workspace::bindings::apply(&mut self.menu.prefs, action);
-            self.worlds = Worlds::default();
+            self.worlds.invalidate();
             self.owner.device.reset_lighting_cache();
             dock.refresh(&self.menu.prefs);
             result?;

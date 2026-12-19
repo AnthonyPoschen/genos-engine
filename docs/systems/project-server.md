@@ -211,8 +211,14 @@ frame time at the bottom right. **Performance** sets the update rate and
 light markers and lists live timings and work counts. **Rendering** groups
 the effect switches, with a separate **Scope** page. **Scene** includes the
 view mode, lighting preset, sky and animation clamp. Effects such as scope
-glass require matching content in the viewport. The project inspection
-view currently renders saved solids under studio lighting.
+glass require matching content in the viewport. **Scene → Choose scene** switches only the author's view. For a terrain
+scene the window streams the height field, insets, detail texture, terrain
+models and foliage around its own camera. The opening checkpoint sets
+the initial view. A loading notice keeps the scene picker available
+while tiles load. A missing asset reports an error in the window.
+Other scenes show saved solids under studio lighting. Pick **scene** in
+the lighting presets to follow each scene's defaults. An explicit preset
+stays local to that client.
 
 Start typing to find a control or filter a list. Scroll with the wheel or
 use Up, Down and Enter. Left and Right adjust a selected control. Drag a
@@ -471,10 +477,11 @@ clients or pending Ask requests the supervisor rechecks under the startup lock, 
 unsaved scenes and exits. A checkpoint failure keeps it alive with an
 error in status. Explicit `mcp stop` still requires a clean worker.
 
-The first four [milestones](../plans/project-server.md) support saved
-solids and the first checkpoint. The floor is a placeholder. The worker
-preserves model and material rows without loading their assets. Commands
-run synchronously. The worker has no script execution or resource
+The editor and agents edit saved solids. Terrain is a read-only backdrop
+in both the native viewport and MCP screenshots. Each screenshot uses
+the requesting client's camera and waits for the initial terrain load.
+The worker preserves standalone model and material rows without loading
+their assets. Commands run synchronously. The worker has no script execution or resource
 subscriptions. The standalone game may load its own assets and scripts.
 
 ## Networking and verification

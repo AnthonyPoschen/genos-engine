@@ -20,6 +20,8 @@ genos-mcp = { path = "../../crates/mcp" }
 genos-load = { path = "../../crates/load" }
 genos-scene-lib = { path = "../../debug/scene-lib" }
 genos-scene = { path = "../../crates/scene" }
+genos-scene-program = { path = "../../crates/scene-program" }
 
 [dev-dependencies]
+genos-terrain = { path = "../../crates/terrain" }
 genos-json = { path = "../../crates/json" }

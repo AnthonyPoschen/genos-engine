@@ -402,6 +402,8 @@ dependencies = [
  "genos-render",
  "genos-scene",
  "genos-scene-lib",
+ "genos-scene-program",
+ "genos-terrain",
  "genos-ui",
  "genos-window",
 ]

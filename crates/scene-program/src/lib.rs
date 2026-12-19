@@ -422,6 +422,7 @@ pub use mesh_snapshot::{
 #[cfg(feature = "mesh")]
 mod placed;
 mod terrain;
+pub use terrain::ProjectTerrain;
 mod menu_layout;
 #[cfg(test)]
 mod editor_menu;
