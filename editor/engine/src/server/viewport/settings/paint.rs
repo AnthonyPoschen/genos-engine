@@ -87,7 +87,11 @@ impl Layout {
             ui.round(GAP + 9., self.top + 41., self.right - GAP - 18., 30., SOFT);
             let query = &menu.here.search;
             if query.is_empty() {
-                let prompt = if menu.here.page == Page::Home {
+                let range;
+                let prompt = if let Page::Limit(limit) = menu.here.page {
+                    range = limit.prompt();
+                    &range
+                } else if menu.here.page == Page::Home {
                     "Type to search settings"
                 } else {
                     "Type to filter"
@@ -170,7 +174,11 @@ impl Layout {
         let y = self.start + ROW * (number(index - menu.here.offset) + 0.5);
         let x = GAP + 16.;
         let right = self.right - 19.;
-        let bg = if hover || menu.here.selected == Some(index) {
+        let heading = menu
+            .rows
+            .get(index)
+            .is_some_and(|row| row.item == Item::Heading);
+        let bg = if !heading && (hover || menu.here.selected == Some(index)) {
             HOT
         } else {
             DARK
@@ -187,6 +195,13 @@ impl Layout {
         match row.item {
             Item::Setting(key) => {
                 end = self.control(ui, menu, key, y, bg);
+            }
+            Item::Page(Page::Limit(limit)) => {
+                let value = limit.text(menu.history.value(limit));
+                let left = right - 19. - ui.font.width(&value);
+                ui.text(left, y, right - left, &value, MINT, bg);
+                ui.arrow(right - 3., y, 1., MUTED);
+                end = left - 9.;
             }
             Item::Page(p) => {
                 let name = if p == Page::Scenes {
@@ -211,6 +226,7 @@ impl Layout {
             Item::Pick(i) => {
                 let current = match menu.here.page {
                     Page::Choice(key) => Some(menu.prefs.control(key).value),
+                    Page::Limit(limit) => Some(menu.history.value(limit)),
                     Page::Scenes => menu.catalog.active_scene(),
                     Page::Checkpoints => menu.catalog.active_checkpoint(),
                     Page::Home
@@ -220,6 +236,7 @@ impl Layout {
                     | Page::Performance
                     | Page::Meshes
                     | Page::Changes
+                    | Page::History
                     | Page::Reset => None,
                 };
                 if current == Some(i) {
@@ -237,6 +254,15 @@ impl Layout {
                 end -= 50.;
             }
             Item::Info => ink = MUTED,
+            Item::Heading => ink = MINT,
+            Item::Record(i) => {
+                let entry = &menu.history.records[i];
+                let left = right - ui.font.width(&entry.meta);
+                ui.text(x, y - 8., left - x - 9., &entry.title, LIGHT, bg);
+                ui.text(left, y - 8., right - left, &entry.meta, MUTED, bg);
+                ui.text(x, y + 8., right - x, &entry.subtitle, MUTED, bg);
+                return;
+            }
             Item::Change(_) | Item::Hold | Item::Reset | Item::Back => (),
         }
         let label = if matches!(row.item, Item::Pick(_)) && ui.font.width(&row.label) > end - x {

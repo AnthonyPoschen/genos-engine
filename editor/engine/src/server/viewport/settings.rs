@@ -1,5 +1,6 @@
 //! Navigation belongs to the window. Only explicit display changes reach the
 //! preference file, and the two document pickers operate on the author's view.
+mod history;
 mod paint;
 mod performance;
 #[cfg(test)]
@@ -14,6 +15,7 @@ use genos_gizmo::Pixel;
 use genos_input::{InputCode as Key, InputSystem};
 use genos_mcp::{ProjectPicture, ProjectSession};
 use genos_render::{Renderer, World};
+use history::{History, Limit};
 use paint::Layout;
 use performance::Performance;
 use std::{path::PathBuf, process::Command};
@@ -28,6 +30,8 @@ enum Page {
     Performance,
     Meshes,
     Changes,
+    History,
+    Limit(&'static Limit),
     Scenes,
     Checkpoints,
     Choice(Setting),
@@ -44,6 +48,8 @@ impl Page {
             Self::Performance => "Performance",
             Self::Meshes => "Meshes",
             Self::Changes => "Changes",
+            Self::History => "History",
+            Self::Limit(limit) => limit.label,
             Self::Scenes => "Choose scene",
             Self::Checkpoints => "Checkpoints",
             Self::Choice(_) => "Choose",
@@ -70,6 +76,8 @@ enum Item {
     Reset,
     Back,
     Info,
+    Heading,
+    Record(usize),
 }
 
 struct Row {
@@ -103,6 +111,7 @@ pub(super) struct Menu {
     stack: Vec<Location>,
     rows: Vec<Row>,
     metrics: Performance,
+    history: History,
     slider: Option<(Setting, usize)>,
     pub message: Option<String>,
     pub holding: bool,
@@ -127,6 +136,7 @@ impl Menu {
             stack: Vec::new(),
             rows: Vec::new(),
             metrics: Performance::default(),
+            history: History::default(),
             slider: None,
             message: None,
             holding: false,
@@ -169,7 +179,30 @@ impl Menu {
         self.here.search = s;
         self.here.offset = 0;
         self.populate();
-        self.here.selected = (!self.here.search.is_empty() && !self.rows.is_empty()).then_some(0);
+        self.here.selected = if self.here.search.is_empty() {
+            None
+        } else {
+            self.rows.iter().position(|row| row.item != Item::Heading)
+        };
+    }
+    fn move_selection(&mut self, down: bool, capacity: usize) {
+        let selectable = |&i: &usize| self.rows[i].item != Item::Heading;
+        let index = if down {
+            let first = self.here.offset.min(self.rows.len().saturating_sub(1));
+            let start = self.here.selected.map_or(first, |i| i + 1);
+            (start..self.rows.len()).find(selectable)
+        } else {
+            let end = self.here.selected.unwrap_or(self.rows.len());
+            (0..end.min(self.rows.len())).rev().find(selectable)
+        };
+        if let Some(i) = index {
+            self.here.selected = Some(i);
+            self.here.offset = self
+                .here
+                .offset
+                .min(i)
+                .max((i + 1).saturating_sub(capacity));
+        }
     }
     fn populate(&mut self) {
         use Page::{
@@ -228,6 +261,11 @@ impl Menu {
             Scope => rows.extend(controls(Setting::SCOPE)),
             Performance => rows.extend(controls(Setting::PERF)),
             Changes => rows.extend(change_rows(self.holding)),
+            Page::History => self.history.rows(rows),
+            Page::Limit(limit) => {
+                limit.options(rows, &query, self.history.value(limit));
+                return;
+            }
             Scenes => rows.extend(documents(self.catalog.scenes())),
             Meshes => rows.extend(documents(self.catalog.meshes())),
             Checkpoints => rows.extend(documents(self.catalog.checkpoints())),
@@ -290,12 +328,18 @@ impl Menu {
                 self.back();
                 return Ok(self.set(key, index));
             }
+            Page::Limit(limit) => {
+                self.history.set(limit, index, author)?;
+                self.here.search.clear();
+                self.back();
+            }
             Page::Home
             | Page::Scene
             | Page::Rendering
             | Page::Scope
             | Page::Performance
             | Page::Changes
+            | Page::History
             | Page::Reset => return Err(format!("No option for {}", view.name)),
         }
         Ok(Effect::None)
@@ -322,7 +366,12 @@ impl Menu {
     ) -> Result<Effect, String> {
         self.message = None;
         match item {
-            Item::Page(p) => self.enter(p, project, view)?,
+            Item::Page(p) => {
+                if p == Page::History {
+                    self.history.refresh(&author.history_status());
+                }
+                self.enter(p, project, view)?;
+            }
             Item::Setting(key) => {
                 let c = self.prefs.control(key);
                 if c.kind == Kind::Toggle {
@@ -350,6 +399,8 @@ impl Menu {
                 return Ok(Effect::Redraw);
             }
             Item::Info => self.message = Some(self.catalog.review().to_owned()),
+            Item::Heading => (),
+            Item::Record(i) => self.message = Some(self.history.records[i].detail.clone()),
         }
         Ok(Effect::None)
     }
@@ -361,6 +412,10 @@ impl Menu {
         view: &ProjectPicture,
         author: &ProjectSession,
     ) -> Result<Effect, String> {
+        if self.here.page == Page::History && self.history.stale() {
+            self.history.refresh(&author.history_status());
+            self.populate();
+        }
         let layout = Layout::new(input.size, self);
         if let Some((key, _)) = self.slider {
             let value = layout.slider_value(input.at.x, self.prefs.control(key).max);
@@ -417,20 +472,7 @@ impl Menu {
                 self.search(format!("{}{c}", self.here.search));
             }
         } else if keys.pressed(Key::key_down) || keys.pressed(Key::key_up) {
-            let max = self.rows.len().saturating_sub(1);
-            let index = if keys.pressed(Key::key_down) {
-                self.here
-                    .selected
-                    .map_or(self.here.offset.min(max), |i| (i + 1).min(max))
-            } else {
-                self.here.selected.map_or(max, |i| i.saturating_sub(1))
-            };
-            self.here.selected = Some(index);
-            self.here.offset = self
-                .here
-                .offset
-                .min(index)
-                .max((index + 1).saturating_sub(layout.capacity));
+            self.move_selection(keys.pressed(Key::key_down), layout.capacity);
         } else if let Some(row) = self.here.selected.and_then(|i| self.rows.get(i)) {
             if keys.pressed(Key::key_enter) {
                 return self.activate(row.item, project, view, author);
@@ -464,7 +506,7 @@ impl Menu {
     }
 }
 
-fn change_rows(holding: bool) -> [Row; 4] {
+fn change_rows(holding: bool) -> [Row; 5] {
     [
         Row::new("Undo", Item::Change("scene.undo")),
         Row::new("Redo", Item::Change("scene.redo")),
@@ -477,5 +519,6 @@ fn change_rows(holding: bool) -> [Row; 4] {
             },
             Item::Hold,
         ),
+        Row::link(Page::History),
     ]
 }
