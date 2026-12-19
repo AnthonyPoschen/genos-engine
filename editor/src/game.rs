@@ -127,8 +127,10 @@ fn play(
         let at = [frame.pointer_x, frame.pointer_y];
         let size = [renderer.width(), renderer.height()];
         let viewport = size.map(f32_of);
-        let looking =
-            active && project.screen().is_none() && input.mouse.down(InputCode::mouse_right);
+        let looking = active
+            && project.screen().is_none()
+            && !project.has_overlay()
+            && input.mouse.down(InputCode::mouse_right);
         let (position, motion) = pointer.input(at, &gated);
         let mut look = [0.; 2];
         if let (true, Some([x, y])) = (looking, previous) {
@@ -163,9 +165,14 @@ fn play(
         let last = frames == Some(1);
         renderer.set_frame_dt(dt);
         let pixels = if let Some(screen) = project.screen() {
+            renderer.set_overlay_lines(&[]);
             renderer.present_pixels(size[0], size[1], screen)?;
             last.then(|| screen.to_vec())
+        } else if let Some((rects, lines)) = project.overlay(viewport) {
+            renderer.set_overlay_lines(&lines);
+            renderer.draw_with_overlay(live.world(), camera, &rects, last, false)?
         } else {
+            renderer.set_overlay_lines(&[]);
             let overlay = menu_overlay(menu.as_ref(), &view.hint, viewport, position);
             renderer.draw_with_overlay(live.world(), camera, &overlay, last, false)?
         };

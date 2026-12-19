@@ -13,6 +13,7 @@ mod lod;
 pub use lod::SkinLod;
 mod spawn;
 pub(crate) mod stage;
+mod static_mesh;
 pub(crate) mod textures;
 pub use crate::placed::Transform;
 pub use animated::{AnimatedInstance, AnimatedMesh};
@@ -20,6 +21,7 @@ use corrected_skin::CorrectedSkin;
 use geometry::bounds_of;
 pub use geometry::{triangulate_snapshot, Triangulated};
 pub use spawn::{Instance, NativeScene};
+pub use static_mesh::{StaticInstance, StaticMesh};
 
 /// A visible outfit in its current pose. The editor can select diagnostic channels.
 pub struct MeshDraw<'a> {

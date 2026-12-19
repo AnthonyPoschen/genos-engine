@@ -591,8 +591,18 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         settings: session.rig.live.scene().fps_counter.effective(),
         frame_seconds,
     };
+    let viewport = [f32_of(renderer.width()), f32_of(renderer.height())];
     let overlay = if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
+        renderer.set_overlay_lines(&[]);
         Vec::new()
+    } else if let Some((rects, lines)) = session
+        .rig
+        .preview
+        .as_ref()
+        .and_then(|p| p.overlay(viewport))
+    {
+        renderer.set_overlay_lines(&lines);
+        rects
     } else {
         paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate)
     };
@@ -771,7 +781,10 @@ fn step(
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
     rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
     let height = |eye| rig.live.terrain_height(eye);
-    let takeover = rig.preview.as_ref().and_then(|p| p.screen()).is_some();
+    let takeover = rig
+        .preview
+        .as_ref()
+        .is_some_and(|p| p.screen().is_some() || p.has_overlay());
     let result = if takeover {
         Ok(())
     } else if (scripted.is_none() || rig.motion.is_some()) && frame.focused {

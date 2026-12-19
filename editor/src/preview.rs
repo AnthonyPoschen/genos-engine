@@ -4,7 +4,9 @@ use genos_scene::Vec3;
 
 pub use genos_audio::environment::{Drive, Motorboat};
 pub use genos_editor_dock::{ExposedObject, ObjectExposure, PlayMenu};
+pub use genos_render::{ScreenLine, ScreenRect};
 pub use genos_scene_program::LiveScene;
+pub use genos_ui::{Rect, WorkspaceFont};
 
 pub type OpenPreview = fn(&mut LiveScene) -> Result<Box<dyn Preview>, String>;
 
@@ -178,14 +180,18 @@ impl super::Rig {
         let mut controls = Controls::new(elapsed, input, self.editor.play_look());
         controls.screen = screen;
         controls.menu_choice = self.editor.take_play_choice();
-        if self.play.is_none() && project.screen().is_none() && controls.pressed(InputCode::key_escape) {
+        if self.play.is_none()
+            && project.screen().is_none()
+            && !project.has_overlay()
+            && controls.pressed(InputCode::key_escape)
+        {
             self.leave_preview();
         } else if !self.live.loading() {
             let view = project.update(&mut self.live, controls)?;
             self.editor.look_from(view.eye, view.yaw, view.pitch);
             self.editor.show_preview(Some(view.hint));
             self.editor.show_play_menu(project.menu());
-            if project.screen().is_some() {
+            if project.screen().is_some() || project.has_overlay() {
                 self.editor.cancel_play_look();
             }
         }
@@ -210,6 +216,17 @@ pub trait Preview {
     /// Replace the scene and dock with opaque top-down BGRA8 pixels at
     /// `Controls::screen.size`. The project keeps receiving input and updates.
     fn screen(&self) -> Option<&[u8]> {
+        None
+    }
+
+    /// True when the preview draws its own fullscreen 2D overlay over the live
+    /// 3D Vulkan world and takes over pointer/keyboard input without locking the cursor.
+    fn has_overlay(&self) -> bool {
+        false
+    }
+
+    /// 2D rectangles and vector lines drawn over the live 3D Vulkan world.
+    fn overlay(&self, _viewport: [f32; 2]) -> Option<(Vec<ScreenRect>, Vec<ScreenLine>)> {
         None
     }
 
