@@ -322,7 +322,7 @@ fn height_changes_the_silhouette_of_a_uniform_card() {
     let shallow = draw(48);
     let deep = draw(120);
     eprintln!("silhouette columns: flat {flat}, 48 mm {shallow}, 120 mm {deep}");
-    assert!(flat < shallow && shallow < deep, "ridge did not extend the silhouette");
+    assert!(flat < shallow && shallow < deep, "ridge did not extend the silhouette (guard {})", genos_render::DETAIL_HEIGHT);
 }
 
 /// At a shallow angle, each pixel covers more than one fine grain. The

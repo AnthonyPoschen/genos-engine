@@ -328,6 +328,9 @@ Check the silhouette with
 `cargo test -p genos-render --test gate_presented height_changes_the_silhouette -- --nocapture`.
 A uniform white ridge must extend farther at 120 mm than at 48 mm. A change
 in texture coordinates alone leaves the outline fixed.
+Run `GENOS_KNOCKOUT=detail_height cargo test -p genos-render --features knockout --test gate_presented height_changes_the_silhouette` to reproduce the failure.
+On lavapipe the three edge columns stayed at 210 instead of 210, 213 and 219.
+The assertion must include `(guard detail_height)` so `scripts/ci-gate-knockout.sh` can distinguish a fixed outline from a setup failure.
 
 ### Distant texture detail
 
