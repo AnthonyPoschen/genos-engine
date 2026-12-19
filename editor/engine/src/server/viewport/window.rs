@@ -180,6 +180,7 @@ impl Viewport {
                 (&fallback, Some(error.as_str()))
             }
         };
+        renderer.set_frame_dt(elapsed);
         renderer.set_debug_view(genos_render::DebugView {
             mode: self.menu.prefs.view(),
             lamp: 0,

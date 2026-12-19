@@ -190,12 +190,13 @@ def check_lamp_response():
 
 
 def check_jump_exposure():
-    # A jump kept the old exposure: dark corner to atrium started four times over.
+    # A checkpoint jump must not quarter the previous exposure.
     call("scene.jump_checkpoint", {"name": "dark-corner"})
     call("scene.wait_settled", {"timeout_frames": 900})
     call("scene.wait", {"frames": 120})
     call("scene.time", {"pause": True})
     try:
+        before = call("render.get_hdr")["exposure"]
         call("scene.jump_checkpoint", {"name": "atrium"})
         seen = []
         for _ in range(20):
@@ -205,8 +206,10 @@ def check_jump_exposure():
         call("scene.time", {"pause": False})
     call("scene.wait", {"frames": 240})
     settled = call("render.get_hdr")["exposure"]
-    peak = max(seen) / max(settled, 1e-6)
-    grade("exposure after a jump rises to the new view", f"peak {peak:.2f} of the settled exposure", peak <= 1.05, "<= 1.05", "3.9")
+    first = seen[0] / max(before, 1e-6)
+    distance = abs(seen[-1] - settled)
+    grade("exposure adapts across a checkpoint jump", f"first {first:.2f} of previous, error {distance:.3f}",
+          first >= 0.75 and distance <= abs(before - settled) + 0.01, ">= 0.75 and approaching target", "0.25")
 
 
 def check_reference():

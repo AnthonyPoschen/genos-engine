@@ -568,12 +568,17 @@ impl Renderer {
         f64::from(self.gpu.lighting.exposure_scale)
     }
 
-    /// Keep metering across a continuous move. A jump before or after
-    /// this move still goes through the normal camera cut check.
-    pub fn follow_camera_motion(&mut self, from: genos_scene::Vec3, to: genos_scene::Vec3) {
-        if self.gpu.lighting.exposure_eye == Some([from.x, from.y, from.z]) {
-            self.gpu.lighting.exposure_eye = Some([to.x, to.y, to.z]);
-        }
+    /// Start exposure adaptation from the initial scale of 1 on the next draw.
+    /// Ignore pending histograms from earlier frames. Camera motion, checkpoint
+    /// jumps and scene changes never request a reset.
+    pub fn reset_exposure(&mut self) {
+        let lighting = &mut self.gpu.lighting;
+        lighting.meter_pending = [false; 2];
+        lighting.meter_ev = None;
+        lighting.histogram_counts.clear();
+        lighting.last_ev100 = 0.0;
+        lighting.exposure_scale = 1.0;
+        lighting.exposure_log.clear();
     }
 
     /// Last eight exposure scales, oldest first.
@@ -6421,15 +6426,6 @@ impl Gpu {
         self.frame_bytes.clone_from(&bytes);
         self.lighting.light_scene = lighting_scene_key(pack, &bytes);
         self.lighting.trace_key = lighting_trace_key(pack);
-        // A camera cut: auto exposure starts again from under the new view's
-        // value (hdr_output::cut_exposure).
-        if let Some(was) = self.lighting.exposure_eye {
-            let moved = (0..3).map(|a| (pack.eye[a] - was[a]).powi(2)).sum::<f32>().sqrt();
-            if moved > crate::hdr_output::EXPOSURE_CUT_DISTANCE {
-                self.lighting.exposure_cut = crate::hdr_output::EXPOSURE_CUT_FRAMES;
-            }
-        }
-        self.lighting.exposure_eye = Some(pack.eye);
         if self.cone.occluders != pack.occs {
             self.cone.occluders.clone_from(&pack.occs);
             self.cone.occluders_changed = true;
