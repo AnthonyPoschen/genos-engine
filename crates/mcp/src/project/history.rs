@@ -3,15 +3,62 @@ use crate::{
     json::{self, array, object, string, Value},
     Host,
 };
+use genos_scene::saved::{SavedObjects, SavedSolid};
 use std::collections::{BTreeSet, HashSet};
+
+pub(super) const AUTHOR: &str = "author";
+
+pub(super) enum Action {
+    Edit,
+    Undo(u64),
+    Redo(u64),
+}
+
+pub(super) enum Inverse {
+    Remove,
+    Restore(SavedSolid),
+    Set(Value),
+}
+
+impl Inverse {
+    fn restore(value: &Value) -> Result<Self, String> {
+        if value.is_null() {
+            return Ok(Self::Remove);
+        }
+        if let Some(line) = value.as_str() {
+            let mut saved = SavedObjects::default();
+            saved.push(
+                "solid",
+                &line.split_whitespace().skip(1).collect::<Vec<_>>(),
+            )?;
+            return Ok(Self::Restore(
+                saved.solids.pop().ok_or("missing removed solid")?,
+            ));
+        }
+        Ok(Self::Set(value.clone()))
+    }
+
+    fn value(&self) -> Value {
+        match self {
+            Self::Remove => Value::Null,
+            Self::Restore(solid) => {
+                let saved = SavedObjects {
+                    solids: vec![solid.clone()],
+                    ..SavedObjects::default()
+                };
+                string(&saved.lines()[0])
+            }
+            Self::Set(patch) => patch.clone(),
+        }
+    }
+}
 
 pub(super) struct Change {
     pub revision: u64,
     pub client: String,
     pub target: String,
-    // A spawn has no prior fields. Its inverse removes the new solid.
-    pub inverse: Value,
-    pub undo_of: Option<u64>,
+    pub inverse: Inverse,
+    pub action: Action,
     pub request_id: Option<String>,
 }
 
@@ -21,8 +68,12 @@ impl Change {
             ("revision", number(self.revision)),
             ("client", string(&self.client)),
             ("target", string(&self.target)),
-            ("inverse", self.inverse.clone()),
-            ("undo_of", self.undo_of.map_or(Value::Null, number)),
+            ("inverse", self.inverse.value()),
+            match self.action {
+                Action::Edit => ("undo_of", Value::Null),
+                Action::Undo(rev) => ("undo_of", number(rev)),
+                Action::Redo(rev) => ("redo_of", number(rev)),
+            },
             (
                 "request_id",
                 self.request_id.as_ref().map_or(Value::Null, string),
@@ -34,13 +85,14 @@ impl Change {
         if self.target != other.target {
             return false;
         }
-        let Value::Object(fields) = &self.inverse else {
+        let (Inverse::Set(Value::Object(fields)), Inverse::Set(patch)) =
+            (&self.inverse, &other.inverse)
+        else {
             return true;
         };
-        other.inverse.is_null()
-            || fields
-                .iter()
-                .any(|(k, _)| k != "handle" && other.inverse.get(k).is_some())
+        fields
+            .iter()
+            .any(|(key, _)| key != "handle" && patch.get(key).is_some())
     }
 }
 
@@ -81,8 +133,16 @@ impl History {
                 revision: rev,
                 client: text(row, "client")?.into(),
                 target: text(row, "target")?.into(),
-                inverse: row.get("inverse").ok_or(invalid)?.clone(),
-                undo_of: row.get("undo_of").and_then(Value::as_u64),
+                inverse: Inverse::restore(row.get("inverse").ok_or(invalid)?)?,
+                action: match (
+                    row.get("undo_of").and_then(Value::as_u64),
+                    row.get("redo_of").and_then(Value::as_u64),
+                ) {
+                    (None, None) => Action::Edit,
+                    (Some(id), None) if id < rev => Action::Undo(id),
+                    (None, Some(id)) if id < rev => Action::Redo(id),
+                    _ => return Err(invalid.into()),
+                },
                 request_id: row
                     .get("request_id")
                     .and_then(Value::as_str)
@@ -148,18 +208,18 @@ impl History {
         ])))
     }
 
-    pub fn undo(&self, client: &str) -> Result<&Change, String> {
+    pub fn undo(&self, client: Option<&str>) -> Result<&Change, String> {
         let mut undone = HashSet::new();
         let mut later: Vec<&Change> = Vec::new();
         for edit in self.0.iter().rev() {
-            if let Some(original) = edit.undo_of {
+            if let Action::Undo(original) = edit.action {
                 undone.insert(original);
                 continue;
             }
             if undone.contains(&edit.revision) {
                 continue;
             }
-            if edit.client == client {
+            if client.map_or(edit.client != AUTHOR, |id| id == edit.client) {
                 if let Some(blocker) = later.iter().find(|other| edit.overlaps(other)) {
                     return Err(format!(
                         "{} changed at revision {}. Undo would overwrite a later edit.",
@@ -170,6 +230,60 @@ impl History {
             }
             later.push(edit);
         }
-        Err("no edit by this client to undo".into())
+        Err(match client {
+            None => "no agent edit to undo",
+            Some(_) => "no edit by this client to undo",
+        }
+        .into())
+    }
+
+    pub fn reserved_indices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0
+            .iter()
+            .rev()
+            .take_while(|edit| edit.client != AUTHOR || !matches!(edit.action, Action::Edit))
+            .filter_map(|edit| match &edit.inverse {
+                Inverse::Restore(solid) if edit.client == AUTHOR => Some(solid.handle.0),
+                Inverse::Restore(_) | Inverse::Set(_) | Inverse::Remove => None,
+            })
+    }
+
+    pub fn redo(&self) -> Result<&Change, String> {
+        let mut redone = HashSet::new();
+        let mut later = Vec::new();
+        for edit in self.0.iter().rev() {
+            let original = match edit.action {
+                Action::Redo(undo) => {
+                    redone.insert(undo);
+                    continue;
+                }
+                Action::Undo(id) => {
+                    let index = self
+                        .0
+                        .binary_search_by_key(&id, |e| e.revision)
+                        .map_err(|_| "missing original edit")?;
+                    &self.0[index]
+                }
+                Action::Edit => edit,
+            };
+            if original.client != AUTHOR {
+                later.push(original);
+                continue;
+            }
+            if matches!(edit.action, Action::Edit) || matches!(edit.inverse, Inverse::Remove) {
+                break;
+            }
+            if redone.contains(&edit.revision) {
+                continue;
+            }
+            if let Some(blocker) = later.into_iter().find(|other| original.overlaps(other)) {
+                return Err(format!(
+                    "{} changed at revision {}. Redo would overwrite another edit.",
+                    edit.target, blocker.revision
+                ));
+            }
+            return Ok(edit);
+        }
+        Err("no author edit to redo".into())
     }
 }

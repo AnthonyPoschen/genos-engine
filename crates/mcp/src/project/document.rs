@@ -1,6 +1,6 @@
 use super::{
     append,
-    history::{Change, History},
+    history::{Action, Change, History, Inverse, AUTHOR},
     journal::{Journal, OpenMode, Record},
     number, text,
 };
@@ -62,13 +62,32 @@ impl Document {
         let [x, y, z] = checkpoint.eye;
         let mut camera = Camera::new(x, z, checkpoint.yaw);
         camera.set_pose(Vec3::new(x, y, z), checkpoint.yaw, checkpoint.pitch);
+        let host = Self::host_from_solids(&entry.saved.solids, camera.clone())?;
+        let history = History::restore(&record.history, &host, record.revision)?;
+        Ok(Self {
+            path: path.into(),
+            name: entry.name,
+            source,
+            solids: entry.saved.solids,
+            model_indices: entry.saved.models.iter().map(|m| m.handle.0).collect(),
+            host,
+            initial: camera,
+            journal,
+            record,
+            history,
+            rendered: OnceLock::new(),
+            solid_ids: OnceLock::new(),
+        })
+    }
+
+    fn host_from_solids(solids: &[SavedSolid], camera: Camera) -> Result<Host, String> {
         let mut scene = Scene::empty(Floor {
             position: Vec3::ZERO,
             half_x: 0.0,
             half_z: 0.0,
             color: [1.0; 3],
         });
-        for (index, saved) in entry.saved.solids.iter().enumerate() {
+        for (index, saved) in solids.iter().enumerate() {
             let [x, y, z] = saved.position;
             scene.push_solid(Solid {
                 shape: Shape::Square,
@@ -85,22 +104,7 @@ impl Document {
                 .set_rotation(handle, Quat::from_axis_angle(Vec3::Y, saved.yaw))
                 .map_err(|e| format!("solid {index}: {e:?}"))?;
         }
-        let host = Host::detached(scene, camera.clone());
-        let history = History::restore(&record.history, &host, record.revision)?;
-        Ok(Self {
-            path: path.into(),
-            name: entry.name,
-            source,
-            solids: entry.saved.solids,
-            model_indices: entry.saved.models.iter().map(|m| m.handle.0).collect(),
-            host,
-            initial: camera,
-            journal,
-            record,
-            history,
-            rendered: OnceLock::new(),
-            solid_ids: OnceLock::new(),
-        })
+        Ok(Host::detached(scene, camera))
     }
 
     pub fn view(&self) -> View {
@@ -225,6 +229,9 @@ impl Document {
         name: &str,
         args: &Value,
     ) -> Result<Value, String> {
+        if author_action(name) && client != AUTHOR {
+            return Err("only the native author can use this action".into());
+        }
         let patch = arguments(name, args)?;
         let request_id = args
             .get("request_id")
@@ -241,7 +248,7 @@ impl Document {
                 return Err(json::encode(&receipt));
             }
         }
-        if rpc::document_write(name) {
+        if rpc::document_write(name) || author_action(name) {
             self.history.check(args, self.record.revision, client)?;
         }
         let mut handle = None;
@@ -275,7 +282,7 @@ impl Document {
                     self.record.saved_revision = self.record.revision;
                 }
             }
-            "set_object" | "spawn_object" | "scene.undo" => {
+            "set_object" | "spawn_object" | "scene.undo" | "scene.undo_agent" | "scene.redo" => {
                 handle = Some(self.edit(client, name, &patch, request_id)?);
             }
             "scene.request_status" => {
@@ -378,62 +385,50 @@ impl Document {
             .checked_add(1)
             .filter(|r| i64::try_from(*r).is_ok())
             .ok_or("revision exhausted")?;
-        let staged = self.host.project_copy(self.initial.clone());
+        let mut staged = self.host.project_copy(self.initial.clone());
         let mut solids = self.solids.clone();
-        let mut inverse = Value::Null;
-        let mut undo_of = None;
-        let target = match name {
-            "scene.undo" => {
-                let original = self.history.undo(client)?;
-                undo_of = Some(original.revision);
-                let index = self.index(&original.target)?;
-                if original.inverse.is_null() {
-                    staged.apply_project_edit(
-                        "remove_object",
-                        &object([("handle", string(&original.target))]),
-                    )?;
-                    solids.remove(index);
-                } else {
-                    staged.apply_project_edit("set_object", &original.inverse)?;
-                }
-                original.target.clone()
+        let (action, original) = match name {
+            "scene.undo" | "scene.undo_agent" => {
+                let edit = self
+                    .history
+                    .undo((name == "scene.undo").then_some(client))?;
+                (Action::Undo(edit.revision), Some(edit))
             }
-            "spawn_object" => {
+            "scene.redo" => {
+                let undo = self.history.redo()?;
+                (Action::Redo(undo.revision), Some(undo))
+            }
+            _ => (Action::Edit, None),
+        };
+        let (target, inverse) = match original.map(|edit| (&edit.target, &edit.inverse)) {
+            Some((target, Inverse::Remove)) => {
+                let index = self.index(target)?;
+                staged
+                    .apply_project_edit("remove_object", &object([("handle", string(target))]))?;
+                (target.clone(), Inverse::Restore(solids.remove(index)))
+            }
+            Some((target, Inverse::Restore(solid))) => {
+                staged = self.restore_spawn(&mut solids, target, solid.clone())?;
+                (target.clone(), Inverse::Remove)
+            }
+            Some((_, Inverse::Set(patch))) => self.stage_set(&staged, patch)?,
+            None if name == "spawn_object" => {
                 if text(args, "kind")? != "solid" {
                     return Err("only solid objects can be saved".into());
                 }
-                staged
+                let handle = staged
                     .apply_project_edit(name, args)?
-                    .ok_or("missing new solid handle")?
+                    .ok_or("missing new solid handle")?;
+                (handle, Inverse::Remove)
             }
-            _ => {
-                let handle = text(args, "handle")?;
-                let index = self.index(handle)?;
-                staged.apply_project_edit(name, args)?;
-                let old = &self.solids[index];
-                inverse = object([("handle", string(handle))]);
-                if args.get("position").is_some() {
-                    append(
-                        &mut inverse,
-                        "position",
-                        json::array(old.position.map(|v| json::float(f64::from(v))).to_vec()),
-                    );
-                }
-                if args.get("size").is_some() {
-                    append(&mut inverse, "size", json::float(f64::from(old.size)));
-                }
-                if args.get("height").is_some() {
-                    append(&mut inverse, "height", json::float(f64::from(old.height)));
-                }
-                handle.to_owned()
-            }
+            None => self.stage_set(&staged, args)?,
         };
         let change = Change {
             client: client.into(),
             revision,
             target: target.clone(),
             inverse,
-            undo_of,
+            action,
             request_id: request_id.map(str::to_owned),
         };
         let edited = self.saved_objects(&staged, &solids)?;
@@ -457,19 +452,64 @@ impl Document {
         Ok(target)
     }
 
+    fn stage_set(&self, staged: &Host, patch: &Value) -> Result<(String, Inverse), String> {
+        let handle = text(patch, "handle")?;
+        let index = self.index(handle)?;
+        staged.apply_project_edit("set_object", patch)?;
+        let old = &self.solids[index];
+        let mut previous = object([("handle", string(handle))]);
+        if patch.get("position").is_some() {
+            append(
+                &mut previous,
+                "position",
+                json::array(old.position.map(|v| json::float(f64::from(v))).to_vec()),
+            );
+        }
+        if patch.get("size").is_some() {
+            append(&mut previous, "size", json::float(f64::from(old.size)));
+        }
+        if patch.get("height").is_some() {
+            append(&mut previous, "height", json::float(f64::from(old.height)));
+        }
+        Ok((handle.to_owned(), Inverse::Set(previous)))
+    }
+
+    fn restore_spawn(
+        &self,
+        solids: &mut Vec<SavedSolid>,
+        target: &str,
+        solid: SavedSolid,
+    ) -> Result<Host, String> {
+        let id = target
+            .strip_prefix("solid:")
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or("invalid solid handle")?;
+        let (mut ids, next) = self.host.solid_ids();
+        let index = ids.partition_point(|other| *other < id);
+        ids.insert(index, id);
+        if solids.iter().any(|s| s.handle.0 == solid.handle.0) {
+            return Err("another solid uses the saved handle".into());
+        }
+        solids.insert(index, solid);
+        let host = Self::host_from_solids(solids, self.initial.clone())?;
+        host.restore_solid_ids(ids, next)?;
+        Ok(host)
+    }
+
     fn saved_objects(&self, staged: &Host, solids: &[SavedSolid]) -> Result<SavedObjects, String> {
         let mut edited = staged.with_scene(|scene| SavedObjects::from_scene(scene));
-        let used: HashSet<_> = self
-            .model_indices
-            .iter()
-            .copied()
-            .chain(self.solids.iter().map(|s| s.handle.0))
-            .collect();
         for (i, solid) in edited.solids.iter_mut().enumerate() {
             if let Some(original) = solids.get(i) {
                 solid.handle = original.handle;
                 solid.yaw = original.yaw;
             } else {
+                let used: HashSet<_> = self
+                    .model_indices
+                    .iter()
+                    .copied()
+                    .chain(self.solids.iter().map(|s| s.handle.0))
+                    .chain(self.history.reserved_indices())
+                    .collect();
                 solid.handle = (
                     (1..=u32::MAX)
                         .find(|n| !used.contains(n))
@@ -488,6 +528,14 @@ impl Document {
         for line in self.record.text.split_inclusive('\n') {
             if line.split_whitespace().next() == Some("solid") {
                 if let Some(previous) = old.next() {
+                    if edited.solids.len() > self.solids.len() {
+                        if let Some((_, inserted)) =
+                            rows.next_if(|(s, _)| s.handle != previous.handle)
+                        {
+                            next.push_str(&inserted);
+                            next.push('\n');
+                        }
+                    }
                     let Some((solid, row)) = rows.next_if(|(s, _)| s.handle == previous.handle)
                     else {
                         continue;
@@ -512,6 +560,10 @@ impl Document {
     }
 }
 
+fn author_action(name: &str) -> bool {
+    matches!(name, "scene.redo" | "scene.undo_agent")
+}
+
 fn arguments(name: &str, args: &Value) -> Result<Value, String> {
     let Value::Object(fields) = args else {
         return Err("expected an arguments object".into());
@@ -527,7 +579,7 @@ fn arguments(name: &str, args: &Value) -> Result<Value, String> {
     let mut patch = Vec::new();
     for (key, value) in fields {
         if key == "scene"
-            || (key == "expected_revision" && rpc::document_write(name))
+            || (key == "expected_revision" && (rpc::document_write(name) || author_action(name)))
             || (key == "request_id"
                 && matches!(
                     name,

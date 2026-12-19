@@ -391,3 +391,116 @@ fn checkpoint_rechecks_private_storage_before_replacing_a_journal() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     owner.checkpoint().unwrap();
 }
+
+fn at(revision: i64) -> Value {
+    json::object([("expected_revision", json::int(revision))])
+}
+
+#[test]
+fn native_history_preserves_other_fields_and_refuses_conflicting_changes() -> Result<(), String> {
+    let file = Fixture::new("native-changes");
+    let project = file.open();
+    let author = project.connect_as("author".into());
+    let agent = project.connect();
+    let set = |session: &ProjectSession, revision, field, value| {
+        session.execute(
+            "set_object",
+            &json::object([
+                ("expected_revision", json::int(revision)),
+                ("handle", json::string("solid:1")),
+                (field, json::int(value)),
+            ]),
+        )
+    };
+    set(&agent, 1, "height", 5)?;
+    set(&author, 2, "size", 8)?;
+    for name in ["scene.undo_agent", "scene.redo"] {
+        let params = json::object([("name", json::string(name)), ("arguments", at(3))]);
+        assert!(matches!(
+            author.dispatch("tools/call", &params),
+            Err((-32602, _))
+        ));
+        assert!(agent.execute(name, &at(3)).unwrap_err().contains("author"));
+        assert!(author
+            .execute(name, &at(2))
+            .unwrap_err()
+            .contains("stale revision"));
+    }
+    author.execute("scene.undo_agent", &at(3))?;
+    assert!(author.execute("scene.redo", &at(4)).is_err());
+    assert!(agent.execute("scene.undo", &at(4)).is_err());
+    author.execute("scene.save", &at(4))?;
+    assert_eq!(
+        fs::read_to_string(&file.0).unwrap(),
+        FILE.replace("0.3 1 4", "0.3 8 4")
+    );
+
+    author.execute("scene.undo", &at(4))?;
+    set(&agent, 5, "height", 9)?;
+    author.execute("scene.redo", &at(6))?;
+    author.execute("scene.save", &at(7))?;
+    assert_eq!(
+        fs::read_to_string(&file.0).unwrap(),
+        FILE.replace("0.3 1 4", "0.3 8 9")
+    );
+    author.execute("scene.undo", &at(7))?;
+    set(&agent, 8, "size", 6)?;
+    assert!(author
+        .execute("scene.redo", &at(9))
+        .unwrap_err()
+        .contains("solid:1"));
+    set(&author, 9, "size", 3)?;
+    assert!(author
+        .execute("scene.undo_agent", &at(10))
+        .unwrap_err()
+        .contains("solid:1"));
+    assert!(author.execute("scene.redo", &at(10)).is_err());
+    author.execute("scene.save", &at(10))?;
+    assert_eq!(
+        fs::read_to_string(&file.0).unwrap(),
+        FILE.replace("0.3 1 4", "0.3 3 9")
+    );
+    Ok(())
+}
+
+#[test]
+fn native_redo_recovers_spawn_and_edit_without_renumbering_other_solids() -> Result<(), String> {
+    let file = Fixture::new("native-redo");
+    let project = file.open();
+    let author = project.connect_as("author".into());
+    author.execute(
+        "spawn_object",
+        &json::parse(r#"{"kind":"solid","expected_revision":1,"position":[2,3,4],"height":7}"#)
+            .unwrap(),
+    )?;
+    author.execute(
+        "set_object",
+        &json::parse(r#"{"handle":"solid:3","expected_revision":2,"size":6}"#).unwrap(),
+    )?;
+    project.connect().execute(
+        "spawn_object",
+        &json::parse(r#"{"kind":"solid","expected_revision":3,"size":11}"#).unwrap(),
+    )?;
+    author.execute("scene.save", &at(4))?;
+    let saved = fs::read_to_string(&file.0).unwrap();
+    author.execute("scene.undo", &at(4))?;
+    author.execute("scene.undo", &at(5))?;
+    assert_eq!(&*author.picture(None)?.solid_ids, &[1, 2, 4]);
+
+    let opened = file.open();
+    opened.connect().execute(
+        "spawn_object",
+        &json::parse(r#"{"kind":"solid","expected_revision":6,"size":13}"#).unwrap(),
+    )?;
+    let recovered = opened.connect_as("author".into());
+    recovered.execute("scene.redo", &at(7))?;
+    assert_eq!(&*recovered.picture(None)?.solid_ids, &[1, 2, 3, 4, 5]);
+    let recovered = file.open().connect_as("author".into());
+    recovered.execute("scene.redo", &at(8))?;
+    assert!(recovered.execute("scene.redo", &at(9)).is_err());
+    recovered.execute("scene.undo_agent", &at(9))?;
+    assert_eq!(&*recovered.picture(None)?.solid_ids, &[1, 2, 3, 4]);
+    recovered.execute("scene.save", &at(10))?;
+    assert_eq!(fs::read_to_string(&file.0).unwrap(), saved);
+    Ok(())
+}
