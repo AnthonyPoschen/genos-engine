@@ -28,6 +28,7 @@ const float SCOPE_SOFT_PX = 1.0;
 const float SCOPE_WORLD_FROM = 1.5;
 const float SCOPE_BLUR_PX = 6.0;
 const float SCOPE_RING_DARK = 0.02;
+const float SCOPE_NATIVE_RIM = 0.008;
 const float SCOPE_EDGE_FALL = 0.15;
 const float SCOPE_LINE = 0.11;
 // The lit reticle's light over the exposed image (display-referred, before the curve).
@@ -477,7 +478,7 @@ vec3 scope_apply(ScopeLens l, uvec2 p, uvec2 dims, vec3 scene, float dist, out v
         image *= l.tint * edge * pupil;
         image = scope_glass(l, image, from_lens, base);
         image *= 1.0 - etched * cover * SCOPE_ETCH_DARK;
-        vec3 rim = scope_on(l, SCOPE_F_NATIVE) ? vec3(0.008) : base * SCOPE_RING_DARK;
+        vec3 rim = scope_on(l, SCOPE_F_NATIVE) ? vec3(SCOPE_NATIVE_RIM) : base * SCOPE_RING_DARK;
         image = mix(rim, image, field);
         post = l.reticle_rgb * cover * field * pupil;
     } else {

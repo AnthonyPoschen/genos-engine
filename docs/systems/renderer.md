@@ -139,6 +139,35 @@ Inserting an absolute Windows path into a Rust string used to fail on
 the `\U` in `\Users`. This check exercises the generated Rust. Run the
 game on Windows to check the native window and Vulkan driver.
 
+### Allocation and reuse follow-ups
+
+Use a repeatable walk, sprint and turn around the Long Rise FOB in Assault
+Element. Record the first lap separately. At 1280×720 on an RTX 4070, the
+renderer uploaded 2.94 GB of shape data through frame 1,500 and just 10.1 MB
+more through frame 8,100. A trial with a 1,024 m radius uploaded 2.86 GB in
+that second interval. Frame timing changes the route slightly.
+
+1. Measure which allocations reach Vulkan. Compare changes in `driver_allocs`,
+   `driver_frees` and `reused_allocs` per lap alongside `parked_local_bytes`,
+   upload bytes and frame times at the 95th and 99th percentiles. Break misses
+   down by resource, memory type and size before choosing a pool to change.
+2. Check whether the same blocks are freed and requested again as the budget
+   fluctuates. The parked pool in `gpu/traffic.rs` matches exact sizes and
+   types up to a combined 256 MiB. Try trimming cold blocks as headroom falls
+   and waiting for sustained recovery before expanding the mesh radius again.
+   Keep visible geometry resident and test turns across both thresholds.
+3. If staging allocations dominate, try a mapped ring and reuse each range
+   only after its transfer fence signals. If compaction dominates first-lap
+   uploads, measure copying unchanged ranges on the GPU. Keep the CPU recovery
+   path when the old and new buffers cannot fit together.
+
+Repeat with a 4 GB card, a slower PCIe link and without
+`VK_EXT_memory_budget`. Track transient peaks during growth and resize.
+The highest sampled process usage was 3.72 GB at 1280×720 and 5.15 GB at
+3440×1440, with about 1.2 GB of geometry in both runs. Measure lighting and
+other resolution-dependent allocations separately. Samples every 300 frames
+cannot establish a 4 GB ceiling.
+
 ## Startup
 
 `Renderer::open_with_overlay` presents the opening rectangles using the

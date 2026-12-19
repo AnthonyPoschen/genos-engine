@@ -6,7 +6,8 @@ bool skyline_covers(uint axis, vec3 p, vec3 extent, float clipW, float radius) {
     float depth = abs(p.z);
     float nearest = depth - extent.z;
     float farthest = depth + extent.z;
-    if (nearest <= 1.0 || clipW - radius < 0.25 * farthest) return false;
+    const float minForwardRatio = 0.25;
+    if (nearest <= 1.0 || clipW - radius < minForwardRatio * farthest) return false;
 
     uint offset = data[terrainBase + axis + uint(p.z > 0.0)];
     if (offset == 0u) return false;
@@ -18,7 +19,8 @@ bool skyline_covers(uint axis, vec3 p, vec3 extent, float clipW, float radius) {
     float padding = skyline_parameter(8u);
     vec2 lower = min((p.xy - extent.xy) * inv, (p.xy - extent.xy) * distant) - padding;
     vec2 upper = max((p.xy + extent.xy) * inv, (p.xy + extent.xy) * distant) + padding;
-    if (lower.x <= -2.0 || upper.x >= 2.0) return false;
+    const float sectorLimit = 2.0;
+    if (lower.x <= -sectorLimit || upper.x >= sectorLimit) return false;
 
     float margin = skyline_parameter(7u) * (clipW + radius) * inv;
     float limit = 1.0 / (inv + margin);
