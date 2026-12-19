@@ -34,7 +34,7 @@ pub fn project_initialize(params: &Value) -> Value {
     initialize(
         params,
         false,
-        "Select a checkout with worktree.select before editing. Check editor.context and read_scene for saved solids. Scripts and assets stay unloaded. Pass the current selection_id to each edit and scene.save.",
+        "Select a checkout with worktree.select before editing. Check editor.context and read_scene for saved solids. Scripts and assets stay unloaded. Pass selection_id on writes. Include expected_revision from read_scene on edits, undo and save. Supply scene to address a background document.",
     )
 }
 
@@ -69,7 +69,7 @@ pub fn dispatch(host: &Host, session: &str, method: &str, params: &Value) -> Rep
     match method {
         "ping" => Reply::Result(json::object([])),
         "tools/list" => Reply::Result(json::object([("tools", tools())])),
-        "tools/call" => call_tool(host, params),
+        "tools/call" => call_tool(host, session, params),
         "resources/list" => Reply::Result(json::object([("resources", resources("Live floor, walls, solids, lights, and camera."))])),
         "resources/read" => read_resource(host, params),
         "resources/subscribe" => subscribe(host, session, params, true),
@@ -81,7 +81,7 @@ pub fn dispatch(host: &Host, session: &str, method: &str, params: &Value) -> Rep
     }
 }
 
-fn call_tool(host: &Host, params: &Value) -> Reply {
+fn call_tool(host: &Host, session: &str, params: &Value) -> Reply {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return Reply::Error {
             code: -32602,
@@ -114,9 +114,10 @@ fn call_tool(host: &Host, params: &Value) -> Reply {
     if name == "job_status" {
         return Reply::Result(job_status(arguments));
     }
-    if let Some(registered) = crate::command::resolve(name) {
+    if let Some(registered) = crate::command::resolve(name)
+        .or_else(|| crate::command::is_reserved(name).then(|| name.to_owned())) {
         let timeout = command_timeout(arguments);
-        return Reply::Result(match crate::command::call_or_job(&registered, arguments.clone(), timeout) {
+        return Reply::Result(match crate::command::call_for(Some(session), &registered, arguments.clone(), timeout) {
             crate::command::Outcome::Done(Ok(value)) => tool_content(json::encode(&value), false),
             crate::command::Outcome::Done(Err(text)) => tool_content(text, true),
             crate::command::Outcome::Running(job) => tool_content(json::encode(&running(job, &registered, timeout)), false),
@@ -141,124 +142,182 @@ pub fn project_read_only(name: &str) -> bool {
     matches!(name, "read_scene" | "editor.context")
 }
 
-/// Only advertise edits that round-trip through a saved solid row.
+pub(crate) fn document_write(name: &str) -> bool {
+    matches!(
+        name,
+        "set_object" | "spawn_object" | "scene.save" | "scene.undo"
+    )
+}
+
+fn revision_schema() -> Value {
+    json::object([("type", json::string("integer")), ("minimum", json::int(1))])
+}
+
+fn project_tool(
+    name: &str,
+    description: &str,
+    mut required: Vec<&'static str>,
+    mut fields: Vec<(&'static str, Value)>,
+) -> Value {
+    if name != "scene.open" {
+        fields.push(("scene", string_schema()));
+    }
+    if !project_read_only(name) {
+        fields.push(("selection_id", string_schema()));
+        required.push("selection_id");
+    }
+    if document_write(name) {
+        fields.push(("expected_revision", revision_schema()));
+        required.push("expected_revision");
+    }
+    tool(name, description, schema(&required, fields))
+}
+
 #[must_use]
 pub fn project_tools() -> Vec<Value> {
+    let solid = || {
+        vec![
+            ("handle", string_schema()),
+            ("position", vec3_schema()),
+            ("size", number_schema()),
+            ("height", number_schema()),
+        ]
+    };
     vec![
-        tool(
+        project_tool(
             "editor.context",
-            "Read the scene name, file, revision and unsaved status.",
-            schema(&[], vec![]),
+            "Read the active scene, client, revision, private view and recovery state.",
+            vec![],
+            vec![],
         ),
-        tool(
+        project_tool(
             "read_scene",
-            "Read saved solids and the initial camera. The floor is a placeholder.",
-            schema(&[], vec![]),
+            "Read saved solids and the client camera. Pass scene for a background file.",
+            vec![],
+            vec![],
         ),
-        tool(
+        project_tool(
+            "scene.open",
+            "Make a project-relative .scene file active for this connection.",
+            vec!["path"],
+            vec![("path", string_schema())],
+        ),
+        project_tool(
+            "editor.select",
+            "Select a solid for this client. Omit handle to clear.",
+            vec![],
+            vec![("handle", string_schema())],
+        ),
+        project_tool(
+            "set_camera",
+            "Move this client's camera.",
+            vec![],
+            vec![
+                ("position", vec3_schema()),
+                ("yaw", number_schema()),
+                ("pitch", number_schema()),
+                ("look", vec3_schema()),
+            ],
+        ),
+        project_tool(
+            "editor.preview",
+            "Preview privately until the next revision. Omit the patch to clear.",
+            vec![],
+            solid(),
+        ),
+        project_tool(
             "set_object",
-            "Edit a saved solid by its read_scene handle.",
-            solid_schema("handle", string_schema()),
+            "Edit a saved solid at the revision from read_scene.",
+            vec!["handle"],
+            solid(),
         ),
-        tool(
+        project_tool(
             "spawn_object",
             "Add a solid and return its handle.",
-            solid_schema("kind", enum_schema(&["solid"])),
+            vec!["kind"],
+            vec![
+                ("kind", enum_schema(&["solid"])),
+                ("position", vec3_schema()),
+                ("size", number_schema()),
+                ("height", number_schema()),
+            ],
         ),
-        tool(
+        project_tool(
+            "scene.undo",
+            "Undo your latest edit if no later edit depends on it.",
+            vec![],
+            vec![],
+        ),
+        project_tool(
             "scene.save",
-            "Save edits to the selected scene file.",
-            schema(&["selection_id"], vec![("selection_id", string_schema())]),
+            "Write this shared revision to the original scene file.",
+            vec![],
+            vec![],
         ),
     ]
 }
 
-fn solid_schema(key: &str, target: Value) -> Value {
-    schema(
-        &[key, "selection_id"],
-        vec![
-            ("selection_id", string_schema()),
-            (key, target),
-            ("position", vec3_schema()),
-            ("size", number_schema()),
-            ("height", number_schema()),
-        ],
-    )
-}
-
 pub(crate) fn project_dispatch(
-    host: &Host,
-    document: &mut crate::project::Document,
-    session: &str,
+    session: &crate::ProjectSession,
     method: &str,
     params: &Value,
 ) -> Reply {
     match method {
         "initialize" => Reply::Result(project_initialize(params)),
         "tools/list" => Reply::Result(json::object([("tools", json::array(project_tools()))])),
-        "tools/call" => project_call(host, document, params),
+        "tools/call" => {
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return Reply::Error {
+                    code: -32602,
+                    message: "missing tool name".into(),
+                };
+            };
+            let empty = json::object([]);
+            let args = params.get("arguments").unwrap_or(&empty);
+            if !matches!(
+                name,
+                "scene.open"
+                    | "editor.context"
+                    | "editor.select"
+                    | "editor.preview"
+                    | "set_camera"
+                    | "read_scene"
+            ) && !document_write(name)
+            {
+                return Reply::Error {
+                    code: -32602,
+                    message: format!("unknown tool {name}"),
+                };
+            }
+            Reply::Result(match session.execute(name, args) {
+                Ok(value) => tool_content(json::encode(&value), false),
+                Err(error) => tool_content(error, true),
+            })
+        }
         "resources/list" => Reply::Result(json::object([(
             "resources",
-            resources("Saved solids and the initial camera. Scripts and assets stay unloaded."),
+            resources("Saved solids and the client's camera. Scripts and assets stay unloaded."),
         )])),
-        "ping" | "resources/read" => dispatch(host, session, method, params),
+        "resources/read" => {
+            if params.get("uri").and_then(Value::as_str) != Some(SCENE_URI) {
+                return Reply::Error {
+                    code: -32602,
+                    message: "expected genos://scene".into(),
+                };
+            }
+            match session.execute("read_scene", &json::object([])) {
+                Ok(value) => scene_resource(json::encode(&value)),
+                Err(message) => Reply::Error {
+                    code: -32603,
+                    message,
+                },
+            }
+        }
+        "ping" => Reply::Result(json::object([])),
         _ => Reply::Error {
             code: -32601,
             message: format!("unknown method {method}"),
         },
-    }
-}
-
-fn project_call(host: &Host, document: &mut crate::project::Document, params: &Value) -> Reply {
-    let Some(name) = params.get("name").and_then(Value::as_str) else {
-        return Reply::Error {
-            code: -32602,
-            message: "missing tool name".into(),
-        };
-    };
-    let empty = json::object([]);
-    let arguments = params.get("arguments").unwrap_or(&empty);
-    let Value::Object(fields) = arguments else {
-        return Reply::Result(tool_content("arguments must be an object".into(), true));
-    };
-    let allowed: &[&str] = match name {
-        "editor.context" | "read_scene" | "scene.save" => &[],
-        "set_object" => &["handle", "position", "size", "height"],
-        "spawn_object" => &["kind", "position", "size", "height"],
-        _ => {
-            return Reply::Error {
-                code: -32602,
-                message: format!("unknown tool {name}"),
-            }
-        }
-    };
-    if let Some((field, _)) = fields
-        .iter()
-        .find(|(key, _)| !allowed.contains(&key.as_str()))
-    {
-        return Reply::Result(tool_content(format!("unknown field {field}"), true));
-    }
-    match name {
-        "editor.context" => Reply::Result(tool_content(document.context(host), false)),
-        "scene.save" => Reply::Result(match document.save(host) {
-            Ok(text) => tool_content(text, false),
-            Err(message) => tool_content(message, true),
-        }),
-        "set_object"
-            if !arguments
-                .get("handle")
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.starts_with("solid:")) =>
-        {
-            Reply::Result(tool_content(
-                "set_object needs a saved solid handle".into(),
-                true,
-            ))
-        }
-        "spawn_object" if arguments.get("kind").and_then(Value::as_str) != Some("solid") => {
-            Reply::Result(tool_content("spawn_object needs kind solid".into(), true))
-        }
-        _ => host_tool(host, name, arguments),
     }
 }
 
@@ -302,16 +361,20 @@ pub fn command_timeout(arguments: &Value) -> std::time::Duration {
     std::time::Duration::from_secs_f64(seconds.clamp(0.1, 3600.0) + 1.0)
 }
 
-fn read_resource(host: &Host, params: &Value) -> Reply {
-    match params.get("uri").and_then(Value::as_str) {
-        Some(SCENE_URI) => Reply::Result(json::object([(
+fn scene_resource(text: String) -> Reply {
+    Reply::Result(json::object([(
             "contents",
             json::array(vec![json::object([
                 ("uri", json::string(SCENE_URI)),
                 ("mimeType", json::string("application/json")),
-                ("text", json::string(host.scene_text())),
+                ("text", json::string(text)),
             ])]),
-        )])),
+        )]))
+}
+
+fn read_resource(host: &Host, params: &Value) -> Reply {
+    match params.get("uri").and_then(Value::as_str) {
+        Some(SCENE_URI) => scene_resource(host.scene_text()),
         Some(uri) => Reply::Error {
             code: -32602,
             message: format!("unknown resource {uri}"),
@@ -437,6 +500,13 @@ tool(
         )
 }
 
+fn edit_schema(required: &[&str], mut fields: Vec<(&str, Value)>) -> Value {
+    if crate::command::is_reserved("set_object") {
+        fields.push(("expected_revision", revision_schema()));
+    }
+    schema(required, fields)
+}
+
 fn builtin_tools() -> Vec<Value> {
     vec![
         job_status_tool(),
@@ -473,7 +543,7 @@ fn builtin_tools() -> Vec<Value> {
         tool(
             "set_object",
             "Change stored fields on the object with this handle. rotation is a quaternion (x, y, z, w). scale is three factors.",
-            schema(
+            edit_schema(
                 &["handle"],
                 vec![
                     ("handle", string_schema()),
@@ -493,7 +563,7 @@ fn builtin_tools() -> Vec<Value> {
         tool(
             "spawn_object",
             "Add a wall, a solid, or a light. The result names the new handle.",
-            schema(
+            edit_schema(
                 &["kind"],
                 vec![
                     ("kind", enum_schema(&["wall", "solid", "light"])),
@@ -513,7 +583,7 @@ fn builtin_tools() -> Vec<Value> {
         tool(
             "remove_object",
             "Remove the wall, solid, or light with this handle. The floor stays.",
-            schema(&["handle"], vec![("handle", string_schema())]),
+            edit_schema(&["handle"], vec![("handle", string_schema())]),
         ),
         tool(
             "set_camera",

@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-const PROTOCOL: &str = "genos-project/1";
+const PROTOCOL: &str = "genos-project/2";
 
 pub struct Connection {
     reader: BufReader<UnixStream>,
@@ -21,22 +21,24 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn attach(project: &Project, runtime: &Path) -> Result<Self, String> {
+    pub fn attach(project: &Project, runtime: &Path, identity: &str) -> Result<Self, String> {
         let stream = Endpoint::new(project, runtime)?.connect(project)?;
         let reader = BufReader::new(stream);
-        Self::handshake(project, reader, "attach")
+        Self::handshake(project, reader, "attach", identity)
     }
 
     fn handshake(
         project: &Project,
         mut reader: BufReader<UnixStream>,
         op: &str,
+        identity: &str,
     ) -> Result<Self, String> {
         wire::send(
             reader.get_mut(),
             &object([
                 ("protocol", string(PROTOCOL)),
                 ("op", string(op)),
+                ("bridge", string(identity)),
                 ("root", string(project.root.display().to_string())),
                 ("scene", string(project.scene.display().to_string())),
             ]),
@@ -80,7 +82,7 @@ impl Connection {
 pub fn inspect(project: &Project, runtime: &Path, op: &str, as_json: bool) -> Result<(), String> {
     let endpoint = Endpoint::new(project, runtime)?;
     let status = if let Some(stream) = endpoint.probe()? {
-        Connection::handshake(project, BufReader::new(stream), op)?.status
+        Connection::handshake(project, BufReader::new(stream), op, "")?.status
     } else {
         let mut status = project.identity();
         wire::fields(&mut status)?.push(("running".into(), json::bool(false)));
@@ -109,7 +111,6 @@ struct Backend {
     project: Project,
     scene: Arc<ProjectScene>,
     instance: String,
-    next_client: i64,
 }
 
 impl Backend {
@@ -135,7 +136,6 @@ impl Backend {
             return reject(&mut reader, "server has active clients or unsaved edits");
         }
         if attach {
-            self.next_client += 1;
             if let Err(error) = self.refresh() {
                 return reject(&mut reader, &error);
             }
@@ -152,12 +152,17 @@ impl Backend {
                 int(i64::try_from(self.clients()).map_err(|e| e.to_string())? + i64::from(attach)),
             ),
             ("dirty".into(), json::bool(self.scene.dirty())),
+            ("documents".into(), self.scene.status()),
         ]);
         if attach {
-            fields.push((
-                "client".into(),
-                string(format!("{}-{}", self.instance, self.next_client)),
-            ));
+            // A selection expires on reconnect. Authorship follows this stdio bridge.
+            let bridge = wire::text(&hello, "bridge")?;
+            if bridge.is_empty() {
+                return reject(&mut reader, "missing bridge identity");
+            }
+            let key = format!("{bridge}\0{}", self.project.root.display());
+            let id = genos_load::sha256(key.as_bytes());
+            fields.push(("client".into(), string(genos_load::hex(&id[..16]))));
         }
         wire::send(reader.get_mut(), &status)?;
         if attach {
@@ -166,8 +171,9 @@ impl Backend {
                 .set_read_timeout(None)
                 .map_err(|e| e.to_string())?;
             let scene = Arc::clone(&self.scene);
+            let client = wire::text(&status, "client")?;
             std::thread::spawn(move || {
-                let session = scene.connect();
+                let session = scene.connect_as(client);
                 while let Ok(request) = wire::receive(&mut reader) {
                     let Ok(method) = wire::text(&request, "method") else {
                         break;
@@ -202,7 +208,7 @@ impl Backend {
             if self.clients() != 0 || self.scene.dirty() {
                 return Err(format!("{error}. Resolve the conflict before attaching."));
             }
-            self.scene = Arc::new(ProjectScene::open(&current.scene)?);
+            self.scene = Arc::new(ProjectScene::open_in(&current.root, &current.scene)?);
         }
         self.project = current;
         Ok(())
@@ -217,12 +223,11 @@ fn reject(reader: &mut BufReader<UnixStream>, message: &str) -> Result<bool, Str
 pub fn run(project: Project, runtime: &Path) -> Result<(), String> {
     let endpoint = Endpoint::new(&project, runtime)?;
     let _writer = endpoint.lock("writer")?;
-    let scene = Arc::new(ProjectScene::open(&project.scene)?);
+    let scene = Arc::new(ProjectScene::open_in(&project.root, &project.scene)?);
     let mut backend = Backend {
         project,
         scene,
         instance: nonce()?,
-        next_client: 0,
     };
     match fs::remove_file(&endpoint.socket) {
         Ok(()) => (),

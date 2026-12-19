@@ -14,10 +14,11 @@ use genos_json::Value;
 use genos_editor_dock::{DebugEvent, Editor, EditorInput, EditorKey};
 use genos_input::{InputCode, InputSystem};
 use genos_render::{Antialias, GpuKind, Renderer, ScreenLine, ScreenRect};
-use genos_scene::{Camera, Scene};
+use genos_scene::Camera;
 use genos_scene_program::{LiveScene, Program};
 
 mod docs;
+mod documents;
 mod game;
 pub use game::launch_game;
 pub mod preview;
@@ -325,11 +326,8 @@ struct Rig {
     live: LiveScene,
     tools: genos_debug::Tools,
     camera: Camera,
-    /// The scene both sides last agreed on. A side that differs from it changed.
-    mirror: Scene,
+    documents: documents::Documents,
     epoch: u64,
-    /// The unviewed scenes the agent tools were last told about.
-    shared: Vec<(String, Scene)>,
     /// Relative pointer motion this frame while the pointer is locked.
     motion: Option<[f32; 2]>,
     /// True when a hardware GPU renders the full-screen mesh viewer directly.
@@ -341,66 +339,6 @@ struct Rig {
 }
 
 impl Rig {
-    /// Sync the editor and the live scene using the newer copy. The
-    /// editor wins a tie.
-    fn reconcile(&mut self) {
-        self.sync_scenes();
-        self.share_open_scenes();
-    }
-
-    fn sync_scenes(&mut self) {
-        if *self.editor.scene() != self.mirror {
-            self.live.replace_scene(self.editor.scene().clone());
-        } else if *self.live.scene() != self.mirror {
-            let held = self.editor.holding();
-            self.editor.adopt_scene(self.live.scene().clone());
-            if held || self.editor.scene() != self.live.scene() {
-                // Reflect a hold or a conflict that rolled back a preview.
-                self.live.replace_scene(self.editor.scene().clone());
-            }
-        } else {
-            return;
-        }
-        self.mirror = self.editor.scene().clone();
-    }
-
-    /// The agent tools see the scenes the editor holds but does not show, and
-    /// the editor takes what an agent changed in them.
-    fn share_open_scenes(&mut self) {
-        if self.editor.holding() {
-            // The tools keep an unviewed scene's edits until the switch goes off.
-            self.editor.set_held_elsewhere(u32::try_from(genos_mcp::open_scenes::pending()).unwrap_or(u32::MAX));
-        } else {
-            self.editor.set_held_elsewhere(0);
-            for (name, scene) in genos_mcp::open_scenes::take_edits() {
-                if let Err(err) = self.editor.adopt_scene_of(&name, scene) {
-                    eprintln!("genos-editor: {err}");
-                }
-            }
-        }
-        for target in genos_mcp::open_scenes::take_undo_requests() {
-            let viewed = target.is_none();
-            let name = target.unwrap_or_else(|| self.editor.scene_name().to_string());
-            match self.editor.undo_agent_in(&name) {
-                Ok(()) if viewed => {
-                    if let Err(err) = genos_mcp::inspect::save_scene(self.editor.scene()) {
-                        eprintln!("genos-editor: {err}");
-                    }
-                }
-                Ok(()) => {}
-                Err(err) => eprintln!("genos-editor: undo in {name}: {err}"),
-            }
-        }
-        let mut steps = self.editor.agent_undo_steps().into_iter();
-        let viewed = steps.next().map_or(0, |first| first.1);
-        genos_mcp::open_scenes::publish_steps(viewed, steps.collect());
-        let others = self.editor.other_scenes();
-        if others != self.shared {
-            genos_mcp::open_scenes::publish(self.editor.scene_name(), others.clone());
-            self.shared = others;
-        }
-    }
-
     /// A scene finished loading: the editor opens it as a new document.
     fn follow_epoch(&mut self) {
         if self.live.epoch() != self.epoch {
@@ -414,7 +352,8 @@ impl Rig {
             });
             self.editor.show_drive(None);
             self.editor.open_scene_with_overrides(self.live.scene().clone(), self.live.editor_overrides());
-            self.mirror = self.editor.scene().clone();
+            self.editor.set_scene_name(self.live.scene_name());
+            self.documents.loaded(&self.editor);
             follow(&mut self.editor, &self.camera);
         }
     }
@@ -518,7 +457,6 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     editor.open_scene_with_overrides(live.scene().clone(), live.editor_overrides());
     editor.set_viewport([f32_of(first.width), f32_of(first.height)]);
     let mut tools = genos_debug::Tools::new();
-    genos_mcp::command::reserve(&["select", "editor_viewer", "editor_asset_tree", "editor_context", "editor_surface_trace", "editor_tool", "editor_ui"]);
     tools.set_out_dir(opts.out.join("shots"));
     editor.set_scene_name(live.scene_name());
     editor.set_ui_catalog(live.ui_bindings(&tools, None), live.ui_unavailable(&tools));
@@ -556,10 +494,10 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     // the runtime copy as a change and wipe the drives.
     live.replace_scene(editor.scene().clone());
     let host = genos_mcp::Host::new(editor.scene().clone(), camera.clone());
+    let documents = documents::Documents::new(&editor);
     let port = opts.mcp_port.unwrap_or_else(genos_mcp::listen_port);
     let server = genos_mcp::Server::start_on(host, port)?;
     eprintln!("genos-editor mcp {}", server.url());
-    let mirror = editor.scene().clone();
     let size = (renderer.width(), renderer.height());
     let initial_pipelines = renderer.pipeline_times().len();
     let mut rig = Rig {
@@ -572,15 +510,14 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
         live,
         tools,
         camera,
-        mirror,
+        documents,
         epoch: 0,
-        shared: Vec::new(),
         motion: None,
         viewer_gpu,
         viewer_world: viewer_world::ViewerWorld::new(),
         ads_report: None,
     };
-    rig.reconcile();
+    rig.documents.reconcile(&mut rig.editor, &mut rig.live);
     Ok(Some(Session {
         owner,
         rig,
@@ -693,6 +630,8 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.rig.editor.cancel_play_look();
         session.lock.follow(window, false, [frame.pointer_x, frame.pointer_y]);
     }
+    let rig = &mut session.rig;
+    rig.documents.serve_live(&mut rig.editor, &mut rig.live, &rig.camera);
     if frame.minimized {
         apply_context_calls(&mut session.rig);
         wait_deadline(std::time::Duration::from_millis(16));
@@ -703,11 +642,8 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.size = (renderer.width(), renderer.height());
     }
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
-    apply_selects(&mut session.rig.editor);
     apply_ui_calls(&mut session.rig, renderer);
     apply_context_calls(&mut session.rig);
-    apply_viewer_calls(&mut session.rig.editor);
-    apply_asset_tree_calls(&mut session.rig.editor);
     let gated = session.focus.gate(&frame);
     session.input.begin_frame();
     window.write_devices(&mut session.input, &gated);
@@ -980,37 +916,6 @@ fn save_edits(editor: &mut Editor, live: &mut LiveScene) {
     editor.set_save_error(result.err());
 }
 
-/// Live MCP `select` calls: the editor runs them as drive so the Selection panel
-/// follows, and the tool replies with what was selected.
-fn apply_selects(editor: &mut Editor) {
-    for pending in genos_mcp::command::take_named(&["select"]) {
-        let mut value = pending.args;
-        if let Value::Object(pairs) = &mut value {
-            if !pairs.iter().any(|(key, _)| key == "do") {
-                pairs.insert(0, ("do".into(), Value::String("select".into())));
-            }
-        }
-        let result = editor
-            .drive(&genos_json::encode(&value))
-            .map(|()| editor.select_json());
-        genos_mcp::command::reply(pending.id, result);
-    }
-}
-
-/// Live MCP `editor_viewer` calls: one viewer action, then the viewer's state.
-fn apply_viewer_calls(editor: &mut Editor) {
-    for pending in genos_mcp::command::take_named(&["editor_viewer"]) {
-        genos_mcp::command::reply(pending.id, editor.viewer_call(&pending.args));
-    }
-}
-
-/// Live MCP `editor_asset_tree` calls: query the project catalogue and return a page of rows.
-fn apply_asset_tree_calls(editor: &mut Editor) {
-    for pending in genos_mcp::command::take_named(&["editor_asset_tree"]) {
-        genos_mcp::command::reply(pending.id, editor.asset_tree_call(&pending.args));
-    }
-}
-
 /// Settings uses the same settings code as the lighting program's menu.
 fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
     let mut actions = rig.editor.take_ui_actions();
@@ -1043,7 +948,7 @@ fn apply_ui_calls(rig: &mut Rig, renderer: &mut Renderer) {
             if !actions.is_empty() {
                 rig.live.apply(&actions, &mut rig.camera, &mut rig.tools, Some(renderer))?;
             }
-            rig.sync_scenes();
+            rig.documents.reconcile(&mut rig.editor, &mut rig.live);
             Ok(reply)
         });
         genos_mcp::command::reply(pending.id, result);
@@ -1152,7 +1057,7 @@ fn wait_deadline(duration: std::time::Duration) {
 /// The editor's edits go to the drawn scene; an agent's and the debug
 /// pages' come back. True when a debug command needs this frame read back.
 fn sync_scene(rig: &mut Rig, renderer: &mut Renderer) -> bool {
-    rig.reconcile();
+    rig.documents.reconcile(&mut rig.editor, &mut rig.live);
     genos_mcp::inspect::set_editor_preview(rig.editor.previewing());
     let read = rig.tools.before_draw(&mut genos_debug::Ctx {
         renderer,
@@ -1160,7 +1065,7 @@ fn sync_scene(rig: &mut Rig, renderer: &mut Renderer) -> bool {
         host: rig.live.host(),
     });
     rig.follow_epoch();
-    rig.reconcile();
+    rig.documents.reconcile(&mut rig.editor, &mut rig.live);
     // The debug host can move the eye after the regular input pass.
     if !rig.vehicle.as_ref().is_some_and(vehicle::Preview::active) {
         follow(&mut rig.editor, &rig.camera);

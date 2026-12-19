@@ -5,6 +5,8 @@
     reason = "a failed fixture or protocol exchange aborts the test"
 )]
 
+#[path = "project_server/edits.rs"]
+mod edits;
 #[path = "project_server/process.rs"]
 mod process;
 
@@ -91,23 +93,38 @@ fn select(client: &mut Client, root: &Path) -> String {
     text(&result, "selection_id").to_owned()
 }
 
+fn read(client: &mut Client) -> Value {
+    client.call("read_scene", json::object([])).unwrap()
+}
+
+fn revision(result: &Value) -> i64 {
+    result
+        .get("revision")
+        .and_then(Value::as_i64)
+        .expect("revision")
+}
+
 fn size(client: &mut Client) -> i64 {
-    let scene = client.call("read_scene", json::object([])).unwrap();
+    let scene = read(client);
     let solid = &scene.get("solids").unwrap().as_array().unwrap()[0];
     assert_eq!(text(solid, "handle"), "solid:1");
     solid.get("size").unwrap().as_i64().unwrap()
 }
 
-fn resize(token: &str) -> Value {
+fn resize(token: &str, expected: i64, size: i64) -> Value {
     json::object([
         ("selection_id", json::string(token)),
+        ("expected_revision", json::int(expected)),
         ("handle", json::string("solid:1")),
-        ("size", json::int(37)),
+        ("size", json::int(size)),
     ])
 }
 
-fn save(token: &str) -> Value {
-    json::object([("selection_id", json::string(token))])
+fn at_revision(token: &str, expected: i64) -> Value {
+    json::object([
+        ("selection_id", json::string(token)),
+        ("expected_revision", json::int(expected)),
+    ])
 }
 
 #[test]
@@ -194,8 +211,9 @@ fn save_then_switch_only_edits_the_selected_worktree() {
     observer.initialize();
     let observer_token = select(&mut observer, &main);
     let mut token = select(&mut editor, &main);
+    let base = revision(&read(&mut editor));
     editor
-        .call("set_object", resize(&observer_token))
+        .call("set_object", resize(&observer_token, base, 37))
         .unwrap_err();
     assert_eq!(size(&mut editor), 3);
     let listed = editor.call("worktree.list", json::object([])).unwrap();
@@ -213,21 +231,30 @@ fn save_then_switch_only_edits_the_selected_worktree() {
             Some(&json::bool(false))
         );
         let linked = select(&mut editor, &target);
-        editor.call("set_object", resize(&token)).unwrap_err();
+        let initial = revision(&read(&mut editor));
+        editor
+            .call("set_object", resize(&token, initial, 37))
+            .unwrap_err();
         assert_eq!(size(&mut editor), 3);
-        editor.call("set_object", resize(&linked)).unwrap();
+        let edited = editor
+            .call("set_object", resize(&linked, initial, 37))
+            .unwrap();
         assert_eq!(size(&mut editor), 37);
         assert_eq!(size(&mut observer), 3);
-        editor.call("scene.save", save(&token)).unwrap_err();
+        editor
+            .call("scene.save", at_revision(&token, revision(&edited)))
+            .unwrap_err();
         assert_eq!(fs::read(target.join(SCENE)).unwrap(), original);
 
-        let saving = editor.send_tool("scene.save", save(&linked));
+        let saving = editor.send_tool("scene.save", at_revision(&linked, revision(&edited)));
         let switching = editor.send_tool("worktree.select", path(&main));
         let receipt = editor.tool_reply(saving).unwrap();
         assert_eq!(Path::new(text(&receipt, "path")), target.join(SCENE));
         let back = editor.tool_reply(switching).unwrap();
         assert_eq!(Path::new(text(&back, "root")), main);
-        editor.call("set_object", resize(&token)).unwrap_err();
+        editor
+            .call("set_object", resize(&token, base, 37))
+            .unwrap_err();
         token = text(&back, "selection_id").to_owned();
         assert_eq!(size(&mut editor), 3);
         assert_eq!(
@@ -273,26 +300,44 @@ fn a_failed_attach_leaves_the_previous_view_read_only_until_reselected() {
         .any(|row| Path::new(text(row, "root")) == main));
     let tools = client.tools();
     let tools = tools.get("tools").unwrap().as_array().unwrap();
-    for name in ["set_object", "scene.save"] {
+    for name in ["set_object", "spawn_object", "scene.save", "scene.undo"] {
         let tool = tools.iter().find(|t| text(t, "name") == name).unwrap();
-        assert!(tool
-            .get("inputSchema")
-            .unwrap()
-            .get("properties")
-            .unwrap()
-            .get("selection_id")
-            .is_some());
+        let schema = tool.get("inputSchema").unwrap();
+        let props = schema.get("properties").unwrap();
+        let required = schema.get("required").unwrap().as_array().unwrap();
+        for (field, kind) in [("selection_id", "string"), ("expected_revision", "integer")] {
+            assert_eq!(text(props.get(field).unwrap(), "type"), kind, "{name}");
+            assert!(
+                required.contains(&json::string(field)),
+                "{name} needs {field}"
+            );
+        }
     }
-    let missing = json::object([("handle", json::string("solid:1")), ("size", json::int(37))]);
 
     let first = select(&mut client, &main);
-    client.call("set_object", missing).unwrap_err();
+    let base = revision(&read(&mut client));
+    let missing_selection = json::object([
+        ("handle", json::string("solid:1")),
+        ("size", json::int(37)),
+        ("expected_revision", json::int(base)),
+    ]);
+    client.call("set_object", missing_selection).unwrap_err();
+    let missing_revision = json::object([
+        ("handle", json::string("solid:1")),
+        ("size", json::int(37)),
+        ("selection_id", json::string(&first)),
+    ]);
+    client.call("set_object", missing_revision).unwrap_err();
     client.call("worktree.select", path(&broken)).unwrap_err();
-    client.call("set_object", resize(&first)).unwrap_err();
+    client
+        .call("set_object", resize(&first, base, 37))
+        .unwrap_err();
     assert_eq!(size(&mut client), 3);
     let valid = select(&mut client, &main);
-    client.call("set_object", resize(&valid)).unwrap();
-    client.call("scene.save", save(&valid)).unwrap();
+    let edited = client.call("set_object", resize(&valid, base, 37)).unwrap();
+    client
+        .call("scene.save", at_revision(&valid, revision(&edited)))
+        .unwrap();
     assert_eq!(size(&mut client), 37);
     client.disconnect();
     sandbox.stop(&main).unwrap();
@@ -305,14 +350,19 @@ fn a_branch_change_revokes_write_access_and_a_dirty_scene_survives_disconnect() 
     let original = fs::read(main.join(SCENE)).unwrap();
     let mut client = sandbox.serve(&main);
     client.initialize();
-    client.call("set_object", resize("unselected")).unwrap_err();
+    let base = revision(&read(&mut client));
+    client
+        .call("set_object", resize("unselected", base, 37))
+        .unwrap_err();
     let first = select(&mut client, &main);
     git(&main, &["switch", "-c", "changed"]);
-    client.call("set_object", resize(&first)).unwrap_err();
+    client
+        .call("set_object", resize(&first, base, 37))
+        .unwrap_err();
     assert_eq!(size(&mut client), 3);
     let next = select(&mut client, &main);
     assert_eq!(text(&current(&mut client), "branch"), "changed");
-    client.call("set_object", resize(&next)).unwrap();
+    let edited = client.call("set_object", resize(&next, base, 37)).unwrap();
     client.disconnect();
     assert!(sandbox.stop(&main).unwrap_err().contains("unsaved"));
     assert_eq!(fs::read(main.join(SCENE)).unwrap(), original);
@@ -320,7 +370,9 @@ fn a_branch_change_revokes_write_access_and_a_dirty_scene_survives_disconnect() 
     resumed.initialize();
     assert_eq!(size(&mut resumed), 37);
     let token = select(&mut resumed, &main);
-    resumed.call("scene.save", save(&token)).unwrap();
+    resumed
+        .call("scene.save", at_revision(&token, revision(&edited)))
+        .unwrap();
     resumed.disconnect();
     sandbox.stop(&main).unwrap();
 }

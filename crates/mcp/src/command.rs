@@ -46,6 +46,8 @@ pub struct CommandSpec {
 #[derive(Clone, Debug)]
 pub struct Pending {
     pub id: u64,
+    /// MCP session that issued the command. Local callers have no session.
+    pub client: Option<String>,
     pub name: String,
     pub args: Value,
 }
@@ -99,6 +101,10 @@ pub fn register(specs: Vec<CommandSpec>) {
 /// A call can arrive after the editor checks its commands but before the debug frame drains the queue.
 pub fn reserve(names: &'static [&'static str]) {
     lock().reserved = names;
+}
+
+pub(crate) fn is_reserved(name: &str) -> bool {
+    lock().reserved.contains(&name)
 }
 
 /// The registered commands.
@@ -192,15 +198,20 @@ pub fn call(name: &str, args: Value, timeout: Duration) -> Result<Value, String>
 /// `timeout` passes keeps running as a job: its reply is kept for
 /// [`job_status`] rather than lost.
 pub fn call_or_job(name: &str, args: Value, timeout: Duration) -> Outcome {
+    call_for(None, name, args, timeout)
+}
+
+pub(crate) fn call_for(client: Option<&str>, name: &str, args: Value, timeout: Duration) -> Outcome {
     let id = {
         let mut queue = lock();
-        if !queue.specs.iter().any(|spec| spec.name == name) {
+        if !queue.reserved.contains(&name) && !queue.specs.iter().any(|spec| spec.name == name) {
             return Outcome::Done(Err(format!("unknown command {name}")));
         }
         let id = queue.next;
         queue.next += 1;
         queue.waiting.push(Pending {
             id,
+            client: client.map(str::to_owned),
             name: name.to_string(),
             args,
         });

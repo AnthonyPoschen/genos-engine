@@ -1,215 +1,205 @@
-use crate::json::{self, Value};
-use crate::{rpc, Host};
-use genos_scene::saved::{SavedObjects, SavedSolid};
-use genos_scene::{Camera, Floor, Quat, Scene, Shape, Solid, Vec3};
-use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+//! The project owns documents. Each connection owns a view of each document it visits.
+mod document;
+mod history;
+mod journal;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    json::{self, Value},
+    rpc,
+};
+use document::{Document, View};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// One shared document. Project sessions serialize edits and saves on this document.
+type Documents = BTreeMap<PathBuf, Arc<Mutex<Document>>>;
+
 #[derive(Clone)]
 pub struct ProjectScene {
-    host: Host,
-    document: Arc<Mutex<Document>>,
+    root: PathBuf,
+    initial: PathBuf,
+    documents: Arc<Mutex<Documents>>,
 }
 
 pub struct ProjectSession {
-    scene: ProjectScene,
-    id: String,
+    project: ProjectScene,
+    client: String,
+    workspace: Mutex<Workspace>,
 }
 
-pub(crate) struct Document {
-    path: PathBuf,
-    name: String,
-    source: String,
-    solids: Vec<SavedSolid>,
-    model_indices: Vec<u32>,
-    saved_revision: u64,
+struct Workspace {
+    active: PathBuf,
+    views: HashMap<PathBuf, View>,
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl ProjectScene {
-    /// Open saved solids and the initial checkpoint without running scripts or loading assets.
-    ///
+    /// Open a standalone scene with recovery under its parent directory.
     /// # Errors
-    /// Returns the scene path and reason when the file cannot be read or parsed.
+    /// Returns the load or recovery error.
     pub fn open(path: &Path) -> Result<Self, String> {
-        let path = path
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let source = read(&path)?;
-        let entry =
-            genos_scene_lib::parse_str(&source).map_err(|e| format!("{}: {e}", path.display()))?;
-        let checkpoint = entry.checkpoints.first().ok_or("scene has no checkpoint")?;
-        let [x, y, z] = checkpoint.eye;
-        let mut camera = Camera::new(x, z, checkpoint.yaw);
-        camera.set_pose(Vec3::new(x, y, z), checkpoint.yaw, checkpoint.pitch);
-        let mut scene = Scene::empty(Floor {
-            position: Vec3::ZERO,
-            half_x: 0.0,
-            half_z: 0.0,
-            color: [1.0; 3],
-        });
-        for (index, saved) in entry.saved.solids.iter().enumerate() {
-            let [x, y, z] = saved.position;
-            scene.push_solid(Solid {
-                shape: Shape::Square,
-                position: Vec3::new(x, y, z),
-                size: saved.size,
-                height: saved.height,
-                color: [1.0; 3],
-                absorption: 0.0,
-                reflectance: -1.0,
-                color_mix: -1.0,
-            });
-            let handle = scene.solid_handle(index).ok_or("missing solid")?;
-            scene
-                .set_rotation(handle, Quat::from_axis_angle(Vec3::Y, saved.yaw))
-                .map_err(|e| format!("solid {index}: {e:?}"))?;
-        }
-        let host = Host::detached(scene, camera);
-        let document = Document {
-            path,
-            name: entry.name,
-            source,
-            solids: entry.saved.solids,
-            model_indices: entry.saved.models.iter().map(|m| m.handle.0).collect(),
-            saved_revision: host.scene_revision(),
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        Self::open_in(path.parent().ok_or("missing scene parent")?, &path)
+    }
+
+    /// # Errors
+    /// Reject an invalid project, scene or recovery record.
+    pub fn open_in(root: &Path, path: &Path) -> Result<Self, String> {
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let initial = path.canonicalize().map_err(|e| e.to_string())?;
+        let project = Self {
+            root,
+            initial,
+            documents: Arc::default(),
         };
-        Ok(Self {
-            host,
-            document: Arc::new(Mutex::new(document)),
-        })
+        project.document(&project.initial)?;
+        Ok(project)
+    }
+
+    fn document(&self, path: &Path) -> Result<Arc<Mutex<Document>>, String> {
+        let mut documents = lock(&self.documents);
+        if let Some(document) = documents.get(path) {
+            return Ok(Arc::clone(document));
+        }
+        if !path.starts_with(&self.root)
+            || path.starts_with(self.root.join("genos-debug"))
+            || path.extension().is_none_or(|ext| ext != "scene")
+            || !path.is_file()
+        {
+            return Err("expected a .scene file inside the project".into());
+        }
+        for dir in path.ancestors().skip(1).take_while(|dir| *dir != self.root) {
+            if dir.ends_with(".git")
+                || dir.join(".git").exists()
+                || dir.join(".genos/project.toml").exists()
+            {
+                return Err("scene crosses a checkout or project boundary".into());
+            }
+        }
+        let document = Arc::new(Mutex::new(Document::open(&self.root, path)?));
+        documents.insert(path.to_owned(), Arc::clone(&document));
+        Ok(document)
+    }
+
+    fn resolve(&self, name: &str) -> Result<PathBuf, String> {
+        let relative = Path::new(name);
+        if relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err("use a project-relative scene path".into());
+        }
+        let path = self
+            .root
+            .join(relative)
+            .canonicalize()
+            .map_err(|e| format!("{name}: {e}"))?;
+        if !path.starts_with(&self.root) {
+            return Err("scene outside the project".into());
+        }
+        Ok(path)
     }
 
     #[must_use]
     pub fn connect(&self) -> ProjectSession {
+        static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.connect_as(format!(
+            "local-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    }
+
+    #[must_use]
+    pub fn connect_as(&self, client: String) -> ProjectSession {
         ProjectSession {
-            scene: self.clone(),
-            id: self.host.open_session(),
+            project: self.clone(),
+            client,
+            workspace: Mutex::new(Workspace {
+                active: self.initial.clone(),
+                views: HashMap::new(),
+            }),
         }
     }
 
     #[must_use]
     pub fn dirty(&self) -> bool {
-        self.lock().saved_revision != self.host.scene_revision()
+        lock(&self.documents).values().any(|doc| lock(doc).dirty())
+    }
+
+    #[must_use]
+    pub fn status(&self) -> Value {
+        json::array(
+            lock(&self.documents)
+                .values()
+                .map(|doc| lock(doc).status())
+                .collect(),
+        )
     }
 
     /// # Errors
-    /// Returns an error if the scene file changed since the last load or save.
+    /// Reports an external change to any open scene.
     pub fn check_source(&self) -> Result<(), String> {
-        self.lock().check_source()
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Document> {
-        self.document
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        for doc in lock(&self.documents).values() {
+            lock(doc).check_source()?;
+        }
+        Ok(())
     }
 }
 
 impl ProjectSession {
-    /// Dispatch a request on this connection. The bridge checks worktree selection first.
-    ///
     /// # Errors
-    /// Returns the JSON-RPC code and message for a protocol error.
+    /// Returns a JSON-RPC code and message for protocol errors.
     pub fn dispatch(&self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
-        let mut document = self.scene.lock();
-        match rpc::project_dispatch(&self.scene.host, &mut document, &self.id, method, params) {
+        match rpc::project_dispatch(self, method, params) {
             rpc::Reply::Result(value) => Ok(value),
             rpc::Reply::Error { code, message } => Err((code, message)),
         }
     }
-}
 
-impl Drop for ProjectSession {
-    fn drop(&mut self) {
-        self.scene.host.close_session(&self.id);
+    pub(crate) fn execute(&self, name: &str, args: &Value) -> Result<Value, String> {
+        let mut workspace = lock(&self.workspace);
+        let opening = name == "scene.open";
+        let path = match (opening, args.get("scene")) {
+            (true, None) => self.project.resolve(text(args, "path")?)?,
+            (true, Some(_)) => return Err("scene.open takes path only".into()),
+            (false, Some(_)) => self.project.resolve(text(args, "scene")?)?,
+            (false, None) => workspace.active.clone(),
+        };
+        let doc = self.project.document(&path)?;
+        let mut doc = lock(&doc);
+        let view = workspace
+            .views
+            .entry(path.clone())
+            .or_insert_with(|| doc.view());
+        let result = doc.execute(&self.client, view, name, args)?;
+        if opening {
+            workspace.active = path;
+        }
+        Ok(result)
     }
 }
 
-fn read(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing {key}"))
 }
 
-impl Document {
-    pub(crate) fn context(&self, host: &Host) -> String {
-        let revision = host.scene_revision();
-        json::encode(&json::object([
-            ("scene", json::string(&self.name)),
-            ("path", json::string(self.path.display().to_string())),
-            (
-                "revision",
-                json::int(i64::try_from(revision).unwrap_or(i64::MAX)),
-            ),
-            ("dirty", json::bool(revision != self.saved_revision)),
-        ]))
-    }
-
-    fn check_source(&self) -> Result<(), String> {
-        if self.path.canonicalize().as_ref().ok() != Some(&self.path)
-            || read(&self.path)? != self.source
-        {
-            return Err(format!("{} changed on disk", self.path.display()));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn save(&mut self, host: &Host) -> Result<String, String> {
-        self.check_source()?;
-        let revision = host.scene_revision();
-        if self.saved_revision == revision {
-            return Ok(self.context(host));
-        }
-        let mut edited = host.with_scene(|scene| SavedObjects::from_scene(scene));
-        let used: HashSet<_> = self
-            .model_indices
-            .iter()
-            .copied()
-            .chain(self.solids.iter().map(|s| s.handle.0))
-            .collect();
-        let mut free = (1..=u32::MAX).filter(|index| !used.contains(index));
-        for (index, solid) in edited.solids.iter_mut().enumerate() {
-            if let Some(original) = self.solids.get(index) {
-                solid.handle = original.handle;
-                solid.yaw = original.yaw;
-            } else {
-                solid.handle = (free.next().ok_or("no free solid index")?, 1);
-            }
-        }
-        let next = self.with_solids(&edited);
-        genos_scene_lib::replace_scene_text(&self.path, &next)?;
-        self.source = next;
-        self.solids = edited.solids;
-        self.saved_revision = revision;
-        Ok(self.context(host))
-    }
-
-    fn with_solids(&self, edited: &SavedObjects) -> String {
-        let mut next = String::with_capacity(self.source.len());
-        let mut rows = edited.lines().into_iter().enumerate();
-        for line in self.source.split_inclusive('\n') {
-            if line.split_whitespace().next() == Some("solid") {
-                if let Some((index, row)) = rows.next() {
-                    if self.solids.get(index) != edited.solids.get(index) {
-                        next.push_str(&row);
-                        next.push_str(&line[line.trim_end().len()..]);
-                        continue;
-                    }
-                }
-            }
-            next.push_str(line);
-        }
-        for (_, row) in rows {
-            if !next.ends_with('\n') {
-                next.push('\n');
-            }
-            next.push_str(&row);
-            next.push('\n');
-        }
-        next
-    }
+fn number(n: u64) -> Value {
+    json::int(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
-#[cfg(test)]
-mod tests;
+fn append(value: &mut Value, key: &str, item: Value) {
+    if let Value::Object(fields) = value {
+        fields.push((key.to_owned(), item));
+    }
+}

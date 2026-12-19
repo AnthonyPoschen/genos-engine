@@ -12,6 +12,7 @@ use std::path::Path;
 
 struct Bridge<'a> {
     runtime: &'a Path,
+    identity: String,
     suggested: Project,
     target: Project,
     connection: Result<Connection, String>,
@@ -59,7 +60,7 @@ impl Bridge<'_> {
                 self.selection = None;
                 let path = wire::text(args, "path")?;
                 let target = self.suggested.select(Path::new(&path))?;
-                let connection = Connection::attach(&target, self.runtime)?;
+                let connection = Connection::attach(&target, self.runtime, &self.identity)?;
                 self.selection = Some(server::nonce()?);
                 self.target = target;
                 self.connection = Ok(connection);
@@ -190,12 +191,14 @@ fn catalog() -> Value {
 }
 
 pub fn serve(project: Project, runtime: &Path) -> Result<(), String> {
-    let connection = Connection::attach(&project, runtime);
+    let identity = server::nonce()?;
+    let connection = Connection::attach(&project, runtime, &identity);
     if let Err(error) = &connection {
         eprintln!("{error}");
     }
     let mut bridge = Bridge {
         runtime,
+        identity,
         connection,
         suggested: project.clone(),
         target: project,

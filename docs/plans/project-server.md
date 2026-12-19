@@ -2,8 +2,9 @@
 
 Proposed implementation plan for Linux. The commands, project file and panel below are design targets.
 
-Milestone 1 now has a [Linux implementation and setup guide](../systems/project-server.md).
-It supports stdio, worktree switching and saved solids. Use `genos-engine mcp stop`
+Milestones 1 and 2 have a [Linux implementation and setup guide](../systems/project-server.md).
+The server supports stdio, worktree switching, revision checks, client undo
+and crash recovery for saved solids. Use `genos-engine mcp stop`
 to shut down a clean server with no clients. The restart command, GUI
 attachment and game integration remain later milestones.
 
@@ -162,12 +163,11 @@ still running. Verify explicit selection works without a Codex restart.
 
 ### 2. Give the backend ownership of edits and recovery
 
-Extract document ownership and command processing from `editor/src/lib.rs`
-into a service that runs without window events. Today `Session` owns the
-window lifecycle and MCP server together. The frame loop drains commands.
-`crates/mcp/src/open_scenes.rs` also holds copies of scenes outside the
-current view. Give each open document one authoritative revision and route
-both visible and background edits through the same owner.
+The project backend runs the document service in `crates/mcp/src/project/`
+without a window. The existing HTTP editor uses `editor/src/documents.rs`
+to route both visible and background commands through the same owner.
+The two processes still have separate documents until GUI attachment.
+Each open document has one authoritative revision.
 
 Carry the server-issued client ID through RPC dispatch, `command::Pending`,
 edit records and replies. Keep document contents shared. Keep selection,

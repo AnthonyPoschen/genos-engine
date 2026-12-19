@@ -39,7 +39,7 @@ the nearest project file. It stops at the Git checkout boundary. Use
 | --- | --- |
 | `genos-engine mcp serve` | Speak newline-delimited MCP JSON-RPC on stdio. Attach or start a detached backend. |
 | `genos-engine mcp status` | Report the running instance, client count and unsaved state. Start no backend. |
-| `genos-engine mcp status --json` | Include the root, branch, commit, protocol and process ID when running. |
+| `genos-engine mcp status --json` | Include the root, branch, commit, protocol, process ID and revision of each open document when running. |
 | `genos-engine mcp stop` | Stop only when all clients have disconnected and the scene has no unsaved changes. |
 
 Use `--help` for command syntax. The launcher runs `mcp backend` internally.
@@ -52,11 +52,15 @@ Use `--help` for command syntax. The launcher runs `mcp backend` internally.
    or detached HEAD and commit. Keep the new `selection_id` for this connection.
 3. Call `editor.context` and `read_scene`. Verify the scene path and read the
    current handles. The resource `genos://scene` also returns the scene.
-4. Include `selection_id` with every write. For example, call `set_object`
-   with `{"selection_id":"…","handle":"solid:1","size":4}` if that handle
-   exists. Use `spawn_object` with `kind` set to `solid` to add a solid.
-5. Check the result in `read_scene`. Call `scene.save` with the selection ID
-   to write the shared scene. A save includes edits by other clients.
+4. Pass `selection_id` on every change. For `set_object`, `spawn_object`,
+   `scene.undo` and `scene.save`, also pass the document's `revision` as
+   `expected_revision`. For example, to resize `solid:1` at revision 7,
+   call `set_object` with
+   `{"selection_id":"…","expected_revision":7,"handle":"solid:1","size":4}`.
+   Use `spawn_object` with `kind` set to `solid` to add a solid.
+5. Check the result in `read_scene`. To write all shared edits through
+   revision 8, call `scene.save` with
+   `{"selection_id":"…","expected_revision":8}`. Check `saved_revision`.
 
 Repeat from step 1 to switch. The bridge finishes prior calls in order.
 The old server keeps its edits. A failed selection leaves the old view
@@ -70,6 +74,53 @@ project location qualify. A standalone project can select only itself.
 Each stdio connection has one active selection. Chats that share a
 transport must use separate connections for independent selections.
 
+## Share a scene
+
+Each open file has one revision. When two clients edit revision 7, the first
+accepted edit produces revision 8. The other call returns an MCP tool error
+with the current `revision`, `client` and `changed_targets`. Read the scene
+again and review the affected handles before deciding whether to retry.
+
+Call `scene.open` with `selection_id` and a project-relative `path` to
+switch your active scene. To work in the background, pass a relative path
+as `scene` to a read, edit, undo or save. Check the returned absolute
+`path` and use that document's revision. The other clients keep their views.
+
+Each client has its own camera, selection and preview in each document.
+Use `set_camera`, `editor.select` and `editor.preview` with `selection_id`.
+A preview takes the same solid fields as `set_object`. Only your reads show
+the preview. Clear it by omitting the patch or by changing the revision.
+Omit the handle to clear selection. `editor.context` reports the client's
+reserved `capture_dir`. Rendering still requires the separate editor.
+
+Use `scene.undo` to reverse your most recent outstanding edit. A later
+change to another field survives. A later change to the same field blocks
+undo, as does any outstanding edit to a solid you want to remove by undoing
+its creation. Reselecting the same worktree on one stdio connection retains
+authorship. A new bridge receives a new identity.
+
+## Recover unsaved edits
+
+Before acknowledging an edit, the backend writes the full scene and edit
+history to a private journal under `genos-debug/project-server/` in the
+project root. Keep this directory out of version control. Each file name
+uses the hash of the canonical scene path. Keep the checkout in place
+while edits are unsaved.
+
+On open, the server verifies the journal schema, checksum, scene path and
+base file fingerprint. It restores the latest snapshot once. A save records
+its intent before replacing the scene, so recovery can tell whether the
+replacement finished. If a clean scene changed externally, the server
+loads the new contents and clears the old undo history.
+
+If the source changed while edits were unsaved, recovery stops and keeps
+both versions. Find the journal path in the error or the backend log
+listed by `worktree.current`. Copy the source and journal before comparing
+the journal's `snapshot.text` with the source. With the backend stopped,
+merge the changes into the source and move the old journal aside before
+reopening. Avoid other writers during a save. An external writer can still
+race the final file check and replacement.
+
 ## Ownership and limits
 
 The launcher derives the socket name from the canonical root under
@@ -82,17 +133,17 @@ A startup lock serializes cold starts. The server holds a writer lock,
 checks Unix peer credentials and verifies the root, protocol and scene.
 If startup fails, inspect the log path in `worktree.current`.
 Closing a stdio connection releases its socket. The server exits after
-five idle minutes with no clients and a clean document. Unsaved edits
-stay in memory. A crash can lose them. If the source changes on disk,
-saving fails. Resolve the conflict before retrying. A clean backend with
-no clients reloads changed contents on the next attach.
+five idle minutes when no clients remain and all open documents are clean.
+A dirty backend stays available after the last client disconnects.
+On attach, the server checks every open scene for external changes.
+It reloads a clean workspace when all previous clients have disconnected.
 
-This first [milestone](../plans/project-server.md) loads saved solid rows
-and the first checkpoint. The floor is a placeholder. It preserves model
-and material rows without loading their assets. It runs no scripts, opens
-no window and sends no subscription updates. The GUI and existing HTTP
-tools still use their own scene. Backend upgrades and crash recovery are
-later milestones.
+The first two [milestones](../plans/project-server.md) cover saved solid
+rows and the first checkpoint. The floor is a placeholder. The backend
+preserves model and material rows without loading their assets. It runs no
+scripts, opens no window and sends no subscription updates. The GUI and
+HTTP tools still use a separate scene and save policy. Backend upgrades
+and GUI attachment come later.
 
 ## Networking and verification
 
@@ -107,4 +158,7 @@ later milestones.
 
 Run `cargo test --locked -p genos-mcp`. The process tests launch the real
 binary, race clients, switch linked worktrees and compare the scene files.
-The library tests cover conflicting saves and preservation of unrelated rows.
+One test kills the backend after a contested spawn, reopens the scene,
+checks for one new solid and verifies the source stays unchanged until save.
+Other tests cover private previews, undo, conflicting saves and preservation
+of unrelated rows.

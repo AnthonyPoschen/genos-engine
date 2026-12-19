@@ -72,6 +72,23 @@ impl Sandbox {
         Ok(())
     }
 
+    pub fn backend(&self, root: &Path) -> Backend {
+        let mut backend = Backend(self.engine(root).arg("backend").spawn().unwrap());
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let status = self.status(root);
+            if status.get("running") == Some(&json::bool(true)) {
+                assert_eq!(
+                    status.get("pid"),
+                    Some(&json::int(i64::from(backend.0.id())))
+                );
+                return backend;
+            }
+            assert_eq!(backend.0.try_wait().unwrap(), None, "backend exited");
+            assert!(Instant::now() < deadline, "backend did not start");
+        }
+    }
+
     pub fn serve(&self, cwd: &Path) -> Client {
         let mut child = self
             .engine(cwd)
@@ -115,6 +132,23 @@ fn wait(child: &mut Child) -> std::io::Result<ExitStatus> {
             ));
         }
         thread::park_timeout(Duration::from_millis(5));
+    }
+}
+
+pub struct Backend(Child);
+
+impl Backend {
+    pub fn crash(mut self) {
+        use std::os::unix::process::ExitStatusExt;
+        self.0.kill().unwrap();
+        assert_eq!(self.0.wait().unwrap().signal(), Some(9));
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
