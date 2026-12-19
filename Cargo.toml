@@ -103,3 +103,8 @@ opt-level = 2
 
 [profile.dev.package.genos-meshcheck]
 opt-level = 2
+
+# Cold project servers hash the running executable before accepting clients.
+# A debug build can exceed 180 MiB and hit the startup deadline under load.
+[profile.dev.package.genos-load]
+opt-level = 2
