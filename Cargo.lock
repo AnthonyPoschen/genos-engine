@@ -206,6 +206,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-ask"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+]
+
+[[package]]
 name = "genos-assets"
 version = "0.1.0"
 dependencies = [
@@ -370,13 +377,33 @@ dependencies = [
 name = "genos-editor-dock"
 version = "0.1.0"
 dependencies = [
+ "genos-ask",
  "genos-assets",
  "genos-ecs",
  "genos-gizmo",
+ "genos-input",
  "genos-json",
  "genos-scene",
  "genos-terrain",
  "genos-ui",
+]
+
+[[package]]
+name = "genos-engine"
+version = "0.1.0"
+dependencies = [
+ "genos-ask",
+ "genos-editor-dock",
+ "genos-gizmo",
+ "genos-input",
+ "genos-json",
+ "genos-load",
+ "genos-mcp",
+ "genos-render",
+ "genos-scene",
+ "genos-scene-lib",
+ "genos-ui",
+ "genos-window",
 ]
 
 [[package]]
@@ -546,6 +573,7 @@ dependencies = [
  "genos-physics",
  "genos-render",
  "genos-scene",
+ "genos-scene-lib",
 ]
 
 [[package]]

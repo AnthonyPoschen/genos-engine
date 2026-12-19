@@ -3,6 +3,7 @@
 use super::super::{
     custom::{Binding, Component, ComponentPanel, InspectRow},
     selection::Line,
+    target::Target,
     tools::{LightMode, Slider},
     tuning::RowAct,
     SceneHandle,
@@ -179,6 +180,19 @@ impl Inspector {
     }
 }
 
+impl InspectRow {
+    pub(super) fn visible(&self, editor: &Editor, handle: SceneHandle) -> bool {
+        self.target.matches(editor, Some(handle))
+            && self
+                .mode
+                .is_none_or(|mode| mode == editor.light_mode(handle))
+    }
+
+    pub(super) fn control_id(handle: SceneHandle, index: usize) -> String {
+        format!("inspect:{}:{}:{index}", handle.index(), handle.generation())
+    }
+}
+
 impl Editor {
     pub(super) fn inspector(&self, pin: Option<SceneHandle>) -> Inspector {
         let handle = pin.or(self.selection);
@@ -197,12 +211,7 @@ impl Editor {
         let mut rows = Vec::new();
         if let Some(layout) = self.custom.layout.inspectors.get(kind) {
             for (index, spec) in layout.iter().enumerate() {
-                if spec
-                    .scene
-                    .as_deref()
-                    .is_some_and(|s| self.scene_name() != s)
-                    || spec.mode.is_some_and(|m| m != self.light_mode(h))
-                {
+                if !spec.visible(self, h) {
                     continue;
                 }
                 match spec.bind.as_str() {
@@ -261,7 +270,7 @@ impl Editor {
             return None;
         }
         let c = Component {
-            id: format!("inspect:{}:{}:{index}", h.index(), h.generation()),
+            id: InspectRow::control_id(h, index),
             bind: spec.bind.clone(),
             label: spec
                 .label
@@ -280,8 +289,7 @@ impl Editor {
             accent: None,
             visible: true,
             settings: true,
-            scene: spec.scene.clone(),
-            kind: None,
+            target: Target::default(),
             range: spec.range,
         };
         Some(Row::Bound(h, Box::new(c), binding))

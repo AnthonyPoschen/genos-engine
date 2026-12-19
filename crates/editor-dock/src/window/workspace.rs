@@ -8,6 +8,7 @@ mod components;
 mod composer;
 mod controls;
 mod draw;
+mod embedded;
 mod inspector;
 mod palette;
 mod picker;
@@ -19,6 +20,7 @@ mod settings;
 mod submenu;
 mod timeline;
 
+use genos_ask::AskAgents;
 pub use play_menu::PlayMenu;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,13 +48,22 @@ impl Surface {
 }
 
 #[derive(Default)]
+pub(super) struct HostRequests {
+    pub(super) history: Option<&'static str>,
+    settings: bool,
+    ask_subject: Option<super::SceneHandle>,
+}
+
+#[derive(Default)]
 pub(super) struct Workspace {
+    pub(super) host: Option<HostRequests>,
     pub(super) surface: Surface,
     pub(super) dirty: bool,
     eye: Option<OrbitCamera>,
     font: draw::Font,
     draft: String,
-    pub(super) agents: agents::Agents,
+    pub(super) agents: AskAgents,
+    agent_page: usize,
     recording: audio::Recording,
     scene_ask: bool,
     ask_scroll: usize,
@@ -147,6 +158,9 @@ impl Workspace {
     }
 
     pub(super) fn reset(&mut self) {
+        if let Some(host) = &mut self.host {
+            *host = HostRequests::default();
+        }
         self.clear_draft();
         self.reset_navigation();
     }
@@ -205,6 +219,16 @@ impl Editor {
         }
         if self.tools.active() {
             return Err("keep or discard the preview first".into());
+        }
+        if let Some(host) = &mut self.workspace.host {
+            if name == "ask" && self.selection.is_some() {
+                host.ask_subject = self.selection;
+                return Ok(());
+            }
+            if name == "settings" {
+                host.settings = true;
+                return Ok(());
+            }
         }
         let surface = match name {
             "viewport" => Surface::Scene,
@@ -303,6 +327,7 @@ impl Editor {
                     let row = self.rows.iter().find(|r| r.handle == h)?;
                     Some(object([
                         ("id", string(format!("{}:{}", h.index(), h.generation()))),
+                        ("handle", string(self.row_id(h, row.kind))),
                         ("name", string(&row.name)),
                         ("kind", string(row.kind)),
                     ]))
@@ -339,19 +364,17 @@ impl Editor {
         if self.tools.active() && !self.workspace.scene_ask {
             return Err("keep or discard the preview first".into());
         }
-        let text = text.trim();
         if self.workspace.recording.has_audio() && self.workspace.microphone.is_none() {
             return Err("only the author can queue recorded audio".into());
         }
         if matches!(self.workspace.recording, audio::Recording::Active(_)) {
             return Err("stop recording before you queue the request".into());
         }
-        if (text.is_empty() && !self.workspace.recording.has_audio()) || text.chars().count() > 500 {
-            return Err("record audio or enter a request of 1 to 500 characters".into());
-        }
-        if self.workspace.requests.len() >= 32 {
-            return Err("agent queue full - review pending requests".into());
-        }
+        let text = AskAgents::validate_request(
+            text,
+            self.workspace.recording.has_audio(),
+            self.workspace.requests.len(),
+        )?;
         self.workspace.serial += 1;
         let request = Request {
             id: self.workspace.serial,
@@ -386,11 +409,11 @@ impl Editor {
         Ok(())
     }
 
-    /// Read pending requests, a page of events or one WAV chunk, or acknowledge a request.
+    /// Read a page of events or one WAV chunk.
     ///
     /// # Errors
     /// The arguments conflict, the request is missing, or the audio read is invalid.
-    pub(super) fn request_context(&mut self, args: &Value) -> Result<Value, String> {
+    fn request_context(&self, args: &Value) -> Result<Value, String> {
         let Value::Object(pairs) = args else {
             return Err("expected an object".into());
         };
@@ -417,13 +440,7 @@ impl Editor {
             }
             return request.audio.as_ref().ok_or("no audio with that id")?.chunk(id, offset);
         }
-        if pairs.len() > 1 || pairs.iter().any(|(k, _)| k != "ack") {
-            return Err("provide ack, audio or events. Only audio and events take an offset".into());
-        }
-        if let Some(id) = args.get("ack") {
-            self.acknowledge(id.as_i64().ok_or("ack needs an integer")?)?;
-        }
-        Ok(self.workspace_json())
+        Err("provide audio or events".into())
     }
 
     /// Offer a tool for its matching objects without interrupting the author's view.
@@ -432,7 +449,13 @@ impl Editor {
     /// Reject stale targets and invalid controls before exposing a tool.
     pub fn agent_tool(&mut self, args: &Value) -> Result<Value, String> {
         self.register_tool(args)?;
-        self.notify("Agent tool ready");
+        self.notify(
+            if args.get("enabled").and_then(Value::as_bool) == Some(false) {
+                "Tool added (inactive)"
+            } else {
+                "Agent tool ready"
+            },
+        );
         Ok(self.tools_json())
     }
 
@@ -501,7 +524,7 @@ impl Editor {
             ("submenu", self.submenu_json()),
             ("light_mode", self.light_mode_json(self.selection)),
             ("renaming", flag(self.workspace.rename.is_some())),
-            ("agents", self.agents_json()),
+            ("agents", self.workspace.agents.roster()),
             ("ui", self.ui_status()),
             (
                 "requests",

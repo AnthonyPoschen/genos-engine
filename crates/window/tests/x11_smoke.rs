@@ -14,6 +14,10 @@ use genos_window::{Window, WindowMode};
 
 extern "C" {
     fn genos_window_backend() -> i32;
+    #[cfg(target_os = "linux")]
+    fn XConnectionNumber(display: *mut std::ffi::c_void) -> i32;
+    #[cfg(target_os = "linux")]
+    fn shutdown(fd: i32, how: i32) -> i32;
 }
 
 #[allow(
@@ -28,6 +32,10 @@ fn x11_session() -> bool {
 
 #[test]
 fn an_x11_display_opens_pumps_and_writes_devices() {
+    #[cfg(target_os = "linux")]
+    for name in ["", ":0\0", "bad-display"] {
+        assert!(Window::open_named_x11(320, 200, "genos", "Genos", name).is_err());
+    }
     if !x11_session() {
         eprintln!("x11 smoke skipped: need DISPLAY and an empty WAYLAND_DISPLAY");
         return;
@@ -51,4 +59,19 @@ fn an_x11_display_opens_pumps_and_writes_devices() {
     window.unlock_cursor().expect("pointer release");
     let unlocked = window.pump();
     assert!(!unlocked.pointer_locked);
+    drop(window);
+
+    #[cfg(target_os = "linux")]
+    {
+        const SHUT_RDWR: i32 = 2;
+        #[allow(clippy::disallowed_methods, reason = "the isolated X11 server for this test")]
+        let display = std::env::var("DISPLAY").expect("X11 display");
+        let mut reopened = Window::open_named_x11(320, 200, "genos", "Genos", &display)
+            .expect("reopen named X11 display");
+        assert!(!reopened.pump().closing);
+        // SAFETY: only disconnect this window's own live X11 socket.
+        let result = unsafe { shutdown(XConnectionNumber(reopened.display), SHUT_RDWR) };
+        assert_eq!(result, 0);
+        assert!(reopened.pump().closing);
+    }
 }

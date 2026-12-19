@@ -3,9 +3,8 @@
 //! sees, so a flat steady-state count is the check that quit will not grow
 //! with the frame count.
 //!
-//! The last device to load entry points owns the wrappers. Every device in
-//! this process shares one counter set. Tests that open a device run in their
-//! own process.
+//! The window owns the process-wide wrappers. Offscreen devices retain their
+//! own driver pointers so an independent capture cannot replace the window dispatch.
 
 use std::ffi::c_void;
 use std::fmt::Write as _;
@@ -285,6 +284,9 @@ pub(super) fn free_parked(device: Handle) {
         park.driver_frees += u64::try_from(freed.len()).unwrap_or(u64::MAX);
         freed
     };
+    if freed.is_empty() {
+        return;
+    }
     let free = real().free_mem;
     for memory in freed {
         unsafe { free(device, device.with_addr(memory), std::ptr::null()) };
@@ -516,14 +518,15 @@ unsafe extern "system" fn counted_submit(
     (real().queue_submit)(queue, count, infos, fence)
 }
 
-unsafe extern "system" fn counted_present(queue: Handle, info: *const u8) -> VkResult {
-    let result = (real().present)(queue, info);
+pub(super) unsafe fn counted_present(call: super::FnPresent, queue: Handle, info: *const u8) -> VkResult {
+    let result = call(queue, info);
     let presents = EXTRA[PRESENT].fetch_add(1, Ordering::Relaxed) + 1;
     maybe_rate_line(presents);
     result
 }
 
-unsafe extern "system" fn counted_acquire(
+pub(super) unsafe fn counted_acquire(
+    call: super::FnAcquire,
     device: Handle,
     swapchain: Handle,
     timeout: u64,
@@ -532,7 +535,7 @@ unsafe extern "system" fn counted_acquire(
     out: *mut u32,
 ) -> VkResult {
     bump_extra(ACQUIRE, 1);
-    (real().acquire)(device, swapchain, timeout, sem, fence, out)
+    call(device, swapchain, timeout, sem, fence, out)
 }
 
 unsafe extern "system" fn counted_reset_query(cmd: Handle, pool: Handle, first: u32, count: u32) {
@@ -579,8 +582,6 @@ pub(super) fn install(fns: &mut Fns) {
     fns.destroy_sem = counted_destroy_sem;
     fns.create_query_pool = counted_create_query;
     fns.destroy_query_pool = counted_destroy_query;
-    fns.create_swapchain = counted_create_swapchain;
-    fns.destroy_swapchain = counted_destroy_swapchain;
     fns.create_framebuffer = counted_create_fb;
     fns.destroy_framebuffer = counted_destroy_fb;
     fns.create_shader = counted_create_shader;
@@ -599,8 +600,6 @@ pub(super) fn install(fns: &mut Fns) {
     fns.map_mem = counted_map;
     fns.unmap_mem = counted_unmap;
     fns.queue_submit = counted_submit;
-    fns.present = counted_present;
-    fns.acquire = counted_acquire;
     fns.cmd_reset_query = counted_reset_query;
 }
 
@@ -1049,24 +1048,26 @@ unsafe extern "system" fn counted_destroy_query(
     time_destroy(DESTROY_QUERY, start);
 }
 
-unsafe extern "system" fn counted_create_swapchain(
+pub(super) unsafe fn counted_create_swapchain(
+    call: super::FnSwapchain,
     device: Handle,
     info: *const u8,
     alloc: *const c_void,
     out: *mut Handle,
 ) -> VkResult {
     bump(CREATE_SWAPCHAIN);
-    (real().create_swapchain)(device, info, alloc, out)
+    call(device, info, alloc, out)
 }
 
-unsafe extern "system" fn counted_destroy_swapchain(
+pub(super) unsafe fn counted_destroy_swapchain(
+    call: super::Fn2,
     device: Handle,
     swapchain: Handle,
     alloc: *const c_void,
 ) {
     bump(DESTROY_SWAPCHAIN);
     let start = Instant::now();
-    (real().destroy_swapchain)(device, swapchain, alloc);
+    call(device, swapchain, alloc);
     time_destroy(DESTROY_SWAPCHAIN, start);
 }
 

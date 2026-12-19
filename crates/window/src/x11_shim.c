@@ -1,9 +1,10 @@
-/* X11 fallback. Wayland is tried first. This file opens when that connect fails.
+/* X11 window for a named display or an X11 session and as a Wayland fallback.
  * `display` is `Display *`. `surface` is the window id.
  * Keys are X keycodes minus 8, the evdev XKB mapping, so left and right
  * modifiers stay apart. A grabbed pointer reads `XI_RawMotion`.
  * This file does not read `/dev/input/jsN`. The input crate already does. */
 
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +31,8 @@ struct GenosX11 {
     int xfixes_on;
     int width;
     int height;
-    int closing;
+    atomic_int closing;
+    XIOErrorHandler previous_io_handler;
     int focused;
     int mouse_dx;
     int mouse_dy;
@@ -571,7 +573,24 @@ static void copy_text(char *dst, size_t cap, const char *src, const char *fallba
     dst[i] = '\0';
 }
 
-struct GenosX11 *genos_x11_open(int width, int height, const char *app_id, const char *title) {
+static int report_loss(Display *display) {
+    fprintf(stderr, "genos-window: X11 display %s disconnected\n", DisplayString(display));
+    return 0;
+}
+
+static void display_lost(Display *display, void *data) {
+    (void)display;
+    struct GenosX11 *win = data;
+    win->closing = 1;
+}
+
+struct GenosX11 *genos_x11_open(
+    int width,
+    int height,
+    const char *app_id,
+    const char *title,
+    const char *display
+) {
     struct GenosX11 *win;
     XSetWindowAttributes attr;
     Atom protocol;
@@ -599,11 +618,17 @@ struct GenosX11 *genos_x11_open(int width, int height, const char *app_id, const
     }
     win->width = width > 0 ? width : 1280;
     win->height = height > 0 ? height : 720;
-    win->display = XOpenDisplay(NULL);
+    win->display = XOpenDisplay(display);
     if (!win->display) {
         fprintf(stderr, "genos-window: XOpenDisplay failed\n");
         free(win);
         return NULL;
+    }
+    if (display) {
+        /* XSetIOErrorHandler(3): both Xlib's global I/O handler and the
+         * display's exit handler would otherwise terminate the worker. */
+        win->previous_io_handler = XSetIOErrorHandler(report_loss);
+        XSetIOErrorExitHandler(win->display, display_lost, win);
     }
     win->root = RootWindow(win->display, DefaultScreen(win->display));
     memset(&attr, 0, sizeof(attr));
@@ -626,8 +651,7 @@ struct GenosX11 *genos_x11_open(int width, int height, const char *app_id, const
     );
     if (!win->window) {
         fprintf(stderr, "genos-window: XCreateWindow failed\n");
-        XCloseDisplay(win->display);
-        free(win);
+        genos_x11_destroy(win);
         return NULL;
     }
     win->wm_protocols = XInternAtom(win->display, "WM_PROTOCOLS", False);
@@ -673,6 +697,10 @@ struct GenosX11 *genos_x11_open(int width, int height, const char *app_id, const
         win->last_x = win_x;
         win->last_y = win_y;
         win->have_pointer = 1;
+    }
+    if (win->closing) {
+        genos_x11_destroy(win);
+        return NULL;
     }
     fprintf(stderr, "genos-window: backend=x11 client=%dx%d\n", win->width, win->height);
     return win;
@@ -803,6 +831,9 @@ void genos_x11_destroy(struct GenosX11 *win) {
             XDestroyWindow(win->display, win->window);
         }
         XCloseDisplay(win->display);
+        if (win->previous_io_handler) {
+            XSetIOErrorHandler(win->previous_io_handler);
+        }
     }
     free(win);
 }

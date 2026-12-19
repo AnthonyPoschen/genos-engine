@@ -29,7 +29,13 @@ int genos_wayland_set_pointer_capture(struct GenosWindow *win, int capture);
 void genos_wayland_destroy(struct GenosWindow *win);
 int genos_wayland_copy_extra(void *window, struct GenosExtra *out);
 
-struct GenosX11 *genos_x11_open(int width, int height, const char *app_id, const char *title);
+struct GenosX11 *genos_x11_open(
+    int width,
+    int height,
+    const char *app_id,
+    const char *title,
+    const char *display
+);
 void genos_x11_pump(struct GenosX11 *win, struct GenosPump *out);
 void genos_x11_dispatch(struct GenosX11 *win);
 int genos_x11_set_title(struct GenosX11 *win, const char *title);

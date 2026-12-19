@@ -4,6 +4,10 @@ Loading turns file bytes into assets. A caller can load an asset with no window 
 
 The [native mesh path](asset-loading.md#native-mesh-loading-in-the-scene-runner) uses the same in-memory PNG decoder as other callers. The scene program decodes sibling maps concurrently with at most two extra workers per set. It caches requested resolutions by file path and modification time, evicting the least recently used entries above 96 images or 512 MiB. Eviction releases cache references. Active snapshots and world atlases own their own references or pixels.
 
+For output, `genos_load::encode_rgb` writes tightly packed RGB8 rows
+to a PNG in memory. The debug tools and project server use this encoder
+for the same top-left image orientation.
+
 ## Goal
 
 A game can load an image, a texture, a texture map, a mesh, a material, an animation, PCM samples, and a font. The same bytes produce the same asset from a file path and from memory.

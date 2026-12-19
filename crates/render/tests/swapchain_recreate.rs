@@ -24,6 +24,12 @@ fn a_resize_replaces_the_swapchain_and_keeps_presenting() {
     let renderer = &mut *owner.device;
     let world = grade_world(ReflectionPreset::Fallback);
     let camera = grade_camera();
+    {
+        let mut capture = Renderer::open_offscreen(160, 120).expect("offscreen renderer");
+        renderer.draw(&world, &camera, false).expect("window draw during capture");
+        capture.draw(&world, &camera, false).expect("offscreen draw");
+        assert_eq!(capture.read_picture().expect("offscreen pixels").len(), 160 * 120 * 4);
+    }
     for (width, height) in [(320, 180), (256, 144), (320, 180)] {
         renderer.resize(width, height).expect("resize recreates the swapchain");
         for _ in 0..2 {
@@ -35,7 +41,7 @@ fn a_resize_replaces_the_swapchain_and_keeps_presenting() {
         assert_eq!((renderer.width(), renderer.height()), (width, height));
     }
     assert!(
-        genos_window::ShutdownDevice::frames_presented(renderer) >= 6,
+        genos_window::ShutdownDevice::frames_presented(renderer) >= 7,
         "presents stopped after a resize"
     );
 }

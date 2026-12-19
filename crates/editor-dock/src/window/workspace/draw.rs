@@ -1,7 +1,6 @@
 use super::{controls::Act, Editor};
 use crate::widgets::{fill, px};
 use genos_ui::{OutlineFont, Paint, Rect};
-use std::collections::BTreeMap;
 
 use super::super::custom::Theme;
 
@@ -31,95 +30,11 @@ fn mix(bg: [f32; 3], fg: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|i| bg[i] + (fg[i] - bg[i]) * t)
 }
 
-struct Glyph {
-    advance: f32,
-    runs: Vec<(Rect, f32)>,
-}
-
-#[derive(Default)]
-pub(super) struct Font(BTreeMap<char, Glyph>);
+pub(super) use genos_ui::WorkspaceFont as Font;
 
 impl Editor {
-    /// Install the desktop's 3x antialiased outline masks for the floating panels.
     pub fn set_workspace_font(&mut self, face: &OutlineFont) {
-        for (&ch, mask) in &face.masks {
-            let side = usize::try_from(mask.w).unwrap_or(0);
-            if side == 0 || mask.w != mask.h || mask.pixels.len() != side * side {
-                continue;
-            }
-            let mut runs = Vec::new();
-            for (y, rows) in mask.pixels.chunks_exact(side * 3).enumerate() {
-                let mut start = 0;
-                let mut last = 0;
-                for x in 0..=side / 3 {
-                    let mut value = 0u16;
-                    if x < side / 3 {
-                        for row in rows.chunks_exact(side) {
-                            for byte in &row[3 * x..3 * x + 3] {
-                                value += u16::from(*byte);
-                            }
-                        }
-                    }
-                    if value != last {
-                        if last > 0 {
-                            runs.push((
-                                rect(px(start), px(y), px(x - start), 1.0),
-                                f32::from(last) / 2295.0,
-                            ));
-                        }
-                        start = x;
-                        last = value;
-                    }
-                }
-            }
-            let advance = face.advances.get(&ch).copied().unwrap_or(24.0) / 3.0;
-            self.workspace.font.0.insert(ch, Glyph { advance, runs });
-        }
-    }
-}
-
-impl Font {
-    fn advance(&self, ch: char) -> f32 {
-        self.0.get(&ch).map_or(9.0, |g| g.advance)
-    }
-
-    pub(super) fn width(&self, label: &str) -> f32 {
-        label.chars().map(|c| self.advance(c)).sum::<f32>().ceil()
-    }
-
-    pub(super) fn lines<'a>(&self, mut text: &'a str, width: f32) -> Vec<&'a str> {
-        let mut lines = Vec::new();
-        loop {
-            let mut left = width;
-            let mut split = 0;
-            let mut end = text.len();
-            for (i, ch) in text.char_indices() {
-                left -= self.advance(ch);
-                if left < 0.0 && i > 0 {
-                    end = if split == 0 { i } else { split };
-                    break;
-                }
-                if ch == ' ' || ch == '/' {
-                    split = i + 1;
-                }
-            }
-            lines.push(&text[..end]);
-            if end == text.len() {
-                return lines;
-            }
-            text = &text[end..];
-        }
-    }
-
-    pub(super) fn tail<'a>(&self, text: &'a str, width: f32) -> &'a str {
-        let mut left = width;
-        for (i, ch) in text.char_indices().rev() {
-            left -= self.advance(ch);
-            if left < 0.0 {
-                return &text[i + ch.len_utf8()..];
-            }
-        }
-        text
+        self.workspace.font = Font::new(face);
     }
 }
 
@@ -194,48 +109,10 @@ impl<'a> Frame<'a> {
 
     pub fn text(&mut self, r: Rect, label: &str, fg: Color, bg: Color) {
         let (fg, bg) = (self.rgb(fg), self.rgb(bg));
-        let y = r.y + (r.h / 2.0).round() - 8.0;
-        let end = r.x + r.w;
-        let cut = self.font.width(label) > r.w;
-        if cut && self.hot(r) {
+        if self.font.width(label) > r.w && self.hot(r) {
             self.overflow = Some((r, label.to_string()));
         }
-        let dots = if cut { ".." } else { "" };
-        let available = end - self.font.width(dots);
-        let mut width = 0.0;
-        let prefix = label.chars().take_while(|ch| {
-            width += self.font.advance(*ch);
-            r.x + width <= available + 0.05
-        });
-        let mut at = r.x;
-        for ch in prefix.chain(dots.chars()) {
-            let step = self.font.advance(ch);
-            if at + step > end + 0.05 {
-                break;
-            }
-            if let Some(glyph) = self.font.0.get(&ch) {
-                for &(pixel, coverage) in &glyph.runs {
-                    let p = Rect {
-                        x: at.round() + pixel.x,
-                        y: y + pixel.y,
-                        ..pixel
-                    };
-                    fill(&mut self.paints, p, mix(bg, fg, coverage));
-                }
-            } else {
-                let (blots, _) = genos_ui::small_text(&ch.to_string(), 0.0, 0.0, fg);
-                for p in blots {
-                    self.paints.push(Paint {
-                        x: at.round() + p.x * 1.5,
-                        y: y + 3.0 + p.y * 1.5,
-                        w: p.w * 1.5,
-                        h: p.h * 1.5,
-                        ..p
-                    });
-                }
-            }
-            at += step;
-        }
+        self.font.paint(r, label, fg, bg, |p| self.paints.push(p));
     }
 
     /// Reveal a long path or description without resizing its source row.

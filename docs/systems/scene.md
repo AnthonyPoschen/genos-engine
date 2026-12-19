@@ -2,6 +2,11 @@
 
 The scene owns the camera and the scripted layout. The ground is a plane. The view rides one capsule on that plane.
 
+The native project window and the editor dock share
+[`pick::pick_ray`](../../crates/scene/src/pick.rs). The nearest live hit
+identifies the scene handle. The project worker maps that handle to a
+stable saved solid before it starts a drag.
+
 ## Goal
 
 A player can walk through a scripted room and look around. The picture matches the coordinate rules. The script places the floor, the walls, the solids, and the lights. The view stops on those colliders. A solid can also move through fixed positions on a loop. A wall or another solid can stop that move.
@@ -27,6 +32,10 @@ The viewport origin is the top-left `(0, 0)`. The bottom-right is `(1, 1)`. Vulk
 `Camera::opening` is the first pose: `x = -6`, `z = 6`, yaw = π/4. `attach_scene` builds the room colliders and places the capsule under the eye.
 
 The running camera serves that scene on a loopback MCP endpoint. An agent can read the floor, the walls, the solids, the lights, and the camera. An agent can change a stored field, add an object, or remove an object. The picture and the colliders use that same scene. The script file stays unchanged.
+
+The [project server](project-server.md) offers a separate stdio MCP connection.
+It shares saved solids between agents in one checkout and writes them on
+`scene.save`. It does not run the script or update the camera process.
 
 The first script is `examples/camera/scene.rhai`. `floor` and `wall` take ground X and depth Z. `light` takes X, height Y, and depth Z. `solid` takes a shape name, ground X, depth Z, size, and a color.
 

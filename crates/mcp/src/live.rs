@@ -70,6 +70,7 @@ struct Inner {
     dirty: bool,
 }
 
+#[derive(Clone)]
 struct Handles {
     next: u64,
     walls: Vec<u64>,
@@ -118,7 +119,13 @@ pub enum ToolResult {
 impl Host {
     pub fn new(scene: Scene, camera: Camera) -> Self {
         crate::inspect::publish_scene(&scene, &camera, f64::from(crate::inspect::aspect()));
-        let host = Self {
+        let host = Self::detached(scene, camera);
+        crate::inspect::bind_host(host.clone());
+        host
+    }
+
+    pub(crate) fn detached(scene: Scene, camera: Camera) -> Self {
+        Self {
             shared: std::sync::Arc::new(Shared {
                 inner: Mutex::new(Inner {
                     handles: Handles::index(&scene),
@@ -131,9 +138,7 @@ impl Host {
                 }),
                 changed: Condvar::new(),
             }),
-        };
-        crate::inspect::bind_host(host.clone());
-        host
+        }
     }
 
     /// The frame's scene and camera replace the copy this host is holding.
@@ -295,6 +300,53 @@ impl Host {
         json::encode(&document(&inner))
     }
 
+    pub(crate) fn project_copy(&self, camera: Camera) -> Self {
+        let inner = self.lock();
+        let copy = Self::detached(inner.scene.clone(), camera);
+        copy.lock().handles = inner.handles.clone();
+        copy
+    }
+
+    pub(crate) fn solid_ids(&self) -> (Vec<u64>, u64) {
+        let inner = self.lock();
+        (inner.handles.solids.clone(), inner.handles.next)
+    }
+
+    pub(crate) fn restore_solid_ids(&self, ids: Vec<u64>, next: u64) -> Result<(), String> {
+        let mut inner = self.lock();
+        if ids.len() != inner.scene.solid_len()
+            || ids.iter().any(|id| *id == 0 || *id >= next)
+            || ids.windows(2).any(|w| w[0] >= w[1])
+            || next == 0
+            || next >= i64::MAX.unsigned_abs()
+        {
+            return Err("invalid recovery handles".into());
+        }
+        inner.handles.solids = ids;
+        inner.handles.next = next;
+        Ok(())
+    }
+
+    pub(crate) fn apply_project_edit(
+        &self,
+        name: &str,
+        args: &Value,
+    ) -> Result<Option<String>, String> {
+        let mut inner = self.lock();
+        match name {
+            "set_camera" => set_camera(&mut inner, args)?,
+            "set_object" => set_object(&mut inner, args)?,
+            "spawn_object" => return spawn_object(&mut inner, args).map(Some),
+            "remove_object" => remove_object(&mut inner, args)?,
+            _ => return Err(format!("unknown edit {name}")),
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn project_view(&self, camera: &Camera) -> Value {
+        document_at(&self.lock(), camera)
+    }
+
     pub(crate) fn call_tool(&self, name: &str, arguments: &Value) -> ToolResult {
         let known = matches!(
             name,
@@ -380,7 +432,10 @@ fn pose(camera: &Camera) -> (Vec3, u32, u32) {
 }
 
 fn document(inner: &Inner) -> Value {
-    let look = look_direction(inner.camera.yaw, inner.camera.pitch);
+    document_at(inner, &inner.camera)
+}
+
+fn document_at(inner: &Inner, camera: &Camera) -> Value {
     json::object([
         ("floor", floor_value(&inner.scene)),
         (
@@ -419,15 +474,16 @@ fn document(inner: &Inner) -> Value {
                     .collect(),
             ),
         ),
-        (
-            "camera",
-            json::object([
-                ("position", vec3_value(inner.camera.position)),
-                ("yaw", json::float(inner.camera.yaw as f64)),
-                ("pitch", json::float(inner.camera.pitch as f64)),
-                ("look", vec3_value(look)),
-            ]),
-        ),
+        ("camera", camera_value(camera)),
+    ])
+}
+
+pub fn camera_value(camera: &Camera) -> Value {
+    json::object([
+        ("position", vec3_value(camera.position)),
+        ("yaw", json::float(f64::from(camera.yaw))),
+        ("pitch", json::float(f64::from(camera.pitch))),
+        ("look", vec3_value(look_direction(camera.yaw, camera.pitch))),
     ])
 }
 

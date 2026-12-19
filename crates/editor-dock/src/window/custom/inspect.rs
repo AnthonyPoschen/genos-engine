@@ -4,7 +4,7 @@ use super::{
     config::{bound_widget, fields, text, widget},
     Editor, Range, Registry, Submenu,
 };
-use crate::window::tools::LightMode;
+use crate::window::{target::Target, tools::LightMode};
 use genos_json::{array, bool as flag, float, object, string, Value};
 use std::collections::BTreeMap;
 
@@ -42,7 +42,7 @@ pub(in crate::window) struct InspectRow {
     pub submenu: Option<Submenu>,
     pub label: Option<String>,
     pub range: Option<Range>,
-    pub scene: Option<String>,
+    pub target: Target,
     pub mode: Option<LightMode>,
 }
 
@@ -148,8 +148,7 @@ impl InspectRow {
         if !supports(kind, &bind) {
             return Err(format!("{bind} does not apply to {kind}"));
         }
-        let (scene, mode) = if let Some(when) = v.get("when") {
-            fields(when, &["scene", "mode"])?;
+        let (target, mode) = if let Some(when) = v.get("when") {
             let mode = match text(when, "mode")?.as_deref() {
                 None => None,
                 Some(_) if kind != "light" => return Err("when.mode only applies to lights".into()),
@@ -157,9 +156,11 @@ impl InspectRow {
                 Some("rgb") => Some(LightMode::Rgb),
                 Some(_) => return Err("when.mode must be white or rgb".into()),
             };
-            (text(when, "scene")?, mode)
+            let mut selectors = fields(when, &[])?.to_vec();
+            selectors.retain(|(key, _)| key != "mode");
+            (Target::parse(Some(&Value::Object(selectors)))?, mode)
         } else {
-            (None, None)
+            (Target::default(), None)
         };
         let mut label = text(v, "label")?;
         let (widget, range) = if let Some((title, special)) = special(&bind) {
@@ -197,7 +198,7 @@ impl InspectRow {
             widget,
             label,
             range,
-            scene,
+            target,
             mode,
         })
     }

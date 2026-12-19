@@ -31,6 +31,7 @@ Each record uses these headings:
 - [Weapons](weapons.md) owns the weapon rigs (a bone per standard role), the `.weapon` mechanism data, the replicable weapon state model, the firing cycle and the cosmetic casings. Debug binary: `debug/weapons`.
 - [Networking](networking.md) owns the tick, `NetId`, `InputFrame`, `NetPos`, the snapshot delta codec, the datagram, the seeded link, owned-body prediction, and interpolation (steps N1 to N7 of the [core-networking plan](core-networking/plan.md)). Debug binary: `debug/networking`. The [game server](game-server.md) covers UDP hosting, physics, scoped events and replay.
 - [Scene](scene.md) owns the camera, the scripted layout, the coordinate frame, and the agent endpoint.
+- [Project server](project-server.md) lets MCP clients select worktrees and share saved scene edits without a window.
 - [Renderer](renderer.md) owns the Vulkan draw, the world, and culling.
 - [Flora generation](flora-generation.md) covers seeded plants, shared branches, wind and visibility. The [experiment history](geometry/flora-progress.md) tracks density, cover and frame cost.
 - [Geometry benchmark](geometry.md) compares a ridge, scope, soldier and weapon at fixed vegetation densities and memory budgets.

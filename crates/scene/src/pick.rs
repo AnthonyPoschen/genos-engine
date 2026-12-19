@@ -7,12 +7,10 @@
 //! transformed by the inverse of the object's world matrix, so a parent's
 //! translation, rotation, and scale apply. A singular matrix is not a target.
 
-use genos_scene::{Scene, SceneHandle, Shape, Vec3};
+use crate::{Scene, SceneHandle, Shape, Vec3};
 
 /// Squared error allowed when `inverse * matrix` is applied to a probe point.
 const INVERSE_TOLERANCE: f32 = 1.0e-8;
-
-use crate::window::local_position;
 
 /// Radius of a light's pick sphere, in metres.
 pub const LIGHT_RADIUS: f32 = 0.25;
@@ -350,4 +348,27 @@ fn ray_cylinder(origin: Vec3, dir: Vec3, base: Vec3, radius: f32, height: f32) -
         }
     }
     best
+}
+
+/// Local anchor for a selectable scene primitive.
+pub fn local_position(scene: &Scene, handle: SceneHandle) -> Option<Vec3> {
+    if handle == scene.floor_handle() {
+        return Some(scene.floor.position);
+    }
+    for index in 0..scene.wall_len() {
+        if scene.wall_handle(index) == Some(handle) {
+            return scene.wall_at(index).map(|wall| wall.position);
+        }
+    }
+    for index in 0..scene.solid_len() {
+        if scene.solid_handle(index) == Some(handle) {
+            return scene.solid_at(index).map(|solid| solid.position);
+        }
+    }
+    for index in 0..scene.light_len() {
+        if scene.light_handle(index) == Some(handle) {
+            return scene.light_at(index).map(|light| light.position);
+        }
+    }
+    None
 }

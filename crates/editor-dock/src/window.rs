@@ -44,6 +44,7 @@ mod assets_tree;
 mod camera;
 mod custom;
 mod finder;
+mod target;
 mod tools;
 mod workspace;
 mod lamps;
@@ -616,6 +617,18 @@ impl Editor {
     pub fn run(&mut self, id: &str) -> Result<(), String> {
         if self.tools.active() && matches!(id, "undo" | "redo" | "undo_agent" | "duplicate" | "delete") {
             return Err("keep or discard the tool preview first".into());
+        }
+        if let Some(host) = &mut self.workspace.host {
+            let request = match id {
+                "undo" => Some("undo"),
+                "redo" => Some("redo"),
+                "undo_agent" => Some("undo_agent"),
+                _ => None,
+            };
+            if request.is_some() {
+                host.history = request;
+                return Ok(());
+            }
         }
         match id {
             "find" | "ask" | "inspect" | "settings" | "viewport" => self.show_surface(id)?,
@@ -1668,27 +1681,7 @@ fn walk(children: &mut BTreeMap<Option<SceneHandle>, Vec<Row>>, parent: Option<S
     }
 }
 
-pub(crate) fn local_position(scene: &Scene, handle: SceneHandle) -> Option<Vec3> {
-    if handle == scene.floor_handle() {
-        return Some(scene.floor.position);
-    }
-    for index in 0..scene.wall_len() {
-        if scene.wall_handle(index) == Some(handle) {
-            return scene.wall_at(index).map(|wall| wall.position);
-        }
-    }
-    for index in 0..scene.solid_len() {
-        if scene.solid_handle(index) == Some(handle) {
-            return scene.solid_at(index).map(|solid| solid.position);
-        }
-    }
-    for index in 0..scene.light_len() {
-        if scene.light_handle(index) == Some(handle) {
-            return scene.light_at(index).map(|light| light.position);
-        }
-    }
-    None
-}
+use genos_scene::pick::local_position;
 
 fn handle_from_id(id: &str) -> Result<SceneHandle, String> {
     let (index, generation) = id

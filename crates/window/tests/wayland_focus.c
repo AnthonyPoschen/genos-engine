@@ -2,6 +2,7 @@
 #include "../src/wayland_shim.c"
 #include <assert.h>
 #include <linux/input-event-codes.h>
+#include <sys/socket.h>
 
 int main(void) {
     struct GenosWindow win = {0};
@@ -27,5 +28,15 @@ int main(void) {
     assert(win.key_a && win.keys_down[KEY_A] && !win.key_w);
     keyboard_listener.key(&win, NULL, 0, 0, KEY_RIGHTCTRL, WL_KEYBOARD_KEY_STATE_RELEASED);
     assert(!win.keys_down[KEY_RIGHTCTRL] && win.keys_down[KEY_LEFTSHIFT]);
+
+    int sockets[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    win.display = wl_display_connect_to_fd(sockets[0]);
+    assert(win.display);
+    close(sockets[1]);
+    struct GenosPump frame = {0};
+    genos_wayland_pump(&win, &frame);
+    assert(frame.closing);
+    wl_display_disconnect(win.display);
     return 0;
 }

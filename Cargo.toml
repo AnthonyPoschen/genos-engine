@@ -23,6 +23,7 @@ members = [
     "crates/jobs",
     "crates/scene",
     "crates/mcp",
+    "crates/ask",
     "crates/debug",
     "crates/docstore",
     "crates/meshasset",
@@ -55,6 +56,7 @@ members = [
     "debug/lighting",
     "debug/single-frame-cascade",
     "editor",
+    "editor/engine",
     "debug/particles",
     "debug/physics",
     "debug/water",
@@ -100,4 +102,9 @@ cast_sign_loss = "warn"
 opt-level = 2
 
 [profile.dev.package.genos-meshcheck]
+opt-level = 2
+
+# Cold project servers hash the running executable before accepting clients.
+# A debug build can exceed 180 MiB and hit the startup deadline under load.
+[profile.dev.package.genos-load]
 opt-level = 2

@@ -229,3 +229,45 @@ fn light_rows_can_follow_both_scene_and_mode_or_omit_the_switch() -> Result<(), 
     assert!(editor.bill_pixel("Tint").is_some());
     Ok(())
 }
+
+#[test]
+fn changing_the_target_during_a_drag_cancels_the_hidden_edit() -> Result<(), String> {
+    let mut editor = Editor::workspace();
+    editor.open_demo();
+    editor.set_scene_name("room");
+    editor.set_solid_ids(&[1]);
+    editor.set_viewport([1280., 720.]);
+    let solid = editor.scene().solid_handle(0).ok_or("solid")?;
+    editor.select(solid)?;
+    editor.run("inspect")?;
+    call(
+        &mut editor,
+        r#"{"action":"apply","patch":{
+            "objects":{"room":{"solid:1":{"tags":["adjustable"]}}},
+            "inspectors":{"solid":[
+                {"bind":"selection.height","label":"Rise","min":1,"max":7,"when":{"tags":["adjustable"]}},
+                {"bind":"selection.height","label":"General"}
+            ]}
+        }}"#,
+    )?;
+    let [x, y] = editor.bill_pixel("Rise").ok_or("missing slider")?;
+    editor.input(&EditorInput {
+        x,
+        y,
+        buttons: [true, false, false],
+        ..EditorInput::default()
+    })?;
+    call(
+        &mut editor,
+        r#"{"action":"apply","patch":{"objects":{"room":{"solid:1":null}}}}"#,
+    )?;
+    assert!(editor.bill_pixel("Rise").is_none());
+    assert!(editor.bill_pixel("General").is_some());
+    editor.input(&EditorInput {
+        x,
+        y,
+        ..EditorInput::default()
+    })?;
+    assert!(editor.take_scene_edits().is_empty());
+    Ok(())
+}

@@ -1,176 +1,343 @@
-//! The scenes an agent can name besides the one in view.
-//!
-//! The editor publishes the scenes it holds but does not show. A scene tool
-//! that carries `"scene":"b"` reads and writes that copy. The editor takes the
-//! changed copies on its next frame and records them as an agent's edits. No
-//! scene file is written for them: saving waits on the scene file format.
-//!
-//! Undo belongs to the editor's change record. A tool's `undo` is a request
-//! the editor answers by undoing an agent's last change in that scene.
+//! Revision checks and edit ownership for the editor and standalone inspection hosts.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use genos_scene::Scene;
+use genos_scene::{Camera, Scene};
 
-use crate::json::Value;
+use crate::json::{self, Value};
+use crate::Host;
 
+fn number(value: u64) -> Value {
+    json::int(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+/// The editor applies each accepted command to its change record before replying.
+pub enum Change<'a> {
+    Edit(&'a Scene),
+    Undo,
+}
+
+/// One revision and undo author list per open scene, independent of the current view.
+pub struct Document {
+    host: Host,
+    revision: u64,
+    changed: BTreeMap<String, u64>,
+    authors: Vec<Option<String>>,
+}
+
+impl Document {
+    #[must_use]
+    pub fn new(scene: Scene) -> Self {
+        Self {
+            host: Host::detached(scene, Camera::opening()),
+            revision: 1,
+            changed: BTreeMap::new(),
+            authors: Vec::new(),
+        }
+    }
+
+    /// Observe a local change, including an undo made outside the command service.
+    pub fn observe(&mut self, scene: &Scene, steps: usize) {
+        if self.host.with_scene(|current| current != scene) {
+            self.replace(scene);
+            self.bump("*");
+        }
+        if steps != self.authors.len() {
+            self.authors = vec![None; steps];
+        }
+    }
+
+    /// Invalidate outstanding writes even when a reload has identical contents.
+    pub fn reload(&mut self, scene: &Scene) {
+        self.host.adopt_drawn(scene, &self.host.camera());
+        self.authors.clear();
+        self.changed.clear();
+        self.bump("*");
+    }
+
+    fn replace(&self, scene: &Scene) {
+        let same_objects = self.host.with_scene(|old| {
+            old.wall_len() == scene.wall_len()
+                && old.solid_len() == scene.solid_len()
+                && old.light_len() == scene.light_len()
+        });
+        if same_objects {
+            self.host.with_scene(|old| old.clone_from(scene));
+        } else {
+            self.host.adopt_drawn(scene, &self.host.camera());
+        }
+    }
+
+    fn bump(&mut self, id: &str) {
+        self.revision += 1;
+        self.changed.insert(id.to_owned(), self.revision);
+    }
+
+    /// Run one command and commit only through the supplied editor change record.
+    ///
+    /// # Errors
+    /// A stale revision, invalid command, conflicting undo or failed commit leaves the revision intact.
+    pub fn dispatch(
+        &mut self,
+        name: &str,
+        args: &Value,
+        client: Option<&str>,
+        camera: &Camera,
+        apply: impl FnOnce(Change<'_>) -> Result<(Scene, usize), String>,
+    ) -> Result<Value, String> {
+        if let Some(value) = args.get("expected_revision") {
+            let expected = value
+                .as_u64()
+                .ok_or("expected_revision is a nonnegative integer")?;
+            if expected != self.revision {
+                let targets = self
+                    .changed
+                    .iter()
+                    .filter(|(_, rev)| **rev > expected)
+                    .map(|(id, _)| json::string(id))
+                    .collect();
+                return Err(json::encode(&json::object([
+                    ("error", json::string("stale revision")),
+                    ("revision", number(self.revision)),
+                    ("client", client.map_or(Value::Null, json::string)),
+                    ("changed_targets", json::array(targets)),
+                ])));
+            }
+        }
+        let (mut reply, target) = if name == "undo" {
+            crate::inspect::validate_undo(args)?;
+            let author = self.authors.last().ok_or("nothing to undo")?;
+            if author.as_deref() != client {
+                return Err("the latest edit belongs to another client".into());
+            }
+            let (scene, steps) = apply(Change::Undo)?;
+            self.replace(&scene);
+            self.authors.pop();
+            self.authors.resize(steps, None);
+            self.bump("*");
+            (json::object([]), Some("*".to_string()))
+        } else {
+            let staged = self.host.project_copy(camera.clone());
+            let (reply, target) = crate::inspect::run(name, args, &staged)?;
+            if let Some(id) = &target {
+                let next = staged.scene_clone();
+                if self.host.with_scene(|old| *old != next) {
+                    let (scene, steps) = apply(Change::Edit(&next))?;
+                    self.host = staged;
+                    if scene != next {
+                        self.replace(&scene);
+                    }
+                    self.bump(id);
+                    if steps > self.authors.len() {
+                        self.authors.push(client.map(str::to_owned));
+                        self.authors.resize(steps, None);
+                    } else {
+                        self.authors = vec![None; steps];
+                    }
+                }
+            }
+            (reply, target)
+        };
+        let annotate = |row: &mut Value| {
+            if let Value::Object(fields) = row {
+                fields.push(("revision".into(), number(self.revision)));
+                if let Some(id) = client {
+                    fields.push(("client".into(), json::string(id)));
+                }
+                if target.is_some() {
+                    fields.push((
+                        "undo_steps".into(),
+                        json::int(i64::try_from(self.authors.len()).unwrap_or(i64::MAX)),
+                    ));
+                }
+            }
+        };
+        if let Value::Array(rows) = &mut reply {
+            rows.iter_mut().for_each(annotate);
+        } else {
+            annotate(&mut reply);
+        }
+        Ok(reply)
+    }
+}
+
+#[derive(Default)]
 struct Open {
     viewed: String,
-    others: Vec<(String, Scene)>,
-    /// Edited by an agent and not yet taken by the editor.
+    editor: Option<BTreeMap<String, Host>>,
+    documents: BTreeMap<String, Document>,
     changed: Vec<String>,
-    /// Scenes whose newest agent change the editor is asked to undo. `None` is the viewed scene.
     requests: Vec<Option<String>>,
-    /// Agent changes the editor's record can undo, by scene. `None` is the viewed scene.
-    steps: Vec<(Option<String>, usize)>,
 }
 
-static OPEN: Mutex<Open> = Mutex::new(Open { viewed: String::new(), others: Vec::new(), changed: Vec::new(), requests: Vec::new(), steps: Vec::new() });
+static OPEN: std::sync::LazyLock<Mutex<Open>> = std::sync::LazyLock::new(Mutex::default);
 
 fn lock() -> std::sync::MutexGuard<'static, Open> {
-    OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    OPEN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Which scene a tool call means.
+pub(crate) fn reset() {
+    *lock() = Open::default();
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum Target {
-    /// The scene in view, bound to the host.
     Viewed,
-    /// An open scene that is not in view.
     Other(String),
 }
 
-/// The editor tells the agent tools which scene is in view and the copies of
-/// the others. A copy an agent changed and the editor has not taken stays.
+/// Share the editor's existing documents with read-only debug queries.
+pub fn expose(viewed: &str, documents: &BTreeMap<String, Document>) {
+    let mut open = lock();
+    viewed.clone_into(&mut open.viewed);
+    open.editor = Some(
+        documents
+            .iter()
+            .filter(|(name, _)| *name != viewed)
+            .map(|(name, doc)| (name.clone(), doc.host.clone()))
+            .collect(),
+    );
+}
+
+/// Standalone hosts retain pending writes until the host takes them.
 pub fn publish(viewed: &str, others: Vec<(String, Scene)>) {
     let mut open = lock();
     viewed.clone_into(&mut open.viewed);
-    let kept: Vec<(String, Scene)> = open
-        .changed
-        .iter()
-        .filter_map(|name| open.others.iter().find(|(held, _)| held == name).cloned())
-        .collect();
-    open.others = others
-        .into_iter()
-        .map(|(name, scene)| kept.iter().find(|(held, _)| *held == name).cloned().unwrap_or((name, scene)))
-        .collect();
-    let names: Vec<String> = open.others.iter().map(|(name, _)| name.clone()).collect();
-    open.changed.retain(|name| names.contains(name));
-    open.requests.retain(|target| target.as_ref().is_none_or(|name| names.contains(name)));
+    let Open {
+        documents, changed, ..
+    } = &mut *open;
+    documents.retain(|name, _| {
+        name == viewed || changed.contains(name) || others.iter().any(|(key, _)| key == name)
+    });
+    for (name, scene) in others {
+        if !changed.contains(&name) {
+            documents
+                .entry(name)
+                .and_modify(|doc| doc.observe(&scene, doc.authors.len()))
+                .or_insert_with(|| Document::new(scene));
+        }
+    }
 }
 
-/// How many unviewed scenes an agent edited that the editor has not taken.
-#[must_use]
-pub fn pending() -> usize {
-    lock().changed.len()
-}
-
-/// The scenes an agent edited since the last call, by name.
+/// Take the background writes on standalone hosts.
 pub fn take_edits() -> Vec<(String, Scene)> {
     let mut open = lock();
-    let names = std::mem::take(&mut open.changed);
-    names
+    std::mem::take(&mut open.changed)
         .into_iter()
-        .filter_map(|name| open.others.iter().find(|(held, _)| *held == name).cloned())
+        .filter_map(|name| {
+            open.documents
+                .get(&name)
+                .map(|doc| (name, doc.host.scene_clone()))
+        })
         .collect()
 }
 
-/// The `scene` argument: omitted or the viewed scene's name is the viewed scene.
-///
 /// # Errors
-///
-/// `scene` is not a string, or no open scene has that name.
+/// The scene name is invalid or names no open scene.
 pub fn target(args: &Value) -> Result<Target, String> {
-    let Some(value) = args.get("scene") else {
-        return Ok(Target::Viewed);
-    };
-    let name = value.as_str().filter(|name| !name.is_empty()).ok_or("scene is a string")?;
-    let open = lock();
-    if open.viewed.is_empty() || name == open.viewed {
-        return Ok(Target::Viewed);
-    }
-    if open.others.iter().any(|(held, _)| held == name) {
-        Ok(Target::Other(name.to_string()))
-    } else {
-        Err(format!("no open scene {name}"))
+    lock().target(args)
+}
+
+impl Open {
+    fn target(&self, args: &Value) -> Result<Target, String> {
+        let Some(value) = args.get("scene") else {
+            return Ok(Target::Viewed);
+        };
+        let name = value
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .ok_or("scene is a string")?;
+        if self.viewed.is_empty() || name == self.viewed {
+            Ok(Target::Viewed)
+        } else if self.editor.as_ref().map_or_else(
+            || self.documents.contains_key(name),
+            |docs| docs.contains_key(name),
+        ) {
+            Ok(Target::Other(name.to_owned()))
+        } else {
+            Err(format!("no open scene {name}"))
+        }
     }
 }
 
 impl Target {
-    /// A copy of the scene this names, when it is not the viewed one.
     #[must_use]
     pub fn other_scene(&self) -> Option<Scene> {
         let Self::Other(name) = self else { return None };
-        lock().others.iter().find(|(held, _)| held == name).map(|(_, scene)| scene.clone())
-    }
-
-    /// Replace an unviewed scene with `next`.
-    pub fn commit_other(&self, next: &Scene) {
-        let Self::Other(name) = self else { return };
-        let mut open = lock();
-        if let Some(slot) = open.others.iter_mut().find(|(held, _)| held == name) {
-            slot.1.clone_from(next);
+        let open = lock();
+        if let Some(views) = &open.editor {
+            return views.get(name).map(Host::scene_clone);
         }
-        if !open.changed.contains(name) {
-            open.changed.push(name.clone());
-        }
-    }
-
-    /// Count one more agent change in this scene until the editor reports its own count.
-    pub fn note_edit(&self) {
-        let key = self.key();
-        let mut open = lock();
-        match open.steps.iter_mut().find(|(held, _)| *held == key) {
-            Some(slot) => slot.1 = slot.1.saturating_add(1),
-            None => open.steps.push((key, 1)),
-        }
-    }
-
-    /// Ask the editor to undo an agent's last change in this scene.
-    ///
-    /// # Errors
-    ///
-    /// The scene has no agent change to undo.
-    pub fn request_undo(&self) -> Result<(), String> {
-        let key = self.key();
-        let mut open = lock();
-        let slot = open
-            .steps
-            .iter_mut()
-            .find(|(held, _)| *held == key)
-            .filter(|slot| slot.1 > 0)
-            .ok_or_else(|| "nothing to undo".to_string())?;
-        slot.1 -= 1;
-        open.requests.push(key);
-        Ok(())
-    }
-
-    /// How many agent changes this scene can undo.
-    #[must_use]
-    pub fn undo_steps(&self) -> usize {
-        let key = self.key();
-        lock().steps.iter().find(|(held, _)| *held == key).map_or(0, |slot| slot.1)
-    }
-
-    fn key(&self) -> Option<String> {
-        match self {
-            Self::Viewed => None,
-            Self::Other(name) => Some(name.clone()),
-        }
+        open.documents.get(name).map(|doc| doc.host.scene_clone())
     }
 }
 
-/// The editor reports how many agent changes each scene can undo. `viewed` is
-/// the scene in view; the rest are the others by name.
+pub(crate) fn dispatch(host: &Host, name: &str, args: &Value) -> Result<Value, String> {
+    let mut open = lock();
+    if open.editor.is_some() {
+        return Err("send scene commands through the editor command queue".into());
+    }
+    let target = open.target(args)?;
+    if name == "undo" {
+        crate::inspect::check_writable(&target)?;
+    }
+    let key = match &target {
+        Target::Viewed => open.viewed.clone(),
+        Target::Other(name) => name.clone(),
+    };
+    let Open {
+        documents,
+        changed,
+        requests,
+        ..
+    } = &mut *open;
+    let doc = documents
+        .entry(key.clone())
+        .or_insert_with(|| Document::new(host.scene_clone()));
+    if target == Target::Viewed {
+        doc.observe(&host.scene_clone(), doc.authors.len());
+    }
+    let before = doc.host.scene_clone();
+    let steps = doc.authors.len();
+    doc.dispatch(name, args, None, &host.camera(), |change| {
+        crate::inspect::check_writable(&target)?;
+        match change {
+            Change::Undo => {
+                requests.push((target != Target::Viewed).then_some(key));
+                Ok((before, steps - 1))
+            }
+            Change::Edit(next) => {
+                if target == Target::Viewed {
+                    host.with_scene(|scene| {
+                        if *scene != before {
+                            return Err("the viewed scene changed during this edit".to_string());
+                        }
+                        crate::inspect::save_scene(next)?;
+                        scene.clone_from(next);
+                        Ok(())
+                    })?;
+                    host.mark_dirty();
+                } else if !changed.contains(&key) {
+                    changed.push(key);
+                }
+                Ok((next.clone(), steps + 1))
+            }
+        }
+    })
+}
+
+/// Set the undo counts for standalone inspection hosts.
 pub fn publish_steps(viewed: usize, others: Vec<(String, usize)>) {
     let mut open = lock();
-    open.steps = std::iter::once((None, viewed))
-        .chain(others.into_iter().map(|(name, count)| (Some(name), count)))
-        .collect();
+    for (name, steps) in std::iter::once((open.viewed.clone(), viewed)).chain(others) {
+        if let Some(doc) = open.documents.get_mut(&name) {
+            doc.authors.resize(steps, None);
+        }
+    }
 }
 
-/// The scenes an agent asked to undo since the last call, in order.
-/// `None` is the viewed scene.
 pub fn take_undo_requests() -> Vec<Option<String>> {
     std::mem::take(&mut lock().requests)
 }

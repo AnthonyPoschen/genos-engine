@@ -1,4 +1,4 @@
-/* Linux window entry. A named Wayland display stays on Wayland.
+/* Linux window entry. A named display stays on the requested backend.
  * Otherwise a failed Wayland connect opens X11. The Rust `Window` calls
  * stay on these names. */
 
@@ -49,6 +49,16 @@ static int session_x11(void) {
     return named(getenv("DISPLAY"));
 }
 
+struct GenosHost *genos_window_open_x11(
+    int width,
+    int height,
+    const char *app_id,
+    const char *title,
+    const char *display
+) {
+    return wrap(GENOS_BACKEND_X11, genos_x11_open(width, height, app_id, title, display));
+}
+
 struct GenosHost *genos_window_open_on(
     int width,
     int height,
@@ -56,21 +66,17 @@ struct GenosHost *genos_window_open_on(
     const char *title,
     const char *wayland_display
 ) {
-    void *inner = NULL;
-    int backend = GENOS_BACKEND_WAYLAND;
     if (named(wayland_display)) {
-        inner = genos_wayland_open_on(width, height, app_id, title, wayland_display);
-    } else if (session_wayland() || !session_x11()) {
-        inner = genos_wayland_open(width, height, app_id, title);
-        if (!inner) {
-            inner = genos_x11_open(width, height, app_id, title);
-            backend = GENOS_BACKEND_X11;
-        }
-    } else {
-        inner = genos_x11_open(width, height, app_id, title);
-        backend = GENOS_BACKEND_X11;
+        struct GenosWindow *inner = genos_wayland_open_on(width, height, app_id, title, wayland_display);
+        return wrap(GENOS_BACKEND_WAYLAND, inner);
     }
-    return wrap(backend, inner);
+    if (session_wayland() || !session_x11()) {
+        struct GenosWindow *inner = genos_wayland_open(width, height, app_id, title);
+        if (inner) {
+            return wrap(GENOS_BACKEND_WAYLAND, inner);
+        }
+    }
+    return genos_window_open_x11(width, height, app_id, title, NULL);
 }
 
 struct GenosHost *genos_window_open(int width, int height, const char *app_id, const char *title) {

@@ -351,39 +351,68 @@ impl Renderer {
         height: u32,
         overlay: &[ScreenRect],
     ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        let gpu = Gpu::open(display, surface, width, height, overlay)?;
+        Self::open_window(display, surface, width, height, overlay, false)
+    }
+
+    /// Open one window with GI counters for its performance panel.
+    ///
+    /// # Errors
+    /// Returns the device, swapchain or pipeline error that prevented startup.
+    pub fn open_with_metrics(
+        display: *mut c_void, surface: *mut c_void, width: u32, height: u32,
+    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
+        Self::open_window(display, surface, width, height, &[], true)
+    }
+
+    fn open_window(
+        display: *mut c_void, surface: *mut c_void, width: u32, height: u32,
+        overlay: &[ScreenRect], metrics: bool,
+    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
+        let mut gpu = Gpu::open(Some((display, surface)), width, height, overlay, metrics)?;
+        gpu.window_owned = true;
+        Ok((Self::from_gpu(gpu), genos_window::ShutdownPermit::issue()))
+    }
+
+    /// Draw into SDR color targets without a display connection. Drop retires all GPU work.
+    ///
+    /// # Errors
+    /// Returns the Vulkan startup error or an invalid extent.
+    pub fn open_offscreen(width: u32, height: u32) -> Result<Self, String> {
+        if width == 0 || height == 0 {
+            return Err("offscreen dimensions must be positive".into());
+        }
+        Gpu::open(None, width, height, &[], false).map(Self::from_gpu)
+    }
+
+    fn from_gpu(gpu: Gpu) -> Self {
         let width = gpu.extent_w;
         let height = gpu.extent_h;
         let unfilled = gpu.unfilled;
-        let permit = genos_window::ShutdownPermit::issue();
-        Ok((
-            Self {
-                gpu,
-                width,
-                height,
-                wire_on: false,
-                world_identity: 0,
-                water_worker: crate::water_worker::WaterWorker::default(),
-                memory: FrameMemory::default(),
-                shapes: crate::pool::MeshPool::default(),
-                plant_stats: crate::foliage::PlantCullStats::default(),
-                shape_keys: Vec::new(),
-                overlay_rects: Vec::new(),
-                overlay_lines: Vec::new(),
-                overlay_verts: Vec::new(),
-                keep_pictures: false,
-                debug: debug_view::DebugState {
-                    unfilled,
-                    ..debug_view::DebugState::default()
-                },
-                slow_fence: None,
-                scope: None,
-                native_scope: false,
-                lens_history: crate::scope::LensHistory::default(),
-                stream_parts: Vec::new(),
+        Self {
+            gpu,
+            width,
+            height,
+            wire_on: false,
+            world_identity: 0,
+            water_worker: crate::water_worker::WaterWorker::default(),
+            memory: FrameMemory::default(),
+            shapes: crate::pool::MeshPool::default(),
+            plant_stats: crate::foliage::PlantCullStats::default(),
+            shape_keys: Vec::new(),
+            overlay_rects: Vec::new(),
+            overlay_lines: Vec::new(),
+            overlay_verts: Vec::new(),
+            keep_pictures: false,
+            debug: debug_view::DebugState {
+                unfilled,
+                ..debug_view::DebugState::default()
             },
-            permit,
-        ))
+            slow_fence: None,
+            scope: None,
+            native_scope: false,
+            lens_history: crate::scope::LensHistory::default(),
+            stream_parts: Vec::new(),
+        }
     }
 
     /// Answer compositor pings on a side thread during device waits and pipeline compiles.
@@ -960,9 +989,8 @@ impl Renderer {
         self.gpu.device_bytes.get()
     }
 
-    /// Vulkan creates, allocates, and recording calls since the process started.
-    ///
-    /// One device per process. The steady-state delta is [`VkTraffic::is_flat`].
+    /// Vulkan traffic for the window since process startup. Offscreen devices use
+    /// separate entry points. Their memory usage is available via [`Self::device_bytes`].
     #[must_use]
     pub fn vk_traffic(&self) -> VkTraffic {
         let _ = self.gpu.device;
@@ -2091,7 +2119,8 @@ struct Gpu {
     /// Gather queue. A graphics submit does not wait for this queue.
     compute_queue: Handle,
     compute_family: u32,
-    surface: Handle,
+    presentation: Option<Presentation>,
+    window_owned: bool,
     swapchain: Handle,
     format: i32,
     /// Swapchain color space. sRGB nonlinear until an HDR pair is selected.
@@ -2356,7 +2385,7 @@ struct Gpu {
     /// Non-null buffers and images freed after the drain. Zero means the
     /// lighting step freed nothing the test can see.
     teardown_frees: std::cell::Cell<u32>,
-    /// Presents the driver accepted (success or suboptimal).
+    /// Accepted presents or offscreen draws.
     presented: u64,
     /// The lifecycle is draining and destroying. Lighting waits must not block.
     lifecycle_release: bool,
@@ -2512,17 +2541,6 @@ struct MemProps {
 struct Fns {
     destroy_instance: FnDestroy,
     destroy_device: FnDestroy,
-    create_wayland_surface: FnWayland,
-    destroy_surface: Fn2,
-    surface_support: FnSupport,
-    surface_caps: FnCaps,
-    surface_formats: FnCount,
-    surface_modes: FnCount,
-    create_swapchain: FnSwapchain,
-    destroy_swapchain: Fn2,
-    swapchain_images: FnCount,
-    acquire: FnAcquire,
-    present: FnPresent,
     create_image_view: FnCreateView,
     destroy_image_view: Fn2,
     create_shader: FnShader,
@@ -2721,11 +2739,11 @@ impl Gpu {
         reason = "TODO(lint-2026-10-14): read the config struct or a CLI flag, not the environment. docs/LINT_RULES.md"
     )]
     fn open(
-        display: *mut c_void,
-        wl_surface: *mut c_void,
+        window: Option<(Handle, Handle)>,
         width: u32,
         height: u32,
         opening: &[ScreenRect],
+        metrics: bool,
     ) -> Result<Self, String> {
         unsafe {
             let get_instance = load_instance_proc()?;
@@ -2758,24 +2776,22 @@ impl Gpu {
                     "instance extension list",
                 )?;
             }
-            let surface_ext = b"VK_KHR_surface\0";
-            let wayland_ext = surface_extension_name();
-            let color_ext = b"VK_EXT_swapchain_colorspace\0";
             let props2_ext = b"VK_KHR_get_physical_device_properties2\0";
             let has_props2 = extension_listed(
                 &inst_listed,
                 ext_count,
                 b"VK_KHR_get_physical_device_properties2",
             );
-            let mut ext_ptrs = vec![
-                surface_ext.as_ptr() as *const c_char,
-                wayland_ext.as_ptr() as *const c_char,
-            ];
+            let mut ext_ptrs = Vec::new();
+            if window.is_some() {
+                ext_ptrs.push(c"VK_KHR_surface".as_ptr());
+                ext_ptrs.push(surface_extension_name().as_ptr().cast());
+                if extension_listed(&inst_listed, ext_count, b"VK_EXT_swapchain_colorspace") {
+                    ext_ptrs.push(c"VK_EXT_swapchain_colorspace".as_ptr());
+                }
+            }
             if has_props2 {
                 ext_ptrs.push(props2_ext.as_ptr() as *const c_char);
-            }
-            if extension_listed(&inst_listed, ext_count, b"VK_EXT_swapchain_colorspace") {
-                ext_ptrs.push(color_ext.as_ptr() as *const c_char);
             }
             if let Some(extra) = extra_instance_extension() {
                 ext_ptrs.push(extra.as_ptr() as *const c_char);
@@ -2838,22 +2854,12 @@ impl Gpu {
             let mem_props: FnMemProps = transmute(load(b"vkGetPhysicalDeviceMemoryProperties\0"));
             let create_device: FnCreateDevice = transmute(load(b"vkCreateDevice\0"));
             let get_device: GetProc = transmute(load(b"vkGetDeviceProcAddr\0"));
-            let wayland_pfn = load(b"vkCreateWaylandSurfaceKHR\0");
-            let create_wayland_surface: FnWayland = if wayland_pfn.is_null() {
-                unused_wayland_surface
-            } else {
-                transmute(wayland_pfn)
-            };
-            let destroy_surface: Fn2 = transmute(load(b"vkDestroySurfaceKHR\0"));
-            let surface_support: FnSupport =
-                transmute(load(b"vkGetPhysicalDeviceSurfaceSupportKHR\0"));
-            let surface_caps: FnCaps =
-                transmute(load(b"vkGetPhysicalDeviceSurfaceCapabilitiesKHR\0"));
-            let surface_formats: FnCount =
-                transmute(load(b"vkGetPhysicalDeviceSurfaceFormatsKHR\0"));
-            let surface_modes: FnCount =
-                transmute(load(b"vkGetPhysicalDeviceSurfacePresentModesKHR\0"));
             let destroy_instance: FnDestroy = transmute(load(b"vkDestroyInstance\0"));
+            let mut startup = OpeningInstance {
+                instance,
+                destroy_instance,
+                presentation: None,
+            };
 
             let mut dev_count = 0u32;
             check(
@@ -2869,7 +2875,9 @@ impl Gpu {
                 "device list",
             )?;
 
-            let vk_surface = create_surface(get_instance, instance, display, wl_surface)?;
+            if let Some((display, native)) = window {
+                startup.presentation = Some(Presentation::open(get_instance, instance, display, native)?);
+            }
 
             let get_props: unsafe extern "system" fn(Handle, *mut u8) =
                 transmute(load(b"vkGetPhysicalDeviceProperties\0"));
@@ -2884,15 +2892,21 @@ impl Gpu {
                     let flags = u32::from_ne_bytes(families[base..base + 4].try_into().unwrap());
                     let timestamp_bits =
                         u32::from_ne_bytes(families[base + 8..base + 12].try_into().unwrap());
-                    let mut supported = 0u32;
-                    check(
-                        surface_support(physical, index, vk_surface, &mut supported),
-                        "present support",
-                    )?;
-                    if flags & 0x3 == 0x3 && supported == 1 {
-                        chosen = Some((physical, index, timestamp_bits, families, family_count));
-                        break;
+                    if flags & 0x3 != 0x3 {
+                        continue;
                     }
+                    if let Some(presentation) = startup.presentation {
+                        let mut supported = 0u32;
+                        check(
+                            (presentation.surface_support)(physical, index, presentation.surface, &mut supported),
+                            "present support",
+                        )?;
+                        if supported == 0 {
+                            continue;
+                        }
+                    }
+                    chosen = Some((physical, index, timestamp_bits, families, family_count));
+                    break;
                 }
                 if chosen.is_some() {
                     break;
@@ -2900,7 +2914,11 @@ impl Gpu {
             }
             let Some((physical, queue_family, timestamp_bits, families, family_count)) = chosen
             else {
-                return Err("no graphics and compute queue can present".into());
+                return Err(if window.is_some() {
+                    "no graphics and compute queue can present".into()
+                } else {
+                    "no graphics and compute queue".into()
+                });
             };
             let mut compute_family = queue_family;
             for index in 0..family_count {
@@ -3050,12 +3068,15 @@ impl Gpu {
             let swap_ext = b"VK_KHR_swapchain\0";
             let budget_ext = b"VK_EXT_memory_budget\0";
             let hdr_meta_ext = b"VK_EXT_hdr_metadata\0";
-            let mut dev_exts = vec![swap_ext.as_ptr() as *const c_char];
+            let mut dev_exts = Vec::new();
+            if window.is_some() {
+                dev_exts.push(swap_ext.as_ptr().cast::<c_char>());
+            }
             if budget_extension {
                 dev_exts.push(budget_ext.as_ptr() as *const c_char);
             }
-            let hdr_meta =
-                device_extension_present(get_instance, instance, physical, b"VK_EXT_hdr_metadata");
+            let hdr_meta = window.is_some()
+                && device_extension_present(get_instance, instance, physical, b"VK_EXT_hdr_metadata");
             if hdr_meta {
                 dev_exts.push(hdr_meta_ext.as_ptr() as *const c_char);
             }
@@ -3108,6 +3129,12 @@ impl Gpu {
             let transfer_queue = queue;
             let materials = genos_load::MaterialSettings::default();
 
+            let mut fns = load_fns(
+                dload, destroy_instance, enumerate_devices, queue_families, mem_props,
+            );
+            if window.is_some() {
+                traffic::install(&mut fns);
+            }
             let args: Vec<String> = std::env::args().skip(1).collect();
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let mut gpu = Self {
@@ -3120,7 +3147,8 @@ impl Gpu {
                 queue_family,
                 compute_queue,
                 compute_family,
-                surface: vk_surface,
+                presentation: startup.presentation,
+                window_owned: false,
                 swapchain: std::ptr::null_mut(),
                 format: 44,
                 color_space: crate::hdr_output::COLOR_SPACE_SRGB,
@@ -3308,7 +3336,7 @@ impl Gpu {
                     let env = std::env::var("GENOS_GPU_TIMES").ok();
                     let metrics_env = std::env::var("GENOS_GI_METRICS").ok();
                     let every = gpu_times_every(&refs, env.as_deref())?;
-                    let record = gi_metrics_enabled(&refs, metrics_env.as_deref())?;
+                    let record = metrics || gi_metrics_enabled(&refs, metrics_env.as_deref())?;
                     if every.is_none() && !record {
                         None
                     } else {
@@ -3338,19 +3366,7 @@ impl Gpu {
                 aa_pool: std::ptr::null_mut(),
                 aa_sets: [std::ptr::null_mut(); 2],
                 reflection: ReflectionGpu::idle(),
-                fns: load_fns_installed(
-                    dload,
-                    create_wayland_surface,
-                    destroy_surface,
-                    surface_support,
-                    surface_caps,
-                    surface_formats,
-                    surface_modes,
-                    destroy_instance,
-                    enumerate_devices,
-                    queue_families,
-                    mem_props,
-                ),
+                fns,
                 memory_props,
                 upload_local: std::cell::Cell::new([0, 0]),
                 last_memory_flags: std::cell::Cell::new(0),
@@ -3381,20 +3397,20 @@ impl Gpu {
                 draw_ms: None,
                 stage: stage::StageSet::empty(),
             };
-            let _ = (destroy_instance, surface_support);
+            std::mem::forget(startup);
             let open_start = Instant::now();
             gpu.create_pipeline_cache()?;
             gpu.create_static_objects()?;
             note_startup("command resources", open_start);
             let swap = Instant::now();
             gpu.recreate(width, height)?;
-            note_startup("swapchain", swap);
-            if opening.is_empty() {
+            note_startup("render targets", swap);
+            if window.is_some() && opening.is_empty() {
                 gpu.present_opening(&[])?;
             }
             let pipes = Instant::now();
             gpu.create_startup_pipelines()?;
-            if !opening.is_empty() {
+            if window.is_some() && !opening.is_empty() {
                 gpu.present_opening(opening)?;
             }
             block(|| gpu.make_lighting())?;
@@ -3480,7 +3496,9 @@ impl Gpu {
                 flags: 0x1,
             };
             for slot in 0..2 {
-                self.image_readies[slot] = self.make_sem()?;
+                if self.presentation.is_some() {
+                    self.image_readies[slot] = self.make_sem()?;
+                }
                 check(
                     (self.fns.create_fence)(
                         self.device,
@@ -3615,16 +3633,16 @@ impl Gpu {
     }
 
     /// Mailbox (1) when the surface lists it, then immediate (0), then FIFO (2).
-    fn choose_present(&self) -> Result<i32, String> {
+    fn choose_present(&self, target: Presentation) -> Result<i32, String> {
         const MAILBOX: i32 = 1;
         const IMMEDIATE: i32 = 0;
         const FIFO: i32 = 2;
         let mut count = 0u32;
         unsafe {
             check(
-                (self.fns.surface_modes)(
+                (target.surface_modes)(
                     self.physical,
-                    self.surface,
+                    target.surface,
                     &mut count,
                     std::ptr::null_mut(),
                 ),
@@ -3635,7 +3653,7 @@ impl Gpu {
             }
             let mut raw = vec![0u8; count as usize * 4];
             check(
-                (self.fns.surface_modes)(self.physical, self.surface, &mut count, raw.as_mut_ptr()),
+                (target.surface_modes)(self.physical, target.surface, &mut count, raw.as_mut_ptr()),
                 "present mode list",
             )?;
             let mut mailbox = false;
@@ -3658,13 +3676,13 @@ impl Gpu {
         }
     }
 
-    fn query_surface_formats(&self) -> Result<Vec<u8>, String> {
+    fn query_surface_formats(&self, target: Presentation) -> Result<Vec<u8>, String> {
         unsafe {
             let mut format_count = 0u32;
             check(
-                (self.fns.surface_formats)(
+                (target.surface_formats)(
                     self.physical,
-                    self.surface,
+                    target.surface,
                     &mut format_count,
                     std::ptr::null_mut(),
                 ),
@@ -3673,9 +3691,9 @@ impl Gpu {
             let mut formats = vec![0u8; format_count as usize * 8];
             if format_count > 0 {
                 check(
-                    (self.fns.surface_formats)(
+                    (target.surface_formats)(
                         self.physical,
-                        self.surface,
+                        target.surface,
                         &mut format_count,
                         formats.as_mut_ptr(),
                     ),
@@ -3749,7 +3767,10 @@ impl Gpu {
 
     /// Recreate the color targets when the listed pair is not the one in use.
     fn refresh_hdr_surface(&mut self) -> Result<(), String> {
-        let formats = self.query_surface_formats()?;
+        let Some(target) = self.presentation else {
+            return Ok(());
+        };
+        let formats = self.query_surface_formats(target)?;
         let (format, space, mode) = self.choose_surface(&formats);
         if format == self.format && space == self.color_space && mode == self.hdr_output {
             return Ok(());
@@ -3865,11 +3886,11 @@ impl Gpu {
         }
     }
 
-    fn create_targets(&mut self, width: u32, height: u32) -> Result<(), String> {
+    fn create_swapchain(&mut self, target: Presentation, width: u32, height: u32) -> Result<(), String> {
         unsafe {
             let mut caps = [0u8; 64];
             check(
-                (self.fns.surface_caps)(self.physical, self.surface, caps.as_mut_ptr()),
+                (target.surface_caps)(self.physical, target.surface, caps.as_mut_ptr()),
                 "caps",
             )?;
             let min_images = u32::from_ne_bytes(caps[0..4].try_into().unwrap());
@@ -3887,26 +3908,7 @@ impl Gpu {
                 self.extent_w = width.max(1);
                 self.extent_h = height.max(1);
             }
-            let mut format_count = 0u32;
-            check(
-                (self.fns.surface_formats)(
-                    self.physical,
-                    self.surface,
-                    &mut format_count,
-                    std::ptr::null_mut(),
-                ),
-                "formats",
-            )?;
-            let mut formats = vec![0u8; format_count as usize * 8];
-            check(
-                (self.fns.surface_formats)(
-                    self.physical,
-                    self.surface,
-                    &mut format_count,
-                    formats.as_mut_ptr(),
-                ),
-                "format list",
-            )?;
+            let formats = self.query_surface_formats(target)?;
             let (format, space, mode) = self.choose_surface(&formats);
             self.format = format;
             self.color_space = space;
@@ -3950,7 +3952,7 @@ impl Gpu {
             if !self.swapchain.is_null() {
                 return Err("swapchain: the previous swapchain is still live".into());
             }
-            let present = self.choose_present()?;
+            let present = self.choose_present(target)?;
             self.present_mode = present;
             // Mailbox needs a free image while one image is queued and one is on screen.
             if present == 1 {
@@ -3964,7 +3966,7 @@ impl Gpu {
                 s_type: 1000001000,
                 next: std::ptr::null(),
                 flags: 0,
-                surface: self.surface,
+                surface: target.surface,
                 min_count: image_count,
                 format: self.format,
                 color_space: self.color_space,
@@ -3982,7 +3984,8 @@ impl Gpu {
                 old: std::ptr::null_mut(),
             };
             check(
-                (self.fns.create_swapchain)(
+                traffic::counted_create_swapchain(
+                    target.create_swapchain,
                     self.device,
                     &swap as *const SwapInfo as *const u8,
                     std::ptr::null(),
@@ -3993,7 +3996,7 @@ impl Gpu {
             self.write_hdr_metadata();
             let mut count = 0u32;
             check(
-                (self.fns.swapchain_images)(
+                (target.swapchain_images)(
                     self.device,
                     self.swapchain,
                     &mut count,
@@ -4003,7 +4006,7 @@ impl Gpu {
             )?;
             self.swap_images = vec![std::ptr::null_mut(); count as usize];
             check(
-                (self.fns.swapchain_images)(
+                (target.swapchain_images)(
                     self.device,
                     self.swapchain,
                     &mut count,
@@ -4011,32 +4014,40 @@ impl Gpu {
                 ),
                 "image list",
             )?;
-            self.make_present_sems()?;
-
-            for slot in 0..2 {
-                self.colors[slot] = self.make_image(
-                    self.format,
-                    0x10 | 0x4 | 0x1 | 0x2,
-                    1,
-                    self.extent_w,
-                    self.extent_h,
-                )?;
-                // Sampled as well as attached: the next frame's particle compute reads it.
-                self.depths[slot] =
-                    self.make_image(126, 0x20 | 0x1 | 0x4, 2, self.extent_w, self.extent_h)?;
-                self.color = copy_image(&self.colors[slot]);
-                self.depth = copy_image(&self.depths[slot]);
-                self.framebuffers[slot] = self.make_framebuffer()?;
-                self.hosts[slot] = Buffer::empty();
-            }
-            self.color = copy_image(&self.colors[0]);
-            self.depth = copy_image(&self.depths[0]);
-            self.framebuffer = self.framebuffers[0];
-            self.host = copy_buffer(&self.hosts[0]);
-            self.make_aa_targets()?;
-            self.make_lighting_targets()?;
-            Ok(())
+            self.make_present_sems()
         }
+    }
+
+    fn create_targets(&mut self, width: u32, height: u32) -> Result<(), String> {
+        if let Some(target) = self.presentation {
+            self.create_swapchain(target, width, height)?;
+        } else {
+            self.extent_w = width;
+            self.extent_h = height;
+        }
+        for slot in 0..2 {
+            self.colors[slot] = self.make_image(
+                self.format,
+                0x10 | 0x4 | 0x1 | 0x2,
+                1,
+                self.extent_w,
+                self.extent_h,
+            )?;
+            // Sampled as well as attached: the next frame's particle compute reads it.
+            self.depths[slot] =
+                self.make_image(126, 0x20 | 0x1 | 0x4, 2, self.extent_w, self.extent_h)?;
+            self.color = copy_image(&self.colors[slot]);
+            self.depth = copy_image(&self.depths[slot]);
+            self.framebuffers[slot] = self.make_framebuffer()?;
+            self.hosts[slot] = Buffer::empty();
+        }
+        self.color = copy_image(&self.colors[0]);
+        self.depth = copy_image(&self.depths[0]);
+        self.framebuffer = self.framebuffers[0];
+        self.host = copy_buffer(&self.hosts[0]);
+        self.make_aa_targets()?;
+        self.make_lighting_targets()?;
+        Ok(())
     }
 
     fn upload(&mut self, verts: &[GpuVertex]) -> Result<(), String> {
@@ -4391,10 +4402,11 @@ impl Gpu {
     }
 
     /// One swapchain image, or `VK_ERROR_OUT_OF_DATE_KHR` when the surface moved.
-    fn acquire_index(&self) -> (i32, u32) {
+    fn acquire_index(&self, target: Presentation) -> (i32, u32) {
         let mut index = 0u32;
         let result = unsafe {
-            (self.fns.acquire)(
+            traffic::counted_acquire(
+                target.acquire,
                 self.device,
                 self.swapchain,
                 u64::MAX,
@@ -4404,6 +4416,39 @@ impl Gpu {
             )
         };
         (result, index)
+    }
+
+    fn acquire_swap_image(&mut self, target: Presentation) -> Result<Option<Handle>, String> {
+        if self.fail_next_acquire {
+            self.fail_next_acquire = false;
+            return Err("out of date".into());
+        }
+        let (mut acquire, mut index) = self.acquire_index(target);
+        if acquire == OUT_OF_DATE {
+            if self.extent_w == 0 || self.extent_h == 0 {
+                return Ok(None);
+            }
+            self.recreate(self.extent_w, self.extent_h)?;
+            self.bind_flight();
+            (acquire, index) = self.acquire_index(target);
+        }
+        if acquire == OUT_OF_DATE {
+            return Ok(None);
+        }
+        if acquire != VK_SUCCESS && acquire != SUBOPTIMAL {
+            check(acquire, "acquire")?;
+        }
+        let image = usize::try_from(index).unwrap_or(usize::MAX);
+        let Some(present_sem) = self.present_sems.get(image).copied() else {
+            return Err(format!(
+                "swapchain image {index} has no present semaphore"
+            ));
+        };
+        // This image was reacquired, so the presentation engine has released
+        // the semaphore it waited on for the previous present of this image.
+        self.render_done = present_sem;
+        self.present_index = index;
+        Ok(Some(self.swap_images[image]))
     }
 
     fn record_and_submit(&mut self, matrix: &[f32; 16]) -> Result<bool, String> {
@@ -4439,7 +4484,6 @@ impl Gpu {
             self.particle_depth_retained[slot] = false;
         }
         let fences = [self.fence];
-        let mut index;
         unsafe {
             self.collect_slot_after_wait(slot)?;
             if self.lighting_active() {
@@ -4458,37 +4502,16 @@ impl Gpu {
                 (self.fns.reset_fences)(self.device, 1, fences.as_ptr()),
                 "reset fence",
             )?;
-            if self.fail_next_acquire {
-                self.fail_next_acquire = false;
-                return Err("out of date".into());
-            }
-            let mut acquire;
-            (acquire, index) = self.acquire_index();
-            if acquire == OUT_OF_DATE {
-                if self.extent_w == 0 || self.extent_h == 0 {
+            let swap = if let Some(target) = self.presentation {
+                let Some(image) = self.acquire_swap_image(target)? else {
                     return Ok(false);
-                }
-                self.recreate(self.extent_w, self.extent_h)?;
-                self.bind_flight();
-                (acquire, index) = self.acquire_index();
-            }
-            if acquire == OUT_OF_DATE {
-                return Ok(false);
-            }
-            if acquire != VK_SUCCESS && acquire != SUBOPTIMAL {
-                check(acquire, "acquire")?;
-            }
+                };
+                Some(image)
+            } else {
+                None
+            };
             if self.plants.hiz { self.bind_hiz()?; }
             self.bind_skin_draws(matrix)?;
-            let image = usize::try_from(index).unwrap_or(usize::MAX);
-            let Some(present_sem) = self.present_sems.get(image).copied() else {
-                return Err(format!(
-                    "swapchain image {index} has no present semaphore"
-                ));
-            };
-            // This image was reacquired, so the presentation engine has released
-            // the semaphore it waited on for the previous present of this image.
-            self.render_done = present_sem;
             check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
             self.begin_reused(self.cmd)?;
             if profiled {
@@ -4503,11 +4526,10 @@ impl Gpu {
             self.update_resident_fields()?;
             self.cone.view_proj = *matrix;
             self.cone_upload()?;
-            let swap = self.swap_images[index as usize];
-            // The acquire semaphore is waited in color output. The layout
-            // transition has to happen in that stage, or it races the
-            // presentation engine's read of this image.
-            self.image_barrier(swap, 0, 7, 0x400, 0x1000, 0, 0x1000);
+            if let Some(image) = swap {
+                // The first transition must wait at the acquire semaphore's color output stage.
+                self.image_barrier(image, 0, 7, 0x400, 0x1000, 0, 0x1000);
+            }
             let fxaa = self.antialias.fxaa_layout(self.format);
             let filtering = fxaa.is_some();
             {
@@ -4560,13 +4582,15 @@ impl Gpu {
                 self.record_particle_draw();
             }
             self.frame_stamp(slot, FrameStamp::Overlay);
-            self.copy_color_to(swap);
+            if let Some(image) = swap {
+                self.copy_color_to(image);
+                self.image_barrier(image, 7, 1000001002, 0x1000, 0x2000, 0x1000, 0);
+            }
             // The host copy is a whole picture over the bus; only a readback pays it.
             if self.copy_picture {
                 self.ensure_picture_host()?;
                 self.copy_color_to_buffer();
             }
-            self.image_barrier(swap, 7, 1000001002, 0x1000, 0x2000, 0x1000, 0);
             self.frame_stamp(slot, FrameStamp::Copy);
             if profiled {
                 // Bottom of pipe, after the draw and the copies.
@@ -4590,22 +4614,20 @@ impl Gpu {
                 signals: *const Handle,
             }
             let wait_sem = [self.image_ready, self.transfer_done];
-            let mut wait_count = 1u32;
-            if self.transfer_wait {
-                wait_count = 2;
-                self.transfer_wait = false;
-            }
+            let first_wait = usize::from(swap.is_none());
+            let present_count = u32::from(swap.is_some());
+            let wait_count = present_count + u32::from(std::mem::take(&mut self.transfer_wait));
             let signal_sem = [self.render_done];
             let cmd = [self.cmd];
             let submit = Submit {
                 s_type: 4,
                 next: std::ptr::null(),
                 wait_count,
-                waits: wait_sem.as_ptr(),
-                stages: wait_stage.as_ptr(),
+                waits: wait_sem[first_wait..].as_ptr(),
+                stages: wait_stage[first_wait..].as_ptr(),
                 cmd_count: 1,
                 cmds: cmd.as_ptr(),
-                signal_count: 1,
+                signal_count: present_count,
                 signals: signal_sem.as_ptr(),
             };
             check(
@@ -4620,7 +4642,6 @@ impl Gpu {
             self.flight_live[slot] = true;
             self.particle_stamps_pending[slot] = self.particle_stamped;
             self.particle_query_ready[slot] = false;
-            self.present_index = index;
             let status = (self.fns.fence_status)(self.device, self.fence);
             self.submit_pending = status == 1;
             if profiled {
@@ -5322,6 +5343,9 @@ impl Gpu {
     }
 
     fn queue_present(&self) -> Result<VkResult, String> {
+        let Some(target) = self.presentation else {
+            return Ok(VK_SUCCESS);
+        };
         unsafe {
             let swap = [self.swapchain];
             let index = [self.present_index];
@@ -5347,7 +5371,9 @@ impl Gpu {
                 indices: index.as_ptr(),
                 results: std::ptr::null_mut(),
             };
-            let result = (self.fns.present)(self.queue, &info as *const Present as *const u8);
+            let result = traffic::counted_present(
+                target.present, self.queue, std::ptr::from_ref(&info).cast(),
+            );
             if result != VK_SUCCESS && result != SUBOPTIMAL && result != OUT_OF_DATE {
                 return Err(format!("present failed: {result}"));
             }
@@ -7917,7 +7943,9 @@ impl Gpu {
                 return Err("out of device memory".into());
             }
             check(result, "allocate")?;
-            traffic::label_memory(memory, kind, resource);
+            if self.presentation.is_some() {
+                traffic::label_memory(memory, kind, resource);
+            }
         }
         Ok(memory)
     }
@@ -9512,7 +9540,11 @@ impl Gpu {
         let swapchain = self.swapchain;
         self.swapchain = std::ptr::null_mut();
         unsafe {
-            (self.fns.destroy_swapchain)(self.device, swapchain, std::ptr::null());
+            if let Some(target) = self.presentation {
+                traffic::counted_destroy_swapchain(
+                    target.destroy_swapchain, self.device, swapchain, std::ptr::null(),
+                );
+            }
         }
         self.swap_images.clear();
         self.destroy_present_sems();
@@ -9646,6 +9678,9 @@ impl Drop for Gpu {
     fn drop(&mut self) {
         if self.torn_down {
             return;
+        }
+        if !self.window_owned {
+            self.lifecycle_release = true;
         }
         if !self.lifecycle_release {
             // A null device was never opened. Already unwinding: leak. An idle wait is the stall.
@@ -10124,11 +10159,13 @@ impl Gpu {
         }
         let device = self.device;
         self.device = std::ptr::null_mut();
-        let traffic = traffic::snapshot();
-        eprintln!("vk_traffic {}", traffic.line());
-        eprintln!("vk_memory {}", traffic::memory_line());
-        eprintln!("vk_traffic_run {}", traffic::rate_line());
-        eprintln!("vk_teardown_by_type{}", traffic::destroy_line());
+        if self.window_owned {
+            let traffic = traffic::snapshot();
+            eprintln!("vk_traffic {}", traffic.line());
+            eprintln!("vk_memory {}", traffic::memory_line());
+            eprintln!("vk_traffic_run {}", traffic::rate_line());
+            eprintln!("vk_teardown_by_type{}", traffic::destroy_line());
+        }
         let wait = self.fns.device_wait;
         teardown_phase("device_wait_idle", || unsafe {
             wait(device);
@@ -10141,14 +10178,8 @@ impl Gpu {
     }
 
     fn destroy_surface_handle(&mut self) {
-        if self.surface.is_null() || self.instance.is_null() {
-            self.surface = std::ptr::null_mut();
-            return;
-        }
-        let surface = self.surface;
-        self.surface = std::ptr::null_mut();
-        unsafe {
-            (self.fns.destroy_surface)(self.instance, surface, std::ptr::null());
+        if let Some(presentation) = self.presentation.take() {
+            presentation.close(self.instance);
         }
     }
 
@@ -10313,12 +10344,6 @@ fn extension_listed(bytes: &[u8], count: u32, name: &[u8]) -> bool {
 
 fn load_fns(
     dload: impl Fn(&[u8]) -> Pfn,
-    create_wayland_surface: FnWayland,
-    destroy_surface: Fn2,
-    surface_support: FnSupport,
-    surface_caps: FnCaps,
-    surface_formats: FnCount,
-    surface_modes: FnCount,
     destroy_instance: FnDestroy,
     enumerate_devices: FnEnumDev,
     queue_families: FnQueues,
@@ -10333,17 +10358,6 @@ fn load_fns(
         Fns {
             destroy_instance,
             destroy_device: d!("vkDestroyDevice"),
-            create_wayland_surface,
-            destroy_surface,
-            surface_support,
-            surface_caps,
-            surface_formats,
-            surface_modes,
-            create_swapchain: d!("vkCreateSwapchainKHR"),
-            destroy_swapchain: d!("vkDestroySwapchainKHR"),
-            swapchain_images: d!("vkGetSwapchainImagesKHR"),
-            acquire: d!("vkAcquireNextImageKHR"),
-            present: d!("vkQueuePresentKHR"),
             create_image_view: d!("vkCreateImageView"),
             destroy_image_view: d!("vkDestroyImageView"),
             create_shader: d!("vkCreateShaderModule"),
@@ -10429,36 +10443,6 @@ fn load_fns(
             get_query_results: d!("vkGetQueryPoolResults"),
         }
     }
-}
-
-fn load_fns_installed(
-    dload: impl Fn(&[u8]) -> Pfn,
-    create_wayland_surface: FnWayland,
-    destroy_surface: Fn2,
-    surface_support: FnSupport,
-    surface_caps: FnCaps,
-    surface_formats: FnCount,
-    surface_modes: FnCount,
-    destroy_instance: FnDestroy,
-    enumerate_devices: FnEnumDev,
-    queue_families: FnQueues,
-    mem_props: FnMemProps,
-) -> Fns {
-    let mut fns = load_fns(
-        dload,
-        create_wayland_surface,
-        destroy_surface,
-        surface_support,
-        surface_caps,
-        surface_formats,
-        surface_modes,
-        destroy_instance,
-        enumerate_devices,
-        queue_families,
-        mem_props,
-    );
-    traffic::install(&mut fns);
-    fns
 }
 
 fn tick_delta(start: u64, end: u64, bits: u32) -> u64 {

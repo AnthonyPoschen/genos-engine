@@ -34,10 +34,13 @@ impl ToolChoice {
 }
 
 mod light;
+mod presets;
 pub(super) use light::LightMode;
+pub(super) use presets::{templates, Template};
 
 #[derive(Default)]
 pub(super) struct Tools {
+    pub(super) solid_ids: std::collections::BTreeMap<(u32, u32), u64>,
     pub(super) lights: std::collections::BTreeMap<SceneHandle, light::Controls>,
     registered: Vec<Tool>,
     pub(super) panels: Vec<super::workspace::pins::Panel>,
@@ -66,7 +69,8 @@ pub(super) struct Preview {
     pub(super) count: usize,
     pub(super) all: bool,
     pub(super) before: bool,
-    pub(super) pinned: bool,
+    // Only one-shot offers have a mutable pin.
+    pub(super) pin: Option<bool>,
     pub(super) sliders: Vec<Slider>,
     // Pinned sliders stay relative to their starting color across undoable gestures.
     basis: Option<FieldValue>,
@@ -295,6 +299,10 @@ impl Tool {
             .map(|handle| {
                 object([
                     ("id", id(*handle)),
+                    (
+                        "handle",
+                        editor.target_id(*handle).map_or(Value::Null, string),
+                    ),
                     ("name", editor.row_name(*handle).map_or(Value::Null, string)),
                     (
                         "kind",
@@ -317,6 +325,16 @@ impl Tool {
 
 impl Editor {
     fn tool_target(&self, target: &Value) -> Result<SceneHandle, String> {
+        if target.get("handle").is_some() {
+            keys(target, &["handle"])?;
+            let id = text(target, "handle")?;
+            return self
+                .rows
+                .iter()
+                .find(|r| self.row_id(r.handle, r.kind) == id)
+                .map(|r| r.handle)
+                .ok_or_else(|| format!("unknown object {id}"));
+        }
         if target.get("id").is_some() {
             keys(target, &["kind", "id"])?;
             let handle = handle_from_id(text(target, "id")?)?;
@@ -339,8 +357,20 @@ impl Editor {
         Ok(row.handle)
     }
 
+    pub(super) fn offer_exists(&self, name: &str) -> bool {
+        self.tools
+            .registered
+            .iter()
+            .any(|tool| tool.name == name && tool.live(&self.scene))
+    }
+
     pub(super) fn register_tool(&mut self, input: &Value) -> Result<(), String> {
-        keys(input, &["scene", "name", "targets", "sliders"])?;
+        keys(
+            input,
+            &[
+                "scene", "name", "targets", "sliders", "scope", "when", "enabled",
+            ],
+        )?;
         if input
             .get("scene")
             .is_some_and(|scene| scene.as_str() != Some(self.scene_name()))
@@ -348,14 +378,22 @@ impl Editor {
             return Err(format!("tool scene does not match {}", self.scene_name()));
         }
         let name = label(input, "name")?;
-        if self
-            .tools
-            .registered
-            .iter()
-            .any(|tool| tool.name == name && tool.live(&self.scene))
-        {
+        if self.preset(&name).is_some() || self.offer_exists(&name) {
             return Err(format!("tool {name} already exists"));
         }
+        if ["scope", "when", "enabled"]
+            .iter()
+            .any(|key| input.get(key).is_some())
+        {
+            return self.add_preset(input);
+        }
+        let tool = self.explicit_tool(input, name)?;
+        self.tools.registered.retain(|t| t.live(&self.scene));
+        self.tools.registered.push(tool);
+        Ok(())
+    }
+
+    fn explicit_tool(&self, input: &Value, name: String) -> Result<Tool, String> {
         let mut targets = Vec::new();
         for item in list(input, "targets", MAX_TARGETS)? {
             let handle = self.tool_target(item)?;
@@ -376,17 +414,7 @@ impl Editor {
             }
             targets.push(handle);
         }
-        let mut sliders = Vec::new();
-        for item in list(input, "sliders", MAX_SLIDERS)? {
-            let slider = Slider::parse(item)?;
-            if sliders
-                .iter()
-                .any(|s: &Slider| s.field == slider.field || s.label == slider.label)
-            {
-                return Err("repeated slider field or label".into());
-            }
-            sliders.push(slider);
-        }
+        let sliders = presets::sliders(input)?;
         let tool = Tool {
             name,
             targets,
@@ -394,9 +422,7 @@ impl Editor {
             pinned: false,
         };
         tool.snapshot(self)?;
-        self.tools.registered.retain(|t| t.live(&self.scene));
-        self.tools.registered.push(tool);
-        Ok(())
+        Ok(tool)
     }
 
     fn matching_tools(&self, handle: Option<SceneHandle>) -> Vec<String> {
@@ -408,6 +434,14 @@ impl Editor {
             .iter()
             .filter(|tool| tool.matches(self, primary))
             .map(|tool| tool.name.clone())
+            .chain(
+                self.custom
+                    .layout
+                    .tools
+                    .iter()
+                    .filter(|t| t.matches(self, primary))
+                    .map(|t| t.name.clone()),
+            )
             .collect()
     }
 
@@ -428,18 +462,26 @@ impl Editor {
             return Err("keep or discard the tool preview first".into());
         }
         let primary = self.selection.ok_or("select a tool target first")?;
-        let light;
+        let resolved;
+        let mut preset = false;
         let tool = match choice {
             ToolChoice::LightSettings => {
-                light = Tool::light_settings(primary);
-                &light
+                resolved = Tool::light_settings(primary);
+                &resolved
             }
-            ToolChoice::Agent(name) => self
-                .tools
-                .registered
-                .iter()
-                .find(|tool| tool.name == *name && tool.matches(self, primary))
-                .ok_or_else(|| format!("tool {name} is unavailable for this selection"))?,
+            ToolChoice::Agent(name) => {
+                if let Some(definition) = self.preset(name).filter(|t| t.matches(self, primary)) {
+                    resolved = definition.resolve(self, primary);
+                    preset = true;
+                    &resolved
+                } else {
+                    self.tools
+                        .registered
+                        .iter()
+                        .find(|tool| tool.name == *name && tool.matches(self, primary))
+                        .ok_or_else(|| format!("tool {name} is unavailable for this selection"))?
+                }
+            }
         };
         let originals = tool.snapshot(self)?;
         for session in &self.tuning {
@@ -472,7 +514,7 @@ impl Editor {
             count: tool.targets.len(),
             all: false,
             before: false,
-            pinned: tool.pinned,
+            pin: (!preset).then_some(tool.pinned),
             basis: None,
             sliders,
         };
@@ -497,7 +539,7 @@ impl Editor {
             count: 1,
             all: false,
             before: false,
-            pinned: false,
+            pin: None,
             basis: None,
             sliders: light.sliders,
         }
@@ -635,7 +677,11 @@ impl Editor {
         if session.preview.choice.built_in() {
             return Err("Light settings are always available".into());
         }
-        session.preview.pinned = pinned;
+        *session
+            .preview
+            .pin
+            .as_mut()
+            .ok_or("Toggle a named preset with editor.ui")? = pinned;
         Ok(())
     }
 
@@ -679,12 +725,14 @@ impl Editor {
         }
         let session = self.tools.active.take().ok_or("no open tool preview")?;
         self.workspace.close_preview();
-        if let ToolChoice::Agent(name) = session.preview.choice {
+        if let (ToolChoice::Agent(name), Some(pinned)) =
+            (session.preview.choice, session.preview.pin)
+        {
             self.tools.registered.retain_mut(|tool| {
                 if tool.name != name {
                     return true;
                 }
-                tool.pinned = session.preview.pinned;
+                tool.pinned = pinned;
                 tool.pinned
             });
         }
@@ -786,7 +834,7 @@ impl Editor {
                 ),
                 ("all", genos_json::bool(p.all)),
                 ("before", genos_json::bool(p.before)),
-                ("pinned", genos_json::bool(p.pinned)),
+                ("pinned", genos_json::bool(p.pin.unwrap_or(false))),
                 ("values", array(values)),
                 (
                     "sliders",
@@ -796,7 +844,25 @@ impl Editor {
         });
         object([
             ("scene", string(self.scene_name())),
-            ("built_in", array(if self.light_selected() { vec![string(LIGHT_SETTINGS)] } else { vec![] })),
+            (
+                "presets",
+                array(
+                    self.custom
+                        .layout
+                        .tools
+                        .iter()
+                        .map(Template::describe)
+                        .collect(),
+                ),
+            ),
+            (
+                "built_in",
+                array(if self.light_selected() {
+                    vec![string(LIGHT_SETTINGS)]
+                } else {
+                    vec![]
+                }),
+            ),
             (
                 "registered",
                 array(

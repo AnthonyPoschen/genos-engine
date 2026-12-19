@@ -1,7 +1,6 @@
 //! Agent tools reach a scene the editor holds but does not show.
 //!
-//! The editor publishes the unviewed scenes. A tool call with `"scene":"b"`
-//! reads and writes that copy, with its own undo, and the viewed scene stays.
+//! A standalone host can edit an open scene by name and leave the view untouched.
 
 #![allow(
     clippy::expect_used,
@@ -105,4 +104,30 @@ fn an_unknown_scene_is_refused_and_the_viewed_name_means_the_view() {
     assert!(call("list_entities", r#"{"scene":"nowhere"}"#).is_err());
     let rows = call("list_entities", r#"{"scene":"a"}"#).expect("the viewed scene by name");
     assert!(rows.as_array().is_some_and(|rows| !rows.is_empty()));
+}
+
+#[test]
+fn simultaneous_writers_cannot_replace_an_accepted_edit_from_the_same_revision() {
+    let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _host = Host::new(room(), Camera::new(0.0, 4.0, 0.0));
+    open_scenes::publish("a", vec![("b".to_string(), room())]);
+    let id = solid_id("b");
+    let row = call("get_entity", &format!(r#"{{"scene":"b","id":"{id}"}}"#)).expect("read b");
+    let base = row.get("revision").and_then(Value::as_u64).expect("revision of b");
+    let replies = std::thread::scope(|scope| {
+        let writers = [4, 9].map(|x| {
+            let args = format!(r#"{{"scene":"b","id":"{id}","translation":[{x},0,0],"expected_revision":{base}}}"#);
+            scope.spawn(move || (x, call("set_transform", &args)))
+        });
+        writers.map(|writer| writer.join().expect("writer"))
+    });
+    let (x, accepted) = replies.iter().find_map(|(x, r)| r.as_ref().ok().map(|r| (*x, r))).expect("one edit accepted");
+    assert_eq!(accepted.get("revision").and_then(Value::as_u64), Some(base + 1));
+    let rejected = replies.iter().find_map(|(_, r)| r.as_ref().err()).expect("one stale edit refused");
+    let conflict = json::parse(rejected).expect("stale conflict");
+    assert_eq!(conflict.get("revision").and_then(Value::as_u64), Some(base + 1));
+    assert_eq!(conflict.get("changed_targets"), Some(&json::array(vec![json::string(&id)])));
+    open_scenes::publish("a", vec![("b".to_string(), room())]);
+    assert!((x_of("b", &id) - f64::from(x)).abs() < 0.001);
+    assert!(x_of("a", &id).abs() < 0.001);
 }

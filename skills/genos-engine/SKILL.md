@@ -9,6 +9,41 @@ Genos Engine is a game engine and a Linux editor. An agent works through the edi
 
 ## Connect
 
+If `worktree.current` is available, use the [project server](../../docs/systems/project-server.md).
+Check `worktree.list` against the assigned checkout and call `worktree.select`
+with its absolute project path before editing. A resumed chat can still point
+at the main checkout. Verify `editor.context` and pass the new `selection_id`
+on writes. Read the target with `read_scene`. Pass its `revision` as
+`expected_revision` on each edit, undo and save. If the revision is stale,
+read the changed targets before retrying. Call `scene.save` after `set_object` or `spawn_object` to update the
+source file. After a lost edit reply, check `scene.request_status` with
+the original `request_id` in the same document before retrying. After a
+worker upgrade, check `worktree.current` for `reload_required` and
+`reload_reason`. Use `screenshot` for your private view of saved solids.
+Check the returned path, camera and revision. The native author's drag
+saves the whole shared scene on release. Use a private preview for
+speculative changes. Follow the [Ask protocol](../../docs/systems/project-server.md#ask-an-agent)
+to claim a request on the selected worktree.
+
+Use [`project.history`](../../docs/systems/project-server.md#retain-recent-edits-and-activity)
+with `{"limit":0}` to check retention and per-scene usage. Omit the limit
+to review the newest 20 edits. If a receipt is `unknown`, inspect the
+current objects before retrying. An old receipt may have expired even if
+the edit committed. A partial settings patch requires `selection_id` and
+can shorten history for all clients.
+
+For [native controls](../../docs/systems/project-server.md#inspect-and-customize-a-solid),
+check `editor.context` → `author`. Selecting a solid in your private view
+leaves the author's selection alone. Read `editor.ui` → `effective.tools` before adding a tool.
+If a [preset](../../docs/systems/editor/workspace-ui.md#target-and-reuse-controls)
+already exists, apply a session patch to its `enabled` field and clear that
+override with `null` when finished. For new controls use `editor.tool` with
+explicit targets or a `when` selector. Use `scope: project` only for saved
+controls. Set `enabled: false` to store one for later. Pass `selection_id` on changes.
+A direct `editor.ui` write also requires `expected_revision` and saves scene
+changes immediately. Use `set_object` for a specific handle if the author
+might select a different object.
+
 For a direct HTTP client, send JSON-RPC `initialize` first and reuse the returned `Mcp-Session-Id` header on later calls, including `tools/list`. An HTTP 400 without this header can mean a live server with no session. Read `editor.viewer` without arguments to see the current document, slots, overlays and clip before changing a view. In the engine repository, [record clips in a private editor](../../docs/systems/animation.md#record-and-inspect-a-viewer-clip) to leave a person's view intact.
 
 For [terrain foliage](../../docs/systems/terrain.md#paint-grass-and-place-trees), call `scene.foliage_snapshot` before editing. Read `scene.foliage_stats` with `{"tree":0,"dump":true}` to locate a joint or recover the paint. Capture the same view before and after a hit or wind change. Guide offsets alone cannot show that the tips moved and roots stayed planted.

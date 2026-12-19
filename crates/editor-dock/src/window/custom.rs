@@ -108,16 +108,23 @@ impl Custom {
             ("effective", self.layers.effective().clone()),
             ("layers", self.layers.describe()),
             ("error", self.error.as_ref().map_or(Value::Null, string)),
+            ("targeting", string(concat!(
+                "Use when on components, inspector rows and tools. Combine kind, scene, objects ",
+                "(any stable handle, requires scene), groups (any), tags and components (all). ",
+                "Declare membership in objects.<scene>.<handle> with groups, tags and components arrays. ",
+                "Set tools.<name> = {when, sliders, enabled}. Toggle just enabled in session for temporary use. ",
+                "Use project for durable presets. Use null to clear an override."
+            ))),
             ("component_fields", string(concat!(
                 "bind (required), widget (defaults to the first compatible widget), label, visible, ",
                 "surface (viewport by default, settings for a row that follows the menu layout), ",
-                "accent #RRGGBB, x, y, width, height in px, when {scene,kind}, min/max/step for sliders, ",
+                "accent #RRGGBB, x, y, width, height in px, when (see targeting), min/max/step for sliders, ",
                 "submenu for color or choice. For a light picker, set bind to selection.color and widget to color."
             ))),
             ("inspector_fields", string(concat!(
                 "inspectors maps light, solid, wall, floor and model to ordered arrays. ",
                 "Each array replaces that kind's page. Use [] to clear it or null to inherit. ",
-                "Rows accept bind, label, widget, when {scene}, slider min/max/step and submenu for color or choice. ",
+                "Rows accept bind, label, widget, when (see targeting), slider min/max/step and submenu for color or choice. ",
                 "For lights use light.mode for the White and RGB buttons. Filter any light row ",
                 "with when.mode set to white or rgb. Use selection.color for the picker. ",
                 "Query bindings for inspector-only rows. ",
@@ -314,6 +321,12 @@ impl Editor {
                 Ok(object([("accepted", flag(true)), ("binding", string(id))]))
             }
             _ => {
+                if let Some(Value::Object(tools)) = args.get("patch").and_then(|p| p.get("tools")) {
+                    if let Some((name, _)) = tools.iter().find(|(name, _)| self.offer_exists(name))
+                    {
+                        return Err(format!("a temporary tool named {name} is already open"));
+                    }
+                }
                 let result = self.custom.edit(action, args)?;
                 if action != "validate" {
                     self.sync_submenu()?;
