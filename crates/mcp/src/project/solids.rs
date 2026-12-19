@@ -5,6 +5,51 @@ use crate::json::{array, object, string, Value};
 use genos_scene::saved::{Overrides, SavedObjects, SavedSolid};
 use genos_scene::{Scene, Vec3};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write;
+
+const ID_MARKER: &str = "# genos-solid-ids";
+
+pub(super) fn implicit_ids(count: usize, next: u64) -> bool {
+    usize::try_from(next - 1) == Ok(count)
+}
+
+pub(super) fn id_line(line: &str) -> Option<&str> {
+    line.trim_start()
+        .strip_prefix(ID_MARKER)
+        .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+pub(super) fn saved_ids(
+    text: &str,
+    solids: &[SavedSolid],
+) -> Result<Option<(Vec<u64>, u64)>, String> {
+    let mut lines = text.lines().filter_map(id_line);
+    let Some(line) = lines.next() else {
+        return Ok(None);
+    };
+    let invalid = "invalid genos-solid-ids in scene";
+    let mut words = line.split_whitespace();
+    let next = words
+        .next()
+        .and_then(|word| word.parse().ok())
+        .ok_or(invalid)?;
+    let mut ids = Vec::with_capacity(solids.len());
+    for solid in solids {
+        let (handle, id) = words
+            .next()
+            .and_then(|word| word.split_once('='))
+            .ok_or(invalid)?;
+        let (index, generation) = solid.handle;
+        if handle != format!("{index}:{generation}") {
+            return Err("genos-solid-ids do not match the scene handles".into());
+        }
+        ids.push(id.parse().map_err(|_| invalid)?);
+    }
+    if words.next().is_some() || lines.next().is_some() {
+        return Err(invalid.into());
+    }
+    Ok(Some((ids, next)))
+}
 
 #[derive(Clone, PartialEq)]
 struct Row {
@@ -264,6 +309,23 @@ impl Rows {
 
     pub fn ids(&self) -> Vec<u64> {
         self.items.keys().copied().collect()
+    }
+
+    pub fn append_ids(&self, text: &mut String) -> Result<(), String> {
+        if implicit_ids(self.items.len(), self.next) {
+            return Ok(());
+        }
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let error = "could not format genos-solid-ids";
+        write!(text, "{ID_MARKER} {}", self.next).map_err(|_| error)?;
+        for (id, row) in &self.items {
+            let (index, generation) = row.solid.handle;
+            write!(text, " {index}:{generation}={id}").map_err(|_| error)?;
+        }
+        text.push('\n');
+        Ok(())
     }
 
     pub fn solids(&self) -> SavedObjects {

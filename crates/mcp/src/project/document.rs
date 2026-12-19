@@ -3,7 +3,7 @@ use super::{
     history::{Action, Change, History, Inverse, AUTHOR},
     journal::{Journal, OpenMode, Record},
     number,
-    solids::Rows,
+    solids::{self, Rows},
     text,
 };
 use crate::{
@@ -67,6 +67,13 @@ impl Document {
         camera.set_pose(Vec3::new(x, y, z), checkpoint.yaw, checkpoint.pitch);
         let host = Self::host_from_solids(&entry.saved.solids, &entry.overrides, camera.clone())?;
         let history = History::restore(&record.history, &host, record.revision)?;
+        if let Some(ids) = solids::saved_ids(&record.text, &entry.saved.solids)? {
+            if record.history.is_null() {
+                host.restore_solid_ids(ids.0, ids.1)?;
+            } else if host.solid_ids() != ids {
+                return Err("genos-solid-ids disagree with the recovery journal".into());
+            }
+        }
         Ok(Self {
             path: path.into(),
             name: entry.name,
@@ -287,6 +294,7 @@ impl Document {
             "scene.save" => {
                 self.check_source()?;
                 if self.dirty() {
+                    self.persist_legacy_ids()?;
                     self.journal.save(&self.source, &self.record)?;
                     self.source.clone_from(&self.record.text);
                     self.record.saved_revision = self.record.revision;
@@ -414,6 +422,25 @@ impl Document {
             .ok_or_else(|| "edit did not change the document".into())
     }
 
+    fn persist_legacy_ids(&mut self) -> Result<(), String> {
+        let (ids, next) = self.host.solid_ids();
+        if solids::implicit_ids(ids.len(), next)
+            || self
+                .record
+                .text
+                .lines()
+                .any(|line| solids::id_line(line).is_some())
+        {
+            return Ok(());
+        }
+        let rows = Rows::load(&self.solids, &self.overrides, (ids, next))?;
+        let mut upgraded = self.record.clone();
+        rows.append_ids(&mut upgraded.text)?;
+        self.journal.store(&self.source, &upgraded)?;
+        self.record = upgraded;
+        Ok(())
+    }
+
     fn rows(&self) -> Result<Rows, String> {
         Rows::load(&self.solids, &self.overrides, self.host.solid_ids())
     }
@@ -498,6 +525,7 @@ impl Document {
         if overrides != *self.overrides {
             text = overrides.merge_into(&text);
         }
+        rows.append_ids(&mut text)?;
         let record = Record {
             revision,
             saved_revision: self.record.saved_revision,
@@ -522,6 +550,9 @@ impl Document {
         let mut rows = edited.solids.iter().zip(edited.lines()).peekable();
         let retained: HashSet<_> = edited.solids.iter().map(|s| s.handle).collect();
         for line in self.record.text.split_inclusive('\n') {
+            if solids::id_line(line).is_some() {
+                continue;
+            }
             if line.split_whitespace().next() == Some("solid") {
                 if let Some(previous) = old.next() {
                     if !retained.contains(&previous.handle) {

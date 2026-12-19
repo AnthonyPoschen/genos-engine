@@ -18,7 +18,7 @@ pub(super) struct Journal {
     path: PathBuf,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Record {
     pub(super) revision: u64,
     pub(super) saved_revision: u64,

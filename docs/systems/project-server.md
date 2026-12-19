@@ -100,6 +100,14 @@ the preview. Clear it by omitting the patch or by changing the revision.
 Omit the handle to clear selection. `editor.context` reports the client's
 private `capture_dir`.
 
+A solid handle such as `solid:7` identifies the same placed solid after
+other solids are removed. Keep the reserved `# genos-solid-ids` comment
+when copying or editing a scene. It maps the saved scene handles to these
+IDs and reserves the next unused ID, even in an empty scene. The server
+omits it when IDs are consecutive from one and the next ID follows them.
+An inconsistent map fails to load. In older projects that keep these IDs
+only in local history, edit and save the scene once before copying it.
+
 Use `scene.undo` to reverse your most recent outstanding edit. A later
 change to another field survives. A later change to the same field blocks
 undo, as does any outstanding edit to a solid you want to remove by undoing

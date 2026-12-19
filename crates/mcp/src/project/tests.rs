@@ -2,7 +2,11 @@
 
 use crate::json::{self, Value};
 use crate::{ProjectScene, ProjectSession, SCENE_URI};
-use std::{fs, io::Write, path::PathBuf};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 const FILE: &str = "name workshop
 kind rhai
@@ -40,6 +44,12 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(self.0.parent().unwrap());
     }
+}
+
+fn copy_scene(source: &Path, name: &str) -> ProjectSession {
+    let copy = source.with_file_name(format!("{name}.scene"));
+    fs::copy(source, &copy).unwrap();
+    ProjectScene::open(&copy).unwrap().connect()
 }
 
 fn call(session: &ProjectSession, name: &str, args: &str) -> Value {
@@ -501,7 +511,17 @@ fn native_redo_recovers_spawn_and_edit_without_renumbering_other_solids() -> Res
     recovered.execute("scene.undo_agent", &at(9))?;
     assert_eq!(&*recovered.picture(None)?.solid_ids, &[1, 2, 3, 4]);
     recovered.execute("scene.save", &at(10))?;
-    assert_eq!(fs::read_to_string(&file.0).unwrap(), saved);
+    let copy = copy_scene(&file.0, "without-history");
+    copy.execute(
+        "spawn_object",
+        &json::parse(r#"{"kind":"solid","expected_revision":1}"#).unwrap(),
+    )?;
+    assert_eq!(&*copy.picture(None)?.solid_ids, &[1, 2, 3, 4, 6]);
+    let final_text = fs::read_to_string(&file.0).unwrap();
+    assert_eq!(
+        final_text.rsplit_once("# genos-solid-ids ").unwrap().0,
+        saved
+    );
     Ok(())
 }
 
@@ -609,5 +629,81 @@ fn deleting_and_duplicating_retargets_only_the_right_overrides() -> Result<(), S
             .collect::<Vec<_>>(),
         ["Box A", "Box B"]
     );
+    Ok(())
+}
+
+#[test]
+fn copied_scene_keeps_solid_targets_and_reserves_ids_even_when_empty() -> Result<(), String> {
+    use genos_scene::saved::Overrides;
+    let file = Fixture::new("copy-solid-ids");
+    let session = file.open().connect();
+    let before = session.picture(None)?;
+    let mut after = (*before.scene).clone();
+    after.remove_solid(0);
+    session.edit_solids(&before, &after, &Overrides::default())?;
+    session.execute("scene.save", &at(2))?;
+
+    let copy = copy_scene(&file.0, "survivor");
+    assert_eq!(&*copy.picture(None)?.solid_ids, &[2]);
+    assert!(copy
+        .execute(
+            "set_object",
+            &json::parse(r#"{"expected_revision":1,"handle":"solid:1","height":8}"#).unwrap(),
+        )
+        .is_err());
+    copy.execute(
+        "set_object",
+        &json::parse(r#"{"expected_revision":1,"handle":"solid:2","height":8}"#).unwrap(),
+    )?;
+    copy.execute("scene.save", &at(2))?;
+    let surviving = copy.picture(None)?;
+    let saved = fs::read_to_string(&surviving.path).unwrap();
+    assert_eq!(
+        saved,
+        fs::read_to_string(&file.0)
+            .unwrap()
+            .replace("solid   5:1 0 0 3 0 2.00 3", "solid 5:1 0 0 3 0 2 8")
+    );
+
+    let mut empty = (*surviving.scene).clone();
+    empty.remove_solid(0);
+    copy.edit_solids(&surviving, &empty, &Overrides::default())?;
+    copy.execute("scene.save", &at(3))?;
+    let next = copy_scene(&surviving.path, "empty");
+    next.execute(
+        "spawn_object",
+        &json::parse(r#"{"kind":"solid","expected_revision":1}"#).unwrap(),
+    )?;
+    assert_eq!(&*next.picture(None)?.solid_ids, &[3]);
+    Ok(())
+}
+
+#[test]
+fn stale_or_invalid_saved_ids_cannot_retarget_controls() {
+    let file = Fixture::new("invalid-solid-ids");
+    for mapping in ["3 5:1=1 7:3=2", "4 7:3=2 5:1=2", "3 7:3=1 5:1=3", "4 7:3=1"] {
+        fs::write(&file.0, format!("{FILE}# genos-solid-ids {mapping}\n")).unwrap();
+        assert!(ProjectScene::open(&file.0).is_err(), "{mapping}");
+    }
+}
+
+#[test]
+fn saving_an_old_unsaved_journal_carries_its_ids_into_the_scene() -> Result<(), String> {
+    use super::journal::{Journal, OpenMode, Record};
+    let file = Fixture::new("legacy-journal");
+    let journal = Journal::new(file.0.parent().unwrap(), &file.0, OpenMode::Recover)?;
+    journal.store(
+        FILE,
+        &Record {
+            revision: 2,
+            saved_revision: 1,
+            text: FILE.replace("solid 7:3 2 0 0 0.3 1 4\n", ""),
+            history: json::parse(r#"{"ids":[2],"next":3,"edits":[]}"#).unwrap(),
+        },
+    )?;
+    let recovered = file.open();
+    recovered.checkpoint()?;
+    recovered.connect().execute("scene.save", &at(2))?;
+    assert_eq!(&*copy_scene(&file.0, "new").picture(None)?.solid_ids, &[2]);
     Ok(())
 }
