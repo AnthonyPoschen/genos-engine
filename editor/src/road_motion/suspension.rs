@@ -185,22 +185,26 @@ impl Suspension {
             };
             body.apply_impulse(arm, self.patches[i].normal * (self.loads[i] * dt));
         }
-        // At full compression the remaining load goes through the stop.
-        // Resolve relative velocity at the mount, including body rotation.
         if depth > 0. {
-            for _ in 0..4 {
-                for (i, p) in self.patches.iter().enumerate() {
-                    if compression[i] < t.bump_m {
-                        continue;
-                    }
-                    let closing = (-body.velocity_at(p.arm).dot(p.normal)).max(0.);
-                    let impulse = closing / body.inverse_effective_mass(p.arm, p.normal);
-                    self.loads[i] += impulse / dt;
-                    body.apply_impulse(p.arm, p.normal * impulse);
-                }
-            }
+            self.resolve_bump_stops(body, compression, dt);
             body.position.y += depth;
         }
         Some(())
+    }
+
+    fn resolve_bump_stops(&mut self, body: &mut Body, compression: [f32; 4], dt: f32) {
+        // At full compression the remaining load goes through the stop.
+        // Resolve relative velocity at the mount, including body rotation.
+        for _ in 0..4 {
+            for (i, p) in self.patches.iter().enumerate() {
+                if compression[i] < self.tune.bump_m {
+                    continue;
+                }
+                let closing = (-body.velocity_at(p.arm).dot(p.normal)).max(0.);
+                let impulse = closing / body.inverse_effective_mass(p.arm, p.normal);
+                self.loads[i] += impulse / dt;
+                body.apply_impulse(p.arm, p.normal * impulse);
+            }
+        }
     }
 }

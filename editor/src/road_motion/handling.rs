@@ -60,7 +60,7 @@ impl RoadCar {
         let pitch = (0.5 * self.axles.wheelbase).powi(2);
         // A box cannot represent arbitrary principal moments. Limit the
         // subtraction if a squared dimension would otherwise go negative.
-        let shift = 0.5 * (roll + pitch);
+        let shift = roll.midpoint(pitch);
         let adjust = 0.5 * (pitch - roll);
         let scale = (3. * fraction)
             .min(height.powi(2) / shift)
