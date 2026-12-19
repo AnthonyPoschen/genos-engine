@@ -28,6 +28,18 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
+    // Return the queue to the worker even if the document or renderer failed.
+    pub fn with_inbox<T>(
+        &mut self,
+        inbox: &mut genos_editor_dock::AskInbox,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.editor.swap_inbox(inbox);
+        let result = run(self);
+        self.editor.swap_inbox(inbox);
+        result
+    }
+
     pub fn new(root: &Path, system: Option<PathBuf>, prefs: &Preferences) -> Self {
         let mut editor = Editor::embedded();
         editor.set_workspace_font(&genos_ui::desktop_face());
@@ -229,10 +241,10 @@ impl Workspace {
 }
 
 impl super::Views {
-    pub(in crate::server) fn inspector_context(&self) -> Value {
-        self.workspace
-            .as_ref()
-            .map_or(Value::Null, |dock| dock.editor.workspace_context())
+    pub(in crate::server) fn inspector_context(&mut self) -> Value {
+        self.workspace.as_mut().map_or(Value::Null, |dock| {
+            dock.with_inbox(&mut self.ask.inbox, |dock| dock.editor.workspace_context())
+        })
     }
 
     pub(in crate::server) fn inspector_call(

@@ -183,7 +183,7 @@ fn project_tool(
 fn project_context_tool() -> Value {
     project_tool(
             "editor.context",
-            "Read this view and the project's Ask queue. Include selection_id to register a listener or change a request. Use the returned agent for claim, release or ack.",
+            "Read this view and the project's Ask queue. Include selection_id to register a listener or change a request. Use the returned agent for claim, release or ack. With selection_id, read a WAV chunk with audio or a walkthrough page with events (request id and optional offset).",
             vec![],
             vec![
                 ("selection_id", string_schema()),
@@ -194,6 +194,9 @@ fn project_context_tool() -> Value {
                 ("claim", revision_schema()),
                 ("release", revision_schema()),
                 ("ack", revision_schema()),
+                ("audio", revision_schema()),
+                ("events", revision_schema()),
+                ("offset", integer_range(0, i64::MAX)),
             ],
         )
 }

@@ -9,6 +9,8 @@ mod composer;
 mod controls;
 mod draw;
 mod embedded;
+mod inbox;
+pub use inbox::AskInbox;
 mod inspector;
 mod palette;
 mod picker;
@@ -51,7 +53,6 @@ impl Surface {
 pub(super) struct HostRequests {
     pub(super) history: Option<&'static str>,
     settings: bool,
-    ask_subject: Option<super::SceneHandle>,
 }
 
 #[derive(Default)]
@@ -221,10 +222,6 @@ impl Editor {
             return Err("keep or discard the preview first".into());
         }
         if let Some(host) = &mut self.workspace.host {
-            if name == "ask" && self.selection.is_some() {
-                host.ask_subject = self.selection;
-                return Ok(());
-            }
             if name == "settings" {
                 host.settings = true;
                 return Ok(());
@@ -375,7 +372,7 @@ impl Editor {
             self.workspace.recording.has_audio(),
             self.workspace.requests.len(),
         )?;
-        self.workspace.serial += 1;
+        self.workspace.serial = self.workspace.serial.checked_add(1).ok_or("Ask request ids exhausted")?;
         let request = Request {
             id: self.workspace.serial,
             text: text.into(),
@@ -407,40 +404,6 @@ impl Editor {
         self.workspace.requests.remove(i);
         self.workspace.agents.forget(id);
         Ok(())
-    }
-
-    /// Read a page of events or one WAV chunk.
-    ///
-    /// # Errors
-    /// The arguments conflict, the request is missing, or the audio read is invalid.
-    fn request_context(&self, args: &Value) -> Result<Value, String> {
-        let Value::Object(pairs) = args else {
-            return Err("expected an object".into());
-        };
-        if let Some(item) = args.get("audio").or_else(|| args.get("events")) {
-            if pairs.len() != 1 + usize::from(args.get("offset").is_some()) {
-                return Err("audio or events takes only an optional offset".into());
-            }
-            let id = item.as_i64().ok_or("provide a request id")?;
-            let offset = args.get("offset").map_or(Ok(0), |value| {
-                value
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or("invalid offset")
-            })?;
-            let request = self
-                .workspace
-                .requests
-                .iter()
-                .find(|request| request.id == id)
-                .ok_or("no pending request with that id")?;
-            if args.get("events").is_some() {
-                return request.subject.timeline.as_ref()
-                    .ok_or("no walkthrough with that id")?.page(id, offset);
-            }
-            return request.audio.as_ref().ok_or("no audio with that id")?.chunk(id, offset);
-        }
-        Err("provide audio or events".into())
     }
 
     /// Offer a tool for its matching objects without interrupting the author's view.

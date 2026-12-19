@@ -1,15 +1,21 @@
 //! The project window owns the toolbar and the shared document. The dock
 //! keeps its own selection, inspector, pins, gizmos and camera.
 use super::{Editor, HostRequests, Surface, Value};
-use genos_scene::{saved::Overrides, Scene, SceneHandle};
+use genos_scene::{saved::Overrides, Scene};
 
 impl Editor {
-    /// Build a workspace whose host supplies the toolbar, Ask and history.
+    /// Build a workspace whose host supplies the toolbar and history.
     #[must_use]
     pub fn embedded() -> Self {
         let mut editor = Self::workspace();
         editor.workspace.host = Some(HostRequests::default());
         editor
+    }
+
+    /// Display RGB for background, surface, hover, line, text, muted, accent and on-accent.
+    #[must_use]
+    pub fn workspace_theme(&self) -> [[f32; 3]; 8] {
+        self.custom.layout.theme
     }
 
     /// Open Find from the host toolbar.
@@ -18,11 +24,6 @@ impl Editor {
     /// An unfinished preview blocks the change of panel.
     pub fn show_find(&mut self) -> Result<(), String> {
         self.show_surface("find")
-    }
-
-    /// Return the object supplied to the host's Ask composer.
-    pub fn take_ask(&mut self) -> Option<SceneHandle> {
-        self.workspace.host.as_mut()?.ask_subject.take()
     }
 
     /// Consume a request to open the host's Settings panel.
@@ -73,6 +74,7 @@ impl Editor {
     #[must_use]
     pub fn handles_escape(&self) -> bool {
         self.interacting()
+            || self.ask_open()
             || self.selection.is_some()
             || self.assets.selected_path().is_some()
             || self.workspace.surface != Surface::Scene

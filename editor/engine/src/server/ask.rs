@@ -1,44 +1,25 @@
 use crate::wire;
 use genos_ask::{AgentAction, AskAgents};
+use genos_editor_dock::AskInbox;
 use genos_mcp::{
     camera_value,
     json::{array, int, object, string, Value},
     ProjectPicture,
 };
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Ask {
-    agents: AskAgents,
-    pending: Vec<Request>,
-    serial: i64,
+    pub inbox: AskInbox,
+    // Stable project handles and revisions do not belong to the standalone dock.
+    targets: BTreeMap<i64, Target>,
 }
 
-struct Request {
-    id: i64,
-    text: String,
-    scene: String,
+struct Target {
     path: String,
     revision: i64,
     camera: Value,
     selection: Option<String>,
-}
-
-impl Request {
-    fn json(&self, owner: Option<&str>) -> Value {
-        object([
-            ("id", int(self.id)),
-            ("text", string(&self.text)),
-            ("scene", string(&self.scene)),
-            ("path", string(&self.path)),
-            ("revision", int(self.revision)),
-            ("camera", self.camera.clone()),
-            (
-                "selection",
-                self.selection.as_ref().map_or(Value::Null, string),
-            ),
-            ("claimed_by", owner.map_or(Value::Null, string)),
-        ])
-    }
 }
 
 impl Ask {
@@ -46,44 +27,72 @@ impl Ask {
         Self::default()
     }
 
-    pub(super) fn submit(&mut self, picture: &ProjectPicture, message: &str) -> Result<(), String> {
-        let text = AskAgents::validate_request(message, false, self.pending.len())?;
-        let id = self
-            .serial
-            .checked_add(1)
-            .ok_or("Ask request ids exhausted")?;
-        self.pending.push(Request {
-            id,
-            text: text.to_owned(),
-            scene: picture.name.clone(),
-            path: picture.path.display().to_string(),
-            revision: i64::try_from(picture.revision).map_err(|e| e.to_string())?,
-            camera: camera_value(&picture.camera),
-            selection: picture.selection.clone(),
-        });
-        self.serial = id;
-        Ok(())
+    /// Capture the project view once when the author sends, and drop cancelled targets.
+    pub(super) fn reconcile(&mut self, picture: &ProjectPicture) {
+        self.targets
+            .retain(|id, _| self.inbox.ids().any(|pending| pending == *id));
+        for id in self.inbox.ids() {
+            self.targets.entry(id).or_insert_with(|| Target {
+                path: picture.path.display().to_string(),
+                revision: i64::try_from(picture.revision).unwrap_or(i64::MAX),
+                camera: camera_value(&picture.camera),
+                selection: picture.selection.clone(),
+            });
+        }
+    }
+
+    fn requests(&self) -> Value {
+        array(
+            self.inbox
+                .messages()
+                .map(|(id, mut row)| {
+                    let target = &self.targets[&id];
+                    let walkthrough = row.get("timeline").is_some();
+                    if let Value::Object(fields) = &mut row {
+                        // Keep the project API's stable selection id and camera. Also
+                        // expose the full dock selection and original recording pose.
+                        for (key, _) in fields.iter_mut() {
+                            match key.as_str() {
+                                "selection" => *key = "subjects".into(),
+                                "camera" => *key = "subject_camera".into(),
+                                _ => (),
+                            }
+                        }
+                        fields.extend([
+                            ("path".into(), string(&target.path)),
+                            ("revision".into(), int(target.revision)),
+                            ("camera".into(), target.camera.clone()),
+                            (
+                                "selection".into(),
+                                if walkthrough {
+                                    Value::Null
+                                } else {
+                                    target.selection.as_ref().map_or(Value::Null, string)
+                                },
+                            ),
+                        ]);
+                    }
+                    row
+                })
+                .collect(),
+        )
     }
 
     pub(super) fn context(&mut self, token: &str, args: &Value) -> Result<Value, String> {
-        let ids = self.pending.iter().map(|request| request.id);
-        let action = self.agents.apply(Some(token), args, ids)?;
+        let action = self
+            .inbox
+            .agents
+            .apply(Some(token), args, self.targets.keys().copied())?;
         if let AgentAction::Acknowledge(id) = action {
-            let index = self
-                .pending
-                .iter()
-                .position(|request| request.id == id)
+            self.targets
+                .remove(&id)
                 .ok_or_else(|| format!("no pending request with id {id}"))?;
-            self.pending.remove(index);
-            self.agents.forget(id);
+            self.inbox.remove(id);
         }
-        let requests = array(
-            self.pending
-                .iter()
-                .map(|request| request.json(self.agents.claimed_by(request.id)))
-                .collect(),
-        );
-        let mut result = object([("agents", self.agents.roster()), ("requests", requests)]);
+        let mut result = object([
+            ("agents", self.inbox.agents.roster()),
+            ("requests", self.requests()),
+        ]);
         if let AgentAction::Registered(agent) = action {
             wire::fields(&mut result)?.push(("agent".into(), string(agent)));
         }
@@ -91,26 +100,18 @@ impl Ask {
     }
 
     pub(super) fn detach(&mut self, token: &str) {
-        self.agents.detach(token);
+        self.inbox.agents.detach(token);
     }
 
     pub(super) fn summary(&self) -> (usize, usize) {
-        (self.pending.len(), self.agents.listeners())
+        (self.inbox.ids().len(), self.inbox.agents.listeners())
     }
 
     pub(super) fn snapshot(&self) -> Value {
         object([
-            ("serial", int(self.serial)),
-            ("agents", self.agents.snapshot()),
-            (
-                "requests",
-                array(
-                    self.pending
-                        .iter()
-                        .map(|request| request.json(None))
-                        .collect(),
-                ),
-            ),
+            ("serial", int(self.inbox.serial)),
+            ("agents", self.inbox.agents.snapshot()),
+            ("requests", self.requests()),
         ])
     }
 
@@ -125,7 +126,9 @@ impl Ask {
             .and_then(Value::as_array)
             .ok_or("missing Ask requests")?;
         let mut ids = Vec::new();
-        let mut pending = Vec::new();
+        let mut targets = BTreeMap::new();
+        let mut inbox = AskInbox::default();
+        inbox.serial = serial;
         for row in requests {
             let id = row
                 .get("id")
@@ -133,32 +136,38 @@ impl Ask {
                 .filter(|id| *id > ids.last().copied().unwrap_or(0) && *id <= serial)
                 .ok_or("invalid Ask request id")?;
             let text = wire::text(row, "text")?;
-            AskAgents::validate_request(&text, false, pending.len())?;
+            AskAgents::validate_request(&text, false, targets.len())?;
             let selection = match row.get("selection") {
                 Some(Value::Null) => None,
                 _ => Some(wire::text(row, "selection")?),
             };
-            pending.push(Request {
+            let camera = row.get("camera").ok_or("missing Ask camera")?.clone();
+            inbox.restore_text(
                 id,
                 text,
-                scene: wire::text(row, "scene")?,
-                path: wire::text(row, "path")?,
-                revision: row
-                    .get("revision")
-                    .and_then(Value::as_i64)
-                    .filter(|revision| *revision >= 0)
-                    .ok_or("invalid Ask revision")?,
-                camera: row.get("camera").ok_or("missing Ask camera")?.clone(),
-                selection,
-            });
+                wire::text(row, "scene")?,
+                row.get("subject_camera").unwrap_or(&camera).clone(),
+                row.get("subjects")
+                    .cloned()
+                    .unwrap_or_else(|| array(vec![])),
+            );
+            targets.insert(
+                id,
+                Target {
+                    path: wire::text(row, "path")?,
+                    revision: row
+                        .get("revision")
+                        .and_then(Value::as_i64)
+                        .filter(|revision| *revision >= 0)
+                        .ok_or("invalid Ask revision")?,
+                    camera,
+                    selection,
+                },
+            );
             ids.push(id);
         }
-        let agents = AskAgents::restore(state.get("agents").ok_or("missing Ask agents")?, &ids)?;
-        *self = Self {
-            agents,
-            pending,
-            serial,
-        };
+        inbox.agents = AskAgents::restore(state.get("agents").ok_or("missing Ask agents")?, &ids)?;
+        *self = Self { inbox, targets };
         Ok(())
     }
 }
@@ -168,6 +177,21 @@ mod tests {
     use super::*;
     use genos_mcp::json;
     use genos_scene::{Camera, Floor, Scene, Vec3};
+
+    impl Ask {
+        fn submit(&mut self, picture: &ProjectPicture, text: &str) -> Result<(), String> {
+            let mut editor = genos_editor_dock::Editor::embedded();
+            editor.set_scene_name(&picture.name);
+            editor.swap_inbox(&mut self.inbox);
+            editor.drive(&json::encode(&object([
+                ("do", string("ask")),
+                ("text", string(text)),
+            ])))?;
+            editor.swap_inbox(&mut self.inbox);
+            self.reconcile(picture);
+            Ok(())
+        }
+    }
 
     fn picture() -> ProjectPicture {
         ProjectPicture {

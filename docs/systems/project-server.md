@@ -261,7 +261,11 @@ The other menu entries act on the project.
 
 ## Ask an agent
 
-Click **Ask**, type a request and press Enter. Escape cancels the draft.
+Open **Ask** from the toolbar or a selected object's panel. Type in the
+message field or click the microphone to [record a walkthrough or an
+object message](editor/ask-audio.md). Stop the recording, then press
+Enter or click the send arrow. Escape drops the draft. The × on a
+queued row cancels that request. The panel shows listeners and claims.
 The request records the author's scene path, revision, selection and
 camera at submission. A listener polls the same project's
 `editor.context` over stdio. Submitting a request does not start a
@@ -276,12 +280,20 @@ Codex turn. Check the listener count before expecting a response.
    `"ack":1`, `"listening":false` or `"disconnect":true`. Check the
    request's path and revision before editing. Acknowledge a request
    after completing it. Claims expire when a listener times out or leaves.
-4. Pending requests keep the worker alive after the last disconnect.
-   A planned replacement transfers the queue and claims. Finish a drag
-   or draft first. Requests live in memory and can be lost in a crash.
+4. To read a sent recording, call `editor.context` with
+   `{"selection_id":"…","audio":1}`. For walkthrough events replace
+   `audio` with `events`. Use the returned `next_offset` as `offset`
+   until null. These reads do not renew the listener. The project
+   `selection` is a solid handle or null. See `subjects` for the full
+   selection and `subject_camera` for the initial recording pose.
+5. Pending requests keep the worker alive after the last disconnect.
+   Closing the GUI drops drafts and leaves sent requests in the project
+   queue. A planned replacement transfers text and claims. Finish active
+   edits and acknowledge or cancel queued recordings before replacing
+   the worker. Clips and timelines live only in memory. A crash can
+   lose pending requests.
 
 The original HTTP editor still has its own session, queue and save policy.
-Its voice and walkthrough tools are separate from this text queue.
 
 ## Capture a view
 

@@ -187,6 +187,9 @@ impl Engine {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| object([]));
+        if args.get("audio").is_some() || args.get("events").is_some() {
+            return ask.inbox.request_context(&args);
+        }
         let doc = args
             .get("scene")
             .map_or_else(|| object([]), |scene| object([("scene", scene.clone())]));
@@ -268,7 +271,10 @@ impl Engine {
         } else if method == "tools/call" && tool == "editor.context" {
             let mut result = Self::context(&mut self.views.ask, &token, session, params);
             if let Ok(Value::Object(fields)) = &mut result {
-                fields.push(("author".into(), self.views.inspector_context()));
+                // Audio chunks and walkthrough pages are independent of the live inspector.
+                if fields.iter().any(|(key, _)| key == "requests") {
+                    fields.push(("author".into(), self.views.inspector_context()));
+                }
             }
             Ok(match result {
                 Ok(value) => genos_mcp::tool_content(json::encode(&value), false),
@@ -334,6 +340,11 @@ impl Engine {
                 }
                 if self.views.editing() {
                     return Err("finish the drag or Ask draft before restarting".into());
+                }
+                if self.views.ask.inbox.has_audio() {
+                    return Err(
+                        "acknowledge or cancel queued voice requests before restarting".into(),
+                    );
                 }
                 let documents = self.scene.checkpoint()?;
                 let sessions = self
