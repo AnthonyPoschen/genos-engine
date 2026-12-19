@@ -87,11 +87,65 @@ fn spacing(distant: bool) -> f32 {
     if distant { DISTANT_STEP } else { STEP }
 }
 
-impl GroundRaster {
-    pub(crate) fn capture(world: &World, eye: V3) -> Self {
-        Self::rasterize(world, eye, false)
+// The stream may replace any tile immediately after submission. Copy only
+// geometry that contributes to a requested grid, once even where grids overlap.
+#[derive(Default)]
+pub(crate) struct GroundSnapshot {
+    omit_floor: bool,
+    terrain: Vec<Object>,
+    casters: Vec<(Object, Option<Surface>)>,
+    atlas: std::sync::Arc<MaterialAtlas>,
+}
+
+impl GroundSnapshot {
+    pub(crate) fn capture(
+        world: &World,
+        eye: V3,
+        distant: &[V3],
+        atlas: &mut std::sync::Arc<MaterialAtlas>,
+    ) -> Self {
+        if !enabled(world) {
+            *atlas = std::sync::Arc::default();
+            return Self::default();
+        }
+        let local = |o: &Object| nearby(o, eye, half_extent(false));
+        let needed = |o: &Object| local(o) || distant.iter().any(|&at| nearby(o, at, half_extent(true)));
+        let terrain = world.objects.iter().filter(|o| match &o.kind {
+            DrawKind::Terrain { .. } => local(o),
+            DrawKind::Mesh { surface: Some(i), .. } => {
+                world.surfaces[*i].material_flags & MAT_TERRAIN != 0 && needed(o)
+            }
+            DrawKind::Fixed(_) | DrawKind::Mesh { .. } | DrawKind::SkinnedMesh { .. }
+            | DrawKind::Particles { .. } | DrawKind::Shader { .. } => false,
+        }).cloned().collect();
+        let casters: Vec<_> = world.landscape.iter().filter_map(|caster| {
+            let o = world.objects.get(caster.object)?;
+            let DrawKind::Mesh { surface, .. } = &o.kind else { return None };
+            needed(o).then(|| (o.clone(), surface.map(|i| world.surfaces[i])))
+        }).collect();
+        let source = &world.color_atlas;
+        // Only the CPU colour samples are needed here. Do not duplicate the
+        // streamed mip chains or retain a previous world's texture on a switch.
+        if world.landscape.is_empty() || source.rgba.is_empty() {
+            *atlas = std::sync::Arc::default();
+        } else if source.key != atlas.key || source.key == 0 {
+            *atlas = std::sync::Arc::new(MaterialAtlas {
+                width: source.width,
+                height: source.height,
+                key: source.key,
+                rgba: source.rgba.clone(),
+                ..MaterialAtlas::default()
+            });
+        }
+        Self { omit_floor: hidden_floor(world), terrain, casters, atlas: atlas.clone() }
     }
 
+    pub(crate) fn resolve(&self, eye: V3, distant: bool) -> Ground {
+        GroundRaster::rasterize(self, eye, distant).resolve()
+    }
+}
+
+impl GroundRaster {
     // Prefer a broad underside to isolated trim. Bound the area by the
     // footprint so a dense model cannot win just by having more layers.
     pub(crate) fn roof_anchors(world: &World, eye: V3, limit: usize) -> Vec<V3> {
@@ -142,25 +196,18 @@ impl GroundRaster {
         anchors
     }
 
-    pub(crate) fn distant(world: &World, anchor: V3) -> Self {
-        Self::rasterize(world, anchor, true)
-    }
-
-    fn rasterize(world: &World, eye: V3, distant: bool) -> Self {
+    fn rasterize(input: &GroundSnapshot, eye: V3, distant: bool) -> Self {
         let step = spacing(distant);
         let half = half_extent(distant);
         let origin = eye.map(|v| (v / step).floor() * step - half);
-        if !enabled(world) {
-            return Self::default();
-        }
         let mut grid = Self {
-            omit_floor: hidden_floor(world),
+            omit_floor: input.omit_floor,
             origin,
             distant,
             hits: Vec::new(),
         };
         let linear = crate::gltf_draw::srgb_lut();
-        for obj in world.objects.iter().filter(|o| nearby(o, eye, half)) {
+        for obj in input.terrain.iter().filter(|o| nearby(o, eye, half)) {
             match &obj.kind {
                 DrawKind::Terrain { patch, blend, .. } => {
                     if distant { continue; }
@@ -181,29 +228,17 @@ impl GroundRaster {
                         grid.triangle(vertices, None, false);
                     }
                 }
-                DrawKind::Mesh {
-                    surface: Some(s), ..
-                } if world.surfaces[*s].material_flags & MAT_TERRAIN != 0 => {
-                    grid.mesh(obj, None, false);
-                }
-                DrawKind::Fixed(_)
-                | DrawKind::Mesh { .. }
-                | DrawKind::SkinnedMesh { .. }
-                | DrawKind::Particles { .. }
-                | DrawKind::Shader { .. } => {}
+                DrawKind::Mesh { .. } => grid.mesh(obj, None, false),
+                DrawKind::Fixed(_) | DrawKind::SkinnedMesh { .. }
+                | DrawKind::Particles { .. } | DrawKind::Shader { .. } => {}
             }
         }
         let all_faces = crate::gate::guard(crate::LANDSCAPE_FACES);
-        for caster in &world.landscape {
-            let Some(obj) = world.objects.get(caster.object).filter(|o| nearby(o, eye, half)) else {
-                continue;
-            };
-            let DrawKind::Mesh { surface, .. } = &obj.kind else {
-                continue;
-            };
-            let texture = surface.map(|i| Texture {
-                atlas: &world.color_atlas,
-                surface: world.surfaces[i],
+        for (obj, material) in &input.casters {
+            if !nearby(obj, eye, half) { continue; }
+            let texture = material.map(|surface| Texture {
+                atlas: &input.atlas,
+                surface,
                 linear: &linear,
             });
             grid.mesh(obj, texture, all_faces);
@@ -742,6 +777,34 @@ mod tests {
     }
 
     #[test]
+    fn a_lighting_job_can_finish_after_the_stream_evicts_its_tiles() {
+        let (mut world, eye) = regional_ground();
+        // Distant lighting retains the ground under a roof.
+        let mut roof = world.objects[1].clone();
+        if let DrawKind::Mesh { vertices, surface, .. } = &mut roof.kind {
+            *surface = None;
+            vertices.reverse();
+            for point in vertices {
+                point[1] += 4.;
+            }
+        }
+        roof.bounds.center[1] += 4.;
+        world.objects.push(roof);
+        world.register_landscape(2);
+        let away = [eye[0] + 512., eye[1], eye[2]];
+        let mut atlas = std::sync::Arc::default();
+        let missed = super::GroundSnapshot::capture(&world, away, &[], &mut atlas);
+        assert!(missed.terrain.is_empty());
+        let snapshot = super::GroundSnapshot::capture(&world, away, &[eye, eye], &mut atlas);
+        assert_eq!(snapshot.terrain.len(), 1);
+        world.objects.clear();
+        assert_eq!(snapshot.resolve(away, false).count(), 0);
+        let sheltered = snapshot.resolve(eye, true);
+        assert!(sheltered.underside_samples > 0);
+        assert!(sheltered.count() > 0);
+    }
+
+    #[test]
     fn terrain_colour_invalidates_only_fields_that_sample_the_tile() {
         let (mut world, eye) = regional_ground();
         let outside = [eye[0] + 512., eye[1], eye[2]];
@@ -761,7 +824,8 @@ mod tests {
     #[test]
     fn distant_regional_ground_keeps_its_colour_in_a_local_field() {
         let (world, eye) = regional_ground();
-        let ground = GroundRaster::capture(&world, eye).resolve();
+        let input = super::GroundSnapshot::capture(&world, eye, &[], &mut std::sync::Arc::default());
+        let ground = input.resolve(eye, false);
         let field = FieldVoxels::with_ground(&world.scene, None, eye, false, &ground);
         assert!(!field.cells.is_empty());
         for ((level, _), cell) in &field.cells {

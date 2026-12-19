@@ -355,6 +355,18 @@ The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.
 
 ## Terrain bounce
 
+The renderer chooses the regions to refresh and takes one snapshot of
+the meshes that overlap them. The cone field worker rasterizes the local
+ground and each missing distant region from that snapshot. The stream can
+evict tiles immediately. Only one build can run per renderer. A completed
+build for a different world is discarded. Within a world the previous
+lighting remains visible until the replacement finishes uploading.
+
+For a flight over a populated landscape, set `--gpu-times 1` and inspect
+the `scene` column in `RENDER_US`. It includes snapshot preparation and
+finished field handoff. It used to include hundreds of milliseconds of
+synchronous ground rasterization when the camera changed regions.
+
 The lighting cache checks terrain mesh vertices and colours only for tiles
 that intersect the local field or a resident distant field. Streamed patches
 affect only the local field. Shadow casters can block sunlight from outside
