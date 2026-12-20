@@ -39,6 +39,7 @@ impl Pass<'_> {
         for action in self.events {
             let send = match action.scope {
                 Scope::Global => true,
+                Scope::Owner => peer.owner == action.actor,
                 Scope::Regional { center, radius_m } => {
                     origin.distance_mm(center) <= f64::from(radius_m) * 1000.
                 }

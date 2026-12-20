@@ -17,6 +17,8 @@ pub struct Action {
 pub enum Scope {
     /// A one-time notice to all connected peers.
     Global,
+    /// A one-time event only for the peer controlling the actor.
+    Owner,
     /// Recipients within the radius at the next publication.
     Regional {
         center: crate::NetPos,

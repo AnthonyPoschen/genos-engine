@@ -41,11 +41,24 @@ fn event() -> Action {
     }
 }
 
+fn private_event() -> Action {
+    Action {
+        scope: Scope::Owner,
+        sequence: 2,
+        kind: 8,
+        ..event()
+    }
+}
+
 fn check_replay(bytes: &[u8], ticks: u32) -> Result<(), String> {
     let mut reader = ReplayReader::new(bytes)?;
     for tick in 1..=ticks {
         let frame = reader.next_frame()?.ok_or("early replay EOF")?;
-        let expected = if tick == 1 { vec![event()] } else { vec![] };
+        let expected = if tick == 1 {
+            vec![event(), private_event()]
+        } else {
+            vec![]
+        };
         if frame.tick != tick
             || frame.actions != expected
             || u32::try_from(frame.world.len()) != Ok(TOTAL)
@@ -139,8 +152,9 @@ fn run(ticks: u32) -> Result<(), String> {
             clients.insert(connection, Client::new(connection));
         }
     }
-    let message = event();
-    server.publish(message.actor, message.scope, message.kind, message.data)?;
+    for message in [event(), private_event()] {
+        server.publish(message.actor, message.scope, message.kind, message.data)?;
+    }
     let mut ages = Ages::default();
     let mut times = Vec::new();
     let mut upload = 0;
@@ -188,7 +202,12 @@ fn run(ticks: u32) -> Result<(), String> {
     }
     server.flush()?;
     for (&connection, client) in &mut clients {
-        if server.owner(connection).is_none() || client.take_actions() != [event()] {
+        let owner = server.owner(connection).ok_or("missing owner")?;
+        let mut expected = vec![event()];
+        if owner == id(0) {
+            expected.push(private_event());
+        }
+        if client.take_actions() != expected {
             return Err(format!("disconnected or missed broadcast: {connection:?}"));
         }
     }

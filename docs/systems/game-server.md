@@ -80,6 +80,7 @@ change the data or publish several effects.
 | Server scope | Recipients and lifetime |
 |---|---|
 | `Global` | One event for every connected peer at the next snapshot. |
+| `Owner` | One event only for the peer controlling this actor. The server replay retains it. |
 | `Regional { center, radius_m }` | One event for each view body inside the world-space sphere at the next snapshot. |
 | `Object` | One event for peers with the actor in their interest set. |
 | `Configuration` | Replace the value for this actor and kind. Send to subscribers, including on entry, re-entry and periodic refresh. |
