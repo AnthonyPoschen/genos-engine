@@ -8,14 +8,19 @@ const MODEL: &str = r#"{
     "buffers":[{"uri":"panel.bin","byteLength":36}],
     "bufferViews":[{"buffer":0,"byteLength":36}],
     "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-    "meshes":[{"primitives":[{"attributes":{"POSITION":0}},{"attributes":{"POSITION":0}}]}],
+    "materials":[{"name":"glass","alphaMode":"BLEND","doubleSided":true,
+        "pbrMetallicRoughness":{"baseColorFactor":[0.4,0.6,0.7,0.12]}}],
+    "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]},
+              {"primitives":[{"attributes":{"POSITION":0}},{"attributes":{"POSITION":0}}]}],
     "nodes":[
-        {"mesh":0,"name":"damage.hut.left.support.solid","translation":[1,0,0],"scale":[1,3,1]},
-        {"mesh":0,"name":"damage.hut.right.support.solid","translation":[2,0,0],"scale":[1,3,1]},
-        {"mesh":0,"name":"damage.hut.roof.shell.solid","translation":[3,3,0],"scale":[1,0.2,1]},
-        {"mesh":0,"name":"damage.hut.left.debris","translation":[4,0,0],"scale":[1,0.3,1]},
-        {"mesh":0,"name":"damage.hut.pile.rubble","translation":[5,0,0]},
-        {"mesh":0,"name":"damage.shed.gate.wall.solid","translation":[100,0,0]}
+        {"mesh":0,"name":"damage.hut.left+pane-a.glass.solid","translation":[1,1,0]},
+        {"mesh":0,"name":"damage.hut.left+pane-b.glass.solid","translation":[1,2,0]},
+        {"mesh":1,"name":"damage.hut.left.support.solid","translation":[1,0,0],"scale":[1,3,1]},
+        {"mesh":1,"name":"damage.hut.right.support.solid","translation":[2,0,0],"scale":[1,3,1]},
+        {"mesh":1,"name":"damage.hut.roof.shell.solid","translation":[3,3,0],"scale":[1,0.2,1]},
+        {"mesh":1,"name":"damage.hut.left.debris","translation":[4,0,0],"scale":[1,0.3,1]},
+        {"mesh":1,"name":"damage.hut.pile.rubble","translation":[5,0,0]},
+        {"mesh":1,"name":"damage.shed.gate.wall.solid","translation":[100,0,0]}
     ]
 }"#;
 
@@ -81,8 +86,23 @@ fn cached_draws_follow_breaks_collapse_and_reset() -> Result<(), Box<dyn std::er
         |nodes: &[[f32; 2]]| nodes.iter().flat_map(|&xy| [xy; 2]).collect::<Vec<_>>();
     let intact = both_primitives(&[[1., 0.], [2., 0.], [3., 3.], [100., 0.]]);
     assert_eq!(packed(&live, &mut cache, all), intact);
+    let glass = |live: &LiveScene, cache: &mut FrameMemory| {
+        let mut view = identity_pose();
+        view[0] = 0.125;
+        view[5] = 0.125;
+        cache.begin_frame();
+        let frame = pack_frame(live.world(), &view, [0., 1., 0.], cache);
+        cache.finish_frame();
+        frame.glass.len()
+    };
+    assert_eq!(glass(&live, &mut cache), 6);
+    obstacles.destroy_piece(hit("left+pane-a")?, 2);
+    live.sync_terrain_damage(0.);
+    assert_eq!(glass(&live, &mut cache), 3);
+    assert_eq!(packed(&live, &mut cache, all), intact);
     obstacles.destroy_piece(hit("left")?, 2);
     live.sync_terrain_damage(0.);
+    assert_eq!(glass(&live, &mut cache), 0);
     assert_eq!(
         packed(&live, &mut cache, all),
         both_primitives(&[[2., 0.], [3., 3.], [4., 0.], [100., 0.]])
@@ -112,6 +132,7 @@ fn cached_draws_follow_breaks_collapse_and_reset() -> Result<(), Box<dyn std::er
     obstacles.reset_damage();
     live.sync_terrain_damage(0.);
     assert_eq!(packed(&live, &mut cache, all), intact);
+    assert_eq!(glass(&live, &mut cache), 6);
     fs::remove_dir_all(dir)?;
     Ok(())
 }

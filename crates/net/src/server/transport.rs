@@ -18,6 +18,7 @@ const ACCEPT: &[u8] = b"GNA";
 const REFUSE: &[u8] = b"GNR";
 
 struct Peer {
+    key: Option<[u8; 32]>,
     owner: NetId,
     connection: ConnectionId,
     last_seen: u64,
@@ -93,6 +94,18 @@ impl<W: Write> Host<W> {
         std::mem::take(&mut self.disconnected)
     }
 
+    #[must_use]
+    pub fn connected(&self) -> usize {
+        self.server.peers.len()
+    }
+
+    /// Release a guest immediately. The caller owns cleanup of its body.
+    pub fn disconnect(&mut self, id: ConnectionId) -> Option<NetId> {
+        let addr = self.addresses.remove(&id)?;
+        self.peers.remove(&addr);
+        self.server.disconnect(id)
+    }
+
     /// Admit only after a round trip from the claimed address. Call once per tick.
     ///
     /// # Errors
@@ -101,6 +114,24 @@ impl<W: Write> Host<W> {
         &mut self,
         local_input: Option<InputFrame>,
         mut admit: impl FnMut(&mut Server<W>, SocketAddr) -> Result<NetId, String>,
+    ) -> Result<(), String> {
+        self.poll_with_key(local_input, |server, addr, key| {
+            if key.is_some() {
+                return Err("unsupported admission key".into());
+            }
+            admit(server, addr)
+        })
+    }
+
+    /// Pass an optional plaintext key to the game after the address challenge.
+    /// Use only on trusted networks. A key is never part of a replay.
+    ///
+    /// # Errors
+    /// A socket read fails or the server rejects local input.
+    pub fn poll_with_key(
+        &mut self,
+        local_input: Option<InputFrame>,
+        mut admit: impl FnMut(&mut Server<W>, SocketAddr, Option<[u8; 32]>) -> Result<NetId, String>,
     ) -> Result<(), String> {
         let now = self.server.now_us();
         self.peers.retain(|_, peer| {
@@ -116,7 +147,7 @@ impl<W: Write> Host<W> {
         });
         for (from, bytes) in self.socket.receive_limit(MAX_DATAGRAMS)? {
             if let Some(join) = bytes.strip_prefix(JOIN) {
-                if !matches!(join.len(), 34 | 42) {
+                if !matches!(join.len(), 34 | 42 | 74) {
                     self.rejected += 1;
                     continue;
                 }
@@ -159,7 +190,7 @@ impl<W: Write> Host<W> {
         &mut self,
         from: SocketAddr,
         join: &[u8],
-        admit: &mut impl FnMut(&mut Server<W>, SocketAddr) -> Result<NetId, String>,
+        admit: &mut impl FnMut(&mut Server<W>, SocketAddr, Option<[u8; 32]>) -> Result<NetId, String>,
     ) -> Result<Vec<u8>, &'static str> {
         let Some((version, rest)) = join.split_first_chunk::<2>() else {
             return Err("invalid join");
@@ -179,16 +210,21 @@ impl<W: Write> Host<W> {
         if proof.is_empty() {
             return Ok([CHALLENGE, &challenge(epoch)].concat());
         }
+        let (proof, extra) = proof.split_at(8);
+        let key = extra.try_into().ok();
         if proof != challenge(epoch) && proof != challenge(epoch.saturating_sub(1)) {
             return Err("expired challenge");
         }
         let (id, owner) = if let Some(peer) = self.peers.get(&from) {
+            if peer.key != key {
+                return Err("address in use");
+            }
             (peer.connection, peer.owner)
         } else {
             if !self.server.has_capacity() {
                 return Err("server full");
             }
-            let owner = admit(&mut self.server, from).map_err(|_| "admission denied")?;
+            let owner = admit(&mut self.server, from, key).map_err(|_| "admission denied")?;
             let id = self
                 .server
                 .connect(owner)
@@ -197,6 +233,7 @@ impl<W: Write> Host<W> {
             self.peers.insert(
                 from,
                 Peer {
+                    key,
                     owner,
                     connection: id,
                     last_seen: now,
@@ -240,6 +277,7 @@ pub struct Remote {
     socket: UdpEdge,
     host: SocketAddr,
     hello: Vec<u8>,
+    key: Option<[u8; 32]>,
     challenge: Option<[u8; 8]>,
     retry_at: u64,
     last_heard: Option<u64>,
@@ -261,11 +299,26 @@ impl Remote {
             owner: None,
             socket: UdpEdge::bind(SocketAddr::new(ip, 0))?,
             host: addr,
+            key: None,
             hello: [JOIN, &PROTOCOL_VERSION.to_le_bytes(), &manifest].concat(),
             challenge: None,
             retry_at: 0,
             last_heard: None,
         })
+    }
+
+    /// Send a plaintext admission key with the challenge response.
+    ///
+    /// # Errors
+    /// The local socket cannot bind.
+    pub fn connect_with_key(
+        addr: SocketAddr,
+        manifest: [u8; 32],
+        key: [u8; 32],
+    ) -> Result<Self, String> {
+        let mut remote = Self::connect(addr, manifest)?;
+        remote.key = Some(key);
+        Ok(remote)
     }
 
     /// Use a monotonic clock. Queue reliable actions on the connected client.
@@ -288,8 +341,11 @@ impl Remote {
                 .and_then(|b| b.try_into().ok())
             {
                 self.challenge = Some(challenge);
-                self.socket
-                    .send(self.host, &[self.hello.as_slice(), &challenge].concat())?;
+                let mut response = [self.hello.as_slice(), &challenge].concat();
+                if let Some(key) = self.key {
+                    response.extend(key);
+                }
+                self.socket.send(self.host, &response)?;
             } else if let Some((proof, rest)) = bytes
                 .strip_prefix(ACCEPT)
                 .and_then(<[u8]>::split_first_chunk::<8>)
@@ -464,6 +520,34 @@ mod tests {
         ] {
             assert_eq!(client.view().unwrap().1[&OWNER].body.state, 42);
         }
+    }
+
+    #[test]
+    fn a_reused_address_cannot_claim_a_keyed_owner() {
+        let mut host = host(None);
+        let key = [9; 32];
+        let mut remote = Remote::connect_with_key(host.addr().unwrap(), CONTENT, key).unwrap();
+        for now in 0..3 {
+            remote.poll(now, None).unwrap();
+            host.poll_with_key(None, |server, addr, supplied| {
+                assert_eq!(supplied, Some(key));
+                admit(server, addr)
+            })
+            .unwrap();
+        }
+        assert_eq!(remote.owner, Some(OWNER));
+        remote.client = None;
+        remote.owner = None;
+        remote.key = None;
+        remote.poll(RETRY_US, None).unwrap();
+        host.poll(None, admit).unwrap();
+        remote.poll(RETRY_US + 1, None).unwrap();
+        host.poll(None, admit).unwrap();
+        assert!(remote
+            .poll(RETRY_US + 2, None)
+            .unwrap_err()
+            .contains("address in use"));
+        assert_eq!(host.connected(), 1);
     }
 
     fn connected() -> (Host<std::io::Sink>, Remote) {

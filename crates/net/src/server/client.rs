@@ -253,6 +253,7 @@ pub(crate) fn encode_action(action: &Action) -> Vec<u8> {
         }
         Scope::Object => bytes.push(2),
         Scope::Configuration => bytes.push(3),
+        Scope::Owner => bytes.push(4),
     }
     bytes.extend(action.kind.to_le_bytes());
     bytes.extend_from_slice(&action.data);
@@ -278,6 +279,7 @@ pub(crate) fn decode_action(mut bytes: &[u8]) -> Result<Action, String> {
         },
         [2] => Scope::Object,
         [3] => Scope::Configuration,
+        [4] => Scope::Owner,
         _ => return Err("invalid action scope".into()),
     };
     let (kind, data) = decode_request(bytes)?;

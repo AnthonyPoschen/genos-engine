@@ -44,10 +44,12 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Display
 
-- **A dry river in an HDR capture.** Compare the window with the saved
-  image at the same eye. On an HDR output the editor PNG can omit both
-  the water pass and the toolbar. For a repeatable capture, launch the
-  same view with `GENOS_HDR_OUTPUT=sdr`. Check the waterline against a
+- **A dry river or blank mirror in an HDR capture.** Compare the window
+  with the saved image at the same eye. An earlier HDR capture missed
+  the Humvee mirror, glass and toolbar together. If controls are also
+  missing, check [HDR compositing](../../docs/systems/hdr-output-design.md)
+  and repeat with `GENOS_HDR_OUTPUT=sdr` before changing the mesh.
+  Check the waterline against a
   pier or bank and the wake against a moving hull before editing the bed.
   This checks the SDR frame. Use the compositor to check the live window.
 

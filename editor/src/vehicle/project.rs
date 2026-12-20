@@ -68,6 +68,54 @@ impl PreviewVehicle {
         Mat4::from_cols(self.vehicle.car.body())
     }
 
+    /// Set the fraction of the authored hatch angle for the next placement.
+    ///
+    /// # Errors
+    /// The vehicle has no hatch or the fraction is outside 0 to 1.
+    pub fn set_hatch_opening(&mut self, fraction: f32) -> Result<(), String> {
+        if !(0.0..=1.0).contains(&fraction) {
+            return Err("hatch opening must be between 0 and 1".into());
+        }
+        let hatch = self
+            .vehicle
+            .controls
+            .iter_mut()
+            .find(|control| control.motion.opening().is_some())
+            .ok_or("vehicle has no hatch")?;
+        hatch.motion = super::Motion::hatch(fraction);
+        Ok(())
+    }
+
+    /// Fraction of the authored hatch angle, if the vehicle has a hatch.
+    #[must_use]
+    pub fn hatch_opening(&self) -> Option<f32> {
+        self.vehicle.hatch_opening()
+    }
+
+    /// Step a parked vehicle with weight at a point in vehicle coordinates.
+    /// Supply zero kg to let the suspension rebound.
+    ///
+    /// # Errors
+    /// Invalid time or load, missing suspension for a load, or missing scene data.
+    pub fn settle(
+        &mut self,
+        live: &mut LiveScene,
+        seconds: f32,
+        support_kg: f32,
+        local_point: Vec3,
+    ) -> Result<(), String> {
+        let mut result = Err("vehicle requires terrain");
+        live.with_terrain_physics(|ground, trees| {
+            result = self
+                .vehicle
+                .car
+                .settle(seconds, support_kg, local_point, ground, trees);
+        });
+        result?;
+        self.vehicle.active = false;
+        self.place(live)
+    }
+
     /// Engine and tyre audio while driving. Parked vehicles are silent.
     #[must_use]
     pub fn drive_sound(&self, live: &LiveScene) -> Option<super::Drive> {
@@ -124,7 +172,11 @@ impl PreviewVehicle {
     fn look(&mut self, controls: &Controls<'_>) {
         let vehicle = &mut self.vehicle;
         vehicle.active = true;
-        vehicle.cab ^= controls.pressed(Key::key_c) || controls.pressed(Key::gamepad_right_stick_press);
+        for control in &mut vehicle.controls {
+            control.motion.advance(controls.pressed(Key::key_h), controls.seconds);
+        }
+        vehicle.cab ^=
+            controls.pressed(Key::key_c) || controls.pressed(Key::gamepad_right_stick_press);
         vehicle.look[0] += controls.look[0];
         vehicle.look[1] = (vehicle.look[1] + controls.look[1]).clamp(-1., 0.6);
     }

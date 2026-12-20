@@ -2519,3 +2519,24 @@ fn gpu_culling_keeps_crowns_above_the_ridge() -> Result<(), String> {
 fn hiz_keeps_plants_visible_through_a_gap() -> Result<(), String> {
     plant_hiz::hiz_keeps_plants_visible_through_a_gap()
 }
+
+#[test]
+fn transient_defocus_softens_the_presented_world_and_releases_it() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let world = shipped_hall();
+    let camera = Camera::opening();
+    let contrast = |frame: &PresentedFrame| {
+        frame.luma().windows(2).map(|p| (p[1] - p[0]).powi(2)).sum::<f64>()
+    };
+    let before = contrast(&settled(window, renderer, &world, &camera, DebugView::default()));
+    renderer.set_defocus(1.0);
+    let blurred = contrast(&PresentedFrame::from_draw(window, renderer, &world, &camera));
+    renderer.set_defocus(0.0);
+    let after = contrast(&PresentedFrame::from_draw(window, renderer, &world, &camera));
+    eprintln!("horizontal edge energy before {before}, blurred {blurred}, restored {after}");
+    assert!(blurred < before * 0.5 && after > before * 0.75);
+}
+
+include!("gate_presented/optics.rs");

@@ -128,6 +128,15 @@ enum Motion {
 }
 
 impl Motion {
+    fn hatch(fraction: f32) -> Self {
+        // Invert the smoothstep in opening() so manual control resumes at this angle.
+        let travel = 0.5 + (((2. * fraction - 1.).asin()) / 3.).sin();
+        Self::Hatch {
+            open: fraction >= 0.5,
+            travel,
+        }
+    }
+
     fn advance(&mut self, toggle: bool, dt: f32) {
         if let Self::Hatch { open, travel } = self {
             if toggle {
@@ -298,10 +307,7 @@ impl Control {
                         .get("hatch_open")
                         .map_or(Some(false), Value::as_bool)
                         .ok_or("vehicle hatch_open must be a boolean")?;
-                    Motion::Hatch {
-                        open,
-                        travel: if open { 1. } else { 0. },
-                    }
+                    Motion::hatch(if open { 1. } else { 0. })
                 }
                 _ => Motion::Steering,
             };
@@ -804,11 +810,19 @@ mod tests {
     use super::Motion;
 
     #[test]
+    fn driver_resumes_at_the_project_hatch_angle() {
+        let mut hatch = Motion::hatch(0.75);
+        assert!(matches!(hatch.opening(), Some(f) if (f - 0.75).abs() < 1e-6));
+        hatch.advance(true, 0.1);
+        assert!(matches!(hatch.opening(), Some(f) if f > 0.5 && f < 0.75));
+        let mut open = Motion::hatch(1.);
+        open.advance(true, 1.1);
+        assert_eq!(open.opening(), Some(0.));
+    }
+
+    #[test]
     fn hatch_reverses_mid_swing_and_stops_at_both_limits() {
-        let mut hatch = Motion::Hatch {
-            open: false,
-            travel: 0.,
-        };
+        let mut hatch = Motion::hatch(0.);
         hatch.advance(true, 0.55);
         assert_eq!(hatch.opening(), Some(0.5));
         hatch.advance(true, 0.1);

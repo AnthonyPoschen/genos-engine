@@ -5,6 +5,9 @@
 //! with `--features knockout` and `GENOS_KNOCKOUT` set to the guard they are
 //! removing. The gate must then go red.
 
+/// Per-frame scene defocus before the interface pass.
+pub const DEFOCUS: &str = "defocus";
+
 /// The surface-cache value writes.
 ///
 /// Stage F0 knocks this out so a presented-frame test can prove it reads the
@@ -188,6 +191,12 @@ pub const SHAPE_GROWTH: &str = "shape_growth";
 
 /// Project close terrain surfaces relative to the eye.
 pub const TERRAIN_DEPTH: &str = "terrain_depth";
+
+/// Draw a planar mirror using the current rigid mesh pose.
+pub const MESH_MIRROR: &str = "mesh_mirror";
+
+/// Blend thin panes over the lit scene.
+pub const THIN_GLASS: &str = "thin_glass";
 /// Blend terrain height, normal and albedo toward the next level.
 pub const TERRAIN_MORPH: &str = "terrain_morph";
 /// Replace below-horizon sky with terrain reflection for escaping cones.
@@ -282,6 +291,7 @@ mod tests {
     #[test]
     fn a_named_guard_stays_on_in_the_shipping_build() {
         assert!(super::guard(super::CACHE_FILL));
+        assert!(super::guard(super::DEFOCUS));
         assert!(super::guard(super::DIRECT_IN_COMPOSE));
         assert!(super::guard(super::BOUNCE_IN_COMPOSE));
         assert!(super::guard(super::MOVING_LAMP_WALL));

@@ -1600,7 +1600,7 @@ impl Gpu {
         } else {
             // Device-local storage for the encode pass and fp16 transfer-src; host
             // readbacks stage through copy_device_range on demand.
-            self.make_buffer(encode_bytes, 0x20 | 0x1, Memory::Device)?
+            self.make_buffer(encode_bytes, 0x20 | 0x1 | 0x2, Memory::Device)?
         };
         self.lighting.bloom = if chain.bloom_bytes == 0 {
             Buffer::empty()
@@ -5218,7 +5218,9 @@ impl Gpu {
             }
             unsafe {
                 (self.fns.cmd_bind_pipe)(self.cmd, 1, self.lighting.agx_pipe);
-                self.push_display_words(pc);
+                let mut display = pc;
+                display[2] = u32::from(self.defer_hdr());
+                self.push_display_words(display);
                 (self.fns.cmd_dispatch)(
                     self.cmd,
                     w.div_ceil(8).max(1),
@@ -7711,3 +7713,5 @@ mod level0_layout {
         assert!(end < u64::from(u32::MAX), "key words {end} do not fit in a shader index");
     }
 }
+
+include!("hdr_composite.rs");

@@ -16,6 +16,7 @@ layout(push_constant) uniform Push {
     uint height;
     uint bits;
     uint red_shift;
+    float defocus;
 } push;
 
 uint load_at(int x, int y) {
@@ -59,6 +60,24 @@ void main() {
     uint packed = load_at(pixel.x, pixel.y);
     uint index = uint(pixel.y) * push.width + uint(pixel.x);
     vec3 rgb_m = unpack_rgb(packed);
+    // The transient lens filter replaces edge AA while active. One dispatch
+    // reads the original scene, leaving subsequent overlays in focus.
+    if (push.defocus > 0.0) {
+        const int RADIUS = 3;
+        const float REFERENCE_HEIGHT = 540.0;
+        const float MAX_STRIDE = 3.0;
+        const float TAP_COUNT = 49.0;
+        float stride = clamp(push.defocus * float(push.height) / REFERENCE_HEIGHT, 1.0, MAX_STRIDE);
+        vec3 sum = vec3(0.0);
+        for (int y = -RADIUS; y <= RADIUS; ++y) {
+            for (int x = -RADIUS; x <= RADIUS; ++x) {
+                ivec2 tap = pixel + ivec2(round(vec2(x, y) * stride));
+                sum += unpack_rgb(load_at(tap.x, tap.y));
+            }
+        }
+        dst.pixels[index] = pack_rgb(mix(rgb_m, sum / TAP_COUNT, push.defocus), packed);
+        return;
+    }
     float luma_m = luma_of(rgb_m);
     float luma_n = luma_of(unpack_rgb(load_at(pixel.x, pixel.y - 1)));
     float luma_s = luma_of(unpack_rgb(load_at(pixel.x, pixel.y + 1)));

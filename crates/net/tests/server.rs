@@ -82,6 +82,7 @@ fn scope_controls_delivery_and_only_configuration_follows_object_into_view() -> 
     let b = host.connect(id(2))?;
     let mut peers = vec![(a, Client::new(a)), (b, Client::new(b))];
     host.publish(id(3), Scope::Global, 1, vec![9])?;
+    host.publish(id(1), Scope::Owner, 5, vec![42])?;
     host.publish(
         id(3),
         Scope::Regional {
@@ -95,7 +96,7 @@ fn scope_controls_delivery_and_only_configuration_follows_object_into_view() -> 
     host.publish(id(3), Scope::Configuration, 4, vec![1])?;
     deliver(&mut host, &mut peers)?;
     let kinds = |c: &mut Client| c.take_actions().iter().map(|a| a.kind).collect::<Vec<_>>();
-    assert_eq!(kinds(&mut peers[0].1), [1, 3, 4]);
+    assert_eq!(kinds(&mut peers[0].1), [1, 5, 3, 4]);
     assert_eq!(kinds(&mut peers[1].1), [1, 2]);
     host.publish(id(3), Scope::Configuration, 4, vec![2])?;
     deliver(&mut host, &mut peers)?;

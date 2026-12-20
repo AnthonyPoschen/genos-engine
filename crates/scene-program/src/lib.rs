@@ -1655,6 +1655,7 @@ fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lam
             roughness: 1.0,
             metallic: 0.0,
             material_flags: genos_render::MAT_BASE,
+            ..Default::default()
         });
     }
     world.color_atlas = genos_render::MaterialAtlas::from_rgba(atlas.width, atlas.height, atlas.rgba);

@@ -176,12 +176,48 @@ uint pack_bgra(vec3 rgb) {
     return c.b | (c.g << 8u) | (c.r << 16u) | (255u << 24u);
 }
 
+const uint BEFORE_COMPOSITE = 1u;
+const uint AFTER_COMPOSITE = 2u;
+
+vec3 composite_pixel(uint index) {
+    if (abs(hdr.extra.z - FMT_R16F) < 1.0) {
+        return vec3(unpackHalf2x16(encode.words[index * 2u]), unpackHalf2x16(encode.words[index * 2u + 1u]).x);
+    }
+    uint word = outc.px[index];
+    vec3 rgb = vec3(uvec3(word, word >> 10u, word >> 20u) & 1023u) / CODE_10BIT;
+    return abs(hdr.extra.z - FMT_A2B10) < 1.0 ? rgb : rgb.bgr;
+}
+
+void display_pixel(uint index, uvec2 p, vec3 formed) {
+    outc.px[index] = pack_rgb(dither8(formed, p));
+    if (hdr.v.w > MODE_LO) {
+        vec3 linear = pow(max(formed, vec3(0.0)), vec3(DISPLAY_GAMMA));
+        float white = hdr.extra.x;
+        vec3 encoded = hdr.v.w < MODE_HI ? hdr10_of(linear, white) : scrgb_of(linear, white);
+        uint pixels = pc.dims.x * pc.dims.y;
+        store_rgb16(index * 2u, encoded, 1.0);
+        // BGRA follows the packed fp16 image. A readback of an HDR swapchain
+        // would otherwise hand PQ or fp16 words to a BGRA8 reader.
+        encode.words[pixels * 2u + index] = pack_bgra(dither8(formed, p));
+        float fmt = hdr.extra.z;
+        if (abs(fmt - FMT_A2B10) < 1.0) {
+            outc.px[index] = pack_a2b10(encoded);
+        } else if (abs(fmt - FMT_A2R10) < 1.0) {
+            outc.px[index] = pack_a2r10(encoded);
+        }
+    }
+}
+
 void main() {
     uvec2 p = gl_GlobalInvocationID.xy;
     if (p.x >= pc.dims.x || p.y >= pc.dims.y) {
         return;
     }
     uint index = p.y * pc.dims.x + p.x;
+    if (pc.dims.z == AFTER_COMPOSITE) {
+        display_pixel(index, p, composite_pixel(index));
+        return;
+    }
     vec4 stored = scene_load(index);
     vec3 scene = stored.rgb;
     // A debug view's pixel (lighting_compose.comp): a display code, shown as it is.
@@ -213,21 +249,13 @@ void main() {
     if (as_is) {
         formed = clamp(scene, 0.0, 1.0);
     }
-    outc.px[index] = pack_rgb(dither8(formed, p));
-    if (hdr.v.w > MODE_LO) {
-        vec3 linear = pow(max(formed, vec3(0.0)), vec3(DISPLAY_GAMMA));
-        float white = hdr.extra.x;
-        vec3 encoded = hdr.v.w < MODE_HI ? hdr10_of(linear, white) : scrgb_of(linear, white);
-        uint pixels = pc.dims.x * pc.dims.y;
-        store_rgb16(index * 2u, encoded, 1.0);
-        // BGRA follows the packed fp16 image. A readback of an HDR swapchain
-        // would otherwise hand PQ or fp16 words to a BGRA8 reader.
-        encode.words[pixels * 2u + index] = pack_bgra(dither8(formed, p));
-        float fmt = hdr.extra.z;
-        if (abs(fmt - FMT_A2B10) < 1.0) {
-            outc.px[index] = pack_a2b10(encoded);
-        } else if (abs(fmt - FMT_A2R10) < 1.0) {
-            outc.px[index] = pack_a2r10(encoded);
+    if (pc.dims.z == BEFORE_COMPOSITE) {
+        if (abs(hdr.extra.z - FMT_R16F) < 1.0) {
+            store_rgb16(index * 2u, formed, 1.0);
+        } else {
+            outc.px[index] = abs(hdr.extra.z - FMT_A2B10) < 1.0 ? pack_a2b10(formed) : pack_a2r10(formed);
         }
+        return;
     }
+    display_pixel(index, p, formed);
 }

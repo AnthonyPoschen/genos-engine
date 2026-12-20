@@ -6,6 +6,15 @@ The renderer owns the Vulkan draw. It turns a world and a camera into one presen
 
 A game can submit fixed shapes today, and can submit meshes, particles, and shader draws as those features grow. Objects outside the view are not rasterized. Hidden objects are not rasterized. Both still feed the light field when `affects_light` is true.
 
+## Transient defocus
+
+`Renderer::set_defocus` controls scene softness on the current view. Read it back with `Renderer::defocus`.
+Values above zero replace the edge filter with a square blur in the display resolve.
+The overlay stays sharp. Zero returns to the selected antialias mode.
+The resolve supports 8-bit and 10-bit packed display formats. Floating-point scRGB bypasses it.
+Run `cargo test -p genos-render --test gate_presented transient_defocus -- --nocapture`
+to compare horizontal edge contrast before, during and after the effect.
+
 ## Window performance counters
 
 The [project editor](project-server.md#native-settings) opens its renderer
@@ -486,6 +495,16 @@ On HDR10, interpreting each packed 10-bit pixel as three 8-bit channels once cov
 Run `cargo test -p genos-render --lib fxaa_uses_the_display_channels` to check both channel orders at both widths and the scRGB bypass. Run `cargo test -p genos-render --test aa_picture` on an SDR compositor to check edge smoothing and flat colours.
 
 For the displayed HDR image, enable FXAA in a textured scene. Check that `render.get_hdr` reports `hdr10` and format 64 or 58. Capture the visible window at a fixed pose with FXAA off and on. On Wayland, use `grim -g "X,Y WIDTHxHEIGHT" display.png` with the window bounds. Look for saturated blue pixels across neutral surfaces. The editor's HDR screenshot reads the parallel SDR encode buffer, so it can look clean even when the filter corrupts the displayed image.
+
+### Checking overlays in editor screenshots
+
+On HDR displays, `editor.png` can show the terrain without the game interface.
+The renderer writes the SDR copy before it draws the overlay.
+
+Set `GENOS_HDR_OUTPUT=sdr` for the capture. For example, run
+`GENOS_HDR_OUTPUT=sdr ./target/release/genos-editor --headless --frames 60 --out /tmp/genos-ui`.
+Check `/tmp/genos-ui/editor.png` for the editor controls. This verifies the SDR overlay.
+Use a window capture to check the HDR result.
 
 ## Building material atlases
 

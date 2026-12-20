@@ -21,7 +21,7 @@ impl Suspension {
             let force = self.spring[i] + bar;
             let vertical = normal.dot(p.travel_axis) - force;
             self.wheel_speed[i] += (vertical / wheel.unsprung_kg - G) * dt;
-            self.apply_chassis(body, wheel, i, (normal - Vec3::Y * vertical) * dt);
+            self.apply_chassis(body, wheel, p.arm, (normal - Vec3::Y * vertical) * dt);
         }
 
         // Solve damping at the end-of-step relative velocity so a light
@@ -59,16 +59,16 @@ impl Suspension {
         &self,
         body: &mut Body,
         wheel: WheelTuning,
-        i: usize,
+        arm: Vec3,
         impulse: Vec3,
     ) {
         let sprung = self.tune.mass_kg - 4. * wheel.unsprung_kg;
-        body.apply_impulse(self.patches[i].arm, impulse);
+        body.apply_impulse(arm, impulse);
         body.velocity.y += impulse.y * (sprung.recip() - body.inverse_mass);
     }
 
     fn exchange(&mut self, body: &mut Body, wheel: WheelTuning, i: usize, impulse: f32) {
-        self.apply_chassis(body, wheel, i, Vec3::Y * impulse);
+        self.apply_chassis(body, wheel, self.patches[i].arm, Vec3::Y * impulse);
         self.wheel_speed[i] -= impulse / wheel.unsprung_kg;
     }
 

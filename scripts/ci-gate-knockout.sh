@@ -8,6 +8,9 @@ cd "$root"
 
 # binary:test:guard
 tests=(
+  "gate_presented:a_mesh_mirror_follows_its_pose_and_respects_depth:mesh_mirror"
+  "gate_presented:thin_glass_transmits_the_scene_and_stays_behind_opaque_objects:thin_glass"
+  "gate_presented:transient_defocus_softens_the_presented_world_and_releases_it:defocus"
   "gate_presented:water_flows_below_a_dry_deck:water_clock"
   "gate_presented:river_motion_reaches_the_far_bank:water_clock"
   "gate_presented:the_gpu_ocean_matches_the_sampled_waterline:ocean_waves"

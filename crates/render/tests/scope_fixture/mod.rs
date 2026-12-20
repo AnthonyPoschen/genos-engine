@@ -209,6 +209,7 @@ pub fn chart_world(camera: &Camera, bars: bool) -> (World, usize) {
         roughness: 0.8,
         metallic: 0.0,
         material_flags: MAT_VIEWMODEL,
+        ..Default::default()
     });
     let surface = world.surfaces.len() - 1;
     // The optic's body: a block round the lens's axis, narrower than the

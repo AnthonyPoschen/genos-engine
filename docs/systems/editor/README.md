@@ -480,6 +480,11 @@ Keep editor dependencies out of the game runtime. The editor calls `Scene::from_
 
 ### Preview project controls
 
+A preview can return transient scene softness with `Preview::defocus` and listener filtering with
+`Preview::muffle`. Both inputs range from zero to one and default to zero.
+The editor and standalone host apply these values to the [scene](../renderer.md#transient-defocus)
+and [project sound bank](../audio.md). A game that owns a separate audio stream sets its listener filter directly.
+
 For a separate game executable, use [launch_game](../packaging.md#start-a-game-that-uses-play). It runs the project callback without the editor interface or MCP server.
 
 A project's development binary can depend on `genos-editor` and call
@@ -505,7 +510,10 @@ Return `true` from `Preview::capture_mouse` for continuous mouse look in
 Play and the standalone game. The window hides and locks the pointer
 while it has focus. A project menu, full-screen overlay or pixel screen
 releases it. In editor Play, press Escape while the pointer is locked
-to stop and restore the saved camera.
+to stop and restore the saved camera. A project can return true from
+`Preview::handles_escape` to receive that press instead. Its menu can
+release the pointer so the player can click **Stop**. Use `Controls::sample`
+to exercise the same project bindings with replayed device input.
 
 Return a `PlayMenu` from `Preview::menu` for a list of project actions.
 The panel shows the title and status even when the list is empty.
@@ -532,6 +540,18 @@ error that leaves the scene intact. Pass the other vehicles’ hulls to
 Call `park` on exit. In `leave`, call `remove` in reverse spawn order
 before removing models you loaded earlier. The `project_vehicle` test
 checks that a failed spawn and a full teardown restore the world.
+
+For a parked vehicle, call `settle` each frame with elapsed seconds,
+the supported mass in kg and the contact point in vehicle coordinates.
+A nonzero load requires suspension. Each tick applies the weight at that
+point. Inspect `body()` for the resulting pitch, roll and height. Pass
+zero kg to release the load. The load applies only during `settle`.
+`present` resets the local suspension to the supplied pose.
+
+Call `set_hatch_opening` before placement to set a fraction of
+`hatch_degrees`, from 0 (closed) to 1 (open). Read the fraction with
+`hatch_opening()`. A driver can press **H** to reverse the hatch.
+The setter rejects a missing hatch or a fraction outside the range.
 
 For automation check `camera.play_available` in `editor.context`, drive
 `{"do":"command","id":"play"}`, then send the same command with id

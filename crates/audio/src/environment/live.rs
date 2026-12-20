@@ -36,6 +36,13 @@ impl LiveAudio {
         })
     }
 
+    /// Apply the current frame's listener filter when the project bank is ready.
+    pub fn set_muffle(&self, amount: f32) {
+        if let Some(sound) = &self.playing {
+            sound.audio().set_muffle(amount);
+        }
+    }
+
     pub fn mute(&self, muted: bool) {
         self.muted.set(muted);
         if let Some(sound) = &self.playing {

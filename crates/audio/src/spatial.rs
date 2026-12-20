@@ -243,6 +243,11 @@ impl SpatialStream {
         result
     }
 
+    /// Set the transient low-pass intensity on this stream. Zero bypasses it.
+    pub fn set_muffle(&self, amount: f32) {
+        self.stream.set_muffle(amount);
+    }
+
     #[must_use]
     pub fn stats(&self) -> SpatialStats {
         let c = &self.counters;

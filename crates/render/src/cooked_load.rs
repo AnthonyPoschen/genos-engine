@@ -385,6 +385,7 @@ pub(crate) fn block_surface(
             0.0
         },
         material_flags: flags,
+        ..Surface::default()
     }
 }
 

@@ -111,6 +111,10 @@ A voice retains 128 pitch targets including its initial speed. Older arrivals in
 Run `cargo run --release -p genos-audio-debug -- --controls loop.wav` with a 16-bit PCM WAV.
 Open `genos-debug/audio/controls.wav`. The game starts one loop at 1×, raises pitch and volume from 1.5 to 3.5 s, then drops from 1.8× to 0.9× between 4.5 and 5.5 s.
 The bucket turns down at 5.5 s, the master mutes at 6 s and playback resumes at 6.5 s. The handle stops at 7.5 s.
+Between 6.75 and 7.25 seconds the listener filter cuts high frequencies.
+`Stream::set_muffle` and `GameAudio::set_muffle` take the current filter intensity from zero to one.
+`AudioStats::muffle` reports it. The device thread reads this value once per quantum.
+A single pole per channel filters the summed samples before quantization. Zero bypasses the filter.
 Check `controls.json` for the target values and states, and `controls.png` for silence during mute and after stop.
 This probe uses the live threads with a stepped fake device. Pass `--out DIR` to change the output root.
 

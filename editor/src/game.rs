@@ -170,6 +170,7 @@ fn play(
         live.pump(camera, renderer)?;
         if let Some(sound) = &mut sound {
             let (listener, mut environment) = sound.sample(camera, Some(live), None);
+            sound.output.set_muffle(project.muffle());
             environment.boat = project.motorboat();
             environment.drive = project.drive_sound(live);
             sound.output.update(live.epoch(), dt, listener, environment);

@@ -5,6 +5,7 @@ use genos_physics::Body;
 
 #[derive(Clone, Copy)]
 pub(super) struct Handling {
+    pub support: Option<(f32, Vec3)>,
     pub touch: Option<Vec3>,
     pub angular: Vec3,
     pub vertical: f32,
@@ -15,6 +16,33 @@ pub(super) struct Handling {
 }
 
 impl RoadCar {
+    pub(crate) fn settle(
+        &mut self,
+        seconds: f32,
+        kg: f32,
+        point: Vec3,
+        ground: &Ground<'_>,
+        trees: &mut [&mut super::Tree],
+    ) -> Result<(), &'static str> {
+        if ![seconds, kg, point.x, point.y, point.z]
+            .into_iter()
+            .all(f32::is_finite)
+            || kg < 0.
+            || seconds < 0.
+        {
+            return Err("invalid parked vehicle load or time step");
+        }
+        if kg > 0. && self.ride.is_none() {
+            return Err("a vehicle load needs suspension");
+        }
+        self.park();
+        self.handling.support = Some((kg, point));
+        self.step_with_trees(seconds, 0., 0., 1., ground, trees);
+        self.handling.support = None;
+        self.park();
+        Ok(())
+    }
+
     pub(super) fn axes(&self) -> (Vec3, Vec3) {
         let (sin, cos) = self.yaw.sin_cos();
         (Vec3::new(sin, 0., -cos), Vec3::new(cos, 0., sin))
@@ -105,6 +133,15 @@ impl RoadCar {
         body.restitution = self.impact.as_ref().map_or(0.15, |d| d.restitution);
         body.friction = 0.23;
         let origin = body.position;
+        if let Some((kg, point)) = self.handling.support {
+            let arm = start.transform_vector(point - cg);
+            let impulse = -Vec3::Y * (kg * 9.81 * dt);
+            if let Some(wheel) = t.wheel {
+                ride.apply_chassis(&mut body, wheel, arm, impulse);
+            } else {
+                body.apply_impulse(arm, impulse);
+            }
+        }
         if t.wheel.is_none() {
             body.velocity.y -= 9.81 * dt;
         }
@@ -129,7 +166,11 @@ impl RoadCar {
             - body.orientation.rotate(cg);
         self.pose.body = Mat4::from_translation(start.transform_point(Vec3::ZERO))
             * Mat4::from_quat(body.orientation);
-        self.translate_body(delta);
+        if self.handling.support.is_some() {
+            self.translate_body(Vec3::Y * delta.y);
+        } else {
+            self.translate_body(delta);
+        }
         self.terrain_contacts(&mut body, base, cg);
         self.solid_contacts(&mut body, start, cg, &ride, dt, trees);
         let nose = body.orientation.rotate(-Vec3::Z);
@@ -148,6 +189,7 @@ impl RoadCar {
 impl Default for Handling {
     fn default() -> Self {
         Self {
+            support: None,
             touch: None,
             angular: Vec3::ZERO,
             vertical: 0.,

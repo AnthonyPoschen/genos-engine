@@ -128,6 +128,7 @@ struct Counters {
     underrun: AtomicU64,
     listener_reuse: AtomicU64,
     history_misses: AtomicU64,
+    muffle: AtomicU32,
     world_gain: AtomicU32,
     music_gain: AtomicU32,
     ui_gain: AtomicU32,
@@ -150,6 +151,8 @@ pub struct AudioStats {
     pub disk_queued: u64,
     /// World bus amplitude. The probe for `SetBusGain` on World.
     pub world_gain: f32,
+    /// Requested high-frequency attenuation on the output mix.
+    pub muffle: f32,
     /// Music bus amplitude. Zero silences non-positional music.
     pub music_gain: f32,
     /// UI bus amplitude. UI is summed after the world tail.
@@ -168,6 +171,12 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// Set the transient low-pass intensity on this stream. Zero bypasses it.
+    pub fn set_muffle(&self, amount: f32) {
+        let level = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
+        self.counters.muffle.store(level.to_bits(), Ordering::Relaxed);
+    }
+
     /// Latest listener. This is not a ring entry.
     pub fn set_listener(&self, listener: Listener) {
         self.listener.store(&listener);
@@ -195,6 +204,7 @@ impl Stream {
                 .disk
                 .as_ref()
                 .map_or(0, |ring| u64::try_from(ring.filled()).unwrap_or(0)),
+            muffle: gain_of(&self.counters.muffle),
             world_gain: gain_of(&self.counters.world_gain),
             music_gain: gain_of(&self.counters.music_gain),
             ui_gain: gain_of(&self.counters.ui_gain),
@@ -319,6 +329,7 @@ fn start_inner<D: DevicePath + 'static>(
         underrun: AtomicU64::new(0),
         listener_reuse: AtomicU64::new(0),
         history_misses: AtomicU64::new(0),
+        muffle: AtomicU32::new(0),
         world_gain: AtomicU32::new(1.0f32.to_bits()),
         music_gain: AtomicU32::new(1.0f32.to_bits()),
         ui_gain: AtomicU32::new(1.0f32.to_bits()),
@@ -442,6 +453,7 @@ fn run_device<D: DevicePath>(
     let mut histories = vec![PitchHistory::new(); VOICES];
     let mut bus_gains = BusGains::UNITY;
     let mut ear = INITIAL_LISTENER;
+    let mut previous = [0.0; 2];
     while !stop.load(Ordering::Acquire) {
         if !device.ready() {
             std::hint::spin_loop();
@@ -475,6 +487,18 @@ fn run_device<D: DevicePath>(
                 },
                 bus_gains,
             );
+        }
+        let amount = gain_of(&counters.muffle);
+        if amount > 0.0 {
+            let pole = amount * 0.96;
+            for pair in acc.as_chunks_mut::<2>().0 {
+                for (sample, last) in pair.iter_mut().zip(&mut previous) {
+                    *last = *sample + pole * (*last - *sample);
+                    *sample = *last;
+                }
+            }
+        } else if let Some(last) = acc.as_chunks::<2>().0.last() {
+            previous = *last;
         }
         quantize_into(&acc, &mut pcm);
         if device.write(&pcm).is_err() {

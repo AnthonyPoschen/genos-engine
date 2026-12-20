@@ -160,6 +160,12 @@ Change records from ADR 0013 drop a hit whose surface moved. The next shade uses
 
 A planar mirror reflects the camera through its plane and draws one view. A portal applies the rigid map instead of the reflection. Both share `mirror_views`.
 
+A rigid glTF primitive with material `mirror` supplies a moving planar mirror. Use one flat face or thin plate per primitive. The renderer takes the plane direction from the largest triangle and draws the nearest coplanar face through its original triangles. The view uses the current pose, camera lens and terrain depth. Clipping starts 1 mm beyond the face to exclude the mirror itself.
+
+Explicit reflectors have priority. Visible mesh mirrors take the remaining views in order of distance. A hidden mesh takes no view. A mirror outside the budget keeps its opaque material. The view shows opaque geometry, mesh colours and base textures. It uses terrain vertex colours and the reflection sky on a miss. It omits deferred lighting, transparent panes and plants outside the main view.
+
+Run `cargo test -p genos-render --test gate_presented a_mesh_mirror` to check the reflected target behind the eye, mirror rotation and foreground occlusion.
+
 | Preset | Extra views |
 |---|---|
 | Fallback | 0 |

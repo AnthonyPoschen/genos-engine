@@ -21,6 +21,10 @@ const LINK_BYTES: u64 = 13 * 16;
 const GGX_BYTES: u64 = 6 * std::mem::size_of::<GpuVertex>() as u64;
 
 struct ReflectionGpu {
+    meshes: Vec<crate::mesh_mirror::MeshMirror>,
+    relative_z: f32,
+    mesh_pipe: Handle,
+    mesh_composite: Handle,
     planes: [Reflector; PLANES],
     plane_count: u32,
     shade: [ShadePlane; PLANES],
@@ -92,6 +96,10 @@ struct ReflectionGpu {
 impl ReflectionGpu {
     fn idle() -> Self {
         Self {
+            meshes: Vec::new(),
+            relative_z: 0.0,
+            mesh_pipe: std::ptr::null_mut(),
+            mesh_composite: std::ptr::null_mut(),
             planes: [Reflector::default(); PLANES],
             plane_count: 0,
             shade: [blank_shade(); PLANES],
@@ -259,7 +267,7 @@ impl Gpu {
         };
         let active = surface.active() || settings.enabled
             && reflections::reflection_frame_active(
-                u32::try_from(mirrors).unwrap_or(0),
+                u32::try_from(mirrors + self.reflection.meshes.len()).unwrap_or(0),
                 u32::try_from(portals).unwrap_or(0),
                 u32::try_from(water).unwrap_or(0),
             );
@@ -270,6 +278,11 @@ impl Gpu {
         self.reflection.plane_count = count;
         self.reflection.shade = shade;
         self.reflection.shade_count = shade_count;
+        self.reflection.relative_z = if self.reflection.relative_z == 0.0 {
+            camera.far * genos_scene::CAMERA_NEAR / (genos_scene::CAMERA_NEAR - camera.far)
+        } else {
+            self.reflection.relative_z
+        };
         self.reflection.sky = world.reflection_sky;
         self.reflection.swatch = world.reflection_swatch;
         self.reflection.preset = preset_index(settings.mirror_views, settings.rays);
@@ -329,21 +342,36 @@ impl Gpu {
             }
             // View cap. A later mirror keeps its albedo.
             let sample = if drawn < self.reflection.view_cap {
-                self.raster_reflection_view(slot)?;
+                self.raster_reflection_view(plane, None)?;
                 drawn += 1;
                 1.0
             } else {
                 0.0
             };
-            self.composite_reflector(matrix, index, sample);
+            self.composite_reflector(matrix, plane.scissor, sample,
+                self.reflection.quad_first + index * 6, 6, self.reflection.composite_pipe);
         }
-        self.reflection.views_drawn = drawn;
         if self.reflection.water_on {
             if self.reflection.water.active() {
                 self.copy_water_background();
             }
             self.draw_water_surfaces(matrix);
         }
+        let mut relative = *matrix;
+        relative[12..].copy_from_slice(&[0.0, 0.0, self.reflection.relative_z, 0.0]);
+        // The opaque face and the composite transform vertices in different
+        // orders. Keep the latter four depth ULPs in front at unit depth.
+        for col in relative.chunks_exact_mut(4) {
+            col[2] -= 4.0 * f32::EPSILON * col[3];
+        }
+        for index in 0..self.reflection.meshes.len() {
+            let mesh = &self.reflection.meshes[index];
+            let (plane, view, first, count) = (mesh.plane, mesh.view, mesh.first, mesh.count);
+            self.raster_reflection_view(plane, Some(view))?;
+            self.composite_reflector(&relative, plane.scissor, 1.0, first, count, self.reflection.mesh_composite);
+            drawn += 1;
+        }
+        self.reflection.views_drawn = drawn;
         if self.reflection.swatch {
             self.draw_ggx_swatch()?;
         }
@@ -353,8 +381,7 @@ impl Gpu {
         Ok(())
     }
 
-    fn raster_reflection_view(&mut self, slot: usize) -> Result<(), String> {
-        let plane = self.reflection.planes[slot];
+    fn raster_reflection_view(&mut self, plane: Reflector, mesh: Option<[f32; 16]>) -> Result<(), String> {
         let eye = Vec3::new(
             self.reflection.eye[0],
             self.reflection.eye[1],
@@ -371,14 +398,18 @@ impl Gpu {
         if portal {
             self.upload_portal_link(&plane)?;
         }
-        let view = if portal {
+        let view = if let Some(matrix) = mesh {
+            matrix
+        } else if portal {
             [0.0; 16]
         } else {
             mirror_view_proj(eye, forward, self.reflection.aspect, origin, normal)
         };
         self.begin_target_pass(self.reflection.clear_pass, self.reflection.fb, true);
         unsafe {
-            let pipe = if portal {
+            let pipe = if mesh.is_some() {
+                self.reflection.mesh_pipe
+            } else if portal {
                 self.reflection.portal_pipe
             } else {
                 self.reflection.albedo_pipe
@@ -426,7 +457,12 @@ impl Gpu {
                 );
             }
             self.set_viewport(self.extent_w, self.extent_h);
-            self.set_scissor(0, 0, self.extent_w, self.extent_h);
+            if mesh.is_some() {
+                let [x, y, width, height] = plane.scissor;
+                self.set_scissor(x, y, width, height);
+            } else {
+                self.set_scissor(0, 0, self.extent_w, self.extent_h);
+            }
             self.draw_scene_spans(portal);
             (self.fns.cmd_end_rp)(self.cmd);
         }
@@ -434,12 +470,11 @@ impl Gpu {
         Ok(())
     }
 
-    fn composite_reflector(&self, matrix: &[f32; 16], index: u32, sample: f32) {
-        let slot = usize::try_from(index).unwrap_or(0);
-        let plane = self.reflection.planes[slot];
+    fn composite_reflector(&self, matrix: &[f32; 16], scissor: [u32; 4], sample: f32,
+        first: u32, count: u32, pipe: Handle) {
         self.begin_target_pass(self.keep_pass_store, self.framebuffer, false);
         unsafe {
-            (self.fns.cmd_bind_pipe)(self.cmd, 0, self.reflection.composite_pipe);
+            (self.fns.cmd_bind_pipe)(self.cmd, 0, pipe);
             (self.fns.cmd_bind_set)(
                 self.cmd,
                 0,
@@ -451,7 +486,6 @@ impl Gpu {
                 std::ptr::null(),
             );
             self.set_viewport(self.extent_w, self.extent_h);
-            let scissor = plane.scissor;
             if scissor[2] == 0 || scissor[3] == 0 {
                 self.set_scissor(0, 0, self.extent_w, self.extent_h);
             } else {
@@ -475,7 +509,7 @@ impl Gpu {
                 params.as_ptr() as *const c_void,
             );
             self.bind_dynamic_verts();
-            (self.fns.cmd_draw)(self.cmd, 6, 1, self.reflection.quad_first + index * 6, 0);
+            (self.fns.cmd_draw)(self.cmd, count, 1, first, 0);
             (self.fns.cmd_end_rp)(self.cmd);
         }
     }
@@ -1273,6 +1307,10 @@ impl Gpu {
         self.make_composite_pipeline()?;
         self.make_water_pipeline()?;
         self.make_ggx_pipeline()?;
+        self.reflection.mesh_pipe = self.make_reflect_raster(
+            std::ptr::null_mut(), self.reflection.clear_pass,
+            Some(MIRROR_VERT), Some(MIRROR_FRAG), true, true,
+        )?;
         self.reflection.albedo_pipe = self.make_reflect_raster(
             std::ptr::null_mut(),
             self.reflection.clear_pass,
@@ -1406,6 +1444,10 @@ impl Gpu {
         self.reflection.composite_set = self.alloc_one(
             self.reflection.composite_pool,
             self.reflection.composite_set_layout,
+        )?;
+        self.reflection.mesh_composite = self.make_reflect_raster(
+            self.reflection.composite_layout, self.keep_pass_store,
+            Some(REFLECTION_QUAD_SPV), Some(REFLECTION_COMPOSITE_SPV), true, false,
         )?;
         self.reflection.composite_pipe = self.make_reflect_raster(
             self.reflection.composite_layout,
@@ -2210,6 +2252,8 @@ impl Gpu {
             self.reflection.water_pipe,
             self.reflection.surface_pipe,
             self.reflection.pipe,
+            self.reflection.mesh_pipe,
+            self.reflection.mesh_composite,
             self.reflection.albedo_pipe,
             self.reflection.portal_pipe,
             self.reflection.composite_pipe,
