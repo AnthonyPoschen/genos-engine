@@ -51,7 +51,7 @@ void main() {
     float len = length(spun);
     gl_Position = scene_project(pc.view_proj, item.model, local_pos, v_pos);
     v_albedo = local_albedo * item.color.rgb;
-    v_normal = len > 1e-6 ? spun / len : spun;
+    v_normal = (in_shade <= -0.5 || len <= 1e-6) ? spun : spun / len;
     v_shade = in_shade;
     v_uv = in_uv;
     v_atlas = item.atlas;
