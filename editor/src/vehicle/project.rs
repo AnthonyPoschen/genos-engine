@@ -175,6 +175,11 @@ impl PreviewVehicle {
         for control in &mut vehicle.controls {
             control.motion.advance(controls.pressed(Key::key_h), controls.seconds);
         }
+        let reverse = controls.down(Key::key_shift_left) || controls.down(Key::key_shift_right);
+        for group in &mut vehicle.poses {
+            let enabled = group.while_driving;
+            group.advance(|key| enabled && controls.pressed(key), reverse, controls.seconds);
+        }
         vehicle.cab ^= controls.view_toggle();
         vehicle.look[0] += controls.look[0];
         vehicle.look[1] = (vehicle.look[1] + controls.look[1]).clamp(-1., 0.6);

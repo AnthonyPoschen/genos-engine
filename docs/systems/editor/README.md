@@ -228,7 +228,7 @@ parked, press V, drive on a bend and press C. Check the dashboard sightline
 and wheel contact. Park and use `scene.camera` to inspect the opposite side.
 The editor now follows that pose after processing debug commands.
 
-#### Parked equipment previews
+#### Vehicle equipment previews
 
 Use `pose_groups` in the vehicle command to compare equipment on one
 parked vehicle. Each group cycles independently. Press its key to advance
@@ -243,18 +243,35 @@ with the hatch open.
 ]}]}
 ```
 
-A named body node swings about its authored local Z axis at 180 degrees
-per second. A separate glTF model mounts at an XYZ offset in body metres.
+Use `degrees_z` on every part for hinges around the local Z axis or
+`degrees_x` on every part for hinges around X. The default swing speed
+is 180 degrees per second. A separate glTF model mounts at an XYZ offset
+in body metres.
 A null angle hides the part. Newly visible parts wait for the hinges to
 finish. Each part needs the same number of poses within a group, at least
 two. The zero-based `start` defaults to 0. Use distinct keyboard keys
 that are free in the viewport. Missing nodes, invalid models, angles outside
 ±360°, repeated group keys and invalid steps fail the opening command.
 
+For two positions that need a specific order, set `sequential` to true.
+Each part needs two visible angles and a positive duration in `seconds`.
+The parts swing in list order when opening and in reverse order when
+closing. Pressing the key during travel reverses from the current angles.
+A missing body node marked `optional` contributes no delay. At least
+one part must be fitted. Set `while_driving` to true to keep the key
+active for the driver in the editor and in a project preview.
+
+```json
+{"pose_groups":[{"key":"key_y","sequential":true,"while_driving":true,"parts":[
+  {"node":"latch","optional":true,"degrees_x":[0,-60],"seconds":0.5},
+  {"node":"cover","degrees_x":[0,-90],"seconds":1}
+]}]}
+```
+
 Include `poses` in the vehicle's exposed fields to read each key, selected
 step and current angles through `editor.context`. Reuse the step as `start`
 for a headless `--drive` capture. Run
-`cargo test -p genos-editor --bin genos-editor vehicle::poses` to check
+`cargo test -p genos-editor --lib vehicle::poses` to check
 wraparound, reversal, visibility timing and invalid tracks.
 
 Add a `clip` to a model to animate its named nodes independently of

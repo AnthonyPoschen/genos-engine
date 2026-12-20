@@ -750,11 +750,9 @@ impl Preview {
             control.motion.advance(toggle, dt);
         }
         for group in &mut self.poses {
-            group.advance(
-                |key| !self.active && !pointer.ctrl && editor.viewport_keys() && press(key),
-                pointer.shift,
-                dt,
-            );
+            let enabled =
+                (!self.active || group.while_driving) && !pointer.ctrl && editor.viewport_keys();
+            group.advance(|key| enabled && press(key), pointer.shift, dt);
         }
         let toggle_drive = press(Key::key_v) || press(Key::gamepad_face_west);
         let leave = self.active && (press(Key::key_escape) || toggle_drive);

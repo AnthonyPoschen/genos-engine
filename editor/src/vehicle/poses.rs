@@ -1,4 +1,4 @@
-//! Preview equipment on a parked vehicle. The game supplies the complete set
+//! Preview equipment on a vehicle. The game supplies the complete set
 //! of poses. Hinges and attachment clips animate in the vehicle frame.
 mod clip;
 use super::{number, Key, Mat4, Part, Path, Value, Vec3, World};
@@ -19,13 +19,87 @@ pub(super) struct Group {
     key: Key,
     step: usize,
     tracks: Vec<Track>,
+    axis: Axis,
+    pub(super) while_driving: bool,
+    sequence: Option<Sequence>,
 }
 
-fn angles(spec: &Value) -> Result<Vec<Option<f32>>, String> {
-    spec.get("degrees_z")
+#[derive(Clone, Copy)]
+enum Axis {
+    X,
+    Z,
+}
+
+impl Axis {
+    fn field(self) -> &'static str {
+        match self {
+            Self::X => "degrees_x",
+            Self::Z => "degrees_z",
+        }
+    }
+
+    fn vector(self) -> Vec3 {
+        match self {
+            Self::X => Vec3::X,
+            Self::Z => Vec3::Z,
+        }
+    }
+}
+
+fn flag(spec: &Value, key: &str) -> Result<bool, String> {
+    spec.get(key)
+        .map_or(Some(false), Value::as_bool)
+        .ok_or_else(|| format!("vehicle pose {key} must be a boolean"))
+}
+
+struct Stage {
+    start: f32,
+    seconds: f32,
+    from: f32,
+    to: f32,
+}
+
+/// One clock keeps dependent hinges clear even when a toggle reverses them mid-swing.
+#[derive(Default)]
+struct Sequence {
+    stages: Vec<Stage>,
+    time: f32,
+    duration: f32,
+}
+
+impl Sequence {
+    fn push(&mut self, spec: &Value, angles: &[Option<f32>]) -> Result<(), String> {
+        let [Some(from), Some(to)] = angles else {
+            return Err("sequential hinges need two visible angles".into());
+        };
+        let seconds = super::positive(spec, "seconds")?;
+        self.stages.push(Stage {
+            start: self.duration,
+            seconds,
+            from: *from,
+            to: *to,
+        });
+        self.duration += seconds;
+        Ok(())
+    }
+
+    fn advance(&mut self, open: bool, dt: f32, tracks: &mut [Track]) {
+        self.time = (self.time + if open { dt } else { -dt }).clamp(0., self.duration);
+        for (track, stage) in tracks.iter_mut().zip(&self.stages) {
+            let t = ((self.time - stage.start) / stage.seconds).clamp(0., 1.);
+            track.current = Some(stage.from + (stage.to - stage.from) * t * t * (3. - 2. * t));
+        }
+    }
+}
+
+fn angles(spec: &Value, axis: Axis) -> Result<Vec<Option<f32>>, String> {
+    if spec.get("degrees_x").is_some() && spec.get("degrees_z").is_some() {
+        return Err("vehicle part needs a single hinge axis".into());
+    }
+    spec.get(axis.field())
         .and_then(Value::as_array)
         .filter(|a| a.len() >= 2)
-        .ok_or("vehicle poses need at least two degrees_z entries")?
+        .ok_or_else(|| format!("vehicle poses need at least two {} entries", axis.field()))?
         .iter()
         .map(|v| {
             if matches!(v, Value::Null) {
@@ -34,7 +108,9 @@ fn angles(spec: &Value) -> Result<Vec<Option<f32>>, String> {
             number(v)
                 .filter(|a| a.abs() <= 360.)
                 .map(Some)
-                .ok_or_else(|| "degrees_z must be null or an angle from -360 to 360".to_owned())
+                .ok_or_else(|| {
+                    format!("{} must be null or an angle from -360 to 360", axis.field())
+                })
         })
         .collect()
 }
@@ -119,68 +195,116 @@ impl Group {
             .as_array()
             .ok_or("vehicle pose_groups must be an array")?
         {
-            let key = keyboard_key(group)?;
-            if keys.contains(&key) {
-                return Err(format!(
-                    "duplicate vehicle pose key {}",
-                    genos_input::name(key)
-                ));
-            }
-            keys.push(key);
-            let step = group
-                .get("start")
-                .map_or(Some(0), Value::as_u64)
-                .and_then(|n| usize::try_from(n).ok())
-                .ok_or("invalid vehicle pose start")?;
-            let mut tracks = Vec::new();
-            for spec in group
-                .get("parts")
-                .and_then(Value::as_array)
-                .filter(|a| !a.is_empty())
-                .ok_or("vehicle pose group needs parts")?
-            {
-                let angles = angles(spec)?;
-                if tracks
-                    .first()
-                    .is_some_and(|t: &Track| t.angles.len() != angles.len())
-                {
-                    return Err("vehicle pose tracks need equal lengths".into());
-                }
-                let current = *angles.get(step).ok_or("vehicle pose start out of range")?;
-                let (pivot, parts, clip) =
-                    if let Some(node) = spec.get("node").and_then(Value::as_str) {
-                        if spec.get("clip").is_some() {
-                            return Err("pose clips require an attachment model".into());
-                        }
-                        let (pivot, parts) = Part::take_node(world, body, node)
-                            .ok_or_else(|| format!("vehicle pose needs body node {node}"))?;
-                        (pivot, parts, None)
-                    } else {
-                        attachment(spec, dir, world, &mut models)?
-                    };
-                if let Some(c) = &clip {
-                    if keys.contains(&c.key) {
-                        return Err(format!(
-                            "duplicate vehicle pose key {}",
-                            genos_input::name(c.key)
-                        ));
-                    }
-                    keys.push(c.key);
-                }
-                if parts.is_empty() {
-                    return Err("empty vehicle pose model".into());
-                }
-                tracks.push(Track {
-                    pivot,
-                    parts,
-                    angles,
-                    current,
-                    clip,
-                });
-            }
-            result.push(Self { key, step, tracks });
+            result.push(Self::load_group(
+                group,
+                dir,
+                body,
+                world,
+                &mut models,
+                &mut keys,
+            )?);
         }
         Ok(result)
+    }
+
+    fn load_group(
+        group: &Value,
+        dir: &Path,
+        body: &mut GltfScene,
+        world: &mut World,
+        models: &mut HashMap<String, Model>,
+        keys: &mut Vec<Key>,
+    ) -> Result<Self, String> {
+        let key = keyboard_key(group)?;
+        if keys.contains(&key) {
+            return Err(format!(
+                "duplicate vehicle pose key {}",
+                genos_input::name(key)
+            ));
+        }
+        keys.push(key);
+        let step = group
+            .get("start")
+            .map_or(Some(0), Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or("invalid vehicle pose start")?;
+        let mut tracks = Vec::new();
+        let specs = group
+            .get("parts")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+            .ok_or("vehicle pose group needs parts")?;
+        let axis = if specs[0].get("degrees_x").is_some() {
+            Axis::X
+        } else {
+            Axis::Z
+        };
+        let mut sequence = flag(group, "sequential")?.then(Sequence::default);
+        for spec in specs {
+            let angles = angles(spec, axis)?;
+            if tracks
+                .first()
+                .is_some_and(|t: &Track| t.angles.len() != angles.len())
+            {
+                return Err("vehicle pose tracks need equal lengths".into());
+            }
+            let current = *angles.get(step).ok_or("vehicle pose start out of range")?;
+            let (pivot, parts, clip) = if let Some(node) = spec.get("node").and_then(Value::as_str)
+            {
+                if spec.get("clip").is_some() {
+                    return Err("pose clips require an attachment model".into());
+                }
+                let optional = flag(spec, "optional")?;
+                let Some((pivot, parts)) = Part::take_node(world, body, node) else {
+                    if optional {
+                        continue;
+                    }
+                    return Err(format!("vehicle pose needs body node {node}"));
+                };
+                (pivot, parts, None)
+            } else {
+                attachment(spec, dir, world, models)?
+            };
+            if let Some(c) = &clip {
+                if keys.contains(&c.key) {
+                    return Err(format!(
+                        "duplicate vehicle pose key {}",
+                        genos_input::name(c.key)
+                    ));
+                }
+                keys.push(c.key);
+            }
+            if parts.is_empty() {
+                return Err("empty vehicle pose model".into());
+            }
+            if let Some(sequence) = &mut sequence {
+                sequence.push(spec, &angles)?;
+            }
+            tracks.push(Track {
+                pivot,
+                parts,
+                angles,
+                current,
+                clip,
+            });
+        }
+        if tracks.is_empty() {
+            return Err("vehicle pose group needs at least one fitted part".into());
+        }
+        if let Some(sequence) = &mut sequence {
+            if step == 1 {
+                sequence.time = sequence.duration;
+            }
+        }
+        let while_driving = flag(group, "while_driving")?;
+        Ok(Self {
+            key,
+            step,
+            tracks,
+            axis,
+            while_driving,
+            sequence,
+        })
     }
 
     pub(super) fn advance(&mut self, pressed: impl Fn(Key) -> bool, reverse: bool, dt: f32) {
@@ -188,6 +312,19 @@ impl Group {
             let n = self.tracks[0].angles.len();
             self.step = (self.step + if reverse { n - 1 } else { 1 }) % n;
         }
+        if let Some(sequence) = &mut self.sequence {
+            sequence.advance(self.step == 1, dt, &mut self.tracks);
+        } else {
+            self.move_together(dt);
+        }
+        for t in &mut self.tracks {
+            if let (Some(_), Some(clip)) = (t.current, &mut t.clip) {
+                clip.advance(pressed(clip.key), dt);
+            }
+        }
+    }
+
+    fn move_together(&mut self, dt: f32) {
         let mut moving = false;
         for t in &mut self.tracks {
             match (&mut t.current, t.angles[self.step]) {
@@ -207,18 +344,16 @@ impl Group {
                 t.current = t.angles[self.step];
             }
         }
-        for t in &mut self.tracks {
-            if let (Some(_), Some(clip)) = (t.current, &mut t.clip) {
-                clip.advance(pressed(clip.key), dt);
-            }
-        }
     }
 
     pub(super) fn place(&self, body: Mat4, world: &mut World) -> bool {
         self.tracks.iter().all(|t| {
             let pose = body
                 * t.pivot
-                * Mat4::from_axis_angle(Vec3::Z, t.current.unwrap_or_default().to_radians());
+                * Mat4::from_axis_angle(
+                    self.axis.vector(),
+                    t.current.unwrap_or_default().to_radians(),
+                );
             t.parts.iter().enumerate().all(|(i, part)| {
                 let Some(object) = world.objects.get_mut(part.index) else {
                     return false;
@@ -237,6 +372,7 @@ impl Group {
         object([
             ("key", string(genos_input::name(self.key))),
             ("step", int(i64::try_from(self.step).unwrap_or(i64::MAX))),
+            ("while_driving", genos_json::bool(self.while_driving)),
             (
                 "clips",
                 array(
@@ -247,7 +383,7 @@ impl Group {
                 ),
             ),
             (
-                "degrees_z",
+                self.axis.field(),
                 array(
                     self.tracks
                         .iter()
@@ -258,6 +394,9 @@ impl Group {
         ])
     }
 }
+
+#[cfg(test)]
+mod hinges;
 
 #[cfg(test)]
 mod tests {
@@ -272,6 +411,9 @@ mod tests {
         };
         Group {
             key: Key::key_b,
+            axis: Axis::Z,
+            sequence: None,
+            while_driving: false,
             step: 0,
             tracks: vec![
                 track(vec![Some(0.), Some(90.), Some(90.)]),
@@ -307,7 +449,7 @@ mod tests {
             r#"{"degrees_z":[0,361]}"#,
             r#"{"degrees_z":[90]}"#,
         ] {
-            assert!(angles(&genos_json::parse(spec)?).is_err());
+            assert!(angles(&genos_json::parse(spec)?, Axis::Z).is_err());
         }
         Ok(())
     }
