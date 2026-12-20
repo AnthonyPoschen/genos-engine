@@ -88,13 +88,58 @@ vec2 detail_mesh_uv(vec3 ray, vec3 n, vec3 dx, vec3 dy, vec2 du, vec2 dv) {
     return fract(detail_uv(v_uv, delta));
 }
 
+vec4 color_levels(sampler2D atlas, uint last_lod, vec4 rect, vec2 uv, float level) {
+    int lower = int(floor(level));
+    vec4 a = material_bilinear(atlas, last_lod, rect, uv, lower);
+    if (fract(level) == 0.0) return a;
+    return mix(a, material_bilinear(atlas, last_lod, rect, uv, lower + 1), fract(level));
+}
+
+// A close surface can keep the entire atlas sharp. Filter each opaque
+// footprint separately. At a grazing angle, take more samples along its
+// longer axis to preserve detail across the shorter one.
+vec4 filtered_material(sampler2D atlas, uint resident, uint last_lod, vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
+    const float inverse_min_mip_texels = 1.0 / 4.0;
+    const float midpoint = 0.5;
+    float last = min(float(last_lod),
+                     floor(log2(max(1.0, min(rect.z, rect.w) * inverse_min_mip_texels))));
+    vec2 x = dx * rect.zw;
+    vec2 y = dy * rect.zw;
+    // Principal axes also cover diagonal views where dx and dy are nearly parallel.
+    float xx = dot(x, x);
+    float yy = dot(y, y);
+    float xy = dot(x, y);
+    float major2 = midpoint * (xx + yy + length(vec2(xx - yy, xy + xy)));
+    if (last <= 0.0 || major2 <= 1.0)
+        return material_bilinear(atlas, last_lod, rect, uv, int(resident));
+    float major = sqrt(major2);
+    float minor = abs(x.x * y.y - x.y * y.x) / major;
+    float width = max(max(1.0, minor), major / float(atlas_mode.anisotropy));
+    float level = min(last, log2(width));
+    int taps = int(round(major / width));
+    if (taps <= 1) return color_levels(atlas, last_lod, rect, uv, min(last, log2(major)));
+    vec2 direction = normalize(xx > yy ? vec2(major2 - yy, xy) : vec2(xy, major2 - xx));
+    vec2 axis = direction.x * dx + direction.y * dy;
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < taps; ++i) {
+        float t = (float(i) + midpoint) / float(taps) - midpoint;
+        sum += color_levels(atlas, last_lod, rect, uv + t * axis, level);
+    }
+    return sum / float(taps);
+}
+
+vec4 opaque_color(vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
+    return filtered_material(material_color, atlas_mode.color_lod, atlas_mode.color_last_lod,
+                             rect, uv, dx, dy);
+}
+
 // Subtract a second, rotated sample to isolate detail without changing
 // the average vertex colour. Both samples wrap inside the atlas rectangle.
-vec3 terrain_grain(vec2 uv) {
+vec3 terrain_grain(vec2 uv, vec2 dx, vec2 dy) {
     const mat2 second = mat2(0.61, 0.43, -0.43, 0.61);
     const vec2 shift = vec2(0.32, 0.79);
-    vec3 a = material_fetch(v_atlas, fract(uv)).rgb;
-    vec3 b = material_fetch(v_atlas, fract(second * uv + shift)).rgb;
+    vec3 a = opaque_color(v_atlas, fract(uv), dx, dy).rgb;
+    vec3 b = opaque_color(v_atlas, fract(second * uv + shift), second * dx, second * dy).rgb;
     if (atlas_mode.color_linear == 0u) {
         a = vec3(material_linear(a.r), material_linear(a.g), material_linear(a.b));
         b = vec3(material_linear(b.r), material_linear(b.g), material_linear(b.b));
@@ -102,14 +147,14 @@ vec3 terrain_grain(vec2 uv) {
     return a - b;
 }
 
-void terrain_material(vec3 world, vec3 from_eye, inout vec3 albedo, inout vec3 n) {
+void terrain_material(vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 albedo, inout vec3 n) {
     const float frequency_ratio = 4.37;
     const float filter_start = 0.19;
     const float filter_end = 0.65;
     const float flat_contrast = 0.15;
     const float rock_contrast = 0.35;
     const float normal_strength = 0.095;
-    float footprint = max(length(dFdx(v_pos)), length(dFdy(v_pos)));
+    float footprint = max(length(dx), length(dy));
     float slope = 1.0 - abs(n.y);
     float contrast = mix(flat_contrast, rock_contrast, slope);
     vec3 relief = vec3(0);
@@ -133,8 +178,6 @@ void terrain_material(vec3 world, vec3 from_eye, inout vec3 albedo, inout vec3 n
     }
     albedo *= max(vec3(0), vec3(1.0 + contrast * variation));
 
-    // Only one atlas mip is resident. Suppress grain as a pixel grows
-    // beyond its texels. Broader bands above keep their own footprint.
     const float band_scale = 5.3;
     const float grain_begin = 0.65;
     const float grain_end = 3.0;
@@ -147,7 +190,13 @@ void terrain_material(vec3 world, vec3 from_eye, inout vec3 albedo, inout vec3 n
     vec3 p = (world + vec3(warp, -warp, warp)) / near_period;
     vec3 ray = (v_mat & MAT_DETAIL_HEIGHT) != 0u
         ? detail_ray(from_eye, n) / near_period : vec3(0);
-    float texels = footprint * max(v_atlas.z, v_atlas.w) / near_period;
+    float width = footprint;
+    if (atlas_mode.color_last_lod > 0u && footprint > 0.0) {
+        width = max(length(cross(dx, dy)) / footprint, footprint / float(atlas_mode.anisotropy));
+    }
+    float texels = width * max(v_atlas.z, v_atlas.w) / near_period;
+    dx /= near_period;
+    dy /= near_period;
     vec3 detail = vec3(0);
     // Blend progressively larger grains instead of aliasing one fine map
     // or leaving the horizon with only the interpolated vertex colours.
@@ -156,15 +205,17 @@ void terrain_material(vec3 world, vec3 from_eye, inout vec3 albedo, inout vec3 n
         float amount = remaining * (1.0 - smoothstep(grain_begin, grain_end, texels));
         if (amount > 0.0) {
             // Trace each projection independently so slopes cannot skew one another.
-            if (weight.x > 0.0) detail += amount * weight.x * terrain_grain(detail_uv(p.zy, ray.zy));
-            if (weight.y > 0.0) detail += amount * weight.y * terrain_grain(detail_uv(p.xz, ray.xz));
-            if (weight.z > 0.0) detail += amount * weight.z * terrain_grain(detail_uv(p.xy, ray.xy));
+            if (weight.x > 0.0) detail += amount * weight.x * terrain_grain(detail_uv(p.zy, ray.zy), dx.zy, dy.zy);
+            if (weight.y > 0.0) detail += amount * weight.y * terrain_grain(detail_uv(p.xz, ray.xz), dx.xz, dy.xz);
+            if (weight.z > 0.0) detail += amount * weight.z * terrain_grain(detail_uv(p.xy, ray.xy), dx.xy, dy.xy);
             remaining -= amount;
         }
         if (remaining == 0.0) break;
         // Preserve the same millimetres of relief across the band blend.
         ray /= band_scale;
         p /= band_scale;
+        dx /= band_scale;
+        dy /= band_scale;
         texels /= band_scale;
     }
     albedo *= max(vec3(0), 1.0 + grain_strength * detail);
@@ -251,39 +302,6 @@ void apply_finish(inout vec3 base, inout float rough, inout float metal) {
     }
 }
 
-vec4 color_levels(vec4 rect, vec2 uv, float level) {
-    int lower = int(floor(level));
-    vec4 a = material_bilinear_color(rect, uv, lower);
-    if (fract(level) == 0.0) return a;
-    return mix(a, material_bilinear_color(rect, uv, lower + 1), fract(level));
-}
-
-// A close surface can keep the entire atlas sharp. Filter each opaque
-// footprint separately. At a grazing angle, take more samples along its
-// longer axis to preserve detail across the shorter one.
-vec4 opaque_color(vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
-    const float inverse_min_mip_texels = 1.0 / 4.0;
-    const float midpoint = 0.5;
-    float last = min(float(atlas_mode.color_last_lod),
-                     floor(log2(max(1.0, min(rect.z, rect.w) * inverse_min_mip_texels))));
-    vec2 span = vec2(length(dx * rect.zw), length(dy * rect.zw));
-    float major = max(span.x, span.y);
-    float minor = min(span.x, span.y);
-    if (last <= 0.0 || major <= 1.0) return material_fetch(rect, uv);
-    const float max_taps = 8.0;
-    float width = max(max(1.0, minor), major / max_taps);
-    float level = min(last, log2(width));
-    int taps = int(round(major / width));
-    if (taps <= 1) return color_levels(rect, uv, min(last, log2(major)));
-    vec2 axis = span.x > span.y ? dx : dy;
-    vec4 sum = vec4(0.0);
-    for (int i = 0; i < taps; ++i) {
-        float t = (float(i) + midpoint) / float(taps) - midpoint;
-        sum += color_levels(rect, uv + t * axis, level);
-    }
-    return sum / float(taps);
-}
-
 void main() {
     vec2 uv_dx = dFdx(v_uv);
     vec2 uv_dy = dFdy(v_uv);
@@ -336,7 +354,7 @@ void main() {
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
     if (textured && (v_mat & MAT_TERRAIN) != 0u) {
         surface_normal = lighting_pack_surface_normal(n);
-        terrain_material(world - v_displacement, from_eye, albedo, n);
+        terrain_material(world - v_displacement, from_eye, pos_dx, pos_dy, albedo, n);
     } else if (textured) {
         vec2 uv = v_uv;
         if ((v_mat & MAT_DETAIL_HEIGHT) != 0u && v_cutoff == 0.0) {
@@ -360,7 +378,8 @@ void main() {
             bool want_normal = (v_mat & 8u) == 0u;
             bool want_rough = (v_mat & 4u) != 0u;
             if (want_normal || want_rough) {
-                vec4 norm_tex = material_normal_fetch(v_normal_atlas, uv);
+                vec4 norm_tex = filtered_material(material_normal, atlas_mode.normal_lod,
+                    atlas_mode.normal_last_lod, v_normal_atlas, uv, uv_dx, uv_dy);
                 if (want_normal) {
                     // ADR 0035: Z is rebuilt from RG on the RGBA8 path and the BC5 path.
                     vec2 xy = norm_tex.xy * kSnormToSigned - 1.0;

@@ -1301,6 +1301,46 @@ fn terrain_morph_moves_the_surface_and_blends_its_material() {
 }
 
 #[test]
+fn anisotropic_normals_preserve_crosswise_detail_under_minification() {
+    let (_gpu, mut owner) = open();
+    let mut world = card::empty_world();
+    world.scene.lighting.cone.enabled = false;
+    let camera = Camera::new(0.0, 0.0, 0.0);
+    let mut normals = vec![255; 256 * 256 * 4];
+    for (i, pixel) in normals.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        pixel[0] = 128;
+        pixel[1] = if i % 8 < 4 { 48 } else { 208 };
+    }
+    let surface = world.add_pbr_surface(
+        (256, 256, vec![255; 256 * 256 * 4]),
+        Some((256, 256, normals)), 1.0, 0.0, 0,
+    ).expect("striped normals");
+    let y = camera.position.y;
+    let mut panel = card::card(surface, 0., y, -3., 6., 1.);
+    if let genos_render::DrawKind::Mesh { texcoords, .. } = &mut panel.kind {
+        for uv in texcoords {
+            uv[1] *= 17.;
+        }
+    }
+    world.objects.extend([panel, card::card(surface, 1.1, y, -1.5, 0.4, 0.02)]);
+    let view = DebugView { mode: ViewMode::Normal, ..DebugView::default() };
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let row = usize::try_from(owner.device.height() / 2).expect("row");
+    let contrast = |frame: PresentedFrame| {
+        let samples = (width / 2 - 60..width / 2 + 60)
+            .map(|x| frame.pixels[(row * width + x) * 4 + 1]);
+        samples.clone().max().expect("peak") - samples.min().expect("trough")
+    };
+    let default = contrast(settled(&mut owner.window, &mut owner.device, &world, &camera, view));
+    let mut settings = owner.device.material_settings();
+    settings.anisotropy = 1;
+    owner.device.set_material_settings(settings);
+    let isotropic = contrast(settled(&mut owner.window, &mut owner.device, &world, &camera, view));
+    eprintln!("normal stripe contrast: default {default}, 1x {isotropic}");
+    assert!(default > 60 && isotropic < 15, "lost directional filtering (guard {})", genos_render::ATLAS_MINIFY);
+}
+
+#[test]
 fn minified_stripes_stay_stable_with_a_sharp_atlas_neighbour() {
     let (_gpu, mut owner) = open();
     let mut world = card::empty_world();

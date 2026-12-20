@@ -353,9 +353,13 @@ The assertion must include `(guard detail_height)` so `scripts/ci-gate-knockout.
 
 A sharp texture near the camera can keep the entire atlas at full resolution. A single screen pixel on a distant surface may then cover hundreds of texels. A narrow stripe sampled at just one point can flash between white and dark as the camera moves.
 
-When a new RGBA colour page reaches the atlas, the graphics queue builds the smaller levels in the existing image. Each linear blit reads the previous level. Transfer barriers order the clear, publication and blits. The shader blends adjacent levels for opaque base colour and takes up to eight samples along the longer axis at grazing angles. It clamps to whole texels inside the material rectangle and stops before its shorter dimension drops below four texels.
+When an RGBA colour or normal page changes, the graphics queue builds smaller levels for that atlas. Each linear blit reads the previous level. Transfer barriers order the clear, publication and blits.
 
-Block-compressed images, normals, alpha masks and the terrain grain shader keep their existing sampling paths. The depth pass and G-buffer must agree about which pixels a mask covers.
+The shader filters opaque colour, terrain grain and packed normal, roughness and occlusion maps. It estimates the long and short axes of each pixel in texture space, including diagonal views. It blends adjacent mip levels across the short axis and samples along the long axis. Each tap stays within the material rectangle. Filtering stops before the shorter side of the rectangle drops below four texels.
+
+`MaterialSettings::anisotropy` limits the sample count. The default is 8. The shader accepts 1 through 16. Set 1 for isotropic filtering. Block-compressed images still have only the resident level. Height tracing and alpha coverage use the resident level so depth and shading agree.
+
+Run `cargo test -p genos-render --test gate_presented anisotropic_normals -- --nocapture`. On a panel compressed along one axis, the normal view must preserve stripes across the other axis at the default setting. The same stripes should average out at 1×. Without normal filtering, both views showed 160 levels of contrast on lavapipe.
 
 Run `cargo test --release -p genos-render --test gate_presented minified_stripes -- --nocapture`. A second draw holds the atlas at mip zero. A 4 mm camera shift used to change a presented stripe pixel by 192 levels. Check the logged range and maximum change. Set `GENOS_KNOCKOUT=atlas_minify` and add `--features knockout` to reproduce the fault. The tests in `material_filter` and `atlas_stream` cover magnification, material demand and the linear stretch.
 

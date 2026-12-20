@@ -368,7 +368,7 @@ impl Gpu {
         let mode = BufInfo {
             buffer: self.atlas_mode.buffer,
             offset: 0,
-            range: 16,
+            range: super::atlas::MODE_SIZE,
         };
         let color_info = ImageInfo {
             sampler: self.atlas_sampler,

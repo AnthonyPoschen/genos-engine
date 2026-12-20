@@ -20,6 +20,7 @@ tests=(
   "gate_presented:ordinary_draws_start_water_only_for_wet_worlds:water_worker"
   "gate_presented:prepared_water_matches_a_serial_draw_with_a_changing_overlay:prepared_water"
   "gate_presented:a_wake_requires_motion_through_water:water_wake"
+  "gate_presented:anisotropic_normals_preserve_crosswise_detail_under_minification:atlas_minify"
   "gate_presented:minified_stripes_stay_stable_with_a_sharp_atlas_neighbour:atlas_minify"
   "gate_presented:shape_growth_preserves_the_previous_draw:shape_growth"
   "gate_presented:native_glass_resolves_the_chart_and_preserves_the_periphery:native_scope"

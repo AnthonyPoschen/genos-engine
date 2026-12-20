@@ -175,6 +175,7 @@ use crate::world::World;
 
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
+mod atlas;
 mod compute_batch;
 mod fog;
 mod media_check;
@@ -2363,7 +2364,7 @@ struct Gpu {
     sampled_mips: [u32; 2],
     /// Nearest sampler for texelFetch of the atlases.
     atlas_sampler: Handle,
-    /// `color_linear`, `color_lod`, `normal_lod`, `color_last_lod`. Host uniform, binding 1.
+    /// AtlasMode, binding 1.
     atlas_mode: Buffer,
     atlas_linear: u32,
     atlas_lod: [u32; 2],
@@ -5819,8 +5820,8 @@ impl Gpu {
         self.overlay_atlas_buf = self.make_buffer_queues(16, 0x20, Memory::Upload, &share)?;
         self.write_buffer(&self.overlay_atlas_buf, &[0u8; 16])?;
         self.atlas_sampler = self.make_sampler()?;
-        self.atlas_mode = self.make_buffer(16, 0x10, Memory::Upload)?;
-        self.write_buffer(&self.atlas_mode, &[0u8; 16])?;
+        self.atlas_mode = self.make_buffer(atlas::MODE_SIZE, 0x10, Memory::Upload)?;
+        self.write_atlas_mode()?;
         self.sampled_color = self.make_atlas_image(1, 1, 37, 1)?;
         self.sampled_normal = self.make_atlas_image(1, 1, 37, 1)?;
         self.sampled_size = [(1, 1), (1, 1)];
@@ -8272,6 +8273,7 @@ impl Gpu {
         if let Some(image) = last_page {
             self.copy_page_texel(image);
         }
+        let mut updated = [false; 2];
         for (index, level) in show {
             if let Some(source) = self
                 .stream_sources
@@ -8279,6 +8281,7 @@ impl Gpu {
                 .find(|source| source.index == index)
             {
                 source.shown = Some(level);
+                updated[usize::from(!source.color)] |= source.sampled;
             }
         }
         for source in &self.stream_sources {
@@ -8291,10 +8294,13 @@ impl Gpu {
             }
         }
         self.finish_atlas_draw(true, true);
-        if last_page.is_some() {
-            self.filter_color_atlas();
-        }
         self.finish_atlas_draw(false, false);
+        if updated[0] {
+            self.filter_atlas(true);
+        }
+        if updated[1] {
+            self.filter_atlas(false);
+        }
         unsafe {
             check((self.fns.end_cmd)(self.transfer_cmd), "transfer end")?;
             #[repr(C)]
@@ -8721,236 +8727,6 @@ impl Gpu {
                 color.as_ptr().cast(),
                 1,
                 &range as *const Range as *const u8,
-            );
-        }
-    }
-
-    fn write_atlas_mode(&self) -> Result<(), String> {
-        let mut bytes = [0u8; 16];
-        bytes[0..4].copy_from_slice(&self.atlas_linear.to_le_bytes());
-        bytes[4..8].copy_from_slice(&self.atlas_lod[0].to_le_bytes());
-        bytes[8..12].copy_from_slice(&self.atlas_lod[1].to_le_bytes());
-        bytes[12..16].copy_from_slice(&self.color_last_lod().to_le_bytes());
-        self.write_buffer(&self.atlas_mode, &bytes)
-    }
-
-    fn make_sampler(&self) -> Result<Handle, String> {
-        #[repr(C)]
-        struct Info {
-            s_type: i32,
-            next: *const c_void,
-            flags: u32,
-            mag: i32,
-            min: i32,
-            mip: i32,
-            addr_u: i32,
-            addr_v: i32,
-            addr_w: i32,
-            bias: f32,
-            aniso: u32,
-            max_aniso: f32,
-            compare: u32,
-            compare_op: i32,
-            min_lod: f32,
-            max_lod: f32,
-            border: [f32; 4],
-            unnorm: u32,
-        }
-        let info = Info {
-            s_type: 31,
-            next: std::ptr::null(),
-            flags: 0,
-            mag: 0,
-            min: 0,
-            mip: 0,
-            addr_u: 2,
-            addr_v: 2,
-            addr_w: 2,
-            bias: 0.0,
-            aniso: 0,
-            max_aniso: 1.0,
-            compare: 0,
-            compare_op: 0,
-            min_lod: 0.0,
-            max_lod: 16.0,
-            border: [0.0; 4],
-            unnorm: 0,
-        };
-        let mut sampler = std::ptr::null_mut();
-        unsafe {
-            check(
-                (self.fns.create_sampler)(
-                    self.device,
-                    &info as *const Info as *const u8,
-                    std::ptr::null(),
-                    &mut sampler,
-                ),
-                "sampler",
-            )?;
-        }
-        Ok(sampler)
-    }
-
-    /// Copy a block page into one mip of the atlas. Both images are the same size.
-    fn copy_same_size(&self, src: Handle, dst: Handle, width: u32, height: u32, dst_mip: u32) {
-        #[repr(C)]
-        struct Sub {
-            aspect: u32,
-            mip: u32,
-            layer: u32,
-            count: u32,
-        }
-        #[repr(C)]
-        struct Off {
-            x: i32,
-            y: i32,
-            z: i32,
-        }
-        #[repr(C)]
-        struct Ext {
-            w: u32,
-            h: u32,
-            d: u32,
-        }
-        #[repr(C)]
-        struct Copy {
-            src: Sub,
-            src_off: Off,
-            dst: Sub,
-            dst_off: Off,
-            extent: Ext,
-        }
-        let copy = Copy {
-            src: Sub {
-                aspect: 1,
-                mip: 0,
-                layer: 0,
-                count: 1,
-            },
-            src_off: Off { x: 0, y: 0, z: 0 },
-            dst: Sub {
-                aspect: 1,
-                mip: dst_mip,
-                layer: 0,
-                count: 1,
-            },
-            dst_off: Off { x: 0, y: 0, z: 0 },
-            extent: Ext {
-                w: width,
-                h: height,
-                d: 1,
-            },
-        };
-        unsafe {
-            (self.fns.cmd_copy_image)(
-                self.transfer_cmd,
-                src,
-                6,
-                dst,
-                7,
-                1,
-                &copy as *const Copy as *const u8,
-            );
-        }
-    }
-
-    // Block-compressed images only have their resident level. RGBA atlases
-    // have storage for all levels, but a new atlas starts empty.
-    fn color_last_lod(&self) -> u32 {
-        if self.sampled_format[0] == 37
-            && crate::gate::guard(crate::gate::ATLAS_MINIFY)
-            && self.stream_sources.iter().any(|s| s.sampled && s.color && s.shown.is_some())
-        {
-            self.sampled_mips[0].saturating_sub(1)
-        } else {
-            0
-        }
-    }
-
-    // The atlas is in GENERAL after publication. Read and write distinct
-    // subresources, ordering every level before using it as a blit source.
-    fn filter_color_atlas(&self) {
-        let image = self.sampled_color.image;
-        let (mut width, mut height) = self.sampled_size[0];
-        for level in 1..=self.color_last_lod() {
-            let (w, h) = ((width / 2).max(1), (height / 2).max(1));
-            self.blit_atlas(
-                (image, 1, level - 1, width, height),
-                (image, 1, level, w, h),
-                1,
-            );
-            self.cmd_image_barrier(
-                self.transfer_cmd, image, 1, 1,
-                pass_sync::TRANSFER, pass_sync::TRANSFER,
-                pass_sync::TRANSFER_WRITE, pass_sync::TRANSFER_READ | pass_sync::TRANSFER_WRITE,
-            );
-            (width, height) = (w, h);
-        }
-    }
-
-    fn blit_atlas(
-        &self,
-        (src, src_layout, src_mip, src_w, src_h): (Handle, i32, u32, u32, u32),
-        (dst, dst_layout, dst_mip, dst_w, dst_h): (Handle, i32, u32, u32, u32),
-        filter: u32,
-    ) {
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct Layers {
-            aspect: u32,
-            mip: u32,
-            layer: u32,
-            count: u32,
-        }
-        #[repr(C)]
-        struct Offset {
-            x: i32,
-            y: i32,
-            z: i32,
-        }
-        #[repr(C)]
-        struct Blit {
-            src_layers: Layers,
-            src_off: [Offset; 2],
-            dst_layers: Layers,
-            dst_off: [Offset; 2],
-        }
-        let layers = Layers {
-            aspect: 1,
-            mip: 0,
-            layer: 0,
-            count: 1,
-        };
-        let blit = Blit {
-            src_layers: Layers { mip: src_mip, ..layers },
-            src_off: [
-                Offset { x: 0, y: 0, z: 0 },
-                Offset {
-                    x: src_w as i32,
-                    y: src_h as i32,
-                    z: 1,
-                },
-            ],
-            dst_layers: Layers { mip: dst_mip, ..layers },
-            dst_off: [
-                Offset { x: 0, y: 0, z: 0 },
-                Offset {
-                    x: dst_w as i32,
-                    y: dst_h as i32,
-                    z: 1,
-                },
-            ],
-        };
-        unsafe {
-            (self.fns.cmd_blit)(
-                self.transfer_cmd,
-                src,
-                src_layout,
-                dst,
-                dst_layout,
-                1,
-                &blit as *const Blit as *const u8,
-                filter,
             );
         }
     }
