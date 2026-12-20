@@ -63,6 +63,17 @@ still needs authenticated transport and admission policy.
 | Display | Read the verified `Client::view()` on `host.local` or `remote.client`. Drain `take_actions()`. Match actor and generation before applying events. Keep render interpolation and local prediction separate from this baseline. |
 | Finish | Call `server.flush()` before dropping the host. The server also flushes once per simulation second. |
 
+For a returning guest, use `Remote::connect_with_key` and `Host::poll_with_key`.
+The challenge response carries a 32-byte key in plaintext on a trusted network.
+The game maps the key to an owner. The server refuses simultaneous control
+and rejects retries from an occupied address if the key differs.
+Plain `Remote::connect` sends no key. Plain `Host::poll` refuses keyed joins.
+The key stays out of snapshots and replays. `Host::rejected()` counts refusals.
+`Host::connected()` counts live players, including a local owner.
+For an explicit departure, call `Host::disconnect(request.sender)`.
+The caller handles cleanup immediately. Only unexpected departures appear in
+`take_disconnected()`.
+
 The game owns player movement and action validation. Send continuous
 controls in `InputFrame` with increasing sequence numbers and a tick near
 server time. The server keeps the newest frame per peer within one second
