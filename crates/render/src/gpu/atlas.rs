@@ -1,7 +1,8 @@
 use super::{check, pass_sync, Gpu, Handle};
 use std::ffi::c_void;
 
-pub(super) const MODE_SIZE: u64 = 24;
+const MODE_BYTES: usize = 24;
+pub(super) const MODE_SIZE: u64 = MODE_BYTES as u64;
 
 impl Gpu {
     pub(super) fn write_atlas_mode(&self) -> Result<(), String> {
@@ -13,7 +14,7 @@ impl Gpu {
             self.last_lod(false),
             self.materials.anisotropy.taps(),
         ];
-        let mut bytes = [0; MODE_SIZE as usize];
+        let mut bytes = [0; MODE_BYTES];
         for (dst, word) in bytes.chunks_exact_mut(4).zip(words) {
             dst.copy_from_slice(&word.to_le_bytes());
         }
@@ -231,8 +232,8 @@ impl Gpu {
             src_off: [
                 Offset { x: 0, y: 0, z: 0 },
                 Offset {
-                    x: src_w as i32,
-                    y: src_h as i32,
+                    x: i32::try_from(src_w).unwrap_or(i32::MAX),
+                    y: i32::try_from(src_h).unwrap_or(i32::MAX),
                     z: 1,
                 },
             ],
@@ -243,8 +244,8 @@ impl Gpu {
             dst_off: [
                 Offset { x: 0, y: 0, z: 0 },
                 Offset {
-                    x: dst_w as i32,
-                    y: dst_h as i32,
+                    x: i32::try_from(dst_w).unwrap_or(i32::MAX),
+                    y: i32::try_from(dst_h).unwrap_or(i32::MAX),
                     z: 1,
                 },
             ],
