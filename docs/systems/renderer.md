@@ -2,6 +2,18 @@
 
 The renderer owns the Vulkan draw. It turns a world and a camera into one presented frame. Lighting runs inside that draw.
 
+## Camera roll
+
+A game can return a tilt in radians from `Preview::camera_roll` after each
+update. Positive roll tilts the top of the camera to the left. The horizon
+slopes down to the right. Screen overlays stay level. The default is zero.
+For direct draws, set `Camera::roll` after `set_pose`, which levels the view.
+
+Use the debug `camera` command with `{"roll":0.5}` to inspect a tilted
+view and `{"roll":0}` to restore it. The reply includes roll. Camera paths
+use level poses. Run `cargo test -p genos-scene rolled_camera` to check
+both directions of tilt and confirm that the centre of aim stays fixed.
+
 ## Goal
 
 A game can submit fixed shapes today, and can submit meshes, particles, and shader draws as those features grow. Objects outside the view are not rasterized. Hidden objects are not rasterized. Both still feed the light field when `affects_light` is true.

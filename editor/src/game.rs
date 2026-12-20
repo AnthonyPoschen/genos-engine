@@ -176,7 +176,7 @@ fn play(
             break;
         }
         super::preview::apply_graphics(renderer, Some(project), launch_filter, default_aa);
-        camera.set_pose(view.eye, view.yaw, view.pitch);
+        view.apply_to(camera, project.camera_roll());
         live.pump(camera, renderer)?;
         if let Some(sound) = &mut sound {
             sound.update_project(camera, live, project, dt);

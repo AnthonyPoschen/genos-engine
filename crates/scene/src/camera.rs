@@ -85,6 +85,8 @@ pub struct Camera {
     pub position: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+    /// Radians about the gaze axis. Positive tilts the top of the camera left.
+    pub roll: f32,
     pub captured: bool,
     /// Static room colliders plus the one capsule that carries the eye.
     pub physics: World,
@@ -124,6 +126,7 @@ impl Camera {
             position,
             yaw,
             pitch: 0.0,
+            roll: 0.0,
             captured: false,
             physics,
             view: 0,
@@ -244,6 +247,7 @@ impl Camera {
     pub fn set_pose(&mut self, position: Vec3, yaw: f32, pitch: f32) {
         self.position = position;
         self.yaw = yaw;
+        self.roll = 0.0;
         self.pitch = pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
         if let Some(body) = self.physics.bodies.get_mut(self.view) {
             body.position = position - Vec3::Y * EYE_ABOVE_CENTER;
@@ -568,12 +572,21 @@ pub fn view_proj_with_near(camera: &Camera, aspect: f32, near: f32) -> [f32; 16]
     (proj * view).cols
 }
 
+impl Camera {
+    /// World-space right, up and forward for both projection and shading.
+    #[must_use]
+    pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
+        let forward = look_direction(self.yaw, self.pitch);
+        let right = forward.cross(Vec3::Y);
+        let right = right / right.length().max(1.0e-6);
+        let up = right.cross(forward);
+        let (s, c) = self.roll.sin_cos();
+        (right * c + up * s, up * c - right * s, forward)
+    }
+}
+
 fn view_matrix(camera: &Camera) -> Mat4 {
-    let forward = look_direction(camera.yaw, camera.pitch);
-    let mut right = forward.cross(Vec3::Y);
-    let scale = right.length().max(1.0e-6);
-    right = right / scale;
-    let up = right.cross(forward);
+    let (right, up, forward) = camera.basis();
     let eye = camera.position;
     Mat4::from_cols([
         right.x,

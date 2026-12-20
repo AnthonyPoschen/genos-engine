@@ -1412,11 +1412,7 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
 }
 
 pub(crate) fn apply_view(pack: &mut Pack, camera: &genos_scene::Camera, aspect: f32) {
-    let forward = genos_scene::look_direction(camera.yaw, camera.pitch);
-    let mut right = forward.cross(genos_scene::Vec3::Y);
-    let scale = right.length().max(1.0e-6);
-    right = right / scale;
-    let up = right.cross(forward);
+    let (right, up, forward) = camera.basis();
     pack.view_right = [right.x, right.y, right.z];
     pack.view_up = [up.x, up.y, up.z];
     pack.view_forward = [forward.x, forward.y, forward.z];
