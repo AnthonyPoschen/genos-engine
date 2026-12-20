@@ -91,7 +91,7 @@ impl Gpu {
         let push = Range {
             stage: 0x20,
             offset: 0,
-            size: 16,
+            size: 20,
         };
         let layout = LayoutInfo {
             s_type: 30,
@@ -629,7 +629,7 @@ impl Gpu {
     fn dispatch_aa(&self, slot: usize, [bits, red_shift]: [u32; 2]) {
         let pipe = self.aa_fxaa;
         let set = self.aa_sets[slot];
-        let pc = [self.extent_w, self.extent_h, bits, red_shift];
+        let pc = [self.extent_w, self.extent_h, bits, red_shift, self.defocus.to_bits()];
         let groups_x = self.extent_w.div_ceil(8);
         let groups_y = self.extent_h.div_ceil(8);
         unsafe {
@@ -640,7 +640,7 @@ impl Gpu {
                 self.aa_layout,
                 0x20,
                 0,
-                16,
+                20,
                 pc.as_ptr() as *const c_void,
             );
             (self.fns.cmd_dispatch)(self.cmd, groups_x, groups_y, 1);

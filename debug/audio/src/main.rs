@@ -23,7 +23,7 @@ const HELP: &str = "genos-audio-debug [--scene NAME] [--view NAME] [--out DIR]
   --view NAME    dip, open, deck, under, dive or aboard (default for boat, otherwise dip).
   --audio-bank FILE   Read project clips and loop speeds for a field scene (default assets/audio.json).
   --solo NAME    Isolate engine, cab, wind, trees, water, outboard or propeller in a field scene.
-  --controls FILE Run one looping WAV through pitch, volume, bucket, master and stop controls.
+  --controls FILE Run one looping WAV through pitch, volume, bucket, master, listener filter and stop controls.
   --compare FILE Compare dry, echo, wall and water using the same 16-bit PCM WAV (up to 10 s).
   --threads      Measure 32 voices and a 120 ms frame stall on a paced fake device.
   --bench        Benchmark 32 voices in the echo scene and print timings without writing files.

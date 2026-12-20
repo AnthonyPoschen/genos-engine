@@ -1762,6 +1762,20 @@ impl Renderer {
         self.height
     }
 
+    /// Blur the displayed scene before screen overlays. Zero restores the normal resolve.
+    pub fn set_defocus(&mut self, amount: f32) {
+        self.gpu.defocus = if amount.is_finite() && crate::gate::guard(crate::gate::DEFOCUS) {
+            amount.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Requested defocus on this renderer.
+    pub fn defocus(&self) -> f32 {
+        self.gpu.defocus
+    }
+
     /// Picture filter for the next draw. The renderer starts at `Off`.
     pub fn set_antialias(&mut self, mode: Antialias) {
         self.gpu.antialias = mode;
@@ -2560,6 +2574,7 @@ struct Gpu {
     ready: VecDeque<Duration>,
     submitted_slot: Option<usize>,
     antialias: Antialias,
+    defocus: f32,
     /// Last known layout of each flight's color image. `0` is undefined. `6` is transfer source.
     color_layout: [u32; 2],
     keep_pass: Handle,
@@ -3495,6 +3510,7 @@ impl Gpu {
                 ready: VecDeque::new(),
                 submitted_slot: None,
                 antialias: Antialias::Off,
+                defocus: 0.0,
                 color_layout: [0, 0],
                 keep_pass: std::ptr::null_mut(),
                 render_pass_store: std::ptr::null_mut(),
@@ -4671,7 +4687,8 @@ impl Gpu {
                 // The first transition must wait at the acquire semaphore's color output stage.
                 self.image_barrier(image, 0, 7, 0x400, 0x1000, 0, 0x1000);
             }
-            let fxaa = self.antialias.fxaa_layout(self.format);
+            let resolve = if self.defocus > 0.0 { Antialias::Fxaa } else { self.antialias };
+            let fxaa = resolve.fxaa_layout(self.format);
             let filtering = fxaa.is_some();
             {
                 let lighting = self.lighting_active();

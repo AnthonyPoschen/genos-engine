@@ -480,6 +480,11 @@ Keep editor dependencies out of the game runtime. The editor calls `Scene::from_
 
 ### Preview project controls
 
+A preview can return transient scene softness with `Preview::defocus` and listener filtering with
+`Preview::muffle`. Both inputs range from zero to one and default to zero.
+The editor and standalone host apply these values to the [scene](../renderer.md#transient-defocus)
+and [project sound bank](../audio.md). A game that owns a separate audio stream sets its listener filter directly.
+
 For a separate game executable, use [launch_game](../packaging.md#start-a-game-that-uses-play). It runs the project callback without the editor interface or MCP server.
 
 A project's development binary can depend on `genos-editor` and call

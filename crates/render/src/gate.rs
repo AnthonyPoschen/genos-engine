@@ -5,6 +5,9 @@
 //! with `--features knockout` and `GENOS_KNOCKOUT` set to the guard they are
 //! removing. The gate must then go red.
 
+/// Per-frame scene defocus before the interface pass.
+pub const DEFOCUS: &str = "defocus";
+
 /// The surface-cache value writes.
 ///
 /// Stage F0 knocks this out so a presented-frame test can prove it reads the
@@ -282,6 +285,7 @@ mod tests {
     #[test]
     fn a_named_guard_stays_on_in_the_shipping_build() {
         assert!(super::guard(super::CACHE_FILL));
+        assert!(super::guard(super::DEFOCUS));
         assert!(super::guard(super::DIRECT_IN_COMPOSE));
         assert!(super::guard(super::BOUNCE_IN_COMPOSE));
         assert!(super::guard(super::MOVING_LAMP_WALL));

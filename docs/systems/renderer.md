@@ -6,6 +6,15 @@ The renderer owns the Vulkan draw. It turns a world and a camera into one presen
 
 A game can submit fixed shapes today, and can submit meshes, particles, and shader draws as those features grow. Objects outside the view are not rasterized. Hidden objects are not rasterized. Both still feed the light field when `affects_light` is true.
 
+## Transient defocus
+
+`Renderer::set_defocus` controls scene softness on the current view. Read it back with `Renderer::defocus`.
+Values above zero replace the edge filter with a square blur in the display resolve.
+The overlay stays sharp. Zero returns to the selected antialias mode.
+The resolve supports 8-bit and 10-bit packed display formats. Floating-point scRGB bypasses it.
+Run `cargo test -p genos-render --test gate_presented transient_defocus -- --nocapture`
+to compare horizontal edge contrast before, during and after the effect.
+
 ## Window performance counters
 
 The [project editor](project-server.md#native-settings) opens its renderer

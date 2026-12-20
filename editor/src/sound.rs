@@ -38,7 +38,9 @@ impl Sound {
             visible.then_some(&rig.live),
             rig.vehicle.as_ref(),
         );
-        if let Some(preview) = rig.preview.as_ref().filter(|_| visible) {
+        let preview = rig.preview.as_ref().filter(|_| visible);
+        self.output.set_muffle(preview.map_or(0.0, |game| game.muffle()));
+        if let Some(preview) = preview {
             environment.boat = preview.motorboat();
             environment.drive = preview.drive_sound(&rig.live);
         }

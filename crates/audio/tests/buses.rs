@@ -444,3 +444,42 @@ fn wait_filled(capture: &genos_audio::FakeCapture, samples: usize) -> bool {
     }
     capture.filled() >= samples
 }
+
+#[test]
+fn listener_muffle_removes_high_notes_and_bypass_restores_the_mix() {
+    let _guard = lock_test();
+    let clip = Pcm {
+        sample_rate: 48_000,
+        channels: 1,
+        samples: vec![8_000, -8_000],
+    };
+    let (device, capture) = FakeDevice::new(64, 192);
+    capture.hold();
+    let stream = match start_with(device, vec![clip], &[]) {
+        Ok(stream) => stream,
+        Err(err) => panic!("stream did not start: {err}"),
+    };
+    assert!(wait_parked(&capture));
+    assert!(stream.push(Command::Play {
+        voice: 0,
+        clip: 0,
+        bus: Bus::World,
+        positional: false,
+        looping: true,
+        gain: 1.0,
+        position: Vec3::ZERO,
+        velocity: Vec3::ZERO,
+    }));
+    for (samples, amount) in [(128, 0.0), (256, 1.0), (384, 0.0)] {
+        stream.set_muffle(amount);
+        capture.release(1);
+        assert!(wait_filled(&capture, samples));
+    }
+    stream.stop();
+    let samples = capture.samples();
+    let energy = |block: &[i16]| block.iter().map(|x| i64::from(*x).pow(2)).sum::<i64>();
+    let clear = energy(&samples[..128]);
+    assert!(clear > 0);
+    assert!(energy(&samples[128..256]) * 2 < clear);
+    assert_eq!(&samples[256..], &samples[..128]);
+}

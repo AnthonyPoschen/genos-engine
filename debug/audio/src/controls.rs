@@ -56,12 +56,14 @@ pub fn run(path: &str) -> Result<(Vec<i16>, Value), String> {
                 vehicles.volume().set(1.0).map_err(|e| e.to_string())?;
                 audio.master().mute(false);
             }
+            675 => audio.set_muffle(1.0),
+            725 => audio.set_muffle(0.0),
             750 if !motor.stop() => return Err("motor stopped before requested".into()),
             _ => {}
         }
         capture.release(1);
         wait(|| capture.filled() == (usize::from(tick) + 1) * 960)?;
-        if matches!(tick, 0 | 150 | 350 | 450 | 550 | 600 | 650 | 750) {
+        if matches!(tick, 0 | 150 | 350 | 450 | 550 | 600 | 650 | 675 | 725 | 750) {
             let (volume, pitch) = motor.settings().unwrap_or_default();
             checkpoints.push(object([
                 ("seconds", float(f64::from(tick) / 100.0)),
@@ -69,6 +71,7 @@ pub fn run(path: &str) -> Result<(Vec<i16>, Value), String> {
                 ("volume", float(f64::from(volume))),
                 ("pitch", float(f64::from(pitch))),
                 ("bucket", float(f64::from(vehicles.volume().level()))),
+                ("muffle", float(f64::from(audio.stats().audio.muffle))),
                 ("master_muted", Value::Bool(audio.master().muted())),
             ]));
         }

@@ -281,6 +281,16 @@ pub trait Preview {
         None
     }
 
+    /// Per-frame softness of the scene before interface drawing, from zero to one.
+    fn defocus(&self) -> f32 {
+        0.0
+    }
+
+    /// Per-frame attenuation of high frequencies in the project mix, from zero to one.
+    fn muffle(&self) -> f32 {
+        0.0
+    }
+
     /// Optional sound sources in the same coordinates as the preview camera.
     fn motorboat(&self) -> Option<Motorboat> {
         None
@@ -302,6 +312,7 @@ pub(super) fn draw_quads(
     preview: Option<&dyn Preview>,
     viewport: [f32; 2],
 ) -> Result<(), String> {
+    renderer.set_defocus(preview.map_or(0.0, Preview::defocus));
     renderer.set_overlay_atlas(preview.and_then(Preview::overlay_atlas))?;
     let quads = preview.and_then(|p| p.overlay_quads(viewport));
     renderer.set_overlay_quads(quads.as_deref().unwrap_or_default());
