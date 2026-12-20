@@ -46,6 +46,8 @@ pub enum ScopeKind {
 /// The reticle's shape, drawn in the image's angles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReticleShape {
+    /// A lit horseshoe and chevron, with an etched crosshair and graduations.
+    Horseshoe,
     Dot,
     /// The ACOG's inverted V with its bullet-drop stem; the tip is the aim point.
     Chevron,
@@ -56,22 +58,24 @@ pub enum ReticleShape {
 impl ReticleShape {
     fn code(self) -> u32 {
         match self {
+            Self::Horseshoe => 0,
             Self::Dot => 1,
             Self::Chevron => 2,
             Self::RingDot => 3,
         }
     }
 
-    /// `dot`, `chevron` or `ring_dot`.
+    /// `horseshoe`, `dot`, `chevron` or `ring_dot`.
     ///
     /// # Errors
     /// Any other word.
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
+            "horseshoe" => Ok(Self::Horseshoe),
             "dot" => Ok(Self::Dot),
             "chevron" => Ok(Self::Chevron),
             "ring_dot" => Ok(Self::RingDot),
-            _ => Err(format!("reticle shape is dot, chevron or ring_dot, got {name}")),
+            _ => Err(format!("reticle shape is horseshoe, dot, chevron or ring_dot, got {name}")),
         }
     }
 }

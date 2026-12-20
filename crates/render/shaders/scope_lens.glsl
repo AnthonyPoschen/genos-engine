@@ -93,6 +93,7 @@ const float SCOPE_HASH_SCALE = 43758.5453;
 
 const uint SCOPE_MODE_MAGNIFIED = 1u;
 const uint SCOPE_MODE_REFLEX = 2u;
+const uint SCOPE_SHAPE_HORSESHOE = 0u;
 const uint SCOPE_SHAPE_DOT = 1u;
 const uint SCOPE_SHAPE_CHEVRON = 2u;
 const uint SCOPE_F_ETCHED = 16u;
@@ -329,7 +330,13 @@ float scope_mark(ScopeLens l, vec2 p, float px) {
     float s = l.size;
     float line = max(s * SCOPE_LINE, SCOPE_MIN_LINE_PX * px);
     float d = SCOPE_FAR;
-    if (l.shape == SCOPE_SHAPE_DOT) {
+    if (l.shape == SCOPE_SHAPE_HORSESHOE) {
+        // The horseshoe is open at the bottom to leave the drop marks clear.
+        float arc = max(abs(length(p) - 0.5 * s) - max(0.039 * s, 0.64 * px), -p.y - 0.29 * s);
+        vec2 folded = vec2(abs(p.x), p.y);
+        float tip = scope_segment(folded, vec2(0.0), vec2(0.12, -0.12) * s) - max(0.022 * s, 0.52 * px);
+        return min(arc, tip) / px;
+    } else if (l.shape == SCOPE_SHAPE_DOT) {
         // A lit dot reads at least three pixels across, with a faint glow.
         float r = max(SCOPE_HALF * s, SCOPE_MIN_LINE_PX * px);
         return (length(p) - r) / px;
@@ -352,6 +359,22 @@ float scope_mark(ScopeLens l, vec2 p, float px) {
         d = min(length(p) - dot_r, ring);
     }
     return d / px;
+}
+
+// The etched crosshair receives no illumination. Keep the hairline legible
+// at low power and resolve the fine graduations only once they separate.
+float scope_crosshair(vec2 p, float s, float px) {
+    vec2 a = abs(p);
+    float along = max(a.x, a.y);
+    float across = min(a.x, a.y);
+    float width = max(0.009 * s, 0.58 * px);
+    float hair = max(across - width, 0.69 * s - along);
+    float spacing = 0.2 * s;
+    float index = round(along / max(spacing, SCOPE_TINY));
+    float major = 1.0 - mod(index, 2.0);
+    float tick = max(abs(along - index * spacing) - width, across - (0.06 + major * 0.06) * s);
+    float marks = smoothstep(2.0, 5.0, spacing / px) * step(4.0, index) * step(index, 15.0);
+    return max(clamp(0.5 - hair / px, 0.0, 1.0), marks * clamp(0.5 - tick / px, 0.0, 1.0));
 }
 
 float scope_reticle(ScopeLens l, vec2 p, float px, vec2 tilt, out float ink) {
@@ -534,6 +557,10 @@ vec3 scope_apply(ScopeLens l, uvec2 p, uvec2 dims, vec3 scene, float dist, out v
             image = scope_magnified(l, p, dims, ray, r);
             float cover = scope_reticle(l, ray, px, tilt, ink);
             float edge = 1.0 - SCOPE_EDGE_FALL * r * r * r * r;
+            if (l.shape == SCOPE_SHAPE_HORSESHOE) {
+                ink = max(ink, scope_crosshair(ray, l.size, px));
+                edge *= 1.0 - 0.67 * smoothstep(0.72, 1.0, r);
+            }
             image *= l.tint * edge * (1.0 - etched * ink * SCOPE_ETCH_DARK);
             image = mix(rim, image * pupil, field);
             post = l.reticle_rgb * cover * through;

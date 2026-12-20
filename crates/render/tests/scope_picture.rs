@@ -356,3 +356,34 @@ fn the_lens_pass_time_is_measured() {
     eprintln!("scope cost: display pass {bare:.3} ms bare, {low_ms:.3} ms low, {high_ms:.3} ms high ({}x{}, {:?})", sf::WIDTH, sf::HEIGHT, renderer.gpu_kind());
     assert!(bare.is_finite() && low_ms.is_finite() && high_ms.is_finite());
 }
+
+#[test]
+fn horseshoe_grows_with_power_and_only_the_centre_lights_up() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let camera = base_camera();
+    let world = sf::wall_world(&camera);
+    let mut view = sf::acog_view([0.; 3], ScopeSettings { temporal: false, ..sf::measure_settings() });
+    view.optic.reticle = genos_render::scope::ReticleShape::parse("horseshoe").expect("reticle");
+    view.optic.reticle_moa = 36.;
+    let width = usize::try_from(sf::WIDTH).expect("width");
+    let centre = sf::row_of(0.) * width + width / 2;
+    for power in [1., 6.] {
+        view.optic.magnification = power;
+        view.optic.true_field_deg = 28. / power;
+        view.optic.illumination = 0.;
+        renderer.set_scope(Some(view));
+        let dark = settle_n(window, renderer, &world, &camera, SETTLE).luma();
+        view.optic.illumination = 1.;
+        renderer.set_scope(Some(view));
+        let lit = settle_n(window, renderer, &world, &camera, SETTLE).luma();
+        let hair = centre + 37;
+        assert!(lit[hair] < lit[hair + width * 6] - 20., "missing etched hair at {power}x");
+        assert!((lit[hair] - dark[hair]).abs() < 5., "outer hair glows at {power}x");
+        let bright = |x: usize| lit[centre + x] - dark[centre + x] > 30.;
+        let far = (9..17).any(bright);
+        assert_eq!(far, power > 1., "wrong angular size at {power}x");
+        assert!((0..4).any(bright), "missing central aim mark at {power}x");
+    }
+}
