@@ -496,6 +496,16 @@ Run `cargo test -p genos-render --lib fxaa_uses_the_display_channels` to check b
 
 For the displayed HDR image, enable FXAA in a textured scene. Check that `render.get_hdr` reports `hdr10` and format 64 or 58. Capture the visible window at a fixed pose with FXAA off and on. On Wayland, use `grim -g "X,Y WIDTHxHEIGHT" display.png` with the window bounds. Look for saturated blue pixels across neutral surfaces. The editor's HDR screenshot reads the parallel SDR encode buffer, so it can look clean even when the filter corrupts the displayed image.
 
+### Checking overlays in editor screenshots
+
+On HDR displays, `editor.png` can show the terrain without the game interface.
+The renderer writes the SDR copy before it draws the overlay.
+
+Set `GENOS_HDR_OUTPUT=sdr` for the capture. For example, run
+`GENOS_HDR_OUTPUT=sdr ./target/release/genos-editor --headless --frames 60 --out /tmp/genos-ui`.
+Check `/tmp/genos-ui/editor.png` for the editor controls. This verifies the SDR overlay.
+Use a window capture to check the HDR result.
+
 ## Building material atlases
 
 `World::add_gltf_instances` reuses existing colour, normal and occlusion
