@@ -232,14 +232,14 @@ impl PreviewVehicle {
 
     fn view(&self, live: &LiveScene, controls: &Controls<'_>, parked: &[Hull]) -> View {
         let (eye, yaw, pitch) = self.vehicle.camera(live, parked);
-        let speed = self.vehicle.car.speed() * 3.6;
+        let speed = (self.vehicle.car.speed() * 3.6).round() as i32;
         View {
             eye,
             yaw,
             pitch,
             hint: if controls.using_gamepad() {
                 format!(
-                    "{speed:.0} km/h    {0} drive    {1} brake    {2} + {0} reverse    {3} view",
+                    "{speed} km/h    {0} drive    {1} brake    {2} + {0} reverse    {3} view",
                     controls.driving_prompt(Key::key_w, "RT"),
                     controls.driving_prompt(Key::key_space, "LT"),
                     controls.driving_prompt(Key::key_s, "LB"),
@@ -248,7 +248,7 @@ impl PreviewVehicle {
             } else {
                 let key = |k| crate::preview::key_label(controls.bound_key(k));
                 let movement = [Key::key_w, Key::key_a, Key::key_s, Key::key_d].map(key).concat();
-                format!("{speed:.0} km/h    {movement} drive    {} brake    {} view", key(Key::key_space), key(Key::key_c))
+                format!("{speed} km/h    {movement} drive    {} brake    {} view", key(Key::key_space), key(Key::key_c))
             },
         }
     }
