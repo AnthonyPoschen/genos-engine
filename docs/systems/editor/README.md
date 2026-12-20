@@ -518,6 +518,9 @@ Use `Controls::configured` for a gameplay frame with logical-to-physical
 keyboard bindings and per-axis mouse multipliers. It uses the bound
 WASD actions for movement and driving, leaving the controller axes unchanged.
 Keep the original frame for fixed menu shortcuts and binding capture.
+Use `Controls::configured_with_sticks` to supply left and right deadzones
+and a right-stick look multiplier. It filters raw axes for this frame only,
+then adds the independently scaled mouse and stick deltas.
 Mouse buttons share the keyboard slot. Chain `Controls::with_controller`
 with an independent button or left-stick direction for each action.
 Use `Controls::prompt` for the active device label. Empty controller slots

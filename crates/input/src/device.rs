@@ -345,12 +345,17 @@ impl GamepadDevice {
     }
 
     pub fn axis2d(&self, code: InputCode) -> Option<Axis2d> {
+        self.axis2d_with_deadzone(code, self.deadzone(code))
+    }
+
+    /// Filter the original sample without changing the device's shared calibration.
+    pub fn axis2d_with_deadzone(&self, code: InputCode, deadzone: f32) -> Option<Axis2d> {
         let stick = match code {
             InputCode::gamepad_left_stick => self.left_stick,
             InputCode::gamepad_right_stick => self.right_stick,
             _ => return None,
         };
-        Some(apply_deadzone(stick, self.deadzone(code)))
+        Some(apply_deadzone(stick, deadzone.clamp(0., 0.95)))
     }
 
     fn deadzone(&self, code: InputCode) -> f32 {

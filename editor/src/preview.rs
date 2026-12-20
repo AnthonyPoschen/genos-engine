@@ -89,6 +89,7 @@ pub struct Controls<'a> {
     pub menu_choice: Option<usize>,
     input: Option<&'a InputSystem>,
     mouse_look: [f32; 2],
+    stick_deadzones: Option<[f32; 2]>,
     bindings: Option<&'a [(InputCode, InputCode)]>,
     controller: Option<&'a [(InputCode, Option<InputCode>)]>,
     pad: Option<usize>,
@@ -122,6 +123,7 @@ impl<'a> Controls<'a> {
             seconds,
             movement: input.map_or([0.; 3], super::walk),
             mouse_look: if input.is_some() { look } else { [0.; 2] },
+            stick_deadzones: None,
             bindings: None,
             controller: None,
             look: if input.is_some() { look } else { [0.; 2] },
@@ -135,10 +137,34 @@ impl<'a> Controls<'a> {
             controls.movement[0] = left.x;
             controls.movement[1] = left.y;
         }
-        let right = controls.stick(InputCode::gamepad_right_stick);
-        controls.look[0] += right.x * 2.8 * seconds;
-        controls.look[1] += right.y * 2.0 * seconds;
+        controls.mix_look([1.; 2], 1.);
         controls
+    }
+
+    fn mix_look(&mut self, mouse_scale: [f32; 2], stick_scale: f32) {
+        let right = self.stick(InputCode::gamepad_right_stick);
+        let dt = self.seconds * stick_scale;
+        self.look = [
+            self.mouse_look[0] * mouse_scale[0] + right.x * 2.8 * dt,
+            self.mouse_look[1] * mouse_scale[1] + right.y * 2.0 * dt,
+        ];
+    }
+
+    /// Configure keyboard and mouse together with left and right stick rest
+    /// thresholds and a separate right-stick look multiplier for this frame.
+    #[must_use]
+    pub fn configured_with_sticks<'b>(
+        mut self,
+        bindings: &'b [(InputCode, InputCode)],
+        mouse_scale: [f32; 2],
+        deadzones: [f32; 2],
+        stick_scale: f32,
+    ) -> Controls<'b>
+    where
+        'a: 'b,
+    {
+        self.stick_deadzones = Some(deadzones);
+        self.configure_frame(bindings, mouse_scale, stick_scale)
     }
 
     /// Apply a project's logical-to-physical keys to this frame only. A project
@@ -153,11 +179,21 @@ impl<'a> Controls<'a> {
     where
         'a: 'b,
     {
+        self.configure_frame(bindings, mouse_scale, 1.)
+    }
+
+    fn configure_frame<'b>(
+        self,
+        bindings: &'b [(InputCode, InputCode)],
+        mouse_scale: [f32; 2],
+        stick_scale: f32,
+    ) -> Controls<'b>
+    where
+        'a: 'b,
+    {
         let mut frame: Controls<'b> = self;
         frame.bindings = Some(bindings);
-        for (axis, scale) in mouse_scale.into_iter().enumerate() {
-            frame.look[axis] += frame.mouse_look[axis] * (scale - 1.);
-        }
+        frame.mix_look(mouse_scale, stick_scale);
         let [x, y] = frame.keyboard_motion();
         let stick = frame.stick(InputCode::gamepad_left_stick);
         frame.movement = if x == 0. && y == 0. {
@@ -185,7 +221,15 @@ impl<'a> Controls<'a> {
     fn stick(&self, key: InputCode) -> genos_input::Axis2d {
         self.pad
             .zip(self.input)
-            .and_then(|(slot, input)| input.gamepads[slot].axis2d(key))
+            .and_then(|(slot, input)| {
+                let pad = &input.gamepads[slot];
+                if let Some([left, right]) = self.stick_deadzones {
+                    let threshold = if key == InputCode::gamepad_left_stick { left } else { right };
+                    pad.axis2d_with_deadzone(key, threshold)
+                } else {
+                    pad.axis2d(key)
+                }
+            })
             .unwrap_or_default()
     }
 
@@ -653,6 +697,25 @@ mod tests {
         assert!(Controls::sample(0.016, Some(&keys), [0.; 2]).pressed(InputCode::key_escape));
         keys.begin_frame();
         assert!(!stop_captured_play(&Game(false), Some(&keys)));
+    }
+
+    #[test]
+    fn stick_calibration_is_local_to_the_project_frame() {
+        use genos_input::{Axis2d, InputCode as K};
+        let mut input = InputSystem::new();
+        input.connect_gamepad(0, true, "Xbox Controller");
+        input.set_gamepad_stick(0, K::gamepad_left_stick, Axis2d { x: 0.2, y: 0.05 });
+        input.set_gamepad_stick(0, K::gamepad_right_stick, Axis2d { x: 0.05, y: 0.2 });
+        let sample = || Controls::sample(0.1, Some(&input), [0.5, -0.5]);
+        let tuned = sample().configured_with_sticks(&[], [2., 1.], [0.25, 0.], 0.5);
+        assert_eq!(tuned.movement, [0.; 3]);
+        assert_eq!(tuned.driving(&mut 0.).0, 0.);
+        assert!((tuned.look[0] - 1.007).abs() < 0.00001);
+        assert!((tuned.look[1] + 0.48).abs() < 0.00001);
+        let reversed = sample().configured_with_sticks(&[], [1.; 2], [0., 0.25], 2.);
+        assert_eq!(reversed.movement, [0.2, 0.05, 0.]);
+        assert_eq!(reversed.look, [0.5, -0.5]);
+        assert_eq!(sample().movement, [0.2, 0., 0.]);
     }
 
     #[test]
