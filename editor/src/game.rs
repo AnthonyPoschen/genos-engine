@@ -170,9 +170,7 @@ fn play(
             renderer.present_pixels(size[0], size[1], screen)?;
             last.then(|| screen.to_vec())
         } else if project.has_overlay() {
-            renderer.set_overlay_atlas(project.overlay_atlas())?;
-            let quads = project.overlay_quads(viewport).unwrap_or_default();
-            renderer.set_overlay_quads(&quads);
+            super::preview::draw_quads(renderer, Some(project), viewport)?;
             let rects = if let Some((rects, lines)) = project.overlay(viewport) {
                 renderer.set_overlay_lines(&lines);
                 rects
@@ -184,7 +182,7 @@ fn play(
             renderer.draw_with_overlay(world, camera, &rects, last, false)?
         } else {
             renderer.set_overlay_lines(&[]);
-            renderer.set_overlay_quads(&[]);
+            super::preview::draw_quads(renderer, Some(project), viewport)?;
             let overlay = menu_overlay(menu.as_ref(), &view.hint, viewport, position);
             renderer.draw_with_overlay(live.world(), camera, &overlay, last, false)?
         };

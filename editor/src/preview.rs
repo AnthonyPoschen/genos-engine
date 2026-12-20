@@ -230,7 +230,8 @@ pub trait Preview {
         None
     }
 
-    /// Rich 2D overlay quads (premultiplied alpha, SDF rounded rects/glows, and textured atlas sprites).
+    /// Draw quads over the world, including during normal play with mouse look.
+    /// Set `has_overlay` to replace the host interface and take over input.
     fn overlay_quads(&self, _viewport: [f32; 2]) -> Option<Vec<ScreenQuad>> {
         None
     }
@@ -264,6 +265,17 @@ pub trait Preview {
     }
 
     fn leave(&mut self, _live: &mut LiveScene) {}
+}
+
+pub(super) fn draw_quads(
+    renderer: &mut genos_render::Renderer,
+    preview: Option<&dyn Preview>,
+    viewport: [f32; 2],
+) -> Result<(), String> {
+    renderer.set_overlay_atlas(preview.and_then(Preview::overlay_atlas))?;
+    let quads = preview.and_then(|p| p.overlay_quads(viewport));
+    renderer.set_overlay_quads(quads.as_deref().unwrap_or_default());
+    Ok(())
 }
 
 #[cfg(test)]

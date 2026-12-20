@@ -506,6 +506,11 @@ An enabled row sends its zero-based index to `Controls::menu_choice` once
 per click. The project handles key presses and decides when to close
 the menu. Return `None` to hide it.
 
+Return `ScreenQuad` values from `Preview::overlay_quads` to draw a HUD in
+Play and in the standalone game. Leave `has_overlay` false to keep mouse
+look, the menu and the editor toolbar. Return true for an interface that
+takes over input. A full pixel screen replaces both kinds of overlay.
+
 Return a full window of opaque BGRA8 pixels from `Preview::screen` to
 replace the world and dock during Play. Use `Controls::screen` for the
 current window size, pointer position, left button and wheel. The dock

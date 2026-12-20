@@ -597,9 +597,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         renderer.set_overlay_quads(&[]);
         Vec::new()
     } else if let Some(preview) = session.rig.preview.as_ref().filter(|p| p.has_overlay()) {
-        renderer.set_overlay_atlas(preview.overlay_atlas())?;
-        let quads = preview.overlay_quads(viewport).unwrap_or_default();
-        renderer.set_overlay_quads(&quads);
+        preview::draw_quads(renderer, Some(preview.as_ref()), viewport)?;
         if let Some((rects, lines)) = preview.overlay(viewport) {
             renderer.set_overlay_lines(&lines);
             rects
@@ -608,7 +606,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
             Vec::new()
         }
     } else {
-        renderer.set_overlay_quads(&[]);
+        preview::draw_quads(renderer, session.rig.preview.as_deref(), viewport)?;
         paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate)
     };
     session.drawn = session.drawn.saturating_add(1);
