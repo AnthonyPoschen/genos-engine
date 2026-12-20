@@ -107,7 +107,7 @@ An upload that would pass the target is not started. If `heapBudget` shrinks, or
 | `KHR_texture_transform` | Used when the UV set is `TEXCOORD_0`. Offset, rotation, then scale, in UV space, as the extension specifies. | `loaded, unsupported` while `load_gltf` still refuses it as a required extension. The phase that applies it adds the name to `SUPPORTED_EXTENSIONS`. |
 | `KHR_materials_unlit` | Used in phase 2. The shade returns the base colour, metallic 0, roughness 1, emission 0, and an unlit flag. Compose writes the base colour. The path tracer returns it and stops. GI does not bounce it. | `loaded, unsupported` until that phase |
 | Alpha `OPAQUE` and `MASK` | Used. Mask cutoff discards in the depth prepass, the G-buffer, the bake, and the path tracer. | `used` |
-| Alpha `BLEND` | The raster keeps the cutoff 0.5 it uses today. | Departure from glTF. The transparent pass stays in the rendering extras plan. Reference fixtures are opaque or mask. |
+| Alpha `BLEND` | Materials named `glass` or `lens`, or ending in `_glass` or `_lens`, draw as two-sided thin glass. Other blended materials retain the 0.5 cutoff. | Base colour tints the pane. Alpha sets opacity at 4 mm. The glass pass reads opaque depth and blends back to front without writing depth. |
 | `KHR_materials_ior`, `KHR_materials_specular` | Stored. Not shaded. F0 is 0.04. | `loaded, unsupported` |
 | Transmission, volume, clearcoat, sheen, iridescence, anisotropy, dispersion, variants, specular-glossiness | Not shaded. Specular-glossiness is not converted. | `loaded, unsupported` |
 | `KHR_texture_basisu` | Not decoded in the renderer. | `loaded, unsupported` until the cook accepts the image |

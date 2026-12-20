@@ -2538,3 +2538,5 @@ fn transient_defocus_softens_the_presented_world_and_releases_it() {
     eprintln!("horizontal edge energy before {before}, blurred {blurred}, restored {after}");
     assert!(blurred < before * 0.5 && after > before * 0.75);
 }
+
+include!("gate_presented/optics.rs");

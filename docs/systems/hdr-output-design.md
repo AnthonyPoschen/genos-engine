@@ -147,6 +147,10 @@ Whether Hyprland lists these color spaces, from which version, or with `cm = "hd
 
 macOS uses MoltenVK ([ADR 0003](../adr/0003-one-vulkan-renderer-moltenvk-on-macos.md)). The same query runs. An empty HDR list is SDR. The software tracer is the ray path on that machine. It is not a second display path.
 
+Frames with active reflections, glass or an overlay keep display RGB in the colour target until those draws finish. The final compute dispatch uses the same display shader to encode the result for the HDR swapchain and the BGRA8 screenshot. It reuses the existing 10-bit or fp16 buffer. Without this step, the screenshot shows the opaque material under a mirror and omits glass and controls.
+
+`cargo test -p genos-render --test gate_presented a_mesh_mirror` requests HDR10 and scRGB after checking SDR. A system without a requested surface checks the SDR fallback for that mode.
+
 ### 4.4 Bloom
 
 | | Kawase iterations | UE convolution bloom | **Dual filter** (pick) |

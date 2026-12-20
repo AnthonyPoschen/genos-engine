@@ -171,9 +171,32 @@ impl Surface {
     }
 }
 
+/// Optical properties of a single thin sheet. Tint comes from the mesh color.
+#[derive(Clone, Copy, Debug)]
+pub struct Glass {
+    pub opacity: f32,
+    pub ior: f32,
+    pub thickness_mm: f32,
+}
+
+impl Glass {
+    /// The glTF alpha factor specifies opacity for 4 mm of glass.
+    #[must_use]
+    pub fn pane(opacity: f32) -> Self {
+        Self { opacity, ior: 1.5, thickness_mm: 4.0 }
+    }
+
+    pub(crate) fn effective_opacity(self) -> f32 {
+        let transmission = 1.0 - self.opacity.clamp(0.0, 1.0);
+        1.0 - transmission.powf(self.thickness_mm.max(0.0) / 4.0)
+    }
+}
+
 /// A rectangle in a [`MaterialAtlas`], in texels. `w == 0` means no texture.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Surface {
+    pub glass: Option<Glass>,
+    pub mirror: bool,
     pub color: [u32; 4],
     pub normal: [u32; 4],
     /// Discard below this alpha. 0 keeps the whole surface.

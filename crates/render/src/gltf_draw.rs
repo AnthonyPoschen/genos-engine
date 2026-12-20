@@ -153,6 +153,7 @@ impl SurfaceBatch<'_> {
             roughness,
             metallic,
             material_flags,
+            ..Surface::default()
         });
         Some(self.surfaces.len() - 1)
     }
@@ -403,7 +404,7 @@ impl World {
                 });
                 let surface = primitive.material.and_then(|index| {
                     let m = scene.materials.get(index)?;
-                    let built = *ready.entry(index).or_insert_with(|| {
+                    let mut built = *ready.entry(index).or_insert_with(|| {
                         if let Some(images) = cooked {
                             crate::cooked_load::block_surface(
                                 scene,
@@ -416,6 +417,14 @@ impl World {
                             build_surface(m, &scene.images, &mut color_shelf, &mut normal_shelf)
                         }
                     });
+                    let name = m.name.as_deref().unwrap_or_default();
+                    built.mirror = name == "mirror";
+                    if matches!(m.alpha_mode, AlphaMode::Blend)
+                        && (name == "glass" || name.ends_with("_glass") || name == "lens" || name.ends_with("_lens"))
+                    {
+                        built.glass = Some(crate::Glass::pane(m.base_color[3]));
+                        built.cutoff = 0.0;
+                    }
                     let slot = m.occlusion_texture.filter(|s| cooked.is_none() && s.scale > 0.0);
                     let chart = slot.map(|_| (instance.mesh, part));
                     *surfaces.entry((index, chart)).or_insert_with(|| {
@@ -425,7 +434,7 @@ impl World {
                                 primitive, slot, &scene.images, &mut normal_shelf, &mut occlusion_rects,
                             )
                         });
-                        if built.color[2] > 0
+                        if built.mirror || built.glass.is_some() || built.color[2] > 0
                             || built.normal[2] > 0
                             || built.cutoff > 0.0
                             || built.two_sided
@@ -471,7 +480,7 @@ impl World {
                 });
                 self.objects.push(Object {
                     hidden: false,
-                    affects_light,
+                    affects_light: affects_light && surface.is_none_or(|i| self.surfaces[i].glass.is_none()),
                     bounds: Bounds {
                         center: std::array::from_fn(|a| 0.5 * (lo[a] + hi[a])),
                         half: std::array::from_fn(|a| (0.5 * (hi[a] - lo[a])).max(1.0e-3)),
@@ -780,6 +789,7 @@ fn build_surface(
             m.metallic
         },
         material_flags: flags,
+        ..Surface::default()
     };
     if flags & MAT_DETAIL_HEIGHT != 0 {
         surface.set_height_span_mm(m.height_span_mm);

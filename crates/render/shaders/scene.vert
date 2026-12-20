@@ -50,7 +50,12 @@ void main() {
     mat3 normal_matrix = abs(determinant(linear)) > SINGULAR_DET ? transpose(inverse(linear)) : linear;
     vec3 spun = normal_matrix * local_normal;
     float len = length(spun);
+#ifdef MIRROR_VIEW
+    v_pos = mat3(item.model) * local_pos + (item.model[3].xyz - scene.eye.xyz);
+    gl_Position = pc.view_proj * vec4(v_pos, 1.0);
+#else
     gl_Position = scene_project(pc.view_proj, item.model, local_pos, v_pos);
+#endif
     v_albedo = local_albedo * item.color.rgb;
     v_normal = (in_shade <= SHAPE_SHADE_LIMIT || len <= 1e-6) ? spun : spun / len;
     v_shade = in_shade;

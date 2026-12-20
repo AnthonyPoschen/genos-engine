@@ -135,6 +135,7 @@ fn world() -> World {
         roughness: 1.0,
         metallic: 0.0,
         material_flags: 0,
+        ..Default::default()
     });
     let vertices = vec![[-1.2, 0.3, 0.0], [1.2, 0.3, 0.0], [0.0, 2.4, 0.0]];
     let texcoords = vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]];

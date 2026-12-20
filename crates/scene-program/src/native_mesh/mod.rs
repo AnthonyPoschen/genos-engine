@@ -425,6 +425,7 @@ fn push_plain_surface(world: &mut SurfaceBatch<'_>, roughness: f32, metallic: f3
         roughness,
         metallic,
         material_flags: MAT_BASE | MAT_PBR,
+        ..Default::default()
     });
     world.surfaces.len() - 1
 }

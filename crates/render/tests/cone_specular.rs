@@ -67,6 +67,7 @@ fn world() -> World {
         roughness: 0.3,
         metallic: 1.0,
         material_flags: MAT_BASE,
+        ..Default::default()
     });
     let (left, right, low, high, z) = (-1.0, 1.0, 0.3, 1.5, -0.5);
     world.objects.push(Object {

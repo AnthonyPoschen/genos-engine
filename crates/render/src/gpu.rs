@@ -1271,10 +1271,12 @@ impl Renderer {
             self.gpu.scope_portal[15] = radius.to_bits();
             crate::scope::magnify(matrix, f32::from_bits(self.gpu.scope_lens[2]))
         });
-        let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && world.reflectors.is_empty();
+        let mut mirrors = crate::mesh_mirror::visible(world, camera, &matrix, aspect);
+        let single_view = world.reflectors.is_empty() && mirrors.is_empty();
+        let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && single_view;
         let mask = native.filter(|_| opaque).map(|r| [aspect, r]);
         let indirect = opaque && self.gpu.use_indirect_plants(world);
-        let raster = pack::PlantRaster { opaque, indirect };
+        let raster = pack::PlantRaster { opaque, indirect, mirrors: &mirrors };
         checkpoint("setup");
         let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
         self.plant_stats = stats;
@@ -1444,8 +1446,17 @@ impl Renderer {
         let world_dynamic = dynamic.len() as u32;
         let mut dynamic = dynamic;
         dynamic.extend(overlay_verts);
+        self.gpu.glass_span = (dynamic.len() as u32, 0);
+        if !wireframe && !pack.glass.is_empty() && crate::gate::guard(crate::gate::THIN_GLASS) {
+            self.gpu.glass_span.1 = pack.glass.len() as u32;
+            dynamic.extend_from_slice(&pack.glass);
+        }
         let quad_first = u32::try_from(dynamic.len()).unwrap_or(0);
         dynamic.extend(crate::reflections::reflector_quads(&world.reflectors));
+        for mirror in &mut mirrors {
+            mirror.upload(&mut dynamic, [self.width, self.height])?;
+        }
+        self.gpu.reflection.meshes = mirrors;
         let (water, tail) = if let Some(frame) = prepared {
             frame.shifted(dynamic.len())?
         } else if let Some(request) = &request {
@@ -1460,7 +1471,7 @@ impl Renderer {
         }
         checkpoint("parts");
         self.gpu.prepare_skin_cache(&mut pack.bones, &pack.tables)?;
-        let batch = !wireframe && zoom.is_none() && world.reflectors.is_empty();
+        let batch = !wireframe && zoom.is_none() && single_view;
         self.gpu.prepare_skin_draws(&mut draws, &skin_bounds, batch, opaque, pack.relative_z)?;
         let plants = indirect.then_some(plant_inputs::Frame {
             world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
@@ -1512,6 +1523,7 @@ impl Renderer {
         self.debug.apply(&mut pack);
         self.debug.view = saved_debug_view;
         self.gpu.upload_scene(&pack)?;
+        self.gpu.reflection.relative_z = pack.relative_z;
         self.gpu.note_vertex_count(world_dynamic);
         self.gpu.set_draws(draws);
         self.gpu.note_overlay_count(overlay_count);
@@ -2315,6 +2327,8 @@ struct Gpu {
     pipeline: Handle,
     /// Depth only, over the opaque shapes, before `pipeline` (aa_gpu.rs raster_scene).
     depth_pipeline: Handle,
+    glass_pipeline: Handle,
+    glass_span: (u32, u32),
     overlay_pipeline: Handle,
     wire_pipeline: Handle,
     wire_on: bool,
@@ -3334,6 +3348,8 @@ impl Gpu {
                 render_pass: std::ptr::null_mut(),
                 pipeline: std::ptr::null_mut(),
                 depth_pipeline: std::ptr::null_mut(),
+                glass_pipeline: std::ptr::null_mut(),
+                glass_span: (0, 0),
                 overlay_pipeline: std::ptr::null_mut(),
                 wire_pipeline: std::ptr::null_mut(),
                 wire_on: false,
@@ -3958,6 +3974,7 @@ impl Gpu {
             for pipe in [
                 &mut self.pipeline,
                 &mut self.depth_pipeline,
+                &mut self.glass_pipeline,
                 &mut self.overlay_pipeline,
                 &mut self.wire_pipeline,
                 &mut self.lighting.gbuffer_pipe,
@@ -4705,7 +4722,7 @@ impl Gpu {
                     self.extent_w,
                     self.extent_h,
                     matrix,
-                    !filtering && !lighting,
+                    !filtering && !lighting && self.glass_span.1 == 0,
                 );
                 self.color_layout[slot] = 6;
                 self.frame_stamp(slot, FrameStamp::Gbuffer);
@@ -4719,9 +4736,15 @@ impl Gpu {
                 }
                 self.frame_stamp(slot, FrameStamp::Lighting);
                 self.reflections_after_lighting(matrix)?;
+                if self.glass_span.1 > 0 {
+                    self.ensure_glass_pipeline()?;
+                    self.begin_target_pass(self.keep_pass_store, self.framebuffer, false);
+                    self.raster_world(self.extent_w, self.extent_h, matrix, RasterStage::Glass);
+                    (self.fns.cmd_end_rp)(self.cmd);
+                }
                 // No antialias: the overlay is its own pass, after lighting, so its
                 // time stays out of the lighting span.
-                if lighting && !filtering && self.overlay_count > 0 {
+                if (lighting || self.glass_span.1 > 0) && !filtering && self.overlay_count > 0 {
                     self.raster_overlay();
                 }
                 if lighting && !filtering {
@@ -4739,6 +4762,7 @@ impl Gpu {
             if filtering || !self.lighting_active() {
                 self.record_particle_draw();
             }
+            self.finish_hdr(slot);
             self.frame_stamp(slot, FrameStamp::Overlay);
             if let Some(image) = swap {
                 self.copy_color_to(image);
@@ -10038,6 +10062,9 @@ impl Gpu {
             }
             if !self.wire_pipeline.is_null() {
                 (self.fns.destroy_pipeline)(self.device, self.wire_pipeline, std::ptr::null());
+            }
+            if !self.glass_pipeline.is_null() {
+                (self.fns.destroy_pipeline)(self.device, self.glass_pipeline, std::ptr::null());
             }
             if !self.overlay_pipeline.is_null() {
                 (self.fns.destroy_pipeline)(self.device, self.overlay_pipeline, std::ptr::null());

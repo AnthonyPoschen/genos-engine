@@ -469,6 +469,7 @@ mod tests {
                 None,
                 None,
                 crate::pack::PlantRaster {
+                    mirrors: &[],
                     opaque,
                     indirect: false,
                 },

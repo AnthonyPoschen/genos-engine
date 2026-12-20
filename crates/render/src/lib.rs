@@ -28,6 +28,7 @@ mod pack;
 mod particle_sim;
 mod particles;
 mod pool;
+mod mesh_mirror;
 mod reflections;
 mod reflections_grade;
 mod restir_live;
@@ -148,7 +149,7 @@ pub use world::{
     fixed_bounds, identity_pose, in_view, solid_reach, BoneDualQuat, Bounds, Displacement,
     DrawKind, FixedPart,
     MaterialAtlas, MovingOccluder, Object, ParticleFrame, ParticleImage, Reflector, ReflectorKind, ShadePlane,
-    ShaderSpace, StreamedTexture, Surface, SurfaceMark, World, MAT_ALPHA_METAL, MAT_BASE, MAT_FLAT_NORMAL,
+    Glass, ShaderSpace, StreamedTexture, Surface, SurfaceMark, World, MAT_ALPHA_METAL, MAT_BASE, MAT_FLAT_NORMAL,
     MAT_DETAIL_HEIGHT, MAT_NORMAL_ROUGH, MAT_PBR, MAT_TERRAIN, MAT_VIEWMODEL,
 };
 

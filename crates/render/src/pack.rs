@@ -194,6 +194,8 @@ impl GpuOcc {
 }
 
 pub struct Pack {
+    /// Visible thin panes, back to front. These never enter the opaque depth pass.
+    pub glass: Vec<GpuVertex>,
     pub objects: Vec<GpuObject>,
     pub lamps: Vec<GpuLamp>,
     pub occs: Vec<GpuOcc>,
@@ -542,7 +544,8 @@ pub(crate) struct CopyRanges {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct PlantRaster {
+pub(crate) struct PlantRaster<'a> {
+    pub mirrors: &'a [crate::mesh_mirror::MeshMirror],
     pub opaque: bool,
     pub indirect: bool,
 }
@@ -554,7 +557,7 @@ pub(crate) fn pack_frame_with_lens(
     memory: &mut FrameMemory,
     lens: Option<&[f32; 16]>,
     mask: Option<[f32; 2]>,
-    raster: PlantRaster,
+    raster: PlantRaster<'_>,
 ) -> (Pack, Vec<CopyRanges>, crate::foliage::PlantCullStats) {
     use crate::foliage::{PlantCulling, PlantCullStats, spatial::View};
     let mut stats = PlantCullStats::default();
@@ -574,8 +577,21 @@ pub(crate) fn pack_frame_with_lens(
     let mut occs = Vec::new();
     let mut object_occluder: Vec<Option<u32>> = vec![None; world.objects.len()];
     let (fire, puffs) = particles::medium(world, eye);
+    let mut panes = Vec::new();
     let mut reserved = 0usize;
     for (index, object) in world.objects.iter().enumerate() {
+        if let DrawKind::Mesh { surface: Some(slot), vertices, color, pose, .. } = &object.kind {
+            if let Some((glass, roughness)) = world.surfaces.get(*slot)
+                .and_then(|s| s.glass.map(|g| (g, s.roughness)))
+            {
+                if !object.hidden && world.object_in_view(object, view_proj) {
+                    let [x, y, z] = object.bounds.center;
+                    let depth = view_proj[2] * x + view_proj[6] * y + view_proj[10] * z;
+                    panes.push((depth, vertices, pose, *color, glass, roughness));
+                }
+                continue;
+            }
+        }
         if object.affects_light {
             if let Some(occ) = occluder(world, object) {
                 if occs.len() < MAX_OCCLUDERS {
@@ -590,7 +606,8 @@ pub(crate) fn pack_frame_with_lens(
         // batch has no palette and would otherwise become a rigid origin draw.
         let plant = matches!(&object.kind, DrawKind::Mesh { surface: Some(slot), .. }
             if world.plants.contains_key(slot));
-        let reflect = !plant && !world.reflectors.is_empty();
+        let reflect = !plant && (!world.reflectors.is_empty() || raster.mirrors.iter()
+            .any(|mirror| mirror.sees(object.live_bounds(&world.scene), eye)));
         if object.hidden || (!reflect && !world.object_in_view(object, view_proj)) {
             continue;
         }
@@ -766,7 +783,25 @@ pub(crate) fn pack_frame_with_lens(
     }
     let lamps = lamps_of(world);
     let grid = build_grid(&lamps, &occs, eye, genos_scene::CAMERA_FAR);
+    panes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut glass = Vec::new();
+    for (_, vertices, pose, albedo, pane, roughness) in panes {
+        let opacity = pane.effective_opacity();
+        for triangle in vertices.as_chunks::<3>().0 {
+            let points = [0, 1, 2].map(|i| crate::world::transform_pose(pose, triangle[i]));
+            let normal = normal_of(points[0], points[1], points[2]);
+            for pos in points {
+                glass.push(GpuVertex {
+                    pos, normal, albedo,
+                    shade: opacity,
+                    uv: [pane.ior, roughness],
+                    joints: [0; 4], weights: [0; 4],
+                });
+            }
+        }
+    }
     let pack = Pack {
+        glass,
         grid,
         objects,
         lamps,

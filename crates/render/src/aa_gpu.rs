@@ -1,4 +1,19 @@
+#[derive(Clone, Copy, PartialEq)]
+enum RasterStage { Early, World, Glass }
+
 impl Gpu {
+    fn ensure_glass_pipeline(&mut self) -> Result<(), String> {
+        if self.glass_pipeline.is_null() {
+            self.frag_override = Some(include_bytes!(concat!(env!("OUT_DIR"), "/glass.frag.spv")));
+            self.depth_write_force = Some(false);
+            let result = self.make_pipeline(true, true, false);
+            self.depth_write_force = None;
+            self.frag_override = None;
+            self.glass_pipeline = result?;
+        }
+        Ok(())
+    }
+
     // Scene and G-buffer shaders take the high bits as the SSBO index.
     // The low 16 bits select a plant or blade, with no extra draw per copy.
     fn draw_span(&self, draw: &DrawSpan) {
@@ -358,7 +373,7 @@ impl Gpu {
             clear_count: u32,
             clears: *const f32,
         }
-        let pass = if (self.plants.hiz || self.skin_draws.hiz || self.store_scene_depth || self.reflection.enabled) && !self.render_pass_store.is_null() {
+        let pass = if (self.plants.hiz || self.skin_draws.hiz || self.store_scene_depth || self.glass_span.1 > 0 || self.reflection.enabled) && !self.render_pass_store.is_null() {
             self.render_pass_store
         } else {
             self.render_pass
@@ -386,7 +401,7 @@ impl Gpu {
                     continue;
                 }
                 (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
-                self.raster_world(width, height, matrix, early);
+                self.raster_world(width, height, matrix, if early { RasterStage::Early } else { RasterStage::World });
                 if early {
                     (self.fns.cmd_end_rp)(self.cmd);
                     self.record_hiz();
@@ -406,7 +421,8 @@ impl Gpu {
         }
     }
 
-    fn raster_world(&self, width: u32, height: u32, matrix: &[f32; 16], early: bool) {
+    fn raster_world(&self, width: u32, height: u32, matrix: &[f32; 16], stage: RasterStage) {
+        let early = stage == RasterStage::Early;
         unsafe {
             let world_pipe = if self.wire_on {
                 self.wire_pipeline
@@ -440,6 +456,12 @@ impl Gpu {
                 (self.fns.cmd_scissor)(self.cmd, 0, 1, scissor.as_ptr());
                 (self.fns.cmd_push)(self.cmd, self.layout, 1, 0, 64, projection.as_ptr().cast::<c_void>());
                 (self.fns.cmd_push)(self.cmd, self.layout, 16, 64, crate::scope::PORTAL_BYTES, portal.as_ptr().cast::<c_void>());
+                if stage == RasterStage::Glass {
+                    (self.fns.cmd_bind_pipe)(self.cmd, 0, self.glass_pipeline);
+                    self.bind_dynamic_verts();
+                    (self.fns.cmd_draw)(self.cmd, self.glass_span.1, 1, self.glass_span.0, 0);
+                    continue;
+                }
                 let mut bound = std::ptr::null_mut();
                 for depth in [true, false] {
                     if (depth && !depth_first) || (early && !depth) {

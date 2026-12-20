@@ -63,7 +63,7 @@ fn split_atlas() -> MaterialAtlas {
 fn world() -> World {
     let mut world = World::from_scene(scene());
     world.color_atlas = split_atlas();
-    world.surfaces.push(Surface { color: [0, 0, 8, 8], normal: [0, 0, 0, 0], cutoff: 0.0, two_sided: false, roughness: 1.0, metallic: 0.0, material_flags: 0 });
+    world.surfaces.push(Surface { color: [0, 0, 8, 8], normal: [0, 0, 0, 0], cutoff: 0.0, two_sided: false, roughness: 1.0, metallic: 0.0, material_flags: 0, ..Default::default() });
     // A large triangle filling the view: 8 texels across hundreds of pixels.
     let vertices = vec![[-3.0, -1.0, 0.0], [3.0, -1.0, 0.0], [0.0, 4.0, 0.0]];
     let texcoords = vec![[0.0, 1.0], [1.0, 1.0], [0.5, 0.0]];

@@ -191,6 +191,12 @@ pub const SHAPE_GROWTH: &str = "shape_growth";
 
 /// Project close terrain surfaces relative to the eye.
 pub const TERRAIN_DEPTH: &str = "terrain_depth";
+
+/// Draw a planar mirror using the current rigid mesh pose.
+pub const MESH_MIRROR: &str = "mesh_mirror";
+
+/// Blend thin panes over the lit scene.
+pub const THIN_GLASS: &str = "thin_glass";
 /// Blend terrain height, normal and albedo toward the next level.
 pub const TERRAIN_MORPH: &str = "terrain_morph";
 /// Replace below-horizon sky with terrain reflection for escaping cones.

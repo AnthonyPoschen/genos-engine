@@ -33,6 +33,7 @@ fn main() {
             &format!("KNOCKOUT_{name}"),
         );
     }
+    compile("shaders/glass.frag", &out.join("glass.frag.spv"));
     let raster = compile_raster_modules(&out);
     let reflection_spv = reflection_shaders(&out);
     let media = compile_media_modules(&out);
@@ -227,6 +228,14 @@ fn write_shader_glue(
         );
         append_shader(&mut glue_text, name, &spv);
     }
+    for (name, source) in [("MIRROR_VERT", "scene.vert"), ("MIRROR_FRAG", "reflections_albedo.frag")] {
+        let spv = compile_glslc_define(
+            &format!("shaders/{source}"),
+            &out.join(format!("{name}.spv")),
+            "MIRROR_VIEW",
+        );
+        append_shader(&mut glue_text, name, &spv);
+    }
     let batches = compile("shaders/skin_draws.comp", &out.join("skin_draws.comp.spv"));
     append_shader(&mut glue_text, "SKIN_DRAWS_SPV", &batches);
     let skin = compile("shaders/skin_cache.comp", &out.join("skin_cache.comp.spv"));
@@ -334,6 +343,7 @@ fn rerun_shader_pieces() {
         "gbuffer.vert",
         "instance_ssbo.glsl",
         "overlay.frag",
+        "glass.frag",
         "depth_mask.frag",
         "material_atlas.glsl",
         "gbuffer_layout.glsl",
