@@ -263,7 +263,11 @@ fn a_project_can_supply_only_engine_loops_in_any_order() -> Result<(), String> {
         write(dir.join(name), &wav)?;
     }
     let config = r#"{"clips":{"rev":"b","load":"c","idle":"a"},"rpm":[700,1100,1800],"correlation":[0.2,0.3]}"#;
-    write(bank.clone(), config.as_bytes())?;
+    let extended = config.replace(
+        r#""clips":"#,
+        r#""optional_clips":{"future_motor":"unavailable.wav"},"clips":"#,
+    );
+    write(bank.clone(), extended.as_bytes())?;
     let (device, capture) = FakeDevice::new(800, 4800);
     capture.hold();
     let sound = Soundscape::open(device, &bank)?;

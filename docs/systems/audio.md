@@ -345,7 +345,9 @@ A console crate implements `DevicePath` outside this repository. `debug/audio` r
 
 The game supplies its own 16-bit PCM WAV files and a JSON bank. The editor and interactive water trial look for `assets/audio.json` in the working directory. Without that file they skip sound sampling and leave the audio device closed. Pass `--audio-bank FILE` to either program or to a field scene in `genos-audio-debug` to select a different bank.
 
-Paths in `clips` are relative to the bank's directory. Absolute paths, parent components, duplicate roles and unknown roles fail the load. A project can supply a subset of the roles. For example, a river scene can use just this file.
+Paths in `clips` are relative to the bank's directory. Absolute paths, parent components, duplicate roles and unknown roles fail the load. Put new roles in a separate `optional_clips` object when older builds must still play the bank. The loader skips unknown optional roles. It checks recognized roles and their WAV paths in both objects.
+
+A project can supply a subset of the roles. For example, a river scene can use just this file.
 
 ```json
 {"clips":{"waves":"audio/lapping.wav","river":"audio/current.wav"}}
