@@ -349,6 +349,10 @@ fn a_downhill_impact_cannot_suspend_four_unloaded_wheels() -> Result<(), String>
 }
 
 fn approach(name: &str, speed: f32) -> Result<RoadCar, String> {
+    impact_at_speed(name, speed, 110)
+}
+
+fn impact_at_speed(name: &str, speed: f32, guard: u32) -> Result<RoadCar, String> {
     let mut car = truck()?;
     car.set_body(
         Vec3::Y,
@@ -358,12 +362,12 @@ fn approach(name: &str, speed: f32) -> Result<RoadCar, String> {
             name,
         )?),
     );
-    car.enable_impacts(&genos_json::parse(
-        r#"{
-        "restitution":0.2,"guard_kj":110,"engine_kj":260,
-        "collapse_after":2,"pieces":{"timber":14,"wall":90,"support":140}
-    }"#,
-    )?)?;
+    car.enable_impacts(&genos_json::parse(&format!(
+        r#"{{
+        "restitution":0.2,"guard_kj":{guard},"engine_kj":260,
+        "collapse_after":2,"pieces":{{"timber":14,"wall":90,"support":140}}
+    }}"#,
+    ))?)?;
     car.speed = speed;
     for _ in 0..240 {
         car.step(1. / 120., 0., 0., false, &FLAT);
@@ -380,6 +384,9 @@ fn hard_impacts_rebound_and_consume_guard_before_engine() -> Result<(), String> 
     let [guard, engine] = mild.condition().ok_or("no wear")?;
     assert!(mild.blocked && mild.speed() < -1.);
     assert!((0. ..1.).contains(&guard) && (engine - 1.).abs() < f32::EPSILON);
+    let bare = impact_at_speed("rock.solid", 7., 0)?;
+    let [guard, engine] = bare.condition().ok_or("no wear")?;
+    assert!(guard == 0. && engine > 0. && engine < 1.);
     let hard = approach("rock.solid", 12.)?;
     let [guard, engine] = hard.condition().ok_or("no wear")?;
     assert!(hard.speed() < mild.speed());
@@ -448,7 +455,7 @@ fn tyres_roll_onto_a_tread_and_restart_on_a_flight() -> Result<(), &'static str>
     Ok(())
 }
 
-fn compliant_truck() -> Result<RoadCar, &'static str> {
+pub(super) fn compliant_truck() -> Result<RoadCar, &'static str> {
     let mut car = truck()?;
     let mut tune = car.suspension().ok_or("missing suspension")?.tune;
     tune.wheel = Some(super::WheelTuning {

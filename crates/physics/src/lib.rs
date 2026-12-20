@@ -42,6 +42,7 @@ mod ccd;
 mod contact;
 mod destruction;
 pub mod differential;
+pub mod drivetrain;
 mod island;
 mod mesh;
 pub mod point;

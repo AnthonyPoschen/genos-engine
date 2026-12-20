@@ -555,6 +555,15 @@ impl Stream {
         Ok(())
     }
 
+    pub(super) fn prepare(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
+        loop {
+            self.update(eye, world)?;
+            let Some(job) = self.pending.take() else { return Ok(()) };
+            let batch = job.rx.recv().map_err(|_| "terrain worker stopped")??;
+            self.install(&job.wanted, batch, world)?;
+        }
+    }
+
     fn advance(&mut self, eye: [f32; 3], world: &mut World) -> Result<(), String> {
         self.next.clear();
         for (index, s) in self.ground.sources.iter().enumerate() {

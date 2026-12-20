@@ -389,3 +389,35 @@ fn loose_gravel_allows_spin_then_recovers_and_brakes_without_reversing() -> Resu
     assert!(car.speed < -1.);
     Ok(())
 }
+
+#[test]
+fn power_limits_running_speed_and_body_drag_slows_coasting() -> Result<(), String> {
+    let run = |watts, area| -> Result<(f32, f32, f32), String> {
+        let mut car = loose_car()?;
+        car.set_drive(&genos_json::parse(&format!(
+            r#"{{"low_torque_nm":5000,"cruise_torque_nm":5000,"shift_mps":6,
+            "forward_mps":40,"reverse_mps":9,"rear_share":0.5,"front_bias":2,"rear_bias":2,
+            "wheel_power_w":{watts},"drag_area_m2":{area}}}"#
+        ))?)?;
+        for _ in 0..60 {
+            car.step(DT, 1., 0., false, &FLAT);
+        }
+        let launch = car.speed;
+        for _ in 0..1140 {
+            car.step(DT, 1., 0., false, &FLAT);
+        }
+        let cruise = car.speed;
+        for _ in 0..120 {
+            car.step(DT, 0., 0., false, &FLAT);
+        }
+        Ok((launch, cruise, cruise - car.speed))
+    };
+    let standard = run(90000, 0)?;
+    let limited = run(45000, 0)?;
+    let high_drag = run(90000, 6)?;
+    assert!((standard.0 - limited.0).abs() < 0.01);
+    assert!(standard.1 > limited.1 + 2.);
+    assert!(standard.1 > high_drag.1);
+    assert!(high_drag.2 > standard.2 + 0.1);
+    Ok(())
+}

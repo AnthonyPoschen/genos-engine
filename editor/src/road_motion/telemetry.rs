@@ -57,7 +57,10 @@ impl RoadCar {
                         ("hub_m", vector(hub)),
                         ("supported_hub_m", vector(self.pose.hubs[i])),
                         ("gap_m", num(hub.y - self.pose.hubs[i].y)),
-                        ("loaded", flag(r.loads[i] > 0.)),
+                        ("loaded", flag(r.loads[i] + r.solid[i].2 > 0.)),
+                        ("solid_point_m", vector(r.solid[i].0)),
+                        ("solid_normal", vector(r.solid[i].1)),
+                        ("solid_load_n", num(r.solid[i].2)),
                         ("load_n", num(r.loads[i])),
                         ("tyre_deflection_m", num(r.deflection[i])),
                         ("wheel_vertical_mps", num(r.wheel_speed[i])),
@@ -90,6 +93,9 @@ impl RoadCar {
     pub(crate) fn readout(&self, key: &str) -> Value {
         match key {
             "motion" => object([
+                ("payload_kg", self.ride.map_or(Value::Null, |r| num(r.tune.mass_kg - r.curb_mass))),
+                ("mass_kg", self.ride.map_or(Value::Null, |r| num(r.tune.mass_kg))),
+                ("local_cg_m", self.ride.map_or(Value::Null, |r| vector(r.cg))),
                 (
                     "position_m",
                     vector(self.pose.body.transform_point(Vec3::ZERO)),

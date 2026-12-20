@@ -23,6 +23,7 @@ mod game;
 mod materials;
 pub use game::launch_game;
 pub mod preview;
+pub use road_motion::VehicleLoadPoint;
 pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
 mod road_motion;
@@ -45,6 +46,7 @@ genos-editor: the scene editor
   --mcp-port PORT   loopback MCP port (default 8765; GENOS_MCP_PORT applies
                     only when this is omitted)
   --frames N        draw N frames, write a screenshot, and quit
+  --capture-frames  with --frames N, also save frame-000001.png through frame N
   --scene NAME      the scene to open (default room). Settings lists the rest
   --drive JSON      an editor command run once the scene is open (repeatable)
                     {\"do\":\"command\",\"id\":\"play\"} starts Play where supported.
@@ -72,10 +74,17 @@ genos-editor: the scene editor
   --help            this text
 ";
 
+#[derive(Clone, Copy, PartialEq)]
+enum Capture {
+    Last,
+    Sequence,
+}
+
 struct Options {
     size: (u32, u32),
     mcp_port: Option<u16>,
     frames: Option<u32>,
+    capture: Capture,
     headless: bool,
     grass_brush: bool,
     viewer_gpu: bool,
@@ -96,6 +105,7 @@ fn options() -> Result<Option<Options>, String> {
         size: (1280, 720),
         mcp_port: None,
         frames: None,
+        capture: Capture::Last,
         headless: false,
         grass_brush: false,
         viewer_gpu: false,
@@ -132,6 +142,7 @@ fn options() -> Result<Option<Options>, String> {
                 opts.frames = Some(value("--frames")?.parse().map_err(|_| "--frames is not a count")?);
             }
             "--scene" => opts.scene = value("--scene")?,
+            "--capture-frames" => opts.capture = Capture::Sequence,
             "--drive" => opts.drive.push(value("--drive")?),
             "--ui-system" => opts.ui_system = Some(value("--ui-system")?.into()),
             "--ui-project" => opts.ui_project = value("--ui-project")?.into(),
@@ -158,6 +169,9 @@ fn options() -> Result<Option<Options>, String> {
             "--out" => opts.out = PathBuf::from(value("--out")?),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
+    }
+    if opts.capture == Capture::Sequence && opts.frames.unwrap_or_default() == 0 {
+        return Err("--capture-frames requires a positive --frames count".into());
     }
     Ok(Some(opts))
 }
@@ -643,7 +657,8 @@ fn finish_frame(
     session.drawn = session.drawn.saturating_add(1);
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
-    let pixels = draw_frame(&mut session.rig, renderer, overlay, read || shot || last, shot, &mut session.clock)?;
+    let read_back = read || shot || last || opts.capture == Capture::Sequence;
+    let pixels = draw_frame(&mut session.rig, renderer, overlay, read_back, shot, &mut session.clock)?;
     if session.drawn == 1 {
         for (name, elapsed) in renderer.pipeline_times().into_iter().skip(session.initial_pipelines) {
             eprintln!("genos-startup first scene pipeline {name}: {:.1} ms", elapsed.as_secs_f64() * 1000.0);
@@ -655,8 +670,12 @@ fn finish_frame(
     } else {
         session.rig.live.advance(1.0 / 60.0);
     }
+    if opts.capture == Capture::Sequence {
+        let name = format!("frame-{:06}.png", session.drawn);
+        write_shot(&opts.out, &name, renderer, pixels.as_deref())?;
+    }
     if last {
-        write_shot(&opts.out, renderer, pixels.as_deref())?;
+        write_shot(&opts.out, "editor.png", renderer, pixels.as_deref())?;
         println!("genos-editor frames={}", session.drawn);
         for line in renderer.stream_probe().lines() {
             println!("{line}");
@@ -1050,13 +1069,12 @@ fn send_shot(renderer: &Renderer, pixels: Option<&[u8]>) {
     }
 }
 
-/// `--frames`: the last frame as `<out>/editor.png`.
-fn write_shot(out: &std::path::Path, renderer: &Renderer, pixels: Option<&[u8]>) -> Result<(), String> {
+fn write_shot(out: &std::path::Path, name: &str, renderer: &Renderer, pixels: Option<&[u8]>) -> Result<(), String> {
     let Some(px) = pixels else {
-        return Err("the last frame was not read back".into());
+        return Err(format!("{name} was not read back"));
     };
     std::fs::create_dir_all(out).map_err(|err| err.to_string())?;
-    let path = out.join("editor.png");
+    let path = out.join(name);
     png::write_png(&path, renderer.width(), renderer.height(), px)?;
     println!("genos-editor wrote {}", path.display());
     Ok(())

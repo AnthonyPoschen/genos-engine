@@ -92,6 +92,20 @@ impl PreviewVehicle {
         self.vehicle.hatch_opening()
     }
 
+    /// Replace the supported payload before driving, settling or presenting this frame.
+    /// Supply frame seconds for externally presented motion. Use an empty slice to unload.
+    /// The payload is independent of the additional parked force passed to `settle`.
+    ///
+    /// # Errors
+    /// Non-finite values, negative mass or time, or loads on a vehicle without springs.
+    pub fn set_loads(
+        &mut self,
+        seconds: f32,
+        loads: &[crate::VehicleLoadPoint],
+    ) -> Result<(), String> {
+        self.vehicle.car.set_loads(seconds, loads).map_err(String::from)
+    }
+
     /// Step a parked vehicle with weight at a point in vehicle coordinates.
     /// Supply zero kg to let the suspension rebound.
     ///
@@ -140,7 +154,8 @@ impl PreviewVehicle {
         Ok(self.view(live, controls, parked))
     }
 
-    /// Present an externally simulated vehicle without stepping local physics.
+    /// Present an externally simulated route. When a payload is present, the
+    /// suspension still responds to weight and changes in speed or heading.
     /// Supply the ground point between the axles, yaw in radians and
     /// signed speed in m/s paired with steering from -1 left to +1 right.
     /// Only the driver supplies controls and receives a camera.
@@ -152,11 +167,27 @@ impl PreviewVehicle {
         live: &mut LiveScene,
         center: Vec3,
         yaw: f32,
+        motion: [f32; 2],
+        controls: Option<&Controls<'_>>,
+        parked: &[Hull],
+    ) -> Result<Option<View>, String> {
+        self.present_pitch(live, center, [yaw, 0.], motion, controls, parked)
+    }
+
+    /// Present a replicated climb with `[yaw, pitch]` in radians. Zero pitch follows the local terrain.
+    ///
+    /// # Errors
+    /// The pose is invalid or the vehicle is no longer resident.
+    pub fn present_pitch(
+        &mut self,
+        live: &mut LiveScene,
+        center: Vec3,
+        angles: [f32; 2],
         [speed, steer]: [f32; 2],
         controls: Option<&Controls<'_>>,
         parked: &[Hull],
     ) -> Result<Option<View>, String> {
-        self.vehicle.car.present(center, yaw, speed, steer, &|p| live.terrain_height(p))?;
+        self.vehicle.car.present(center, angles, speed, steer, &|p| live.terrain_height(p))?;
         if let Some(driver) = controls {
             self.look(driver);
             let (_, throttle, _) = driver.driving(&mut self.vehicle.steer);
@@ -174,6 +205,11 @@ impl PreviewVehicle {
         vehicle.active = true;
         for control in &mut vehicle.controls {
             control.motion.advance(controls.pressed(Key::key_h), controls.seconds);
+        }
+        let reverse = controls.down(Key::key_shift_left) || controls.down(Key::key_shift_right);
+        for group in &mut vehicle.poses {
+            let enabled = group.while_driving;
+            group.advance(|key| enabled && controls.pressed(key), reverse, controls.seconds);
         }
         vehicle.cab ^= controls.view_toggle();
         vehicle.look[0] += controls.look[0];

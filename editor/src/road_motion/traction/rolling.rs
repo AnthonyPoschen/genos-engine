@@ -3,9 +3,9 @@ use genos_physics::tyre::{Contact, Response, Road};
 
 #[derive(Clone, Copy)]
 pub(super) struct Rolling {
-    response: Response,
+    pub(super) response: Response,
     rear_pressure: f32,
-    roads: [Road; 7],
+    pub(super) roads: [Road; 7],
 }
 
 fn field(config: &Value, key: &str, low: f32, high: f32) -> Result<f32, String> {
@@ -33,7 +33,7 @@ fn road(config: &Value, surface: Surface) -> Result<Road, String> {
     })
 }
 
-fn slot(surface: Surface) -> usize {
+pub(super) fn slot(surface: Surface) -> usize {
     match surface {
         Surface::Pavement => 0,
         Surface::Dirt => 1,
@@ -102,7 +102,7 @@ impl RoadCar {
         } else {
             0.
         };
-        let drag = 0.0035 * self.speed.powi(2);
+        let drag = self.legacy_drag();
         let decel = if reversing {
             7.
         } else if powered {

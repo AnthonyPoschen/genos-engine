@@ -159,6 +159,23 @@ The box keeps its original top. Wheels sweep separately against walls and
 sample their rolling arc over stair edges and reachable rubble. When the
 chassis carries the weight, the tyres lose drive.
 
+Set `drivetrain.crawl_torque_nm` and `drivetrain.rock_grip` together to
+enable low-speed tread contact. Below 4 m/s a loaded tyre on solid geometry
+can apply its drive along a face and roll around an edge. Axle torque and
+friction limit that drive. Inspect the wheel contact point, normal and load
+in the replay output. A rigid body contact can still stop the climb.
+
+For a removable guard, set `impact.guard_node` to the optional hinged
+glTF node. Its closed bounds form a separate collision box. A zero
+`guard_kj` removes the node and its protection. An export without that
+node also has no guard protection.
+
+To repeat an approach, add a `replay` array to a parked vehicle command.
+For example, use `[{"ticks":210,"throttle":1},{"ticks":90,"brake":1},{"ticks":280,"throttle":-1}]`.
+One tick lasts 1/120 s. Set `replay_ticks_per_frame` to 5 and pass
+`--frames 116 --capture-frames --out /tmp/approach` for a 24 fps sequence.
+Each segment ends with a `vehicle replay` telemetry line.
+
 The same box sweeps [standing trees](../foliage.md#intent-and-code) in
 both driving modes. The nearer of a wall or tree takes the first hit.
 A head-on strike stops the car or shears the trunk at contact height
@@ -228,7 +245,7 @@ parked, press V, drive on a bend and press C. Check the dashboard sightline
 and wheel contact. Park and use `scene.camera` to inspect the opposite side.
 The editor now follows that pose after processing debug commands.
 
-#### Parked equipment previews
+#### Vehicle equipment previews
 
 Use `pose_groups` in the vehicle command to compare equipment on one
 parked vehicle. Each group cycles independently. Press its key to advance
@@ -243,18 +260,35 @@ with the hatch open.
 ]}]}
 ```
 
-A named body node swings about its authored local Z axis at 180 degrees
-per second. A separate glTF model mounts at an XYZ offset in body metres.
+Use `degrees_z` on every part for hinges around the local Z axis or
+`degrees_x` on every part for hinges around X. The default swing speed
+is 180 degrees per second. A separate glTF model mounts at an XYZ offset
+in body metres.
 A null angle hides the part. Newly visible parts wait for the hinges to
 finish. Each part needs the same number of poses within a group, at least
 two. The zero-based `start` defaults to 0. Use distinct keyboard keys
 that are free in the viewport. Missing nodes, invalid models, angles outside
 ±360°, repeated group keys and invalid steps fail the opening command.
 
+For two positions that need a specific order, set `sequential` to true.
+Each part needs two visible angles and a positive duration in `seconds`.
+The parts swing in list order when opening and in reverse order when
+closing. Pressing the key during travel reverses from the current angles.
+A missing body node marked `optional` contributes no delay. At least
+one part must be fitted. Set `while_driving` to true to keep the key
+active for the driver in the editor and in a project preview.
+
+```json
+{"pose_groups":[{"key":"key_y","sequential":true,"while_driving":true,"parts":[
+  {"node":"latch","optional":true,"degrees_x":[0,-60],"seconds":0.5},
+  {"node":"cover","degrees_x":[0,-90],"seconds":1}
+]}]}
+```
+
 Include `poses` in the vehicle's exposed fields to read each key, selected
 step and current angles through `editor.context`. Reuse the step as `start`
 for a headless `--drive` capture. Run
-`cargo test -p genos-editor --bin genos-editor vehicle::poses` to check
+`cargo test -p genos-editor --lib vehicle::poses` to check
 wraparound, reversal, visibility timing and invalid tracks.
 
 Add a `clip` to a model to animate its named nodes independently of
@@ -320,7 +354,14 @@ take complete sets of values. Omit either object to use its defaults.
 }
 ```
 
-Wheel torque blends from low to cruise up to `shift_mps`. With suspension,
+Wheel torque blends from low to cruise up to `shift_mps`. Set both
+`wheel_power_w` and `drag_area_m2` in `drivetrain` to cap torque at the
+available wheel power and apply air resistance to the chassis. The drag area
+is frontal area times drag coefficient. The model assumes still air at
+1.225 kg/m³. Surface rolling resistance remains separate. Omitting both
+fields retains the original speed-based braking force.
+
+With suspension,
 rolling tyres and surfaces, set both `front_bias` and `rear_bias` in
 `drivetrain` to enable [axle differentials](../../../crates/physics/src/differential.rs).
 Each ratio ranges from 1 (open) to 20. A ratio of 1.5 allows up to a 60/40
@@ -391,6 +432,20 @@ drift, wet grip and high-speed breakaway on different surfaces.
 Add a `suspension` object to the vehicle command or scene entry to enable
 four sprung wheel stations. Omit it to fit the chassis directly to the road.
 All rates refer to displacement at the wheel.
+
+For moving loads, call `PreviewVehicle::set_loads(seconds, points)` each frame
+before `drive`, `settle` or `present`. Pass an empty slice to unload. A
+`VehicleLoadPoint` gives the supported mass in kg, the contact point
+(`support`), the mass centre (`center`) and any extra contact force (`force_n`).
+Positions use vehicle-local metres. Forces use local newtons, with negative
+Y down. Split the mass over its contacts. Exclude gravity from the force.
+Pass zero kg to `settle` if the points already include the whole payload.
+
+The solver keeps the original spring preload and tyre reference radius.
+Added mass changes the centre of gravity, inertia and wheel forces.
+The `motion` readout includes `payload_kg`, total `mass_kg` and `local_cg_m`.
+For externally supplied routes, the suspension solves vertical travel, pitch
+and roll relative to the supplied road frame.
 
 | Field | Meaning |
 | --- | --- |

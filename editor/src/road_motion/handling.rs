@@ -83,7 +83,7 @@ impl RoadCar {
         let Some(wheel) = t.wheel else {
             return Vec3::new(half.x, height, half.z);
         };
-        let fraction = 4. * wheel.unsprung_kg / t.mass_kg;
+        let fraction = 4. * wheel.unsprung_kg / ride.curb_mass;
         let roll = (0.5 * self.axles.track).powi(2);
         let pitch = (0.5 * self.axles.wheelbase).powi(2);
         // A box cannot represent arbitrary principal moments. Limit the
@@ -106,6 +106,21 @@ impl RoadCar {
         )
     }
 
+    pub(super) fn chassis(&self, ride: &Suspension, start: Mat4) -> Body {
+        let half = self.bounds.map_or(
+            Vec3::new(
+                self.axles.track * 0.6,
+                ride.curb_height,
+                self.axles.wheelbase * 0.75,
+            ),
+            |b| b.1,
+        );
+        let inertia = self.payload.inertia(ride, self.inertia_box(ride, half));
+        let mut body = Body::cuboid(start.transform_point(ride.cg), ride.tune.mass_kg, inertia);
+        body.orientation = Hull::new(start, Vec3::ZERO, half).orientation();
+        body
+    }
+
     pub(super) fn integrate(
         &mut self,
         dt: f32,
@@ -115,23 +130,14 @@ impl RoadCar {
         trees: &mut [&mut super::Tree],
     ) -> Option<()> {
         let t = ride.tune;
-        let cg = Vec3::Y * t.cg_height_m;
+        let cg = ride.cg;
         let start = self.pose.body;
-        let half = self.bounds.map_or(
-            Vec3::new(
-                self.axles.track * 0.6,
-                t.cg_height_m,
-                self.axles.wheelbase * 0.75,
-            ),
-            |b| b.1,
-        );
-        let inertia = self.inertia_box(&ride, half);
-        let mut body = Body::cuboid(start.transform_point(cg), t.mass_kg, inertia);
-        body.orientation = Hull::new(start, Vec3::ZERO, half).orientation();
+        let mut body = self.chassis(&ride, start);
         body.velocity = self.velocity();
         body.angular_velocity = self.handling.angular;
         body.restitution = self.impact.as_ref().map_or(0.15, |d| d.restitution);
         body.friction = 0.23;
+        self.payload.apply(&ride, &mut body, dt);
         let origin = body.position;
         if let Some((kg, point)) = self.handling.support {
             let arm = start.transform_vector(point - cg);
@@ -146,10 +152,16 @@ impl RoadCar {
             body.velocity.y -= 9.81 * dt;
         }
         ride.support(&self.axles, &mut self.pose, &mut body, ground, dt)?;
-        self.traction(&mut body, &mut ride, dt);
+        let contacts = self.tread_contacts(&body, &ride);
+        if contacts.is_empty() {
+            self.traction(&mut body, &mut ride, dt);
+        }
         if let Some(wheel) = t.wheel {
             body.velocity.y -= 9.81 * dt;
             ride.compliant_support(wheel, &mut body, self.axles.track, dt);
+        }
+        if !contacts.is_empty() {
+            self.crawl(&mut body, &mut ride, contacts, dt);
         }
         if let (Some(index), Some(hull)) = (&self.obstacles, self.hull()) {
             let before = body.velocity;

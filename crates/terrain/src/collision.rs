@@ -13,6 +13,8 @@ mod patch;
 pub use patch::{Surface, SurfaceContact};
 mod query;
 mod trace;
+mod wheel;
+pub use wheel::WheelContact;
 use damage::Damage;
 pub use damage::Piece;
 use genos_math::{Mat4, Vec3};

@@ -38,10 +38,14 @@ use genos_physics::Body;
 #[derive(Clone, Copy)]
 pub(crate) struct Suspension {
     pub tune: Tuning,
+    pub(super) curb_mass: f32,
+    pub(super) curb_height: f32,
+    pub(super) cg: Vec3,
     pub offset: Vec3,
     pub travel: [f32; 4],
     pub(super) wheel_speed: [f32; 4],
     pub(super) deflection: [f32; 4],
+    pub solid: [(Vec3, Vec3, f32); 4],
     pub loads: [f32; 4],
     pub(super) spring: [f32; 4],
     pub(super) damper: [f32; 4],
@@ -57,9 +61,13 @@ impl Suspension {
         let [fl, fr, rl, rr] = pose.hubs.map(|h| h.y);
         let warp = (fl - fr - rl + rr) * 0.25;
         Self {
+            curb_mass: tune.mass_kg,
+            curb_height: tune.cg_height_m,
+            cg: Vec3::Y * tune.cg_height_m,
             tune,
             offset: Vec3::ZERO,
             travel: [warp, -warp, -warp, warp].map(|d| d.clamp(-tune.droop_m, tune.bump_m)),
+            solid: [(Vec3::ZERO, Vec3::ZERO, 0.); 4],
             loads: [preload; 4],
             wheel_speed: [0.; 4],
             deflection: [tune.wheel.map_or(0., |w| preload / w.tyre_n_m); 4],
@@ -98,6 +106,7 @@ impl Suspension {
         let nose = body.orientation.rotate(-Vec3::Z);
         let forward = Vec3::new(nose.x, 0., nose.z).normalize();
         let old = self.travel;
+        self.solid = [(Vec3::ZERO, Vec3::ZERO, 0.); 4];
         let mut compression = [0.; 4];
         let mut arms = axles.offsets();
         let right = body.orientation.rotate(Vec3::X);
@@ -106,7 +115,7 @@ impl Suspension {
         for (i, arm) in arms.iter_mut().enumerate() {
             let mount = body
                 .orientation
-                .rotate(*arm + Vec3::Y * (axles.radius - t.cg_height_m));
+                .rotate(*arm + Vec3::Y * axles.radius - self.cg);
             let mut hub = body.position + mount;
             let (mut level, mut point) = axles.rolling_contact(hub, forward, ground)?;
             let width = right * axles.radius * 0.31;
@@ -134,7 +143,7 @@ impl Suspension {
                 let slope = side * wheel.roll_centers_m[i / 2] * 2. / axles.track;
                 let across = Vec3::new(-forward.z, 0., forward.x);
                 self.patches[i].travel_axis = Vec3::Y + across * slope;
-                let loaded = t.mass_kg * G * 0.25 / wheel.tyre_n_m;
+                let loaded = self.curb_mass * G * 0.25 / wheel.tyre_n_m;
                 self.deflection[i] = if up.y > 0. {
                     (loaded + gap - self.travel[i] * up.y).clamp(0., axles.radius)
                 } else {
@@ -158,7 +167,7 @@ impl Suspension {
         let grade = (fl - fr + rl - rr) / (2. * axles.track);
         let pitch = (fl + fr - rl - rr) / (2. * axles.wheelbase);
         self.offset = Vec3::new(
-            body.position.y + (axles.radius - t.cg_height_m) * up.y - (fl + fr + rl + rr) * 0.25,
+            body.position.y + body.orientation.rotate(Vec3::Y * axles.radius - self.cg).y - (fl + fr + rl + rr) * 0.25,
             nose.y.clamp(-1., 1.).asin() - pitch.clamp(-1., 1.).asin(),
             right.y.atan2(up.y) - grade.clamp(-1., 1.).asin(),
         );
@@ -166,7 +175,7 @@ impl Suspension {
             self.loads = self.deflection.map(|x| wheel.tyre_n_m * x);
             return Some(());
         }
-        let weight = t.mass_kg * G;
+        let weight = self.curb_mass * G;
         for (i, arm) in arms.into_iter().enumerate() {
             let x = self.travel[i];
             let speed = (x - old[i]) / dt;
