@@ -659,6 +659,7 @@ impl Preview {
             wind: live.terrain_wind_at(engine),
             cab: self.active && self.cab,
             rpm: None,
+            phase: Default::default(),
         }
     }
 

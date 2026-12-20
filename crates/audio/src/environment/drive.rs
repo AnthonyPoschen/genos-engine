@@ -1,6 +1,6 @@
 use super::{
     bank::{Clip, Voices},
-    Drive,
+    Drive, EnginePhase,
 };
 use crate::{AudioError, GameAudio, Vec3};
 
@@ -9,6 +9,7 @@ const CATCH: f32 = 0.48;
 #[derive(Default)]
 pub(super) struct Diesel {
     age: f32,
+    cranking: bool,
     previous: Option<Vec3>,
     pub rpm: f32,
     load: f32,
@@ -51,6 +52,7 @@ impl Diesel {
                 }
                 voices.trigger(audio, Clip::Release, p, 0.36, 0.8)?;
             }
+            self.cranking = false;
             self.age = 0.0;
             self.rpm = 0.0;
             self.load = 0.0;
@@ -60,36 +62,75 @@ impl Diesel {
         };
         let p = car.engine;
         let first = self.previous.replace(p).is_none();
-        let before = self.age;
-        if first {
-            voices.stop(Clip::Stop);
-            if car.speed_mps.abs() > 1.0 || car.rpm.is_some() {
-                self.age = wait + CATCH + 4.0;
-                self.rpm = target(car, idle_rpm);
-                self.load = pedal(car);
-            } else {
-                voices.trigger(audio, Clip::Run, p, 0.70, 0.86)?;
-                self.starts += 1;
+        let fade = match car.phase {
+            EnginePhase::Cranking => {
+                if !self.cranking {
+                    self.cranking = true;
+                    self.age = 0.0;
+                    self.rpm = 0.0;
+                    self.load = 0.0;
+                    self.wind_gain = 0.0;
+                    self.starts += 1;
+                    voices.stop(Clip::Stop);
+                    voices.trigger(audio, Clip::Run, p, 0.70, 0.86)?;
+                }
+                const SWITCH: f32 = 0.2;
+                let before = self.age;
+                self.age += dt;
+                if before < SWITCH && self.age >= SWITCH {
+                    voices.trigger(audio, Clip::Start, p, 0.65, 0.92)?;
+                }
+                if self.age >= SWITCH {
+                    let pitch = 0.72 + 0.18 * self.age.min(1.0);
+                    voices.sound(audio, Clip::Starter, Some(p), 0.85, pitch)?;
+                }
+                return Ok(());
             }
-        } else {
-            self.age += dt;
-        }
-        if self.age < wait {
-            // A low electrical whir under the run detent, before cranking.
-            voices.sound(audio, Clip::Fan, Some(p), 0.052, 0.87)?;
-        }
-        if before < wait && self.age >= wait && self.rpm == 0.0 {
-            voices.trigger(audio, Clip::Start, p, 0.65, 0.92)?;
-            voices.trigger(audio, Clip::Crank, p, 0.96, 0.96)?;
-        }
-        let running = self.age - wait - CATCH;
-        if running < 0.0 {
-            return Ok(());
-        }
-        if self.rpm == 0.0 {
-            voices.trigger(audio, Clip::Release, p, 0.40, 1.0)?;
-            self.rpm = idle_rpm + 70.0;
-        }
+            EnginePhase::Running => {
+                if self.cranking {
+                    self.cranking = false;
+                    voices.trigger(audio, Clip::Release, p, 0.40, 1.0)?;
+                    self.rpm = idle_rpm + 70.0;
+                } else if first {
+                    voices.stop(Clip::Stop);
+                    self.rpm = target(car, idle_rpm);
+                }
+                1.0
+            }
+            EnginePhase::Automatic => {
+                let before = self.age;
+                if first {
+                    voices.stop(Clip::Stop);
+                    if car.speed_mps.abs() > 1.0 || car.rpm.is_some() {
+                        self.age = wait + CATCH + 4.0;
+                        self.rpm = target(car, idle_rpm);
+                        self.load = pedal(car);
+                    } else {
+                        voices.trigger(audio, Clip::Run, p, 0.70, 0.86)?;
+                        self.starts += 1;
+                    }
+                } else {
+                    self.age += dt;
+                }
+                if self.age < wait {
+                    // A low electrical whir under the run detent, before cranking.
+                    voices.sound(audio, Clip::Fan, Some(p), 0.052, 0.87)?;
+                }
+                if before < wait && self.age >= wait && self.rpm == 0.0 {
+                    voices.trigger(audio, Clip::Start, p, 0.65, 0.92)?;
+                    voices.trigger(audio, Clip::Crank, p, 0.96, 0.96)?;
+                }
+                let running = self.age - wait - CATCH;
+                if running < 0.0 {
+                    return Ok(());
+                }
+                if self.rpm == 0.0 {
+                    voices.trigger(audio, Clip::Release, p, 0.40, 1.0)?;
+                    self.rpm = idle_rpm + 70.0;
+                }
+                (running / 0.25).min(1.0)
+            }
+        };
         let desired = target(car, idle_rpm);
         let tau = if car.rpm.is_some() {
             0.055
@@ -100,7 +141,6 @@ impl Diesel {
         };
         self.rpm += (desired - self.rpm) * (1.0 - (-dt / tau).exp());
         self.load += (pedal(car) - self.load) * (1.0 - (-dt / 0.12).exp());
-        let fade = (running / 0.25).min(1.0);
         let [idle, rev, load] = weights(
             self.rpm,
             [idle_rpm, rev_rpm, load_rpm],

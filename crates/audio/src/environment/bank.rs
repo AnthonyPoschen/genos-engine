@@ -37,7 +37,7 @@ macro_rules! recordings {
 
 recordings! {
     Fan: "fan" => "engine", Run: "run" => "engine", Start: "start" => "engine", Release: "release" => "engine",
-    Crank: "crank" => "engine", Idle: "idle" => "engine",
+    Crank: "crank" => "engine", Starter: "starter" => "engine", Idle: "idle" => "engine",
     Rev: "rev" => "engine", Load: "load" => "engine",
     Stop: "stop" => "engine", Cab: "cab" => "cab", Glass: "glass" => "wind",
     Leaves: "leaves" => "trees", Creak: "creak" => "trees",
