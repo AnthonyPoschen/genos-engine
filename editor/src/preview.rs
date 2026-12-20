@@ -463,6 +463,13 @@ pub struct View {
     pub hint: String,
 }
 
+impl View {
+    pub(super) fn apply_to(&self, camera: &mut genos_scene::Camera, roll: f32) {
+        camera.set_pose(self.eye, self.yaw, self.pitch);
+        camera.roll = roll;
+    }
+}
+
 pub trait Preview {
     /// Local camera tilt in radians after update. Positive tilts the head left.
     fn camera_roll(&self) -> f32 {
