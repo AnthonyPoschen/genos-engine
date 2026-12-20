@@ -35,7 +35,7 @@ pub fn prepare_model(model: &mut GltfScene) -> Result<(), String> {
         let Some(piece) = Piece::from_node(name) else {
             continue;
         };
-        if instance.skin.is_some() || prepared.contains(name) {
+        if piece.role == "glass" || instance.skin.is_some() || prepared.contains(name) {
             continue;
         }
         let mesh = model

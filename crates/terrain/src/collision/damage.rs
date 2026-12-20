@@ -21,7 +21,7 @@ impl Piece {
         let (structure, piece, role) = (fields.next()?, fields.next()?, fields.next()?);
         if structure.is_empty()
             || piece.is_empty()
-            || !matches!(role, "timber" | "door" | "wall" | "support" | "shell")
+            || !matches!(role, "timber" | "door" | "wall" | "support" | "shell" | "glass")
             || fields.next().is_some()
         {
             return None;
@@ -72,6 +72,12 @@ impl Obstacles {
         range.contains(&triangle).then_some(piece)
     }
 
+    /// First triangle and identity of each destructible draw in asset order.
+    pub fn pieces(&self) -> impl Iterator<Item = (usize, &Piece)> {
+        self.pieces.iter().filter(|(range, _)| !range.is_empty())
+            .map(|(range, piece)| (range.start, piece))
+    }
+
     /// Changes once per break, including any collapse, and once per nonempty reset.
     #[must_use]
     pub fn damage_revision(&self) -> u64 {
@@ -112,6 +118,19 @@ impl Obstacles {
             .map_or(0, |s| s.supports)
     }
 
+    /// A wall carries all of its panes. A pane can also break on its own.
+    pub(super) fn remove_panes(&self, state: &mut Damage, wall: &Piece) {
+        for (range, pane) in &self.pieces {
+            if pane.role == "glass" && pane.structure == wall.structure
+                && pane.piece.split_once("+pane-").is_some_and(|(owner, _)| owner == wall.piece)
+            {
+                state.disabled[range.clone()].fill(true);
+                state.structures.entry(pane.structure.clone()).or_default()
+                    .broken.insert(pane.piece.clone());
+            }
+        }
+    }
+
     /// Break the hit piece once. Only distinct support losses count toward collapse.
     /// Returns false for fixed surfaces and pieces already lost.
     pub fn destroy_piece(&self, triangle: usize, collapse_threshold: usize) -> bool {
@@ -129,6 +148,9 @@ impl Obstacles {
         }
         let collapsed = losses.collapsed;
         state.disabled.resize(self.triangles(), false);
+        if hit.role != "glass" && !collapsed {
+            self.remove_panes(&mut state, hit);
+        }
         for (range, part) in &self.pieces {
             if part.structure == hit.structure && (collapsed || part.piece == hit.piece) {
                 state.disabled[range.clone()].fill(true);

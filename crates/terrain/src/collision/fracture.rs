@@ -414,7 +414,7 @@ impl Obstacles {
             .map(|&i| cells[i].weight())
             .sum::<f32>();
         let entry = state.structures.entry(part.structure.clone()).or_default();
-        entry.split.insert(part.piece.clone());
+        let first_split = entry.split.insert(part.piece.clone());
         if released + lost >= 0.33 * total
             && entry.broken.insert(part.piece.clone())
             && part.role == "support"
@@ -426,6 +426,8 @@ impl Obstacles {
         state.disabled.resize(self.triangles(), false);
         if collapsed {
             self.collapse(&part.structure, &mut state, &mut broken);
+        } else if first_split {
+            self.remove_panes(&mut state, part);
         }
         let mut rubble = self.rubble.write().unwrap_or_else(PoisonError::into_inner);
         let cost_kj = (cost * (released / total).sqrt()).min(strike.energy_kj / 1.5);
