@@ -20,6 +20,7 @@ pub struct StaticInstance {
     bounds: Vec<Bounds>,
     surfaces: SurfaceMark,
     surface_end: usize,
+    skin: Option<usize>,
 }
 
 impl StaticMesh {
@@ -67,6 +68,7 @@ impl StaticMesh {
         };
         let start = world.objects.len();
         let surfaces = world.mark_surfaces();
+        let skin = world.skins.len();
         let added = append(world, &draw, &set_keys(&self.shown));
         if added.is_empty() {
             return Err("static mesh produced no triangles".into());
@@ -81,6 +83,7 @@ impl StaticMesh {
             bounds,
             surfaces,
             surface_end: world.surfaces.len(),
+            skin: (world.skins.len() > skin).then_some(skin),
         })
     }
 }
@@ -94,7 +97,7 @@ impl StaticInstance {
         let matrix = transform.pose();
         for (obj, base) in parts.iter_mut().zip(self.bounds.iter()) {
             obj.hidden = !visible;
-            if let DrawKind::Mesh { pose, .. } = &mut obj.kind {
+            if let DrawKind::Mesh { pose, .. } | DrawKind::SkinnedMesh { pose, .. } = &mut obj.kind {
                 *pose = matrix;
             }
             let (low, high) = super::spawn::extents(*base);
@@ -115,6 +118,9 @@ impl StaticInstance {
             return;
         }
         world.objects.truncate(self.objects.start);
+        if self.skin.is_some_and(|i| i + 1 == world.skins.len()) {
+            world.skins.pop();
+        }
         if world.surfaces.len() == self.surface_end {
             world.restore_surfaces(self.surfaces);
         }

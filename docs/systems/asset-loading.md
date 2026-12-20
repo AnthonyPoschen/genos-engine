@@ -28,6 +28,11 @@ The GPU mesh viewer and games using `genos_scene_program::native_mesh` (feature 
 - Call `spawn(path, transform)` to add a scene model and its draws. A missing preload returns an error immediately. Each instance gets independent bounds, transform and, where applicable, a skin palette. Materials stay in the world's atlases. Draws still copy vertex arrays. A mesh with pose correctives uses the same CPU geometry as the viewer at rest. The game supplies animation updates.
 - Borrow `world()` for rendering or transfer ownership with `into_world()`. Discard the scene to release the prefab cache and reload changes. GPU upload and first presentation are separate costs. Existing glTF `scene.spawn` and editable, revision-tracked `mesh_doc_place` keep their own formats and lifetimes.
 
+For a rigid prop, use `StaticMesh::load` and `attach`. Call
+`StaticInstance::set_transform` to move the entire prop, including parts
+with bone weights. Remove instances in reverse order to release their
+draws, palettes and materials.
+
 For a temporary actor in an existing world, run `AnimatedMesh::load(path)`
 on a worker or use `AnimatedMesh::load_wearing(path, &choices)` to override
 slot defaults for just that instance. Map each slot name to an option
