@@ -90,7 +90,13 @@ impl Damage {
                 .filter(|x| *x > 0. && x.is_finite())
                 .ok_or_else(|| format!("vehicle impact needs positive {key}"))
         };
-        let guard = read("guard_kj", config.get("guard_kj"))?;
+        let guard = config
+            .get("guard_kj")
+            .and_then(Value::as_f64)
+            .filter(|n| *n >= 0.)
+            .map(genos_math::f32_from_f64)
+            .filter(|n| n.is_finite())
+            .ok_or("vehicle impact needs non-negative guard_kj")?;
         let engine = read("engine_kj", config.get("engine_kj"))?;
         let restitution = config
             .get("restitution")
@@ -154,9 +160,17 @@ impl Damage {
         })
     }
 
+    fn protection(remaining: f32, capacity: f32) -> f32 {
+        if capacity > 0. {
+            remaining / capacity
+        } else {
+            0.
+        }
+    }
+
     pub(super) fn condition(&self) -> [f32; 2] {
         [
-            self.guard / self.capacity[0],
+            Self::protection(self.guard, self.capacity[0]),
             self.engine / self.capacity[1],
         ]
     }
@@ -167,7 +181,7 @@ impl Damage {
 
     pub(super) fn rear_condition(&self) -> [f32; 2] {
         [
-            self.rear[0] / self.rear_capacity[0],
+            Self::protection(self.rear[0], self.rear_capacity[0]),
             self.rear[1] / self.rear_capacity[1],
         ]
     }

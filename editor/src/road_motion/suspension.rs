@@ -42,6 +42,7 @@ pub(crate) struct Suspension {
     pub travel: [f32; 4],
     pub(super) wheel_speed: [f32; 4],
     pub(super) deflection: [f32; 4],
+    pub solid: [(Vec3, Vec3, f32); 4],
     pub loads: [f32; 4],
     pub(super) spring: [f32; 4],
     pub(super) damper: [f32; 4],
@@ -60,6 +61,7 @@ impl Suspension {
             tune,
             offset: Vec3::ZERO,
             travel: [warp, -warp, -warp, warp].map(|d| d.clamp(-tune.droop_m, tune.bump_m)),
+            solid: [(Vec3::ZERO, Vec3::ZERO, 0.); 4],
             loads: [preload; 4],
             wheel_speed: [0.; 4],
             deflection: [tune.wheel.map_or(0., |w| preload / w.tyre_n_m); 4],
@@ -98,6 +100,7 @@ impl Suspension {
         let nose = body.orientation.rotate(-Vec3::Z);
         let forward = Vec3::new(nose.x, 0., nose.z).normalize();
         let old = self.travel;
+        self.solid = [(Vec3::ZERO, Vec3::ZERO, 0.); 4];
         let mut compression = [0.; 4];
         let mut arms = axles.offsets();
         let right = body.orientation.rotate(Vec3::X);

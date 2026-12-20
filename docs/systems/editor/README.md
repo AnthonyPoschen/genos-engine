@@ -159,6 +159,23 @@ The box keeps its original top. Wheels sweep separately against walls and
 sample their rolling arc over stair edges and reachable rubble. When the
 chassis carries the weight, the tyres lose drive.
 
+Set `drivetrain.crawl_torque_nm` and `drivetrain.rock_grip` together to
+enable low-speed tread contact. Below 4 m/s a loaded tyre on solid geometry
+can apply its drive along a face and roll around an edge. Axle torque and
+friction limit that drive. Inspect the wheel contact point, normal and load
+in the replay output. A rigid body contact can still stop the climb.
+
+For a removable guard, set `impact.guard_node` to the optional hinged
+glTF node. Its closed bounds form a separate collision box. A zero
+`guard_kj` removes the node and its protection. An export without that
+node also has no guard protection.
+
+To repeat an approach, add a `replay` array to a parked vehicle command.
+For example, use `[{"ticks":210,"throttle":1},{"ticks":90,"brake":1},{"ticks":280,"throttle":-1}]`.
+One tick lasts 1/120 s. Set `replay_ticks_per_frame` to 5 and pass
+`--frames 116 --capture-frames --out /tmp/approach` for a 24 fps sequence.
+Each segment ends with a `vehicle replay` telemetry line.
+
 The same box sweeps [standing trees](../foliage.md#intent-and-code) in
 both driving modes. The nearer of a wall or tree takes the first hit.
 A head-on strike stops the car or shears the trunk at contact height

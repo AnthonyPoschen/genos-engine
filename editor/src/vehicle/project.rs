@@ -152,11 +152,27 @@ impl PreviewVehicle {
         live: &mut LiveScene,
         center: Vec3,
         yaw: f32,
+        motion: [f32; 2],
+        controls: Option<&Controls<'_>>,
+        parked: &[Hull],
+    ) -> Result<Option<View>, String> {
+        self.present_pitch(live, center, [yaw, 0.], motion, controls, parked)
+    }
+
+    /// Present a replicated climb with `[yaw, pitch]` in radians. Zero pitch follows the local terrain.
+    ///
+    /// # Errors
+    /// The pose is invalid or the vehicle is no longer resident.
+    pub fn present_pitch(
+        &mut self,
+        live: &mut LiveScene,
+        center: Vec3,
+        angles: [f32; 2],
         [speed, steer]: [f32; 2],
         controls: Option<&Controls<'_>>,
         parked: &[Hull],
     ) -> Result<Option<View>, String> {
-        self.vehicle.car.present(center, yaw, speed, steer, &|p| live.terrain_height(p))?;
+        self.vehicle.car.present(center, angles, speed, steer, &|p| live.terrain_height(p))?;
         if let Some(driver) = controls {
             self.look(driver);
             let (_, throttle, _) = driver.driving(&mut self.vehicle.steer);

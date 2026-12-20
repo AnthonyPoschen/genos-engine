@@ -146,10 +146,16 @@ impl RoadCar {
             body.velocity.y -= 9.81 * dt;
         }
         ride.support(&self.axles, &mut self.pose, &mut body, ground, dt)?;
-        self.traction(&mut body, &mut ride, dt);
+        let contacts = self.tread_contacts(&body, &ride);
+        if contacts.is_empty() {
+            self.traction(&mut body, &mut ride, dt);
+        }
         if let Some(wheel) = t.wheel {
             body.velocity.y -= 9.81 * dt;
             ride.compliant_support(wheel, &mut body, self.axles.track, dt);
+        }
+        if !contacts.is_empty() {
+            self.crawl(&mut body, &mut ride, contacts, dt);
         }
         if let (Some(index), Some(hull)) = (&self.obstacles, self.hull()) {
             let before = body.velocity;

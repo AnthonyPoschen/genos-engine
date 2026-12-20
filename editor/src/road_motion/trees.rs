@@ -21,20 +21,25 @@ impl RoadCar {
         end: Mat4,
         trees: &'a mut [&mut Tree],
         until: f32,
-    ) -> Option<(&'a mut Tree, Impact)> {
-        let (center, half) = self.bounds?;
+    ) -> Option<(&'a mut Tree, Impact, Vec3, Vec3)> {
         if trees.is_empty() || start == end {
             return None;
         }
-        let a = SweepBox::new(start, center, half);
-        let b = SweepBox::new(end, center, half);
-        trees
-            .iter_mut()
-            .filter_map(|tree| {
-                let impact = tree.sweep(a, b)?;
-                (impact.time <= until).then_some((&mut **tree, impact))
+        self.body_boxes()
+            .filter_map(|(center, half)| {
+                let a = SweepBox::new(start, center, half);
+                let b = SweepBox::new(end, center, half);
+                trees
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, tree)| {
+                        let impact = tree.sweep(a, b)?;
+                        (impact.time <= until).then_some((i, impact, center, half))
+                    })
+                    .min_by(|a, b| a.1.time.total_cmp(&b.1.time))
             })
             .min_by(|a, b| a.1.time.total_cmp(&b.1.time))
+            .map(|(i, impact, center, half)| (&mut *trees[i], impact, center, half))
     }
 
     /// A broken contact consumes some momentum. The unspent fraction
@@ -92,24 +97,18 @@ impl RoadCar {
         mut speed: f32,
         trees: &mut [&mut Tree],
     ) -> (f32, f32, Vec3) {
-        let Some((center, half)) = self.bounds else {
+        if self.bounds.is_none() {
             return (1., speed, Vec3::ZERO);
-        };
+        }
         let start = self.pose.body;
-        let wall_start = super::Hull::new(start, center, half);
         let (forward, right) = self.axes();
         let mass = 4.0 * self.tyres.tyre.reference_n / genos_physics::GRAVITY.y.abs();
         let mut fraction = 1.;
         let mut slide = Vec3::ZERO;
         loop {
-            let wall = self.obstacles.as_ref().and_then(|index| {
-                index.sweep_with_hulls(
-                    wall_start,
-                    super::Hull::new(end, center, half),
-                    &self.parked,
-                )
-            });
-            let Some((tree, hit)) = self.first_tree(start, end, trees, wall.map_or(1., |h| h.time))
+            let wall = self.first_hit(start, end, None).map(|(hit, _, _)| hit);
+            let Some((tree, hit, _, _)) =
+                self.first_tree(start, end, trees, wall.map_or(1., |h| h.time))
             else {
                 if let Some(hit) = wall {
                     self.hit = Some(hit);

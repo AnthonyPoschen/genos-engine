@@ -1,5 +1,6 @@
 //! The contact frame follows the steered wheel. Acceleration and cornering
 //! spend the same finite friction budget in that frame.
+mod crawl;
 mod rolling;
 use super::{RoadCar, Suspension, Vec3};
 use genos_json::Value;
@@ -110,6 +111,7 @@ impl Patch {
 
 #[derive(Clone, Copy)]
 pub(super) struct Drive {
+    pub crawl: Option<(f32, f32)>,
     low: f32,
     cruise: f32,
     shift: f32,
@@ -122,6 +124,7 @@ pub(super) struct Drive {
 impl Default for Drive {
     fn default() -> Self {
         Self {
+            crawl: None,
             low: 8700.,
             cruise: 6345.,
             shift: 6.,
@@ -144,6 +147,11 @@ impl RoadCar {
                 .ok_or_else(|| format!("drivetrain needs {key} in {low}..={high}"))
         };
         self.drive = Drive {
+            crawl: if config.get("crawl_torque_nm").is_some() {
+                Some((field("crawl_torque_nm", 0., 1e7)?, field("rock_grip", 0., 3.)?))
+            } else {
+                None
+            },
             low: field("low_torque_nm", 0., 1e7)?,
             cruise: field("cruise_torque_nm", 0., 1e7)?,
             shift: field("shift_mps", 0.01, 100.)?,

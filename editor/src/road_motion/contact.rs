@@ -21,28 +21,35 @@ pub(super) fn normal_at(p: Vec3, ground: &Ground<'_>, d: f32) -> Vec3 {
 }
 
 impl RoadCar {
+    pub(crate) fn set_guard(&mut self, center: Vec3, half: Vec3) {
+        self.guard = Some((center, half));
+    }
+
+    pub(super) fn body_boxes(&self) -> impl Iterator<Item = (Vec3, Vec3)> {
+        self.bounds.into_iter().chain(self.guard)
+    }
+
     pub(super) fn terrain_contacts(&mut self, body: &mut Body, ground: &Ground<'_>, cg: Vec3) {
-        let Some((center, half)) = self.bounds else {
-            return;
-        };
         let mut floor = Body::plane(Vec3::Y, 0.);
         let mut rows = Vec::new();
         let mut lift = 0_f32;
-        for x in [-half.x, half.x] {
-            for y in [-half.y, half.y] {
-                for z in [-half.z, 0., half.z] {
-                    let local = center + Vec3::new(x, y, z);
-                    let at = self.pose.body.transform_point(local);
-                    if let Some(depth) = ground(at).map(|h| h - at.y).filter(|d| *d >= 0.) {
-                        lift = lift.max(depth);
-                        let arm = body.orientation.rotate(local - cg);
-                        rows.push(Contact::new(
-                            body,
-                            &floor,
-                            arm,
-                            Vec3::ZERO,
-                            normal_at(at, ground, 0.15),
-                        ));
+        for (center, half) in self.body_boxes() {
+            for x in [-half.x, half.x] {
+                for y in [-half.y, half.y] {
+                    for z in [-half.z, 0., half.z] {
+                        let local = center + Vec3::new(x, y, z);
+                        let at = self.pose.body.transform_point(local);
+                        if let Some(depth) = ground(at).map(|h| h - at.y).filter(|d| *d >= 0.) {
+                            lift = lift.max(depth);
+                            let arm = body.orientation.rotate(local - cg);
+                            rows.push(Contact::new(
+                                body,
+                                &floor,
+                                arm,
+                                Vec3::ZERO,
+                                normal_at(at, ground, 0.15),
+                            ));
+                        }
                     }
                 }
             }
@@ -57,22 +64,36 @@ impl RoadCar {
         }
     }
 
-    fn first_hit(&self, start: Mat4, ride: &Suspension) -> Option<(Hit, Vec3, Vec3)> {
+    pub(super) fn crawling(&self) -> bool {
+        self.drive.crawl.is_some() && self.speed.abs() < 4.
+    }
+
+    pub(super) fn first_hit(
+        &self,
+        start: Mat4,
+        end: Mat4,
+        ride: Option<&Suspension>,
+    ) -> Option<(Hit, Vec3, Vec3)> {
         let index = self.obstacles.as_ref()?;
-        let bounds = self.bounds?;
         let r = self.axles.radius;
-        let wheels = self.axles.offsets().into_iter().enumerate().map(|(i, a)| {
-            (
-                a + Vec3::Y * (r + ride.travel[i]),
-                Vec3::new(0.35 * r, r, r),
-            )
+        let wheels = ride.into_iter().flat_map(|ride| {
+            self.axles
+                .offsets()
+                .into_iter()
+                .enumerate()
+                .map(move |(i, a)| {
+                    (
+                        a + Vec3::Y * (r + ride.travel[i]),
+                        Vec3::new(0.35 * r, r, r),
+                    )
+                })
         });
-        std::iter::once(bounds)
+        self.body_boxes()
             .chain(wheels)
             .filter_map(|(center, half)| {
                 let hit = index.sweep_with_hulls(
                     Hull::new(start, center, half),
-                    Hull::new(self.pose.body, center, half),
+                    Hull::new(end, center, half),
                     &self.parked,
                 )?;
                 Some((hit, center, half))
@@ -104,28 +125,24 @@ impl RoadCar {
         let mut rows = 0;
         while rows < 8 {
             let cached = held.take().and_then(|n| {
-                let index = obstacles.as_ref()?;
                 let from = Mat4::from_translation(n * 0.025) * start;
-                let end = Hull::new(
-                    Mat4::from_translation(-n * 0.003) * self.pose.body,
-                    centre,
-                    size,
-                );
-                let hit =
-                    index.sweep_with_hulls(Hull::new(from, centre, size), end, &self.parked)?;
-                (hit.normal.dot(n) > 0.99).then_some((hit, centre, size))
+                let to = Mat4::from_translation(-n * 0.003) * self.pose.body;
+                self.first_hit(from, to, None)
+                    .filter(|(hit, _, _)| hit.normal.dot(n) > 0.99)
             });
-            let wall = cached.or_else(|| self.first_hit(start, ride));
+            let wall = cached.or_else(|| {
+                self.first_hit(start, self.pose.body, (!self.crawling()).then_some(ride))
+            });
             let until = wall.map_or(1., |row| row.0.time);
             let end = self.pose.body;
-            if let Some((tree, hit)) = self.first_tree(start, end, trees, until) {
+            if let Some((tree, hit, center, half)) = self.first_tree(start, end, trees, until) {
                 let pivot = start
                     .transform_point(cg)
                     .lerp(end.transform_point(cg), hit.time);
                 if self.strike_tree(body, tree, hit, pivot, dt) {
                     continue;
                 }
-                let depth = closing(start, end, centre, size, hit.normal).max(0.) * (1. - hit.time);
+                let depth = closing(start, end, center, half, hit.normal).max(0.) * (1. - hit.time);
                 self.translate_body(hit.normal * (depth + 0.0002));
                 break;
             }

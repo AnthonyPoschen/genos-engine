@@ -280,6 +280,15 @@ impl LiveScene {
         }
     }
 
+    /// Finish streaming the start of a fixed-tick replay before sampling its first wheel.
+    ///
+    /// # Errors
+    /// The terrain or a requested tile could not load.
+    pub fn prepare_terrain(&mut self, eye: genos_scene::Vec3) -> Result<(), String> {
+        let (stream, world) = self.app.terrain_mut()?;
+        stream.prepare([eye.x, eye.y, eye.z], world)
+    }
+
     /// Height of the resident terrain, step or deck at this position.
     /// The eye or vehicle height selects the active floor and reachable decks.
     #[must_use]

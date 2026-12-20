@@ -3,6 +3,7 @@
 mod linkages;
 mod poses;
 mod project;
+mod replay;
 use super::preview::Controls;
 use super::road_motion::{RoadCar, Steering, Tuning};
 use genos_audio::environment::Drive;
@@ -37,7 +38,8 @@ impl PreviewModel {
     /// The scene discarded a transient object.
     pub fn place(&self, world: &mut World, pose: Mat4) -> Result<(), String> {
         for part in &self.0 {
-            part.place(world, pose).ok_or("preview mesh is no longer resident")?;
+            part.place(world, pose)
+                .ok_or("preview mesh is no longer resident")?;
         }
         Ok(())
     }
@@ -171,6 +173,45 @@ fn setting(config: &Value, key: &str, low: f32, high: f32) -> Result<f32, String
         .ok_or_else(|| format!("vehicle {key} must be in {low}..={high}"))
 }
 
+// A folding guard is extracted by the pose system before chassis bounds
+// are computed. Keep its narrower driving envelope separate from the cab.
+fn fit_guard(body: &mut genos_load::GltfScene, impact: &mut Value) -> Option<(Vec3, Vec3)> {
+    let name = impact.get("guard_node")?.as_str()?;
+    if impact.get("guard_kj").and_then(number) == Some(0.) {
+        body.instances
+            .retain(|part| part.node_name.as_deref() != Some(name));
+        return None;
+    }
+    let Some(node) = body
+        .instances
+        .iter()
+        .find(|part| part.node_name.as_deref() == Some(name))
+    else {
+        // A standalone export can omit this optional part altogether.
+        if let Value::Object(fields) = impact {
+            if let Some((_, capacity)) = fields.iter_mut().find(|(key, _)| key == "guard_kj") {
+                *capacity = genos_json::int(0);
+            }
+        }
+        return None;
+    };
+    let matrix = Mat4::from_cols(node.transform);
+    let mut low = [f32::INFINITY; 3];
+    let mut high = [f32::NEG_INFINITY; 3];
+    for prim in &body.meshes[node.mesh].primitives {
+        for &[x, y, z] in &prim.positions {
+            let point = matrix.transform_point(Vec3::new(x, y, z));
+            for (i, value) in [point.x, point.y, point.z].into_iter().enumerate() {
+                low[i] = low[i].min(value);
+                high[i] = high[i].max(value);
+            }
+        }
+    }
+    let a = Vec3::new(low[0], low[1], low[2]);
+    let b = Vec3::new(high[0], high[1], high[2]);
+    low[0].is_finite().then_some(((a + b) * 0.5, (b - a) * 0.5))
+}
+
 fn chassis_bounds(chassis: &[Part], command: &Value, track: f32) -> Result<(Vec3, Vec3), String> {
     // The game may exclude projecting mirrors from the rigid chassis.
     // Body coordinates are relative to the axle midpoint.
@@ -256,7 +297,10 @@ fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
                 .map(|height| height.unwrap_or(0.))
         };
         Some(super::road_motion::WheelTuning {
-            roll_centers_m: [center("front_roll_center_m")?, center("rear_roll_center_m")?],
+            roll_centers_m: [
+                center("front_roll_center_m")?,
+                center("rear_roll_center_m")?,
+            ],
             unsprung_kg: unsprung,
             tyre_n_m: setting(w, "tyre_n_m", mass * 10., unsprung * 14400.)?,
             relief_mps: setting(w, "relief_mps", 0.01, 20.)?,
@@ -351,6 +395,7 @@ pub(super) struct Preview {
     throttle: f32,
     steer: f32,
     active: bool,
+    replay: Option<replay::Replay>,
     cab: bool,
     last_ms: u64,
     drag: Option<[f32; 2]>,
@@ -384,14 +429,24 @@ impl Preview {
             None | Some(Some("chase")) => (true, false),
             _ => return Err("vehicle view must be chase, cab or parked".into()),
         };
+        let replay = replay::parse(command, active)?;
         let mut car = if command.get("body").is_none() && command.get("wheel").is_none() {
             Self::parked(live)?.ok_or("no terrain-vehicle in this scene")?
         } else {
             let camera = editor.camera();
+            live.prepare_terrain(camera.eye())?;
             Self::load(command, Path::new("."), camera.eye(), camera.yaw, live)?
         };
         car.active = active;
         car.cab = cab;
+        if let Some(mut replay) = replay {
+            if replay.ticks_per_frame == 0 {
+                replay.advance(&mut car, live);
+            }
+            if !active {
+                car.replay = Some(replay);
+            }
+        }
         Ok(car)
     }
 
@@ -487,10 +542,13 @@ impl Preview {
             car.set_drive(config)?;
         }
         let (exposure, tuning) = Self::inspection(command)?;
-        if let Some(impact) = command.get("impact") {
-            car.enable_impacts(impact)?;
-        }
         let mut body = load("body")?;
+        if let Some(mut impact) = command.get("impact").cloned() {
+            if let Some((center, half)) = fit_guard(&mut body, &mut impact) {
+                car.set_guard(center, half);
+            }
+            car.enable_impacts(&impact)?;
+        }
         let wheel = load("wheel")?;
         let obstacles = live.terrain_obstacles().cloned();
         let world = live.terrain_world_mut().ok_or("vehicle requires terrain")?;
@@ -522,6 +580,7 @@ impl Preview {
             throttle: 0.,
             steer: 0.,
             active: false,
+            replay: None,
             world_id: world.identity(),
             cab: false,
             last_ms: 0,
@@ -720,7 +779,17 @@ impl Preview {
 
     fn drive(&mut self, live: &mut LiveScene, controls: &Controls<'_>) {
         let (steer, throttle, brake) = controls.driving(&mut self.steer);
-        let dt = controls.seconds;
+        self.advance_drive(live, controls.seconds, throttle, steer, brake);
+    }
+
+    fn advance_drive(
+        &mut self,
+        live: &mut LiveScene,
+        dt: f32,
+        throttle: f32,
+        steer: f32,
+        brake: f32,
+    ) {
         live.with_terrain_physics(|ground, trees| {
             self.car
                 .step_with_trees(dt, throttle, steer, brake, ground, trees);
@@ -757,6 +826,13 @@ impl Preview {
         let toggle_drive = press(Key::key_v) || press(Key::gamepad_face_west);
         let leave = self.active && (press(Key::key_escape) || toggle_drive);
         if !self.active && (!toggle_drive || pointer.ctrl || !editor.viewport_keys()) {
+            if let Some(mut replay) = self.replay.take() {
+                if !replay.advance(self, live) {
+                    self.car.stationary_contacts(dt);
+                }
+                self.replay = Some(replay);
+                return self.place(live, None);
+            }
             // The camera can stream a more detailed patch under a parked model.
             live.with_terrain_physics(|ground, trees| {
                 self.car.step_with_trees(dt, 0., 0., 1., ground, trees);
@@ -764,6 +840,7 @@ impl Preview {
             live.sync_terrain_damage(dt);
             return self.place(live, None);
         }
+        self.replay = None;
         self.active = !leave;
         self.turn_view(pointer, self.active && focused, controls.look);
         if leave {
