@@ -600,6 +600,14 @@ any streams it owns. To check live renderer values and restoration, run
 `cargo test -p genos-editor --lib project_graphics_apply_live -- --ignored`
 on a machine with Vulkan.
 
+Return a [`ScopeView`](../scopes.md#game-use) from `Preview::scope` while
+the player aims through an optic. Keep the camera at its base field of
+view. Return `None` when the player lowers the weapon. Play and the
+standalone game hide the lens for menus, interactive overlays, full
+pixel screens and separate worlds. Run
+`cargo test -p genos-editor --lib project_scope_follows -- --ignored`
+with Vulkan to check the renderer state during aim, pause and Stop.
+
 Return a `PlayMenu` from `Preview::menu` for a list of project actions.
 The panel shows the title and status even when the list is empty.
 An enabled row sends its zero-based index to `Controls::menu_choice` once

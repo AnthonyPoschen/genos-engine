@@ -746,10 +746,8 @@ fn draw_frame(
             )?
         }
     } else if let Some(studio) = studio {
-        renderer.set_scope(None);
         renderer.draw_with_overlay(studio, &rig.camera, overlay, want, false)?
     } else {
-        renderer.set_scope(None);
         renderer.draw_with_overlay(rig.live.world(), &rig.camera, overlay, want, false)?
     };
     if shot {

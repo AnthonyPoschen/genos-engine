@@ -485,6 +485,11 @@ pub trait Preview {
         0.0
     }
 
+    /// The optic for this frame of the live scene. Return None to lower it.
+    fn scope(&self) -> Option<genos_render::scope::ScopeView> {
+        None
+    }
+
     /// Step the project simulation and pose its transient models.
     ///
     /// # Errors
@@ -645,6 +650,13 @@ pub(super) fn apply_graphics(
         Some(true) => Antialias::Fxaa,
         Some(false) => Antialias::Off,
     });
+    renderer.set_scope(preview.and_then(|project| {
+        let scope = project.scope()?;
+        if project.world().is_some() || project.screen().is_some() || project.has_overlay() || project.menu().is_some() {
+            return None;
+        }
+        Some(scope)
+    }));
 }
 
 pub(super) fn draw_quads(
@@ -658,6 +670,11 @@ pub(super) fn draw_quads(
     renderer.set_overlay_quads(quads.as_deref().unwrap_or_default());
     Ok(())
 }
+
+#[cfg(test)]
+#[allow(dead_code, reason = "Use the scope picture fixture for the project optic")]
+#[path = "../../crates/render/tests/scope_fixture/mod.rs"]
+mod scope_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -696,6 +713,57 @@ mod tests {
         apply_graphics(&mut renderer, None, launch.anisotropy, Antialias::Off);
         assert_eq!(renderer.material_settings(), launch);
         assert_eq!(renderer.antialias(), Antialias::Off);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan renderer"]
+    fn project_scope_follows_aim_and_leaves_the_menu_and_editor_clear() -> Result<(), String> {
+        use genos_render::{scope::ScopeView, Antialias, Renderer};
+
+        #[derive(Default)]
+        struct Game {
+            optic: Option<ScopeView>,
+            studio: Option<genos_render::World>,
+            menu: Option<PlayMenu>,
+        }
+        impl Preview for Game {
+            fn update(&mut self, _: &mut LiveScene, _: Controls<'_>) -> Result<View, String> {
+                unreachable!()
+            }
+            fn scope(&self) -> Option<ScopeView> {
+                self.optic
+            }
+            fn world(&self) -> Option<&genos_render::World> {
+                self.studio.as_ref()
+            }
+            fn menu(&self) -> Option<PlayMenu> {
+                self.menu.clone()
+            }
+        }
+
+        let mut renderer = Renderer::open_offscreen(64, 64)?;
+        let filter = renderer.material_settings().anisotropy;
+        let mut applied_scope = |preview: Option<&dyn Preview>| {
+            apply_graphics(&mut renderer, preview, filter, Antialias::Off);
+            renderer.scope().copied()
+        };
+        let optic = scope_fixture::acog_view([0.; 3], genos_scene::ScopeSettings::default());
+        let mut game = Game { optic: Some(optic), ..Game::default() };
+        assert_eq!(applied_scope(Some(&game)), Some(optic));
+        game.menu = Some(PlayMenu { title: "Pause".into(), status: String::new(), choices: vec![], enabled: false });
+        assert_eq!(applied_scope(Some(&game)), None);
+        game.menu = None;
+        assert_eq!(applied_scope(Some(&game)), Some(optic));
+        game.studio = Some(scope_fixture::dark_world());
+        assert_eq!(applied_scope(Some(&game)), None);
+        game.studio = None;
+        assert_eq!(applied_scope(Some(&game)), Some(optic));
+        game.optic = None;
+        assert_eq!(applied_scope(Some(&game)), None);
+        game.optic = Some(optic);
+        assert_eq!(applied_scope(Some(&game)), Some(optic));
+        assert_eq!(applied_scope(None), None);
         Ok(())
     }
 
