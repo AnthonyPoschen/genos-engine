@@ -11,7 +11,7 @@ impl Suspension {
         dt: f32,
     ) {
         let t = self.tune;
-        let sprung = t.mass_kg - 4. * wheel.unsprung_kg;
+        let sprung = self.curb_mass - 4. * wheel.unsprung_kg;
         let mut damping = [0.; 4];
         for (i, rate) in damping.iter_mut().enumerate() {
             let p = self.patches[i];

@@ -93,6 +93,9 @@ impl RoadCar {
     pub(crate) fn readout(&self, key: &str) -> Value {
         match key {
             "motion" => object([
+                ("payload_kg", self.ride.map_or(Value::Null, |r| num(r.tune.mass_kg - r.curb_mass))),
+                ("mass_kg", self.ride.map_or(Value::Null, |r| num(r.tune.mass_kg))),
+                ("local_cg_m", self.ride.map_or(Value::Null, |r| vector(r.cg))),
                 (
                     "position_m",
                     vector(self.pose.body.transform_point(Vec3::ZERO)),

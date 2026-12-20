@@ -159,3 +159,22 @@ fn guarded_truck_can_load_the_leading_tyre_at_a_shallow_angle() -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+fn a_loaded_vehicle_can_still_get_its_front_axle_onto_a_step() -> Result<(), String> {
+    let mut car = ledge(0.9144)?;
+    let passenger = crate::VehicleLoadPoint {
+        mass_kg: 95.,
+        support: Vec3::new(-0.65, 0.9, -0.35),
+        center: Vec3::new(-0.65, 1.21, -0.35),
+        force_n: Vec3::ZERO,
+    };
+    car.set_loads(DT, &[passenger])?;
+    for _ in 0..210 {
+        car.step(DT, 1., 0., false, &FLAT);
+    }
+    for i in 0..2 {
+        assert!(car.hub(i).z < -2.6 && car.hub(i).y > 1.3, "{:?}", car.hub(i));
+    }
+    Ok(())
+}

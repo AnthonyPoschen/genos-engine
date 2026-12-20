@@ -2,6 +2,8 @@
 mod contact;
 mod handling;
 mod impact;
+mod payload;
+pub use payload::VehicleLoadPoint;
 mod suspension;
 mod telemetry;
 mod traction;
@@ -91,6 +93,7 @@ pub(super) struct Steering {
 pub(super) struct RoadCar {
     axles: Axles,
     ride: Option<Suspension>,
+    payload: payload::Payload,
     pose: Pose,
     x: f64,
     z: f64,
@@ -139,6 +142,7 @@ impl RoadCar {
             pose: axles.place(eye, yaw, ground)?,
             axles,
             ride: None,
+            payload: payload::Payload::default(),
             x: f64::from(eye.x),
             z: f64::from(eye.z),
             yaw,
@@ -296,7 +300,7 @@ impl RoadCar {
         let Some(ride) = &self.ride else { return 0. };
         let travel = ride.travel[i];
         let Some(wheel) = ride.tune.wheel else { return travel; };
-        let nominal = ride.tune.mass_kg * 9.81 * 0.25 / wheel.tyre_n_m;
+        let nominal = ride.curb_mass * 9.81 * 0.25 / wheel.tyre_n_m;
         (travel + ride.deflection[i] - nominal).clamp(-ride.tune.droop_m, ride.tune.bump_m)
     }
 
@@ -413,10 +417,7 @@ impl RoadCar {
         self.speed = speed;
         self.reversal_span = 0.;
         self.steering = steer.clamp(-1., 1.);
-        if let Some(ride) = &mut self.ride {
-            *ride = Suspension::new(ride.tune, &pose);
-        }
-        self.pose = pose;
+        self.pose = self.present_ride(pose)?;
         if travel.abs() <= self.axles.wheelbase {
             self.roll_by(travel);
         }
@@ -445,6 +446,7 @@ impl RoadCar {
         ground: &Ground<'_>,
         trees: &mut [&mut Tree],
     ) {
+        self.resume_driving();
         self.foliage.clear();
         self.input = (throttle, steer, brake);
         self.handling.rubble_delta = Vec3::ZERO;

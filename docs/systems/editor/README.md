@@ -433,6 +433,20 @@ Add a `suspension` object to the vehicle command or scene entry to enable
 four sprung wheel stations. Omit it to fit the chassis directly to the road.
 All rates refer to displacement at the wheel.
 
+For moving loads, call `PreviewVehicle::set_loads(seconds, points)` each frame
+before `drive`, `settle` or `present`. Pass an empty slice to unload. A
+`VehicleLoadPoint` gives the supported mass in kg, the contact point
+(`support`), the mass centre (`center`) and any extra contact force (`force_n`).
+Positions use vehicle-local metres. Forces use local newtons, with negative
+Y down. Split the mass over its contacts. Exclude gravity from the force.
+Pass zero kg to `settle` if the points already include the whole payload.
+
+The solver keeps the original spring preload and tyre reference radius.
+Added mass changes the centre of gravity, inertia and wheel forces.
+The `motion` readout includes `payload_kg`, total `mass_kg` and `local_cg_m`.
+For externally supplied routes, the suspension solves vertical travel, pitch
+and roll relative to the supplied road frame.
+
 | Field | Meaning |
 | --- | --- |
 | `mass_kg` | Total mass including all four wheels, with equal static loads |

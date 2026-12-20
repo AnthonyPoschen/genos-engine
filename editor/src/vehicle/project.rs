@@ -92,6 +92,20 @@ impl PreviewVehicle {
         self.vehicle.hatch_opening()
     }
 
+    /// Replace the supported payload before driving, settling or presenting this frame.
+    /// Supply frame seconds for externally presented motion. Use an empty slice to unload.
+    /// The payload is independent of the additional parked force passed to `settle`.
+    ///
+    /// # Errors
+    /// Non-finite values, negative mass or time, or loads on a vehicle without springs.
+    pub fn set_loads(
+        &mut self,
+        seconds: f32,
+        loads: &[crate::VehicleLoadPoint],
+    ) -> Result<(), String> {
+        self.vehicle.car.set_loads(seconds, loads).map_err(String::from)
+    }
+
     /// Step a parked vehicle with weight at a point in vehicle coordinates.
     /// Supply zero kg to let the suspension rebound.
     ///
@@ -140,7 +154,8 @@ impl PreviewVehicle {
         Ok(self.view(live, controls, parked))
     }
 
-    /// Present an externally simulated vehicle without stepping local physics.
+    /// Present an externally simulated route. When a payload is present, the
+    /// suspension still responds to weight and changes in speed or heading.
     /// Supply the ground point between the axles, yaw in radians and
     /// signed speed in m/s paired with steering from -1 left to +1 right.
     /// Only the driver supplies controls and receives a camera.

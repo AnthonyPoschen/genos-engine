@@ -23,6 +23,7 @@ mod game;
 mod materials;
 pub use game::launch_game;
 pub mod preview;
+pub use road_motion::VehicleLoadPoint;
 pub use vehicle::{PreviewModel, PreviewVehicle};
 mod grass_brush;
 mod road_motion;
