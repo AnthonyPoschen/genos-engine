@@ -221,6 +221,13 @@ impl super::Rig {
             self.leave_preview();
         } else if !self.live.loading() {
             let view = project.update(&mut self.live, controls)?;
+            if project.exit_requested() {
+                if self.play.is_some() {
+                    self.editor.run("stop")?;
+                }
+                self.leave_preview();
+                return Ok(());
+            }
             self.editor.look_from(view.eye, view.yaw, view.pitch);
             self.editor.show_preview(Some(view.hint));
             self.editor.show_play_menu(project.menu());
@@ -317,6 +324,12 @@ pub trait Preview {
 
     fn exposed(&self) -> Option<ExposedObject> {
         None
+    }
+
+    /// End the current session after an update. Standalone games close their
+    /// window and the editor stops Play. Both paths call `leave` before teardown.
+    fn exit_requested(&self) -> bool {
+        false
     }
 
     fn leave(&mut self, _live: &mut LiveScene) {}

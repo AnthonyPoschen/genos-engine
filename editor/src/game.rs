@@ -166,6 +166,9 @@ fn play(
             controls.menu_choice = PlayMenu::game_overlay(menu.as_ref(), "", viewport, position).1;
         }
         let view = project.update(live, controls)?;
+        if project.exit_requested() {
+            break;
+        }
         camera.set_pose(view.eye, view.yaw, view.pitch);
         live.pump(camera, renderer)?;
         if let Some(sound) = &mut sound {

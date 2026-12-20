@@ -515,6 +515,11 @@ to stop and restore the saved camera. A project can return true from
 release the pointer so the player can click **Stop**. Use `Controls::sample`
 to exercise the same project bindings with replayed device input.
 
+A project can return true from `Preview::exit_requested` after a menu
+action. The standalone player closes through its normal window shutdown
+path. In the editor this stops Play and leaves the editor open. Both
+call `Preview::leave` so the project can finish recording and disconnect.
+
 Return a `PlayMenu` from `Preview::menu` for a list of project actions.
 The panel shows the title and status even when the list is empty.
 An enabled row sends its zero-based index to `Controls::menu_choice` once
