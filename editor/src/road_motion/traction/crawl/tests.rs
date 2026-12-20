@@ -5,6 +5,10 @@ const FLAT: fn(Vec3) -> Option<f32> = |_| Some(0.);
 const DT: f32 = 1. / 120.;
 
 fn ledge(height: f32) -> Result<RoadCar, String> {
+    angled(height, 0.)
+}
+
+fn angled(height: f32, angle: f32) -> Result<RoadCar, String> {
     use genos_load::{GltfMesh, GltfScene, MeshInstance, Primitive};
     let mut index = Obstacles::default();
     index.add_model(&GltfScene {
@@ -25,7 +29,7 @@ fn ledge(height: f32) -> Result<RoadCar, String> {
         }],
         instances: vec![MeshInstance {
             node_name: Some("ledge.solid".to_owned()),
-            transform: Mat4::IDENTITY.cols,
+            transform: Mat4::from_axis_angle(Vec3::Y, angle).cols,
             mesh: 0,
             skin: None,
         }],
@@ -45,8 +49,8 @@ fn ledge(height: f32) -> Result<RoadCar, String> {
     car.tyres.tyre.reference_n = 8563.;
     car.tyres.tyre.sensitivity = 0.11;
     car.set_body(
-        Vec3::new(0., 1.255, 0.371),
-        Vec3::new(1.114, 0.785, 2.571),
+        Vec3::new(0., 1.255, 0.341),
+        Vec3::new(1.114, 0.785, 2.601),
         Some(std::sync::Arc::new(index)),
     );
     car.drive.crawl = Some((18000., 1.35));
@@ -108,7 +112,7 @@ fn projected_guard_stops_the_nose_before_the_tyres_can_climb() -> Result<(), Str
         let mut car = ledge(3.)?;
         car.translate_body(Vec3::Z * 0.20);
         if guarded {
-            car.set_guard(Vec3::new(0., 0.92, -2.31), Vec3::new(0.85, 0.33, 0.11));
+            car.set_guard(Vec3::new(0., 0.875, -2.287), Vec3::new(0.85, 0.315, 0.027));
         }
         let protection = if guarded { 110 } else { 0 };
         car.enable_impacts(&genos_json::parse(&format!(
@@ -121,7 +125,7 @@ fn projected_guard_stops_the_nose_before_the_tyres_can_climb() -> Result<(), Str
             car.step(DT, 1., 0., false, &FLAT);
         }
         if guarded {
-            let guard = Mat4::from_cols(car.body()).transform_point(Vec3::new(0., 0.59, -2.42));
+            let guard = Mat4::from_cols(car.body()).transform_point(Vec3::new(0., 0.56, -2.314));
             assert!(
                 (guard.z + 2.35).abs() < 0.003 && car.hub(0).y < 0.6,
                 "{guard:?}"
@@ -131,6 +135,27 @@ fn projected_guard_stops_the_nose_before_the_tyres_can_climb() -> Result<(), Str
             assert_eq!(car.rear_condition(), Some([0., 1.]));
             assert!(car.hub(0).y > 1.5, "{:?}", car.body());
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn guarded_truck_can_load_the_leading_tyre_at_a_shallow_angle() -> Result<(), String> {
+    for sign in [-1_f32, 1.] {
+        let mut car = angled(1.4, sign * 10_f32.to_radians())?;
+        car.translate_body(Vec3::Z * 0.23);
+        car.set_guard(Vec3::new(0., 0.875, -2.287), Vec3::new(0.85, 0.315, 0.027));
+        let leading = usize::from(sign < 0.);
+        for _ in 0..240 {
+            car.step(DT, 1., 0., false, &FLAT);
+        }
+        assert!(car.hub(leading).y > 0.67, "{:?}", car.hub(leading));
+        assert!(car.hub(1 - leading).y < 0.56);
+        for _ in 0..240 {
+            car.step(DT, -0.6, 0., false, &FLAT);
+        }
+        assert!((car.hub(leading).y - 0.47).abs() < 0.05);
+        assert!(car.body()[14] > 0.5);
     }
     Ok(())
 }

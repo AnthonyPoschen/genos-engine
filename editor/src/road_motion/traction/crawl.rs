@@ -180,7 +180,10 @@ impl RoadCar {
                 if row.solid {
                     patch.arm = row.hit.point - body.position;
                     patch.travel_axis = Vec3::Y;
-                    let stiffness = ride.tune.wheel.map_or(200_000., |w| w.tyre_n_m);
+                    // Tune face compression independently of vertical ride.
+                    // Blend back to the normal tyre rate around the lip.
+                    let rate = ride.tune.wheel.map_or(200_000., |w| w.tyre_n_m);
+                    let stiffness = rate * (1. + 0.5 * (1. - n.y * n.y));
                     let damping = 0.65 * (ride.tune.mass_kg * stiffness).sqrt();
                     let softness = 1. / (dt * (damping + dt * stiffness));
                     let separation = row.hit.depth * stiffness / (damping + dt * stiffness);
@@ -213,12 +216,18 @@ impl RoadCar {
                 } else {
                     available
                 };
-                let longitudinal = (row.drive
+                let mut longitudinal = (row.drive
                     + correction(body, ride, i, patch, forward, targets[i]))
                 .clamp(lo, hi);
-                let spare = (limit * limit - longitudinal * longitudinal).max(0.).sqrt();
-                let lateral =
-                    (row.side + correction(body, ride, i, patch, side, 0.)).clamp(-spare, spare);
+                let mut lateral = row.side + correction(body, ride, i, patch, side, 0.);
+                // Project the combined request onto the friction circle. Giving
+                // drive priority makes a loaded corner slide sideways at full throttle.
+                let demand = longitudinal.hypot(lateral);
+                if demand > limit {
+                    let scale = limit / demand;
+                    longitudinal *= scale;
+                    lateral *= scale;
+                }
                 apply(
                     body,
                     ride,
