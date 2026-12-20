@@ -354,7 +354,14 @@ take complete sets of values. Omit either object to use its defaults.
 }
 ```
 
-Wheel torque blends from low to cruise up to `shift_mps`. With suspension,
+Wheel torque blends from low to cruise up to `shift_mps`. Set both
+`wheel_power_w` and `drag_area_m2` in `drivetrain` to cap torque at the
+available wheel power and apply air resistance to the chassis. The drag area
+is frontal area times drag coefficient. The model assumes still air at
+1.225 kg/m³. Surface rolling resistance remains separate. Omitting both
+fields retains the original speed-based braking force.
+
+With suspension,
 rolling tyres and surfaces, set both `front_bias` and `rear_bias` in
 `drivetrain` to enable [axle differentials](../../../crates/physics/src/differential.rs).
 Each ratio ranges from 1 (open) to 20. A ratio of 1.5 allows up to a 60/40

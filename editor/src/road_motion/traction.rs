@@ -5,6 +5,7 @@ mod rolling;
 use super::{RoadCar, Suspension, Vec3};
 use genos_json::Value;
 use genos_physics::differential::Axle;
+use genos_physics::drivetrain::RoadPower;
 use genos_physics::tyre::Spin;
 use genos_physics::{tyre::Tyre, Body};
 use genos_terrain::collision::Surface;
@@ -111,6 +112,7 @@ impl Patch {
 
 #[derive(Clone, Copy)]
 pub(super) struct Drive {
+    power: Option<RoadPower>,
     pub crawl: Option<(f32, f32)>,
     low: f32,
     cruise: f32,
@@ -124,6 +126,7 @@ pub(super) struct Drive {
 impl Default for Drive {
     fn default() -> Self {
         Self {
+            power: None,
             crawl: None,
             low: 8700.,
             cruise: 6345.,
@@ -147,8 +150,20 @@ impl RoadCar {
                 .ok_or_else(|| format!("drivetrain needs {key} in {low}..={high}"))
         };
         self.drive = Drive {
+            power: if config.get("wheel_power_w").is_some() || config.get("drag_area_m2").is_some()
+            {
+                Some(RoadPower {
+                    wheel_power_w: field("wheel_power_w", 1., 1e8)?,
+                    drag_area_m2: field("drag_area_m2", 0., 100.)?,
+                })
+            } else {
+                None
+            },
             crawl: if config.get("crawl_torque_nm").is_some() {
-                Some((field("crawl_torque_nm", 0., 1e7)?, field("rock_grip", 0., 3.)?))
+                Some((
+                    field("crawl_torque_nm", 0., 1e7)?,
+                    field("rock_grip", 0., 3.)?,
+                ))
             } else {
                 None
             },
@@ -207,10 +222,18 @@ impl RoadCar {
         Ok(())
     }
 
+    fn legacy_drag(&self) -> f32 {
+        if self.drive.power.is_none() {
+            0.0035 * self.speed.powi(2)
+        } else {
+            0.
+        }
+    }
+
     fn drive_demand(&self, load: f32, index: usize, v: f32, dt: f32, ride: &Suspension) -> f32 {
         let (throttle, _, brake) = self.input;
         let t = ride.tune;
-        let drag = 0.0035 * self.speed.powi(2);
+        let drag = self.legacy_drag();
         if brake > 0. || throttle * self.speed < -0.05 || throttle == 0. {
             let rate = if brake > 0. {
                 self.braking_rate(drag)
@@ -241,6 +264,9 @@ impl RoadCar {
         let taper = ((limit - self.speed.abs().max(rim_speed)) / 2.).clamp(0., 1.);
         let low = (1. - self.speed.abs().max(rim_speed) / self.drive.shift).clamp(0., 1.);
         let torque = self.drive.cruise + (self.drive.low - self.drive.cruise) * low;
+        let torque = self.drive.power.map_or(torque, |model| {
+            model.torque(torque, self.speed.abs().max(rim_speed), self.axles.radius)
+        });
         torque * power * taper * throttle
     }
 
@@ -357,8 +383,13 @@ impl RoadCar {
             p.impulse = impulse + p.normal * (load * dt);
             ride.patches[i] = p;
         }
-        let accel = (body.velocity - start) / dt;
         let (forward, right) = self.axes();
+        if let Some(model) = self.drive.power {
+            // Aerodynamic resistance acts on the body even with no tyre contact.
+            let drag = model.drag_n(start.dot(forward));
+            body.apply_impulse(Vec3::ZERO, forward * (-drag * dt));
+        }
+        let accel = (body.velocity - start) / dt;
         ride.lateral = accel.dot(right);
         ride.longitudinal = accel.dot(forward);
     }

@@ -102,7 +102,7 @@ impl RoadCar {
         } else {
             0.
         };
-        let drag = 0.0035 * self.speed.powi(2);
+        let drag = self.legacy_drag();
         let decel = if reversing {
             7.
         } else if powered {
