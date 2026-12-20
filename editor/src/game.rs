@@ -85,6 +85,35 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     )
 }
 
+fn prepare_frame(
+    window: &mut Window,
+    renderer: &mut Renderer,
+    frame: &genos_window::Frame,
+    sound: Option<&Sound>,
+    pointer: &mut PointerLock,
+) -> Result<bool, String> {
+    let active = frame.focused && !frame.minimized;
+    if let Some(sound) = sound {
+        sound.output.mute(!active);
+    }
+    if frame.minimized {
+        pointer.follow(window, false, [0.; 2]);
+        super::wait_deadline(Duration::from_millis(16));
+        return Ok(false);
+    }
+    if frame.resized
+        || genos_window::extent_changed(
+            renderer.width(),
+            renderer.height(),
+            frame.width,
+            frame.height,
+        )
+    {
+        renderer.resize(frame.width, frame.height)?;
+    }
+    Ok(true)
+}
+
 fn play(
     owner: &mut Lifecycle<Renderer>,
     live: &mut LiveScene,
@@ -106,25 +135,10 @@ fn play(
         if frame.closing {
             break;
         }
-        let active = frame.focused && !frame.minimized;
-        if let Some(sound) = &sound {
-            sound.output.mute(!active);
-        }
-        if frame.minimized {
-            pointer.follow(window, false, [0.; 2]);
-            super::wait_deadline(Duration::from_millis(16));
+        if !prepare_frame(window, renderer, &frame, sound.as_ref(), &mut pointer)? {
             continue;
         }
-        if frame.resized
-            || genos_window::extent_changed(
-                renderer.width(),
-                renderer.height(),
-                frame.width,
-                frame.height,
-            )
-        {
-            renderer.resize(frame.width, frame.height)?;
-        }
+        let active = frame.focused;
         let gated = focus.gate(&frame);
         input.begin_frame();
         window.write_devices(&mut input, &gated);

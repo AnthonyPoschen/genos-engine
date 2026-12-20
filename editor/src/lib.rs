@@ -621,10 +621,20 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         preview::draw_quads(renderer, session.rig.preview.as_deref(), viewport)?;
         paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate)
     };
+    finish_frame(opts, session, &overlay, read)
+}
+
+fn finish_frame(
+    opts: &Options,
+    session: &mut Session,
+    overlay: &[ScreenRect],
+    read: bool,
+) -> Result<Option<i32>, String> {
+    let renderer = &mut *session.owner.device;
     session.drawn = session.drawn.saturating_add(1);
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
-    let pixels = draw_frame(&mut session.rig, renderer, &overlay, read || shot || last, shot, &mut session.clock)?;
+    let pixels = draw_frame(&mut session.rig, renderer, overlay, read || shot || last, shot, &mut session.clock)?;
     if session.drawn == 1 {
         for (name, elapsed) in renderer.pipeline_times().into_iter().skip(session.initial_pipelines) {
             eprintln!("genos-startup first scene pipeline {name}: {:.1} ms", elapsed.as_secs_f64() * 1000.0);
@@ -1051,7 +1061,7 @@ mod navigation_tests {
     use genos_scene::Vec3;
 
     #[test]
-    fn mouse_look_uses_each_delta_once_even_if_the_compositor_refuses_capture() {
+    fn mouse_look_uses_each_delta_once_even_if_the_compositor_refuses_capture() -> Result<(), String> {
         use super::{preview::mouse_look, PointerLock};
         let origin = [100., 200.];
         let moved = [110., 180.];
@@ -1060,13 +1070,14 @@ mod navigation_tests {
         let raw = genos_window::GatedInput { mouse_dx: 10., mouse_dy: -20., ..Default::default() };
         let (p, relative) = locked.input(origin, &raw);
         assert_eq!(p, origin);
-        let (p, absolute) = fallback.input(moved, &Default::default());
+        let (p, absolute) = fallback.input(moved, &genos_window::GatedInput::default());
         assert_eq!(p, moved);
-        let look = mouse_look(relative.unwrap());
+        let look = mouse_look(relative.ok_or("missing relative motion")?);
         assert!(look[0] > 0. && look[1] > 0.);
-        assert_eq!(mouse_look(absolute.unwrap()), look);
-        assert_eq!(fallback.input(moved, &Default::default()).1, Some([0.; 2]));
+        assert_eq!(mouse_look(absolute.ok_or("missing fallback motion")?), look);
+        assert_eq!(fallback.input(moved, &genos_window::GatedInput::default()).1, Some([0.; 2]));
         assert_eq!(PointerLock::default().input(moved, &raw), (moved, None));
+        Ok(())
     }
 
     #[test]
