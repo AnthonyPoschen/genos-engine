@@ -34,7 +34,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
-                println!("{title}\n  --material-anisotropy N  texture filtering from 1 to 16 (default 8). Overrides materials.txt beside the executable.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
+                println!("{title}\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt beside the executable.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
                 return Ok(());
             }
             Some("--material-anisotropy") => {

@@ -11,7 +11,7 @@ impl Gpu {
             self.atlas_lod[1],
             self.last_lod(true),
             self.last_lod(false),
-            self.materials.anisotropy.clamp(1, 16),
+            self.materials.anisotropy.taps(),
         ];
         let mut bytes = [0; MODE_SIZE as usize];
         for (dst, word) in bytes.chunks_exact_mut(4).zip(words) {

@@ -1319,7 +1319,7 @@ fn anisotropic_normals_preserve_crosswise_detail_under_minification() {
     let mut panel = card::card(surface, 0., y, -3., 6., 1.);
     if let genos_render::DrawKind::Mesh { texcoords, .. } = &mut panel.kind {
         for uv in texcoords {
-            uv[1] *= 17.;
+            uv[1] *= 48.;
         }
     }
     world.objects.extend([panel, card::card(surface, 1.1, y, -1.5, 0.4, 0.02)]);
@@ -1333,11 +1333,18 @@ fn anisotropic_normals_preserve_crosswise_detail_under_minification() {
     };
     let default = contrast(settled(&mut owner.window, &mut owner.device, &world, &camera, view));
     let mut settings = owner.device.material_settings();
-    settings.anisotropy = 1;
+    settings.anisotropy = genos_load::Anisotropy::X4;
     owner.device.set_material_settings(settings);
-    let isotropic = contrast(settled(&mut owner.window, &mut owner.device, &world, &camera, view));
-    eprintln!("normal stripe contrast: default {default}, 1x {isotropic}");
-    assert!(default > 60 && isotropic < 15, "lost directional filtering (guard {})", genos_render::ATLAS_MINIFY);
+    let low = contrast(settled(&mut owner.window, &mut owner.device, &world, &camera, view));
+    settings.anisotropy = genos_load::Anisotropy::X16;
+    owner.device.set_material_settings(settings);
+    let high = contrast(settled(&mut owner.window, &mut owner.device, &world, &camera, view));
+    eprintln!("normal stripe contrast: 4x {low}, default {default}, 16x {high}");
+    assert!(
+        low < 15 && default.saturating_sub(low) > 30 && high.saturating_sub(default) > 30,
+        "lost directional filtering (guard {})",
+        genos_render::ATLAS_MINIFY,
+    );
 }
 
 #[test]

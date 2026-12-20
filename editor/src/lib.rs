@@ -61,7 +61,7 @@ genos-editor: the scene editor
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
-  --material-anisotropy N  texture filtering from 1 to 16 (default 8). Overrides
+  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides
                     the project materials.txt
   --scope K=V[,K=V] weapon optic settings at launch (repeatable): enabled, quality,
                     distortion, fringe, exit_pupil, reticle_brightness, periphery

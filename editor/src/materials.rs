@@ -8,7 +8,7 @@ pub(super) fn load(argument: Option<&str>) -> Result<MaterialSettings, String> {
         Err(e) => return Err(format!("materials.txt: {e}")),
     };
     let settings = resolve(&file, argument)?;
-    eprintln!("material_settings anisotropy={}", settings.anisotropy);
+    eprintln!("material_settings anisotropy={}", settings.anisotropy.taps());
     Ok(settings)
 }
 
@@ -16,9 +16,6 @@ fn resolve(file: &str, level: Option<&str>) -> Result<MaterialSettings, String> 
     let mut settings = MaterialSettings::parse(file).map_err(|e| format!("materials.txt: {e}"))?;
     if let Some(value) = level {
         settings.set_key("anisotropy", value)?;
-    }
-    if !(1..=16).contains(&settings.anisotropy) {
-        return Err("anisotropy must be an integer from 1 to 16".into());
     }
     Ok(settings)
 }
@@ -29,14 +26,16 @@ mod tests {
 
     #[test]
     fn launch_override_keeps_other_file_settings() -> Result<(), String> {
-        assert_eq!(resolve("", None)?.anisotropy, 8);
-        let file = "anisotropy 2\nmip_bias 1";
-        assert_eq!(resolve(file, None)?.anisotropy, 2);
+        assert_eq!(resolve("", None)?.anisotropy.taps(), 8);
+        let file = "anisotropy 4\nmip_bias 1";
+        assert_eq!(resolve(file, None)?.anisotropy.taps(), 4);
         let settings = resolve(file, Some("16"))?;
-        assert_eq!(settings.anisotropy, 16);
+        assert_eq!(settings.anisotropy.taps(), 16);
         assert_eq!(settings.mip_bias.to_bits(), 1f32.to_bits());
-        assert!(resolve("anisotropy 0", None).is_err());
-        assert!(resolve(file, Some("17")).is_err());
+        for value in ["0", "1", "2", "5", "12", "17"] {
+            assert!(resolve(&format!("anisotropy {value}"), None).is_err());
+            assert!(resolve(file, Some(value)).is_err());
+        }
         Ok(())
     }
 }

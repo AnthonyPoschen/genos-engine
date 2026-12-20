@@ -57,7 +57,7 @@ Check the opening scene, sound, controls, and exit.
 
 ## Start a game that uses Play
 
-Add `--include materials.txt` to ship [material settings](editor/README.md) with the game. The game reads this optional file beside its executable on startup. Use `anisotropy 8` for the default. The game accepts `--material-anisotropy N` from 1 to 16. This overrides the file.
+Add `--include materials.txt` to ship [material settings](editor/README.md) with the game. The game reads this optional file beside its executable on startup. Use `anisotropy 8` for the default. The game accepts 4, 8 or 16 for `--material-anisotropy N`. This overrides the file.
 
 Give the game its own binary. Pass the window ID, title, installed scene path
 and project callback to [launch_game](../../editor/src/game.rs).
