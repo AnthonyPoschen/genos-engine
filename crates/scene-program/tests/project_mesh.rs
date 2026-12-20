@@ -502,3 +502,30 @@ fn texture_projection_follows_the_actor_across_copy_removal_and_slot_reuse() -> 
     gear.remove(&mut world);
     Ok(())
 }
+
+#[test]
+fn rigid_placement_moves_a_weighted_prop_and_releases_its_palette() -> Result<(), String> {
+    use genos_scene_program::native_mesh::{StaticMesh, Transform};
+    let (file, mesh) = linked_box();
+    mesh.save_file(&file).expect("mesh");
+    let mut world = World::from_scene(Scene::empty(Floor {
+        position: Vec3::ZERO,
+        half_x: 10.,
+        half_z: 10.,
+        color: [0.; 3],
+    }));
+    let start = world.objects.len();
+    let prop = StaticMesh::load(&file)?.attach(&mut world)?;
+    let placement = Transform { translation: [3., 1., -7.], ..Transform::IDENTITY };
+    prop.set_transform(&mut world, placement, true);
+    let draw = &world.objects[start];
+    assert!(!draw.hidden);
+    let (DrawKind::SkinnedMesh { pose, .. } | DrawKind::Mesh { pose, .. }) = &draw.kind else {
+        return Err("expected prop geometry".into());
+    };
+    assert_eq!(&pose[12..15], &[3., 1., -7.]);
+    prop.remove(&mut world);
+    assert_eq!(world.objects.len(), start);
+    assert_eq!(world.skins.len(), 0);
+    Ok(())
+}

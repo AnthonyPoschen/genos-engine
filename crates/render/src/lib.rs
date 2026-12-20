@@ -87,7 +87,8 @@ pub use gpu::{
     gpu_times_flag_needs_value, lighting_change_head, lighting_sun_flag_needs_value, CacheRound,
     DebugView, DirectSample, DrawProfile, GiSample, GpuKind, LampPickCounts, LampReport,
     LampShadeGate, LightingAtrousStats,
-    LightingChangeHead, LightingSunStats, MaterialStats, Renderer, ScreenLine, ScreenRect,
+    LightingChangeHead, LightingSunStats, MaterialStats, OverlayAtlas, Renderer, ScreenLine,
+    ScreenQuad, ScreenRect,
     SettleStats, StreamPartProbe, StreamProbe, StreamTextureProbe, UnfilledControl, UnfilledStats,
     SkinDrawStats, ViewMode, VkTraffic,
 };

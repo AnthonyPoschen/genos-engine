@@ -173,7 +173,7 @@ Settings, when the feature exists, follow `docs/engine/settings-principles.md`. 
 |---|---|---|
 | `--material-texture-quality ultra\|high\|medium\|low` | `GENOS_MATERIAL_TEXTURE_QUALITY` | `ultra` on every preset |
 | `--material-mip-bias` | `GENOS_MATERIAL_MIP_BIAS` | Fallback +2, Low +1, Medium 0, High 0 |
-| `--material-anisotropy` | `GENOS_MATERIAL_ANISOTROPY` | Fallback 1, Low 2, Medium 4, High 8 |
+| `--material-anisotropy` | `GENOS_MATERIAL_ANISOTROPY` | Fallback 4, Low 4, Medium 4, High 8. Select 16 explicitly. |
 | `--material-occlusion on\|off` | `GENOS_MATERIAL_OCCLUSION` | Fallback off, others on |
 | `--material-emissive-promote on\|off` | `GENOS_MATERIAL_EMISSIVE_PROMOTE` | Fallback off, others on |
 | `--material-emissive-promote-flux` | `GENOS_MATERIAL_EMISSIVE_PROMOTE_FLUX` | 0.01 of the brightest lamp |

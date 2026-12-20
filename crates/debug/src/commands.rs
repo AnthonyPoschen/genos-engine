@@ -496,7 +496,7 @@ fn material_specs() -> Vec<CommandSpec> {
     vec![
         spec(
             "get_material_settings",
-            "The material settings in force (text form): texture_quality, mip_bias, anisotropy, occlusion, emissive_promote, emissive_promote_flux, headroom_percent, headroom_floor_mb, dwell_frames. texture_quality does not follow VRAM size.",
+            "The material settings in force (text form): texture_quality, mip_bias, anisotropy (4, 8 or 16), occlusion, emissive_promote, emissive_promote_flux, headroom_percent, headroom_floor_mb, dwell_frames. texture_quality does not follow VRAM size.",
         ),
         spec(
             "set_material_settings",

@@ -46,6 +46,7 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - The editor opens the `room` scene by default. `--scene` picks another. A change of scene, or of a setting, goes through the same settings code the lighting program uses, and a new scene becomes the editor's document.
 - MCP listens on port 8765 by default. Pass `--mcp-port` or set `GENOS_MCP_PORT`. The editor processes scene edits and screenshot requests each frame.
 - A mesh viewer slider follows the pointer until release, even outside its row. The editor sends each changed value immediately and clamps the last position to the track. Holding still sends no repeat edits. Wear and dirt each have 256 steps. Check the row values through `editor.viewer` and the drag behavior with `cargo test -p genos-editor-dock --test viewer a_finish_drag`.
+- `--material-anisotropy N` sets the [texture filter](../renderer.md#distant-texture-detail) for this run. Choose 4, 8 or 16. The option overrides the `anisotropy` entry in the working directory's optional `materials.txt`. The default is 8. The file uses one material setting per line, such as `anisotropy 4`.
 - `--frames N --headless --out DIR` writes `DIR/editor.png` and quits. `--drive JSON` runs an editor command once the scene is open. `--press X,Y` sends a left click at that window pixel; the pointer stays there between clicks so a dropdown list is not closed by a jump. On the Fog page, Enabled is fog, not reflections.
 - `--viewer-gpu` draws the mesh viewer with the full GPU path (the baked maps, lit, with ambient specular) on a software device too. Without it only a hardware GPU draws that path, and lavapipe gets the simpler CPU picture. Use it for headless review renders of baked materials: `genos-editor --headless --viewer-gpu --frames 40 --drive {"do":"open_file",...} --drive {"do":"viewer_view","target":[x,y,z],"distance":d}`.
 
@@ -494,17 +495,28 @@ For an editor that starts in edit mode, call
 `available(&LiveScene)` each frame. Check the loaded entry and resident
 scene data there. Do file access in a loading job started by `open`.
 The toolbar offers **Play** in supported scenes and switches to **Stop**
-during play. Right drag in the viewport supplies `Controls::look` in
+during play. By default, right drag in the viewport supplies `Controls::look` in
 radians, positive right and up. Click **Stop** to restore the saved
 camera. Escape belongs to the project while the viewport has focus.
 Release temporary objects in `Preview::leave`. A scene switch drops
 the old world. Keep input, spawn rules and camera placement in the project.
+
+Return `true` from `Preview::capture_mouse` for continuous mouse look in
+Play and the standalone game. The window hides and locks the pointer
+while it has focus. A project menu, full-screen overlay or pixel screen
+releases it. In editor Play, press Escape while the pointer is locked
+to stop and restore the saved camera.
 
 Return a `PlayMenu` from `Preview::menu` for a list of project actions.
 The panel shows the title and status even when the list is empty.
 An enabled row sends its zero-based index to `Controls::menu_choice` once
 per click. The project handles key presses and decides when to close
 the menu. Return `None` to hide it.
+
+Return `ScreenQuad` values from `Preview::overlay_quads` to draw a HUD in
+Play and in the standalone game. Leave `has_overlay` false to keep mouse
+look, the menu and the editor toolbar. Return true for an interface that
+takes over input. A full pixel screen replaces both kinds of overlay.
 
 Return a full window of opaque BGRA8 pixels from `Preview::screen` to
 replace the world and dock during Play. Use `Controls::screen` for the

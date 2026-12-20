@@ -20,6 +20,7 @@ use genos_scene_program::{LiveScene, Program};
 mod docs;
 mod documents;
 mod game;
+mod materials;
 pub use game::launch_game;
 pub mod preview;
 pub use vehicle::{PreviewModel, PreviewVehicle};
@@ -60,6 +61,8 @@ genos-editor: the scene editor
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
+  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides
+                    the project materials.txt
   --scope K=V[,K=V] weapon optic settings at launch (repeatable): enabled, quality,
                     distortion, fringe, exit_pupil, reticle_brightness, periphery
                     (docs/systems/scopes.md; MCP set_scope_settings edits the same
@@ -84,6 +87,7 @@ struct Options {
     ui_project: PathBuf,
     /// `--scope` key=value pairs, applied to the scene's `ScopeSettings`.
     scope: Vec<(String, String)>,
+    anisotropy: Option<String>,
     presses: Vec<[f32; 2]>,
 }
 
@@ -102,6 +106,7 @@ fn options() -> Result<Option<Options>, String> {
         ui_system: genos_ui::user_config_dir().map(|dir| dir.join("genos/editor.json")),
         ui_project: PathBuf::from(".genos/editor.json"),
         scope: Vec::new(),
+        anisotropy: None,
         presses: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
@@ -130,6 +135,7 @@ fn options() -> Result<Option<Options>, String> {
             "--drive" => opts.drive.push(value("--drive")?),
             "--ui-system" => opts.ui_system = Some(value("--ui-system")?.into()),
             "--ui-project" => opts.ui_project = value("--ui-project")?.into(),
+            "--material-anisotropy" => opts.anisotropy = Some(value("--material-anisotropy")?),
             "--scope" => {
                 for pair in value("--scope")?.split(',').filter(|p| !p.trim().is_empty()) {
                     let (key, val) = pair.split_once('=').ok_or("--scope is KEY=VALUE[,KEY=VALUE]")?;
@@ -347,6 +353,7 @@ fn drive_opening(
 /// before the first frame.
 fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>, String> {
     let launch = Instant::now();
+    let materials = materials::load(opts.anisotropy.as_deref())?;
     let mut live = LiveScene::open(&opts.out, &opts.scene)?;
     let (width, height) = opts.size;
     let mut window = if opts.headless {
@@ -384,6 +391,7 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     let mut owner = genos_window::Lifecycle::new(window, renderer, permit);
     drop(opening);
     let renderer = &mut *owner.device;
+    renderer.set_material_settings(materials);
     let viewer_gpu = opts.viewer_gpu || renderer.gpu_kind() == GpuKind::Hardware;
     editor.set_viewer_gpu(viewer_gpu);
     if viewer_gpu {
@@ -479,7 +487,7 @@ struct Session {
 struct PointerLock {
     /// The lock is asked for.
     held: bool,
-    /// Where the pointer was when the lock began.
+    /// Lock origin, or last absolute position when capture is unavailable.
     frozen: [f32; 2],
     /// The compositor refused a lock. Not asked for again.
     refused: bool,
@@ -487,9 +495,12 @@ struct PointerLock {
 
 impl PointerLock {
     /// The pointer position and relative motion the editor sees this frame.
-    fn input(&self, at: [f32; 2], gated: &genos_window::GatedInput) -> ([f32; 2], Option<[f32; 2]>) {
+    fn input(&mut self, at: [f32; 2], gated: &genos_window::GatedInput) -> ([f32; 2], Option<[f32; 2]>) {
         if self.held {
             (self.frozen, Some([gated.mouse_dx, gated.mouse_dy]))
+        } else if self.refused {
+            let [x, y] = std::mem::replace(&mut self.frozen, at);
+            (at, Some([at[0] - x, at[1] - y]))
         } else {
             (at, None)
         }
@@ -498,13 +509,13 @@ impl PointerLock {
     /// Follow what the editor wants: lock for a drag, unlock after it.
     fn follow(&mut self, window: &mut Window, wants: bool, at: [f32; 2]) {
         if wants && !self.held && !self.refused {
+            self.frozen = at;
             match window.lock_cursor() {
                 Ok(()) => {
                     self.held = true;
-                    self.frozen = at;
                 }
                 Err(err) => {
-                    eprintln!("genos-editor: pointer lock unavailable ({err}); the drag stops at the screen edge");
+                    eprintln!("genos-editor: pointer lock unavailable ({err}); mouse look stops at the screen edge");
                     self.refused = true;
                 }
             }
@@ -576,7 +587,8 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     session.rig.motion = if clicks.is_some() { None } else { motion };
     step(&mut session.rig, &frame, &gated, &session.input, renderer, scripted, now_ms)?;
     if clicks.is_none() {
-        let looking = session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::looking);
+        let looking = session.rig.captures_mouse()
+            || session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::looking);
         session.lock.follow(window, frame.focused && (looking || session.rig.editor.wants_pointer_lock()), at);
     }
     let read = sync_scene(&mut session.rig, renderer);
@@ -591,15 +603,38 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         settings: session.rig.live.scene().fps_counter.effective(),
         frame_seconds,
     };
+    let viewport = [f32_of(renderer.width()), f32_of(renderer.height())];
     let overlay = if session.rig.preview.as_ref().and_then(|p| p.screen()).is_some() {
+        renderer.set_overlay_lines(&[]);
+        renderer.set_overlay_quads(&[]);
         Vec::new()
+    } else if let Some(preview) = session.rig.preview.as_ref().filter(|p| p.has_overlay()) {
+        preview::draw_quads(renderer, Some(preview.as_ref()), viewport)?;
+        if let Some((rects, lines)) = preview.overlay(viewport) {
+            renderer.set_overlay_lines(&lines);
+            rects
+        } else {
+            renderer.set_overlay_lines(&[]);
+            Vec::new()
+        }
     } else {
+        preview::draw_quads(renderer, session.rig.preview.as_deref(), viewport)?;
         paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate)
     };
+    finish_frame(opts, session, &overlay, read)
+}
+
+fn finish_frame(
+    opts: &Options,
+    session: &mut Session,
+    overlay: &[ScreenRect],
+    read: bool,
+) -> Result<Option<i32>, String> {
+    let renderer = &mut *session.owner.device;
     session.drawn = session.drawn.saturating_add(1);
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
-    let pixels = draw_frame(&mut session.rig, renderer, &overlay, read || shot || last, shot, &mut session.clock)?;
+    let pixels = draw_frame(&mut session.rig, renderer, overlay, read || shot || last, shot, &mut session.clock)?;
     if session.drawn == 1 {
         for (name, elapsed) in renderer.pipeline_times().into_iter().skip(session.initial_pipelines) {
             eprintln!("genos-startup first scene pipeline {name}: {:.1} ms", elapsed.as_secs_f64() * 1000.0);
@@ -677,6 +712,10 @@ fn draw_frame(
                 false,
             )?
         }
+    } else if let Some(studio) = rig.preview.as_ref().and_then(|p| p.world()) {
+        renderer.set_scope(None);
+        renderer.set_antialias(Antialias::Fxaa);
+        renderer.draw_with_overlay(studio, &rig.camera, overlay, want, false)?
     } else {
         renderer.set_scope(None);
         renderer.set_antialias(if rig.vehicle.is_some() { Antialias::Fxaa } else { Antialias::Off });
@@ -771,7 +810,8 @@ fn step(
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
     rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
     let height = |eye| rig.live.terrain_height(eye);
-    let takeover = rig.preview.as_ref().and_then(|p| p.screen()).is_some();
+    let takeover = rig.captures_mouse()
+        || rig.preview.as_ref().is_some_and(|p| p.screen().is_some() || p.has_overlay());
     let result = if takeover {
         Ok(())
     } else if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
@@ -787,6 +827,7 @@ fn step(
         size: [renderer.width(), renderer.height()],
         position: at,
         down: left,
+        right_down: frame.focused && input.mouse.down(InputCode::mouse_right),
         wheel: gated.wheel_y,
     };
     if let Err(error) = rig.step_preview(now_ms, screen, active.then_some(input)) {
@@ -1018,6 +1059,26 @@ fn f32_of(value: u32) -> f32 {
 mod navigation_tests {
     use super::{editor_input, Editor, EditorKey, InputCode, InputSystem};
     use genos_scene::Vec3;
+
+    #[test]
+    fn mouse_look_uses_each_delta_once_even_if_the_compositor_refuses_capture() -> Result<(), String> {
+        use super::{preview::mouse_look, PointerLock};
+        let origin = [100., 200.];
+        let moved = [110., 180.];
+        let mut fallback = PointerLock { frozen: origin, refused: true, held: false };
+        let mut locked = PointerLock { frozen: origin, refused: false, held: true };
+        let raw = genos_window::GatedInput { mouse_dx: 10., mouse_dy: -20., ..Default::default() };
+        let (p, relative) = locked.input(origin, &raw);
+        assert_eq!(p, origin);
+        let (p, absolute) = fallback.input(moved, &genos_window::GatedInput::default());
+        assert_eq!(p, moved);
+        let look = mouse_look(relative.ok_or("missing relative motion")?);
+        assert!(look[0] > 0. && look[1] > 0.);
+        assert_eq!(mouse_look(absolute.ok_or("missing fallback motion")?), look);
+        assert_eq!(fallback.input(moved, &genos_window::GatedInput::default()).1, Some([0.; 2]));
+        assert_eq!(PointerLock::default().input(moved, &raw), (moved, None));
+        Ok(())
+    }
 
     #[test]
     fn overlapping_steering_keys_follow_the_latest_press_until_release() {

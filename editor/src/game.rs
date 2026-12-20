@@ -28,13 +28,18 @@ pub fn launch_game(id: &str, title: &str, scene: &str, open: OpenPreview) -> ! {
 
 fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), String> {
     let mut frames = None;
+    let mut anisotropy = None;
     let mut out = PathBuf::from("genos-debug/game");
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
-                println!("{title}\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
+                println!("{title}\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt beside the executable.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
                 return Ok(());
+            }
+            Some("--material-anisotropy") => {
+                anisotropy = Some(args.next().and_then(|n| n.into_string().ok())
+                    .ok_or("--material-anisotropy needs a value")?);
             }
             Some("--frames") => {
                 frames = Some(
@@ -54,6 +59,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let root = exe.parent().ok_or("missing game directory")?;
     env::set_current_dir(root).map_err(|e| e.to_string())?;
+    let materials = super::materials::load(anisotropy.as_deref())?;
     let mut live = LiveScene::open_game(root, scene, &out)?;
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
@@ -68,6 +74,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     let (renderer, permit) =
         Renderer::open(window.display, window.surface, first.width, first.height)?;
     let mut owner = Lifecycle::new(window, renderer, permit);
+    owner.device.set_material_settings(materials);
     play(
         &mut owner,
         &mut live,
@@ -76,6 +83,35 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
         frames,
         &out,
     )
+}
+
+fn prepare_frame(
+    window: &mut Window,
+    renderer: &mut Renderer,
+    frame: &genos_window::Frame,
+    sound: Option<&Sound>,
+    pointer: &mut PointerLock,
+) -> Result<bool, String> {
+    let active = frame.focused && !frame.minimized;
+    if let Some(sound) = sound {
+        sound.output.mute(!active);
+    }
+    if frame.minimized {
+        pointer.follow(window, false, [0.; 2]);
+        super::wait_deadline(Duration::from_millis(16));
+        return Ok(false);
+    }
+    if frame.resized
+        || genos_window::extent_changed(
+            renderer.width(),
+            renderer.height(),
+            frame.width,
+            frame.height,
+        )
+    {
+        renderer.resize(frame.width, frame.height)?;
+    }
+    Ok(true)
 }
 
 fn play(
@@ -91,7 +127,6 @@ fn play(
     let mut focus = FocusGate::default();
     let mut input = InputSystem::new();
     let mut pointer = PointerLock::default();
-    let mut previous: Option<[f32; 2]> = None;
     let mut clock = Instant::now();
     let mut sound = Sound::project(None);
     let mut menu = None;
@@ -100,26 +135,10 @@ fn play(
         if frame.closing {
             break;
         }
-        let active = frame.focused && !frame.minimized;
-        if let Some(sound) = &sound {
-            sound.output.mute(!active);
-        }
-        if frame.minimized {
-            pointer.follow(window, false, [0.; 2]);
-            previous = None;
-            super::wait_deadline(Duration::from_millis(16));
+        if !prepare_frame(window, renderer, &frame, sound.as_ref(), &mut pointer)? {
             continue;
         }
-        if frame.resized
-            || genos_window::extent_changed(
-                renderer.width(),
-                renderer.height(),
-                frame.width,
-                frame.height,
-            )
-        {
-            renderer.resize(frame.width, frame.height)?;
-        }
+        let active = frame.focused;
         let gated = focus.gate(&frame);
         input.begin_frame();
         window.write_devices(&mut input, &gated);
@@ -127,16 +146,12 @@ fn play(
         let at = [frame.pointer_x, frame.pointer_y];
         let size = [renderer.width(), renderer.height()];
         let viewport = size.map(f32_of);
-        let looking =
-            active && project.screen().is_none() && input.mouse.down(InputCode::mouse_right);
         let (position, motion) = pointer.input(at, &gated);
-        let mut look = [0.; 2];
-        if let (true, Some([x, y])) = (looking, previous) {
-            let [dx, dy] = motion.unwrap_or([at[0] - x, at[1] - y]);
-            look = [dx * 0.008, -dy * 0.008];
-        }
-        previous = looking.then_some(at);
-        pointer.follow(window, looking, at);
+        let look = if active && (project.capture_mouse() || input.mouse.down(InputCode::mouse_right)) {
+            super::preview::mouse_look(motion.unwrap_or_default())
+        } else {
+            [0.; 2]
+        };
         let dt = clock.elapsed().as_secs_f32().min(0.1);
         clock = Instant::now();
         let mut controls = Controls::sample(dt, active.then_some(&input), look);
@@ -144,6 +159,7 @@ fn play(
             size,
             position,
             down: gated.mouse_left,
+            right_down: active && input.mouse.down(InputCode::mouse_right),
             wheel: gated.wheel_y,
         };
         if active && input.mouse.pressed(InputCode::mouse_left) {
@@ -159,12 +175,33 @@ fn play(
             sound.output.update(live.epoch(), dt, listener, environment);
         }
         menu = project.menu();
+        let looking = active
+            && project.screen().is_none()
+            && !project.has_overlay()
+            && menu.is_none()
+            && (project.capture_mouse() || input.mouse.down(InputCode::mouse_right));
+        pointer.follow(window, looking, at);
         let last = frames == Some(1);
         renderer.set_frame_dt(dt);
         let pixels = if let Some(screen) = project.screen() {
+            renderer.set_overlay_lines(&[]);
+            renderer.set_overlay_quads(&[]);
             renderer.present_pixels(size[0], size[1], screen)?;
             last.then(|| screen.to_vec())
+        } else if project.has_overlay() {
+            super::preview::draw_quads(renderer, Some(project), viewport)?;
+            let rects = if let Some((rects, lines)) = project.overlay(viewport) {
+                renderer.set_overlay_lines(&lines);
+                rects
+            } else {
+                renderer.set_overlay_lines(&[]);
+                Vec::new()
+            };
+            let world = project.world().unwrap_or_else(|| live.world());
+            renderer.draw_with_overlay(world, camera, &rects, last, false)?
         } else {
+            renderer.set_overlay_lines(&[]);
+            super::preview::draw_quads(renderer, Some(project), viewport)?;
             let overlay = menu_overlay(menu.as_ref(), &view.hint, viewport, position);
             renderer.draw_with_overlay(live.world(), camera, &overlay, last, false)?
         };

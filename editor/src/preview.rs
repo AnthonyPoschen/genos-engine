@@ -4,7 +4,9 @@ use genos_scene::Vec3;
 
 pub use genos_audio::environment::{Drive, Motorboat};
 pub use genos_editor_dock::{ExposedObject, ObjectExposure, PlayMenu};
+pub use genos_render::{OverlayAtlas, ScreenLine, ScreenQuad, ScreenRect};
 pub use genos_scene_program::LiveScene;
+pub use genos_ui::{desktop_face_at, AtlasGlyph, OutlineFont, Rect, WorkspaceFont};
 
 pub type OpenPreview = fn(&mut LiveScene) -> Result<Box<dyn Preview>, String>;
 
@@ -26,6 +28,7 @@ pub struct ScreenInput {
     pub size: [u32; 2],
     pub position: [f32; 2],
     pub down: bool,
+    pub right_down: bool,
     /// Vertical wheel notches, positive for scrolling up.
     pub wheel: f32,
 }
@@ -36,7 +39,7 @@ pub struct Controls<'a> {
     pub seconds: f32,
     /// Right, forward and up. Opposing inputs cancel.
     pub movement: [f32; 3],
-    /// Right and up in radians from viewport drag and right stick.
+    /// Right and up in radians from mouse motion and right stick.
     pub look: [f32; 2],
     /// Zero-based item clicked in the project menu this frame.
     pub menu_choice: Option<usize>,
@@ -145,7 +148,17 @@ impl<'a> Controls<'a> {
     }
 }
 
+pub(super) fn mouse_look([dx, dy]: [f32; 2]) -> [f32; 2] {
+    [dx * 0.008, -dy * 0.008]
+}
+
 impl super::Rig {
+    pub(super) fn captures_mouse(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| {
+            p.capture_mouse() && p.screen().is_none() && !p.has_overlay() && p.menu().is_none()
+        })
+    }
+
     pub(super) fn leave_preview(&mut self) {
         if let Some(mut project) = self.preview.take() {
             project.leave(&mut self.live);
@@ -169,22 +182,40 @@ impl super::Rig {
                 self.preview_ms = now_ms;
             }
         }
+        let captured = self.captures_mouse();
+        if captured && self.play.is_some() && input.is_some_and(|i| i.keyboard.pressed(InputCode::key_escape)) {
+            self.editor.run("stop")?;
+            self.leave_preview();
+            return Ok(());
+        }
         let Some(project) = &mut self.preview else {
             return Ok(());
         };
         let elapsed = now_ms.saturating_sub(self.preview_ms);
         self.preview_ms = now_ms;
-        let mut controls = Controls::new(elapsed, input, self.editor.play_look());
+        let look = if captured {
+            mouse_look(self.motion.unwrap_or_default())
+        } else if project.menu().is_some() {
+            self.editor.cancel_play_look();
+            [0.; 2]
+        } else {
+            self.editor.play_look()
+        };
+        let mut controls = Controls::new(elapsed, input, look);
         controls.screen = screen;
         controls.menu_choice = self.editor.take_play_choice();
-        if self.play.is_none() && project.screen().is_none() && controls.pressed(InputCode::key_escape) {
+        if self.play.is_none()
+            && project.screen().is_none()
+            && !project.has_overlay()
+            && controls.pressed(InputCode::key_escape)
+        {
             self.leave_preview();
         } else if !self.live.loading() {
             let view = project.update(&mut self.live, controls)?;
             self.editor.look_from(view.eye, view.yaw, view.pitch);
             self.editor.show_preview(Some(view.hint));
             self.editor.show_play_menu(project.menu());
-            if project.screen().is_some() {
+            if project.screen().is_some() || project.has_overlay() || project.capture_mouse() {
                 self.editor.cancel_play_look();
             }
         }
@@ -206,9 +237,43 @@ pub trait Preview {
     /// Return the cause if the scene can no longer support the preview.
     fn update(&mut self, live: &mut LiveScene, controls: Controls<'_>) -> Result<View, String>;
 
+    /// Capture relative mouse motion for continuous look in Play and standalone games.
+    /// Menus, overlays, full-screen pixels and focus loss suspend capture.
+    fn capture_mouse(&self) -> bool {
+        false
+    }
+
     /// Replace the scene and dock with opaque top-down BGRA8 pixels at
     /// `Controls::screen.size`. The project keeps receiving input and updates.
     fn screen(&self) -> Option<&[u8]> {
+        None
+    }
+
+    /// True when the preview draws its own fullscreen 2D overlay over the live
+    /// 3D Vulkan world and takes over pointer/keyboard input without locking the cursor.
+    fn has_overlay(&self) -> bool {
+        false
+    }
+
+    /// 2D rectangles and vector lines drawn over the live 3D Vulkan world.
+    fn overlay(&self, _viewport: [f32; 2]) -> Option<(Vec<ScreenRect>, Vec<ScreenLine>)> {
+        None
+    }
+
+    /// Draw quads over the world, including during normal play with mouse look.
+    /// Set `has_overlay` to replace the host interface and take over input.
+    fn overlay_quads(&self, _viewport: [f32; 2]) -> Option<Vec<ScreenQuad>> {
+        None
+    }
+
+    /// Optional RGBA8888 sprite atlas referenced by [`Self::overlay_quads`].
+    fn overlay_atlas(&self) -> Option<&OverlayAtlas> {
+        None
+    }
+
+    /// Optional dedicated 3D Vulkan [`genos_render::World`] (e.g. an isolated studio stage)
+    /// drawn instead of the scene world while active.
+    fn world(&self) -> Option<&genos_render::World> {
         None
     }
 
@@ -230,6 +295,17 @@ pub trait Preview {
     }
 
     fn leave(&mut self, _live: &mut LiveScene) {}
+}
+
+pub(super) fn draw_quads(
+    renderer: &mut genos_render::Renderer,
+    preview: Option<&dyn Preview>,
+    viewport: [f32; 2],
+) -> Result<(), String> {
+    renderer.set_overlay_atlas(preview.and_then(Preview::overlay_atlas))?;
+    let quads = preview.and_then(|p| p.overlay_quads(viewport));
+    renderer.set_overlay_quads(quads.as_deref().unwrap_or_default());
+    Ok(())
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@
 //! sliders all set them through here.
 
 use genos_debug::{Host, Knob};
-use genos_load::{MaterialSettings, TextureQuality};
+use genos_load::{Anisotropy, MaterialSettings, TextureQuality};
 use genos_scene::{
     AmbientMode, FogInspect, FogSettings, LightingPreset, LightingSettings, ParticleSettings,
     Scene, HIGH_MAX_PARTICLES,
@@ -211,13 +211,14 @@ fn material_knobs(materials: &MaterialSettings) -> Vec<Knob> {
             0.5,
             "",
         ),
-        Knob::number(
+        Knob::choice(
             "anisotropy",
-            "anisotropy",
-            f64::from(materials.anisotropy),
-            (1.0, 16.0),
-            1.0,
-            "",
+            "Anisotropic filtering",
+            Anisotropy::LEVELS
+                .iter()
+                .position(|level| *level == materials.anisotropy)
+                .unwrap_or(1),
+            &["4x", "8x", "16x"],
         ),
         Knob::switch("occlusion", "occlusion", materials.occlusion),
         Knob::switch(
@@ -284,7 +285,12 @@ fn apply_material_knob(materials: &mut MaterialSettings, name: &str, v: f64) -> 
             return Ok(true);
         }
         "mip_bias" => "mip_bias",
-        "anisotropy" => "anisotropy",
+        "anisotropy" => {
+            materials.anisotropy = *Anisotropy::LEVELS
+                .get(whole(v) as usize)
+                .ok_or("invalid anisotropy choice")?;
+            return Ok(true);
+        }
         "occlusion" => {
             materials.set_key("occlusion", if v >= 0.5 { "on" } else { "off" })?;
             return Ok(true);
@@ -800,6 +806,21 @@ fn on_off(v: f64) -> String {
 mod tests {
     use super::*;
     use crate::building::LightMix;
+
+    #[test]
+    fn filtering_choices_apply_the_displayed_sample_count() -> Result<(), String> {
+        let mut settings = MaterialSettings::default();
+        for (index, taps) in [(0., 4), (1., 8), (2., 16)] {
+            apply_material_knob(&mut settings, "anisotropy", index)?;
+            let knob = material_knobs(&settings)
+                .into_iter()
+                .find(|k| k.name == "anisotropy")
+                .expect("filter control");
+            assert_eq!(knob.text, format!("{taps}x"));
+            assert_eq!(settings.anisotropy.taps(), taps);
+        }
+        Ok(())
+    }
 
     /// Every GI knob published on the stress stage, including the preset
     /// and bounce knobs and full effort.

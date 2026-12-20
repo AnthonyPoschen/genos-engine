@@ -175,6 +175,7 @@ use crate::world::World;
 
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
+mod atlas;
 mod compute_batch;
 mod fog;
 mod media_check;
@@ -309,6 +310,8 @@ pub struct Renderer {
     overlay_rects: Vec<ScreenRect>,
     /// Lines drawn with the overlay rectangles, in the same draw.
     overlay_lines: Vec<ScreenLine>,
+    /// Alpha-blended SDF rounded quads and textured RGBA sprites drawn over the overlay.
+    overlay_quads: Vec<ScreenQuad>,
     overlay_verts: Vec<crate::pack::GpuVertex>,
     /// Every frame copies its picture into host memory, for `read_earlier_frame`.
     keep_pictures: bool,
@@ -401,6 +404,7 @@ impl Renderer {
             shape_keys: Vec::new(),
             overlay_rects: Vec::new(),
             overlay_lines: Vec::new(),
+            overlay_quads: Vec::new(),
             overlay_verts: Vec::new(),
             keep_pictures: false,
             debug: debug_view::DebugState {
@@ -446,6 +450,51 @@ impl Renderer {
                 color: [0.0; 3],
             });
         }
+    }
+
+    /// Alpha-blended SDF rounded rectangles, radial glows, and textured RGBA
+    /// sprites drawn in the same overlay pass. They stay until replaced.
+    pub fn set_overlay_quads(&mut self, quads: &[ScreenQuad]) {
+        if self.overlay_quads.as_slice() != quads {
+            self.overlay_quads.clear();
+            self.overlay_quads.extend_from_slice(quads);
+            self.overlay_rects.clear();
+            self.overlay_rects.push(ScreenRect {
+                x: f32::NAN,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+                color: [0.0; 3],
+            });
+        }
+    }
+
+    /// Upload an RGBA8888 sprite atlas for textured [`ScreenQuad`] overlays.
+    /// Uploads only when `atlas.key` changes.
+    pub fn set_overlay_atlas(&mut self, atlas: Option<&OverlayAtlas>) -> Result<(), String> {
+        let Some(atlas) = atlas else {
+            return Ok(());
+        };
+        if atlas.key == self.gpu.overlay_atlas_key
+            || atlas.width == 0
+            || atlas.height == 0
+        {
+            return Ok(());
+        }
+        let expected = atlas.width as usize * atlas.height as usize * 4;
+        if atlas.rgba.len() != expected {
+            return Err("overlay atlas RGBA size mismatch".into());
+        }
+        let total = 16 + expected;
+        let mut bytes = Vec::with_capacity(total);
+        bytes.extend_from_slice(&atlas.width.to_le_bytes());
+        bytes.extend_from_slice(&atlas.height.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&atlas.rgba);
+        self.gpu.upload_overlay_atlas(&bytes)?;
+        self.gpu.overlay_atlas_key = atlas.key;
+        Ok(())
     }
 
     /// True when the last submit left its fence unsignaled. The caller can continue.
@@ -1235,6 +1284,7 @@ impl Renderer {
         if self.overlay_rects.as_slice() != overlay {
             self.overlay_verts = screen_quads(overlay);
             self.overlay_verts.extend(screen_lines(&self.overlay_lines));
+            self.overlay_verts.extend(screen_quads_ext(&self.overlay_quads));
             self.overlay_rects.clear();
             self.overlay_rects.extend_from_slice(overlay);
         }
@@ -2004,6 +2054,31 @@ pub struct ScreenLine {
     pub color: [f32; 3],
 }
 
+/// An alpha-blended SDF rounded rectangle, radial glow, or textured RGBA sprite
+/// in window pixels (origin top-left).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenQuad {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub color: [f32; 3],
+    pub alpha: f32,
+    /// Corner radius in pixels (`>= 0.0` for SDF rounded rect, `< 0.0` for soft radial glow).
+    pub radius: f32,
+    /// Atlas UV `[u0, v0, u1, v1]` when sampling the overlay sprite atlas, or `None` for SDF shape.
+    pub uv: Option<[f32; 4]>,
+}
+
+/// CPU-side RGBA8888 sprite sheet uploaded to `overlay.frag` binding 10 on key change.
+#[derive(Clone, Debug)]
+pub struct OverlayAtlas {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub key: u64,
+}
+
 #[derive(Clone, Copy)]
 struct DrawSpan {
     plants: bool,
@@ -2092,6 +2167,63 @@ fn screen_lines(lines: &[ScreenLine]) -> Vec<GpuVertex> {
             corner(line.b, -1.0),
         );
         verts.extend([a0, b0, b1, a0, b1, a1]);
+    }
+    verts
+}
+
+fn screen_quads_ext(quads: &[ScreenQuad]) -> Vec<GpuVertex> {
+    let mut verts = Vec::with_capacity(quads.len() * 6);
+    for q in quads {
+        if q.w <= 0.0 || q.h <= 0.0 || q.alpha <= 0.001 {
+            continue;
+        }
+        let x0 = q.x;
+        let y0 = q.y;
+        let x1 = q.x + q.w;
+        let y1 = q.y + q.h;
+        let alpha = q.alpha.clamp(0.0, 1.0);
+        if let Some([u0, v0, u1, v1]) = q.uv {
+            let shade = -(3.0 + alpha);
+            let corner = |x: f32, y: f32, u: f32, v: f32| GpuVertex {
+                pos: [x, y, 0.0],
+                albedo: q.color,
+                normal: [0.0; 3],
+                shade,
+                uv: [u, v],
+                joints: [0; 4],
+                weights: [0; 4],
+            };
+            verts.extend([
+                corner(x0, y0, u0, v0),
+                corner(x1, y0, u1, v0),
+                corner(x1, y1, u1, v1),
+                corner(x0, y0, u0, v0),
+                corner(x1, y1, u1, v1),
+                corner(x0, y1, u0, v1),
+            ]);
+        } else {
+            let hw = q.w * 0.5;
+            let hh = q.h * 0.5;
+            let shade = -(1.0 + alpha);
+            let normal = [hw, hh, q.radius];
+            let corner = |x: f32, y: f32, lx: f32, ly: f32| GpuVertex {
+                pos: [x, y, 0.0],
+                albedo: q.color,
+                normal,
+                shade,
+                uv: [lx, ly],
+                joints: [0; 4],
+                weights: [0; 4],
+            };
+            verts.extend([
+                corner(x0, y0, -hw, -hh),
+                corner(x1, y0, hw, -hh),
+                corner(x1, y1, hw, hh),
+                corner(x0, y0, -hw, -hh),
+                corner(x1, y1, hw, hh),
+                corner(x0, y1, -hw, hh),
+            ]);
+        }
     }
     verts
 }
@@ -2217,6 +2349,8 @@ struct Gpu {
     /// differ, from the staging buffer, in the frame's command stream.
     scene_shadow: Vec<u8>,
     particle_buf: Buffer,
+    overlay_atlas_buf: Buffer,
+    overlay_atlas_key: u64,
     /// Device-local atlases the fragment shader loads (bindings 4 and 7).
     /// The transfer queue copies a resident mip and blits it here. The CPU
     /// does not write these texels.
@@ -2230,7 +2364,7 @@ struct Gpu {
     sampled_mips: [u32; 2],
     /// Nearest sampler for texelFetch of the atlases.
     atlas_sampler: Handle,
-    /// `color_linear`, `color_lod`, `normal_lod`, `color_last_lod`. Host uniform, binding 1.
+    /// AtlasMode, binding 1.
     atlas_mode: Buffer,
     atlas_linear: u32,
     atlas_lod: [u32; 2],
@@ -3215,6 +3349,8 @@ impl Gpu {
                 flight: 0,
                 scene_buf: Buffer::empty(),
                 particle_buf: Buffer::empty(),
+                overlay_atlas_buf: Buffer::empty(),
+                overlay_atlas_key: 0,
                 sampled_color: Image::empty(),
                 sampled_normal: Image::empty(),
                 sampled_size: [(0, 0), (0, 0)],
@@ -3586,7 +3722,7 @@ impl Gpu {
         self.depth_pipeline = block(|| self.make_depth_pipeline())?;
         self.note_pipeline_time("depth", start);
         let start = Instant::now();
-        self.overlay_pipeline = block(|| self.make_pipeline(false, false, false))?;
+        self.overlay_pipeline = block(|| self.make_pipeline(false, true, false))?;
         self.note_pipeline_time("overlay", start);
         let start = Instant::now();
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
@@ -3795,7 +3931,7 @@ impl Gpu {
         self.keep_pass_store = self.make_render_pass(true, true)?;
         self.pipeline = block(|| self.make_pipeline(true, true, false))?;
         self.depth_pipeline = block(|| self.make_depth_pipeline())?;
-        self.overlay_pipeline = block(|| self.make_pipeline(false, false, false))?;
+        self.overlay_pipeline = block(|| self.make_pipeline(false, true, false))?;
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
         self.remake_gbuffer_pipe()?;
         self.create_targets(self.extent_w, self.extent_h)
@@ -5681,9 +5817,11 @@ impl Gpu {
         self.make_bone_buffers(&share)?;
         self.particle_buf =
             self.make_buffer_queues(16 + 256 * 256 * 4, 0x20, Memory::Upload, &share)?;
+        self.overlay_atlas_buf = self.make_buffer_queues(16, 0x20, Memory::Upload, &share)?;
+        self.write_buffer(&self.overlay_atlas_buf, &[0u8; 16])?;
         self.atlas_sampler = self.make_sampler()?;
-        self.atlas_mode = self.make_buffer(16, 0x10, Memory::Upload)?;
-        self.write_buffer(&self.atlas_mode, &[0u8; 16])?;
+        self.atlas_mode = self.make_buffer(atlas::MODE_SIZE, 0x10, Memory::Upload)?;
+        self.write_atlas_mode()?;
         self.sampled_color = self.make_atlas_image(1, 1, 37, 1)?;
         self.sampled_normal = self.make_atlas_image(1, 1, 37, 1)?;
         self.sampled_size = [(1, 1), (1, 1)];
@@ -5724,7 +5862,7 @@ impl Gpu {
         }
         // Two raster sets: storage buffers, the atlas-mode uniform, and two samplers.
         let sizes = [
-            Size { kind: 7, count: 16 },
+            Size { kind: 7, count: 20 },
             Size { kind: 6, count: 4 },
             Size { kind: 1, count: 8 },
         ];
@@ -6447,6 +6585,19 @@ impl Gpu {
 
     fn upload_image(&self, bytes: &[u8]) -> Result<(), String> {
         self.write_buffer(&self.particle_buf, bytes)
+    }
+
+    fn upload_overlay_atlas(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let need = bytes.len() as u64;
+        if self.overlay_atlas_buf.size < need {
+            self.wait_all_inflight()?;
+            let share = self.light_families();
+            let next = self.make_buffer_queues(need.next_multiple_of(4096), 0x20, Memory::Upload, &share)?;
+            let mut old = std::mem::replace(&mut self.overlay_atlas_buf, next);
+            self.destroy_buffer(&mut old);
+            self.write_raster_sets()?;
+        }
+        self.write_buffer(&self.overlay_atlas_buf, bytes)
     }
 
     /// S70C: bring the resident scene up to this frame's bytes, copying only the
@@ -8122,6 +8273,7 @@ impl Gpu {
         if let Some(image) = last_page {
             self.copy_page_texel(image);
         }
+        let mut updated = [false; 2];
         for (index, level) in show {
             if let Some(source) = self
                 .stream_sources
@@ -8129,6 +8281,7 @@ impl Gpu {
                 .find(|source| source.index == index)
             {
                 source.shown = Some(level);
+                updated[usize::from(!source.color)] |= source.sampled;
             }
         }
         for source in &self.stream_sources {
@@ -8141,10 +8294,13 @@ impl Gpu {
             }
         }
         self.finish_atlas_draw(true, true);
-        if last_page.is_some() {
-            self.filter_color_atlas();
-        }
         self.finish_atlas_draw(false, false);
+        if updated[0] {
+            self.filter_atlas(true);
+        }
+        if updated[1] {
+            self.filter_atlas(false);
+        }
         unsafe {
             check((self.fns.end_cmd)(self.transfer_cmd), "transfer end")?;
             #[repr(C)]
@@ -8571,236 +8727,6 @@ impl Gpu {
                 color.as_ptr().cast(),
                 1,
                 &range as *const Range as *const u8,
-            );
-        }
-    }
-
-    fn write_atlas_mode(&self) -> Result<(), String> {
-        let mut bytes = [0u8; 16];
-        bytes[0..4].copy_from_slice(&self.atlas_linear.to_le_bytes());
-        bytes[4..8].copy_from_slice(&self.atlas_lod[0].to_le_bytes());
-        bytes[8..12].copy_from_slice(&self.atlas_lod[1].to_le_bytes());
-        bytes[12..16].copy_from_slice(&self.color_last_lod().to_le_bytes());
-        self.write_buffer(&self.atlas_mode, &bytes)
-    }
-
-    fn make_sampler(&self) -> Result<Handle, String> {
-        #[repr(C)]
-        struct Info {
-            s_type: i32,
-            next: *const c_void,
-            flags: u32,
-            mag: i32,
-            min: i32,
-            mip: i32,
-            addr_u: i32,
-            addr_v: i32,
-            addr_w: i32,
-            bias: f32,
-            aniso: u32,
-            max_aniso: f32,
-            compare: u32,
-            compare_op: i32,
-            min_lod: f32,
-            max_lod: f32,
-            border: [f32; 4],
-            unnorm: u32,
-        }
-        let info = Info {
-            s_type: 31,
-            next: std::ptr::null(),
-            flags: 0,
-            mag: 0,
-            min: 0,
-            mip: 0,
-            addr_u: 2,
-            addr_v: 2,
-            addr_w: 2,
-            bias: 0.0,
-            aniso: 0,
-            max_aniso: 1.0,
-            compare: 0,
-            compare_op: 0,
-            min_lod: 0.0,
-            max_lod: 16.0,
-            border: [0.0; 4],
-            unnorm: 0,
-        };
-        let mut sampler = std::ptr::null_mut();
-        unsafe {
-            check(
-                (self.fns.create_sampler)(
-                    self.device,
-                    &info as *const Info as *const u8,
-                    std::ptr::null(),
-                    &mut sampler,
-                ),
-                "sampler",
-            )?;
-        }
-        Ok(sampler)
-    }
-
-    /// Copy a block page into one mip of the atlas. Both images are the same size.
-    fn copy_same_size(&self, src: Handle, dst: Handle, width: u32, height: u32, dst_mip: u32) {
-        #[repr(C)]
-        struct Sub {
-            aspect: u32,
-            mip: u32,
-            layer: u32,
-            count: u32,
-        }
-        #[repr(C)]
-        struct Off {
-            x: i32,
-            y: i32,
-            z: i32,
-        }
-        #[repr(C)]
-        struct Ext {
-            w: u32,
-            h: u32,
-            d: u32,
-        }
-        #[repr(C)]
-        struct Copy {
-            src: Sub,
-            src_off: Off,
-            dst: Sub,
-            dst_off: Off,
-            extent: Ext,
-        }
-        let copy = Copy {
-            src: Sub {
-                aspect: 1,
-                mip: 0,
-                layer: 0,
-                count: 1,
-            },
-            src_off: Off { x: 0, y: 0, z: 0 },
-            dst: Sub {
-                aspect: 1,
-                mip: dst_mip,
-                layer: 0,
-                count: 1,
-            },
-            dst_off: Off { x: 0, y: 0, z: 0 },
-            extent: Ext {
-                w: width,
-                h: height,
-                d: 1,
-            },
-        };
-        unsafe {
-            (self.fns.cmd_copy_image)(
-                self.transfer_cmd,
-                src,
-                6,
-                dst,
-                7,
-                1,
-                &copy as *const Copy as *const u8,
-            );
-        }
-    }
-
-    // Block-compressed images only have their resident level. RGBA atlases
-    // have storage for all levels, but a new atlas starts empty.
-    fn color_last_lod(&self) -> u32 {
-        if self.sampled_format[0] == 37
-            && crate::gate::guard(crate::gate::ATLAS_MINIFY)
-            && self.stream_sources.iter().any(|s| s.sampled && s.color && s.shown.is_some())
-        {
-            self.sampled_mips[0].saturating_sub(1)
-        } else {
-            0
-        }
-    }
-
-    // The atlas is in GENERAL after publication. Read and write distinct
-    // subresources, ordering every level before using it as a blit source.
-    fn filter_color_atlas(&self) {
-        let image = self.sampled_color.image;
-        let (mut width, mut height) = self.sampled_size[0];
-        for level in 1..=self.color_last_lod() {
-            let (w, h) = ((width / 2).max(1), (height / 2).max(1));
-            self.blit_atlas(
-                (image, 1, level - 1, width, height),
-                (image, 1, level, w, h),
-                1,
-            );
-            self.cmd_image_barrier(
-                self.transfer_cmd, image, 1, 1,
-                pass_sync::TRANSFER, pass_sync::TRANSFER,
-                pass_sync::TRANSFER_WRITE, pass_sync::TRANSFER_READ | pass_sync::TRANSFER_WRITE,
-            );
-            (width, height) = (w, h);
-        }
-    }
-
-    fn blit_atlas(
-        &self,
-        (src, src_layout, src_mip, src_w, src_h): (Handle, i32, u32, u32, u32),
-        (dst, dst_layout, dst_mip, dst_w, dst_h): (Handle, i32, u32, u32, u32),
-        filter: u32,
-    ) {
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct Layers {
-            aspect: u32,
-            mip: u32,
-            layer: u32,
-            count: u32,
-        }
-        #[repr(C)]
-        struct Offset {
-            x: i32,
-            y: i32,
-            z: i32,
-        }
-        #[repr(C)]
-        struct Blit {
-            src_layers: Layers,
-            src_off: [Offset; 2],
-            dst_layers: Layers,
-            dst_off: [Offset; 2],
-        }
-        let layers = Layers {
-            aspect: 1,
-            mip: 0,
-            layer: 0,
-            count: 1,
-        };
-        let blit = Blit {
-            src_layers: Layers { mip: src_mip, ..layers },
-            src_off: [
-                Offset { x: 0, y: 0, z: 0 },
-                Offset {
-                    x: src_w as i32,
-                    y: src_h as i32,
-                    z: 1,
-                },
-            ],
-            dst_layers: Layers { mip: dst_mip, ..layers },
-            dst_off: [
-                Offset { x: 0, y: 0, z: 0 },
-                Offset {
-                    x: dst_w as i32,
-                    y: dst_h as i32,
-                    z: 1,
-                },
-            ],
-        };
-        unsafe {
-            (self.fns.cmd_blit)(
-                self.transfer_cmd,
-                src,
-                src_layout,
-                dst,
-                dst_layout,
-                1,
-                &blit as *const Blit as *const u8,
-                filter,
             );
         }
     }
@@ -9982,6 +9908,8 @@ impl Gpu {
             let mut frame_scene =
                 std::mem::replace(&mut self.frame_scene, [Buffer::empty(), Buffer::empty()]);
             let mut particle_buf = std::mem::replace(&mut self.particle_buf, Buffer::empty());
+            let mut overlay_atlas_buf =
+                std::mem::replace(&mut self.overlay_atlas_buf, Buffer::empty());
             let mut mesh_field = std::mem::replace(&mut self.mesh_field, Buffer::empty());
             let mut audio_rays = std::mem::replace(&mut self.audio_rays, Buffer::empty());
             let mut audio_gains = std::mem::replace(&mut self.audio_gains, Buffer::empty());
@@ -9999,6 +9927,7 @@ impl Gpu {
             // [1] names the same buffer as [0] (S70C).
             self.destroy_buffer(&mut frame_scene[0]);
             self.destroy_buffer(&mut particle_buf);
+            self.destroy_buffer(&mut overlay_atlas_buf);
             let mut sampled_color = std::mem::replace(&mut self.sampled_color, Image::empty());
             let mut sampled_normal = std::mem::replace(&mut self.sampled_normal, Image::empty());
             let mut atlas_readback = std::mem::replace(&mut self.atlas_readback, Buffer::empty());

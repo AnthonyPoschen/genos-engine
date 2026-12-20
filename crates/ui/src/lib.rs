@@ -25,7 +25,7 @@ mod layout;
 pub mod omarchy;
 mod outline;
 mod workspace_font;
-pub use workspace_font::{desktop_face, WorkspaceFont};
+pub use workspace_font::{desktop_face, desktop_face_at, WorkspaceFont};
 mod panel;
 mod profile;
 mod slider;

@@ -28,6 +28,7 @@ layout(location = 8) flat out uint v_mat;
 // shapes; both must land on the same depth.
 invariant gl_Position;
 // Below this determinant the model matrix has no inverse: normals keep mat3(model).
+const float SHAPE_SHADE_LIMIT = -0.5;
 const float SINGULAR_DET = 1.0e-12;
 layout(push_constant) uniform Push {
     mat4 view_proj;
@@ -51,7 +52,7 @@ void main() {
     float len = length(spun);
     gl_Position = scene_project(pc.view_proj, item.model, local_pos, v_pos);
     v_albedo = local_albedo * item.color.rgb;
-    v_normal = len > 1e-6 ? spun / len : spun;
+    v_normal = (in_shade <= SHAPE_SHADE_LIMIT || len <= 1e-6) ? spun : spun / len;
     v_shade = in_shade;
     v_uv = in_uv;
     v_atlas = item.atlas;

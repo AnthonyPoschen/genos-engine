@@ -178,12 +178,45 @@ impl TextureQuality {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Anisotropy {
+    X4,
+    #[default]
+    X8,
+    X16,
+}
+
+impl Anisotropy {
+    pub const LEVELS: [Self; 3] = [Self::X4, Self::X8, Self::X16];
+
+    #[must_use]
+    pub const fn taps(self) -> u32 {
+        match self {
+            Self::X4 => 4,
+            Self::X8 => 8,
+            Self::X16 => 16,
+        }
+    }
+}
+
+impl std::str::FromStr for Anisotropy {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let taps = parse_u32(value, "anisotropy")?;
+        Self::LEVELS
+            .into_iter()
+            .find(|level| level.taps() == taps)
+            .ok_or_else(|| format!("anisotropy must be 4, 8 or 16, got {value}"))
+    }
+}
+
 /// Material knobs. Menu labels are these names and carry no description line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialSettings {
     pub texture_quality: TextureQuality,
     pub mip_bias: f32,
-    pub anisotropy: u32,
+    pub anisotropy: Anisotropy,
     pub occlusion: bool,
     pub emissive_promote: bool,
     /// Fraction of the brightest lamp.
@@ -239,10 +272,10 @@ impl MaterialSettings {
     #[must_use]
     pub fn preset(preset: PromotePreset) -> Self {
         let (mip_bias, anisotropy, occlusion, emissive_promote) = match preset {
-            PromotePreset::Fallback => (2.0, 1, false, false),
-            PromotePreset::Low => (1.0, 2, true, true),
-            PromotePreset::Medium => (0.0, 4, true, true),
-            PromotePreset::High => (0.0, 8, true, true),
+            PromotePreset::Fallback => (2.0, Anisotropy::X4, false, false),
+            PromotePreset::Low => (1.0, Anisotropy::X4, true, true),
+            PromotePreset::Medium => (0.0, Anisotropy::X4, true, true),
+            PromotePreset::High => (0.0, Anisotropy::default(), true, true),
         };
         Self {
             texture_quality: TextureQuality::Ultra,
@@ -269,7 +302,7 @@ impl MaterialSettings {
             "texture_quality {}\nmip_bias {}\nanisotropy {}\nocclusion {}\nemissive_promote {}\nemissive_promote_flux {}\nheadroom_percent {}\nheadroom_floor_mb {}\ndwell_frames {}\n",
             self.texture_quality.name(),
             self.mip_bias,
-            self.anisotropy,
+            self.anisotropy.taps(),
             on_off(self.occlusion),
             on_off(self.emissive_promote),
             self.emissive_promote_flux,
@@ -301,7 +334,7 @@ impl MaterialSettings {
         match key {
             "texture_quality" => self.texture_quality = parse_quality(value)?,
             "mip_bias" => self.mip_bias = parse_f32(value, "mip_bias")?,
-            "anisotropy" => self.anisotropy = parse_u32(value, "anisotropy")?,
+            "anisotropy" => self.anisotropy = value.parse()?,
             "occlusion" => self.occlusion = parse_on(value)?,
             "emissive_promote" => self.emissive_promote = parse_on(value)?,
             "emissive_promote_flux" => {
@@ -352,7 +385,7 @@ impl MaterialSettings {
                     index += 2;
                 }
                 "--material-anisotropy" => {
-                    self.anisotropy = parse_u32(required(flag, next)?, "anisotropy")?;
+                    self.anisotropy = required(flag, next)?.parse()?;
                     seen |= SAW_ANISOTROPY;
                     index += 2;
                 }
@@ -417,7 +450,7 @@ impl MaterialSettings {
         }
         if seen & SAW_ANISOTROPY == 0 {
             if let Some(value) = env.anisotropy {
-                self.anisotropy = parse_u32(value, "anisotropy")?;
+                self.anisotropy = value.parse()?;
             }
         }
         if seen & SAW_OCCLUSION == 0 {

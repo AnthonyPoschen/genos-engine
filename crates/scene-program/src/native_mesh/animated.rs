@@ -117,6 +117,7 @@ pub(crate) fn bind_animator(
 }
 
 /// Prepared on a loading thread. No editor document or playback clock is shared.
+#[derive(Clone)]
 pub struct AnimatedMesh {
     shown: MeshSnapshot,
     positions: Vec<[f32; 3]>,

@@ -272,7 +272,7 @@ genos-stress noise-gate [--size WxH] [--settle N] [--frames N] [--preset NAME]
                             GENOS_MATERIAL_TEXTURE_QUALITY applies only when this is omitted.
                             Quality does not follow VRAM size
   --material-mip-bias N     mip bias (GENOS_MATERIAL_MIP_BIAS)
-  --material-anisotropy N   anisotropy (GENOS_MATERIAL_ANISOTROPY)
+  --material-anisotropy N   4, 8 (default) or 16 (GENOS_MATERIAL_ANISOTROPY)
   --material-occlusion on|off
                             (GENOS_MATERIAL_OCCLUSION)
   --material-emissive-promote on|off

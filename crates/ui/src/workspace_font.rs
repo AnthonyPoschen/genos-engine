@@ -4,6 +4,11 @@ use std::collections::BTreeMap;
 
 #[must_use]
 pub fn desktop_face() -> OutlineFont {
+    desktop_face_at(48.0)
+}
+
+#[must_use]
+pub fn desktop_face_at(px: f32) -> OutlineFont {
     let paths = [
         "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
@@ -26,11 +31,11 @@ pub fn desktop_face() -> OutlineFont {
         for point in glyph.contours.iter_mut().flatten() {
             point.y += i32::from(units) / 5;
         }
-        let mask = crate::raster_outline(&glyph.contours, units, 48.0);
+        let mask = crate::raster_outline(&glyph.contours, units, px);
         face.masks.insert(ch, mask);
         face.advances.insert(
             ch,
-            f32::from(glyph.advance) * 48.0 / f32::from(units.max(1)),
+            f32::from(glyph.advance) * px / f32::from(units.max(1)),
         );
     }
     face
