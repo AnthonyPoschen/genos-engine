@@ -51,6 +51,19 @@ impl LiveAudio {
     }
 
     pub fn update(&mut self, generation: u64, dt: f32, frame: SpatialFrame, env: Environment) {
+        self.update_with_gain(generation, dt, frame, env, 1.0);
+    }
+
+    /// Set the environment mix's linear amplitude before submitting its sources,
+    /// including the first frame after the asynchronous bank load. Muting is separate.
+    pub fn update_with_gain(
+        &mut self,
+        generation: u64,
+        dt: f32,
+        frame: SpatialFrame,
+        env: Environment,
+        gain: f32,
+    ) {
         if self.failed {
             return;
         }
@@ -73,6 +86,15 @@ impl LiveAudio {
             }
         }
         if let Some(sound) = &mut self.playing {
+            let level = if gain.is_finite() {
+                gain.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if let Err(reason) = sound.audio().master().set(level) {
+                self.fail(&reason.to_string());
+                return;
+            }
             match sound.update(generation, dt, frame, env) {
                 Ok(()) | Err(AudioError::Busy) => {}
                 Err(reason) => eprintln!("audio update: {reason}"),
@@ -99,5 +121,43 @@ impl LiveAudio {
     fn fail(&mut self, reason: &str) {
         self.failed = true;
         eprintln!("field audio unavailable: {reason}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{start_audio, Bus, Listener, NullDevice, Vec3};
+
+    #[test]
+    fn environment_level_applies_on_load_and_preserves_mute() -> Result<(), String> {
+        let audio = start_audio(NullDevice, vec![], &[("wind", Bus::World)])?;
+        let mut live = LiveAudio::project(Some(Path::new("unused"))).unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        live.loading = Some(rx);
+        live.mute(true);
+        tx.send(Ok(Soundscape::new((
+            audio,
+            super::super::bank::Layout::default(),
+        ))))
+        .unwrap();
+        let frame = || {
+            SpatialFrame::new(
+                Listener {
+                    position: Vec3::ZERO,
+                    facing: Vec3::Z,
+                    velocity: Vec3::ZERO,
+                },
+                Vec::new(),
+                Vec::new(),
+            )
+        };
+        for gain in [0.25_f32, 0.0, 1.0] {
+            live.update_with_gain(1, 0.016, frame(), Environment::default(), gain);
+            let master = live.playing.as_ref().unwrap().audio().master();
+            assert_eq!(master.level().to_bits(), gain.to_bits());
+            assert!(master.muted());
+        }
+        Ok(())
     }
 }

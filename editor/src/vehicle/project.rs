@@ -199,7 +199,9 @@ impl PreviewVehicle {
             hint: if controls.using_gamepad() {
                 format!("{speed:.0} km/h    RT drive    LT brake    LB + RT reverse    RS view")
             } else {
-                format!("{speed:.0} km/h    WASD drive    Space brake    C view")
+                let key = |k| crate::preview::key_label(controls.bound_key(k));
+                let movement = [Key::key_w, Key::key_a, Key::key_s, Key::key_d].map(key).concat();
+                format!("{speed:.0} km/h    {movement} drive    {} brake    {} view", key(Key::key_space), key(Key::key_c))
             },
         }
     }

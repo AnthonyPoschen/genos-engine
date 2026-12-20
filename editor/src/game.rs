@@ -129,6 +129,8 @@ fn play(
     let mut pointer = PointerLock::default();
     let mut clock = Instant::now();
     let mut sound = Sound::project(None);
+    let launch_filter = renderer.material_settings().anisotropy;
+    let default_aa = renderer.antialias();
     let mut menu = None;
     loop {
         let frame = window.pump();
@@ -169,14 +171,11 @@ fn play(
         if project.exit_requested() {
             break;
         }
+        super::preview::apply_graphics(renderer, Some(project), launch_filter, default_aa);
         camera.set_pose(view.eye, view.yaw, view.pitch);
         live.pump(camera, renderer)?;
         if let Some(sound) = &mut sound {
-            let (listener, mut environment) = sound.sample(camera, Some(live), None);
-            sound.output.set_muffle(project.muffle());
-            environment.boat = project.motorboat();
-            environment.drive = project.drive_sound(live);
-            sound.output.update(live.epoch(), dt, listener, environment);
+            sound.update_project(camera, live, project, dt);
         }
         menu = project.menu();
         let looking = active
@@ -194,13 +193,8 @@ fn play(
             last.then(|| screen.to_vec())
         } else if project.has_overlay() {
             super::preview::draw_quads(renderer, Some(project), viewport)?;
-            let rects = if let Some((rects, lines)) = project.overlay(viewport) {
-                renderer.set_overlay_lines(&lines);
-                rects
-            } else {
-                renderer.set_overlay_lines(&[]);
-                Vec::new()
-            };
+            let (rects, lines) = project.overlay(viewport).unwrap_or_default();
+            renderer.set_overlay_lines(&lines);
             let world = project.world().unwrap_or_else(|| live.world());
             renderer.draw_with_overlay(world, camera, &rects, last, false)?
         } else {

@@ -33,6 +33,26 @@ pub struct ScreenInput {
     pub wheel: f32,
 }
 
+/// Short keyboard name for a gameplay prompt.
+#[must_use]
+pub fn key_label(key: InputCode) -> String {
+    match genos_input::name(key).trim_start_matches("key_") {
+        "shift_left" | "shift_right" => "Shift".into(),
+        "control_left" | "control_right" => "Ctrl".into(),
+        "alt_left" | "alt_right" => "Alt".into(),
+        "left_bracket" => "[".into(),
+        "right_bracket" => "]".into(),
+        "semicolon" => ";".into(),
+        "space" => "Space".into(),
+        "comma" => ",".into(),
+        "period" => ".".into(),
+        "slash" => "/".into(),
+        "minus" => "-".into(),
+        "equal" => "=".into(),
+        name => name.to_ascii_uppercase(),
+    }
+}
+
 pub struct Controls<'a> {
     pub screen: ScreenInput,
     /// Elapsed time, capped so a hitch cannot advance a whole journey.
@@ -44,6 +64,8 @@ pub struct Controls<'a> {
     /// Zero-based item clicked in the project menu this frame.
     pub menu_choice: Option<usize>,
     input: Option<&'a InputSystem>,
+    mouse_look: [f32; 2],
+    bindings: Option<&'a [(InputCode, InputCode)]>,
     pad: Option<usize>,
 }
 
@@ -74,6 +96,8 @@ impl<'a> Controls<'a> {
         let mut controls = Self {
             seconds,
             movement: input.map_or([0.; 3], super::walk),
+            mouse_look: if input.is_some() { look } else { [0.; 2] },
+            bindings: None,
             look: if input.is_some() { look } else { [0.; 2] },
             menu_choice: None,
             screen: ScreenInput::default(),
@@ -89,6 +113,47 @@ impl<'a> Controls<'a> {
         controls.look[0] += right.x * 2.8 * seconds;
         controls.look[1] += right.y * 2.0 * seconds;
         controls
+    }
+
+    /// Apply a project's logical-to-physical keys to this frame only. A project
+    /// that supplies bindings owns WASD movement instead of editor aliases.
+    /// Mouse scaling leaves the right stick independent.
+    #[must_use]
+    pub fn configured<'b>(
+        self,
+        bindings: &'b [(InputCode, InputCode)],
+        mouse_scale: [f32; 2],
+    ) -> Controls<'b>
+    where
+        'a: 'b,
+    {
+        let mut frame: Controls<'b> = self;
+        frame.bindings = Some(bindings);
+        for (axis, scale) in mouse_scale.into_iter().enumerate() {
+            frame.look[axis] += frame.mouse_look[axis] * (scale - 1.);
+        }
+        let [x, y] = frame.keyboard_motion();
+        let stick = frame.stick(InputCode::gamepad_left_stick);
+        frame.movement = if x == 0. && y == 0. {
+            [stick.x, stick.y, 0.]
+        } else {
+            [x, y, 0.]
+        };
+        frame
+    }
+
+    fn keyboard_motion(&self) -> [f32; 2] {
+        use InputCode as K;
+        let axis = |a, b| f32::from(i8::from(self.down(a)) - i8::from(self.down(b)));
+        [axis(K::key_d, K::key_a), axis(K::key_w, K::key_s)]
+    }
+
+    /// The physical key for an action, for example when drawing a hint.
+    #[must_use]
+    pub fn bound_key(&self, key: InputCode) -> InputCode {
+        self.bindings
+            .and_then(|pairs| pairs.iter().find(|(logical, _)| *logical == key))
+            .map_or(key, |&(_, physical)| physical)
     }
 
     fn stick(&self, key: InputCode) -> genos_input::Axis2d {
@@ -108,7 +173,7 @@ impl<'a> Controls<'a> {
     #[must_use]
     pub fn pressed(&self, key: InputCode) -> bool {
         self.input.is_some_and(|input| {
-            input.keyboard.pressed(key)
+            input.keyboard.pressed(self.bound_key(key))
                 || self
                     .pad
                     .is_some_and(|slot| input.gamepads[slot].pressed(key))
@@ -118,7 +183,7 @@ impl<'a> Controls<'a> {
     #[must_use]
     pub fn down(&self, key: InputCode) -> bool {
         self.input.is_some_and(|input| {
-            input.keyboard.down(key) || self.pad.is_some_and(|slot| input.gamepads[slot].down(key))
+            input.keyboard.down(self.bound_key(key)) || self.pad.is_some_and(|slot| input.gamepads[slot].down(key))
         })
     }
 
@@ -128,9 +193,17 @@ impl<'a> Controls<'a> {
             *previous_key = 0.;
             return (0., 0., 0.);
         };
-        *previous_key = super::vehicle_steering(input, *previous_key);
-        let mut steer = *previous_key;
-        let mut throttle = super::walk(input)[1];
+        let [mut steer, mut throttle] = if self.bindings.is_some() {
+            let steer = super::steering_axis(
+                (self.down(K::key_d), self.down(K::key_a)),
+                (self.pressed(K::key_d), self.pressed(K::key_a)),
+                *previous_key,
+            );
+            [steer, self.keyboard_motion()[1]]
+        } else {
+            [super::vehicle_steering(input, *previous_key), super::walk(input)[1]]
+        };
+        *previous_key = steer;
         let mut brake = if self.down(K::key_space) { 1_f32 } else { 0. };
         if let Some(slot) = self.pad {
             let pad = &input.gamepads[slot];
@@ -303,6 +376,23 @@ pub trait Preview {
         None
     }
 
+    /// Texture filter sample limit for this project (4, 8 or 16).
+    /// None or an unsupported value restores the launch setting.
+    fn material_anisotropy(&self) -> Option<u32> {
+        None
+    }
+
+    /// Override the current view's default edge filter.
+    fn fxaa(&self) -> Option<bool> {
+        None
+    }
+
+    /// Linear amplitude of the host's environment audio, from zero to one.
+    /// Project-owned streams manage their own levels.
+    fn environment_gain(&self) -> f32 {
+        1.0
+    }
+
     /// Per-frame softness of the scene before interface drawing, from zero to one.
     fn defocus(&self) -> f32 {
         0.0
@@ -335,6 +425,29 @@ pub trait Preview {
     fn leave(&mut self, _live: &mut LiveScene) {}
 }
 
+pub(super) fn apply_graphics(
+    renderer: &mut genos_render::Renderer,
+    preview: Option<&dyn Preview>,
+    launch_filter: genos_load::Anisotropy,
+    default_aa: genos_render::Antialias,
+) {
+    use genos_render::Antialias;
+    let mut settings = renderer.material_settings();
+    let filter = preview
+        .and_then(Preview::material_anisotropy)
+        .and_then(|taps| genos_load::Anisotropy::LEVELS.into_iter().find(|v| v.taps() == taps))
+        .unwrap_or(launch_filter);
+    if filter != settings.anisotropy {
+        settings.anisotropy = filter;
+        renderer.set_material_settings(settings);
+    }
+    renderer.set_antialias(match preview.and_then(Preview::fxaa) {
+        None => default_aa,
+        Some(true) => Antialias::Fxaa,
+        Some(false) => Antialias::Off,
+    });
+}
+
 pub(super) fn draw_quads(
     renderer: &mut genos_render::Renderer,
     preview: Option<&dyn Preview>,
@@ -350,6 +463,42 @@ pub(super) fn draw_quads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a Vulkan renderer"]
+    fn project_graphics_apply_live_and_restore_the_editor_filter() -> Result<(), String> {
+        use genos_load::Anisotropy;
+        use genos_render::{Antialias, Renderer};
+
+        struct Game(u32, bool);
+        impl Preview for Game {
+            fn update(&mut self, _: &mut LiveScene, _: Controls<'_>) -> Result<View, String> {
+                unreachable!()
+            }
+            fn material_anisotropy(&self) -> Option<u32> {
+                Some(self.0)
+            }
+            fn fxaa(&self) -> Option<bool> {
+                Some(self.1)
+            }
+        }
+
+        let mut renderer = Renderer::open_offscreen(64, 64)?;
+        let mut launch = renderer.material_settings();
+        launch.anisotropy = Anisotropy::X4;
+        launch.mip_bias = 0.5;
+        renderer.set_material_settings(launch);
+        for (taps, fxaa, expected) in [(8, true, 8), (16, false, 16), (6, true, 4)] {
+            let game = Game(taps, fxaa);
+            apply_graphics(&mut renderer, Some(&game), launch.anisotropy, Antialias::Off);
+            assert_eq!(renderer.material_settings().anisotropy.taps(), expected);
+            assert_eq!(renderer.antialias() == Antialias::Fxaa, fxaa);
+        }
+        apply_graphics(&mut renderer, None, launch.anisotropy, Antialias::Off);
+        assert_eq!(renderer.material_settings(), launch);
+        assert_eq!(renderer.antialias(), Antialias::Off);
+        Ok(())
+    }
 
     #[test]
     fn captured_play_can_pass_escape_to_a_project_menu() {
@@ -370,6 +519,27 @@ mod tests {
         assert!(Controls::sample(0.016, Some(&keys), [0.; 2]).pressed(InputCode::key_escape));
         keys.begin_frame();
         assert!(!stop_captured_play(&Game(false), Some(&keys)));
+    }
+
+    #[test]
+    fn configured_controls_keep_the_source_frame_and_joysticks_independent() {
+        use InputCode as K;
+        let mut input = InputSystem::new();
+        input.set_key(K::key_i, true);
+        input.set_key(K::key_g, true);
+        let keys = [(K::key_w, K::key_g), (K::key_m, K::key_i)];
+        let frame = Controls::sample(0.01, Some(&input), [0.1, 0.2]).configured(&keys, [2., -1.]);
+        assert!(frame.pressed(K::key_m));
+        assert_eq!(frame.look, [0.2, -0.2]);
+        assert_eq!(frame.movement, [0., 1., 0.]);
+        assert_eq!(frame.driving(&mut 0.).1, 1.);
+        input.set_key(K::key_g, false);
+        let raw = Controls::sample(0.01, Some(&input), [0.; 2]);
+        assert_eq!(key_label(raw.bound_key(K::key_m)), "M");
+        assert!(!raw.pressed(K::key_m));
+        let frame = raw.configured(&keys, [1.; 2]);
+        assert_eq!(frame.movement, [0.; 3]);
+        assert_eq!(frame.driving(&mut 0.).1, 0.);
     }
 
     #[test]
@@ -405,6 +575,9 @@ mod tests {
         input.set_gamepad_stick(1, K::gamepad_right_stick, Axis2d { x: 0.5, y: -0.3 });
         input.set_gamepad_button(1, K::gamepad_face_west, true);
         let frame = Controls::new(50, Some(&input), [0.; 2]);
+        let stick_look = frame.look;
+        let frame = frame.configured(&[], [2., -1.]);
+        assert_eq!(frame.look, stick_look);
         assert!(frame.using_gamepad() && frame.pressed(K::gamepad_face_west));
         assert_eq!(frame.movement, [-0.25, 0.5, 0.]);
         assert!(frame.look[0] > 0. && frame.look[1] < 0.);

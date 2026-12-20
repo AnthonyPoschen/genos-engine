@@ -514,11 +514,29 @@ to stop and restore the saved camera. A project can return true from
 `Preview::handles_escape` to receive that press instead. Its menu can
 release the pointer so the player can click **Stop**. Use `Controls::sample`
 to exercise the same project bindings with replayed device input.
+Use `Controls::configured` for a gameplay frame with logical-to-physical
+keyboard bindings and per-axis mouse multipliers. It uses the bound
+WASD actions for movement and driving, leaving the controller axes unchanged.
+Keep the original frame for fixed menu shortcuts and binding capture.
+Use `Controls::bound_key` to display the current key in prompts.
 
 A project can return true from `Preview::exit_requested` after a menu
 action. The standalone player closes through its normal window shutdown
 path. In the editor this stops Play and leaves the editor open. Both
 call `Preview::leave` so the project can finish recording and disconnect.
+
+Play and the standalone player read project preferences after each update.
+`Preview::material_anisotropy` selects 4, 8 or 16 samples. Returning
+`None` or an unsupported value uses the launch setting from the command
+line or `materials.txt`. `Preview::fxaa` overrides the current view's edge
+filter. Return `None` to use the view default. Ending Play restores the
+editor's display settings. The project owns persistence.
+
+`Preview::environment_gain` sets the [environment audio](../audio.md#vehicle-and-environment-playback)
+level from 0 to 1. It defaults to 1. The project applies its own gain to
+any streams it owns. To check live renderer values and restoration, run
+`cargo test -p genos-editor --lib project_graphics_apply_live -- --ignored`
+on a machine with Vulkan.
 
 Return a `PlayMenu` from `Preview::menu` for a list of project actions.
 The panel shows the title and status even when the list is empty.
