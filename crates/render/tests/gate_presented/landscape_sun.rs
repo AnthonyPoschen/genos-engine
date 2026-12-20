@@ -19,14 +19,6 @@ pub(super) fn landscape_props_block_the_sun_until_hidden() {
     camera.set_pose(centre + Vec3::new(0.0, 0.0, 3.0), 0.0, 0.0);
     camera.far = 65_000.0;
 
-    let panel = |x: f32, y: f32, z: f32, half: f32| {
-        [
-            [x - half, y - half, z],
-            [x + half, y - half, z],
-            [x + half, y + half, z],
-            [x - half, y + half, z],
-        ]
-    };
     let mesh = |positions: Vec<[f32; 3]>, indices| GltfMesh {
         primitives: vec![Primitive {
             normals: vec![[0.0, 0.0, 1.0]; positions.len()],
@@ -102,7 +94,18 @@ pub(super) fn landscape_props_block_the_sun_until_hidden() {
         "offscreen shadow or removal failed (guard {})",
         genos_render::LANDSCAPE_SUN
     );
-    eprintln!("quality off {without_shadow} low {near_only} medium {medium} clipped {clipped} restored {lit}");
+    eprintln!(
+        "quality off {without_shadow} low {near_only} medium {medium} clipped {clipped} restored {lit}"
+    );
     assert!((without_shadow - lit).abs() < 3. && (near_only - lit).abs() < 3.);
     assert!(medium < lit * 0.25 && (clipped - lit).abs() > 30.);
+}
+
+fn panel(x: f32, y: f32, z: f32, half: f32) -> [[f32; 3]; 4] {
+    [
+        [x - half, y - half, z],
+        [x + half, y - half, z],
+        [x + half, y + half, z],
+        [x - half, y + half, z],
+    ]
 }
