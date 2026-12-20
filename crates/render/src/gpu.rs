@@ -1446,9 +1446,10 @@ impl Renderer {
         let world_dynamic = dynamic.len() as u32;
         let mut dynamic = dynamic;
         dynamic.extend(overlay_verts);
-        self.gpu.glass_span = (dynamic.len() as u32, 0);
+        self.gpu.glass_span = (0, 0);
         if !wireframe && !pack.glass.is_empty() && crate::gate::guard(crate::gate::THIN_GLASS) {
-            self.gpu.glass_span.1 = pack.glass.len() as u32;
+            self.gpu.glass_span = (u32::try_from(dynamic.len()).map_err(|_| "glass offset")?,
+                u32::try_from(pack.glass.len()).map_err(|_| "glass count")?);
             dynamic.extend_from_slice(&pack.glass);
         }
         let quad_first = u32::try_from(dynamic.len()).unwrap_or(0);
