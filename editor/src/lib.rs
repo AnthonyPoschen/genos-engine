@@ -487,7 +487,7 @@ struct Session {
 struct PointerLock {
     /// The lock is asked for.
     held: bool,
-    /// Where the pointer was when the lock began.
+    /// Lock origin, or last absolute position when capture is unavailable.
     frozen: [f32; 2],
     /// The compositor refused a lock. Not asked for again.
     refused: bool,
@@ -495,9 +495,12 @@ struct PointerLock {
 
 impl PointerLock {
     /// The pointer position and relative motion the editor sees this frame.
-    fn input(&self, at: [f32; 2], gated: &genos_window::GatedInput) -> ([f32; 2], Option<[f32; 2]>) {
+    fn input(&mut self, at: [f32; 2], gated: &genos_window::GatedInput) -> ([f32; 2], Option<[f32; 2]>) {
         if self.held {
             (self.frozen, Some([gated.mouse_dx, gated.mouse_dy]))
+        } else if self.refused {
+            let [x, y] = std::mem::replace(&mut self.frozen, at);
+            (at, Some([at[0] - x, at[1] - y]))
         } else {
             (at, None)
         }
@@ -506,13 +509,13 @@ impl PointerLock {
     /// Follow what the editor wants: lock for a drag, unlock after it.
     fn follow(&mut self, window: &mut Window, wants: bool, at: [f32; 2]) {
         if wants && !self.held && !self.refused {
+            self.frozen = at;
             match window.lock_cursor() {
                 Ok(()) => {
                     self.held = true;
-                    self.frozen = at;
                 }
                 Err(err) => {
-                    eprintln!("genos-editor: pointer lock unavailable ({err}); the drag stops at the screen edge");
+                    eprintln!("genos-editor: pointer lock unavailable ({err}); mouse look stops at the screen edge");
                     self.refused = true;
                 }
             }
@@ -584,7 +587,8 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     session.rig.motion = if clicks.is_some() { None } else { motion };
     step(&mut session.rig, &frame, &gated, &session.input, renderer, scripted, now_ms)?;
     if clicks.is_none() {
-        let looking = session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::looking);
+        let looking = session.rig.captures_mouse()
+            || session.rig.vehicle.as_ref().is_some_and(vehicle::Preview::looking);
         session.lock.follow(window, frame.focused && (looking || session.rig.editor.wants_pointer_lock()), at);
     }
     let read = sync_scene(&mut session.rig, renderer);
@@ -605,9 +609,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         renderer.set_overlay_quads(&[]);
         Vec::new()
     } else if let Some(preview) = session.rig.preview.as_ref().filter(|p| p.has_overlay()) {
-        renderer.set_overlay_atlas(preview.overlay_atlas())?;
-        let quads = preview.overlay_quads(viewport).unwrap_or_default();
-        renderer.set_overlay_quads(&quads);
+        preview::draw_quads(renderer, Some(preview.as_ref()), viewport)?;
         if let Some((rects, lines)) = preview.overlay(viewport) {
             renderer.set_overlay_lines(&lines);
             rects
@@ -616,7 +618,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
             Vec::new()
         }
     } else {
-        renderer.set_overlay_quads(&[]);
+        preview::draw_quads(renderer, session.rig.preview.as_deref(), viewport)?;
         paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.brush, renderer, plate)
     };
     session.drawn = session.drawn.saturating_add(1);
@@ -798,10 +800,8 @@ fn step(
     let picture = rig.editor.camera().picture(f32_of(renderer.width()), f32_of(renderer.height()));
     rig.brush.update(&mut rig.live, &mut pointer, picture, can_paint);
     let height = |eye| rig.live.terrain_height(eye);
-    let takeover = rig
-        .preview
-        .as_ref()
-        .is_some_and(|p| p.screen().is_some() || p.has_overlay());
+    let takeover = rig.captures_mouse()
+        || rig.preview.as_ref().is_some_and(|p| p.screen().is_some() || p.has_overlay());
     let result = if takeover {
         Ok(())
     } else if (scripted.is_none() || rig.motion.is_some()) && frame.focused {
@@ -1049,6 +1049,25 @@ fn f32_of(value: u32) -> f32 {
 mod navigation_tests {
     use super::{editor_input, Editor, EditorKey, InputCode, InputSystem};
     use genos_scene::Vec3;
+
+    #[test]
+    fn mouse_look_uses_each_delta_once_even_if_the_compositor_refuses_capture() {
+        use super::{preview::mouse_look, PointerLock};
+        let origin = [100., 200.];
+        let moved = [110., 180.];
+        let mut fallback = PointerLock { frozen: origin, refused: true, held: false };
+        let mut locked = PointerLock { frozen: origin, refused: false, held: true };
+        let raw = genos_window::GatedInput { mouse_dx: 10., mouse_dy: -20., ..Default::default() };
+        let (p, relative) = locked.input(origin, &raw);
+        assert_eq!(p, origin);
+        let (p, absolute) = fallback.input(moved, &Default::default());
+        assert_eq!(p, moved);
+        let look = mouse_look(relative.unwrap());
+        assert!(look[0] > 0. && look[1] > 0.);
+        assert_eq!(mouse_look(absolute.unwrap()), look);
+        assert_eq!(fallback.input(moved, &Default::default()).1, Some([0.; 2]));
+        assert_eq!(PointerLock::default().input(moved, &raw), (moved, None));
+    }
 
     #[test]
     fn overlapping_steering_keys_follow_the_latest_press_until_release() {

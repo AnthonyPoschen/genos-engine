@@ -495,17 +495,28 @@ For an editor that starts in edit mode, call
 `available(&LiveScene)` each frame. Check the loaded entry and resident
 scene data there. Do file access in a loading job started by `open`.
 The toolbar offers **Play** in supported scenes and switches to **Stop**
-during play. Right drag in the viewport supplies `Controls::look` in
+during play. By default, right drag in the viewport supplies `Controls::look` in
 radians, positive right and up. Click **Stop** to restore the saved
 camera. Escape belongs to the project while the viewport has focus.
 Release temporary objects in `Preview::leave`. A scene switch drops
 the old world. Keep input, spawn rules and camera placement in the project.
+
+Return `true` from `Preview::capture_mouse` for continuous mouse look in
+Play and the standalone game. The window hides and locks the pointer
+while it has focus. A project menu, full-screen overlay or pixel screen
+releases it. In editor Play, press Escape while the pointer is locked
+to stop and restore the saved camera.
 
 Return a `PlayMenu` from `Preview::menu` for a list of project actions.
 The panel shows the title and status even when the list is empty.
 An enabled row sends its zero-based index to `Controls::menu_choice` once
 per click. The project handles key presses and decides when to close
 the menu. Return `None` to hide it.
+
+Return `ScreenQuad` values from `Preview::overlay_quads` to draw a HUD in
+Play and in the standalone game. Leave `has_overlay` false to keep mouse
+look, the menu and the editor toolbar. Return true for an interface that
+takes over input. A full pixel screen replaces both kinds of overlay.
 
 Return a full window of opaque BGRA8 pixels from `Preview::screen` to
 replace the world and dock during Play. Use `Controls::screen` for the
