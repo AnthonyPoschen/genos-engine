@@ -132,7 +132,8 @@ mod tests {
     #[test]
     fn environment_level_applies_on_load_and_preserves_mute() -> Result<(), String> {
         let audio = start_audio(NullDevice, vec![], &[("wind", Bus::World)])?;
-        let mut live = LiveAudio::project(Some(Path::new("unused"))).unwrap();
+        let mut live =
+            LiveAudio::project(Some(Path::new("unused"))).ok_or("missing project audio")?;
         let (tx, rx) = mpsc::sync_channel(1);
         live.loading = Some(rx);
         live.mute(true);
@@ -140,7 +141,7 @@ mod tests {
             audio,
             super::super::bank::Layout::default(),
         ))))
-        .unwrap();
+        .map_err(|e| e.to_string())?;
         let frame = || {
             SpatialFrame::new(
                 Listener {
@@ -154,7 +155,12 @@ mod tests {
         };
         for gain in [0.25_f32, 0.0, 1.0] {
             live.update_with_gain(1, 0.016, frame(), Environment::default(), gain);
-            let master = live.playing.as_ref().unwrap().audio().master();
+            let master = live
+                .playing
+                .as_ref()
+                .ok_or("audio did not load")?
+                .audio()
+                .master();
             assert_eq!(master.level().to_bits(), gain.to_bits());
             assert!(master.muted());
         }
