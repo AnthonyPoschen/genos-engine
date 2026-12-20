@@ -1388,6 +1388,7 @@ impl Tools {
                 let mut pos = cam.position;
                 let mut yaw = cam.yaw;
                 let mut pitch = cam.pitch;
+                let roll = args.f32("roll")?.unwrap_or(cam.roll);
                 if let Some(p) = args.vec3("position")? {
                     pos = p;
                 }
@@ -1431,6 +1432,7 @@ impl Tools {
                     ));
                 } else {
                     cam.set_pose(pos, yaw, pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT));
+                    cam.roll = roll;
                 }
                 reply(camera_value(cam))
             }
@@ -2454,6 +2456,7 @@ fn camera_value(c: &Camera) -> Value {
         ("position", vec3([c.position.x, c.position.y, c.position.z])),
         ("yaw", num(c.yaw as f64)),
         ("pitch", num(c.pitch as f64)),
+        ("roll", num(c.roll as f64)),
     ])
 }
 

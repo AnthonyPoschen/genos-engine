@@ -464,6 +464,11 @@ pub struct View {
 }
 
 pub trait Preview {
+    /// Local camera tilt in radians after update. Positive tilts the head left.
+    fn camera_roll(&self) -> f32 {
+        0.0
+    }
+
     /// Step the project simulation and pose its transient models.
     ///
     /// # Errors

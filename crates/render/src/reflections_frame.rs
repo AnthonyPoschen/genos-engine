@@ -6,7 +6,6 @@
 // samples the copied scene depth. The ray counter is `reflection_ray_cap`.
 
 use genos_math::Vec3;
-use genos_scene::look_direction;
 
 use crate::reflections::{self, mirror_view_proj, GRADE_BYTES};
 use crate::water_mesh::{WaterDraw, OCEAN_BLOCKS};
@@ -189,34 +188,6 @@ fn preset_index(views: u32, rays: u32) -> u32 {
     }
 }
 
-fn camera_axes(forward: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    let helper = if forward[0].abs() + forward[2].abs() > 1.0e-6 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [1.0, 0.0, 0.0]
-    };
-    let right = normalize(cross(forward, helper));
-    let up = normalize(cross(right, forward));
-    (right, up)
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn normalize(v: [f32; 3]) -> [f32; 3] {
-    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if len < 1.0e-8 {
-        [0.0, 0.0, 1.0]
-    } else {
-        [v[0] / len, v[1] / len, v[2] / len]
-    }
-}
-
 impl Gpu {
     fn note_reflections(
         &mut self,
@@ -271,9 +242,10 @@ impl Gpu {
                 u32::try_from(portals).unwrap_or(0),
                 u32::try_from(water).unwrap_or(0),
             );
-        let forward = look_direction(camera.yaw, camera.pitch);
+        let (right, up, forward) = camera.basis();
         let forward = [forward.x, forward.y, forward.z];
-        let (right, up) = camera_axes(forward);
+        let right = [right.x, right.y, right.z];
+        let up = [up.x, up.y, up.z];
         self.reflection.planes = planes;
         self.reflection.plane_count = count;
         self.reflection.shade = shade;

@@ -75,7 +75,10 @@ impl Gpu {
             return;
         }
         let origin = [camera.position.x, camera.position.y, camera.position.z];
-        let view = frame_fog_view(origin, camera.yaw, camera.pitch, camera.view_tan, aspect);
+        let mut view = frame_fog_view(origin, camera.yaw, camera.pitch, camera.view_tan, aspect);
+        let (right, up, _) = camera.basis();
+        view.right = [right.x, right.y, right.z];
+        view.up = [up.x, up.y, up.z];
         let (sun, lamps) = sun_and_lamps(scene);
         self.froxel_frame = Some(FrameJob {
             params: encode_params(&scene.fog, &view, size, &sun, &lamps, 0, 0, 0.0),

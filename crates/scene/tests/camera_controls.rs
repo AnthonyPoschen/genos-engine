@@ -238,3 +238,18 @@ fn the_opening_view_puts_the_floor_low_and_the_corner_on_the_right() {
     );
     eprintln!("ndc floor_y={floor_ndc_y:.3} corner_x={corner_ndc_x:.3} strafe_x={strafe_ndc_x:.3}");
 }
+
+#[test]
+fn rolled_camera_keeps_aim_and_turns_the_visible_horizon() {
+    let mut camera = Camera::opening();
+    camera.set_pose(Vec3::ZERO, 0.7, -0.3);
+    let (right, _, forward) = camera.basis();
+    let point = forward * 4.0 + right;
+    for roll in [-0.5_f32, 0.5, 0.0] {
+        camera.roll = roll;
+        let uv = viewport_uv(&camera, 1.0, [point.x, point.y, point.z]).unwrap();
+        assert!((uv[1] - 0.5 - (uv[0] - 0.5) * roll.tan()).abs() < 1e-5);
+        let center = viewport_uv(&camera, 1.0, [forward.x, forward.y, forward.z]).unwrap();
+        assert!(center.iter().all(|v| (v - 0.5).abs() < 1e-5));
+    }
+}

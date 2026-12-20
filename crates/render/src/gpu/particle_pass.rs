@@ -11,7 +11,7 @@
 
 use std::ffi::c_void;
 
-use genos_scene::{look_direction, Camera, ParticleSettings};
+use genos_scene::{Camera, ParticleSettings};
 
 use super::{check, Buffer, Gpu, Handle, Image, Memory};
 use crate::particle_sim::{
@@ -213,10 +213,9 @@ impl Gpu {
             self.particle_job = None;
             return;
         }
-        let forward = look_direction(camera.yaw, camera.pitch);
-        let forward = [forward.x, forward.y, forward.z];
-        let right = normalize(cross(forward, [0.0, 1.0, 0.0]));
-        let up = cross(right, forward);
+        let (right, up, _) = camera.basis();
+        let right = [right.x, right.y, right.z];
+        let up = [up.x, up.y, up.z];
         self.particle_job = Some(Job {
             origin: settings.origin,
             rate: settings.rate,
@@ -2196,19 +2195,6 @@ fn pod_f32(values: &[f32]) -> Vec<u8> {
         bytes.extend_from_slice(&value.to_ne_bytes());
     }
     bytes
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn normalize(v: [f32; 3]) -> [f32; 3] {
-    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1.0e-6);
-    [v[0] / len, v[1] / len, v[2] / len]
 }
 
 fn flight_buffer_bytes(pass: &Pass) -> u64 {

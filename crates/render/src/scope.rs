@@ -10,7 +10,7 @@
 //! camera and no render image for the lens.
 
 use genos_math::f32_from_f64;
-use genos_scene::{look_direction, Camera, ScopeQuality, ScopeSettings, Vec3, CAMERA_NEAR};
+use genos_scene::{Camera, ScopeQuality, ScopeSettings, Vec3, CAMERA_NEAR};
 
 use crate::gate::{guard, RETICLE_AT_INFINITY, SCOPE_EXIT_PUPIL, SCOPE_LENS_ACCUMULATES, SCOPE_SCREEN_LENS};
 
@@ -515,11 +515,7 @@ fn comp(v: Vec3, i: usize) -> f32 {
 /// The camera's right, up and forward, as `view_proj` builds them.
 #[must_use]
 pub fn basis(camera: &Camera) -> (Vec3, Vec3, Vec3) {
-    let forward = look_direction(camera.yaw, camera.pitch);
-    let right = forward.cross(Vec3::Y);
-    let right = right / right.length().max(1.0e-6);
-    let up = right.cross(forward);
-    (right, up, forward)
+    camera.basis()
 }
 
 fn pack_half2(a: f32, b: f32) -> u32 {
