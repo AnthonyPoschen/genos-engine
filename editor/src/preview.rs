@@ -650,13 +650,15 @@ pub(super) fn apply_graphics(
         Some(true) => Antialias::Fxaa,
         Some(false) => Antialias::Off,
     });
-    renderer.set_scope(preview.and_then(|project| {
+    let scope = preview.and_then(|project| {
         let scope = project.scope()?;
         if project.world().is_some() || project.screen().is_some() || project.has_overlay() || project.menu().is_some() {
             return None;
         }
         Some(scope)
-    }));
+    });
+    renderer.set_native_scope(scope.is_some());
+    renderer.set_scope(scope);
 }
 
 pub(super) fn draw_quads(
@@ -742,28 +744,33 @@ mod tests {
             }
         }
 
-        let mut renderer = Renderer::open_offscreen(64, 64)?;
+        let mut renderer = Renderer::open_offscreen(320, 240)?;
         let filter = renderer.material_settings().anisotropy;
+        let camera = genos_scene::Camera::new(0., 0., 0.);
+        let chart = scope_fixture::wall_world(&camera);
         let mut applied_scope = |preview: Option<&dyn Preview>| {
             apply_graphics(&mut renderer, preview, filter, Antialias::Off);
-            renderer.scope().copied()
+            renderer.draw(&chart, &camera, false).expect("scope frame");
+            (renderer.scope().copied(), renderer.native_scope_active())
         };
         let optic = scope_fixture::acog_view([0.; 3], genos_scene::ScopeSettings::default());
         let mut game = Game { optic: Some(optic), ..Game::default() };
-        assert_eq!(applied_scope(Some(&game)), Some(optic));
+        assert_eq!(applied_scope(Some(&game)), (Some(optic), true));
         game.menu = Some(PlayMenu { title: "Pause".into(), status: String::new(), choices: vec![], enabled: false });
-        assert_eq!(applied_scope(Some(&game)), None);
+        assert_eq!(applied_scope(Some(&game)), (None, false));
         game.menu = None;
-        assert_eq!(applied_scope(Some(&game)), Some(optic));
+        assert_eq!(applied_scope(Some(&game)), (Some(optic), true));
         game.studio = Some(scope_fixture::dark_world());
-        assert_eq!(applied_scope(Some(&game)), None);
+        assert_eq!(applied_scope(Some(&game)), (None, false));
         game.studio = None;
-        assert_eq!(applied_scope(Some(&game)), Some(optic));
+        assert_eq!(applied_scope(Some(&game)), (Some(optic), true));
+        game.optic = Some(scope_fixture::acog_view([0.004, 0., 0.015], optic.settings));
+        assert_eq!(applied_scope(Some(&game)), (game.optic, false));
         game.optic = None;
-        assert_eq!(applied_scope(Some(&game)), None);
+        assert_eq!(applied_scope(Some(&game)), (None, false));
         game.optic = Some(optic);
-        assert_eq!(applied_scope(Some(&game)), Some(optic));
-        assert_eq!(applied_scope(None), None);
+        assert_eq!(applied_scope(Some(&game)), (Some(optic), true));
+        assert_eq!(applied_scope(None), (None, false));
         Ok(())
     }
 

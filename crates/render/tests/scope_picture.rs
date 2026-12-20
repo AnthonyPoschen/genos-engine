@@ -145,6 +145,23 @@ fn an_off_axis_eye_sees_the_crescent_where_the_optics_put_it() {
     eprintln!("crescent gate: left {lit:.3}, right {dark:.3} of the open lens; edge error {worst:.1} px");
     assert!(lit > 0.95 && dark < 0.05, "no scope shadow with the eye 4 mm off: left {lit:.3}, right {dark:.3} of the open lens (guard scope_exit_pupil)");
     assert!(worst <= 3.0, "the crescent's edge is {worst:.1} px from the exit-pupil model (guard scope_exit_pupil)");
+
+    // A closed tube hides a bright chart even if the eye lines up with it.
+    let (chart, _) = sf::chart_world(&camera, false);
+    let mut view = sf::acog_view([0.; 3], ScopeSettings { dirt: 1., coating: 1., ..ScopeSettings::default() });
+    renderer.set_scope(Some(view));
+    let visible = settle_n(window, renderer, &chart, &camera, SETTLE).luma();
+    view.optic.true_field_deg = 0.;
+    assert!(!view.temporal());
+    renderer.set_scope(Some(view));
+    let closed = settle_n(window, renderer, &chart, &camera, SETTLE);
+    dump("closed_glass.ppm", &closed);
+    let blocked = closed.luma();
+    let row = y * w;
+    let peak = |values: &[f64]| values[row + centre - 8..row + centre + 8].iter().copied().fold(0.0, f64::max);
+    eprintln!("closed glass gate: chart peak {:.1} open, {:.1} closed", peak(&visible), peak(&blocked));
+    assert!(peak(&visible) > 100.0);
+    assert!(peak(&blocked) < 40.0, "chart or reticle shines through closed glass");
 }
 
 /// A reflex dot stays on its target at the parallax-free distance when the
