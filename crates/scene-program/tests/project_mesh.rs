@@ -526,6 +526,6 @@ fn rigid_placement_moves_a_weighted_prop_and_releases_its_palette() -> Result<()
     assert_eq!(&pose[12..15], &[3., 1., -7.]);
     prop.remove(&mut world);
     assert_eq!(world.objects.len(), start);
-    assert!(world.skins.is_empty());
+    assert_eq!(world.skins.len(), 0);
     Ok(())
 }
