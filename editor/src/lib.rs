@@ -20,6 +20,7 @@ use genos_scene_program::{LiveScene, Program};
 mod docs;
 mod documents;
 mod game;
+mod materials;
 pub use game::launch_game;
 pub mod preview;
 pub use vehicle::{PreviewModel, PreviewVehicle};
@@ -60,6 +61,8 @@ genos-editor: the scene editor
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
+  --material-anisotropy N  texture filtering from 1 to 16 (default 8). Overrides
+                    the project materials.txt
   --scope K=V[,K=V] weapon optic settings at launch (repeatable): enabled, quality,
                     distortion, fringe, exit_pupil, reticle_brightness, periphery
                     (docs/systems/scopes.md; MCP set_scope_settings edits the same
@@ -84,6 +87,7 @@ struct Options {
     ui_project: PathBuf,
     /// `--scope` key=value pairs, applied to the scene's `ScopeSettings`.
     scope: Vec<(String, String)>,
+    anisotropy: Option<String>,
     presses: Vec<[f32; 2]>,
 }
 
@@ -102,6 +106,7 @@ fn options() -> Result<Option<Options>, String> {
         ui_system: genos_ui::user_config_dir().map(|dir| dir.join("genos/editor.json")),
         ui_project: PathBuf::from(".genos/editor.json"),
         scope: Vec::new(),
+        anisotropy: None,
         presses: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
@@ -130,6 +135,7 @@ fn options() -> Result<Option<Options>, String> {
             "--drive" => opts.drive.push(value("--drive")?),
             "--ui-system" => opts.ui_system = Some(value("--ui-system")?.into()),
             "--ui-project" => opts.ui_project = value("--ui-project")?.into(),
+            "--material-anisotropy" => opts.anisotropy = Some(value("--material-anisotropy")?),
             "--scope" => {
                 for pair in value("--scope")?.split(',').filter(|p| !p.trim().is_empty()) {
                     let (key, val) = pair.split_once('=').ok_or("--scope is KEY=VALUE[,KEY=VALUE]")?;
@@ -347,6 +353,7 @@ fn drive_opening(
 /// before the first frame.
 fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>, String> {
     let launch = Instant::now();
+    let materials = materials::load(opts.anisotropy.as_deref())?;
     let mut live = LiveScene::open(&opts.out, &opts.scene)?;
     let (width, height) = opts.size;
     let mut window = if opts.headless {
@@ -384,6 +391,7 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     let mut owner = genos_window::Lifecycle::new(window, renderer, permit);
     drop(opening);
     let renderer = &mut *owner.device;
+    renderer.set_material_settings(materials);
     let viewer_gpu = opts.viewer_gpu || renderer.gpu_kind() == GpuKind::Hardware;
     editor.set_viewer_gpu(viewer_gpu);
     if viewer_gpu {

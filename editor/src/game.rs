@@ -28,13 +28,18 @@ pub fn launch_game(id: &str, title: &str, scene: &str, open: OpenPreview) -> ! {
 
 fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), String> {
     let mut frames = None;
+    let mut anisotropy = None;
     let mut out = PathBuf::from("genos-debug/game");
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
-                println!("{title}\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
+                println!("{title}\n  --material-anisotropy N  texture filtering from 1 to 16 (default 8). Overrides materials.txt beside the executable.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
                 return Ok(());
+            }
+            Some("--material-anisotropy") => {
+                anisotropy = Some(args.next().and_then(|n| n.into_string().ok())
+                    .ok_or("--material-anisotropy needs a value")?);
             }
             Some("--frames") => {
                 frames = Some(
@@ -54,6 +59,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let root = exe.parent().ok_or("missing game directory")?;
     env::set_current_dir(root).map_err(|e| e.to_string())?;
+    let materials = super::materials::load(anisotropy.as_deref())?;
     let mut live = LiveScene::open_game(root, scene, &out)?;
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
@@ -68,6 +74,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     let (renderer, permit) =
         Renderer::open(window.display, window.surface, first.width, first.height)?;
     let mut owner = Lifecycle::new(window, renderer, permit);
+    owner.device.set_material_settings(materials);
     play(
         &mut owner,
         &mut live,
