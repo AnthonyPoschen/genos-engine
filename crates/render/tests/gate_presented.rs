@@ -1132,21 +1132,29 @@ fn landscape_props_block_the_sun_until_hidden() {
         .find_map(|(instance, object)| (instance == 1).then_some(object))
         .expect("offscreen panel");
 
-    let mut sample = |world: &World| {
+    let mut sample = |world: &World, camera: &Camera, far, shadows| {
+        owner.device.set_view_quality(far, shadows);
         let view = DebugView {
             mode: ViewMode::Direct,
             ..DebugView::default()
         };
-        let frame = settled(&mut owner.window, &mut owner.device, world, &camera, view);
+        let frame = settled(&mut owner.window, &mut owner.device, world, camera, view);
         let width = usize::try_from(owner.device.width()).expect("width");
         let height = usize::try_from(owner.device.height()).expect("height");
         let mid = (height / 2) * width + width / 2;
         let light = frame.luma();
         [light[mid - width / 4], light[mid], light[mid + width / 4]]
     };
-    let [self_shadow, shadow, lit] = sample(&world);
+    let [_, without_shadow, _] = sample(&world, &camera, None, Some(0));
+    let mut distant = camera.clone();
+    distant.set_pose(centre + Vec3::new(0.0, 0.0, 150.0), 0.0, 0.0);
+    distant.view_tan /= 50.;
+    let [_, near_only, _] = sample(&world, &distant, None, Some(1));
+    let [_, medium, _] = sample(&world, &distant, None, Some(2));
+    let [_, _, clipped] = sample(&world, &camera, Some(2.), Some(3));
+    let [self_shadow, shadow, lit] = sample(&world, &camera, None, None);
     world.objects[caster].hidden = true;
-    let [remaining, clear, reference] = sample(&world);
+    let [remaining, clear, reference] = sample(&world, &camera, None, None);
     eprintln!(
         "landscape sun gate [self, neighbour, lit] before [{self_shadow}, {shadow}, {lit}] \
          hidden [{remaining}, {clear}, {reference}]"
@@ -1159,6 +1167,9 @@ fn landscape_props_block_the_sun_until_hidden() {
         "offscreen shadow or removal failed (guard {})",
         genos_render::LANDSCAPE_SUN
     );
+    eprintln!("quality off {without_shadow} low {near_only} medium {medium} clipped {clipped} restored {lit}");
+    assert!((without_shadow - lit).abs() < 3. && (near_only - lit).abs() < 3.);
+    assert!(medium < lit * 0.25 && (clipped - lit).abs() > 30.);
 }
 
 #[test]

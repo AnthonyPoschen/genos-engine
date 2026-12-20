@@ -479,6 +479,7 @@ pub(crate) struct Lighting {
     settings: genos_scene::LightingSettings,
     /// Wins over the scene until cleared.
     override_settings: Option<genos_scene::LightingSettings>,
+    view_quality: view_quality::ViewQuality,
     sun_height: f32,
     /// Camera, occluders, meshes, and point lamps. The directional sun and the
     /// sky are left out, so a small sun step can stay off the full compose.
@@ -879,6 +880,7 @@ impl Default for Lighting {
             atrous_dirty: None,
             settings: genos_scene::LightingSettings::default(),
             override_settings: None,
+            view_quality: view_quality::ViewQuality::default(),
             sun_height: 0.0,
             view_content_key: 0,
             view_key: 0,
@@ -3402,6 +3404,7 @@ impl Gpu {
             .override_settings
             .clone()
             .unwrap_or_else(|| scene.lighting.clone());
+        self.lighting.view_quality.apply(&mut desired);
         desired.apply_env()?;
         let desired = Self::effective_lighting(desired);
         if desired.direct.enabled || desired.gi.enabled {

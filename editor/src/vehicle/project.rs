@@ -175,8 +175,7 @@ impl PreviewVehicle {
         for control in &mut vehicle.controls {
             control.motion.advance(controls.pressed(Key::key_h), controls.seconds);
         }
-        vehicle.cab ^=
-            controls.pressed(Key::key_c) || controls.pressed(Key::gamepad_right_stick_press);
+        vehicle.cab ^= controls.view_toggle();
         vehicle.look[0] += controls.look[0];
         vehicle.look[1] = (vehicle.look[1] + controls.look[1]).clamp(-1., 0.6);
     }
@@ -197,7 +196,13 @@ impl PreviewVehicle {
             yaw,
             pitch,
             hint: if controls.using_gamepad() {
-                format!("{speed:.0} km/h    RT drive    LT brake    LB + RT reverse    RS view")
+                format!(
+                    "{speed:.0} km/h    {0} drive    {1} brake    {2} + {0} reverse    {3} view",
+                    controls.driving_prompt(Key::key_w, "RT"),
+                    controls.driving_prompt(Key::key_space, "LT"),
+                    controls.driving_prompt(Key::key_s, "LB"),
+                    controls.driving_prompt(Key::key_c, "RS")
+                )
             } else {
                 let key = |k| crate::preview::key_label(controls.bound_key(k));
                 let movement = [Key::key_w, Key::key_a, Key::key_s, Key::key_d].map(key).concat();

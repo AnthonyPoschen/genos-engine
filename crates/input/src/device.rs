@@ -298,11 +298,9 @@ impl GamepadDevice {
 
     /// True on the frame a button or a digital stick direction goes down.
     pub fn pressed(&self, code: InputCode) -> bool {
-        if let Some(index) = gamepad_button_index(code) {
-            return self.prev_buttons[index] == ButtonState::Up
-                && self.buttons[index] == ButtonState::Down;
-        }
+        // A trigger may be reported as a button, an axis, or both.
         self.down(code)
+            && !gamepad_button_index(code).is_some_and(|i| self.prev_buttons[i] == ButtonState::Down)
             && !axis_down(
                 self.prev_left_stick,
                 self.prev_right_stick,

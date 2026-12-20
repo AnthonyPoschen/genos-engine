@@ -133,6 +133,14 @@ int genos_window_set_title(struct GenosHost *host, const char *title) {
     return genos_wayland_set_title(host->inner, title);
 }
 
+int genos_window_set_size(struct GenosHost *host, int width, int height) {
+    if (!host) return -1;
+    if (host->backend == GENOS_BACKEND_X11) {
+        return genos_x11_set_size(host->inner, width, height);
+    }
+    return genos_wayland_set_size(host->inner, width, height);
+}
+
 int genos_window_set_fullscreen(struct GenosHost *host, int fullscreen) {
     if (!host) {
         return -1;

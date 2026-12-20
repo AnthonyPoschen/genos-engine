@@ -518,7 +518,11 @@ Use `Controls::configured` for a gameplay frame with logical-to-physical
 keyboard bindings and per-axis mouse multipliers. It uses the bound
 WASD actions for movement and driving, leaving the controller axes unchanged.
 Keep the original frame for fixed menu shortcuts and binding capture.
-Use `Controls::bound_key` to display the current key in prompts.
+Mouse buttons share the keyboard slot. Chain `Controls::with_controller`
+with an independent button or left-stick direction for each action.
+Use `Controls::prompt` for the active device label. Empty controller slots
+fall back to the keyboard label. `Controls::driving` supplies the same
+steering, throttle and brake values for local driving and network input.
 
 A project can return true from `Preview::exit_requested` after a menu
 action. The standalone player closes through its normal window shutdown

@@ -335,7 +335,7 @@ void main() {
     vec3 glow = emitted == ~0u || view == CONE_VIEW_DIRECT || view == CONE_VIEW_BOUNCE ? vec3(0.0) : lighting_unpack_rgb9e5(emitted);
     bool edge = false;
     vec3 sun = want_sun ? cone_sun(pos, n, two_sided, false, edge) : vec3(0.0);
-    if (want_sun && !edge) {
+    if (want_sun && !edge && !cone_skip_shadow(pos)) {
         sun = landscape_sun(sun, p, surface_n);
     }
     if (want_sun && edge) {

@@ -186,6 +186,7 @@ mod plant_hiz;
 mod plant_inputs;
 mod plant_pass;
 mod pipeline_cache;
+mod present;
 mod shapes;
 mod skinning;
 mod skin_cache;
@@ -193,6 +194,7 @@ mod skin_draws;
 pub use skin_draws::SkinDrawStats;
 mod stage;
 mod stream_probe;
+mod view_quality;
 mod memory_log;
 mod traffic;
 
@@ -1191,6 +1193,8 @@ impl Renderer {
         // draw was, the leftover under 16 ms was always zero, and no texture
         // ever left its coarsest mip (Sponza stayed at mip 12 of its atlas).
         let began = Instant::now();
+        let limited = self.gpu.lighting.view_quality.limited_camera(camera);
+        let camera = limited.as_ref().unwrap_or(camera);
         let result = self.draw_frame(world, camera, overlay, readback, wireframe, prepared);
         self.gpu.draw_ms = Some(began.elapsed().as_secs_f32() * 1000.0);
         if result.is_ok() {
@@ -2300,6 +2304,7 @@ struct Gpu {
     extent_h: u32,
     /// Swapchain present mode: 0 immediate, 1 mailbox, 2 FIFO.
     present_mode: i32,
+    vsync: Option<bool>,
     swap_images: Vec<Handle>,
     color: Image,
     depth: Image,
@@ -3328,6 +3333,7 @@ impl Gpu {
                 extent_w: width.max(1),
                 extent_h: height.max(1),
                 present_mode: 2,
+                vsync: None,
                 swap_images: Vec::new(),
                 color: Image::empty(),
                 depth: Image::empty(),
@@ -3804,50 +3810,6 @@ impl Gpu {
         self.destroy_targets();
         self.destroy_swapchain();
         self.create_targets(width, height)
-    }
-
-    /// Mailbox (1) when the surface lists it, then immediate (0), then FIFO (2).
-    fn choose_present(&self, target: Presentation) -> Result<i32, String> {
-        const MAILBOX: i32 = 1;
-        const IMMEDIATE: i32 = 0;
-        const FIFO: i32 = 2;
-        let mut count = 0u32;
-        unsafe {
-            check(
-                (target.surface_modes)(
-                    self.physical,
-                    target.surface,
-                    &mut count,
-                    std::ptr::null_mut(),
-                ),
-                "present modes",
-            )?;
-            if count == 0 {
-                return Ok(FIFO);
-            }
-            let mut raw = vec![0u8; count as usize * 4];
-            check(
-                (target.surface_modes)(self.physical, target.surface, &mut count, raw.as_mut_ptr()),
-                "present mode list",
-            )?;
-            let mut mailbox = false;
-            let mut immediate = false;
-            for chunk in raw.chunks(4).take(count as usize) {
-                let mode = i32::from_ne_bytes(chunk.try_into().unwrap());
-                if mode == MAILBOX {
-                    mailbox = true;
-                } else if mode == IMMEDIATE {
-                    immediate = true;
-                }
-            }
-            if mailbox {
-                Ok(MAILBOX)
-            } else if immediate {
-                Ok(IMMEDIATE)
-            } else {
-                Ok(FIFO)
-            }
-        }
     }
 
     fn query_surface_formats(&self, target: Presentation) -> Result<Vec<u8>, String> {

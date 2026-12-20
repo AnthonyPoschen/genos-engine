@@ -624,6 +624,13 @@ int genos_window_set_title(struct GenosCocoa *win, const char *title) {
     return 0;
 }
 
+int genos_window_set_size(struct GenosCocoa *win, int width, int height) {
+    if (!win || !win->window) return -1;
+    double scale = view_scale(win);
+    [win->window setContentSize:NSMakeSize(width / scale, height / scale)];
+    return 0;
+}
+
 int genos_window_set_fullscreen(struct GenosCocoa *win, int fullscreen) {
     BOOL is_full;
     if (!win || !win->window) {

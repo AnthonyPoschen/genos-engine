@@ -840,6 +840,17 @@ int genos_wayland_set_title(struct GenosWindow *win, const char *title) {
     return 0;
 }
 
+int genos_wayland_set_size(struct GenosWindow *win, int width, int height) {
+    if (!win || !win->toplevel) return -1;
+    // A floating xdg_toplevel sizes itself with the next presented buffer.
+    if (win->width != width || win->height != height) {
+        win->width = width;
+        win->height = height;
+        win->resized = 1;
+    }
+    return 0;
+}
+
 int genos_wayland_set_fullscreen(struct GenosWindow *win, int fullscreen) {
     if (!win || !win->toplevel) {
         return -1;

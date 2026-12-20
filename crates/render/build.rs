@@ -302,6 +302,7 @@ fn reflection_shaders(out: &std::path::Path) -> Vec<(&'static str, PathBuf)> {
 fn rerun_shader_pieces() {
     for piece in [
         "cone_common.glsl",
+        "cone_shadow_range.glsl",
         "cone_environment.glsl",
         "cone_visibility.glsl",
         "cone_weights.glsl",

@@ -45,6 +45,7 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, 
     if (arrives.r + arrives.g + arrives.b <= 0.0) {
         return vec3(0.0);
     }
+    if (cone_shadow_off()) return arrives;
     if (lamp >= cone_map_lamps()) {
         return arrives * blended;
     }

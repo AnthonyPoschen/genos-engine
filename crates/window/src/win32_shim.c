@@ -706,6 +706,18 @@ int genos_window_set_title(struct GenosWin32 *win, const char *title) {
     return SetWindowTextW(win->hwnd, wide) ? 0 : -1;
 }
 
+int genos_window_set_size(struct GenosWin32 *win, int width, int height) {
+    RECT outer, inner;
+    if (!win || !GetWindowRect(win->hwnd, &outer) || !GetClientRect(win->hwnd, &inner)) {
+        return -1;
+    }
+    // Add the actual non-client area at the window's current DPI.
+    width += outer.right - outer.left - (inner.right - inner.left);
+    height += outer.bottom - outer.top - (inner.bottom - inner.top);
+    return SetWindowPos(win->hwnd, NULL, 0, 0, width, height,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) ? 0 : -1;
+}
+
 int genos_window_set_fullscreen(struct GenosWin32 *win, int fullscreen) {
     MONITORINFO info;
     HMONITOR monitor;

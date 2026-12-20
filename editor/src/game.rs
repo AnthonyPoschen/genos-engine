@@ -1,3 +1,5 @@
+mod display;
+use display::{Display, Output};
 use super::{
     f32_of,
     preview::{Controls, LiveScene, OpenPreview, PlayMenu, Preview, ScreenInput},
@@ -64,7 +66,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
     let mut project = open(&mut live)?;
-    let mut window = Window::open_named_on(1280, 720, id, title, None)?;
+    let mut window = Display::read(project.as_ref()).open(id, title)?;
     window.install_seat_pump();
     Renderer::set_blocker(genos_window::seat_enter, genos_window::seat_leave);
     let first = window.pump();
@@ -122,8 +124,7 @@ fn play(
     mut frames: Option<u32>,
     out: &Path,
 ) -> Result<(), String> {
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
+    let (window, renderer) = (&mut *owner.window, &mut *owner.device);
     let mut focus = FocusGate::default();
     let mut input = InputSystem::new();
     let mut pointer = PointerLock::default();
@@ -132,7 +133,10 @@ fn play(
     let launch_filter = renderer.material_settings().anisotropy;
     let default_aa = renderer.antialias();
     let mut menu = None;
+    let mut output = Output::default();
     loop {
+        let started = Instant::now();
+        output.apply(window, renderer, Display::read(project))?;
         let frame = window.pump();
         if frame.closing {
             break;
@@ -216,6 +220,7 @@ fn play(
             *count -= 1;
         }
         live.advance(dt);
+        output.pace(started);
     }
     project.leave(live);
     Ok(())

@@ -67,11 +67,12 @@ void main() {
             }
             light *= picks * stride / weight;
         }
-        if (lamp.pos.w > CONE_SUN_MARK &&
+        bool skip_shadow = lamp.pos.w > CONE_SUN_MARK ? cone_skip_shadow(pos) : cone_shadow_off();
+        if (!skip_shadow && lamp.pos.w > CONE_SUN_MARK &&
             landscape_blocked(p, lighting_surface_normal(gbuf_word(pixel, 4u), n), -normalize(lamp.pos.xyz))) {
             continue;
         }
-        if (!trace_occluded(from, target)) {
+        if (skip_shadow || !trace_occluded(from, target)) {
             direct += light;
             if (shiny) {
                 specular += cone_metal_direct(metal, normalize(target - from), light);
