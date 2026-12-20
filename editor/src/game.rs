@@ -91,7 +91,6 @@ fn play(
     let mut focus = FocusGate::default();
     let mut input = InputSystem::new();
     let mut pointer = PointerLock::default();
-    let mut previous: Option<[f32; 2]> = None;
     let mut clock = Instant::now();
     let mut sound = Sound::project(None);
     let mut menu = None;
@@ -106,7 +105,6 @@ fn play(
         }
         if frame.minimized {
             pointer.follow(window, false, [0.; 2]);
-            previous = None;
             super::wait_deadline(Duration::from_millis(16));
             continue;
         }
@@ -127,18 +125,12 @@ fn play(
         let at = [frame.pointer_x, frame.pointer_y];
         let size = [renderer.width(), renderer.height()];
         let viewport = size.map(f32_of);
-        let looking = active
-            && project.screen().is_none()
-            && !project.has_overlay()
-            && input.mouse.down(InputCode::mouse_right);
         let (position, motion) = pointer.input(at, &gated);
-        let mut look = [0.; 2];
-        if let (true, Some([x, y])) = (looking, previous) {
-            let [dx, dy] = motion.unwrap_or([at[0] - x, at[1] - y]);
-            look = [dx * 0.008, -dy * 0.008];
-        }
-        previous = looking.then_some(at);
-        pointer.follow(window, looking, at);
+        let look = if active && (project.capture_mouse() || input.mouse.down(InputCode::mouse_right)) {
+            super::preview::mouse_look(motion.unwrap_or_default())
+        } else {
+            [0.; 2]
+        };
         let dt = clock.elapsed().as_secs_f32().min(0.1);
         clock = Instant::now();
         let mut controls = Controls::sample(dt, active.then_some(&input), look);
@@ -162,6 +154,12 @@ fn play(
             sound.output.update(live.epoch(), dt, listener, environment);
         }
         menu = project.menu();
+        let looking = active
+            && project.screen().is_none()
+            && !project.has_overlay()
+            && menu.is_none()
+            && (project.capture_mouse() || input.mouse.down(InputCode::mouse_right));
+        pointer.follow(window, looking, at);
         let last = frames == Some(1);
         renderer.set_frame_dt(dt);
         let pixels = if let Some(screen) = project.screen() {

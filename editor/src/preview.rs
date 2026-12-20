@@ -39,7 +39,7 @@ pub struct Controls<'a> {
     pub seconds: f32,
     /// Right, forward and up. Opposing inputs cancel.
     pub movement: [f32; 3],
-    /// Right and up in radians from viewport drag and right stick.
+    /// Right and up in radians from mouse motion and right stick.
     pub look: [f32; 2],
     /// Zero-based item clicked in the project menu this frame.
     pub menu_choice: Option<usize>,
@@ -148,7 +148,17 @@ impl<'a> Controls<'a> {
     }
 }
 
+pub(super) fn mouse_look([dx, dy]: [f32; 2]) -> [f32; 2] {
+    [dx * 0.008, -dy * 0.008]
+}
+
 impl super::Rig {
+    pub(super) fn captures_mouse(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| {
+            p.capture_mouse() && p.screen().is_none() && !p.has_overlay() && p.menu().is_none()
+        })
+    }
+
     pub(super) fn leave_preview(&mut self) {
         if let Some(mut project) = self.preview.take() {
             project.leave(&mut self.live);
@@ -172,12 +182,26 @@ impl super::Rig {
                 self.preview_ms = now_ms;
             }
         }
+        let captured = self.captures_mouse();
+        if captured && self.play.is_some() && input.is_some_and(|i| i.keyboard.pressed(InputCode::key_escape)) {
+            self.editor.run("stop")?;
+            self.leave_preview();
+            return Ok(());
+        }
         let Some(project) = &mut self.preview else {
             return Ok(());
         };
         let elapsed = now_ms.saturating_sub(self.preview_ms);
         self.preview_ms = now_ms;
-        let mut controls = Controls::new(elapsed, input, self.editor.play_look());
+        let look = if captured {
+            mouse_look(self.motion.unwrap_or_default())
+        } else if project.menu().is_some() {
+            self.editor.cancel_play_look();
+            [0.; 2]
+        } else {
+            self.editor.play_look()
+        };
+        let mut controls = Controls::new(elapsed, input, look);
         controls.screen = screen;
         controls.menu_choice = self.editor.take_play_choice();
         if self.play.is_none()
@@ -191,7 +215,7 @@ impl super::Rig {
             self.editor.look_from(view.eye, view.yaw, view.pitch);
             self.editor.show_preview(Some(view.hint));
             self.editor.show_play_menu(project.menu());
-            if project.screen().is_some() || project.has_overlay() {
+            if project.screen().is_some() || project.has_overlay() || project.capture_mouse() {
                 self.editor.cancel_play_look();
             }
         }
@@ -212,6 +236,12 @@ pub trait Preview {
     /// # Errors
     /// Return the cause if the scene can no longer support the preview.
     fn update(&mut self, live: &mut LiveScene, controls: Controls<'_>) -> Result<View, String>;
+
+    /// Capture relative mouse motion for continuous look in Play and standalone games.
+    /// Menus, overlays, full-screen pixels and focus loss suspend capture.
+    fn capture_mouse(&self) -> bool {
+        false
+    }
 
     /// Replace the scene and dock with opaque top-down BGRA8 pixels at
     /// `Controls::screen.size`. The project keeps receiving input and updates.
