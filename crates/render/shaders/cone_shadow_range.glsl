@@ -7,7 +7,9 @@ bool cone_skip_shadow(vec3 pos) {
     uint range = (pc.lamp.x >> 27u) & 3u;
     if (range == 0u) return false;
     if (range == 3u) return true;
-    float reach = range == 1u ? 75.0 : 300.0;
+    const float nearShadowMetres = 75.0;
+    const float mediumShadowMetres = 300.0;
+    float reach = range == 1u ? nearShadowMetres : mediumShadowMetres;
     vec3 d = pos - scene.eye.xyz;
     return dot(d, d) > reach * reach;
 }
