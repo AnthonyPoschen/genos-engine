@@ -53,7 +53,10 @@ impl<'a> Controls<'a> {
         Self::sample(seconds, input, look)
     }
 
-    pub(super) fn sample(seconds: f32, input: Option<&'a InputSystem>, look: [f32; 2]) -> Self {
+    /// Build a gameplay frame from live or replayed device state.
+    /// Pass no input when the viewport lacks keyboard focus.
+    #[must_use]
+    pub fn sample(seconds: f32, input: Option<&'a InputSystem>, look: [f32; 2]) -> Self {
         let pad = input.and_then(|devices| {
             devices
                 .gamepads
@@ -152,6 +155,10 @@ pub(super) fn mouse_look([dx, dy]: [f32; 2]) -> [f32; 2] {
     [dx * 0.008, -dy * 0.008]
 }
 
+fn stop_captured_play(project: &dyn Preview, input: Option<&InputSystem>) -> bool {
+    input.is_some_and(|i| i.keyboard.pressed(InputCode::key_escape)) && !project.handles_escape()
+}
+
 impl super::Rig {
     pub(super) fn captures_mouse(&self) -> bool {
         self.preview.as_ref().is_some_and(|p| {
@@ -183,7 +190,9 @@ impl super::Rig {
             }
         }
         let captured = self.captures_mouse();
-        if captured && self.play.is_some() && input.is_some_and(|i| i.keyboard.pressed(InputCode::key_escape)) {
+        if captured && self.play.is_some()
+            && self.preview.as_ref().is_some_and(|p| stop_captured_play(p.as_ref(), input))
+        {
             self.editor.run("stop")?;
             self.leave_preview();
             return Ok(());
@@ -240,6 +249,12 @@ pub trait Preview {
     /// Capture relative mouse motion for continuous look in Play and standalone games.
     /// Menus, overlays, full-screen pixels and focus loss suspend capture.
     fn capture_mouse(&self) -> bool {
+        false
+    }
+
+    /// Keep Escape in the project while the mouse is captured in editor Play.
+    /// The toolbar Stop action remains available once the project releases capture.
+    fn handles_escape(&self) -> bool {
         false
     }
 
@@ -322,6 +337,27 @@ pub(super) fn draw_quads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_play_can_pass_escape_to_a_project_menu() {
+        struct Game(bool);
+        impl Preview for Game {
+            fn update(&mut self, _: &mut LiveScene, _: Controls<'_>) -> Result<View, String> {
+                unreachable!()
+            }
+
+            fn handles_escape(&self) -> bool {
+                self.0
+            }
+        }
+        let mut keys = InputSystem::new();
+        keys.set_key(InputCode::key_escape, true);
+        assert!(stop_captured_play(&Game(false), Some(&keys)));
+        assert!(!stop_captured_play(&Game(true), Some(&keys)));
+        assert!(Controls::sample(0.016, Some(&keys), [0.; 2]).pressed(InputCode::key_escape));
+        keys.begin_frame();
+        assert!(!stop_captured_play(&Game(false), Some(&keys)));
+    }
 
     #[test]
     fn viewport_controls_distinguish_presses_from_holds_and_yield_to_text_input() {

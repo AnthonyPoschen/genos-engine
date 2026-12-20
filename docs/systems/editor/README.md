@@ -510,7 +510,10 @@ Return `true` from `Preview::capture_mouse` for continuous mouse look in
 Play and the standalone game. The window hides and locks the pointer
 while it has focus. A project menu, full-screen overlay or pixel screen
 releases it. In editor Play, press Escape while the pointer is locked
-to stop and restore the saved camera.
+to stop and restore the saved camera. A project can return true from
+`Preview::handles_escape` to receive that press instead. Its menu can
+release the pointer so the player can click **Stop**. Use `Controls::sample`
+to exercise the same project bindings with replayed device input.
 
 Return a `PlayMenu` from `Preview::menu` for a list of project actions.
 The panel shows the title and status even when the list is empty.
