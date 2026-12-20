@@ -2191,31 +2191,33 @@ fn apply_entry_hdr(hdr: &mut genos_scene::HdrSettings, entry: &Entry) {
     }
 }
 
+fn world_mut(show: &mut Show) -> &mut World {
+    match show {
+        Show::Stress(stage) => &mut stage.world,
+        Show::Still(world) => world,
+    }
+}
+
 /// The HDR value a scene opens with: the lighting preset's defaults, then the
 /// scene file's `hdr` lines. The arguments and the `GENOS_HDR_*` mirrors are
 /// laid over it where it is read (`HdrSettings::effective`).
 fn adopt_show(show: &mut Show, entry: &Entry) {
-    let scene = match show {
-        Show::Stress(stage) => &mut stage.world.scene,
-        Show::Still(world) => &mut world.scene,
-    };
+    let scene = &mut world_mut(show).scene;
     adopt_hdr_preset(scene);
     apply_entry_hdr(&mut scene.hdr, entry);
 }
 
 impl Host for App {
+    fn projectors(&mut self) -> Option<&mut Vec<genos_render::Projector>> {
+        Some(&mut world_mut(&mut self.show).projectors)
+    }
+
     fn scene(&mut self) -> &mut Scene {
-        match &mut self.show {
-            Show::Stress(stage) => &mut stage.world.scene,
-            Show::Still(world) => &mut world.scene,
-        }
+        &mut world_mut(&mut self.show).scene
     }
 
     fn gltf_surface(&self) -> Option<std::sync::Arc<genos_render::GltfSurface>> {
-        match &self.show {
-            Show::Stress(stage) => stage.world.gltf_surface.clone(),
-            Show::Still(world) => world.gltf_surface.clone(),
-        }
+        self.world().gltf_surface.clone()
     }
 
     fn knobs(&self) -> Vec<Knob> {
@@ -2843,10 +2845,7 @@ fn cooked_dir() -> Option<PathBuf> {
 
 fn build_entry(root: &Path, entry: &Entry) -> Result<Loaded, String> {
     let mut show = build_defaults(root, entry)?;
-    let scene = match &mut show {
-        Show::Stress(stage) => &mut stage.world.scene,
-        Show::Still(world) => &mut world.scene,
-    };
+    let scene = &mut world_mut(&mut show).scene;
     scene.water.clone_from(&entry.water);
     let authored = Box::new(scene.clone());
     entry.overrides.apply(scene).map_err(|err| format!("scene {}: {err}", entry.name))?;

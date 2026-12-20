@@ -16,6 +16,9 @@ pub const DEFOCUS: &str = "defocus";
 /// There is no tile-fill pass yet.
 pub const CACHE_FILL: &str = "cache_fill";
 
+/// Include direct light from moving projectors.
+pub const PROJECTORS: &str = "projectors";
+
 /// Include direct lamp and sun light in the presented compose.
 pub const DIRECT_IN_COMPOSE: &str = "direct_in_compose";
 

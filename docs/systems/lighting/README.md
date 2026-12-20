@@ -4,6 +4,45 @@ Main lighting document. Architecture and component notes are below; every experi
 
 Sources for the experiment files: the bisect log `~/.cache/gi2diag/steps.md` and patches in `~/.cache/gi2diag/g78/` (zanven-pc), git history of `gi-v2`, `gi-v2-prefill` (22bcd47f) and tag `gi-v2-checkpoint-2026-10-12` (6b4fe308), the postmortem log, and the GI conversation with Anthony. Figures not in a source are written "not recorded".
 
+## Moving projectors
+
+A game supplies up to two `genos_render::Projector` values in
+`World::projectors`. Update the list with the source pose before each draw.
+Clear it to switch off both lights. `origin` and `direction` use world axes.
+`color` is linear RGB. `range` limits distance along the axis in metres.
+The footprint radius in metres is `radius + distance * spread`.
+A spread up to 0.004 gives a bright mark even on dark paint.
+At 0.04 and above, the surface colour and angle determine the response.
+
+The renderer appends 48 bytes per projector to the scene buffer.
+`gbuffer.frag` checks the light cone at each visible opaque surface.
+Inside the footprint a shadow ray checks the analytic scene and its proxy
+shapes. Mesh detail absent from those shapes can leak light. Thin glass
+and first-person surfaces marked `MAT_VIEWMODEL` receive no mark.
+The contribution enters the emission channel before lens sampling.
+It adds no indirect bounce and needs no cache update or separate render.
+
+In `genos-lighting`, `lighting.projectors` reads the active list.
+Submit the same list as `items` to restore it. Use `items: []` to clear.
+Compare `capture` and `luminance` with the source on and off. For a missing
+spot check range, axis and shadow geometry. Replay the room check with
+
+```sh
+target/debug/genos-lighting --headless --menu hidden --scene room --size 640x360 \
+  --out genos-debug/projectors --script debug/lighting/scripts/gates/projectors.rhai \
+  --report genos-debug/projectors/proof
+```
+
+The four pictures in `shots/` show the wall, both lights, the narrow mark
+alone and the original wall. The presented-frame test
+`projectors_follow_the_light_and_clear_when_removed` measures each change.
+
+- Replicated state is empty. The game can replicate the source action.
+- The game owns the pose and activation of each light.
+- Prediction and rollback use the list from the current draw.
+- The same source list and scene determine the projected footprints.
+- A headless server needs no projector state.
+
 ## Missing history (as of 2026-10-12)
 
 - Engine chat read from an export covering positions 33-3359 (Sat 10 Oct 11:53 to Mon 12 Oct 22:52). Not read: positions 0-32 and the gaps 80-94, 160-162, 240-248, 320-349, 480-488, 720-728, 800-804, 960-961, 1040-1052, 1200-1208, 1280-1281, 1360-1365, 1440-1447. Tool results were skipped; user messages, messages to Anthony and subagent reports were used. Long reports were read in part, so some figures inside them may be missing.

@@ -17,6 +17,10 @@ Literature columns: GIBS (EA SEED 2021 surfels), DDGI (Majercik 2019 probes), Lu
 Role: OUT · Literature: GIBS direct + shadow rays; Lumen direct lighting; DDGI —
 More detail: [`crates/render/shaders/lighting_direct.comp`](../../crates/render/shaders/lighting_direct.comp), `DirectSettings` in [`crates/scene/src/lighting.rs`](../../crates/scene/src/lighting.rs)
 
+**Projector** casts a soft cone onto visible opaque surfaces. Its origin and direction can change each frame.
+Role: LIGHTS · Literature: spotlight, projected light
+More detail: [Moving projectors](../systems/lighting/README.md#moving-projectors)
+
 **Direct light at startup** (`startup_direct`) uses scene shadow rays while the first cone field builds and uploads. It ends on the frame the field becomes available.
 Role: OUT · Literature: direct illumination with shadow rays and systematic sampling by contribution
 More detail: [First presented frame](../systems/lighting/experiments/START-first-frame.md)

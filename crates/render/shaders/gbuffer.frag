@@ -9,6 +9,7 @@
 //
 // Particle cards, fog cards and unlit quads are not in GI yet: they discard.
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 layout(early_fragment_tests) in;
 
 layout(location = 0) in vec3 v_pos;
@@ -31,10 +32,40 @@ layout(location = 16) in vec3 v_displacement;
 layout(location = 0) out vec4 out_color;
 
 #include "scene_data.glsl"
+#include "scene_rays.glsl"
 #include "lighting_pack.glsl"
 #include "material_atlas.glsl"
 #include "gbuffer_layout.glsl"
 #include "scope_portal.glsl"
+
+vec3 projector_light(vec3 world, vec3 n, vec3 albedo, bool two_sided) {
+    uint list = floatBitsToUint(scene.lamp_grid.w);
+    vec3 light = vec3(0.0);
+    [[dont_unroll]] for (uint i = 0u; i < (list & 3u); ++i) {
+        uint start = (list >> 2u) + i * 3u;
+        vec4 source = uintBitsToFloat(scene.tail[start]);
+        vec4 axis = uintBitsToFloat(scene.tail[start + 1u]);
+        vec4 tint = uintBitsToFloat(scene.tail[start + 2u]);
+        vec3 ray = world - source.xyz;
+        float depth = dot(ray, axis.xyz);
+        if (!(depth > 0.0 && depth < source.w)) continue;
+        float radius = axis.w + depth * tint.w;
+        vec3 off_axis = ray - depth * axis.xyz;
+        float d2 = dot(off_axis, off_axis);
+        if (!(radius > 0.0 && d2 < radius * radius)) continue;
+        float facing = dot(n, -normalize(ray));
+        if (!two_sided && facing <= 0.0) continue;
+        if (scene_segment_blocked(source.xyz, world + sign(facing) * n * 0.004)) continue;
+        float profile = 1.0 - sqrt(d2) / radius;
+        float edge = smoothstep(0.0, 0.6, profile);
+        float reach = 1.0 - smoothstep(0.6, 1.0, depth / source.w);
+        float falloff = 1.0 / (1.0 + 0.12 * radius * radius);
+        float focus = 1.0 - smoothstep(0.004, 0.04, tint.w);
+        vec3 response = mix(albedo * abs(facing), vec3(1.0), focus);
+        light += tint.rgb * response * edge * reach * falloff * (0.22 + 0.78 * profile * profile);
+    }
+    return light;
+}
 
 const float kSnormToSigned = 2.0;
 const float kSignedToSnorm = 0.5;
@@ -457,8 +488,15 @@ void main() {
     const float gbuf_flag_byte = 255.0;
     uint material = packUnorm4x8(vec4(clamp(rough, 0.0, 1.0), clamp(metal, 0.0, 1.0), 0.0, float(flags) / gbuf_flag_byte));
     atomicMin(gbuf.words[i * GBUF_STRIDE + 4u], material | surface_normal);
-    if (v_emit != 0u && !inside_out) {
-        atomicMin(gbuf.words[i * GBUF_STRIDE + 3u], v_emit);
+    if (!inside_out) {
+        uint emitted = v_emit;
+        if ((v_mat & MAT_VIEWMODEL) == 0u && (floatBitsToUint(scene.lamp_grid.w) & 3u) != 0u) {
+            vec3 projected = projector_light(world, n, albedo, two_sided);
+            if (any(greaterThan(projected, vec3(0.0)))) {
+                emitted = lighting_pack_rgb9e5(lighting_unpack_rgb9e5(v_emit) + projected);
+            }
+        }
+        if (emitted != 0u) atomicMin(gbuf.words[i * GBUF_STRIDE + 3u], emitted);
     }
     // Depth-consistent oid: only a fragment that is at least as near as the
     // elected distance may publish. Ties keep one of the front-most ids.

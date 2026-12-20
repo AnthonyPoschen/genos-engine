@@ -45,7 +45,7 @@ pub fn section_of(name: &str) -> &'static str {
         "mesh"
     } else if has(&["reflection", "hdr", "fog", "particle", "material"]) || name.starts_with("fx") {
         "render"
-    } else if has(&["lighting", "preset", "gi_metrics", "level0", "cone"]) || name == "lights" || name == "light" {
+    } else if has(&["lighting", "preset", "gi_metrics", "level0", "cone"]) || matches!(name, "lights" | "light" | "projectors") {
         "lighting"
     } else if has(&["capture", "luminance", "flicker", "reference", "compare"]) || ["view", "diff", "timing"].contains(&name) {
         "capture"
@@ -188,6 +188,7 @@ fn plain_specs() -> Vec<CommandSpec> {
     vec![
         spec("status", "Frame, pause state, view, camera, and whether the lighting has settled (stable, still_frames, picture_settled, cache_rays)."),
         spec("knobs", "List every knob the example publishes, with range and step. With name and value, set one first."),
+        spec("projectors", "Read the moving lights. Pass items to replace them with up to two cones. Each needs origin, direction, color (linear RGB), range and radius in metres, and spread (radius growth per metre). An empty list clears both."),
         spec("lights", "Every light: position, colour, range, distance, in_view, screen_share, impact (colour luminance x screen share), on."),
         spec(
             "light",

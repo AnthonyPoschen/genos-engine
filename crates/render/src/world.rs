@@ -553,6 +553,18 @@ fn scene_identity(scene: &Scene) -> u64 {
     h.finish().max(1)
 }
 
+/// A moving cone of direct light. The radius in metres grows by `spread`
+/// per metre along the world-space direction. Color is linear.
+#[derive(Clone, Copy, Debug)]
+pub struct Projector {
+    pub origin: Vec3,
+    pub direction: Vec3,
+    pub color: [f32; 3],
+    pub range: f32,
+    pub radius: f32,
+    pub spread: f32,
+}
+
 /// Rigid proxy for a moving mesh. The cylinder axis is local X, with
 /// half[1] and half[2] equal to the radius. Pose axes must have unit length.
 #[derive(Clone, Copy, Debug)]
@@ -586,6 +598,8 @@ pub struct World {
     texture_groups: Vec<usize>,
     /// First 12 shapes cast per-frame sun and diffuse shadows in cone lighting.
     pub moving_occluders: Vec<MovingOccluder>,
+    /// First two projectors illuminate opaque surfaces each frame.
+    pub projectors: Vec<Projector>,
     /// Planar mirrors, portals, and flat water. Scene water uses the same pass.
     pub reflectors: Vec<Reflector>,
     /// Submit each frame in priority order. Up to six surface crossings form wakes.
@@ -758,6 +772,7 @@ impl World {
             objects,
             texture_groups: Vec::new(),
             moving_occluders: Vec::new(),
+            projectors: Vec::new(),
             reflectors: Vec::new(),
             water_motions: Vec::new(),
             shade_planes: Vec::new(),
