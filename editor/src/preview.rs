@@ -33,6 +33,50 @@ pub struct ScreenInput {
     pub wheel: f32,
 }
 
+/// Short keyboard name for a gameplay prompt.
+#[must_use]
+pub fn key_label(key: InputCode) -> String {
+    match genos_input::name(key).trim_start_matches("key_") {
+        "shift_left" | "shift_right" => "Shift".into(),
+        "control_left" | "control_right" => "Ctrl".into(),
+        "alt_left" | "alt_right" => "Alt".into(),
+        "left_bracket" => "[".into(),
+        "right_bracket" => "]".into(),
+        "semicolon" => ";".into(),
+        "space" => "Space".into(),
+        "comma" => ",".into(),
+        "period" => ".".into(),
+        "slash" => "/".into(),
+        "minus" => "-".into(),
+        "equal" => "=".into(),
+        "mouse_left" => "LMB".into(),
+        "mouse_right" => "RMB".into(),
+        "mouse_middle" => "MMB".into(),
+        "mouse_button4" => "Mouse 4".into(),
+        "mouse_button5" => "Mouse 5".into(),
+        "gamepad_face_south" => "A".into(),
+        "gamepad_face_east" => "B".into(),
+        "gamepad_face_west" => "X".into(),
+        "gamepad_face_north" => "Y".into(),
+        "gamepad_select" => "View".into(),
+        "gamepad_left_stick_press" => "LS click".into(),
+        "gamepad_right_stick_press" => "RS click".into(),
+        "gamepad_left_shoulder" => "LB".into(),
+        "gamepad_right_shoulder" => "RB".into(),
+        "gamepad_left_trigger" => "LT".into(),
+        "gamepad_right_trigger" => "RT".into(),
+        "gamepad_dpad_left" => "D-pad left".into(),
+        "gamepad_left_stick_left" => "LS left".into(),
+        "gamepad_dpad_right" => "D-pad right".into(),
+        "gamepad_left_stick_right" => "LS right".into(),
+        "gamepad_dpad_up" => "D-pad up".into(),
+        "gamepad_left_stick_up" => "LS up".into(),
+        "gamepad_dpad_down" => "D-pad down".into(),
+        "gamepad_left_stick_down" => "LS down".into(),
+        name => name.to_ascii_uppercase(),
+    }
+}
+
 pub struct Controls<'a> {
     pub screen: ScreenInput,
     /// Elapsed time, capped so a hitch cannot advance a whole journey.
@@ -44,6 +88,10 @@ pub struct Controls<'a> {
     /// Zero-based item clicked in the project menu this frame.
     pub menu_choice: Option<usize>,
     input: Option<&'a InputSystem>,
+    mouse_look: [f32; 2],
+    stick_deadzones: Option<[f32; 2]>,
+    bindings: Option<&'a [(InputCode, InputCode)]>,
+    controller: Option<&'a [(InputCode, Option<InputCode>)]>,
     pad: Option<usize>,
 }
 
@@ -74,6 +122,10 @@ impl<'a> Controls<'a> {
         let mut controls = Self {
             seconds,
             movement: input.map_or([0.; 3], super::walk),
+            mouse_look: if input.is_some() { look } else { [0.; 2] },
+            stick_deadzones: None,
+            bindings: None,
+            controller: None,
             look: if input.is_some() { look } else { [0.; 2] },
             menu_choice: None,
             screen: ScreenInput::default(),
@@ -85,16 +137,99 @@ impl<'a> Controls<'a> {
             controls.movement[0] = left.x;
             controls.movement[1] = left.y;
         }
-        let right = controls.stick(InputCode::gamepad_right_stick);
-        controls.look[0] += right.x * 2.8 * seconds;
-        controls.look[1] += right.y * 2.0 * seconds;
+        controls.mix_look([1.; 2], 1.);
         controls
+    }
+
+    fn mix_look(&mut self, mouse_scale: [f32; 2], stick_scale: f32) {
+        let right = self.stick(InputCode::gamepad_right_stick);
+        let dt = self.seconds * stick_scale;
+        self.look = [
+            self.mouse_look[0] * mouse_scale[0] + right.x * 2.8 * dt,
+            self.mouse_look[1] * mouse_scale[1] + right.y * 2.0 * dt,
+        ];
+    }
+
+    /// Configure keyboard and mouse together with left and right stick rest
+    /// thresholds and a separate right-stick look multiplier for this frame.
+    #[must_use]
+    pub fn configured_with_sticks<'b>(
+        mut self,
+        bindings: &'b [(InputCode, InputCode)],
+        mouse_scale: [f32; 2],
+        deadzones: [f32; 2],
+        stick_scale: f32,
+    ) -> Controls<'b>
+    where
+        'a: 'b,
+    {
+        self.stick_deadzones = Some(deadzones);
+        self.configure_frame(bindings, mouse_scale, stick_scale)
+    }
+
+    /// Apply a project's logical-to-physical keys to this frame only. A project
+    /// that supplies bindings owns WASD movement instead of editor aliases.
+    /// Mouse scaling leaves the right stick independent.
+    #[must_use]
+    pub fn configured<'b>(
+        self,
+        bindings: &'b [(InputCode, InputCode)],
+        mouse_scale: [f32; 2],
+    ) -> Controls<'b>
+    where
+        'a: 'b,
+    {
+        self.configure_frame(bindings, mouse_scale, 1.)
+    }
+
+    fn configure_frame<'b>(
+        self,
+        bindings: &'b [(InputCode, InputCode)],
+        mouse_scale: [f32; 2],
+        stick_scale: f32,
+    ) -> Controls<'b>
+    where
+        'a: 'b,
+    {
+        let mut frame: Controls<'b> = self;
+        frame.bindings = Some(bindings);
+        frame.mix_look(mouse_scale, stick_scale);
+        let [x, y] = frame.keyboard_motion();
+        let stick = frame.stick(InputCode::gamepad_left_stick);
+        frame.movement = if x == 0. && y == 0. {
+            [stick.x, stick.y, 0.]
+        } else {
+            [x, y, 0.]
+        };
+        frame
+    }
+
+    fn keyboard_motion(&self) -> [f32; 2] {
+        use InputCode as K;
+        let axis = |a, b| f32::from(i8::from(self.held_key(a)) - i8::from(self.held_key(b)));
+        [axis(K::key_d, K::key_a), axis(K::key_w, K::key_s)]
+    }
+
+    /// The physical key for an action, for example when drawing a hint.
+    #[must_use]
+    pub fn bound_key(&self, key: InputCode) -> InputCode {
+        self.bindings
+            .and_then(|pairs| pairs.iter().find(|(logical, _)| *logical == key))
+            .map_or(key, |&(_, physical)| physical)
     }
 
     fn stick(&self, key: InputCode) -> genos_input::Axis2d {
         self.pad
             .zip(self.input)
-            .and_then(|(slot, input)| input.gamepads[slot].axis2d(key))
+            .and_then(|(slot, input)| {
+                let pad = &input.gamepads[slot];
+                if let Some([left, right]) = self.stick_deadzones {
+                    let threshold = if key == InputCode::gamepad_left_stick { left } else { right };
+                    pad.axis2d_with_deadzone(key, threshold)
+                } else {
+                    pad.axis2d(key)
+                }
+            })
             .unwrap_or_default()
     }
 
@@ -105,34 +240,116 @@ impl<'a> Controls<'a> {
             .is_some_and(|(slot, input)| input.gamepads[slot].view.id == input.active_id())
     }
 
+    /// Assign independent controller buttons or analog directions to the same actions.
+    /// An empty slot leaves the action available to keyboard and mouse only.
+    #[must_use]
+    pub fn with_controller<'b>(self, bindings: &'b [(InputCode, Option<InputCode>)]) -> Controls<'b>
+    where 'a: 'b,
+    {
+        use InputCode as K;
+        let mut frame: Controls<'b> = self;
+        frame.controller = Some(bindings);
+        let [x, y] = frame.keyboard_motion();
+        if x == 0. && y == 0. {
+            frame.movement = [
+                frame.pressure(K::key_d) - frame.pressure(K::key_a),
+                frame.pressure(K::key_w) - frame.pressure(K::key_s),
+                0.,
+            ];
+        }
+        frame
+    }
+
+    fn pad_key(&self, key: InputCode) -> Option<InputCode> {
+        self.controller.and_then(|pairs| pairs.iter().find(|(k, _)| *k == key))
+            .map_or(Some(key), |(_, button)| *button)
+    }
+
+    /// Show the active device binding, falling back to the keyboard for empty slots.
+    #[must_use]
+    pub fn prompt(&self, key: InputCode) -> String {
+        let button = self.pad_key(key).filter(|&k| k != key && self.using_gamepad());
+        key_label(button.unwrap_or_else(|| self.bound_key(key)))
+    }
+
+    fn pressure(&self, key: InputCode) -> f32 {
+        use InputCode as K;
+        let (Some(input), Some(slot), Some(code)) = (self.input, self.pad, self.pad_key(key)) else {
+            return 0.;
+        };
+        let pad = &input.gamepads[slot];
+        let stick = self.stick(K::gamepad_left_stick);
+        if code == K::gamepad_left_stick_right { return stick.x.max(0.); }
+        if code == K::gamepad_left_stick_left { return (-stick.x).max(0.); }
+        if code == K::gamepad_left_stick_up { return stick.y.max(0.); }
+        if code == K::gamepad_left_stick_down { return (-stick.y).max(0.); }
+        if code == K::gamepad_left_trigger && pad.left_trigger > 0.01 { return pad.left_trigger; }
+        if code == K::gamepad_right_trigger && pad.right_trigger > 0.01 { return pad.right_trigger; }
+        f32::from(u8::from(pad.down(code)))
+    }
+
     #[must_use]
     pub fn pressed(&self, key: InputCode) -> bool {
         self.input.is_some_and(|input| {
-            input.keyboard.pressed(key)
-                || self
-                    .pad
-                    .is_some_and(|slot| input.gamepads[slot].pressed(key))
+            let physical = self.bound_key(key);
+            input.keyboard.pressed(physical) || input.mouse.pressed(physical)
+                || self.pad.zip(self.pad_key(key)).is_some_and(|(slot, k)| input.gamepads[slot].pressed(k))
+        })
+    }
+
+    fn held_key(&self, key: InputCode) -> bool {
+        self.input.is_some_and(|input| {
+            let physical = self.bound_key(key);
+            input.keyboard.down(physical) || input.mouse.down(physical)
         })
     }
 
     #[must_use]
     pub fn down(&self, key: InputCode) -> bool {
-        self.input.is_some_and(|input| {
-            input.keyboard.down(key) || self.pad.is_some_and(|slot| input.gamepads[slot].down(key))
+        self.held_key(key) || self.input.is_some_and(|input| {
+            self.pad.zip(self.pad_key(key)).is_some_and(|(slot, k)| input.gamepads[slot].down(k))
         })
     }
 
-    pub(super) fn driving(&self, previous_key: &mut f32) -> (f32, f32, f32) {
+    pub(super) fn driving_prompt(&self, key: InputCode, default: &str) -> String {
+        if self.controller.is_some() { self.prompt(key) } else { default.to_owned() }
+    }
+
+    pub(super) fn view_toggle(&self) -> bool {
+        self.pressed(InputCode::key_c)
+            || self.controller.is_none() && self.pressed(InputCode::gamepad_right_stick_press)
+    }
+
+    /// Steering, throttle and braking for local and networked drivers.
+    #[must_use]
+    pub fn driving(&self, previous_key: &mut f32) -> (f32, f32, f32) {
         use InputCode as K;
         let Some(input) = self.input else {
             *previous_key = 0.;
             return (0., 0., 0.);
         };
-        *previous_key = super::vehicle_steering(input, *previous_key);
-        let mut steer = *previous_key;
-        let mut throttle = super::walk(input)[1];
-        let mut brake = if self.down(K::key_space) { 1_f32 } else { 0. };
-        if let Some(slot) = self.pad {
+        let [mut steer, mut throttle] = if self.bindings.is_some() {
+            let steer = super::steering_axis(
+                (self.held_key(K::key_d), self.held_key(K::key_a)),
+                (self.pressed(K::key_d), self.pressed(K::key_a)),
+                *previous_key,
+            );
+            [steer, self.keyboard_motion()[1]]
+        } else {
+            [super::vehicle_steering(input, *previous_key), super::walk(input)[1]]
+        };
+        *previous_key = steer;
+        let mut brake = if self.held_key(K::key_space) { 1_f32 } else { 0. };
+        if self.controller.is_some() {
+            if steer == 0. {
+                steer = self.pressure(K::key_d) - self.pressure(K::key_a);
+            }
+            if throttle == 0. {
+                let forward = self.pressure(K::key_w);
+                throttle = if self.pressure(K::key_s) > 0.5 { -forward } else { forward };
+            }
+            brake = brake.max(self.pressure(K::key_space));
+        } else if let Some(slot) = self.pad {
             let pad = &input.gamepads[slot];
             let pedal = |value: f32| if value <= 0.01 { 0. } else { value };
             if steer == 0. {
@@ -221,6 +438,13 @@ impl super::Rig {
             self.leave_preview();
         } else if !self.live.loading() {
             let view = project.update(&mut self.live, controls)?;
+            if project.exit_requested() {
+                if self.play.is_some() {
+                    self.editor.run("stop")?;
+                }
+                self.leave_preview();
+                return Ok(());
+            }
             self.editor.look_from(view.eye, view.yaw, view.pitch);
             self.editor.show_preview(Some(view.hint));
             self.editor.show_play_menu(project.menu());
@@ -296,6 +520,53 @@ pub trait Preview {
         None
     }
 
+    /// Standalone window dimensions in pixels, or the launch size.
+    fn window_size(&self) -> Option<[u32; 2]> {
+        None
+    }
+
+    /// Request compositor fullscreen for standalone play.
+    fn fullscreen(&self) -> bool {
+        false
+    }
+
+    /// Synchronize standalone presentation to vertical refresh.
+    fn vsync(&self) -> Option<bool> {
+        None
+    }
+
+    /// Optional standalone frame rate ceiling.
+    fn fps_limit(&self) -> Option<u32> {
+        None
+    }
+
+    /// View distance in metres, or the scene default.
+    fn draw_distance(&self) -> Option<u32> {
+        None
+    }
+
+    /// Shadow preset from off (0) through high (3).
+    fn shadow_quality(&self) -> Option<u8> {
+        None
+    }
+
+    /// Texture filter sample limit for this project (4, 8 or 16).
+    /// None or an unsupported value restores the launch setting.
+    fn material_anisotropy(&self) -> Option<u32> {
+        None
+    }
+
+    /// Override the current view's default edge filter.
+    fn fxaa(&self) -> Option<bool> {
+        None
+    }
+
+    /// Linear amplitude of the host's environment audio, from zero to one.
+    /// Project-owned streams manage their own levels.
+    fn environment_gain(&self) -> f32 {
+        1.0
+    }
+
     /// Per-frame softness of the scene before interface drawing, from zero to one.
     fn defocus(&self) -> f32 {
         0.0
@@ -319,7 +590,40 @@ pub trait Preview {
         None
     }
 
+    /// End the current session after an update. Standalone games close their
+    /// window and the editor stops Play. Both paths call `leave` before teardown.
+    fn exit_requested(&self) -> bool {
+        false
+    }
+
     fn leave(&mut self, _live: &mut LiveScene) {}
+}
+
+pub(super) fn apply_graphics(
+    renderer: &mut genos_render::Renderer,
+    preview: Option<&dyn Preview>,
+    launch_filter: genos_load::Anisotropy,
+    default_aa: genos_render::Antialias,
+) {
+    use genos_render::Antialias;
+    renderer.set_view_quality(
+        preview.and_then(Preview::draw_distance).map(super::f32_of),
+        preview.and_then(Preview::shadow_quality),
+    );
+    let mut settings = renderer.material_settings();
+    let filter = preview
+        .and_then(Preview::material_anisotropy)
+        .and_then(|taps| genos_load::Anisotropy::LEVELS.into_iter().find(|v| v.taps() == taps))
+        .unwrap_or(launch_filter);
+    if filter != settings.anisotropy {
+        settings.anisotropy = filter;
+        renderer.set_material_settings(settings);
+    }
+    renderer.set_antialias(match preview.and_then(Preview::fxaa) {
+        None => default_aa,
+        Some(true) => Antialias::Fxaa,
+        Some(false) => Antialias::Off,
+    });
 }
 
 pub(super) fn draw_quads(
@@ -337,6 +641,42 @@ pub(super) fn draw_quads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a Vulkan renderer"]
+    fn project_graphics_apply_live_and_restore_the_editor_filter() -> Result<(), String> {
+        use genos_load::Anisotropy;
+        use genos_render::{Antialias, Renderer};
+
+        struct Game(u32, bool);
+        impl Preview for Game {
+            fn update(&mut self, _: &mut LiveScene, _: Controls<'_>) -> Result<View, String> {
+                unreachable!()
+            }
+            fn material_anisotropy(&self) -> Option<u32> {
+                Some(self.0)
+            }
+            fn fxaa(&self) -> Option<bool> {
+                Some(self.1)
+            }
+        }
+
+        let mut renderer = Renderer::open_offscreen(64, 64)?;
+        let mut launch = renderer.material_settings();
+        launch.anisotropy = Anisotropy::X4;
+        launch.mip_bias = 0.5;
+        renderer.set_material_settings(launch);
+        for (taps, fxaa, expected) in [(8, true, 8), (16, false, 16), (6, true, 4)] {
+            let game = Game(taps, fxaa);
+            apply_graphics(&mut renderer, Some(&game), launch.anisotropy, Antialias::Off);
+            assert_eq!(renderer.material_settings().anisotropy.taps(), expected);
+            assert_eq!(renderer.antialias() == Antialias::Fxaa, fxaa);
+        }
+        apply_graphics(&mut renderer, None, launch.anisotropy, Antialias::Off);
+        assert_eq!(renderer.material_settings(), launch);
+        assert_eq!(renderer.antialias(), Antialias::Off);
+        Ok(())
+    }
 
     #[test]
     fn captured_play_can_pass_escape_to_a_project_menu() {
@@ -357,6 +697,65 @@ mod tests {
         assert!(Controls::sample(0.016, Some(&keys), [0.; 2]).pressed(InputCode::key_escape));
         keys.begin_frame();
         assert!(!stop_captured_play(&Game(false), Some(&keys)));
+    }
+
+    #[test]
+    fn stick_calibration_is_local_to_the_project_frame() {
+        use genos_input::{Axis2d, InputCode as K};
+        let mut input = InputSystem::new();
+        input.connect_gamepad(0, true, "Xbox Controller");
+        input.set_gamepad_stick(0, K::gamepad_left_stick, Axis2d { x: 0.2, y: 0.05 });
+        input.set_gamepad_stick(0, K::gamepad_right_stick, Axis2d { x: 0.05, y: 0.2 });
+        let sample = || Controls::sample(0.1, Some(&input), [0.5, -0.5]);
+        let tuned = sample().configured_with_sticks(&[], [2., 1.], [0.25, 0.], 0.5);
+        assert_eq!(tuned.movement, [0.; 3]);
+        assert_eq!(tuned.driving(&mut 0.).0, 0.);
+        assert!((tuned.look[0] - 1.007).abs() < 0.00001);
+        assert!((tuned.look[1] + 0.48).abs() < 0.00001);
+        let reversed = sample().configured_with_sticks(&[], [1.; 2], [0., 0.25], 2.);
+        assert_eq!(reversed.movement, [0.2, 0.05, 0.]);
+        assert_eq!(reversed.look, [0.5, -0.5]);
+        assert_eq!(sample().movement, [0.2, 0., 0.]);
+    }
+
+    #[test]
+    fn mapped_trigger_press_tracks_threshold_crossings_and_disconnect() {
+        use InputCode as K;
+        let mut input = InputSystem::new();
+        input.connect_gamepad(0, true, "Xbox Wireless Controller");
+        let pad = [(K::key_m, Some(K::gamepad_right_trigger))];
+        let sample = |i: &InputSystem| {
+            let c = Controls::sample(0.01, Some(i), [0.; 2]).with_controller(&pad);
+            (c.pressed(K::key_m), c.down(K::key_m), c.prompt(K::key_m))
+        };
+        input.set_gamepad_trigger(0, K::gamepad_right_trigger, 0.7);
+        assert_eq!(sample(&input), (true, true, "RT".into()));
+        input.begin_frame();
+        input.set_gamepad_button(0, K::gamepad_right_trigger, true);
+        assert_eq!(sample(&input), (false, true, "RT".into()));
+        input.connect_gamepad(0, false, "");
+        assert_eq!(sample(&input), (false, false, "M".into()));
+    }
+
+    #[test]
+    fn configured_controls_keep_the_source_frame_and_joysticks_independent() {
+        use InputCode as K;
+        let mut input = InputSystem::new();
+        input.set_key(K::key_i, true);
+        input.set_key(K::key_g, true);
+        let keys = [(K::key_w, K::key_g), (K::key_m, K::key_i)];
+        let frame = Controls::sample(0.01, Some(&input), [0.1, 0.2]).configured(&keys, [2., -1.]);
+        assert!(frame.pressed(K::key_m));
+        assert_eq!(frame.look, [0.2, -0.2]);
+        assert_eq!(frame.movement, [0., 1., 0.]);
+        assert_eq!(frame.driving(&mut 0.).1, 1.);
+        input.set_key(K::key_g, false);
+        let raw = Controls::sample(0.01, Some(&input), [0.; 2]);
+        assert_eq!(key_label(raw.bound_key(K::key_m)), "M");
+        assert!(!raw.pressed(K::key_m));
+        let frame = raw.configured(&keys, [1.; 2]);
+        assert_eq!(frame.movement, [0.; 3]);
+        assert_eq!(frame.driving(&mut 0.).1, 0.);
     }
 
     #[test]
@@ -392,6 +791,9 @@ mod tests {
         input.set_gamepad_stick(1, K::gamepad_right_stick, Axis2d { x: 0.5, y: -0.3 });
         input.set_gamepad_button(1, K::gamepad_face_west, true);
         let frame = Controls::new(50, Some(&input), [0.; 2]);
+        let stick_look = frame.look;
+        let frame = frame.configured(&[], [2., -1.]);
+        assert_eq!(frame.look, stick_look);
         assert!(frame.using_gamepad() && frame.pressed(K::gamepad_face_west));
         assert_eq!(frame.movement, [-0.25, 0.5, 0.]);
         assert!(frame.look[0] > 0. && frame.look[1] < 0.);

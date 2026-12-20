@@ -246,6 +246,7 @@ uint cone_view() {
 bool cone_direct_lamps_on() {
     return (pc.lamp.x & CONE_DIRECT_LAMPS_FLAG) != 0u;
 }
+#include "cone_shadow_range.glsl"
 bool cone_sun_on() {
     return (pc.lamp.x & CONE_SUN_FLAG) != 0u;
 }
@@ -2447,6 +2448,7 @@ vec3 cone_sun(vec3 pos, vec3 n, bool two_sided, bool march, out bool edge) {
     if (light.r + light.g + light.b <= 0.0) {
         return vec3(0.0);
     }
+    if (cone_skip_shadow(pos)) return light;
     float share = field_sun(pos, n);
     // March partial static coverage and sunlit rays crossing a moving
     // solid. Apply rigid mesh shadows separately once visibility is known.

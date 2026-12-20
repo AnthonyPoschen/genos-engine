@@ -202,11 +202,19 @@ fn launch_editor(project: Option<preview::Launch>) -> ! {
 use genos_editor_dock::input::{held, keys, lateral_keys, walk};
 
 fn vehicle_steering(input: &InputSystem, previous: f32) -> f32 {
-    match lateral_keys(input, |k| input.keyboard.down(k)) {
+    steering_axis(
+        lateral_keys(input, |k| input.keyboard.down(k)),
+        lateral_keys(input, |k| input.keyboard.pressed(k)),
+        previous,
+    )
+}
+
+fn steering_axis(held: (bool, bool), pressed: (bool, bool), previous: f32) -> f32 {
+    match held {
         (true, false) => 1.,
         (false, true) => -1.,
         (false, false) => 0.,
-        (true, true) => match lateral_keys(input, |k| input.keyboard.pressed(k)) {
+        (true, true) => match pressed {
             (true, false) => 1.,
             (false, true) => -1.,
             _ => previous,
@@ -242,6 +250,7 @@ struct Rig {
     play: Option<preview::Play>,
     preview: Option<Box<dyn preview::Preview>>,
     preview_ms: u64,
+    launch_filter: genos_load::Anisotropy,
     live: LiveScene,
     tools: genos_debug::Tools,
     camera: Camera,
@@ -415,23 +424,23 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
     // the runtime copy as a change and wipe the drives.
     live.replace_scene(editor.scene().clone());
     let host = genos_mcp::Host::new(editor.scene().clone(), camera.clone());
-    let documents = documents::Documents::new(&editor);
     let port = opts.mcp_port.unwrap_or_else(genos_mcp::listen_port);
     let server = genos_mcp::Server::start_on(host, port)?;
     eprintln!("genos-editor mcp {}", server.url());
     let size = (renderer.width(), renderer.height());
     let initial_pipelines = renderer.pipeline_times().len();
     let mut rig = Rig {
+        documents: documents::Documents::new(&editor),
         brush: grass_brush::Brush::new(opts.grass_brush && live.terrain_grass().is_some(), &opts.out),
         editor,
         vehicle,
         play,
         preview: None,
         preview_ms: 0,
+        launch_filter: materials.anisotropy,
         live,
         tools,
         camera,
-        documents,
         epoch: 0,
         motion: None,
         viewer_gpu,
@@ -678,6 +687,10 @@ fn draw_frame(
     if let Some(prepared) = rig.editor.take_prepared_mesh() {
         rig.viewer_world = prepared;
     }
+    let preview = rig.preview.as_deref().filter(|_| rig.editor.viewer_document().is_none());
+    let studio = preview.and_then(preview::Preview::world);
+    let default_aa = if studio.is_some() || rig.vehicle.is_some() { Antialias::Fxaa } else { Antialias::Off };
+    preview::apply_graphics(renderer, preview, rig.launch_filter, default_aa);
     let pixels = if let Some(screen) = rig.preview.as_ref().and_then(|p| p.screen()) {
         renderer.present_pixels(renderer.width(), renderer.height(), screen)?;
         want.then(|| screen.to_vec())
@@ -712,13 +725,11 @@ fn draw_frame(
                 false,
             )?
         }
-    } else if let Some(studio) = rig.preview.as_ref().and_then(|p| p.world()) {
+    } else if let Some(studio) = studio {
         renderer.set_scope(None);
-        renderer.set_antialias(Antialias::Fxaa);
         renderer.draw_with_overlay(studio, &rig.camera, overlay, want, false)?
     } else {
         renderer.set_scope(None);
-        renderer.set_antialias(if rig.vehicle.is_some() { Antialias::Fxaa } else { Antialias::Off });
         renderer.draw_with_overlay(rig.live.world(), &rig.camera, overlay, want, false)?
     };
     if shot {

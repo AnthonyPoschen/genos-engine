@@ -6,6 +6,20 @@ The renderer owns the Vulkan draw. It turns a world and a camera into one presen
 
 A game can submit fixed shapes today, and can submit meshes, particles, and shader draws as those features grow. Objects outside the view are not rasterized. Hidden objects are not rasterized. Both still feed the light field when `affects_light` is true.
 
+## Project view limits
+
+Call `Renderer::set_view_quality` before drawing to cap the camera’s far
+plane in metres and choose a direct shadow level. Either argument can be
+`None` to use the scene default. Editor Play clears both limits on exit.
+Terrain streaming and gameplay still use the full scene.
+
+Off skips direct shadows. Low, Medium and High let the cone renderer trace
+sun shadows up to 75 m, 300 m and the full view respectively. Moving lamp
+maps use 5, 13 and 21 rays per cell. Indirect lighting still respects walls.
+Run `cargo test -p genos-render --test gate_presented landscape_props_block_the_sun_until_hidden -- --nocapture`
+to compare presented sunlight with and without a caster, at two ranges,
+with a clipped far plane and after restoring the default.
+
 ## Transient defocus
 
 `Renderer::set_defocus` controls scene softness on the current view. Read it back with `Renderer::defocus`.

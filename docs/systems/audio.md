@@ -367,6 +367,12 @@ The following roles feed the seven mixer buckets. A running engine needs all thr
 
 Use `genos_audio::environment::Soundscape::open(device, bank_path)` to run this library on a device or a stepped capture. `update(generation, dt, frame, environment)` takes seconds and local positions in metres. Supply an empty command list. A new generation cancels old sounds. The same generation keeps each active loop on one handle as pitch, gain and position change. Read `levels()` for source values and `audio().stats()` for worker timing, rejection and drop counters. All seven World buckets follow `audio().master()`. A game can still supply its own clips and bucket names through `start_audio`.
 
+`LiveAudio::update_with_gain` takes a linear amplitude from 0 to 1 and
+sets the master level before submitting the current sources. The level
+takes effect on the first frame after the bank loads. `LiveAudio::update`
+uses unity gain. Muting preserves the level. Run `cargo test -p genos-audio
+--lib environment_level_applies_on_load` to check this with a null device.
+
 The editor and water trial use `LiveAudio`. Project previews can supply [boat sources](editor/README.md#preview-project-controls). The mixer samples the current physical wake field, including the update that clears the last wake. Its first audible input starts a loader thread for the resident bank and device. The simulation polls for completion without waiting. It starts from the latest state, so brief events during loading can be missed. A device or decode failure reports once and leaves simulation running. The path worker traces poses and the device thread mixes them. A stalled caller holds the last controls until its next update. Supply the missing or invalid file named in the diagnostic and restart the session. Changing a bank requires no engine build.
 
 | Bucket | What drives it |

@@ -16,6 +16,8 @@ mod common;
 mod filtering;
 #[path = "gate_presented/hangar.rs"]
 mod hangar;
+#[path = "gate_presented/landscape_sun.rs"]
+mod landscape_sun;
 #[path = "gate_presented/plant_hiz.rs"]
 mod plant_hiz;
 #[path = "gate_presented/plant_skyline.rs"]
@@ -1066,99 +1068,7 @@ fn terrain_sky_lights_a_lid_more_than_its_shaded_side() {
 
 #[test]
 fn landscape_props_block_the_sun_until_hidden() {
-    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
-    use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Vec3};
-
-    let (_gpu, mut owner) = open();
-    let mut world = card::empty_world();
-    world.terrain_horizon_m = 64_000.0;
-    world.scene.lighting = LightingSettings::preset(LightingPreset::High);
-    world.scene.hdr = HdrSettings::legacy_bytes();
-    world.scene.push_light(Light {
-        position: Vec3::ZERO,
-        direction: Vec3::new(0.0, -1.0, -1.0),
-        color: [3.0; 3],
-    });
-    let centre = Vec3::new(-12_230.0, 207.25, -16_440.0);
-    let mut camera = Camera::opening();
-    camera.set_pose(centre + Vec3::new(0.0, 0.0, 3.0), 0.0, 0.0);
-    camera.far = 65_000.0;
-
-    let panel = |x: f32, y: f32, z: f32, half: f32| {
-        [
-            [x - half, y - half, z],
-            [x + half, y - half, z],
-            [x + half, y + half, z],
-            [x - half, y + half, z],
-        ]
-    };
-    let mesh = |positions: Vec<[f32; 3]>, indices| GltfMesh {
-        primitives: vec![Primitive {
-            normals: vec![[0.0, 0.0, 1.0]; positions.len()],
-            positions,
-            indices,
-            material: Some(0),
-            ..Primitive::default()
-        }],
-        ..GltfMesh::default()
-    };
-    let instance = |mesh, at: Vec3| {
-        let mut transform = genos_render::identity_pose();
-        transform[12..15].copy_from_slice(&[at.x, at.y, at.z]);
-        MeshInstance {
-            mesh,
-            transform,
-            node_name: None,
-            skin: None,
-        }
-    };
-    let mut receiver = panel(0.0, 0.0, 0.0, 2.5).to_vec();
-    receiver.extend(panel(-1.5, 1.8, 1.8, 0.4));
-    let above_view = centre + Vec3::new(0.0, 1.8, 1.8);
-    let model = GltfScene {
-        meshes: vec![
-            mesh(receiver, vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]),
-            mesh(panel(0.0, 0.0, 0.0, 0.4).to_vec(), vec![0, 1, 2, 0, 2, 3]),
-        ],
-        instances: vec![instance(0, centre), instance(1, above_view)],
-        materials: vec![PbrMaterial {
-            metallic: 0.0,
-            ..PbrMaterial::default()
-        }],
-        ..GltfScene::default()
-    };
-    let caster = world
-        .add_landscape_instances(&model)
-        .find_map(|(instance, object)| (instance == 1).then_some(object))
-        .expect("offscreen panel");
-
-    let mut sample = |world: &World| {
-        let view = DebugView {
-            mode: ViewMode::Direct,
-            ..DebugView::default()
-        };
-        let frame = settled(&mut owner.window, &mut owner.device, world, &camera, view);
-        let width = usize::try_from(owner.device.width()).expect("width");
-        let height = usize::try_from(owner.device.height()).expect("height");
-        let mid = (height / 2) * width + width / 2;
-        let light = frame.luma();
-        [light[mid - width / 4], light[mid], light[mid + width / 4]]
-    };
-    let [self_shadow, shadow, lit] = sample(&world);
-    world.objects[caster].hidden = true;
-    let [remaining, clear, reference] = sample(&world);
-    eprintln!(
-        "landscape sun gate [self, neighbour, lit] before [{self_shadow}, {shadow}, {lit}] \
-         hidden [{remaining}, {clear}, {reference}]"
-    );
-    assert!(
-        lit > 80.0
-            && self_shadow.max(shadow).max(remaining) < lit * 0.25
-            && (clear - lit).abs() < 3.0
-            && (reference - lit).abs() < 3.0,
-        "offscreen shadow or removal failed (guard {})",
-        genos_render::LANDSCAPE_SUN
-    );
+    landscape_sun::landscape_props_block_the_sun_until_hidden();
 }
 
 #[test]

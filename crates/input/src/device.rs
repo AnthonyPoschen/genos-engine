@@ -298,11 +298,9 @@ impl GamepadDevice {
 
     /// True on the frame a button or a digital stick direction goes down.
     pub fn pressed(&self, code: InputCode) -> bool {
-        if let Some(index) = gamepad_button_index(code) {
-            return self.prev_buttons[index] == ButtonState::Up
-                && self.buttons[index] == ButtonState::Down;
-        }
+        // A trigger may be reported as a button, an axis, or both.
         self.down(code)
+            && !gamepad_button_index(code).is_some_and(|i| self.prev_buttons[i] == ButtonState::Down)
             && !axis_down(
                 self.prev_left_stick,
                 self.prev_right_stick,
@@ -347,12 +345,17 @@ impl GamepadDevice {
     }
 
     pub fn axis2d(&self, code: InputCode) -> Option<Axis2d> {
+        self.axis2d_with_deadzone(code, self.deadzone(code))
+    }
+
+    /// Filter the original sample without changing the device's shared calibration.
+    pub fn axis2d_with_deadzone(&self, code: InputCode, deadzone: f32) -> Option<Axis2d> {
         let stick = match code {
             InputCode::gamepad_left_stick => self.left_stick,
             InputCode::gamepad_right_stick => self.right_stick,
             _ => return None,
         };
-        Some(apply_deadzone(stick, self.deadzone(code)))
+        Some(apply_deadzone(stick, deadzone.clamp(0., 0.95)))
     }
 
     fn deadzone(&self, code: InputCode) -> f32 {

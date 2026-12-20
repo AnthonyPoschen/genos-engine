@@ -777,6 +777,13 @@ int genos_x11_set_title(struct GenosX11 *win, const char *title) {
     return 0;
 }
 
+int genos_x11_set_size(struct GenosX11 *win, int width, int height) {
+    if (!win || !win->display) return -1;
+    XResizeWindow(win->display, win->window, (unsigned)width, (unsigned)height);
+    XFlush(win->display);
+    return 0;
+}
+
 int genos_x11_set_fullscreen(struct GenosX11 *win, int fullscreen) {
     XEvent message;
     if (!win || !win->display) {

@@ -148,6 +148,7 @@ extern "C" {
     #[cfg_attr(not(test), allow(dead_code))]
     fn genos_window_pump_size() -> c_int;
     fn genos_window_set_pointer_capture(window: *mut c_void, capture: c_int) -> c_int;
+    fn genos_window_set_size(window: *mut c_void, width: c_int, height: c_int) -> c_int;
     fn genos_window_set_fullscreen(window: *mut c_void, fullscreen: c_int) -> c_int;
     fn genos_window_set_title(window: *mut c_void, title: *const i8) -> c_int;
     fn genos_window_destroy(window: *mut c_void);
@@ -402,6 +403,23 @@ impl Window {
     /// Show the cursor and let it leave the window.
     pub fn unlock_cursor(&mut self) -> Result<(), String> {
         self.set_pointer_capture(false)
+    }
+
+    /// Request the window's client area in pixels. The compositor may constrain
+    /// the size. Always use the dimensions of the next pumped frame for drawing.
+    ///
+    /// # Errors
+    /// Invalid dimensions or a rejected native request.
+    pub fn set_size(&mut self, width: u32, height: u32) -> Result<(), String> {
+        if !(1..=65535).contains(&width) || !(1..=65535).contains(&height) {
+            return Err("invalid client size".into());
+        }
+        let w = c_int::try_from(width).map_err(|e| e.to_string())?;
+        let h = c_int::try_from(height).map_err(|e| e.to_string())?;
+        if unsafe { genos_window_set_size(self.raw, w, h) } != 0 {
+            return Err("window size request failed".into());
+        }
+        Ok(())
     }
 
     /// Ask the compositor for fullscreen or a normal window.

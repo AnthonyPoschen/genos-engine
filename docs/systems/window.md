@@ -100,6 +100,24 @@ Call `lock_cursor` when look capture starts. Call `unlock_cursor` when the pause
 
 Give `window.display` and `window.surface` to the renderer. The window does not draw.
 
+`Window::set_size` requests the windowed client size in pixels. Use the width and height
+returned by `pump`, since a tiling compositor can constrain the window. Fullscreen
+uses the desktop size. The standalone game waits for the windowed mode event
+before restoring the requested size.
+
+Standalone projects can supply `Preview::window_size`, `fullscreen`, `vsync` and
+`fps_limit`. The default client size is 1280×720. VSync on requests FIFO. Off
+prefers immediate, then mailbox, then FIFO. The default prefers mailbox,
+then immediate, then FIFO. A positive frame limit counts work and presentation
+time toward each frame budget. The game logs the requested settings and the
+actual Vulkan mode when they change. Editor Play leaves the host window alone.
+
+On a floating desktop with Vulkan, run
+`cargo test -p genos-editor --lib resize_and_change_presentation -- --ignored --nocapture`.
+This presents frames while changing client sizes, fullscreen and VSync and checks
+the resulting drawable sizes. With a headless Weston compositor, use the Pixman
+renderer and the Lavapipe Vulkan driver for this check.
+
 ## Limits
 
 X11 opens when the session has `DISPLAY` and no `WAYLAND_DISPLAY`, and when a `WAYLAND_DISPLAY` connect fails. A named Wayland display does not fall back. X11 fullscreen is a `_NET_WM_STATE_FULLSCREEN` request, confirmed on a later pump. `WM_STATE` iconic, or an unmap, sets `Frame.minimized`. There is no compositor ping. `genos_window_dispatch` drains the X queue. `XI_TouchBegin`, `XI_TouchUpdate`, and `XI_TouchEnd` are the touch samples. The horizontal wheel is ignored. Win32 fullscreen is a borderless window the size of the nearest monitor, applied in `set_mode`, and reported on the next pump. Cocoa fullscreen is `toggleFullScreen`. The flag is set when the request is made, and `windowDidEnterFullScreen` confirms it. A side thread does not pump the Win32 queue or the Cocoa queue: messages stay on the thread that created the window. There is no compositor ping on Win32 or Cocoa. `WM_KILLFOCUS` releases the pointer grab. `SIZE_MINIMIZED` pauses the frame. A button press calls `SetCapture` and the matching release calls `ReleaseCapture`. Raw mouse motion asks for the packet size, reuses one buffer, and turns `MOUSE_MOVE_ABSOLUTE` into a pixel delta. The first absolute sample is not a delta. Cocoa pointer capture hides the cursor and stops it from moving. A precise scroll wheel is divided by 10 so a notch stays near 1. `windowShouldClose` returns no and sets the close request. `finishLaunching` runs before the window is ordered front, and each pump drains `nextEvent` then updates the windows. Modifier flags are the per-side device masks.

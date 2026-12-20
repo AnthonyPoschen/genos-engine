@@ -33,21 +33,34 @@ impl Sound {
 
     pub(super) fn update(&mut self, rig: &Rig, dt: f32) {
         let visible = !rig.live.loading() && rig.editor.viewer_document().is_none();
-        let (frame, mut environment) = self.sample(
+        if let Some(project) = rig.preview.as_deref().filter(|_| visible) {
+            self.update_project(&rig.camera, &rig.live, project, dt);
+            return;
+        }
+        let (frame, environment) = self.sample(
             &rig.camera,
             visible.then_some(&rig.live),
             rig.vehicle.as_ref(),
         );
-        let preview = rig.preview.as_ref().filter(|_| visible);
-        self.output.set_muffle(preview.map_or(0.0, |game| game.muffle()));
-        if let Some(preview) = preview {
-            environment.boat = preview.motorboat();
-            environment.drive = preview.drive_sound(&rig.live);
-        }
+        self.output.set_muffle(0.0);
         self.output.update(rig.live.epoch(), dt, frame, environment);
     }
 
-    pub(super) fn sample(
+    pub(super) fn update_project(
+        &mut self,
+        camera: &Camera,
+        live: &LiveScene,
+        project: &dyn super::preview::Preview,
+        dt: f32,
+    ) {
+        let (frame, mut environment) = self.sample(camera, Some(live), None);
+        self.output.set_muffle(project.muffle());
+        environment.boat = project.motorboat();
+        environment.drive = project.drive_sound(live);
+        self.output.update_with_gain(live.epoch(), dt, frame, environment, project.environment_gain());
+    }
+
+    fn sample(
         &mut self,
         camera: &Camera,
         scene: Option<&LiveScene>,

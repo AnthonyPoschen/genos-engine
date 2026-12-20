@@ -1,3 +1,5 @@
+mod display;
+use display::{Display, Output};
 use super::{
     f32_of,
     preview::{Controls, LiveScene, OpenPreview, PlayMenu, Preview, ScreenInput},
@@ -64,7 +66,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
     let mut project = open(&mut live)?;
-    let mut window = Window::open_named_on(1280, 720, id, title, None)?;
+    let mut window = Display::read(project.as_ref()).open(id, title)?;
     window.install_seat_pump();
     Renderer::set_blocker(genos_window::seat_enter, genos_window::seat_leave);
     let first = window.pump();
@@ -122,15 +124,19 @@ fn play(
     mut frames: Option<u32>,
     out: &Path,
 ) -> Result<(), String> {
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
+    let (window, renderer) = (&mut *owner.window, &mut *owner.device);
     let mut focus = FocusGate::default();
     let mut input = InputSystem::new();
     let mut pointer = PointerLock::default();
     let mut clock = Instant::now();
     let mut sound = Sound::project(None);
+    let launch_filter = renderer.material_settings().anisotropy;
+    let default_aa = renderer.antialias();
     let mut menu = None;
+    let mut output = Output::default();
     loop {
+        let started = Instant::now();
+        output.apply(window, renderer, Display::read(project))?;
         let frame = window.pump();
         if frame.closing {
             break;
@@ -166,14 +172,14 @@ fn play(
             controls.menu_choice = PlayMenu::game_overlay(menu.as_ref(), "", viewport, position).1;
         }
         let view = project.update(live, controls)?;
+        if project.exit_requested() {
+            break;
+        }
+        super::preview::apply_graphics(renderer, Some(project), launch_filter, default_aa);
         camera.set_pose(view.eye, view.yaw, view.pitch);
         live.pump(camera, renderer)?;
         if let Some(sound) = &mut sound {
-            let (listener, mut environment) = sound.sample(camera, Some(live), None);
-            sound.output.set_muffle(project.muffle());
-            environment.boat = project.motorboat();
-            environment.drive = project.drive_sound(live);
-            sound.output.update(live.epoch(), dt, listener, environment);
+            sound.update_project(camera, live, project, dt);
         }
         menu = project.menu();
         let looking = active
@@ -191,13 +197,8 @@ fn play(
             last.then(|| screen.to_vec())
         } else if project.has_overlay() {
             super::preview::draw_quads(renderer, Some(project), viewport)?;
-            let rects = if let Some((rects, lines)) = project.overlay(viewport) {
-                renderer.set_overlay_lines(&lines);
-                rects
-            } else {
-                renderer.set_overlay_lines(&[]);
-                Vec::new()
-            };
+            let (rects, lines) = project.overlay(viewport).unwrap_or_default();
+            renderer.set_overlay_lines(&lines);
             let world = project.world().unwrap_or_else(|| live.world());
             renderer.draw_with_overlay(world, camera, &rects, last, false)?
         } else {
@@ -219,6 +220,7 @@ fn play(
             *count -= 1;
         }
         live.advance(dt);
+        output.pace(started);
     }
     project.leave(live);
     Ok(())

@@ -1440,7 +1440,7 @@ impl Gpu {
         } else {
             0
         };
-        let flags = sight | seat;
+        let flags = sight | seat | self.lighting.view_quality.cone_flags(self.lighting.settings.shadows.enabled);
         let radius = cone.lamp_radius.to_bits();
         let finest = cone.finest_probe_level();
         let view = match cone.view {
