@@ -342,7 +342,7 @@ impl RoadCar {
             if let Some(wheel) = ride.tune.wheel {
                 let vertical = p.travel_axis.dot(impulse);
                 ride.wheel_speed[i] += vertical / wheel.unsprung_kg;
-                ride.apply_chassis(body, wheel, i, impulse - Vec3::Y * vertical);
+                ride.apply_chassis(body, wheel, p.arm, impulse - Vec3::Y * vertical);
             } else {
                 body.apply_impulse(p.arm, impulse);
             }

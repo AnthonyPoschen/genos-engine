@@ -667,3 +667,33 @@ fn rigid_tyre_reaches_the_road_as_the_inside_wheel_unloads() -> Result<(), &'sta
     assert!(airborne.wheels()[3][13] > airborne.pose.hubs[3].y + 0.8);
     Ok(())
 }
+
+#[test]
+fn parked_load_compresses_the_near_corner_and_releases() -> Result<(), &'static str> {
+    for mut car in [truck()?, compliant_truck()?] {
+        let start = Mat4::from_cols(car.body()).transform_point(Vec3::ZERO);
+        let point = Vec3::new(0.95, 0.5, 1.5);
+        for _ in 0..2 {
+            car.settle(1., 100., point, &FLAT, &mut [])?;
+        }
+        let [fl, fr, rl, rr] = car.suspension().ok_or("missing suspension")?.loads;
+        assert!(
+            (fl + fr + rl + rr - 30_411.).abs() < 10.,
+            "{:?}",
+            [fl, fr, rl, rr]
+        );
+        assert!(rr > rl + 300. && rr > fr + 300.);
+        let pose = Mat4::from_cols(car.body());
+        let parked = pose.transform_point(Vec3::ZERO);
+        assert_eq!((start.x, start.z), (parked.x, parked.z));
+        assert!(pose.transform_point(point).y < point.y - 0.01);
+        assert!(pose.transform_vector(Vec3::X).y < 0.);
+        assert!(pose.transform_vector(Vec3::Z).y < 0.);
+        for _ in 0..2 {
+            car.settle(1., 0., point, &FLAT, &mut [])?;
+        }
+        let height = Mat4::from_cols(car.body()).transform_point(point).y;
+        assert!((height - point.y).abs() < 0.001);
+    }
+    Ok(())
+}

@@ -538,6 +538,18 @@ Call `park` on exit. In `leave`, call `remove` in reverse spawn order
 before removing models you loaded earlier. The `project_vehicle` test
 checks that a failed spawn and a full teardown restore the world.
 
+For a parked vehicle, call `settle` each frame with elapsed seconds,
+the supported mass in kg and the contact point in vehicle coordinates.
+A nonzero load requires suspension. Each tick applies the weight at that
+point. Inspect `body()` for the resulting pitch, roll and height. Pass
+zero kg to release the load. The load applies only during `settle`.
+`present` resets the local suspension to the supplied pose.
+
+Call `set_hatch_opening` before placement to set a fraction of
+`hatch_degrees`, from 0 (closed) to 1 (open). Read the fraction with
+`hatch_opening()`. A driver can press **H** to reverse the hatch.
+The setter rejects a missing hatch or a fraction outside the range.
+
 For automation check `camera.play_available` in `editor.context`, drive
 `{"do":"command","id":"play"}`, then send the same command with id
 `stop`. Verify the original camera and the absence of transient objects
