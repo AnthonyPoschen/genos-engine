@@ -50,7 +50,9 @@ still needs authenticated transport and admission policy.
 5. Create each guest with `Remote::connect(address, manifest)`. Call
    `Remote::poll(now_us, input)` on a monotonic clock, including when idle.
    It retries the join every 250 ms. Use the assigned owner after admission.
-   An idle peer expires after 10 seconds.
+   Call `Host::notify_shutdown()` before closing a listening session. The
+   next guest poll reports that the host ended the session. This UDP notice
+   is best effort. If it is lost, an idle peer expires after 10 seconds.
 6. Drive the server with `TickClock` at 60 Hz. The following order applies
    once per tick, including catch-up ticks.
 

@@ -16,8 +16,10 @@ const JOIN: &[u8] = b"GNJ";
 const CHALLENGE: &[u8] = b"GNC";
 const ACCEPT: &[u8] = b"GNA";
 const REFUSE: &[u8] = b"GNR";
+const END: &[u8] = b"GNE";
 
 struct Peer {
+    challenge: [u8; 8],
     key: Option<[u8; 32]>,
     owner: NetId,
     connection: ConnectionId,
@@ -97,6 +99,17 @@ impl<W: Write> Host<W> {
     #[must_use]
     pub fn connected(&self) -> usize {
         self.server.peers.len()
+    }
+
+    /// Best-effort notice before dropping a listening host. Lost notices
+    /// fall back to the normal idle timeout. No simulation tick is needed.
+    pub fn notify_shutdown(&mut self) {
+        for (&addr, peer) in &self.peers {
+            let message = [END, &peer.challenge].concat();
+            if self.socket.send(addr, &message).is_err() {
+                self.rejected += 1;
+            }
+        }
     }
 
     /// Release a guest immediately. The caller owns cleanup of its body.
@@ -210,15 +223,16 @@ impl<W: Write> Host<W> {
         if proof.is_empty() {
             return Ok([CHALLENGE, &challenge(epoch)].concat());
         }
-        let (proof, extra) = proof.split_at(8);
+        let (proof, extra) = proof.split_first_chunk::<8>().ok_or("invalid challenge")?;
         let key = extra.try_into().ok();
-        if proof != challenge(epoch) && proof != challenge(epoch.saturating_sub(1)) {
+        if *proof != challenge(epoch) && *proof != challenge(epoch.saturating_sub(1)) {
             return Err("expired challenge");
         }
-        let (id, owner) = if let Some(peer) = self.peers.get(&from) {
+        let (id, owner) = if let Some(peer) = self.peers.get_mut(&from) {
             if peer.key != key {
                 return Err("address in use");
             }
+            peer.challenge = *proof;
             (peer.connection, peer.owner)
         } else {
             if !self.server.has_capacity() {
@@ -233,6 +247,7 @@ impl<W: Write> Host<W> {
             self.peers.insert(
                 from,
                 Peer {
+                    challenge: *proof,
                     key,
                     owner,
                     connection: id,
@@ -324,13 +339,20 @@ impl Remote {
     /// Use a monotonic clock. Queue reliable actions on the connected client.
     ///
     /// # Errors
-    /// The socket failed, the host refused admission or the connection timed out.
+    /// The socket failed, the host refused admission or ended the session,
+    /// or the connection timed out.
     pub fn poll(&mut self, now_us: u64, input: Option<InputFrame>) -> Result<(), String> {
         for (from, bytes) in self.socket.receive_limit(MAX_DATAGRAMS)? {
             if from != self.host {
                 continue;
             }
             if let Some(client) = &mut self.client {
+                if let Some(proof) = bytes.strip_prefix(END) {
+                    if self.challenge.as_ref().is_some_and(|c| c == proof) {
+                        return Err("The host ended the session.".into());
+                    }
+                    continue;
+                }
                 if client.receive(now_us, &bytes).is_ok() {
                     self.last_heard = Some(now_us);
                 }
@@ -559,6 +581,19 @@ mod tests {
         }
         assert_eq!(remote.owner, Some(OWNER));
         (host, remote)
+    }
+
+    #[test]
+    fn a_host_can_end_the_session_without_waiting_for_an_idle_timeout() {
+        let (mut host, mut remote) = connected();
+        let addr = *host.peers.keys().next().unwrap();
+        let mut stale = remote.challenge.unwrap();
+        stale[0] ^= 1;
+        host.socket.send(addr, &[END, &stale].concat()).unwrap();
+        remote.poll(3, None).unwrap();
+        host.notify_shutdown();
+        drop(host);
+        assert_eq!(remote.poll(4, None).unwrap_err(), "The host ended the session.");
     }
 
     #[test]
