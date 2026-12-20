@@ -23,22 +23,31 @@ layout(std430, set = 0, binding = 10) readonly buffer OverlayAtlas {
     uint texels[];
 } overlay_atlas;
 
+const float CHANNEL_MAX = 255.0;
+const float TEXEL_CENTER = 0.5;
+const float EDGE_COVERAGE = 0.5;
+const float SPRITE_SHADE_LIMIT = -2.5;
+const float SHAPE_SHADE_LIMIT = -0.5;
+const float SPRITE_ALPHA_OFFSET = 3.0;
+const float SPRITE_ALPHA_CUTOFF = 0.004;
+const float SHAPE_ALPHA_CUTOFF = 0.002;
+
 vec4 particle_texel_at(int x, int y) {
     int w = int(particle_image.width);
     int h = int(particle_image.height);
     x = clamp(x, 0, w - 1);
     y = clamp(y, 0, h - 1);
     uint packed = particle_image.texels[uint(y) * particle_image.width + uint(x)];
-    float r = float(packed & 255u) / 255.0;
-    float g = float((packed >> 8u) & 255u) / 255.0;
-    float b = float((packed >> 16u) & 255u) / 255.0;
-    float a = float((packed >> 24u) & 255u) / 255.0;
+    float r = float(packed & 255u) / CHANNEL_MAX;
+    float g = float((packed >> 8u) & 255u) / CHANNEL_MAX;
+    float b = float((packed >> 16u) & 255u) / CHANNEL_MAX;
+    float a = float((packed >> 24u) & 255u) / CHANNEL_MAX;
     return vec4(r, g, b, a);
 }
 
 vec4 particle_bilinear(vec2 uv) {
-    float x = uv.x * float(particle_image.width) - 0.5;
-    float y = uv.y * float(particle_image.height) - 0.5;
+    float x = uv.x * float(particle_image.width) - TEXEL_CENTER;
+    float y = uv.y * float(particle_image.height) - TEXEL_CENTER;
     int x0 = int(floor(x));
     int y0 = int(floor(y));
     float tx = x - float(x0);
@@ -71,10 +80,10 @@ vec4 overlay_texel_at(int x, int y) {
     x = clamp(x, 0, w - 1);
     y = clamp(y, 0, h - 1);
     uint packed = overlay_atlas.texels[uint(y) * overlay_atlas.width + uint(x)];
-    float r = float(packed & 255u) / 255.0;
-    float g = float((packed >> 8u) & 255u) / 255.0;
-    float b = float((packed >> 16u) & 255u) / 255.0;
-    float a = float((packed >> 24u) & 255u) / 255.0;
+    float r = float(packed & 255u) / CHANNEL_MAX;
+    float g = float((packed >> 8u) & 255u) / CHANNEL_MAX;
+    float b = float((packed >> 16u) & 255u) / CHANNEL_MAX;
+    float a = float((packed >> 24u) & 255u) / CHANNEL_MAX;
     return vec4(r, g, b, a);
 }
 
@@ -82,8 +91,8 @@ vec4 overlay_bilinear(vec2 uv) {
     if (overlay_atlas.width == 0u || overlay_atlas.height == 0u) {
         return vec4(0.0);
     }
-    float x = uv.x * float(overlay_atlas.width) - 0.5;
-    float y = uv.y * float(overlay_atlas.height) - 0.5;
+    float x = uv.x * float(overlay_atlas.width) - TEXEL_CENTER;
+    float y = uv.y * float(overlay_atlas.height) - TEXEL_CENTER;
     int x0 = int(floor(x));
     int y0 = int(floor(y));
     float tx = x - float(x0);
@@ -98,18 +107,18 @@ vec4 overlay_bilinear(vec2 uv) {
 // Screen rectangles, lines, SDF rounded quads, and textured UI sprites.
 // Premultiplied alpha output so opaque rects (a=1) replace and translucent UI blends smoothly.
 void main() {
-    if (v_shade <= -2.5) {
-        float alpha = clamp(-(v_shade + 3.0), 0.0, 1.0);
+    if (v_shade <= SPRITE_SHADE_LIMIT) {
+        float alpha = clamp(-(v_shade + SPRITE_ALPHA_OFFSET), 0.0, 1.0);
         vec4 texel = overlay_bilinear(v_uv);
         float a = texel.a * alpha;
-        if (a < 0.004) {
+        if (a < SPRITE_ALPHA_CUTOFF) {
             discard;
         }
         vec3 rgb = v_albedo * texel.rgb;
         out_color = vec4(rgb * a, a);
         return;
     }
-    if (v_shade <= -0.5) {
+    if (v_shade <= SHAPE_SHADE_LIMIT) {
         float alpha = clamp(-(v_shade + 1.0), 0.0, 1.0);
         float cov;
         if (v_normal.z < 0.0) {
@@ -120,10 +129,10 @@ void main() {
             float rad = min(v_normal.z, min(v_normal.x, v_normal.y));
             vec2 q = abs(v_uv) - (v_normal.xy - vec2(rad));
             float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
-            cov = clamp(0.5 - d, 0.0, 1.0);
+            cov = clamp(EDGE_COVERAGE - d, 0.0, 1.0);
         }
         float a = alpha * cov;
-        if (a < 0.002) {
+        if (a < SHAPE_ALPHA_CUTOFF) {
             discard;
         }
         out_color = vec4(v_albedo * a, a);
