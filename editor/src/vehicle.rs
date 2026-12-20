@@ -645,20 +645,21 @@ impl Preview {
     }
 
     pub(super) fn drive_sound(&self, live: &LiveScene) -> Option<Drive> {
-        if !self.active {
-            return None;
-        }
+        self.active.then(|| self.engine_sound(live))
+    }
+
+    fn engine_sound(&self, live: &LiveScene) -> Drive {
         let body = Mat4::from_cols(self.car.body());
         let engine = body.transform_point(self.engine);
-        Some(Drive {
+        Drive {
             engine,
             forward: body.transform_vector(-Vec3::Z),
             speed_mps: self.car.speed(),
-            throttle: self.throttle,
+            throttle: if self.active { self.throttle } else { 0. },
             wind: live.terrain_wind_at(engine),
-            cab: self.cab,
+            cab: self.active && self.cab,
             rpm: None,
-        })
+        }
     }
 
     pub(super) fn looking(&self) -> bool {

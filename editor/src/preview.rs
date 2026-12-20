@@ -77,7 +77,9 @@ pub fn key_label(key: InputCode) -> String {
     }
 }
 
+#[derive(Clone)]
 pub struct Controls<'a> {
+    throttle_enabled: bool,
     pub screen: ScreenInput,
     /// Elapsed time, capped so a hitch cannot advance a whole journey.
     pub seconds: f32,
@@ -120,6 +122,7 @@ impl<'a> Controls<'a> {
                 .map(|(index, _)| index)
         });
         let mut controls = Self {
+            throttle_enabled: true,
             seconds,
             movement: input.map_or([0.; 3], super::walk),
             mouse_look: if input.is_some() { look } else { [0.; 2] },
@@ -320,6 +323,12 @@ impl<'a> Controls<'a> {
             || self.controller.is_none() && self.pressed(InputCode::gamepad_right_stick_press)
     }
 
+    /// Keep steering, braking and camera controls when propulsion is unavailable.
+    #[must_use]
+    pub fn without_throttle(&self) -> Self {
+        Self { throttle_enabled: false, ..self.clone() }
+    }
+
     /// Steering, throttle and braking for local and networked drivers.
     #[must_use]
     pub fn driving(&self, previous_key: &mut f32) -> (f32, f32, f32) {
@@ -364,7 +373,7 @@ impl<'a> Controls<'a> {
             }
             brake = brake.max(pedal(pad.left_trigger));
         }
-        (steer, if brake > 0. { 0. } else { throttle }, brake)
+        (steer, if self.throttle_enabled && brake == 0. { throttle } else { 0. }, brake)
     }
 }
 
@@ -816,11 +825,14 @@ mod tests {
         let frame = Controls::new(50, Some(&input), [0.; 2]);
         assert!(!frame.pressed(K::gamepad_face_west));
         assert_eq!(frame.driving(&mut key), (-0.25, 0.625, 0.));
+        assert_eq!(frame.without_throttle().driving(&mut key), (-0.25, 0., 0.));
         input.set_gamepad_button(1, K::gamepad_left_shoulder, true);
         let sample = |i: &InputSystem| Controls::new(50, Some(i), [0.; 2]).driving(&mut 0.);
         assert_eq!(sample(&input), (-0.25, -0.625, 0.));
         input.set_gamepad_trigger(1, K::gamepad_left_trigger, 0.25);
         assert_eq!(sample(&input), (-0.25, 0., 0.25));
+        let coasting = Controls::new(50, Some(&input), [0.; 2]).without_throttle();
+        assert_eq!(coasting.driving(&mut key), (-0.25, 0., 0.25));
         assert_eq!(
             Controls::new(50, None, [0.; 2]).driving(&mut key),
             (0., 0., 0.)

@@ -136,6 +136,12 @@ impl PreviewVehicle {
         self.vehicle.drive_sound(live)
     }
 
+    /// Sample engine audio even when the driver has left the vehicle.
+    #[must_use]
+    pub fn engine_sound(&self, live: &LiveScene) -> super::Drive {
+        self.vehicle.engine_sound(live)
+    }
+
     /// Drive one frame. Supply only the other vehicles' parked hulls.
     ///
     /// # Errors
