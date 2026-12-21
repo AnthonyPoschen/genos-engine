@@ -184,16 +184,24 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
     json::parse(text).ok()
 }
 
+fn projector_spec() -> CommandSpec {
+    spec("projectors", "Read the moving lights. Pass items to replace them with up to two cones. Each needs origin, direction, color (linear RGB), range and radius in metres, and spread (radius growth per metre). An empty list clears both.")
+}
+
+fn light_spec() -> CommandSpec {
+    spec(
+        "light",
+        "Edit a light: add (position, color, intensity), or index with on, color, intensity, position, path [[x,y,z],..] + frames (+ loop), remove, reset, solo; solo_off clears a solo and does not need an index.",
+    )
+}
+
 fn plain_specs() -> Vec<CommandSpec> {
     vec![
         spec("status", "Frame, pause state, view, camera, and whether the lighting has settled (stable, still_frames, picture_settled, cache_rays)."),
         spec("knobs", "List every knob the example publishes, with range and step. With name and value, set one first."),
-        spec("projectors", "Read the moving lights. Pass items to replace them with up to two cones. Each needs origin, direction, color (linear RGB), range and radius in metres, and spread (radius growth per metre). An empty list clears both."),
+        projector_spec(),
         spec("lights", "Every light: position, colour, range, distance, in_view, screen_share, impact (colour luminance x screen share), on."),
-        spec(
-            "light",
-            "Edit a light: add (position, color, intensity), or index with on, color, intensity, position, path [[x,y,z],..] + frames (+ loop), remove, reset, solo; solo_off clears a solo and does not need an index.",
-        ),
+        light_spec(),
         spec("level0_voxels", "Level-0 cascade voxels within radius (default 0.75 m) of around [x,y,z]: cell, level, axis, position, radiance, filled ring slots, and the four parent cells at twice the size (found, position, weight, radiance). Reply only; writes no file."),
         spec("objects", "Every solid: index, position, yaw, size, colour, edited."),
         spec("object", "Edit solid index: position, yaw, spin (rad/s), freeze (true/false), path [[x,y,z],..] + frames (+ loop), roughness and metallic (0-1, reference trace only until the specular pass lands), reset. Unknown fields are an error."),
