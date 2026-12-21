@@ -9,6 +9,7 @@ mod projected;
 pub(crate) use projected::DemandCache;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use genos_load::{Derivatives, TextureView};
 use genos_scene::Camera;
@@ -20,7 +21,7 @@ use crate::world::{in_view, transform_pose, Bounds, DrawKind, World};
 pub struct MipLevel {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
 }
 
 /// Box-filtered chain down to 1×1.
@@ -42,11 +43,6 @@ impl Chain {
             .map(|level| u64::try_from(level.rgba.len()).unwrap_or(u64::MAX))
             .collect()
     }
-
-    #[must_use]
-    pub fn total_bytes(&self) -> u64 {
-        self.level_bytes().into_iter().sum()
-    }
 }
 
 /// `rgba` is the full image. A short buffer is not a chain.
@@ -56,10 +52,10 @@ pub fn mip_chain(width: u32, height: u32, rgba: &[u8]) -> Option<Chain> {
     if width == 0 || height == 0 || rgba.len() < texels {
         return None;
     }
-    Some(rgba_chain(width, height, rgba[..texels].to_vec()))
+    Some(rgba_chain(width, height, rgba[..texels].to_vec().into()))
 }
 
-pub(crate) fn rgba_chain(width: u32, height: u32, rgba: Vec<u8>) -> Chain {
+pub(crate) fn rgba_chain(width: u32, height: u32, rgba: Arc<Vec<u8>>) -> Chain {
     let mut levels = Vec::new();
     let mut level = MipLevel { width, height, rgba };
     loop {
@@ -665,31 +661,30 @@ pub(crate) fn downsample(w: u32, h: u32, source: &[u8]) -> MipLevel {
     let width = (w / 2).max(1);
     let height = (h / 2).max(1);
     let mut rgba = vec![0u8; texel_count(width, height)];
-    for y in 0..height {
-        for x in 0..width {
-            let mut sum = [0u32; 4];
-            for oy in 0..2 {
-                for ox in 0..2 {
-                    let sx = (x * 2 + ox).min(w.saturating_sub(1));
-                    let sy = (y * 2 + oy).min(h.saturating_sub(1));
-                    let from = texel_index(sy, w, sx);
-                    sum[0] = sum[0].saturating_add(u32::from(source[from]));
-                    sum[1] = sum[1].saturating_add(u32::from(source[from + 1]));
-                    sum[2] = sum[2].saturating_add(u32::from(source[from + 2]));
-                    sum[3] = sum[3].saturating_add(u32::from(source[from + 3]));
-                }
+    let pitch = texel_count(w, 1);
+    let mut rows = source.chunks_exact(pitch);
+    for output in rgba.chunks_exact_mut(texel_count(width, 1)) {
+        let Some(top) = rows.next() else { break };
+        let bottom = rows.next().unwrap_or(top);
+        if w == 1 {
+            for i in 0..4 {
+                output[i] = top[i].midpoint(bottom[i]);
             }
-            let to = texel_index(y, width, x);
-            rgba[to] = u8::try_from(sum[0] / 4).unwrap_or(255);
-            rgba[to + 1] = u8::try_from(sum[1] / 4).unwrap_or(255);
-            rgba[to + 2] = u8::try_from(sum[2] / 4).unwrap_or(255);
-            rgba[to + 3] = u8::try_from(sum[3] / 4).unwrap_or(255);
+            continue;
+        }
+        let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+        for (pixel, (a, b)) in output.as_chunks_mut::<4>().0.iter_mut().zip(pairs) {
+            for i in 0..4 {
+                let sum = u16::from(a[i]) + u16::from(a[i + 4])
+                    + u16::from(b[i]) + u16::from(b[i + 4]);
+                pixel[i] = u8::try_from(sum / 4).unwrap_or(255);
+            }
         }
     }
     MipLevel {
         width,
         height,
-        rgba,
+        rgba: rgba.into(),
     }
 }
 
@@ -697,6 +692,7 @@ fn texel_count(width: u32, height: u32) -> usize {
     usize::try_from(u64::from(width) * u64::from(height) * 4).unwrap_or(0)
 }
 
+#[cfg(test)]
 fn texel_index(y: u32, width: u32, x: u32) -> usize {
     usize::try_from((u64::from(y) * u64::from(width) + u64::from(x)) * 4).unwrap_or(0)
 }
@@ -827,11 +823,20 @@ mod tests {
             format: 37,
         });
         assert_eq!(chain.levels.len(), 2);
-        assert_eq!(chain.levels[1].rgba, vec![10, 20, 30, 255]);
+        assert_eq!(chain.levels[1].rgba.as_slice(), &[10, 20, 30, 255]);
         let full = expand_level(&chain, 1);
         assert_eq!(full.len(), 16);
         assert_eq!(&full[0..4], &[10, 20, 30, 255]);
-        assert_eq!(expand_level(&chain, 0), chain.levels[0].rgba);
+        assert_eq!(expand_level(&chain, 0), *chain.levels[0].rgba);
+    }
+
+    #[test]
+    fn mip_filter_floors_the_channel_mean_and_repeats_a_single_row_or_column() {
+        let pixels = [0, 1, 2, 255, 3, 8, 5, 251, 8, 9, 10, 249, 12, 14, 15, 248];
+        assert_eq!(downsample(2, 2, &pixels).rgba.as_slice(), &[5, 8, 8, 250]);
+        for (w, h) in [(1, 3), (3, 1)] {
+            assert_eq!(downsample(w, h, &pixels[..12]).rgba.as_slice(), &[1, 4, 3, 253]);
+        }
     }
 
     #[test]

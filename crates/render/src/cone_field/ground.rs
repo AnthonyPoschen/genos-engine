@@ -94,7 +94,7 @@ pub(crate) struct GroundSnapshot {
     omit_floor: bool,
     terrain: Vec<Object>,
     casters: Vec<(Object, Option<Surface>)>,
-    atlas: std::sync::Arc<MaterialAtlas>,
+    atlas: MaterialAtlas,
 }
 
 impl GroundSnapshot {
@@ -102,16 +102,14 @@ impl GroundSnapshot {
         world: &World,
         eye: V3,
         distant: &[V3],
-        atlas: &mut std::sync::Arc<MaterialAtlas>,
     ) -> Self {
         if !enabled(world) {
-            *atlas = std::sync::Arc::default();
             return Self::default();
         }
         let local = |o: &Object| nearby(o, eye, half_extent(false));
         let needed = |o: &Object| local(o) || distant.iter().any(|&at| nearby(o, at, half_extent(true)));
         let terrain = world.objects.iter().filter(|o| match &o.kind {
-            DrawKind::Terrain { .. } => local(o),
+            DrawKind::Terrain { patch, .. } => if patch.is_regional() { needed(o) } else { local(o) },
             DrawKind::Mesh { surface: Some(i), .. } => {
                 world.surfaces[*i].material_flags & MAT_TERRAIN != 0 && needed(o)
             }
@@ -124,20 +122,18 @@ impl GroundSnapshot {
             needed(o).then(|| (o.clone(), surface.map(|i| world.surfaces[i])))
         }).collect();
         let source = &world.color_atlas;
-        // Only the CPU colour samples are needed here. Do not duplicate the
-        // streamed mip chains or retain a previous world's texture on a switch.
-        if world.landscape.is_empty() || source.rgba.is_empty() {
-            *atlas = std::sync::Arc::default();
-        } else if source.key != atlas.key || source.key == 0 {
-            *atlas = std::sync::Arc::new(MaterialAtlas {
+        let atlas = if world.landscape.is_empty() || source.rgba.is_empty() {
+            MaterialAtlas::empty()
+        } else {
+            MaterialAtlas {
                 width: source.width,
                 height: source.height,
                 key: source.key,
                 rgba: source.rgba.clone(),
                 ..MaterialAtlas::default()
-            });
-        }
-        Self { omit_floor: hidden_floor(world), terrain, casters, atlas: atlas.clone() }
+            }
+        };
+        Self { omit_floor: hidden_floor(world), terrain, casters, atlas }
     }
 
     pub(crate) fn resolve(&self, eye: V3, distant: bool) -> Ground {
@@ -210,9 +206,13 @@ impl GroundRaster {
         for obj in input.terrain.iter().filter(|o| nearby(o, eye, half)) {
             match &obj.kind {
                 DrawKind::Terrain { patch, blend, .. } => {
-                    if distant { continue; }
-                    for face in patch.vertices.as_chunks::<3>().0 {
-                        let vertices = face.map(|v| {
+                    if distant && !patch.is_regional() { continue; }
+                    for start in (0..patch.len() / 3).map(|face| face * 3) {
+                        let vertices = [start, start + 1, start + 2].map(|index| {
+                            let v = patch.vertices.corner(index);
+                            if *blend == 0.0 {
+                                return Vertex { pos: v.pos, color: v.albedo, uv: v.uv };
+                            }
                             let mut pos = v.pos;
                             pos[1] = (v.uv[1] - pos[1]).mul_add(*blend, pos[1]);
                             let color = std::array::from_fn(|c| {
@@ -621,7 +621,8 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: &[V3]) -> u6
     for obj in &world.objects {
         let local = eye.is_some_and(|at| nearby(obj, at, half_extent(false)));
         match &obj.kind {
-            DrawKind::Terrain { patch, blend, .. } if local => {
+            DrawKind::Terrain { patch, blend, .. }
+                if local || (patch.is_regional() && distant.iter().any(|&at| nearby(obj, at, half_extent(true)))) => {
                 patch.key.hash(&mut hash);
                 blend.to_bits().hash(&mut hash);
             }
@@ -791,12 +792,25 @@ mod tests {
         roof.bounds.center[1] += 4.;
         world.objects.push(roof);
         world.register_landscape(2);
+        let DrawKind::Mesh { vertices, colors, surface: Some(surface), .. } = &world.objects[1].kind else {
+            unreachable!()
+        };
+        let unique = [0, 1, 2, 5].map(|i| {
+            crate::TerrainVertex::regional(vertices[i], [0., 1., 0.], colors[i], [-1.; 2])
+        });
+        let Some(patch) = crate::TerrainPatch::regional(unique.to_vec(), &[0, 1, 2, 0, 2, 3]) else {
+            unreachable!()
+        };
+        world.objects[1].kind = DrawKind::Terrain { patch, surface: *surface, blend: 0.0 };
         let away = [eye[0] + 512., eye[1], eye[2]];
-        let mut atlas = std::sync::Arc::default();
-        let missed = super::GroundSnapshot::capture(&world, away, &[], &mut atlas);
+        world.color_atlas = crate::MaterialAtlas::from_rgba(1, 1, vec![7; 4]);
+        let missed = super::GroundSnapshot::capture(&world, away, &[]);
         assert!(missed.terrain.is_empty());
-        let snapshot = super::GroundSnapshot::capture(&world, away, &[eye, eye], &mut atlas);
+        let snapshot = super::GroundSnapshot::capture(&world, away, &[eye, eye]);
         assert_eq!(snapshot.terrain.len(), 1);
+        assert_eq!(snapshot.atlas.rgba.as_ptr(), world.color_atlas.rgba.as_ptr());
+        world.color_atlas = crate::MaterialAtlas::empty();
+        assert_eq!(snapshot.atlas.rgba.as_slice(), &[7; 4]);
         world.objects.clear();
         assert_eq!(snapshot.resolve(away, false).count(), 0);
         let sheltered = snapshot.resolve(eye, true);
@@ -824,7 +838,7 @@ mod tests {
     #[test]
     fn distant_regional_ground_keeps_its_colour_in_a_local_field() {
         let (world, eye) = regional_ground();
-        let input = super::GroundSnapshot::capture(&world, eye, &[], &mut std::sync::Arc::default());
+        let input = super::GroundSnapshot::capture(&world, eye, &[]);
         let ground = input.resolve(eye, false);
         let field = FieldVoxels::with_ground(&world.scene, None, eye, false, &ground);
         assert!(!field.cells.is_empty());

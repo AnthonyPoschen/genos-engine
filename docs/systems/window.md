@@ -18,6 +18,13 @@ A scene file is read on a worker once the window is mapped. The frame draws a sm
 
 `lock_cursor` hides the cursor and confines it. `unlock_cursor` shows the cursor and lets it leave. Escape is a game action. The window does not bind Escape itself.
 
+Captured mouse movement keeps fractional counts through the frame pump.
+Wayland uses unaccelerated relative motion. X11 uses the raw XI2 values.
+Win32 uses raw relative counts. Cocoa keeps fractional event deltas at the view scale.
+The editor preview and standalone game turn once per 10,000 counts at default sensitivity.
+They apply each frame's motion once, without a time factor.
+Run `cargo test -p genos-window --test wayland_focus` on Linux to replay both native input paths.
+
 `set_mode` asks for `WindowMode::Fullscreen` or `WindowMode::Windowed`. `WindowEvent::ModeChanged` arrives on a later pump, after the compositor applies the mode.
 
 `Window::open` is the player window. The class is `genos`. The title is `Genos`. The compositor can focus it and tile it. The open attaches an opaque buffer before the first Vulkan present, so the toplevel is mapped and a close request is delivered before the first frame.

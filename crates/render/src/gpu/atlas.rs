@@ -339,6 +339,7 @@ impl Layout {
             if width.max(height) <= limit {
                 let chain = match reduced {
                     Some(m) => rgba_chain(width, height, m.rgba),
+                    None if atlas.rgba.len() == texels * 4 => rgba_chain(w, h, atlas.rgba.clone()),
                     None => crate::material_stream::mip_chain(w, h, &atlas.rgba)
                         .ok_or("invalid RGBA atlas")?,
                 };
@@ -384,7 +385,7 @@ impl Layout {
                 pixels[to..to + len].copy_from_slice(&source[from..from + len]);
             }
         }
-        crate::material_stream::rgba_chain(width, height, pixels)
+        crate::material_stream::rgba_chain(width, height, pixels.into())
     }
 }
 
@@ -403,7 +404,7 @@ mod tests {
             let pixels = (1..=10).flat_map(|v| [v; 4]).collect();
             let atlas = MaterialAtlas::from_rgba(w, h, pixels);
             let (_, chain) = Layout::prepare(&atlas, 4).unwrap().unwrap();
-            assert_eq!(chain.levels[0].rgba, expected.map(|v| [v; 4]).concat());
+            assert_eq!(*chain.levels[0].rgba, expected.map(|v| [v; 4]).concat());
             assert!(chain.levels.iter().all(|m| m.width.max(m.height) <= 4));
         }
     }
@@ -414,7 +415,7 @@ mod tests {
         let (layout, chain) = Layout::prepare(&atlas, 4).unwrap().unwrap();
         assert_eq!(layout.base, 1);
         assert_eq!((chain.width, chain.height), (4, 4));
-        assert_eq!(chain.levels[0].rgba, vec![171; 4 * 4 * 4]);
+        assert_eq!(*chain.levels[0].rgba, vec![171; 4 * 4 * 4]);
     }
 
     #[test]
@@ -429,7 +430,7 @@ mod tests {
             atlas.block_mips.push(MipLevel {
                 width,
                 height: width / 2,
-                rgba: vec![42; (width / 4 * (width / 2).div_ceil(4) * 16) as usize],
+                rgba: vec![42; (width / 4 * (width / 2).div_ceil(4) * 16) as usize].into(),
             });
         }
         let (layout, chain) = Layout::prepare(&atlas, 8).unwrap().unwrap();

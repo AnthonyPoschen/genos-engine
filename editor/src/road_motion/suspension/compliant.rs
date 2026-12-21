@@ -11,11 +11,10 @@ impl Suspension {
         dt: f32,
     ) {
         let t = self.tune;
-        let sprung = self.curb_mass - 4. * wheel.unsprung_kg;
         let mut damping = [0.; 4];
         for (i, rate) in damping.iter_mut().enumerate() {
             let p = self.patches[i];
-            let (bar, compression) = self.spring_force(i, track, sprung * G);
+            let (bar, compression) = self.spring_force(i, track);
             *rate = compression;
             let normal = p.normal * self.loads[i];
             let force = self.spring[i] + bar;
@@ -27,30 +26,45 @@ impl Suspension {
         // Solve damping at the end-of-step relative velocity so a light
         // wheel cannot reverse direction purely from a damper impulse.
         self.damper.fill(0.);
+        self.friction.fill(0.);
         for _ in 0..4 {
             for (i, &compression) in damping.iter().enumerate() {
                 let arm = self.patches[i].arm;
                 let mobility = self.mobility(body, wheel, arm);
-                let free =
-                    self.wheel_speed[i] - body.velocity_at(arm).y + self.damper[i] * dt * mobility;
+                let previous = self.damper[i] + self.friction[i];
+                let free = self.wheel_speed[i] - body.velocity_at(arm).y + previous * dt * mobility;
+                // Static friction can hold the linkage still. Above breakaway,
+                // solve the damper at the speed left after sliding friction.
+                let limit_n = wheel.friction_n[i / 2];
+                let friction = (free / (dt * mobility)).clamp(-limit_n, limit_n);
                 let (rate, limit) = if free > 0. {
                     (compression, wheel.compression_limit_n)
                 } else {
                     (t.rebound_ns_m, wheel.rebound_limit_n)
                 };
-                let speed = free / (1. + rate * dt * mobility);
+                let speed = (free - friction * dt * mobility) / (1. + rate * dt * mobility);
                 let force = (speed.abs().min(wheel.relief_mps) * rate)
                     .min(limit)
                     .copysign(speed);
-                self.exchange(body, wheel, i, (force - self.damper[i]) * dt);
+                self.exchange(body, wheel, i, (force + friction - previous) * dt);
+                self.friction[i] = friction;
                 self.damper[i] = force;
             }
         }
     }
 
+    // The wheel masses are centred between the axles. Vertical impulses
+    // rotate the sprung mass about its own centre, while horizontal impulses
+    // still act about the combined centre. Keep velocity at the combined CG.
+    fn sprung_offset(&self, body: &Body, wheel: WheelTuning) -> Vec3 {
+        let wheels = 4. * wheel.unsprung_kg;
+        body.orientation.rotate(Vec3::new(self.cg.x, 0., self.cg.z))
+            * (wheels / (self.tune.mass_kg - wheels))
+    }
+
     fn mobility(&self, body: &Body, wheel: WheelTuning, arm: Vec3) -> f32 {
         let sprung = self.tune.mass_kg - 4. * wheel.unsprung_kg;
-        body.inverse_effective_mass(arm, Vec3::Y) - body.inverse_mass
+        body.inverse_effective_mass(arm - self.sprung_offset(body, wheel), Vec3::Y) - body.inverse_mass
             + sprung.recip()
             + wheel.unsprung_kg.recip()
     }
@@ -63,8 +77,13 @@ impl Suspension {
         impulse: Vec3,
     ) {
         let sprung = self.tune.mass_kg - 4. * wheel.unsprung_kg;
-        body.apply_impulse(arm, impulse);
-        body.velocity.y += impulse.y * (sprung.recip() - body.inverse_mass);
+        let offset = self.sprung_offset(body, wheel);
+        let before = body.angular_velocity;
+        let vertical = Vec3::Y * impulse.y;
+        body.apply_impulse(arm, impulse - vertical);
+        body.apply_impulse(arm - offset, vertical);
+        body.velocity.y += impulse.y * (sprung.recip() - body.inverse_mass)
+            - (body.angular_velocity - before).cross(offset).y;
     }
 
     fn exchange(&mut self, body: &mut Body, wheel: WheelTuning, i: usize, impulse: f32) {

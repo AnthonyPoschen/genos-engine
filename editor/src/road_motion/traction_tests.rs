@@ -421,3 +421,64 @@ fn power_limits_running_speed_and_body_drag_slows_coasting() -> Result<(), Strin
     assert!(high_drag.2 > standard.2 + 0.1);
     Ok(())
 }
+
+#[test]
+fn keyboard_strokes_reach_the_axles_over_twenty_four_ticks() -> Result<(), String> {
+    use crate::preview::Controls;
+    use genos_input::{InputCode as K, InputSystem};
+    let mut car = loose_car()?;
+    car.set_drive(&genos_json::parse(r#"{"low_torque_nm":1000,"cruise_torque_nm":1000,"shift_mps":6,"forward_mps":34,"reverse_mps":9,"rear_share":0.5,"front_bias":1,"rear_bias":1}"#)?)?;
+    let mut input = InputSystem::new();
+    for (key, held, expected) in [
+        (K::key_w, true, [0.5, 1.]),
+        (K::key_w, false, [0.5, 0.]),
+        (K::key_space, true, [0.5, 1.]),
+        (K::key_space, false, [0.5, 0.]),
+    ] {
+        input.set_key(key, held);
+        let command = Controls::sample(0.1, Some(&input), [0.; 2]).drive_input(&mut 0.);
+        for pressure in expected {
+            car.step_driver(0.1, Some(command), &FLAT, &mut []);
+            let torque: f32 = car
+                .ride
+                .ok_or("ride")?
+                .patches
+                .iter()
+                .map(|p| p.torque_nm)
+                .sum();
+            let expected_nm = if key == K::key_w {
+                pressure * 1000.
+            } else {
+                0.
+            };
+            assert!(
+                (torque - expected_nm).abs() < 0.1,
+                "{torque} vs {expected_nm}"
+            );
+            if key == K::key_space {
+                assert!((car.pedal_pressure().1 - pressure).abs() < 0.0001);
+            }
+        }
+    }
+    input.connect_gamepad(0, true, "pad");
+    input.set_gamepad_trigger(0, K::gamepad_right_trigger, 0.75);
+    let command = Controls::sample(DT, Some(&input), [0.; 2]).drive_input(&mut 0.);
+    car.step_driver(DT, Some(command), &FLAT, &mut []);
+    assert_eq!(car.pedal_pressure(), (0.75, 0.));
+    Ok(())
+}
+
+#[test]
+fn reverse_ratio_scales_torque_before_distribution() -> Result<(), String> {
+    let mut car = loose_car()?;
+    car.set_drive(&genos_json::parse(r#"{
+        "low_torque_nm":1000, "cruise_torque_nm":1000, "reverse_torque_ratio":0.8,
+        "shift_mps":6, "forward_mps":34, "reverse_mps":9,
+        "rear_share":0.5, "front_bias":1, "rear_bias":1
+    }"#)?)?;
+    car.step(DT, -1., 0., false, &FLAT);
+    let ride = car.ride.ok_or("ride")?;
+    let torque: f32 = ride.patches.iter().map(|p| p.torque_nm).sum();
+    assert!((torque + 800.).abs() < 0.1, "{torque}");
+    Ok(())
+}

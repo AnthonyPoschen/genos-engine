@@ -295,17 +295,12 @@ mod tests {
         let mut worlds = super::super::Worlds::default();
         let landscape = |w: &genos_render::World| {
             w.objects.iter().any(|draw| {
-                let genos_render::DrawKind::Mesh {
-                    surface: Some(id),
-                    vertices,
-                    ..
-                } = &draw.kind
-                else {
+                let genos_render::DrawKind::Terrain { patch, surface, .. } = &draw.kind else {
                     return false;
                 };
                 !draw.hidden
-                    && !vertices.is_empty()
-                    && w.surfaces[*id].material_flags & genos_render::MAT_TERRAIN != 0
+                    && !patch.is_empty()
+                    && w.surfaces[*surface].material_flags & genos_render::MAT_TERRAIN != 0
             })
         };
         let picture = catalog.open_scene(0, &author)?;

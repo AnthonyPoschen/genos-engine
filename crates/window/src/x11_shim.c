@@ -34,8 +34,8 @@ struct GenosX11 {
     atomic_int closing;
     XIOErrorHandler previous_io_handler;
     int focused;
-    int mouse_dx;
-    int mouse_dy;
+    double mouse_dx;
+    double mouse_dy;
     int capture_click;
     int key_w;
     int key_a;
@@ -57,8 +57,6 @@ struct GenosX11 {
     int cursor_hidden;
     int minimized;
     double wheel_y;
-    double acc_dx;
-    double acc_dy;
     Atom wm_protocols;
     Atom wm_delete;
     Atom wm_state;
@@ -70,18 +68,6 @@ struct GenosX11 {
 static void suspend_grab(struct GenosX11 *win);
 static void clear_keys(struct GenosX11 *win);
 static void cancel_touch(struct GenosX11 *win);
-
-int genos_axis_step(double *acc, double sample) {
-    double sum;
-    int whole;
-    if (!acc) {
-        return 0;
-    }
-    sum = *acc + sample;
-    whole = (int)sum;
-    *acc = sum - (double)whole;
-    return whole;
-}
 
 static void clear_keys(struct GenosX11 *win) {
     memset(win->keys_down, 0, sizeof(win->keys_down));
@@ -138,7 +124,7 @@ static void note_motion(struct GenosX11 *win, int x, int y) {
 static double raw_axis(XIRawEvent *raw, int axis) {
     int bit;
     int seen = 0;
-    if (!raw || !raw->valuators.mask || !raw->valuators.values) {
+    if (!raw || !raw->valuators.mask || !raw->raw_values) {
         return 0.0;
     }
     for (bit = 0; bit < raw->valuators.mask_len * 8; bit++) {
@@ -146,7 +132,7 @@ static double raw_axis(XIRawEvent *raw, int axis) {
             continue;
         }
         if (bit == axis) {
-            return raw->valuators.values[seen];
+            return raw->raw_values[seen];
         }
         seen += 1;
     }
@@ -157,8 +143,8 @@ static void note_raw(struct GenosX11 *win, XIRawEvent *raw) {
     if (!win->pointer_locked || !win->xi_on) {
         return;
     }
-    win->mouse_dx += genos_axis_step(&win->acc_dx, raw_axis(raw, 0));
-    win->mouse_dy += genos_axis_step(&win->acc_dy, raw_axis(raw, 1));
+    win->mouse_dx += raw_axis(raw, 0);
+    win->mouse_dy += raw_axis(raw, 1);
 }
 
 static void note_button(struct GenosX11 *win, unsigned button, int down) {

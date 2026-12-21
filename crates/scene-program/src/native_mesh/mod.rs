@@ -111,12 +111,13 @@ pub fn append(world: &mut World, state: &MeshDraw<'_>, sets: &[SetKey]) -> Vec<(
             if mesh.vertices.is_empty() {
                 continue;
             }
-            let finish = if has_uvs && state.channel == ViewChannel::Lit {
+            let prepared = if has_uvs && state.channel == ViewChannel::Lit {
                 crate::finish_maps::add_surface(world, &state.snapshot.maps(set))
+                    .or_else(|| packed_surface(world, &part, state.material))
             } else {
                 None
             };
-            let surface = if let Some(index) = finish {
+            let surface = if let Some(index) = prepared {
                 CachedSurface {
                     index: Some(index),
                     textured: true,
@@ -150,6 +151,27 @@ pub fn update_geometry(world: &mut World, state: &MeshDraw<'_>, surfaces: &[(u16
             push_mesh_object(&mut world.objects, mesh, surface, skin);
         }
     }
+}
+
+fn packed_surface(world: &mut SurfaceBatch<'_>, snapshot: &MeshSnapshot, material: PreviewMaterial) -> Option<usize> {
+    let albedo = snapshot.texture.as_ref()?;
+    let normal = snapshot.normal_map.as_ref()?;
+    let preview = (albedo.width, albedo.height);
+    for map in [snapshot.ao_map.as_ref()?, snapshot.roughness_map.as_ref()?, snapshot.metallic_map.as_ref()?] {
+        if !map.path.is_empty() || (map.width, map.height) != preview {
+            return None;
+        }
+    }
+    let orm = discover_sibling_maps(Path::new(&albedo.path)).orm?;
+    let [color, normal] = textures::packed_maps([&albedo.path, &normal.path, orm.to_str()?], preview)?;
+    let copy = |t: DecodedImage| (t.width, t.height, std::sync::Arc::unwrap_or_clone(t).rgba);
+    world.add_pbr_surface(
+        copy(color),
+        Some(copy(normal)),
+        material.roughness.clamp(MIN_ROUGHNESS, 1.0),
+        material.metallic.clamp(0.0, 1.0),
+        MAT_BASE | MAT_PBR | MAT_ALPHA_METAL | MAT_NORMAL_ROUGH,
+    )
 }
 
 fn resolve_maps(snapshot: &MeshSnapshot) -> ResolvedMaps {
@@ -456,18 +478,13 @@ fn add_lit_pbr_surface(
         linear_to_srgb_u8(fallback_base[1]),
         linear_to_srgb_u8(fallback_base[2]),
     ];
-    let srgb_to_lin: [f32; 256] = std::array::from_fn(|i| srgb_to_linear(f32::from(u8::try_from(i).unwrap_or(0)) / 255.0));
-    let lin_to_srgb: Vec<u8> = (0..=4096_u16).map(|i| linear_to_srgb_u8(f32::from(i) / 4096.0)).collect();
+    let apply_ao = occlusion();
     for y in 0..ch {
         for x in 0..cw {
             let dst = usize::try_from((y * cw + x) * 4).unwrap_or(0);
             let mut rgb_srgb = maps.albedo.as_ref().map_or(fallback_srgb, |a| sample_nearest_rgb(a, x, y, cw, ch));
             if let Some(ao) = &maps.ao {
-                let ao_val = f32::from(sample_nearest_r(ao, x, y, cw, ch)) / 255.0;
-                for channel in &mut rgb_srgb {
-                    let lin = srgb_to_lin[usize::from(*channel)] * ao_val;
-                    *channel = lin_to_srgb[unit_to_lut_index(lin)];
-                }
+                apply_ao(&mut rgb_srgb, sample_nearest_r(ao, x, y, cw, ch));
             }
             color_rgba[dst] = rgb_srgb[0];
             color_rgba[dst + 1] = rgb_srgb[1];
@@ -512,6 +529,17 @@ fn add_lit_pbr_surface(
         None
     };
     world.add_pbr_surface((cw, ch, color_rgba), normal_rough, roughness, metallic, flags)
+}
+
+fn occlusion() -> impl Fn(&mut [u8], u8) {
+    let srgb_to_lin: [f32; 256] = std::array::from_fn(|i| srgb_to_linear(f32::from(u8::try_from(i).unwrap_or(0)) / 255.0));
+    let lin_to_srgb: Vec<u8> = (0..=4096_u16).map(|i| linear_to_srgb_u8(f32::from(i) / 4096.0)).collect();
+    move |rgb, ao| {
+        let value = f32::from(ao) / 255.0;
+        for channel in rgb {
+            *channel = lin_to_srgb[unit_to_lut_index(srgb_to_lin[usize::from(*channel)] * value)];
+        }
+    }
 }
 
 fn sample_nearest_offset(img: &DecodedImage, x: u32, y: u32, dw: u32, dh: u32) -> usize {
@@ -618,7 +646,8 @@ mod tests {
             std::fs::write(dir.join(name), genos_debug::png::encode_png(2, 2, bgra)).expect("write PNG");
         };
         write("skin_albedo.png", &[255; 16]);
-        write("skin_orm.png", &[0, 160, 0, 255, 0, 160, 255, 255].repeat(2));
+        write("skin_normal.png", &[255, 128, 127, 255].repeat(4));
+        write("skin_orm.png", &[17, 0, 0, 255, 61, 160, 255, 255].repeat(2));
         let maps = crate::mesh_snapshot::maps_beside(&dir.join("skin.gmesh"), None, 1);
         assert_eq!(maps.ao_map.as_ref().expect("preview").width, 1);
         let snapshot = MeshSnapshot {
@@ -626,12 +655,13 @@ mod tests {
             faces: vec![vec![0, 1, 2]],
             face_uvs: vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]],
             texture: maps.texture,
+            normal_map: maps.normal_map,
             ao_map: maps.ao_map,
             roughness_map: maps.roughness_map,
             metallic_map: maps.metallic_map,
             ..MeshSnapshot::default()
         };
-        for channel in [ViewChannel::Lit, ViewChannel::Ao] {
+        for channel in [ViewChannel::Lit, ViewChannel::Lit, ViewChannel::Ao] {
             let mut world = World::from_scene(Scene::empty(Floor {
                 position: Vec3::new(0.0, 0.0, 0.0),
                 half_x: 1.0,
@@ -644,6 +674,10 @@ mod tests {
             assert_eq!(&surface.color[2..], &[2, 2], "{channel:?}");
             let rgba = &world.color_atlas.rgba;
             assert_eq!([rgba[0], rgba[4]], [0, 255], "{channel:?}");
+            if channel == ViewChannel::Lit {
+                assert_eq!([rgba[3], rgba[7]], [17, 61]);
+                assert_eq!(world.normal_atlas.rgba[..8], [127, 128, 255, 10, 127, 128, 255, 160]);
+            }
         }
         std::fs::remove_dir_all(dir).expect("remove texture directory");
     }

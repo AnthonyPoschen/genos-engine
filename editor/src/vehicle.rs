@@ -283,13 +283,17 @@ fn vehicle_shadows(track: f32, wheelbase: f32, radius: f32) -> [MovingOccluder; 
     ]
 }
 
-fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
+fn suspension(config: &Value, track: f32, wheelbase: f32) -> Result<Tuning, String> {
     let field = |key, low, high| setting(config, key, low, high);
     let mass = field("mass_kg", 20., 100_000.)?;
     let spring = field("spring_n_m", 2. * mass, 100. * mass)?;
     let critical = (mass * spring).sqrt();
     let wheel = if let Some(w) = config.get("wheel") {
         let unsprung = setting(w, "unsprung_kg", mass * 0.005, mass * 0.125)?;
+        let friction = |key| {
+            w.get(key)
+                .map_or(Ok(0.), |_| setting(w, key, 0., mass * 9.81))
+        };
         let center = |key| {
             w.get(key)
                 .map(|_| setting(w, key, -0.5 * track, 0.5 * track))
@@ -301,8 +305,12 @@ fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
                 center("front_roll_center_m")?,
                 center("rear_roll_center_m")?,
             ],
+            friction_n: [friction("front_friction_n")?, friction("rear_friction_n")?],
             unsprung_kg: unsprung,
             tyre_n_m: setting(w, "tyre_n_m", mass * 10., unsprung * 14400.)?,
+            tyre_damping_ns_m: w.get("tyre_damping_ns_m").map_or(Ok(0.), |_| {
+                setting(w, "tyre_damping_ns_m", 0., unsprung * 120.)
+            })?,
             relief_mps: setting(w, "relief_mps", 0.01, 20.)?,
             compression_limit_n: setting(w, "compression_limit_n", 1., mass * 100.)?,
             rebound_limit_n: setting(w, "rebound_limit_n", 1., mass * 100.)?,
@@ -310,14 +318,33 @@ fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
     } else {
         None
     };
+    let optional = |key, low, high, default| {
+        config.get(key).map_or(Ok(default), |_| field(key, low, high))
+    };
+    let bar_limit = 0.5 * spring * track.powi(2);
+    let front = field("anti_roll_nm_rad", 0., bar_limit)?;
+    let right = optional("cg_right_m", -track / 2., track / 2., 0.)?;
+    let forward = optional("cg_forward_m", -wheelbase / 2., wheelbase / 2., 0.)?;
+    let lightest = mass * (0.5 - right.abs() / track) * (0.5 - forward.abs() / wheelbase);
+    if lightest <= wheel.map_or(0., |w| w.unsprung_kg) {
+        return Err("vehicle centre of gravity leaves a spring unloaded".into());
+    }
     Ok(Tuning {
         wheel,
         mass_kg: mass,
-        spring_n_m: spring,
+        spring_n_m: [
+            optional("front_spring_n_m", 2. * mass, 100. * mass, spring)?,
+            spring,
+        ],
         compression_ns_m: field("compression_ns_m", 0.05 * critical, 1.5 * critical)?,
         bump_damping_ns_m: field("bump_damping_ns_m", 0., 4. * critical)?,
         rebound_ns_m: field("rebound_ns_m", 0.05 * critical, 1.5 * critical)?,
-        anti_roll_nm_rad: field("anti_roll_nm_rad", 0., 0.5 * spring * track.powi(2))?,
+        anti_roll_nm_rad: [
+            front,
+            optional("rear_anti_roll_nm_rad", 0., bar_limit, front)?,
+        ],
+        cg_right_m: right,
+        cg_forward_m: forward,
         cg_height_m: field("cg_height_m", 0.01, track)?,
         roll_arm_m: field("roll_arm_m", 0., track)?,
         bump_m: field("bump_m", 0.01, track * 0.5)?,
@@ -529,7 +556,7 @@ impl Preview {
             });
         }
         if let Some(settings) = command.get("suspension") {
-            car.suspend(suspension(settings, track)?);
+            car.suspend(suspension(settings, track, wheelbase)?);
         }
         if let Some(config) = command.get("tyres") {
             if let Some(surfaces) = command.get("surfaces") {
@@ -780,8 +807,12 @@ impl Preview {
     }
 
     fn drive(&mut self, live: &mut LiveScene, controls: &Controls<'_>) {
-        let (steer, throttle, brake) = controls.driving(&mut self.steer);
-        self.advance_drive(live, controls.seconds, throttle, steer, brake);
+        let command = controls.drive_input(&mut self.steer);
+        live.with_terrain_physics(|ground, trees| {
+            self.car
+                .step_driver(controls.seconds, Some(command), ground, trees);
+        });
+        self.update_throttle();
     }
 
     fn advance_drive(
@@ -796,6 +827,11 @@ impl Preview {
             self.car
                 .step_with_trees(dt, throttle, steer, brake, ground, trees);
         });
+        self.update_throttle();
+    }
+
+    fn update_throttle(&mut self) {
+        let (throttle, brake) = self.car.pedal_pressure();
         self.throttle = if brake == 0. && self.car.speed() * throttle >= 0. {
             throttle.abs()
         } else {
@@ -859,6 +895,7 @@ impl Preview {
             self.drive(live, &controls);
         } else {
             self.steer = 0.;
+            self.car.release_pedals();
             self.throttle = 0.;
             self.car.stationary_contacts(dt);
         }

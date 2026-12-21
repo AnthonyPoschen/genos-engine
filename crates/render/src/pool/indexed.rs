@@ -16,7 +16,117 @@ fn index_record(words: Record) -> GpuVertex {
     unsafe { std::mem::transmute(words) }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PackedVertices {
+    pub records: Vec<GpuVertex>,
+    indexed_corners: Option<u32>,
+}
+
+impl PackedVertices {
+    pub fn new(corners: Vec<GpuVertex>) -> Self {
+        if let Some(packed) = Self::indexed(&corners) {
+            return packed;
+        }
+        Self {
+            records: corners,
+            indexed_corners: None,
+        }
+    }
+
+    // A collision only costs a missed reuse. Always compare all 64 bytes,
+    // including the coarse surface samples at a terrain seam.
+    fn indexed(corners: &[GpuVertex]) -> Option<Self> {
+        if corners.is_empty() {
+            return None;
+        }
+        let count = u32::try_from(corners.len()).ok()?;
+        let suffix = corners.len().div_ceil(16);
+        let slots = corners.len().clamp(1, 16384).next_power_of_two();
+        let mut recent = vec![u32::MAX; slots];
+        let mut records = Vec::with_capacity(corners.len() / 4);
+        let mut indices = Vec::with_capacity(suffix);
+        for chunk in corners.chunks(16) {
+            let mut words = [0; 16];
+            for (word, &corner) in words.iter_mut().zip(chunk) {
+                let [x, y, z] = corner.pos.map(f32::to_bits);
+                let hash = (x ^ y.rotate_left(11) ^ z.rotate_left(21)).wrapping_mul(0x9e37_79b9);
+                let slot = usize::try_from(hash >> 18).ok()? & (slots - 1);
+                let id = &mut recent[slot];
+                if records.get(usize::try_from(*id).ok()?).copied().map(bits) != Some(bits(corner))
+                {
+                    *id = u32::try_from(records.len()).ok()?;
+                    records.push(corner);
+                    if records.len() + suffix >= corners.len() {
+                        return None;
+                    }
+                }
+                *word = *id;
+            }
+            indices.push(index_record(words));
+        }
+        records.extend(indices);
+        records.shrink_to_fit();
+        Some(Self {
+            records,
+            indexed_corners: Some(count),
+        })
+    }
+
+    pub fn hash_records(&self, hash: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.indexed_corners.hash(hash);
+        for &vertex in &self.records {
+            bits(vertex).hash(hash);
+        }
+    }
+
+    pub fn from_indices(mut records: Vec<GpuVertex>, indices: &[u32]) -> Option<Self> {
+        let count = u32::try_from(indices.len()).ok()?;
+        let unique = u32::try_from(records.len()).ok()?;
+        if count == 0 || indices.iter().any(|&i| i >= unique) {
+            return None;
+        }
+        records.reserve_exact(indices.len().div_ceil(16));
+        for chunk in indices.chunks(16) {
+            let mut words = [0; 16];
+            words[..chunk.len()].copy_from_slice(chunk);
+            records.push(index_record(words));
+        }
+        records.shrink_to_fit();
+        Some(Self { records, indexed_corners: Some(count) })
+    }
+
+    pub fn len(&self) -> usize {
+        self.indexed_corners
+            .map_or(self.records.len(), |n| n as usize)
+    }
+
+    pub fn corner(&self, index: usize) -> GpuVertex {
+        let Some(count) = self.indexed_corners else {
+            return self.records[index];
+        };
+        let base = self.records.len() - count.div_ceil(WORDS) as usize;
+        let word = bits(self.records[base + index / 16])[index % 16];
+        self.records[word as usize]
+    }
+
+    pub fn corners(&self) -> impl Iterator<Item = GpuVertex> + '_ {
+        (0..self.len()).map(|i| self.corner(i))
+    }
+}
+
 impl MeshPool {
+    pub fn insert_packed(&mut self, key: u64, packed: &PackedVertices) -> Option<Block> {
+        self.insert(key, &packed.records, packed.indexed_corners)
+    }
+
+    pub fn insert_static(&mut self, key: u64, corners: &[GpuVertex]) -> Option<Block> {
+        if let Some(packed) = PackedVertices::indexed(corners) {
+            return self.insert_packed(key, &packed);
+        }
+        self.use_mesh(key, corners)
+    }
+
     /// Store vertices and their index stream in the same pool allocation.
     /// Local indices survive relocation and keep hidden face numbers stable.
     pub fn insert_skinned(&mut self, key: u64, corners: &[GpuVertex]) -> Option<Block> {
@@ -67,24 +177,81 @@ mod tests {
         let block = pool.insert_skinned(2, &corners).expect("indexed draw");
         assert_eq!(block.count, 21);
         assert_eq!(block.vertices, Some(7));
-        assert_eq!(pool.vertices().len(), 3 + 7 + 2);
+        assert_eq!(pool.span(), 3 + 7 + 2);
         assert_eq!(pool.indexed_counts(), (21, 7));
+        let uploaded = pool.pending().to_vec();
         pool.finish_frame();
         pool.begin_frame();
         assert_eq!(pool.use_mesh(2, &[]), Some(block));
         assert_eq!(pool.dirty(), []);
         pool.finish_frame();
-        assert_eq!(pool.compact()(block.offset), 0);
+        let mut verts = Vec::new();
+        let first = pool.compact(|src, dst, len| {
+            assert_eq!(dst, 0);
+            verts.extend_from_slice(&uploaded[src as usize..(src + len) as usize]);
+        })(block.offset);
+        assert_eq!(first, 0);
         let relocated = pool.use_mesh(2, &[]).expect("cached draw");
         assert_eq!(relocated.offset, 0);
         assert_eq!(relocated.vertices, Some(7));
-        let verts = pool.vertices();
         let indices = verts[7..].iter().copied().flat_map(bits);
         for (corner, index) in corners.iter().zip(indices) {
             assert_eq!(
                 bits(*corner),
                 bits(verts[usize::try_from(index).expect("index")])
             );
+        }
+    }
+
+    #[test]
+    fn terrain_turn_and_revisit_preserve_both_surfaces_in_triangle_order() {
+        use crate::{TerrainPatch, TerrainSample, TerrainVertex};
+        let fine = TerrainSample {
+            height: 23.0,
+            normal: [0.0, 1.0, 0.0],
+            color: [0.1, 0.4, 0.2],
+        };
+        let mut corners = Vec::new();
+        let mut expected = Vec::new();
+        for z in 0..64_u16 {
+            for x in 0..64_u16 {
+                for (i, j) in [(0, 0), (0, 1), (1, 0), (1, 0), (0, 1), (1, 1)] {
+                    let pos = [f32::from(x + i), f32::from(z + j)];
+                    let coarse = TerrainSample {
+                        height: if x < 32 { 22.0 } else { 21.0 },
+                        ..fine
+                    };
+                    expected.push(([pos[0], fine.height, pos[1]], coarse.height));
+                    corners.push(TerrainVertex::new(pos, fine, coarse));
+                }
+            }
+        }
+        let patch = TerrainPatch::new(corners);
+        assert_eq!(patch.len(), 64 * 64 * 6);
+        assert!(patch.storage_bytes() < 64 * 64 * 6 * 32);
+        let mut pool = MeshPool::default();
+        for _ in 0..2 {
+            pool.begin_frame();
+            let block = pool
+                .insert_packed(patch.key, &patch.vertices)
+                .expect("terrain");
+            assert_eq!(pool.dirty(), &[(block.offset, u32::try_from(patch.vertices.records.len()).expect("patch size"))]);
+            let suffix = block.vertices.expect("shared samples") as usize;
+            let verts = pool.pending();
+            let indices = verts[suffix..].iter().copied().flat_map(bits);
+            let drawn: Vec<_> = indices
+                .take(block.count as usize)
+                .map(|index| {
+                    let v = verts[index as usize];
+                    (v.pos, v.uv[1])
+                })
+                .collect();
+            assert_eq!(drawn, expected);
+            pool.finish_frame();
+            pool.begin_frame();
+            pool.keep_nearby([(patch.key, 8000.0)], [4000.0; 3], 64000.0, u64::MAX);
+            pool.finish_frame();
+            assert!(!pool.contains(patch.key));
         }
     }
 
@@ -98,6 +265,6 @@ mod tests {
             pool.insert_skinned(1, &tri).expect("direct draw").vertices,
             None
         );
-        assert_eq!(pool.vertices().len(), 3);
+        assert_eq!(pool.span(), 3);
     }
 }

@@ -147,13 +147,39 @@ pub(crate) fn magnify(mut matrix: [f32; 16], zoom: f32) -> [f32; 16] {
     matrix
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ScopeMask {
+    pub aspect: f32,
+    pub radius: f32,
+    pub centre: [f32; 2],
+    pub shift_px: [f32; 2],
+    pub offset: [f32; 2],
+    pub zoom: f32,
+}
+
+impl ScopeMask {
+    pub fn lighting_words(self) -> [f32; 8] {
+        let [cx, cy] = self.centre;
+        let [dx, dy] = self.offset;
+        [cx, cy, self.radius, self.zoom, dx, dy, 0., 0.]
+    }
+
+    pub fn project(self, matrix: [f32; 16]) -> [f32; 16] {
+        let mut zoom = magnify(matrix, self.zoom);
+        let [dx, dy] = self.offset;
+        for column in zoom.as_chunks_mut::<4>().0 {
+            column[0] += dx * column[3];
+            column[1] += dy * column[3];
+        }
+        zoom
+    }
+}
+
 impl ScopeView {
-    /// Radius in half-frame heights. Leave room under the rim for refraction,
-    /// colour separation and the cubic filter. Fall back for displaced eyes.
-    pub(crate) fn native_radius(&self, camera: &Camera, height: u32) -> Option<f32> {
+    pub(crate) fn native_mask(&self, camera: &Camera, height: u32, aspect: f32) -> Option<ScopeMask> {
         let mag = self.magnification();
         let [x, y, z] = self.pose.lens;
-        if mag <= 1. || x != 0. || y != 0. || z <= 0. || camera.parallel_half > 0.
+        if mag <= 1. || z <= 0. || camera.parallel_half > 0.
             || camera.view_tan.to_bits() != self.base_tan.to_bits() || !guard(SCOPE_SCREEN_LENS)
             || !guard(crate::gate::NATIVE_SCOPE) {
             return None;
@@ -163,7 +189,22 @@ impl ScopeView {
         let distortion = (self.optic.distortion * self.settings.distortion).abs();
         let filter = 6. / fu(height.max(1));
         let radius = field * (1. + distortion) * (1. + 0.004 * self.settings.fringe) + filter;
-        (field > 0. && radius < glass && radius <= 1.).then_some(radius)
+        let cx = x / (z * self.base_tan * aspect);
+        let cy = -y / (z * self.base_tan);
+        let visible = cx.abs() + radius / aspect <= 1. && cy.abs() + radius <= 1.;
+        if !(field > 0. && radius < glass && visible && (cx * aspect).hypot(cy) < glass) {
+            return None;
+        }
+        // A whole-pixel shift keeps the undistorted image on the display grid.
+        let px = 2. * self.base_tan / fu(height.max(1));
+        let [rx, ry] = self.reticle_at();
+        let axis = [rx / mag, ry / mag];
+        let shift_px = [x / z - axis[0], y / z - axis[1]].map(|v| (v / px).round());
+        let offset = [
+            (axis[0] + shift_px[0] * px - rx) / (self.base_tan * aspect),
+            (ry - axis[1] - shift_px[1] * px) / self.base_tan,
+        ];
+        Some(ScopeMask { aspect, radius, centre: [cx, cy], shift_px, offset, zoom: mag })
     }
 
     /// The magnification the frame shows: 1 for a reflex sight, or when the
@@ -355,7 +396,7 @@ fn fu(n: u32) -> f32 {
 pub struct LensFrame {
     /// The raster's sub-pixel jitter this frame, pixels (x right, y down).
     pub jitter: [f32; 2],
-    /// Where a lens pixel of this frame was in the last frame, pixels.
+    /// History displacement in pixels, or the native raster shift from the optic axis in pixels.
     pub shift: [f32; 2],
     /// The history's weight cap: high when steady, low when moving.
     pub keep: f32,

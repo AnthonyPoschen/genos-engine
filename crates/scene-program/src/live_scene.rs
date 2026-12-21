@@ -683,7 +683,7 @@ mod terrain_tests {
     fn bounds(live: &LiveScene) -> Option<[f32; 3]> {
         let mut bounds: Option<[f32; 3]> = None;
         for object in &live.world().objects {
-            if !object.hidden && matches!(object.kind, DrawKind::Mesh { .. }) {
+            if !object.hidden && matches!(&object.kind, DrawKind::Terrain { patch, .. } if patch.is_regional()) {
                 let b = &object.bounds;
                 let min = b.center[0] - b.half[0];
                 let max = b.center[0] + b.half[0];
@@ -972,7 +972,7 @@ mod terrain_tests {
         let full = 256 * 256 * 6 - 4 * (256 - 64) * 3;
         let count = |live: &LiveScene| {
             live.world().objects.iter().filter(|o| !o.hidden).map(|o| match &o.kind {
-                DrawKind::Terrain { patch, .. } => patch.len(),
+                DrawKind::Terrain { patch, .. } if !patch.is_regional() => patch.len(),
                 _ => 0,
             }).sum::<usize>()
         };
@@ -985,7 +985,7 @@ mod terrain_tests {
                 live.poll_load(&mut camera)?;
                 let detail = count(&live);
                 let regional = live.world().objects.iter().filter(|o| {
-                    !o.hidden && matches!(o.kind, DrawKind::Mesh { .. })
+                    !o.hidden && matches!(&o.kind, DrawKind::Terrain { patch, .. } if patch.is_regional())
                 }).count();
                 assert_eq!(regional, if detail == 0 { 16 } else { 15 });
                 assert_eq!(height(&live, -160., -160.), Some(if detail == 0 { 5. } else { 9. }));
@@ -999,7 +999,8 @@ mod terrain_tests {
             }
             if altitude == 96 {
                 for obj in &live.world().objects {
-                    if let DrawKind::Terrain { blend, .. } = obj.kind {
+                    if let DrawKind::Terrain { blend, ref patch, .. } = obj.kind {
+                        if patch.is_regional() { continue; }
                         assert!(blend > 0. && blend < 1., "no intermediate surface at {altitude} m");
                     }
                 }
@@ -1045,8 +1046,8 @@ mod terrain_tests {
             if object.hidden {
                 continue;
             }
-            if let DrawKind::Mesh { vertices, normals, .. } = &object.kind {
-                for (vertex, n) in vertices.iter().zip(normals) {
+            if let DrawKind::Terrain { patch, .. } = &object.kind {
+                for (vertex, n) in patch.fine_corners() {
                     for axis in 0..3 {
                         first[axis] = first[axis].min(vertex[axis]);
                         last[axis] = last[axis].max(vertex[axis]);

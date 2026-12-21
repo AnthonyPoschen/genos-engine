@@ -79,13 +79,17 @@ impl RoadCar {
     // Subtract those moments from the chassis proxy without changing yaw.
     pub(super) fn inertia_box(&self, ride: &Suspension, half: Vec3) -> Vec3 {
         let t = ride.tune;
-        let height = half.y.hypot(t.roll_arm_m);
+        let whole = Vec3::new(half.x, half.y.hypot(t.roll_arm_m), half.z);
+        let half = self.payload.inertia(ride, whole);
         let Some(wheel) = t.wheel else {
-            return Vec3::new(half.x, height, half.z);
+            return half;
         };
-        let fraction = 4. * wheel.unsprung_kg / ride.curb_mass;
-        let roll = (0.5 * self.axles.track).powi(2);
-        let pitch = (0.5 * self.axles.wheelbase).powi(2);
+        // Include the parallel-axis shift between sprung and total mass.
+        let height = half.y;
+        let fraction = 4. * wheel.unsprung_kg / t.mass_kg;
+        let offset = (1. - fraction).recip();
+        let roll = (0.5 * self.axles.track).powi(2) + ride.cg.x.powi(2) * offset;
+        let pitch = (0.5 * self.axles.wheelbase).powi(2) + ride.cg.z.powi(2) * offset;
         // A box cannot represent arbitrary principal moments. Limit the
         // subtraction if a squared dimension would otherwise go negative.
         let shift = roll.midpoint(pitch);
@@ -110,12 +114,12 @@ impl RoadCar {
         let half = self.bounds.map_or(
             Vec3::new(
                 self.axles.track * 0.6,
-                ride.curb_height,
+                ride.curb_cg.y,
                 self.axles.wheelbase * 0.75,
             ),
             |b| b.1,
         );
-        let inertia = self.payload.inertia(ride, self.inertia_box(ride, half));
+        let inertia = self.inertia_box(ride, half);
         let mut body = Body::cuboid(start.transform_point(ride.cg), ride.tune.mass_kg, inertia);
         body.orientation = Hull::new(start, Vec3::ZERO, half).orientation();
         body

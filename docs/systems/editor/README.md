@@ -174,7 +174,9 @@ To repeat an approach, add a `replay` array to a parked vehicle command.
 For example, use `[{"ticks":210,"throttle":1},{"ticks":90,"brake":1},{"ticks":280,"throttle":-1}]`.
 One tick lasts 1/120 s. Set `replay_ticks_per_frame` to 5 and pass
 `--frames 116 --capture-frames --out /tmp/approach` for a 24 fps sequence.
-Each segment ends with a `vehicle replay` telemetry line.
+Each segment ends with a `vehicle replay` telemetry line. Compare
+`suspension.roll_deg` and `suspension.pitch_deg` relative to the road with
+the absolute orientation in `motion.up`.
 
 The same box sweeps [standing trees](../foliage.md#intent-and-code) in
 both driving modes. The nearer of a wall or tree takes the first hit.
@@ -354,7 +356,14 @@ take complete sets of values. Omit either object to use its defaults.
 }
 ```
 
-Wheel torque blends from low to cruise up to `shift_mps`. Set both
+Keyboard throttle and brake take 0.2 s for a full stroke in either direction.
+Braking cuts drive immediately. Controller triggers and replay pressures
+apply directly. For custom drivers, advance one `Pedals` per driver with
+`Controls::drive_input` at each simulation tick.
+
+The optional `drivetrain.reverse_torque_ratio` scales reverse road torque
+before the power limit and defaults to 1. Wheel torque blends from low
+to cruise up to `shift_mps`. Set both
 `wheel_power_w` and `drag_area_m2` in `drivetrain` to cap torque at the
 available wheel power and apply air resistance to the chassis. The drag area
 is frontal area times drag coefficient. The model assumes still air at
@@ -441,33 +450,47 @@ Positions use vehicle-local metres. Forces use local newtons, with negative
 Y down. Split the mass over its contacts. Exclude gravity from the force.
 Pass zero kg to `settle` if the points already include the whole payload.
 
+The curb centre sets the static axle loads. Both axles use the same left
+and right weight fractions. Each corner must carry more than its wheel mass.
 The solver keeps the original spring preload and tyre reference radius.
 Added mass changes the centre of gravity, inertia and wheel forces.
 The `motion` readout includes `payload_kg`, total `mass_kg` and `local_cg_m`.
 For externally supplied routes, the suspension solves vertical travel, pitch
-and roll relative to the supplied road frame.
+and roll relative to the supplied road frame. It divides the required
+horizontal force between the contacts in proportion to their normal loads.
+Each force acts through the same roll centre as in a driven turn.
 
 | Field | Meaning |
 | --- | --- |
-| `mass_kg` | Total mass including all four wheels, with equal static loads |
+| `mass_kg` | Curb mass including all four wheels |
 | `spring_n_m` | Spring rate per wheel in N/m |
+| `front_spring_n_m` | Optional front override in N/m |
 | `compression_ns_m`, `rebound_ns_m` | Damping in N·s/m on compression and extension |
 | `bump_damping_ns_m` | Extra compression damping at the stop, rising quadratically from 60% travel |
 | `bump_m`, `droop_m` | Upward and downward hub limits from loaded ride height |
-| `anti_roll_nm_rad` | Roll stiffness per axle in N·m/rad |
+| `anti_roll_nm_rad` | Front roll stiffness in N·m/rad and default for the rear |
+| `rear_anti_roll_nm_rad` | Optional rear override. Use zero for a front bar only |
+| `cg_forward_m`, `cg_right_m` | Curb centre offsets from the axle midpoint along −Z and +X. Both default to zero |
 | `roll_arm_m`, `cg_height_m` | Roll inertia adjustment and centre of gravity height |
 | `grip` | Tyre friction coefficient |
 
 Add an optional `wheel` object inside `suspension` for independent vertical
 wheel motion. Without it the tyre follows the road with no tyre flex or
-unsprung mass. Specify all five fields at the wheel, after linkage leverage.
+unsprung mass. Specify rates and force limits at the wheel, after linkage leverage.
 
 | Field | Meaning |
 | --- | --- |
 | `unsprung_kg` | Mass of one wheel assembly deducted from the sprung mass budget |
 | `tyre_n_m` | Vertical stiffness of one tyre in N/m |
+| `tyre_damping_ns_m` | Optional damping of tyre deflection in N·s/m, default zero |
+| `front_friction_n`, `rear_friction_n` | Optional linkage friction per wheel in N, default zero |
 | `relief_mps` | Maximum suspension speed used in the damper force calculation |
 | `compression_limit_n`, `rebound_limit_n` | Positive force limits in N for each direction |
+
+Linkage friction can hold the suspension still below the breakaway force.
+During sliding it opposes travel alongside the damper. The wheel readout
+reports `suspension_friction_n` separately. Include tyre damping when
+modelling friction so that bounce can decay while the linkage holds.
 
 Two optional heights, `front_roll_center_m` and `rear_roll_center_m`, set
 the roll centres above the road at loaded ride height. Both default to
@@ -555,7 +578,9 @@ For an editor that starts in edit mode, call
 `available(&LiveScene)` each frame. Check the loaded entry and resident
 scene data there. Do file access in a loading job started by `open`.
 The toolbar offers **Play** in supported scenes and switches to **Stop**
-during play. By default, right drag in the viewport supplies `Controls::look` in
+during play. Play hides the lamp and sun icons, selection marks, panel
+links, edit pulses and transform handles. Stop restores the editor view.
+By default, right drag in the viewport supplies `Controls::look` in
 radians, positive right and up. Click **Stop** to restore the saved
 camera. Escape belongs to the project while the viewport has focus.
 Release temporary objects in `Preview::leave`. A scene switch drops

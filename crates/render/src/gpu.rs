@@ -1236,14 +1236,17 @@ impl Renderer {
         let aspect = width as f32 / height.max(1) as f32;
         let native = self.scope.as_ref()
             .filter(|_| self.native_scope && !wireframe && self.gpu.lighting_active())
-            .and_then(|view| view.native_radius(camera, height));
+            .and_then(|view| view.native_mask(camera, height, aspect));
         let history = self.scope.as_ref().filter(|_| native.is_none());
         let mut fresh = false;
         if history.is_some_and(crate::scope::ScopeView::temporal) {
             fresh = self.gpu.ensure_lens_history()?;
         }
         let ready = self.gpu.lens_history_ready();
-        let lens = self.lens_history.advance(history.filter(|_| ready), camera, (self.width, self.height), fresh);
+        let mut lens = self.lens_history.advance(history.filter(|_| ready), camera, (self.width, self.height), fresh);
+        if let Some(mask) = native {
+            lens.shift = mask.shift_px;
+        }
         let (projection, relative_z) = world.projection(camera, aspect);
         let request = if prepared.is_none() {
             self.water_worker.begin(world, camera, relative_z, aspect)?
@@ -1263,15 +1266,15 @@ impl Renderer {
         self.memory.begin_frame();
         self.shapes.begin_frame();
         self.shape_keys.resize(world.objects.len(), None);
-        let zoom = native.map(|radius| {
+        self.gpu.scope_mask = native;
+        let zoom = native.map(|mask| {
             self.gpu.scope_lens[7] |= crate::scope::NATIVE;
-            self.gpu.scope_portal[15] = radius.to_bits();
-            crate::scope::magnify(matrix, f32::from_bits(self.gpu.scope_lens[2]))
+            mask.project(matrix)
         });
         let mut mirrors = crate::mesh_mirror::visible(world, camera, &matrix, aspect);
         let single_view = world.reflectors.is_empty() && mirrors.is_empty();
         let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && single_view;
-        let mask = native.filter(|_| opaque).map(|r| [aspect, r]);
+        let mask = native.filter(|_| opaque);
         let indirect = opaque && self.gpu.use_indirect_plants(world);
         let raster = pack::PlantRaster { opaque, indirect, mirrors: &mirrors };
         checkpoint("setup");
@@ -1416,7 +1419,11 @@ impl Renderer {
         let radius = self.retain_nearby_shapes(world, eye);
         self.shapes.finish_frame();
         checkpoint("draws");
-        self.gpu.upload_shapes(&mut self.shapes, &mut draws, radius)?;
+        if let Err(error) = self.gpu.upload_shapes(&mut self.shapes, &mut draws, radius) {
+            self.shapes = crate::pool::MeshPool::default();
+            return Err(error);
+        }
+        self.shapes.uploaded();
         checkpoint("shapes");
         if wireframe {
             let corners = pack::shape_corners(world, &matrix);
@@ -1465,6 +1472,7 @@ impl Renderer {
         };
         self.gpu.upload_parts(&dynamic, tail)?;
         let mut pack = pack;
+        pack.scope_mask = native.filter(|_| crate::gate::guard(crate::gate::SCOPE_LIGHTING));
         if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
             pack.relative_z = relative_z;
         }
@@ -2422,13 +2430,14 @@ struct Gpu {
     /// The graphics submit waits on `transfer_done` once.
     transfer_wait: bool,
     /// Mesh SDF instances for the software tracer (mesh_field.rs; binding 5).
-    /// Device-local and resident: what it holds is `mesh_field_shadow`, and a frame
-    /// copies only `mesh_field_dirty` (byte ranges) from the staging buffer, so a
-    /// moving instance costs its 128-byte record and no device wait.
+    /// The shadow covers mutable records. Immutable landscape trees follow
+    /// them on the device and share the world's storage until upload.
     mesh_field: Buffer,
     mesh_field_cap: u64,
     mesh_field_key: u64,
     mesh_field_layout: u64,
+    landscape_pending: Vec<std::sync::Arc<[u32]>>,
+    landscape_layout: (u64, usize, usize),
     mesh_field_shadow: Vec<u8>,
     mesh_field_dirty: Vec<(usize, usize)>,
     /// GI frame path (lighting_gpu.rs).
@@ -2512,6 +2521,7 @@ struct Gpu {
     particle_stamps_pending: [bool; 2],
     /// View-projection used by the flight that stored scene depth.
     particle_view_proj: [[f32; 16]; 2],
+    scope_mask: Option<crate::scope::ScopeMask>,
     /// The scope portal's fragment push words for this frame (`scope_portal.glsl`).
     scope_portal: [u32; crate::scope::PORTAL_WORDS],
     /// The scope lens's display-pass push words for this frame (`scope_lens.glsl`).
@@ -2625,6 +2635,7 @@ struct Gpu {
     transfer_cmd: Handle,
     transfer_fence: Handle,
     transfer_busy: bool,
+    transfer_staging: Option<(Buffer, u64)>,
     transfer_bytes: u64,
     transfer_submitted: Option<Instant>,
     materials: genos_load::MaterialSettings,
@@ -2668,8 +2679,6 @@ struct StreamSource {
     sampled: bool,
     original: [u32; 2],
     chain: crate::material_stream::Chain,
-    staging: Buffer,
-    mip_offset: Vec<u64>,
     /// Mip last copied into the device atlas. `None` until the first copy.
     shown: Option<u32>,
 }
@@ -3422,6 +3431,8 @@ impl Gpu {
                 mesh_field_cap: 0,
                 mesh_field_key: 0,
                 mesh_field_layout: 0,
+                landscape_pending: Vec::new(),
+                landscape_layout: (0, 0, 0),
                 mesh_field_shadow: Vec::new(),
                 mesh_field_dirty: Vec::new(),
                 lighting: Lighting::default(),
@@ -3471,6 +3482,7 @@ impl Gpu {
                 particle_query_ready: [false, false],
                 particle_stamps_pending: [false, false],
                 particle_view_proj: [[0.0; 16]; 2],
+                scope_mask: None,
                 scope_portal: [0; crate::scope::PORTAL_WORDS],
                 scope_lens: [0; crate::scope::LENS_WORDS],
                 lens_hist: Buffer::empty(),
@@ -3558,6 +3570,7 @@ impl Gpu {
                 transfer_cmd: std::ptr::null_mut(),
                 transfer_fence: std::ptr::null_mut(),
                 transfer_busy: false,
+                transfer_staging: None,
                 transfer_bytes: 0,
                 transfer_submitted: None,
                 materials,
@@ -4200,14 +4213,8 @@ impl Gpu {
         dst: &Buffer,
         verts: &[GpuVertex],
         spans: &[(u32, u32)],
-        retain_prefix: bool,
+        resident: &[BufferCopy],
     ) -> Result<(), String> {
-        #[repr(C)]
-        struct BufferCopy {
-            src: u64,
-            dst: u64,
-            size: u64,
-        }
         let stride = std::mem::size_of::<GpuVertex>() as u64;
         let mut total = 0u64;
         for &(offset, count) in spans {
@@ -4220,39 +4227,32 @@ impl Gpu {
             }
             total = total.saturating_add(u64::from(count) * stride);
         }
-        if total == 0 {
-            return Ok(());
+        if total != std::mem::size_of_val(verts) as u64 {
+            return Err("shape staging spans do not match the pending records".into());
         }
-        let mut staging = self.make_buffer(total, 0x1, Memory::Staging)?;
+        let mut staging = if total == 0 {
+            Buffer::empty()
+        } else {
+            self.make_buffer(total, 0x1, Memory::Staging)?
+        };
         let mut copies = Vec::with_capacity(spans.len());
         let upload_res = (|| -> Result<(), String> {
-            unsafe {
-                let mut mapped = std::ptr::null_mut();
-                check(
-                    (self.fns.map_mem)(self.device, staging.memory, 0, total, 0, &mut mapped),
-                    "map shape staging",
-                )?;
-                let mut cursor = 0u64;
-                for &(offset, count) in spans {
-                    if count == 0 {
-                        continue;
-                    }
-                    let start = offset as usize;
-                    let end = start + count as usize;
-                    let bytes = u64::from(count) * stride;
-                    copy_to_mapped(
-                        (mapped as *mut u8).add(cursor as usize),
-                        verts[start..end].as_ptr() as *const u8,
-                        bytes as usize,
-                    );
-                    copies.push(BufferCopy {
-                        src: cursor,
-                        dst: u64::from(offset) * stride,
-                        size: bytes,
-                    });
-                    cursor = cursor.saturating_add(bytes);
+            if total > 0 {
+                unsafe {
+                    let mut mapped = std::ptr::null_mut();
+                    check(
+                        (self.fns.map_mem)(self.device, staging.memory, 0, total, 0, &mut mapped),
+                        "map shape staging",
+                    )?;
+                    copy_to_mapped(mapped.cast(), verts.as_ptr().cast(), std::mem::size_of_val(verts));
+                    (self.fns.unmap_mem)(self.device, staging.memory);
                 }
-                (self.fns.unmap_mem)(self.device, staging.memory);
+                let mut cursor = 0;
+                for &(offset, count) in spans {
+                    let size = u64::from(count) * stride;
+                    copies.push(BufferCopy { src: cursor, dst: u64::from(offset) * stride, size });
+                    cursor += size;
+                }
             }
             let pool = self.cache_copy_pool()?;
             let cmd = match self.cache_copy_cmd(pool) {
@@ -4262,39 +4262,31 @@ impl Gpu {
                     return Err(err);
                 }
             };
-            if retain_prefix
-                && self.shapes_submitted > 0
-                && crate::gate::guard(crate::gate::SHAPE_GROWTH)
-            {
-                // Retain the prefix on the device. Dirty ranges can include
-                // newly reused holes in that prefix, so write them second.
+            if !resident.is_empty() && crate::gate::guard(crate::gate::SHAPE_GROWTH) {
                 use pass_sync::{TRANSFER, TRANSFER_READ, TRANSFER_WRITE};
-                let prefix = BufferCopy {
-                    src: 0,
-                    dst: 0,
-                    size: u64::from(self.shapes_submitted) * stride,
-                };
                 self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_READ);
                 unsafe {
                     (self.fns.cmd_copy_buffer)(
                         cmd,
                         self.shapes.buffer,
                         dst.buffer,
-                        1,
-                        std::ptr::from_ref(&prefix).cast::<u8>(),
+                        u32::try_from(resident.len()).unwrap_or(0),
+                        resident.as_ptr().cast(),
                     );
                 }
                 self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_WRITE);
             }
-            self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
-            unsafe {
-                (self.fns.cmd_copy_buffer)(
-                    cmd,
-                    staging.buffer,
-                    dst.buffer,
-                    u32::try_from(copies.len()).unwrap_or(0),
-                    copies.as_ptr().cast::<u8>(),
-                );
+            if !copies.is_empty() {
+                self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
+                unsafe {
+                    (self.fns.cmd_copy_buffer)(
+                        cmd,
+                        staging.buffer,
+                        dst.buffer,
+                        u32::try_from(copies.len()).unwrap_or(0),
+                        copies.as_ptr().cast(),
+                    );
+                }
             }
             // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ | INDEX_READ.
             self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x6);
@@ -6453,7 +6445,7 @@ impl Gpu {
         }
         let repack = layout != self.mesh_field_layout;
         if !repack {
-            landscape.append(&mut parts.emission, false);
+            landscape.append_instances(&mut parts.emission);
             self.mark_field(0, &crate::mesh_field::words_bytes(&parts.head));
             self.mark_field(tail_at * 4, &crate::mesh_field::words_bytes(&parts.emission));
             self.mesh_field_key = key;
@@ -6462,13 +6454,15 @@ impl Gpu {
         let mut words = parts.head;
         words.extend(crate::mesh_field::field_parts(live, true).data);
         words.extend(parts.emission);
-        landscape.append(&mut words, true);
+        landscape.append_instances(&mut words);
         let bytes = crate::mesh_field::words_bytes(&words);
-        if bytes.len() as u64 > self.mesh_field_cap {
+        let trees = landscape.triangles().map(|t| std::mem::size_of_val(&**t));
+        let size = bytes.len() + trees.sum::<usize>();
+        if size as u64 > self.mesh_field_cap {
             // The old buffer may be in use by frames in flight.
             self.idle_device();
             let share = self.light_families();
-            let cap = (bytes.len() as u64).next_power_of_two();
+            let cap = (size as u64).next_power_of_two();
             let mut old = std::mem::replace(&mut self.mesh_field, Buffer::empty());
             self.destroy_buffer(&mut old);
             self.mesh_field = self.make_buffer_queues(cap, 0x20 | 0x2, Memory::Device, &share)?;
@@ -6478,6 +6472,11 @@ impl Gpu {
                 self.write_lighting_sets()?;
             }
             self.mesh_field_shadow.clear();
+            self.landscape_layout = (0, 0, 0);
+        }
+        if self.landscape_layout != (geometry, bytes.len(), size) {
+            self.landscape_pending = landscape.triangles().cloned().collect();
+            self.landscape_layout = (geometry, bytes.len(), size);
         }
         self.mark_field(0, &bytes);
         self.mesh_field_shadow.truncate(bytes.len());
@@ -6514,7 +6513,9 @@ impl Gpu {
     /// Record the field's marked ranges into this frame (before any pass reads it).
     fn update_resident_fields(&mut self) -> Result<(), String> {
         const RUN: usize = 65536;
-        if self.mesh_field_dirty.is_empty() || self.mesh_field.buffer.is_null() {
+        if self.mesh_field.buffer.is_null()
+            || (self.mesh_field_dirty.is_empty() && self.landscape_pending.is_empty())
+        {
             return Ok(());
         }
         if self.lighting.async_on {
@@ -6551,13 +6552,25 @@ impl Gpu {
                 at = end;
             }
         }
+        let mut offset = self.mesh_field_shadow.len();
+        let mut trees = std::mem::take(&mut self.landscape_pending).into_iter().peekable();
+        let mut batch = Vec::new();
+        while let Some(tree) = trees.next() {
+            batch.extend(tree.iter().flat_map(|w| w.to_le_bytes()));
+            if batch.len() >= 4 << 20 || trees.peek().is_none() {
+                self.write_device(self.cmd, self.mesh_field.buffer, offset as u64, &batch)?;
+                offset += batch.len();
+                sent += batch.len();
+                batch.clear();
+            }
+        }
         self.memory_barrier(0x1000, 0x10000, 0x1000, 0x20 | 0x8);
         if crate::scene_delta_trace() {
             eprintln!(
                 "field delta runs {} bytes {} of {}",
                 ranges.len(),
                 sent,
-                self.mesh_field_shadow.len()
+                self.landscape_layout.2.max(offset)
             );
         }
         Ok(())
@@ -6724,7 +6737,7 @@ impl Gpu {
         }
         let started = Instant::now();
         let bytes = chain.level_bytes();
-        let total = chain.total_bytes();
+        let total = bytes.iter().sum();
         let index = self.streamer.texture_count();
         // UV derivatives are normalized to the source atlas, before folding.
         let logical = [(atlas.width >> layout.base).max(1), (atlas.height >> layout.base).max(1)];
@@ -6733,15 +6746,12 @@ impl Gpu {
         let ms = u32::try_from(elapsed).unwrap_or(u32::MAX);
         self.streamer.observe_disk(total, ms);
         self.streamer.observe_decode(total, ms);
-        let (staging, mip_offset) = self.stage_chain(&chain)?;
         self.stream_sources.push(StreamSource {
             index,
             color,
             sampled,
             original: [atlas.width, atlas.height],
             chain,
-            staging,
-            mip_offset,
             shown: None,
         });
         Ok(())
@@ -6784,26 +6794,6 @@ impl Gpu {
         } else {
             &self.sampled_normal
         }
-    }
-
-    fn stage_chain(
-        &self,
-        chain: &crate::material_stream::Chain,
-    ) -> Result<(Buffer, Vec<u64>), String> {
-        let mut packed = Vec::new();
-        let mut mip_offset = Vec::new();
-        for level in &chain.levels {
-            mip_offset.push(packed.len() as u64);
-            packed.extend_from_slice(&level.rgba);
-        }
-        if packed.is_empty() {
-            packed.resize(4, 0);
-        }
-        // TRANSFER_SRC for the page copy, TRANSFER_DST so the submit can wipe it
-        // before the atlas blit. The wipe is what makes a staging-to-atlas copy black.
-        let staging = self.make_buffer(packed.len() as u64, 0x1 | 0x2, Memory::Staging)?;
-        self.write_buffer(&staging, &packed)?;
-        Ok((staging, mip_offset))
     }
 
     fn atlas_readback_texel(&self) -> u8 {
@@ -8209,18 +8199,14 @@ impl Gpu {
         if self.transfer_busy && !self.transfer_signaled() {
             return Ok(());
         }
-        let due = self.uncopied_pages();
-        let republish = self.ready_to_show(false);
-        // A fresh atlas with nothing streamed is cleared on the graphics queue
-        // by init_fresh_atlas: a dedicated transfer family (NVIDIA) cannot run
-        // vkCmdClearColorImage, and doing it here blanked every frame there.
-        if due.is_empty() && republish.is_empty() {
-            return Ok(());
-        }
-        // The previous fill finished with the fence. Restore only the mip slices
-        // due for copy in this submit, then wipe those ranges after the copy.
-        if !due.is_empty() {
-            self.restore_staging(&due)?;
+        let (due, size) = self.uncopied_pages();
+        if due.is_empty() {
+            self.release_transfer_staging();
+            if self.ready_to_show(false).is_empty() {
+                return Ok(());
+            }
+        } else {
+            self.stage_pages(&due, size)?;
         }
         unsafe {
             check(
@@ -8231,31 +8217,33 @@ impl Gpu {
             self.begin_reused(self.transfer_cmd)?;
         }
         let mut copied = 0u64;
-        if !due.is_empty() {
-            self.staging_barrier(0x4000, 0x1000, 0x4000, 0x800);
-            let mut filled = Vec::new();
-            for (index, level) in &due {
-                let bytes = self.record_mip_copy(*index, *level);
-                if bytes > 0 {
-                    copied = copied.saturating_add(bytes);
-                    filled.push((*index, *level));
-                }
-            }
-            for (index, level) in filled {
-                if let Some(page) = self
-                    .stream_pages
-                    .iter_mut()
-                    .find(|page| page.index == index && page.level == level)
-                {
-                    page.copied = true;
-                    page.layout = 6;
-                }
+        if let Some((staging, _)) = &self.transfer_staging {
+            let buffer = staging.buffer;
+            self.transfer_buffer_barrier(buffer, 0x4000, 0x1000, 0x4000, 0x800);
+            for (slot, offset) in due {
+                let page = &self.stream_pages[slot];
+                let chain = &self.stream_sources[page.index].chain;
+                let mip = &chain.levels[page.level as usize];
+                self.transfer_to_image(
+                    buffer,
+                    offset,
+                    page.image,
+                    page.layout,
+                    mip.width.max(1),
+                    mip.height.max(1),
+                    block_texel(chain.format),
+                );
+                copied += mip.rgba.len() as u64;
+                self.stream_pages[slot].copied = true;
+                self.stream_pages[slot].layout = 6;
             }
             // The page images now hold the texels. Wipe staging before the atlas
             // write so a buffer copy into the atlas cannot supply them.
-            self.staging_barrier(0x1000, 0x1000, 0x800, 0x1000);
-            self.scrub_staging(&due);
-            self.staging_barrier(0x1000, 0x1000, 0x1000, 0x800);
+            self.transfer_buffer_barrier(buffer, 0x1000, 0x1000, 0x800, 0x1000);
+            unsafe {
+                (self.fns.cmd_fill_buffer)(self.transfer_cmd, buffer, 0, size, 0);
+            }
+            self.transfer_buffer_barrier(buffer, 0x1000, 0x1000, 0x1000, 0x800);
         }
         self.prepare_atlas_draw(true);
         self.prepare_atlas_draw(false);
@@ -8376,12 +8364,44 @@ impl Gpu {
             .any(|page| page.index == index && page.level == level && page.copied)
     }
 
-    fn uncopied_pages(&self) -> Vec<(usize, u32)> {
-        self.stream_pages
-            .iter()
-            .filter(|page| !page.memory.is_null() && !page.copied)
-            .map(|page| (page.index, page.level))
-            .collect()
+    fn uncopied_pages(&self) -> (Vec<(usize, u64)>, u64) {
+        let mut due = Vec::new();
+        let mut size = 0;
+        for (slot, page) in self.stream_pages.iter().enumerate() {
+            if page.memory.is_null() || page.copied {
+                continue;
+            }
+            let chain = &self.stream_sources[page.index].chain;
+            let len = chain.levels[page.level as usize].rgba.len() as u64;
+            if len != 0 {
+                due.push((slot, size));
+                size += len.next_multiple_of(16);
+            }
+        }
+        (due, size)
+    }
+
+    fn release_transfer_staging(&mut self) {
+        if let Some((mut buffer, _)) = self.transfer_staging.take() {
+            self.destroy_buffer(&mut buffer);
+        }
+    }
+
+    fn stage_pages(&mut self, due: &[(usize, u64)], size: u64) -> Result<(), String> {
+        if self.transfer_staging.as_ref().is_some_and(|(_, capacity)| *capacity < size) {
+            self.release_transfer_staging();
+        }
+        if self.transfer_staging.is_none() {
+            let buffer = self.make_buffer(size, 0x1 | 0x2, Memory::Staging)?;
+            self.transfer_staging = Some((buffer, size));
+        }
+        let (buffer, _) = self.transfer_staging.as_ref().unwrap();
+        for &(slot, offset) in due {
+            let page = &self.stream_pages[slot];
+            let chain = &self.stream_sources[page.index].chain;
+            self.write_buffer_at(buffer, offset, &chain.levels[page.level as usize].rgba)?;
+        }
+        Ok(())
     }
 
     fn copies_due(&self) -> Vec<(usize, u32)> {
@@ -8410,42 +8430,6 @@ impl Gpu {
         self.stream_pages
             .iter()
             .any(|page| page.index == index && page.level == level)
-    }
-
-    fn record_mip_copy(&self, index: usize, level: u32) -> u64 {
-        let Some(source) = self
-            .stream_sources
-            .iter()
-            .find(|source| source.index == index)
-        else {
-            return 0;
-        };
-        let Some(slot) = usize::try_from(level).ok() else {
-            return 0;
-        };
-        let Some(mip) = source.chain.levels.get(slot) else {
-            return 0;
-        };
-        let Some(page) = self
-            .stream_pages
-            .iter()
-            .find(|page| page.index == index && page.level == level)
-        else {
-            return 0;
-        };
-        let offset = source.mip_offset.get(slot).copied().unwrap_or(0);
-        let width = mip.width.max(1);
-        let height = mip.height.max(1);
-        self.transfer_to_image(
-            source.staging.buffer,
-            offset,
-            page.image,
-            page.layout,
-            width,
-            height,
-            block_texel(source.chain.format),
-        );
-        u64::try_from(mip.rgba.len()).unwrap_or(0)
     }
 
     /// Move the atlas to transfer-dest and clear it once. A later blit overwrites
@@ -8587,78 +8571,6 @@ impl Gpu {
                 (atlas, 7, 0, atlas_w.max(1), atlas_h.max(1)),
                 u32::from(crate::gate::guard(crate::gate::ATLAS_LINEAR_STRETCH)),
             );
-        }
-    }
-
-    fn restore_staging(&self, due: &[(usize, u32)]) -> Result<(), String> {
-        for &(index, level) in due {
-            let Some(source) = self
-                .stream_sources
-                .iter()
-                .find(|source| source.index == index)
-            else {
-                continue;
-            };
-            if source.staging.buffer.is_null() {
-                continue;
-            }
-            let Some(slot) = usize::try_from(level).ok() else {
-                continue;
-            };
-            let Some(mip) = source.chain.levels.get(slot) else {
-                continue;
-            };
-            if mip.rgba.is_empty() {
-                continue;
-            }
-            let offset = source.mip_offset.get(slot).copied().unwrap_or(0);
-            self.write_buffer_at(&source.staging, offset, &mip.rgba)?;
-        }
-        Ok(())
-    }
-
-    fn scrub_staging(&self, due: &[(usize, u32)]) {
-        for &(index, level) in due {
-            let Some(source) = self
-                .stream_sources
-                .iter()
-                .find(|source| source.index == index)
-            else {
-                continue;
-            };
-            let buffer = source.staging.buffer;
-            let limit = source.staging.size & !3;
-            if buffer.is_null() || limit < 4 {
-                continue;
-            }
-            let Some(slot) = usize::try_from(level).ok() else {
-                continue;
-            };
-            let Some(mip) = source.chain.levels.get(slot) else {
-                continue;
-            };
-            let offset = source.mip_offset.get(slot).copied().unwrap_or(0);
-            let start = offset & !3;
-            let end = offset
-                .saturating_add(u64::try_from(mip.rgba.len()).unwrap_or(0))
-                .saturating_add(3)
-                & !3;
-            let end = end.min(limit);
-            if end <= start {
-                continue;
-            }
-            unsafe {
-                (self.fns.cmd_fill_buffer)(self.transfer_cmd, buffer, start, end - start, 0);
-            }
-        }
-    }
-
-    fn staging_barrier(&self, src_stage: u32, dst_stage: u32, src_access: u32, dst_access: u32) {
-        for source in &self.stream_sources {
-            let buffer = source.staging.buffer;
-            if !buffer.is_null() {
-                self.transfer_buffer_barrier(buffer, src_stage, dst_stage, src_access, dst_access);
-            }
         }
     }
 
@@ -9049,10 +8961,8 @@ impl Gpu {
         for mut page in pages {
             self.free_page(&mut page);
         }
-        let sources = std::mem::take(&mut self.stream_sources);
-        for mut source in sources {
-            self.destroy_buffer(&mut source.staging);
-        }
+        self.stream_sources.clear();
+        self.release_transfer_staging();
     }
 
     fn free_page(&self, page: &mut StreamPage) {

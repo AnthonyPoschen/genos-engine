@@ -15,10 +15,6 @@ fn capacity(height: f32, step: f32, max: usize) -> usize {
 impl Editor {
     pub(in crate::window) fn paint_workspace(&mut self) -> EditorPaint {
         let viewport = view_rect(self.viewport);
-        let mut strokes = self.pulse_strokes(viewport);
-        if self.workspace.gizmos() {
-            strokes.extend(self.live.gizmos.overlay().strokes);
-        }
         let mut frame = self.workspace_frame();
         frame.show_overflow(self.viewport);
         let Frame {
@@ -26,6 +22,13 @@ impl Editor {
             hits,
             ..
         } = frame;
+        if self.playing() {
+            return EditorPaint { rects, strokes: Vec::new(), viewport };
+        }
+        let mut strokes = self.pulse_strokes(viewport);
+        if self.workspace.gizmos() {
+            strokes.extend(self.live.gizmos.overlay().strokes);
+        }
         let covers: Vec<_> = hits
             .into_iter()
             .filter_map(|(r, act)| matches!(act, Act::Block).then_some(r))
@@ -48,6 +51,9 @@ impl Editor {
     }
 
     pub(super) fn anchor(&self, h: SceneHandle) -> Option<[f32; 2]> {
+        if self.playing() {
+            return None;
+        }
         if let Some(pixel) = self.icon_pixel(h) {
             return Some(pixel);
         }

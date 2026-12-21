@@ -42,8 +42,8 @@ struct GenosWindow {
     int last_x;
     int last_y;
     int have_pointer;
-    int mouse_dx;
-    int mouse_dy;
+    double mouse_dx;
+    double mouse_dy;
     int capture_click;
     int key_w;
     int key_a;
@@ -72,8 +72,6 @@ struct GenosWindow {
     void *map_mem;
     size_t map_bytes;
     uint32_t pointer_serial;
-    wl_fixed_t acc_dx;
-    wl_fixed_t acc_dy;
     int want_capture;
     int pointer_locked;
     int clicked_while_focused;
@@ -536,17 +534,13 @@ static void on_relative_motion(
     (void)pointer;
     (void)utime_hi;
     (void)utime_lo;
-    (void)dx_unaccel;
-    (void)dy_unaccel;
+    (void)dx;
+    (void)dy;
     struct GenosWindow *win = data;
-    win->acc_dx += dx;
-    win->acc_dy += dy;
-    int ix = wl_fixed_to_int(win->acc_dx);
-    int iy = wl_fixed_to_int(win->acc_dy);
-    win->acc_dx -= wl_fixed_from_int(ix);
-    win->acc_dy -= wl_fixed_from_int(iy);
-    win->mouse_dx += ix;
-    win->mouse_dy += iy;
+    if (win->pointer_locked) {
+        win->mouse_dx += wl_fixed_to_double(dx_unaccel);
+        win->mouse_dy += wl_fixed_to_double(dy_unaccel);
+    }
 }
 
 static const struct zwp_relative_pointer_v1_listener relative_listener = {

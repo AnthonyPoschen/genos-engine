@@ -8,8 +8,10 @@ mod compliant;
 #[derive(Clone, Copy)]
 pub(crate) struct WheelTuning {
     pub roll_centers_m: [f32; 2],
+    pub friction_n: [f32; 2],
     pub unsprung_kg: f32,
     pub tyre_n_m: f32,
+    pub tyre_damping_ns_m: f32,
     pub relief_mps: f32,
     pub compression_limit_n: f32,
     pub rebound_limit_n: f32,
@@ -20,11 +22,13 @@ const G: f32 = 9.81;
 pub(crate) struct Tuning {
     pub wheel: Option<WheelTuning>,
     pub mass_kg: f32,
-    pub spring_n_m: f32,
+    pub spring_n_m: [f32; 2],
     pub compression_ns_m: f32,
     pub rebound_ns_m: f32,
     pub bump_damping_ns_m: f32,
-    pub anti_roll_nm_rad: f32,
+    pub anti_roll_nm_rad: [f32; 2],
+    pub cg_right_m: f32,
+    pub cg_forward_m: f32,
     pub roll_arm_m: f32,
     pub cg_height_m: f32,
     pub bump_m: f32,
@@ -39,7 +43,8 @@ use genos_physics::Body;
 pub(crate) struct Suspension {
     pub tune: Tuning,
     pub(super) curb_mass: f32,
-    pub(super) curb_height: f32,
+    pub(super) curb_cg: Vec3,
+    pub(super) curb_load: [f32; 4],
     pub(super) cg: Vec3,
     pub offset: Vec3,
     pub travel: [f32; 4],
@@ -49,6 +54,7 @@ pub(crate) struct Suspension {
     pub loads: [f32; 4],
     pub(super) spring: [f32; 4],
     pub(super) damper: [f32; 4],
+    pub(super) friction: [f32; 4],
     pub(super) compression_rate: [f32; 4],
     pub(super) patches: [Patch; 4],
     pub lateral: f32,
@@ -56,23 +62,32 @@ pub(crate) struct Suspension {
 }
 
 impl Suspension {
-    pub(super) fn new(tune: Tuning, pose: &Pose) -> Self {
-        let preload = tune.mass_kg * G * 0.25;
+    pub(super) fn new(tune: Tuning, pose: &Pose, axles: &Axles) -> Self {
+        let cg = Vec3::new(tune.cg_right_m, tune.cg_height_m, -tune.cg_forward_m);
+        let front = 0.5 + tune.cg_forward_m / axles.wheelbase;
+        let right = 0.5 + tune.cg_right_m / axles.track;
+        // With no measured diagonal weights, split each axle in the same ratio.
+        let axle_share = [front, front, 1. - front, 1. - front];
+        let preload = std::array::from_fn(|i| {
+            tune.mass_kg * G * axle_share[i] * if i % 2 == 0 { 1. - right } else { right }
+        });
         let [fl, fr, rl, rr] = pose.hubs.map(|h| h.y);
         let warp = (fl - fr - rl + rr) * 0.25;
         Self {
             curb_mass: tune.mass_kg,
-            curb_height: tune.cg_height_m,
-            cg: Vec3::Y * tune.cg_height_m,
+            curb_cg: cg,
+            curb_load: preload,
+            cg,
             tune,
             offset: Vec3::ZERO,
             travel: [warp, -warp, -warp, warp].map(|d| d.clamp(-tune.droop_m, tune.bump_m)),
             solid: [(Vec3::ZERO, Vec3::ZERO, 0.); 4],
-            loads: [preload; 4],
+            loads: preload,
             wheel_speed: [0.; 4],
-            deflection: [tune.wheel.map_or(0., |w| preload / w.tyre_n_m); 4],
-            spring: [preload - tune.wheel.map_or(0., |w| w.unsprung_kg * G); 4],
+            deflection: preload.map(|load| tune.wheel.map_or(0., |w| load / w.tyre_n_m)),
+            spring: preload.map(|load| load - tune.wheel.map_or(0., |w| w.unsprung_kg * G)),
             damper: [0.; 4],
+            friction: [0.; 4],
             compression_rate: [0.; 4],
             patches: [Patch::default(); 4],
             lateral: 0.,
@@ -84,13 +99,23 @@ impl Suspension {
         self.patches.iter().map(|p| p.limit).sum::<f32>() / self.tune.mass_kg
     }
 
-    fn spring_force(&mut self, i: usize, track: f32, weight: f32) -> (f32, f32) {
+    fn spring_force(&mut self, i: usize, track: f32) -> (f32, f32) {
         let t = self.tune;
         let x = self.travel[i];
         let stop = ((x / t.bump_m - 0.6) / 0.4).clamp(0., 1.);
-        self.spring[i] = 0.25 * weight + t.spring_n_m * (x + 2. * t.bump_m * stop.powi(3));
-        let bar = t.anti_roll_nm_rad * (x - self.travel[i ^ 1]) / track.powi(2);
+        self.spring[i] = self.curb_load[i] - t.wheel.map_or(0., |w| w.unsprung_kg * G)
+            + t.spring_n_m[i / 2] * (x + 2. * t.bump_m * stop.powi(3));
+        let bar = t.anti_roll_nm_rad[i / 2] * (x - self.travel[i ^ 1]) / track.powi(2);
         (bar, t.compression_ns_m + t.bump_damping_ns_m * stop.powi(2))
+    }
+
+    // The tyre can push against the road but cannot pull it up on rebound.
+    fn tyre_loads(&mut self, wheel: WheelTuning, previous: [f32; 4], dt: f32) {
+        self.loads = std::array::from_fn(|i| {
+            let x = self.deflection[i];
+            let rate = (x - previous[i]) / dt;
+            (wheel.tyre_n_m * x + wheel.tyre_damping_ns_m * rate).max(0.)
+        });
     }
 
     pub(super) fn support(
@@ -108,6 +133,7 @@ impl Suspension {
         let old = self.travel;
         self.solid = [(Vec3::ZERO, Vec3::ZERO, 0.); 4];
         let mut compression = [0.; 4];
+        let previous_deflection = self.deflection;
         let mut arms = axles.offsets();
         let right = body.orientation.rotate(Vec3::X);
         let rim = (right * right.y - Vec3::Y).normalize() * axles.radius;
@@ -143,7 +169,7 @@ impl Suspension {
                 let slope = side * wheel.roll_centers_m[i / 2] * 2. / axles.track;
                 let across = Vec3::new(-forward.z, 0., forward.x);
                 self.patches[i].travel_axis = Vec3::Y + across * slope;
-                let loaded = self.curb_mass * G * 0.25 / wheel.tyre_n_m;
+                let loaded = self.curb_load[i] / wheel.tyre_n_m;
                 self.deflection[i] = if up.y > 0. {
                     (loaded + gap - self.travel[i] * up.y).clamp(0., axles.radius)
                 } else {
@@ -164,22 +190,23 @@ impl Suspension {
                 super::contact::normal_at(body.position + *arm, ground, axles.radius);
         }
         let [fl, fr, rl, rr] = pose.hubs.map(|p| p.y);
-        let grade = (fl - fr + rl - rr) / (2. * axles.track);
+        let grade = ((fr - fl) + (rr - rl)) / (2. * axles.track);
         let pitch = (fl + fr - rl - rr) / (2. * axles.wheelbase);
         self.offset = Vec3::new(
-            body.position.y + body.orientation.rotate(Vec3::Y * axles.radius - self.cg).y - (fl + fr + rl + rr) * 0.25,
+            body.position.y + body.orientation.rotate(Vec3::Y * axles.radius - self.cg).y
+                - (fl + fr + rl + rr) * 0.25,
             nose.y.clamp(-1., 1.).asin() - pitch.clamp(-1., 1.).asin(),
             right.y.atan2(up.y) - grade.clamp(-1., 1.).asin(),
         );
         if let Some(wheel) = t.wheel {
-            self.loads = self.deflection.map(|x| wheel.tyre_n_m * x);
+            self.tyre_loads(wheel, previous_deflection, dt);
             return Some(());
         }
         let weight = self.curb_mass * G;
         for (i, arm) in arms.into_iter().enumerate() {
             let x = self.travel[i];
             let speed = (x - old[i]) / dt;
-            let (bar, compression_rate) = self.spring_force(i, axles.track, weight);
+            let (bar, compression_rate) = self.spring_force(i, axles.track);
             let damping = if speed > 0. {
                 compression_rate
             } else {

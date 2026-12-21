@@ -27,35 +27,6 @@ mod tests {
 
     #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
-    fn grabbed_motion_keeps_the_fraction() {
-        use std::ffi::c_double;
-        use std::ffi::c_int;
-
-        unsafe extern "C" {
-            fn genos_axis_step(acc: *mut c_double, sample: c_double) -> c_int;
-        }
-
-        let mut acc = 0.0;
-        let mut emitted = 0;
-        for _ in 0..3 {
-            emitted += unsafe { genos_axis_step(&mut acc, 0.4) };
-        }
-        assert_eq!(emitted, 1, "three 0.4 steps are one pixel, not three zeros");
-        assert!((acc - (1.2 - 1.0)).abs() < 1.0e-9, "fraction left {acc}");
-        emitted = 0;
-        acc = 0.0;
-        for _ in 0..3 {
-            emitted += unsafe { genos_axis_step(&mut acc, -0.4) };
-        }
-        assert_eq!(emitted, -1, "three -0.4 steps are minus one pixel");
-        assert!(
-            (acc - (-1.2 - -1.0)).abs() < 1.0e-9,
-            "negative fraction left {acc}"
-        );
-    }
-
-    #[cfg(not(any(windows, target_os = "macos")))]
-    #[test]
     fn an_emulated_wheel_notch_is_a_button() {
         use std::ffi::c_int;
 

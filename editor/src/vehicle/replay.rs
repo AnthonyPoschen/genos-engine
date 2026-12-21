@@ -81,6 +81,7 @@ impl Replay {
             let report = object([
                 ("tick", int(i64::from(self.tick))),
                 ("motion", car.car.readout("motion")),
+                ("suspension", car.suspension().map_or(Value::Null, |r| r.json())),
                 ("collision", car.car.readout("collision")),
                 ("wheels", car.car.readout("wheels")),
             ]);

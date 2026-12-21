@@ -80,7 +80,7 @@ pub struct MaterialAtlas {
     pub height: u32,
     /// Row-major RGBA8, length `width * height * 4`. Top to bottom.
     /// Empty when [`Self::block_format`] is a block format.
-    pub rgba: Vec<u8>,
+    pub rgba: std::sync::Arc<Vec<u8>>,
     pub key: u64,
     /// `VkFormat`. 0 is RGBA8 in `rgba`. 146 is BC7 sRGB, 141 is BC5.
     pub block_format: u32,
@@ -98,7 +98,7 @@ impl MaterialAtlas {
         let mut atlas = Self {
             width,
             height,
-            rgba,
+            rgba: rgba.into(),
             key: 0,
             block_format: 0,
             block_mips: Vec::new(),
@@ -624,6 +624,8 @@ pub struct World {
     pub color_atlas: MaterialAtlas,
     /// Linear images for tangent-space normals, roughness and occlusion.
     pub normal_atlas: MaterialAtlas,
+    pub(crate) color_rows: AtlasRows,
+    pub(crate) normal_rows: AtlasRows,
     /// More mip chains the frame streams, after the colour and normal atlases.
     /// Each names the object that supplies its distance and derivatives.
     pub stream_textures: Vec<StreamedTexture>,
@@ -647,37 +649,62 @@ pub struct StreamedTexture {
     pub object: usize,
 }
 
-// The batch allocator appends complete rows. Retain the original stride and key
-// instead of keeping another copy of the terrain textures for the whole session.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AtlasRows {
+    pub key: u64,
+    pub open: Vec<AtlasRow>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AtlasRow {
+    pub next_x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone)]
 struct AtlasMark {
     width: u32,
     height: u32,
     key: u64,
+    rows: AtlasRows,
 }
 
 impl AtlasMark {
-    fn new(a: &MaterialAtlas) -> Self {
+    fn new(a: &MaterialAtlas, rows: &AtlasRows) -> Self {
         Self {
             width: a.width,
             height: a.height,
             key: a.key,
+            rows: rows.clone(),
         }
     }
 
-    fn restore(self, a: &mut MaterialAtlas) {
+    fn restore(self, a: &mut MaterialAtlas, allocation: &mut AtlasRows) {
+        *allocation = self.rows;
         if self.key == a.key {
             return;
         }
         let old = usize::try_from(self.width).unwrap_or(0) * 4;
         let stride = usize::try_from(a.width).unwrap_or(0) * 4;
         let rows = usize::try_from(self.height).unwrap_or(0);
+        let rgba = std::sync::Arc::make_mut(&mut a.rgba);
         if old != stride {
             for y in 1..rows {
-                a.rgba.copy_within(y * stride..y * stride + old, y * old);
+                rgba.copy_within(y * stride..y * stride + old, y * old);
             }
         }
-        a.rgba.truncate(old * rows);
+        rgba.truncate(old * rows);
+        if allocation.key == self.key {
+            for row in &allocation.open {
+                let x = usize::try_from(row.next_x).unwrap_or(0) * 4;
+                for y in row.y..row.y + row.height {
+                    let start = usize::try_from(y).unwrap_or(0) * old;
+                    rgba[start + x..start + old].fill(0);
+                }
+            }
+        }
         a.width = self.width;
         a.height = self.height;
         a.key = self.key;
@@ -696,8 +723,8 @@ impl World {
     pub fn mark_surfaces(&self) -> SurfaceMark {
         SurfaceMark {
             count: self.surfaces.len(),
-            color: AtlasMark::new(&self.color_atlas),
-            normal: AtlasMark::new(&self.normal_atlas),
+            color: AtlasMark::new(&self.color_atlas, &self.color_rows),
+            normal: AtlasMark::new(&self.normal_atlas, &self.normal_rows),
         }
     }
 
@@ -707,8 +734,8 @@ impl World {
         self.occlusion.retain(|&slot, _| slot < mark.count);
         self.plants.retain(|&slot, _| slot < mark.count);
         self.plant_branches.retain(|&slot, _| slot < mark.count);
-        mark.color.restore(&mut self.color_atlas);
-        mark.normal.restore(&mut self.normal_atlas);
+        mark.color.restore(&mut self.color_atlas, &mut self.color_rows);
+        mark.normal.restore(&mut self.normal_atlas, &mut self.normal_rows);
     }
 
     pub(crate) fn mesh_occlusion(&self, kind: &DrawKind) -> Option<&MeshOcclusion> {
@@ -785,6 +812,8 @@ impl World {
             occlusion: std::collections::HashMap::new(),
             color_atlas: MaterialAtlas::empty(),
             normal_atlas: MaterialAtlas::empty(),
+            color_rows: AtlasRows::default(),
+            normal_rows: AtlasRows::default(),
             stream_textures: Vec::new(),
             skins: Vec::new(),
             correctives: std::collections::HashMap::new(),

@@ -22,10 +22,6 @@
     clippy::cast_precision_loss,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
-#![expect(
-    clippy::cast_sign_loss,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
 #![cfg_attr(
     test,
     expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
@@ -90,8 +86,8 @@ struct RawPump {
     height: i32,
     closing: i32,
     focused: i32,
-    mouse_dx: i32,
-    mouse_dy: i32,
+    mouse_dx: f64,
+    mouse_dy: f64,
     capture_click: i32,
     key_w: i32,
     key_a: i32,
@@ -543,8 +539,8 @@ fn pointer_lock_failed() -> &'static str {
 
 fn decode(raw: &RawPump) -> Frame {
     Frame {
-        width: raw.width.max(1) as u32,
-        height: raw.height.max(1) as u32,
+        width: raw.width.max(1).cast_unsigned(),
+        height: raw.height.max(1).cast_unsigned(),
         closing: raw.closing != 0,
         focused: raw.focused != 0,
         mouse_dx: raw.mouse_dx as f32,
@@ -715,7 +711,7 @@ mod tests {
     #[test]
     fn the_pump_record_matches_the_wayland_struct() {
         assert_eq!(
-            unsafe { genos_window_pump_size() } as usize,
+            usize::try_from(unsafe { genos_window_pump_size() }).unwrap_or(0),
             std::mem::size_of::<RawPump>()
         );
         let extra = usize::try_from(unsafe { genos_window_extra_size() }).unwrap_or(0);
@@ -913,7 +909,7 @@ mod tests {
         let blob = &text[start..idx];
         let at = blob.rfind("\"at\": [")?;
         let size = blob.rfind("\"size\": [")?;
-        let addr = blob.rfind("\"address\": \"")?;
+        let addr = blob[..at].rfind("\"address\": \"")?;
         let (ax, ay) = pair_after(&blob[at..])?;
         let (sx, sy) = pair_after(&blob[size..])?;
         let addr_text = &blob[addr..];

@@ -33,8 +33,17 @@ int main(void) {
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
     win.display = wl_display_connect_to_fd(sockets[0]);
     assert(win.display);
-    close(sockets[1]);
     struct GenosPump frame = {0};
+    win.pointer_locked = 1;
+    relative_listener.relative_motion(&win, NULL, 0, 0,
+        wl_fixed_from_int(4), wl_fixed_from_int(-3),
+        wl_fixed_from_double(0.25), wl_fixed_from_double(-0.125));
+    genos_wayland_pump(&win, &frame);
+    assert(frame.mouse_dx == 0.25 && frame.mouse_dy == -0.125);
+    genos_wayland_pump(&win, &frame);
+    assert(frame.mouse_dx == 0 && frame.mouse_dy == 0);
+
+    close(sockets[1]);
     genos_wayland_pump(&win, &frame);
     assert(frame.closing);
     wl_display_disconnect(win.display);

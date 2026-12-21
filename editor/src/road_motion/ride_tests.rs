@@ -17,11 +17,13 @@ pub(super) fn truck_at(eye: Vec3) -> Result<RoadCar, &'static str> {
     car.suspend(Tuning {
         wheel: None,
         mass_kg: 3000.,
-        spring_n_m: 49_000.,
+        spring_n_m: [49_000.; 2],
         compression_ns_m: 5300.,
         rebound_ns_m: 7400.,
         bump_damping_ns_m: 18000.,
-        anti_roll_nm_rad: 10_500.,
+        anti_roll_nm_rad: [10_500.; 2],
+        cg_right_m: 0.,
+        cg_forward_m: 0.,
         roll_arm_m: 0.59,
         cg_height_m: 0.87,
         bump_m: 0.07,
@@ -460,8 +462,10 @@ pub(super) fn compliant_truck() -> Result<RoadCar, &'static str> {
     let mut tune = car.suspension().ok_or("missing suspension")?.tune;
     tune.wheel = Some(super::WheelTuning {
         roll_centers_m: [0.; 2],
+        friction_n: [0.; 2],
         unsprung_kg: 100.,
         tyre_n_m: 200_000.,
+        tyre_damping_ns_m: 0.,
         relief_mps: 0.75,
         compression_limit_n: 2600.,
         rebound_limit_n: 4800.,
@@ -555,29 +559,49 @@ fn steering_through_centre_slews_at_the_commanded_rate_until_release() -> Result
 #[test]
 fn locked_wheel_motion_recovers_the_whole_vehicle_inertia() -> Result<(), &'static str> {
     use genos_physics::Body;
-    let car = compliant_truck()?;
+    let mut car = compliant_truck()?;
+    let mut tune = car.suspension().ok_or("ride")?.tune;
+    tune.cg_forward_m = 0.25;
+    tune.cg_right_m = 0.08;
+    car.suspend(tune);
+    let cargo = super::VehicleLoadPoint {
+        mass_kg: 300.,
+        support: Vec3::X,
+        center: Vec3::new(0.5, 1., 1.),
+        force_n: Vec3::ZERO,
+    };
+    car.set_loads(0., &[cargo])?;
     let ride = car.suspension().ok_or("missing suspension")?;
     let t = ride.tune;
     let wheel = t.wheel.ok_or("missing wheel")?;
     let half = Vec3::new(1.1, 0.8, 2.5);
-    let mut chassis = Body::cuboid(Vec3::ZERO, t.mass_kg, car.inertia_box(ride, half));
+    car.set_body(Vec3::ZERO, half, None);
+    let ride = car.suspension().ok_or("ride")?;
+    let mut chassis = car.chassis(ride, Mat4::IDENTITY);
     let mut whole = Body::cuboid(
         Vec3::ZERO,
-        t.mass_kg,
+        tune.mass_kg,
         Vec3::new(half.x, half.y.hypot(t.roll_arm_m), half.z),
     );
     for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
         chassis.angular_velocity = axis;
         whole.angular_velocity = axis;
+        let curb = Vec3::new(0.08, 0.87, -0.25);
+        let cg = (curb * tune.mass_kg + cargo.center * cargo.mass_kg) / t.mass_kg;
+        let translation = |mass, arm| 0.5 * mass * axis.cross(arm).length_squared();
+        let expected = whole.rotational_energy()
+            + translation(tune.mass_kg, curb - cg)
+            + translation(cargo.mass_kg, cargo.center - cg);
+        let sprung = t.mass_kg - 4. * wheel.unsprung_kg;
+        let vertical = axis.cross(cg).y * (t.mass_kg / sprung - 1.);
         let wheel_energy = car
             .axles
             .offsets()
             .into_iter()
-            .map(|arm| 0.5 * wheel.unsprung_kg * axis.cross(arm).y.powi(2))
+            .map(|arm| 0.5 * wheel.unsprung_kg * axis.cross(arm - cg).y.powi(2))
             .sum::<f32>();
-        assert!(
-            (chassis.rotational_energy() + wheel_energy - whole.rotational_energy()).abs() < 0.01
-        );
+        let actual = chassis.rotational_energy() + wheel_energy + 0.5 * sprung * vertical.powi(2);
+        assert!((actual - expected).abs() < 0.01, "{axis:?}: {actual} vs {expected}");
     }
     Ok(())
 }
@@ -701,6 +725,133 @@ fn parked_load_compresses_the_near_corner_and_releases() -> Result<(), &'static 
         }
         let height = Mat4::from_cols(car.body()).transform_point(point).y;
         assert!((height - point.y).abs() < 0.001);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_truck_aligned_with_the_bank_reports_no_body_lean() -> Result<(), &'static str> {
+    let bank = |p: Vec3| Some(0.08 * p.x);
+    let mut car = RoadCar::new(Vec3::ZERO, 0., 3.3, 1.82, 0.47, &bank).ok_or("bank")?;
+    car.suspend(compliant_truck()?.suspension().ok_or("ride")?.tune);
+    car.step(1. / 120., 0., 0., false, &bank);
+    let roll = car.suspension().ok_or("ride")?.offset.z;
+    assert!(roll.abs() < 0.001, "relative roll {roll}");
+    Ok(())
+}
+
+#[test]
+fn curb_loads_balance_the_declared_mass_centre_after_unloading() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    let mut tune = car.suspension().ok_or("ride")?.tune;
+    tune.cg_forward_m = 0.33;
+    tune.cg_right_m = 0.091;
+    car.suspend(tune);
+    for kg in [0., 180., 0.] {
+        let load = super::VehicleLoadPoint {
+            mass_kg: kg,
+            support: Vec3::Y,
+            center: Vec3::Y,
+            force_n: Vec3::ZERO,
+        };
+        car.set_loads(0., if kg > 0. { std::slice::from_ref(&load) } else { &[] })?;
+        for _ in 0..240 {
+            car.settle(1. / 120., 0., Vec3::ZERO, &FLAT, &mut [])?;
+        }
+        let ride = car.suspension().ok_or("ride")?;
+        let [fl, fr, _, rr] = ride.loads;
+        assert!((fl + fr - (1800. + kg / 2.) * 9.81).abs() < 15., "{:?}", ride.loads);
+        assert!((fr + rr - (1650. + kg / 2.) * 9.81).abs() < 15., "{:?}", ride.loads);
+        if kg == 0. {
+            assert!(ride.travel.iter().all(|x| x.abs() < 0.0001), "{:?}", ride.travel);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_single_anti_roll_bar_transfers_load_on_its_own_axle() -> Result<(), &'static str> {
+    for axle in [0, 1] {
+        let mut car = compliant_truck()?;
+        let mut tune = car.suspension().ok_or("ride")?.tune;
+        tune.anti_roll_nm_rad = [0.; 2];
+        tune.anti_roll_nm_rad[axle] = 30_000.;
+        car.suspend(tune);
+        let load = super::VehicleLoadPoint {
+            mass_kg: 0.,
+            support: Vec3::X * 0.8,
+            center: Vec3::ZERO,
+            force_n: -Vec3::Y * 2000.,
+        };
+        car.set_loads(0., &[load])?;
+        for _ in 0..360 {
+            car.settle(1. / 120., 0., Vec3::ZERO, &FLAT, &mut [])?;
+        }
+        let [fl, fr, rl, rr] = car.suspension().ok_or("ride")?.loads;
+        let transfer = [fr - fl, rr - rl];
+        assert!(transfer[axle] > transfer[1 - axle] * 1.1, "{transfer:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn measured_ride_height_includes_spring_and_tyre_compliance_in_series() -> Result<(), &'static str>
+{
+    let mut car = compliant_truck()?;
+    let mut tune = car.suspension().ok_or("ride")?.tune;
+    tune.spring_n_m = [63_528.; 2];
+    tune.wheel.as_mut().ok_or("wheel")?.tyre_n_m = 204_394.;
+    car.suspend(tune);
+    // 1,270.56 N per wheel gives 20 mm of spring travel and 6.216 mm of tyre flex.
+    let load = super::VehicleLoadPoint {
+        mass_kg: 0.,
+        support: Vec3::ZERO,
+        center: Vec3::ZERO,
+        force_n: -Vec3::Y * 5082.24,
+    };
+    car.set_loads(0., &[load])?;
+    for _ in 0..3 {
+        car.settle(1., 0., Vec3::ZERO, &FLAT, &mut [])?;
+    }
+    let ride = car.suspension().ok_or("ride")?;
+    for travel in ride.travel {
+        assert!((travel - 0.020).abs() < 0.0001, "spring travel {travel}");
+    }
+    let drop = -car.body()[13];
+    assert!((drop - 0.026_216).abs() < 0.0001, "chassis drop {drop}");
+    Ok(())
+}
+
+#[test]
+fn linkage_friction_holds_small_loads_and_yields_above_breakaway() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    let mut tune = car.suspension().ok_or("ride")?.tune;
+    tune.wheel.as_mut().ok_or("wheel")?.friction_n = [500.; 2];
+    tune.wheel.as_mut().ok_or("wheel")?.tyre_damping_ns_m = 7500.;
+    tune.spring_n_m = [40_000., 60_000.];
+    car.suspend(tune);
+    for (mass, sticks) in [(100., true), (400., false)] {
+        for _ in 0..3 {
+            car.settle(1., mass, Vec3::ZERO, &FLAT, &mut [])?;
+        }
+        let ride = car.suspension().ok_or("ride")?;
+        let [fl, _, rl, _] = ride.travel;
+        if sticks {
+            assert!(
+                ride.travel.iter().all(|x| x.abs() < 0.0001),
+                "{:?}",
+                ride.travel
+            );
+            let expected = -mass * 9.81 / (4. * 200_000.);
+            assert!(
+                (car.body()[13] - expected).abs() < 0.00005,
+                "{}",
+                car.body()[13]
+            );
+        } else {
+            assert!(fl > rl && rl > 0.007, "{:?}", ride.travel);
+            assert!(ride.friction.iter().all(|f| f.abs() <= 500.));
+        }
     }
     Ok(())
 }

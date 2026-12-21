@@ -74,6 +74,18 @@ impl Profile {
     }
 }
 
+impl Suspension {
+    pub(super) fn apply_contact(&mut self, body: &mut Body, i: usize, p: Patch, impulse: Vec3) {
+        if let Some(wheel) = self.tune.wheel {
+            let vertical = p.travel_axis.dot(impulse);
+            self.wheel_speed[i] += vertical / wheel.unsprung_kg;
+            self.apply_chassis(body, wheel, p.arm, impulse - Vec3::Y * vertical);
+        } else {
+            body.apply_impulse(p.arm, impulse);
+        }
+    }
+}
+
 impl Patch {
     // The tyre moves along the local suspension tangent relative to the
     // chassis. Project impulses onto that same tangent to preserve work.
@@ -82,18 +94,19 @@ impl Patch {
         at + self.travel_axis * (wheel_speed - at.y)
     }
 
-    fn contact_mobility(self, body: &Body, direction: Vec3, tune: super::Tuning) -> f32 {
-        let Some(wheel) = tune.wheel else {
+    fn contact_mobility(self, body: &Body, direction: Vec3, ride: &Suspension) -> f32 {
+        let Some(wheel) = ride.tune.wheel else {
             return body.inverse_effective_mass(self.arm, direction);
         };
+        // Measure the response to a unit impulse with the same offset and
+        // wheel constraint that the contact solver uses.
         let vertical = direction.dot(self.travel_axis);
         let chassis = direction - Vec3::Y * vertical;
-        let sprung = tune.mass_kg - 4. * wheel.unsprung_kg;
-        let angular = body.inverse_effective_mass(self.arm, chassis) - body.inverse_mass;
-        angular
-            + (chassis.x.powi(2) + chassis.z.powi(2)) * body.inverse_mass
-            + chassis.y.powi(2) / sprung
-            + vertical.powi(2) / wheel.unsprung_kg
+        let mut probe = *body;
+        probe.velocity = Vec3::ZERO;
+        probe.angular_velocity = Vec3::ZERO;
+        ride.apply_chassis(&mut probe, wheel, self.arm, chassis);
+        probe.velocity_at(self.arm).dot(chassis) + vertical.powi(2) / wheel.unsprung_kg
     }
 
     fn lateral_force(self, profile: &Profile, speed: f32, radius: f32, dt: f32) -> f32 {
@@ -115,6 +128,7 @@ pub(super) struct Drive {
     power: Option<RoadPower>,
     pub crawl: Option<(f32, f32)>,
     low: f32,
+    reverse_ratio: f32,
     cruise: f32,
     shift: f32,
     forward: f32,
@@ -129,6 +143,7 @@ impl Default for Drive {
             power: None,
             crawl: None,
             low: 8700.,
+            reverse_ratio: 1.,
             cruise: 6345.,
             shift: 6.,
             forward: 34.,
@@ -168,6 +183,9 @@ impl RoadCar {
                 None
             },
             low: field("low_torque_nm", 0., 1e7)?,
+            reverse_ratio: config
+                .get("reverse_torque_ratio")
+                .map_or(Ok(1.), |_| field("reverse_torque_ratio", 0., 10.))?,
             cruise: field("cruise_torque_nm", 0., 1e7)?,
             shift: field("shift_mps", 0.01, 100.)?,
             forward: field("forward_mps", 0.01, 500.)?,
@@ -264,6 +282,11 @@ impl RoadCar {
         let taper = ((limit - self.speed.abs().max(rim_speed)) / 2.).clamp(0., 1.);
         let low = (1. - self.speed.abs().max(rim_speed) / self.drive.shift).clamp(0., 1.);
         let torque = self.drive.cruise + (self.drive.low - self.drive.cruise) * low;
+        let torque = if throttle < 0. {
+            torque * self.drive.reverse_ratio
+        } else {
+            torque
+        };
         let torque = self.drive.power.map_or(torque, |model| {
             model.torque(torque, self.speed.abs().max(rim_speed), self.axles.radius)
         });
@@ -331,7 +354,7 @@ impl RoadCar {
             let patch_speed = speed.hypot(side);
             p.slip = side.atan2(speed.abs().max(1.));
             let stop =
-                side.abs() / (contacts * dt * p.contact_mobility(&initial, lateral, ride.tune));
+                side.abs() / (contacts * dt * p.contact_mobility(&initial, lateral, ride));
             if let Some(model) = profile.rolling {
                 let contact = self.rolling_contact(ride, i, [speed, side], contacts, stop, dt);
                 model.resolve(&mut p, profile.tyre, i >= 2, contact);
@@ -373,13 +396,7 @@ impl RoadCar {
                 }
             }
             let impulse = (forward * p.drive + lateral * p.side) * dt;
-            if let Some(wheel) = ride.tune.wheel {
-                let vertical = p.travel_axis.dot(impulse);
-                ride.wheel_speed[i] += vertical / wheel.unsprung_kg;
-                ride.apply_chassis(body, wheel, p.arm, impulse - Vec3::Y * vertical);
-            } else {
-                body.apply_impulse(p.arm, impulse);
-            }
+            ride.apply_contact(body, i, p, impulse);
             p.impulse = impulse + p.normal * (load * dt);
             ride.patches[i] = p;
         }

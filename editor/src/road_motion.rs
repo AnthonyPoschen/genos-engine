@@ -113,6 +113,7 @@ pub(super) struct RoadCar {
     slide: Vec3,
     impact: Option<impact::Damage>,
     input: (f32, f32, f32),
+    pedals: crate::preview::Pedals,
     missing_ground: bool,
     tyres: traction::Profile,
     drive: traction::Drive,
@@ -165,6 +166,7 @@ impl RoadCar {
             slide: Vec3::ZERO,
             impact: None,
             input: (0., 0., 0.),
+            pedals: crate::preview::Pedals::default(),
             missing_ground: false,
             tyres: traction::Profile::default(),
             drive: traction::Drive::default(),
@@ -179,7 +181,7 @@ impl RoadCar {
     }
 
     pub(super) fn suspend(&mut self, tuning: Tuning) {
-        self.ride = Some(Suspension::new(tuning, &self.pose));
+        self.ride = Some(Suspension::new(tuning, &self.pose, &self.axles));
     }
 
     pub(super) fn suspension(&self) -> Option<&Suspension> {
@@ -205,7 +207,13 @@ impl RoadCar {
         self.parked.extend_from_slice(parked);
     }
 
+    pub(super) fn release_pedals(&mut self) {
+        self.pedals = crate::preview::Pedals::default();
+        self.input = (0., 0., 0.);
+    }
+
     pub(super) fn park(&mut self) {
+        self.release_pedals();
         if let Some(ride) = &mut self.ride {
             for patch in &mut ride.patches {
                 patch.torque_nm = 0.;
@@ -246,6 +254,10 @@ impl RoadCar {
     fn rack_curvature(&self) -> f32 {
         let tangent = self.inner_degrees().to_radians().tan();
         tangent / (self.axles.wheelbase + 0.5 * self.axles.track * tangent.abs())
+    }
+
+    pub(super) fn pedal_pressure(&self) -> (f32, f32) {
+        (self.input.0, self.input.2)
     }
 
     pub(super) fn speed(&self) -> f32 {
@@ -300,7 +312,7 @@ impl RoadCar {
         let Some(ride) = &self.ride else { return 0. };
         let travel = ride.travel[i];
         let Some(wheel) = ride.tune.wheel else { return travel; };
-        let nominal = ride.curb_mass * 9.81 * 0.25 / wheel.tyre_n_m;
+        let nominal = ride.curb_load[i] / wheel.tyre_n_m;
         (travel + ride.deflection[i] - nominal).clamp(-ride.tune.droop_m, ride.tune.bump_m)
     }
 
@@ -446,9 +458,19 @@ impl RoadCar {
         ground: &Ground<'_>,
         trees: &mut [&mut Tree],
     ) {
+        self.input = (throttle, steer, brake);
+        self.step_driver(dt, None, ground, trees);
+    }
+
+    pub(super) fn step_driver(
+        &mut self,
+        dt: f32,
+        driver: Option<crate::preview::DriveInput>,
+        ground: &Ground<'_>,
+        trees: &mut [&mut Tree],
+    ) {
         self.resume_driving();
         self.foliage.clear();
-        self.input = (throttle, steer, brake);
         self.handling.rubble_delta = Vec3::ZERO;
         if let Some(impact) = self.impact.as_mut() {
             impact.force_n = 0.;
@@ -477,17 +499,25 @@ impl RoadCar {
             }
             let tick = remaining.min(1.0 / 120.0);
             remaining -= tick;
-            self.steer(steer, tick);
+            if let Some(command) = driver {
+                let (gas, brake) = self.pedals.advance(command, tick);
+                self.input = (gas, command.steer, brake);
+            }
+            self.steer(self.input.1, tick);
             self.missing_ground = false;
             if let Some(ride) = self.ride {
-                if self.integrate(tick, ride, ground, &surface, trees).is_none() {
+                if self
+                    .integrate(tick, ride, ground, &surface, trees)
+                    .is_none()
+                {
                     self.missing_ground = true;
                     self.park();
                 }
             } else {
                 self.preview(tick, ground, trees);
             }
-            self.foliage.push((tick, self.foliage_contacts(self.velocity())));
+            self.foliage
+                .push((tick, self.foliage_contacts(self.velocity())));
         }
         self.pending_s = remaining;
     }

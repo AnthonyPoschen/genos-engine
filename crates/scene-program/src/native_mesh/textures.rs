@@ -3,7 +3,7 @@
 use genos_scene::SnapshotTexture;
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::SystemTime,
 };
 
@@ -11,10 +11,21 @@ const MAX_CACHED_TEXTURES: usize = 96;
 const MAX_CACHED_BYTES: usize = 512 * 1024 * 1024;
 const FULL: u32 = u32::MAX;
 
-struct Entry {
-    modified: SystemTime,
-    limit: u32,
-    image: Arc<SnapshotTexture>,
+type Source = (String, SystemTime);
+pub(super) type PackedMaps = [Arc<SnapshotTexture>; 2];
+
+enum Entry {
+    Image { modified: SystemTime, limit: u32, image: Arc<SnapshotTexture> },
+    Packed { sources: [Source; 3], maps: PackedMaps },
+}
+
+impl Entry {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Image { image, .. } => image.rgba.len(),
+            Self::Packed { maps, .. } => maps.iter().map(|t| t.rgba.len()).sum(),
+        }
+    }
 }
 
 struct TextureCache {
@@ -23,29 +34,77 @@ struct TextureCache {
 }
 
 impl TextureCache {
-    fn get(&mut self, path: &str, modified: SystemTime, limit: u32) -> Option<Arc<SnapshotTexture>> {
-        let pos = self
-            .entries
-            .iter()
-            .rposition(|e| e.image.path == path && e.modified == modified && e.limit == limit)?;
-        let entry = self.entries.remove(pos)?;
-        let result = entry.image.clone();
-        self.entries.push_back(entry);
-        Some(result)
+    fn get(&mut self, path: &str, when: SystemTime, longest: u32) -> Option<Arc<SnapshotTexture>> {
+        let pos = self.entries.iter().rposition(|e| matches!(e,
+            Entry::Image { image, modified, limit } if image.path == path && *modified == when && *limit == longest
+        ))?;
+        let Entry::Image { image, .. } = self.touch(pos)? else { return None };
+        Some(image.clone())
     }
 
-    fn insert(&mut self, modified: SystemTime, limit: u32, image: Arc<SnapshotTexture>) {
-        let size = image.rgba.len();
+    fn touch(&mut self, pos: usize) -> Option<&Entry> {
+        let entry = self.entries.remove(pos)?;
+        self.entries.push_back(entry);
+        self.entries.back()
+    }
+
+    fn insert(&mut self, entry: Entry) {
+        let size = entry.bytes();
         if size > MAX_CACHED_BYTES {
             return;
         }
         while self.bytes + size > MAX_CACHED_BYTES || self.entries.len() >= MAX_CACHED_TEXTURES {
             let Some(old) = self.entries.pop_front() else { break };
-            self.bytes -= old.image.rgba.len();
+            self.bytes -= old.bytes();
         }
         self.bytes += size;
-        self.entries.push_back(Entry { modified, limit, image });
+        self.entries.push_back(entry);
     }
+}
+
+fn cache() -> MutexGuard<'static, TextureCache> {
+    static KEPT: Mutex<TextureCache> = Mutex::new(TextureCache {
+        entries: VecDeque::new(),
+        bytes: 0,
+    });
+    KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(super) fn packed_maps(paths: [&str; 3], preview: (u32, u32)) -> Option<PackedMaps> {
+    let [a, n, o] = paths.map(|p| std::fs::metadata(p).ok()?.modified().ok().map(|t| (p.to_owned(), t)));
+    let sources = [a?, n?, o?];
+    {
+        let mut kept = cache();
+        let pos = kept.entries.iter().rposition(|e| matches!(e, Entry::Packed { sources: key, .. } if key == &sources));
+        if let Some(Entry::Packed { maps, .. }) = pos.and_then(|i| kept.touch(i)) {
+            return ((maps[0].width, maps[0].height) != preview).then(|| maps.clone());
+        }
+    }
+    let [a, n, o] = paths.map(super::load_path);
+    let [mut color, mut normal, orm] = [a?, n?, o?];
+    let size = (color.width, color.height);
+    if size == preview || size != (normal.width, normal.height) || size != (orm.width, orm.height) {
+        return None;
+    }
+    {
+        let mut kept = cache();
+        kept.entries.retain(|entry| !matches!(entry, Entry::Image { image, .. }
+            if [&color, &normal, &orm].iter().any(|t| Arc::ptr_eq(image, t))));
+        kept.bytes = kept.entries.iter().map(Entry::bytes).sum();
+    }
+    let apply_ao = super::occlusion();
+    let min_rough = super::quantize_u8(super::MIN_ROUGHNESS);
+    for ((rgb, xyz), &[ao, rough, metal, _]) in Arc::make_mut(&mut color).rgba.as_chunks_mut::<4>().0.iter_mut()
+        .zip(Arc::make_mut(&mut normal).rgba.as_chunks_mut::<4>().0)
+        .zip(orm.rgba.as_chunks::<4>().0)
+    {
+        apply_ao(&mut rgb[..3], ao);
+        rgb[3] = metal;
+        xyz[3] = rough.max(min_rough);
+    }
+    let maps = [color, normal];
+    cache().insert(Entry::Packed { sources, maps: maps.clone() });
+    Some(maps)
 }
 
 /// Decode any three independent sibling maps with at most two extra workers.
@@ -66,11 +125,6 @@ pub(crate) fn together<T: Send, U: Send, V>(
 
 /// Cache the original and any requested reduction under distinct keys.
 pub(crate) fn texture_at(path: &str, longest: u32) -> Option<Arc<SnapshotTexture>> {
-    static KEPT: Mutex<TextureCache> = Mutex::new(TextureCache {
-        entries: VecDeque::new(),
-        bytes: 0,
-    });
-    let cache = || KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let modified = std::fs::metadata(path).ok()?.modified().ok();
     let full = if let Some(when) = modified {
         let mut kept = cache();
@@ -109,7 +163,7 @@ pub(crate) fn texture_at(path: &str, longest: u32) -> Option<Arc<SnapshotTexture
         limit = longest;
     }
     if let Some(when) = modified {
-        cache().insert(when, limit, current.clone());
+        cache().insert(Entry::Image { modified: when, limit, image: current.clone() });
     }
     Some(current)
 }

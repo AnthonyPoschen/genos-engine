@@ -49,7 +49,7 @@ pub(crate) enum Visibility {
 pub(crate) struct View<'a> {
     pub vp: &'a [f32; 16],
     pub lens: Option<&'a [f32; 16]>,
-    pub mask: Option<[f32; 2]>,
+    pub mask: Option<crate::scope::ScopeMask>,
     pub terrain: Option<TerrainView<'a>>,
     pub wind: PlantWind,
 }
@@ -58,7 +58,7 @@ impl View<'_> {
     // The native scope discards the entire main image inside this circle.
     // Project the enclosing box with the smallest possible positive W.
     fn circle(&self, m: &[f32; 16], bounds: Bounds) -> Relation {
-        let Some([aspect, radius]) = self.mask else {
+        let Some(crate::scope::ScopeMask { aspect, radius, centre, .. }) = self.mask else {
             return Relation::Edge;
         };
         let clip = |i: usize| {
@@ -77,6 +77,9 @@ impl View<'_> {
         }
         let (x, rx) = clip(0);
         let (y, ry) = clip(1);
+        let [cx, cy] = centre;
+        let (x, rx) = (x - cx * w, rx + cx.abs() * rw);
+        let (y, ry) = (y - cy * w, ry + cy.abs() * rw);
         // Leave 1% of a half-frame on both sides for snapping and roundoff.
         if ((x.abs() + rx) * aspect).powi(2) + (y.abs() + ry).powi(2)
             < ((w - rw) * (radius - 0.01).max(0.)).powi(2)
@@ -413,7 +416,9 @@ mod tests {
         let view = View {
             vp: &vp,
             lens: Some(&lens),
-            mask: Some([1., 0.8]),
+            mask: Some(crate::scope::ScopeMask {
+                aspect: 1., radius: 0.8, centre: [0.; 2], shift_px: [0.; 2], offset: [0.; 2], zoom: 8.,
+            }),
             terrain: None,
             wind: world.plant_wind,
         };

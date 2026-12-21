@@ -118,8 +118,11 @@ pub const CONE_SPECULAR: &str = "cone_specular";
 /// volume boundary pops the presented frame.
 pub const CONE_CLIP_STABLE: &str = "cone_clip_stable";
 
-/// Rasterize the magnified field inside a centred optic.
+/// Rasterize the magnified field inside the moving optic.
 pub const NATIVE_SCOPE: &str = "native_scope";
+
+/// Reconstruct lit surfaces through the magnified projection.
+pub const SCOPE_LIGHTING: &str = "scope_lighting";
 
 /// Draw the selected branch range for each placement.
 pub const PLANT_FORKS: &str = "plant_forks";

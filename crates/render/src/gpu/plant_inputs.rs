@@ -16,7 +16,7 @@ pub(super) struct Frame<'a> {
     pub pack: &'a Pack,
     pub matrix: &'a [f32; 16],
     pub zoom: Option<&'a [f32; 16]>,
-    pub mask: Option<[f32; 2]>,
+    pub mask: Option<crate::scope::ScopeMask>,
     pub eye: [f32; 3],
     pub draws: &'a [DrawSpan],
 }
@@ -92,7 +92,7 @@ impl Inputs {
             .extend(frame.zoom.unwrap_or(frame.matrix).map(f32::to_bits));
         self.data.extend(frame.eye.map(f32::to_bits));
         self.data
-            .extend(frame.mask.unwrap_or([1., 0.]).map(f32::to_bits));
+            .extend(frame.mask.map_or([1., 0.], |m| [m.aspect, m.radius]).map(f32::to_bits));
         self.data.extend(
             [
                 wind.strength,
@@ -105,6 +105,7 @@ impl Inputs {
         );
         self.data.extend([0; 3]);
         self.data.push(frame.pack.relative_z.to_bits());
+        self.data.extend(frame.mask.map_or([0.; 2], |m| m.centre).map(f32::to_bits));
         // The grid may have lost its shape budget or been hidden since creation.
         if let Some(grid) = frame.world.plant_occluder.as_ref().filter(|g| {
             crate::gate::guard(crate::gate::GPU_PLANT_SKYLINE)

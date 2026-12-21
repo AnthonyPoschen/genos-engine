@@ -32,6 +32,13 @@ Run `cargo test -p genos-render --test gate_presented landscape_props_block_the_
 to compare presented sunlight with and without a caster, at two ranges,
 with a clipped far plane and after restoring the default.
 
+Landscape occlusion trees share the world’s triangle data until upload.
+The renderer retains a CPU copy of the mutable field records for comparison.
+It uploads the trees in batches when geometry or the buffer layout changes.
+Use `GENOS_SCENE_DELTA=1` to inspect the bytes sent after a pose change.
+Check `vk_traffic_rate` at frame 100 for large maps. Sending each tree
+separately caused about 22,000 buffer allocations during startup on a regional map.
+
 ## Transient defocus
 
 `Renderer::set_defocus` controls scene softness on the current view. Read it back with `Renderer::defocus`.
@@ -249,25 +256,32 @@ One Vulkan path serves Linux, Windows, and macOS. macOS uses MoltenVK. The rende
 
 `Renderer::draw` uploads new shape blocks and lamp parameters, then submits GPU lighting and raster. A normal submit does not wait for that GPU work. The caller does not build the field and does not pair lamps with objects. The engine keeps the field while the lights and the occluders stay the same. The engine keeps each shape block while a draw still uses it.
 
-A level keeps one shape pool on the CPU and GPU. Instances with the same
+The GPU holds the resident shape pool. The CPU keeps offsets and counts
+and releases pending vertex and index data after upload. Instances with the same
 geometry key share one vertex range. Particles and the overlay use separate
-buffers. The renderer admits visible shapes first. A turn can reuse the CPU
-vertices and GPU range of a nearby shape without another upload.
+buffers. The renderer admits visible shapes first. A turn can reuse the GPU
+range of a nearby shape without another upload.
 
-On a cache miss, the renderer compares all 64 bytes of each packed skinned
-corner after bind-pose morphs. Matching corners share a vertex. UV seams,
-hard normals, colours, weights and corrective joints can still split it.
-When the new block is smaller, it holds unique vertices followed by local
+On a cache miss, rigid meshes check recent vertices at the same position.
+Skinned meshes check all vertices after bind-pose morphs. The terrain worker
+packs each inset patch once. All three paths compare all 64 bytes before
+sharing a vertex. This preserves UV seams, hard normals, colours, weights,
+corrective joints and the coarse terrain surface. Indirect plant draws
+keep a separate key and use one vertex per corner.
+
+When the new block is smaller, it holds vertices followed by local
 32-bit indices in the original triangle order. Depth, colour and reflection
 draws skip hidden triangle ranges in this same order. Compaction moves the
 whole block, so the indices stay valid.
 
-The renderer keeps previously drawn shapes within the terrain horizon or
-1,024 m, whichever is greater. It measures distance from the eye to the
-nearest point on each object's bounds. It never loads unseen shapes to fill
-the cache. When space is limited, the nearest candidates get priority.
+The renderer can reuse shapes out to the terrain horizon during a turn.
+An off-camera shape leaves the cache when the camera moves more than
+1,024 m from its last view and the shape is also more than 1,024 m away.
+The renderer measures shape distance from the eye to the nearest point
+on the object bounds. It never loads unseen shapes to fill the cache.
+When space is limited, the nearest candidates get priority.
 
-The full radius applies while at least a quarter of the Vulkan budget remains
+The full radius is the larger of 1,024 m and the terrain horizon. It applies while at least a quarter of the Vulkan budget remains
 above the reserve. Below that point, halving the remaining space quarters the
 radius. At the reserve the cache empties. The renderer also releases excess
 GPU buffer capacity above 64 MiB at that point. The scene's frame budget
@@ -281,7 +295,7 @@ before that frame's transfers.
 - `span_bytes` includes holes before compaction. `capacity_bytes` is the
   current GPU buffer size.
 - `indexed_corners` and `indexed_vertices` count original corners and stored
-  vertices across resident indexed skins. Each shared block counts once.
+  vertices across resident indexed meshes. Each shared block counts once.
   Hardware vertex shader invocations also depend on index order and caching.
 - `uploaded_bytes` counts cumulative CPU-to-GPU vertex and index transfers.
   Subtract two samples to measure traffic across a turn or a lap.
@@ -290,8 +304,10 @@ Run `cargo test -p genos-render --lib pool::indexed` to check exact seam
 preservation and relocation. Run `cargo test -p genos-render --test skinned_regions`
 for GPU readback of a hidden region and a morphed quad.
 
-Run `cargo test -p genos-render --test material_stream a_turn_reuses`
-to check a turn with space for both meshes, only the nearer mesh and neither.
+Run `cargo test -p genos-render --test material_stream -- turn --test-threads=1`
+to check cache pressure, turns and travel. With a 64 km horizon and ample
+space, a mesh 2 km away survives a turn without a second upload. Travelling
+1.5 km out of view makes the renderer upload it again on return.
 
 The pool merges adjacent free spans after in-flight draws retire. Before a
 growth, it packs live blocks together and remaps each draw, including partial
@@ -299,15 +315,18 @@ draws. The buffer grows only if those blocks still need more space. Spare
 capacity is at most 25% or 128 MiB, whichever is smaller, with a 4 KiB
 minimum when the budget permits.
 
-A normal growth copies the existing prefix on the GPU and uploads changed
-spans. If both buffers cannot fit above the VRAM reserve, or allocation fails,
-the renderer waits for old draws, releases the old buffer and retries at the
-required size. Compaction and recovery upload from the CPU copy in chunks
-of up to 32 MiB. Transfer buffers for shapes and atlas data prefer coherent
+Growth copies the existing prefix on the GPU. Compaction copies resident
+blocks to their new offsets in a separate buffer. Both paths upload new
+records in batches of up to 32 MiB. If both buffers cannot fit above the
+VRAM reserve or allocation fails, the renderer saves the old data in a
+temporary transfer buffer. It releases the old buffer and retries at the
+required size. Transfer buffers for shapes and atlas data prefer coherent
 system memory on discrete GPUs.
 
 Run `cargo test --release -p genos-render --test gate_presented shape_growth -- --nocapture`
-to check the presented image across normal growth and an allocation failure.
+to check the presented image across normal growth, an allocation failure
+and compaction. The last frame moves the blue card. Check for
+`compact=true` and the same pixel counts for all three cards.
 
 Particle image pixels stay in one resident buffer. The draw uploads those pixels when the image is first admitted or when the pixels change. A later frame can move particles, age them, or select another frame of the same image. That frame does not upload the pixels again. The per-frame write is the positions, the ages, or the frame selection.
 
@@ -557,6 +576,23 @@ call `mark_surfaces` before loading, remove the draws, then call
 `get_material_stats` when spawning another copy of the same model.
 
 Use `world.batch_surfaces(|batch| { ... })` when loading multiple materials. The batch exposes `objects`, `surfaces`, `add_color_surface`, `add_pbr_surface` and `add_finish_surface`. Each append keeps earlier rectangles in place. Colour and normal maps can reuse existing rectangles independently when the dimensions and pixel bytes match. The comparison includes all packed finish layers. Each material keeps its own settings. The renderer hashes each changed atlas once on return, including on an early return. A rejected normal image leaves the colour atlas unchanged. Earlier successful additions remain. Individual calls on `World` each complete their own batch.
+
+For matching tile sizes, a power-of-two width can share a row across
+batches. The allocator uses only the empty part of a row it created.
+Restoring a surface mark clears the added texels and reopens that space.
+Run `cargo test -p genos-render --lib surface_batch` to check placement,
+mip colours, replacement and rollback.
+
+Ground lighting jobs share the source pixels until the job finishes.
+An edit detaches the pixels if a reader still needs the old image.
+Direct uploads share the full-resolution pixels with the source atlas.
+Folding an oversized image needs a separate pixel layout. Smaller mips
+stay available for reuse after eviction.
+
+The renderer stages only the pages due for transfer. Once the fence
+signals, the next batch can reuse the buffer. An idle queue releases it
+to the allocator. Check eviction and reupload with
+`cargo test -p genos-render --test material_stream an_evicted_mip`.
 
 Previously each new material copied and hashed all prior rows. On a release CPU probe adding 16 pairs of 1024×512 colour and 512×512 normal images, the 256 MiB of final atlas data took 740 ms to assemble. The batch took 78 ms and produced identical content keys. This measures CPU assembly only. Run `cargo test -p genos-render --lib surface_batch` for the regression checks on allocation reuse, pixel layout, final keys and rejected images.
 

@@ -305,13 +305,13 @@ impl BlockShelf {
             mips.push(MipLevel {
                 width: aw,
                 height: ah,
-                rgba: bytes,
+                rgba: bytes.into(),
             });
         }
         let mut atlas = MaterialAtlas {
             width: self.width,
             height: self.height,
-            rgba: Vec::new(),
+            rgba: std::sync::Arc::default(),
             key: 0,
             block_format: self.format,
             block_mips: mips,

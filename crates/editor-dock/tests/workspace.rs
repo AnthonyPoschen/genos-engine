@@ -51,6 +51,24 @@ fn panel(editor: &mut Editor, name: &str) {
 }
 
 #[test]
+fn play_hides_lamp_and_selection_marks_until_stop() -> Result<(), String> {
+    let mut editor = demo();
+    editor.set_play_available(true);
+    click(&mut editor, 640., 360.);
+    let marked = |editor: &mut Editor| {
+        let paint = editor.paint();
+        let near_lamp = paint.rects.iter().any(|r| (r.x - 640.).abs() < 30. && (r.y - 360.).abs() < 30.);
+        (!paint.strokes.is_empty(), near_lamp)
+    };
+    assert_eq!(marked(&mut editor), (true, true));
+    editor.run("play")?;
+    assert_eq!(marked(&mut editor), (false, false));
+    click(&mut editor, 378., 36.);
+    assert_eq!(marked(&mut editor), (true, true));
+    Ok(())
+}
+
+#[test]
 fn play_and_stop_keep_walk_and_block_viewport_edits() -> Result<(), String> {
     let mut editor = demo();
     editor.set_play_available(true);

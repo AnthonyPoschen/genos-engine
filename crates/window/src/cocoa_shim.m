@@ -30,8 +30,8 @@ struct GenosCocoa {
     int last_x;
     int last_y;
     int have_pointer;
-    int mouse_dx;
-    int mouse_dy;
+    double mouse_dx;
+    double mouse_dy;
     int capture_click;
     int key_w;
     int key_a;
@@ -326,8 +326,8 @@ static void handle_event(struct GenosCocoa *win, NSEvent *event) {
         if (win->pointer_locked) {
             scale = view_scale(win);
             /* Cocoa deltaY is positive upward. The pump's Y is positive downward. */
-            win->mouse_dx += (int)llround(event.deltaX * scale);
-            win->mouse_dy += (int)llround(-event.deltaY * scale);
+            win->mouse_dx += event.deltaX * scale;
+            win->mouse_dy += -event.deltaY * scale;
         } else {
             point = event.locationInWindow;
             scale = view_scale(win);

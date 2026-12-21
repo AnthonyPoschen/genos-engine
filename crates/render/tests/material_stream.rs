@@ -355,6 +355,33 @@ fn the_frame_streamer_is_read_back() {
 }
 
 #[test]
+fn an_evicted_mip_can_be_uploaded_again_after_staging_is_cleared() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut settings = renderer.material_settings();
+    settings.headroom_percent = 0;
+    settings.headroom_floor_mb = 0;
+    settings.dwell_frames = 0;
+    renderer.set_material_settings(settings);
+    let world = world();
+    let camera = Camera::new(0.0, 4.0, 0.0);
+    for (target, level, red) in [(None, 0, 255), (Some(4), 3, 127), (None, 0, 255)] {
+        let heap = renderer.vram_budget().non_texture;
+        renderer.set_heap_budget_override(target.map(|bytes| (heap + bytes, 0)));
+        for _ in 0..128 {
+            draw(window, renderer, &world, &camera);
+            if renderer.stream_probe().textures[0].shown == Some(level) {
+                break;
+            }
+        }
+        draw(window, renderer, &world, &camera);
+        assert_eq!(renderer.material_residency().1, Some(level));
+        assert_eq!(renderer.material_texel(), [red, red], "texture budget {target:?}");
+    }
+}
+
+#[test]
 fn a_turn_reuses_nearby_geometry_until_the_vram_reserve_is_needed() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
@@ -382,6 +409,33 @@ fn a_turn_reuses_nearby_geometry_until_the_vram_reserve_is_needed() {
         draw(window, renderer, &world, &front);
         assert_eq!(renderer.shape_upload_bytes() - before, expected, "usage {used}");
     }
+}
+
+#[test]
+fn a_distant_mesh_survives_a_turn_but_yields_after_travel() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut world = World::from_scene(scene());
+    world.terrain_horizon_m = 64_000.0;
+    world.objects = vec![stream_card(1.0, -2048.0, -2048.0)];
+    let mut front = Camera::new(0.0, 4.0, 0.0);
+    front.far = 64_000.0;
+    let mut away = front.clone();
+    away.yaw = std::f32::consts::PI;
+    renderer.set_heap_budget_override(Some((4 << 30, 1 << 30)));
+    draw(window, renderer, &world, &front);
+    let initial = renderer.shape_upload_bytes();
+    assert!(initial > 0);
+    draw(window, renderer, &world, &away);
+    draw(window, renderer, &world, &front);
+    assert_eq!(renderer.shape_upload_bytes(), initial);
+    for _ in 0..3 {
+        away.position.x += 500.0;
+        draw(window, renderer, &world, &away);
+    }
+    draw(window, renderer, &world, &front);
+    assert_eq!(renderer.shape_upload_bytes(), 2 * initial);
 }
 
 #[test]

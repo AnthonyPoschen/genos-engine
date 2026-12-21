@@ -86,7 +86,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use genos_load::{shade_sets, shade_uv, AlphaMode, GltfScene, Image, PbrMaterial, Primitive};
 
 use crate::world::{
-    transform_pose, Bounds, DrawKind, MaterialAtlas, MeshOcclusion, Object, Surface, World,
+    transform_pose, AtlasRow, AtlasRows, Bounds, DrawKind, MaterialAtlas, MeshOcclusion, Object, Surface, World,
     MAT_ALPHA_METAL, MAT_BASE, MAT_DETAIL_HEIGHT, MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH, MAT_PBR,
 };
 
@@ -97,19 +97,21 @@ pub struct SurfaceBatch<'a> {
     pub surfaces: &'a mut Vec<Surface>,
     color: &'a mut MaterialAtlas,
     normal: &'a mut MaterialAtlas,
-    initial_color_height: u32,
-    initial_normal_height: u32,
+    color_rows: &'a mut AtlasRows,
+    normal_rows: &'a mut AtlasRows,
+    color_changed: bool,
+    normal_changed: bool,
 }
 
 impl Drop for SurfaceBatch<'_> {
     fn drop(&mut self) {
-        // Every successful append starts a new row. A rejected image or
-        // a plain material leaves the corresponding hash untouched.
-        if self.color.height != self.initial_color_height {
+        if self.color_changed {
             self.color.rehash();
+            self.color_rows.key = self.color.key;
         }
-        if self.normal.height != self.initial_normal_height {
+        if self.normal_changed {
             self.normal.rehash();
+            self.normal_rows.key = self.normal.key;
         }
     }
 }
@@ -141,9 +143,15 @@ impl SurfaceBatch<'_> {
         if !accepts(self.color, &color) || normal_rough.as_ref().is_some_and(|n| !accepts(self.normal, n)) {
             return None;
         }
-        let color = Shelf::append(self.color, color, self.surfaces.iter().map(|s| s.packed_tiles().0));
+        let color = Shelf::append(
+            self.color, self.color_rows, &mut self.color_changed, color,
+            self.surfaces.iter().map(|s| s.packed_tiles().0),
+        );
         let normal = normal_rough.map_or([0; 4], |image| {
-            Shelf::append(self.normal, image, self.surfaces.iter().map(|s| s.packed_tiles().1))
+            Shelf::append(
+                self.normal, self.normal_rows, &mut self.normal_changed, image,
+                self.surfaces.iter().map(|s| s.packed_tiles().1),
+            )
         });
         self.surfaces.push(Surface {
             color,
@@ -167,8 +175,10 @@ impl World {
         build(&mut SurfaceBatch {
             objects: &mut self.objects,
             surfaces: &mut self.surfaces,
-            initial_color_height: self.color_atlas.height,
-            initial_normal_height: self.normal_atlas.height,
+            color_rows: &mut self.color_rows,
+            normal_rows: &mut self.normal_rows,
+            color_changed: false,
+            normal_changed: false,
             color: &mut self.color_atlas,
             normal: &mut self.normal_atlas,
         })
@@ -581,11 +591,12 @@ fn vertex_colors(primitive: &Primitive, factor: [f32; 3]) -> Vec<[f32; 3]> {
 }
 
 fn expand(primitive: &Primitive) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>) {
-    let mut vertices = Vec::new();
-    let mut normals = Vec::new();
-    let mut texcoords = Vec::new();
+    let count = primitive.indices.len();
     let have_normals = primitive.normals.len() == primitive.positions.len();
     let have_uv = primitive.texcoords.len() == primitive.positions.len();
+    let mut vertices = Vec::with_capacity(count);
+    let mut normals = Vec::with_capacity(if have_normals { count } else { 0 });
+    let mut texcoords = Vec::with_capacity(if have_uv { count } else { 0 });
     for &index in &primitive.indices {
         let i = index as usize;
         if i >= primitive.positions.len() {
@@ -598,12 +609,6 @@ fn expand(primitive: &Primitive) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>
         if have_uv {
             texcoords.push(primitive.texcoords[i]);
         }
-    }
-    if !have_normals {
-        normals.clear();
-    }
-    if !have_uv {
-        texcoords.clear();
     }
     // The shaders read a negative u as "this vertex has no uv" and shade the
     // vertex colour. A tiled glTF has real negative coordinates: Sponza's
@@ -650,6 +655,8 @@ impl Shelf {
 
     fn append(
         atlas: &mut MaterialAtlas,
+        rows: &mut AtlasRows,
+        changed: &mut bool,
         (width, height, rgba): RgbaImage,
         tiles: impl Iterator<Item = [u32; 4]>,
     ) -> [u32; 4] {
@@ -658,12 +665,34 @@ impl Shelf {
         if let Some(rect) = Self::resident(atlas.width, &atlas.rgba, tiles, w, h, &pixels) {
             return rect;
         }
+        if rows.key != atlas.key {
+            rows.open.clear();
+            rows.key = atlas.key;
+        }
+        *changed = true;
         let mut shelf = Self::from_atlas(atlas);
-        let rect = shelf.tile(w, h, &pixels);
+        // Reuse only padding we allocated. Equal power-of-two widths keep
+        // every horizontal mip boundary aligned with the original tile.
+        let (x, y) = if let Some(i) = rows.open.iter().position(|r| r.width == w && r.height == h) {
+            let row = &mut rows.open[i];
+            let at = (row.next_x, row.y);
+            row.next_x += w;
+            if row.next_x == shelf.width {
+                rows.open.swap_remove(i);
+            }
+            at
+        } else {
+            let at = shelf.place(w, h);
+            if w.is_power_of_two() && w < shelf.width && shelf.width.is_multiple_of(w) {
+                rows.open.push(AtlasRow { next_x: w, y: at.1, width: w, height: h });
+            }
+            at
+        };
+        shelf.blit(x, y, w, h, &pixels);
         atlas.width = shelf.width;
         atlas.height = shelf.height;
-        atlas.rgba = shelf.rgba;
-        rect
+        atlas.rgba = shelf.rgba.into();
+        [x, y, w, h]
     }
 
     fn from_atlas(atlas: &mut MaterialAtlas) -> Self {
@@ -671,7 +700,7 @@ impl Shelf {
         if atlas.width >= SHELF_WIDTH && atlas.block_format == 0 {
             shelf.width = atlas.width;
             shelf.height = atlas.height;
-            shelf.rgba = std::mem::take(&mut atlas.rgba);
+            shelf.rgba = std::sync::Arc::unwrap_or_clone(std::mem::take(&mut atlas.rgba));
         } else if !atlas.rgba.is_empty() {
             shelf.place(atlas.width, atlas.height);
             shelf.blit(0, 0, atlas.width, atlas.height, &atlas.rgba);
@@ -742,7 +771,7 @@ impl Shelf {
         if self.height > atlas.height {
             *atlas = MaterialAtlas::from_rgba(self.width, self.height, self.rgba);
         } else if atlas.width == self.width && atlas.block_format == 0 {
-            atlas.rgba = self.rgba;
+            atlas.rgba = self.rgba.into();
         }
     }
 }
@@ -1571,11 +1600,52 @@ mod tests {
     }
 
     #[test]
+    fn surface_batch_packs_across_loads_and_restores_pixels_and_free_space() {
+        let mut world = empty_world();
+        let add = |world: &mut World, value| {
+            let index = world.add_color_surface(2048, 8, vec![value; 2048 * 8 * 4]).unwrap();
+            world.surfaces[index].color
+        };
+        let first = add(&mut world, 30);
+        world.add_color_surface(512, 4, vec![11; 512 * 4 * 4]).unwrap();
+        let mark = world.mark_surfaces();
+        let original = world.color_atlas.clone();
+        let second = add(&mut world, 180);
+        assert_eq!(second, [2048, 0, 2048, 8]);
+        assert_eq!(add(&mut world, 30), first);
+        assert_eq!(add(&mut world, 180), second);
+        let atlas = &world.color_atlas;
+        assert_eq!(atlas.height, 12);
+        assert_ne!(atlas.key, original.key);
+        let mip = crate::material_stream::downsample(atlas.width, atlas.height, &atlas.rgba);
+        for row in mip.rgba.chunks_exact(2048 * 4).take(4) {
+            assert!(row[..1024 * 4].iter().all(|&v| v == 30));
+            assert!(row[1024 * 4..].iter().all(|&v| v == 180));
+        }
+        assert_eq!(add(&mut world, 90), [0, 12, 2048, 8]);
+        world.restore_surfaces(mark);
+        assert_eq!(world.color_atlas.key, original.key);
+        assert!(world.color_atlas.rgba == original.rgba);
+        assert_eq!(add(&mut world, 77), second);
+    }
+
+    #[test]
+    fn surface_batch_does_not_reuse_padding_after_atlas_replacement() {
+        let mut world = empty_world();
+        world.add_color_surface(1, 1, vec![23; 4]).unwrap();
+        let row = usize::try_from(SHELF_WIDTH).unwrap() * 4;
+        world.color_atlas = MaterialAtlas::from_rgba(SHELF_WIDTH, 1, vec![71; row]);
+        let i = world.add_color_surface(1, 1, vec![35; 4]).unwrap();
+        assert_eq!(world.surfaces[i].color, [0, 1, 1, 1]);
+        assert!(world.color_atlas.rgba[..row].iter().all(|&v| v == 71));
+    }
+
+    #[test]
     fn surface_batch_reuses_rows_and_hashes_the_final_pixels() {
         let mut world = empty_world();
         let row = usize::try_from(SHELF_WIDTH).unwrap() * 4;
         let _ = world.add_color_surface(1, 1, vec![41; 4]);
-        world.color_atlas.rgba.reserve(row * 2);
+        std::sync::Arc::make_mut(&mut world.color_atlas.rgba).reserve(row * 2);
         let storage = world.color_atlas.rgba.as_ptr();
         let previous_key = world.color_atlas.key;
         let texel = crate::FinishTexel {
@@ -1610,7 +1680,7 @@ mod tests {
         normal[..4].fill(4);
         normal[row..row + 8].copy_from_slice(&[[9; 4], [10; 4]].concat());
         for (atlas, height, bytes) in [(&world.color_atlas, 3, color), (&world.normal_atlas, 2, normal)] {
-            assert!(atlas.rgba == bytes);
+            assert!(atlas.rgba.as_slice() == bytes);
             assert_eq!(atlas.key, MaterialAtlas::from_rgba(SHELF_WIDTH, height, bytes).key);
         }
     }

@@ -24,6 +24,7 @@ bool scope_portal_cuts(vec3 p, uint mat) {
         vec2 offset = gl_FragCoord.xy - scope_portal.raster.xy;
         bool inside = dot(offset, offset) < scope_portal.raster.z;
         if (inside == (scope_portal.raster.w > 0.0)) return true;
+        return inside && (mat & MAT_VIEWMODEL) != 0u;
     }
     if ((mat & MAT_VIEWMODEL) == 0u || !(scope_portal.a.w > 0.0)) {
         return false;
