@@ -178,3 +178,17 @@ fn a_loaded_vehicle_can_still_get_its_front_axle_onto_a_step() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn tyres_resting_on_a_solid_platform_are_not_in_flight() -> Result<(), String> {
+    let mut car = ledge(0.9)?;
+    car.translate_body(Vec3::new(0., 0.9, -8.));
+    for _ in 0..240 {
+        car.step(DT, 0., 0., false, &FLAT);
+    }
+    let ride = car.suspension().ok_or("ride")?;
+    assert!(ride.solid.iter().all(|p| p.2 > 1000.));
+    assert!(ride.loads.iter().all(|n| n.abs() < 0.01));
+    assert!(car.handling.airtime.abs() < 1e-6, "{}", car.handling.airtime);
+    Ok(())
+}

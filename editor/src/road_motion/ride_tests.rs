@@ -958,3 +958,53 @@ fn nonlinear_tyre_uses_the_loaded_radius_at_rest_and_under_payload() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn wheel_droop_bridges_a_shallow_descent_but_a_step_launches_the_truck() -> Result<(), &'static str> {
+    let dt = 1. / 120.;
+    for sharp in [false, true] {
+        let mut car = compliant_truck()?;
+        car.speed = 100. / 3.6;
+        let ground = |p: Vec3| {
+            let past = -p.z - 6.;
+            Some(if sharp && past > 0. { -1. } else { -(past / 40.).clamp(0., 1.) })
+        };
+        let mut longest = 0_f32;
+        let mut front_first = false;
+        for _ in 0..180 {
+            car.step(dt, 0., 0., false, &ground);
+            let [fl, fr, rl, rr] = car.suspension().ok_or("ride")?.loads;
+            if fl + fr == 0. && rl + rr > 0. {
+                front_first = true;
+                assert!(car.handling.airtime.abs() < 1e-6);
+            }
+            longest = longest.max(car.handling.airtime);
+        }
+        if sharp {
+            assert!(front_first && (0.18..0.4).contains(&longest), "{longest}");
+            assert!(car.handling.last_flight > 0.);
+        } else {
+            assert!(longest.abs() < 1e-6, "{longest}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn compliant_wheels_and_chassis_share_gravity_in_free_fall() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    let dt = 1. / 120.;
+    let mut previous = 0.;
+    for _ in 0..60 {
+        car.step(dt, 0., 0., false, &|_| Some(-10.));
+        let ride = car.suspension().ok_or("ride")?;
+        let wheel = ride.tune.wheel.ok_or("wheel")?.unsprung_kg;
+        let sprung = ride.tune.mass_kg - 4. * wheel;
+        let total = car.velocity().y * sprung + wheel * ride.wheel_speed.iter().sum::<f32>();
+        let acceleration = (total - previous) / (dt * ride.tune.mass_kg);
+        assert!((acceleration + 9.81).abs() < 0.01, "{acceleration}");
+        previous = total;
+    }
+    assert!((car.handling.airtime - 0.5).abs() < 1e-5);
+    Ok(())
+}

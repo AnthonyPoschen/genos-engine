@@ -58,7 +58,9 @@ impl RoadCar {
 
     fn flight(&mut self, dt: f32, ride: &Suspension) {
         let h = &mut self.handling;
-        if ride.loads.iter().all(|n| *n == 0.) && self.pose.body.cols[5] > 0. {
+        let supported = ride.loads.iter().any(|n| *n > 0.)
+            || ride.solid.iter().any(|contact| contact.2 > 0.);
+        if !supported && self.pose.body.cols[5] > 0. {
             h.airtime += dt;
             h.peak_gap = h.peak_gap.max(ride.offset.x);
         } else if h.airtime > 0. {

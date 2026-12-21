@@ -533,6 +533,12 @@ Inspect `wheels[].tyre_deflection_m` and
 `wheel_vertical_mps` alongside `spring_n`, `damper_n` and `load_n` in the
 vehicle readout. The two new measurements apply only to compliant wheels.
 
+In `motion`, `airtime_s` measures the current interval with all four tyres
+unloaded and the chassis upright. Both terrain and solid tread contacts
+count. Landing resets the counter and records the interval in
+`last_flight_s`. A single axle can unload with zero airtime. Inspect
+`wheels[].loaded` to see which corners are carrying load.
+
 Read `editor.context` → `camera.suspension` for steering angle, lateral
 and longitudinal acceleration, heave and road-relative pitch and roll.
 Positive roll lifts the right side. Positive pitch lifts the nose.
