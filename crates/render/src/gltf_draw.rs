@@ -348,7 +348,7 @@ impl World {
     }
 
     /// Place scenery as [`World::add_landscape`] does and return
-    /// (source instance, draw object) for each imported primitive.
+    /// (source instance, draw object) for each landscape chunk.
     pub fn add_landscape_instances(
         &mut self,
         scene: &GltfScene,
@@ -404,10 +404,7 @@ impl World {
                 continue;
             };
             for (part, primitive) in mesh.primitives.iter().enumerate() {
-                let (vertices, normals, texcoords) = expand(primitive);
-                if vertices.is_empty() {
-                    continue;
-                }
+                if primitive.indices.is_empty() { continue; }
                 let material = primitive.material.and_then(|m| scene.materials.get(m));
                 let (mean, glow) = material.map_or(([1.0; 3], [0.0; 3]), |m| {
                     surface_mean(m, &scene.images, primitive)
@@ -461,51 +458,61 @@ impl World {
                         Some(at)
                     })
                 });
-                let has_uv = texcoords.len() == vertices.len() && !texcoords.is_empty();
-                let textured = has_uv && surface.is_some_and(|s| self.surfaces[s].color[2] > 0);
-                let draw_color = if textured {
-                    material
-                        .map(|m| [m.base_color[0], m.base_color[1], m.base_color[2]])
-                        .unwrap_or([1.0; 3])
-                } else {
-                    mean
-                };
-                let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-                for v in &vertices {
-                    let p = transform_pose(&pose, *v);
-                    for a in 0..3 {
-                        lo[a] = lo[a].min(p[a]);
-                        hi[a] = hi[a].max(p[a]);
-                        scene_lo[a] = scene_lo[a].min(p[a]);
-                        scene_hi[a] = scene_hi[a].max(p[a]);
+                // Only landscape imports omit the extent limit. Keep ordered glass,
+                // reflection planes and per-corner occlusion charts intact.
+                let spatial = max_extent.is_none() && surface.is_none_or(|id| {
+                    !self.occlusion.contains_key(&id) && !self.surfaces[id].mirror
+                        && self.surfaces[id].glass.is_none()
+                });
+                for indices in draw_indices(primitive, &pose, spatial) {
+                    let (vertices, normals, texcoords) = expand(primitive, &indices);
+                    if vertices.is_empty() { continue; }
+                    let has_uv = texcoords.len() == vertices.len() && !texcoords.is_empty();
+                    let textured = has_uv && surface.is_some_and(|s| self.surfaces[s].color[2] > 0);
+                    let draw_color = if textured {
+                        material
+                            .map(|m| [m.base_color[0], m.base_color[1], m.base_color[2]])
+                            .unwrap_or([1.0; 3])
+                    } else {
+                        mean
+                    };
+                    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+                    for v in &vertices {
+                        let p = transform_pose(&pose, *v);
+                        for a in 0..3 {
+                            lo[a] = lo[a].min(p[a]);
+                            hi[a] = hi[a].max(p[a]);
+                            scene_lo[a] = scene_lo[a].min(p[a]);
+                            scene_hi[a] = scene_hi[a].max(p[a]);
+                        }
                     }
-                }
-                added.push(GltfPart {
-                    instance: instance_index,
-                    object: self.objects.len(),
-                    pose,
-                    color: mean,
-                    emission: glow,
-                    triangles: vertices.len() / 3,
-                });
-                self.objects.push(Object {
-                    hidden: false,
-                    affects_light: affects_light && surface.is_none_or(|i| self.surfaces[i].glass.is_none()),
-                    bounds: Bounds {
-                        center: std::array::from_fn(|a| 0.5 * (lo[a] + hi[a])),
-                        half: std::array::from_fn(|a| (0.5 * (hi[a] - lo[a])).max(1.0e-3)),
-                    },
-                    kind: DrawKind::Mesh {
-                        vertices,
-                        normals,
-                        texcoords: if has_uv { texcoords } else { Vec::new() },
-                        color: draw_color,
-                        colors: vertex_colors(primitive, draw_color),
+                    added.push(GltfPart {
+                        instance: instance_index,
+                        object: self.objects.len(),
                         pose,
+                        color: mean,
                         emission: glow,
-                        surface,
-                    },
-                });
+                        triangles: vertices.len() / 3,
+                    });
+                    self.objects.push(Object {
+                        hidden: false,
+                        affects_light: affects_light && surface.is_none_or(|i| self.surfaces[i].glass.is_none()),
+                        bounds: Bounds {
+                            center: std::array::from_fn(|a| 0.5 * (lo[a] + hi[a])),
+                            half: std::array::from_fn(|a| (0.5 * (hi[a] - lo[a])).max(1.0e-3)),
+                        },
+                        kind: DrawKind::Mesh {
+                            vertices,
+                            normals,
+                            texcoords: if has_uv { texcoords } else { Vec::new() },
+                            color: draw_color,
+                            colors: vertex_colors(primitive, &indices, draw_color),
+                            pose,
+                            emission: glow,
+                            surface,
+                        },
+                    });
+                }
             }
         }
         if let Some(limit) = max_extent.filter(|_| scene_lo[0].is_finite()) {
@@ -578,26 +585,55 @@ fn mesh_occlusion(
     })
 }
 
-fn vertex_colors(primitive: &Primitive, factor: [f32; 3]) -> Vec<[f32; 3]> {
+/// Keep whole triangles together. A long road should enter the view a few
+/// cells at a time, even when the asset uses one primitive for the whole road.
+fn draw_indices<'a>(
+    primitive: &'a Primitive,
+    pose: &[f32; 16],
+    spatial: bool,
+) -> Vec<std::borrow::Cow<'a, [u32]>> {
+    use std::borrow::Cow;
+    const CORNERS: usize = 3 * 43_690; // Just under 8 MiB of expanded vertices.
+    if !spatial || primitive.indices.len() <= CORNERS {
+        return vec![Cow::Borrowed(&primitive.indices)];
+    }
+    let mut cells = std::collections::BTreeMap::new();
+    for triangle in primitive.indices.as_chunks::<3>().0 {
+        let Some(point) = primitive.positions.get(triangle[0] as usize) else { continue };
+        let [x, _, z] = transform_pose(pose, *point);
+        let cell = [(x / 256.).floor() as i32, (z / 256.).floor() as i32];
+        cells.entry(cell).or_insert_with(Vec::new).extend_from_slice(triangle);
+    }
+    let mut draws = Vec::new();
+    for indices in cells.into_values() {
+        if indices.len() <= CORNERS {
+            draws.push(Cow::Owned(indices));
+        } else {
+            draws.extend(indices.chunks(CORNERS).map(|batch| Cow::Owned(batch.to_vec())));
+        }
+    }
+    draws
+}
+
+fn vertex_colors(primitive: &Primitive, indices: &[u32], factor: [f32; 3]) -> Vec<[f32; 3]> {
     if primitive.colors.is_empty() || primitive.colors.len() != primitive.positions.len() {
         return Vec::new();
     }
-    primitive
-        .indices
+    indices
         .iter()
         .filter_map(|&index| primitive.colors.get(usize::try_from(index).ok()?))
         .map(|rgb| std::array::from_fn(|channel| rgb[channel] * factor[channel]))
         .collect()
 }
 
-fn expand(primitive: &Primitive) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>) {
-    let count = primitive.indices.len();
+fn expand(primitive: &Primitive, indices: &[u32]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>) {
+    let count = indices.len();
     let have_normals = primitive.normals.len() == primitive.positions.len();
     let have_uv = primitive.texcoords.len() == primitive.positions.len();
     let mut vertices = Vec::with_capacity(count);
     let mut normals = Vec::with_capacity(if have_normals { count } else { 0 });
     let mut texcoords = Vec::with_capacity(if have_uv { count } else { 0 });
-    for &index in &primitive.indices {
+    for &index in indices {
         let i = index as usize;
         if i >= primitive.positions.len() {
             continue;
@@ -1308,7 +1344,7 @@ mod tests {
             indices: vec![0, 1, 2],
             ..genos_load::Primitive::default()
         };
-        let (_, _, uv) = expand(&primitive);
+        let (_, _, uv) = expand(&primitive, &primitive.indices);
         assert_eq!(uv.len(), 3);
         for (was, now) in primitive.texcoords.iter().zip(&uv) {
             assert!(now[0] >= 0.0, "u {} is still negative", now[0]);
@@ -1395,6 +1431,30 @@ mod tests {
             skin: None,
         });
         scene
+    }
+
+    #[test]
+    fn distant_road_sections_have_independent_draw_bounds() {
+        let mut scene = textured_quad(0.0, AlphaMode::Opaque);
+        let road = &mut scene.meshes[0].primitives[0];
+        road.material = None;
+        road.positions.extend([[4096., 0., 0.], [4097., 0., 0.], [4096., 1., 0.]]);
+        road.colors = vec![[1., 0., 0.]; 3];
+        road.colors.extend([[0., 1., 0.]; 3]);
+        road.indices = [0, 1, 2, 3, 4, 5].repeat(24000);
+        let mut world = empty_world();
+        let mut corners = 0;
+        for (instance, index) in world.add_landscape_instances(&scene).collect::<Vec<_>>() {
+            assert_eq!(instance, 0);
+            let section = &world.objects[index];
+            assert!(section.bounds.half[0] <= 1.);
+            let DrawKind::Mesh { vertices, colors, .. } = &section.kind else { panic!("missing road") };
+            corners += vertices.len();
+            let expected = if section.bounds.center[0] < 1. { [1., 0., 0.] } else { [0., 1., 0.] };
+            assert_eq!(colors.len(), vertices.len());
+            assert!(colors.iter().all(|&color| color.map(f32::to_bits) == expected.map(f32::to_bits)));
+        }
+        assert_eq!(corners, 144000);
     }
 
     #[test]

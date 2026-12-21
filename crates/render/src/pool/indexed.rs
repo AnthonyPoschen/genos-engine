@@ -116,19 +116,19 @@ impl PackedVertices {
 }
 
 impl MeshPool {
-    pub fn insert_packed(&mut self, key: u64, packed: &PackedVertices) -> Option<Block> {
-        self.insert(key, &packed.records, packed.indexed_corners)
+    pub fn insert_terrain(&mut self, key: u64, packed: &PackedVertices) -> Option<Block> {
+        self.insert(key, &packed.records, packed.indexed_corners, true)
     }
 
     pub fn insert_static(&mut self, key: u64, corners: &[GpuVertex]) -> Option<Block> {
         if let Some(packed) = PackedVertices::indexed(corners) {
-            return self.insert_packed(key, &packed);
+            return self.insert(key, &packed.records, packed.indexed_corners, false);
         }
         self.use_mesh(key, corners)
     }
 
     /// Store vertices and their index stream in the same pool allocation.
-    /// Local indices survive relocation and keep hidden face numbers stable.
+    /// Local indices keep hidden face numbers stable.
     pub fn insert_skinned(&mut self, key: u64, corners: &[GpuVertex]) -> Option<Block> {
         let count = u32::try_from(corners.len()).ok()?;
         let records = count.div_ceil(WORDS);
@@ -151,7 +151,7 @@ impl MeshPool {
             return self.use_mesh(key, corners);
         }
         unique.extend(indices);
-        self.insert(key, &unique, Some(count))
+        self.insert(key, &unique, Some(count), false)
     }
 }
 
@@ -161,7 +161,7 @@ mod tests {
     use crate::pool::blank_vertex;
 
     #[test]
-    fn indexed_skin_preserves_corner_bytes_after_sharing_and_relocation() {
+    fn indexed_skin_preserves_corner_bytes_after_sharing_and_page_growth() {
         let a = blank_vertex();
         let mut seams = [a; 7];
         seams[1].normal[0] = -0.0;
@@ -185,15 +185,11 @@ mod tests {
         assert_eq!(pool.use_mesh(2, &[]), Some(block));
         assert_eq!(pool.dirty(), []);
         pool.finish_frame();
-        let mut verts = Vec::new();
-        let first = pool.compact(|src, dst, len| {
-            assert_eq!(dst, 0);
-            verts.extend_from_slice(&uploaded[src as usize..(src + len) as usize]);
-        })(block.offset);
-        assert_eq!(first, 0);
-        let relocated = pool.use_mesh(2, &[]).expect("cached draw");
-        assert_eq!(relocated.offset, 0);
-        assert_eq!(relocated.vertices, Some(7));
+        pool.begin_frame();
+        let next = pool.use_mesh(3, &vec![a; 1024]).expect("next page");
+        assert_eq!(pool.location(next.offset), (1, 0));
+        assert_eq!(pool.use_mesh(2, &[]), Some(block));
+        let verts = &uploaded[block.offset as usize..];
         let indices = verts[7..].iter().copied().flat_map(bits);
         for (corner, index) in corners.iter().zip(indices) {
             assert_eq!(
@@ -201,6 +197,22 @@ mod tests {
                 bits(verts[usize::try_from(index).expect("index")])
             );
         }
+    }
+
+    #[test]
+    fn retiring_a_terrain_patch_releases_just_its_buffer() {
+        let mut pool = MeshPool::default();
+        let patch = PackedVertices::new(vec![blank_vertex(); 6]);
+        pool.begin_frame();
+        let left = pool.insert_terrain(1, &patch).expect("left");
+        let right = pool.insert_terrain(2, &patch).expect("right");
+        pool.finish_frame();
+        pool.begin_frame();
+        assert_eq!(pool.use_mesh(2, &[]), Some(right));
+        pool.finish_frame();
+        assert!(!pool.pages()[pool.location(left.offset).0].active);
+        assert!(pool.pages()[pool.location(right.offset).0].active);
+        assert!(pool.pending().is_empty());
     }
 
     #[test]
@@ -233,7 +245,7 @@ mod tests {
         for _ in 0..2 {
             pool.begin_frame();
             let block = pool
-                .insert_packed(patch.key, &patch.vertices)
+                .insert_terrain(patch.key, &patch.vertices)
                 .expect("terrain");
             assert_eq!(pool.dirty(), &[(block.offset, u32::try_from(patch.vertices.records.len()).expect("patch size"))]);
             let suffix = block.vertices.expect("shared samples") as usize;

@@ -123,8 +123,8 @@ The `gpu_plant_hiz` knockout keeps the image but fails the submission check.
 
 ## Skinned crowds
 
-After the resident mesh arena is compacted, the renderer groups visible
-skin draws by their final vertex and index ranges. One compute workgroup
+The renderer groups visible skin draws by buffer page, vertex range and
+index range. It binds each page before issuing its indirect commands. One compute workgroup
 per range copies the surviving instance records into a separate part of
 the current frame buffer. Each instance still selects its own material,
 bone palette and correctives. The GPU writes one indirect command per
@@ -206,9 +206,7 @@ that second interval. Frame timing changes the route slightly.
    and waiting for sustained recovery before expanding the mesh radius again.
    Keep visible geometry resident and test turns across both thresholds.
 3. If staging allocations dominate, try a mapped ring and reuse each range
-   only after its transfer fence signals. If compaction dominates first-lap
-   uploads, measure copying unchanged ranges on the GPU. Keep the CPU recovery
-   path when the old and new buffers cannot fit together.
+   only after its transfer fence signals.
 
 Repeat with a 4 GB card, a slower PCIe link and without
 `VK_EXT_memory_budget`. Track transient peaks during growth and resize.
@@ -271,8 +269,8 @@ keep a separate key and use one vertex per corner.
 
 When the new block is smaller, it holds vertices followed by local
 32-bit indices in the original triangle order. Depth, colour and reflection
-draws skip hidden triangle ranges in this same order. Compaction moves the
-whole block, so the indices stay valid.
+draws skip hidden triangle ranges in this same order. The vertex and index data stay
+on the same page for the lifetime of the block.
 
 The renderer can reuse shapes out to the terrain horizon during a turn.
 An off-camera shape leaves the cache when the camera moves more than
@@ -281,19 +279,26 @@ The renderer measures shape distance from the eye to the nearest point
 on the object bounds. It never loads unseen shapes to fill the cache.
 When space is limited, the nearest candidates get priority.
 
-The full radius is the larger of 1,024 m and the terrain horizon. It applies while at least a quarter of the Vulkan budget remains
-above the reserve. Below that point, halving the remaining space quarters the
-radius. At the reserve the cache empties. The renderer also releases excess
-GPU buffer capacity above 64 MiB at that point. The scene's frame budget
-limits the combined size of visible shapes, cached shapes and particle images.
+The maximum radius is the larger of 1,024 m and the terrain horizon.
+The cache can use the space above the Vulkan reserve plus the space its
+active pages already occupy. It reaches full radius at a quarter of the
+heap budget. Below that point, halving this space quarters the radius.
+At the reserve the cache empties. The renderer frees empty pages after
+outstanding draws finish.
+
+The scene budget limits the combined size of visible shapes, cached
+shapes and particle images. The renderer indexes visible blocks by key.
+It budgets cached blocks against the packed vertex and index sizes once
+the visible blocks are ready.
 
 Each `gpu_shapes` log entry gives the radius in metres and pool statistics
 before that frame's transfers.
 
 - `live_bytes` includes `cached_bytes` for off-camera shapes.
 - `shared_bytes` counts vertex data that repeated instances share.
-- `span_bytes` includes holes before compaction. `capacity_bytes` is the
-  current GPU buffer size.
+- `span_bytes` includes gaps in the logical address space. `capacity_bytes`
+  counts the allocated bytes across active pages.
+- `pages` counts active buffers. `added` counts new buffers this frame.
 - `indexed_corners` and `indexed_vertices` count original corners and stored
   vertices across resident indexed meshes. Each shared block counts once.
   Hardware vertex shader invocations also depend on index order and caching.
@@ -301,7 +306,7 @@ before that frame's transfers.
   Subtract two samples to measure traffic across a turn or a lap.
 
 Run `cargo test -p genos-render --lib pool::indexed` to check exact seam
-preservation and relocation. Run `cargo test -p genos-render --test skinned_regions`
+preservation across page growth. Run `cargo test -p genos-render --test skinned_regions`
 for GPU readback of a hidden region and a morphed quad.
 
 Run `cargo test -p genos-render --test material_stream -- turn --test-threads=1`
@@ -309,26 +314,29 @@ to check cache pressure, turns and travel. With a 64 km horizon and ample
 space, a mesh 2 km away survives a turn without a second upload. Travelling
 1.5 km out of view makes the renderer upload it again on return.
 
-The pool merges adjacent free spans after in-flight draws retire. Before a
-growth, it packs live blocks together and remaps each draw, including partial
-draws. The buffer grows only if those blocks still need more space. Spare
-capacity is at most 25% or 128 MiB, whichever is smaller, with a 4 KiB
-minimum when the budget permits.
+Each resident terrain patch has its own GPU buffer, sized for its vertices
+and indices. Other meshes share buffers called pages. The first shared
+page starts at 64 KiB. Later pages double up to 32 MiB. A larger block gets
+a page of its own. Each draw uses the page and the local vertex offset.
+Indirect plant batches end at page boundaries. New pages leave all resident
+blocks in place, even when the old buffers would not fit twice in VRAM.
 
-Growth copies the existing prefix on the GPU. Compaction copies resident
-blocks to their new offsets in a separate buffer. Both paths upload new
-records in batches of up to 32 MiB. If both buffers cannot fit above the
-VRAM reserve or allocation fails, the renderer saves the old data in a
-temporary transfer buffer. It releases the old buffer and retries at the
-required size. Transfer buffers for shapes and atlas data prefer coherent
-system memory on discrete GPUs.
+The renderer uploads new records in batches of up to 32 MiB. One transfer
+can write to several pages. The pool merges adjacent free ranges on the
+same page after outstanding draws retire. Empty pages keep their logical
+address for reuse. The renderer frees each buffer after its last draw.
+Partly occupied pages
+can retain unused space. On allocation failure, the renderer releases parked
+memory and retries the new page once.
 
 Run `cargo test --release -p genos-render --test gate_presented shape_growth -- --nocapture`
-to check the presented image across normal growth, an allocation failure
-and compaction. The last frame moves the blue card. Check for
-`compact=true` and the same pixel counts for all three cards.
+to check the presented image across page growth, an allocation retry and
+replacement of a card on the first page. The cards on both pages must
+retain their pixel counts.
 
 Particle image pixels stay in one resident buffer. The draw uploads those pixels when the image is first admitted or when the pixels change. A later frame can move particles, age them, or select another frame of the same image. That frame does not upload the pixels again. The per-frame write is the positions, the ages, or the frame selection.
+
+The renderer uses cached texture projections first. It distributes the remaining triangle samples across workers for large views.
 
 Shape blocks and particle images share one byte budget. Required in-view geometry outranks unused blocks and optional particle images. A new admit that would pass the budget drops unused blocks first. It then shrinks or drops the particle image. Geometry that fits on its own stays resident.
 
@@ -365,7 +373,10 @@ Painted terrain shares a [spatial index of brush discs](../../crates/render/src/
 ### Landscape instances
 
 `World::add_landscape_instances` returns a source instance and draw index
-for each imported primitive. The [terrain stream](terrain.md#static-scenery)
+for each draw. Large landscape primitives are split into 256 m cells using
+the first vertex of each triangle. Each draw has at most 43,690 triangles.
+The importer keeps glass, mirrors and per-corner occlusion charts intact.
+The [terrain stream](terrain.md#static-scenery)
 uses the mapping to switch every material of a broken piece together and
 move the visible bounds with the falling shell. Run
 `cargo test --release -p genos-scene-program terrain_damage` to check the
@@ -386,10 +397,8 @@ more quickly beyond 20 cm from the cell centre. A draw can add up to 600,000
 vertices. If it exceeds that budget the packer retries at coarser spacing,
 then falls back to parallax. Skinned draws retain parallax.
 
-Moving between cells can leave temporary gaps in the vertex buffer.
-When the gaps fit within the usual growth allowance and VRAM can hold
-both buffers, the renderer copies existing vertices on the GPU. Otherwise
-it compacts fragmented buffers on overflow and uploads the packed data.
+Moving between cells can leave temporary gaps in a page. New blocks
+can reuse those gaps once the previous draws have retired.
 
 Both vertex passes sample the resident colour atlas. Displacement is full
 through 0.65 m and fades into parallax by 1.25 m. The depth buffer and silhouettes
@@ -513,9 +522,9 @@ The raster draws the opaque shapes' depth first, then shades with an equal-or-ne
 
 The picture modes are `off` and FXAA. The draw does not run MSAA, SMAA, or TAA. The filter does not change the lighting. The filter does not change the overlay.
 
-The swapchain uses mailbox when the surface lists mailbox. The next choice is immediate mode. The last choice is FIFO. `vkAcquireNextImageKHR` returning `VK_ERROR_OUT_OF_DATE_KHR` rebuilds the swapchain and tries once more. A second out-of-date result skips that frame instead of ending the process. A minimized window does not acquire. Each in-flight frame has its own dynamic patch. The shape pool is one shared buffer.
+The swapchain uses mailbox when the surface lists mailbox. The next choice is immediate mode. The last choice is FIFO. `vkAcquireNextImageKHR` returning `VK_ERROR_OUT_OF_DATE_KHR` rebuilds the swapchain and tries once more. A second out-of-date result skips that frame instead of ending the process. A minimized window does not acquire. Each in-flight frame has its own dynamic patch. Both frames share the shape pages.
 
-A write into a live pool block waits until both frames are done. A new block at the end of the pool does not wait. An unused block can be reused after those frames finish.
+New blocks use fresh space or ranges that both frames have finished reading.
 
 The profile is not part of `Renderer::draw`. There is no per-shader GPU time. The timestamp span does not include a CPU wait.
 

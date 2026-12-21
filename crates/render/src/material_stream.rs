@@ -178,7 +178,8 @@ fn calculate(
     };
     if let Some((cache, pack)) = projected {
         cache.prepare(&mut frame, pack);
-    } else if color || normal {
+    }
+    if color || normal {
         frame.sample_crowd(color, normal);
     }
     if let Some(index) = texture_index(color, normal, true) {
@@ -270,7 +271,8 @@ impl Frame<'_> {
                 | DrawKind::Fixed(_) | DrawKind::Terrain { .. } | DrawKind::Particles { .. }
                 | DrawKind::Shader { .. } => continue,
             };
-            if object.hidden || vertices.len() != texcoords.len() || vertices.len() < 3 {
+            if object.hidden || vertices.len() != texcoords.len() || vertices.len() < 3
+                || self.hits.contains_key(&index) {
                 continue;
             }
             let Some(surface) = self.world.surfaces.get(slot) else {

@@ -302,6 +302,8 @@ fn measure(
             summary(gpu.into_iter().map(|d| d.as_secs_f64() * 1000.).collect())?,
         ),
         ("device_bytes", int(renderer.device_bytes().cast_signed())),
+        ("shape_pages", count(renderer.shape_pages().0)),
+        ("shape_capacity_bytes", int(renderer.shape_pages().1.cast_signed())),
         (
             "shape_upload_bytes",
             int((renderer.shape_upload_bytes() - before).cast_signed()),

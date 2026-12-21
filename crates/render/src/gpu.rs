@@ -1407,6 +1407,7 @@ impl Renderer {
                         first_copy: 0,
                         copies: 1,
                         shapes: false,
+                        page: 0,
                         index_bytes: None,
                         first,
                         count: verts.len() as u32,
@@ -1419,7 +1420,9 @@ impl Renderer {
         let radius = self.retain_nearby_shapes(world, eye);
         self.shapes.finish_frame();
         checkpoint("draws");
-        if let Err(error) = self.gpu.upload_shapes(&mut self.shapes, &mut draws, radius) {
+        if let Err(error) = self.gpu.upload_shapes(&self.shapes, &mut draws, radius) {
+            self.gpu.wait_all_inflight()?;
+            self.gpu.release_shape_pages();
             self.shapes = crate::pool::MeshPool::default();
             return Err(error);
         }
@@ -1440,6 +1443,7 @@ impl Renderer {
                     first_copy: 0,
                     copies: 1,
                     shapes: false,
+                    page: 0,
                     index_bytes: None,
                     first: 0,
                     count,
@@ -2120,6 +2124,7 @@ struct DrawSpan {
     first_copy: u32,
     copies: u32,
     shapes: bool,
+    page: usize,
     index_bytes: Option<u64>,
     first: u32,
     count: u32,
@@ -2315,10 +2320,9 @@ struct Gpu {
     /// Alias of `vertices[flight]`. Drop destroys `vertices`, not this copy.
     vertex: Buffer,
     vertices: [Buffer; 2],
-    /// Shared shape pool. Compaction remaps the current draws before submission.
-    shapes: Buffer,
-    /// How many shape vertices have been read by a submitted frame.
-    shapes_submitted: u32,
+    /// Page indices are stable for the lifetime of a resident block.
+    shapes: Vec<Buffer>,
+    retired_shapes: [Vec<Buffer>; 2],
     shape_upload_bytes: u64,
     /// One instance buffer per frame in flight. The vertex shader reads the
     /// buffer for its flight. A moving box can update the idle flight without
@@ -3347,8 +3351,8 @@ impl Gpu {
                 host: Buffer::empty(),
                 vertex: Buffer::empty(),
                 vertices: [Buffer::empty(), Buffer::empty()],
-                shapes: Buffer::empty(),
-                shapes_submitted: 0,
+                shapes: Vec::new(),
+                retired_shapes: Default::default(),
                 shape_upload_bytes: 0,
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
@@ -4210,19 +4214,17 @@ impl Gpu {
 
     fn upload_verts_to_device(
         &self,
-        dst: &Buffer,
         verts: &[GpuVertex],
-        spans: &[(u32, u32)],
-        resident: &[BufferCopy],
+        spans: &[(usize, u32, u32)],
     ) -> Result<(), String> {
         let stride = std::mem::size_of::<GpuVertex>() as u64;
         let mut total = 0u64;
-        for &(offset, count) in spans {
+        for &(page, offset, count) in spans {
             if count == 0 {
                 continue;
             }
             let end = (u64::from(offset) + u64::from(count)) * stride;
-            if dst.size < end {
+            if self.shapes[page].size < end {
                 return Err("shape buffer is smaller than the block".into());
             }
             total = total.saturating_add(u64::from(count) * stride);
@@ -4248,7 +4250,7 @@ impl Gpu {
                     (self.fns.unmap_mem)(self.device, staging.memory);
                 }
                 let mut cursor = 0;
-                for &(offset, count) in spans {
+                for &(_, offset, count) in spans {
                     let size = u64::from(count) * stride;
                     copies.push(BufferCopy { src: cursor, dst: u64::from(offset) * stride, size });
                     cursor += size;
@@ -4262,31 +4264,19 @@ impl Gpu {
                     return Err(err);
                 }
             };
-            if !resident.is_empty() && crate::gate::guard(crate::gate::SHAPE_GROWTH) {
-                use pass_sync::{TRANSFER, TRANSFER_READ, TRANSFER_WRITE};
-                self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_READ);
-                unsafe {
-                    (self.fns.cmd_copy_buffer)(
-                        cmd,
-                        self.shapes.buffer,
-                        dst.buffer,
-                        u32::try_from(resident.len()).unwrap_or(0),
-                        resident.as_ptr().cast(),
-                    );
-                }
-                self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_WRITE);
-            }
-            if !copies.is_empty() {
-                self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
+            self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
+            let mut first = 0;
+            for run in spans.chunk_by(|a, b| a.0 == b.0) {
                 unsafe {
                     (self.fns.cmd_copy_buffer)(
                         cmd,
                         staging.buffer,
-                        dst.buffer,
-                        u32::try_from(copies.len()).unwrap_or(0),
-                        copies.as_ptr().cast(),
+                        self.shapes[run[0].0].buffer,
+                        u32::try_from(run.len()).unwrap_or(0),
+                        copies[first..].as_ptr().cast(),
                     );
                 }
+                first += run.len();
             }
             // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ | INDEX_READ.
             self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x6);
@@ -9835,10 +9825,9 @@ impl Gpu {
             let mut audio_gains = std::mem::replace(&mut self.audio_gains, Buffer::empty());
             self.destroy_buffer(&mut vertices[0]);
             self.destroy_buffer(&mut vertices[1]);
-            let mut shapes = std::mem::replace(&mut self.shapes, Buffer::empty());
+            self.release_shape_pages();
             let mut instance_bufs =
                 std::mem::replace(&mut self.instance_bufs, [Buffer::empty(), Buffer::empty()]);
-            self.destroy_buffer(&mut shapes);
             self.destroy_buffer(&mut instance_bufs[0]);
             self.destroy_buffer(&mut instance_bufs[1]);
             self.destroy_skin_draws();

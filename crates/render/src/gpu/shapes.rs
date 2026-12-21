@@ -1,8 +1,8 @@
-use super::{traffic, Buffer, BufferCopy, DrawSpan, Gpu, GpuVertex, Memory, Renderer};
+use super::{traffic, Buffer, DrawSpan, Gpu, GpuVertex, Memory, Renderer};
 use crate::pool::MeshPool;
 
 pub(super) const STRIDE: u64 = std::mem::size_of::<GpuVertex>() as u64;
-const USAGE: u32 = 0x80 | 0x40 | 0x2 | 0x1; // vertex, index, transfer dst/src
+const USAGE: u32 = 0x80 | 0x40 | 0x2; // vertex, index, transfer dst
 
 pub(super) fn growth_target(required: u64, available: u64) -> u64 {
     let spare = (required / 4).min(128 << 20);
@@ -13,8 +13,14 @@ pub(super) fn growth_target(required: u64, available: u64) -> u64 {
         .max(required)
 }
 
-fn radius_m(budget: genos_load::VramBudget, horizon_m: f32) -> f32 {
+fn radius_m(budget: genos_load::VramBudget, horizon_m: f32, resident: u64) -> f32 {
     let available = budget.ceiling().saturating_sub(budget.heap_usage);
+    if available == 0 {
+        return 0.0;
+    }
+    // A page already on the device costs nothing to keep during a turn.
+    // Including it prevents the cache from evicting itself as it fills.
+    let available = available.saturating_add(resident.min(budget.heap_usage));
     let full = (budget.heap_budget / 4).max(1);
     let scaled = available.min(full).saturating_mul(1024) / full;
     let fraction = f32::from(u16::try_from(scaled).unwrap_or(1024)) / 1024.0;
@@ -34,7 +40,7 @@ impl Renderer {
         if let crate::pack::ShapeSource::MeshRef { object_index, .. } = source {
             let kind = &world.objects.get(*object_index)?.kind;
             if let crate::DrawKind::Terrain { patch, .. } = kind {
-                return self.shapes.insert_packed(key, &patch.vertices);
+                return self.shapes.insert_terrain(key, &patch.vertices);
             }
             let local = crate::pack::build_shape(world, source);
             if matches!(kind, crate::DrawKind::SkinnedMesh { .. }) {
@@ -79,26 +85,32 @@ impl Renderer {
         totals
     }
 
-    /// Cumulative bytes sent from the CPU to the shared shape buffer.
+    /// Cumulative bytes sent from the CPU to resident shape pages.
     #[must_use]
     pub fn shape_upload_bytes(&self) -> u64 {
         self.gpu.shape_upload_bytes
     }
 
+    /// Number of allocated geometry buffers and their combined capacity in bytes.
+    #[must_use]
+    pub fn shape_pages(&self) -> (usize, u64) {
+        self.gpu.shapes.iter().filter(|page| page.size != 0)
+            .fold((0, 0), |(count, bytes), page| (count + 1, bytes + page.size))
+    }
+
     pub(super) fn retain_nearby_shapes(&mut self, world: &crate::World, eye: [f32; 3]) -> f32 {
-        let radius = radius_m(self.gpu.vram, world.terrain_horizon_m);
-        let spare = self.memory.limit().saturating_sub(self.memory.accounted());
+        let (_, resident) = self.shape_pages();
+        let radius = radius_m(self.gpu.vram, world.terrain_horizon_m, resident);
+        // Admission estimates expanded corners. Only the packed vertices and
+        // index suffix occupy the device after admission.
+        let used = self.shapes.used_vertices() * STRIDE + self.memory.image_resident_bytes();
+        let spare = self.memory.limit().saturating_sub(used);
         let available = self
             .gpu
             .vram
             .ceiling()
             .saturating_sub(self.gpu.vram.heap_usage);
-        let room = self
-            .gpu
-            .shapes
-            .size
-            .saturating_add(available)
-            .saturating_sub(self.memory.accounted());
+        let room = resident.saturating_add(available).saturating_sub(used);
         let candidates = self
             .shape_keys
             .iter()
@@ -124,146 +136,79 @@ impl Renderer {
 }
 
 impl Gpu {
+    pub(super) fn release_shape_pages(&mut self) {
+        for mut page in std::mem::take(&mut self.retired_shapes).into_iter().flatten() {
+            self.destroy_buffer(&mut page);
+        }
+        for mut page in std::mem::take(&mut self.shapes) {
+            self.destroy_buffer(&mut page);
+        }
+    }
+
     pub(super) fn upload_shapes(
         &mut self,
-        pool: &mut MeshPool,
+        pool: &MeshPool,
         draws: &mut [DrawSpan],
         radius: f32,
     ) -> Result<(), String> {
-        let span = u64::from(pool.span()) * STRIDE;
-        let shrink = radius <= 0.0
-            && self
-                .shapes
-                .size
-                .saturating_sub(pool.live_vertices() * STRIDE)
-                > 64 << 20;
-        // A moving relief patch briefly leaves holes while older frames retire.
-        // Copy on device if those holes fit within normal growth slack.
-        let live = pool.live_vertices() * STRIDE;
-        let compact = (span > self.shapes.size || shrink)
-            && pool.fragmented()
-            && (shrink
-                || span > growth_target(live, u64::MAX)
-                || self.shape_room().unwrap_or(0) < span);
-        let mut resident = Vec::new();
-        if compact {
-            let relocate = pool.compact(|src, dst, count| {
-                resident.push(BufferCopy {
-                    src: u64::from(src) * STRIDE,
-                    dst: u64::from(dst) * STRIDE,
-                    size: u64::from(count) * STRIDE,
-                });
-            });
-            for draw in draws.iter_mut().filter(|d| d.shapes) {
-                draw.first = relocate(draw.first);
+        let pages = pool.pages();
+        self.shapes.resize_with(pages.len(), Buffer::empty);
+        // draw_frame has waited this flight's fence. The other flight may
+        // still read pages removed today, so let its own fence retire them.
+        for mut page in std::mem::take(&mut self.retired_shapes[self.flight]) {
+            self.destroy_buffer(&mut page);
+        }
+        let other = 1 - self.flight;
+        let mut retired = false;
+        for (index, page) in pages.iter().enumerate() {
+            if !page.active && self.shapes[index].size != 0 {
+                let old = std::mem::replace(&mut self.shapes[index], Buffer::empty());
+                self.retired_shapes[other].push(old);
+                retired = true;
             }
         }
-        let bytes = u64::from(pool.span()) * STRIDE;
-        i32::try_from(pool.span()).map_err(|_| "shape vertex base exceeds Vulkan signed offset")?;
-        let grow = bytes > self.shapes.size;
-        if compact || grow || shrink || self.presented.is_multiple_of(300) {
+        let mut added = 0;
+        for (index, page) in pages.iter().enumerate() {
+            if !page.active || self.shapes[index].size != 0 {
+                continue;
+            }
+            i32::try_from(page.count).map_err(|_| "shape page exceeds signed vertex offset")?;
+            let bytes = u64::from(page.count) * STRIDE;
+            let allocate = || self.make_buffer(bytes, USAGE, Memory::Device);
+            let mut buffer = match allocate() {
+                Err(err) if err == "out of device memory" => {
+                    traffic::free_parked(self.device);
+                    allocate()?
+                }
+                result => result?,
+            };
+            buffer.size = bytes;
+            self.shapes[index] = buffer;
+            added += 1;
+        }
+        for draw in draws.iter_mut().filter(|draw| draw.shapes) {
+            (draw.page, draw.first) = pool.location(draw.first);
+            if !crate::gate::guard(crate::gate::SHAPE_GROWTH) && draw.page + 1 < pages.len() {
+                draw.count = 0;
+            }
+        }
+        if added != 0 || retired || self.presented.is_multiple_of(300) {
+            let span = u64::from(pool.span()) * STRIDE;
+            let live = pool.live_vertices() * STRIDE;
             let shared = pool.shared_vertices() * STRIDE;
             let cached = pool.retained_vertices() * STRIDE;
+            let capacity: u64 = self.shapes.iter().map(|page| page.size).sum();
+            let active = pages.iter().filter(|page| page.active).count();
             let (indexed_corners, indexed_vertices) = pool.indexed_counts();
-            eprintln!("gpu_shapes frame={} live_bytes={live} shared_bytes={shared} span_bytes={span} capacity_bytes={} cached_bytes={cached} radius_m={radius} uploaded_bytes={} compact={compact} grow={grow} shrink={shrink} indexed_corners={indexed_corners} indexed_vertices={indexed_vertices}",
-                self.presented, self.shapes.size, self.shape_upload_bytes);
+            eprintln!("gpu_shapes frame={} live_bytes={live} shared_bytes={shared} span_bytes={span} capacity_bytes={capacity} cached_bytes={cached} radius_m={radius} uploaded_bytes={} pages={active} added={added} indexed_corners={indexed_corners} indexed_vertices={indexed_vertices}",
+                self.presented, self.shape_upload_bytes);
         }
-        let dirty = pool.dirty();
-        let replace = grow || shrink || compact;
-        if !replace && dirty.is_empty() {
-            return Ok(());
-        }
-        if replace || dirty.iter().any(|(offset, _)| *offset < self.shapes_submitted) {
-            self.wait_all_inflight()?;
-        }
-        if bytes == 0 {
-            self.release_shapes();
-            return Ok(());
-        }
-        if replace {
-            if !compact && self.shapes_submitted > 0 {
-                resident.push(BufferCopy {
-                    src: 0,
-                    dst: 0,
-                    size: bytes.min(u64::from(self.shapes_submitted) * STRIDE),
-                });
-            }
-            let mut next = self.replace_shape_buffer(bytes, grow && !shrink, !resident.is_empty())?;
-            if let Err(err) = self.upload_shape_batches(&next, pool, &resident) {
-                self.release_shapes();
-                self.destroy_buffer(&mut next);
-                return Err(err);
-            }
-            let mut old = std::mem::replace(&mut self.shapes, next);
-            self.destroy_buffer(&mut old);
-        } else {
-            self.upload_shape_batches(&self.shapes, pool, &[])?;
-        }
-        let uploaded = std::mem::size_of_val(pool.pending()) as u64;
-        self.shape_upload_bytes = self.shape_upload_bytes.saturating_add(uploaded);
-        self.shapes_submitted = pool.span();
+        self.upload_shape_batches(pool)?;
+        self.shape_upload_bytes = self.shape_upload_bytes.saturating_add(std::mem::size_of_val(pool.pending()) as u64);
         Ok(())
     }
 
-    fn shape_buffer(&self, bytes: u64) -> Result<Buffer, String> {
-        let mut buffer = self.make_buffer(bytes, USAGE, Memory::Device)?;
-        // Vulkan allocation padding is outside the range of the bound buffer.
-        buffer.size = bytes;
-        Ok(buffer)
-    }
-
-    fn shape_room(&self) -> Option<u64> {
-        self.heap_override
-            .or_else(|| self.heap_usage())
-            .map(|(budget, usage)| {
-                budget
-                    .saturating_sub(usage)
-                    .saturating_sub(self.vram.headroom)
-            })
-    }
-
-    fn replace_shape_buffer(&mut self, required: u64, grow: bool, preserve: bool) -> Result<Buffer, String> {
-        let available = self.shape_room().unwrap_or(required);
-        if available >= required {
-            let size = if grow { growth_target(required, available) } else { required };
-            match self.shape_buffer(size) {
-                Err(err) if err == "out of device memory" => {}
-                result => return result,
-            }
-        }
-        // Only the allocation retry needs a temporary host-visible copy.
-        let mut saved = Buffer::empty();
-        let submitted = self.shapes_submitted;
-        if preserve {
-            let bytes = u64::from(submitted) * STRIDE;
-            saved = self.make_buffer(bytes, 0x3, Memory::Staging)?;
-            if let Err(error) = self.record_region_copy(self.shapes.buffer, saved.buffer, &[(0, bytes)]) {
-                self.destroy_buffer(&mut saved);
-                return Err(error);
-            }
-        }
-        self.release_shapes();
-        match self.shape_buffer(required) {
-            Ok(next) => {
-                self.shapes = saved;
-                self.shapes_submitted = submitted;
-                Ok(next)
-            }
-            Err(error) => {
-                self.destroy_buffer(&mut saved);
-                Err(error)
-            }
-        }
-    }
-
-    fn release_shapes(&mut self) {
-        let mut old = std::mem::replace(&mut self.shapes, Buffer::empty());
-        self.destroy_buffer(&mut old);
-        self.shapes_submitted = 0;
-        traffic::free_parked(self.device);
-    }
-
-    fn upload_shape_batches(&self, dst: &Buffer, pool: &MeshPool, mut resident: &[BufferCopy]) -> Result<(), String> {
+    fn upload_shape_batches(&self, pool: &MeshPool) -> Result<(), String> {
         let chunk = (32 << 20) / std::mem::size_of::<GpuVertex>();
         let mut records = pool.pending();
         let mut spans = Vec::new();
@@ -271,21 +216,21 @@ impl Gpu {
         for &(mut offset, mut count) in pool.dirty() {
             while count > 0 {
                 let len = count.min(u32::try_from(chunk - used).unwrap_or(u32::MAX));
-                spans.push((offset, len));
+                let (page, local) = pool.location(offset);
+                spans.push((page, local, len));
                 used += len as usize;
                 count -= len;
                 offset += len;
                 if used == chunk {
-                    self.upload_verts_to_device(dst, &records[..used], &spans, resident)?;
-                    resident = &[];
+                    self.upload_verts_to_device(&records[..used], &spans)?;
                     records = &records[used..];
                     spans.clear();
                     used = 0;
                 }
             }
         }
-        if !records.is_empty() || !resident.is_empty() {
-            self.upload_verts_to_device(dst, records, &spans, resident)?;
+        if !records.is_empty() {
+            self.upload_verts_to_device(records, &spans)?;
         }
         Ok(())
     }
@@ -299,7 +244,7 @@ impl DrawSpan {
         copies: u32,
         instance: u32,
     ) -> impl Iterator<Item = Self> {
-        // Keep first in pool slots for compaction. Index offsets stay local
+        // Keep first in pool slots until page selection. Index offsets stay local
         // to the block so hidden spans can move with their vertex prefix.
         crate::pack::shown_spans(0, block.count, hidden).into_iter().map(move |(start, count)| {
             let index_bytes = block.vertices.map(|n| STRIDE * u64::from(n) + 4 * u64::from(start));
@@ -310,6 +255,7 @@ impl DrawSpan {
                 first_copy: 0,
                 copies,
                 shapes: true,
+                page: 0,
                 first: block.offset + if index_bytes.is_some() { 0 } else { start },
                 index_bytes,
                 count,

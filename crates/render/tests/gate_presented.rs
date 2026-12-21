@@ -1287,11 +1287,12 @@ fn shape_growth_preserves_the_previous_draw() {
     let camera = Camera::new(0.0, 0.0, 0.0);
     owner.device.set_debug_view(DebugView { mode: ViewMode::Albedo, ..DebugView::default() });
     let mut counts = Vec::new();
-    // The second card exceeds the initial 4 KiB vertex allocation.
+    // The first two cards share a page. The blue card needs another page.
     for (x, copies, rgb) in [
         (-1.0, 1, [0.0, 1.0, 0.0]),
         (1.0, 1024, [1.0, 0.0, 1.0]),
-        (0.0, 128, [0.0, 0.0, 1.0]),
+        (0.0, 320, [0.0, 0.0, 1.0]),
+        (0.0, 16, [0.0, 0.0, 1.0]),
         (1.0, 1025, [1.0, 0.0, 1.0]),
     ] {
         let mut panel = card::card(0, x, camera.position.y, -4.0, 0.8, 1.0);
@@ -1302,13 +1303,20 @@ fn shape_growth_preserves_the_previous_draw() {
             texcoords.clear();
         }
         world.objects.push(panel);
-        if copies == 128 {
+        if copies == 320 {
             owner.device.fail_next_device_allocs(1);
         } else if copies == 1025 {
-            // Replacing the middle block forces the blue card to move during compaction.
+            // Replace a card on the first page while the second stays visible.
+            owner.device.set_heap_budget_override(Some((2 << 30, 2 << 30)));
             world.objects[2].hidden = true;
         }
+        let before = owner.device.vk_traffic();
         let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        if copies == 16 {
+            // A small addition after the allocation retry needs only staging and readback.
+            let traffic = owner.device.vk_traffic().since(&before);
+            assert!(traffic.create_buffer <= 2, "replaced the pool again: {}", traffic.line());
+        }
         let green = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[1] > 220 && c[0] < 30).count();
         let magenta = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[1] < 30 && c[0] > 220 && c[2] > 220).count();
         let blue = frame.pixels.as_chunks::<4>().0.iter().filter(|c| c[0].min(c[2]) < 30 && c[1] < 30 && c[0].max(c[2]) > 220).count();
@@ -1320,7 +1328,8 @@ fn shape_growth_preserves_the_previous_draw() {
     assert_eq!(counts[1].0, counts[2].0);
     assert_eq!(counts[1].1, counts[2].1);
     assert!(counts[2].2 > 100);
-    assert_eq!(counts[2], counts[3], "cards changed during compaction");
+    assert_eq!(counts[2], counts[3], "cards changed after the retry");
+    assert_eq!(counts[3], counts[4], "cards changed across pages");
 }
 
 fn river_bed_and_deck() -> World {

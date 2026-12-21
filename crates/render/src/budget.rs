@@ -105,6 +105,8 @@ pub struct ImageAdmit {
 pub struct FrameMemory {
     limit: u64,
     shapes: Vec<ShapeSlot>,
+    by_key: HashMap<u64, usize>,
+    shape_total: u64,
     dropped: Vec<u64>,
     image_key: u64,
     image_width: u32,
@@ -132,6 +134,8 @@ impl FrameMemory {
         Self {
             limit,
             shapes: Vec::new(),
+            by_key: HashMap::new(),
+            shape_total: 0,
             dropped: Vec::new(),
             image_key: 0,
             image_width: 0,
@@ -184,8 +188,7 @@ impl FrameMemory {
 
     /// Accounted resident bytes. Unused blocks still count until they drop.
     pub fn accounted(&self) -> u64 {
-        let shapes = self.shapes.iter().map(|slot| slot.bytes).sum::<u64>();
-        shapes + self.image_resident_bytes()
+        self.shape_total + self.image_resident_bytes()
     }
 
     pub fn begin_frame(&mut self) {
@@ -200,31 +203,31 @@ impl FrameMemory {
     }
 
     pub fn shape_bytes(&self, key: u64) -> Option<u64> {
-        self.shapes
-            .iter()
-            .find(|slot| slot.key == key)
-            .map(|slot| slot.bytes)
+        self.by_key.get(&key).map(|&index| self.shapes[index].bytes)
     }
 
     pub fn contains_shape(&self, key: u64) -> bool {
-        self.shapes.iter().any(|slot| slot.key == key)
+        self.by_key.contains_key(&key)
     }
 
     /// Admit every shape for this frame. A key that is already resident stays.
     /// A new key drops lower-priority residents until it fits.
     pub fn admit_shapes(&mut self, needed: &[(u64, u64)]) {
         let mut fresh = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for &(key, bytes) in needed {
             if bytes == 0 {
                 continue;
             }
-            if let Some(slot) = self.shapes.iter_mut().find(|slot| slot.key == key) {
+            if let Some(&index) = self.by_key.get(&key) {
+                let slot = &mut self.shapes[index];
+                self.shape_total = self.shape_total - slot.bytes + bytes;
                 slot.used = true;
                 slot.bytes = bytes;
                 continue;
             }
             // One block per key. A second instance of the same shape is not a second bill.
-            if fresh.iter().any(|(have, _)| *have == key) {
+            if !seen.insert(key) {
                 continue;
             }
             fresh.push((key, bytes));
@@ -232,6 +235,8 @@ impl FrameMemory {
         for (key, bytes) in fresh {
             self.make_room(bytes);
             if self.accounted().saturating_add(bytes) <= self.limit {
+                self.by_key.insert(key, self.shapes.len());
+                self.shape_total += bytes;
                 self.shapes.push(ShapeSlot {
                     key,
                     bytes,
@@ -248,10 +253,15 @@ impl FrameMemory {
     /// Drop shapes this frame did not admit. Returns their keys.
     pub fn finish_frame(&mut self) -> Vec<u64> {
         let mut gone = Vec::new();
+        let mut next = 0;
         self.shapes.retain(|slot| {
             if slot.used {
+                if !gone.is_empty() { self.by_key.insert(slot.key, next); }
+                next += 1;
                 true
             } else {
+                self.shape_total -= slot.bytes;
+                self.by_key.remove(&slot.key);
                 gone.push(slot.key);
                 false
             }
@@ -378,6 +388,11 @@ impl FrameMemory {
             return false;
         };
         let slot = self.shapes.swap_remove(index);
+        self.shape_total -= slot.bytes;
+        self.by_key.remove(&slot.key);
+        if let Some(moved) = self.shapes.get(index) {
+            self.by_key.insert(moved.key, index);
+        }
         self.dropped.push(slot.key);
         true
     }

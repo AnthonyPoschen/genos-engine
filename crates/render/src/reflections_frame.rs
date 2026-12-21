@@ -1170,7 +1170,7 @@ impl Gpu {
                     continue;
                 }
                 let buffer = if draw.shapes {
-                    self.shapes.buffer
+                    self.shapes[draw.page].buffer
                 } else {
                     self.vertex.buffer
                 };

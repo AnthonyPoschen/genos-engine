@@ -35,6 +35,7 @@ pub(super) struct Pass {
     pub(super) hiz: bool,
     opaque: bool,
     pub(super) stats: SkinDrawStats,
+    pages: Vec<PageBatches>,
     view: [u32; 24],
     resources: Option<Box<Resources>>,
 }
@@ -57,6 +58,7 @@ struct Flight {
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 struct Range {
+    page: usize,
     first: u32,
     index: Option<u32>,
     count: u32,
@@ -65,6 +67,19 @@ struct Range {
 struct Group {
     range: Range,
     members: Vec<[u32; 8]>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PageBatches {
+    page: usize,
+    plain: usize,
+    indexed: usize,
+}
+
+struct Plan {
+    stats: SkinDrawStats,
+    pages: Vec<PageBatches>,
+    data: Vec<[u32; 8]>,
 }
 
 fn eligible(draw: &DrawSpan, bounds: &[Option<Bounds>]) -> Option<Bounds> {
@@ -77,7 +92,7 @@ fn eligible(draw: &DrawSpan, bounds: &[Option<Bounds>]) -> Option<Bounds> {
         .flatten()
 }
 
-fn plan(draws: &[DrawSpan], bounds: &[Option<Bounds>]) -> Option<(SkinDrawStats, Vec<[u32; 8]>)> {
+fn plan(draws: &[DrawSpan], bounds: &[Option<Bounds>]) -> Option<Plan> {
     let mut indices = HashMap::new();
     let mut groups = Vec::new();
     let mut candidates = 0;
@@ -86,14 +101,13 @@ fn plan(draws: &[DrawSpan], bounds: &[Option<Bounds>]) -> Option<(SkinDrawStats,
             continue;
         };
         let index = if let Some(index) = draw.index_bytes {
-            // Bind the common resident arena once and address each index
-            // stream from byte zero, even after this frame's compaction.
             let bytes = u64::from(draw.first) * shapes::STRIDE + index;
             Some(u32::try_from(bytes / 4).ok()?)
         } else {
             None
         };
         let range = Range {
+            page: draw.page,
             first: draw.first,
             index,
             count: draw.count,
@@ -117,9 +131,18 @@ fn plan(draws: &[DrawSpan], bounds: &[Option<Bounds>]) -> Option<(SkinDrawStats,
     if candidates == 0 || bounds.len() + candidates > 65536 {
         return None;
     }
-    groups.sort_by_key(|g| g.range.index.is_some());
+    groups.sort_by_key(|g| (g.range.page, g.range.index.is_some()));
+    let mut pages = Vec::new();
+    for page in groups.chunk_by(|a, b| a.range.page == b.range.page) {
+        let plain = page.partition_point(|g| g.range.index.is_none());
+        pages.push(PageBatches {
+            page: page[0].range.page,
+            plain,
+            indexed: page.len() - plain,
+        });
+    }
     let batches = groups.len();
-    let indexed = groups.iter().filter(|g| g.range.index.is_some()).count();
+    let indexed = pages.iter().map(|page| page.indexed).sum();
     let mut data = Vec::with_capacity(batches + candidates);
     data.resize(batches, [0; 8]);
     for (i, group) in groups.into_iter().enumerate() {
@@ -127,6 +150,7 @@ fn plan(draws: &[DrawSpan], bounds: &[Option<Bounds>]) -> Option<(SkinDrawStats,
             first,
             index,
             count,
+            ..
         } = group.range;
         data[i] = [
             count,
@@ -140,15 +164,16 @@ fn plan(draws: &[DrawSpan], bounds: &[Option<Bounds>]) -> Option<(SkinDrawStats,
         ];
         data.extend(group.members);
     }
-    Some((
-        SkinDrawStats {
+    Some(Plan {
+        stats: SkinDrawStats {
             candidates,
             batches,
             indexed,
             ..Default::default()
         },
+        pages,
         data,
-    ))
+    })
 }
 
 impl Resources {
@@ -229,7 +254,7 @@ impl Gpu {
         {
             return Ok(());
         }
-        let Some((stats, data)) = plan(draws, bounds) else {
+        let Some(Plan { stats, pages, data }) = plan(draws, bounds) else {
             return Ok(());
         };
         let creating = self.skin_draws.resources.is_none();
@@ -253,6 +278,7 @@ impl Gpu {
         upload?;
         draws.retain(|draw| eligible(draw, bounds).is_none());
         self.skin_draws.opaque = opaque;
+        self.skin_draws.pages = pages;
         self.skin_draws.stats = stats;
         self.skin_draws.view[19] = relative_z.to_bits();
         Ok(())
@@ -358,31 +384,27 @@ impl Gpu {
         let Some(commands) = &pass.flights[self.flight].commands else {
             return;
         };
-        let plain = stats.batches - stats.indexed;
-        // SAFETY: All ranges use the same resident arena, validated before
-        // compaction. The shader emits the Vulkan 4- or 5-word command ABI.
-        unsafe {
-            (self.fns.cmd_bind_vb)(
-                self.cmd,
-                0,
-                1,
-                from_ref(&self.shapes.buffer),
-                from_ref(&0u64),
-            );
-            let mut offset = 0;
-            for (indexed, count) in [(false, plain), (true, stats.indexed)] {
-                let issue = if indexed && count != 0 {
-                    (self.fns.cmd_bind_index)(self.cmd, self.shapes.buffer, 0, 1);
-                    self.fns.cmd_draw_indexed_indirect
-                } else {
-                    self.fns.cmd_draw_indirect
-                };
-                let mut remaining = u32::try_from(count).unwrap_or_default();
-                while remaining != 0 {
-                    let n = remaining.min(self.plant_draw_limit);
-                    issue(self.cmd, commands.buffer, offset, n, COMMAND_BYTES);
-                    offset += u64::from(n) * u64::from(COMMAND_BYTES);
-                    remaining -= n;
+        let mut offset = 0;
+        for page in &self.skin_draws.pages {
+            let buffer = self.shapes[page.page].buffer;
+            // SAFETY: Each run references its resident page. The shader writes
+            // both command formats at the same stride in this order.
+            unsafe {
+                (self.fns.cmd_bind_vb)(self.cmd, 0, 1, from_ref(&buffer), from_ref(&0u64));
+                for (indexed, count) in [(false, page.plain), (true, page.indexed)] {
+                    let issue = if indexed && count != 0 {
+                        (self.fns.cmd_bind_index)(self.cmd, buffer, 0, 1);
+                        self.fns.cmd_draw_indexed_indirect
+                    } else {
+                        self.fns.cmd_draw_indirect
+                    };
+                    let mut remaining = u32::try_from(count).unwrap_or_default();
+                    while remaining != 0 {
+                        let n = remaining.min(self.plant_draw_limit);
+                        issue(self.cmd, commands.buffer, offset, n, COMMAND_BYTES);
+                        offset += u64::from(n) * u64::from(COMMAND_BYTES);
+                        remaining -= n;
+                    }
                 }
             }
         }
@@ -422,6 +444,7 @@ fn hidden_ranges_and_index_streams_get_distinct_indirect_commands() -> Result<()
         first_copy: 0,
         copies: 1,
         shapes: true,
+        page: 0,
         first: 16,
         index_bytes,
         count: 6,
@@ -435,7 +458,7 @@ fn hidden_ranges_and_index_streams_get_distinct_indirect_commands() -> Result<()
         center: [0., 0., 0.],
         half: [1.; 3],
     });
-    let (stats, data) =
+    let Plan { stats, data, .. } =
         plan(&[a, d, b, c], &[None, bounds, bounds, bounds]).ok_or("missing skin batches")?;
     assert_eq!(stats.candidates, 4);
     assert_eq!(stats.batches, 3);
@@ -445,6 +468,28 @@ fn hidden_ranges_and_index_streams_get_distinct_indirect_commands() -> Result<()
     assert_eq!(data[2], [6, 16, 326, 1, 6, 1, 7, 0]);
     assert_eq!(data[4][3], 1);
     assert_eq!(data[5][3], 2);
+    let other = DrawSpan { page: 2, ..b };
+    let Plan { stats, pages, data } =
+        plan(&[other, c, d, a, b], &[None, bounds, bounds, bounds]).ok_or("missing pages")?;
+    assert_eq!(stats.candidates, 5);
+    assert_eq!(stats.batches, 4);
+    assert_eq!(stats.indexed, 3);
+    assert_eq!(
+        pages,
+        [
+            PageBatches {
+                page: 0,
+                plain: 1,
+                indexed: 2
+            },
+            PageBatches {
+                page: 2,
+                plain: 0,
+                indexed: 1
+            },
+        ]
+    );
+    assert_eq!(data[3], [6, 16, 320, 1, 8, 1, 8, 0]);
     assert!(plan(&[a, b], &vec![bounds; 65535]).is_none());
     Ok(())
 }

@@ -27,7 +27,7 @@ impl Gpu {
         unsafe {
             if let Some(index) = draw.index_bytes {
                 let offset = u64::from(draw.first) * shapes::STRIDE + index;
-                (self.fns.cmd_bind_index)(self.cmd, self.shapes.buffer, offset, 1);
+                (self.fns.cmd_bind_index)(self.cmd, self.shapes[draw.page].buffer, offset, 1);
                 (self.fns.cmd_draw_indexed)(self.cmd, draw.count, copies, 0, draw.first.cast_signed(), instance);
             } else {
                 (self.fns.cmd_draw)(self.cmd, draw.count, copies, draw.first, instance);
@@ -492,7 +492,7 @@ impl Gpu {
                         if !indirect && (draw.count == 0 || copies == 0 || (depth && !draw.shapes)) {
                             continue;
                         }
-                        let buffer = if draw.shapes { self.shapes.buffer } else { self.vertex.buffer };
+                        let buffer = if draw.shapes { self.shapes[draw.page].buffer } else { self.vertex.buffer };
                         if buffer != bound {
                             let vb = [buffer];
                             let off = [0u64];
@@ -502,7 +502,7 @@ impl Gpu {
                         if indirect {
                             let mut count = 1;
                             while count < self.plant_draw_limit
-                                && draws.next_if(|next| next.plants && include(next)).is_some()
+                                && draws.next_if(|next| next.plants && next.page == draw.page && include(next)).is_some()
                             {
                                 count += 1;
                             }
