@@ -886,7 +886,7 @@ fn packed_material_flags(flags: u32) -> u32 {
     }
 }
 
-fn pack_draw(
+pub(crate) fn pack_draw(
     world: &World,
     object_index: usize,
     object: &crate::world::Object,
@@ -2026,7 +2026,7 @@ fn push_skinned_mesh(
 }
 
 #[derive(Clone, Copy)]
-struct AtlasPlace {
+pub(crate) struct AtlasPlace {
     x: u32,
     y: u32,
     atlas_w: u32,

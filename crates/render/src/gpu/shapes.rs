@@ -27,7 +27,72 @@ fn radius_m(budget: genos_load::VramBudget, horizon_m: f32, resident: u64) -> f3
     horizon_m.max(crate::pool::LOCALITY_M) * fraction * fraction
 }
 
+#[derive(Default)]
+pub(super) struct Warmup {
+    matrix: [u32; 16],
+    steady: u32,
+    next: usize,
+}
+
 impl Renderer {
+    // One opportunistic walk over a landscape. Visible draws and retained
+    // neighbours get first claim. Never evict a page for speculative work.
+    pub(super) fn warm_scenery(
+        &mut self,
+        world: &crate::World,
+        eye: [f32; 3],
+        radius: f32,
+        matrix: &[f32; 16],
+    ) {
+        let view = matrix.map(f32::to_bits);
+        if self.warmup.matrix != view {
+            self.warmup.matrix = view;
+            self.warmup.steady = 0;
+            return;
+        }
+        self.warmup.steady = self.warmup.steady.saturating_add(1);
+        if self.warmup.steady < 5 || self.warmup.next >= world.objects.len()
+            || radius <= 0. || !self.shapes.pending().is_empty() {
+            return;
+        }
+        let free = self.gpu.vram.ceiling().saturating_sub(self.gpu.vram.heap_usage);
+        let live = self.shapes.live_vertices() * STRIDE + self.memory.image_resident_bytes();
+        let room = self.memory.limit().saturating_sub(live).min(free.saturating_sub(128 << 20));
+        if room < 32 << 20 { return; }
+        let start = std::time::Instant::now();
+        let mut remaining = 32 << 20;
+        while let Some(object) = world.objects.get(self.warmup.next) {
+            let index = self.warmup.next;
+            self.warmup.next += 1;
+            if object.hidden || self.shape_keys[index].is_some() { continue; }
+            match &object.kind {
+                crate::DrawKind::Terrain { .. } | crate::DrawKind::Mesh { surface: None, .. } => {}
+                crate::DrawKind::Mesh { surface: Some(slot), .. }
+                    if !world.plants.contains_key(slot)
+                    && world.surfaces.get(*slot).is_some_and(|s| s.glass.is_none()) => {}
+                crate::DrawKind::Fixed(_) | crate::DrawKind::Mesh { .. } | crate::DrawKind::SkinnedMesh { .. }
+                | crate::DrawKind::Particles { .. } | crate::DrawKind::Shader { .. } => continue,
+            }
+            let b = object.bounds;
+            if (0..3).any(|i| (b.center[i] - eye[i]).abs() > radius + b.half[i]) { continue; }
+            let Some(crate::pack::PackedDraw::Shape { key, source, .. }) =
+                crate::pack::pack_draw(world, index, object, eye, None, [1.; 3], &mut self.memory)
+                else { continue };
+            let bytes = crate::pack::shape_vertex_bytes(world, &source);
+            if bytes > 32 << 20 { continue; }
+            if bytes > remaining {
+                self.warmup.next -= 1;
+                break;
+            }
+            if self.resident_shape(key, world, &source).is_some() {
+                self.shapes.prefetched(key, eye);
+                self.shape_keys[index] = Some(key);
+                remaining -= bytes;
+            }
+            if start.elapsed().as_millis() >= 7 { break; }
+        }
+    }
+
     pub(super) fn resident_shape(
         &mut self,
         key: u64,

@@ -149,6 +149,14 @@ impl MeshPool {
         self.live.last().map(Live::draw)
     }
 
+    // Prefetch runs after visible admission and retention. Anchor the new
+    // page to the loading camera just as if it had been drawn there.
+    pub(crate) fn prefetched(&mut self, key: u64, eye: [f32; 3]) {
+        if let Some(&index) = self.by_key.get(&key) {
+            self.live[index].last_draw_eye = eye;
+        }
+    }
+
     pub fn keep_nearby(
         &mut self,
         candidates: impl IntoIterator<Item = (u64, f32)>,
@@ -372,6 +380,24 @@ mod tests {
                 vert
             })
             .collect()
+    }
+
+    #[test]
+    fn a_prefetched_distant_chunk_survives_yaw_until_the_camera_leaves() {
+        let eye = [21500., 172., -15000.];
+        let mut pool = MeshPool::default();
+        pool.begin_frame();
+        pool.use_mesh(1, &verts(6));
+        pool.prefetched(1, eye);
+        pool.begin_frame();
+        pool.keep_nearby([(1, 8000.)], eye, 10000., 6);
+        pool.finish_frame();
+        assert!(pool.contains(1));
+        assert_eq!(pool.dirty(), []);
+        pool.begin_frame();
+        pool.keep_nearby([(1, 8000.)], [0.; 3], 10000., 6);
+        pool.finish_frame();
+        assert!(!pool.contains(1));
     }
 
     #[test]

@@ -318,6 +318,7 @@ pub struct Renderer {
     shapes: crate::pool::MeshPool,
     plant_stats: crate::foliage::PlantCullStats,
     shape_keys: Vec<Option<u64>>,
+    warmup: shapes::Warmup,
     /// Last overlay list. The same list reuses its vertices.
     overlay_rects: Vec<ScreenRect>,
     /// Lines drawn with the overlay rectangles, in the same draw.
@@ -416,6 +417,7 @@ impl Renderer {
             shapes: crate::pool::MeshPool::default(),
             plant_stats: crate::foliage::PlantCullStats::default(),
             shape_keys: Vec::new(),
+            warmup: shapes::Warmup::default(),
             overlay_rects: Vec::new(),
             overlay_lines: Vec::new(),
             overlay_quads: Vec::new(),
@@ -1225,6 +1227,7 @@ impl Renderer {
             }
             self.world_identity = world.identity();
             self.shape_keys.clear();
+            self.warmup = shapes::Warmup::default();
         }
         // A lamp added, removed, recoloured or dimmed is followed incrementally
         // (lighting_wrc_note_lamps: the change ring and the settle rounds drain
@@ -1420,6 +1423,9 @@ impl Renderer {
         self.memory.finish_frame();
         let radius = self.retain_nearby_shapes(world, eye);
         self.shapes.finish_frame();
+        if !readback && world.terrain_horizon_m > 0. {
+            self.warm_scenery(world, eye, radius, &matrix);
+        }
         checkpoint("draws");
         if let Err(error) = self.gpu.upload_shapes(&self.shapes, &mut draws, radius) {
             self.gpu.wait_all_inflight()?;

@@ -39,6 +39,31 @@ Use `GENOS_SCENE_DELTA=1` to inspect the bytes sent after a pose change.
 Check `vk_traffic_rate` at frame 100 for large maps. Sending each tree
 separately caused about 22,000 buffer allocations during startup on a regional map.
 
+## Turning in a landscape
+
+After five steady frames the renderer walks the current landscape once.
+Only frames without visible geometry uploads can prefetch. Each batch
+allows 32 MiB of source vertices and checks elapsed time after each mesh.
+It stops at 7 ms or when the view changes. The renderer leaves 128 MiB
+above the device reserve and checks the frame budget before each batch.
+Copies share the graphics queue with drawing. A copy fence protects the
+staging buffer and command pool until the upload completes.
+
+To check retention, hold the camera still until the initial uploads finish.
+With `GENOS_GPU_TIMES=1`, turn through 360 degrees twice and reverse
+direction. Compare `gpu_shapes` cumulative `uploaded_bytes` across turns
+and `RENDER_US` phases with `capture.timing`. A prefetched page used to
+start at the world origin, so a distant camera dropped it on the next frame.
+Run `cargo test -p genos-render --lib a_prefetched_distant_chunk` to check
+that turning keeps it and travel releases it.
+
+Wayland uses a separate presentation queue when the graphics family has
+a spare queue. At most one present is pending. In this mode `present` times
+enqueueing, `submit` includes any wait before the next image acquisition,
+and the frame counter advances on enqueue. Captures present synchronously.
+Run `cargo test -p genos-render --test swapchain_recreate -- --nocapture`
+on a device that logs `dedicated Wayland presentation queue` to check resize.
+
 ## Transient defocus
 
 `Renderer::set_defocus` controls scene softness on the current view. Read it back with `Renderer::defocus`.
