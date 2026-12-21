@@ -22,10 +22,6 @@
     clippy::cast_precision_loss,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
-#![expect(
-    clippy::cast_sign_loss,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
 #![cfg_attr(
     test,
     expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
@@ -543,8 +539,8 @@ fn pointer_lock_failed() -> &'static str {
 
 fn decode(raw: &RawPump) -> Frame {
     Frame {
-        width: raw.width.max(1) as u32,
-        height: raw.height.max(1) as u32,
+        width: raw.width.max(1).cast_unsigned(),
+        height: raw.height.max(1).cast_unsigned(),
         closing: raw.closing != 0,
         focused: raw.focused != 0,
         mouse_dx: raw.mouse_dx as f32,
