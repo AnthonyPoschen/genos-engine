@@ -500,7 +500,8 @@ The crate is `crates/render`, package `genos-render`.
 - The picture clears to the scene's sky through the tone curve (black with no sky), so a pixel that meets nothing shows the light a ray that leaves the scene brings.
 - `Renderer::take_light_builds` returns the GPU time of each light build that finished since the last call. `LightBuildTimes::passes_ms` holds the spans copy, world direct, world bounce and tier, in that order. A still scene in a settled tier runs no build and returns none.
 - A wall draws its top face. A raised wall (`base` above 0) also draws its underside. A square solid draws turned by its `yaw`.
-- `MAX_OBJECTS` is 8192. Lamps, occluders and their grids are packed in the scene buffer tail; see [Lighting](lighting/README.md).
+- `MAX_OBJECTS` limits non-terrain draws to 8192. Visible terrain patches share the geometry byte budget but use separate draw slots. Run `cargo test -p genos-render --test gate_presented scenery_in_front` to check that a full scenery list still leaves the ground visible above the ocean.
+- Lamps, occluders and their grids are packed in the scene buffer tail. See [Lighting](lighting/README.md).
 - Each light build reads its own copy of the scene. The picture reads the scene of the frame it draws (one buffer per frame in flight): its direct light, shadows, inside tests and near-field rays use the solids and lamps where it rasterizes them, while the bounce comes from the last finished build. A box that turned since that build never tests its own faces as inside its old pose (which left them black until the next build landed).
 
 ## Game use

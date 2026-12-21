@@ -22,6 +22,8 @@ mod landscape_sun;
 mod plant_hiz;
 #[path = "gate_presented/plant_skyline.rs"]
 mod plant_skyline;
+#[path = "gate_presented/terrain_visibility.rs"]
+mod terrain_visibility;
 #[path = "gate_presented/vegetation.rs"]
 mod vegetation;
 

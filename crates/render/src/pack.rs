@@ -83,7 +83,7 @@ use crate::world::{
 };
 
 pub use genos_scene::{MAX_LAMPS, MAX_OCCLUDERS};
-/// Objects the draw rasterizes in one frame.
+/// Non-terrain draw limit.
 pub const MAX_OBJECTS: usize = 8192;
 /// Bytes of the resident scene block: the fixed fields, then the lamps, occluders and
 /// their grids (see [`scene_bytes`]).
@@ -602,8 +602,7 @@ pub(crate) fn pack_frame_with_lens(
                 }
             }
         }
-        // A portal destination can sit outside the main frustum. Keep it when
-        // the frame will draw a reflection view.
+        // Reflections may see beyond the main frustum.
         // Plant palettes are only consumed by the main raster. An empty LOD
         // batch has no palette and would otherwise become a rigid origin draw.
         let plant = matches!(&object.kind, DrawKind::Mesh { surface: Some(slot), .. }
@@ -613,7 +612,8 @@ pub(crate) fn pack_frame_with_lens(
         if object.hidden || (!reflect && !world.object_in_view(object, view_proj)) {
             continue;
         }
-        if reserved >= MAX_OBJECTS {
+        let patch = matches!(object.kind, DrawKind::Terrain { .. });
+        if !patch && reserved >= MAX_OBJECTS {
             continue;
         }
         let color = object_color(world, object);
@@ -637,7 +637,7 @@ pub(crate) fn pack_frame_with_lens(
             color,
             object_index: index,
         });
-        reserved += 1;
+        reserved += usize::from(!patch);
     }
     memory.admit_shapes(&shape_bytes);
     let places = resident_atlas(memory, world, view_proj);
