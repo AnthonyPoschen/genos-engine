@@ -65,7 +65,7 @@ fn car() -> Drive {
         speed_mps: 0.0,
         throttle: 0.0,
         rpm: None,
-        phase: Default::default(),
+        phase: EnginePhase::default(),
     }
 }
 

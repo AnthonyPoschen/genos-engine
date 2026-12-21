@@ -659,7 +659,7 @@ impl Preview {
             wind: live.terrain_wind_at(engine),
             cab: self.active && self.cab,
             rpm: None,
-            phase: Default::default(),
+            phase: genos_audio::environment::EnginePhase::default(),
         }
     }
 

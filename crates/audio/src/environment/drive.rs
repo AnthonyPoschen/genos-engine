@@ -31,6 +31,65 @@ fn target(car: Drive, idle_rpm: f32) -> f32 {
 }
 
 impl Diesel {
+    fn response_time(&self, car: Drive, desired: f32) -> f32 {
+        if car.rpm.is_some() {
+            0.055
+        } else if desired > self.rpm {
+            0.24
+        } else {
+            0.40
+        }
+    }
+
+    fn stop(&mut self, audio: &GameAudio, voices: &mut Voices) -> Result<(), AudioError> {
+        if let Some(p) = self.previous.take() {
+            for clip in [Clip::Run, Clip::Start, Clip::Crank, Clip::Release] {
+                voices.stop(clip);
+            }
+            if self.rpm > 0.0 {
+                voices.trigger(audio, Clip::Stop, p, 0.88, 0.95)?;
+            }
+            voices.trigger(audio, Clip::Release, p, 0.36, 0.8)?;
+        }
+        self.cranking = false;
+        self.age = 0.0;
+        self.rpm = 0.0;
+        self.load = 0.0;
+        self.airspeed = 0.0;
+        self.wind_gain = 0.0;
+        Ok(())
+    }
+
+    fn crank(
+        &mut self,
+        audio: &GameAudio,
+        voices: &mut Voices,
+        p: Vec3,
+        dt: f32,
+    ) -> Result<(), AudioError> {
+        const SWITCH: f32 = 0.2;
+        if !self.cranking {
+            self.cranking = true;
+            self.age = 0.0;
+            self.rpm = 0.0;
+            self.load = 0.0;
+            self.wind_gain = 0.0;
+            self.starts += 1;
+            voices.stop(Clip::Stop);
+            voices.trigger(audio, Clip::Run, p, 0.70, 0.86)?;
+        }
+        let before = self.age;
+        self.age += dt;
+        if before < SWITCH && self.age >= SWITCH {
+            voices.trigger(audio, Clip::Start, p, 0.65, 0.92)?;
+        }
+        if self.age >= SWITCH {
+            let pitch = 0.72 + 0.18 * self.age.min(1.0);
+            voices.sound(audio, Clip::Starter, Some(p), 0.85, pitch)?;
+        }
+        Ok(())
+    }
+
     pub fn update(
         &mut self,
         audio: &GameAudio,
@@ -43,48 +102,13 @@ impl Diesel {
             return Ok(());
         };
         let Some(car) = drive else {
-            if let Some(p) = self.previous.take() {
-                for clip in [Clip::Run, Clip::Start, Clip::Crank, Clip::Release] {
-                    voices.stop(clip);
-                }
-                if self.rpm > 0.0 {
-                    voices.trigger(audio, Clip::Stop, p, 0.88, 0.95)?;
-                }
-                voices.trigger(audio, Clip::Release, p, 0.36, 0.8)?;
-            }
-            self.cranking = false;
-            self.age = 0.0;
-            self.rpm = 0.0;
-            self.load = 0.0;
-            self.airspeed = 0.0;
-            self.wind_gain = 0.0;
-            return Ok(());
+            return self.stop(audio, voices);
         };
         let p = car.engine;
         let first = self.previous.replace(p).is_none();
         let fade = match car.phase {
             EnginePhase::Cranking => {
-                if !self.cranking {
-                    self.cranking = true;
-                    self.age = 0.0;
-                    self.rpm = 0.0;
-                    self.load = 0.0;
-                    self.wind_gain = 0.0;
-                    self.starts += 1;
-                    voices.stop(Clip::Stop);
-                    voices.trigger(audio, Clip::Run, p, 0.70, 0.86)?;
-                }
-                const SWITCH: f32 = 0.2;
-                let before = self.age;
-                self.age += dt;
-                if before < SWITCH && self.age >= SWITCH {
-                    voices.trigger(audio, Clip::Start, p, 0.65, 0.92)?;
-                }
-                if self.age >= SWITCH {
-                    let pitch = 0.72 + 0.18 * self.age.min(1.0);
-                    voices.sound(audio, Clip::Starter, Some(p), 0.85, pitch)?;
-                }
-                return Ok(());
+                return self.crank(audio, voices, p, dt);
             }
             EnginePhase::Running => {
                 if self.cranking {
@@ -132,13 +156,7 @@ impl Diesel {
             }
         };
         let desired = target(car, idle_rpm);
-        let tau = if car.rpm.is_some() {
-            0.055
-        } else if desired > self.rpm {
-            0.24
-        } else {
-            0.40
-        };
+        let tau = self.response_time(car, desired);
         self.rpm += (desired - self.rpm) * (1.0 - (-dt / tau).exp());
         self.load += (pedal(car) - self.load) * (1.0 - (-dt / 0.12).exp());
         let [idle, rev, load] = weights(
