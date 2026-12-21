@@ -566,6 +566,23 @@ call `mark_surfaces` before loading, remove the draws, then call
 
 Use `world.batch_surfaces(|batch| { ... })` when loading multiple materials. The batch exposes `objects`, `surfaces`, `add_color_surface`, `add_pbr_surface` and `add_finish_surface`. Each append keeps earlier rectangles in place. Colour and normal maps can reuse existing rectangles independently when the dimensions and pixel bytes match. The comparison includes all packed finish layers. Each material keeps its own settings. The renderer hashes each changed atlas once on return, including on an early return. A rejected normal image leaves the colour atlas unchanged. Earlier successful additions remain. Individual calls on `World` each complete their own batch.
 
+For matching tile sizes, a power-of-two width can share a row across
+batches. The allocator uses only the empty part of a row it created.
+Restoring a surface mark clears the added texels and reopens that space.
+Run `cargo test -p genos-render --lib surface_batch` to check placement,
+mip colours, replacement and rollback.
+
+Ground lighting jobs share the source pixels until the job finishes.
+An edit detaches the pixels if a reader still needs the old image.
+Direct uploads share the full-resolution pixels with the source atlas.
+Folding an oversized image needs a separate pixel layout. Smaller mips
+stay available for reuse after eviction.
+
+The renderer stages only the pages due for transfer. Once the fence
+signals, the next batch can reuse the buffer. An idle queue releases it
+to the allocator. Check eviction and reupload with
+`cargo test -p genos-render --test material_stream an_evicted_mip`.
+
 Previously each new material copied and hashed all prior rows. On a release CPU probe adding 16 pairs of 1024×512 colour and 512×512 normal images, the 256 MiB of final atlas data took 740 ms to assemble. The batch took 78 ms and produced identical content keys. This measures CPU assembly only. Run `cargo test -p genos-render --lib surface_batch` for the regression checks on allocation reuse, pixel layout, final keys and rejected images.
 
 The atlas upload runs on the graphics queue. Before an upload replaces a mip, it waits for fragment sampling and transfer reads of the previous atlas. The staging barrier covers the logical buffer with `VK_WHOLE_SIZE`. Driver allocation padding can extend past that buffer.
