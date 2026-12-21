@@ -100,6 +100,10 @@ fn cached_draws_follow_breaks_collapse_and_reset() -> Result<(), Box<dyn std::er
     live.sync_terrain_damage(0.);
     assert_eq!(glass(&live, &mut cache), 3);
     assert_eq!(packed(&live, &mut cache, all), intact);
+    let left: Vec<_> = live.terrain_piece_draws("hut").into_iter()
+        .filter_map(|(name, index)| (name == "left").then_some(index)).collect();
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().all(|&i| !live.world().objects[i].hidden));
     obstacles.destroy_piece(hit("left")?, 2);
     live.sync_terrain_damage(0.);
     assert_eq!(glass(&live, &mut cache), 0);
@@ -114,6 +118,7 @@ fn cached_draws_follow_breaks_collapse_and_reset() -> Result<(), Box<dyn std::er
         color: [0.6; 3],
     });
     live.replace_scene(edit);
+    assert!(left.iter().all(|&i| live.world().objects[i].hidden));
     obstacles.destroy_piece(hit("right")?, 2);
     live.sync_terrain_damage(0.4);
     let falling = packed(&live, &mut cache, [2., 2.5]);

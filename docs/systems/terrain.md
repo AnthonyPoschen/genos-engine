@@ -240,6 +240,12 @@ Reuse a piece id for the primitives of one section. Roles are `timber`,
 [resistance by role](editor/README.md#vehicle-contacts). Unlisted roles
 stay fixed until collapse.
 
+Use `Obstacles::pieces_in_sphere` to find active breakable surfaces within
+a radius in metres. It returns one triangle per piece. Use
+`LiveScene::terrain_piece_draws` to find the original objects for a structure,
+including hidden ones. Bind again after a topology edit. Apply custom poses
+after damage sync and restore them on reset.
+
 `prepare_model` reads authored boxes in groups of 36 triangle indices.
 Wall panels and supports become closed Voronoi cells. Their fittings
 follow the cut. Roof slabs use coarser cells. The contact footprint,
