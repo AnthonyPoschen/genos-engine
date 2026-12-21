@@ -311,7 +311,7 @@ impl BlockShelf {
         let mut atlas = MaterialAtlas {
             width: self.width,
             height: self.height,
-            rgba: Vec::new(),
+            rgba: Default::default(),
             key: 0,
             block_format: self.format,
             block_mips: mips,

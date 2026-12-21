@@ -94,7 +94,7 @@ pub(crate) struct GroundSnapshot {
     omit_floor: bool,
     terrain: Vec<Object>,
     casters: Vec<(Object, Option<Surface>)>,
-    atlas: std::sync::Arc<MaterialAtlas>,
+    atlas: MaterialAtlas,
 }
 
 impl GroundSnapshot {
@@ -102,10 +102,8 @@ impl GroundSnapshot {
         world: &World,
         eye: V3,
         distant: &[V3],
-        atlas: &mut std::sync::Arc<MaterialAtlas>,
     ) -> Self {
         if !enabled(world) {
-            *atlas = std::sync::Arc::default();
             return Self::default();
         }
         let local = |o: &Object| nearby(o, eye, half_extent(false));
@@ -124,20 +122,18 @@ impl GroundSnapshot {
             needed(o).then(|| (o.clone(), surface.map(|i| world.surfaces[i])))
         }).collect();
         let source = &world.color_atlas;
-        // Only the CPU colour samples are needed here. Do not duplicate the
-        // streamed mip chains or retain a previous world's texture on a switch.
-        if world.landscape.is_empty() || source.rgba.is_empty() {
-            *atlas = std::sync::Arc::default();
-        } else if source.key != atlas.key || source.key == 0 {
-            *atlas = std::sync::Arc::new(MaterialAtlas {
+        let atlas = if world.landscape.is_empty() || source.rgba.is_empty() {
+            MaterialAtlas::empty()
+        } else {
+            MaterialAtlas {
                 width: source.width,
                 height: source.height,
                 key: source.key,
                 rgba: source.rgba.clone(),
                 ..MaterialAtlas::default()
-            });
-        }
-        Self { omit_floor: hidden_floor(world), terrain, casters, atlas: atlas.clone() }
+            }
+        };
+        Self { omit_floor: hidden_floor(world), terrain, casters, atlas }
     }
 
     pub(crate) fn resolve(&self, eye: V3, distant: bool) -> Ground {
@@ -792,11 +788,14 @@ mod tests {
         world.objects.push(roof);
         world.register_landscape(2);
         let away = [eye[0] + 512., eye[1], eye[2]];
-        let mut atlas = std::sync::Arc::default();
-        let missed = super::GroundSnapshot::capture(&world, away, &[], &mut atlas);
+        world.color_atlas = crate::MaterialAtlas::from_rgba(1, 1, vec![7; 4]);
+        let missed = super::GroundSnapshot::capture(&world, away, &[]);
         assert!(missed.terrain.is_empty());
-        let snapshot = super::GroundSnapshot::capture(&world, away, &[eye, eye], &mut atlas);
+        let snapshot = super::GroundSnapshot::capture(&world, away, &[eye, eye]);
         assert_eq!(snapshot.terrain.len(), 1);
+        assert_eq!(snapshot.atlas.rgba.as_ptr(), world.color_atlas.rgba.as_ptr());
+        world.color_atlas = crate::MaterialAtlas::empty();
+        assert_eq!(snapshot.atlas.rgba.as_slice(), &[7; 4]);
         world.objects.clear();
         assert_eq!(snapshot.resolve(away, false).count(), 0);
         let sheltered = snapshot.resolve(eye, true);
@@ -824,7 +823,7 @@ mod tests {
     #[test]
     fn distant_regional_ground_keeps_its_colour_in_a_local_field() {
         let (world, eye) = regional_ground();
-        let input = super::GroundSnapshot::capture(&world, eye, &[], &mut std::sync::Arc::default());
+        let input = super::GroundSnapshot::capture(&world, eye, &[]);
         let ground = input.resolve(eye, false);
         let field = FieldVoxels::with_ground(&world.scene, None, eye, false, &ground);
         assert!(!field.cells.is_empty());

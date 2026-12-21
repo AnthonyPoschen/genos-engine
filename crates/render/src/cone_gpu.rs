@@ -393,7 +393,6 @@ struct ConeGpu {
     /// The eye the resident field's clip volumes are about.
     clip_eye: [f32; 3],
     ground_key: u64,
-    ground_atlas: std::sync::Arc<crate::MaterialAtlas>,
     landscape: Buffer,
     landscape_capacity: u64,
     retire_regions: bool,
@@ -515,7 +514,6 @@ impl ConeGpu {
             building: None,
             clip_eye: [0.0; 3],
             ground_key: 0,
-            ground_atlas: std::sync::Arc::default(),
             landscape: Buffer::empty(),
             landscape_capacity: 0,
             retire_regions: false,
@@ -1084,7 +1082,7 @@ impl Gpu {
                 .then_some(field);
             let distant = DistantLandscape::capture(world, eye, budget, resident);
             let anchors: Vec<_> = distant.regions.iter().filter(|r| !r.reused).map(|r| r.anchor).collect();
-            let input = crate::cone_field::GroundSnapshot::capture(world, eye, &anchors, &mut self.cone.ground_atlas);
+            let input = crate::cone_field::GroundSnapshot::capture(world, eye, &anchors);
             self.cone.ground_key = crate::cone_field::ground_key(world, eye, &distant.candidates);
             let handle = std::thread::Builder::new()
                 .name("cone-field".into())

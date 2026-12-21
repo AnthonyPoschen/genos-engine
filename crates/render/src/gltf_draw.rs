@@ -662,7 +662,7 @@ impl Shelf {
         let rect = shelf.tile(w, h, &pixels);
         atlas.width = shelf.width;
         atlas.height = shelf.height;
-        atlas.rgba = shelf.rgba;
+        atlas.rgba = shelf.rgba.into();
         rect
     }
 
@@ -671,7 +671,7 @@ impl Shelf {
         if atlas.width >= SHELF_WIDTH && atlas.block_format == 0 {
             shelf.width = atlas.width;
             shelf.height = atlas.height;
-            shelf.rgba = std::mem::take(&mut atlas.rgba);
+            shelf.rgba = std::sync::Arc::unwrap_or_clone(std::mem::take(&mut atlas.rgba));
         } else if !atlas.rgba.is_empty() {
             shelf.place(atlas.width, atlas.height);
             shelf.blit(0, 0, atlas.width, atlas.height, &atlas.rgba);
@@ -742,7 +742,7 @@ impl Shelf {
         if self.height > atlas.height {
             *atlas = MaterialAtlas::from_rgba(self.width, self.height, self.rgba);
         } else if atlas.width == self.width && atlas.block_format == 0 {
-            atlas.rgba = self.rgba;
+            atlas.rgba = self.rgba.into();
         }
     }
 }
@@ -1575,7 +1575,7 @@ mod tests {
         let mut world = empty_world();
         let row = usize::try_from(SHELF_WIDTH).unwrap() * 4;
         let _ = world.add_color_surface(1, 1, vec![41; 4]);
-        world.color_atlas.rgba.reserve(row * 2);
+        std::sync::Arc::make_mut(&mut world.color_atlas.rgba).reserve(row * 2);
         let storage = world.color_atlas.rgba.as_ptr();
         let previous_key = world.color_atlas.key;
         let texel = crate::FinishTexel {
@@ -1610,7 +1610,7 @@ mod tests {
         normal[..4].fill(4);
         normal[row..row + 8].copy_from_slice(&[[9; 4], [10; 4]].concat());
         for (atlas, height, bytes) in [(&world.color_atlas, 3, color), (&world.normal_atlas, 2, normal)] {
-            assert!(atlas.rgba == bytes);
+            assert!(atlas.rgba.as_slice() == bytes);
             assert_eq!(atlas.key, MaterialAtlas::from_rgba(SHELF_WIDTH, height, bytes).key);
         }
     }
