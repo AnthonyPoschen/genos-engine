@@ -177,7 +177,7 @@ fn play(
         }
         super::preview::apply_graphics(renderer, Some(project), launch_filter, default_aa);
         view.apply_to(camera, project.camera_roll());
-        live.pump(camera, renderer)?;
+        super::preview::pump_scene(live, camera, renderer, Some(project))?;
         if let Some(sound) = &mut sound {
             sound.update_project(camera, live, project, dt);
         }

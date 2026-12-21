@@ -296,7 +296,15 @@ impl MaterialStats {
     }
 }
 
+struct SceneExposure {
+    scale: f32,
+    ev100: f64,
+    look: Option<crate::hdr_output::HdrLook>,
+}
+
 pub struct Renderer {
+    scene_exposure: Option<SceneExposure>,
+    returning_from_preview: bool,
     gpu: Gpu,
     water_worker: crate::water_worker::WaterWorker,
     /// The world identity drawn last (0 before the first draw).
@@ -399,6 +407,8 @@ impl Renderer {
             height,
             wire_on: false,
             world_identity: 0,
+            scene_exposure: None,
+            returning_from_preview: false,
             water_worker: crate::water_worker::WaterWorker::default(),
             memory: FrameMemory::default(),
             shapes: crate::pool::MeshPool::default(),
@@ -617,6 +627,30 @@ impl Renderer {
     /// Exposure scale written into the compose params. Legacy bytes stay at 1.
     pub fn hdr_exposure(&self) -> f64 {
         f64::from(self.gpu.lighting.exposure_scale)
+    }
+
+    /// Keep the scene's adapted exposure while a separate preview world is on screen.
+    pub fn set_preview_world(&mut self, active: bool) {
+        if active == self.scene_exposure.is_some() {
+            return;
+        }
+        self.returning_from_preview = !active;
+        if active {
+            let lighting = &self.gpu.lighting;
+            self.scene_exposure = Some(SceneExposure {
+                scale: lighting.exposure_scale,
+                ev100: lighting.last_ev100,
+                look: lighting.hdr_look,
+            });
+            self.reset_exposure();
+            self.gpu.lighting.hdr_look = None;
+        } else if let Some(saved) = self.scene_exposure.take() {
+            self.reset_exposure();
+            let lighting = &mut self.gpu.lighting;
+            lighting.exposure_scale = saved.scale;
+            lighting.last_ev100 = saved.ev100;
+            lighting.hdr_look = saved.look;
+        }
     }
 
     /// Start exposure adaptation from the initial scale of 1 on the next draw.
@@ -1307,7 +1341,8 @@ impl Renderer {
         checkpoint("stream");
         self.stream_parts = demand.parts;
         self.fund_stream_pages()?;
-        self.gpu.submit_transfer()?;
+        self.gpu.submit_transfer(self.returning_from_preview)?;
+        self.returning_from_preview = false;
         let overlay_count = overlay_verts.len() as u32;
         // The dynamic patch belongs to the frame that is about to record.
         checkpoint("materials");
@@ -8207,7 +8242,7 @@ impl Gpu {
 
     /// Copy staging mip bytes into device images, then blit the finest resident
     /// mip into the device atlas. The fence is polled on the next tick.
-    fn submit_transfer(&mut self) -> Result<(), String> {
+    fn submit_transfer(&mut self, returning: bool) -> Result<(), String> {
         if self.transfer_cmd.is_null() || self.transfer_fence.is_null() {
             return Ok(());
         }
@@ -8215,7 +8250,7 @@ impl Gpu {
             return Ok(());
         }
         let due = self.uncopied_pages();
-        let republish = self.ready_to_show();
+        let republish = self.ready_to_show(false);
         // A fresh atlas with nothing streamed is cleared on the graphics queue
         // by init_fresh_atlas: a dedicated transfer family (NVIDIA) cannot run
         // vkCmdClearColorImage, and doing it here blanked every frame there.
@@ -8264,7 +8299,7 @@ impl Gpu {
         }
         self.prepare_atlas_draw(true);
         self.prepare_atlas_draw(false);
-        let show = self.ready_to_show();
+        let show = self.ready_to_show(returning);
         let mut last_page = None;
         for (index, level) in &show {
             if let Some(image) = self.record_mip_blit(*index, *level) {
@@ -8349,13 +8384,21 @@ impl Gpu {
         Ok(())
     }
 
-    /// Finest resident mips whose device image already holds a copy and whose
+    /// Finest usable mips whose device image already holds a copy and whose
     /// atlas blit is stale.
-    fn ready_to_show(&self) -> Vec<(usize, u32)> {
+    fn ready_to_show(&self, returning: bool) -> Vec<(usize, u32)> {
         let mut out = Vec::new();
         for source in &self.stream_sources {
             let Some(level) = self.streamer.finest_resident(source.index) else {
                 continue;
+            };
+            // A new sampled atlas otherwise shows its 1x1 mip for one frame.
+            // Copies earlier in this command buffer are visible to the blit,
+            // and the draw already waits for this transfer's semaphore.
+            let level = if returning && source.sampled && source.shown.is_none() {
+                (0..level).find(|&mip| self.page_copied(source.index, mip)).unwrap_or(level)
+            } else {
+                level
             };
             if source.shown == Some(level) {
                 continue;

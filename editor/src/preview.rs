@@ -625,6 +625,19 @@ pub trait Preview {
     fn leave(&mut self, _live: &mut LiveScene) {}
 }
 
+/// Advance scene loading without streaming terrain around a separate world's camera.
+pub fn pump_scene(
+    live: &mut LiveScene,
+    camera: &mut genos_scene::Camera,
+    renderer: &mut genos_render::Renderer,
+    preview: Option<&dyn Preview>,
+) -> Result<(), String> {
+    if live.loading() || preview.and_then(Preview::world).is_none() {
+        live.pump(camera, renderer)?;
+    }
+    Ok(())
+}
+
 pub(super) fn apply_graphics(
     renderer: &mut genos_render::Renderer,
     preview: Option<&dyn Preview>,
@@ -632,6 +645,7 @@ pub(super) fn apply_graphics(
     default_aa: genos_render::Antialias,
 ) {
     use genos_render::Antialias;
+    renderer.set_preview_world(preview.and_then(Preview::world).is_some());
     renderer.set_view_quality(
         preview.and_then(Preview::draw_distance).map(super::f32_of),
         preview.and_then(Preview::shadow_quality),
