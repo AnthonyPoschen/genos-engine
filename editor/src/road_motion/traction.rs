@@ -128,6 +128,7 @@ pub(super) struct Drive {
     power: Option<RoadPower>,
     pub crawl: Option<(f32, f32)>,
     low: f32,
+    reverse_ratio: f32,
     cruise: f32,
     shift: f32,
     forward: f32,
@@ -142,6 +143,7 @@ impl Default for Drive {
             power: None,
             crawl: None,
             low: 8700.,
+            reverse_ratio: 1.,
             cruise: 6345.,
             shift: 6.,
             forward: 34.,
@@ -181,6 +183,9 @@ impl RoadCar {
                 None
             },
             low: field("low_torque_nm", 0., 1e7)?,
+            reverse_ratio: config
+                .get("reverse_torque_ratio")
+                .map_or(Ok(1.), |_| field("reverse_torque_ratio", 0., 10.))?,
             cruise: field("cruise_torque_nm", 0., 1e7)?,
             shift: field("shift_mps", 0.01, 100.)?,
             forward: field("forward_mps", 0.01, 500.)?,
@@ -277,6 +282,11 @@ impl RoadCar {
         let taper = ((limit - self.speed.abs().max(rim_speed)) / 2.).clamp(0., 1.);
         let low = (1. - self.speed.abs().max(rim_speed) / self.drive.shift).clamp(0., 1.);
         let torque = self.drive.cruise + (self.drive.low - self.drive.cruise) * low;
+        let torque = if throttle < 0. {
+            torque * self.drive.reverse_ratio
+        } else {
+            torque
+        };
         let torque = self.drive.power.map_or(torque, |model| {
             model.torque(torque, self.speed.abs().max(rim_speed), self.axles.radius)
         });

@@ -104,7 +104,7 @@ impl RoadCar {
         };
         let drag = self.legacy_drag();
         let decel = if reversing {
-            7.
+            0.45 + (7. - 0.45) * throttle.abs()
         } else if powered {
             0.
         } else {

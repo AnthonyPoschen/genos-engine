@@ -77,6 +77,54 @@ pub fn key_label(key: InputCode) -> String {
     }
 }
 
+/// Raw steering and pedal targets for one frame. Sample the pedals per physics tick.
+#[derive(Clone, Copy, Default)]
+pub struct DriveInput {
+    pub steer: f32,
+    keyboard: [f32; 2],
+    triggers: [f32; 2],
+    enabled: bool,
+}
+
+/// Keyboard pedal positions belong to one driver. Drop them on dismount.
+#[derive(Clone, Copy, Default)]
+pub struct Pedals {
+    gas: f32,
+    brake: f32,
+}
+
+impl Pedals {
+    const TRAVEL_SECONDS: f32 = 0.2;
+
+    /// A keyboard pedal travels from rest to full pressure in 200 ms.
+    /// Triggers already report physical travel.
+    pub fn advance(&mut self, input: DriveInput, seconds: f32) -> (f32, f32) {
+        let step = seconds.max(0.) / Self::TRAVEL_SECONDS;
+        let approach = |from: f32, to: f32| {
+            if (to - from).abs() <= step + 1e-6 {
+                to
+            } else {
+                from + step.copysign(to - from)
+            }
+        };
+        let [gas, brake] = input.keyboard;
+        let [rt, lt] = input.triggers;
+        self.brake = approach(self.brake, brake);
+        let pressure = self.brake.max(lt);
+        self.gas = if !input.enabled || pressure > 0. || rt != 0. {
+            0.
+        } else {
+            approach(self.gas, gas)
+        };
+        let throttle = if !input.enabled || pressure > 0. {
+            0.
+        } else {
+            self.gas + rt
+        };
+        (throttle, pressure)
+    }
+}
+
 #[derive(Clone)]
 pub struct Controls<'a> {
     throttle_enabled: bool,
@@ -326,18 +374,30 @@ impl<'a> Controls<'a> {
     /// Keep steering, braking and camera controls when propulsion is unavailable.
     #[must_use]
     pub fn without_throttle(&self) -> Self {
-        Self { throttle_enabled: false, ..self.clone() }
+        Self {
+            throttle_enabled: false,
+            ..self.clone()
+        }
     }
 
-    /// Steering, throttle and braking for local and networked drivers.
+    /// Instantaneous targets for controls displays and input inspection.
+    /// For driving, sample `drive_input` and advance `Pedals` each physics tick.
     #[must_use]
     pub fn driving(&self, previous_key: &mut f32) -> (f32, f32, f32) {
+        let input = self.drive_input(previous_key);
+        let (gas, brake) = Pedals::default().advance(input, Pedals::TRAVEL_SECONDS);
+        (input.steer, gas, brake)
+    }
+
+    /// Keep keyboard targets separate from controller pressures.
+    #[must_use]
+    pub fn drive_input(&self, previous_key: &mut f32) -> DriveInput {
         use InputCode as K;
         let Some(input) = self.input else {
             *previous_key = 0.;
-            return (0., 0., 0.);
+            return DriveInput::default();
         };
-        let [mut steer, mut throttle] = if self.bindings.is_some() {
+        let [mut steer, key_gas] = if self.bindings.is_some() {
             let steer = super::steering_axis(
                 (self.held_key(K::key_d), self.held_key(K::key_a)),
                 (self.pressed(K::key_d), self.pressed(K::key_a)),
@@ -345,17 +405,26 @@ impl<'a> Controls<'a> {
             );
             [steer, self.keyboard_motion()[1]]
         } else {
-            [super::vehicle_steering(input, *previous_key), super::walk(input)[1]]
+            [
+                super::vehicle_steering(input, *previous_key),
+                super::walk(input)[1],
+            ]
         };
         *previous_key = steer;
-        let mut brake = if self.held_key(K::key_space) { 1_f32 } else { 0. };
+        let keyboard = [key_gas, f32::from(u8::from(self.held_key(K::key_space)))];
+        let mut throttle = 0.;
+        let mut brake = 0_f32;
         if self.controller.is_some() {
             if steer == 0. {
                 steer = self.pressure(K::key_d) - self.pressure(K::key_a);
             }
-            if throttle == 0. {
+            if key_gas == 0. {
                 let forward = self.pressure(K::key_w);
-                throttle = if self.pressure(K::key_s) > 0.5 { -forward } else { forward };
+                throttle = if self.pressure(K::key_s) > 0.5 {
+                    -forward
+                } else {
+                    forward
+                };
             }
             brake = brake.max(self.pressure(K::key_space));
         } else if let Some(slot) = self.pad {
@@ -364,7 +433,7 @@ impl<'a> Controls<'a> {
             if steer == 0. {
                 steer = self.stick(K::gamepad_left_stick).x;
             }
-            if throttle == 0. {
+            if key_gas == 0. {
                 throttle = if pad.down(K::gamepad_left_shoulder) {
                     -pedal(pad.right_trigger)
                 } else {
@@ -373,7 +442,12 @@ impl<'a> Controls<'a> {
             }
             brake = brake.max(pedal(pad.left_trigger));
         }
-        (steer, if self.throttle_enabled && brake == 0. { throttle } else { 0. }, brake)
+        DriveInput {
+            steer,
+            keyboard,
+            triggers: [throttle, brake],
+            enabled: self.throttle_enabled,
+        }
     }
 }
 

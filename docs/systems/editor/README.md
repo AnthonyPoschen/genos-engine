@@ -356,7 +356,14 @@ take complete sets of values. Omit either object to use its defaults.
 }
 ```
 
-Wheel torque blends from low to cruise up to `shift_mps`. Set both
+Keyboard throttle and brake take 0.2 s for a full stroke in either direction.
+Braking cuts drive immediately. Controller triggers and replay pressures
+apply directly. For custom drivers, advance one `Pedals` per driver with
+`Controls::drive_input` at each simulation tick.
+
+The optional `drivetrain.reverse_torque_ratio` scales reverse road torque
+before the power limit and defaults to 1. Wheel torque blends from low
+to cruise up to `shift_mps`. Set both
 `wheel_power_w` and `drag_area_m2` in `drivetrain` to cap torque at the
 available wheel power and apply air resistance to the chassis. The drag area
 is frontal area times drag coefficient. The model assumes still air at

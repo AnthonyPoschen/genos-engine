@@ -793,8 +793,12 @@ impl Preview {
     }
 
     fn drive(&mut self, live: &mut LiveScene, controls: &Controls<'_>) {
-        let (steer, throttle, brake) = controls.driving(&mut self.steer);
-        self.advance_drive(live, controls.seconds, throttle, steer, brake);
+        let command = controls.drive_input(&mut self.steer);
+        live.with_terrain_physics(|ground, trees| {
+            self.car
+                .step_driver(controls.seconds, Some(command), ground, trees);
+        });
+        self.update_throttle();
     }
 
     fn advance_drive(
@@ -809,6 +813,11 @@ impl Preview {
             self.car
                 .step_with_trees(dt, throttle, steer, brake, ground, trees);
         });
+        self.update_throttle();
+    }
+
+    fn update_throttle(&mut self) {
+        let (throttle, brake) = self.car.pedal_pressure();
         self.throttle = if brake == 0. && self.car.speed() * throttle >= 0. {
             throttle.abs()
         } else {
@@ -872,6 +881,7 @@ impl Preview {
             self.drive(live, &controls);
         } else {
             self.steer = 0.;
+            self.car.release_pedals();
             self.throttle = 0.;
             self.car.stationary_contacts(dt);
         }
