@@ -38,6 +38,15 @@ layout(location = 0) out vec4 out_color;
 #include "gbuffer_layout.glsl"
 #include "scope_portal.glsl"
 
+const float PROJECTOR_SURFACE_BIAS = 0.004;
+const float PROJECTOR_EDGE_WIDTH = 0.6;
+const float PROJECTOR_FADE_START = 0.6;
+const float PROJECTOR_FALLOFF = 0.12;
+const float PROJECTOR_FOCUS_MIN = 0.004;
+const float PROJECTOR_FOCUS_MAX = 0.04;
+const float PROJECTOR_BASE_GAIN = 0.22;
+const float PROJECTOR_CORE_GAIN = 0.78;
+
 vec3 projector_light(vec3 world, vec3 n, vec3 albedo, bool two_sided) {
     uint list = floatBitsToUint(scene.lamp_grid.w);
     vec3 light = vec3(0.0);
@@ -55,14 +64,14 @@ vec3 projector_light(vec3 world, vec3 n, vec3 albedo, bool two_sided) {
         if (!(radius > 0.0 && d2 < radius * radius)) continue;
         float facing = dot(n, -normalize(ray));
         if (!two_sided && facing <= 0.0) continue;
-        if (scene_segment_blocked(source.xyz, world + sign(facing) * n * 0.004)) continue;
+        if (scene_segment_blocked(source.xyz, world + sign(facing) * n * PROJECTOR_SURFACE_BIAS)) continue;
         float profile = 1.0 - sqrt(d2) / radius;
-        float edge = smoothstep(0.0, 0.6, profile);
-        float reach = 1.0 - smoothstep(0.6, 1.0, depth / source.w);
-        float falloff = 1.0 / (1.0 + 0.12 * radius * radius);
-        float focus = 1.0 - smoothstep(0.004, 0.04, tint.w);
+        float edge = smoothstep(0.0, PROJECTOR_EDGE_WIDTH, profile);
+        float reach = 1.0 - smoothstep(PROJECTOR_FADE_START, 1.0, depth / source.w);
+        float falloff = 1.0 / (1.0 + PROJECTOR_FALLOFF * radius * radius);
+        float focus = 1.0 - smoothstep(PROJECTOR_FOCUS_MIN, PROJECTOR_FOCUS_MAX, tint.w);
         vec3 response = mix(albedo * abs(facing), vec3(1.0), focus);
-        light += tint.rgb * response * edge * reach * falloff * (0.22 + 0.78 * profile * profile);
+        light += tint.rgb * response * edge * reach * falloff * (PROJECTOR_BASE_GAIN + PROJECTOR_CORE_GAIN * profile * profile);
     }
     return light;
 }

@@ -325,6 +325,58 @@ float scope_segment(vec2 p, vec2 a, vec2 b) {
     return length(pa - ba * h);
 }
 
+const float SCOPE_ARC_WIDTH = 0.039;
+const float SCOPE_ARC_MIN_PX = 0.64;
+const float SCOPE_ARC_CUTOFF = 0.29;
+const float SCOPE_TIP_EXTENT = 0.12;
+const float SCOPE_TIP_WIDTH = 0.022;
+const float SCOPE_TIP_MIN_PX = 0.52;
+const float SCOPE_HAIR_WIDTH = 0.009;
+const float SCOPE_HAIR_MIN_PX = 0.58;
+const float SCOPE_HAIR_START = 0.69;
+const float SCOPE_TICK_SPACING = 0.2;
+const float SCOPE_TICK_LENGTH = 0.06;
+const float SCOPE_TICK_CLEAR_PX = 5.0;
+const float SCOPE_TICK_FIRST = 4.0;
+const float SCOPE_TICK_LAST = 15.0;
+const float SCOPE_MARK_GLOW = 0.11;
+const float SCOPE_GHOST_RANGE = 4.0;
+const float SCOPE_GHOST_MARGIN_PX = 16.0;
+const float SCOPE_GHOST_X_PX = 1.7;
+const float SCOPE_GHOST_Y_PX = 3.3;
+const float SCOPE_GHOST_TILT = 0.13;
+const float SCOPE_GHOST_SCALE = 1.09;
+const float SCOPE_GHOST_GAIN = 0.085;
+const float SCOPE_GHOST_DECAY = 1.2;
+const float SCOPE_REFLECTION_CLEAR = 1.2;
+const float SCOPE_INCIDENCE_CURVE = 0.51;
+const float SCOPE_RIM_START = 0.35;
+const float SCOPE_FILM_BASE = 0.012;
+const float SCOPE_FILM_RIM = 0.15;
+const float SCOPE_FILM_TILT = 0.23;
+const float SCOPE_ARC_SCALE = 0.64;
+const float SCOPE_ARC_CURVE = 0.25;
+const float SCOPE_OUTER_TILT = 0.28;
+const float SCOPE_INNER_SCALE = 0.58;
+const float SCOPE_INNER_TILT = 0.4;
+const float SCOPE_INNER_MIX = 0.25;
+const float SCOPE_SPOT_X = 0.15;
+const float SCOPE_SPOT_Y = 0.62;
+const float SCOPE_SPOT_TILT = 0.31;
+const float SCOPE_SPOT_RADIUS_SQ = 0.025;
+const float SCOPE_TOP_X = 0.15;
+const float SCOPE_TOP_Y = 0.67;
+const float SCOPE_TOP_TILT = 0.15;
+const float SCOPE_SPOT_WIDTH_SCALE = 16.0;
+const float SCOPE_SPOT_HEIGHT_SCALE = 24.0;
+const float SCOPE_FRINGE_RED = 0.37;
+const float SCOPE_FRINGE_GREEN = 0.11;
+const float SCOPE_FRINGE_BLUE = 0.33;
+const float SCOPE_SPOT_KNEE = 0.45;
+const float SCOPE_SHINE_COMPRESSION = 0.22;
+const float SCOPE_EDGE_DIM = 0.67;
+const float SCOPE_EDGE_START = 0.72;
+
 // Signed distance to the nearest mark, in pixels.
 float scope_mark(ScopeLens l, vec2 p, float px) {
     float s = l.size;
@@ -332,9 +384,9 @@ float scope_mark(ScopeLens l, vec2 p, float px) {
     float d = SCOPE_FAR;
     if (l.shape == SCOPE_SHAPE_HORSESHOE) {
         // The horseshoe is open at the bottom to leave the drop marks clear.
-        float arc = max(abs(length(p) - 0.5 * s) - max(0.039 * s, 0.64 * px), -p.y - 0.29 * s);
+        float arc = max(abs(length(p) - SCOPE_HALF * s) - max(SCOPE_ARC_WIDTH * s, SCOPE_ARC_MIN_PX * px), -p.y - SCOPE_ARC_CUTOFF * s);
         vec2 folded = vec2(abs(p.x), p.y);
-        float tip = scope_segment(folded, vec2(0.0), vec2(0.12, -0.12) * s) - max(0.022 * s, 0.52 * px);
+        float tip = scope_segment(folded, vec2(0.0), vec2(SCOPE_TIP_EXTENT, -SCOPE_TIP_EXTENT) * s) - max(SCOPE_TIP_WIDTH * s, SCOPE_TIP_MIN_PX * px);
         return min(arc, tip) / px;
     } else if (l.shape == SCOPE_SHAPE_DOT) {
         // A lit dot reads at least three pixels across, with a faint glow.
@@ -367,26 +419,26 @@ float scope_crosshair(vec2 p, float s, float px) {
     vec2 a = abs(p);
     float along = max(a.x, a.y);
     float across = min(a.x, a.y);
-    float width = max(0.009 * s, 0.58 * px);
-    float hair = max(across - width, 0.69 * s - along);
-    float spacing = 0.2 * s;
+    float width = max(SCOPE_HAIR_WIDTH * s, SCOPE_HAIR_MIN_PX * px);
+    float hair = max(across - width, SCOPE_HAIR_START * s - along);
+    float spacing = SCOPE_TICK_SPACING * s;
     float index = round(along / max(spacing, SCOPE_TINY));
-    float major = 1.0 - mod(index, 2.0);
-    float tick = max(abs(along - index * spacing) - width, across - (0.06 + major * 0.06) * s);
-    float marks = smoothstep(2.0, 5.0, spacing / px) * step(4.0, index) * step(index, 15.0);
-    return max(clamp(0.5 - hair / px, 0.0, 1.0), marks * clamp(0.5 - tick / px, 0.0, 1.0));
+    float major = 1.0 - mod(index, SCOPE_TWO);
+    float tick = max(abs(along - index * spacing) - width, across - (SCOPE_TICK_LENGTH + major * SCOPE_TICK_LENGTH) * s);
+    float marks = smoothstep(SCOPE_TWO, SCOPE_TICK_CLEAR_PX, spacing / px) * step(SCOPE_TICK_FIRST, index) * step(index, SCOPE_TICK_LAST);
+    return max(clamp(SCOPE_HALF - hair / px, 0.0, 1.0), marks * clamp(SCOPE_HALF - tick / px, 0.0, 1.0));
 }
 
 float scope_reticle(ScopeLens l, vec2 p, float px, vec2 tilt, out float ink) {
     float d = scope_mark(l, p, px);
     ink = clamp(SCOPE_HALF - d, 0.0, 1.0);
-    float gain = l.shape == SCOPE_SHAPE_DOT ? SCOPE_GLOW : 0.11;
+    float gain = l.shape == SCOPE_SHAPE_DOT ? SCOPE_GLOW : SCOPE_MARK_GLOW;
     float halo = gain * exp(-max(d, 0.0) / SCOPE_GLOW_PX);
     float ghost = 0.0;
-    if (l.coating > 0.0 && scope_on(l, SCOPE_F_HIGH) && length(p) < 4.0 * l.size + 16.0 * px) {
-        vec2 offset = px * vec2(1.7, 3.3) - 0.13 * tilt * l.half_size;
-        float reflected = scope_mark(l, (p - offset) * 1.09, px);
-        ghost = 0.085 * l.coating * exp(-max(reflected, 0.0) / 1.2);
+    if (l.coating > 0.0 && scope_on(l, SCOPE_F_HIGH) && length(p) < SCOPE_GHOST_RANGE * l.size + SCOPE_GHOST_MARGIN_PX * px) {
+        vec2 offset = px * vec2(SCOPE_GHOST_X_PX, SCOPE_GHOST_Y_PX) - SCOPE_GHOST_TILT * tilt * l.half_size;
+        float reflected = scope_mark(l, (p - offset) * SCOPE_GHOST_SCALE, px);
+        ghost = SCOPE_GHOST_GAIN * l.coating * exp(-max(reflected, 0.0) / SCOPE_GHOST_DECAY);
     }
     return max(ink, halo) + ghost;
 }
@@ -419,13 +471,13 @@ float scope_noise(vec2 x) {
 // housing and fade the source out at the border instead of smearing it.
 vec3 scope_reflection(ScopeLens l, vec2 t, uvec2 dims) {
     vec2 source = (t - l.centre) / max(l.half_size, vec2(SCOPE_TINY));
-    float clear = smoothstep(1.0, 1.2, length(source));
+    float clear = smoothstep(1.0, SCOPE_REFLECTION_CLEAR, length(source));
     if (clear <= 0.0) return vec3(0.0);
     vec2 at = scope_pixel_of(l, t, dims);
     vec2 border = min(at, vec2(dims) - at);
     float fade = smoothstep(0.0, SCOPE_EDGE_FADE_PX, min(border.x, border.y));
     vec4 sample4 = scope_fetch4(scope_nearest(l, at), dims);
-    return sample4.rgb * (clear * fade * smoothstep(0.5, SCOPE_WORLD_FROM, sample4.a));
+    return sample4.rgb * (clear * fade * smoothstep(SCOPE_HALF, SCOPE_WORLD_FROM, sample4.a));
 }
 
 vec3 scope_glass(ScopeLens l, vec3 image, vec2 lens, vec2 tilt, uvec2 dims) {
@@ -437,29 +489,29 @@ vec3 scope_glass(ScopeLens l, vec3 image, vec2 lens, vec2 tilt, uvec2 dims) {
     }
     if (l.coating <= 0.0) return image;
     float r2 = dot(lens, lens);
-    float incidence = clamp(length(tilt + 0.51 * lens), 0.0, 1.0);
-    float rim = smoothstep(0.35, 1.0, r2);
+    float incidence = clamp(length(tilt + SCOPE_INCIDENCE_CURVE * lens), 0.0, 1.0);
+    float rim = smoothstep(SCOPE_RIM_START, 1.0, r2);
     vec3 film = mix(SCOPE_COAT_FACE, SCOPE_COAT_RIM, incidence * incidence);
-    float gain = l.coating * (0.012 + 0.15 * rim + 0.23 * dot(tilt, tilt));
+    float gain = l.coating * (SCOPE_FILM_BASE + SCOPE_FILM_RIM * rim + SCOPE_FILM_TILT * dot(tilt, tilt));
     vec2 centre = l.centre - tilt * l.half_size;
-    vec2 arc = lens * (0.64 + 0.25 * r2);
-    vec3 reflected = scope_reflection(l, centre + l.base_tan * (0.28 * tilt - arc), dims);
+    vec2 arc = lens * (SCOPE_ARC_SCALE + SCOPE_ARC_CURVE * r2);
+    vec3 reflected = scope_reflection(l, centre + l.base_tan * (SCOPE_OUTER_TILT * tilt - arc), dims);
     if (scope_on(l, SCOPE_F_HIGH)) {
-        vec3 inner = scope_reflection(l, centre + l.base_tan * (arc * 0.58 - 0.4 * tilt), dims);
-        reflected = mix(reflected, inner, 0.25);
+        vec3 inner = scope_reflection(l, centre + l.base_tan * (arc * SCOPE_INNER_SCALE - SCOPE_INNER_TILT * tilt), dims);
+        reflected = mix(reflected, inner, SCOPE_INNER_MIX);
         // A low reflection of overhead light splits at the coating.
-        vec2 spot = lens - vec2(-0.15, -0.62) + tilt * 0.31;
-        if (dot(spot, spot) < 0.025) {
-            vec3 top = scope_reflection(l, centre + l.base_tan * (vec2(0.15, 0.67) + tilt * 0.15 - spot), dims);
-            vec2 local = spot * vec2(16.0, 24.0);
-            vec3 chroma = vec3(-0.37, -0.11, 0.33) * l.fringe;
+        vec2 spot = lens - vec2(-SCOPE_SPOT_X, -SCOPE_SPOT_Y) + tilt * SCOPE_SPOT_TILT;
+        if (dot(spot, spot) < SCOPE_SPOT_RADIUS_SQ) {
+            vec3 top = scope_reflection(l, centre + l.base_tan * (vec2(SCOPE_TOP_X, SCOPE_TOP_Y) + tilt * SCOPE_TOP_TILT - spot), dims);
+            vec2 local = spot * vec2(SCOPE_SPOT_WIDTH_SCALE, SCOPE_SPOT_HEIGHT_SCALE);
+            vec3 chroma = vec3(-SCOPE_FRINGE_RED, -SCOPE_FRINGE_GREEN, SCOPE_FRINGE_BLUE) * l.fringe;
             vec3 fall = local.x + chroma;
             vec3 peak = exp(-fall * fall - local.y * local.y);
             float radiance = dot(top, SCOPE_LUMA);
-            image += l.coating * radiance / (0.45 + radiance) * peak;
+            image += l.coating * radiance / (SCOPE_SPOT_KNEE + radiance) * peak;
         }
     }
-    vec3 shine = reflected / (1.0 + 0.22 * dot(reflected, SCOPE_LUMA));
+    vec3 shine = reflected / (1.0 + SCOPE_SHINE_COMPRESSION * dot(reflected, SCOPE_LUMA));
     return image * (1.0 - gain * film) + gain * film * shine;
 }
 
@@ -553,13 +605,13 @@ vec3 scope_apply(ScopeLens l, uvec2 p, uvec2 dims, vec3 scene, float dist, out v
             // The field and its etched marks pass through the same curved glass.
             float r = length(local) / l.field;
             vec2 ray = local * (1.0 + l.distortion * r * r);
-            ray += 2.0 * l.distortion * dot(local, tilt) * tilt;
+            ray += SCOPE_TWO * l.distortion * dot(local, tilt) * tilt;
             image = scope_magnified(l, p, dims, ray, r);
             float cover = scope_reticle(l, ray, px, tilt, ink);
             float edge = 1.0 - SCOPE_EDGE_FALL * r * r * r * r;
             if (l.shape == SCOPE_SHAPE_HORSESHOE) {
                 ink = max(ink, scope_crosshair(ray, l.size, px));
-                edge *= 1.0 - 0.67 * smoothstep(0.72, 1.0, r);
+                edge *= 1.0 - SCOPE_EDGE_DIM * smoothstep(SCOPE_EDGE_START, 1.0, r);
             }
             image *= l.tint * edge * (1.0 - etched * ink * SCOPE_ETCH_DARK);
             image = mix(rim, image * pupil, field);
@@ -577,7 +629,7 @@ vec3 scope_apply(ScopeLens l, uvec2 p, uvec2 dims, vec3 scene, float dist, out v
         }
         image = scope_glass(l, image * l.tint, from_lens, tilt, dims);
         vec2 mark = q - l.reticle;
-        mark += 2.0 * l.distortion * dot(mark, from_lens) * from_lens;
+        mark += SCOPE_TWO * l.distortion * dot(mark, from_lens) * from_lens;
         post = l.reticle_rgb * scope_reticle(l, mark, px, tilt, ink);
     }
     post *= inside * SCOPE_RETICLE_GAIN;
