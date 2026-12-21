@@ -177,18 +177,23 @@ mod tests {
         let block = pool.insert_skinned(2, &corners).expect("indexed draw");
         assert_eq!(block.count, 21);
         assert_eq!(block.vertices, Some(7));
-        assert_eq!(pool.vertices().len(), 3 + 7 + 2);
+        assert_eq!(pool.span(), 3 + 7 + 2);
         assert_eq!(pool.indexed_counts(), (21, 7));
+        let uploaded = pool.pending().to_vec();
         pool.finish_frame();
         pool.begin_frame();
         assert_eq!(pool.use_mesh(2, &[]), Some(block));
         assert_eq!(pool.dirty(), []);
         pool.finish_frame();
-        assert_eq!(pool.compact()(block.offset), 0);
+        let mut verts = Vec::new();
+        let first = pool.compact(|src, dst, len| {
+            assert_eq!(dst, 0);
+            verts.extend_from_slice(&uploaded[src as usize..(src + len) as usize]);
+        })(block.offset);
+        assert_eq!(first, 0);
         let relocated = pool.use_mesh(2, &[]).expect("cached draw");
         assert_eq!(relocated.offset, 0);
         assert_eq!(relocated.vertices, Some(7));
-        let verts = pool.vertices();
         let indices = verts[7..].iter().copied().flat_map(bits);
         for (corner, index) in corners.iter().zip(indices) {
             assert_eq!(
@@ -230,14 +235,14 @@ mod tests {
             let block = pool
                 .insert_packed(patch.key, &patch.vertices)
                 .expect("terrain");
-            let base = block.offset as usize;
-            let suffix = base + block.vertices.expect("shared samples") as usize;
-            let verts = pool.vertices();
+            assert_eq!(pool.dirty(), &[(block.offset, u32::try_from(patch.vertices.records.len()).expect("patch size"))]);
+            let suffix = block.vertices.expect("shared samples") as usize;
+            let verts = pool.pending();
             let indices = verts[suffix..].iter().copied().flat_map(bits);
             let drawn: Vec<_> = indices
                 .take(block.count as usize)
                 .map(|index| {
-                    let v = verts[base + index as usize];
+                    let v = verts[index as usize];
                     (v.pos, v.uv[1])
                 })
                 .collect();
@@ -260,6 +265,6 @@ mod tests {
             pool.insert_skinned(1, &tri).expect("direct draw").vertices,
             None
         );
-        assert_eq!(pool.vertices().len(), 3);
+        assert_eq!(pool.span(), 3);
     }
 }

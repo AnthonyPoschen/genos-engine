@@ -1,5 +1,4 @@
 #![expect(clippy::as_conversions, reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md")]
-#![expect(clippy::cast_possible_truncation, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
 #![cfg_attr(test, expect(clippy::cast_precision_loss, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
 #![cfg_attr(test, expect(clippy::expect_used, reason = "a test aborts when a fixture fails"))]
 
@@ -28,6 +27,7 @@ pub(crate) const LOCALITY_M: f32 = 1024.0;
 
 struct Live {
     key: u64,
+    pending: Option<usize>,
     offset: u32,
     count: u32,
     used: bool,
@@ -52,10 +52,11 @@ struct Free {
     cool: u32,
 }
 
-/// One CPU copy of the shape pool. The GPU buffer follows `dirty` ranges.
+/// Resident bytes live on the device. Pending records follow dirty spans in insertion order.
 #[derive(Default)]
 pub struct MeshPool {
-    verts: Vec<GpuVertex>,
+    span: u32,
+    pending: Vec<GpuVertex>,
     live: Vec<Live>,
     by_key: HashMap<u64, usize>,
     candidates: Vec<(usize, f32)>,
@@ -69,8 +70,9 @@ impl MeshPool {
     pub fn begin_frame(&mut self) {
         for block in &mut self.live {
             block.used = false;
+            block.pending = None;
         }
-        self.dirty.clear();
+        self.uploaded();
         self.shared_vertices = 0;
         self.retained = 0;
     }
@@ -117,12 +119,13 @@ impl MeshPool {
         if verts.is_empty() {
             return None;
         }
-        let count = verts.len() as u32;
-        let offset = self.alloc(count);
-        self.verts[offset as usize..offset as usize + verts.len()].copy_from_slice(verts);
+        let count = u32::try_from(verts.len()).ok()?;
+        let offset = self.alloc(count)?;
+        self.pending.extend_from_slice(verts);
         self.by_key.insert(key, self.live.len());
         self.live.push(Live {
             key,
+            pending: Some(self.dirty.len()),
             offset,
             count,
             used: true,
@@ -213,10 +216,10 @@ impl MeshPool {
             }
         });
         while let Some(last) = self.free.last() {
-            if last.cool != 0 || (last.offset + last.count) as usize != self.verts.len() {
+            if last.cool != 0 || last.offset + last.count != self.span {
                 break;
             }
-            self.verts.truncate(last.offset as usize);
+            self.span = last.offset;
             self.free.pop();
         }
     }
@@ -246,27 +249,23 @@ impl MeshPool {
     }
 
     /// Repack before a buffer growth. The caller waits for old draws before upload.
-    pub fn compact(&mut self) -> impl Fn(u32) -> u32 {
+    pub fn compact(&mut self, mut copy: impl FnMut(u32, u32, u32)) -> impl Fn(u32) -> u32 {
         self.live.sort_unstable_by_key(|block| block.offset);
         let mut moves = Vec::with_capacity(self.live.len());
         let mut next = 0u32;
         for (index, block) in self.live.iter_mut().enumerate() {
             self.by_key.insert(block.key, index);
             moves.push((block.offset, next));
-            if next != block.offset {
-                let start = block.offset as usize;
-                self.verts
-                    .copy_within(start..start + block.count as usize, next as usize);
-                block.offset = next;
+            if let Some(index) = block.pending {
+                self.dirty[index].0 = next;
+            } else {
+                copy(block.offset, next, block.count);
             }
+            block.offset = next;
             next += block.count;
         }
         self.free.clear();
-        self.verts.truncate(next as usize);
-        self.dirty.clear();
-        if next != 0 {
-            self.dirty.push((0, next));
-        }
+        self.span = next;
         move |first| {
             let end = moves.partition_point(|(old, _)| *old <= first);
             let (old, new) = moves[end - 1];
@@ -278,11 +277,20 @@ impl MeshPool {
         &self.dirty
     }
 
-    pub fn vertices(&self) -> &[GpuVertex] {
-        &self.verts
+    pub fn span(&self) -> u32 {
+        self.span
     }
 
-    fn alloc(&mut self, count: u32) -> u32 {
+    pub fn pending(&self) -> &[GpuVertex] {
+        &self.pending
+    }
+
+    pub fn uploaded(&mut self) {
+        self.pending = Vec::new();
+        self.dirty.clear();
+    }
+
+    fn alloc(&mut self, count: u32) -> Option<u32> {
         if let Some(index) = self
             .free
             .iter()
@@ -296,15 +304,15 @@ impl MeshPool {
                     cool: 0,
                 });
             }
-            return span.offset;
+            return Some(span.offset);
         }
-        let offset = self.verts.len() as u32;
-        self.verts
-            .resize(self.verts.len() + count as usize, blank_vertex());
-        offset
+        let offset = self.span;
+        self.span = self.span.checked_add(count)?;
+        Some(offset)
     }
 }
 
+#[cfg(test)]
 fn blank_vertex() -> GpuVertex {
     GpuVertex {
         pos: [0.0; 3],
@@ -366,12 +374,16 @@ mod tests {
         pool.use_mesh(2, &[]);
         pool.use_mesh(2, &[]);
         pool.finish_frame();
-        let relocate = pool.compact();
-        assert_eq!(relocate(second.offset + 3), 3);
-        assert_eq!(pool.vertices().len(), 9);
-        assert_eq!(pool.vertices()[3].pos[0], 3.0);
+        assert!(pool.pending().is_empty());
+        pool.use_mesh(3, &verts(6));
+        let mut copies = Vec::new();
+        let first = pool.compact(|src, dst, count| copies.push((src, dst, count)))(second.offset + 3);
+        assert_eq!(copies, [(6, 0, 9)]);
+        assert_eq!(first, 3);
+        assert_eq!(pool.span(), 15);
+        assert_eq!(pool.pending()[3].pos[0], 3.0);
         assert_eq!(pool.shared_vertices(), 9);
-        assert_eq!(pool.dirty(), &[(0, 9)]);
+        assert_eq!(pool.dirty(), &[(9, 6)]);
         assert_eq!(pool.use_mesh(2, &[]).expect("retained").offset, 0);
     }
 
@@ -391,7 +403,7 @@ mod tests {
         pool.begin_frame();
         let combined = pool.use_mesh(4, &verts(12)).expect("combined");
         assert_eq!(combined.offset, 0);
-        assert_eq!(pool.vertices().len(), 18);
+        assert_eq!(pool.span(), 18);
     }
 
     #[test]

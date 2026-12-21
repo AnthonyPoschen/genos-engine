@@ -1,4 +1,4 @@
-use super::{traffic, Buffer, DrawSpan, Gpu, GpuVertex, Memory, Renderer};
+use super::{traffic, Buffer, BufferCopy, DrawSpan, Gpu, GpuVertex, Memory, Renderer};
 use crate::pool::MeshPool;
 
 pub(super) const STRIDE: u64 = std::mem::size_of::<GpuVertex>() as u64;
@@ -130,7 +130,7 @@ impl Gpu {
         draws: &mut [DrawSpan],
         radius: f32,
     ) -> Result<(), String> {
-        let span = std::mem::size_of_val(pool.vertices()) as u64;
+        let span = u64::from(pool.span()) * STRIDE;
         let shrink = radius <= 0.0
             && self
                 .shapes
@@ -145,15 +145,21 @@ impl Gpu {
             && (shrink
                 || span > growth_target(live, u64::MAX)
                 || self.shape_room().unwrap_or(0) < span);
+        let mut resident = Vec::new();
         if compact {
-            let relocate = pool.compact();
+            let relocate = pool.compact(|src, dst, count| {
+                resident.push(BufferCopy {
+                    src: u64::from(src) * STRIDE,
+                    dst: u64::from(dst) * STRIDE,
+                    size: u64::from(count) * STRIDE,
+                });
+            });
             for draw in draws.iter_mut().filter(|d| d.shapes) {
                 draw.first = relocate(draw.first);
             }
         }
-        let verts = pool.vertices();
-        let bytes = std::mem::size_of_val(verts) as u64;
-        i32::try_from(verts.len()).map_err(|_| "shape vertex base exceeds Vulkan signed offset")?;
+        let bytes = u64::from(pool.span()) * STRIDE;
+        i32::try_from(pool.span()).map_err(|_| "shape vertex base exceeds Vulkan signed offset")?;
         let grow = bytes > self.shapes.size;
         if compact || grow || shrink || self.presented.is_multiple_of(300) {
             let shared = pool.shared_vertices() * STRIDE;
@@ -163,54 +169,39 @@ impl Gpu {
                 self.presented, self.shapes.size, self.shape_upload_bytes);
         }
         let dirty = pool.dirty();
-        if !shrink && (verts.is_empty() || (!grow && dirty.is_empty())) {
+        let replace = grow || shrink || compact;
+        if !replace && dirty.is_empty() {
             return Ok(());
         }
-        if grow
-            || shrink
-            || compact
-            || dirty
-                .iter()
-                .any(|(offset, _)| *offset < self.shapes_submitted)
-        {
+        if replace || dirty.iter().any(|(offset, _)| *offset < self.shapes_submitted) {
             self.wait_all_inflight()?;
         }
-        if shrink || (compact && grow) {
+        if bytes == 0 {
             self.release_shapes();
-            if verts.is_empty() {
-                return Ok(());
-            }
+            return Ok(());
         }
-        let mut uploaded = dirty
-            .iter()
-            .map(|&(_, count)| u64::from(count) * STRIDE)
-            .sum::<u64>();
-        if grow || shrink {
-            let mut next = if shrink {
-                self.shape_buffer(bytes)?
-            } else {
-                self.grow_shapes(bytes)?
-            };
-            let result = if self.shapes.buffer.is_null() || compact {
-                uploaded = bytes;
-                self.upload_packed_shapes(&next, verts)
-            } else {
-                self.upload_verts_to_device(&next, verts, dirty, true)
-            };
-            if let Err(err) = result {
+        if replace {
+            if !compact && self.shapes_submitted > 0 {
+                resident.push(BufferCopy {
+                    src: 0,
+                    dst: 0,
+                    size: bytes.min(u64::from(self.shapes_submitted) * STRIDE),
+                });
+            }
+            let mut next = self.replace_shape_buffer(bytes, grow && !shrink, !resident.is_empty())?;
+            if let Err(err) = self.upload_shape_batches(&next, pool, &resident) {
+                self.release_shapes();
                 self.destroy_buffer(&mut next);
                 return Err(err);
             }
             let mut old = std::mem::replace(&mut self.shapes, next);
             self.destroy_buffer(&mut old);
-        } else if compact {
-            self.upload_packed_shapes(&self.shapes, verts)?;
         } else {
-            self.upload_verts_to_device(&self.shapes, verts, dirty, false)?;
+            self.upload_shape_batches(&self.shapes, pool, &[])?;
         }
+        let uploaded = std::mem::size_of_val(pool.pending()) as u64;
         self.shape_upload_bytes = self.shape_upload_bytes.saturating_add(uploaded);
-        self.shapes_submitted =
-            u32::try_from(verts.len()).map_err(|_| "shape vertex count overflow")?;
+        self.shapes_submitted = pool.span();
         Ok(())
     }
 
@@ -231,16 +222,38 @@ impl Gpu {
             })
     }
 
-    fn grow_shapes(&mut self, required: u64) -> Result<Buffer, String> {
+    fn replace_shape_buffer(&mut self, required: u64, grow: bool, preserve: bool) -> Result<Buffer, String> {
         let available = self.shape_room().unwrap_or(required);
         if available >= required {
-            match self.shape_buffer(growth_target(required, available)) {
+            let size = if grow { growth_target(required, available) } else { required };
+            match self.shape_buffer(size) {
                 Err(err) if err == "out of device memory" => {}
                 result => return result,
             }
         }
+        // Only the allocation retry needs a temporary host-visible copy.
+        let mut saved = Buffer::empty();
+        let submitted = self.shapes_submitted;
+        if preserve {
+            let bytes = u64::from(submitted) * STRIDE;
+            saved = self.make_buffer(bytes, 0x3, Memory::Staging)?;
+            if let Err(error) = self.record_region_copy(self.shapes.buffer, saved.buffer, &[(0, bytes)]) {
+                self.destroy_buffer(&mut saved);
+                return Err(error);
+            }
+        }
         self.release_shapes();
-        self.shape_buffer(required)
+        match self.shape_buffer(required) {
+            Ok(next) => {
+                self.shapes = saved;
+                self.shapes_submitted = submitted;
+                Ok(next)
+            }
+            Err(error) => {
+                self.destroy_buffer(&mut saved);
+                Err(error)
+            }
+        }
     }
 
     fn release_shapes(&mut self) {
@@ -250,13 +263,29 @@ impl Gpu {
         traffic::free_parked(self.device);
     }
 
-    fn upload_packed_shapes(&self, dst: &Buffer, verts: &[GpuVertex]) -> Result<(), String> {
+    fn upload_shape_batches(&self, dst: &Buffer, pool: &MeshPool, mut resident: &[BufferCopy]) -> Result<(), String> {
         let chunk = (32 << 20) / std::mem::size_of::<GpuVertex>();
-        for start in (0..verts.len()).step_by(chunk) {
-            let count = chunk.min(verts.len() - start);
-            let offset = u32::try_from(start).map_err(|_| "shape offset overflow")?;
-            let len = u32::try_from(count).map_err(|_| "shape count overflow")?;
-            self.upload_verts_to_device(dst, verts, &[(offset, len)], false)?;
+        let mut records = pool.pending();
+        let mut spans = Vec::new();
+        let mut used = 0;
+        for &(mut offset, mut count) in pool.dirty() {
+            while count > 0 {
+                let len = count.min(u32::try_from(chunk - used).unwrap_or(u32::MAX));
+                spans.push((offset, len));
+                used += len as usize;
+                count -= len;
+                offset += len;
+                if used == chunk {
+                    self.upload_verts_to_device(dst, &records[..used], &spans, resident)?;
+                    resident = &[];
+                    records = &records[used..];
+                    spans.clear();
+                    used = 0;
+                }
+            }
+        }
+        if !records.is_empty() || !resident.is_empty() {
+            self.upload_verts_to_device(dst, records, &spans, resident)?;
         }
         Ok(())
     }

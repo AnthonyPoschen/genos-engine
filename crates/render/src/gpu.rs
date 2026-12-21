@@ -1416,7 +1416,11 @@ impl Renderer {
         let radius = self.retain_nearby_shapes(world, eye);
         self.shapes.finish_frame();
         checkpoint("draws");
-        self.gpu.upload_shapes(&mut self.shapes, &mut draws, radius)?;
+        if let Err(error) = self.gpu.upload_shapes(&mut self.shapes, &mut draws, radius) {
+            self.shapes = crate::pool::MeshPool::default();
+            return Err(error);
+        }
+        self.shapes.uploaded();
         checkpoint("shapes");
         if wireframe {
             let corners = pack::shape_corners(world, &matrix);
@@ -4200,14 +4204,8 @@ impl Gpu {
         dst: &Buffer,
         verts: &[GpuVertex],
         spans: &[(u32, u32)],
-        retain_prefix: bool,
+        resident: &[BufferCopy],
     ) -> Result<(), String> {
-        #[repr(C)]
-        struct BufferCopy {
-            src: u64,
-            dst: u64,
-            size: u64,
-        }
         let stride = std::mem::size_of::<GpuVertex>() as u64;
         let mut total = 0u64;
         for &(offset, count) in spans {
@@ -4220,39 +4218,32 @@ impl Gpu {
             }
             total = total.saturating_add(u64::from(count) * stride);
         }
-        if total == 0 {
-            return Ok(());
+        if total != std::mem::size_of_val(verts) as u64 {
+            return Err("shape staging spans do not match the pending records".into());
         }
-        let mut staging = self.make_buffer(total, 0x1, Memory::Staging)?;
+        let mut staging = if total == 0 {
+            Buffer::empty()
+        } else {
+            self.make_buffer(total, 0x1, Memory::Staging)?
+        };
         let mut copies = Vec::with_capacity(spans.len());
         let upload_res = (|| -> Result<(), String> {
-            unsafe {
-                let mut mapped = std::ptr::null_mut();
-                check(
-                    (self.fns.map_mem)(self.device, staging.memory, 0, total, 0, &mut mapped),
-                    "map shape staging",
-                )?;
-                let mut cursor = 0u64;
-                for &(offset, count) in spans {
-                    if count == 0 {
-                        continue;
-                    }
-                    let start = offset as usize;
-                    let end = start + count as usize;
-                    let bytes = u64::from(count) * stride;
-                    copy_to_mapped(
-                        (mapped as *mut u8).add(cursor as usize),
-                        verts[start..end].as_ptr() as *const u8,
-                        bytes as usize,
-                    );
-                    copies.push(BufferCopy {
-                        src: cursor,
-                        dst: u64::from(offset) * stride,
-                        size: bytes,
-                    });
-                    cursor = cursor.saturating_add(bytes);
+            if total > 0 {
+                unsafe {
+                    let mut mapped = std::ptr::null_mut();
+                    check(
+                        (self.fns.map_mem)(self.device, staging.memory, 0, total, 0, &mut mapped),
+                        "map shape staging",
+                    )?;
+                    copy_to_mapped(mapped.cast(), verts.as_ptr().cast(), std::mem::size_of_val(verts));
+                    (self.fns.unmap_mem)(self.device, staging.memory);
                 }
-                (self.fns.unmap_mem)(self.device, staging.memory);
+                let mut cursor = 0;
+                for &(offset, count) in spans {
+                    let size = u64::from(count) * stride;
+                    copies.push(BufferCopy { src: cursor, dst: u64::from(offset) * stride, size });
+                    cursor += size;
+                }
             }
             let pool = self.cache_copy_pool()?;
             let cmd = match self.cache_copy_cmd(pool) {
@@ -4262,39 +4253,31 @@ impl Gpu {
                     return Err(err);
                 }
             };
-            if retain_prefix
-                && self.shapes_submitted > 0
-                && crate::gate::guard(crate::gate::SHAPE_GROWTH)
-            {
-                // Retain the prefix on the device. Dirty ranges can include
-                // newly reused holes in that prefix, so write them second.
+            if !resident.is_empty() && crate::gate::guard(crate::gate::SHAPE_GROWTH) {
                 use pass_sync::{TRANSFER, TRANSFER_READ, TRANSFER_WRITE};
-                let prefix = BufferCopy {
-                    src: 0,
-                    dst: 0,
-                    size: u64::from(self.shapes_submitted) * stride,
-                };
                 self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_READ);
                 unsafe {
                     (self.fns.cmd_copy_buffer)(
                         cmd,
                         self.shapes.buffer,
                         dst.buffer,
-                        1,
-                        std::ptr::from_ref(&prefix).cast::<u8>(),
+                        u32::try_from(resident.len()).unwrap_or(0),
+                        resident.as_ptr().cast(),
                     );
                 }
                 self.oracle_barrier(cmd, TRANSFER, TRANSFER, TRANSFER_WRITE, TRANSFER_WRITE);
             }
-            self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
-            unsafe {
-                (self.fns.cmd_copy_buffer)(
-                    cmd,
-                    staging.buffer,
-                    dst.buffer,
-                    u32::try_from(copies.len()).unwrap_or(0),
-                    copies.as_ptr().cast::<u8>(),
-                );
+            if !copies.is_empty() {
+                self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
+                unsafe {
+                    (self.fns.cmd_copy_buffer)(
+                        cmd,
+                        staging.buffer,
+                        dst.buffer,
+                        u32::try_from(copies.len()).unwrap_or(0),
+                        copies.as_ptr().cast(),
+                    );
+                }
             }
             // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ | INDEX_READ.
             self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x6);

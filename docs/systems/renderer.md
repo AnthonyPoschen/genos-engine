@@ -249,10 +249,11 @@ One Vulkan path serves Linux, Windows, and macOS. macOS uses MoltenVK. The rende
 
 `Renderer::draw` uploads new shape blocks and lamp parameters, then submits GPU lighting and raster. A normal submit does not wait for that GPU work. The caller does not build the field and does not pair lamps with objects. The engine keeps the field while the lights and the occluders stay the same. The engine keeps each shape block while a draw still uses it.
 
-A level keeps one shape pool on the CPU and GPU. Instances with the same
+The GPU holds the resident shape pool. The CPU keeps offsets and counts
+and releases pending vertex and index data after upload. Instances with the same
 geometry key share one vertex range. Particles and the overlay use separate
-buffers. The renderer admits visible shapes first. A turn can reuse the CPU
-vertices and GPU range of a nearby shape without another upload.
+buffers. The renderer admits visible shapes first. A turn can reuse the GPU
+range of a nearby shape without another upload.
 
 On a cache miss, rigid meshes check recent vertices at the same position.
 Skinned meshes check all vertices after bind-pose morphs. The terrain worker
@@ -307,15 +308,18 @@ draws. The buffer grows only if those blocks still need more space. Spare
 capacity is at most 25% or 128 MiB, whichever is smaller, with a 4 KiB
 minimum when the budget permits.
 
-A normal growth copies the existing prefix on the GPU and uploads changed
-spans. If both buffers cannot fit above the VRAM reserve, or allocation fails,
-the renderer waits for old draws, releases the old buffer and retries at the
-required size. Compaction and recovery upload from the CPU copy in chunks
-of up to 32 MiB. Transfer buffers for shapes and atlas data prefer coherent
+Growth copies the existing prefix on the GPU. Compaction copies resident
+blocks to their new offsets in a separate buffer. Both paths upload new
+records in batches of up to 32 MiB. If both buffers cannot fit above the
+VRAM reserve or allocation fails, the renderer saves the old data in a
+temporary transfer buffer. It releases the old buffer and retries at the
+required size. Transfer buffers for shapes and atlas data prefer coherent
 system memory on discrete GPUs.
 
 Run `cargo test --release -p genos-render --test gate_presented shape_growth -- --nocapture`
-to check the presented image across normal growth and an allocation failure.
+to check the presented image across normal growth, an allocation failure
+and compaction. The last frame moves the blue card. Check for
+`compact=true` and the same pixel counts for all three cards.
 
 Particle image pixels stay in one resident buffer. The draw uploads those pixels when the image is first admitted or when the pixels change. A later frame can move particles, age them, or select another frame of the same image. That frame does not upload the pixels again. The per-frame write is the positions, the ages, or the frame selection.
 
