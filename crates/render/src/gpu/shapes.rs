@@ -18,7 +18,7 @@ fn radius_m(budget: genos_load::VramBudget, horizon_m: f32) -> f32 {
     let full = (budget.heap_budget / 4).max(1);
     let scaled = available.min(full).saturating_mul(1024) / full;
     let fraction = f32::from(u16::try_from(scaled).unwrap_or(1024)) / 1024.0;
-    horizon_m.max(1024.0) * fraction * fraction
+    horizon_m.max(crate::pool::LOCALITY_M) * fraction * fraction
 }
 
 impl Renderer {
@@ -31,13 +31,23 @@ impl Renderer {
         if self.shapes.contains(key) {
             return self.shapes.use_mesh(key, &[]);
         }
-        let local = crate::pack::build_shape(world, source);
         if let crate::pack::ShapeSource::MeshRef { object_index, .. } = source {
-            if matches!(world.objects.get(*object_index).map(|o| &o.kind), Some(crate::DrawKind::SkinnedMesh { .. })) {
+            let kind = &world.objects.get(*object_index)?.kind;
+            if let crate::DrawKind::Terrain { patch, .. } = kind {
+                return self.shapes.insert_packed(key, &patch.vertices);
+            }
+            let local = crate::pack::build_shape(world, source);
+            if matches!(kind, crate::DrawKind::SkinnedMesh { .. }) {
                 return self.shapes.insert_skinned(key, &local);
             }
+            if matches!(kind, crate::DrawKind::Mesh { surface, .. }
+                if !surface.is_some_and(|slot| world.plants.contains_key(&slot)))
+            {
+                return self.shapes.insert_static(key, &local);
+            }
+            return self.shapes.use_mesh(key, &local);
         }
-        self.shapes.use_mesh(key, &local)
+        self.shapes.use_mesh(key, &crate::pack::build_shape(world, source))
     }
 
     /// CPU visibility work for the last frame, or GPU counters after a capture.
@@ -108,7 +118,7 @@ impl Renderer {
                 Some((key, squared.sqrt()))
             });
         self.shapes
-            .keep_nearby(candidates, radius, spare.min(room) / STRIDE);
+            .keep_nearby(candidates, eye, radius, spare.min(room) / STRIDE);
         radius
     }
 }

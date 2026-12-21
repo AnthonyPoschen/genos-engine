@@ -189,17 +189,18 @@ impl Grid {
     }
 
     fn read(patch: &TerrainPatch) -> Option<Self> {
-        let (cells, rest) = patch.vertices.as_chunks::<6>();
-        let first = cells.first()?[0].pos;
+        let vertices: Vec<_> = patch.vertices.corners().map(|v| v.pos).collect();
+        let (cells, rest) = vertices.as_chunks::<6>();
+        let first = cells.first()?[0];
         let columns = cells
             .iter()
-            .take_while(|c| c[0].pos[2].to_bits() == first[2].to_bits())
+            .take_while(|c| c[0][2].to_bits() == first[2].to_bits())
             .count();
         if !rest.is_empty() || !cells.len().is_multiple_of(columns) {
             return None;
         }
         let mut x = vec![first[0]];
-        x.extend(cells[..columns].iter().map(|cell| cell[2].pos[0]));
+        x.extend(cells[..columns].iter().map(|cell| cell[2][0]));
         if !x.windows(2).all(|w| w[0] < w[1]) {
             return None;
         }
@@ -207,23 +208,23 @@ impl Grid {
         for line in cells.chunks_exact(columns) {
             if rows.is_empty() {
                 let mut heights = vec![first[1]];
-                heights.extend(line.iter().map(|c| c[2].pos[1]));
+                heights.extend(line.iter().map(|c| c[2][1]));
                 rows.push(Row {
                     z: first[2],
                     heights,
                 });
             }
             let back = rows.last()?;
-            let z = line[0][1].pos[2];
+            let z = line[0][1][2];
             if z <= back.z {
                 return None;
             }
-            let mut heights = vec![line[0][1].pos[1]];
+            let mut heights = vec![line[0][1][1]];
             for (i, cell) in line.iter().enumerate() {
                 let back_left = [x[i], back.heights[i], back.z];
                 let front_left = [x[i], heights[i], z];
                 let back_right = [x[i + 1], back.heights[i + 1], back.z];
-                let front_right = [x[i + 1], cell[5].pos[1], z];
+                let front_right = [x[i + 1], cell[5][1], z];
                 for (actual, expected) in cell.iter().zip([
                     back_left,
                     front_left,
@@ -233,7 +234,7 @@ impl Grid {
                     front_right,
                 ]) {
                     if !expected.into_iter().all(f32::is_finite)
-                        || actual.pos.map(f32::to_bits) != expected.map(f32::to_bits)
+                        || actual.map(f32::to_bits) != expected.map(f32::to_bits)
                     {
                         return None;
                     }
@@ -565,7 +566,9 @@ mod tests {
         world = ridge(false);
         assert!(hill.view(&world, &vp, EYE).is_none());
         if let DrawKind::Terrain { patch, .. } = &mut world.objects[0].kind {
-            patch.vertices[3].pos[1] += 1.;
+            let mut corners: Vec<_> = patch.vertices.corners().collect();
+            corners[3].pos[1] += 1.;
+            patch.vertices = crate::pool::PackedVertices::new(corners);
         }
         assert!(TerrainOccluder::new(&world, 0).is_none());
         Ok(())

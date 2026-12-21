@@ -10,7 +10,7 @@
 //! in-flight frames can no longer read it.
 
 mod indexed;
-pub(crate) use indexed::WORDS;
+pub(crate) use indexed::{PackedVertices, WORDS};
 
 use crate::pack::GpuVertex;
 use std::collections::HashMap;
@@ -24,11 +24,14 @@ pub struct Block {
     pub vertices: Option<u32>,
 }
 
+pub(crate) const LOCALITY_M: f32 = 1024.0;
+
 struct Live {
     key: u64,
     offset: u32,
     count: u32,
     used: bool,
+    last_draw_eye: [f32; 3],
     indexed_corners: Option<u32>,
 }
 
@@ -123,6 +126,7 @@ impl MeshPool {
             offset,
             count,
             used: true,
+            last_draw_eye: [0.0; 3],
             indexed_corners,
         });
         self.dirty.push((offset, count));
@@ -132,9 +136,15 @@ impl MeshPool {
     pub fn keep_nearby(
         &mut self,
         candidates: impl IntoIterator<Item = (u64, f32)>,
+        eye: [f32; 3],
         radius: f32,
         mut remaining: u64,
     ) {
+        for block in &mut self.live {
+            if block.used {
+                block.last_draw_eye = eye;
+            }
+        }
         if radius <= 0.0 || remaining == 0 {
             return;
         }
@@ -145,10 +155,21 @@ impl MeshPool {
                 continue;
             };
             let block = &self.live[index];
-            if !block.used && distance <= radius {
-                total += u64::from(block.count);
-                self.candidates.push((index, distance));
+            if block.used || distance > radius {
+                continue;
             }
+            if distance > LOCALITY_M {
+                let travel_squared: f32 = eye
+                    .iter()
+                    .zip(block.last_draw_eye)
+                    .map(|(now, then)| (now - then).powi(2))
+                    .sum();
+                if travel_squared > LOCALITY_M * LOCALITY_M {
+                    continue;
+                }
+            }
+            total += u64::from(block.count);
+            self.candidates.push((index, distance));
         }
         if total > remaining {
             self.candidates.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
@@ -208,7 +229,7 @@ impl MeshPool {
         self.live.iter().map(|b| u64::from(b.count)).sum()
     }
 
-    /// Original corners and unique vertices of resident indexed skins.
+    /// Original corners and unique vertices of resident indexed meshes.
     pub fn indexed_counts(&self) -> (u64, u64) {
         let mut counts = (0, 0);
         for block in &self.live {
@@ -320,7 +341,7 @@ mod tests {
         pool.finish_frame();
         pool.begin_frame();
         pool.use_mesh(3, &[]);
-        pool.keep_nearby([(1, 80.0), (2, 8.0)], 100.0, 6);
+        pool.keep_nearby([(1, 80.0), (2, 8.0)], [0.0; 3], 100.0, 6);
         pool.finish_frame();
         assert!(!pool.contains(1));
         assert!(pool.contains(3));
@@ -329,7 +350,7 @@ mod tests {
         assert_eq!(pool.dirty(), []);
         pool.finish_frame();
         pool.begin_frame();
-        pool.keep_nearby([(2, 8.0)], 4.0, 6);
+        pool.keep_nearby([(2, 8.0)], [0.0; 3], 4.0, 6);
         pool.finish_frame();
         assert!(!pool.contains(2));
     }

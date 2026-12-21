@@ -412,6 +412,33 @@ fn a_turn_reuses_nearby_geometry_until_the_vram_reserve_is_needed() {
 }
 
 #[test]
+fn a_distant_mesh_survives_a_turn_but_yields_after_travel() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut world = World::from_scene(scene());
+    world.terrain_horizon_m = 64_000.0;
+    world.objects = vec![stream_card(1.0, -2048.0, -2048.0)];
+    let mut front = Camera::new(0.0, 4.0, 0.0);
+    front.far = 64_000.0;
+    let mut away = front.clone();
+    away.yaw = std::f32::consts::PI;
+    renderer.set_heap_budget_override(Some((4 << 30, 1 << 30)));
+    draw(window, renderer, &world, &front);
+    let initial = renderer.shape_upload_bytes();
+    assert!(initial > 0);
+    draw(window, renderer, &world, &away);
+    draw(window, renderer, &world, &front);
+    assert_eq!(renderer.shape_upload_bytes(), initial);
+    for _ in 0..3 {
+        away.position.x += 500.0;
+        draw(window, renderer, &world, &away);
+    }
+    draw(window, renderer, &world, &front);
+    assert_eq!(renderer.shape_upload_bytes(), 2 * initial);
+}
+
+#[test]
 fn a_smaller_heap_budget_evicts_on_the_renderer() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;

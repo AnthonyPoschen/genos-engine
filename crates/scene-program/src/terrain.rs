@@ -125,13 +125,12 @@ const VERTEX_BYTES: u64 = std::mem::size_of::<genos_render::TerrainVertex>() as 
 // Give the first four mip levels wrapped texels for bilinear sampling at a repeat.
 const DETAIL_GUTTER: u32 = 16;
 
-fn vertices(object: &Object) -> u64 {
-    let count = match &object.kind {
-        DrawKind::Mesh { vertices, .. } => vertices.len(),
-        DrawKind::Terrain { patch, .. } => patch.len(),
+fn geometry_bytes(object: &Object) -> u64 {
+    match &object.kind {
+        DrawKind::Mesh { vertices, .. } => vertices.len() as u64 * VERTEX_BYTES,
+        DrawKind::Terrain { patch, .. } => patch.storage_bytes(),
         _ => 0,
-    };
-    u64::try_from(count).unwrap_or(u64::MAX)
+    }
 }
 
 fn detail_surface(world: &mut World, image: &genos_load::Image, span_mm: u16) -> Option<usize> {
@@ -338,7 +337,7 @@ impl Stream {
             id,
             textured: detail.is_some(),
         };
-        let scenery = world.objects[fixed..].iter().map(vertices).sum::<u64>();
+        let scenery = world.objects[fixed..].iter().map(geometry_bytes).sum::<u64>();
         let mut stream = Self {
             ground: Ground {
                 obstacles: Arc::new(obstacles),
@@ -357,7 +356,7 @@ impl Stream {
             pending: None,
             detail: Vec::new(),
             next: Vec::new(),
-            base_budget: world.frame_budget_bytes + scenery * VERTEX_BYTES,
+            base_budget: world.frame_budget_bytes + scenery,
         };
         for (index, s) in stream.ground.sources.iter().enumerate() {
             s.request(index, eye, &[], &mut stream.detail);
@@ -517,18 +516,18 @@ impl Stream {
             .iter()
             .filter(|o| !o.hidden)
         {
-            let count = vertices(obj);
+            let bytes = geometry_bytes(obj);
             if matches!(obj.kind, DrawKind::Terrain { .. }) {
-                inset += count;
+                inset += bytes;
             }
-            total += count;
+            total += bytes;
         }
-        world.frame_budget_bytes = self.base_budget + inset * VERTEX_BYTES;
+        world.frame_budget_bytes = self.base_budget + inset;
         eprintln!(
             "terrain: loaded {loaded}, evicted {evicted}, resident {}, nearby {}, refined {refined}, view {:.0} m, inset cells at strides 1/2/4/8 {lod:?}, terrain bytes {}, inset bytes {}, budget {}",
             wanted.len(),
             self.ground.tiles.len(),
-            self.view_m(), total * VERTEX_BYTES, inset * VERTEX_BYTES, world.frame_budget_bytes
+            self.view_m(), total, inset, world.frame_budget_bytes
         );
         Ok(())
     }

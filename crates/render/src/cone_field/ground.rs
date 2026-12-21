@@ -207,8 +207,9 @@ impl GroundRaster {
             match &obj.kind {
                 DrawKind::Terrain { patch, blend, .. } => {
                     if distant { continue; }
-                    for face in patch.vertices.as_chunks::<3>().0 {
-                        let vertices = face.map(|v| {
+                    for start in (0..patch.len() / 3).map(|face| face * 3) {
+                        let vertices = [start, start + 1, start + 2].map(|index| {
+                            let v = patch.vertices.corner(index);
                             let mut pos = v.pos;
                             pos[1] = (v.uv[1] - pos[1]).mul_add(*blend, pos[1]);
                             let color = std::array::from_fn(|c| {

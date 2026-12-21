@@ -254,20 +254,26 @@ geometry key share one vertex range. Particles and the overlay use separate
 buffers. The renderer admits visible shapes first. A turn can reuse the CPU
 vertices and GPU range of a nearby shape without another upload.
 
-On a cache miss, the renderer compares all 64 bytes of each packed skinned
-corner after bind-pose morphs. Matching corners share a vertex. UV seams,
-hard normals, colours, weights and corrective joints can still split it.
-When the new block is smaller, it holds unique vertices followed by local
+On a cache miss, rigid meshes check recent vertices at the same position.
+Skinned meshes check all vertices after bind-pose morphs. The terrain worker
+packs each inset patch once. All three paths compare all 64 bytes before
+sharing a vertex. This preserves UV seams, hard normals, colours, weights,
+corrective joints and the coarse terrain surface. Indirect plant draws
+keep a separate key and use one vertex per corner.
+
+When the new block is smaller, it holds vertices followed by local
 32-bit indices in the original triangle order. Depth, colour and reflection
 draws skip hidden triangle ranges in this same order. Compaction moves the
 whole block, so the indices stay valid.
 
-The renderer keeps previously drawn shapes within the terrain horizon or
-1,024 m, whichever is greater. It measures distance from the eye to the
-nearest point on each object's bounds. It never loads unseen shapes to fill
-the cache. When space is limited, the nearest candidates get priority.
+The renderer can reuse shapes out to the terrain horizon during a turn.
+An off-camera shape leaves the cache when the camera moves more than
+1,024 m from its last view and the shape is also more than 1,024 m away.
+The renderer measures shape distance from the eye to the nearest point
+on the object bounds. It never loads unseen shapes to fill the cache.
+When space is limited, the nearest candidates get priority.
 
-The full radius applies while at least a quarter of the Vulkan budget remains
+The full radius is the larger of 1,024 m and the terrain horizon. It applies while at least a quarter of the Vulkan budget remains
 above the reserve. Below that point, halving the remaining space quarters the
 radius. At the reserve the cache empties. The renderer also releases excess
 GPU buffer capacity above 64 MiB at that point. The scene's frame budget
@@ -281,7 +287,7 @@ before that frame's transfers.
 - `span_bytes` includes holes before compaction. `capacity_bytes` is the
   current GPU buffer size.
 - `indexed_corners` and `indexed_vertices` count original corners and stored
-  vertices across resident indexed skins. Each shared block counts once.
+  vertices across resident indexed meshes. Each shared block counts once.
   Hardware vertex shader invocations also depend on index order and caching.
 - `uploaded_bytes` counts cumulative CPU-to-GPU vertex and index transfers.
   Subtract two samples to measure traffic across a turn or a lap.
@@ -290,8 +296,10 @@ Run `cargo test -p genos-render --lib pool::indexed` to check exact seam
 preservation and relocation. Run `cargo test -p genos-render --test skinned_regions`
 for GPU readback of a hidden region and a morphed quad.
 
-Run `cargo test -p genos-render --test material_stream a_turn_reuses`
-to check a turn with space for both meshes, only the nearer mesh and neither.
+Run `cargo test -p genos-render --test material_stream -- turn --test-threads=1`
+to check cache pressure, turns and travel. With a 64 km horizon and ample
+space, a mesh 2 km away survives a turn without a second upload. Travelling
+1.5 km out of view makes the renderer upload it again on return.
 
 The pool merges adjacent free spans after in-flight draws retire. Before a
 growth, it packs live blocks together and remaps each draw, including partial

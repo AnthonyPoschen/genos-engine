@@ -1,6 +1,7 @@
 //! The terrain stream replaces a patch only at the end of its transition.
 //! Both levels fit in the ordinary 64-byte vertex. Each frame supplies one weight.
 use crate::pack::{unorm16, GpuVertex};
+use crate::pool::PackedVertices;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Clone, Copy, Debug)]
@@ -34,7 +35,7 @@ impl TerrainVertex {
 #[derive(Clone, Debug)]
 pub struct TerrainPatch {
     pub(crate) key: u64,
-    pub(crate) vertices: Vec<GpuVertex>,
+    pub(crate) vertices: PackedVertices,
 }
 
 impl TerrainPatch {
@@ -56,8 +57,13 @@ impl TerrainPatch {
             .collect();
         Self {
             key: hash.finish(),
-            vertices,
+            vertices: PackedVertices::new(vertices),
         }
+    }
+
+    #[must_use]
+    pub fn storage_bytes(&self) -> u64 {
+        u64::try_from(std::mem::size_of_val(self.vertices.records.as_slice())).unwrap_or(u64::MAX)
     }
 
     #[must_use]
@@ -67,6 +73,6 @@ impl TerrainPatch {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.vertices.is_empty()
+        self.vertices.records.is_empty()
     }
 }

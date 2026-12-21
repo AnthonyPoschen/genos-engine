@@ -417,7 +417,7 @@ pub(crate) fn build_shape<'a>(world: &'a World, source: &'a ShapeSource) -> std:
             object_index,
             shade,
         } => match world.objects.get(*object_index).map(|o| &o.kind) {
-            Some(DrawKind::Terrain { patch, .. }) => return patch.vertices.as_slice().into(),
+            Some(DrawKind::Terrain { patch, .. }) => return patch.vertices.corners().collect::<Vec<_>>().into(),
             Some(kind @ DrawKind::Mesh {
                 vertices,
                 normals,
@@ -864,7 +864,7 @@ fn gpu_object(color: [f32; 3]) -> GpuObject {
 pub(crate) fn shape_vertex_bytes(world: &World, source: &ShapeSource) -> u64 {
     if let ShapeSource::MeshRef { object_index, .. } = source {
         if let Some(DrawKind::Terrain { patch, .. }) = world.objects.get(*object_index).map(|o| &o.kind) {
-            return std::mem::size_of_val(patch.vertices.as_slice()) as u64;
+            return patch.storage_bytes();
         }
         let len = match world.objects.get(*object_index).map(|o| &o.kind) {
             Some(DrawKind::Mesh { vertices, .. }) => vertices.len(),
@@ -1040,6 +1040,11 @@ fn pack_draw(
                 },
                 || shape_key_mesh(tag, vertices, texcoords, colors, shade, morph, &object.kind),
             );
+            // Indirect plant commands use non-indexed draws, even if a rigid copy
+            // of the same mesh is already resident with an index stream.
+            if surface.is_some_and(|slot| world.plants.contains_key(&slot)) {
+                key ^= u64::from_le_bytes(*b"plant_vb");
+            }
             // The shape's vertices carry the colours, so the draw does not tint them.
             let color = if colors.is_empty() { color } else { [1.0; 3] };
             let (color_rect, normal_rect, cutoff, roughness, metallic, mut material_flags) = world
