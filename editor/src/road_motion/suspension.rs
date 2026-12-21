@@ -119,6 +119,17 @@ impl Suspension {
         });
     }
 
+    fn contact_shift(&mut self, i: usize, track: f32, forward: Vec3) -> Vec3 {
+        let Some(wheel) = self.tune.wheel else { return Vec3::ZERO };
+        let side = if i.is_multiple_of(2) { -1. } else { 1. };
+        let slope = side * wheel.roll_centers_m[i / 2] * 2. / track;
+        let tangent = Vec3::new(-forward.z, 0., forward.x) * slope;
+        self.patches[i].travel_axis = Vec3::Y + tangent;
+        // Integrate the same lateral slope used for contact velocity.
+        // The spindle has its own path.
+        tangent * self.travel[i]
+    }
+
     pub(super) fn support(
         &mut self,
         axles: &Axles,
@@ -143,7 +154,8 @@ impl Suspension {
             let mount = body
                 .orientation
                 .rotate(*arm + Vec3::Y * axles.radius - self.cg);
-            let mut hub = body.position + mount;
+            let shift = self.contact_shift(i, axles.track, forward);
+            let mut hub = body.position + mount + shift;
             let (mut level, mut point) = axles.rolling_contact(hub, forward, ground)?;
             let width = right * axles.radius * 0.31;
             for side in [width, -width] {
@@ -166,10 +178,6 @@ impl Suspension {
             };
             compression[i] = x;
             if let Some(wheel) = t.wheel {
-                let side = if i % 2 == 0 { -1. } else { 1. };
-                let slope = side * wheel.roll_centers_m[i / 2] * 2. / axles.track;
-                let across = Vec3::new(-forward.z, 0., forward.x);
-                self.patches[i].travel_axis = Vec3::Y + across * slope;
                 let loaded = self.curb_load[i] / wheel.tyre_n_m;
                 self.deflection[i] = if up.y > 0. {
                     (loaded + gap - self.travel[i] * up.y).clamp(0., axles.radius)
@@ -182,9 +190,12 @@ impl Suspension {
                     depth = depth.max(gap - t.bump_m * up.y);
                 }
             }
-            *arm = mount + up * self.travel[i] + rim;
+            *arm = mount + rim;
             if t.wheel.is_some() {
+                *arm += shift;
                 arm.y = level - axles.radius - body.position.y;
+            } else {
+                *arm += up * self.travel[i];
             }
             self.patches[i].arm = *arm;
             self.patches[i].normal =

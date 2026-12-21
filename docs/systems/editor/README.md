@@ -499,8 +499,9 @@ zero. Each height divided by half the track gives the outward contact
 motion per unit of compression. This fixed slope approximates the
 [roll centre](https://www.racecar-engineering.com/tech-explained/tech-explained-roll-centre/)
 near the nominal pose. It does not model migration or camber gain.
-The same slope projects the contact velocity and splits each tyre impulse
-between the wheel and chassis. This preserves the tyre's work and the
+The same slope moves the terrain sample and force arm with wheel travel,
+projects the contact velocity and splits each tyre impulse between the
+wheel and chassis. This preserves the tyre's work and the
 total overturning moment while transferring some load through the links.
 
 The tyre supports a quarter of the vehicle weight at rest. The spring supports

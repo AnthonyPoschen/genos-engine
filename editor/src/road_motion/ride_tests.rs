@@ -906,3 +906,26 @@ fn tyre_flex_does_not_move_the_rim_or_linkage() -> Result<(), &'static str> {
     assert!((0.47 - height - 400. * 9.81 / 800_000.).abs() < 0.0001);
     Ok(())
 }
+
+#[test]
+fn suspension_travel_moves_the_force_arm_along_the_contact_tangent() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    let mut ride = *car.suspension().ok_or("ride")?;
+    ride.tune.wheel.as_mut().ok_or("wheel")?.roll_centers_m = [0.352, 0.415];
+    let mut body = car.chassis(&ride, Mat4::from_cols(car.body()));
+    let mut sample = |travel| {
+        ride.travel.fill(travel);
+        ride.support(&car.axles, &mut car.pose, &mut body, &FLAT, 1. / 120.)?;
+        Some(ride.patches)
+    };
+    let rest = sample(0.).ok_or("level")?;
+    for travel in [-0.04, 0.05] {
+        let moved = sample(travel).ok_or("travel")?;
+        for (i, (a, b)) in rest.iter().zip(moved).enumerate() {
+            let expected = travel * a.travel_axis.x;
+            assert!((b.arm.x - a.arm.x - expected).abs() < 1e-5, "corner {i}: expected {expected}");
+            assert!((b.point.x - a.point.x - expected).abs() < 1e-5);
+        }
+    }
+    Ok(())
+}
