@@ -298,7 +298,7 @@ impl PreviewVehicle {
 
     fn view(&self, live: &LiveScene, controls: &Controls<'_>, parked: &[Hull]) -> View {
         let (eye, yaw, pitch) = self.vehicle.camera(live, parked);
-        let speed = (self.vehicle.car.speed() * 3.6).round() as i32;
+        let speed = (self.vehicle.car.speed() * 3.6).round() + 0.0;
         View {
             eye,
             yaw,
