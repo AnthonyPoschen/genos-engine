@@ -1248,12 +1248,12 @@ impl Renderer {
             lens.shift = mask.shift_px;
         }
         let (projection, relative_z) = world.projection(camera, aspect);
+        let matrix = crate::scope::jitter_view_proj(projection, camera, lens.jitter, self.width, self.height);
         let request = if prepared.is_none() {
-            self.water_worker.begin(world, camera, relative_z, aspect)?
+            self.water_worker.begin(world, camera, relative_z, aspect, &matrix)?
         } else {
             None
         };
-        let matrix = crate::scope::jitter_view_proj(projection, camera, lens.jitter, self.width, self.height);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         if let Some(view) = &self.scope {
             self.gpu.scope_portal = view.portal_words(camera);

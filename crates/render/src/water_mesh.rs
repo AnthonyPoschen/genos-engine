@@ -145,6 +145,7 @@ pub(crate) fn append(
 // the game's mesh library, scene graph, lighting history or physics world.
 #[derive(PartialEq)]
 pub(crate) struct MeshInput {
+    sides: Option<[[f32; 4]; 4]>,
     water: Water,
     seconds: f32,
     eye: WidePos,
@@ -173,6 +174,7 @@ impl MeshInput {
         }
         let eye = camera.position;
         Some(Self {
+            sides: None,
             water: scene.water.clone(),
             seconds: if guard(WATER_CLOCK) {
                 scene.water_seconds
@@ -189,8 +191,16 @@ impl MeshInput {
         })
     }
 
+    // Only the live worker knows the final jittered projection. Prepared
+    // snapshots can outlive a resize, so leave those omnidirectional.
+    pub(crate) fn clip_to_view(&mut self, matrix: &[f32; 16]) {
+        let planes = crate::world::frustum_planes(matrix);
+        self.sides = Some([planes[0], planes[1], planes[2], planes[3]]);
+    }
+
     pub(crate) fn append(&self, vertices: &mut Vec<GpuVertex>) -> WaterDraw {
         let grid = Grid {
+            sides: self.sides,
             water: &self.water,
             seconds: self.seconds,
             eye: self.eye,
@@ -321,6 +331,7 @@ fn axis(eye: f64, far: f32, lens: f32, moving: bool) -> Vec<f64> {
 }
 
 struct Grid<'a> {
+    sides: Option<[[f32; 4]; 4]>,
     water: &'a Water,
     seconds: f32,
     eye: WidePos,
@@ -328,6 +339,7 @@ struct Grid<'a> {
 
 #[derive(Clone, Copy)]
 struct Node {
+    outside: u8,
     xz: [f64; 2],
     hit: Option<(usize, GpuVertex)>,
 }
@@ -426,13 +438,28 @@ impl Grid<'_> {
                     };
                     (s.region, vertex)
                 });
-        Node { xz, hit }
+        // The shader consumes eye-relative positions. Test the actual
+        // displaced nodes, ignoring the translation of the world matrix.
+        let mut outside = 0;
+        if let (Some(planes), Some((_, vertex))) = (&self.sides, hit) {
+            let [x, y, z] = vertex.pos;
+            for (i, &[a, b, c, _]) in planes.iter().enumerate() {
+                let terms = [a * x, b * y, c * z];
+                let tolerance = 1e-5 * (1. + terms[0].abs() + terms[1].abs() + terms[2].abs());
+                if terms[0] + terms[1] + terms[2] < -tolerance {
+                    outside |= 1 << i;
+                }
+            }
+        }
+        Node { outside, xz, hit }
     }
 
     fn triangle(&self, out: &mut Vec<GpuVertex>, nodes: [&Node; 3]) {
         let regions = nodes.map(|n| n.hit.map(|(region, _)| region));
         if regions[0] == regions[1] && regions[0] == regions[2] {
-            if regions[0].is_some() {
+            // Mixed regions generate extra bank vertices. Only reject
+            // uncut triangles wholly beyond a single side plane.
+            if regions[0].is_some() && nodes[0].outside & nodes[1].outside & nodes[2].outside == 0 {
                 out.extend(
                     nodes
                         .into_iter()
@@ -531,6 +558,23 @@ mod tests {
                 *slot = height;
             }
         }
+        let matrix = genos_scene::view_proj(&camera, 1.);
+        let mut input = MeshInput::capture(&world, &camera, 0., 1.).ok_or("missing water")?;
+        input.clip_to_view(&matrix);
+        let mut clipped = Vec::new();
+        input.append(&mut clipped);
+        assert!(!clipped.is_empty() && clipped.len() < vertices.len());
+        // Every discarded triangle must be outside a common clip plane.
+        let mut kept = clipped.as_chunks::<3>().0.iter().peekable();
+        for triangle in vertices.as_chunks::<3>().0 {
+            if kept.peek().is_some_and(|next| next.iter().zip(triangle).all(|(a,b)| a.pos.map(f32::to_bits) == b.pos.map(f32::to_bits))) {
+                kept.next();
+                continue;
+            }
+            assert!(crate::world::frustum_planes(&matrix)[..4].iter().any(|p|
+                triangle.iter().all(|v| p[0]*v.pos[0] + p[1]*v.pos[1] + p[2]*v.pos[2] < 0.)));
+        }
+        assert!(kept.next().is_none());
         // Even a long view needs a node at a submerged camera's exact XZ.
         assert!(axis(0.123, camera.far, 0.05, true).contains(&0.123));
         Ok(())

@@ -59,6 +59,7 @@ impl WaterWorker {
         camera: &Camera,
         relative_z: f32,
         aspect: f32,
+        matrix: &[f32; 16],
     ) -> Result<Option<WaterRequest<Input>>, String> {
         let water = &world.scene.water;
         if water.is_empty() && self.worker.is_none() {
@@ -67,7 +68,10 @@ impl WaterWorker {
         // The game owns its clock. A paused worker still processes changes to
         // its input and the buoyancy requests from the physics step.
         let request = WaterRequest {
-            input: MeshInput::capture(world, camera, relative_z, aspect).map(Arc::new),
+            input: MeshInput::capture(world, camera, relative_z, aspect).map(|mut input| {
+                input.clip_to_view(matrix);
+                Arc::new(input)
+            }),
             paused: true,
             generation: 0,
             stop_at: None,
