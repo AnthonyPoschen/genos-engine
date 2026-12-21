@@ -128,13 +128,6 @@ vec2 detail_mesh_uv(vec3 ray, vec3 n, vec3 dx, vec3 dy, vec2 du, vec2 dv) {
     return fract(detail_uv(v_uv, delta));
 }
 
-vec4 color_levels(sampler2D atlas, ivec2 grid, uint last_lod, vec4 rect, vec2 uv, float level) {
-    int lower = int(floor(level));
-    vec4 a = material_bilinear(atlas, grid, last_lod, rect, uv, lower);
-    if (fract(level) == 0.0) return a;
-    return mix(a, material_bilinear(atlas, grid, last_lod, rect, uv, lower + 1), fract(level));
-}
-
 // A close surface can keep the entire atlas sharp. Filter each opaque
 // footprint separately. At a grazing angle, take more samples along its
 // longer axis to preserve detail across the shorter one.
@@ -155,15 +148,25 @@ vec4 filtered_material(sampler2D atlas, ivec2 grid, uint resident, uint last_lod
     float major = sqrt(major2);
     float minor = abs(x.x * y.y - x.y * y.x) / major;
     float width = max(max(1.0, minor), major / float(atlas_mode.anisotropy));
-    float level = min(last, log2(width));
-    int taps = int(round(major / width));
-    if (taps <= 1) return color_levels(atlas, grid, last_lod, rect, uv, min(last, log2(major)));
-    vec2 direction = normalize(xx > yy ? vec2(major2 - yy, xy) : vec2(xy, major2 - xx));
-    vec2 axis = direction.x * dx + direction.y * dy;
+    int taps = max(1, int(round(major / width)));
+    float level = min(last, log2(taps == 1 ? major : width));
+    int lower = int(floor(level));
+    float blend = fract(level);
+    MaterialLevel base = material_level(atlas, grid, last_lod, rect, lower);
+    MaterialLevel next = base;
+    if (blend > 0.0) next = material_level(atlas, grid, last_lod, rect, lower + 1);
+    vec2 axis = vec2(0.0);
+    if (taps > 1) {
+        vec2 direction = normalize(xx > yy ? vec2(major2 - yy, xy) : vec2(xy, major2 - xx));
+        axis = direction.x * dx + direction.y * dy;
+    }
     vec4 sum = vec4(0.0);
     for (int i = 0; i < taps; ++i) {
         float t = (float(i) + midpoint) / float(taps) - midpoint;
-        sum += color_levels(atlas, grid, last_lod, rect, uv + t * axis, level);
+        vec2 at = uv + t * axis;
+        vec4 color = material_tap(atlas, grid, rect, at, base);
+        if (blend > 0.0) color = mix(color, material_tap(atlas, grid, rect, at, next), blend);
+        sum += color;
     }
     return sum / float(taps);
 }
