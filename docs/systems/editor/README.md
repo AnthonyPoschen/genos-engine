@@ -646,6 +646,12 @@ Call `set_hatch_opening` before placement to set a fraction of
 `hatch_opening()`. A driver can press **H** to reverse the hatch.
 The setter rejects a missing hatch or a fraction outside the range.
 
+Use `equipment_step(key)` to check for a fitted hatch or pose group and
+read its target step. Pass its logical key to `cycle_equipment(key)` to
+advance one step. Call `advance_parked_equipment(live, seconds)` each frame
+on parked vehicles to finish the motion. Skip this call when a driver or
+an animation already controls the hinges.
+
 For automation check `camera.play_available` in `editor.context`, drive
 `{"do":"command","id":"play"}`, then send the same command with id
 `stop`. Verify the original camera and the absence of transient objects
