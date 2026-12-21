@@ -11,6 +11,7 @@ pub(crate) struct WheelTuning {
     pub friction_n: [f32; 2],
     pub unsprung_kg: f32,
     pub tyre_n_m: f32,
+    pub rim_radius_m: Option<f32>,
     pub tyre_damping_ns_m: f32,
     pub relief_mps: f32,
     pub compression_limit_n: f32,
