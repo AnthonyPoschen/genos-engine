@@ -52,11 +52,15 @@ impl RoadCar {
                 .enumerate()
                 .map(|(i, id)| {
                     let hub = Mat4::from_cols(wheels[i]).transform_point(Vec3::ZERO);
+                    let mut supported = self.pose.hubs[i];
+                    if let Some(wheel) = r.tune.wheel {
+                        supported.y += self.tyre_radius_change(i, &r, wheel);
+                    }
                     object([
                         ("corner", string(*id)),
                         ("hub_m", vector(hub)),
-                        ("supported_hub_m", vector(self.pose.hubs[i])),
-                        ("gap_m", num(hub.y - self.pose.hubs[i].y)),
+                        ("supported_hub_m", vector(supported)),
+                        ("gap_m", num(hub.y - supported.y)),
                         ("loaded", flag(r.loads[i] + r.solid[i].2 > 0.)),
                         ("solid_point_m", vector(r.solid[i].0)),
                         ("solid_normal", vector(r.solid[i].1)),

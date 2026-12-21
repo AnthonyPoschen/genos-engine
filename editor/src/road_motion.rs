@@ -302,15 +302,39 @@ impl RoadCar {
         }
     }
 
-    /// The rigid mesh has the loaded radius. Account for changes in tyre
+    /// For a single rigid mesh, account for changes in tyre
     /// deflection in the drawing only. At zero load the correction stops
     /// growing, so an airborne wheel still separates from the ground.
     pub(super) fn drawn_travel(&self, i: usize) -> f32 {
         let Some(ride) = &self.ride else { return 0. };
         let travel = ride.travel[i];
         let Some(wheel) = ride.tune.wheel else { return travel; };
+        if wheel.rim_radius_m.is_some() {
+            return travel;
+        }
         let nominal = ride.curb_load[i] / wheel.tyre_n_m;
         (travel + ride.deflection[i] - nominal).clamp(-ride.tune.droop_m, ride.tune.bump_m)
+    }
+
+    fn tyre_radius_change(&self, i: usize, ride: &Suspension, wheel: WheelTuning) -> f32 {
+        let Some(rim) = wheel.rim_radius_m else { return 0. };
+        let nominal = ride.curb_load[i] / wheel.tyre_n_m;
+        (nominal - ride.deflection[i]).max(rim - self.axles.radius)
+    }
+
+    /// Scale the tyre vertically about its hub before drawing, leaving
+    /// the rim, linkage and suspension travel independent of tyre load.
+    pub(super) fn wheel_part(&self, i: usize, mut pose: Mat4, extent: f32) -> Mat4 {
+        let Some(ride) = &self.ride else { return pose };
+        let Some(wheel) = ride.tune.wheel else { return pose };
+        let Some(rim) = wheel.rim_radius_m else { return pose };
+        if extent > rim + 1e-5 {
+            let scale = 1. + self.tyre_radius_change(i, ride, wheel) / self.axles.radius;
+            for index in [1, 5, 9] {
+                pose.cols[index] *= scale;
+            }
+        }
+        pose
     }
 
     /// Front left, front right, rear left, rear right. Each mesh faces local +X.

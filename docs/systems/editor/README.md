@@ -511,10 +511,15 @@ damper, anti-roll and travel-stop forces. The model splits vertical momentum
 only. Planar motion and yaw inertia use the whole vehicle. The chassis
 inertia excludes the roll and pitch moments carried by independent wheel
 vertical motion, up to the limit the equivalent box can represent.
-The tyre mesh stays rigid. Its model radius corresponds to the static
-load. The drawn wheel and its linkages compensate for the change from
-static tyre deflection within the travel stops. This leaves physical hub
-motion and contact forces unchanged. Inspect `wheels[].tyre_deflection_m` and
+The wheel model radius corresponds to the static load. If the model has
+separate rim and tyre parts, set `wheel.rim_radius_m` to the outer radius
+of the rigid rim. Parts with bounds that extend beyond this radius in
+local Y or Z scale vertically around the hub as tyre deflection changes.
+The hub and linkages follow suspension travel. The reported supported
+hub height includes the change in tyre radius. Without this field the
+renderer moves the whole rigid wheel and linkages to compensate for
+tyre flex within the travel stops. Both modes use the same contact forces.
+Inspect `wheels[].tyre_deflection_m` and
 `wheel_vertical_mps` alongside `spring_n`, `damper_n` and `load_n` in the
 vehicle readout. The two new measurements apply only to compliant wheels.
 
