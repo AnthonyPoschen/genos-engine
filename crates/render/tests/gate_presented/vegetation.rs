@@ -60,7 +60,7 @@ pub(super) fn native_glass_resolves_the_chart_and_preserves_the_periphery() {
         direction: Vec3::ZERO,
     });
     let lit = frame(Some(scope), &wall);
-    let sample = |t| lit[sf::ix(sf::column_of(t)) + sf::row_of(0.) * usize::try_from(sf::WIDTH).unwrap()];
+    let sample = |t| lit[sf::ix(sf::column_of(t)) + sf::row_of(0.) * sf::ix(f64::from(sf::WIDTH))];
     eprintln!("scope light at 1x {}, at 4x {}", sample(0.025), sample(0.1));
     assert!(sample(0.1) > sample(0.025) + 30., "light stayed at 1x behind the magnified wall (guard scope_lighting)");
     let off_axis = sf::acog_view([0.025, 0., 0.], settings);
