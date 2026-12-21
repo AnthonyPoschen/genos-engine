@@ -64,8 +64,12 @@ void main() {
     // reads the original scene, leaving subsequent overlays in focus.
     if (push.defocus > 0.0) {
         // Cap the cost at 13 by 13 taps. Spread those taps for wider lenses.
-        float width = 3.0 * clamp(push.defocus, 1.0, 2.0);
-        float spread = max(push.defocus * 0.5, 1.0);
+        const float BASE_RADIUS = 3.0;
+        const float MAX_RADIUS_SCALE = 2.0;
+        const float TAP_SKEW = 0.31;
+        const float KERNEL_SIDES = 2.0;
+        float width = BASE_RADIUS * clamp(push.defocus, 1.0, MAX_RADIUS_SCALE);
+        float spread = max(push.defocus * (1.0 / MAX_RADIUS_SCALE), 1.0);
         int radius = int(ceil(width));
         const float REFERENCE_HEIGHT = 540.0;
         const float MAX_STRIDE = 3.0;
@@ -75,14 +79,14 @@ void main() {
         for (int y = -radius; y <= radius; ++y) {
             for (int x = -radius; x <= radius; ++x) {
                 vec2 grid = vec2(x, y);
-                vec2 offset = grid * spread + vec2(y, -x) * (spread - 1.0) * 0.31;
+                vec2 offset = grid * spread + vec2(y, -x) * (spread - 1.0) * TAP_SKEW;
                 ivec2 tap = pixel + ivec2(round(offset * stride));
                 // Weight the outer ring continuously as the kernel grows.
                 vec2 weight = min(vec2(1.0), width + 1.0 - abs(vec2(x, y)));
                 sum += unpack_rgb(load_at(tap.x, tap.y)) * weight.x * weight.y;
             }
         }
-        float side = 2.0 * width + 1.0;
+        float side = KERNEL_SIDES * width + 1.0;
         dst.pixels[index] = pack_rgb(mix(rgb_m, sum / (side * side), blend), packed);
         return;
     }
