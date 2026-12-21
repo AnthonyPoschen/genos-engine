@@ -4,13 +4,15 @@ use super::{Axles, Ground, Pose};
 use genos_scene::Vec3;
 
 mod compliant;
+mod tyre;
+pub(crate) use tyre::TyreSpring;
 
 #[derive(Clone, Copy)]
 pub(crate) struct WheelTuning {
     pub roll_centers_m: [f32; 2],
     pub friction_n: [f32; 2],
     pub unsprung_kg: f32,
-    pub tyre_n_m: f32,
+    pub tyre: TyreSpring,
     pub rim_radius_m: Option<f32>,
     pub tyre_damping_ns_m: f32,
     pub relief_mps: f32,
@@ -85,7 +87,7 @@ impl Suspension {
             solid: [(Vec3::ZERO, Vec3::ZERO, 0.); 4],
             loads: preload,
             wheel_speed: [0.; 4],
-            deflection: preload.map(|load| tune.wheel.map_or(0., |w| load / w.tyre_n_m)),
+            deflection: preload.map(|load| tune.wheel.map_or(0., |w| w.tyre.depth(load))),
             spring: preload.map(|load| load - tune.wheel.map_or(0., |w| w.unsprung_kg * G)),
             damper: [0.; 4],
             friction: [0.; 4],
@@ -115,7 +117,7 @@ impl Suspension {
         self.loads = std::array::from_fn(|i| {
             let x = self.deflection[i];
             let rate = (x - previous[i]) / dt;
-            (wheel.tyre_n_m * x + wheel.tyre_damping_ns_m * rate).max(0.)
+            (wheel.tyre.force(x) + wheel.tyre_damping_ns_m * rate).max(0.)
         });
     }
 
@@ -178,7 +180,7 @@ impl Suspension {
             };
             compression[i] = x;
             if let Some(wheel) = t.wheel {
-                let loaded = self.curb_load[i] / wheel.tyre_n_m;
+                let loaded = wheel.tyre.depth(self.curb_load[i]);
                 self.deflection[i] = if up.y > 0. {
                     (loaded + gap - self.travel[i] * up.y).clamp(0., axles.radius)
                 } else {

@@ -14,7 +14,7 @@ mod tree_tests;
 mod tumble;
 mod tyre;
 use suspension::Suspension;
-pub(super) use suspension::{Tuning, WheelTuning};
+pub(super) use suspension::{Tuning, TyreSpring, WheelTuning};
 
 use genos_foliage::{tree::Tree, Contact};
 use genos_math::f32_from_f64;
@@ -312,13 +312,13 @@ impl RoadCar {
         if wheel.rim_radius_m.is_some() {
             return travel;
         }
-        let nominal = ride.curb_load[i] / wheel.tyre_n_m;
+        let nominal = wheel.tyre.depth(ride.curb_load[i]);
         (travel + ride.deflection[i] - nominal).clamp(-ride.tune.droop_m, ride.tune.bump_m)
     }
 
     fn tyre_radius_change(&self, i: usize, ride: &Suspension, wheel: WheelTuning) -> f32 {
         let Some(rim) = wheel.rim_radius_m else { return 0. };
-        let nominal = ride.curb_load[i] / wheel.tyre_n_m;
+        let nominal = wheel.tyre.depth(ride.curb_load[i]);
         (nominal - ride.deflection[i]).max(rim - self.axles.radius)
     }
 

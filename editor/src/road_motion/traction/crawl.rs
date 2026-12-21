@@ -182,7 +182,7 @@ impl RoadCar {
                     patch.travel_axis = Vec3::Y;
                     // Tune face compression independently of vertical ride.
                     // Blend back to the normal tyre rate around the lip.
-                    let rate = ride.tune.wheel.map_or(200_000., |w| w.tyre_n_m);
+                    let rate = ride.tune.wheel.map_or(200_000., |w| w.tyre.secant_rate(row.hit.depth));
                     let stiffness = rate * (1. + 0.5 * (1. - n.y * n.y));
                     let damping = 0.65 * (ride.tune.mass_kg * stiffness).sqrt();
                     let softness = 1. / (dt * (damping + dt * stiffness));

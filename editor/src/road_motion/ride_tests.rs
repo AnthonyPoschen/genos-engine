@@ -464,7 +464,7 @@ pub(super) fn compliant_truck() -> Result<RoadCar, &'static str> {
         roll_centers_m: [0.; 2],
         friction_n: [0.; 2],
         unsprung_kg: 100.,
-        tyre_n_m: 200_000.,
+        tyre: super::TyreSpring::linear(200_000.),
         rim_radius_m: None,
         tyre_damping_ns_m: 0.,
         relief_mps: 0.75,
@@ -801,7 +801,7 @@ fn measured_ride_height_includes_spring_and_tyre_compliance_in_series() -> Resul
     let mut car = compliant_truck()?;
     let mut tune = car.suspension().ok_or("ride")?.tune;
     tune.spring_n_m = [63_528.; 2];
-    tune.wheel.as_mut().ok_or("wheel")?.tyre_n_m = 204_394.;
+    tune.wheel.as_mut().ok_or("wheel")?.tyre = super::TyreSpring::linear(204_394.);
     car.suspend(tune);
     // 1,270.56 N per wheel gives 20 mm of spring travel and 6.216 mm of tyre flex.
     let load = super::VehicleLoadPoint {
@@ -926,6 +926,35 @@ fn suspension_travel_moves_the_force_arm_along_the_contact_tangent() -> Result<(
             assert!((b.arm.x - a.arm.x - expected).abs() < 1e-5, "corner {i}: expected {expected}");
             assert!((b.point.x - a.point.x - expected).abs() < 1e-5);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn nonlinear_tyre_uses_the_loaded_radius_at_rest_and_under_payload() -> Result<(), String> {
+    let mut car = compliant_truck()?;
+    let mut tune = car.suspension().ok_or("ride")?.tune;
+    let wheel = tune.wheel.as_mut().ok_or("wheel")?;
+    wheel.tyre = super::TyreSpring::sampled(0.02, &[0., 3000., 9000., 16_000.], 400_000.)?;
+    wheel.tyre_damping_ns_m = 3500.;
+    wheel.rim_radius_m = Some(0.23);
+    car.suspend(tune);
+    for mass in [0., 720., 0.] {
+        for _ in 0..4 {
+            car.settle(1., mass, Vec3::ZERO, &FLAT, &mut [])?;
+        }
+        let ride = car.suspension().ok_or("ride")?;
+        let load = (3000. + mass) * 9.81 / 4.;
+        let depth = if load > 9000. {
+            0.04 + (load - 9000.) / 350_000.
+        } else {
+            0.02 + (load - 3000.) / 300_000.
+        };
+        let spring = mass * 9.81 / (4. * 49_000.);
+        let drop = spring + depth - 0.034_525;
+        assert!((ride.deflection[0] - depth).abs() < 0.0001, "{:?}", ride.deflection);
+        assert!((ride.loads[0] - load).abs() < 2., "{:?}", ride.loads);
+        assert!((car.body()[13] + drop).abs() < 0.0001, "drop {drop}");
     }
     Ok(())
 }

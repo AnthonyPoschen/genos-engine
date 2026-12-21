@@ -283,6 +283,25 @@ fn vehicle_shadows(track: f32, wheelbase: f32, radius: f32) -> [MovingOccluder; 
     ]
 }
 
+fn tyre_spring(w: &Value, mass: f32, unsprung: f32) -> Result<super::road_motion::TyreSpring, String> {
+    use super::road_motion::TyreSpring;
+    let limit = unsprung * 14400.;
+    let Some(curve) = w.get("tyre_curve") else {
+        return setting(w, "tyre_n_m", mass * 10., limit).map(TyreSpring::linear);
+    };
+    if w.get("tyre_n_m").is_some() {
+        return Err("choose either tyre_curve or tyre_n_m".into());
+    }
+    let step = positive(curve, "step_m")?;
+    let loads = curve.get("loads_n")
+        .and_then(Value::as_array)
+        .ok_or("tyre_curve requires loads_n")?
+        .iter()
+        .map(|v| number(v).ok_or("invalid tyre load"))
+        .collect::<Result<Vec<_>, _>>()?;
+    TyreSpring::sampled(step, &loads, limit)
+}
+
 fn suspension(config: &Value, track: f32, wheelbase: f32, radius: f32) -> Result<Tuning, String> {
     let field = |key, low, high| setting(config, key, low, high);
     let mass = field("mass_kg", 20., 100_000.)?;
@@ -310,7 +329,7 @@ fn suspension(config: &Value, track: f32, wheelbase: f32, radius: f32) -> Result
             rim_radius_m: w.get("rim_radius_m")
                 .map(|_| setting(w, "rim_radius_m", 0., radius))
                 .transpose()?,
-            tyre_n_m: setting(w, "tyre_n_m", mass * 10., unsprung * 14400.)?,
+            tyre: tyre_spring(w, mass, unsprung)?,
             tyre_damping_ns_m: w.get("tyre_damping_ns_m").map_or(Ok(0.), |_| {
                 setting(w, "tyre_damping_ns_m", 0., unsprung * 120.)
             })?,

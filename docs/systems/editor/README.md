@@ -482,11 +482,20 @@ unsprung mass. Specify rates and force limits at the wheel, after linkage levera
 | Field | Meaning |
 | --- | --- |
 | `unsprung_kg` | Mass of one wheel assembly deducted from the sprung mass budget |
-| `tyre_n_m` | Vertical stiffness of one tyre in N/m |
+| `tyre_n_m` | Constant vertical stiffness of one tyre in N/m. Omit when using a curve |
+| `tyre_curve` | Vertical tyre loads `loads_n` at equal deflection intervals `step_m` |
 | `tyre_damping_ns_m` | Optional damping of tyre deflection in N·s/m, default zero |
 | `front_friction_n`, `rear_friction_n` | Optional linkage friction per wheel in N, default zero |
 | `relief_mps` | Maximum suspension speed used in the damper force calculation |
 | `compression_limit_n`, `rebound_limit_n` | Positive force limits in N for each direction |
+
+Specify one of `tyre_n_m` and `tyre_curve`. A curve starts at zero
+deflection and zero load. Supply 2 to 17 strictly increasing loads in N.
+For example, `{"step_m":0.02,"loads_n":[0,3000,9000,16000]}` gives
+6,000 N at 30 mm of deflection. The solver interpolates linearly and
+extends the final slope beyond the last sample. It inverts the same
+curve at each curb load to preserve the authored ride height. Compare
+`tyre_deflection_m` and `load_n` at rest, when damping contributes no force.
 
 Linkage friction can hold the suspension still below the breakaway force.
 During sliding it opposes travel alongside the damper. The wheel readout
@@ -504,7 +513,7 @@ projects the contact velocity and splits each tyre impulse between the
 wheel and chassis. This preserves the tyre's work and the
 total overturning moment while transferring some load through the links.
 
-The tyre supports a quarter of the vehicle weight at rest. The spring supports
+At rest each tyre supports its share of the curb weight. The spring supports
 only the sprung share. The radius is the loaded radius so the initial tyre
 deflection does not change the ride height. A tyre can unload completely.
 Grip and ground reaction follow tyre load. The chassis receives spring,
