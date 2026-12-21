@@ -124,7 +124,7 @@ fn traction_and_torque_together_can_overload_a_wall_from_rest() -> Result<(), St
         if heavy {
             let tune = &mut car.ride.as_mut().ok_or("suspension")?.tune;
             tune.mass_kg *= 4.;
-            tune.spring_n_m *= 4.;
+            tune.spring_n_m = tune.spring_n_m.map(|rate| rate * 4.);
             tune.compression_ns_m *= 4.;
             tune.rebound_ns_m *= 4.;
         }

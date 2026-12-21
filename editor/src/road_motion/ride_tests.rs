@@ -17,7 +17,7 @@ pub(super) fn truck_at(eye: Vec3) -> Result<RoadCar, &'static str> {
     car.suspend(Tuning {
         wheel: None,
         mass_kg: 3000.,
-        spring_n_m: 49_000.,
+        spring_n_m: [49_000.; 2],
         compression_ns_m: 5300.,
         rebound_ns_m: 7400.,
         bump_damping_ns_m: 18000.,
@@ -462,8 +462,10 @@ pub(super) fn compliant_truck() -> Result<RoadCar, &'static str> {
     let mut tune = car.suspension().ok_or("missing suspension")?.tune;
     tune.wheel = Some(super::WheelTuning {
         roll_centers_m: [0.; 2],
+        friction_n: [0.; 2],
         unsprung_kg: 100.,
         tyre_n_m: 200_000.,
+        tyre_damping_ns_m: 0.,
         relief_mps: 0.75,
         compression_limit_n: 2600.,
         rebound_limit_n: 4800.,
@@ -793,10 +795,11 @@ fn a_single_anti_roll_bar_transfers_load_on_its_own_axle() -> Result<(), &'stati
 }
 
 #[test]
-fn measured_ride_height_includes_spring_and_tyre_compliance_in_series() -> Result<(), &'static str> {
+fn measured_ride_height_includes_spring_and_tyre_compliance_in_series() -> Result<(), &'static str>
+{
     let mut car = compliant_truck()?;
     let mut tune = car.suspension().ok_or("ride")?.tune;
-    tune.spring_n_m = 63_528.;
+    tune.spring_n_m = [63_528.; 2];
     tune.wheel.as_mut().ok_or("wheel")?.tyre_n_m = 204_394.;
     car.suspend(tune);
     // 1,270.56 N per wheel gives 20 mm of spring travel and 6.216 mm of tyre flex.
@@ -815,6 +818,40 @@ fn measured_ride_height_includes_spring_and_tyre_compliance_in_series() -> Resul
         assert!((travel - 0.020).abs() < 0.0001, "spring travel {travel}");
     }
     let drop = -car.body()[13];
-    assert!((drop - 0.026216).abs() < 0.0001, "chassis drop {drop}");
+    assert!((drop - 0.026_216).abs() < 0.0001, "chassis drop {drop}");
+    Ok(())
+}
+
+#[test]
+fn linkage_friction_holds_small_loads_and_yields_above_breakaway() -> Result<(), &'static str> {
+    let mut car = compliant_truck()?;
+    let mut tune = car.suspension().ok_or("ride")?.tune;
+    tune.wheel.as_mut().ok_or("wheel")?.friction_n = [500.; 2];
+    tune.wheel.as_mut().ok_or("wheel")?.tyre_damping_ns_m = 7500.;
+    tune.spring_n_m = [40_000., 60_000.];
+    car.suspend(tune);
+    for (mass, sticks) in [(100., true), (400., false)] {
+        for _ in 0..3 {
+            car.settle(1., mass, Vec3::ZERO, &FLAT, &mut [])?;
+        }
+        let ride = car.suspension().ok_or("ride")?;
+        let [fl, _, rl, _] = ride.travel;
+        if sticks {
+            assert!(
+                ride.travel.iter().all(|x| x.abs() < 0.0001),
+                "{:?}",
+                ride.travel
+            );
+            let expected = -mass * 9.81 / (4. * 200_000.);
+            assert!(
+                (car.body()[13] - expected).abs() < 0.00005,
+                "{}",
+                car.body()[13]
+            );
+        } else {
+            assert!(fl > rl && rl > 0.007, "{:?}", ride.travel);
+            assert!(ride.friction.iter().all(|f| f.abs() <= 500.));
+        }
+    }
     Ok(())
 }

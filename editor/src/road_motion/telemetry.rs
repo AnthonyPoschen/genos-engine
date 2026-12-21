@@ -83,6 +83,7 @@ impl RoadCar {
                         ("compression_mps", num(r.compression_rate[i])),
                         ("spring_n", num(r.spring[i])),
                         ("damper_n", num(r.damper[i])),
+                        ("suspension_friction_n", num(r.friction[i])),
                         ("bump_stop", flag(r.travel[i] >= r.tune.bump_m - 0.0001)),
                         ("full_droop", flag(r.travel[i] <= -r.tune.droop_m + 0.0001)),
                     ])

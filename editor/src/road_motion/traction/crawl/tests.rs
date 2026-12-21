@@ -42,7 +42,7 @@ fn angled(height: f32, angle: f32) -> Result<RoadCar, String> {
     tune.grip = 0.68;
     tune.mass_kg = 3075.;
     tune.cg_height_m = 0.81;
-    tune.spring_n_m = 63528.;
+    tune.spring_n_m = [63528.; 2];
     tune.anti_roll_nm_rad = [21000.; 2];
     tune.wheel.as_mut().ok_or("missing wheel")?.roll_centers_m = [0.352, 0.415];
     car.suspend(tune);

@@ -290,6 +290,10 @@ fn suspension(config: &Value, track: f32, wheelbase: f32) -> Result<Tuning, Stri
     let critical = (mass * spring).sqrt();
     let wheel = if let Some(w) = config.get("wheel") {
         let unsprung = setting(w, "unsprung_kg", mass * 0.005, mass * 0.125)?;
+        let friction = |key| {
+            w.get(key)
+                .map_or(Ok(0.), |_| setting(w, key, 0., mass * 9.81))
+        };
         let center = |key| {
             w.get(key)
                 .map(|_| setting(w, key, -0.5 * track, 0.5 * track))
@@ -301,8 +305,12 @@ fn suspension(config: &Value, track: f32, wheelbase: f32) -> Result<Tuning, Stri
                 center("front_roll_center_m")?,
                 center("rear_roll_center_m")?,
             ],
+            friction_n: [friction("front_friction_n")?, friction("rear_friction_n")?],
             unsprung_kg: unsprung,
             tyre_n_m: setting(w, "tyre_n_m", mass * 10., unsprung * 14400.)?,
+            tyre_damping_ns_m: w.get("tyre_damping_ns_m").map_or(Ok(0.), |_| {
+                setting(w, "tyre_damping_ns_m", 0., unsprung * 120.)
+            })?,
             relief_mps: setting(w, "relief_mps", 0.01, 20.)?,
             compression_limit_n: setting(w, "compression_limit_n", 1., mass * 100.)?,
             rebound_limit_n: setting(w, "rebound_limit_n", 1., mass * 100.)?,
@@ -324,11 +332,17 @@ fn suspension(config: &Value, track: f32, wheelbase: f32) -> Result<Tuning, Stri
     Ok(Tuning {
         wheel,
         mass_kg: mass,
-        spring_n_m: spring,
+        spring_n_m: [
+            optional("front_spring_n_m", 2. * mass, 100. * mass, spring)?,
+            spring,
+        ],
         compression_ns_m: field("compression_ns_m", 0.05 * critical, 1.5 * critical)?,
         bump_damping_ns_m: field("bump_damping_ns_m", 0., 4. * critical)?,
         rebound_ns_m: field("rebound_ns_m", 0.05 * critical, 1.5 * critical)?,
-        anti_roll_nm_rad: [front, optional("rear_anti_roll_nm_rad", 0., bar_limit, front)?],
+        anti_roll_nm_rad: [
+            front,
+            optional("rear_anti_roll_nm_rad", 0., bar_limit, front)?,
+        ],
         cg_right_m: right,
         cg_forward_m: forward,
         cg_height_m: field("cg_height_m", 0.01, track)?,

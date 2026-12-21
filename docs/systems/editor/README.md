@@ -464,6 +464,7 @@ Each force acts through the same roll centre as in a driven turn.
 | --- | --- |
 | `mass_kg` | Curb mass including all four wheels |
 | `spring_n_m` | Spring rate per wheel in N/m |
+| `front_spring_n_m` | Optional front override in N/m |
 | `compression_ns_m`, `rebound_ns_m` | Damping in N·s/m on compression and extension |
 | `bump_damping_ns_m` | Extra compression damping at the stop, rising quadratically from 60% travel |
 | `bump_m`, `droop_m` | Upward and downward hub limits from loaded ride height |
@@ -475,14 +476,21 @@ Each force acts through the same roll centre as in a driven turn.
 
 Add an optional `wheel` object inside `suspension` for independent vertical
 wheel motion. Without it the tyre follows the road with no tyre flex or
-unsprung mass. Specify all five fields at the wheel, after linkage leverage.
+unsprung mass. Specify rates and force limits at the wheel, after linkage leverage.
 
 | Field | Meaning |
 | --- | --- |
 | `unsprung_kg` | Mass of one wheel assembly deducted from the sprung mass budget |
 | `tyre_n_m` | Vertical stiffness of one tyre in N/m |
+| `tyre_damping_ns_m` | Optional damping of tyre deflection in N·s/m, default zero |
+| `front_friction_n`, `rear_friction_n` | Optional linkage friction per wheel in N, default zero |
 | `relief_mps` | Maximum suspension speed used in the damper force calculation |
 | `compression_limit_n`, `rebound_limit_n` | Positive force limits in N for each direction |
+
+Linkage friction can hold the suspension still below the breakaway force.
+During sliding it opposes travel alongside the damper. The wheel readout
+reports `suspension_friction_n` separately. Include tyre damping when
+modelling friction so that bounce can decay while the linkage holds.
 
 Two optional heights, `front_roll_center_m` and `rear_roll_center_m`, set
 the roll centres above the road at loaded ride height. Both default to
