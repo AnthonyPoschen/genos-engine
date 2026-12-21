@@ -1384,12 +1384,8 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     for value in grid.at.into_iter().chain([pack.debug_view]) {
         push_u32(&mut bytes, value);
     }
-    if let Some(mask) = pack.scope_mask {
-        for value in mask.centre.into_iter().chain([mask.radius, mask.zoom]).chain(mask.offset).chain([0.; 2]) {
-            push_f32(&mut bytes, value);
-        }
-    } else {
-        bytes.extend_from_slice(&[0; 32]);
+    for value in pack.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words) {
+        push_f32(&mut bytes, value);
     }
     debug_assert_eq!(bytes.len(), SCENE_TAIL);
     for lamp in &pack.lamps[..lamp_count] {

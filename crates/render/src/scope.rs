@@ -158,6 +158,12 @@ pub(crate) struct ScopeMask {
 }
 
 impl ScopeMask {
+    pub fn lighting_words(self) -> [f32; 8] {
+        let [cx, cy] = self.centre;
+        let [dx, dy] = self.offset;
+        [cx, cy, self.radius, self.zoom, dx, dy, 0., 0.]
+    }
+
     pub fn project(self, matrix: [f32; 16]) -> [f32; 16] {
         let mut zoom = magnify(matrix, self.zoom);
         let [dx, dy] = self.offset;
