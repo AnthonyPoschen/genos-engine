@@ -150,7 +150,7 @@ pub(crate) fn frame_views(
     view_proj: &[f32; 16],
     lens: Option<(&[f32; 16], f32)>,
 ) -> FrameDemand {
-    calculate(world, camera, [width, height], view_proj, lens, None)
+    calculate(world, camera, [width, height], view_proj, lens, None, None)
 }
 
 fn calculate(
@@ -160,6 +160,7 @@ fn calculate(
     view_proj: &[f32; 16],
     lens: Option<(&[f32; 16], f32)>,
     projected: Option<(&mut DemandCache, &crate::pack::Pack)>,
+    resident: Option<&genos_load::Streamer>,
 ) -> FrameDemand {
     let color = atlas_live(&world.color_atlas);
     let normal = atlas_live(&world.normal_atlas);
@@ -178,16 +179,21 @@ fn calculate(
     };
     if let Some((cache, pack)) = projected {
         cache.prepare(&mut frame, pack);
+        if let Some(streamer) = resident {
+            if let Some(full) = frame.full_detail(pack, streamer, color, normal, &mut cache.finest) {
+                return full;
+            }
+        }
     }
     if color || normal {
         frame.sample_crowd(color, normal);
     }
     if let Some(index) = texture_index(color, normal, true) {
-        let view = atlas_view(&mut frame, index, true, &mut out.parts);
+        let view = atlas_view(&mut frame, index, true, &mut out.parts, 0..world.objects.len());
         out.views.push(view);
     }
     if let Some(index) = texture_index(color, normal, false) {
-        let view = atlas_view(&mut frame, index, false, &mut out.parts);
+        let view = atlas_view(&mut frame, index, false, &mut out.parts, 0..world.objects.len());
         out.views.push(view);
     }
     for streamed in &world.stream_textures {
@@ -255,6 +261,74 @@ struct Projection<'a> {
 }
 
 impl Frame<'_> {
+    // A visible group can prove that a shared atlas must stay at mip zero.
+    // Only take this shortcut when every texture is already fully resident,
+    // so no upload priority depends on the exact distance or footprint.
+    fn full_detail(
+        &mut self,
+        pack: &crate::pack::Pack,
+        streamer: &genos_load::Streamer,
+        color: bool,
+        normal: bool,
+        finest: &mut [Option<usize>; 2],
+    ) -> Option<FrameDemand> {
+        let count = usize::from(color) + usize::from(normal);
+        if count == 0 || !self.world.stream_textures.is_empty()
+            || streamer.texture_count() != count
+            || (0..count).any(|i| streamer.finest_resident(i) != Some(0))
+            || !crate::gate::guard(crate::gate::ATLAS_FINEST_DRAW)
+        {
+            return None;
+        }
+        let mut views = Vec::with_capacity(count);
+        let mut parts = Vec::new();
+        let world = self.world;
+        let matrix = self.view_proj;
+        let eye = self.eye;
+        for want_color in [true, false] {
+            let Some(i) = texture_index(color, normal, want_color) else { continue };
+            // Recheck last frame's winner with today's matrix and bounds.
+            // No cached visibility decision survives a turn or a scene edit.
+            let mut prove = |index| {
+                let view = atlas_view(self, i, want_color, &mut parts, std::iter::once(index));
+                // merge_hit compares normalized UV lengths. Bound either texel
+                // axis of any finer winner, even on a non-square atlas.
+                let step = footprint(view.derivatives?) * 1.001;
+                let bound = Derivatives { dudx: step, dvdy: step, dvdx: 0., dudy: 0. };
+                (view.visible && step > 0. && streamer.wanted_for(i, bound) == Some(0))
+                    .then_some((index, view))
+            };
+            let mut found = finest[i].and_then(&mut prove);
+            // Try the visible draws first. The reference set can include
+            // additional visible objects beyond the draw cap.
+            for packed in [true, false] {
+                if found.is_some() { break; }
+                let mut near = Vec::new();
+                let consider = |index: usize| {
+                    let Some(item) = world.objects.get(index) else { return };
+                    if item.hidden || !in_view(matrix, item.bounds) { return; }
+                    let Some(surface) = atlas_surface(world, &item.kind) else { return };
+                    let rect = if want_color { surface.color } else { surface.normal };
+                    if rect[2] == 0 || rect[3] == 0 { return; }
+                    near.push((bounds_distance(item.bounds, eye), index));
+                };
+                if packed {
+                    pack.draw_object.iter().copied().for_each(consider);
+                } else {
+                    (0..world.objects.len()).for_each(consider);
+                }
+                // Spend at most a small batch of direct triangle projections
+                // before leaving the full scan to the parallel sampler.
+                near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                found = near.into_iter().take(32).find_map(|(_, index)| prove(index));
+            }
+            let (index, view) = found?;
+            finest[i] = Some(index);
+            views.push(view);
+        }
+        Some(FrameDemand { views, parts })
+    }
+
     // A crowd can share bind-pose geometry but each projected footprint
     // still depends on its own transform. Split only the independent samples.
     // atlas_view folds the results in draw order just as on the serial path.
@@ -443,11 +517,21 @@ fn atlas_live(atlas: &crate::world::MaterialAtlas) -> bool {
     u64::try_from(atlas.rgba.len()).unwrap_or(0) >= texels
 }
 
+fn atlas_surface<'a>(world: &'a World, kind: &DrawKind) -> Option<&'a crate::Surface> {
+    let slot = match kind {
+        DrawKind::Mesh { surface, .. } | DrawKind::SkinnedMesh { surface, .. } => (*surface)?,
+        DrawKind::Terrain { surface, .. } => *surface,
+        DrawKind::Fixed(_) | DrawKind::Particles { .. } | DrawKind::Shader { .. } => return None,
+    };
+    world.surfaces.get(slot)
+}
+
 fn atlas_view(
     frame: &mut Frame<'_>,
     index: usize,
     color: bool,
     parts: &mut Vec<PartDemand>,
+    candidates: impl Iterator<Item = usize>,
 ) -> TextureView {
     let world = frame.world;
     let atlas = if color {
@@ -456,15 +540,9 @@ fn atlas_view(
         &world.normal_atlas
     };
     let mut view = Hit::FAR.view(index);
-    for (object, item) in world.objects.iter().enumerate() {
-        let surface = match &item.kind {
-            DrawKind::Mesh { surface, .. } | DrawKind::SkinnedMesh { surface, .. } => *surface,
-            DrawKind::Terrain { surface, .. } => Some(*surface),
-            DrawKind::Fixed(_) | DrawKind::Particles { .. } | DrawKind::Shader { .. } => continue,
-        };
-        let Some(surface) = surface.and_then(|slot| world.surfaces.get(slot)) else {
-            continue;
-        };
+    for object in candidates {
+        let Some(item) = world.objects.get(object) else { continue };
+        let Some(surface) = atlas_surface(world, &item.kind) else { continue };
         let rect = if color { surface.color } else { surface.normal };
         let occlusion = if color { None } else { world.mesh_occlusion(&item.kind) };
         let maps = [Some((rect, &[][..])), occlusion.map(|map| (map.rect.map(u32::from), map.texcoords.as_slice()))];

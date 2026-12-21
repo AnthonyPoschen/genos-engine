@@ -1296,7 +1296,7 @@ impl Renderer {
         let demand = self.gpu.demand_cache.views(
             world, camera, ([self.width, self.height], &matrix),
             zoom.as_ref().map(|vp| (vp, f32::from_bits(self.gpu.scope_lens[2]))),
-            &pack, &self.gpu.streamer,
+            (&pack, readback), &self.gpu.streamer,
         );
         checkpoint("views");
         self.gpu.tick_materials(self.memory.accounted(), &demand.views)?;

@@ -628,6 +628,14 @@ model scale, UV density, atlas rectangle and scope magnification. Terrain
 keeps its world-space calculation. Tiny static triangles and quads, alternate
 occlusion UVs and meshes without reliable density use direct sampling.
 
+When the object count exceeds the draw limit and every shared atlas is
+fully resident, the renderer rechecks the previous finest draw and then
+nearby candidates. A visible draw can settle the whole atlas at mip zero
+if even the longer texel axis requires it. Otherwise the full scan runs.
+An independent streamed texture also requires the full scan. Interactive
+probes list the examined parts. Use a readback frame or validation mode
+for the complete per-part list.
+
 New and approaching groups request finer detail immediately. The pending
 list contains only visible groups that can drop detail. Each frame the
 oldest requests go first, with larger projected objects winning ties. Up

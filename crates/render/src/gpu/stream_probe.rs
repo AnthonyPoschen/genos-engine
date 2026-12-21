@@ -37,6 +37,8 @@ pub struct StreamPartProbe {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StreamProbe {
     pub textures: Vec<StreamTextureProbe>,
+    /// Parts examined for demand. Capture with readback for the full list,
+    /// including draws skipped once every atlas was known to need mip zero.
     pub parts: Vec<StreamPartProbe>,
 }
 

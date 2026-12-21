@@ -11,6 +11,7 @@ type Missing<'a> = HashMap<u64, (&'a [[f32; 3]], &'a [[f32; 2]])>;
 
 #[derive(Default)]
 pub(crate) struct DemandCache {
+    pub(super) finest: [Option<usize>; 2],
     reference: bool,
     validate: bool,
     densities: HashMap<u64, (Option<f32>, u64)>,
@@ -279,14 +280,32 @@ impl DemandCache {
         camera: &Camera,
         (size, matrix): ([u32; 2], &[f32; 16]),
         lens: Option<(&[f32; 16], f32)>,
-        pack: &Pack,
+        (pack, readback): (&Pack, bool),
         streamer: &Streamer,
     ) -> FrameDemand {
         let reference = || frame_views(world, camera, size[0], size[1], matrix, lens);
         if self.reference {
             return reference();
         }
-        let demand = calculate(world, camera, size, matrix, lens, Some((self, pack)));
+        let fast = !readback && !self.validate && world.objects.len() > crate::pack::MAX_OBJECTS;
+        let demand = calculate(world, camera, size, matrix, lens, Some((self, pack)), fast.then_some(streamer));
+        // A full scan can find a fine chart outside the nearest group.
+        // Remember only the object index. Recompute its demand next frame.
+        if fast && demand.parts.len() > crate::pack::MAX_OBJECTS {
+            let mut best = [f32::INFINITY; 2];
+            for part in &demand.parts {
+                if !part.visible || part.texture >= best.len() {
+                    continue;
+                }
+                if let Some(d) = part.derivatives {
+                    let step = super::footprint(d);
+                    if step > 0. && step < best[part.texture] {
+                        best[part.texture] = step;
+                        self.finest[part.texture] = Some(part.object);
+                    }
+                }
+            }
+        }
         if self.validate {
             let old = reference();
             assert_eq!(old.parts.len(), demand.parts.len());
@@ -444,6 +463,7 @@ mod tests {
             &matrix,
             None,
             Some((&mut cache, &pack)),
+            None,
         );
         assert_eq!((cache.groups.len(), cache.hits, cache.misses), (1, 2, 2));
         let detail = |part: &super::super::PartDemand| {
@@ -457,6 +477,7 @@ mod tests {
             &matrix,
             Some((&matrix, 4.)),
             Some((&mut cache, &pack)),
+            None,
         );
         assert_eq!(cache.misses, 0);
         let old = frame_views(&world, &camera, 8, 8, &matrix, Some((&matrix, 4.)));
@@ -472,8 +493,27 @@ mod tests {
             &matrix,
             None,
             Some((&mut cache, &pack)),
+            None,
         );
         assert!(!hidden.parts[0].visible);
         assert!(hidden.parts[1].visible);
+        // Fully resident and magnified. The visible group alone proves
+        // full detail. Missing mips must still take the full priority scan.
+        for levels in [&[4096_u64][..], &[4096, 1024][..]] {
+            let mut streamer = Streamer::new(0, 0., 0);
+            streamer.add_texture(32, 32, levels);
+            let demand = calculate(
+                &world,
+                &camera,
+                [1024, 1024],
+                &matrix,
+                None,
+                Some((&mut cache, &pack)),
+                Some(&streamer),
+            );
+            assert_eq!(demand.parts.len(), levels.len());
+            let d = demand.views[0].derivatives.expect("visible atlas");
+            assert_eq!(streamer.wanted_for(0, d), Some(0));
+        }
     }
 }
