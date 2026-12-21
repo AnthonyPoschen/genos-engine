@@ -283,7 +283,7 @@ fn vehicle_shadows(track: f32, wheelbase: f32, radius: f32) -> [MovingOccluder; 
     ]
 }
 
-fn suspension(config: &Value, track: f32, wheelbase: f32) -> Result<Tuning, String> {
+fn suspension(config: &Value, track: f32, wheelbase: f32, radius: f32) -> Result<Tuning, String> {
     let field = |key, low, high| setting(config, key, low, high);
     let mass = field("mass_kg", 20., 100_000.)?;
     let spring = field("spring_n_m", 2. * mass, 100. * mass)?;
@@ -307,6 +307,9 @@ fn suspension(config: &Value, track: f32, wheelbase: f32) -> Result<Tuning, Stri
             ],
             friction_n: [friction("front_friction_n")?, friction("rear_friction_n")?],
             unsprung_kg: unsprung,
+            rim_radius_m: w.get("rim_radius_m")
+                .map(|_| setting(w, "rim_radius_m", 0., radius))
+                .transpose()?,
             tyre_n_m: setting(w, "tyre_n_m", mass * 10., unsprung * 14400.)?,
             tyre_damping_ns_m: w.get("tyre_damping_ns_m").map_or(Ok(0.), |_| {
                 setting(w, "tyre_damping_ns_m", 0., unsprung * 120.)
@@ -552,11 +555,13 @@ impl Preview {
             car.set_steering(Steering {
                 inner_degrees: setting(settings, "inner_degrees", 1., 70.)?,
                 lock_seconds: setting(settings, "lock_seconds", 0.1, 5.)?,
-                return_seconds: setting(settings, "return_seconds", 0.05, 5.)?,
+                return_seconds: settings.get("return_seconds")
+                    .map(|_| setting(settings, "return_seconds", 0.05, 5.))
+                    .transpose()?,
             });
         }
         if let Some(settings) = command.get("suspension") {
-            car.suspend(suspension(settings, track, wheelbase)?);
+            car.suspend(suspension(settings, track, wheelbase, radius)?);
         }
         if let Some(config) = command.get("tyres") {
             if let Some(surfaces) = command.get("surfaces") {
@@ -786,13 +791,18 @@ impl Preview {
             world.moving_occluders.clear();
             world.moving_occluders.extend(shadows);
         }
-        let poses = std::iter::once(self.car.body()).chain(wheels);
-        for (parts, pose) in self.parts.iter().zip(poses) {
-            if !parts
-                .iter()
-                .all(|p| p.place(world, Mat4::from_cols(pose)).is_some())
-            {
-                return false;
+        if !self.parts[0].iter().all(|part| part.place(world, body).is_some()) {
+            return false;
+        }
+        for (i, wheel) in wheels.into_iter().enumerate() {
+            let hub = Mat4::from_cols(wheel);
+            for part in &self.parts[i + 1] {
+                // Wheel spin is around local X. Only the outer parts flex.
+                let extent = [1, 2].map(|k| part.bounds.center[k].abs() + part.bounds.half[k]);
+                let pose = self.car.wheel_part(i, hub, extent[0].max(extent[1]));
+                if part.place(world, pose).is_none() {
+                    return false;
+                }
             }
         }
         self.poses.iter().all(|group| group.place(body, world))
