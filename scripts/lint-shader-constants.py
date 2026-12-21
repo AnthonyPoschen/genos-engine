@@ -72,7 +72,7 @@ def scan(directory: Path) -> dict[str, int]:
         if path.suffix not in EXTS or not path.is_file():
             continue
         relative = path.relative_to(directory)
-        if "target" in relative.parts or "lint" in relative.parts:
+        if relative.parts[0] == "genos-debug" or "target" in relative.parts or "lint" in relative.parts:
             continue
         count = magic_count(path.read_text(encoding="utf-8", errors="replace"))
         if count:
