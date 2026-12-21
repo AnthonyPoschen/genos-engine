@@ -43,7 +43,7 @@ separately caused about 22,000 buffer allocations during startup on a regional m
 
 `Renderer::set_defocus` controls scene softness on the current view. Read it back with `Renderer::defocus`.
 Values above zero replace the edge filter with a square blur in the display resolve.
-The overlay stays sharp. Zero returns to the selected antialias mode.
+Values up to one blend in a seven-tap-wide filter. From one to two, the filter grows to thirteen taps per axis. From two to four, the same taps spread out and rotate to cover a wider area. The overlay stays sharp. Zero returns to the selected antialias mode.
 The resolve supports 8-bit and 10-bit packed display formats. Floating-point scRGB bypasses it.
 Run `cargo test -p genos-render --test gate_presented transient_defocus -- --nocapture`
 to compare horizontal edge contrast before, during and after the effect.

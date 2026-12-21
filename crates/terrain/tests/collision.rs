@@ -229,7 +229,11 @@ fn breaking_sections_opens_their_path_and_only_the_damaged_house_collapses() -> 
         "timber"
     );
     assert!(!scene.destroy_piece(0, 2));
+    let center = Vec3::new(0., 1., 5.);
+    assert_eq!(scene.pieces_in_sphere(center, 1.9).len(), 1);
+    assert_eq!(scene.pieces_in_sphere(center, 2.1).len(), 2);
     assert!(scene.destroy_piece(gate, 2));
+    assert_eq!(scene.pieces_in_sphere(center, 1.9).len(), 0);
     let (_, blocked) = scene.walk(Vec3::new(0., 0., 7.), -Vec3::Z * 4., None, &|_| Some(0.));
     assert!(!blocked && hit(0.).is_none());
     assert!(scene.destroy_piece(east, 2));

@@ -250,3 +250,15 @@ impl Structure {
         !settled
     }
 }
+
+impl super::Stream {
+    pub(crate) fn piece_draws(&self, structure: &str) -> Vec<(&str, usize)> {
+        let first = self.base - self.models;
+        self.damage.structures.get(structure).into_iter()
+            .flat_map(|group| &group.draws)
+            .filter_map(|draw| match &draw.stage {
+                Stage::Intact(name) => Some((name.as_str(), first + draw.index)),
+                _ => None,
+            }).collect()
+    }
+}

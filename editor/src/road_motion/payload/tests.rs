@@ -138,7 +138,13 @@ fn presented_turns_transfer_weight_through_the_roll_centres() -> Result<(), &'st
         }
         let r = car.suspension().ok_or("ride")?;
         let [fl, fr, rl, rr] = r.loads;
-        Ok((r.offset.z, fl + rl - fr - rr))
+        assert!(fl > fr && rl > rr);
+        // The contact points move with roll. Check the actual restoring
+        // moment against m * v * yaw_rate * height above the road.
+        let moment: f32 = r.patches.iter().zip(r.loads).map(|(p, n)| -p.arm.x * n).sum();
+        let expected = r.tune.mass_kg * 5. * 0.4 * -r.patches[0].arm.y;
+        assert!((moment / expected - 1.).abs() < 0.05, "{moment} vs {expected}");
+        Ok((r.offset.z, moment))
     };
     let (ground, low) = turn(0.)?;
     let (raised, high) = turn(0.4)?;

@@ -78,6 +78,28 @@ impl Obstacles {
             .map(|(range, piece)| (range.start, piece))
     }
 
+    /// Active breakable surfaces touching a world-space sphere. Return one
+    /// triangle per piece, including when it spans several primitives.
+    #[must_use]
+    pub fn pieces_in_sphere(&self, center: super::Vec3, radius: f32) -> Vec<usize> {
+        if self.solid.tree.is_empty() || !radius.is_finite() || radius < 0. {
+            return Vec::new();
+        }
+        let extent = super::Vec3::new(radius, radius, radius);
+        let bounds = super::Bounds { lo: center - extent, hi: center + extent };
+        let state = self.read_damage();
+        let mut hits = BTreeMap::new();
+        self.solid.visit(0, bounds, &mut |face| {
+            let Some(piece) = self.piece(face.id) else { return };
+            if !state.disabled(face.id)
+                && (super::nearest(center, face.points) - center).length_squared() <= radius * radius
+            {
+                hits.entry((&piece.structure, &piece.piece)).or_insert(face.id);
+            }
+        });
+        hits.into_values().collect()
+    }
+
     /// Changes once per break, including any collapse, and once per nonempty reset.
     #[must_use]
     pub fn damage_revision(&self) -> u64 {

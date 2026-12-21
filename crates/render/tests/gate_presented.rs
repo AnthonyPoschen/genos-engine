@@ -2508,6 +2508,9 @@ fn transient_defocus_softens_the_presented_world_and_releases_it() {
     let before = contrast(&settled(window, renderer, &world, &camera, DebugView::default()));
     renderer.set_defocus(1.0);
     let blurred = contrast(&PresentedFrame::from_draw(window, renderer, &world, &camera));
+    renderer.set_defocus(4.0);
+    let wide = contrast(&PresentedFrame::from_draw(window, renderer, &world, &camera));
+    assert!(wide < blurred * 0.6, "wide blur edge energy {wide}, normal blur {blurred} (guard defocus)");
     renderer.set_defocus(0.0);
     let after = contrast(&PresentedFrame::from_draw(window, renderer, &world, &camera));
     eprintln!("horizontal edge energy before {before}, blurred {blurred}, restored {after}");

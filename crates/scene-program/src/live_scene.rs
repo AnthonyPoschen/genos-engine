@@ -273,6 +273,13 @@ impl LiveScene {
         self.app.terrain.as_ref().map(|stream| &stream.ground.obstacles)
     }
 
+    /// Original piece names and world object indices, one per material draw.
+    /// Rebind after a topology edit. Hidden pieces retain their indices.
+    #[must_use]
+    pub fn terrain_piece_draws(&self, structure: &str) -> Vec<(&str, usize)> {
+        self.app.terrain.as_ref().map_or_else(Vec::new, |s| s.piece_draws(structure))
+    }
+
     /// Apply changes to terrain obstacles and advance visible collapses by `dt` seconds.
     pub fn sync_terrain_damage(&mut self, dt: f32) {
         if let (Some(stream), Show::Still(world)) = (&mut self.app.terrain, &mut self.app.show) {
