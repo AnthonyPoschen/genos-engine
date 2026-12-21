@@ -626,6 +626,9 @@ pub trait Preview {
 }
 
 /// Advance scene loading without streaming terrain around a separate world's camera.
+///
+/// # Errors
+/// Returns the scene loading error if the next batch cannot be streamed.
 pub fn pump_scene(
     live: &mut LiveScene,
     camera: &mut genos_scene::Camera,
@@ -764,27 +767,27 @@ mod tests {
         let chart = scope_fixture::wall_world(&camera);
         let mut applied_scope = |preview: Option<&dyn Preview>| {
             apply_graphics(&mut renderer, preview, filter, Antialias::Off);
-            renderer.draw(&chart, &camera, false).expect("scope frame");
-            (renderer.scope().copied(), renderer.native_scope_active())
+            renderer.draw(&chart, &camera, false)?;
+            Ok::<_, String>((renderer.scope().copied(), renderer.native_scope_active()))
         };
         let optic = scope_fixture::acog_view([0.; 3], genos_scene::ScopeSettings::default());
         let mut game = Game { optic: Some(optic), ..Game::default() };
-        assert_eq!(applied_scope(Some(&game)), (Some(optic), true));
+        assert_eq!(applied_scope(Some(&game))?, (Some(optic), true));
         game.menu = Some(PlayMenu { title: "Pause".into(), status: String::new(), choices: vec![], enabled: false });
-        assert_eq!(applied_scope(Some(&game)), (None, false));
+        assert_eq!(applied_scope(Some(&game))?, (None, false));
         game.menu = None;
-        assert_eq!(applied_scope(Some(&game)), (Some(optic), true));
+        assert_eq!(applied_scope(Some(&game))?, (Some(optic), true));
         game.studio = Some(scope_fixture::dark_world());
-        assert_eq!(applied_scope(Some(&game)), (None, false));
+        assert_eq!(applied_scope(Some(&game))?, (None, false));
         game.studio = None;
-        assert_eq!(applied_scope(Some(&game)), (Some(optic), true));
+        assert_eq!(applied_scope(Some(&game))?, (Some(optic), true));
         game.optic = Some(scope_fixture::acog_view([0.004, 0., 0.015], optic.settings));
-        assert_eq!(applied_scope(Some(&game)), (game.optic, false));
+        assert_eq!(applied_scope(Some(&game))?, (game.optic, false));
         game.optic = None;
-        assert_eq!(applied_scope(Some(&game)), (None, false));
+        assert_eq!(applied_scope(Some(&game))?, (None, false));
         game.optic = Some(optic);
-        assert_eq!(applied_scope(Some(&game)), (Some(optic), true));
-        assert_eq!(applied_scope(None), (None, false));
+        assert_eq!(applied_scope(Some(&game))?, (Some(optic), true));
+        assert_eq!(applied_scope(None)?, (None, false));
         Ok(())
     }
 
