@@ -2511,7 +2511,7 @@ fn transient_defocus_softens_the_presented_world_and_releases_it() {
     renderer.set_defocus(0.0);
     let after = contrast(&PresentedFrame::from_draw(window, renderer, &world, &camera));
     eprintln!("horizontal edge energy before {before}, blurred {blurred}, restored {after}");
-    assert!(blurred < before * 0.5 && after > before * 0.75);
+    assert!(blurred < before * 0.5 && after > before * 0.75, "edge energy {before} -> {blurred} -> {after} (guard defocus)");
 }
 
 include!("gate_presented/optics.rs");
