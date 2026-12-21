@@ -86,7 +86,7 @@ impl Axles {
 pub(super) struct Steering {
     pub inner_degrees: f32,
     pub lock_seconds: f32,
-    pub return_seconds: f32,
+    pub return_seconds: Option<f32>,
 }
 
 #[derive(Clone)]
@@ -151,7 +151,7 @@ impl RoadCar {
             rack: Steering {
                 inner_degrees: 37.,
                 lock_seconds: 0.8,
-                return_seconds: 0.38,
+                return_seconds: Some(0.38),
             },
             steering: 0.0,
             reversal_span: 0.,
@@ -226,11 +226,8 @@ impl RoadCar {
 
     fn steer(&mut self, input: f32, dt: f32) {
         let target = input.clamp(-1., 1.);
-        let time = if target == 0. {
-            self.rack.return_seconds
-        } else {
-            self.rack.lock_seconds * (1. + 0.3 * (self.speed.abs() / 23.).min(1.))
-        };
+        let lock = self.rack.lock_seconds * (1. + 0.3 * (self.speed.abs() / 23.).min(1.));
+        let time = if target == 0. { self.rack.return_seconds.unwrap_or(lock) } else { lock };
         // Cross the centre on a straight line between the current angle
         // and its mirror. The tap curve resumes outside that interval.
         if target * self.steering < 0. && self.reversal_span == 0. {

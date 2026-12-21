@@ -12,7 +12,7 @@ pub(super) fn truck_at(eye: Vec3) -> Result<RoadCar, &'static str> {
     car.set_steering(super::Steering {
         inner_degrees: 43.,
         lock_seconds: 0.84,
-        return_seconds: 0.38,
+        return_seconds: Some(0.38),
     });
     car.suspend(Tuning {
         wheel: None,
@@ -851,6 +851,26 @@ fn linkage_friction_holds_small_loads_and_yields_above_breakaway() -> Result<(),
         } else {
             assert!(fl > rl && rl > 0.007, "{:?}", ride.travel);
             assert!(ride.friction.iter().all(|f| f.abs() <= 500.));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn matched_steering_retraces_the_tap_at_each_speed() -> Result<(), &'static str> {
+    for speed in [0., 8.333, 27.778] {
+        let mut car = truck()?;
+        car.speed = speed;
+        car.rack.return_seconds = None;
+        let mut angles = Vec::new();
+        for _ in 0..60 {
+            angles.push(car.inner_degrees());
+            car.steer(1., 1. / 120.);
+        }
+        assert!(car.inner_degrees() > 8.);
+        for angle in angles.into_iter().rev() {
+            car.steer(0., 1. / 120.);
+            assert!((car.inner_degrees() - angle).abs() < 0.001);
         }
     }
     Ok(())

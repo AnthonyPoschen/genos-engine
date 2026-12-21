@@ -552,7 +552,9 @@ impl Preview {
             car.set_steering(Steering {
                 inner_degrees: setting(settings, "inner_degrees", 1., 70.)?,
                 lock_seconds: setting(settings, "lock_seconds", 0.1, 5.)?,
-                return_seconds: setting(settings, "return_seconds", 0.05, 5.)?,
+                return_seconds: settings.get("return_seconds")
+                    .map(|_| setting(settings, "return_seconds", 0.05, 5.))
+                    .transpose()?,
             });
         }
         if let Some(settings) = command.get("suspension") {
