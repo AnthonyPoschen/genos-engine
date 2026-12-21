@@ -164,7 +164,7 @@ impl Suspension {
                 super::contact::normal_at(body.position + *arm, ground, axles.radius);
         }
         let [fl, fr, rl, rr] = pose.hubs.map(|p| p.y);
-        let grade = (fl - fr + rl - rr) / (2. * axles.track);
+        let grade = ((fr - fl) + (rr - rl)) / (2. * axles.track);
         let pitch = (fl + fr - rl - rr) / (2. * axles.wheelbase);
         self.offset = Vec3::new(
             body.position.y + body.orientation.rotate(Vec3::Y * axles.radius - self.cg).y - (fl + fr + rl + rr) * 0.25,

@@ -704,3 +704,14 @@ fn parked_load_compresses_the_near_corner_and_releases() -> Result<(), &'static 
     }
     Ok(())
 }
+
+#[test]
+fn a_truck_aligned_with_the_bank_reports_no_body_lean() -> Result<(), &'static str> {
+    let bank = |p: Vec3| Some(0.08 * p.x);
+    let mut car = RoadCar::new(Vec3::ZERO, 0., 3.3, 1.82, 0.47, &bank).ok_or("bank")?;
+    car.suspend(compliant_truck()?.suspension().ok_or("ride")?.tune);
+    car.step(1. / 120., 0., 0., false, &bank);
+    let roll = car.suspension().ok_or("ride")?.offset.z;
+    assert!(roll.abs() < 0.001, "relative roll {roll}");
+    Ok(())
+}
