@@ -378,7 +378,8 @@ impl<'a> Controls<'a> {
 }
 
 pub(super) fn mouse_look([dx, dy]: [f32; 2]) -> [f32; 2] {
-    [dx * 0.008, -dy * 0.008]
+    const RADIANS_PER_COUNT: f32 = std::f32::consts::TAU / 10_000.;
+    [dx * RADIANS_PER_COUNT, -dy * RADIANS_PER_COUNT]
 }
 
 fn stop_captured_play(project: &dyn Preview, input: Option<&InputSystem>) -> bool {

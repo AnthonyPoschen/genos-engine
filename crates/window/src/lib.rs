@@ -90,8 +90,8 @@ struct RawPump {
     height: i32,
     closing: i32,
     focused: i32,
-    mouse_dx: i32,
-    mouse_dy: i32,
+    mouse_dx: f64,
+    mouse_dy: f64,
     capture_click: i32,
     key_w: i32,
     key_a: i32,
@@ -913,7 +913,7 @@ mod tests {
         let blob = &text[start..idx];
         let at = blob.rfind("\"at\": [")?;
         let size = blob.rfind("\"size\": [")?;
-        let addr = blob.rfind("\"address\": \"")?;
+        let addr = blob[..at].rfind("\"address\": \"")?;
         let (ax, ay) = pair_after(&blob[at..])?;
         let (sx, sy) = pair_after(&blob[size..])?;
         let addr_text = &blob[addr..];

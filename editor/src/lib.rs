@@ -1089,6 +1089,17 @@ mod navigation_tests {
     use genos_scene::Vec3;
 
     #[test]
+    fn captured_look_tracks_fractional_counts_and_distance() {
+        use super::preview::mouse_look;
+        use std::f32::consts::TAU;
+
+        let [yaw, pitch] = mouse_look([0.25, 0.5]);
+        assert!((yaw * 40_000. - TAU).abs() < 1e-6);
+        assert!((pitch * 20_000. + TAU).abs() < 1e-6);
+        assert_eq!(mouse_look([0.5, 1.]), [2. * yaw, 2. * pitch]);
+    }
+
+    #[test]
     fn mouse_look_uses_each_delta_once_even_if_the_compositor_refuses_capture() -> Result<(), String> {
         use super::{preview::mouse_look, PointerLock};
         let origin = [100., 200.];

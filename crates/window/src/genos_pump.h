@@ -16,8 +16,8 @@ struct GenosPump {
     int height;
     int closing;
     int focused;
-    int mouse_dx;
-    int mouse_dy;
+    double mouse_dx;
+    double mouse_dy;
     int capture_click;
     int key_w;
     int key_a;
