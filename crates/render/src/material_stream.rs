@@ -9,6 +9,7 @@ mod projected;
 pub(crate) use projected::DemandCache;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use genos_load::{Derivatives, TextureView};
 use genos_scene::Camera;
@@ -20,7 +21,7 @@ use crate::world::{in_view, transform_pose, Bounds, DrawKind, World};
 pub struct MipLevel {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
 }
 
 /// Box-filtered chain down to 1×1.
@@ -42,11 +43,6 @@ impl Chain {
             .map(|level| u64::try_from(level.rgba.len()).unwrap_or(u64::MAX))
             .collect()
     }
-
-    #[must_use]
-    pub fn total_bytes(&self) -> u64 {
-        self.level_bytes().into_iter().sum()
-    }
 }
 
 /// `rgba` is the full image. A short buffer is not a chain.
@@ -56,10 +52,10 @@ pub fn mip_chain(width: u32, height: u32, rgba: &[u8]) -> Option<Chain> {
     if width == 0 || height == 0 || rgba.len() < texels {
         return None;
     }
-    Some(rgba_chain(width, height, rgba[..texels].to_vec()))
+    Some(rgba_chain(width, height, rgba[..texels].to_vec().into()))
 }
 
-pub(crate) fn rgba_chain(width: u32, height: u32, rgba: Vec<u8>) -> Chain {
+pub(crate) fn rgba_chain(width: u32, height: u32, rgba: Arc<Vec<u8>>) -> Chain {
     let mut levels = Vec::new();
     let mut level = MipLevel { width, height, rgba };
     loop {
@@ -689,7 +685,7 @@ pub(crate) fn downsample(w: u32, h: u32, source: &[u8]) -> MipLevel {
     MipLevel {
         width,
         height,
-        rgba,
+        rgba: rgba.into(),
     }
 }
 
@@ -827,11 +823,11 @@ mod tests {
             format: 37,
         });
         assert_eq!(chain.levels.len(), 2);
-        assert_eq!(chain.levels[1].rgba, vec![10, 20, 30, 255]);
+        assert_eq!(chain.levels[1].rgba.as_slice(), &[10, 20, 30, 255]);
         let full = expand_level(&chain, 1);
         assert_eq!(full.len(), 16);
         assert_eq!(&full[0..4], &[10, 20, 30, 255]);
-        assert_eq!(expand_level(&chain, 0), chain.levels[0].rgba);
+        assert_eq!(expand_level(&chain, 0), *chain.levels[0].rgba);
     }
 
     #[test]

@@ -355,6 +355,33 @@ fn the_frame_streamer_is_read_back() {
 }
 
 #[test]
+fn an_evicted_mip_can_be_uploaded_again_after_staging_is_cleared() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut settings = renderer.material_settings();
+    settings.headroom_percent = 0;
+    settings.headroom_floor_mb = 0;
+    settings.dwell_frames = 0;
+    renderer.set_material_settings(settings);
+    let world = world();
+    let camera = Camera::new(0.0, 4.0, 0.0);
+    for (target, level, red) in [(None, 0, 255), (Some(4), 3, 127), (None, 0, 255)] {
+        let heap = renderer.vram_budget().non_texture;
+        renderer.set_heap_budget_override(target.map(|bytes| (heap + bytes, 0)));
+        for _ in 0..128 {
+            draw(window, renderer, &world, &camera);
+            if renderer.stream_probe().textures[0].shown == Some(level) {
+                break;
+            }
+        }
+        draw(window, renderer, &world, &camera);
+        assert_eq!(renderer.material_residency().1, Some(level));
+        assert_eq!(renderer.material_texel(), [red, red], "texture budget {target:?}");
+    }
+}
+
+#[test]
 fn a_turn_reuses_nearby_geometry_until_the_vram_reserve_is_needed() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
