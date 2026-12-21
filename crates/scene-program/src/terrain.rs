@@ -127,7 +127,7 @@ const DETAIL_GUTTER: u32 = 16;
 
 fn geometry_bytes(object: &Object) -> u64 {
     match &object.kind {
-        DrawKind::Mesh { vertices, .. } => vertices.len() as u64 * VERTEX_BYTES,
+        DrawKind::Mesh { vertices, .. } => u64::try_from(vertices.len()).unwrap_or(u64::MAX).saturating_mul(VERTEX_BYTES),
         DrawKind::Terrain { patch, .. } => patch.storage_bytes(),
         _ => 0,
     }
