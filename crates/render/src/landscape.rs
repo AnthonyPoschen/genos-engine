@@ -179,7 +179,11 @@ impl<'a> Landscape<'a> {
         (state.finish() | 1, key)
     }
 
-    pub fn append(&self, words: &mut Vec<u32>, include_geometry: bool) {
+    pub fn triangles(&self) -> impl Iterator<Item = &Arc<[u32]>> {
+        self.parts.iter().map(|part| &part.triangles)
+    }
+
+    pub fn append_instances(&self, words: &mut Vec<u32>) {
         if self.parts.is_empty() {
             return;
         }
@@ -227,11 +231,6 @@ impl<'a> Landscape<'a> {
         });
         top.resize(capacity, 0);
         words.extend(top);
-        if include_geometry {
-            for part in self.parts {
-                words.extend_from_slice(&part.triangles);
-            }
-        }
         if crate::scene_delta_trace() {
             eprintln!(
                 "landscape sun: {} visible subtrees in {} meshes, {} bytes",

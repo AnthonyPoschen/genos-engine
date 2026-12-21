@@ -2426,13 +2426,14 @@ struct Gpu {
     /// The graphics submit waits on `transfer_done` once.
     transfer_wait: bool,
     /// Mesh SDF instances for the software tracer (mesh_field.rs; binding 5).
-    /// Device-local and resident: what it holds is `mesh_field_shadow`, and a frame
-    /// copies only `mesh_field_dirty` (byte ranges) from the staging buffer, so a
-    /// moving instance costs its 128-byte record and no device wait.
+    /// The shadow covers mutable records. Immutable landscape trees follow
+    /// them on the device and share the world's storage until upload.
     mesh_field: Buffer,
     mesh_field_cap: u64,
     mesh_field_key: u64,
     mesh_field_layout: u64,
+    landscape_pending: Vec<std::sync::Arc<[u32]>>,
+    landscape_layout: (u64, usize, usize),
     mesh_field_shadow: Vec<u8>,
     mesh_field_dirty: Vec<(usize, usize)>,
     /// GI frame path (lighting_gpu.rs).
@@ -3425,6 +3426,8 @@ impl Gpu {
                 mesh_field_cap: 0,
                 mesh_field_key: 0,
                 mesh_field_layout: 0,
+                landscape_pending: Vec::new(),
+                landscape_layout: (0, 0, 0),
                 mesh_field_shadow: Vec::new(),
                 mesh_field_dirty: Vec::new(),
                 lighting: Lighting::default(),
@@ -6436,7 +6439,7 @@ impl Gpu {
         }
         let repack = layout != self.mesh_field_layout;
         if !repack {
-            landscape.append(&mut parts.emission, false);
+            landscape.append_instances(&mut parts.emission);
             self.mark_field(0, &crate::mesh_field::words_bytes(&parts.head));
             self.mark_field(tail_at * 4, &crate::mesh_field::words_bytes(&parts.emission));
             self.mesh_field_key = key;
@@ -6445,13 +6448,15 @@ impl Gpu {
         let mut words = parts.head;
         words.extend(crate::mesh_field::field_parts(live, true).data);
         words.extend(parts.emission);
-        landscape.append(&mut words, true);
+        landscape.append_instances(&mut words);
         let bytes = crate::mesh_field::words_bytes(&words);
-        if bytes.len() as u64 > self.mesh_field_cap {
+        let trees = landscape.triangles().map(|t| std::mem::size_of_val(&**t));
+        let size = bytes.len() + trees.sum::<usize>();
+        if size as u64 > self.mesh_field_cap {
             // The old buffer may be in use by frames in flight.
             self.idle_device();
             let share = self.light_families();
-            let cap = (bytes.len() as u64).next_power_of_two();
+            let cap = (size as u64).next_power_of_two();
             let mut old = std::mem::replace(&mut self.mesh_field, Buffer::empty());
             self.destroy_buffer(&mut old);
             self.mesh_field = self.make_buffer_queues(cap, 0x20 | 0x2, Memory::Device, &share)?;
@@ -6461,6 +6466,11 @@ impl Gpu {
                 self.write_lighting_sets()?;
             }
             self.mesh_field_shadow.clear();
+            self.landscape_layout = (0, 0, 0);
+        }
+        if self.landscape_layout != (geometry, bytes.len(), size) {
+            self.landscape_pending = landscape.triangles().cloned().collect();
+            self.landscape_layout = (geometry, bytes.len(), size);
         }
         self.mark_field(0, &bytes);
         self.mesh_field_shadow.truncate(bytes.len());
@@ -6497,7 +6507,9 @@ impl Gpu {
     /// Record the field's marked ranges into this frame (before any pass reads it).
     fn update_resident_fields(&mut self) -> Result<(), String> {
         const RUN: usize = 65536;
-        if self.mesh_field_dirty.is_empty() || self.mesh_field.buffer.is_null() {
+        if self.mesh_field.buffer.is_null()
+            || (self.mesh_field_dirty.is_empty() && self.landscape_pending.is_empty())
+        {
             return Ok(());
         }
         if self.lighting.async_on {
@@ -6534,13 +6546,25 @@ impl Gpu {
                 at = end;
             }
         }
+        let mut offset = self.mesh_field_shadow.len();
+        let mut trees = std::mem::take(&mut self.landscape_pending).into_iter().peekable();
+        let mut batch = Vec::new();
+        while let Some(tree) = trees.next() {
+            batch.extend(tree.iter().flat_map(|w| w.to_le_bytes()));
+            if batch.len() >= 4 << 20 || trees.peek().is_none() {
+                self.write_device(self.cmd, self.mesh_field.buffer, offset as u64, &batch)?;
+                offset += batch.len();
+                sent += batch.len();
+                batch.clear();
+            }
+        }
         self.memory_barrier(0x1000, 0x10000, 0x1000, 0x20 | 0x8);
         if crate::scene_delta_trace() {
             eprintln!(
                 "field delta runs {} bytes {} of {}",
                 ranges.len(),
                 sent,
-                self.mesh_field_shadow.len()
+                self.landscape_layout.2.max(offset)
             );
         }
         Ok(())

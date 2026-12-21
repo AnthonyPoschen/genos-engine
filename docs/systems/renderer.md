@@ -32,6 +32,13 @@ Run `cargo test -p genos-render --test gate_presented landscape_props_block_the_
 to compare presented sunlight with and without a caster, at two ranges,
 with a clipped far plane and after restoring the default.
 
+Landscape occlusion trees share the world’s triangle data until upload.
+The renderer retains a CPU copy of the mutable field records for comparison.
+It uploads the trees in batches when geometry or the buffer layout changes.
+Use `GENOS_SCENE_DELTA=1` to inspect the bytes sent after a pose change.
+Check `vk_traffic_rate` at frame 100 for large maps. Sending each tree
+separately caused about 22,000 buffer allocations during startup on a regional map.
+
 ## Transient defocus
 
 `Renderer::set_defocus` controls scene softness on the current view. Read it back with `Renderer::defocus`.
