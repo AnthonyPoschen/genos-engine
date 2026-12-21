@@ -44,7 +44,7 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     float relative_z; // Clip z translation for an eye-relative view. Zero selects world coordinates.
     // Sparse occluder box: origin x, origin z, cell size, origin y.
     vec4 occ_grid;
-    // Lamp grid: low x, low z, cell size, unused.
+    // Lamp grid: low x, low z, cell size, projector start word * 4 + count.
     vec4 lamp_grid;
     // Cells: occluder box x and z, lamp grid x and z. The occluder y count is grid word 1.
     uvec4 grid_dims;

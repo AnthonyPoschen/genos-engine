@@ -11,6 +11,10 @@ layout(std140, set = 0, binding = 1) uniform AtlasMode {
     uint color_last_lod;
     uint normal_last_lod;
     uint anisotropy;
+    uint color_base;
+    uint normal_base;
+    ivec2 color_grid;
+    ivec2 normal_grid;
 } atlas_mode;
 layout(set = 0, binding = 4) uniform sampler2D material_color;
 layout(set = 0, binding = 7) uniform sampler2D material_normal;
@@ -30,11 +34,20 @@ const float kTexelCentre = 0.5;
 // One texel step, in the level's own texels.
 const float kTexelStep = 1.0;
 
+// Map each tap separately. A material can cross a strip boundary.
+ivec2 atlas_texel(ivec2 p, ivec2 tile, ivec2 grid) {
+    if (grid.x > 1) return ivec2(p.x + (p.y / tile.y) * tile.x, p.y % tile.y);
+    if (grid.y > 1) return ivec2(p.x % tile.x, p.y + (p.x / tile.x) * tile.y);
+    return p;
+}
+
 // A bilinear sample of the material's own rect at mip `lod`: the four texels
 // round the point, each held inside the rect (scaled to that level), so a
 // neighbour in the atlas never bleeds in at full size.
-vec4 material_bilinear(sampler2D atlas, uint last_lod, vec4 rect, vec2 uv, int lod) {
-    ivec2 size = textureSize(atlas, lod);
+vec4 material_bilinear(sampler2D atlas, ivec2 grid, uint last_lod, vec4 rect, vec2 uv, int lod) {
+    ivec2 physical = textureSize(atlas, lod);
+    ivec2 tile = max(physical / grid, ivec2(1));
+    ivec2 size = tile * grid.yx;
     float s = exp2(float(lod));
     vec2 lo = floor(rect.xy / s);
     vec2 hi = max(lo, ceil((rect.xy + rect.zw) / s) - kTexelStep);
@@ -42,7 +55,7 @@ vec4 material_bilinear(sampler2D atlas, uint last_lod, vec4 rect, vec2 uv, int l
     if (lod > 0 && last_lod > 0u) {
         // A chain can have odd dimensions. Only use whole texels inside
         // the scaled material rectangle, even next to a bright neighbour.
-        vec2 scale = vec2(size) / vec2(textureSize(atlas, 0));
+        vec2 scale = vec2(size) / vec2(textureSize(atlas, 0) / grid * grid.yx);
         lo = ceil(rect.xy * scale);
         hi = max(lo, floor((rect.xy + rect.zw) * scale) - kTexelStep);
         p = (rect.xy + fract(uv) * rect.zw) * scale - kTexelCentre;
@@ -51,10 +64,10 @@ vec4 material_bilinear(sampler2D atlas, uint last_lod, vec4 rect, vec2 uv, int l
     vec2 b = floor(p);
     ivec2 c00 = clamp(ivec2(clamp(b, lo, hi)), ivec2(0), size - 1);
     ivec2 c11 = clamp(ivec2(clamp(b + kTexelStep, lo, hi)), ivec2(0), size - 1);
-    vec4 t00 = texelFetch(atlas, c00, lod);
-    vec4 t10 = texelFetch(atlas, ivec2(c11.x, c00.y), lod);
-    vec4 t01 = texelFetch(atlas, ivec2(c00.x, c11.y), lod);
-    vec4 t11 = texelFetch(atlas, c11, lod);
+    vec4 t00 = texelFetch(atlas, min(atlas_texel(c00, tile, grid), physical - 1), lod);
+    vec4 t10 = texelFetch(atlas, min(atlas_texel(ivec2(c11.x, c00.y), tile, grid), physical - 1), lod);
+    vec4 t01 = texelFetch(atlas, min(atlas_texel(ivec2(c00.x, c11.y), tile, grid), physical - 1), lod);
+    vec4 t11 = texelFetch(atlas, min(atlas_texel(c11, tile, grid), physical - 1), lod);
     return mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
 }
 
@@ -63,7 +76,7 @@ vec4 material_fetch(vec4 rect, vec2 uv) {
     if (uv.x < 0.0 || rect.z <= 0.5 || size.x <= 0 || size.y <= 0) {
         return vec4(1.0);
     }
-    return material_bilinear(material_color, atlas_mode.color_last_lod, rect, uv, int(atlas_mode.color_lod));
+    return material_bilinear(material_color, atlas_mode.color_grid, atlas_mode.color_last_lod, rect * exp2(-float(atlas_mode.color_base)), uv, int(atlas_mode.color_lod));
 }
 
 vec4 material_normal_fetch(vec4 rect, vec2 uv) {
@@ -72,7 +85,7 @@ vec4 material_normal_fetch(vec4 rect, vec2 uv) {
     if (uv.x < 0.0 || rect.z <= material_rect_present || size.x <= 0 || size.y <= 0) {
         return vec4(material_rect_present, material_rect_present, 1.0, 1.0);
     }
-    return material_bilinear(material_normal, atlas_mode.normal_last_lod, rect, uv, int(atlas_mode.normal_lod));
+    return material_bilinear(material_normal, atlas_mode.normal_grid, atlas_mode.normal_last_lod, rect * exp2(-float(atlas_mode.normal_base)), uv, int(atlas_mode.normal_lod));
 }
 
 float material_normal_alpha(vec4 rect, vec2 uv) {

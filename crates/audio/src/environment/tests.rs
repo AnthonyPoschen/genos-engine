@@ -1,4 +1,4 @@
-use super::{bank, Canopy, Drive, Environment, Levels, Motorboat, Shore, Soundscape};
+use super::{bank, Canopy, Drive, EnginePhase, Environment, Levels, Motorboat, Shore, Soundscape};
 use crate::{FakeCapture, FakeDevice, Listener, SpatialFrame, Vec3};
 use genos_physics::{water::Water, WidePos};
 use std::time::{Duration, Instant};
@@ -65,6 +65,7 @@ fn car() -> Drive {
         speed_mps: 0.0,
         throttle: 0.0,
         rpm: None,
+        phase: EnginePhase::default(),
     }
 }
 
@@ -91,6 +92,31 @@ fn starting_switching_views_and_shifting_do_not_retrigger_the_starter() -> Resul
     test.step(0, 0.1, Environment::default())?;
     assert_eq!(test.drive(self::car(), 0.01)?.starts, 2);
     assert_eq!(test.step(1, 0.0, Environment::default())?.starts, 0);
+    Ok(())
+}
+
+#[test]
+fn a_listener_can_arrive_after_startup_or_hear_a_cancelled_start() -> Result<(), String> {
+    let mut test = Test::new()?;
+    let mut truck = car();
+    truck.cab = false;
+    truck.phase = EnginePhase::Running;
+    let idle = test.drive(truck, 0.01)?;
+    assert_eq!(idle.starts, 0);
+    assert!((idle.rpm - 620.0).abs() < 1.0);
+
+    test.step(0, 0.1, Environment::default())?;
+    truck.phase = EnginePhase::Cranking;
+    test.drive(truck, 0.1)?;
+    let turning = test.drive(truck, 3.0)?;
+    assert_eq!(turning.starts, 1);
+    assert!(turning.rpm.abs() < 0.01);
+    test.step(0, 0.1, Environment::default())?;
+    assert_eq!(test.drive(truck, 0.1)?.starts, 2);
+    truck.phase = EnginePhase::Running;
+    let running = test.drive(truck, 0.1)?;
+    assert_eq!(running.starts, 2);
+    assert!(running.rpm > 600.0);
     Ok(())
 }
 
@@ -237,7 +263,11 @@ fn a_project_can_supply_only_engine_loops_in_any_order() -> Result<(), String> {
         write(dir.join(name), &wav)?;
     }
     let config = r#"{"clips":{"rev":"b","load":"c","idle":"a"},"rpm":[700,1100,1800],"correlation":[0.2,0.3]}"#;
-    write(bank.clone(), config.as_bytes())?;
+    let extended = config.replace(
+        r#""clips":"#,
+        r#""optional_clips":{"future_motor":"unavailable.wav"},"clips":"#,
+    );
+    write(bank.clone(), extended.as_bytes())?;
     let (device, capture) = FakeDevice::new(800, 4800);
     capture.hold();
     let sound = Soundscape::open(device, &bank)?;

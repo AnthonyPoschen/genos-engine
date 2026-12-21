@@ -37,7 +37,7 @@ macro_rules! recordings {
 
 recordings! {
     Fan: "fan" => "engine", Run: "run" => "engine", Start: "start" => "engine", Release: "release" => "engine",
-    Crank: "crank" => "engine", Idle: "idle" => "engine",
+    Crank: "crank" => "engine", Starter: "starter" => "engine", Idle: "idle" => "engine",
     Rev: "rev" => "engine", Load: "load" => "engine",
     Stop: "stop" => "engine", Cab: "cab" => "cab", Glass: "glass" => "wind",
     Leaves: "leaves" => "trees", Creak: "creak" => "trees",
@@ -76,13 +76,20 @@ pub(super) fn open(
     if files.is_empty() {
         return Err("empty clips object".into());
     }
+    let optional = match config.get("optional_clips") {
+        Some(Value::Object(entries)) => entries.as_slice(),
+        None => &[],
+        Some(_) => return Err("expected an optional_clips object".into()),
+    };
     let mut layout = Layout::default();
-    let mut clips = Vec::with_capacity(files.len());
-    for (name, value) in files {
-        let slot = ROLES
-            .iter()
-            .position(|role| role == name)
-            .ok_or_else(|| format!("unknown sound role {name}"))?;
+    let mut clips = Vec::with_capacity(files.len() + optional.len());
+    for (index, (name, value)) in files.iter().chain(optional).enumerate() {
+        let Some(slot) = ROLES.iter().position(|role| role == name) else {
+            if index >= files.len() {
+                continue;
+            }
+            return Err(format!("unknown sound role {name}"));
+        };
         if layout.ids[slot].is_some() {
             return Err(format!("duplicate sound role {name}"));
         }

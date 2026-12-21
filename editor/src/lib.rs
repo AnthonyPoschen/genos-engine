@@ -746,10 +746,8 @@ fn draw_frame(
             )?
         }
     } else if let Some(studio) = studio {
-        renderer.set_scope(None);
         renderer.draw_with_overlay(studio, &rig.camera, overlay, want, false)?
     } else {
-        renderer.set_scope(None);
         renderer.draw_with_overlay(rig.live.world(), &rig.camera, overlay, want, false)?
     };
     if shot {
@@ -790,7 +788,7 @@ fn step(
     scripted: Option<([f32; 2], bool)>,
     now_ms: u64,
 ) -> Result<(), String> {
-    rig.live.pump(&mut rig.camera, renderer)?;
+    preview::pump_scene(&mut rig.live, &mut rig.camera, renderer, rig.preview.as_deref())?;
     rig.follow_epoch();
     let (at, left) = scripted.unwrap_or(([frame.pointer_x, frame.pointer_y], gated.mouse_left));
     rig.editor.set_scene_name(rig.live.scene_name());

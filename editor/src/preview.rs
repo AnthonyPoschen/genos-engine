@@ -77,7 +77,9 @@ pub fn key_label(key: InputCode) -> String {
     }
 }
 
+#[derive(Clone)]
 pub struct Controls<'a> {
+    throttle_enabled: bool,
     pub screen: ScreenInput,
     /// Elapsed time, capped so a hitch cannot advance a whole journey.
     pub seconds: f32,
@@ -120,6 +122,7 @@ impl<'a> Controls<'a> {
                 .map(|(index, _)| index)
         });
         let mut controls = Self {
+            throttle_enabled: true,
             seconds,
             movement: input.map_or([0.; 3], super::walk),
             mouse_look: if input.is_some() { look } else { [0.; 2] },
@@ -320,6 +323,12 @@ impl<'a> Controls<'a> {
             || self.controller.is_none() && self.pressed(InputCode::gamepad_right_stick_press)
     }
 
+    /// Keep steering, braking and camera controls when propulsion is unavailable.
+    #[must_use]
+    pub fn without_throttle(&self) -> Self {
+        Self { throttle_enabled: false, ..self.clone() }
+    }
+
     /// Steering, throttle and braking for local and networked drivers.
     #[must_use]
     pub fn driving(&self, previous_key: &mut f32) -> (f32, f32, f32) {
@@ -364,7 +373,7 @@ impl<'a> Controls<'a> {
             }
             brake = brake.max(pedal(pad.left_trigger));
         }
-        (steer, if brake > 0. { 0. } else { throttle }, brake)
+        (steer, if self.throttle_enabled && brake == 0. { throttle } else { 0. }, brake)
     }
 }
 
@@ -474,6 +483,11 @@ pub trait Preview {
     /// Local camera tilt in radians after update. Positive tilts the head left.
     fn camera_roll(&self) -> f32 {
         0.0
+    }
+
+    /// The optic for this frame of the live scene. Return None to lower it.
+    fn scope(&self) -> Option<genos_render::scope::ScopeView> {
+        None
     }
 
     /// Step the project simulation and pose its transient models.
@@ -611,6 +625,22 @@ pub trait Preview {
     fn leave(&mut self, _live: &mut LiveScene) {}
 }
 
+/// Advance scene loading without streaming terrain around a separate world's camera.
+///
+/// # Errors
+/// Returns the scene loading error if the next batch cannot be streamed.
+pub fn pump_scene(
+    live: &mut LiveScene,
+    camera: &mut genos_scene::Camera,
+    renderer: &mut genos_render::Renderer,
+    preview: Option<&dyn Preview>,
+) -> Result<(), String> {
+    if live.loading() || preview.and_then(Preview::world).is_none() {
+        live.pump(camera, renderer)?;
+    }
+    Ok(())
+}
+
 pub(super) fn apply_graphics(
     renderer: &mut genos_render::Renderer,
     preview: Option<&dyn Preview>,
@@ -618,6 +648,7 @@ pub(super) fn apply_graphics(
     default_aa: genos_render::Antialias,
 ) {
     use genos_render::Antialias;
+    renderer.set_preview_world(preview.and_then(Preview::world).is_some());
     renderer.set_view_quality(
         preview.and_then(Preview::draw_distance).map(super::f32_of),
         preview.and_then(Preview::shadow_quality),
@@ -636,6 +667,15 @@ pub(super) fn apply_graphics(
         Some(true) => Antialias::Fxaa,
         Some(false) => Antialias::Off,
     });
+    let scope = preview.and_then(|project| {
+        let scope = project.scope()?;
+        if project.world().is_some() || project.screen().is_some() || project.has_overlay() || project.menu().is_some() {
+            return None;
+        }
+        Some(scope)
+    });
+    renderer.set_native_scope(scope.is_some());
+    renderer.set_scope(scope);
 }
 
 pub(super) fn draw_quads(
@@ -649,6 +689,11 @@ pub(super) fn draw_quads(
     renderer.set_overlay_quads(quads.as_deref().unwrap_or_default());
     Ok(())
 }
+
+#[cfg(test)]
+#[allow(dead_code, reason = "Use the scope picture fixture for the project optic")]
+#[path = "../../crates/render/tests/scope_fixture/mod.rs"]
+mod scope_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -687,6 +732,62 @@ mod tests {
         apply_graphics(&mut renderer, None, launch.anisotropy, Antialias::Off);
         assert_eq!(renderer.material_settings(), launch);
         assert_eq!(renderer.antialias(), Antialias::Off);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan renderer"]
+    fn project_scope_follows_aim_and_leaves_the_menu_and_editor_clear() -> Result<(), String> {
+        use genos_render::{scope::ScopeView, Antialias, Renderer};
+
+        #[derive(Default)]
+        struct Game {
+            optic: Option<ScopeView>,
+            studio: Option<genos_render::World>,
+            menu: Option<PlayMenu>,
+        }
+        impl Preview for Game {
+            fn update(&mut self, _: &mut LiveScene, _: Controls<'_>) -> Result<View, String> {
+                unreachable!()
+            }
+            fn scope(&self) -> Option<ScopeView> {
+                self.optic
+            }
+            fn world(&self) -> Option<&genos_render::World> {
+                self.studio.as_ref()
+            }
+            fn menu(&self) -> Option<PlayMenu> {
+                self.menu.clone()
+            }
+        }
+
+        let mut renderer = Renderer::open_offscreen(320, 240)?;
+        let filter = renderer.material_settings().anisotropy;
+        let camera = genos_scene::Camera::new(0., 0., 0.);
+        let chart = scope_fixture::wall_world(&camera);
+        let mut applied_scope = |preview: Option<&dyn Preview>| {
+            apply_graphics(&mut renderer, preview, filter, Antialias::Off);
+            renderer.draw(&chart, &camera, false)?;
+            Ok::<_, String>((renderer.scope().copied(), renderer.native_scope_active()))
+        };
+        let optic = scope_fixture::acog_view([0.; 3], genos_scene::ScopeSettings::default());
+        let mut game = Game { optic: Some(optic), ..Game::default() };
+        assert_eq!(applied_scope(Some(&game))?, (Some(optic), true));
+        game.menu = Some(PlayMenu { title: "Pause".into(), status: String::new(), choices: vec![], enabled: false });
+        assert_eq!(applied_scope(Some(&game))?, (None, false));
+        game.menu = None;
+        assert_eq!(applied_scope(Some(&game))?, (Some(optic), true));
+        game.studio = Some(scope_fixture::dark_world());
+        assert_eq!(applied_scope(Some(&game))?, (None, false));
+        game.studio = None;
+        assert_eq!(applied_scope(Some(&game))?, (Some(optic), true));
+        game.optic = Some(scope_fixture::acog_view([0.004, 0., 0.015], optic.settings));
+        assert_eq!(applied_scope(Some(&game))?, (game.optic, false));
+        game.optic = None;
+        assert_eq!(applied_scope(Some(&game))?, (None, false));
+        game.optic = Some(optic);
+        assert_eq!(applied_scope(Some(&game))?, (Some(optic), true));
+        assert_eq!(applied_scope(None)?, (None, false));
         Ok(())
     }
 
@@ -816,11 +917,14 @@ mod tests {
         let frame = Controls::new(50, Some(&input), [0.; 2]);
         assert!(!frame.pressed(K::gamepad_face_west));
         assert_eq!(frame.driving(&mut key), (-0.25, 0.625, 0.));
+        assert_eq!(frame.without_throttle().driving(&mut key), (-0.25, 0., 0.));
         input.set_gamepad_button(1, K::gamepad_left_shoulder, true);
         let sample = |i: &InputSystem| Controls::new(50, Some(i), [0.; 2]).driving(&mut 0.);
         assert_eq!(sample(&input), (-0.25, -0.625, 0.));
         input.set_gamepad_trigger(1, K::gamepad_left_trigger, 0.25);
         assert_eq!(sample(&input), (-0.25, 0., 0.25));
+        let coasting = Controls::new(50, Some(&input), [0.; 2]).without_throttle();
+        assert_eq!(coasting.driving(&mut key), (-0.25, 0., 0.25));
         assert_eq!(
             Controls::new(50, None, [0.; 2]).driving(&mut key),
             (0., 0., 0.)

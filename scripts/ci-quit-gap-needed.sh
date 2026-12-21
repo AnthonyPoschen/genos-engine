@@ -55,7 +55,7 @@ ALWAYS = {
 
 members = {}
 for manifest in glob.glob("**/Cargo.toml", recursive=True):
-    if manifest.startswith(("target/", "tools/")) or manifest == "Cargo.toml":
+    if manifest.startswith(("target/", "tools/", "genos-debug/")) or manifest == "Cargo.toml":
         continue
     with open(manifest, "rb") as handle:
         doc = tomllib.load(handle)

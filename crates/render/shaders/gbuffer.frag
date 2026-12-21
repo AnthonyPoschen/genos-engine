@@ -9,6 +9,7 @@
 //
 // Particle cards, fog cards and unlit quads are not in GI yet: they discard.
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 layout(early_fragment_tests) in;
 
 layout(location = 0) in vec3 v_pos;
@@ -31,10 +32,49 @@ layout(location = 16) in vec3 v_displacement;
 layout(location = 0) out vec4 out_color;
 
 #include "scene_data.glsl"
+#include "scene_rays.glsl"
 #include "lighting_pack.glsl"
 #include "material_atlas.glsl"
 #include "gbuffer_layout.glsl"
 #include "scope_portal.glsl"
+
+const float PROJECTOR_SURFACE_BIAS = 0.004;
+const float PROJECTOR_EDGE_WIDTH = 0.6;
+const float PROJECTOR_FADE_START = 0.6;
+const float PROJECTOR_FALLOFF = 0.12;
+const float PROJECTOR_FOCUS_MIN = 0.004;
+const float PROJECTOR_FOCUS_MAX = 0.04;
+const float PROJECTOR_BASE_GAIN = 0.22;
+const float PROJECTOR_CORE_GAIN = 0.78;
+
+vec3 projector_light(vec3 world, vec3 n, vec3 albedo, bool two_sided) {
+    uint list = floatBitsToUint(scene.lamp_grid.w);
+    vec3 light = vec3(0.0);
+    [[dont_unroll]] for (uint i = 0u; i < (list & 3u); ++i) {
+        uint start = (list >> 2u) + i * 3u;
+        vec4 source = uintBitsToFloat(scene.tail[start]);
+        vec4 axis = uintBitsToFloat(scene.tail[start + 1u]);
+        vec4 tint = uintBitsToFloat(scene.tail[start + 2u]);
+        vec3 ray = world - source.xyz;
+        float depth = dot(ray, axis.xyz);
+        if (!(depth > 0.0 && depth < source.w)) continue;
+        float radius = axis.w + depth * tint.w;
+        vec3 off_axis = ray - depth * axis.xyz;
+        float d2 = dot(off_axis, off_axis);
+        if (!(radius > 0.0 && d2 < radius * radius)) continue;
+        float facing = dot(n, -normalize(ray));
+        if (!two_sided && facing <= 0.0) continue;
+        if (scene_segment_blocked(source.xyz, world + sign(facing) * n * PROJECTOR_SURFACE_BIAS)) continue;
+        float profile = 1.0 - sqrt(d2) / radius;
+        float edge = smoothstep(0.0, PROJECTOR_EDGE_WIDTH, profile);
+        float reach = 1.0 - smoothstep(PROJECTOR_FADE_START, 1.0, depth / source.w);
+        float falloff = 1.0 / (1.0 + PROJECTOR_FALLOFF * radius * radius);
+        float focus = 1.0 - smoothstep(PROJECTOR_FOCUS_MIN, PROJECTOR_FOCUS_MAX, tint.w);
+        vec3 response = mix(albedo * abs(facing), vec3(1.0), focus);
+        light += tint.rgb * response * edge * reach * falloff * (PROJECTOR_BASE_GAIN + PROJECTOR_CORE_GAIN * profile * profile);
+    }
+    return light;
+}
 
 const float kSnormToSigned = 2.0;
 const float kSignedToSnorm = 0.5;
@@ -88,17 +128,17 @@ vec2 detail_mesh_uv(vec3 ray, vec3 n, vec3 dx, vec3 dy, vec2 du, vec2 dv) {
     return fract(detail_uv(v_uv, delta));
 }
 
-vec4 color_levels(sampler2D atlas, uint last_lod, vec4 rect, vec2 uv, float level) {
+vec4 color_levels(sampler2D atlas, ivec2 grid, uint last_lod, vec4 rect, vec2 uv, float level) {
     int lower = int(floor(level));
-    vec4 a = material_bilinear(atlas, last_lod, rect, uv, lower);
+    vec4 a = material_bilinear(atlas, grid, last_lod, rect, uv, lower);
     if (fract(level) == 0.0) return a;
-    return mix(a, material_bilinear(atlas, last_lod, rect, uv, lower + 1), fract(level));
+    return mix(a, material_bilinear(atlas, grid, last_lod, rect, uv, lower + 1), fract(level));
 }
 
 // A close surface can keep the entire atlas sharp. Filter each opaque
 // footprint separately. At a grazing angle, take more samples along its
 // longer axis to preserve detail across the shorter one.
-vec4 filtered_material(sampler2D atlas, uint resident, uint last_lod, vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
+vec4 filtered_material(sampler2D atlas, ivec2 grid, uint resident, uint last_lod, vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
     const float inverse_min_mip_texels = 1.0 / 4.0;
     const float midpoint = 0.5;
     float last = min(float(last_lod),
@@ -111,26 +151,26 @@ vec4 filtered_material(sampler2D atlas, uint resident, uint last_lod, vec4 rect,
     float xy = dot(x, y);
     float major2 = midpoint * (xx + yy + length(vec2(xx - yy, xy + xy)));
     if (last <= 0.0 || major2 <= 1.0)
-        return material_bilinear(atlas, last_lod, rect, uv, int(resident));
+        return material_bilinear(atlas, grid, last_lod, rect, uv, int(resident));
     float major = sqrt(major2);
     float minor = abs(x.x * y.y - x.y * y.x) / major;
     float width = max(max(1.0, minor), major / float(atlas_mode.anisotropy));
     float level = min(last, log2(width));
     int taps = int(round(major / width));
-    if (taps <= 1) return color_levels(atlas, last_lod, rect, uv, min(last, log2(major)));
+    if (taps <= 1) return color_levels(atlas, grid, last_lod, rect, uv, min(last, log2(major)));
     vec2 direction = normalize(xx > yy ? vec2(major2 - yy, xy) : vec2(xy, major2 - xx));
     vec2 axis = direction.x * dx + direction.y * dy;
     vec4 sum = vec4(0.0);
     for (int i = 0; i < taps; ++i) {
         float t = (float(i) + midpoint) / float(taps) - midpoint;
-        sum += color_levels(atlas, last_lod, rect, uv + t * axis, level);
+        sum += color_levels(atlas, grid, last_lod, rect, uv + t * axis, level);
     }
     return sum / float(taps);
 }
 
 vec4 opaque_color(vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
-    return filtered_material(material_color, atlas_mode.color_lod, atlas_mode.color_last_lod,
-                             rect, uv, dx, dy);
+    return filtered_material(material_color, atlas_mode.color_grid, atlas_mode.color_lod, atlas_mode.color_last_lod,
+                             rect * exp2(-float(atlas_mode.color_base)), uv, dx, dy);
 }
 
 // Subtract a second, rotated sample to isolate detail without changing
@@ -378,8 +418,8 @@ void main() {
             bool want_normal = (v_mat & 8u) == 0u;
             bool want_rough = (v_mat & 4u) != 0u;
             if (want_normal || want_rough) {
-                vec4 norm_tex = filtered_material(material_normal, atlas_mode.normal_lod,
-                    atlas_mode.normal_last_lod, v_normal_atlas, uv, uv_dx, uv_dy);
+                vec4 norm_tex = filtered_material(material_normal, atlas_mode.normal_grid, atlas_mode.normal_lod,
+                    atlas_mode.normal_last_lod, v_normal_atlas * exp2(-float(atlas_mode.normal_base)), uv, uv_dx, uv_dy);
                 if (want_normal) {
                     // ADR 0035: Z is rebuilt from RG on the RGBA8 path and the BC5 path.
                     vec2 xy = norm_tex.xy * kSnormToSigned - 1.0;
@@ -457,8 +497,15 @@ void main() {
     const float gbuf_flag_byte = 255.0;
     uint material = packUnorm4x8(vec4(clamp(rough, 0.0, 1.0), clamp(metal, 0.0, 1.0), 0.0, float(flags) / gbuf_flag_byte));
     atomicMin(gbuf.words[i * GBUF_STRIDE + 4u], material | surface_normal);
-    if (v_emit != 0u && !inside_out) {
-        atomicMin(gbuf.words[i * GBUF_STRIDE + 3u], v_emit);
+    if (!inside_out) {
+        uint emitted = v_emit;
+        if ((v_mat & MAT_VIEWMODEL) == 0u && (floatBitsToUint(scene.lamp_grid.w) & 3u) != 0u) {
+            vec3 projected = projector_light(world, n, albedo, two_sided);
+            if (any(greaterThan(projected, vec3(0.0)))) {
+                emitted = lighting_pack_rgb9e5(lighting_unpack_rgb9e5(v_emit) + projected);
+            }
+        }
+        if (emitted != 0u) atomicMin(gbuf.words[i * GBUF_STRIDE + 3u], emitted);
     }
     // Depth-consistent oid: only a fragment that is at least as near as the
     // elected distance may publish. Ties keep one of the front-most ids.

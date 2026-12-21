@@ -5,3 +5,8 @@ review The scripted room: three solids and one lamp. The file stays where the st
 checkpoint open 0 1.7 8 look 0 1 0
 checkpoint lamp 4 1.7 4 look 7 2 6
 check open mean 8
+override solid 0 z -0.058827877
+override light 0 color 0.7335385 0.7335385 0.7335385
+override light 0 x -9.091063
+override light 0 y 7.5026784
+override light 0 z 6.7694983

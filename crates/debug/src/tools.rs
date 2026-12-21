@@ -78,6 +78,7 @@ use crate::value::{list, num, obj, text, vec3, Args};
 
 mod present;
 mod settings;
+mod projectors;
 mod water;
 use present::{capture_at, diff_value, frames_reply, read_this_draw, settle_on_present, shots_on_present};
 use settings::{
@@ -1240,6 +1241,7 @@ impl Tools {
                         .collect(),
                 ))
             }
+            "projectors" => reply(projectors::command(ctx.host, args)?),
             "lights" => {
                 let report = ctx.renderer.lamp_report(ctx.host.scene(), ctx.camera);
                 reply(list(
@@ -1250,13 +1252,9 @@ impl Tools {
                             obj(vec![
                                 ("index", num(l.index as f64)),
                                 ("added", Value::Bool(l.index >= self.base_lights)),
-                                (
-                                    "on",
-                                    Value::Bool(
-                                        !edit.is_some_and(|e| e.off)
-                                            && self.solo.is_none_or(|s| s == l.index),
-                                    ),
-                                ),
+                                ("on", Value::Bool(
+                                    !edit.is_some_and(|e| e.off) && self.solo.is_none_or(|s| s == l.index),
+                                )),
                                 ("directional", Value::Bool(l.directional)),
                                 ("position", vec3(l.position)),
                                 ("color", vec3(l.color)),

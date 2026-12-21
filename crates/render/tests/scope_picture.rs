@@ -145,6 +145,23 @@ fn an_off_axis_eye_sees_the_crescent_where_the_optics_put_it() {
     eprintln!("crescent gate: left {lit:.3}, right {dark:.3} of the open lens; edge error {worst:.1} px");
     assert!(lit > 0.95 && dark < 0.05, "no scope shadow with the eye 4 mm off: left {lit:.3}, right {dark:.3} of the open lens (guard scope_exit_pupil)");
     assert!(worst <= 3.0, "the crescent's edge is {worst:.1} px from the exit-pupil model (guard scope_exit_pupil)");
+
+    // A closed tube hides a bright chart even if the eye lines up with it.
+    let (chart, _) = sf::chart_world(&camera, false);
+    let mut view = sf::acog_view([0.; 3], ScopeSettings { dirt: 1., coating: 1., ..ScopeSettings::default() });
+    renderer.set_scope(Some(view));
+    let visible = settle_n(window, renderer, &chart, &camera, SETTLE).luma();
+    view.optic.true_field_deg = 0.;
+    assert!(!view.temporal());
+    renderer.set_scope(Some(view));
+    let closed = settle_n(window, renderer, &chart, &camera, SETTLE);
+    dump("closed_glass.ppm", &closed);
+    let blocked = closed.luma();
+    let row = y * w;
+    let peak = |values: &[f64]| values[row + centre - 8..row + centre + 8].iter().copied().fold(0.0, f64::max);
+    eprintln!("closed glass gate: chart peak {:.1} open, {:.1} closed", peak(&visible), peak(&blocked));
+    assert!(peak(&visible) > 100.0);
+    assert!(peak(&blocked) < 40.0, "chart or reticle shines through closed glass");
 }
 
 /// A reflex dot stays on its target at the parallax-free distance when the
@@ -338,4 +355,35 @@ fn the_lens_pass_time_is_measured() {
     let high_ms = mean(renderer, &camera);
     eprintln!("scope cost: display pass {bare:.3} ms bare, {low_ms:.3} ms low, {high_ms:.3} ms high ({}x{}, {:?})", sf::WIDTH, sf::HEIGHT, renderer.gpu_kind());
     assert!(bare.is_finite() && low_ms.is_finite() && high_ms.is_finite());
+}
+
+#[test]
+fn horseshoe_grows_with_power_and_only_the_centre_lights_up() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let camera = base_camera();
+    let world = sf::wall_world(&camera);
+    let mut view = sf::acog_view([0.; 3], ScopeSettings { temporal: false, ..sf::measure_settings() });
+    view.optic.reticle = genos_render::scope::ReticleShape::parse("horseshoe").expect("reticle");
+    view.optic.reticle_moa = 36.;
+    let width = usize::try_from(sf::WIDTH).expect("width");
+    let centre = sf::row_of(0.) * width + width / 2;
+    for power in [1., 6.] {
+        view.optic.magnification = power;
+        view.optic.true_field_deg = 28. / power;
+        view.optic.illumination = 0.;
+        renderer.set_scope(Some(view));
+        let dark = settle_n(window, renderer, &world, &camera, SETTLE).luma();
+        view.optic.illumination = 1.;
+        renderer.set_scope(Some(view));
+        let lit = settle_n(window, renderer, &world, &camera, SETTLE).luma();
+        let hair = centre + 37;
+        assert!(lit[hair] < lit[hair + width * 6] - 20., "missing etched hair at {power}x");
+        assert!((lit[hair] - dark[hair]).abs() < 5., "outer hair glows at {power}x");
+        let bright = |x: usize| lit[centre + x] - dark[centre + x] > 30.;
+        let far = (9..17).any(bright);
+        assert_eq!(far, power > 1., "wrong angular size at {power}x");
+        assert!((0..4).any(bright), "missing central aim mark at {power}x");
+    }
 }

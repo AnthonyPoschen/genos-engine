@@ -10,7 +10,10 @@ A firer who aims through the ACOG sees the world 4 times larger inside the eyepi
 
 `Renderer::set_native_scope(true)` opts in to native detail for a centred
 magnified optic. The [geometry viewer](geometry.md#mountain-zoom-and-soldier-cover)
-uses it by default. The other consumers retain the existing screen lens.
+and Play use it by default. The editor and standalone game request native
+detail while the project supplies an active `Preview::scope`. The renderer
+returns to the screen lens when the eye moves off centre. Menus and custom
+preview worlds clear both the lens and the native projection request.
 
 The renderer scales clip X and Y by magnification. Complementary circular masks
 in the depth and colour passes keep the 1× exterior and the magnified field in
@@ -50,8 +53,10 @@ camera. The benchmark uses fixed fallback lighting. Test the chart with
 - **Reticle.** Drawn in the image's angles; it aims at the zero point (the bore's point at the optic's `zero_m`). The ACOG's chevron is in the first focal plane (`focal_plane`), etched (black) and lit by its illumination (fibre and tritium on the real sight; a setting here). For a fixed-power optic the first and the second focal plane draw the same. Shapes: `chevron` (with the bullet-drop stem), `dot`, `ring_dot`.
 - **Reconstruction.** Every quality reads the 1x frame with a clamped Catmull-Rom (bicubic, 16 taps): the clamp to the four nearest pixels stops ringing at a bright edge.
 - **Lens history (high quality, `temporal`).** While the eye looks through a magnified optic, the raster is jittered by a sub-pixel Halton step (2, 3; 64 a cycle). Each lens pixel adds the frame's 3 x 3 samples near its source point, weighted by a Gaussian 0.3 lens pixels wide, to the last frame's history (moved by the camera's turn, clamped to the samples' range), and shows it over the bicubic sample as its weight grows. The weight cap is 32 while the view is steady (turn under 0.02 lens px and step under 0.1 mm a frame), 0.3 while it moves; a step over 5 cm or a turn over 48 lens px starts it again. The rest of the frame is drawn back at its place with the bicubic sample, so the jitter does not show there. The history is one storage buffer, 16 bytes a pixel (two RGBA16F halves, one per frame parity), made on first use; it is not an image.
-- **The glass.** The tint, the edge darkening, a colour fringe at the field stop (high), dirt (a haze in patches, `dirt`) and the coating's coloured reflection at the rim (`coating`).
+- **Glass.** The coating shifts from teal to violet as the viewing angle changes. At high quality two curved reflections sample the scene at different scales. Scene depth attenuates nearby geometry. Overhead light gives a lower glint with a colour fringe. The coating stays visible over the dark crescent when the exit pupil blocks the target.
+- **Marks on the glass.** The etched marks and the target share radial distortion. Off-axis distortion also stretches the image along the eye displacement. The lit marks have a soft halo. High quality adds a dimmer displaced reflection that moves with the eye. Set `coating` to zero to remove the reflections. The eye shadow and illumination remain independent.
 - **Reflex dot at infinity.** A reflex sight has no zoom. The window bends the 1x view at its edge (its `distortion`) and tints it. Its dot is drawn in the direction from the eye to the optic's parallax-free point (`parallax_free_m` along the zeroed line), not at a point on the glass. At that distance its parallax is 0 for any eye position in the window.
+- **Horseshoe reticle.** The `horseshoe` shape uses `size_moa` for the ring diameter. Its illuminated chevron points at the aim point. With `etched` enabled, the unlit crosshair extends to the field stop and the graduations resolve as magnification increases. The marks stay visible when illumination is off.
 - **Optic data.** Each optic is one entry of the `.weapon` `optics` list. The mesh documents that carry it are listed in `docs`; the worn option's document picks the entry. Fields: `kind` (`magnified`, `reflex`, `holographic`, `iron`), `magnification`, `eye_relief` (m), `exit_pupil_mm`, `field_of_view_deg` (true field), `lens_half` (m, at the `sight_line` socket), `cut` (m, the lens body past the socket that the portal cuts), `reticle` (`shape`, `size_moa`, `color`, `illumination`, `etched`), `zero_m`, `parallax_free_m` (default 50), `focal_plane` (`first` or `second`, default `first`), `tint`, `distortion`.
 
 ## Research
@@ -61,7 +66,7 @@ Sources, read on 11 Dec 2026. CONFIRMED is what a source says. INFERENCE is ours
 **Bodycam (Reissad Studio, Unreal Engine 5).**
 
 - CONFIRMED: v0.8 "Locked & Loaded" (September 2026) "Added Picture-in-Picture magnified optics", a "New glass shader with self-shadowing, colour tinting, edge transmittance, dirt imperfections, and coated lens reflections" and a "New reticle shader with edge distortion, ghost reticle effects, and circular blur"; canted optics have their own reticles. v0.8 #1: "Improved scope capture performance". v0.9 (November 2026): a "magnified scope quality" setting, "Scope image resolution now scales with your screen resolution and with how much of the screen the scope covers", "Less jitter in scope views, and film grain no longer applied inside scopes". Source: Steam news for app 2406770, <https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=2406770&count=30&maxlength=0&format=json>.
-- INFERENCE: Bodycam's magnified optics are a second scene capture into a texture (picture-in-picture), with a resolution that follows the lens's screen size. The user does not want that, so this engine takes the glass and reticle ideas (tint, edge transmittance, edge distortion, the scope shadow) and not the capture.
+- The [optics demonstration](https://www.youtube.com/shorts/N7QfkLzHPpc) is a visual reference for the moving shadow, coating and reticle reflection. The footage does not establish how the studio renders the scene.
 - A secondary article says the studio "extended Unreal's rendering pipeline with custom shading to imitate that effect at a lower cost" and that the world outside the scope stays at 1x: <https://www.rifleconfigurator.com/articles/bodycam-game-guns>. Not confirmed by the studio.
 - Not found: an official word on the exit pupil, the reticle parallax, the red dot, or the blur outside the scope. The studio's scope video is a TikTok, "Picture-in-Picture Scopes in Bodycam Game: New Optic Shader Tech" (<https://www.tiktok.com/@reissad.studio/video/7676423749381442838>); its content could not be read. The YouTube devlogs that could be found cover animation, sound and levels.
 
@@ -103,6 +108,13 @@ pose = scope::viewmodel_pose(pose, &camera, view.squeeze(camera.view_tan)); // n
 renderer.set_scope(Some(ScopeView::build(&lens, &settings)));
 ```
 
+For a telescope (`ScopeKind::Magnified`), set `true_field_deg` to zero when
+the pupil and both apertures no longer overlap. Keep sending the lens pose.
+The renderer then draws only the coated glass. It closes the portal and
+disables jitter, the reticle and bloom from the scene behind the glass.
+Reflections sample outside the eyepiece so the target cannot reappear
+in a dark part of the lens.
+
 The editor viewer: `viewer_view {"ads": {"sight": "primary" | "offset", "eye": [x_mm, y_mm, z_mm], "chart": metres}}`; `{"ads": null}` leaves ADS.
 
 ## Networking
@@ -127,6 +139,9 @@ The editor viewer: `viewer_view {"ads": {"sight": "primary" | "offset", "eye": [
 | A second camera or a render image for the lens | `scope_picture.rs` `the_lens_makes_no_render_image` (images and views counted; the device bytes are the history only); knockout `scope_one_view`; `genos-scopes --gates` `no_pip` |
 | The reticle is not on the bore's point at the zero | `genos-scopes --gates` `zero` |
 | Entering or leaving ADS smears the picture | `scope_picture.rs` `entering_and_leaving_ads_leave_no_trace` |
+| Light from the chart leaks through a closed telescope | `scope_picture.rs` compares peak luma under the sight with the field open and closed and writes `closed_glass.ppm`. |
+| The coating, reticle halo or internal reflection disappears | `genos-scopes --picture` reports the mean luma change with coating at 4 mm right and 15 mm back and the peak above the chevron. Compare `bare_glass.ppm` with `coated_glass.ppm` and `unlit_marks.ppm` with `lit_marks.ppm`. |
+| The Play lens stays blurry or persists after closing | `cargo test -p genos-editor --lib project_scope_follows -- --ignored` checks the active projection after drawing the centred, displaced and hidden scope. |
 | The cost of the lens | `scope_picture.rs` `the_lens_pass_time_is_measured`; `genos-scopes --picture` `lens cost` (bare, low, high) |
 | What the renderer draws now | MCP `get_scope_settings` `view` (magnification, tangents, the lens and reticle place, `lens_history`); the editor prints one `ads ...` line per aim |
 
@@ -134,6 +149,7 @@ Tunables: `ScopeSettings` on `Scene` (`enabled`, `quality`, `temporal`, `paralla
 
 ## Limits
 
+- Reflections approximate light bouncing between glass elements with samples from the visible frame. Light sources behind the camera cannot appear in these samples.
 - With the screen lens, detail finer than one 1x pixel is not in the frame, so it is not in the lens: a target one pixel wide at 1x is four lens pixels, not four times the detail. The history only resolves the sub-pixel place of edges.
 - While the view turns, the history is short (cap 0.3): the image is near the bicubic one, and the 1x frame's stair steps show 4x larger.
 - The weapon's own surfaces in front of the lens are darkened, not removed: the renderer keeps no frame without the weapon.

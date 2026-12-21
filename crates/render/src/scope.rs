@@ -46,6 +46,8 @@ pub enum ScopeKind {
 /// The reticle's shape, drawn in the image's angles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReticleShape {
+    /// A lit horseshoe and chevron, with an etched crosshair and graduations.
+    Horseshoe,
     Dot,
     /// The ACOG's inverted V with its bullet-drop stem; the tip is the aim point.
     Chevron,
@@ -56,22 +58,24 @@ pub enum ReticleShape {
 impl ReticleShape {
     fn code(self) -> u32 {
         match self {
+            Self::Horseshoe => 0,
             Self::Dot => 1,
             Self::Chevron => 2,
             Self::RingDot => 3,
         }
     }
 
-    /// `dot`, `chevron` or `ring_dot`.
+    /// `horseshoe`, `dot`, `chevron` or `ring_dot`.
     ///
     /// # Errors
     /// Any other word.
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
+            "horseshoe" => Ok(Self::Horseshoe),
             "dot" => Ok(Self::Dot),
             "chevron" => Ok(Self::Chevron),
             "ring_dot" => Ok(Self::RingDot),
-            _ => Err(format!("reticle shape is dot, chevron or ring_dot, got {name}")),
+            _ => Err(format!("reticle shape is horseshoe, dot, chevron or ring_dot, got {name}")),
         }
     }
 }
@@ -85,7 +89,7 @@ pub struct LensOptic {
     pub eye_relief: f32,
     /// Exit pupil diameter.
     pub exit_pupil: f32,
-    /// True field of view (the whole cone, degrees).
+    /// True field of view in degrees. Zero on a telescope shows only glass.
     pub true_field_deg: f32,
     /// Half width and half height of the lens or window at the sight line.
     pub lens_half: [f32; 2],
@@ -185,13 +189,17 @@ impl ScopeView {
         }
     }
 
+    fn closed(&self) -> bool {
+        self.optic.kind == ScopeKind::Magnified && self.optic.true_field_deg <= 0.0
+    }
+
     /// The lens keeps a history this frame: a magnified optic at high
     /// quality with `temporal` on.
     #[must_use]
     pub fn temporal(&self) -> bool {
         let s = self.settings;
         // The camera zoom (the `scope_screen_lens` knockout) has no lens history.
-        s.enabled && s.temporal && s.quality == ScopeQuality::High && self.magnification() > 1.0 && guard(SCOPE_LENS_ACCUMULATES) && guard(SCOPE_SCREEN_LENS)
+        s.enabled && !self.closed() && s.temporal && s.quality == ScopeQuality::High && self.magnification() > 1.0 && guard(SCOPE_LENS_ACCUMULATES) && guard(SCOPE_SCREEN_LENS)
     }
 
     /// The weapon's squeeze for a camera at `camera_tan`: the lateral scale and
@@ -207,7 +215,7 @@ impl ScopeView {
     #[must_use]
     pub fn portal_words(&self, camera: &Camera) -> [u32; PORTAL_WORDS] {
         let mut out = [0u32; PORTAL_WORDS];
-        if !self.settings.enabled {
+        if !self.settings.enabled || self.closed() {
             return out;
         }
         let (lateral, depth) = self.squeeze(camera.view_tan);

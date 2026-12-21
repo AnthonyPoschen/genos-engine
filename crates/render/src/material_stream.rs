@@ -56,27 +56,27 @@ pub fn mip_chain(width: u32, height: u32, rgba: &[u8]) -> Option<Chain> {
     if width == 0 || height == 0 || rgba.len() < texels {
         return None;
     }
+    Some(rgba_chain(width, height, rgba[..texels].to_vec()))
+}
+
+pub(crate) fn rgba_chain(width: u32, height: u32, rgba: Vec<u8>) -> Chain {
     let mut levels = Vec::new();
-    let mut level = MipLevel {
-        width,
-        height,
-        rgba: rgba[..texels].to_vec(),
-    };
+    let mut level = MipLevel { width, height, rgba };
     loop {
         let last = level.width == 1 && level.height == 1;
-        let next = if last { None } else { Some(downsample(&level)) };
+        let next = if last { None } else { Some(downsample(level.width, level.height, &level.rgba)) };
         levels.push(level);
         match next {
             Some(down) => level = down,
             None => break,
         }
     }
-    Some(Chain {
+    Chain {
         width,
         height,
         levels,
         format: 37,
-    })
+    }
 }
 
 /// Nearest stretch of `level` onto the full image. A missing level is white,
@@ -661,22 +661,22 @@ fn bounds_distance(bounds: Bounds, eye: [f32; 3]) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-fn downsample(level: &MipLevel) -> MipLevel {
-    let width = (level.width / 2).max(1);
-    let height = (level.height / 2).max(1);
+pub(crate) fn downsample(w: u32, h: u32, source: &[u8]) -> MipLevel {
+    let width = (w / 2).max(1);
+    let height = (h / 2).max(1);
     let mut rgba = vec![0u8; texel_count(width, height)];
     for y in 0..height {
         for x in 0..width {
             let mut sum = [0u32; 4];
             for oy in 0..2 {
                 for ox in 0..2 {
-                    let sx = (x * 2 + ox).min(level.width.saturating_sub(1));
-                    let sy = (y * 2 + oy).min(level.height.saturating_sub(1));
-                    let from = texel_index(sy, level.width, sx);
-                    sum[0] = sum[0].saturating_add(u32::from(level.rgba[from]));
-                    sum[1] = sum[1].saturating_add(u32::from(level.rgba[from + 1]));
-                    sum[2] = sum[2].saturating_add(u32::from(level.rgba[from + 2]));
-                    sum[3] = sum[3].saturating_add(u32::from(level.rgba[from + 3]));
+                    let sx = (x * 2 + ox).min(w.saturating_sub(1));
+                    let sy = (y * 2 + oy).min(h.saturating_sub(1));
+                    let from = texel_index(sy, w, sx);
+                    sum[0] = sum[0].saturating_add(u32::from(source[from]));
+                    sum[1] = sum[1].saturating_add(u32::from(source[from + 1]));
+                    sum[2] = sum[2].saturating_add(u32::from(source[from + 2]));
+                    sum[3] = sum[3].saturating_add(u32::from(source[from + 3]));
                 }
             }
             let to = texel_index(y, width, x);

@@ -37,6 +37,7 @@ fn inputs(scene: &str, t: f32, speeds: Option<[f32; 3]>) -> (SpatialFrame, Envir
             wind: Vec3::ZERO,
             cab: true,
             rpm: None,
+            phase: genos_audio::environment::EnginePhase::default(),
         };
         if let ("revs", Some([idle, rev, load])) = (scene, speeds) {
             // Feed the shaft speed explicitly. No other vehicle recordings,

@@ -92,6 +92,72 @@ impl PreviewVehicle {
         self.vehicle.hatch_opening()
     }
 
+    /// Target step of a fitted pose group, or zero (closed) and one (open) for the hatch.
+    #[must_use]
+    pub fn equipment_step(&self, key: Key) -> Option<usize> {
+        if key == Key::key_h {
+            for control in &self.vehicle.controls {
+                if let super::Motion::Hatch { open, .. } = control.motion {
+                    return Some(usize::from(open));
+                }
+            }
+        }
+        self.vehicle
+            .poses
+            .iter()
+            .find_map(|group| group.step_for(key))
+    }
+
+    /// Select the next pose using the same logical key as the driver.
+    pub fn cycle_equipment(&mut self, key: Key) {
+        if key == Key::key_h {
+            for control in &mut self.vehicle.controls {
+                control.motion.advance(true, 0.);
+            }
+        }
+        for group in &mut self.vehicle.poses {
+            if group.step_for(key).is_some() {
+                group.cycle(false);
+            }
+        }
+    }
+
+    /// Animate hinges on a parked vehicle without advancing its chassis or driver camera.
+    ///
+    /// # Errors
+    /// Invalid frame duration or vehicle draws no longer in the scene.
+    pub fn advance_parked_equipment(
+        &mut self,
+        live: &mut LiveScene,
+        seconds: f32,
+    ) -> Result<(), String> {
+        if !seconds.is_finite() || seconds < 0. {
+            return Err("invalid equipment frame duration".into());
+        }
+        let body = self.body();
+        let vehicle = &mut self.vehicle;
+        for control in &mut vehicle.controls {
+            if let super::Motion::Hatch { open, travel } = control.motion {
+                if (open && travel >= 1.) || (!open && travel <= 0.) {
+                    continue;
+                }
+                control.motion.advance(false, seconds);
+                if !control.place(&vehicle.car, terrain(live)?) {
+                    return Err("vehicle hatch is no longer resident".into());
+                }
+            }
+        }
+        for group in &mut vehicle.poses {
+            if group.moving() {
+                group.advance(|_| false, false, seconds);
+                if !group.place(body, terrain(live)?) {
+                    return Err("vehicle pose is no longer resident".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Replace the supported payload before driving, settling or presenting this frame.
     /// Supply frame seconds for externally presented motion. Use an empty slice to unload.
     /// The payload is independent of the additional parked force passed to `settle`.
@@ -134,6 +200,12 @@ impl PreviewVehicle {
     #[must_use]
     pub fn drive_sound(&self, live: &LiveScene) -> Option<super::Drive> {
         self.vehicle.drive_sound(live)
+    }
+
+    /// Sample engine audio even when the driver has left the vehicle.
+    #[must_use]
+    pub fn engine_sound(&self, live: &LiveScene) -> super::Drive {
+        self.vehicle.engine_sound(live)
     }
 
     /// Drive one frame. Supply only the other vehicles' parked hulls.
@@ -226,14 +298,14 @@ impl PreviewVehicle {
 
     fn view(&self, live: &LiveScene, controls: &Controls<'_>, parked: &[Hull]) -> View {
         let (eye, yaw, pitch) = self.vehicle.camera(live, parked);
-        let speed = self.vehicle.car.speed() * 3.6;
+        let speed = (self.vehicle.car.speed() * 3.6).round() + 0.0;
         View {
             eye,
             yaw,
             pitch,
             hint: if controls.using_gamepad() {
                 format!(
-                    "{speed:.0} km/h    {0} drive    {1} brake    {2} + {0} reverse    {3} view",
+                    "{speed} km/h    {0} drive    {1} brake    {2} + {0} reverse    {3} view",
                     controls.driving_prompt(Key::key_w, "RT"),
                     controls.driving_prompt(Key::key_space, "LT"),
                     controls.driving_prompt(Key::key_s, "LB"),
@@ -242,7 +314,7 @@ impl PreviewVehicle {
             } else {
                 let key = |k| crate::preview::key_label(controls.bound_key(k));
                 let movement = [Key::key_w, Key::key_a, Key::key_s, Key::key_d].map(key).concat();
-                format!("{speed:.0} km/h    {movement} drive    {} brake    {} view", key(Key::key_space), key(Key::key_c))
+                format!("{speed} km/h    {movement} drive    {} brake    {} view", key(Key::key_space), key(Key::key_c))
             },
         }
     }

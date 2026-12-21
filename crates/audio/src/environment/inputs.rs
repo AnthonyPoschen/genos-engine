@@ -12,8 +12,18 @@ pub struct Environment {
     pub shore: Option<Shore>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EnginePhase {
+    /// Let the mixer time the switch, starter and catch for a preview.
+    #[default]
+    Automatic,
+    Cranking,
+    Running,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Drive {
+    pub phase: EnginePhase,
     pub engine: Vec3,
     pub forward: Vec3,
     /// Signed road speed along the forward axis.

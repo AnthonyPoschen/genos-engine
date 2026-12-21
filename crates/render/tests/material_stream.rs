@@ -29,6 +29,8 @@
 //! image the blit copied. The CPU chain does not supply either texel. A
 //! staging-buffer copy into the atlas leaves those two bytes different.
 
+mod common;
+
 use genos_render::{
     identity_pose, Bounds, DebugView, DrawKind, MaterialAtlas, MaterialStats, Object, Renderer,
     StreamedTexture, Surface, ViewMode, World,
@@ -345,6 +347,11 @@ fn the_frame_streamer_is_read_back() {
         value <= 0.0,
         "frame_streamer {value} finest {finest:?} coarse {coarse} texel {texel:?}"
     );
+    renderer.set_preview_world(true);
+    let _preview = draw(window, renderer, &World::from_scene(scene()), &camera);
+    renderer.set_preview_world(false);
+    let restored = draw(window, renderer, &world, &camera);
+    assert!(channel_max(&restored, 2) > 200, "first frame after preview lost the checkerboard");
 }
 
 #[test]
@@ -578,4 +585,45 @@ fn a_world_swapped_in_after_the_first_draws_shows_its_atlas() {
         brightest >= 40,
         "the swapped-in world's atlas is not in the picture: brightest {brightest} finest {finest:?}"
     );
+}
+
+#[test]
+fn a_material_beyond_the_device_limit_keeps_its_colour() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        lamp: 0,
+    });
+    let camera = Camera::new(0.0, 4.0, 0.0);
+    let mut card = world();
+    let side = 32;
+    let red = [250, 10, 10, 255];
+    card.color_atlas = MaterialAtlas::from_rgba(side, side, red.repeat(1024));
+    card.surfaces[0].color = [0, 0, side, side];
+    let render = |window: &mut Window, renderer: &mut Renderer, card: &World| {
+        for _ in 0..12 {
+            let _ = draw(window, renderer, card, &camera);
+        }
+        common::PresentedFrame::from_draw(window, renderer, card, &camera)
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[2].saturating_sub(p[0]) > 80)
+            .count()
+    };
+    let reference = render(window, renderer, &card);
+    assert!(reference > 100, "missing red reference card: {reference}");
+    let limit = renderer.stream_probe().textures[0].max_image_2d;
+    let mut pixels = [10, 10, 250, 255].repeat((side * limit) as usize);
+    pixels.extend(red.repeat(1024));
+    let mut tall = world();
+    tall.color_atlas = MaterialAtlas::from_rgba(side, limit + side, pixels);
+    tall.surfaces[0].color = [0, limit, side, side];
+    let visible = render(window, renderer, &tall);
+    let texture = renderer.stream_probe().textures[0];
+    assert!(texture.width.max(texture.height) <= limit, "{texture:?}");
+    assert!(visible.abs_diff(reference) < reference / 20, "red pixels {visible} vs {reference} (guard atlas_strips)");
 }

@@ -307,10 +307,31 @@ impl Group {
         })
     }
 
+    pub(super) fn step_for(&self, key: Key) -> Option<usize> {
+        (self.key == key).then_some(self.step)
+    }
+
+    pub(super) fn moving(&self) -> bool {
+        if let Some(sequence) = &self.sequence {
+            return if self.step == 1 {
+                sequence.time < sequence.duration
+            } else {
+                sequence.time > 0.
+            };
+        }
+        self.tracks
+            .iter()
+            .any(|track| track.current != track.angles[self.step])
+    }
+
+    pub(super) fn cycle(&mut self, reverse: bool) {
+        let n = self.tracks[0].angles.len();
+        self.step = (self.step + if reverse { n - 1 } else { 1 }) % n;
+    }
+
     pub(super) fn advance(&mut self, pressed: impl Fn(Key) -> bool, reverse: bool, dt: f32) {
         if pressed(self.key) {
-            let n = self.tracks[0].angles.len();
-            self.step = (self.step + if reverse { n - 1 } else { 1 }) % n;
+            self.cycle(reverse);
         }
         if let Some(sequence) = &mut self.sequence {
             sequence.advance(self.step == 1, dt, &mut self.tracks);

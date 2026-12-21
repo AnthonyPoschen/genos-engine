@@ -8,6 +8,8 @@ cd "$root"
 
 # binary:test:guard
 tests=(
+  "material_stream:a_material_beyond_the_device_limit_keeps_its_colour:atlas_strips"
+  "gate_presented:projectors_follow_the_light_and_clear_when_removed:projectors"
   "gate_presented:a_mesh_mirror_follows_its_pose_and_respects_depth:mesh_mirror"
   "gate_presented:thin_glass_transmits_the_scene_and_stays_behind_opaque_objects:thin_glass"
   "gate_presented:transient_defocus_softens_the_presented_world_and_releases_it:defocus"
@@ -116,6 +118,7 @@ cargo test -p genos-render --test cone_moving_shadow a_lamp_drag_after_a_pause_u
 cargo test -p genos-render --test cone_moving_shadow a_rolling_wheel_keeps_its_shadow_and_leaves_no_trail -- --exact --nocapture
 cargo test -p genos-render --test cone_specular -- --test-threads=1 --nocapture
 cargo test -p genos-render --test scope_picture -- --test-threads=1 --nocapture
+cargo test -p genos-render --test material_stream a_material_beyond_the_device_limit_keeps_its_colour -- --exact
 cargo test -p genos-render --test atlas_stream -- --test-threads=1 --nocapture
 
 for entry in "${tests[@]}"; do

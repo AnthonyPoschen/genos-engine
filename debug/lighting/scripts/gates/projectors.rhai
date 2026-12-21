@@ -1,0 +1,13 @@
+time(#{ paused: true });
+camera(#{ position: [0.0, 1.7, 8.0], yaw: 0.0, pitch: 0.0 });
+wait(24);
+shot("unlit");
+let wide = #{ origin: [0.0, 1.7, 8.0], direction: [-0.14, 0.0, -1.0], color: [4.0, 4.0, 3.5], range: 20.0, radius: 0.04, spread: 0.29 };
+let narrow = #{ origin: [0.0, 1.7, 8.0], direction: [0.22, 0.0, -1.0], color: [6.0, 0.0, 0.0], range: 20.0, radius: 0.014, spread: 0.003 };
+projectors(#{ items: [wide, narrow] });
+require(projectors().len == 2, "both lights submitted");
+shot("both");
+projectors(#{ items: [narrow] });
+shot("narrow");
+projectors(#{ items: [] });
+shot("off");

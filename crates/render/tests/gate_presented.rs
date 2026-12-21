@@ -123,6 +123,63 @@ fn adds_at_least_one_percent(full: u64, part: u64) -> bool {
     full > part && (full - part) * 100 > part
 }
 
+#[test]
+fn projectors_follow_the_light_and_clear_when_removed() {
+    use genos_render::Projector;
+    use genos_scene::{Vec3, Wall};
+
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let camera = Camera::new(0.0, 3.0, 0.0);
+    let mut scene = card::empty_world().scene;
+    scene.push_wall(Wall {
+        position: Vec3::ZERO,
+        half_x: 4.0,
+        half_z: 0.05,
+        height: 4.0,
+        base: 0.0,
+        color: [0.12; 3],
+        absorption: 0.0,
+        reflectance: -1.0,
+        color_mix: -1.0,
+    });
+    let mut world = World::from_scene(scene);
+    let width = usize::try_from(renderer.width()).expect("width");
+    let height = usize::try_from(renderer.height()).expect("height");
+    let center = (height / 2 * width + width / 2) * 4;
+    let red = |frame: &PresentedFrame| frame.pixels[center + 2];
+    let green = |frame: &PresentedFrame| frame.pixels[center + 1];
+    let dark = settled(window, renderer, &world, &camera, DebugView::default());
+    let lamp = Projector {
+        origin: camera.position,
+        direction: -Vec3::Z,
+        color: [4.0; 3],
+        range: 20.0,
+        radius: 0.04,
+        spread: 0.24,
+    };
+    world.projectors.push(lamp);
+    let lit = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    world.projectors.push(Projector {
+        color: [6.0, 0.0, 0.0],
+        spread: 0.003,
+        ..lamp
+    });
+    let both = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    world.projectors[0].direction = Vec3::X;
+    let spot = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    world.projectors.clear();
+    let off = PresentedFrame::from_draw(window, renderer, &world, &camera);
+    let levels = [&dark, &lit, &both, &spot, &off].map(|f| (red(f), green(f)));
+    eprintln!("projectors (red, green) {levels:?}");
+    assert!(green(&lit) > green(&dark).saturating_add(30), "no beam (guard {}) {levels:?}", genos_render::PROJECTORS);
+    assert!(red(&both) > red(&lit) && green(&both).abs_diff(green(&lit)) < 6);
+    assert!(red(&spot) > 100 && green(&spot) < 8);
+    assert!(spot.pixels[center + width / 4 + 2] < 8);
+    assert!(red(&off).abs_diff(red(&dark)) < 6);
+}
+
 /// Direct lamp and sun light is in the presented frame. This fails when
 /// `direct_in_compose` is knocked out (compose is bounce only).
 #[test]

@@ -70,6 +70,30 @@ pub fn probes(out: &Path, lines: &mut Vec<String>) -> Result<(), String> {
     run(&mut gpu, out, lines)
 }
 
+fn glass(gpu: &mut Gpu<'_>, out: &Path, wall: &World, camera: &Camera, lines: &mut Vec<String>) -> Result<(), String> {
+    let mut frame = |eye, coating, reticle_brightness, name: &str| -> Result<Vec<f64>, String> {
+        let settings = ScopeSettings { temporal: false, coating, reticle_brightness, ..sf::measure_settings() };
+        gpu.renderer.set_scope(Some(sf::acog_view(eye, settings)));
+        let px = gpu.settle(wall, camera, SETTLE)?;
+        sf::write_ppm(&out.join(name), &px);
+        Ok(sf::luma(&px))
+    };
+    let eye = [0.004, 0.0, 0.015];
+    let clear = frame(eye, 0.0, 0.0, "bare_glass.ppm")?;
+    let film = frame(eye, 1.0, 0.0, "coated_glass.ppm")?;
+    let dark = frame([0.; 3], 1.0, 0.0, "unlit_marks.ppm")?;
+    let lit = frame([0.; 3], 1.0, 1.0, "lit_marks.ppm")?;
+    let w = usize::try_from(sf::WIDTH).unwrap_or(0);
+    let y = sf::row_of(0.0);
+    let above = (y - 5..y - 1).flat_map(|row| (w / 2 - 4..w / 2 + 5).map(move |col| row * w + col));
+    let halo = above.map(|i| lit[i] - dark[i]).fold(0.0, f64::max);
+    lines.push(format!(
+        "PROBE glass: mean coating change {:.2} luma codes at 4 mm right and 15 mm back, peak halo {halo:.2} codes above the chevron",
+        lens_difference(&clear, &film)
+    ));
+    Ok(())
+}
+
 fn run(gpu: &mut Gpu, out: &Path, lines: &mut Vec<String>) -> Result<(), String> {
     let base = {
         let mut c = Camera::new(0.0, 0.0, 0.0);
@@ -150,6 +174,8 @@ fn run(gpu: &mut Gpu, out: &Path, lines: &mut Vec<String>) -> Result<(), String>
     let seen = sf::falls_under(&shadow, &open, y, c - span, c + span, 0.03).unwrap_or(f64::NAN);
     let model = (c - span..c + span).map(|x| sf::fx(x) + 0.5).find(|&x| sf::pupil_model([0.004, 0.0], 0.015, [sf::tan_of_column(x), 0.0]) < 0.001).unwrap_or(f64::NAN);
     lines.push(format!("PROBE scope shadow: eye 4 mm right, 15 mm back: dark from column {seen:.1}, model {model:.1} ({:+.1} px)", seen - model));
+
+    glass(gpu, out, &wall, &base, lines)?;
 
     // Cost: the display pass bare, low and high.
     gpu.renderer.set_scope(None);

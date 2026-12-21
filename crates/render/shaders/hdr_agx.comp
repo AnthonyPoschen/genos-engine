@@ -223,9 +223,10 @@ void main() {
     // A debug view's pixel (lighting_compose.comp): a display code, shown as it is.
     bool as_is = stored.a < 0.0;
     vec3 lens_post = vec3(0.0);
+    float transmission = 1.0;
     if (!as_is) {
         ScopeLens lens = scope_lens_read(pc.s0, pc.s1, pc.s2, pc.s3, pc.s4);
-        scene = scope_apply(lens, p, pc.dims.xy, scene, stored.a, lens_post);
+        scene = scope_apply(lens, p, pc.dims.xy, scene, stored.a, lens_post, transmission);
     }
     vec3 tent = bloom_added_tent(index, pc.dims.x, pc.dims.y);
     bool probe = hdr.extra.w >= BLOOM_PROBE_FLAG && !(hdr.v.w > MODE_LO);
@@ -236,7 +237,7 @@ void main() {
             store_rgb16(pixels * 2u + index * 2u, agx_eval(lattice_input(index)), 0.0);
         }
     }
-    vec3 c = scene + tent * hdr.v.z;
+    vec3 c = scene + tent * hdr.v.z * transmission;
     float exposure = hdr.v.x;
     if (exposure == 0.0) {
         exposure = 1.0;

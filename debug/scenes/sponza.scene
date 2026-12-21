@@ -16,3 +16,12 @@ sky 0.35 0.44 0.58
 lamp -6 6 -0.4 6 4.5 3
 lamp -6 3.2 4.2 3 2.5 2
 lamp 5 4 -0.4 2 1.5 1.2
+override light 1 z -0.53900456
+override light 2 y 2.087902
+override light 2 z 4.0888243
+override light 3 color 0.6738469 0.66420805 0.65456915
+override light 3 scale_y 0.60077155
+override light 3 scale_z 0.79204535
+override light 3 y 1.276388
+override light 3 z -0.66618234
+override sun 0 rotation -0.012999843 -0.055861324 0.00072738586 0.99835366

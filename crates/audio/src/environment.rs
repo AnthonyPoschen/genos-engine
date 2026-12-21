@@ -7,7 +7,9 @@ mod inputs;
 mod live;
 #[cfg(test)]
 mod tests;
-pub use inputs::{hull_surface, wall_surface, Canopy, Drive, Environment, Motorboat, Shore};
+pub use inputs::{
+    hull_surface, wall_surface, Canopy, Drive, EnginePhase, Environment, Motorboat, Shore,
+};
 pub use live::LiveAudio;
 
 /// Project-owned bank, relative to the process working directory.

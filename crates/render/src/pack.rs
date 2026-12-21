@@ -198,6 +198,7 @@ pub struct Pack {
     pub glass: Vec<GpuVertex>,
     pub objects: Vec<GpuObject>,
     pub lamps: Vec<GpuLamp>,
+    projectors: [Option<crate::Projector>; 2],
     pub occs: Vec<GpuOcc>,
     pub eye: [f32; 3],
     pub(crate) terrain_horizon_m: f32,
@@ -805,6 +806,7 @@ pub(crate) fn pack_frame_with_lens(
         grid,
         objects,
         lamps,
+        projectors: std::array::from_fn(|i| world.projectors.get(i).copied()),
         occs,
         eye,
         terrain_horizon_m: world.terrain_horizon_m,
@@ -1296,7 +1298,12 @@ pub const SCENE_TAIL: usize = 256;
 pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     let tail_words =
         |lamps: usize, occs: usize, grid: usize| lamps * 2 + occs * 4 + grid.div_ceil(4);
-    let room = (SCENE_CAPACITY - SCENE_TAIL) / 16;
+    let projectors = if crate::gate::guard(crate::gate::PROJECTORS) {
+        pack.projectors.iter().flatten().count()
+    } else {
+        0
+    };
+    let room = (SCENE_CAPACITY - SCENE_TAIL) / 16 - projectors * 3;
     let mut lamp_count = pack.lamps.len().min(MAX_LAMPS);
     let mut occ_count = pack.occs.len().min(MAX_OCCLUDERS);
     let mut grid = pack.grid.clone();
@@ -1307,8 +1314,11 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
         lamp_count = lamp_count.min(room / 4);
         occ_count = occ_count.min((room - lamp_count * 2) / 4);
     }
-    let mut bytes =
-        Vec::with_capacity(SCENE_TAIL + tail_words(lamp_count, occ_count, grid.words.len()) * 16);
+    let words = tail_words(lamp_count, occ_count, grid.words.len());
+    let mut bytes = Vec::with_capacity(SCENE_TAIL + (words + projectors * 3) * 16);
+    if projectors != 0 {
+        grid.lamp[3] = f32::from_bits(u32::try_from(words * 4 + projectors).unwrap_or(0));
+    }
     push_u32(&mut bytes, lamp_count as u32);
     push_u32(&mut bytes, occ_count as u32);
     push_u32(&mut bytes, pack.objects.len() as u32);
@@ -1402,6 +1412,18 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     }
     while !bytes.len().is_multiple_of(16) {
         push_u32(&mut bytes, 0);
+    }
+    for light in pack.projectors.iter().flatten().take(projectors) {
+        let p = light.origin;
+        let d = light.direction.normalize();
+        let [r, g, b] = light.color;
+        for value in [
+            p.x, p.y, p.z, light.range,
+            d.x, d.y, d.z, light.radius,
+            r, g, b, light.spread,
+        ] {
+            push_f32(&mut bytes, value);
+        }
     }
     debug_assert!(
         bytes.len() <= SCENE_CAPACITY,

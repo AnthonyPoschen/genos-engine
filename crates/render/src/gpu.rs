@@ -176,6 +176,7 @@ use crate::world::World;
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
 mod atlas;
+mod exposure;
 mod compute_batch;
 mod fog;
 mod media_check;
@@ -296,7 +297,15 @@ impl MaterialStats {
     }
 }
 
+struct SceneExposure {
+    scale: f32,
+    ev100: f64,
+    look: Option<crate::hdr_output::HdrLook>,
+}
+
 pub struct Renderer {
+    scene_exposure: Option<SceneExposure>,
+    returning_from_preview: bool,
     gpu: Gpu,
     water_worker: crate::water_worker::WaterWorker,
     /// The world identity drawn last (0 before the first draw).
@@ -399,6 +408,8 @@ impl Renderer {
             height,
             wire_on: false,
             world_identity: 0,
+            scene_exposure: None,
+            returning_from_preview: false,
             water_worker: crate::water_worker::WaterWorker::default(),
             memory: FrameMemory::default(),
             shapes: crate::pool::MeshPool::default(),
@@ -612,24 +623,6 @@ impl Renderer {
     /// EV100 the last exposure scale was built from. Zero while legacy bytes hold the scale at 1.
     pub fn hdr_ev100(&self) -> f64 {
         self.gpu.lighting.last_ev100
-    }
-
-    /// Exposure scale written into the compose params. Legacy bytes stay at 1.
-    pub fn hdr_exposure(&self) -> f64 {
-        f64::from(self.gpu.lighting.exposure_scale)
-    }
-
-    /// Start exposure adaptation from the initial scale of 1 on the next draw.
-    /// Ignore pending histograms from earlier frames. Camera motion, checkpoint
-    /// jumps and scene changes never request a reset.
-    pub fn reset_exposure(&mut self) {
-        let lighting = &mut self.gpu.lighting;
-        lighting.meter_pending = [false; 2];
-        lighting.meter_ev = None;
-        lighting.histogram_counts.clear();
-        lighting.last_ev100 = 0.0;
-        lighting.exposure_scale = 1.0;
-        lighting.exposure_log.clear();
     }
 
     /// Last eight exposure scales, oldest first.
@@ -1307,7 +1300,8 @@ impl Renderer {
         checkpoint("stream");
         self.stream_parts = demand.parts;
         self.fund_stream_pages()?;
-        self.gpu.submit_transfer()?;
+        self.gpu.submit_transfer(self.returning_from_preview)?;
+        self.returning_from_preview = false;
         let overlay_count = overlay_verts.len() as u32;
         // The dynamic patch belongs to the frame that is about to record.
         checkpoint("materials");
@@ -2577,6 +2571,8 @@ struct Gpu {
     /// Fence for the compute-queue drain submit, when that queue is distinct.
     shutdown_compute: Handle,
     max_storage_range: u32,
+    max_image_2d: u32,
+    atlas_layout: [atlas::Layout; 2],
     timestamp_period: f32,
     timestamp_bits: u32,
     gpu_kind: GpuKind,
@@ -2670,6 +2666,7 @@ struct StreamSource {
     color: bool,
     /// This chain is the image the fragment shader fetches.
     sampled: bool,
+    original: [u32; 2],
     chain: crate::material_stream::Chain,
     staging: Buffer,
     mip_offset: Vec<u64>,
@@ -3501,6 +3498,9 @@ impl Gpu {
                 shutdown_armed: false,
                 shutdown_fence: std::ptr::null_mut(),
                 shutdown_compute: std::ptr::null_mut(),
+                // VkPhysicalDeviceLimits starts at 296. maxImageDimension2D is its second word.
+                max_image_2d: u32::from_ne_bytes(prop_bytes[300..304].try_into().unwrap()),
+                atlas_layout: [atlas::Layout::DIRECT; 2],
                 // VkPhysicalDeviceProperties.limits.maxStorageBufferRange.
                 max_storage_range: u32::from_ne_bytes(prop_bytes[324..328].try_into().unwrap()),
                 timestamp_period,
@@ -6699,22 +6699,11 @@ impl Gpu {
         atlas: &crate::world::MaterialAtlas,
         sampled: bool,
     ) -> Result<(), String> {
-        let chain = if atlas.block_format != 0 && !atlas.block_mips.is_empty() {
-            crate::material_stream::Chain {
-                width: atlas.width,
-                height: atlas.height,
-                levels: atlas.block_mips.clone(),
-                format: i32::try_from(atlas.block_format).unwrap_or(37),
-            }
-        } else {
-            let Some(chain) =
-                crate::material_stream::mip_chain(atlas.width, atlas.height, &atlas.rgba)
-            else {
-                return Ok(());
-            };
-            chain
+        let Some((layout, chain)) = atlas::Layout::prepare(atlas, self.max_image_2d)? else {
+            return Ok(());
         };
         if sampled {
+            self.atlas_layout[usize::from(!color)] = layout;
             self.ensure_sampled(
                 color,
                 chain.width,
@@ -6737,7 +6726,9 @@ impl Gpu {
         let bytes = chain.level_bytes();
         let total = chain.total_bytes();
         let index = self.streamer.texture_count();
-        self.streamer.add_texture(chain.width, chain.height, &bytes);
+        // UV derivatives are normalized to the source atlas, before folding.
+        let logical = [(atlas.width >> layout.base).max(1), (atlas.height >> layout.base).max(1)];
+        self.streamer.add_texture(logical[0], logical[1], &bytes);
         let elapsed = started.elapsed().as_millis().max(1);
         let ms = u32::try_from(elapsed).unwrap_or(u32::MAX);
         self.streamer.observe_disk(total, ms);
@@ -6747,6 +6738,7 @@ impl Gpu {
             index,
             color,
             sampled,
+            original: [atlas.width, atlas.height],
             chain,
             staging,
             mip_offset,
@@ -7659,6 +7651,9 @@ impl Gpu {
         format: i32,
         mips: u32,
     ) -> Result<Image, String> {
+        if width.max(height) > self.max_image_2d {
+            return Err(format!("material image {width}x{height} exceeds maxImageDimension2D={}", self.max_image_2d));
+        }
         #[repr(C)]
         struct Extent {
             w: u32,
@@ -8207,7 +8202,7 @@ impl Gpu {
 
     /// Copy staging mip bytes into device images, then blit the finest resident
     /// mip into the device atlas. The fence is polled on the next tick.
-    fn submit_transfer(&mut self) -> Result<(), String> {
+    fn submit_transfer(&mut self, returning: bool) -> Result<(), String> {
         if self.transfer_cmd.is_null() || self.transfer_fence.is_null() {
             return Ok(());
         }
@@ -8215,7 +8210,7 @@ impl Gpu {
             return Ok(());
         }
         let due = self.uncopied_pages();
-        let republish = self.ready_to_show();
+        let republish = self.ready_to_show(false);
         // A fresh atlas with nothing streamed is cleared on the graphics queue
         // by init_fresh_atlas: a dedicated transfer family (NVIDIA) cannot run
         // vkCmdClearColorImage, and doing it here blanked every frame there.
@@ -8264,7 +8259,7 @@ impl Gpu {
         }
         self.prepare_atlas_draw(true);
         self.prepare_atlas_draw(false);
-        let show = self.ready_to_show();
+        let show = self.ready_to_show(returning);
         let mut last_page = None;
         for (index, level) in &show {
             if let Some(image) = self.record_mip_blit(*index, *level) {
@@ -8349,13 +8344,21 @@ impl Gpu {
         Ok(())
     }
 
-    /// Finest resident mips whose device image already holds a copy and whose
+    /// Finest usable mips whose device image already holds a copy and whose
     /// atlas blit is stale.
-    fn ready_to_show(&self) -> Vec<(usize, u32)> {
+    fn ready_to_show(&self, returning: bool) -> Vec<(usize, u32)> {
         let mut out = Vec::new();
         for source in &self.stream_sources {
             let Some(level) = self.streamer.finest_resident(source.index) else {
                 continue;
+            };
+            // A new sampled atlas otherwise shows its 1x1 mip for one frame.
+            // Copies earlier in this command buffer are visible to the blit,
+            // and the draw already waits for this transfer's semaphore.
+            let level = if returning && source.sampled && source.shown.is_none() {
+                (0..level).find(|&mip| self.page_copied(source.index, mip)).unwrap_or(level)
+            } else {
+                level
             };
             if source.shown == Some(level) {
                 continue;
@@ -8799,6 +8802,9 @@ impl Gpu {
         height: u32,
         format: i32,
     ) -> Result<UnboundImage, String> {
+        if width.max(height) > self.max_image_2d {
+            return Err(format!("material image {width}x{height} exceeds maxImageDimension2D={}", self.max_image_2d));
+        }
         #[repr(C)]
         struct Extent {
             w: u32,

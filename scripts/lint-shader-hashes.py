@@ -36,7 +36,8 @@ def shaders(base: Path) -> list[Path]:
     return [
         p
         for p in sorted(base.rglob("*"))
-        if p.suffix in EXTS and "target" not in p.parts and ".git" not in p.parts and "lint" not in p.relative_to(base).parts[:1]
+        if p.suffix in EXTS and "target" not in p.parts and ".git" not in p.parts
+        and p.relative_to(base).parts[0] not in {"lint", "genos-debug"}
     ]
 
 

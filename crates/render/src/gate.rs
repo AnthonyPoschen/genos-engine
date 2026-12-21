@@ -16,6 +16,9 @@ pub const DEFOCUS: &str = "defocus";
 /// There is no tile-fill pass yet.
 pub const CACHE_FILL: &str = "cache_fill";
 
+/// Include direct light from moving projectors.
+pub const PROJECTORS: &str = "projectors";
+
 /// Include direct lamp and sun light in the presented compose.
 pub const DIRECT_IN_COMPOSE: &str = "direct_in_compose";
 
@@ -172,6 +175,9 @@ pub const ATLAS_FINEST_DRAW: &str = "atlas_finest_draw";
 pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
 /// Filter small opaque details from a pyramid of the published colour atlas.
 pub const ATLAS_MINIFY: &str = "atlas_minify";
+
+/// Remap texture coordinates into the strips of an oversized atlas.
+pub const ATLAS_STRIPS: &str = "atlas_strips";
 
 /// Shift opaque texture coordinates according to the mapped surface height.
 pub const DETAIL_HEIGHT: &str = "detail_height";
