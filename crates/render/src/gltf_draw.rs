@@ -591,11 +591,12 @@ fn vertex_colors(primitive: &Primitive, factor: [f32; 3]) -> Vec<[f32; 3]> {
 }
 
 fn expand(primitive: &Primitive) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>) {
-    let mut vertices = Vec::new();
-    let mut normals = Vec::new();
-    let mut texcoords = Vec::new();
+    let count = primitive.indices.len();
     let have_normals = primitive.normals.len() == primitive.positions.len();
     let have_uv = primitive.texcoords.len() == primitive.positions.len();
+    let mut vertices = Vec::with_capacity(count);
+    let mut normals = Vec::with_capacity(if have_normals { count } else { 0 });
+    let mut texcoords = Vec::with_capacity(if have_uv { count } else { 0 });
     for &index in &primitive.indices {
         let i = index as usize;
         if i >= primitive.positions.len() {
@@ -608,12 +609,6 @@ fn expand(primitive: &Primitive) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>
         if have_uv {
             texcoords.push(primitive.texcoords[i]);
         }
-    }
-    if !have_normals {
-        normals.clear();
-    }
-    if !have_uv {
-        texcoords.clear();
     }
     // The shaders read a negative u as "this vertex has no uv" and shade the
     // vertex colour. A tiled glTF has real negative coordinates: Sponza's
