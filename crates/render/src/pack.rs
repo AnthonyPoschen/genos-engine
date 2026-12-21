@@ -1908,6 +1908,20 @@ fn push_cylinder(
     }
 }
 
+pub(crate) fn mesh_normal(pose: &[f32; 16], n: [f32; 3], flat: [f32; 3]) -> [f32; 3] {
+    let spun = [
+        pose[0] * n[0] + pose[4] * n[1] + pose[8] * n[2],
+        pose[1] * n[0] + pose[5] * n[1] + pose[9] * n[2],
+        pose[2] * n[0] + pose[6] * n[1] + pose[10] * n[2],
+    ];
+    let len = (spun[0] * spun[0] + spun[1] * spun[1] + spun[2] * spun[2]).sqrt();
+    if len > 1.0e-6 {
+        [spun[0] / len, spun[1] / len, spun[2] / len]
+    } else {
+        flat
+    }
+}
+
 fn push_mesh(
     out: &mut Vec<GpuVertex>,
     vertices: &[[f32; 3]],
@@ -1930,17 +1944,7 @@ fn push_mesh(
             let Some(n) = normals.get(index * 3 + k).copied() else {
                 return flat;
             };
-            let spun = [
-                pose[0] * n[0] + pose[4] * n[1] + pose[8] * n[2],
-                pose[1] * n[0] + pose[5] * n[1] + pose[9] * n[2],
-                pose[2] * n[0] + pose[6] * n[1] + pose[10] * n[2],
-            ];
-            let len = (spun[0] * spun[0] + spun[1] * spun[1] + spun[2] * spun[2]).sqrt();
-            if len > 1.0e-6 {
-                [spun[0] / len, spun[1] / len, spun[2] / len]
-            } else {
-                flat
-            }
+            mesh_normal(pose, n, flat)
         };
         let uv = |k: usize| uvs.get(index * 3 + k).copied().unwrap_or([-1.0, -1.0]);
         for (pos, k) in [(a, 0), (b, 1), (c, 2)] {
@@ -2516,6 +2520,41 @@ mod tests {
     use crate::world::World;
     use crate::FrameMemory;
     use genos_scene::{view_proj, Camera, Floor, Light, Scene, Shape, Solid, Vec3, Wall};
+
+    #[test]
+    fn regional_terrain_preserves_mesh_corners_with_and_without_detail() {
+        use crate::{TerrainPatch, TerrainVertex};
+        let positions = [[-0., 40., 1.], [0., 42., 2.], [1., 41., 1.], [1., 43., 2.]];
+        let normals = [[-0., 0.9, 0.1], [0., 1., 0.], [0.3, 1., 0.1], [0., 0.4, 0.5]];
+        let colors = [[0.1; 3], [0.2; 3], [0.3; 3], [0.4; 3]];
+        let indices = [0, 1, 2, 2, 1, 3].repeat(4);
+        for detail in [false, true] {
+            let uv = if detail {
+                [[0., 0.], [0., 0.25], [0.25, 0.], [0.25, 0.25]]
+            } else {
+                [[-1.; 2]; 4]
+            };
+            let unique = (0..4).map(|i| {
+                TerrainVertex::regional(positions[i], normals[i], colors[i], uv[i])
+            }).collect();
+            let mut expected = Vec::new();
+            let expand = |v: [[f32; 3]; 4]| indices.iter().map(|&i| v[i]).collect::<Vec<_>>();
+            let texcoords = if detail { indices.iter().map(|&i| uv[i]).collect() } else { Vec::new() };
+            push_mesh(&mut expected, &expand(positions), &expand(normals), &texcoords, 1.0,
+                      [1.; 3], &expand(colors), &crate::identity_pose());
+            let ids: Vec<_> = indices.iter().map(|&i| u32::try_from(i).expect("small grid")).collect();
+            let patch = TerrainPatch::regional(unique, &ids).expect("valid grid");
+            assert_eq!(patch.len(), expected.len());
+            assert_eq!(patch.storage_bytes(), 6 * 64);
+            for (v, old) in patch.vertices.corners().zip(expected) {
+                assert_eq!(v.pos.map(f32::to_bits), old.pos.map(f32::to_bits));
+                assert_eq!(v.normal.map(f32::to_bits), old.normal.map(f32::to_bits));
+                assert_eq!(v.albedo.map(f32::to_bits), old.albedo.map(f32::to_bits));
+                assert_eq!(v.uv.map(f32::to_bits), old.uv.map(f32::to_bits));
+                assert_eq!((v.shade, v.weights, v.joints), (old.shade, old.weights, old.joints));
+            }
+        }
+    }
 
     #[test]
     fn hidden_triangle_ranges_split_the_draw_into_the_shown_spans() {

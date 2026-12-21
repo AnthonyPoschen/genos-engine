@@ -10,7 +10,7 @@ mod tessellation;
 use super::Show;
 use damage::Damage;
 use foliage::Foliage;
-use genos_render::{identity_pose, Bounds, DrawKind, Object, World};
+use genos_render::{identity_pose, Bounds, DrawKind, Object, TerrainPatch, TerrainVertex, World};
 use genos_scene_lib::{Entry, Kind, TerrainSource};
 use genos_terrain::collision::Obstacles;
 use genos_terrain::{Terrain, CELL_M};
@@ -517,7 +517,7 @@ impl Stream {
             .filter(|o| !o.hidden)
         {
             let bytes = geometry_bytes(obj);
-            if matches!(obj.kind, DrawKind::Terrain { .. }) {
+            if matches!(&obj.kind, DrawKind::Terrain { patch, .. } if !patch.is_regional()) {
                 inset += bytes;
             }
             total += bytes;
@@ -693,7 +693,7 @@ fn load(
                     spacing_m,
                     surface,
                     key,
-                ));
+                )?);
             }
         }
         batch.draws.push((key, patches));
@@ -759,7 +759,7 @@ fn mesh(
     spacing_m: f32,
     surface: TerrainSurface,
     key: Key,
-) -> Object {
+) -> Result<Object, String> {
     let width = if key.step <= 4 { PATCH } else { CELL_M };
     let row = usize::from(width + 1);
     let world_x = |x| (ox + f32::from(x)) * spacing_m;
@@ -768,52 +768,48 @@ fn mesh(
     let mut low = f32::INFINITY;
     let mut high = f32::NEG_INFINITY;
     let count = 6 * usize::from(width / key.step).pow(2) + 12 * usize::from(width);
-    let mut vertices = Vec::with_capacity(count);
-    let mut normals = Vec::with_capacity(count);
-    let mut colors = Vec::with_capacity(count);
-    let mut texcoords = Vec::with_capacity(if surface.textured { count } else { 0 });
+    let mut vertices = Vec::new();
+    let mut indices = Vec::with_capacity(count);
     triangles(row, usize::from(key.step), [1; 4], |triangle| {
         for index in triangle {
-            let (position, n, color, uv) = *samples[index].get_or_insert_with(|| {
+            let id = *samples[index].get_or_insert_with(|| {
                 let x = sx + u16::try_from(index % row).unwrap_or(0);
                 let z = sz + u16::try_from(index / row).unwrap_or(0);
                 let y = oy + tile.height(x, z);
                 low = low.min(y);
                 high = high.max(y);
                 let rgb = tile.tile.albedo(x, z).map_or([0.4; 3], |v| v.map(linear));
-                let uv = [f32::from(x) / 4.0, f32::from(z) / 4.0];
-                (
+                let uv = if surface.textured {
+                    [f32::from(x) / 4.0, f32::from(z) / 4.0]
+                } else {
+                    [-1.0; 2]
+                };
+                let id = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+                vertices.push(TerrainVertex::regional(
                     [world_x(x), y, world_z(z)],
                     normal(tile, sides, x, z, spacing_m),
                     rgb,
                     uv,
-                )
+                ));
+                id
             });
-            vertices.push(position);
-            normals.push(n);
-            colors.push(color);
-            if surface.textured {
-                texcoords.push(uv);
-            }
+            indices.push(id);
         }
     });
+    let patch = TerrainPatch::regional(vertices, &indices)
+        .ok_or_else(|| format!("invalid terrain indices at {:?}", key.cell))?;
     let r = f32::from(width) * spacing_m * 0.5;
-    Object {
+    Ok(Object {
         hidden: false,
         affects_light: false,
         bounds: Bounds {
             center: [world_x(sx) + r, f32::midpoint(low, high), world_z(sz) + r],
             half: [r, (high - low) * 0.5, r],
         },
-        kind: DrawKind::Mesh {
-            vertices,
-            normals,
-            texcoords,
-            color: [1.0; 3],
-            colors,
-            pose: identity_pose(),
-            emission: [0.0; 3],
-            surface: Some(surface.id),
+        kind: DrawKind::Terrain {
+            patch,
+            surface: surface.id,
+            blend: 0.0,
         },
-    }
+    })
 }

@@ -17,6 +17,20 @@ pub struct TerrainVertex(GpuVertex);
 
 impl TerrainVertex {
     #[must_use]
+    pub fn regional(pos: [f32; 3], normal: [f32; 3], albedo: [f32; 3], uv: [f32; 2]) -> Self {
+        let pose = crate::world::identity_pose();
+        Self(GpuVertex {
+            pos: crate::world::transform_pose(&pose, pos),
+            normal: crate::pack::mesh_normal(&pose, normal, [0.0, 1.0, 0.0]),
+            albedo,
+            uv,
+            shade: 1.0,
+            joints: [0; 4],
+            weights: [0; 4],
+        })
+    }
+
+    #[must_use]
     pub fn new([x, z]: [f32; 2], fine: TerrainSample, coarse: TerrainSample) -> Self {
         let [nx, ny, nz] = coarse.normal.map(|n| unorm16(n * 0.5 + 0.5));
         let [red, green, blue] = coarse.color.map(unorm16);
@@ -34,6 +48,7 @@ impl TerrainVertex {
 
 #[derive(Clone, Debug)]
 pub struct TerrainPatch {
+    regional: bool,
     pub(crate) key: u64,
     pub(crate) vertices: PackedVertices,
 }
@@ -41,24 +56,38 @@ pub struct TerrainPatch {
 impl TerrainPatch {
     #[must_use]
     pub fn new(vertices: Vec<TerrainVertex>) -> Self {
+        let corners = vertices.into_iter().map(|v| v.0).collect();
+        Self::packed(PackedVertices::new(corners), false)
+    }
+
+    #[must_use]
+    pub fn regional(vertices: Vec<TerrainVertex>, indices: &[u32]) -> Option<Self> {
+        let records = vertices.into_iter().map(|v| v.0).collect();
+        Some(Self::packed(
+            PackedVertices::from_indices(records, indices)?,
+            true,
+        ))
+    }
+
+    fn packed(vertices: PackedVertices, regional: bool) -> Self {
         let mut hash = DefaultHasher::new();
         "terrain".hash(&mut hash);
-        let vertices = vertices
-            .into_iter()
-            .map(|TerrainVertex(v)| {
-                v.pos.map(f32::to_bits).hash(&mut hash);
-                v.normal.map(f32::to_bits).hash(&mut hash);
-                v.albedo.map(f32::to_bits).hash(&mut hash);
-                v.uv[1].to_bits().hash(&mut hash);
-                v.joints.hash(&mut hash);
-                v.weights.hash(&mut hash);
-                v
-            })
-            .collect();
+        regional.hash(&mut hash);
+        vertices.hash_records(&mut hash);
         Self {
             key: hash.finish(),
-            vertices: PackedVertices::new(vertices),
+            vertices,
+            regional,
         }
+    }
+
+    #[must_use]
+    pub fn is_regional(&self) -> bool {
+        self.regional
+    }
+
+    pub fn fine_corners(&self) -> impl Iterator<Item = ([f32; 3], [f32; 3])> + '_ {
+        self.vertices.corners().map(|v| (v.pos, v.normal))
     }
 
     #[must_use]

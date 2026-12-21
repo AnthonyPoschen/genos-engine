@@ -72,6 +72,30 @@ impl PackedVertices {
         })
     }
 
+    pub fn hash_records(&self, hash: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.indexed_corners.hash(hash);
+        for &vertex in &self.records {
+            bits(vertex).hash(hash);
+        }
+    }
+
+    pub fn from_indices(mut records: Vec<GpuVertex>, indices: &[u32]) -> Option<Self> {
+        let count = u32::try_from(indices.len()).ok()?;
+        let unique = u32::try_from(records.len()).ok()?;
+        if count == 0 || indices.iter().any(|&i| i >= unique) {
+            return None;
+        }
+        records.reserve_exact(indices.len().div_ceil(16));
+        for chunk in indices.chunks(16) {
+            let mut words = [0; 16];
+            words[..chunk.len()].copy_from_slice(chunk);
+            records.push(index_record(words));
+        }
+        records.shrink_to_fit();
+        Some(Self { records, indexed_corners: Some(count) })
+    }
+
     pub fn len(&self) -> usize {
         self.indexed_corners
             .map_or(self.records.len(), |n| n as usize)
