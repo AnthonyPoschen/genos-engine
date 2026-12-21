@@ -137,6 +137,7 @@ impl Renderer {
 
 impl Gpu {
     pub(super) fn release_shape_pages(&mut self) {
+        let _ = self.finish_shape_copy();
         for mut page in std::mem::take(&mut self.retired_shapes).into_iter().flatten() {
             self.destroy_buffer(&mut page);
         }
@@ -151,6 +152,7 @@ impl Gpu {
         draws: &mut [DrawSpan],
         radius: f32,
     ) -> Result<(), String> {
+        self.finish_shape_copy()?;
         let pages = pool.pages();
         self.shapes.resize_with(pages.len(), Buffer::empty);
         // draw_frame has waited this flight's fence. The other flight may
@@ -208,7 +210,7 @@ impl Gpu {
         Ok(())
     }
 
-    fn upload_shape_batches(&self, pool: &MeshPool) -> Result<(), String> {
+    fn upload_shape_batches(&mut self, pool: &MeshPool) -> Result<(), String> {
         let chunk = (32 << 20) / std::mem::size_of::<GpuVertex>();
         let mut records = pool.pending();
         let mut spans = Vec::new();

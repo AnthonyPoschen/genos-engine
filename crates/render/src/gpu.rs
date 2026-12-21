@@ -188,6 +188,7 @@ mod plant_inputs;
 mod plant_pass;
 mod pipeline_cache;
 mod present;
+mod presenter;
 mod shapes;
 mod skinning;
 mod skin_cache;
@@ -1564,7 +1565,7 @@ impl Renderer {
             None
         };
         checkpoint("submit");
-        let result = self.gpu.present()?;
+        let result = self.gpu.present_scene(!readback)?;
         checkpoint("present");
         if let Some((_, line)) = timings {
             eprintln!("RENDER_US frame={}{}", self.gpu.presented, line);
@@ -2295,6 +2296,7 @@ struct Gpu {
     compute_queue: Handle,
     compute_family: u32,
     presentation: Option<Presentation>,
+    presenter: presenter::Presenter,
     window_owned: bool,
     swapchain: Handle,
     format: i32,
@@ -2324,6 +2326,7 @@ struct Gpu {
     shapes: Vec<Buffer>,
     retired_shapes: [Vec<Buffer>; 2],
     shape_upload_bytes: u64,
+    shape_copy: Option<(Handle, Handle, Buffer)>,
     /// One instance buffer per frame in flight. The vertex shader reads the
     /// buffer for its flight. A moving box can update the idle flight without
     /// waiting for the frame still on the GPU.
@@ -2566,7 +2569,7 @@ struct Gpu {
     /// Non-null buffers and images freed after the drain. Zero means the
     /// lighting step freed nothing the test can see.
     teardown_frees: std::cell::Cell<u32>,
-    /// Accepted presents or offscreen draws.
+    /// Queued presents or offscreen draws.
     presented: u64,
     /// The lifecycle is draining and destroying. Lighting waits must not block.
     lifecycle_release: bool,
@@ -2584,6 +2587,7 @@ struct Gpu {
     shutdown_fence: Handle,
     /// Fence for the compute-queue drain submit, when that queue is distinct.
     shutdown_compute: Handle,
+    shutdown_present: Handle,
     max_storage_range: u32,
     max_image_2d: u32,
     atlas_layout: [atlas::Layout; 2],
@@ -3189,6 +3193,14 @@ impl Gpu {
             } else {
                 1
             };
+            // Use another queue in the same present-capable family. The
+            // swapchain images stay in that family and need no ownership transfer.
+            let present_index = queue_infos[0].count;
+            let dedicated = window.is_some() && gfx_queues > present_index
+                && surface_extension_name() == b"VK_KHR_wayland_surface\0";
+            if dedicated {
+                queue_infos[0].count += 1;
+            }
             let enumerate_device_ext: unsafe extern "system" fn(
                 Handle,
                 *const c_char,
@@ -3310,6 +3322,10 @@ impl Gpu {
             } else if gfx_queues >= 2 {
                 get_device_queue(device, queue_family, 1, &mut compute_queue);
             }
+            let mut present_queue = std::ptr::null_mut();
+            if dedicated {
+                get_device_queue(device, queue_family, present_index, &mut present_queue);
+            }
             let transfer_queue = queue;
             let materials = genos_load::MaterialSettings::default();
 
@@ -3332,6 +3348,7 @@ impl Gpu {
                 compute_queue,
                 compute_family,
                 presentation: startup.presentation,
+                presenter: presenter::Presenter::start(present_queue),
                 window_owned: false,
                 swapchain: std::ptr::null_mut(),
                 format: 44,
@@ -3354,6 +3371,7 @@ impl Gpu {
                 shapes: Vec::new(),
                 retired_shapes: Default::default(),
                 shape_upload_bytes: 0,
+                shape_copy: None,
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
                 table_keys: Default::default(),
@@ -3514,6 +3532,7 @@ impl Gpu {
                 shutdown_armed: false,
                 shutdown_fence: std::ptr::null_mut(),
                 shutdown_compute: std::ptr::null_mut(),
+                shutdown_present: std::ptr::null_mut(),
                 // VkPhysicalDeviceLimits starts at 296. maxImageDimension2D is its second word.
                 max_image_2d: u32::from_ne_bytes(prop_bytes[300..304].try_into().unwrap()),
                 atlas_layout: [atlas::Layout::DIRECT; 2],
@@ -4212,8 +4231,22 @@ impl Gpu {
         self.draws = draws;
     }
 
+    // Upload and draw are ordered on the graphics queue by the vertex
+    // input barrier. Keep the staging slab and command pool until the
+    // copy fence retires, even if acquiring the next image fails.
+    fn finish_shape_copy(&mut self) -> Result<(), String> {
+        if let Some((fence, pool, mut buffer)) = self.shape_copy.take() {
+            let result = self.wait_fence(fence, "shape copy");
+            self.drop_copy_pool(pool);
+            self.destroy_buffer(&mut buffer);
+            unsafe { (self.fns.destroy_fence)(self.device, fence, std::ptr::null()) };
+            result?;
+        }
+        Ok(())
+    }
+
     fn upload_verts_to_device(
-        &self,
+        &mut self,
         verts: &[GpuVertex],
         spans: &[(usize, u32, u32)],
     ) -> Result<(), String> {
@@ -4232,6 +4265,7 @@ impl Gpu {
         if total != std::mem::size_of_val(verts) as u64 {
             return Err("shape staging spans do not match the pending records".into());
         }
+        self.finish_shape_copy()?;
         let mut staging = if total == 0 {
             Buffer::empty()
         } else {
@@ -4281,9 +4315,20 @@ impl Gpu {
             // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ | INDEX_READ.
             self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x6);
             let ended = unsafe { check((self.fns.end_cmd)(cmd), "end shape copy") };
-            let submitted = ended.and_then(|()| self.oracle_submit(cmd));
-            self.drop_copy_pool(pool);
-            submitted
+            let fence = match ended.and_then(|()| self.make_plain_fence()) {
+                Ok(fence) => fence,
+                Err(err) => {
+                    self.drop_copy_pool(pool);
+                    return Err(err);
+                }
+            };
+            if let Err(err) = self.submit_copy(cmd, fence) {
+                unsafe { (self.fns.destroy_fence)(self.device, fence, std::ptr::null()) };
+                self.drop_copy_pool(pool);
+                return Err(err);
+            }
+            self.shape_copy = Some((fence, pool, std::mem::replace(&mut staging, Buffer::empty())));
+            Ok(())
         })();
         self.destroy_buffer(&mut staging);
         upload_res
@@ -4522,6 +4567,10 @@ impl Gpu {
 
     /// One swapchain image, or `VK_ERROR_OUT_OF_DATE_KHR` when the surface moved.
     fn acquire_index(&self, target: Presentation) -> (i32, u32) {
+        let previous = self.presenter.before_acquire();
+        if previous != VK_SUCCESS {
+            return (previous, 0);
+        }
         let mut index = 0u32;
         let result = unsafe {
             traffic::counted_acquire(
@@ -5353,6 +5402,7 @@ impl Gpu {
     }
 
     fn idle_device(&self) {
+        self.presenter.wait();
         let wait = self.fns.device_wait;
         let device = self.device;
         block(|| unsafe { wait(device) });
@@ -5459,7 +5509,11 @@ impl Gpu {
     }
 
     fn present(&mut self) -> Result<VkResult, String> {
-        let result = self.queue_present()?;
+        self.present_scene(false)
+    }
+
+    fn present_scene(&mut self, overlap: bool) -> Result<VkResult, String> {
+        let result = self.send_present(overlap)?;
         if result != OUT_OF_DATE {
             self.presented += 1;
             if self.presented == 1 || self.presented.is_multiple_of(300) {
@@ -5470,41 +5524,22 @@ impl Gpu {
     }
 
     fn queue_present(&self) -> Result<VkResult, String> {
-        let Some(target) = self.presentation else {
-            return Ok(VK_SUCCESS);
+        self.send_present(false)
+    }
+
+    fn send_present(&self, overlap: bool) -> Result<VkResult, String> {
+        let Some(target) = self.presentation else { return Ok(VK_SUCCESS) };
+        let request = presenter::Request {
+            call: target.present,
+            queue: self.queue,
+            swap: self.swapchain,
+            index: self.present_index,
+            wait: self.render_done,
         };
-        unsafe {
-            let swap = [self.swapchain];
-            let index = [self.present_index];
-            let wait = [self.render_done];
-            #[repr(C)]
-            struct Present {
-                s_type: i32,
-                next: *const c_void,
-                wait_count: u32,
-                waits: *const Handle,
-                swap_count: u32,
-                swaps: *const Handle,
-                indices: *const u32,
-                results: *mut i32,
-            }
-            let info = Present {
-                s_type: 1000001001,
-                next: std::ptr::null(),
-                wait_count: 1,
-                waits: wait.as_ptr(),
-                swap_count: 1,
-                swaps: swap.as_ptr(),
-                indices: index.as_ptr(),
-                results: std::ptr::null_mut(),
-            };
-            let result = traffic::counted_present(
-                target.present, self.queue, std::ptr::from_ref(&info).cast(),
-            );
-            if result != VK_SUCCESS && result != SUBOPTIMAL && result != OUT_OF_DATE {
-                return Err(format!("present failed: {result}"));
-            }
-            Ok(result)
+        let result = self.presenter.submit(request, overlap)?;
+        match result {
+            VK_SUCCESS | SUBOPTIMAL | OUT_OF_DATE => Ok(result),
+            _ => Err(format!("present failed: {result}")),
         }
     }
 
@@ -9508,6 +9543,7 @@ impl Buffer {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        self.presenter.wait();
         if self.torn_down {
             return;
         }
@@ -9545,6 +9581,7 @@ impl Gpu {
             && self.transfer_retired()
             && self.fence_retired(self.shutdown_fence)
             && self.fence_retired(self.shutdown_compute)
+            && self.fence_retired(self.shutdown_present)
             && (!self.lighting.world_busy || self.fence_retired(self.lighting.world_fence))
     }
 
@@ -9679,6 +9716,9 @@ impl Gpu {
     }
 
     fn arm_shutdown(&mut self) -> bool {
+        if !self.presenter.poll() {
+            return false;
+        }
         if self.shutdown_armed {
             return true;
         }
@@ -9695,6 +9735,13 @@ impl Gpu {
             };
             self.shutdown_compute = fence;
         }
+        if self.presenter.queue().is_some() {
+            let Ok(fence) = self.make_plain_fence() else {
+                self.destroy_shutdown_fences();
+                return false;
+            };
+            self.shutdown_present = fence;
+        }
         // The queue can block in the driver until the compositor releases a
         // buffer. The seat thread answers that while this thread waits.
         let graphics_submitted = block(|| self.submit_empty(self.queue, self.shutdown_fence));
@@ -9709,6 +9756,14 @@ impl Gpu {
                 (self.fns.destroy_fence)(self.device, self.shutdown_compute, std::ptr::null());
             }
             self.shutdown_compute = std::ptr::null_mut();
+        }
+        if let Some(queue) = self.presenter.queue() {
+            if !block(|| self.submit_empty(queue, self.shutdown_present)) {
+                unsafe {
+                    (self.fns.destroy_fence)(self.device, self.shutdown_present, std::ptr::null());
+                }
+                self.shutdown_present = std::ptr::null_mut();
+            }
         }
         self.shutdown_armed = true;
         true
@@ -9775,20 +9830,13 @@ impl Gpu {
     }
 
     fn destroy_shutdown_fences(&mut self) {
-        if self.device.is_null() {
-            self.shutdown_fence = std::ptr::null_mut();
-            self.shutdown_compute = std::ptr::null_mut();
-            return;
-        }
-        unsafe {
-            if !self.shutdown_fence.is_null() {
-                (self.fns.destroy_fence)(self.device, self.shutdown_fence, std::ptr::null());
-                self.shutdown_fence = std::ptr::null_mut();
+        for fence in [&mut self.shutdown_fence, &mut self.shutdown_compute, &mut self.shutdown_present] {
+            if !self.device.is_null() && !fence.is_null() {
+                unsafe {
+                    (self.fns.destroy_fence)(self.device, *fence, std::ptr::null());
+                }
             }
-            if !self.shutdown_compute.is_null() {
-                (self.fns.destroy_fence)(self.device, self.shutdown_compute, std::ptr::null());
-                self.shutdown_compute = std::ptr::null_mut();
-            }
+            *fence = std::ptr::null_mut();
         }
     }
 
@@ -9974,14 +10022,7 @@ impl Gpu {
             if !self.aa_desc_layout.is_null() {
                 (self.fns.destroy_desc_layout)(self.device, self.aa_desc_layout, std::ptr::null());
             }
-            if !self.shutdown_fence.is_null() {
-                (self.fns.destroy_fence)(self.device, self.shutdown_fence, std::ptr::null());
-                self.shutdown_fence = std::ptr::null_mut();
-            }
-            if !self.shutdown_compute.is_null() {
-                (self.fns.destroy_fence)(self.device, self.shutdown_compute, std::ptr::null());
-                self.shutdown_compute = std::ptr::null_mut();
-            }
+            self.destroy_shutdown_fences();
             self.destroy_reflection();
         }
         eprintln!(

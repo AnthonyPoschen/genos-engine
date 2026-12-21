@@ -7233,6 +7233,12 @@ impl Gpu {
     }
 
     fn oracle_submit(&self, cmd: Handle) -> Result<(), String> {
+        self.submit_copy(cmd, std::ptr::null_mut())?;
+        self.presenter.wait();
+        unsafe { check((self.fns.device_wait)(self.device), "oracle wait") }
+    }
+
+    fn submit_copy(&self, cmd: Handle, fence: Handle) -> Result<(), String> {
         #[repr(C)]
         struct Submit {
             s_type: i32,
@@ -7263,11 +7269,10 @@ impl Gpu {
                     self.queue,
                     1,
                     &submit as *const Submit as *const u8,
-                    std::ptr::null_mut(),
+                    fence,
                 ),
-                "oracle submit",
+                "copy submit",
             )?;
-            check((self.fns.device_wait)(self.device), "oracle wait")?;
         }
         Ok(())
     }
