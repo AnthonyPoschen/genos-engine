@@ -711,7 +711,7 @@ mod tests {
     #[test]
     fn the_pump_record_matches_the_wayland_struct() {
         assert_eq!(
-            unsafe { genos_window_pump_size() } as usize,
+            usize::try_from(unsafe { genos_window_pump_size() }).unwrap_or(0),
             std::mem::size_of::<RawPump>()
         );
         let extra = usize::try_from(unsafe { genos_window_extra_size() }).unwrap_or(0);

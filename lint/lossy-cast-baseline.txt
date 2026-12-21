@@ -82,7 +82,7 @@ crates/ui/src/profile.rs 3
 crates/ui/src/slider.rs 5
 crates/ui/tests/aa_camera.rs 8
 crates/ui/tests/profile.rs 3
-crates/window/src/lib.rs 6
+crates/window/src/lib.rs 5
 crates/scene-program/src/lib.rs 2
 crates/scene-program/src/mesh_view.rs 2
 debug/scene-lib/src/lib.rs 2
