@@ -189,10 +189,10 @@ impl RoadCar {
                     let separation = row.hit.depth * stiffness / (damping + dt * stiffness);
                     let speed = patch.contact_velocity(body, ride.wheel_speed[i]).dot(n);
                     let correction = (separation - speed - row.normal * softness)
-                        / (patch.contact_mobility(body, n, ride.tune) + softness);
+                        / (patch.contact_mobility(body, n, ride) + softness);
                     let impulse = correction.max(-row.normal);
                     row.normal += impulse;
-                    apply(body, ride, i, patch, n * impulse);
+                    ride.apply_contact(body, i, patch, n * impulse);
                 }
                 let forward = n.cross(row.axle).normalize();
                 let side = forward.cross(n);
@@ -228,9 +228,8 @@ impl RoadCar {
                     longitudinal *= scale;
                     lateral *= scale;
                 }
-                apply(
+                ride.apply_contact(
                     body,
-                    ride,
                     i,
                     patch,
                     forward * (longitudinal - row.drive) + side * (lateral - row.side),
@@ -298,16 +297,7 @@ struct Motor {
 
 fn correction(body: &Body, ride: &Suspension, i: usize, p: Patch, dir: Vec3, target: f32) -> f32 {
     let speed = p.contact_velocity(body, ride.wheel_speed[i]).dot(dir);
-    (target - speed) / p.contact_mobility(body, dir, ride.tune).max(1e-6)
-}
-fn apply(body: &mut Body, ride: &mut Suspension, i: usize, p: Patch, impulse: Vec3) {
-    if let Some(wheel) = ride.tune.wheel {
-        let vertical = p.travel_axis.dot(impulse);
-        ride.wheel_speed[i] += vertical / wheel.unsprung_kg;
-        ride.apply_chassis(body, wheel, p.arm, impulse - Vec3::Y * vertical);
-    } else {
-        body.apply_impulse(p.arm, impulse);
-    }
+    (target - speed) / p.contact_mobility(body, dir, ride).max(1e-6)
 }
 
 #[cfg(test)]

@@ -46,7 +46,7 @@ impl Payload {
         if self.points.is_empty() {
             return half;
         }
-        let mut moment = square(Vec3::Y * ride.curb_height - ride.cg) * ride.curb_mass;
+        let mut moment = square(ride.curb_cg - ride.cg) * ride.curb_mass;
         for p in &self.points {
             moment += square(p.center - ride.cg) * p.mass_kg;
         }
@@ -90,7 +90,7 @@ impl RoadCar {
             };
         };
         let mut mass = ride.curb_mass;
-        let mut moment = Vec3::Y * (ride.curb_height * mass);
+        let mut moment = ride.curb_cg * mass;
         for p in points {
             if !p.mass_kg.is_finite()
                 || p.mass_kg < 0.
@@ -107,7 +107,7 @@ impl RoadCar {
             return Err("vehicle payload overflow");
         }
         ride.cg = if points.is_empty() {
-            Vec3::Y * ride.curb_height
+            ride.curb_cg
         } else {
             moment / mass
         };
@@ -133,7 +133,7 @@ impl RoadCar {
             return Ok(pose);
         };
         if self.payload.points.is_empty() && self.payload.presented.is_none() {
-            self.ride = Some(Suspension::new(ride.tune, &pose));
+            self.ride = Some(Suspension::new(ride.tune, &pose, &self.axles));
             return Ok(pose);
         }
         let velocity = pose.body.transform_vector(-Vec3::Z) * self.speed;
@@ -162,10 +162,18 @@ impl RoadCar {
             body.velocity = Vec3::Y * frame.vertical;
             body.angular_velocity = frame.angular;
             self.payload.apply(&ride, &mut body, DT);
-            body.apply_impulse(-Vec3::Y * ride.cg.y, accel * (ride.tune.mass_kg * DT));
             body.velocity.y -= 9.81 * DT;
             ride.support(&self.axles, &mut local, &mut body, &|_| Some(0.), DT)
                 .ok_or("missing local support")?;
+            // The route supplies acceleration but no individual tyre forces.
+            // Share the required impulse by normal load at the four contacts.
+            let total = ride.loads.iter().sum::<f32>();
+            if total > 0. {
+                let impulse = accel * (ride.tune.mass_kg * DT / total);
+                for (i, patch) in ride.patches.into_iter().enumerate() {
+                    ride.apply_contact(&mut body, i, patch, impulse * ride.loads[i]);
+                }
+            }
             if let Some(wheel) = ride.tune.wheel {
                 ride.compliant_support(wheel, &mut body, self.axles.track, DT);
                 ride.advance_wheels(wheel, &mut body, DT);

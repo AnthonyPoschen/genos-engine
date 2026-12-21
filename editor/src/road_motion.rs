@@ -179,7 +179,7 @@ impl RoadCar {
     }
 
     pub(super) fn suspend(&mut self, tuning: Tuning) {
-        self.ride = Some(Suspension::new(tuning, &self.pose));
+        self.ride = Some(Suspension::new(tuning, &self.pose, &self.axles));
     }
 
     pub(super) fn suspension(&self) -> Option<&Suspension> {
@@ -300,7 +300,7 @@ impl RoadCar {
         let Some(ride) = &self.ride else { return 0. };
         let travel = ride.travel[i];
         let Some(wheel) = ride.tune.wheel else { return travel; };
-        let nominal = ride.curb_mass * 9.81 * 0.25 / wheel.tyre_n_m;
+        let nominal = ride.curb_load[i] / wheel.tyre_n_m;
         (travel + ride.deflection[i] - nominal).clamp(-ride.tune.droop_m, ride.tune.bump_m)
     }
 

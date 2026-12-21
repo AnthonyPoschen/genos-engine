@@ -283,7 +283,7 @@ fn vehicle_shadows(track: f32, wheelbase: f32, radius: f32) -> [MovingOccluder; 
     ]
 }
 
-fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
+fn suspension(config: &Value, track: f32, wheelbase: f32) -> Result<Tuning, String> {
     let field = |key, low, high| setting(config, key, low, high);
     let mass = field("mass_kg", 20., 100_000.)?;
     let spring = field("spring_n_m", 2. * mass, 100. * mass)?;
@@ -310,6 +310,17 @@ fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
     } else {
         None
     };
+    let optional = |key, low, high, default| {
+        config.get(key).map_or(Ok(default), |_| field(key, low, high))
+    };
+    let bar_limit = 0.5 * spring * track.powi(2);
+    let front = field("anti_roll_nm_rad", 0., bar_limit)?;
+    let right = optional("cg_right_m", -track / 2., track / 2., 0.)?;
+    let forward = optional("cg_forward_m", -wheelbase / 2., wheelbase / 2., 0.)?;
+    let lightest = mass * (0.5 - right.abs() / track) * (0.5 - forward.abs() / wheelbase);
+    if lightest <= wheel.map_or(0., |w| w.unsprung_kg) {
+        return Err("vehicle centre of gravity leaves a spring unloaded".into());
+    }
     Ok(Tuning {
         wheel,
         mass_kg: mass,
@@ -317,7 +328,9 @@ fn suspension(config: &Value, track: f32) -> Result<Tuning, String> {
         compression_ns_m: field("compression_ns_m", 0.05 * critical, 1.5 * critical)?,
         bump_damping_ns_m: field("bump_damping_ns_m", 0., 4. * critical)?,
         rebound_ns_m: field("rebound_ns_m", 0.05 * critical, 1.5 * critical)?,
-        anti_roll_nm_rad: field("anti_roll_nm_rad", 0., 0.5 * spring * track.powi(2))?,
+        anti_roll_nm_rad: [front, optional("rear_anti_roll_nm_rad", 0., bar_limit, front)?],
+        cg_right_m: right,
+        cg_forward_m: forward,
         cg_height_m: field("cg_height_m", 0.01, track)?,
         roll_arm_m: field("roll_arm_m", 0., track)?,
         bump_m: field("bump_m", 0.01, track * 0.5)?,
@@ -529,7 +542,7 @@ impl Preview {
             });
         }
         if let Some(settings) = command.get("suspension") {
-            car.suspend(suspension(settings, track)?);
+            car.suspend(suspension(settings, track, wheelbase)?);
         }
         if let Some(config) = command.get("tyres") {
             if let Some(surfaces) = command.get("surfaces") {

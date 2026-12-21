@@ -121,3 +121,28 @@ fn side_load_changes_left_and_right_spring_rebound_after_landing() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn presented_turns_transfer_weight_through_the_roll_centres() -> Result<(), &'static str> {
+    let turn = |height| -> Result<_, &'static str> {
+        let mut car = compliant_truck()?;
+        let mut tune = car.suspension().ok_or("ride")?.tune;
+        tune.wheel.as_mut().ok_or("wheel")?.roll_centers_m = [height; 2];
+        car.suspend(tune);
+        let mut load = cargo(0.);
+        load.center = Vec3::Y;
+        load.support = Vec3::Y;
+        for i in 0..240u16 {
+            car.set_loads(DT, &[load])?;
+            car.present(Vec3::ZERO, [0.4 * DT * f32::from(i), 0.], 5., 0., &FLAT)?;
+        }
+        let r = car.suspension().ok_or("ride")?;
+        let [fl, fr, rl, rr] = r.loads;
+        Ok((r.offset.z, fl + rl - fr - rr))
+    };
+    let (ground, low) = turn(0.)?;
+    let (raised, high) = turn(0.4)?;
+    assert!(raised > 0. && raised < ground * 0.85, "{raised} {ground}");
+    assert!(high > 0. && (high / low - 1.).abs() < 0.1);
+    Ok(())
+}
