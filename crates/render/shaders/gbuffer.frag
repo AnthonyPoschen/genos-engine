@@ -119,17 +119,17 @@ vec2 detail_mesh_uv(vec3 ray, vec3 n, vec3 dx, vec3 dy, vec2 du, vec2 dv) {
     return fract(detail_uv(v_uv, delta));
 }
 
-vec4 color_levels(sampler2D atlas, uint last_lod, vec4 rect, vec2 uv, float level) {
+vec4 color_levels(sampler2D atlas, ivec2 grid, uint last_lod, vec4 rect, vec2 uv, float level) {
     int lower = int(floor(level));
-    vec4 a = material_bilinear(atlas, last_lod, rect, uv, lower);
+    vec4 a = material_bilinear(atlas, grid, last_lod, rect, uv, lower);
     if (fract(level) == 0.0) return a;
-    return mix(a, material_bilinear(atlas, last_lod, rect, uv, lower + 1), fract(level));
+    return mix(a, material_bilinear(atlas, grid, last_lod, rect, uv, lower + 1), fract(level));
 }
 
 // A close surface can keep the entire atlas sharp. Filter each opaque
 // footprint separately. At a grazing angle, take more samples along its
 // longer axis to preserve detail across the shorter one.
-vec4 filtered_material(sampler2D atlas, uint resident, uint last_lod, vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
+vec4 filtered_material(sampler2D atlas, ivec2 grid, uint resident, uint last_lod, vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
     const float inverse_min_mip_texels = 1.0 / 4.0;
     const float midpoint = 0.5;
     float last = min(float(last_lod),
@@ -142,26 +142,26 @@ vec4 filtered_material(sampler2D atlas, uint resident, uint last_lod, vec4 rect,
     float xy = dot(x, y);
     float major2 = midpoint * (xx + yy + length(vec2(xx - yy, xy + xy)));
     if (last <= 0.0 || major2 <= 1.0)
-        return material_bilinear(atlas, last_lod, rect, uv, int(resident));
+        return material_bilinear(atlas, grid, last_lod, rect, uv, int(resident));
     float major = sqrt(major2);
     float minor = abs(x.x * y.y - x.y * y.x) / major;
     float width = max(max(1.0, minor), major / float(atlas_mode.anisotropy));
     float level = min(last, log2(width));
     int taps = int(round(major / width));
-    if (taps <= 1) return color_levels(atlas, last_lod, rect, uv, min(last, log2(major)));
+    if (taps <= 1) return color_levels(atlas, grid, last_lod, rect, uv, min(last, log2(major)));
     vec2 direction = normalize(xx > yy ? vec2(major2 - yy, xy) : vec2(xy, major2 - xx));
     vec2 axis = direction.x * dx + direction.y * dy;
     vec4 sum = vec4(0.0);
     for (int i = 0; i < taps; ++i) {
         float t = (float(i) + midpoint) / float(taps) - midpoint;
-        sum += color_levels(atlas, last_lod, rect, uv + t * axis, level);
+        sum += color_levels(atlas, grid, last_lod, rect, uv + t * axis, level);
     }
     return sum / float(taps);
 }
 
 vec4 opaque_color(vec4 rect, vec2 uv, vec2 dx, vec2 dy) {
-    return filtered_material(material_color, atlas_mode.color_lod, atlas_mode.color_last_lod,
-                             rect, uv, dx, dy);
+    return filtered_material(material_color, atlas_mode.color_grid, atlas_mode.color_lod, atlas_mode.color_last_lod,
+                             rect * exp2(-float(atlas_mode.color_base)), uv, dx, dy);
 }
 
 // Subtract a second, rotated sample to isolate detail without changing
@@ -409,8 +409,8 @@ void main() {
             bool want_normal = (v_mat & 8u) == 0u;
             bool want_rough = (v_mat & 4u) != 0u;
             if (want_normal || want_rough) {
-                vec4 norm_tex = filtered_material(material_normal, atlas_mode.normal_lod,
-                    atlas_mode.normal_last_lod, v_normal_atlas, uv, uv_dx, uv_dy);
+                vec4 norm_tex = filtered_material(material_normal, atlas_mode.normal_grid, atlas_mode.normal_lod,
+                    atlas_mode.normal_last_lod, v_normal_atlas * exp2(-float(atlas_mode.normal_base)), uv, uv_dx, uv_dy);
                 if (want_normal) {
                     // ADR 0035: Z is rebuilt from RG on the RGBA8 path and the BC5 path.
                     vec2 xy = norm_tex.xy * kSnormToSigned - 1.0;

@@ -534,6 +534,21 @@ Use a window capture to check the HDR result.
 
 ## Building material atlases
 
+Genos reads `maxImageDimension2D` from the selected Vulkan device. It checks
+both axes of each colour, normal and extra streamed image before allocation.
+For an oversized RGBA atlas it places strips side by side or stacks them.
+Each bilinear sample maps its four texels separately so materials can span
+a strip boundary. If the strips still exceed the limit, Genos tries the next
+smaller mip. Cooked block textures use the finest existing mip that fits.
+A cooked chain with no usable mip returns an error before upload.
+
+Compare `source`, `size` and `max_image_2d` in the `texture_stream` lines from
+`render.get_material_stats`. For example, a 4096 × 34284 colour atlas fits
+in 8192 × 17142 on a device with a limit of 32768. A zero hole count alone
+does not establish that the GPU can sample the image. Run
+`cargo test -p genos-render --test material_stream a_material_beyond` to
+check the displayed colour of a surface beyond the original limit.
+
 `World::add_gltf_instances` reuses existing colour, normal and occlusion
 rectangles when their dimensions and pixel bytes match. Each instance
 keeps its own transforms and materials. To unload a temporary group,

@@ -2612,6 +2612,8 @@ struct Gpu {
     /// Fence for the compute-queue drain submit, when that queue is distinct.
     shutdown_compute: Handle,
     max_storage_range: u32,
+    max_image_2d: u32,
+    atlas_layout: [atlas::Layout; 2],
     timestamp_period: f32,
     timestamp_bits: u32,
     gpu_kind: GpuKind,
@@ -2705,6 +2707,7 @@ struct StreamSource {
     color: bool,
     /// This chain is the image the fragment shader fetches.
     sampled: bool,
+    original: [u32; 2],
     chain: crate::material_stream::Chain,
     staging: Buffer,
     mip_offset: Vec<u64>,
@@ -3536,6 +3539,9 @@ impl Gpu {
                 shutdown_armed: false,
                 shutdown_fence: std::ptr::null_mut(),
                 shutdown_compute: std::ptr::null_mut(),
+                // VkPhysicalDeviceLimits starts at 296. maxImageDimension2D is its second word.
+                max_image_2d: u32::from_ne_bytes(prop_bytes[300..304].try_into().unwrap()),
+                atlas_layout: [atlas::Layout::DIRECT; 2],
                 // VkPhysicalDeviceProperties.limits.maxStorageBufferRange.
                 max_storage_range: u32::from_ne_bytes(prop_bytes[324..328].try_into().unwrap()),
                 timestamp_period,
@@ -6734,22 +6740,11 @@ impl Gpu {
         atlas: &crate::world::MaterialAtlas,
         sampled: bool,
     ) -> Result<(), String> {
-        let chain = if atlas.block_format != 0 && !atlas.block_mips.is_empty() {
-            crate::material_stream::Chain {
-                width: atlas.width,
-                height: atlas.height,
-                levels: atlas.block_mips.clone(),
-                format: i32::try_from(atlas.block_format).unwrap_or(37),
-            }
-        } else {
-            let Some(chain) =
-                crate::material_stream::mip_chain(atlas.width, atlas.height, &atlas.rgba)
-            else {
-                return Ok(());
-            };
-            chain
+        let Some((layout, chain)) = atlas::Layout::prepare(atlas, self.max_image_2d)? else {
+            return Ok(());
         };
         if sampled {
+            self.atlas_layout[usize::from(!color)] = layout;
             self.ensure_sampled(
                 color,
                 chain.width,
@@ -6772,7 +6767,9 @@ impl Gpu {
         let bytes = chain.level_bytes();
         let total = chain.total_bytes();
         let index = self.streamer.texture_count();
-        self.streamer.add_texture(chain.width, chain.height, &bytes);
+        // UV derivatives are normalized to the source atlas, before folding.
+        let logical = [(atlas.width >> layout.base).max(1), (atlas.height >> layout.base).max(1)];
+        self.streamer.add_texture(logical[0], logical[1], &bytes);
         let elapsed = started.elapsed().as_millis().max(1);
         let ms = u32::try_from(elapsed).unwrap_or(u32::MAX);
         self.streamer.observe_disk(total, ms);
@@ -6782,6 +6779,7 @@ impl Gpu {
             index,
             color,
             sampled,
+            original: [atlas.width, atlas.height],
             chain,
             staging,
             mip_offset,
@@ -7694,6 +7692,9 @@ impl Gpu {
         format: i32,
         mips: u32,
     ) -> Result<Image, String> {
+        if width.max(height) > self.max_image_2d {
+            return Err(format!("material image {width}x{height} exceeds maxImageDimension2D={}", self.max_image_2d));
+        }
         #[repr(C)]
         struct Extent {
             w: u32,
@@ -8842,6 +8843,9 @@ impl Gpu {
         height: u32,
         format: i32,
     ) -> Result<UnboundImage, String> {
+        if width.max(height) > self.max_image_2d {
+            return Err(format!("material image {width}x{height} exceeds maxImageDimension2D={}", self.max_image_2d));
+        }
         #[repr(C)]
         struct Extent {
             w: u32,

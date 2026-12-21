@@ -1,11 +1,16 @@
 use super::{check, pass_sync, Gpu, Handle};
 use std::ffi::c_void;
 
-const MODE_BYTES: usize = 24;
+const MODE_BYTES: usize = 48;
 pub(super) const MODE_SIZE: u64 = MODE_BYTES as u64;
 
 impl Gpu {
     pub(super) fn write_atlas_mode(&self) -> Result<(), String> {
+        let layouts = if crate::gate::guard(crate::gate::ATLAS_STRIPS) {
+            self.atlas_layout
+        } else {
+            [Layout::DIRECT; 2]
+        };
         let words = [
             self.atlas_linear,
             self.atlas_lod[0],
@@ -13,6 +18,12 @@ impl Gpu {
             self.last_lod(true),
             self.last_lod(false),
             self.materials.anisotropy.taps(),
+            layouts[0].base,
+            layouts[1].base,
+            layouts[0].grid[0],
+            layouts[0].grid[1],
+            layouts[1].grid[0],
+            layouts[1].grid[1],
         ];
         let mut bytes = [0; MODE_BYTES];
         for (dst, word) in bytes.chunks_exact_mut(4).zip(words) {
@@ -262,5 +273,169 @@ impl Gpu {
                 filter,
             );
         }
+    }
+}
+
+/// Number of columns and rows of strips, and the source mip used as level zero.
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    pub grid: [u32; 2],
+    pub base: u32,
+}
+
+impl Layout {
+    pub const DIRECT: Self = Self {
+        grid: [1, 1],
+        base: 0,
+    };
+
+    pub fn prepare(
+        atlas: &crate::world::MaterialAtlas,
+        limit: u32,
+    ) -> Result<Option<(Self, crate::material_stream::Chain)>, String> {
+        use crate::material_stream::{downsample, rgba_chain, Chain, MipLevel};
+        let (w, h) = (atlas.width, atlas.height);
+        if limit == 0 {
+            return Err("invalid Vulkan maxImageDimension2D".into());
+        }
+        // Cooked blocks must retain the original block grid and mip bytes.
+        if atlas.block_format != 0 && !atlas.block_mips.is_empty() {
+            let index = atlas
+                .block_mips
+                .iter()
+                .position(|m| m.width.max(m.height) <= limit)
+                .ok_or_else(|| {
+                    format!("no mip of {w}x{h} atlas fits maxImageDimension2D={limit}")
+                })?;
+            let base = u32::try_from(index).map_err(|_| "atlas mip index overflow")?;
+            let mip = &atlas.block_mips[index];
+            let chain = Chain {
+                width: mip.width,
+                height: mip.height,
+                levels: atlas.block_mips[index..].to_vec(),
+                format: i32::try_from(atlas.block_format).map_err(|_| "invalid block format")?,
+            };
+            return Ok(Some((
+                Self {
+                    base,
+                    ..Self::DIRECT
+                },
+                chain,
+            )));
+        }
+        let texels = w as usize * h as usize;
+        if texels == 0 || atlas.rgba.len() / 4 < texels {
+            return Ok(None);
+        }
+        // Try every resolution in order. A smaller level may still need strips.
+        let mut base = 0;
+        let mut reduced: Option<MipLevel> = None;
+        loop {
+            let (width, height, pixels) = reduced
+                .as_ref()
+                .map_or((w, h, &atlas.rgba[..texels * 4]), |m| {
+                    (m.width, m.height, m.rgba.as_slice())
+                });
+            if width.max(height) <= limit {
+                let chain = match reduced {
+                    Some(m) => rgba_chain(width, height, m.rgba),
+                    None => crate::material_stream::mip_chain(w, h, &atlas.rgba)
+                        .ok_or("invalid RGBA atlas")?,
+                };
+                return Ok(Some((
+                    Self {
+                        base,
+                        ..Self::DIRECT
+                    },
+                    chain,
+                )));
+            }
+            let columns = height.div_ceil(limit);
+            let rows = width.div_ceil(limit);
+            let grid = if width <= limit / columns {
+                [columns, 1]
+            } else if height <= limit / rows {
+                [1, rows]
+            } else {
+                reduced = Some(downsample(width, height, pixels));
+                base += 1;
+                continue;
+            };
+            let layout = Self { grid, base };
+            return Ok(Some((layout, layout.fold(width, height, pixels))));
+        }
+    }
+
+    // Fold before generating mips so upload pages and sampled images agree.
+    fn fold(self, w: u32, h: u32, source: &[u8]) -> crate::material_stream::Chain {
+        let [columns, rows] = self.grid;
+        let strip_w = w.div_ceil(rows);
+        let strip_h = h.div_ceil(columns);
+        let width = strip_w * columns;
+        let height = strip_h * rows;
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        for y in 0..h {
+            for x in (0..w).step_by(strip_w as usize) {
+                let dx = (y / strip_h) * strip_w;
+                let dy = y % strip_h + (x / strip_w) * strip_h;
+                let from = (y as usize * w as usize + x as usize) * 4;
+                let to = (dy as usize * width as usize + dx as usize) * 4;
+                let len = (w - x).min(strip_w) as usize * 4;
+                pixels[to..to + len].copy_from_slice(&source[from..from + len]);
+            }
+        }
+        crate::material_stream::rgba_chain(width, height, pixels)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Layout;
+    use crate::material_stream::MipLevel;
+    use crate::world::MaterialAtlas;
+
+    #[test]
+    fn strips_preserve_every_texel_including_partial_edges() {
+        for (w, h, expected) in [
+            (2, 5, [1, 2, 7, 8, 3, 4, 9, 10, 5, 6, 0, 0]),
+            (5, 2, [1, 2, 3, 6, 7, 8, 4, 5, 0, 9, 10, 0]),
+        ] {
+            let pixels = (1..=10).flat_map(|v| [v; 4]).collect();
+            let atlas = MaterialAtlas::from_rgba(w, h, pixels);
+            let (_, chain) = Layout::prepare(&atlas, 4).unwrap().unwrap();
+            assert_eq!(chain.levels[0].rgba, expected.map(|v| [v; 4]).concat());
+            assert!(chain.levels.iter().all(|m| m.width.max(m.height) <= 4));
+        }
+    }
+
+    #[test]
+    fn a_reduced_atlas_still_uses_strips_before_losing_more_detail() {
+        let atlas = MaterialAtlas::from_rgba(4, 16, vec![171; 4 * 16 * 4]);
+        let (layout, chain) = Layout::prepare(&atlas, 4).unwrap().unwrap();
+        assert_eq!(layout.base, 1);
+        assert_eq!((chain.width, chain.height), (4, 4));
+        assert_eq!(chain.levels[0].rgba, vec![171; 4 * 4 * 4]);
+    }
+
+    #[test]
+    fn cooked_atlas_uses_the_finest_supported_blocks() {
+        let mut atlas = MaterialAtlas {
+            width: 16,
+            height: 8,
+            block_format: 146,
+            ..Default::default()
+        };
+        for width in [16, 8, 4] {
+            atlas.block_mips.push(MipLevel {
+                width,
+                height: width / 2,
+                rgba: vec![42; (width / 4 * (width / 2).div_ceil(4) * 16) as usize],
+            });
+        }
+        let (layout, chain) = Layout::prepare(&atlas, 8).unwrap().unwrap();
+        assert_eq!(layout.base, 1);
+        assert_eq!((chain.width, chain.height), (8, 4));
+        assert_eq!(chain.levels[0].rgba, atlas.block_mips[1].rgba);
+        assert!(Layout::prepare(&atlas, 3).is_err());
     }
 }

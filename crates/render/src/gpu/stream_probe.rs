@@ -12,6 +12,8 @@ pub struct StreamTextureProbe {
     pub color: bool,
     pub width: u32,
     pub height: u32,
+    pub original: [u32; 2],
+    pub max_image_2d: u32,
     pub levels: u32,
     /// The mip the streamer wants (the finest visible draw's).
     pub wanted: Option<u32>,
@@ -48,7 +50,7 @@ impl StreamProbe {
             .iter()
             .map(|t| {
                 format!(
-                    "texture_stream texture={} kind={} size={}x{} levels={} wanted={} resident={} shown={}",
+                    "texture_stream texture={} kind={} size={}x{} levels={} wanted={} resident={} shown={} source={}x{} max_image_2d={}",
                     t.texture,
                     if t.color { "color" } else { "normal" },
                     t.width,
@@ -57,6 +59,7 @@ impl StreamProbe {
                     level(t.wanted),
                     level(t.resident),
                     level(t.shown),
+                    t.original[0], t.original[1], t.max_image_2d,
                 )
             })
             .collect();
@@ -87,6 +90,8 @@ impl Renderer {
                 color: source.color,
                 width: source.chain.width,
                 height: source.chain.height,
+                original: source.original,
+                max_image_2d: self.gpu.max_image_2d,
                 levels: streamer.level_count(source.index),
                 wanted: streamer.demand(source.index),
                 resident: streamer.finest_resident(source.index),

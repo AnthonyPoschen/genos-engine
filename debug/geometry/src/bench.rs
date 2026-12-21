@@ -142,6 +142,11 @@ fn mips(renderer: &Renderer) -> Vec<Value> {
         .map(|t| {
             object([
                 ("kind", string(if t.color { "color" } else { "normal" })),
+                ("max_image_2d", int(t.max_image_2d.into())),
+                ("width", int(t.width.into())),
+                ("height", int(t.height.into())),
+                ("source_width", int(t.original[0].into())),
+                ("source_height", int(t.original[1].into())),
                 ("wanted", level(t.wanted)),
                 ("resident", level(t.resident)),
                 ("shown", level(t.shown)),
