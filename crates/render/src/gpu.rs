@@ -1781,10 +1781,10 @@ impl Renderer {
         self.height
     }
 
-    /// Blur the displayed scene before screen overlays. Zero restores the normal resolve.
+    /// Blur the scene before overlays. Zero restores normal resolve. Values from one to four widen the blur.
     pub fn set_defocus(&mut self, amount: f32) {
         self.gpu.defocus = if amount.is_finite() && crate::gate::guard(crate::gate::DEFOCUS) {
-            amount.clamp(0.0, 1.0)
+            amount.clamp(0.0, 4.0)
         } else {
             0.0
         };
