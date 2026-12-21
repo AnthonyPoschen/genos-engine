@@ -43,6 +43,8 @@ bool frustum(uint m, vec4 center, vec3 extent) {
 // +1 inside the native circle, -1 outside, 0 crossing or uncertain.
 int disk(uint m, vec4 center, vec3 extent) {
     vec4 x=row(m), y=row(m+1), w=row(m+3);
+    x-=param(46)*w;
+    y-=param(47)*w;
     float depth=dot(w,center), reach=dot(abs(w.xyz),extent);
     if (depth<=reach) return 0;
     vec2 p=abs(vec2(dot(x,center),dot(y,center)));

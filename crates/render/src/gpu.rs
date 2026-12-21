@@ -1236,14 +1236,17 @@ impl Renderer {
         let aspect = width as f32 / height.max(1) as f32;
         let native = self.scope.as_ref()
             .filter(|_| self.native_scope && !wireframe && self.gpu.lighting_active())
-            .and_then(|view| view.native_radius(camera, height));
+            .and_then(|view| view.native_mask(camera, height, aspect));
         let history = self.scope.as_ref().filter(|_| native.is_none());
         let mut fresh = false;
         if history.is_some_and(crate::scope::ScopeView::temporal) {
             fresh = self.gpu.ensure_lens_history()?;
         }
         let ready = self.gpu.lens_history_ready();
-        let lens = self.lens_history.advance(history.filter(|_| ready), camera, (self.width, self.height), fresh);
+        let mut lens = self.lens_history.advance(history.filter(|_| ready), camera, (self.width, self.height), fresh);
+        if let Some(mask) = native {
+            lens.shift = mask.shift_px;
+        }
         let (projection, relative_z) = world.projection(camera, aspect);
         let request = if prepared.is_none() {
             self.water_worker.begin(world, camera, relative_z, aspect)?
@@ -1263,15 +1266,15 @@ impl Renderer {
         self.memory.begin_frame();
         self.shapes.begin_frame();
         self.shape_keys.resize(world.objects.len(), None);
-        let zoom = native.map(|radius| {
+        self.gpu.scope_mask = native;
+        let zoom = native.map(|mask| {
             self.gpu.scope_lens[7] |= crate::scope::NATIVE;
-            self.gpu.scope_portal[15] = radius.to_bits();
-            crate::scope::magnify(matrix, f32::from_bits(self.gpu.scope_lens[2]))
+            mask.project(matrix)
         });
         let mut mirrors = crate::mesh_mirror::visible(world, camera, &matrix, aspect);
         let single_view = world.reflectors.is_empty() && mirrors.is_empty();
         let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && single_view;
-        let mask = native.filter(|_| opaque).map(|r| [aspect, r]);
+        let mask = native.filter(|_| opaque);
         let indirect = opaque && self.gpu.use_indirect_plants(world);
         let raster = pack::PlantRaster { opaque, indirect, mirrors: &mirrors };
         checkpoint("setup");
@@ -1469,6 +1472,7 @@ impl Renderer {
         };
         self.gpu.upload_parts(&dynamic, tail)?;
         let mut pack = pack;
+        pack.scope_mask = native.filter(|_| crate::gate::guard(crate::gate::SCOPE_LIGHTING));
         if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
             pack.relative_z = relative_z;
         }
@@ -2517,6 +2521,7 @@ struct Gpu {
     particle_stamps_pending: [bool; 2],
     /// View-projection used by the flight that stored scene depth.
     particle_view_proj: [[f32; 16]; 2],
+    scope_mask: Option<crate::scope::ScopeMask>,
     /// The scope portal's fragment push words for this frame (`scope_portal.glsl`).
     scope_portal: [u32; crate::scope::PORTAL_WORDS],
     /// The scope lens's display-pass push words for this frame (`scope_lens.glsl`).
@@ -3477,6 +3482,7 @@ impl Gpu {
                 particle_query_ready: [false, false],
                 particle_stamps_pending: [false, false],
                 particle_view_proj: [[0.0; 16]; 2],
+                scope_mask: None,
                 scope_portal: [0; crate::scope::PORTAL_WORDS],
                 scope_lens: [0; crate::scope::LENS_WORDS],
                 lens_hist: Buffer::empty(),

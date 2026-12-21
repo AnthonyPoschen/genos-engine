@@ -39,7 +39,31 @@ pub(super) fn native_glass_resolves_the_chart_and_preserves_the_periphery() {
         edge < 2. * reference,
         "first frame edge {edge} px (guard native_scope)"
     );
-    let off_axis = sf::acog_view([0.002, 0., 0.], settings);
+    let mut moving = sf::acog_view([0.001, -0.0005, 0.], settings);
+    moving.pose.aim[0] -= 0.01 * (sf::CHART_AT - sf::RELIEF);
+    let turned = frame(Some(moving), &chart);
+    let edge = sf::chart_edge(&turned, sf::column_of(0.03));
+    eprintln!("moving chart edge {edge} px");
+    assert!(edge < 2. * reference, "moving edge {edge} px");
+    let mut wall = sf::dark_world();
+    let (right, up, forward) = genos_render::scope::basis(&camera);
+    let centre = camera.position + forward * sf::CHART_AT;
+    wall.objects.push(sf::mesh(
+        sf::quad(centre, right, up, [60., 60.]), [1.; 3], [0.; 3], genos_render::identity_pose(), None,
+    ));
+    wall.scene.lighting.direct.max_lights = 1;
+    wall.scene.lighting.ambient.intensity = 0.;
+    wall.scene.hdr.ev100 = 6.;
+    wall.scene.push_light(genos_scene::Light {
+        position: centre + right * 2.5 - forward * 0.6,
+        color: [1.; 3],
+        direction: Vec3::ZERO,
+    });
+    let lit = frame(Some(scope), &wall);
+    let sample = |t| lit[sf::ix(sf::column_of(t)) + sf::row_of(0.) * usize::try_from(sf::WIDTH).unwrap()];
+    eprintln!("scope light at 1x {}, at 4x {}", sample(0.025), sample(0.1));
+    assert!(sample(0.1) > sample(0.025) + 30., "light stayed at 1x behind the magnified wall (guard scope_lighting)");
+    let off_axis = sf::acog_view([0.025, 0., 0.], settings);
     frame(Some(off_axis), &chart);
     assert!(!owner.device.native_scope_active());
 }

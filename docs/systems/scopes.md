@@ -6,19 +6,23 @@ The scopes system draws what the eye sees through a weapon optic: a magnified op
 
 A firer who aims through the ACOG sees the world 4 times larger inside the eyepiece, with the illuminated chevron on the target, and the world outside the optic at 1x, as with a real optic. Looking at the optic off its axis or from too far gives the real effects: the scope shadow (a crescent), the tunnel, the reticle's parallax against a target away from its focus distance. A firer who aims through a reflex sight sees the world at 1x through a lightly tinted window, with a dot that stays on the target when the head moves. There is no second camera and no render image for the lens.
 
-## Native detail in the geometry viewer
+## Native detail during aim
 
-`Renderer::set_native_scope(true)` opts in to native detail for a centred
-magnified optic. The [geometry viewer](geometry.md#mountain-zoom-and-soldier-cover)
+`Renderer::set_native_scope(true)` requests native detail through a
+magnified optic, including while the rifle trails a turn. The [geometry viewer](geometry.md#mountain-zoom-and-soldier-cover)
 and Play use it by default. The editor and standalone game request native
-detail while the project supplies an active `Preview::scope`. The renderer
-returns to the screen lens when the eye moves off centre. Menus and custom
+detail while the project supplies an active `Preview::scope`. Menus and custom
 preview worlds clear both the lens and the native projection request.
 
-The renderer scales clip X and Y by magnification. Complementary circular masks
-in the depth and colour passes keep the 1× exterior and the magnified field in
-one G-buffer. The magnified draw uses a scissor under the rim. Both projections
-share depth convention, world space, instance records and resident geometry.
+The renderer scales clip X and Y by magnification and projects the optic axis
+into the moving eyepiece. A whole-pixel offset keeps the image sharp as the
+eye moves. The depth and colour passes share a circular mask with plant
+culling. The 1× pass keeps the housing outside the mask. The magnified pass
+excludes the viewmodel inside it. This keeps the world from showing through
+the rim. Both projections share one G-buffer, depth convention, world
+space, instance records and resident geometry. Lighting uses the inverse
+magnified projection to locate surfaces inside the mask. Using the 1× ray
+there puts light and shadow at a different scale from the geometry.
 The display pass applies distortion, tint, fringe and the reticle. Native frames
 skip history and temporal jitter. The texture streamer requests finer mips for
 bounds inside the magnified frustum. An atlas shared by several parts uses the
@@ -35,12 +39,18 @@ With [Hi-Z](renderer.md#plant-depth-pyramid) the renderer draws both masked
 depth views before reducing the image. A plant crossing the rim can survive
 in one projection even if it is hidden in the other.
 
-An offset eye, an aperture too small for refraction and filtering, an orthographic
-camera or wireframe falls back to the screen path. Read `native_scope_active()`
+The screen lens takes over if the camera centre leaves the glass, the mask
+extends off screen or the aperture lacks room for refraction and filtering.
+Wireframe and orthographic views also use the screen lens. Read `native_scope_active()`
 after drawing. This experiment covers opaque scene geometry and foliage. The
-later water, reflection and screen-space lighting passes still assume the main
-camera. The benchmark uses fixed fallback lighting. Test the chart with
-`cargo test -p genos-render --test gate_presented native_glass`.
+later water and reflection passes still assume the main
+camera. The benchmark uses fixed fallback lighting.
+Run `cargo test -p genos-render --test gate_presented native_glass -- --nocapture`
+to compare the edge width before and during a turn. The old screen lens
+widened the moving edge to 1.99 pixels. The native projection measured
+0.82 pixels in both poses at 640×480. The same test checks the position
+of a lamp on a wall. With the `scope_lighting` guard disabled, the bright spot
+stays at 1× while the wall moves to 4×.
 
 ## Screen lens intent
 

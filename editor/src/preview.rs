@@ -783,6 +783,8 @@ mod tests {
         game.studio = None;
         assert_eq!(applied_scope(Some(&game))?, (Some(optic), true));
         game.optic = Some(scope_fixture::acog_view([0.004, 0., 0.015], optic.settings));
+        assert_eq!(applied_scope(Some(&game))?, (game.optic, true));
+        game.optic = Some(scope_fixture::acog_view([0.02, 0., 0.015], optic.settings));
         assert_eq!(applied_scope(Some(&game))?, (game.optic, false));
         game.optic = None;
         assert_eq!(applied_scope(Some(&game))?, (None, false));

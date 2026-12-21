@@ -13,10 +13,10 @@
 //   s2: halves (lens centre, lens half size, field stop and distortion, eye x y m)
 //   s3: halves (eye past the eye relief and exit pupil radius m, fringe and
 //       parallax-free distance m, reticle rgb, tint r)
-//   s4: halves (tint g b, coating and history cap, jitter px, history shift px)
+//   s4: halves (tint g b, coating and history cap, jitter px, history or native shift px)
 // Flags: bits 0-1 mode (1 magnified, 2 reflex), 2-3 reticle shape, 4 etched,
 // 5 high, 6 temporal, 7 history valid, 8 parity, 9 parallax, 10 jittered,
-// 11 steady, 16-23 periphery, 24-31 dirt (0..255).
+// 11 steady, 12 native raster, 16-23 periphery, 24-31 dirt (0..255).
 #ifndef SCOPE_LENS_GLSL
 #define SCOPE_LENS_GLSL
 
@@ -519,16 +519,19 @@ vec3 scope_glass(ScopeLens l, vec3 image, vec2 lens, vec2 tilt, uvec2 dims) {
 // reticle's parallax from the depth, the frame's pixel there, and the fades
 // for a point outside the frame or on the weapon.
 vec3 scope_magnified(ScopeLens l, uvec2 p, uvec2 dims, vec2 ray, float r) {
-    vec2 t = scope_on(l, SCOPE_F_NATIVE) ? ray : (ray + l.reticle) / l.mag;
+    bool native_zoom = scope_on(l, SCOPE_F_NATIVE);
+    vec2 origin = native_zoom ? l.reticle / l.mag + l.shift * scope_px(l, dims) : vec2(0.0);
+    vec2 t = native_zoom ? ray + origin : (ray + l.reticle) / l.mag;
+    float scale = native_zoom ? l.mag : 1.0;
     if (scope_on(l, SCOPE_F_PARALLAX) && l.parallax_free > 0.0) {
         // The eye's offset at the exit pupil is M times larger at the
         // objective; the target at depth D moves against the reticle (which
         // is sharp at the parallax-free distance P) by M e (1/P - 1/D). The
         // camera already sees from e, so the frame direction takes e (M - 1) / D.
-        t -= l.mag * l.eye / l.parallax_free;
+        t -= scale * l.mag * l.eye / l.parallax_free;
         float depth = scope_fetch4(scope_nearest(l, scope_pixel_of(l, t, dims)), dims).a;
         if (depth > SCOPE_WORLD_FROM) {
-            t += l.eye * (l.mag - 1.0) / depth;
+            t += scale * l.eye * (l.mag - 1.0) / depth;
         }
     }
     vec2 at = scope_pixel_of(l, t, dims);
@@ -544,8 +547,8 @@ vec3 scope_magnified(ScopeLens l, uvec2 p, uvec2 dims, vec2 ray, float r) {
         // so the sharp image keeps its detail.
         float f = SCOPE_FRINGE * l.fringe * r * r;
         vec3 here = scope_bilinear(l, at, dims);
-        c.r += scope_bilinear(l, scope_pixel_of(l, t * (1.0 + f), dims), dims).r - here.r;
-        c.b += scope_bilinear(l, scope_pixel_of(l, t * (1.0 - f), dims), dims).b - here.b;
+        c.r += scope_bilinear(l, scope_pixel_of(l, t + (t - origin) * f, dims), dims).r - here.r;
+        c.b += scope_bilinear(l, scope_pixel_of(l, t - (t - origin) * f, dims), dims).b - here.b;
         c = max(c, vec3(0.0));
     }
     // The weapon in front of the eye is not in the optic's view: fade it.

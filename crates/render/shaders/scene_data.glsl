@@ -54,6 +54,8 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     // Grid word of the occluder directory, the lamp cell table and the sun list.
     // A lamp cell holds (first word, count). The directory layout is in scene_rays.glsl.
     uvec4 grid_at;
+    vec4 scope_mask; // NDC centre, radius in half heights, magnification
+    vec4 scope_offset; // xy clip translation per unit w
     uvec4 tail[];
 } scene;
 

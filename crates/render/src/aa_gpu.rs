@@ -432,26 +432,28 @@ impl Gpu {
                 self.pipeline
             };
             let depth_first = !self.wire_on && !self.depth_pipeline.is_null();
-            let native = self.scope_lens[7] & crate::scope::NATIVE != 0;
-            let radius = f32::from_bits(self.scope_portal[15]) * height as f32 * 0.5;
-            let centre = [width as f32 * 0.5, height as f32 * 0.5];
+            let native = self.scope_mask;
             let full = [0i32, 0, width.cast_signed(), height.cast_signed()];
             self.bind_raster_set();
             let viewport = [0.0f32, 0.0, width as f32, height as f32, 0.0, 1.0];
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
-            for zoomed in [false, true].into_iter().take(if native { 2 } else { 1 }) {
+            for zoomed in [false, true].into_iter().take(if native.is_some() { 2 } else { 1 }) {
                 let mut portal = self.scope_portal_words();
                 portal[12..].fill(0);
-                if native {
-                    let side = if zoomed { -1. } else { 1. };
-                    portal[12..].copy_from_slice(&[centre[0], centre[1], radius * radius, side].map(f32::to_bits));
-                }
                 let mut scissor = full;
                 let mut projection = *matrix;
-                if zoomed {
-                    projection = crate::scope::magnify(projection, f32::from_bits(self.scope_lens[2]));
-                    let [x, y] = centre.map(|c| (c - radius).max(0.) as i32);
-                    scissor = [x, y, full[2] - 2 * x, full[3] - 2 * y];
+                if let Some(mask) = native {
+                    let radius = mask.radius * height as f32 * 0.5;
+                    let cx = (1. + mask.centre[0]) * width as f32 * 0.5;
+                    let cy = (1. + mask.centre[1]) * height as f32 * 0.5;
+                    let side = if zoomed { -1. } else { 1. };
+                    portal[12..].copy_from_slice(&[cx, cy, radius * radius, side].map(f32::to_bits));
+                    if zoomed {
+                        projection = mask.project(projection);
+                        let [x, y] = [cx, cy].map(|c| (c - radius).max(0.) as i32);
+                        let [right, bottom] = [cx, cy].map(|c| (c + radius).ceil() as i32);
+                        scissor = [x, y, right.min(full[2]) - x, bottom.min(full[3]) - y];
+                    }
                 }
                 (self.fns.cmd_scissor)(self.cmd, 0, 1, scissor.as_ptr());
                 (self.fns.cmd_push)(self.cmd, self.layout, 1, 0, 64, projection.as_ptr().cast::<c_void>());
@@ -519,7 +521,7 @@ impl Gpu {
                     }
                 }
             }
-            if native {
+            if native.is_some() {
                 (self.fns.cmd_scissor)(self.cmd, 0, 1, full.as_ptr());
             }
         }
@@ -601,7 +603,7 @@ impl Gpu {
             self.bind_raster_set();
             let viewport = [0.0f32, 0.0, width as f32, height as f32, 0.0, 1.0];
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
-            let scissor = [0i32, 0, width as i32, height as i32];
+            let scissor = [0i32, 0, width.cast_signed(), height.cast_signed()];
             (self.fns.cmd_scissor)(self.cmd, 0, 1, scissor.as_ptr());
             let ortho = pixel_matrix(width as f32, height as f32);
             (self.fns.cmd_push)(

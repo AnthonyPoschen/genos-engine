@@ -61,7 +61,7 @@ impl Renderer {
         self.scope.as_ref()
     }
 
-    /// Request direct rasterization for centred magnified optics. Other
+    /// Request direct rasterization for visible magnified optics. Other
     /// poses use the screen lens. This is off by default.
     pub fn set_native_scope(&mut self, enabled: bool) {
         self.native_scope = enabled;

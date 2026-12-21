@@ -4,6 +4,12 @@ Main lighting document. Architecture and component notes are below; every experi
 
 Sources for the experiment files: the bisect log `~/.cache/gi2diag/steps.md` and patches in `~/.cache/gi2diag/g78/` (zanven-pc), git history of `gi-v2`, `gi-v2-prefill` (22bcd47f) and tag `gi-v2-checkpoint-2026-10-12` (6b4fe308), the postmortem log, and the GI conversation with Anthony. Figures not in a source are written "not recorded".
 
+## Magnified optics
+
+For a [native scope](../scopes.md#native-detail-during-aim), `lighting_eye_dir`
+undoes the clip offset and magnification inside the eyepiece. The rest of the
+frame uses the main projection. The scope chart checks the lamp position.
+
 ## Moving projectors
 
 A game supplies up to two `genos_render::Projector` values in

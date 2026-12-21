@@ -223,6 +223,13 @@ vec3 lighting_eye_dir(uvec2 p) {
                     1.0 - (float(p.y) + 0.5) / float(pc.dims.y) * 2.0);
     float t = scene.view_right.w;
     float aspect = scene.view_forward.w;
+    if (scene.scope_mask.w > 1.0) {
+        vec2 screen = vec2(ndc.x, -ndc.y);
+        vec2 delta = (screen - scene.scope_mask.xy) * vec2(aspect, 1.0);
+        if (dot(delta, delta) < scene.scope_mask.z * scene.scope_mask.z) {
+            ndc = (screen - scene.scope_offset.xy) * vec2(1.0, -1.0) / scene.scope_mask.w;
+        }
+    }
     return normalize(scene.view_forward.xyz + ndc.x * t * aspect * scene.view_right.xyz
                      + ndc.y * t * scene.view_up.xyz);
 }

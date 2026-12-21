@@ -203,6 +203,7 @@ pub struct Pack {
     pub eye: [f32; 3],
     pub(crate) terrain_horizon_m: f32,
     pub(crate) relative_z: f32,
+    pub(crate) scope_mask: Option<crate::scope::ScopeMask>,
     pub floor_center: [f32; 3],
     pub floor_half_x: f32,
     pub floor_half_z: f32,
@@ -557,7 +558,7 @@ pub(crate) fn pack_frame_with_lens(
     eye: [f32; 3],
     memory: &mut FrameMemory,
     lens: Option<&[f32; 16]>,
-    mask: Option<[f32; 2]>,
+    mask: Option<crate::scope::ScopeMask>,
     raster: PlantRaster<'_>,
 ) -> (Pack, Vec<CopyRanges>, crate::foliage::PlantCullStats) {
     use crate::foliage::{PlantCulling, PlantCullStats, spatial::View};
@@ -811,6 +812,7 @@ pub(crate) fn pack_frame_with_lens(
         eye,
         terrain_horizon_m: world.terrain_horizon_m,
         relative_z: 0.0,
+        scope_mask: None,
         floor_center: floor_center_of(&world.scene),
         floor_half_x: world.scene.floor.half_x,
         floor_half_z: world.scene.floor.half_z,
@@ -1294,7 +1296,7 @@ pub(crate) fn shape_corners(world: &World, view_proj: &[f32; 16]) -> Vec<[f32; 3
 
 /// Byte offset of the tail in the scene block (scene_data.glsl): the fixed fields end
 /// here and the lamps, occluders and grid words follow.
-pub const SCENE_TAIL: usize = 256;
+pub const SCENE_TAIL: usize = 288;
 
 /// Bytes matching the std430 scene block the shaders read (scene_data.glsl): the fixed
 /// fields, then a tail of 16-byte words with the lamps (two words each), the occluders
@@ -1381,6 +1383,13 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     }
     for value in grid.at.into_iter().chain([pack.debug_view]) {
         push_u32(&mut bytes, value);
+    }
+    if let Some(mask) = pack.scope_mask {
+        for value in mask.centre.into_iter().chain([mask.radius, mask.zoom]).chain(mask.offset).chain([0.; 2]) {
+            push_f32(&mut bytes, value);
+        }
+    } else {
+        bytes.extend_from_slice(&[0; 32]);
     }
     debug_assert_eq!(bytes.len(), SCENE_TAIL);
     for lamp in &pack.lamps[..lamp_count] {
