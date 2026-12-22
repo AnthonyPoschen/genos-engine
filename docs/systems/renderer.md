@@ -33,6 +33,13 @@ to compare presented sunlight with and without a caster, at two ranges,
 with a clipped far plane and after restoring the default.
 
 Landscape occlusion trees share the world’s triangle data until upload.
+Each layer keeps a static tree and a smaller tree for objects that have
+moved or changed visibility. The first change removes the object from
+the static tree. Later poses update the moving tree without rebuilding
+the region. Both trees refer to the same resident mesh triangles.
+A geometry change resets membership. With `GENOS_SCENE_DELTA=1`, check
+for `static rebuild=false` during continuous motion. The presented sun
+test above moves a panel across the light path repeatedly before hiding it.
 The renderer retains a CPU copy of the mutable field records for comparison.
 It uploads the trees in batches when geometry or the buffer layout changes.
 Use `GENOS_SCENE_DELTA=1` to inspect the bytes sent after a pose change.

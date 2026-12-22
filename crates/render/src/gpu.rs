@@ -195,6 +195,7 @@ mod skin_cache;
 mod skin_draws;
 pub use skin_draws::SkinDrawStats;
 mod stage;
+mod field_upload;
 mod stream_probe;
 mod view_quality;
 mod memory_log;
@@ -2447,6 +2448,7 @@ struct Gpu {
     /// them on the device and share the world's storage until upload.
     mesh_field: Buffer,
     mesh_field_cap: u64,
+    instance_trees: crate::landscape::InstanceTrees,
     mesh_field_key: u64,
     mesh_field_layout: u64,
     landscape_pending: Vec<std::sync::Arc<[u32]>>,
@@ -3457,6 +3459,7 @@ impl Gpu {
                 transfer_wait: false,
                 mesh_field: Buffer::empty(),
                 mesh_field_cap: 0,
+                instance_trees: crate::landscape::InstanceTrees::default(),
                 mesh_field_key: 0,
                 mesh_field_layout: 0,
                 landscape_pending: Vec::new(),
@@ -6460,95 +6463,6 @@ impl Gpu {
         let map = self.fns.map_mem;
         let unmap = self.fns.unmap_mem;
         read_f32s(map, unmap, device, memory, sources.len())
-    }
-
-    /// Write the traced mesh instances when they changed (`key`). Waits for the GPU
-    /// first: every pass in flight reads the buffer.
-    /// Bring the resident mesh field up to `live`. Same layout (only poses, albedo or
-    /// emission changed): the changed records are marked for the next frame, no wait.
-    /// A new layout repacks everything; only growing the buffer waits for the device.
-    fn sync_fields(
-        &mut self,
-        key: u64,
-        live: &[&crate::mesh_field::FieldInstance],
-        landscape: crate::landscape::Landscape<'_>,
-    ) -> Result<(), String> {
-        let (key, geometry) = landscape.keys(key);
-        if key == self.mesh_field_key {
-            return Ok(());
-        }
-        let mut parts = crate::mesh_field::field_parts(live, false);
-        let layout = parts.layout ^ geometry;
-        let tail_at = parts.head.len() + parts.data_len;
-        if geometry != 0 {
-            parts.head[4] = u32::try_from(tail_at + parts.emission.len())
-                .map_err(|_| "mesh field exceeds the device address range")?;
-        }
-        let repack = layout != self.mesh_field_layout;
-        if !repack {
-            landscape.append_instances(&mut parts.emission);
-            self.mark_field(0, &crate::mesh_field::words_bytes(&parts.head));
-            self.mark_field(tail_at * 4, &crate::mesh_field::words_bytes(&parts.emission));
-            self.mesh_field_key = key;
-            return Ok(());
-        }
-        let mut words = parts.head;
-        words.extend(crate::mesh_field::field_parts(live, true).data);
-        words.extend(parts.emission);
-        landscape.append_instances(&mut words);
-        let bytes = crate::mesh_field::words_bytes(&words);
-        let trees = landscape.triangles().map(|t| std::mem::size_of_val(&**t));
-        let size = bytes.len() + trees.sum::<usize>();
-        if size as u64 > self.mesh_field_cap {
-            // The old buffer may be in use by frames in flight.
-            self.idle_device();
-            let share = self.light_families();
-            let cap = (size as u64).next_power_of_two();
-            let mut old = std::mem::replace(&mut self.mesh_field, Buffer::empty());
-            self.destroy_buffer(&mut old);
-            self.mesh_field = self.make_buffer_queues(cap, 0x20 | 0x2, Memory::Device, &share)?;
-            self.mesh_field_cap = cap;
-            self.write_raster_sets()?;
-            if self.lighting.ready {
-                self.write_lighting_sets()?;
-            }
-            self.mesh_field_shadow.clear();
-            self.landscape_layout = (0, 0, 0);
-        }
-        if self.landscape_layout != (geometry, bytes.len(), size) {
-            self.landscape_pending = landscape.triangles().cloned().collect();
-            self.landscape_layout = (geometry, bytes.len(), size);
-        }
-        self.mark_field(0, &bytes);
-        self.mesh_field_shadow.truncate(bytes.len());
-        self.mesh_field_layout = layout;
-        self.mesh_field_key = key;
-        Ok(())
-    }
-
-    /// Put `bytes` at `at` in the field's shadow and mark the 128-byte records that
-    /// changed for the next frame.
-    fn mark_field(&mut self, at: usize, bytes: &[u8]) {
-        const BLOCK: usize = 128;
-        let end = at + bytes.len();
-        if self.mesh_field_shadow.len() < end {
-            self.mesh_field_shadow.resize(end, 0);
-            self.mesh_field_dirty.push((at, end));
-            self.mesh_field_shadow[at..end].copy_from_slice(bytes);
-            return;
-        }
-        let mut b = at;
-        while b < end {
-            let e = (b + BLOCK).min(end);
-            if self.mesh_field_shadow[b..e] != bytes[b - at..e - at] {
-                self.mesh_field_shadow[b..e].copy_from_slice(&bytes[b - at..e - at]);
-                match self.mesh_field_dirty.last_mut() {
-                    Some((_, stop)) if *stop == b => *stop = e,
-                    _ => self.mesh_field_dirty.push((b, e)),
-                }
-            }
-            b = e;
-        }
     }
 
     /// Record the field's marked ranges into this frame (before any pass reads it).

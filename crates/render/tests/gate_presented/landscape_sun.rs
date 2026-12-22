@@ -141,6 +141,14 @@ fn panel_shadow(point: bool) {
     let [_, medium, _] = sample(&world, &distant, None, Some(2));
     let [_, _, clipped] = sample(&world, &camera, Some(2.), Some(3));
     let [self_shadow, shadow, lit] = sample(&world, &camera, None, None);
+    for (dx, blocked) in [(3., false), (-3., true), (3., false), (-3., true)] {
+        let genos_render::DrawKind::Mesh { pose, .. } = &mut world.objects[caster].kind else {
+            unreachable!("panel is a mesh")
+        };
+        pose[12] += dx;
+        let center = sample(&world, &camera, None, None)[1];
+        assert!((center < lit * 0.25) == blocked, "moving shadow at center: {center}");
+    }
     world.objects[caster].hidden = true;
     let [remaining, clear, reference] = sample(&world, &camera, None, None);
     eprintln!(

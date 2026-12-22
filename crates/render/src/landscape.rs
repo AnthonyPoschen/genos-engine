@@ -196,26 +196,25 @@ impl<'a> Landscape<'a> {
         self.parts.iter().map(|part| &part.triangles)
     }
 
-    pub fn append_instances(&self, words: &mut Vec<u32>) {
-        if self.parts.is_empty() {
-            return;
-        }
-        // Reserve two nodes per draw so hiding one never shifts the triangle data.
-        let capacity = 2 + self.parts.iter().map(|p| p.roots.len()).sum::<usize>()
-            * (2 * NODE_WORDS + INSTANCE_WORDS);
+    fn pose(&self, part: &Caster) -> Option<[f32; 16]> {
+        let object = self.world.objects.get(part.object)?;
+        let DrawKind::Mesh { pose, .. } = &object.kind else {
+            return None;
+        };
+        (!object.hidden).then_some(*pose)
+    }
+
+    fn trees(&self, moving: &[bool], dynamic: bool, capacity: usize) -> [Vec<u32>; 2] {
         let mut offset = capacity;
         let mut boxes = [Vec::new(), Vec::new()];
         let mut instances = [Vec::new(), Vec::new()];
-        for part in self.parts {
+        for (part, &moves) in self.parts.iter().zip(moving) {
             let root = offset;
             offset += part.triangles.len();
-            let Some(object) = self.world.objects.get(part.object) else {
-                continue;
-            };
-            if object.hidden {
+            if moves != dynamic {
                 continue;
             }
-            let DrawKind::Mesh { pose, .. } = &object.kind else {
+            let Some(ref pose) = self.pose(part) else {
                 continue;
             };
             let Some(rows) = inverse_rows(pose) else {
@@ -238,28 +237,83 @@ impl<'a> Landscape<'a> {
                 instances[layer].push((word(root + node), rows));
             }
         }
-        // Two consecutive stackless trees share the triangle storage.
-        // The header gives the end of structural and then all instances.
-        let mut top = vec![0; 2];
-        for layer in 0..2 {
-            if !boxes[layer].is_empty() {
-                top.extend(encode(&boxes[layer], None, |data, i| {
-                    let (root, rows) = instances[layer][i];
-                    data.push(root);
-                    data.extend(rows.into_iter().flatten().map(f32::to_bits));
-                }));
+        std::array::from_fn(|layer| {
+            if boxes[layer].is_empty() {
+                return Vec::new();
             }
-            top[layer] = word(top.len());
+            encode(&boxes[layer], None, |data, i| {
+                let (root, rows) = instances[layer][i];
+                data.push(root);
+                data.extend(rows.into_iter().flatten().map(f32::to_bits));
+            })
+        })
+    }
+}
+
+/// Each layer is a forest in the existing stackless format. A draw leaves
+/// the static tree once, on first motion, until the geometry changes.
+#[derive(Default)]
+pub(crate) struct InstanceTrees {
+    geometry: u64,
+    poses: Vec<Option<[f32; 16]>>,
+    moving: Vec<bool>,
+    fixed: [Vec<u32>; 2],
+    detail_start: usize,
+}
+
+impl InstanceTrees {
+    /// Emit word ranges relative to the landscape header. Triangle offsets
+    /// stay fixed even when a draw is hidden or changes trees.
+    pub fn update(
+        &mut self,
+        landscape: Landscape<'_>,
+        geometry: u64,
+        full: bool,
+        mut write: impl FnMut(usize, &[u32]),
+    ) -> usize {
+        let parts = landscape.parts;
+        let mut rebuild = self.geometry != geometry;
+        if rebuild {
+            self.geometry = geometry;
+            self.poses = parts.iter().map(|p| landscape.pose(p)).collect();
+            self.moving = vec![false; parts.len()];
+        } else {
+            for ((part, pose), moving) in parts.iter().zip(&mut self.poses).zip(&mut self.moving) {
+                if !*moving && landscape.pose(part) != *pose {
+                    *moving = true;
+                    rebuild = true;
+                }
+            }
         }
-        top.resize(capacity, 0);
-        words.extend(top);
+        if parts.is_empty() {
+            return 0;
+        }
+        let capacity = 2 + parts.iter().map(|p| p.roots.len()).sum::<usize>()
+            * (2 * NODE_WORDS + INSTANCE_WORDS);
+        if rebuild {
+            self.fixed = landscape.trees(&self.moving, false, capacity);
+        }
+        let dynamic = landscape.trees(&self.moving, true, capacity);
+        let mut ends = [0; 2];
+        let mut at = 2;
+        for layer in 0..2 {
+            if full || rebuild || (layer == 1 && self.detail_start != at) {
+                write(at, &self.fixed[layer]);
+            }
+            if layer == 1 {
+                self.detail_start = at;
+            }
+            at += self.fixed[layer].len();
+            write(at, &dynamic[layer]);
+            at += dynamic[layer].len();
+            ends[layer] = word(at);
+        }
+        write(0, &ends);
+        debug_assert!(at <= capacity);
         if crate::scene_delta_trace() {
-            eprintln!(
-                "landscape sun: {} visible subtrees in {} meshes, {} bytes",
-                boxes[0].len() + boxes[1].len(),
-                self.parts.len(),
-                offset * 4
-            );
+            eprintln!("landscape sun: {} meshes, {} moving, static rebuild={rebuild}, {at} instance words",
+                parts.len(), self.moving.iter().filter(|&&m| m).count());
         }
+        capacity
     }
 }
