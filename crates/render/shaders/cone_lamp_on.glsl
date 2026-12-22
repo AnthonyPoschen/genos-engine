@@ -40,6 +40,7 @@ float cone_contact_visibility(vec3 from, vec3 dir, float dist, float facing) {
 // lamp with no map.
 vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, float blended) {
     Lamp light = scene_lamp(lamp);
+    if (light.pos.w < 0.0) return vec3(0.0);
     vec3 target;
     vec3 arrives = lamp_light(light, from, n, two_sided, target);
     if (arrives.r + arrives.g + arrives.b <= 0.0) {

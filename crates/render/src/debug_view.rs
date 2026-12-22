@@ -214,7 +214,7 @@ impl Renderer {
                 let range = if directional {
                     0.0
                 } else {
-                    crate::pack::lamp_range(light.color)
+                    scene.spotlight(index).map_or_else(|| crate::pack::lamp_range(light.color), |s| s.range_m)
                 };
                 let distance = if directional {
                     0.0

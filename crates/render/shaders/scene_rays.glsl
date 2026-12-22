@@ -695,6 +695,11 @@ vec3 lamp_light(Lamp lamp, vec3 origin, vec3 normal, bool two_sided, out vec3 ta
         dist2 = dist * dist;
     }
     float nd = dot(toward, normal);
+    if (lamp.pos.w < 0.0) {
+        vec4 spot = uintBitsToFloat(scene.tail[uint(-lamp.pos.w)]);
+        nd *= smoothstep(spot.w, mix(spot.w, 1.0, 0.5), dot(-toward, spot.xyz));
+        nd *= 1.0 - smoothstep(0.8 * lamp.color.w, lamp.color.w, sqrt(dist2));
+    }
     if (two_sided) {
         nd = abs(nd);
     }

@@ -197,7 +197,7 @@ fn direct_light_disc(
     for index in 0..scene.light_len() {
         let color = scene.light(index).color;
         let (toward, dist2, target) = lamp_toward(scene, index, origin);
-        let nd = dot(toward, normal);
+        let nd = dot(toward, normal) * spotlight_weight(scene, index, toward, dist2);
         if nd <= 0.0 {
             continue;
         }
@@ -235,7 +235,7 @@ pub fn lamps_in(
     for index in 0..scene.light_len() {
         let color = scene.light(index).color;
         let (toward, dist2, target) = lamp_toward(scene, index, origin);
-        let nd = dot(toward, normal);
+        let nd = dot(toward, normal) * spotlight_weight(scene, index, toward, dist2);
         if nd <= 0.0 {
             continue;
         }
@@ -353,6 +353,19 @@ pub(crate) fn lamp_toward(
     let dist = length(toward).max(1.0e-4);
     let dir = scale(toward, 1.0 / dist);
     (dir, dist * dist, xyz(at))
+}
+
+fn spotlight_weight(scene: &Scene, index: usize, toward: [f32; 3], dist2: f32) -> f32 {
+    let Some(spot) = scene.spotlight(index) else {
+        return 1.0;
+    };
+    let smooth = |x: f32| {
+        let t = x.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let cosine = -dot(xyz(spot.axis), toward);
+    smooth((cosine - spot.outer_cos) * 2.0 / (1.0 - spot.outer_cos))
+        * smooth((1.0 - dist2.sqrt() / spot.range_m) * 5.0)
 }
 
 fn spin_light(direction: genos_scene::Vec3, yaw: f32) -> genos_scene::Vec3 {
@@ -962,6 +975,31 @@ mod tests {
             __scene.particles = genos_scene::ParticleSettings::default();
             __scene
         }
+    }
+
+    #[test]
+    fn spotlight_follows_its_lamp_and_fades_at_the_edge_and_range() {
+        let lamp = Light {
+            position: Vec3::new(0.0, 2.0, 0.0),
+            color: [1.0; 3],
+            direction: Vec3::ZERO,
+        };
+        let mut scene = room(vec![lamp.clone(), lamp], vec![], vec![]);
+        assert!(scene.aim_spotlight(1, -Vec3::Y, 30.0, 5.0));
+        scene.remove_light(0);
+        assert!(!scene.aim_spotlight(0, Vec3::ZERO, 30.0, 5.0));
+        let floor = |s: &Scene, x| direct_light(s, [x, 0.0, 0.0], [0.0, 1.0, 0.0])[0];
+        let axis = floor(&scene, 0.0);
+        assert!(axis > 0.0);
+        let edge = floor(&scene, 1.0);
+        assert!(edge > 0.0 && edge < axis * 0.5);
+        assert_eq!(floor(&scene, 2.0), 0.0);
+        assert!(scene.aim_spotlight(0, Vec3::X, 30.0, 5.0));
+        assert_eq!(floor(&scene, 0.0), 0.0);
+        assert!(floor(&scene, 4.0) > 0.0);
+        assert_eq!(floor(&scene, 6.0), 0.0);
+        scene.clear_spotlight(0);
+        assert_eq!(floor(&scene, 0.0), axis);
     }
 
     #[test]

@@ -6498,9 +6498,20 @@ fn hash_f32(hasher: &mut std::collections::hash_map::DefaultHasher, v: f32) {
     v.to_bits().hash(hasher);
 }
 
+fn hash_spotlights(pack: &crate::pack::Pack, hasher: &mut std::collections::hash_map::DefaultHasher) {
+    use std::hash::Hash;
+    for (index, spot) in &pack.spotlights {
+        index.hash(hasher);
+        [spot.axis.x, spot.axis.y, spot.axis.z, spot.outer_cos, spot.range_m]
+            .map(f32::to_bits)
+            .hash(hasher);
+    }
+}
+
 fn lighting_point_lamp_key(pack: &crate::pack::Pack) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_spotlights(pack, &mut hasher);
     for lamp in &pack.lamps {
         if lamp.directional {
             continue;
@@ -6519,6 +6530,7 @@ fn lighting_point_lamp_key(pack: &crate::pack::Pack) -> u64 {
 fn lighting_view_content_key(pack: &crate::pack::Pack) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_spotlights(pack, &mut hasher);
     for lamp in &pack.lamps {
         if lamp.directional {
             continue;

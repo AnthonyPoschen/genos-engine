@@ -17,6 +17,10 @@ Literature columns: GIBS (EA SEED 2021 surfels), DDGI (Majercik 2019 probes), Lu
 Role: OUT · Literature: GIBS direct + shadow rays; Lumen direct lighting; DDGI —
 More detail: [`crates/render/shaders/lighting_direct.comp`](../../crates/render/shaders/lighting_direct.comp), `DirectSettings` in [`crates/scene/src/lighting.rs`](../../crates/scene/src/lighting.rs)
 
+**Spotlight** limits a point lamp to a cone with a world-space axis and a finite range.
+Role: LIGHTS · Literature: spot light
+More detail: [Moving spotlights](../systems/lighting/README.md#moving-spotlights)
+
 **Projector** casts a soft cone onto visible opaque surfaces. Its origin and direction can change each frame.
 Role: LIGHTS · Literature: spotlight, projected light
 More detail: [Moving projectors](../systems/lighting/README.md#moving-projectors)

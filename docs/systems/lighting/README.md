@@ -10,6 +10,26 @@ For a [native scope](../scopes.md#native-detail-during-aim), `lighting_eye_dir`
 undoes the clip offset and magnification inside the eyepiece. The rest of the
 frame uses the main projection. The scope chart checks the lamp position.
 
+## Moving spotlights
+
+Use `Scene::aim_spotlight(index, direction, half_angle_degrees, range_m)`
+on a point lamp. Set its position with `Scene::light_mut`. The axis uses
+world coordinates. The half angle can be 0.1 to 90 degrees. The light
+fades near the edge and over the last fifth of its range in metres.
+An invalid aim returns `false` and leaves the previous cone intact.
+Read the current cone with `Scene::spotlight`. Call `Scene::clear_spotlight`
+to restore the point lamp.
+
+The game supplies the aim at runtime. The scene file stores the original
+point lamp. The cone renderer evaluates each spotlight directly on
+visible surfaces every frame. Moving beams cast shadows and leave the
+cached bounce field and probe slots to static lamps. Use a small number
+of beams since resolve checks each beam per pixel.
+The independent fog and particle lighting paths still use point lamps.
+
+Run `cargo test -p genos-render --lib spotlight` to check the reference
+light and the GPU input after a lamp moves and turns.
+
 ## Moving projectors
 
 A game supplies up to two `genos_render::Projector` values in

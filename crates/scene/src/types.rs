@@ -190,6 +190,14 @@ pub struct Light {
     pub direction: Vec3,
 }
 
+/// World-space emission cone of a runtime point lamp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spotlight {
+    pub axis: Vec3,
+    pub outer_cos: f32,
+    pub range_m: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Floor {
     pub position: Vec3,
@@ -232,6 +240,7 @@ pub struct Scene {
     pub(crate) wall_order: Vec<SceneHandle>,
     pub(crate) solid_order: Vec<SceneHandle>,
     pub(crate) light_order: Vec<SceneHandle>,
+    pub(crate) spotlights: std::collections::BTreeMap<SceneHandle, Spotlight>,
     /// glTF instances and mesh-workbench objects. Not a draw list.
     pub(crate) model_order: Vec<SceneHandle>,
     /// Parent writes a walk rejected because they would cycle.

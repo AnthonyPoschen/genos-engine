@@ -648,45 +648,9 @@ fn cone_sun_key(scene: &genos_scene::Scene) -> u64 {
     h.finish()
 }
 
-/// Hash of every light's pose and radiance, sky radiance, and cone light toggles
-/// so any edit flushes kept cones and quarter-rate world turns immediately.
-fn cone_light_key(world: &World, settings: &genos_scene::LightingSettings) -> u64 {
-    let scene = &world.scene;
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    scene.light_len().hash(&mut h);
-    for i in 0..scene.light_len() {
-        let light = scene.light(i);
-        [
-            light.position.x.to_bits(),
-            light.position.y.to_bits(),
-            light.position.z.to_bits(),
-            light.direction.x.to_bits(),
-            light.direction.y.to_bits(),
-            light.direction.z.to_bits(),
-            light.color[0].to_bits(),
-            light.color[1].to_bits(),
-            light.color[2].to_bits(),
-        ]
-        .hash(&mut h);
-    }
-    scene
-        .sky
-        .as_ref()
-        .map(|s| s.color.map(f32::to_bits))
-        .hash(&mut h);
-    (world.terrain_horizon_m > 0.0).hash(&mut h);
-    settings.ambient.ground.map(f32::to_bits).hash(&mut h);
-    settings.sky_ambient_scale().map(f32::to_bits).hash(&mut h);
-    [
-        settings.sky,
-        settings.cone.direct_lamps,
-        settings.cone.sun,
-        settings.cone.bounce,
-    ]
-    .hash(&mut h);
-    h.finish()
-}
+#[path = "cone_gpu/light_key.rs"]
+mod light_key;
+use light_key::cone_light_key;
 
 fn cone_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()

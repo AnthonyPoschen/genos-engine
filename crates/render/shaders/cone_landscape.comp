@@ -126,6 +126,7 @@ void direct_surface(uint index) {
         LampList list = lamps_at(pos);
         [[dont_unroll]] for (uint i = lane; i < list.suns.y + list.near.y; i += lanes) {
             Lamp lamp = lamp_list_get(list,i);
+            if (lamp.pos.w < 0.0) continue;
             bool sun = lamp.pos.w > CONE_HALF;
             if (sun && !cone_sun_on()) continue;
             vec3 target;

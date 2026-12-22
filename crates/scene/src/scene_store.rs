@@ -42,6 +42,7 @@ impl Scene {
             wall_order: Vec::new(),
             solid_order: Vec::new(),
             light_order: Vec::new(),
+            spotlights: std::collections::BTreeMap::new(),
             model_order: Vec::new(),
             cycle_rejects: 0,
             full_compares: 0,
@@ -89,6 +90,13 @@ impl Scene {
     #[must_use]
     pub fn replace_parts(&self, walls: Vec<Wall>, solids: Vec<Solid>, lights: Vec<Light>) -> Self {
         let mut scene = Self::from_lists(self.floor.clone(), walls, solids, lights);
+        for (&handle, &spot) in &self.spotlights {
+            if let Some(i) = self.light_order.iter().position(|h| *h == handle) {
+                if let Some(next) = scene.light_handle(i).filter(|_| self.light(i) == scene.light(i)) {
+                    scene.spotlights.insert(next, spot);
+                }
+            }
+        }
         scene.ceiling.clone_from(&self.ceiling);
         scene.sky.clone_from(&self.sky);
         scene.lighting.clone_from(&self.lighting);
@@ -376,6 +384,51 @@ impl Scene {
         Ok(model)
     }
 
+    /// Aim a point lamp in world space. Invalid inputs leave the previous aim intact.
+    pub fn aim_spotlight(
+        &mut self,
+        index: usize,
+        direction: crate::Vec3,
+        half_angle_degrees: f32,
+        range_m: f32,
+    ) -> bool {
+        let Some(handle) = self.light_handle(index) else {
+            return false;
+        };
+        let length = direction.length();
+        if self.light(index).direction != crate::Vec3::ZERO
+            || !length.is_finite()
+            || length <= 1.0e-6
+            || !(0.1..=90.0).contains(&half_angle_degrees)
+            || !range_m.is_finite()
+            || range_m <= 0.0
+        {
+            return false;
+        }
+        let spot = crate::Spotlight {
+            axis: direction.normalize(),
+            outer_cos: half_angle_degrees.to_radians().cos(),
+            range_m,
+        };
+        self.spotlights.insert(handle, spot);
+        true
+    }
+
+    #[must_use]
+    pub fn spotlight(&self, index: usize) -> Option<crate::Spotlight> {
+        if self.spotlights.is_empty() || self.light_at(index)?.direction != crate::Vec3::ZERO {
+            return None;
+        }
+        self.spotlights.get(&self.light_handle(index)?).copied()
+    }
+
+    /// Restore omnidirectional emission.
+    pub fn clear_spotlight(&mut self, index: usize) {
+        if let Some(handle) = self.light_handle(index) {
+            self.spotlights.remove(&handle);
+        }
+    }
+
     pub fn push_light(&mut self, light: Light) {
         let translation = light.position;
         if let Ok(handle) = self.objects.spawn_with(light) {
@@ -435,6 +488,7 @@ impl Scene {
     }
 
     pub fn clear_lights(&mut self) {
+        self.spotlights.clear();
         while let Some(handle) = self.light_order.pop() {
             crate::hierarchy::detach_orphans(self, handle);
             let _ = self.objects.despawn(handle);
@@ -464,6 +518,7 @@ impl Scene {
     /// `index` is past the last light, or the row is missing.
     pub fn remove_light(&mut self, index: usize) -> Light {
         let handle = self.light_order[index];
+        self.spotlights.remove(&handle);
         crate::hierarchy::detach_orphans(self, handle);
         remove_at::<Light>(&mut self.objects, &mut self.light_order, index)
     }

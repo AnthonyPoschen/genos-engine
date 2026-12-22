@@ -72,7 +72,9 @@
 //! lamp above an object colors the floor all around, a side lamp does not
 //! color the far side, and a lit wall brightens the near floor shadow.
 
+mod lamps;
 mod relief;
+use lamps::lamps_of;
 
 use genos_scene::{Shape, Vec3};
 
@@ -198,6 +200,7 @@ pub struct Pack {
     pub glass: Vec<GpuVertex>,
     pub objects: Vec<GpuObject>,
     pub lamps: Vec<GpuLamp>,
+    pub(crate) spotlights: Vec<(usize, genos_scene::Spotlight)>,
     projectors: [Option<crate::Projector>; 2],
     pub occs: Vec<GpuOcc>,
     pub eye: [f32; 3],
@@ -799,6 +802,9 @@ pub(crate) fn pack_frame_with_lens(
         glass,
         grid,
         objects,
+        spotlights: (0..lamps.len())
+            .filter_map(|i| world.scene.spotlight(i).map(|spot| (i, spot)))
+            .collect(),
         lamps,
         projectors: std::array::from_fn(|i| world.projectors.get(i).copied()),
         occs,
@@ -1288,7 +1294,7 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     } else {
         0
     };
-    let room = (SCENE_CAPACITY - SCENE_TAIL) / 16 - projectors * 3;
+    let room = (SCENE_CAPACITY - SCENE_TAIL) / 16 - projectors * 3 - pack.spotlights.len() * 2;
     let mut lamp_count = pack.lamps.len().min(MAX_LAMPS);
     let mut occ_count = pack.occs.len().min(MAX_OCCLUDERS);
     let mut grid = pack.grid.clone();
@@ -1299,7 +1305,8 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
         lamp_count = lamp_count.min(room / 4);
         occ_count = occ_count.min((room - lamp_count * 2) / 4);
     }
-    let words = tail_words(lamp_count, occ_count, grid.words.len());
+    let spots = &pack.spotlights[..pack.spotlights.partition_point(|(i, _)| *i < lamp_count)];
+    let words = tail_words(lamp_count, occ_count, grid.words.len()) + spots.len() * 2;
     let mut bytes = Vec::with_capacity(SCENE_TAIL + (words + projectors * 3) * 16);
     if projectors != 0 {
         grid.lamp[3] = f32::from_bits(u32::try_from(words * 4 + projectors).unwrap_or(0));
@@ -1355,7 +1362,8 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     }
     let lamp_at = 0u32;
     let occ_at = lamp_at + lamp_count as u32 * 2;
-    let grid_at = occ_at + occ_count as u32 * 4;
+    let spot_at = occ_at + occ_count as u32 * 4;
+    let grid_at = spot_at + spots.len() as u32 * 2;
     for value in [lamp_at, occ_at, grid_at, grid.suns] {
         push_u32(&mut bytes, value);
     }
@@ -1366,11 +1374,20 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
         push_f32(&mut bytes, value);
     }
     debug_assert_eq!(bytes.len(), SCENE_TAIL);
-    for lamp in &pack.lamps[..lamp_count] {
+    let mut next_spot = 0;
+    for (i, lamp) in pack.lamps[..lamp_count].iter().enumerate() {
         push_f32(&mut bytes, lamp.pos[0]);
         push_f32(&mut bytes, lamp.pos[1]);
         push_f32(&mut bytes, lamp.pos[2]);
-        push_f32(&mut bytes, if lamp.directional { 1.0 } else { 0.0 });
+        // A negative tag points to the cone word after the occluders.
+        let tag = if spots.get(next_spot).is_some_and(|(index, _)| *index == i) {
+            let offset = spot_at + next_spot as u32 * 2;
+            next_spot += 1;
+            -(offset as f32)
+        } else {
+            f32::from(lamp.directional)
+        };
+        push_f32(&mut bytes, tag);
         push_f32(&mut bytes, lamp.color[0]);
         push_f32(&mut bytes, lamp.color[1]);
         push_f32(&mut bytes, lamp.color[2]);
@@ -1394,6 +1411,13 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
         push_f32(&mut bytes, occ.color_mix);
         push_f32(&mut bytes, c);
         push_f32(&mut bytes, s);
+    }
+    for &(index, spot) in spots {
+        for value in [spot.axis.x, spot.axis.y, spot.axis.z, spot.outer_cos] {
+            push_f32(&mut bytes, value);
+        }
+        push_u32(&mut bytes, index as u32);
+        bytes.extend_from_slice(&[0; 12]);
     }
     for word in &grid.words {
         push_u32(&mut bytes, *word);
@@ -1441,44 +1465,6 @@ pub fn overlay_vertex(pos: [f32; 3], color: [f32; 3]) -> GpuVertex {
         joints: [0; 4],
         weights: [0; 4],
     }
-}
-
-fn lamps_of(world: &World) -> Vec<GpuLamp> {
-    let count = world.scene.light_len().min(MAX_LAMPS);
-    let mut lamps = Vec::with_capacity(count);
-    for index in 0..count {
-        let color = world.scene.light(index).color;
-        let direction = spin_y(
-            world.scene.light(index).direction,
-            world.scene.light_yaw(index),
-        );
-        let span =
-            direction.x * direction.x + direction.y * direction.y + direction.z * direction.z;
-        if span > 1.0e-8 {
-            let len = span.sqrt();
-            lamps.push(GpuLamp {
-                pos: [direction.x / len, direction.y / len, direction.z / len],
-                color,
-                directional: true,
-                range: 0.0,
-            });
-        } else {
-            let position = world.scene.light(index).position;
-            let place = world.scene.light_translation(index);
-            let pos = if same_point(place, position) {
-                [position.x, position.y, position.z]
-            } else {
-                [place.x, place.y, place.z]
-            };
-            lamps.push(GpuLamp {
-                pos,
-                color,
-                directional: false,
-                range: lamp_range(color),
-            });
-        }
-    }
-    lamps
 }
 
 fn occluder(world: &World, object: &crate::world::Object) -> Option<GpuOcc> {

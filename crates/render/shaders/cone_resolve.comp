@@ -331,6 +331,27 @@ void main() {
         // No gathered pixel is on this surface: the fill pass gathers here.
         cwork.w[cone_fill_at() + atomicAdd(cwork.w[CONE_FILL_COUNT], 1u)] = pixel;
     }
+    // Evaluate moving beams on the actual receiver. Probe slots and cached
+    // bounce stay available to stationary lamps when a vehicle turns.
+    if (want_lamps) {
+        uint spots = scene.tail_at.y + scene.occ_count * 4u;
+        for (uint at = spots; at < scene.tail_at.z; at += 2u) {
+            Lamp spot = scene_lamp(scene.tail[at + 1u].x);
+            vec3 target;
+            vec3 beam = lamp_light(spot, from, n, two_sided, target);
+            if (!any(greaterThan(beam, vec3(0.0)))) continue;
+            vec3 delta = target - from;
+            float dist = max(length(delta), CONE_TINY);
+            vec3 dir = delta / dist;
+            if (!cone_shadow_off()) {
+                if (scene.occ_count > 0u && cone_segment_blocked(from, target)) continue;
+                beam *= landscape_lamp_visibility(from, target, false);
+                beam *= cone_moving_visibility(from, surface_n, dir, true, dist);
+            }
+            irradiance += beam;
+            if (shiny) specular += cone_metal_direct(metal, dir, beam);
+        }
+    }
     uint emitted = gbuf_word(pixel, 3u);
     vec3 glow = emitted == ~0u || view == CONE_VIEW_DIRECT || view == CONE_VIEW_BOUNCE ? vec3(0.0) : lighting_unpack_rgb9e5(emitted);
     bool edge = false;

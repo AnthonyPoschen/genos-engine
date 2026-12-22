@@ -97,7 +97,7 @@ void main() {
     // turn of the camera away and back (gate D).
     for (uint k = 0u; k < scene.lamp_count && pc.dims.w == 0u; k++) {
         Lamp each = scene_lamp(k);
-        if (each.color.w > 0.0 && lamp_reaches(each, start)) {
+        if (each.pos.w >= 0.0 && each.color.w > 0.0 && lamp_reaches(each, start)) {
             cone_target_add(list, k + 1u);
         }
     }

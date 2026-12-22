@@ -20,7 +20,8 @@ void main() {
     }
     Lamp lamp = scene_lamp(lamp_i);
     // A sun has no range (pack.rs lamp_range); it is not a sphere in the field.
-    if (lamp.color.w <= 0.0) {
+    // A spotlight contributes through lamp_light, never as an isotropic sphere.
+    if (lamp.color.w <= 0.0 || lamp.pos.w < 0.0) {
         return;
     }
     float radius = uintBitsToFloat(pc.lamp.z);

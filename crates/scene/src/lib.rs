@@ -108,6 +108,6 @@ pub use script::{load_path, load_str};
 pub use settings::EngineSettings;
 pub use types::{
     bounce_radiance, color_mix_of, diffuse_brdf, reflectance_of, Ceiling, Floor, Light, Scene,
-    Shape, Sky, Solid, Wall, DEFAULT_BRDF, DEFAULT_REFLECTANCE, MAX_LAMPS, MAX_OCCLUDERS,
+    Shape, Sky, Solid, Spotlight, Wall, DEFAULT_BRDF, DEFAULT_REFLECTANCE, MAX_LAMPS, MAX_OCCLUDERS,
     PAINT_ALBEDO,
 };
