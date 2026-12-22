@@ -427,6 +427,10 @@ Terrain snapshots share immutable vertex and index records with the stream.
 Within one snapshot, repeated models share local positions, colours and
 texture coordinates. Each instance supplies its own transform, tint and
 material. The worker derives face normals from the triangle positions.
+The renderer retains the most recent distant snapshot's immutable mesh
+streams by caster key, so the next snapshot can borrow them. Local
+updates leave that cache intact. Replacing the distant set drops unused
+streams. Check `RENDER_US scene` on a flight for CPU stalls.
 Run `cargo test -p genos-render --lib cone_field::ground` to exercise
 instance sharing and material changes.
 Run `cargo test -p genos-render --lib a_lighting_job_can_finish` to check

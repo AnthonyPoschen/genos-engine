@@ -122,12 +122,26 @@ pub(crate) struct GroundSnapshot {
     atlas: MaterialAtlas,
 }
 
+// Only the latest distant job owns a cache. Local-only clip updates
+// can borrow those meshes without evicting them on each camera step.
+#[derive(Default)]
+pub(crate) struct GroundMeshes(std::collections::HashMap<u64, Arc<Reflector>>);
+
 impl GroundSnapshot {
-    pub(crate) fn capture(
+    #[cfg(test)]
+    fn capture(world: &World, eye: V3, distant: &[V3]) -> Self {
+        Self::capture_cached(world, eye, distant, &mut GroundMeshes::default())
+    }
+
+    pub(crate) fn capture_cached(
         world: &World,
         eye: V3,
         distant: &[V3],
+        previous: &mut GroundMeshes,
     ) -> Self {
+        if !enabled(world) || world.landscape.is_empty() {
+            previous.0.clear();
+        }
         if !enabled(world) {
             return Self::default();
         }
@@ -150,11 +164,13 @@ impl GroundSnapshot {
             let DrawKind::Mesh { vertices, colors, texcoords, pose, color, surface, .. } = &o.kind else {
                 return None;
             };
-            let mesh = meshes.entry(caster.key).or_insert_with(|| Arc::new(Reflector {
-                vertices: vertices.clone(),
-                colors: colors.clone(),
-                texcoords: texcoords.clone(),
-            }));
+            let mesh = meshes.entry(caster.key).or_insert_with(|| {
+                previous.0.get(&caster.key).cloned().unwrap_or_else(|| Arc::new(Reflector {
+                    vertices: vertices.clone(),
+                    colors: colors.clone(),
+                    texcoords: texcoords.clone(),
+                }))
+            });
             Some(GroundInstance {
                 bounds: o.bounds,
                 pose: *pose,
@@ -163,6 +179,9 @@ impl GroundSnapshot {
                 material: surface.map(|i| world.surfaces[i]),
             })
         }).collect();
+        if !distant.is_empty() {
+            previous.0 = meshes;
+        }
         let source = &world.color_atlas;
         let atlas = if world.landscape.is_empty() || source.rgba.is_empty() {
             MaterialAtlas::empty()
@@ -837,6 +856,24 @@ mod tests {
         });
         let eye = [center[0], center[1] + 1.6, center[2]];
         (world, eye)
+    }
+
+    #[test]
+    fn successive_jobs_reuse_vertices_but_refresh_pose_and_drop_distant_meshes() {
+        let (mut world, eye) = regional_ground();
+        world.register_landscape(1);
+        let mut cache = super::GroundMeshes::default();
+        let away = [0.; 3];
+        let first = super::GroundSnapshot::capture_cached(&world, away, &[eye], &mut cache);
+        let _ = super::GroundSnapshot::capture_cached(&world, away, &[], &mut cache);
+        if let DrawKind::Mesh { pose, .. } = &mut world.objects[1].kind {
+            pose[12] += 1.;
+        }
+        let next = super::GroundSnapshot::capture_cached(&world, away, &[eye], &mut cache);
+        assert!(std::sync::Arc::ptr_eq(&first.casters[0].mesh, &next.casters[0].mesh));
+        assert_ne!(first.casters[0].pose.map(f32::to_bits), next.casters[0].pose.map(f32::to_bits));
+        let _ = super::GroundSnapshot::capture_cached(&world, away, &[away], &mut cache);
+        assert!(cache.0.is_empty());
     }
 
     #[test]
