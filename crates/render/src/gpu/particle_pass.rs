@@ -9,6 +9,8 @@
 //! time, and the cached compact is what made that span swing. The CPU copies
 //! the compact only when the frame asked for a picture, after the sim stamps.
 
+mod volume;
+mod world_fx;
 use std::ffi::c_void;
 
 use genos_scene::{Camera, CAMERA_NEAR};
@@ -123,11 +125,16 @@ struct Flight {
     draw_pool: Handle,
     draw_set: Handle,
     effects: Buffer,
+    volume: Buffer,
+    effect_draw: Buffer,
     effect_capacity: usize,
     effect_count: u32,
+    simulated:bool,
 }
 
 pub(super) struct Pass {
+    volume: volume::Volume,
+    simulation: Option<world_fx::Simulation>,
     budget: u32,
     /// Persistent sim. One copy. The next compute waits the previous one with a barrier.
     state: Buffer,
@@ -215,7 +222,10 @@ impl Gpu {
         // The cards face a perspective eye. A parallel view draws no particles.
         let settings = &world.scene.particles;
         crate::effect_draw::pack(world, camera, aspect, &mut self.effect_bytes);
-        let effects = !self.effect_bytes.is_empty();
+        self.effect_frame = world.effect_stream.as_ref()
+            .filter(|_| camera.parallel_half <= 0.)
+            .and_then(|s| s.frame(camera, aspect));
+        let effects = !self.effect_bytes.is_empty() || self.effect_frame.is_some();
         if (!settings.dispatches() && !effects) || camera.parallel_half > 0.0 {
             self.particle_job = None;
             return;
@@ -259,7 +269,7 @@ impl Gpu {
         let slot = self.flight.min(1);
         let other = 1 - slot;
         self.ensure_particle_pass(job.budget, depth_bytes)?;
-        self.upload_effects(slot)?;
+        self.prepare_world_effects(slot)?;
         if self.copy_picture {
             let bytes = u64::from(job.budget).saturating_mul(COMPACT_STRIDE);
             self.ensure_compact_host(slot, bytes)?;
@@ -897,12 +907,19 @@ impl Gpu {
             // is outside this span, so draw_ms is the draw itself.
             write_particle_stamp(self, 2, 0x8);
             (self.fns.cmd_draw_indirect)(self.cmd, indirect, 0, 1, 16);
-            if !self.effect_bytes.is_empty() {
+            if !self.effect_bytes.is_empty() || self.effect_frame.is_some() {
                 write_f32(&mut push, 0, &job.projection);
+                write_f32(&mut push, 76, &[if self.lighting_active() { 1.0 } else { 0.0 }]);
                 write_f32(&mut push, 92, &[if clear { width as f32 } else { -1.0 }]);
                 (self.fns.cmd_push)(self.cmd, layout, 1, 0, 96, push.as_ptr() as *const c_void);
-                let count = self.particle_pass.as_ref().map_or(0, |p| p.flights[self.flight.min(1)].effect_count);
-                (self.fns.cmd_draw)(self.cmd, 6, count, 0, 0);
+                if let Some(pass) = self.particle_pass.as_ref() {
+                    let flight = &pass.flights[self.flight.min(1)];
+                    if self.effect_frame.is_some() {
+                        (self.fns.cmd_draw_indirect)(self.cmd, flight.effect_draw.buffer, 0, 1, 16);
+                    } else {
+                        (self.fns.cmd_draw)(self.cmd, 6, flight.effect_count, 0, 0);
+                    }
+                }
             }
             write_particle_stamp(self, 3, 0x400);
             (self.fns.cmd_end_rp)(self.cmd);
@@ -954,7 +971,7 @@ impl Gpu {
             .map(|pass| pass.hdr.pass)
             .ok_or("particle pass missing")?;
         write_storage_bindings_from(self, comp_set, 1, &[scene_lin])?;
-        if !self.effect_bytes.is_empty() {
+        if !self.effect_bytes.is_empty() || self.effect_frame.is_some() {
             write_storage_bindings_from(self, draw_set, 2, &[scene_lin])?;
             memory_barrier(self, 0x800, 0x80, 0x40, 0x20);
         }
@@ -1176,7 +1193,13 @@ impl Gpu {
         // words were copied at the end of this flight's compute.
         let alive = read_u32_at(self, &stats, 0).unwrap_or(0);
         let spawned = read_u32_at(self, &stats, 4).unwrap_or(0);
-        let draw_instances = read_u32_at(self, &indirect, 4).unwrap_or(0) + pass.flights[slot].effect_count;
+        let flight = &pass.flights[slot];
+        let effect_count = if flight.simulated && flight.effect_count != 0 {
+            read_u32_at(self, &flight.effect_draw, 4).unwrap_or(0)
+        } else {
+            flight.effect_count
+        };
+        let draw_instances = read_u32_at(self, &indirect, 4).unwrap_or(0) + effect_count;
         self.particle_stats = ParticleStats {
             sim_ms,
             sim_init_ms,
@@ -1282,7 +1305,7 @@ impl Gpu {
     }
 
     pub(super) fn destroy_particle_pass(&mut self) {
-        let Some(pass) = self.particle_pass.take() else {
+        let Some(mut pass) = self.particle_pass.take() else {
             return;
         };
         unsafe {
@@ -1332,6 +1355,8 @@ impl Gpu {
             pass.read_pool,
             pass.read_desc_layout,
         );
+        self.destroy_volume(&mut pass.volume);
+        if let Some(sim) = pass.simulation.take() { self.destroy_effect_sim(sim); }
         let [flight0, flight1] = pass.flights;
         if !pass.sampler.is_null() {
             unsafe {
@@ -1346,6 +1371,10 @@ impl Gpu {
             pass.touch,
             pass.sink,
             pass.scan,
+            flight0.volume,
+            flight1.volume,
+            flight0.effect_draw,
+            flight1.effect_draw,
             flight0.effects,
             flight1.effects,
             flight0.stats,
@@ -1537,8 +1566,8 @@ impl Gpu {
         let emit_pipe = self.particle_emit_pipeline(compute.3)?;
         let read_pipe = self.particle_touch_read_pipeline(touch.buffer, sink.buffer)?;
         let draw = self.particle_draw_pipeline(compact0.buffer)?;
-        let (draw_pool1, draw_set1) = alloc_set(self, draw.0, 3)?;
-        write_storage_bindings(self, draw_set1, &[compact1.buffer; 3])?;
+        let (draw_pool1, draw_set1) = alloc_set(self, draw.0, 4)?;
+        write_storage_bindings(self, draw_set1, &[compact1.buffer; 4])?;
         let bytes = buffer_bytes(budget)
             .saturating_add(PARAMS_BYTES)
             .saturating_add(u64::from(budget) * COMPACT_STRIDE)
@@ -1551,6 +1580,8 @@ impl Gpu {
             .saturating_add(stats0.size)
             .saturating_add(stats1.size);
         Ok(Pass {
+            volume: volume::Volume::default(),
+            simulation: None,
             budget,
             state,
             slots: slot_buf,
@@ -1569,8 +1600,11 @@ impl Gpu {
                     compact: compact0,
                     compact_host: Buffer::empty(),
                     effects: Buffer::empty(),
+                    volume: Buffer::empty(),
+                    effect_draw: Buffer::empty(),
                     effect_capacity: 0,
                     effect_count: 0,
+                    simulated:false,
                     indirect: indirect0,
                     stats: stats0,
                     draw_pool: draw.1,
@@ -1585,8 +1619,11 @@ impl Gpu {
                     compact: compact1,
                     compact_host: Buffer::empty(),
                     effects: Buffer::empty(),
+                    volume: Buffer::empty(),
+                    effect_draw: Buffer::empty(),
                     effect_capacity: 0,
                     effect_count: 0,
+                    simulated:false,
                     indirect: indirect1,
                     stats: stats1,
                     draw_pool: draw_pool1,
@@ -1613,30 +1650,6 @@ impl Gpu {
             bytes,
             hdr: HdrCards::empty(),
         })
-    }
-
-    fn upload_effects(&mut self, slot: usize) -> Result<(), String> {
-        let bytes = self.effect_bytes.len();
-        let pass = self.particle_pass.as_mut().ok_or("particle pass missing")?;
-        pass.flights[slot].effect_count = u32::try_from(bytes / 48).map_err(|_| "too many effects")?;
-        if bytes > pass.flights[slot].effect_capacity {
-            let size = bytes.next_power_of_two();
-            let upload = self.make_buffer(u64::try_from(size).map_err(|_| "effects too large")?, 0x20, Memory::Upload)?;
-            let pass = self.particle_pass.as_mut().ok_or("particle pass missing")?;
-            let flight = &mut pass.flights[slot];
-            let mut old = std::mem::replace(&mut flight.effects, upload);
-            flight.effect_capacity = size;
-            pass.bytes = flight_buffer_bytes(pass);
-            self.destroy_buffer(&mut old);
-        }
-        let pass = self.particle_pass.as_ref().ok_or("particle pass missing")?;
-        let flight = &pass.flights[slot];
-        let compact = flight.compact.buffer;
-        let effects = if bytes == 0 { compact } else {
-            self.write_buffer(&flight.effects, &self.effect_bytes)?;
-            flight.effects.buffer
-        };
-        write_storage_bindings_from(self, flight.draw_set, 1, &[effects, flight.params.buffer])
     }
 
     fn ensure_compact_host(&mut self, slot: usize, bytes: u64) -> Result<(), String> {
@@ -2040,10 +2053,10 @@ impl Gpu {
         &mut self,
         compact: Handle,
     ) -> Result<(Handle, Handle, Handle, Handle, Handle, Handle), String> {
-        let bindings = [storage_binding(0, 0x1), storage_binding(1, 0x1), storage_binding(2, 0x10)];
+        let bindings = [storage_binding(0, 0x1), storage_binding(1, 0x1), storage_binding(2, 0x10), storage_binding(3, 0x10)];
         let desc_layout = create_desc_layout(self, &bindings)?;
-        let (pool, set) = alloc_set(self, desc_layout, 3)?;
-        write_storage_bindings(self, set, &[compact; 3])?;
+        let (pool, set) = alloc_set(self, desc_layout, 4)?;
+        write_storage_bindings(self, set, &[compact; 4])?;
         let pipe_layout = create_pipe_layout(self, desc_layout, 96, 1)?;
         let vert = self.shader(super::PARTICLES_VERT_SPV)?;
         let frag = self.shader(super::PARTICLES_FRAG_SPV)?;
@@ -2260,6 +2273,11 @@ fn flight_buffer_bytes(pass: &Pass) -> u64 {
         .saturating_add(pass.flights[1].depth.size)
         .saturating_add(pass.flights[0].stats.size)
         .saturating_add(pass.flights[1].stats.size)
+        .saturating_add(pass.simulation.as_ref().map_or(0,world_fx::Simulation::bytes))
+        .saturating_add(pass.flights[0].volume.size)
+        .saturating_add(pass.flights[1].volume.size)
+        .saturating_add(pass.flights[0].effect_draw.size)
+        .saturating_add(pass.flights[1].effect_draw.size)
         .saturating_add(pass.flights[0].effects.size)
         .saturating_add(pass.flights[1].effects.size)
         .saturating_add(pass.flights[0].compact_host.size)
@@ -2659,6 +2677,15 @@ pub(super) fn create_pipe_layout(
     push_size: u32,
     push_stage: u32,
 ) -> Result<Handle, String> {
+    create_pipe_layouts(gpu, &[set_layout], push_size, push_stage)
+}
+
+fn create_pipe_layouts(
+    gpu: &Gpu,
+    set_layouts: &[Handle],
+    push_size: u32,
+    push_stage: u32,
+) -> Result<Handle, String> {
     #[repr(C)]
     struct Range {
         stage: u32,
@@ -2684,8 +2711,8 @@ pub(super) fn create_pipe_layout(
         s_type: 30,
         next: std::ptr::null(),
         flags: 0,
-        set_count: 1,
-        sets: &set_layout,
+        set_count: u32::try_from(set_layouts.len()).map_err(|_| "too many layouts")?,
+        sets: set_layouts.as_ptr(),
         push_count: u32::from(push_size > 0),
         push: if push_size > 0 {
             &range

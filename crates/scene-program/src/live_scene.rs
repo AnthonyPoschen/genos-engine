@@ -347,6 +347,14 @@ impl LiveScene {
         self.app.terrain.iter().flat_map(|stream| stream.foliage.trees())
     }
 
+    /// Wind parameters and clock for consumers that sample the field on the GPU.
+    #[must_use]
+    pub fn terrain_wind(&self) -> (Wind, f32) {
+        self.app.terrain.as_ref().map_or_else(Default::default, |stream| {
+            (stream.foliage.wind, stream.foliage.time_s)
+        })
+    }
+
     /// Sample the wind at the current foliage time, or still air outside terrain scenes.
     #[must_use]
     pub fn terrain_wind_at(&self, position: Vec3) -> Vec3 {

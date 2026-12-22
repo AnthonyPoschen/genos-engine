@@ -26,6 +26,8 @@ layout(std430, set = 0, binding = 1) readonly buffer Effects {
 layout(location = 4) out vec2 ray;
 layout(location = 5) flat out vec4 sphere;
 layout(location = 6) flat out vec4 material;
+layout(location = 7) flat out int volume_id;
+layout(location = 8) flat out float emission;
 
 const float HALF = 0.5;
 
@@ -34,11 +36,15 @@ void main() {
     float x = (id == 1 || id == 4 || id == 5) ? 1.0 : -1.0;
     float y = (id == 2 || id == 3 || id == 5) ? 1.0 : -1.0;
     material = vec4(0);
+    volume_id = -1;
+    emission = 0.;
     sphere = vec4(0);
     ray = vec2(0);
     if (pc.up.w != 0.0) {
         Compact fx = effects.items[gl_InstanceIndex];
         sphere = fx.position_age;
+        volume_id = pc.right.w > 0. ? gl_InstanceIndex : -1;
+        emission = fx.velocity_life.w;
         material = vec4(fx.velocity_life.xyz, pc.up.w);
         v_albedo = fx.albedo_fade.rgb;
         v_shade = fx.albedo_fade.a;

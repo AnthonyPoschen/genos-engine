@@ -5,6 +5,9 @@
 //! with `--features knockout` and `GENOS_KNOCKOUT` set to the guard they are
 //! removing. The gate must then go red.
 
+pub const PARTICLE_BOUNCE: &str = "particle_bounce";
+pub const PARTICLE_SORT: &str = "particle_sort";
+
 /// Reproject native-resolution colour across frames.
 pub const TEMPORAL_AA: &str = "temporal_aa";
 

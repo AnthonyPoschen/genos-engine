@@ -1,5 +1,8 @@
 //! World-space bursts and continuous sources. Units are metres and seconds.
 mod gfx;
+mod stream;
+pub use stream::{EffectStats, GpuEffects};
+pub(crate) use stream::{Stream, Frame};
 mod wind;
 
 pub use crate::effect_draw::present;

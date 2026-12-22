@@ -78,6 +78,9 @@ layout(push_constant) uniform Push {
     // z: spatial radius in pixels (0 skips the neighbour merge)
     // w: M cap for the biased merge
     uvec4 lamp;
+#ifdef PARTICLE_VOLUME
+    uvec4 volume;
+#endif
 } pc;
 
 #include "lighting_cache_slots.glsl"

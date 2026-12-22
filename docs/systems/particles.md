@@ -1,6 +1,6 @@
-# Particle effects (design)
+# Particle effects
 
-Status: stage 1 implemented. The world-space effects API covers parts of stages 2 and 3. Owner: Engine. Extends the CPU particles in `crates/render/src/particles.rs` and the [rendering extras plan](rendering/extras-plan.md) "Particles"; binds to [fog design](fog-and-volumetric-lighting-design.md) (#76), [HDR design](hdr-output-design.md) (#75), [GI design](gi-design.md).
+World-space effects use GPU simulation and volumetric lighting. The original single-emitter pass remains available. Owner: Engine. Extends the CPU particles in `crates/render/src/particles.rs` and the [rendering extras plan](rendering/extras-plan.md) "Particles"; binds to [fog design](fog-and-volumetric-lighting-design.md) (#76), [HDR design](hdr-output-design.md) (#75), [GI design](gi-design.md).
 
 ## 1. Goal
 Thousands to a million GPU-simulated particles per scene (sparks, smoke, dust, rain, magic), emitters defined as data, lit by the same lights/GI, fogged, HDR-correct, sorted or order-independent, inside a per-preset budget.
@@ -12,22 +12,55 @@ Thousands to a million GPU-simulated particles per scene (sparks, smoke, dust, r
 | Particle atlas images | done | `pack.rs`, `ember.png`, `smoke.png` |
 | Density card → fog card, fire → one light | done | `particles.rs`, `crates/load/src/emitters.rs` |
 | GPU emit, simulate, compact, indirect draw | stage 1 | `shaders/particles.comp`, `src/gpu/particle_pass.rs`, `src/particle_sim.rs` |
-| World-space bursts, continuous sources, .gfx, depth sort and local density | available via Rust and the debug CLI | `crates/render/src/effects.rs`, `effect_draw.rs` |
-| GPU sort, froxel lighting and half-resolution | later | stages 2 and 3 below |
+| GPU bursts, continuous sources, wind, terrain and depth sort | Rust and the debug CLI | `crates/render/src/effects/stream.rs`, `shaders/effects.comp` |
+| Volumetric light and extinction | World-space effects | `shaders/particles_light.glsl`, `shaders/particles.frag` |
 
 ### World-space effects
 
-`genos_render::effects::Effects` runs on the CPU. Use `burst` for an event or `start` for a rate in particles per second.
-Update a source through `emitter_mut` and remove it with `stop`. Each particle keeps the settings and world position from its birth.
-The caller sets a shared capacity. New births above capacity increment `dropped()`. The simulation discards elapsed time above 10 seconds per call.
+Create one `genos_render::effects::GpuEffects` per world and share its capacity across sources.
+Use `burst` for an event or `start` for a rate in particles per second.
+Update a source through `emitter_mut` and remove it with `stop`. Live particles keep their original properties.
 
-`step` takes a ground sampler that returns the local height or `None`. The integrator uses steps of at most 1/60 second.
-`Wind` samples the foliage gust field and adds optional turbulence. `step_with_wind` accepts the game's own spatial wind sampler instead.
-Drag pulls particles toward that air velocity. Each spherical `ForceField` adds radial and directional acceleration with linear falloff.
+Call `step(seconds)` once per game update and `present(&mut world)` before rendering.
+A zero step emits a burst without advancing the clock. Each call accepts up to 10 seconds.
+The renderer consumes pending steps once. Subsequent draws project the same particles for the current camera.
+`clear()` cancels pending births and removes the live cloud.
 
-Submit `particles()` to `effects::present` each frame, including the empty frame.
-The renderer sorts by camera depth and evaluates scene light at each particle. Positive density selects a noisy volume with depth clipping.
-This path uses perspective cameras. It does not sample the GI cache or the fog grid.
+The CPU schedules births and records changes to wind, ground and force fields.
+Vulkan compute initializes each particle from its seed, integrates motion, resolves ground contact and evaluates appearance over its lifetime.
+It culls particles outside the view, sorts the visible particles from back to front and writes the indirect draw count.
+The original `Effects` integrator remains a CPU reference. `effects::present` replaces the GPU stream with a static list for authored frames.
+
+For terrain, pass `LiveScene::terrain_wind()` parameters to `wind` and the foliage clock to `set_time`.
+Gusts share the foliage phase. Turbulence adds local eddies.
+Each spherical `ForceField` adds radial and directional acceleration with linear falloff.
+`set_ground` samples a square height grid around a world position. Choose a spacing and extent that cover the cloud's travel.
+Update the grid when the source moves or terrain changes.
+
+A diagnostic draw with readback exposes `Renderer::effect_stats()` and `Renderer::effect_particles()`.
+The latter includes live particles outside the camera view. Match records by seed because GPU compaction can change their order.
+Run `cargo test --locked -p genos-render --test world_effects_gpu` for device agreement, repeated draws, capacity and source motion.
+
+The renderer supports one active GPU stream per world and up to 1,048,576 slots.
+Use a separate stream for each renderer. Switching streams replaces the persistent state on that device.
+A queue that exceeds 1,024 pending steps or 128 MiB discards its backlog and resets the simulation.
+Each height grid supports up to 1,024 samples per side.
+
+### Volumetric lighting
+
+Each visible particle has eight light samples in its volume. The compute pass evaluates direct light with scene visibility and a directional scattering phase.
+The cone backend traces six directions at each sample for indirect light. The cache backend samples the spherical harmonic field.
+The lighting settings control bounce, sunlight and local lights. With lighting disabled the shader uses the supplied color and emission.
+
+The fragment shader clips the ray to the sphere and, in HDR, to the opaque scene distance.
+It interpolates radiance at four points along that segment and integrates scattering and extinction from front to back.
+When fog is active, the shader estimates foreground in-scattering from the lit fog column and the optical depth up to each sample.
+The result enters the HDR scene before bloom and tone mapping. The legacy path uses the depth-tested display pass.
+This real-time approximation samples light from the scene. The particles do not update the scene GI cache or cast shadows onto other particles.
+
+Run `cargo test --locked -p genos-render --test particles_light` for the presented-frame check with indirect lighting on and off.
+
+### Emitter assets
 
 Parse a UTF-8 `.gfx` file as an `Emitter` with Rust's `str::parse`. Each line has one field name and space-separated numbers.
 A hash starts a comment. Missing fields use `Emitter::default()`. Empty files, duplicates, unknown names and nonfinite values return an error.

@@ -1,0 +1,8 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define PARTICLE_VOLUME
+#define PARTICLE_CONE
+#include "lighting_common.glsl"
+#include "cone_common.glsl"
+#include "cone_environment.glsl"
+#include "particles_light.glsl"

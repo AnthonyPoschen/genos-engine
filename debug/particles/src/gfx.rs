@@ -1,5 +1,5 @@
-use super::{parse_f32, parse_u32, proof_world, write_shot};
-use genos_render::effects::{present, Effects, Emitter, Wind};
+use super::{parse_f32, parse_u32, proof_world};
+use genos_render::effects::{Emitter, GpuEffects, Wind};
 use genos_scene::{Camera, ParticleSettings, Vec3, SPAWN_COUNT};
 
 #[derive(Default)]
@@ -66,7 +66,7 @@ pub(super) fn run(
     }
     let gfx = &opts.gfx;
     let mut effects =
-        Effects::new(usize::try_from(settings.live_cap()).map_err(|e| e.to_string())?);
+        GpuEffects::new(usize::try_from(settings.live_cap()).map_err(|e| e.to_string())?);
     effects.wind = gfx.wind;
     let burst = gfx
         .burst
@@ -79,12 +79,30 @@ pub(super) fn run(
     if gfx.rate > 0. {
         effects.start(emitter, gfx.rate, gfx.wind.seed.wrapping_add(1));
     }
-    if !settings.freeze {
-        for _ in 0..frames {
-            effects.step(opts.dt, |_| Some(0.));
-        }
+    let [x, y, z] = emitter.origin;
+    effects.set_ground(emitter.origin, 1., 33, |_| Some(0.));
+    let mut world = proof_world(settings);
+    world.scene.particles.enabled = false;
+    world.scene.push_light(genos_scene::Light {
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.4, -1., 0.6),
+        color: [3., 2.9, 2.8],
+    });
+    let mut camera = Camera::new(x, z, 0.);
+    camera.position = Vec3::new(x, y + 0.45, z) - camera.basis().2 * 3.;
+    let mut renderer = genos_render::Renderer::open_offscreen(256, 256)?;
+    let mut pixels = None;
+    for frame in 0..frames.max(1) {
+        effects.step(if settings.freeze || frames == 0 {
+            0.
+        } else {
+            opts.dt
+        });
+        effects.present(&mut world);
+        pixels = renderer.draw(&world, &camera, frame + 1 == frames.max(1))?;
     }
-    let particles = effects.particles();
+    let particles = renderer.effect_particles()?;
+    let stats = renderer.effect_stats();
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
     for p in &particles {
@@ -98,21 +116,18 @@ pub(super) fn run(
     } else {
         format!("{min:?}..{max:?}")
     };
-    println!("fx.alive={} fx.dropped={} fx.bounds={bounds} fx.wind={:?} fx.burst={burst} fx.rate={} fx.seed={} fx.gust={} fx.turbulence={}",particles.len(),effects.dropped(),gfx.wind.velocity,gfx.rate,gfx.wind.seed,gfx.wind.gust,gfx.wind.turbulence);
+    println!("fx.alive={} fx.dropped={} fx.visible={} fx.bounds={bounds} fx.wind={:?} fx.burst={burst} fx.rate={} fx.seed={} fx.gust={} fx.turbulence={}",stats.alive,stats.dropped,stats.visible,gfx.wind.velocity,gfx.rate,gfx.wind.seed,gfx.wind.gust,gfx.wind.turbulence);
     if opts.screenshot {
-        let mut world = proof_world(settings);
-        world.scene.particles.enabled = false;
-        world.scene.push_light(genos_scene::Light {
-            position: Vec3::ZERO,
-            direction: Vec3::new(0.4, -1., 0.6),
-            color: [3., 2.9, 2.8],
-        });
-        let [x, y, z] = emitter.origin;
-        let mut camera = Camera::new(x, z, 0.);
-        camera.position = Vec3::new(x, y + 0.45, z) - camera.basis().2 * 3.;
-        present(&mut world, &particles);
         let path = std::path::PathBuf::from(&opts.out).join("particles/effect.png");
-        write_shot(&world, &camera, opts.dt, 1, &path)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        genos_debug::png::write_png(
+            &path,
+            renderer.width(),
+            renderer.height(),
+            &pixels.ok_or("missing GPU image")?,
+        )?;
         eprintln!("screenshot {}", path.display());
     }
     Ok(())

@@ -269,6 +269,26 @@ fn append_restir(glue_text: &mut String, out: &std::path::Path) {
 }
 
 fn append_particles(glue_text: &mut String, out: &std::path::Path) {
+    for (name, key) in [
+        ("effects.comp", "EFFECTS_SPV"),
+        ("particles_volume.comp", "PARTICLES_VOLUME_SPV"),
+        ("particles_cache.comp", "PARTICLES_CACHE_SPV"),
+    ] {
+        let bytes = compile(&format!("shaders/{name}"), &out.join(format!("{name}.spv")));
+        append_shader(glue_text, key, &bytes);
+        println!("cargo:rerun-if-changed=shaders/{name}");
+    }
+    for piece in [
+        "particles.comp",
+        "particles_touch_read.comp",
+        "particles.vert",
+        "particles.frag",
+        "particles_hdr.comp",
+        "particles_emit.comp",
+        "particles_light.glsl",
+    ] {
+        println!("cargo:rerun-if-changed=shaders/{piece}");
+    }
     let comp = compile("shaders/particles.comp", &out.join("particles.comp.spv"));
     let emit = compile("shaders/particles_emit.comp", &out.join("particles_emit.comp.spv"));
     let touch_read = compile(
@@ -400,11 +420,6 @@ fn rerun_shader_pieces() {
         "plant_depth.vert",
         "plant_depth.frag",
         "plant_skyline.glsl",
-        "particles.comp",
-        "particles_touch_read.comp",
-        "particles.vert",
-        "particles.frag",
-        "particles_hdr.comp",
     ] {
         println!("cargo:rerun-if-changed=shaders/{piece}");
     }

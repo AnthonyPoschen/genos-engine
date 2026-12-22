@@ -44,5 +44,6 @@ Use both flags to combine a burst with a continuous source. Without either flag 
 The default scene caps the live count at 64. Use `--fx-count` for a larger effect.
 The ground plane is at y = 0. The camera faces the emission site from 3 m away.
 
-The output includes the live count, rejected births, bounds of live centers and wind parameters.
+The `--gfx` path uses an offscreen Vulkan renderer even without a screenshot. It reads back the final GPU frame.
+The output includes live and visible counts, rejected births, bounds of live centers and wind parameters.
 Use the same seed and steps to compare two runs. The MCP server, checkpoint and replay commands cover the stage-1 mirror only.

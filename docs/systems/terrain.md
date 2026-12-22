@@ -149,6 +149,7 @@ When the ground leaves memory, the stream releases the draw geometry. Returning 
 The `resident` field refers to the selected tree. `trees` counts all placements. `step_us` covers the last foliage step and draw updates.
 
 `LiveScene` exposes `paint_grass`, `terrain_grass`, `restore_grass`, `plant_tree`, `terrain_tree`, `hit_tree` and `terrain_wind_mut`.
+`terrain_wind()` returns the same wind parameters and time in seconds for GPU consumers.
 Use `advance_with_contacts` for one step or `advance_with_physics` for a sequence of timed contact samples. `advance` supplies no external contacts.
 For two-way contact, use `with_terrain_physics` to sweep the chassis against resident trees and apply the [tree response](foliage.md#intent-and-code) before advancing the car.
 Then call `advance_with_wheels` to step the wind and loose wood. Wheel samples bend the grass without striking the tree twice.

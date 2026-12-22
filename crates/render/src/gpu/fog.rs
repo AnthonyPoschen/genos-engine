@@ -37,7 +37,7 @@ pub(super) struct Targets {
     image: Image,
     columns: Buffer,
     history: Buffer,
-    params: Buffer,
+    pub(super) params: Buffer,
     scene: Buffer,
     ext_read: Buffer,
     bytes: u64,

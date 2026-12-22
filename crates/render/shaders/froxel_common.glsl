@@ -23,7 +23,11 @@ struct FroxelLamp {
     vec4 color;
 };
 
+#ifdef PARTICLE_VOLUME
+layout(std430, set = 1, binding = 2) readonly buffer FroxelParams {
+#else
 layout(std430, set = 0, binding = 1) readonly buffer FroxelParams {
+#endif
     // width, height, slices, flags
     uvec4 size;
     vec4 origin;

@@ -2541,6 +2541,7 @@ struct Gpu {
     particle_pass: Option<particle_pass::Pass>,
     /// The emitter the next compute step runs. None skips the dispatch.
     effect_bytes: Vec<u8>,
+    effect_frame: Option<crate::effects::Frame>,
     particle_job: Option<particle_pass::Job>,
     /// Seconds for the next particle step. Zero does not integrate or emit.
     particle_dt: f32,
@@ -3541,6 +3542,7 @@ impl Gpu {
                 media_groups: 1,
                 particle_pass: None,
                 effect_bytes: Vec::new(),
+                effect_frame: None,
                 particle_job: None,
                 particle_dt: 0.0,
                 frame_dt: 1.0 / 60.0,
@@ -4892,6 +4894,9 @@ impl Gpu {
             self.flight_live[slot] = true;
             self.history_submitted();
             self.cone.budget.pending[slot] = measure;
+            if let Some(frame) = &self.effect_frame {
+                frame.consume();
+            }
             self.particle_stamps_pending[slot] = self.particle_stamped;
             self.particle_query_ready[slot] = false;
             let status = (self.fns.fence_status)(self.device, self.fence);

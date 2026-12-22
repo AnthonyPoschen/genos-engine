@@ -8,6 +8,8 @@ cd "$root"
 
 # binary:test:guard
 tests=(
+  "particles_light:a_dense_cloud_receives_indirect_light_from_the_cone_field:particle_bounce"
+  "particles_light:overlapping_clouds_composite_in_depth_order_from_either_side:particle_sort"
   "material_stream:a_material_beyond_the_device_limit_keeps_its_colour:atlas_strips"
   "gate_presented:projectors_follow_the_light_and_clear_when_removed:projectors"
   "gate_presented:a_mesh_mirror_follows_its_pose_and_respects_depth:mesh_mirror"
@@ -113,6 +115,7 @@ if ! grep -q '^knockout = \["genos-render/knockout"\]$' examples/stress/Cargo.to
 fi
 
 echo "==> presented-frame gates, guards on"
+cargo test -p genos-render --test particles_light -- --test-threads=1 --nocapture
 cargo test -p genos-render --test gate_presented -- --test-threads=1 --nocapture
 cargo test -p genos-render --test restir_moving_grain -- --test-threads=1 --nocapture
 cargo test -p genos-render --test penumbra the_penumbra_is_in_the_presented_frame -- --test-threads=1 --exact --nocapture

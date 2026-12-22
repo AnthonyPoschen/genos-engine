@@ -1,30 +1,11 @@
 use crate::{effects::Particle, World};
-use genos_scene::{Camera, Scene, Vec3};
+use genos_scene::{Camera, Vec3};
 
 /// Replace this frame's world-space effects. Submit an empty slice to clear.
 pub fn present(world: &mut World, particles: &[Particle]) {
+    world.effect_stream = None;
     world.effects.clear();
     world.effects.extend_from_slice(particles);
-}
-
-fn radiance(scene: &Scene, p: &Particle, position: Vec3, view: Vec3) -> [f32; 3] {
-    let mut light = scene
-        .sky
-        .as_ref()
-        .map_or([0.08; 3], |sky| sky.color.map(|c| c.max(0.) * 0.35));
-    for source in scene.lights() {
-        let gain = if genos_scene::is_sun(source) {
-            let sun = -source.direction.normalize();
-            let forward = view.dot(sun).max(0.);
-            sun.y.max(0.).sqrt() * (0.28 + 0.55 * forward.powi(4))
-        } else {
-            0.25 / (source.position - position).length_squared().max(0.1)
-        };
-        for (channel, power) in light.iter_mut().zip(source.color) {
-            *channel += power.max(0.) * gain;
-        }
-    }
-    std::array::from_fn(|i| (light[i] + p.emission).max(0.) * p.color[i])
 }
 
 pub(crate) fn pack(world: &World, camera: &Camera, aspect: f32, bytes: &mut Vec<u8>) {
@@ -36,8 +17,8 @@ pub(crate) fn pack(world: &World, camera: &Camera, aspect: f32, bytes: &mut Vec<
     let tan = camera.view_tan.max(0.0001);
     let mut visible = Vec::new();
     for p in &world.effects {
-        let [x, y, z] = p.center;
-        let position = Vec3::new(x, y, z);
+        let [cx, cy, cz] = p.center;
+        let position = Vec3::new(cx, cy, cz);
         let d = position - camera.position;
         let v = [d.dot(right), d.dot(up), d.dot(forward)];
         let r = p.radius;
@@ -47,11 +28,11 @@ pub(crate) fn pack(world: &World, camera: &Camera, aspect: f32, bytes: &mut Vec<
         {
             continue;
         }
-        visible.push((v, p, position, d));
+        visible.push((v, p));
     }
     visible.sort_by(|a, b| b.0[2].total_cmp(&a.0[2]));
-    for ([x, y, z], p, pos, d) in visible.into_iter().take(1_048_576) {
-        let [red, green, blue] = radiance(&world.scene, p, pos, d / d.length().max(0.0001));
+    for ([x, y, z], p) in visible.into_iter().take(1_048_576) {
+        let [red, green, blue] = p.color;
         for word in [
             x,
             y,
@@ -60,7 +41,7 @@ pub(crate) fn pack(world: &World, camera: &Camera, aspect: f32, bytes: &mut Vec<
             p.rotation,
             f32::from(u16::try_from(p.seed >> 16).unwrap_or_default()),
             p.density,
-            0.,
+            p.emission,
             red,
             green,
             blue,

@@ -4197,6 +4197,7 @@ impl Gpu {
     }
 
     fn lighting_passes(&mut self, slot: usize) -> Result<(), String> {
+        self.cone.volume_push = None;
         self.lighting.hdr_query[slot] = u32::MAX;
         self.write_hdr_exposure();
         let [w, h, cols, rows] = self.lighting.dims;
@@ -5192,6 +5193,7 @@ impl Gpu {
                 }
             }
         }
+        self.light_particle_volumes(slot, pc)?;
         if compose_full {
             self.lighting.compose_valid = true;
         }
@@ -5354,6 +5356,7 @@ impl Gpu {
         let hist = u64::from(self.lighting.settings.direct.refresh_frames > 1);
         let pixels = u64::from(w) * u64::from(h);
         let at = (2 + hist) * pixels * 4;
+        self.memory_barrier(0x800, 0x1000, 0x20 | 0x40, 0x1000);
         unsafe {
             (self.fns.cmd_fill_buffer)(self.cmd, self.lighting.out.buffer, at, pixels * 4, 0);
         }

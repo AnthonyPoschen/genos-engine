@@ -1,0 +1,6 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define PARTICLE_VOLUME
+#define LIGHTING_SC_WRITES false
+#include "lighting_common.glsl"
+#include "particles_light.glsl"
