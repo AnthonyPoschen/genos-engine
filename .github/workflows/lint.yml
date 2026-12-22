@@ -258,12 +258,52 @@ jobs:
           chmod +x scripts/ci-gpu-integrity.sh
           bash scripts/ci-gpu-integrity.sh
 
+  # Moved here from gate-knockout.yml so ci-summary can depend on it.
+  # The job always runs and reports. When the change cannot reach genos-render
+  # or genos-stress the steps are skipped on a GitHub-hosted runner.
+  gate-knockout:
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ${{ (vars.GE_RUNNER == 'house' && needs.changes.outputs.gate_knockout != 'false') && fromJSON('["self-hosted","house","genos-engine"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - name: not affected
+        if: ${{ needs.changes.outputs.gate_knockout == 'false' }}
+        run: echo "no changed path reaches genos-render or genos-stress; the knockout gates do not apply"
+      - uses: actions/checkout@v4
+        if: ${{ needs.changes.outputs.gate_knockout != 'false' }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ needs.changes.outputs.gate_knockout != 'false' }}
+      - name: lavapipe and a headless Weston
+        if: ${{ needs.changes.outputs.gate_knockout != 'false' }}
+        run: |
+          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev pkg-config glslc glslang-tools build-essential python3-pip
+      - name: presented-frame gates and knockout
+        if: ${{ needs.changes.outputs.gate_knockout != 'false' }}
+        run: |
+          runtime="${RUNNER_TEMP}/genos-runtime"
+          mkdir -p "$runtime"
+          chmod 700 "$runtime"
+          export XDG_RUNTIME_DIR="$runtime"
+          weston --backend=headless --socket=genos-test >/tmp/weston.log 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if [ -S "$runtime/genos-test" ]; then
+              break
+            fi
+            sleep 0.5
+          done
+          test -S "$runtime/genos-test"
+          export WAYLAND_DISPLAY=genos-test
+          export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          bash scripts/ci-gate-knockout.sh
+
   # Always runs. Names no new required check by itself, but fails when a job
   # failed, was cancelled, or was skipped while the path logic said it was
   # needed. A skip counts as success only when its output is exactly 'false'.
   ci-summary:
     if: ${{ always() }}
-    needs: [changes, lint, quit-gap-filter, quit-gap, noise-gate, unit-tests, gpu-integrity]
+    needs: [changes, lint, quit-gap-filter, quit-gap, noise-gate, unit-tests, gpu-integrity, gate-knockout]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -279,6 +319,8 @@ jobs:
           UNIT_TESTS_NEEDED: ${{ needs.changes.outputs.unit_tests }}
           GPU_INTEGRITY: ${{ needs.gpu-integrity.result }}
           GPU_INTEGRITY_NEEDED: ${{ needs.changes.outputs.gpu_integrity }}
+          GATE_KNOCKOUT: ${{ needs.gate-knockout.result }}
+          GATE_KNOCKOUT_NEEDED: ${{ needs.changes.outputs.gate_knockout }}
           FULL: ${{ needs.changes.outputs.full }}
         run: |
           bad=0
@@ -301,5 +343,6 @@ jobs:
           check noise-gate "$NOISE_GATE" needed
           check unit-tests "$UNIT_TESTS" "$UNIT_TESTS_NEEDED"
           check gpu-integrity "$GPU_INTEGRITY" "$GPU_INTEGRITY_NEEDED"
+          check gate-knockout "$GATE_KNOCKOUT" "$GATE_KNOCKOUT_NEEDED"
           echo "full suite: ${FULL:-unknown (classifier output missing, everything ran)}"
           exit "$bad"

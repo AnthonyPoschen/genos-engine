@@ -188,7 +188,7 @@ class FailSafe(unittest.TestCase):
 
     def test_ci_files_run_everything(self):
         for path in (
-            ".github/workflows/lint.yml", ".github/workflows/gate-knockout.yml",
+            ".github/workflows/lint.yml",
             "scripts/ci-apt.sh", "scripts/ci-affected.py", "scripts/ci-gpu-integrity.sh",
             "scripts/vk-validation-gate.py", ".config/nextest.toml",
         ):

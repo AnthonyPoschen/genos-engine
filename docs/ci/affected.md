@@ -1,7 +1,7 @@
 # Change-aware CI
 
 `scripts/ci-affected.py` decides what a pull request needs. The `changes` job
-in `lint.yml`, `gate-knockout.yml` and the three `window-*.yml` workflows runs
+in `lint.yml` (which now holds `gate-knockout`) and the three `window-*.yml` workflows runs
 it, and every other job reads its outputs.
 
 ## How it decides
@@ -107,7 +107,7 @@ check is a branch protection change for the owner to make.
 
 ## Triggers and concurrency
 
-`lint.yml`, `gate-knockout.yml` and the `window-*.yml` workflows run on
+`lint.yml` and the `window-*.yml` workflows run on
 `pull_request`, and on `push` only to master and lighting-v3. A push to a
 topic branch with an open pull request runs them once (the `pull_request`
 run), not twice. A push to a topic branch without a pull request runs none
