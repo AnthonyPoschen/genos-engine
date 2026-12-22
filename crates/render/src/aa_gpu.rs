@@ -301,6 +301,7 @@ impl Gpu {
     }
 
     fn destroy_aa_targets(&mut self) {
+        self.release_native_aa();
         self.temporal.previous = None;
         for slot in 0..2 {
             let mut history = std::mem::replace(&mut self.temporal.history[slot], Buffer::empty());
@@ -605,7 +606,11 @@ impl Gpu {
             self.prepare_temporal(slot)?;
             self.memory_barrier(0x80 | 0x800 | 0x1000, 0x800, 0x40 | 0x1000, 0x20 | 0x40);
         }
-        self.dispatch_aa(slot, layout);
+        if self.temporal.active && self.antialias == Antialias::Fsr {
+            self.dispatch_native_aa(slot, layout)?;
+        } else {
+            self.dispatch_aa(slot, layout);
+        }
         self.buffer_barrier(self.aa_dst[slot].buffer, 0x800, 0x1000, 0x40, 0x800);
         self.image_barrier(image, 6, 7, 0x1000, 0x1000, 0x800, 0x1000);
         self.copy_image_buffer(
@@ -624,12 +629,17 @@ impl Gpu {
 
     fn dispatch_aa(&self, slot: usize, [bits, red_shift]: [u32; 2]) {
         let pipe = if self.temporal.active { self.temporal.pipe } else { self.aa_fxaa };
-        let set = self.aa_sets[slot];
+
         let mut pc = self.temporal.push;
         pc[..4].copy_from_slice(&[self.extent_w, self.extent_h, bits, red_shift]);
         if !self.temporal.active {
             pc[4] = self.defocus.to_bits();
         }
+        self.run_aa_pipe(slot, pipe, &pc);
+    }
+
+    fn run_aa_pipe(&self, slot: usize, pipe: Handle, pc: &[u32; 32]) {
+        let set = self.aa_sets[slot];
         let groups_x = self.extent_w.div_ceil(8);
         let groups_y = self.extent_h.div_ceil(8);
         unsafe {

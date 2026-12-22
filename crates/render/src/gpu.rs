@@ -1264,11 +1264,15 @@ impl Renderer {
             lens.shift = mask.shift_px;
         }
         let (projection, relative_z) = world.projection(camera, aspect);
-        let temporal = self.gpu.antialias == Antialias::Taa && self.gpu.defocus == 0.
+        let temporal = matches!(self.gpu.antialias, Antialias::Taa | Antialias::Fsr) && self.gpu.defocus == 0.
             && crate::gate::guard(crate::gate::TEMPORAL_AA)
             && self.gpu.lighting_active() && self.gpu.antialias.fxaa_layout(self.gpu.format).is_some()
             && self.scope.is_none() && !wireframe && camera.parallel_half <= 0.
             && self.debug.view.mode == crate::ViewMode::Full;
+        if self.gpu.temporal.mode != self.gpu.antialias {
+            self.gpu.temporal.previous = None;
+            self.gpu.temporal.mode = self.gpu.antialias;
+        }
         let jitter = self.gpu.temporal.begin(camera, temporal);
         let shift = if temporal { jitter } else { lens.jitter };
         let matrix = crate::scope::jitter_view_proj(projection, camera, shift, self.width, self.height);
@@ -3039,7 +3043,7 @@ impl Gpu {
                 app_version: 1,
                 engine: app_name.as_ptr() as *const c_char,
                 engine_version: 1,
-                api: API_VERSION,
+                api: if native_library(Antialias::Fsr).is_some() { API_VERSION | (2 << 12) } else { API_VERSION },
             };
             #[repr(C)]
             struct InstInfo {
@@ -3289,6 +3293,10 @@ impl Gpu {
             get_features(physical, have.as_mut_ptr());
             let mut features = [0u32; 55];
             features[26] = 1;
+            if native_library(Antialias::Fsr).is_some() {
+                features[29] = have[29]; // shaderStorageImageExtendedFormats
+                features[32] = have[32]; // shaderStorageImageWriteWithoutFormat
+            }
             features[9] = have[9]; // multiDrawIndirect
             features[10] = have[10]; // drawIndirectFirstInstance
             let bc_textures = have[22] != 0;
@@ -10338,6 +10346,7 @@ fn tick_delta(start: u64, end: u64, bits: u32) -> u64 {
 
 include!("aa_gpu.rs");
 include!("temporal.rs");
+include!("native_aa.rs");
 include!("scope_gpu.rs");
 include!("lighting_gpu.rs");
 include!("cone_gpu.rs");

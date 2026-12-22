@@ -14,13 +14,21 @@ pub enum Antialias {
     Fxaa,
     /// Native-resolution temporal reconstruction.
     Taa,
+    /// AMD FSR 3.1 at native resolution.
+    Fsr,
 }
 
 impl Antialias {
+    /// Installed modes. SDK support on the selected GPU is checked on first use.
+    pub fn installed(self) -> bool {
+        !matches!(self, Self::Fsr) || crate::gpu::native_library(self).is_some()
+    }
+
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "off" => Ok(Self::Off),
             "fxaa" => Ok(Self::Fxaa),
+            "fsr" => Ok(Self::Fsr),
             "taa" => Ok(Self::Taa),
             _ => Err(format!("unknown antialiasing mode {value}")),
         }
@@ -30,6 +38,7 @@ impl Antialias {
         match self {
             Self::Off => "off",
             Self::Fxaa => "fxaa",
+            Self::Fsr => "fsr",
             Self::Taa => "taa",
         }
     }
@@ -41,6 +50,7 @@ impl Antialias {
         match code {
             1 | 2 => Self::Fxaa,
             3 => Self::Taa,
+            4 => Self::Fsr,
             _ => Self::Off,
         }
     }

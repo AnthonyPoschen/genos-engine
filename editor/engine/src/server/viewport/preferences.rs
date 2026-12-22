@@ -55,7 +55,10 @@ pub(super) struct Control {
 
 impl Setting {
     pub const SCENE: &'static [Self] = &[Self::View, Self::Preset, Self::Sky];
-    const AA: &[Antialias] = &[Antialias::Off, Antialias::Fxaa, Antialias::Taa];
+    const AA: &[Antialias] = &[Antialias::Off, Antialias::Fxaa, Antialias::Taa, Antialias::Fsr];
+    fn aa_modes() -> impl Iterator<Item = Antialias> {
+        Self::AA.iter().copied().filter(|mode| mode.installed())
+    }
     pub const FEATURES: &'static [Self] = &[
         Self::Antialias,
         Self::Emissive,
@@ -135,7 +138,7 @@ impl Setting {
         let scale = self.definition().2;
         let step = index.min(scale.range().1);
         match scale {
-            Scale::Antialias => Self::AA[step].name().into(),
+            Scale::Antialias => Self::aa_modes().nth(step).unwrap_or_default().name().into(),
             Scale::View => Self::views().nth(step).unwrap_or_default().name().into(),
             Scale::Preset => LightingPreset::all()
                 .get(step)
@@ -165,7 +168,7 @@ pub(super) enum Scale {
 impl Scale {
     fn range(self) -> (Kind, usize) {
         match self {
-            Self::Antialias => (Kind::Choice, Setting::AA.len() - 1),
+            Self::Antialias => (Kind::Choice, Setting::aa_modes().count() - 1),
             Self::View => (Kind::Choice, Setting::views().count() - 1),
             Self::Preset => (Kind::Choice, LightingPreset::all().len()),
             Self::Quality => (Kind::Choice, 1),
@@ -223,7 +226,7 @@ impl Display {
                 .unwrap_or(20)
         };
         match setting {
-            Setting::Antialias => Setting::AA.iter().position(|v| *v == self.aa).unwrap_or(0),
+            Setting::Antialias => Setting::aa_modes().position(|v| v == self.aa).unwrap_or(0),
             Setting::View => Setting::views().position(|v| v == self.view).unwrap_or(0),
             Setting::Preset => LightingPreset::all()
                 .iter()

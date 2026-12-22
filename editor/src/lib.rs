@@ -63,7 +63,7 @@ genos-editor: the scene editor
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
-  --aa MODE         off, fxaa or taa at native resolution. Overrides project AA in Play.
+  --aa MODE         off, fxaa, taa or fsr at native resolution. Overrides project AA in Play.
   --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides
                     the project materials.txt
   --scope K=V[,K=V] weapon optic settings at launch (repeatable): enabled, quality,

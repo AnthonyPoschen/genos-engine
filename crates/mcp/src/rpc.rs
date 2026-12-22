@@ -301,7 +301,7 @@ pub fn project_tools() -> Vec<Value> {
             vec![
                 ("width", pixels(1920)),
                 ("height", pixels(1080)),
-                ("aa", enum_schema(&["off", "fxaa", "taa"])),
+                ("aa", enum_schema(&["off", "fxaa", "taa", "fsr"])),
             ],
         ),
         project_tool(
