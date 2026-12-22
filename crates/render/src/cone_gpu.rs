@@ -404,8 +404,11 @@ struct ConeGpu {
     /// moved eye): its four buffers fill here while the resident field stays
     /// bound, and take its place before a frame once they are full.
     next: Vec<Buffer>,
+    retired: [Vec<Buffer>; 2],
     next_full: bool,
     next_pairs: u32,
+    preparation: LandscapePreparation,
+    prepared: Option<(u64, u32)>,
     next_report: String,
     dispatch: ConeFieldDispatch,
     next_dispatch: ConeFieldDispatch,
@@ -520,8 +523,11 @@ impl ConeGpu {
             has_fine: false,
             pending: Vec::new(),
             next: Vec::new(),
+            retired: Default::default(),
             next_full: false,
             next_pairs: 0,
+            preparation: LandscapePreparation::default(),
+            prepared: None,
             next_report: String::new(),
             dispatch: ConeFieldDispatch::default(),
             next_dispatch: ConeFieldDispatch::default(),
@@ -858,9 +864,9 @@ const CONE_LEAD_MOST: f32 = 2.0;
 /// A field is in use from when it arrives until the next does, a build's
 /// time later: its middle is where the eye is halfway through that.
 const CONE_LEAD_BUILDS: f32 = 1.5;
-/// A step over this in one frame is a jump of the camera, not a walk: it
-/// says nothing of where the eye goes next.
-const CONE_JUMP: f32 = 1.0;
+/// Treat a one-frame move across the whole fine clip as a teleport.
+/// Shorter steps are common on fast flights and slow frames.
+const CONE_JUMP: f32 = 8.0;
 /// The share of a frame's measured velocity taken into the smoothed one a
 /// tenth of a second (by frame time).
 const CONE_VELOCITY_SECONDS: f32 = 0.1;
@@ -1021,11 +1027,12 @@ impl Gpu {
     }
 
     fn sync_cone(&mut self, world: &World, eye: [f32; 3]) -> Result<(), String> {
+        self.retire_cone_slot(self.flight);
         let cone = self.lighting.settings.cone;
         if !cone.enabled {
             return Ok(());
         }
-        self.cone_swap_next()?;
+        self.cone_swap_next();
         self.cone.eye = eye;
         pack_moving_occluders(&world.moving_occluders, &mut self.cone.moving_occluders);
         let key = cone_world_key(world);
@@ -1064,6 +1071,7 @@ impl Gpu {
         // and built again when that place leaves the middle of the volumes.
         let ahead = cone_eye_ahead(eye, self.cone.eye_velocity, self.cone.build_seconds);
         let stale = new_world || mover_held || !self.cone.has_fine || cone_clip_stale(self.cone.clip_eye, ahead);
+        let approach = landscape_ahead(eye, self.cone.eye_velocity, self.cone.build_seconds);
         let eye = ahead;
         let budget = (u64::from(cone.landscape_cache_mib) << 20).min(u64::from(self.max_storage_range) & !0xfffff);
         let field = &self.cone.dispatch.distant;
@@ -1080,7 +1088,7 @@ impl Gpu {
             let fine = !new_world;
             let resident = (self.cone.ready && !new_world && !mover_held && self.cone.visibility_pairs == LANDSCAPE_PAIRS)
                 .then_some(field);
-            let distant = DistantLandscape::capture(world, eye, budget, resident);
+            let distant = DistantLandscape::capture(world, approach, budget, resident);
             let anchors: Vec<_> = distant.regions.iter().filter(|r| !r.reused).map(|r| r.anchor).collect();
             let input = crate::cone_field::GroundSnapshot::capture(world, eye, &anchors);
             self.cone.ground_key = crate::cone_field::ground_key(world, eye, &distant.candidates);
@@ -1179,6 +1187,17 @@ impl Gpu {
     /// A built field: new buffers, and its bytes queued for upload.
     fn cone_take_field(&mut self, key: u64, built: ConeBuilt) -> Result<(), String> {
         let ConeBuilt { bytes, report, dispatch, clip, uploads, .. } = built;
+        // An empty clip in open air has no probes or surfaces to move.
+        // Keep the live descriptors and history if the directory also matches.
+        if self.cone.ready && self.cone.has_fine && built.fine && self.cone.key == key
+            && self.cone.visibility_pairs == LANDSCAPE_PAIRS
+            && self.cone.dispatch.same_empty_field(&dispatch)
+        {
+            self.cone.dispatch.distant = dispatch.distant;
+            self.cone.report = report;
+            self.finish_cone_build();
+            return Ok(());
+        }
         self.prepare_landscape(&dispatch.distant)?;
         self.cone.pending = uploads.into_iter().map(|(at,b)| (4,b,0,at)).collect();
         let share = self.light_families();
@@ -1193,6 +1212,7 @@ impl Gpu {
             self.cone.next_full = false;
             self.cone.next_report = report;
             self.cone.next_pairs = 0;
+            self.cone.preparation = LandscapePreparation::default();
             self.cone.next_dispatch = dispatch;
             self.cone.next_clip = clip;
             self.cone.key = key;
@@ -1291,11 +1311,13 @@ impl Gpu {
 
     /// Put a filled next field in the resident one's place, before a frame
     /// is recorded (the lighting sets are written again).
-    fn cone_swap_next(&mut self) -> Result<(), String> {
+    fn cone_swap_next(&mut self) {
         if !self.cone.next_full {
-            return Ok(());
+            return;
         }
-        self.idle_device();
+        // The other flight still owns its descriptor set and can finish
+        // reading the old field while we record against the new one.
+        self.wait_lighting_world();
         let mut next = std::mem::take(&mut self.cone.next);
         for (k, made) in next.drain(..).enumerate() {
             let target = match k {
@@ -1304,41 +1326,26 @@ impl Gpu {
                 2 => &mut self.cone.records,
                 _ => &mut self.cone.coarse,
             };
-            let mut old = std::mem::replace(target, made);
-            self.destroy_buffer(&mut old);
+            self.cone.retired[1 - self.flight].push(std::mem::replace(target, made));
         }
         self.cone.next_full = false;
         self.cone.report = std::mem::take(&mut self.cone.next_report);
         self.cone.visibility_pairs = self.cone.next_pairs;
+        self.cone.prepared = self.cone.preparation.inputs;
         self.cone.dispatch = std::mem::take(&mut self.cone.next_dispatch);
         self.cone.field_clip = self.cone.next_clip;
         self.cone.fresh = true;
         self.cone.lamps_frozen = false;
         if self.lighting.ready {
-            self.write_lighting_sets()?;
+            self.write_field_sets(self.flight..self.flight + 1, false);
+            self.write_field_sets(2..3, false);
         }
-        Ok(())
     }
 
     fn bind_cone_field(&self, set: Handle) {
         unsafe {
             (self.fns.cmd_bind_set)(self.cmd, 1, self.lighting.layout, 0, 1, &set, 0, std::ptr::null());
         }
-    }
-
-    fn trace_landscape(&self, mut pass: [u32; 12], surfaces: u32, start: u32) -> u32 {
-        pass[3] = start;
-        pass[11] = (start + 4).min(LANDSCAPE_PAIRS);
-        let n = u64::from(surfaces);
-        if start == 0 {
-            let mut edges = pass;
-            edges[4] = 9;
-            self.cone_dispatch(21, edges, cone_line(n));
-            self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
-        }
-        self.cone_dispatch(21, pass, cone_line(n * u64::from(pass[11] - start)));
-        self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
-        pass[11]
     }
 
     fn cone_dispatch(&self, pipe: usize, push: [u32; 12], groups: (u32, u32)) {
@@ -1609,28 +1616,10 @@ impl Gpu {
             | if fresh { 0x8000_0000 } else { 0 }
             | if turning { 0x4000_0000 } else { 0 }
             | if prev_world_full { 0x2000_0000 } else { 0 };
-        // Trace the replacement in its own buffers. Until the last batch
-        // finishes, the visible field keeps all of its original paths.
+        let inputs = (self.cone.light_key, self.cone.map_field);
+        let prepared = self.cone.prepared.take() == Some(inputs) && !geometry_changed;
         if !self.cone.next.is_empty() && self.cone.pending.is_empty() && !self.cone.next_full {
-            if cone.bounce {
-                let slot = self.flight;
-                self.write_field_sets(slot..slot + 1, true);
-                self.bind_cone_field(self.lighting.next_field_sets[slot]);
-                let next = &self.cone.next_dispatch;
-                let start = self.cone.next_pairs;
-                let mut pass = push(0);
-                if next.surfaces != 0 {
-                    pass[5] = 0;
-                    self.cone.next_pairs = self.trace_landscape(pass, next.surfaces, start);
-                }
-                for (level, region) in (1..).zip(&next.distant.regions) {
-                    if region.reused { continue; }
-                    pass[5] = level;
-                    self.cone.next_pairs = self.trace_landscape(pass, region.samples, start);
-                }
-                self.bind_cone_field(self.lighting.sets[slot]);
-            }
-            self.cone.next_full = !cone.bounce || self.cone.next_pairs == LANDSCAPE_PAIRS;
+            self.cone.next_full = !cone.bounce || self.prepare_next_light(push(0), ground, inputs, geometry_changed);
             if self.cone.next_full {
                 self.finish_cone_build();
             }
@@ -1641,7 +1630,7 @@ impl Gpu {
         let start = self.cone.visibility_pairs;
         let distant = &self.cone.dispatch.distant;
         for (level, samples) in (0..).zip(std::iter::once(surfaces).chain(distant.regions.iter().map(|r| r.samples))) {
-            if samples == 0 || !cone.bounce || !(fresh || start < LANDSCAPE_PAIRS || flushing) {
+            if samples == 0 || !cone.bounce || (prepared && !flushing) || !(fresh || start < LANDSCAPE_PAIRS || flushing) {
                 continue;
             }
             // Reused regions still hold their filtered irradiance. Moving the
@@ -1655,15 +1644,13 @@ impl Gpu {
             pass[5] = level;
             // Only the initial field has no predecessor to light the scene.
             if start < LANDSCAPE_PAIRS {
-                self.cone.visibility_pairs = self.trace_landscape(pass, samples, start);
+                self.cone.visibility_pairs = self.trace_landscape(pass, samples, start, 4);
+                self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
             }
             pass[10] = ground;
             pass[11] = self.cone.visibility_pairs;
-            let n = u64::from(samples);
-            for stage in (1..=8).chain([10,11]) {
-                pass[4] = stage;
-                self.cone_dispatch(21, pass, cone_line(n));
-                self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+            for stage in LANDSCAPE_STAGES {
+                self.solve_landscape(pass, samples, stage);
             }
         }
         self.cone_dispatch(9, light_push, cone_line(light_voxels));
@@ -2052,6 +2039,9 @@ impl Gpu {
     }
 
     fn destroy_cone(&mut self) {
+        for slot in 0..2 {
+            self.free_retired_field(slot);
+        }
         for pipe in &mut self.cone.pipes {
             if !pipe.is_null() {
                 unsafe { (self.fns.destroy_pipeline)(self.device, *pipe, std::ptr::null()) };

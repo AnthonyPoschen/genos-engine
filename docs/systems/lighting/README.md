@@ -411,8 +411,29 @@ The renderer chooses the regions to refresh and takes one snapshot of
 the meshes that overlap them. The cone field worker rasterizes the local
 ground and each missing distant region from that snapshot. The stream can
 evict tiles immediately. Only one build can run per renderer. A completed
-build for a different world is discarded. Within a world the previous
-lighting remains visible until the replacement finishes uploading.
+build for a different world is discarded. The local field stays visible
+while the replacement uploads and shades.
+The shared distant cache can retire a displaced region before upload if
+the new field needs its space.
+
+The camera predicts separate centres for the near clip and the distant
+roof scores. Flight steps up to 8 m per axis contribute to velocity.
+Larger jumps clear it. The near clip leads by at most 2 m. Roof scoring
+looks one measured build ahead, capped at 32 m per axis. A flight through
+empty space keeps the existing GPU field when all region offsets match.
+
+The replacement traces visibility in batches and shades each new
+region's direct contribution once during that sweep. This direct term
+feeds the bounce calculation. Visible direct shadows still use the
+current frame. Seven exchanges and two filters run over subsequent
+frames, up to 65,536 surface updates per frame. A light change invalidates
+a partial solve. The previous frame keeps its own descriptors and buffers
+until its fence signals. No device-wide wait is needed for a normal swap.
+
+Run `cargo test -p genos-render --lib landscape_preparation_tests` for
+prediction, completion and invalidation. Use
+`cargo test -p genos-render --test gate_presented landscape_bounce_stays`
+to compare the first replacement frame with the settled wall.
 
 When the local field moves, the renderer keeps the filtered light of
 reused distant regions with complete visibility links. It still shades

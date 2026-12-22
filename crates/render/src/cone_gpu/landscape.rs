@@ -25,6 +25,12 @@ struct DistantLandscape {
     key: u64,
 }
 
+/// Distant grids span 256 metres. Aim at the predicted arrival point,
+/// within one reuse radius so a sudden stop keeps the same neighbourhood.
+fn landscape_ahead(eye: [f32; 3], velocity: [f32; 3], seconds: f32) -> [f32; 3] {
+    std::array::from_fn(|a| eye[a] + (velocity[a] * seconds).clamp(-32., 32.))
+}
+
 impl DistantLandscape {
     fn capture(
         world: &World,
@@ -183,6 +189,23 @@ impl ConeBuilt {
 }
 
 impl Gpu {
+    // sync_cone runs after this slot's fence, even when cone lighting
+    // was just disabled. Rebind before releasing the old field.
+    fn retire_cone_slot(&mut self, slot: usize) {
+        if !self.cone.retired[slot].is_empty() {
+            if self.lighting.ready {
+                self.write_field_sets(slot..slot + 1, false);
+            }
+            self.free_retired_field(slot);
+        }
+    }
+
+    fn free_retired_field(&mut self, slot: usize) {
+        for mut buffer in std::mem::take(&mut self.cone.retired[slot]) {
+            self.destroy_buffer(&mut buffer);
+        }
+    }
+
     fn prepare_landscape(&mut self, next: &DistantLandscape) -> Result<(), String> {
         let wanted = if next.regions.is_empty() {
             0
@@ -231,5 +254,210 @@ impl Gpu {
             self.cone.retire_regions = false;
         }
         Ok(())
+    }
+}
+
+// Direct light, seven exchanges, then the two filter directions.
+const LANDSCAPE_STAGES: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11];
+
+#[derive(Default)]
+struct LandscapePreparation {
+    stage: usize,
+    region: usize,
+    inputs: Option<(u64, u32)>,
+}
+
+// One full 256-square grid per frame. Never split a region within a pass.
+const LANDSCAPE_BATCH: u32 = 256 * 256;
+
+impl LandscapePreparation {
+    fn advance(
+        &mut self,
+        next: &ConeFieldDispatch,
+        inputs: (u64, u32),
+        changed: bool,
+        mut solve: impl FnMut(u32, u32, u32),
+    ) -> bool {
+        if self.stage == 0 && self.region == 0 {
+            self.inputs = Some(inputs);
+        }
+        // Animated lights must not starve a field swap. Fall back to a
+        // fresh solve at handoff if the partial result has gone stale.
+        if changed || self.inputs != Some(inputs) {
+            self.inputs = None;
+            return true;
+        }
+        let mut remaining = LANDSCAPE_BATCH;
+        while self.stage < LANDSCAPE_STAGES.len() {
+            for (level, samples) in next.missing_samples().skip(self.region) {
+                if samples > remaining && remaining < LANDSCAPE_BATCH {
+                    return false;
+                }
+                solve(level, samples, LANDSCAPE_STAGES[self.stage]);
+                self.region += 1;
+                remaining = remaining.saturating_sub(samples);
+            }
+            self.region = 0;
+            self.stage += 1;
+        }
+        true
+    }
+}
+
+impl ConeFieldDispatch {
+    fn same_empty_field(&self, other: &Self) -> bool {
+        self.light_voxels == 0 && other.light_voxels == 0
+            && self.coarse_bricks == 0 && other.coarse_bricks == 0
+            && self.surfaces == 0 && other.surfaces == 0
+            && self.distant.budget == other.distant.budget
+            && self.distant.regions.len() == other.distant.regions.len()
+            && self.distant.regions.iter().zip(&other.distant.regions)
+                .all(|(old, new)| new.reused && old.offset == new.offset)
+    }
+
+    fn missing_samples(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        (0..).zip(std::iter::once(self.surfaces).chain(
+            self.distant.regions.iter().map(|r| if r.reused { 0 } else { r.samples })
+        )).filter(|&(_, n)| n != 0)
+    }
+}
+
+impl Gpu {
+    fn trace_landscape(&self, mut pass: [u32; 12], surfaces: u32, start: u32, batch: u32) -> u32 {
+        pass[3] = start;
+        pass[11] = (start + batch).min(LANDSCAPE_PAIRS);
+        let n = u64::from(surfaces);
+        if start == 0 {
+            let mut edges = pass;
+            edges[4] = 9;
+            self.cone_dispatch(21, edges, cone_line(n));
+            // land_match reads the edge planes in the first link batch.
+            self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+        }
+        self.cone_dispatch(21, pass, cone_line(n * u64::from(pass[11] - start)));
+        pass[11]
+    }
+
+    fn solve_landscape(&self, mut pass: [u32; 12], samples: u32, stage: u32) {
+        pass[4] = stage;
+        self.cone_dispatch(21, pass, cone_line(u64::from(samples)));
+        self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+    }
+
+    // Only write the replacement's private ranges. Reused regions are still
+    // being sampled by the visible field. Restore its set before composition.
+    fn prepare_next_light(&mut self, mut pass: [u32; 12], ground: u32, inputs: (u64, u32), changed: bool) -> bool {
+        let slot = self.flight;
+        self.write_field_sets(slot..slot + 1, true);
+        self.bind_cone_field(self.lighting.next_field_sets[slot]);
+        let next = &self.cone.next_dispatch;
+        let start = self.cone.next_pairs;
+        let mut done = false;
+        if start < LANDSCAPE_PAIRS {
+            let samples = next.missing_samples().map(|(_, n)| n).sum::<u32>();
+            let batch = (4 * LANDSCAPE_BATCH / samples.max(1)).clamp(1, 4);
+            // Independent regions use disjoint ranges. The link and
+            // direct passes write separate words. One barrier at the end
+            // orders the whole batch before the exchanges.
+            let regions = next.missing_samples().count();
+            let end = (start + batch).min(LANDSCAPE_PAIRS);
+            if start == 0 {
+                self.cone.preparation.inputs = Some(inputs);
+            } else if changed || self.cone.preparation.inputs != Some(inputs) {
+                self.cone.preparation.inputs = None;
+            }
+            for (index, (level, n)) in next.missing_samples().enumerate() {
+                pass[5] = level;
+                self.trace_landscape(pass, n, start, batch);
+                // Spread whole direct dispatches across the visibility sweep.
+                // Tiny dispatches leave too few groups to hide long shadow rays.
+                let turn = index * LANDSCAPE_PAIRS as usize / regions;
+                if (start as usize..end as usize).contains(&turn) && self.cone.preparation.inputs.is_some() {
+                    let mut direct = pass;
+                    direct[4] = 1;
+                    self.cone_dispatch(21, direct, cone_line(u64::from(n)));
+                }
+            }
+            self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+            self.cone.next_pairs = end;
+            if end == LANDSCAPE_PAIRS && self.cone.preparation.inputs.is_some() {
+                self.cone.preparation.stage = 1;
+            }
+        } else {
+            let mut work = std::mem::take(&mut self.cone.preparation);
+            pass[10] = ground;
+            pass[11] = LANDSCAPE_PAIRS;
+            done = work.advance(next, inputs, changed, |level, samples, stage| {
+                pass[5] = level;
+                self.solve_landscape(pass, samples, stage);
+            });
+            self.cone.preparation = work;
+        }
+        self.bind_cone_field(self.lighting.sets[slot]);
+        done
+    }
+}
+
+#[cfg(test)]
+mod landscape_preparation_tests {
+    use super::{ConeFieldDispatch, LandscapePreparation, LandscapeRegion, LANDSCAPE_STAGES, landscape_ahead};
+
+    #[test]
+    fn open_air_reuses_only_the_same_resident_directory() {
+        let mut live = ConeFieldDispatch::default();
+        live.distant.regions.push(LandscapeRegion {
+            anchor: [0.; 3], offset: 4, size: 200, samples: 10, reused: false,
+        });
+        let mut next = ConeFieldDispatch { distant: live.distant.clone(), ..Default::default() };
+        assert!(!live.same_empty_field(&next));
+        next.distant.regions[0].reused = true;
+        assert!(live.same_empty_field(&next));
+        next.surfaces = 1;
+        assert!(!live.same_empty_field(&next));
+        next.surfaces = 0;
+        next.distant.regions[0].offset += 200;
+        assert!(!live.same_empty_field(&next));
+    }
+
+    #[test]
+    fn flight_prediction_tracks_direction_without_leaving_the_reuse_radius() {
+        let eye = [50., 100., 30.];
+        assert_eq!(landscape_ahead(eye, [64., -4., 8.], 1.5), [82., 94., 42.]);
+        assert_eq!(landscape_ahead(eye, [-64., 0., 0.], 1.5), [18., 100., 30.]);
+        assert_eq!(landscape_ahead(eye, [0.; 3], 1.5), eye);
+    }
+
+    #[test]
+    fn handoff_waits_for_all_new_regions_and_leaves_resident_light_untouched() {
+        let mut next = ConeFieldDispatch { surfaces: 40000, ..Default::default() };
+        for reused in [true, false, true, false] {
+            next.distant.regions.push(LandscapeRegion {
+                anchor: [0.; 3], offset: 4, size: 1, samples: 40000, reused,
+            });
+        }
+        let mut work = LandscapePreparation::default();
+        let mut completed = Vec::new();
+        for _ in 0..40 {
+            let mut samples = 0;
+            let ready = work.advance(&next, (1, 2), false, |level, n, stage| {
+                completed.push((stage, level));
+                samples += n;
+            });
+            assert!(samples <= 65536);
+            if ready { break; }
+        }
+        let expected: Vec<_> = LANDSCAPE_STAGES.into_iter()
+            .flat_map(|stage| [0, 2, 4].map(|level| (stage, level))).collect();
+        assert_eq!(completed, expected);
+        assert_eq!(work.inputs, Some((1, 2)));
+    }
+
+    #[test]
+    fn changing_sun_during_preparation_requires_a_fresh_solve() {
+        let next = ConeFieldDispatch { surfaces: 40000, ..Default::default() };
+        let mut work = LandscapePreparation::default();
+        assert!(!work.advance(&next, (1, 2), false, |_, _, _| {}));
+        assert!(work.advance(&next, (3, 2), false, |_, _, _| {}));
+        assert_eq!(work.inputs, None);
     }
 }
