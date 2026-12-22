@@ -124,11 +124,25 @@ void gather_landscape_lamps(vec3 from, vec3 normal, bool two_sided) {
         if (!cone_shadow_off()) {
             vec3 target = lamp.pos.xyz;
             if (scene.occ_count != 0u && cone_segment_blocked(from, target)) continue;
-            seen = landscape_lamp_visibility(from, target, ids[k] - 1u < cone_map_lamps());
-            if (seen <= 0.0) continue;
             vec3 ray = target - from;
             float dist = max(length(ray), CONE_TINY);
-            seen *= cone_moving_visibility(from, normal, ray / dist, true, dist);
+            vec3 dir = ray / dist;
+            vec3 receiver = from;
+            // Sample just inside the visible edge of a raised strip. A ray
+            // on its very tip can clear the next strip by less than a pixel.
+            const float WALL_MAX_UP = 0.5;
+            const float WALL_MIN_FACING = 0.25;
+            const float WALL_MAX_INSET = 0.015;
+            const float WALL_SIDE_BLEND_PER_METRE = 4.0;
+            if (abs(normal.y) < WALL_MAX_UP && dot(normal, dir) > WALL_MIN_FACING) {
+                vec3 across = vec3(normal.z, 0.0, -normal.x);
+                vec3 view = from - scene.eye.xyz;
+                float radius = min(length(view) * scene.view_right.w / float(pc.dims.y), WALL_MAX_INSET);
+                receiver += across * clamp(dot(across, view) * WALL_SIDE_BLEND_PER_METRE, -1.0, 1.0) * radius;
+            }
+            seen = landscape_lamp_visibility(receiver, target, ids[k] - 1u < cone_map_lamps());
+            if (seen <= 0.0) continue;
+            seen *= cone_moving_visibility(from, normal, dir, true, dist);
         }
         gather_lamp[next] = ids[k];
         gather_seen[next++] = seen;
@@ -297,8 +311,8 @@ vec4 land_sample(vec3 pos, vec3 n) {
     return light.w > 0.0 ? vec4(light.rgb/light.w,fade) : vec4(0.0);
 }
 
-vec3 landscape_irradiance(vec3 pos, vec3 n, vec3 fallback) {
-    if ((pc.lamp.x & (1u << 25u)) == 0u || !cone_bounce_on()) return fallback;
+vec4 landscape_irradiance(vec3 pos, vec3 n) {
+    if ((pc.lamp.x & (1u << 25u)) == 0u || !cone_bounce_on()) return vec4(0.0);
     land_level = 0u;
     vec4 detail = land_sample(pos,n);
     vec3 delta = abs(scene.eye.xyz-pos);
@@ -306,7 +320,7 @@ vec3 landscape_irradiance(vec3 pos, vec3 n, vec3 fallback) {
     const float NEAR_FADE_START = 6.0;
     const float NEAR_FADE_END = 12.0;
     float near_weight = 1.0-smoothstep(NEAR_FADE_START,NEAR_FADE_END,distance_to_eye);
-    if (detail.w == 1.0 && near_weight == 1.0) return detail.rgb;
+    if (detail.w == 1.0 && near_weight == 1.0) return detail;
     uint table = land_regions();
     uint count = ccoarse.cw[table];
     const float REGION_HALF_EXTENT = 128.0;
@@ -325,7 +339,7 @@ vec3 landscape_irradiance(vec3 pos, vec3 n, vec3 fallback) {
     land_level = selected;
     vec4 distant = selected == 0u ? vec4(0.0) : land_sample(pos,n);
     float weight = mix(detail.w,min(near_weight,detail.w),distant.w);
-    return mix(mix(fallback,distant.rgb,distant.w),detail.rgb,weight);
+    return mix(vec4(distant.rgb * distant.w, distant.w), vec4(detail.rgb, 1.0), weight);
 }
 
 // The probe light of the surface at `pixel` (`pos`, facing `n`): the
@@ -354,12 +368,15 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
     }
     bool two = lo != hi && w_hi < 1.0;
     gather_lamps_clear();
-    vec3 irradiance = level_irradiance(hi, pos, n, two ? w_hi : 1.0);
+    vec3 surface_n = lighting_surface_normal(gbuf_word(pixel, 4u), n);
+    vec4 landscape = landscape_irradiance(pos, surface_n);
+    bool probes = landscape.w < 1.0 || !landscape_rank_lamps() || picked || cone_probe_view();
+    vec3 irradiance = probes ? level_irradiance(hi, pos, n, two ? w_hi : 1.0) : vec3(0.0);
     float read_weight = shade_weight;
     float least_weight = shade_weight;
     float dark = shade_dark;
     float sight_ratio = shade_sight_ratio;
-    if (lo != hi && w_hi < 1.0) {
+    if (probes && two) {
         if (picked) {
             cone_pick_at = CONE_PICK + CONE_PICK_HEAD + CONE_PICK_LEVEL;
         }
@@ -369,7 +386,6 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
         dark = mix(shade_dark, dark, w_hi);
         sight_ratio = mix(shade_sight_ratio, sight_ratio, w_hi);
     }
-    vec3 surface_n = lighting_surface_normal(gbuf_word(pixel, 4u), n);
     // Keep the wall test at the shared gather sample. Probes alone may
     // straddle the wall, and a lamp map can restore a zero visibility.
     if (landscape_rank_lamps() && cone_direct_lamps_on()) {
@@ -390,7 +406,7 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
         }
         if (next < CONE_PIXEL_LAMPS) gather_lamp[next] = 0u;
     }
-    irradiance = landscape_irradiance(pos, surface_n, irradiance);
+    irradiance = landscape.rgb + irradiance * (1.0 - landscape.w);
     cone_pick_at = 0u;
     if (picked) {
         cone_put3(CONE_PICK + 12u, irradiance);

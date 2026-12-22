@@ -33,6 +33,18 @@ own normal. Distance and the lit side of each lamp are approximated at
 the sample. Metals, two-sided materials, mapped lamps and lamps within
 one metre keep individual evaluations. No light history is added.
 
+A point lamp just beyond a ribbed wall can catch a sliver of each rib.
+As the camera moves, individual samples turn those slivers into flashes.
+On steep faces lit from the front, the shadow ray now samples inside
+the visible edge by up to half a pixel, capped at 15 mm. This can narrow
+a highlight smaller than a pixel. The lamp still uses the original
+surface position for falloff and moving shadows.
+
+When the landscape supplies all the bounce and the surface ranks its
+own lamps, the gather skips the probe calculation. Partial coverage still
+uses probes for the remaining share. Probe views and picks keep the full
+calculation.
+
 A 96-second nighttime Play route through the AIR shelter, workshop apron
 and back in ae-world averaged 60 FPS on an RTX 4070 at 2494 × 1376 on
 High. The workshop segment averaged 50.3 FPS. Across the route 20 of
