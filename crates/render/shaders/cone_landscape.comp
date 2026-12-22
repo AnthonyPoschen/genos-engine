@@ -94,8 +94,9 @@ uint first_surface(vec3 pos, vec3 n, vec3 dir) {
 // A cosine-weighted Fibonacci hemisphere. Rotate about the normal with
 // a stable world-space phase so adjacent samples see different aperture edges.
 vec3 direction(vec3 n, vec3 tangent, float phase, uint j) {
-    j = bitfieldReverse(j)>>25u;
-    float radius2 = (float(j)+CONE_HALF) / float(2u*LAND_LINK_PAIRS);
+    uint rays = land_level == 0u ? 2u*LAND_LINK_PAIRS : LAND_LINK_PAIRS;
+    j = bitfieldReverse(j) >> (land_level == 0u ? 25u : 26u);
+    float radius2 = (float(j)+CONE_HALF) / float(rays);
     float phi = CONE_TAU * fract(phase + float(j)*GOLDEN_TURN);
     return n*sqrt(1.0-radius2) + sqrt(radius2)*(tangent*cos(phi)+cross(n,tangent)*sin(phi));
 }
@@ -182,6 +183,12 @@ void main() {
         uvec3 cell = uvec3(ivec3(floor(pos/land_step())));
         float phase = float(cone_hash_of(cell.x ^ (cell.y*1013u) ^ (cell.z*7013u))) / PHASE_RANGE;
         uint k = pc.dims.w + index % batch;
+        // Alternate blocks of distant surfaces. Each sees one pair every
+        // two steps, with the same hemisphere and phase on every visit.
+        if (land_level != 0u) {
+            if ((k & 1u) != (((id-1u) / 64u) & 1u)) return;
+            k /= 2u;
+        }
         uint a = first_surface(pos,n,direction(n,tangent,phase,k*2u));
         uint b = first_surface(pos,n,direction(n,tangent,phase,k*2u+1u));
         land_store(land_links(id)+k, a | (b<<16u));
@@ -217,11 +224,14 @@ void main() {
     uint src = stage == 2u ? 0u : 1u + ((stage-1u)&1u);
     vec3 sum = vec3(0.0);
     uint first = land_links(id);
-    [[dont_unroll]] for (uint i=0u; i<pc.lamp.w; ++i) {
+    // Initial relights follow four steps. Replacements finish all steps
+    // before the first exchange, so every block has the same pair count.
+    uint pairs = land_level == 0u ? pc.lamp.w : pc.lamp.w / 2u;
+    [[dont_unroll]] for (uint i=0u; i<pairs; ++i) {
         uint pair = land_word(first+i);
         sum += received(pair & 65535u,src,sky,ground) + received(pair >> 16u,src,sky,ground);
     }
-    vec3 mean = sum / float(2u*pc.lamp.w);
+    vec3 mean = sum / float(2u*pairs);
     vec3 direct = lighting_unpack_rgb9e5(land_word(values));
     land_store(values+1u+(stage&1u), lighting_pack_rgb9e5(direct+albedo*mean));
     if (stage == 8u) land_store(values+3u, lighting_pack_rgb9e5(CONE_PI*mean));

@@ -559,13 +559,18 @@ contribution. The first field still needs time to load and trace.
 
 In a field with sides or undersides, the [landscape pass](../../../crates/render/shaders/cone_landscape.comp)
 also computes diffuse light at the individual surfaces. Nearby faces can
-share a voxel even when one faces outside and one faces inside. Each sample
-traces 128 cosine-weighted directions, eight per frame for the first 16
-frames of a field. During a walk the renderer traces the replacement in
-the spare field buffers. The current field stays visible for all 16 batches.
-On the first frame after the swap, the renderer uses all 128 paths with
-the current lights. The initial field has no predecessor and still fills
-progressively. The camera prediction includes the time to trace the paths.
+share a voxel even when one faces outside and one faces inside. Each near
+sample traces 128 cosine-weighted directions. The coarser distant grid
+uses 64 directions per sample. Both sets cover the hemisphere. Each
+surface uses the same rotation on every visit. Distant blocks alternate
+steps so the work stays spread over the same sweep. This change affects
+diffuse visibility only. A narrow opening may get fewer samples.
+
+The initial field fills progressively over 16 frames, with eight rays
+per near sample and four per distant sample each frame. During flight
+the renderer traces the replacement in spare field buffers. The current
+field stays visible until the replacement finishes. Camera prediction
+includes the time to trace the paths.
 
 A ray stops at the nearest opaque triangle, a nearer
 streamed tile or a solid blocker. The triangle normal selects the face toward
