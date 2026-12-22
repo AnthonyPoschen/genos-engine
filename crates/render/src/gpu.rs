@@ -4741,12 +4741,14 @@ impl Gpu {
                 }
                 self.frame_stamp(slot, FrameStamp::Lighting);
                 self.reflections_after_lighting(matrix)?;
+                self.frame_stamp(slot, FrameStamp::Reflections);
                 if self.glass_span.1 > 0 {
                     self.ensure_glass_pipeline()?;
                     self.begin_target_pass(self.keep_pass_store, self.framebuffer, false);
                     self.raster_world(self.extent_w, self.extent_h, matrix, RasterStage::Glass);
                     (self.fns.cmd_end_rp)(self.cmd);
                 }
+                self.frame_stamp(slot, FrameStamp::Glass);
                 // No antialias: the overlay is its own pass, after lighting, so its
                 // time stays out of the lighting span.
                 if (lighting || self.glass_span.1 > 0) && !filtering && self.overlay_count > 0 {
@@ -5195,7 +5197,7 @@ impl Gpu {
         let f = times.frame.map(|v| v / n);
         let passes = pass_times(&f);
         eprintln!(
-            "GPU_MS frames={} size={}x{} present={} setup={:.3} gbuffer={:.3} aa({:?})={:.3} overlay={:.3} copy={:.3} nonlight={:.3} lighting={:.3} frame={:.3} hdr={:.3} | fps={:.0}",
+            "GPU_MS frames={} size={}x{} present={} setup={:.3} gbuffer={:.3} aa({:?})={:.3} overlay={:.3} copy={:.3} nonlight={:.3} lighting={:.3} frame={:.3} hdr={:.3} reflections={:.3} glass={:.3} | fps={:.0}",
             times.frames,
             self.extent_w,
             self.extent_h,
@@ -5210,6 +5212,8 @@ impl Gpu {
             passes.lighting,
             passes.frame,
             self.lighting.hdr_ms,
+            passes.reflections,
+            passes.glass,
             n / seconds,
         );
         if times.lighting_frames > 0 && std::env::var_os("GENOS_GPU_DISPATCH").is_some() {
@@ -10422,7 +10426,7 @@ fn parse_gpu_times_flag(arg: &str, next: Option<&str>) -> Result<Option<u32>, St
 }
 
 /// Frame timestamps per flight slot for `GENOS_GPU_TIMES`.
-const FRAME_STAMPS: u32 = 8;
+const FRAME_STAMPS: u32 = 10;
 /// Intervals between [`FRAME_STAMPS`] (one fewer than the stamps).
 const FRAME_SPANS: usize = FRAME_STAMPS as usize - 1;
 /// Frames averaged per `GENOS_GPU_TIMES` line unless it gives a number.
@@ -10494,14 +10498,16 @@ enum FrameStamp {
     Gbuffer = 2,
     /// After `lighting_passes` (no overlay, no antialias).
     Lighting = 3,
+    Reflections = 4,
+    Glass = 5,
     /// After the overlay that runs when lighting is on and antialias is off.
-    EarlyOverlay = 4,
+    EarlyOverlay = 6,
     /// After the antialias resolve.
-    Resolve = 5,
+    Resolve = 7,
     /// After the overlay that runs when antialias is on.
-    Overlay = 6,
+    Overlay = 8,
     /// After the swapchain copy and the optional host copy.
-    Copy = 7,
+    Copy = 9,
 }
 
 /// `GPU_MS` buckets. `nonlight` is every pass except the lighting span.
@@ -10509,6 +10515,8 @@ struct PassTimes {
     setup: f64,
     gbuffer: f64,
     aa: f64,
+    reflections: f64,
+    glass: f64,
     overlay: f64,
     copy: f64,
     nonlight: f64,
@@ -10526,18 +10534,22 @@ fn present_name(mode: i32) -> &'static str {
 
 /// Split one frame's stamp intervals into the `GPU_MS` line.
 ///
-/// `span` is setup, gbuffer, lighting, early overlay, antialias, late overlay, copy.
+/// `span` is setup, gbuffer, lighting, reflections, glass, early overlay, antialias, late overlay, copy.
 fn pass_times(span: &[f64; FRAME_SPANS]) -> PassTimes {
     let setup = span[0];
     let gbuffer = span[1];
     let lighting = span[2];
-    let overlay = span[3] + span[5];
-    let aa = span[4];
-    let copy = span[6];
-    let nonlight = setup + gbuffer + aa + overlay + copy;
+    let reflections = span[3];
+    let glass = span[4];
+    let overlay = span[5] + span[7];
+    let aa = span[6];
+    let copy = span[8];
+    let nonlight = setup + gbuffer + reflections + glass + aa + overlay + copy;
     PassTimes {
         setup,
         gbuffer,
+        reflections,
+        glass,
         aa,
         overlay,
         copy,
@@ -10573,7 +10585,7 @@ struct GpuTimes {
     /// A slot's stamps hold a frame that has not been read yet.
     written: [bool; 2],
     frames: u32,
-    /// Setup, gbuffer, lighting, early overlay, antialias, late overlay, copy.
+    /// Setup, gbuffer, lighting, reflections, glass, early overlay, antialias, late overlay, copy.
     frame: [f64; FRAME_SPANS],
     /// When this line's first frame was read: frames per second count from there.
     since: Option<std::time::Instant>,
@@ -10748,16 +10760,18 @@ mod pass_time_tests {
 
     #[test]
     fn nonlight_leaves_out_the_lighting_span() {
-        // setup, gbuffer, lighting, early overlay, aa, late overlay, copy.
-        let span = [0.20, 1.50, 8.00, 0.05, 0.30, 0.10, 0.15];
+        // setup, gbuffer, lighting, reflections, glass, early overlay, aa, late overlay, copy.
+        let span = [0.20, 1.50, 8.00, 2.00, 0.40, 0.05, 0.30, 0.10, 0.15];
         let times = pass_times(&span);
         assert!((times.lighting - 8.0).abs() < 1e-9);
+        assert!((times.reflections - 2.0).abs() < 1e-9);
+        assert!((times.glass - 0.40).abs() < 1e-9);
         assert!((times.overlay - 0.15).abs() < 1e-9);
         assert!((times.gbuffer - 1.50).abs() < 1e-9);
         assert!((times.aa - 0.30).abs() < 1e-9);
         assert!((times.copy - 0.15).abs() < 1e-9);
         assert!((times.setup - 0.20).abs() < 1e-9);
-        let nonlight = 0.20 + 1.50 + 0.30 + 0.15 + 0.15;
+        let nonlight = 0.20 + 1.50 + 2.00 + 0.40 + 0.30 + 0.15 + 0.15;
         assert!((times.nonlight - nonlight).abs() < 1e-9);
         assert!((times.frame - (nonlight + 8.0)).abs() < 1e-9);
     }

@@ -107,11 +107,13 @@ pub(crate) fn visible(
             aspect,
             world.reflection_sky,
         ) {
-            // The scissor includes a pixel of padding on each side. Keep
-            // the base material when the mirror covers at most two pixels
-            // per axis instead of rendering another view of the world.
+            // Ignore scissor padding. A small patch retains its base material
+            // instead of replaying the scene and disabling main-view batching.
             let [_, _, width, height] = mirror.scissor(extent);
-            if width > 4 || height > 4 {
+            let pixels = width.saturating_sub(2).saturating_mul(height.saturating_sub(2));
+            // Above 1080p, preserve the same angular cutoff as resolution rises.
+            let min_side = (extent[1] / 64).max(16);
+            if pixels >= min_side.saturating_mul(min_side) {
                 mirrors.push(mirror);
             }
         }
@@ -202,7 +204,7 @@ fn mirror_views_follow_projected_size() {
     world.objects.clear();
     world.reflectors.clear();
     world.surfaces = vec![crate::Surface { mirror: true, ..Default::default() }];
-    let camera = crate::grade_camera();
+    let mut camera = crate::grade_camera();
     let matrix = genos_scene::view_proj(&camera, 1.);
     let vertices = vec![[-0.005, 1.495, 0.], [0.005, 1.495, 0.], [0., 1.505, 0.]];
     world.objects.push(crate::Object {
@@ -221,5 +223,10 @@ fn mirror_views_follow_projected_size() {
         },
     });
     assert!(visible(&world, &camera, &matrix, 1., [128; 2]).is_empty());
-    assert_eq!(visible(&world, &camera, &matrix, 1., [4096; 2]).len(), 1);
+    // A few pixels on a distant vehicle must not trigger another world draw.
+    assert!(visible(&world, &camera, &matrix, 1., [4096; 2]).is_empty());
+    camera.position.z = 0.25;
+    let close = genos_scene::view_proj(&camera, 1.);
+    assert_eq!(visible(&world, &camera, &close, 1., [810; 2]).len(), 1);
+    assert_eq!(visible(&world, &camera, &close, 1., [4096; 2]).len(), 1);
 }
