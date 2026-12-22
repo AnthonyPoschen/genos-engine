@@ -71,6 +71,58 @@ fn encode(
     words
 }
 
+// A cost-based split can change the node count as the objects rotate.
+// Median splits keep the next layer at the same address for a fixed count.
+fn moving_tree(
+    bounds: &[Aabb],
+    ids: &mut [usize],
+    words: &mut Vec<u32>,
+    emit: &impl Fn(&mut Vec<u32>, usize),
+) {
+    let at = words.len();
+    let area = ids.iter().fold(Aabb::EMPTY, |b, &i| b.union(&bounds[i]));
+    words.extend(area.min.map(f32::to_bits));
+    words.push(0);
+    words.extend(area.max.map(f32::to_bits));
+    if ids.len() <= 4 {
+        words.push(word(ids.len()));
+        for &id in ids.iter() {
+            emit(words, id);
+        }
+    } else {
+        words.push(0);
+        let width = |i: usize| area.max[i] - area.min[i];
+        let axis = (0..3).max_by(|&a, &b| width(a).total_cmp(&width(b))).unwrap_or(0);
+        let mid = ids.len() / 2;
+        ids.select_nth_unstable_by(mid, |&a, &b| {
+            bounds[a].centre()[axis].total_cmp(&bounds[b].centre()[axis])
+        });
+        let (left, right) = ids.split_at_mut(mid);
+        moving_tree(bounds, left, words, emit);
+        moving_tree(bounds, right, words, emit);
+    }
+    words[at + 3] = word(words.len() - at);
+}
+
+#[test]
+fn animated_clusters_keep_the_next_layer_at_a_fixed_offset() {
+    let mut bounds = vec![Aabb { min: [0.; 3], max: [1.; 3] }; 126];
+    let mut ids: Vec<_> = (0..bounds.len()).collect();
+    let mut words = Vec::new();
+    let emit = |data: &mut Vec<u32>, id| data.push(word(id));
+    moving_tree(&bounds, &mut ids, &mut words, &emit);
+    let length = words.len();
+    for (i, b) in (0_u16..).zip(&mut bounds) {
+        b.min[0] += f32::from(i);
+        b.max[0] += f32::from(i);
+    }
+    words.clear();
+    moving_tree(&bounds, &mut ids, &mut words, &emit);
+    assert_eq!(words.len(), length);
+    assert_eq!(words[3], word(length));
+    assert_eq!(words[4], 126_f32.to_bits());
+}
+
 impl World {
     pub(crate) fn register_landscape(&mut self, object: usize) {
         let DrawKind::Mesh {
@@ -220,7 +272,17 @@ impl<'a> Landscape<'a> {
             let Some(rows) = inverse_rows(pose) else {
                 continue;
             };
-            for &(node, bounds) in part.roots.iter() {
+            // A moving mesh already has a complete local tree. Keep one
+            // instance for it instead of repacking its subtrees every frame.
+            let whole;
+            let roots = if dynamic && !part.roots.is_empty() {
+                let bounds = part.roots.iter().fold(Aabb::EMPTY, |b, (_, r)| b.union(r));
+                whole = [(0, bounds)];
+                &whole[..]
+            } else {
+                &part.roots[..]
+            };
+            for &(node, bounds) in roots {
                 let mut world = Aabb::EMPTY;
                 for i in 0..8 {
                     let corner = std::array::from_fn(|j| {
@@ -241,11 +303,19 @@ impl<'a> Landscape<'a> {
             if boxes[layer].is_empty() {
                 return Vec::new();
             }
-            encode(&boxes[layer], None, |data, i| {
+            let emit = |data: &mut Vec<u32>, i: usize| {
                 let (root, rows) = instances[layer][i];
                 data.push(root);
                 data.extend(rows.into_iter().flatten().map(f32::to_bits));
-            })
+            };
+            if dynamic {
+                let mut ids: Vec<_> = (0..boxes[layer].len()).collect();
+                let mut words = Vec::new();
+                moving_tree(&boxes[layer], &mut ids, &mut words, &emit);
+                words
+            } else {
+                encode(&boxes[layer], None, emit)
+            }
         })
     }
 }

@@ -40,6 +40,21 @@ the region. Both trees refer to the same resident mesh triangles.
 A geometry change resets membership. With `GENOS_SCENE_DELTA=1`, check
 for `static rebuild=false` during continuous motion. The presented sun
 test above moves a panel across the light path repeatedly before hiding it.
+
+Moving draws each keep one local mesh root. Median splits keep their tree
+size stable while the visible count stays fixed. A change in tree size
+used to shift the following detail layer and upload about 9.8 MB on a
+pump rotation. Check with `cargo test -p genos-render --lib animated_clusters`.
+
+For a regional Play benchmark, start the ordinary player session. A
+scripted vehicle preview can omit animated props elsewhere in the world.
+In Assault Element run
+`GENOS_GPU_TIMES=1 GENOS_SCENE_DELTA=1 ./editor --size 2494x1376 --drive '{"do":"command","id":"play"}'`
+from the game root. Check the field report in `lighting.cone_stats` for
+fine bricks and ground samples before measuring a minute of
+`capture.timing`. Record the sun and camera because Play randomizes the
+initial time of day. Inspect `field delta runs` for upload spikes while
+the moving mesh count stays constant.
 The renderer retains a CPU copy of the mutable field records for comparison.
 It uploads the trees in batches when geometry or the buffer layout changes.
 Use `GENOS_SCENE_DELTA=1` to inspect the bytes sent after a pose change.
