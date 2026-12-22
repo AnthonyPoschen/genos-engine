@@ -1274,7 +1274,7 @@ impl Renderer {
             self.gpu.scope_lens[7] |= crate::scope::NATIVE;
             mask.project(matrix)
         });
-        let mut mirrors = crate::mesh_mirror::visible(world, camera, &matrix, aspect);
+        let mut mirrors = crate::mesh_mirror::visible(world, camera, &matrix, aspect, [self.width, self.height]);
         let single_view = world.reflectors.is_empty() && mirrors.is_empty();
         let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && single_view;
         let mask = native.filter(|_| opaque);

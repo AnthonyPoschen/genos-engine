@@ -55,6 +55,10 @@ heap ceiling to find room for geometry. If usage enters the reserve, trim
 the farthest cached shapes until the remaining shapes fit. Reuse that
 estimate until the next sample so a single deficit is charged once.
 
+A mesh mirror whose padded scissor fits inside four pixels on each axis
+keeps its base material. It no longer starts a second scene view for a
+reflection that occupies at most two pixels per axis away from the edges.
+
 To check retention, hold the camera still until the initial uploads finish.
 With `GENOS_GPU_TIMES=1`, turn through 360 degrees twice and reverse
 direction. Compare `gpu_shapes` cumulative `uploaded_bytes` across turns

@@ -54,6 +54,7 @@ pub(crate) fn visible(
     camera: &Camera,
     matrix: &[f32; 16],
     aspect: f32,
+    extent: [u32; 2],
 ) -> Vec<MeshMirror> {
     let settings = world.scene.reflections;
     let reserved = world
@@ -106,7 +107,13 @@ pub(crate) fn visible(
             aspect,
             world.reflection_sky,
         ) {
-            mirrors.push(mirror);
+            // The scissor includes a pixel of padding on each side. Keep
+            // the base material when the mirror covers at most two pixels
+            // per axis instead of rendering another view of the world.
+            let [_, _, width, height] = mirror.scissor(extent);
+            if width > 4 || height > 4 {
+                mirrors.push(mirror);
+            }
         }
     }
     mirrors.sort_by(|a, b| a.distance.total_cmp(&b.distance));
@@ -187,4 +194,32 @@ fn face(
         face,
         distance: points[0].length_squared(),
     })
+}
+
+#[test]
+fn mirror_views_follow_projected_size() {
+    let mut world = crate::grade_world(genos_math::optics::ReflectionPreset::Medium);
+    world.objects.clear();
+    world.reflectors.clear();
+    world.surfaces = vec![crate::Surface { mirror: true, ..Default::default() }];
+    let camera = crate::grade_camera();
+    let matrix = genos_scene::view_proj(&camera, 1.);
+    let vertices = vec![[-0.005, 1.495, 0.], [0.005, 1.495, 0.], [0., 1.505, 0.]];
+    world.objects.push(crate::Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds { center: [0., 1.5, 0.], half: [0.005; 3] },
+        kind: DrawKind::Mesh {
+            vertices,
+            normals: vec![],
+            texcoords: vec![],
+            color: [1.; 3],
+            colors: vec![],
+            pose: crate::identity_pose(),
+            emission: [0.; 3],
+            surface: Some(0),
+        },
+    });
+    assert!(visible(&world, &camera, &matrix, 1., [128; 2]).is_empty());
+    assert_eq!(visible(&world, &camera, &matrix, 1., [4096; 2]).len(), 1);
 }
