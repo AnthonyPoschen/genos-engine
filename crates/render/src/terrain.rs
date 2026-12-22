@@ -50,7 +50,7 @@ impl TerrainVertex {
 pub struct TerrainPatch {
     regional: bool,
     pub(crate) key: u64,
-    pub(crate) vertices: PackedVertices,
+    pub(crate) vertices: std::sync::Arc<PackedVertices>,
 }
 
 impl TerrainPatch {
@@ -76,7 +76,7 @@ impl TerrainPatch {
         vertices.hash_records(&mut hash);
         Self {
             key: hash.finish(),
-            vertices,
+            vertices: std::sync::Arc::new(vertices),
             regional,
         }
     }

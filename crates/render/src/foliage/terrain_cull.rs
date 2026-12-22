@@ -568,7 +568,7 @@ mod tests {
         if let DrawKind::Terrain { patch, .. } = &mut world.objects[0].kind {
             let mut corners: Vec<_> = patch.vertices.corners().collect();
             corners[3].pos[1] += 1.;
-            patch.vertices = crate::pool::PackedVertices::new(corners);
+            patch.vertices = crate::pool::PackedVertices::new(corners).into();
         }
         assert!(TerrainOccluder::new(&world, 0).is_none());
         Ok(())

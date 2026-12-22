@@ -808,6 +808,9 @@ mod tests {
         assert!(missed.terrain.is_empty());
         let snapshot = super::GroundSnapshot::capture(&world, away, &[eye, eye]);
         assert_eq!(snapshot.terrain.len(), 1);
+        let (DrawKind::Terrain { patch: saved, .. }, DrawKind::Terrain { patch: live, .. }) =
+            (&snapshot.terrain[0].kind, &world.objects[1].kind) else { unreachable!() };
+        assert!(std::sync::Arc::ptr_eq(&saved.vertices, &live.vertices));
         assert_eq!(snapshot.atlas.rgba.as_ptr(), world.color_atlas.rgba.as_ptr());
         world.color_atlas = crate::MaterialAtlas::empty();
         assert_eq!(snapshot.atlas.rgba.as_slice(), &[7; 4]);
