@@ -447,6 +447,12 @@ more quickly beyond 20 cm from the cell centre. A draw can add up to 600,000
 vertices. If it exceeds that budget the packer retries at coarser spacing,
 then falls back to parallax. Skinned draws retain parallax.
 
+When the camera overlaps a large patch, the packer also checks each
+triangle’s bounding box. If every box is outside the refinement radius,
+the GPU keeps the original patch. The minimum gap tells the packer how
+far the camera can move before checking again. Changing the geometry
+or its transform invalidates that result.
+
 Moving between cells can leave temporary gaps in a page. New blocks
 can reuse those gaps once the previous draws have retired.
 

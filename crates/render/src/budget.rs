@@ -119,6 +119,7 @@ pub struct FrameMemory {
     last_rebuilt: bool,
     last_uploaded: bool,
     frames: Vec<ParticleFrame>,
+    pub(crate) relief_clearance: HashMap<usize, (u64, [f32; 3], f32)>,
     mesh_keys: HashMap<usize, (MeshFingerprint, u64)>,
     // Returned after the upload. Only the allocation survives a frame.
     pub(crate) bone_scratch: Vec<crate::world::BoneDualQuat>,
@@ -149,6 +150,7 @@ impl FrameMemory {
             last_rebuilt: false,
             last_uploaded: false,
             frames: Vec::new(),
+            relief_clearance: HashMap::new(),
             mesh_keys: HashMap::new(),
             bone_scratch: Vec::new(),
         }

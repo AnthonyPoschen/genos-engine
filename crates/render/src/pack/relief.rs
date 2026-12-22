@@ -29,7 +29,7 @@ pub(super) fn refine(
     world: &World,
     object: &Object,
     eye: [f32; 3],
-    memory: &FrameMemory,
+    memory: &mut FrameMemory,
     draw: &mut PackedDraw,
 ) {
     let PackedDraw::Shape {
@@ -68,6 +68,12 @@ pub(super) fn refine(
     "relief".hash(&mut hash);
     key.hash(&mut hash);
     model.map(f32::to_bits).hash(&mut hash);
+    let geometry = hash.finish();
+    if let Some(&(cached, origin, clearance)) = memory.relief_clearance.get(&object_index) {
+        if cached == geometry && (0..3).all(|i| (center[i] - origin[i]).abs() < clearance) {
+            return;
+        }
+    }
     center.map(f32::to_bits).hash(&mut hash);
     let refined_key = hash.finish();
     let spec = Refinement {
@@ -85,6 +91,15 @@ pub(super) fn refine(
         };
     } else {
         let base = build_shape(world, source);
+        // An entire hillside can overlap the eye while every triangle is
+        // metres below it. Keep the original GPU block throughout that gap.
+        let clearance = spec.clearance(&base);
+        if clearance > 0.0 {
+            memory
+                .relief_clearance
+                .insert(object_index, (geometry, center, clearance));
+            return;
+        }
         let Some(vertices) = spec.build(&base) else {
             return;
         };
@@ -133,6 +148,26 @@ impl Refinement {
             ];
         }
         m
+    }
+
+    // Distance in the max norm to the nearest triangle box, less the
+    // refinement radius. Every subdivision stays inside its parent box.
+    fn clearance(&self, base: &[GpuVertex]) -> f32 {
+        let mut nearest = f32::INFINITY;
+        for tri in base.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|v| transform_pose(&self.model, v.pos));
+            let mut gap = 0.0_f32;
+            for i in 0..3 {
+                gap = gap
+                    .max(a[i].min(b[i]).min(c[i]) - self.center[i])
+                    .max(self.center[i] - a[i].max(b[i]).max(c[i]));
+            }
+            if gap <= RADIUS {
+                return 0.0;
+            }
+            nearest = nearest.min(gap);
+        }
+        nearest - RADIUS
     }
 
     pub(super) fn build(&self, base: &[GpuVertex]) -> Option<Vec<GpuVertex>> {
@@ -204,4 +239,47 @@ impl Refinement {
             depth + 1,
         )
     }
+}
+
+#[test]
+fn approaching_either_surface_in_a_sparse_patch_restores_gravel() {
+    use crate::{Bounds, TerrainPatch, TerrainVertex};
+    let mut world = crate::grade_world(genos_math::optics::ReflectionPreset::Medium);
+    world.surfaces = vec![crate::Surface {
+        material_flags: MAT_DETAIL_HEIGHT,
+        ..Default::default()
+    }];
+    let vertices = [0., 10.]
+        .into_iter()
+        .flat_map(|y| {
+            [[-0.2, y, 0.], [0., y, 0.2], [0.2, y, 0.]]
+                .map(|p| TerrainVertex::regional(p, [0., 1., 0.], [1.; 3], [0.; 2]))
+        })
+        .collect();
+    let patch = TerrainPatch::new(vertices);
+    let key = patch.key;
+    world.objects = vec![Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds {
+            center: [0., 5., 0.],
+            half: [0.2, 5., 0.2],
+        },
+        kind: DrawKind::Terrain {
+            patch,
+            surface: 0,
+            blend: 0.,
+        },
+    }];
+    let mut memory = FrameMemory::default();
+    let mut detail = |y| {
+        memory.begin_frame();
+        let frame = super::pack_frame(&world, &crate::identity_pose(), [0., y, 0.], &mut memory);
+        matches!(frame.draws[0], PackedDraw::Shape { key: drawn, material_flags, .. }
+            if drawn != key && material_flags & REFINED != 0)
+    };
+    assert!(!detail(5.));
+    assert!(!detail(4.));
+    assert!(detail(0.25));
+    assert!(detail(9.75));
 }
