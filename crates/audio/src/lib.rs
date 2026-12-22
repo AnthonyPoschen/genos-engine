@@ -27,6 +27,7 @@ pub use game::{
 mod mix;
 mod modulation;
 mod path;
+pub mod output;
 mod poly;
 pub mod propagation;
 pub use propagation::{

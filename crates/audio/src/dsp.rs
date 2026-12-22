@@ -3,6 +3,7 @@
 mod convolution;
 mod effects;
 mod limiter;
+pub(crate) use limiter::Limiter;
 mod rack;
 use crate::{Command, Stream};
 pub use convolution::Return as Convolution;

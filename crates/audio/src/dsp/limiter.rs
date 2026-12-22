@@ -1,6 +1,6 @@
 /// Four phases of a Blackman-windowed sinc reconstruct intersample peaks.
 /// The oldest contributing frame is still in the delay when the gain falls.
-pub(super) struct Limiter {
+pub(crate) struct Limiter {
     weights: [[f32; 16]; 3],
     delay: [[f32; 2]; 17],
     gain: f32,
@@ -31,7 +31,7 @@ impl Limiter {
     pub(super) fn clear_audition(&mut self) {
         self.audition.fill([0.; 2]);
     }
-    pub(super) fn run(&mut self, data: &mut [f32], ceiling: f32, monitor: &mut [f32]) -> f32 {
+    pub(crate) fn run(&mut self, data: &mut [f32], ceiling: f32, monitor: &mut [f32]) -> f32 {
         if ceiling == 0. {
             return 0.;
         }

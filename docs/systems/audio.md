@@ -492,3 +492,29 @@ commands report that no controls are registered. For repeatable audition,
 JSON commands on loopback. Registration and audition are local to the editor.
 No replay or DSP settings are sent to servers, replicated, predicted or rolled
 back. Server simulation and AI use their own acoustic rules.
+
+## Shared desktop output
+
+Call `genos_audio::output::share_environment()` before opening a project
+preview. Pass `output::SharedOutput::default()` to each other
+`start_with` or `start_with_impulses` stream that should share its device.
+The first connection opens the desktop device and the last closes it.
+Direct device paths and offline renders remain independent.
+
+Up to eight 48 kHz stereo producers each queue at most two 480-frame periods
+(20 ms). The output thread sums available periods in floating point. An empty
+queue contributes silence. One linked stereo limiter checks four phases and
+delays the sum by 16 frames (0.33 ms) before quantization. Device buffering
+and any source effects add latency. This stage cannot repair clipping inside a
+producer or control audio from other applications.
+
+Read `output::stats()` outside the audio thread. It reports hardware periods,
+empty periods per started producer, device write errors and periods with gain
+reduction, including recovery. Run the silent three-stream device check with
+`cargo test -p genos-audio --lib shared_desktop_silence -- --ignored --nocapture`.
+For repeatable overload tests put three stereo 48 kHz signed little-endian
+16-bit captures of at least ten seconds in `genos-debug/audio/overlap/` as
+`1.raw`, `2.raw` and `3.raw`. Run
+`cargo test -p genos-audio --lib replay_shared_output -- --ignored --nocapture`
+and measure `protected.raw` in that directory. This path replaces the hardware
+clock with a held device so each stream starts at frame zero.

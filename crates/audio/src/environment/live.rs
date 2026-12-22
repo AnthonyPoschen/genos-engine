@@ -110,7 +110,12 @@ impl LiveAudio {
             if let Err(e) = std::thread::Builder::new()
                 .name("genos-audio-load".into())
                 .spawn(move || {
-                    let _ = tx.send(Soundscape::open(Output::new(), &bank));
+                    let result = if crate::output::shared_environment() {
+                        Soundscape::open(crate::output::SharedOutput::default(), &bank)
+                    } else {
+                        Soundscape::open(Output::new(), &bank)
+                    };
+                    let _ = tx.send(result);
                 })
             {
                 self.fail(&e.to_string());
