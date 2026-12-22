@@ -109,11 +109,12 @@ impl TerrainPatch {
 #[cfg(test)]
 mod tests {
     use super::{TerrainPatch, TerrainVertex};
-    use crate::{identity_pose, pack::MAX_OBJECTS, pack_frame, Bounds, DrawKind, FrameMemory, Object, Surface, World};
+    use crate::{identity_pose, pack_frame, Bounds, DrawKind, FrameMemory, Object, Surface, World};
     use genos_scene::{Floor, Scene, Vec3};
 
     #[test]
     fn terrain_survives_a_full_view_of_scenery() {
+        const PROPS: usize = 9000;
         let mut world = World::from_scene(Scene::empty(Floor {
             position: Vec3::ZERO,
             half_x: 1.,
@@ -121,7 +122,7 @@ mod tests {
             color: [1.; 3],
         }));
         let floor = world.objects[0].clone();
-        world.objects = vec![floor; MAX_OBJECTS];
+        world.objects = vec![floor; PROPS];
         let slot = world.surfaces.len();
         world.surfaces.push(Surface::default());
         let corners = [[0., 0., 0.1], [0., 0., 0.9], [0.5, 0., 0.1]]
@@ -140,8 +141,8 @@ mod tests {
         world.objects.push(Object { hidden: true, ..terrain });
         let mut memory = FrameMemory::default();
         let frame = pack_frame(&world, &identity_pose(), [0.; 3], &mut memory);
-        assert!(frame.draw_object.contains(&MAX_OBJECTS));
-        assert!(!frame.draw_object.contains(&(MAX_OBJECTS + 1)));
-        assert_eq!(frame.draw_object.len(), MAX_OBJECTS + 1);
+        assert!(frame.draw_object.contains(&PROPS));
+        assert!(!frame.draw_object.contains(&(PROPS + 1)));
+        assert_eq!(frame.draw_object.len(), PROPS + 1);
     }
 }

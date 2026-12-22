@@ -364,7 +364,7 @@ mod tests {
     use super::*;
     use crate::{
         budget::FrameMemory,
-        pack::{pack_frame, MAX_OBJECTS},
+        pack::pack_frame,
     };
     use genos_foliage::{grass::Stroke, Wind};
     use genos_scene::{Floor, Scene};
@@ -390,10 +390,10 @@ mod tests {
             |_, _| Some(0.0),
         )?;
         let patches = grass.batches().len();
-        assert!(patches > MAX_OBJECTS);
+        assert!(patches > 8192);
         let mut draw = GrassDraw::new(&mut world, &grass);
         let slots = world.objects.len();
-        assert!(slots < MAX_OBJECTS);
+        assert!(slots < 8192);
         let mut view = identity_pose();
         view[0] = 0.01;
         view[10] = 0.005;

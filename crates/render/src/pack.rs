@@ -83,8 +83,7 @@ use crate::world::{
 };
 
 pub use genos_scene::{MAX_LAMPS, MAX_OCCLUDERS};
-/// Non-terrain draw limit.
-pub const MAX_OBJECTS: usize = 8192;
+mod admission;
 /// Bytes of the resident scene block: the fixed fields, then the lamps, occluders and
 /// their grids (see [`scene_bytes`]).
 pub const SCENE_CAPACITY: usize = 8 << 20;
@@ -580,7 +579,6 @@ pub(crate) fn pack_frame_with_lens(
     let mut object_occluder: Vec<Option<u32>> = vec![None; world.objects.len()];
     let (fire, puffs) = particles::medium(world, eye);
     let mut panes = Vec::new();
-    let mut reserved = 0usize;
     for (index, object) in world.objects.iter().enumerate() {
         if let DrawKind::Mesh { surface: Some(slot), vertices, color, pose, .. } = &object.kind {
             if let Some((glass, roughness)) = world.surfaces.get(*slot)
@@ -612,14 +610,9 @@ pub(crate) fn pack_frame_with_lens(
         if object.hidden || (!reflect && !world.object_in_view(object, view_proj)) {
             continue;
         }
-        let patch = matches!(object.kind, DrawKind::Terrain { .. });
-        if !patch && reserved >= MAX_OBJECTS {
-            continue;
-        }
         let color = object_color(world, object);
         if particle_cards(object) {
             staged.push(StagedDraw::Particle { index, color });
-            reserved += 1;
             continue;
         }
         let Some(mut draw) = pack_draw(world, index, object, eye, None, color, memory) else {
@@ -637,9 +630,8 @@ pub(crate) fn pack_frame_with_lens(
             color,
             object_index: index,
         });
-        reserved += usize::from(!patch);
     }
-    memory.admit_shapes(&shape_bytes);
+    admission::select(world, eye, memory, &mut staged, &shape_bytes);
     let places = resident_atlas(memory, world, view_proj);
     let mut bones = std::mem::take(&mut memory.bone_scratch);
     let mut tables = crate::correctives::Tables::default();

@@ -35,6 +35,22 @@ pub(super) struct Warmup {
 }
 
 impl Renderer {
+    pub(super) fn begin_geometry(&mut self, requested: u64) {
+        if self.gpu.budget_tick == 0 || self.gpu.heap_override.is_some() {
+            self.gpu.refresh_vram(0);
+        }
+        // Shape residency can reuse existing allocations even on a full heap.
+        // Texture streaming budgets the remainder after geometry.
+        let ceiling = self.gpu.vram.ceiling();
+        self.memory.set_limit(requested.min(ceiling));
+        // Slot zero is identity. Direct draws use the upper 16 bits of gl_InstanceIndex.
+        self.memory.instance_limit = (self.gpu.max_storage_range as usize / super::INSTANCE_REC_BYTES)
+            .saturating_sub(1)
+            .min(usize::from(u16::MAX));
+        self.memory.begin_frame();
+    }
+
+
     // One opportunistic walk over a landscape. Visible draws and retained
     // neighbours get first claim. Never evict a page for speculative work.
     pub(super) fn warm_scenery(

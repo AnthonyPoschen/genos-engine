@@ -1266,8 +1266,7 @@ impl Renderer {
             self.gpu.scope_portal = [0; crate::scope::PORTAL_WORDS];
             self.gpu.scope_lens = [0; crate::scope::LENS_WORDS];
         }
-        self.memory.set_limit(world.frame_budget_bytes);
-        self.memory.begin_frame();
+        self.begin_geometry(world.frame_budget_bytes);
         self.shapes.begin_frame();
         self.shape_keys.resize(world.objects.len(), None);
         self.gpu.scope_mask = native;
@@ -1638,8 +1637,7 @@ impl Renderer {
         let camera = Camera::opening();
         let matrix = view_proj(&camera, 1.0);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
-        self.memory.set_limit(world.frame_budget_bytes);
-        self.memory.begin_frame();
+        self.begin_geometry(world.frame_budget_bytes);
         let mut pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
         let aspect = self.width as f32 / self.height.max(1) as f32;
         pack::apply_view(&mut pack, &camera, aspect);

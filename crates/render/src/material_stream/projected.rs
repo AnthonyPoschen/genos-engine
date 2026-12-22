@@ -283,15 +283,16 @@ impl DemandCache {
         (pack, readback): (&Pack, bool),
         streamer: &Streamer,
     ) -> FrameDemand {
+        const LARGE_VIEW: usize = 8192;
         let reference = || frame_views(world, camera, size[0], size[1], matrix, lens);
         if self.reference {
             return reference();
         }
-        let fast = !readback && !self.validate && world.objects.len() > crate::pack::MAX_OBJECTS;
+        let fast = !readback && !self.validate && world.objects.len() > LARGE_VIEW;
         let demand = calculate(world, camera, size, matrix, lens, Some((self, pack)), fast.then_some(streamer));
         // A full scan can find a fine chart outside the nearest group.
         // Remember only the object index. Recompute its demand next frame.
-        if fast && demand.parts.len() > crate::pack::MAX_OBJECTS {
+        if fast && demand.parts.len() > LARGE_VIEW {
             let mut best = [f32::INFINITY; 2];
             for part in &demand.parts {
                 if !part.visible || part.texture >= best.len() {

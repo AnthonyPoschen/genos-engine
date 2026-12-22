@@ -500,7 +500,7 @@ The crate is `crates/render`, package `genos-render`.
 - The picture clears to the scene's sky through the tone curve (black with no sky), so a pixel that meets nothing shows the light a ray that leaves the scene brings.
 - `Renderer::take_light_builds` returns the GPU time of each light build that finished since the last call. `LightBuildTimes::passes_ms` holds the spans copy, world direct, world bounce and tier, in that order. A still scene in a settled tier runs no build and returns none.
 - A wall draws its top face. A raised wall (`base` above 0) also draws its underside. A square solid draws turned by its `yaw`.
-- `MAX_OBJECTS` limits non-terrain draws to 8192. Visible terrain patches share the geometry byte budget but use separate draw slots. Run `cargo test -p genos-render --test gate_presented scenery_in_front` to check that a full scenery list still leaves the ground visible above the ocean.
+- Visible shapes share the smaller of the scene byte budget and the device-local heap budget after headroom. Each unique shape costs geometry bytes once. Each instance needs one record in the Vulkan storage binding. Slot zero holds identity and the draw encoding allows 65,535 more slots. Under pressure Genos admits ground first, then scenery, nearest bounds first within each group. It preserves the original draw order. Run `cargo test -p genos-render --lib nearer_props` and `cargo test -p genos-render --test gate_presented scenery_in_front` to check selection and ground coverage.
 - Lamps, occluders and their grids are packed in the scene buffer tail. See [Lighting](lighting/README.md).
 - Each light build reads its own copy of the scene. The picture reads the scene of the frame it draws (one buffer per frame in flight): its direct light, shadows, inside tests and near-field rays use the solids and lamps where it rasterizes them, while the bounce comes from the last finished build. A box that turned since that build never tests its own faces as inside its old pose (which left them black until the next build landed).
 
@@ -654,7 +654,7 @@ model scale, UV density, atlas rectangle and scope magnification. Terrain
 keeps its world-space calculation. Tiny static triangles and quads, alternate
 occlusion UVs and meshes without reliable density use direct sampling.
 
-When the object count exceeds the draw limit and every shared atlas is
+When the world contains more than 8,192 objects and every shared atlas is
 fully resident, the renderer rechecks the previous finest draw and then
 nearby candidates. A visible draw can settle the whole atlas at mip zero
 if even the longer texel axis requires it. Otherwise the full scan runs.

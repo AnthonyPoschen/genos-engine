@@ -103,6 +103,7 @@ pub struct ImageAdmit {
 
 /// Ledger the draw uses for shape blocks and the particle image.
 pub struct FrameMemory {
+    pub(crate) instance_limit: usize,
     limit: u64,
     shapes: Vec<ShapeSlot>,
     by_key: HashMap<u64, usize>,
@@ -132,6 +133,7 @@ impl Default for FrameMemory {
 impl FrameMemory {
     pub fn with_limit(limit: u64) -> Self {
         Self {
+            instance_limit: usize::from(u16::MAX),
             limit,
             shapes: Vec::new(),
             by_key: HashMap::new(),
@@ -366,9 +368,7 @@ impl FrameMemory {
     }
 
     fn make_room(&mut self, extra: u64) {
-        let mut guard = 0;
-        while self.accounted().saturating_add(extra) > self.limit && guard < 32 {
-            guard += 1;
+        while self.accounted().saturating_add(extra) > self.limit {
             if self.drop_one_unused_shape() {
                 continue;
             }

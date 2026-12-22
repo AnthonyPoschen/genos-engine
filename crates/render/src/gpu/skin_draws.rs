@@ -257,6 +257,10 @@ impl Gpu {
         let Some(Plan { stats, pages, data }) = plan(draws, bounds) else {
             return Ok(());
         };
+        // Fall back to direct draws if the compacted suffix would overflow the binding.
+        if bounds.len() + stats.candidates > self.max_storage_range as usize / super::INSTANCE_REC_BYTES {
+            return Ok(());
+        }
         let creating = self.skin_draws.resources.is_none();
         let mut pass = self.skin_draws.resources.take().unwrap_or_default();
         if creating {
