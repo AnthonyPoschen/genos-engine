@@ -452,8 +452,10 @@ looks one measured build ahead, capped at 32 m per axis. A flight through
 empty space keeps the existing GPU field when all region offsets match.
 
 The replacement traces visibility in batches and shades each new
-region's direct contribution once during that sweep. This direct term
-feeds the bounce calculation. Visible direct shadows still use the
+region's direct contribution once during that sweep. The renderer splits
+the surface samples across eight batches of workgroups. A dense region
+can span several batches while small regions can share one. This direct
+term feeds the bounce calculation. Visible direct shadows still use the
 current frame. Seven exchanges and two filters run over subsequent
 frames, up to 65,536 surface updates per frame. A light change invalidates
 a partial solve. The previous frame keeps its own descriptors and buffers

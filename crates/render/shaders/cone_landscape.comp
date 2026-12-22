@@ -113,6 +113,9 @@ void main() {
     uint index = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y*gl_NumWorkGroups.x*64u;
     uint batch = pc.lamp.w - pc.dims.w;
     uint id = 1u + (stage == 0u ? index / batch : index);
+    // Replacement direct-light batches begin at a workgroup boundary.
+    // The initial field and full relights start at zero.
+    if (stage == 1u) id += pc.dims.w;
     if (id > land_count()) return;
     uint point = land_point(id);
     vec3 pos = land_vec(point);
