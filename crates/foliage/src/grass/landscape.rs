@@ -19,6 +19,7 @@ const GRIDS: [(u16, u16); 9] = [
     (512, 16),
 ];
 const REACH: f32 = 6.0;
+const RING: i16 = 8;
 const PAD: f32 = 1.4;
 const MAX_VERTICAL_SPACING: f32 = 256.;
 
@@ -116,8 +117,16 @@ impl Grass {
             // of camera movement on each axis before the next snap.
             let gap = |d: f32| (d.abs() - 0.75 * size).max(0.);
             let tier = u32::from(side);
-            for i in -8_i16..=8 {
-                for j in -8_i16..=8 {
+            // Preserve paint order, including erasers. A disc that misses
+            // the entire grid cannot affect any patch in this tier.
+            let low = base.map(|v| v - f32::from(RING) * size);
+            let high = base.map(|v| v + f32::from(RING) * size + size);
+            let local: Vec<_> = self.strokes.iter().filter(|s| {
+                let gap = |i: usize| s.center[i] - s.center[i].clamp(low[i], high[i]);
+                gap(0).powi(2) + gap(1).powi(2) <= (s.radius + spread).powi(2)
+            }).collect();
+            for i in -RING..=RING {
+                for j in -RING..=RING {
                     let x = base[0] + f32::from(i) * size;
                     let z = base[1] + f32::from(j) * size;
                     let dx = gap(x + size * 0.5 - center.x);
@@ -139,7 +148,7 @@ impl Grass {
                     {
                         b.clone()
                     } else {
-                        let paint: Vec<_> = self.strokes.iter().filter(|s| touches(s)).collect();
+                        let paint: Vec<_> = local.iter().copied().filter(|s| touches(s)).collect();
                         if paint.is_empty() {
                             continue;
                         }

@@ -153,3 +153,29 @@ fn distant_clumps_follow_the_hill_and_keep_the_erased_path_clear() -> Result<(),
     assert!(wide > 1000, "only {wide} wide clumps on the hill");
     Ok(())
 }
+
+#[test]
+fn a_distant_brush_can_still_paint_and_erase_the_local_window() -> Result<(), String> {
+    let eye = Vec3::new(-2000., 1., -3000.);
+    let mut grass = Grass::landscape(eye);
+    let flat = |_, _| Some(0.);
+    // Both centres are beyond the finest grid. The second disc erases
+    // the eastern half of the patch window, including its centre line.
+    let paint = Stroke { center: [eye.x - 100., eye.z], radius: 120., ..FIELD };
+    grass.apply(paint, flat)?;
+    let near = |field: &Grass| {
+        field.batches().filter(|b| b.spacing() == 1)
+            .flat_map(genos_foliage::strand::Batch::roots)
+            .map(|r| r.position).collect::<Vec<_>>()
+    };
+    let mut expected = near(&grass);
+    let erase = Stroke {
+        center: [eye.x + 100., eye.z], radius: 100., density: 0, ..FIELD
+    };
+    let before = expected.len();
+    expected.retain(|p| (p.x - erase.center[0]).powi(2) + (p.z - erase.center[1]).powi(2) > erase.radius.powi(2));
+    assert!(!expected.is_empty() && expected.len() < before);
+    grass.apply(erase, flat)?;
+    assert_eq!(near(&grass), expected);
+    Ok(())
+}

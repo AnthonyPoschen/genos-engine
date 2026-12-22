@@ -190,6 +190,12 @@ viewer remains silent. To check the mix, use the [grove replay](audio.md#compare
 
 ## Flight over a painted landscape
 
+When a grid moves, Genos first selects the brush discs that overlap its
+window, including the spread of the outer tufts. Individual patches test
+only those discs in their original order. A brush centred outside the
+window can still add or erase grass inside it. Run
+`cargo test -p genos-foliage --test landscape` to check both operations.
+
 ```sh
 cargo run --release -p genos-foliage-view -- --flight --play --steps 120 --screenshot
 ```
