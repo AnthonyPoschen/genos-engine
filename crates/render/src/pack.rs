@@ -1169,25 +1169,10 @@ fn shape_key_mesh(
             blend.map(unorm16).hash(&mut hasher);
         }
     }
-    for position in positions {
-        for value in position {
-            value.to_bits().hash(&mut hasher);
-        }
-    }
-    for uv in uvs {
-        for value in uv {
-            value.to_bits().hash(&mut hasher);
-        }
-    }
-    for color in colors {
-        for value in color {
-            value.to_bits().hash(&mut hasher);
-        }
-    }
-    for offset in morph {
-        for value in offset {
-            value.to_bits().hash(&mut hasher);
-        }
+    // Hash contiguous streams in bulk, including their boundaries.
+    for stream in [positions.as_flattened(), uvs.as_flattened(), colors.as_flattened(), morph.as_flattened()] {
+        stream.len().hash(&mut hasher);
+        hasher.write(crate::gpu::float_bytes(stream));
     }
     hasher.finish()
 }

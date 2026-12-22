@@ -9509,6 +9509,10 @@ fn pod_bytes<T>(value: &T) -> &[u8] {
     }
 }
 
+pub(crate) fn float_bytes(values: &[f32]) -> &[u8] {
+    pod_slice(values)
+}
+
 fn pod_slice<T>(values: &[T]) -> &[u8] {
     unsafe {
         std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
