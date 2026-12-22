@@ -207,6 +207,10 @@ void main() {
         uint src = stage == 10u ? 3u : 2u;
         vec3 sum = vec3(0.0);
         float total = 0.0;
+        vec3 peak = vec3(0.0);
+        vec3 second = vec3(0.0);
+        float peak_weight = 0.0;
+        int valid = 0;
         const float FILTER_CENTER_WEIGHT = 6.0;
         const float FILTER_NEIGHBOR_WEIGHT = 4.0;
         for (int i=-2;i<=2;i++) {
@@ -215,8 +219,26 @@ void main() {
             vec3 delta = land_vec(land_point(other))-pos;
             if (!land_connected(id,delta)) continue;
             float w = i == 0 ? FILTER_CENTER_WEIGHT : (abs(i) == 1 ? FILTER_NEIGHBOR_WEIGHT : 1.0);
-            sum += w*lighting_unpack_rgb9e5(land_word(land_values(other)+src));
+            vec3 light = lighting_unpack_rgb9e5(land_word(land_values(other)+src));
+            // A single distant path can hit a bright reflector and leave
+            // a round spot after interpolation. Keep the colour of the
+            // peak but limit it to what another connected tap supports.
+            if (land_level != 0u) {
+                ++valid;
+                if (dot(light,CONE_LUMA) > dot(peak,CONE_LUMA)) {
+                    second = peak;
+                    peak = light;
+                    peak_weight = w;
+                } else if (dot(light,CONE_LUMA) > dot(second,CONE_LUMA)) {
+                    second = light;
+                }
+            }
+            sum += w*light;
             total += w;
+        }
+        if (valid >= 3 && peak_weight > 0.0) {
+            float support = dot(second,CONE_LUMA) / dot(peak,CONE_LUMA);
+            sum = max(vec3(0.0), sum - peak_weight * (1.0 - support) * peak);
         }
         if (total > 0.0) land_store(values+5u-src,lighting_pack_rgb9e5(sum/total));
         return;

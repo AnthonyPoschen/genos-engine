@@ -585,6 +585,13 @@ streamed tile or a solid blocker. The triangle normal selects the face toward
 the origin. A hit with no matching reflector absorbs the ray. A flat apron
 that continues beyond the grid can use a coplanar sample on the border.
 
+A distant sample can hit one bright reflector and leave a round spot on
+an otherwise dark yard. When at least three connected samples contribute
+to a filter pass, the distant grid limits the brightest sample to the
+luminance of the second brightest. The near grid keeps its original peaks.
+Compare the same camera with `cone_cascades.bounce=0` and then with only
+`cone_cascades.direct_lamps=0` to isolate these spots.
+
 Only directions that escape reach the [environment](#terrain-sky-light).
 Sun and point lamps have their own shadow checks at the reflector. Seven
 passes exchange diffuse radiance along the saved paths. Changing the lights,
