@@ -1,0 +1,161 @@
+// Work on private ranges only. A completed frame tells us how much of
+// the next frame can go to preparation, independently of debug profiling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sweep {
+    Edges,
+    Links,
+    Direct,
+}
+
+#[derive(Default)]
+struct LandscapeCursor {
+    edges_done: bool,
+    pairs: u32,
+    direct_done: bool,
+    group: u32,
+}
+
+struct SurfaceBatch {
+    groups: std::ops::Range<u32>,
+    pairs: u32,
+}
+
+impl LandscapeCursor {
+    fn kind(&self) -> Option<Sweep> {
+        if !self.edges_done {
+            Some(Sweep::Edges)
+        } else if self.pairs < LANDSCAPE_PAIRS {
+            Some(Sweep::Links)
+        } else if !self.direct_done {
+            Some(Sweep::Direct)
+        } else {
+            None
+        }
+    }
+
+    // One step covers both parities of the distant grid. Never change
+    // the directions, count or order in which a surface receives light.
+    fn take(&mut self, total: u32, limit: u32) -> SurfaceBatch {
+        let end = total.min(self.group + limit);
+        let batch = SurfaceBatch { groups: self.group..end, pairs: self.pairs };
+        self.group = end;
+        if end == total {
+            self.group = 0;
+            match self.kind() {
+                Some(Sweep::Edges) => self.edges_done = true,
+                Some(Sweep::Links) => self.pairs += 2,
+                Some(Sweep::Direct) => self.direct_done = true,
+                None => {}
+            }
+        }
+        batch
+    }
+}
+
+struct LandscapeBudget {
+    pending: [bool; 2],
+    work: [Option<(Sweep, u32)>; 2],
+    base_ms: f64,
+    ms_per_group: [f64; 3],
+}
+
+impl Default for LandscapeBudget {
+    fn default() -> Self {
+        Self {
+            pending: [false; 2],
+            work: [None; 2],
+            base_ms: 16.,
+            ms_per_group: [0.006, 0.003, 0.018],
+        }
+    }
+}
+
+impl LandscapeBudget {
+    fn allowance(&self, kind: Sweep) -> u32 {
+        // Leave some of the 20 ms for camera motion since the last fence.
+        // Even an overloaded device must eventually finish the replacement.
+        let spare = (18.5 - self.base_ms).clamp(0.6, 5.);
+        let groups = spare / self.ms_per_group[kind as usize];
+        let maximum = if kind == Sweep::Direct { 256. } else { 2048. };
+        groups.clamp(32., maximum) as u32
+    }
+
+    fn observe(&mut self, frame: f64, work: Option<(Sweep, u32, f64)>) {
+        let mut base = frame;
+        if let Some((kind, groups, elapsed)) = work {
+            base -= elapsed;
+            let cost = &mut self.ms_per_group[kind as usize];
+            let sample = elapsed / f64::from(groups);
+            // A tiny tail dispatch includes fixed setup and barrier costs.
+            if groups >= 32 {
+                *cost += (sample - *cost) * if sample > *cost { 0.5 } else { 0.2 };
+            }
+        }
+        self.base_ms += (base - self.base_ms) * if base > self.base_ms { 0.5 } else { 0.15 };
+    }
+}
+
+impl Gpu {
+    // Only called after this slot's fence. Never wait on the other flight.
+    fn collect_landscape_cost(&mut self, slot: usize) {
+        if !std::mem::take(&mut self.cone.budget.pending[slot]) {
+            return;
+        }
+        let Ok(duration) = self.read_span(slot) else { return };
+        let frame = duration.as_secs_f64() * 1000.;
+        let work = self.cone.budget.work[slot].and_then(|(kind, groups)| {
+            // The first cone interval contains the replacement dispatches.
+            let mut raw = [0u64; 2];
+            let got = unsafe {
+                (self.fns.get_query_results)(
+                    self.device, self.cone.time_pool, u32::try_from(slot).ok()? * CONE_STAMPS,
+                    2, std::mem::size_of_val(&raw), raw.as_mut_ptr().cast::<c_void>(), 8, 0x1,
+                )
+            };
+            let ticks = u32::try_from(tick_delta(raw[0], raw[1], self.timestamp_bits)).ok()?;
+            let ms = f64::from(ticks) * f64::from(self.timestamp_period) * 1.0e-6;
+            (got == 0 && ms > 0. && ms <= frame).then_some((kind, groups, ms))
+        });
+        self.cone.budget.observe(frame, work);
+        if let Some((kind, groups, ms)) = work {
+            if self.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1) {
+                eprintln!("LANDSCAPE_MS step={kind:?} groups={groups} elapsed={ms:.3} frame={frame:.3} next_groups={}", self.cone.budget.allowance(kind));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::{LandscapeBudget, LandscapeCursor, Sweep, LANDSCAPE_PAIRS};
+
+    #[test]
+    fn varying_headroom_visits_every_surface_once_per_sweep() {
+        let mut cursor = LandscapeCursor::default();
+        let mut actual = Vec::new();
+        for limit in [3, 14, 1, 8].into_iter().cycle().take(1000) {
+            let Some(kind) = cursor.kind() else { break };
+            let batch = cursor.take(37, limit);
+            assert!(batch.groups.len() <= limit as usize);
+            actual.extend(batch.groups.map(|group| (kind, batch.pairs, group)));
+        }
+        let steps = std::iter::once((Sweep::Edges, 0))
+            .chain((0..LANDSCAPE_PAIRS).step_by(2).map(|p| (Sweep::Links, p)))
+            .chain([(Sweep::Direct, LANDSCAPE_PAIRS)]);
+        assert!(actual.into_iter().eq(steps.flat_map(|(kind, p)| (0..37).map(move |g| (kind, p, g)))));
+        assert!(cursor.kind().is_none());
+    }
+
+    #[test]
+    fn a_busy_frame_reduces_work_without_stopping_progress() {
+        let mut budget = LandscapeBudget::default();
+        let start = budget.allowance(Sweep::Links);
+        budget.observe(26., Some((Sweep::Links, 500, 5.)));
+        let reduced = budget.allowance(Sweep::Links);
+        assert!(reduced > 0 && reduced < start);
+        for _ in 0..20 {
+            budget.observe(11., None);
+        }
+        assert!(budget.allowance(Sweep::Links) > reduced);
+    }
+}

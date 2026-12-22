@@ -157,6 +157,8 @@ void main() {
     }
     uint batch = pc.lamp.w - pc.dims.w;
     uint id = 1u + (stage == 0u ? index / batch : index);
+    // Replacement edge and link ranges start on a surface group boundary.
+    if (stage == 0u || stage == 9u) id += pc.params.w;
     if (id > land_count()) return;
     uint point = land_point(id);
     vec3 pos = land_vec(point);

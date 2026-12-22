@@ -401,13 +401,12 @@ struct ConeGpu {
     has_fine: bool,
     /// Buffer index, bytes, cursor and destination offset. Index 4 is the region cache.
     pending: Vec<(usize, Vec<u8>, usize, u64)>,
-    /// A field built while another is resident (the clip volumes about a
-    /// moved eye): its four buffers fill here while the resident field stays
-    /// bound, and take its place before a frame once they are full.
+    /// Fill the replacement while the resident field remains bound.
     next: Vec<Buffer>,
     retired: [Vec<Buffer>; 2],
     next_full: bool,
     next_pairs: u32,
+    budget: LandscapeBudget,
     preparation: LandscapePreparation,
     prepared: Option<(u64, u32)>,
     next_report: String,
@@ -528,6 +527,7 @@ impl ConeGpu {
             retired: Default::default(),
             next_full: false,
             next_pairs: 0,
+            budget: LandscapeBudget::default(),
             preparation: LandscapePreparation::default(),
             prepared: None,
             next_report: String::new(),

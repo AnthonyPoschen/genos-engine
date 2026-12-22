@@ -89,3 +89,43 @@ pub(super) fn pressure(owner: &mut Lifecycle<Renderer>, world: &mut World) {
         "zero budget must keep near lighting (guard landscape_distant)"
     );
 }
+
+#[test]
+fn hard_day_night_switches_survive_a_field_handoff() {
+    let (_gpu, mut owner) = super::open();
+    let mut world = super::ground_bounce_scene(0., 5., super::BounceScene::LongHangar(&[0.]));
+    doors(&mut world, true);
+    let daylight = rear(&mut owner, &world, 0., 100.)[0];
+    assert!(daylight > 15);
+    let mut camera = Camera::opening();
+    for (distance, night) in [(6., true), (10., false)] {
+        camera.set_pose(genos_scene::Vec3::new(0., 3., distance), 0., 0.);
+        // Interrupt a replacement after tracing, before the swap.
+        assert!((0..3000).any(|_| {
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            owner.device.cone_field_report().contains("replacement paths per sample: 128")
+        }), "the walk must reach the replacement solve");
+        // Let a batch write the old direct contribution before the switch.
+        PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+        assert!(!owner.device.cone_field_fine());
+        world.scene.light_mut(0).color = if night { [0.; 3] } else { [5.; 3] };
+        world.scene.sky = (!night).then_some(genos_scene::Sky { color: [0.5; 3] });
+        let mut settled_frames = 0;
+        let mut peak = 0;
+        for step in 0..3000 {
+            let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera);
+            let wall = center(&frame);
+            let error = if night { wall[0].max(wall[1]).max(wall[2]) } else { wall[0].abs_diff(daylight) };
+            peak = peak.max(error);
+            assert!(error <= if night { 2 } else { 8 }, "night={night}, frame {step}, wall {wall:?}, day {daylight}");
+            if owner.device.cone_field_fine() {
+                settled_frames += 1;
+                if settled_frames == 12 { break; }
+            } else {
+                settled_frames = 0;
+            }
+        }
+        assert_eq!(settled_frames, 12, "replacement did not finish");
+        eprintln!("night={night}, maximum wall error from the first frame through handoff {peak}");
+    }
+}

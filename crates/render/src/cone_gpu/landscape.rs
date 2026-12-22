@@ -262,7 +262,7 @@ const LANDSCAPE_STAGES: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11];
 
 #[derive(Default)]
 struct LandscapePreparation {
-    edges: usize,
+    cursor: LandscapeCursor,
     stage: usize,
     region: usize,
     inputs: Option<(u64, u32)>,
@@ -323,15 +323,7 @@ impl ConeFieldDispatch {
     }
 }
 
-// Spread direct lighting over the visibility sweep in proportion to
-// surface count. Treat all missing regions as one stream of workgroups.
-// A region with hundreds of lamps once occupied a whole flight frame.
-fn direct_groups(total: u32, sweep: std::ops::Range<u32>) -> std::ops::Range<u32> {
-    // Keep enough groups together to hide the latency of long shadow rays.
-    const SLICES: u32 = 8;
-    let boundary = |pair| total * (pair * SLICES / LANDSCAPE_PAIRS) / SLICES;
-    boundary(sweep.start)..boundary(sweep.end)
-}
+include!("budget.rs");
 
 impl Gpu {
     fn trace_edges(&self, mut pass: [u32; 12], samples: u32) {
@@ -340,6 +332,8 @@ impl Gpu {
     }
 
     fn trace_landscape(&self, pass: [u32; 12], surfaces: u32, start: u32, batch: u32) -> u32 {
+        let mut pass = pass;
+        pass[7] = 0;
         if start == 0 {
             self.trace_edges(pass, surfaces);
             self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
@@ -379,47 +373,55 @@ impl Gpu {
         self.write_field_sets(slot..slot + 1, true);
         self.bind_cone_field(self.lighting.next_field_sets[slot]);
         let next = &self.cone.next_dispatch;
-        let start = self.cone.next_pairs;
         let mut done = false;
-        // Each surface needs four edge rays before the first visibility
-        // pair can use land_match. Limit the setup work on a large move.
-        if let Some((level, samples)) = next.missing_samples().nth(self.cone.preparation.edges) {
-            pass[5] = level;
-            self.trace_edges(pass, samples);
-            self.cone.preparation.edges += 1;
-            self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
-        } else if start < LANDSCAPE_PAIRS {
-            let samples = next.missing_samples().map(|(_, n)| n).sum::<u32>();
-            let batch = (4 * LANDSCAPE_BATCH / samples.max(1)).clamp(1, 4);
-            // Independent regions use disjoint ranges. The link and
-            // direct passes write separate words. One barrier at the end
-            // orders the whole batch before the exchanges.
-            let end = (start + batch).min(LANDSCAPE_PAIRS);
-            if start == 0 {
-                self.cone.preparation.inputs = Some(inputs);
-            } else if changed || self.cone.preparation.inputs != Some(inputs) {
-                self.cone.preparation.inputs = None;
-            }
+        let cursor = &mut self.cone.preparation.cursor;
+        if let Some(kind) = cursor.kind() {
             let groups = next.missing_samples().map(|(_, n)| n.div_ceil(64)).sum();
-            let slice = direct_groups(groups, start..end);
-            let mut base = 0;
-            for (level, n) in next.missing_samples() {
-                pass[5] = level;
-                self.trace_links(pass, n, start, batch);
-                let stop = base + n.div_ceil(64);
-                let first = slice.start.max(base);
-                let last = slice.end.min(stop);
-                if first < last && self.cone.preparation.inputs.is_some() {
-                    let mut direct = pass;
-                    direct[3] = (first - base) * 64;
-                    self.direct_landscape(direct, (last - first) * 64);
+            let limit = self.cone.budget.allowance(kind);
+            let batch = cursor.take(groups, limit);
+            self.cone.next_pairs = cursor.pairs;
+            let finished = cursor.kind().is_none();
+            if kind == Sweep::Direct {
+                if batch.groups.start == 0 {
+                    self.cone.preparation.inputs = Some(inputs);
+                } else if changed || self.cone.preparation.inputs != Some(inputs) {
+                    self.cone.preparation.inputs = None;
                 }
-                base = stop;
             }
-            self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
-            self.cone.next_pairs = end;
-            if end == LANDSCAPE_PAIRS && self.cone.preparation.inputs.is_some() {
-                self.cone.preparation.stage = 1;
+            let valid = kind != Sweep::Direct || self.cone.preparation.inputs.is_some();
+            if valid && !batch.groups.is_empty() {
+                self.cone.budget.work[slot] = Some((kind, batch.groups.end - batch.groups.start));
+                let mut base = 0;
+                for (level, n) in next.missing_samples() {
+                    let stop = base + n.div_ceil(64);
+                    let first = batch.groups.start.max(base);
+                    let last = batch.groups.end.min(stop);
+                    if first < last {
+                        pass[5] = level;
+                        let count = (last - first) * 64;
+                        let offset = (first - base) * 64;
+                        pass[7] = offset;
+                        match kind {
+                            Sweep::Edges => self.trace_edges(pass, count),
+                            Sweep::Links => {
+                                self.trace_links(pass, count, batch.pairs, 2);
+                            }
+                            Sweep::Direct => {
+                                pass[3] = offset;
+                                self.direct_landscape(pass, count);
+                            }
+                        }
+                    }
+                    base = stop;
+                }
+                self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+            }
+            if finished {
+                if valid {
+                    self.cone.preparation.stage = 1;
+                } else {
+                    done = true;
+                }
             }
         } else {
             let mut work = std::mem::take(&mut self.cone.preparation);
@@ -431,6 +433,11 @@ impl Gpu {
             });
             self.cone.preparation = work;
         }
+        if done && self.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1) {
+            if let Some(start) = self.cone.build_started {
+                eprintln!("LANDSCAPE_READY build_ms={:.2} valid={}", start.elapsed().as_secs_f64() * 1000., self.cone.preparation.inputs.is_some());
+            }
+        }
         self.bind_cone_field(self.lighting.sets[slot]);
         done
     }
@@ -439,24 +446,6 @@ impl Gpu {
 #[cfg(test)]
 mod landscape_preparation_tests {
     use super::{ConeFieldDispatch, LandscapePreparation, LandscapeRegion, LANDSCAPE_STAGES, landscape_ahead};
-
-    #[test]
-    fn direct_batches_cover_the_replacement_once_without_a_large_last_frame() {
-        for groups in [1, 17, 63, 64, 65, 4818] {
-            for step in 1..=4 {
-                let mut completed = Vec::new();
-                let mut start = 0;
-                while start < 64 {
-                    let end = (start + step).min(64);
-                    let batch = super::direct_groups(groups, start..end);
-                    assert!(batch.end - batch.start <= groups.div_ceil(8));
-                    completed.extend(batch);
-                    start = end;
-                }
-                assert!(completed.into_iter().eq(0..groups));
-            }
-        }
-    }
 
     #[test]
     fn open_air_reuses_only_the_same_resident_directory() {

@@ -451,16 +451,24 @@ Larger jumps clear it. The near clip leads by at most 2 m. Roof scoring
 looks one measured build ahead, capped at 32 m per axis. A flight through
 empty space keeps the existing GPU field when all region offsets match.
 
-The replacement traces four edge rays per surface for one incoming
-region per frame. This adds one frame per missing region to preparation
-and keeps that work separate from the first visibility rays. The first
-field still builds edges immediately because no previous field is visible.
+For each replacement, the renderer traces four edge rays per surface,
+then visibility links and finally the direct contribution. After the
+frame fence signals, it reads the GPU duration and the first cone pass.
+It uses that pass to estimate preparation cost per group of 64 surfaces
+for each step. Work above the moving estimate reduces the next batch
+quickly. Spare time increases it more slowly. The target is 18.5 ms
+to leave 1.5 ms for changes in the view. The minimum batch keeps updates
+moving under load. Devices without timestamps use fixed initial estimates.
+This is a soft budget. The initial field and immediate light changes
+can still exceed it.
 
-The replacement traces visibility in batches and shades each new
-region's direct contribution once during that sweep. The renderer splits
-the surface samples across eight batches of workgroups. A dense region
-can span several batches while small regions can share one. This direct
-term feeds the bounce calculation. Visible direct shadows still use the
+With `GENOS_GPU_TIMES=1`, compare `LANDSCAPE_MS` groups and elapsed time
+with `GPU_MS`. Check `LANDSCAPE_READY` for total build time and validity.
+A smaller batch can delay the handoff. Run
+`cargo test -p genos-render --test gate_presented hard_day_night`
+to check a sudden switch from the first frame through handoff.
+
+The direct term feeds the bounce calculation. Visible direct shadows still use the
 current frame. Seven exchanges and two filters run over subsequent
 frames, up to 65,536 surface updates per frame. A light change invalidates
 a partial solve. The previous frame keeps its own descriptors and buffers
@@ -562,8 +570,8 @@ also computes diffuse light at the individual surfaces. Nearby faces can
 share a voxel even when one faces outside and one faces inside. Each near
 sample traces 128 cosine-weighted directions. The coarser distant grid
 uses 64 directions per sample. Both sets cover the hemisphere. Each
-surface uses the same rotation on every visit. Distant blocks alternate
-steps so the work stays spread over the same sweep. This change affects
+surface uses the same rotation on every visit. Each visibility step
+traces half as many pairs on the distant grid. This change affects
 diffuse visibility only. A narrow opening may get fewer samples.
 
 The initial field fills progressively over 16 frames, with eight rays

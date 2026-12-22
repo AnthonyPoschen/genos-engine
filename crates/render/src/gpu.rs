@@ -4662,6 +4662,7 @@ impl Gpu {
         let fences = [self.fence];
         unsafe {
             self.collect_slot_after_wait(slot)?;
+            self.collect_landscape_cost(slot);
             if self.lighting_active() {
                 self.take_unfilled(slot);
             }
@@ -4690,7 +4691,9 @@ impl Gpu {
             self.bind_skin_draws(matrix)?;
             check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
             self.begin_reused(self.cmd)?;
-            if profiled {
+            let measure = self.lighting.settings.cone.enabled && !self.query_pool.is_null();
+            self.cone.budget.work[slot] = None;
+            if profiled || measure {
                 self.reset_queries(slot);
                 // Top of pipe, before the GPU work. The value is device ticks.
                 self.write_stamp(slot, 0, 1);
@@ -4776,7 +4779,7 @@ impl Gpu {
                 self.copy_color_to_buffer();
             }
             self.frame_stamp(slot, FrameStamp::Copy);
-            if profiled {
+            if profiled || measure {
                 // Bottom of pipe, after the draw and the copies.
                 // The value is device ticks, not the CPU time spent in submit.
                 self.write_stamp(slot, 1, 0x2000);
@@ -4824,6 +4827,7 @@ impl Gpu {
                 "submit",
             )?;
             self.flight_live[slot] = true;
+            self.cone.budget.pending[slot] = measure;
             self.particle_stamps_pending[slot] = self.particle_stamped;
             self.particle_query_ready[slot] = false;
             let status = (self.fns.fence_status)(self.device, self.fence);
