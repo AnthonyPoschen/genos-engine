@@ -20,12 +20,42 @@ layout(std430, set = 0, binding = 0) readonly buffer CompactBuf {
     Compact items[];
 } compact;
 
+layout(std430, set = 0, binding = 1) readonly buffer Effects {
+    Compact items[];
+} effects;
+layout(location = 4) out vec2 ray;
+layout(location = 5) flat out vec4 sphere;
+layout(location = 6) flat out vec4 material;
+
 const float HALF = 0.5;
 
 void main() {
     int id = gl_VertexIndex;
     float x = (id == 1 || id == 4 || id == 5) ? 1.0 : -1.0;
     float y = (id == 2 || id == 3 || id == 5) ? 1.0 : -1.0;
+    material = vec4(0);
+    sphere = vec4(0);
+    ray = vec2(0);
+    if (pc.up.w != 0.0) {
+        Compact fx = effects.items[gl_InstanceIndex];
+        sphere = fx.position_age;
+        material = vec4(fx.velocity_life.xyz, pc.up.w);
+        v_albedo = fx.albedo_fade.rgb;
+        v_shade = fx.albedo_fade.a;
+        vec4 projection = pc.view_proj[0];
+        float r = sphere.w;
+        float z = sphere.z;
+        vec2 corner = vec2(x, y);
+        if (z <= r) {
+            ray = projection.xy * corner;
+        } else {
+            vec2 extent = sqrt(sphere.xy*sphere.xy + (z*z-r*r));
+            ray = clamp((sphere.xy*z + corner*r*extent)/(z*z-r*r), -projection.xy, projection.xy);
+        }
+        float depth = projection.w/(projection.w-projection.z)*(1.0-projection.z/max(z,projection.z));
+        gl_Position = vec4(ray / vec2(projection.x,-projection.y), depth, 1.);
+        return;
+    }
     Compact item = compact.items[gl_InstanceIndex];
     float size = pc.right.w;
     vec3 world = item.position_age.xyz

@@ -1,6 +1,6 @@
 # Particle effects (design)
 
-Status: stage 1 implemented. Stages 2 and 3 stay design. Owner: Engine. Extends the CPU particles in `crates/render/src/particles.rs` and the [rendering extras plan](rendering/extras-plan.md) "Particles"; binds to [fog design](fog-and-volumetric-lighting-design.md) (#76), [HDR design](hdr-output-design.md) (#75), [GI design](gi-design.md).
+Status: stage 1 implemented. The world-space effects API covers parts of stages 2 and 3. Owner: Engine. Extends the CPU particles in `crates/render/src/particles.rs` and the [rendering extras plan](rendering/extras-plan.md) "Particles"; binds to [fog design](fog-and-volumetric-lighting-design.md) (#76), [HDR design](hdr-output-design.md) (#75), [GI design](gi-design.md).
 
 ## 1. Goal
 Thousands to a million GPU-simulated particles per scene (sparks, smoke, dust, rain, magic), emitters defined as data, lit by the same lights/GI, fogged, HDR-correct, sorted or order-independent, inside a per-preset budget.
@@ -12,7 +12,38 @@ Thousands to a million GPU-simulated particles per scene (sparks, smoke, dust, r
 | Particle atlas images | done | `pack.rs`, `ember.png`, `smoke.png` |
 | Density card → fog card, fire → one light | done | `particles.rs`, `crates/load/src/emitters.rs` |
 | GPU emit, simulate, compact, indirect draw | stage 1 | `shaders/particles.comp`, `src/gpu/particle_pass.rs`, `src/particle_sim.rs` |
-| Sorting, froxel lighting, half-resolution, `.gfx` | later | stages 2 and 3 below |
+| World-space bursts, continuous sources, .gfx, depth sort and local density | available via Rust and the debug CLI | `crates/render/src/effects.rs`, `effect_draw.rs` |
+| GPU sort, froxel lighting and half-resolution | later | stages 2 and 3 below |
+
+### World-space effects
+
+`genos_render::effects::Effects` runs on the CPU. Use `burst` for an event or `start` for a rate in particles per second.
+Update a source through `emitter_mut` and remove it with `stop`. Each particle keeps the settings and world position from its birth.
+The caller sets a shared capacity. New births above capacity increment `dropped()`. The simulation discards elapsed time above 10 seconds per call.
+
+`step` takes a ground sampler that returns the local height or `None`. The integrator uses steps of at most 1/60 second.
+`Wind` samples the foliage gust field and adds optional turbulence. `step_with_wind` accepts the game's own spatial wind sampler instead.
+Drag pulls particles toward that air velocity. Each spherical `ForceField` adds radial and directional acceleration with linear falloff.
+
+Submit `particles()` to `effects::present` each frame, including the empty frame.
+The renderer sorts by camera depth and evaluates scene light at each particle. Positive density selects a noisy volume with depth clipping.
+This path uses perspective cameras. It does not sample the GI cache or the fog grid.
+
+Parse a UTF-8 `.gfx` file as an `Emitter` with Rust's `str::parse`. Each line has one field name and space-separated numbers.
+A hash starts a comment. Missing fields use `Emitter::default()`. Empty files, duplicates, unknown names and nonfinite values return an error.
+
+| Fields | Values |
+|---|---|
+| `origin`, `spawn_radius` | World x y z in meters and horizontal disk radius in meters |
+| `velocity`, `spread` | World x y z in m/s and maximum random deviation per axis |
+| `gravity`, `drag`, `bounce` | Downward acceleration in m/s², response rate in 1/s and restitution from 0 to 1 |
+| `life`, `spin` | Seconds and radians per second |
+| `radius`, `opacity` | Start, midpoint and end values in meters or opacity from 0 to 1 |
+| `color`, `end_color` | Linear RGB at birth and death |
+| `density`, `emission` | Optical thickness scale and added light multiplier |
+
+The caller provides the seed and burst count or rate. See the [debug example](../../debug/particles/README.md#world-space-effects).
+Run `cargo test --locked -p genos-render --test effects` for drift, pressure, terrain, lifetime, budget, seed and asset checks.
 
 ## 3. Prior art
 - Haar & Aaltonen, "GPU-Driven Rendering Pipelines", SIGGRAPH 2015 (persistent buffer, compute update) — extras plan already cites.
@@ -41,7 +72,7 @@ Depth collision samples the previous frame's scene depth image on the GPU. The p
 
 Params and the timestamp query pool are one per frame in flight. Compact and the indirect args ping-pong per flight, so this frame's draw can overlap the next frame's compute. The persistent ring is one copy, in device memory, as are the slot buffer and the compact. A host-cached copy of those stores made the death walk cross the bus once per particle, and the cached compact made that span swing. The dispatch stays one thread per slot: a dead slot is still in the buffer and has to be visited. The CPU reads positions from a host mirror copied after the sim timestamps, and only when the frame copied the picture. The next compute starts with a pipeline barrier. Its source scope is the previous submission's compute writes. A 4-byte fill, recorded only when a test asks for the sync witness, keeps its own transfer barrier, so it is not that dependency. This layer records a storage-buffer shader access as a read, and it treats a later queue submit as already ordered with the previous one, so a cross-submit race does not show up. The barrier's transfer source orders a one-word fill to a compute read in the same recording; that is the race the layer can see. The canary fill keeps its own transfer barrier. The compute source is still the ring. The ring shader's stores are not a write the layer can check. There is no CPU wait of the other flight. Alive and spawned are copied into the flight's own readback at the end of its compute; the host reads that copy only after the flight's fence. `instance_count` is clamped to the compact capacity. The fade is one centre sample stored in the compact colour, not a per-pixel Lorach 2007 sample. `fx.sim_ms` and `fx.draw_ms` are read from the flight whose fence has been waited. The draw timestamp brackets the indirect draw, inside the pass that drew the cards. `fx.vram_mb` counts the stage-1 buffers and, when depth is retained, both scene depth images.
 
-`sort` and `lit` are stored and written by the preset. Stage 1 does not dispatch a sort or a froxel light. `half_res` is a deprecated settings alias and is ignored: the draw is the framebuffer resolution. The 1.0 ms draw ceiling below is still specified at half resolution; the draw that runs is full resolution. `max_particles` is clamped to 65535×64, the Vulkan 1.3 minimum compute group count times the workgroup size. There is no `.gfx` parser. `--fx-spawn` and `fx.spawn` place this one emitter. `fx.sort_ms` and `fx.overdraw_px` stay 0. `fx.sim_ms` and `fx.draw_ms` are lavapipe timestamps when a frame has run. They are not a score against the GTX 1060 ceilings in section 7.
+`sort` and `lit` are stored and written by the preset. Stage 1 does not dispatch a sort or a froxel light. `half_res` is a deprecated settings alias and is ignored: the draw is the framebuffer resolution. The 1.0 ms draw ceiling below is still specified at half resolution; the draw that runs is full resolution. `max_particles` is clamped to 65535×64, the Vulkan 1.3 minimum compute group count times the workgroup size. The stage-1 settings path ignores `.gfx` files. `--fx-spawn` and `fx.spawn` place this one emitter. `fx.sort_ms` and `fx.overdraw_px` stay 0. `fx.sim_ms` and `fx.draw_ms` are lavapipe timestamps when a frame has run. They are not a score against the GTX 1060 ceilings in section 7.
 
 ## 6. Data and settings
 `settings.particles`: `max_particles` (Low 64K / Med 256K / High 1M, clamped to 4,194,240), `sort` (Low off → WBOIT, Med/High on), `lit` (Low vertex-only, High per-particle froxel + GI), `depth_collision` (Med+). `half_res` remains a deprecated key and does not change the draw. Emitters `.gfx`: rate, burst, lifetime, shape, forces, curves, atlas frame, blend mode, `seed`.

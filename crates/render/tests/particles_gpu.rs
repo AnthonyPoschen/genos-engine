@@ -1175,3 +1175,41 @@ fn cpu_frame_ms(
     life.device.finish_particles().expect("finish");
     start.elapsed().as_secs_f64() * 1.0e3 / f64::from(frames)
 }
+
+#[test]
+fn a_dust_cloud_occludes_the_floor_but_cannot_show_through_it() {
+    use genos_render::effects::{present, Particle};
+    let (width, height, mut life) = open();
+    let mut camera = Camera::new(0.0, 2.0, 0.0);
+    camera.set_pose(Vec3::new(0.0, 1.7, 2.0), 0.0, -1.55);
+    let mut drawn = world(emitter(64, 0));
+    drawn.scene.lighting = LightingSettings::preset(LightingPreset::Low);
+    drawn.scene.lighting.compose_reuse = false;
+    drawn.scene.hdr = HdrSettings::for_preset(LightingPreset::Low);
+    drawn.scene.hdr.exposure_mode = ExposureMode::Fixed;
+    drawn.scene.hdr.ev100 = 0.;
+    drawn.scene.hdr.bloom = false;
+    drawn.scene.hdr.legacy_bytes = false;
+    let mut dust = Particle {
+        center: [0., 0.6, 2.],
+        radius: 0.3,
+        density: 2.,
+        color: [1., 0.4, 0.1],
+        opacity: 1.,
+        rotation: 0.,
+        seed: 414,
+        emission: 3.,
+    };
+    let clear = draw(&mut life, &drawn, &camera);
+    present(&mut drawn, &[dust]);
+    let visible = draw(&mut life, &drawn, &camera);
+    assert_eq!(life.device.particle_stats().draw_instances, 1);
+    dust.center[1] = -0.6;
+    present(&mut drawn, &[dust]);
+    let buried = draw(&mut life, &drawn, &camera);
+    present(&mut drawn, &[]);
+    let after = draw(&mut life, &drawn, &camera);
+    assert!(changed_pixels(&visible, &clear, width, height, 5).0 > 40);
+    assert_eq!(changed_pixels(&buried, &clear, width, height, 5).0, 0);
+    assert_eq!(changed_pixels(&after, &clear, width, height, 5).0, 0);
+}

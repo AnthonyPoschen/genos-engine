@@ -25,6 +25,8 @@ mod occ_grid;
 mod correctives;
 pub use correctives::CorrectiveTable;
 mod pack;
+mod effect_draw;
+pub mod effects;
 mod particle_sim;
 mod particles;
 mod pool;

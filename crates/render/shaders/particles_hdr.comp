@@ -7,7 +7,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D cards;
 
 layout(std430, set = 0, binding = 1) buffer SceneReferred {
-    vec4 px[];
+    uvec2 px[];
 } scene_lin;
 
 layout(push_constant) uniform Push {
@@ -21,8 +21,10 @@ void main() {
     }
     vec4 card = texelFetch(cards, ivec2(coord), 0);
     uint index = coord.y * pc.size.x + coord.x;
-    vec4 scene = scene_lin.px[index];
+    uvec2 data = scene_lin.px[index];
+    vec4 scene = vec4(unpackHalf2x16(data.x), unpackHalf2x16(data.y));
     float cover = clamp(card.a, 0.0, 1.0);
     scene.rgb = scene.rgb * (1.0 - cover) + card.rgb;
-    scene_lin.px[index] = scene;
+    scene.rgb = clamp(scene.rgb, vec3(-65504.), vec3(65504.));
+    scene_lin.px[index] = uvec2(packHalf2x16(scene.rg), packHalf2x16(scene.ba));
 }

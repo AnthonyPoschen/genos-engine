@@ -657,7 +657,7 @@ pub struct ParticleStats {
     pub max_particles: u32,
     /// Live cap.
     pub count: u32,
-    /// Indirect instances. Zero when the draw was suppressed.
+    /// Indirect instances plus visible world-space effects.
     pub draw_instances: u32,
 }
 

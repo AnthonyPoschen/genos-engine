@@ -1579,7 +1579,7 @@ impl Renderer {
         self.gpu
             .note_reflections(world, camera, aspect, quad_first, water);
         self.gpu
-            .note_particles(&world.scene.particles, camera, aspect);
+            .note_particles(world, camera, aspect);
         self.gpu.wire_on = wireframe;
         self.gpu.copy_picture = readback || self.keep_pictures;
         self.gpu.sync_lighting_settings(&world.scene)?;
@@ -2540,6 +2540,7 @@ struct Gpu {
     /// Stage-1 particle buffers. Absent until an emitter dispatches.
     particle_pass: Option<particle_pass::Pass>,
     /// The emitter the next compute step runs. None skips the dispatch.
+    effect_bytes: Vec<u8>,
     particle_job: Option<particle_pass::Job>,
     /// Seconds for the next particle step. Zero does not integrate or emit.
     particle_dt: f32,
@@ -3538,6 +3539,7 @@ impl Gpu {
                 media_ms: None,
                 media_groups: 1,
                 particle_pass: None,
+                effect_bytes: Vec::new(),
                 particle_job: None,
                 particle_dt: 0.0,
                 frame_dt: 1.0 / 60.0,

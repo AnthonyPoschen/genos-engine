@@ -1,4 +1,4 @@
-//! `genos-particles`: the stage-1 particle debug binary.
+//! `genos-particles`: the particle debug binary.
 //!
 //! Headless stats by default. `--screenshot` opens a window and writes one PNG.
 //! See `debug/particles/README.md`.
@@ -7,6 +7,8 @@
     clippy::disallowed_methods,
     reason = "this binary reads GENOS_FX_* once, in main, and passes ParticleEnv down"
 )]
+
+mod gfx;
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -25,7 +27,7 @@ const DT: f32 = 1.0 / 60.0;
 const MCP_ROOM: &str = include_str!("../../../examples/stress/scenes/room.rhai");
 
 const USAGE: &str = "\
-genos-particles: stage-1 particle debug binary
+genos-particles: particle debug binary
 
   --list                 print every scene and exit
   --scene NAME           scene to run (default burst)
@@ -42,6 +44,13 @@ genos-particles: stage-1 particle debug binary
   --fx-count N           live cap (GENOS_FX_COUNT)
   --fx-freeze            hold positions (GENOS_FX_FREEZE)
   --fx-spawn X,Y,Z       origin, and turn the emitter on
+  --gfx FILE             load a world-space effect instead of the CPU mirror
+  --burst N              initial particles (64 unless --rate is set)
+  --rate N               continuous particles per second (default 0)
+  --wind X,Y,Z           base wind in metres per second
+  --gust N               fractional gust strength (0 to 1)
+  --turbulence N         local variation in metres per second
+  --seed N               wind and source seed
   -h, --help             this text
 
 A plain run prints one fx.* line from the CPU mirror. sim_ms and draw_ms are 0
@@ -88,6 +97,7 @@ struct Options {
     out: String,
     mcp_port: Option<u16>,
     cli: ParticleCli,
+    gfx: gfx::Options,
 }
 
 fn main() -> ExitCode {
@@ -112,6 +122,9 @@ fn run() -> Result<(), String> {
     let info = scene(&opts.scene)?;
     let frames = opts.frames.unwrap_or(info.frames);
     let settings = tuned(&opts, info)?;
+    if let Some(file) = &opts.gfx.file {
+        return gfx::run(file, &opts, &settings, frames);
+    }
     if let Some(port) = opts.mcp_port {
         return serve(info, settings, opts.dt, port);
     }
@@ -136,7 +149,13 @@ fn run() -> Result<(), String> {
         let path = std::path::PathBuf::from(&opts.out)
             .join("particles")
             .join(format!("{}.png", info.name));
-        write_shot(&settings, opts.dt, frames, &path)?;
+        write_shot(
+            &proof_world(&settings),
+            &Camera::new(0.0, 2.0, 0.0),
+            opts.dt,
+            frames,
+            &path,
+        )?;
         eprintln!("screenshot {}", path.display());
     }
     println!("{}", stats_line(&settings, &sim));
@@ -267,7 +286,8 @@ fn stats_line(settings: &ParticleSettings, sim: &CpuParticles) -> String {
 }
 
 fn write_shot(
-    settings: &ParticleSettings,
+    world: &World,
+    camera: &Camera,
     dt: f32,
     frames: u32,
     path: &std::path::Path,
@@ -281,15 +301,13 @@ fn write_shot(
         frame.height,
     )?;
     let mut life = Lifecycle::new(window, renderer, permit);
-    let world = proof_world(settings);
-    let camera = Camera::new(0.0, 2.0, 0.0);
     let mut pixels = None;
     let frames = frames.max(1);
     for index in 0..frames {
         let _ = life.window.pump();
         life.device.set_particle_dt(dt);
         let read = index + 1 == frames;
-        pixels = life.device.draw(&world, &camera, read)?;
+        pixels = life.device.draw(world, camera, read)?;
     }
     let pixels = pixels.ok_or_else(|| "screenshot draw returned no picture".to_string())?;
     if let Some(parent) = path.parent() {
@@ -388,6 +406,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
         out: "genos-debug".into(),
         mcp_port: None,
         cli: ParticleCli::default(),
+        gfx: gfx::Options::default(),
     };
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
@@ -396,6 +415,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
             "--list" => opts.list = true,
             "--replay" => opts.replay = true,
             "--screenshot" => opts.screenshot = true,
+            "--gfx" => opts.gfx.file = Some(need(&mut args, &arg)?),
+            "--burst" | "--rate" | "--wind" | "--gust" | "--turbulence" | "--seed" => {
+                let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
+                opts.gfx.set(&arg, &value)?;
+            }
             "--scene" => opts.scene = need(&mut args, "--scene")?,
             "--frames" => opts.frames = Some(parse_u32("frames", &need(&mut args, "--frames")?)?),
             "--dt" => opts.dt = parse_f32("dt", &need(&mut args, "--dt")?)?,
@@ -430,6 +454,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
             }
             other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
         }
+    }
+    if opts.gfx.custom && opts.gfx.file.is_none() {
+        return Err("effect options require --gfx FILE".into());
     }
     Ok(Some(opts))
 }
