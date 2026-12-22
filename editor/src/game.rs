@@ -37,7 +37,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
-                println!("{title}\n  --aa MODE   override project AA with off, fxaa or taa at native resolution\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt beside the executable.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
+                println!("{title}\n  --aa MODE   override project AA with off, fxaa, taa, fsr or dlaa at native resolution\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt beside the executable.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
                 return Ok(());
             }
             Some("--aa") => {

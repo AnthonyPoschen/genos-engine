@@ -23,11 +23,11 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 
 In the `genos-engine` project window, choose **Settings → Rendering → Antialiasing**.
 The editor saves this display preference separately from the project.
-For a private project-server `screenshot`, pass `aa` as `off`, `fxaa` (default) or
-`taa`. The reply includes the selected mode. A TAA screenshot draws 16 warmup
+For a private project-server `screenshot`, pass `aa` as `off`, `fxaa` (default),
+`taa`, `fsr` or `dlaa`. See the [optional adapters](../../../tools/native-aa/README.md). A temporal screenshot draws 16 warmup
 frames before it reads back the image.
 
-For `genos-editor` and installed games, `--aa off|fxaa|taa` overrides the
+For `genos-editor` and installed games, `--aa off|fxaa|taa|fsr|dlaa` overrides the
 project choice for that run, including Play and frame captures. For example,
 `genos-editor --headless --aa taa --frames 96 --out genos-debug/taa` saves
 the last frame at native resolution. The editor defaults to FXAA. Projects

@@ -110,7 +110,7 @@ impl Captures {
         let mut camera = picture.camera.clone();
         let world = worlds.get(&picture, &mut camera, None, None)?;
         renderer.set_antialias(aa);
-        if matches!(aa, Antialias::Taa | Antialias::Fsr) {
+        if matches!(aa, Antialias::Taa | Antialias::Fsr | Antialias::Dlaa) {
             const WARMUP_FRAMES: usize = 16;
             for _ in 0..WARMUP_FRAMES {
                 renderer.draw(world, &camera, false)?;

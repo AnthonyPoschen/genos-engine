@@ -55,7 +55,7 @@ pub(super) struct Control {
 
 impl Setting {
     pub const SCENE: &'static [Self] = &[Self::View, Self::Preset, Self::Sky];
-    const AA: &[Antialias] = &[Antialias::Off, Antialias::Fxaa, Antialias::Taa, Antialias::Fsr];
+    const AA: &[Antialias] = &[Antialias::Off, Antialias::Fxaa, Antialias::Taa, Antialias::Fsr, Antialias::Dlaa];
     fn aa_modes() -> impl Iterator<Item = Antialias> {
         Self::AA.iter().copied().filter(|mode| mode.installed())
     }

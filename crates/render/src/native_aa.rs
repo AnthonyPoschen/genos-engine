@@ -225,3 +225,38 @@ impl Gpu {
         Ok(())
     }
 }
+
+// VkPhysicalDeviceBufferDeviceAddressFeatures. NGX also requires both NVX
+// extensions and push descriptors. Leave non-NVIDIA device creation alone.
+#[repr(C)]
+struct NativeAddress {
+    s_type: u32,
+    next: *const c_void,
+    address: u32,
+    capture: u32,
+    multi_device: u32,
+}
+
+impl NativeAddress {
+    fn enable(extensions: &mut Vec<*const c_char>, listed: &[u8], count: u32) -> Option<Self> {
+        let names = [
+            c"VK_NVX_binary_import",
+            c"VK_NVX_image_view_handle",
+            c"VK_KHR_buffer_device_address",
+            c"VK_KHR_push_descriptor",
+        ];
+        if native_library(Antialias::Dlaa).is_none()
+            || !names.iter().all(|name| extension_listed(listed, count, name.to_bytes()))
+        {
+            return None;
+        }
+        extensions.extend(names.map(|name| name.as_ptr()));
+        Some(Self {
+            s_type: 1_000_257_000,
+            next: std::ptr::null(),
+            address: 1,
+            capture: 0,
+            multi_device: 0,
+        })
+    }
+}

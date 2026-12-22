@@ -1264,7 +1264,7 @@ impl Renderer {
             lens.shift = mask.shift_px;
         }
         let (projection, relative_z) = world.projection(camera, aspect);
-        let temporal = matches!(self.gpu.antialias, Antialias::Taa | Antialias::Fsr) && self.gpu.defocus == 0.
+        let temporal = matches!(self.gpu.antialias, Antialias::Taa | Antialias::Fsr | Antialias::Dlaa) && self.gpu.defocus == 0.
             && crate::gate::guard(crate::gate::TEMPORAL_AA)
             && self.gpu.lighting_active() && self.gpu.antialias.fxaa_layout(self.gpu.format).is_some()
             && self.scope.is_none() && !wireframe && camera.parallel_half <= 0.
@@ -3044,7 +3044,7 @@ impl Gpu {
                 app_version: 1,
                 engine: app_name.as_ptr() as *const c_char,
                 engine_version: 1,
-                api: if native_library(Antialias::Fsr).is_some() { API_VERSION | (2 << 12) } else { API_VERSION },
+                api: if native_library(Antialias::Fsr).is_some() || native_library(Antialias::Dlaa).is_some() { API_VERSION | (2 << 12) } else { API_VERSION },
             };
             #[repr(C)]
             struct InstInfo {
@@ -3337,9 +3337,10 @@ impl Gpu {
                 exts: *const *const c_char,
                 features: *const c_void,
             }
+            let native_address = NativeAddress::enable(&mut dev_exts, &dev_listed, dev_ext_count);
             let dev_info = DevInfo {
                 s_type: 3,
-                next: std::ptr::null(),
+                next: native_address.as_ref().map_or(std::ptr::null(), |a| std::ptr::from_ref(a).cast()),
                 flags: 0,
                 queue_count: queue_info_count,
                 queues: queue_infos.as_ptr(),

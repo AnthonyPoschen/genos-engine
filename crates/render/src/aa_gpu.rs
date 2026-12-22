@@ -606,7 +606,7 @@ impl Gpu {
             self.prepare_temporal(slot)?;
             self.memory_barrier(0x80 | 0x800 | 0x1000, 0x800, 0x40 | 0x1000, 0x20 | 0x40);
         }
-        if self.temporal.active && self.antialias == Antialias::Fsr {
+        if self.temporal.active && matches!(self.antialias, Antialias::Fsr | Antialias::Dlaa) {
             self.dispatch_native_aa(slot, layout)?;
         } else {
             self.dispatch_aa(slot, layout);

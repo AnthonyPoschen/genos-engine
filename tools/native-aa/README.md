@@ -37,3 +37,22 @@ depth in R32F and current-to-previous unjittered pixel displacements in
 RG16F. The result is repacked with the input alpha. The camera accounts
 for motion of static surfaces. Moving objects lack individual velocities.
 Use the renderer record for the scope, debug and format exclusions.
+
+## NVIDIA DLAA
+
+Use the [NVIDIA DLSS v310.9.16 SDK](https://github.com/NVIDIA/DLSS/tree/v310.9.16)
+with Vulkan headers, a C++17 compiler and the Vulkan loader on Linux x86-64.
+Read the [SDK terms](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt)
+before use. The bridge uses the release runtime from that checkout.
+Keep it in place or supply a persistent runtime directory as the third argument. This recipe is for local development only.
+
+```sh
+CPLUS_INCLUDE_PATH=/path/to/Vulkan-Headers/include bash tools/native-aa/dlaa/build.sh /path/to/DLSS target/release/libgenos_dlaa.so
+target/release/genos-editor --aa dlaa
+```
+
+The installer does not bundle any NVIDIA files in the source repository.
+The renderer requests NVX binary import, NVX image view handles, KHR push
+descriptors and buffer device address on devices listing all four extensions.
+The SDK checks GPU availability on initialization. DLAA renders at the same
+input and output extent and uses the same motion and depth inputs as FSR.
