@@ -109,12 +109,15 @@ void main() {
         dst.pixels[index] = packed;
         return;
     }
+    // Sum parallel second differences across three columns or three rows.
+    // Mixing the axes ties the two scores on a one-pixel line, letting
+    // even one code of noise randomly reverse the filter direction.
     float edge_h = abs(luma_n + luma_s - 2.0 * luma_m) * 2.0
-        + abs(luma_nw + luma_ne - 2.0 * luma_n)
-        + abs(luma_sw + luma_se - 2.0 * luma_s);
-    float edge_v = abs(luma_e + luma_w - 2.0 * luma_m) * 2.0
         + abs(luma_nw + luma_sw - 2.0 * luma_w)
         + abs(luma_ne + luma_se - 2.0 * luma_e);
+    float edge_v = abs(luma_e + luma_w - 2.0 * luma_m) * 2.0
+        + abs(luma_nw + luma_ne - 2.0 * luma_n)
+        + abs(luma_sw + luma_se - 2.0 * luma_s);
     bool horizontal = edge_h >= edge_v;
     float luma_neg = horizontal ? luma_n : luma_w;
     float luma_pos = horizontal ? luma_s : luma_e;
@@ -123,40 +126,57 @@ void main() {
     int pair = grad_pos >= grad_neg ? 1 : -1;
     float luma_end = pair > 0 ? luma_pos : luma_neg;
     float gradient = max(grad_pos, grad_neg);
-    float luma_avg = 0.5 * (luma_m + luma_end);
+    const float HALF_PIXEL = 0.5;
+    const float END_THRESHOLD = 0.25;
+    const int SEARCH = 8;
     ivec2 along = horizontal ? ivec2(1, 0) : ivec2(0, 1);
     ivec2 perp = horizontal ? ivec2(0, pair) : ivec2(pair, 0);
-    int pos_end = 12;
-    int neg_end = 12;
-    for (int step = 1; step <= 12; step++) {
-        if (pos_end == 12) {
-            ivec2 at = pixel + along * step + perp;
-            float sample_l = luma_of(unpack_rgb(load_at(at.x, at.y)));
-            if (abs(sample_l - luma_avg) >= gradient * 0.25) {
-                pos_end = step;
+    // Search along the boundary. A single tap on the far side already
+    // differs from the midpoint by half the gradient on a straight edge.
+    float midpoint = (luma_m + luma_end) * HALF_PIXEL;
+    int nearest = SEARCH;
+    int farthest = 0;
+    float departure = 0.0;
+    for (int side = -1; side <= 1; side += 2) {
+        int distance_px = SEARCH;
+        float delta = 0.0;
+        for (int step = 1; step < SEARCH; ++step) {
+            ivec2 a = pixel + along * (side * step);
+            ivec2 b = a + perp;
+            vec3 sum = unpack_rgb(load_at(a.x, a.y)) + unpack_rgb(load_at(b.x, b.y));
+            delta = luma_of(sum) * HALF_PIXEL - midpoint;
+            if (abs(delta) >= gradient * END_THRESHOLD) {
+                distance_px = step;
+                break;
             }
         }
-        if (neg_end == 12) {
-            ivec2 at = pixel - along * step + perp;
-            float sample_l = luma_of(unpack_rgb(load_at(at.x, at.y)));
-            if (abs(sample_l - luma_avg) >= gradient * 0.25) {
-                neg_end = step;
-            }
+        if (distance_px < nearest) {
+            nearest = distance_px;
+            departure = delta;
         }
+        farthest = max(farthest, distance_px);
     }
-    float span = float(pos_end + neg_end);
-    float shorter = float(min(pos_end, neg_end));
-    float pixel_offset = clamp(0.5 - shorter / span, 0.0, 1.0);
-    float neighbor_l = (luma_n + luma_s + luma_e + luma_w) * 0.25;
-    float subpixel = clamp((abs(neighbor_l - luma_m) / contrast - 0.25) * (1.0 / 0.75), 0.0, 1.0);
-    subpixel = subpixel * subpixel;
-    float blend = max(pixel_offset, subpixel);
-    if (blend < 1.0 / 255.0) {
-        dst.pixels[index] = packed;
-        return;
+    float edge = departure * (luma_m - midpoint) < 0.0
+        ? HALF_PIXEL - float(nearest) / float(nearest + farthest) : 0.0;
+
+    // A narrow face can cover just one sample between two similar
+    // surfaces. Use both sides so the result doesn't flip with the
+    // stronger gradient. Keep some contrast even for an isolated wire.
+    const float THIN_WEIGHT = 0.84;
+    const float MIN_CONTRAST = 0.08;
+    const float FULL_CONTRAST = 0.24;
+    float thin = max(0.0, abs(luma_m - HALF_PIXEL * (luma_pos + luma_neg)) - HALF_PIXEL * abs(luma_pos - luma_neg));
+    float coverage = THIN_WEIGHT * smoothstep(MIN_CONTRAST, FULL_CONTRAST, thin);
+    ivec2 across = pixel + perp;
+    vec3 neighbor = unpack_rgb(load_at(across.x, across.y));
+    // Even an axis-aligned step has unknown coverage inside its texel.
+    const float MIN_EDGE_BLEND = 0.10;
+    vec3 rgb = mix(rgb_m, neighbor, max(edge, MIN_EDGE_BLEND * gradient / contrast));
+    if (coverage > 0.0) {
+        ivec2 opposite = pixel - perp;
+        vec3 pair_rgb = (neighbor + unpack_rgb(load_at(opposite.x, opposite.y))) * HALF_PIXEL;
+        rgb = mix(rgb, pair_rgb, coverage);
     }
-    vec3 rgb_end = unpack_rgb(load_at(pixel.x + perp.x, pixel.y + perp.y));
-    vec3 rgb = mix(rgb_m, rgb_end, blend);
     if (push.bits == 8u) {
         rgb = dither8(rgb, uvec2(pixel));
     }

@@ -708,7 +708,7 @@ fn draw_frame(
     }
     let preview = rig.preview.as_deref().filter(|_| rig.editor.viewer_document().is_none());
     let studio = preview.and_then(preview::Preview::world);
-    let default_aa = if studio.is_some() || rig.vehicle.is_some() { Antialias::Fxaa } else { Antialias::Off };
+    let default_aa = Antialias::Fxaa;
     rig.camera.roll = preview.map_or(0.0, preview::Preview::camera_roll);
     preview::apply_graphics(renderer, preview, rig.launch_filter, default_aa);
     let pixels = if let Some(screen) = rig.preview.as_ref().and_then(|p| p.screen()) {

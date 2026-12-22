@@ -203,7 +203,10 @@ fn the_picture_switches_filters_and_off_matches_again() {
     let width = renderer.width();
     let height = renderer.height();
     let world = silhouette_world();
-    let camera = Camera::new(0.0, 4.0, 0.0);
+    // Offset by half a pixel so the tip lands on a sample.
+    let depth = 4.0;
+    let half_pixel = depth * Camera::new(0.0, depth, 0.0).view_tan / height as f32;
+    let camera = Camera::new(half_pixel, depth, 0.0);
     assert_eq!(renderer.antialias(), Antialias::Off);
 
     let _warmup = draw(window, renderer, &world, &camera);
@@ -240,6 +243,26 @@ fn the_picture_switches_filters_and_off_matches_again() {
 
     renderer.set_antialias(Antialias::Fxaa);
     let fxaa = draw(window, renderer, &world, &camera);
+    // The tip narrows to a single bright sample between dark neighbours.
+    let (tx, ty) = project(&camera, width, height, [0.0, 2.4, 0.0]);
+    let (left, top, right, bottom) = window_around(tx, ty, width, height, 8);
+    let mut thin = 0;
+    let mut reduction = 0;
+    for y in top..bottom {
+        for x in left + 1..right - 1 {
+            let center = channels(&off, width, x, y)[0];
+            let side = channels(&off, width, x - 1, y)[0].max(channels(&off, width, x + 1, y)[0]);
+            if center.saturating_sub(side) > 100 {
+                thin += 1;
+                reduction += i32::from(center) - i32::from(channels(&fxaa, width, x, y)[0]);
+            }
+        }
+    }
+    assert!(thin > 0, "the tip must produce a one-pixel highlight");
+    assert!(reduction > 50 * thin, "thin highlights still have full contrast");
+    let moved = draw(window, renderer, &world, &Camera::new(0.0, 4.0, 0.15));
+    assert!(moved != fxaa);
+    assert!(draw(window, renderer, &world, &camera) == fxaa, "previous view left a trail");
     renderer.set_antialias(Antialias::Off);
     let again = draw(window, renderer, &world, &camera);
 
