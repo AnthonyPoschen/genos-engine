@@ -8,5 +8,19 @@ test-threads = 1
 fail-fast = false
 # Name every test that runs for a minute or more, so the shard balance and the
 # slow tests stay visible in the job log.
-slow-timeout = { period = "60s" }
+slow-timeout = { period = "60s", terminate-after = 4 }
 final-status-level = "slow"
+
+# A test that runs 4 periods (240 s) is killed and fails with its own name,
+# instead of the whole 45-minute job timing out with no name. The slowest test
+# outside the four GPU reference crates below took 73 s on the house runners
+# (master and soldier-v2-s2 runs of 8 Dec 2026: genos-fog-ref froxel 73 s, then
+# genos-cook lod 34 s and meshkernel band_smooth 32 s), so 240 s is 3.3x that. An oversized fixture shows up as a
+# named failure in 4 minutes. Shrink the fixture; do not raise this number.
+
+# The GPU reference crates run CPU path tracers on lavapipe. The slowest took
+# 209 s (genos-debug triangles_match_the_analytic_reference, 207 s on a second
+# run), genos-restir-ref 160 s in release. 8 periods (480 s) is 2.3x the slowest.
+[[profile.ci.overrides]]
+filter = "package(=genos-render) | package(=genos-stress) | package(=genos-debug) | package(=genos-restir-ref)"
+slow-timeout = { period = "60s", terminate-after = 8 }
