@@ -109,3 +109,27 @@ fn panel(x: f32, y: f32, z: f32, half: f32) -> [[f32; 3]; 4] {
         [x - half, y + half, z],
     ]
 }
+
+#[test]
+fn splitting_a_lamp_preserves_the_light_reflected_onto_a_wall() {
+    use genos_scene::{Light, Vec3};
+    let (_gpu, mut owner) = open();
+    let mut wall = super::wall_bounce(&mut owner);
+    let mut measure = |count: u16| {
+        let mut world = super::ground_bounce_scene(0., 0., super::BounceScene::Open);
+        world.scene.sky = None;
+        for _ in 0..count {
+            world.scene.push_light(Light {
+                position: Vec3::new(0., 3., 1.5),
+                direction: Vec3::ZERO,
+                color: [0.6 / f32::from(count); 3],
+            });
+        }
+        wall(&world)
+    };
+    let single = measure(1);
+    let split = measure(35);
+    eprintln!("wall bounce with one lamp {single:?}, with 35 lamps {split:?}");
+    assert!(single[0] > 20 && single[0] < 240);
+    assert!(single.into_iter().zip(split).all(|(a, b)| a.abs_diff(b) <= 2));
+}

@@ -107,15 +107,55 @@ vec3 received(uint link, uint src, vec3 sky, vec3 ground) {
     return lighting_unpack_rgb9e5(land_word(land_values(link)+src));
 }
 
+// In dense scenes several lanes share a surface. Keep the full lamp
+// list and combine in a fixed order, independent of dispatch timing.
+shared vec3 contributions[64];
+void direct_surface(uint index) {
+    uint lanes = pc.lamp.w;
+    uint lane = gl_LocalInvocationIndex % lanes;
+    uint id = 1u + pc.dims.w + index / lanes;
+    vec3 direct = vec3(0.0);
+    if (id <= land_count()) {
+        uint point = land_point(id);
+        vec3 pos = land_vec(point);
+        vec3 n = land_vec(point+3u);
+        vec3 albedo = land_vec(point+6u);
+        // Use the same lamp falloff as direct shading. Point lamp
+        // shadows end at the light. The sun is directional.
+        LampList list = lamps_at(pos);
+        [[dont_unroll]] for (uint i = lane; i < list.suns.y + list.near.y; i += lanes) {
+            Lamp lamp = lamp_list_get(list,i);
+            bool sun = lamp.pos.w > CONE_HALF;
+            if (sun && !cone_sun_on()) continue;
+            vec3 target;
+            vec3 l = lamp_light(lamp,pos,n,false,target);
+            if (!any(greaterThan(l,vec3(0.0)))) continue;
+            vec3 dir = sun ? -normalize(lamp.pos.xyz) : normalize(target-pos);
+            float limit = sun ? 1e30 : length(target-pos);
+            vec3 unused;
+            if (!landscape_query(pos,n*LANDSCAPE_LIFT,dir,false,limit,unused) &&
+                !solid_hit(pos+n*LANDSCAPE_LIFT,dir,limit)) direct += albedo*l/CONE_PI;
+        }
+    }
+    if (lanes > 1u) {
+        contributions[gl_LocalInvocationIndex] = direct;
+        barrier();
+        if (lane != 0u) return;
+        for (uint i = 1u; i < lanes; ++i) direct += contributions[gl_LocalInvocationIndex+i];
+    }
+    if (id <= land_count()) land_store(land_values(id), lighting_pack_rgb9e5(direct));
+}
+
 void main() {
     land_level = pc.params.y;
     uint stage = pc.params.x;
     uint index = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y*gl_NumWorkGroups.x*64u;
+    if (stage == 1u) {
+        direct_surface(index);
+        return;
+    }
     uint batch = pc.lamp.w - pc.dims.w;
     uint id = 1u + (stage == 0u ? index / batch : index);
-    // Replacement direct-light batches begin at a workgroup boundary.
-    // The initial field and full relights start at zero.
-    if (stage == 1u) id += pc.dims.w;
     if (id > land_count()) return;
     uint point = land_point(id);
     vec3 pos = land_vec(point);
@@ -170,27 +210,6 @@ void main() {
             total += w;
         }
         if (total > 0.0) land_store(values+5u-src,lighting_pack_rgb9e5(sum/total));
-        return;
-    }
-    if (stage == 1u) {
-        vec3 direct = vec3(0.0);
-        // Use the same lamp falloff as direct shading. Point lamp
-        // shadows end at the light. The sun is directional.
-        LampList list = lamps_at(pos);
-        [[dont_unroll]] for (uint i = 0u; i < list.suns.y + list.near.y; ++i) {
-            Lamp lamp = lamp_list_get(list,i);
-            bool sun = lamp.pos.w > CONE_HALF;
-            if (sun && !cone_sun_on()) continue;
-            vec3 target;
-            vec3 l = lamp_light(lamp,pos,n,false,target);
-            if (!any(greaterThan(l,vec3(0.0)))) continue;
-            vec3 dir = sun ? -normalize(lamp.pos.xyz) : normalize(target-pos);
-            float limit = sun ? 1e30 : length(target-pos);
-            vec3 unused;
-            if (!landscape_query(pos,n*LANDSCAPE_LIFT,dir,false,limit,unused) &&
-                !solid_hit(pos+n*LANDSCAPE_LIFT,dir,limit)) direct += albedo*l/CONE_PI;
-        }
-        land_store(values, lighting_pack_rgb9e5(direct));
         return;
     }
     vec3 sky = cone_sky_on() ? scene.sky.rgb : vec3(0.0);

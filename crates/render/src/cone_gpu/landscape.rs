@@ -262,6 +262,7 @@ const LANDSCAPE_STAGES: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11];
 
 #[derive(Default)]
 struct LandscapePreparation {
+    edges: usize,
     stage: usize,
     region: usize,
     inputs: Option<(u64, u32)>,
@@ -333,24 +334,41 @@ fn direct_groups(total: u32, sweep: std::ops::Range<u32>) -> std::ops::Range<u32
 }
 
 impl Gpu {
-    fn trace_landscape(&self, mut pass: [u32; 12], surfaces: u32, start: u32, batch: u32) -> u32 {
-        pass[3] = start;
-        pass[11] = (start + batch).min(LANDSCAPE_PAIRS);
-        let n = u64::from(surfaces);
+    fn trace_edges(&self, mut pass: [u32; 12], samples: u32) {
+        pass[4] = 9;
+        self.cone_dispatch(21, pass, cone_line(u64::from(samples)));
+    }
+
+    fn trace_landscape(&self, pass: [u32; 12], surfaces: u32, start: u32, batch: u32) -> u32 {
         if start == 0 {
-            let mut edges = pass;
-            edges[4] = 9;
-            self.cone_dispatch(21, edges, cone_line(n));
-            // land_match reads the edge planes in the first link batch.
+            self.trace_edges(pass, surfaces);
             self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
         }
-        self.cone_dispatch(21, pass, cone_line(n * u64::from(pass[11] - start)));
+        self.trace_links(pass, surfaces, start, batch)
+    }
+
+    fn trace_links(&self, mut pass: [u32; 12], surfaces: u32, start: u32, batch: u32) -> u32 {
+        pass[3] = start;
+        pass[11] = (start + batch).min(LANDSCAPE_PAIRS);
+        let rays = u64::from(surfaces) * u64::from(pass[11] - start);
+        self.cone_dispatch(21, pass, cone_line(rays));
         pass[11]
     }
 
+    fn direct_landscape(&self, mut pass: [u32; 12], samples: u32) {
+        let lanes = if self.cone.scene_lights >= 32 { 8 } else { 1 };
+        pass[4] = 1;
+        pass[11] = lanes;
+        self.cone_dispatch(21, pass, cone_line(u64::from(samples) * u64::from(lanes)));
+    }
+
     fn solve_landscape(&self, mut pass: [u32; 12], samples: u32, stage: u32) {
-        pass[4] = stage;
-        self.cone_dispatch(21, pass, cone_line(u64::from(samples)));
+        if stage == 1 {
+            self.direct_landscape(pass, samples);
+        } else {
+            pass[4] = stage;
+            self.cone_dispatch(21, pass, cone_line(u64::from(samples)));
+        }
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
     }
 
@@ -363,7 +381,14 @@ impl Gpu {
         let next = &self.cone.next_dispatch;
         let start = self.cone.next_pairs;
         let mut done = false;
-        if start < LANDSCAPE_PAIRS {
+        // Each surface needs four edge rays before the first visibility
+        // pair can use land_match. Limit the setup work on a large move.
+        if let Some((level, samples)) = next.missing_samples().nth(self.cone.preparation.edges) {
+            pass[5] = level;
+            self.trace_edges(pass, samples);
+            self.cone.preparation.edges += 1;
+            self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+        } else if start < LANDSCAPE_PAIRS {
             let samples = next.missing_samples().map(|(_, n)| n).sum::<u32>();
             let batch = (4 * LANDSCAPE_BATCH / samples.max(1)).clamp(1, 4);
             // Independent regions use disjoint ranges. The link and
@@ -380,15 +405,14 @@ impl Gpu {
             let mut base = 0;
             for (level, n) in next.missing_samples() {
                 pass[5] = level;
-                self.trace_landscape(pass, n, start, batch);
+                self.trace_links(pass, n, start, batch);
                 let stop = base + n.div_ceil(64);
                 let first = slice.start.max(base);
                 let last = slice.end.min(stop);
                 if first < last && self.cone.preparation.inputs.is_some() {
                     let mut direct = pass;
                     direct[3] = (first - base) * 64;
-                    direct[4] = 1;
-                    self.cone_dispatch(21, direct, (last - first, 1));
+                    self.direct_landscape(direct, (last - first) * 64);
                 }
                 base = stop;
             }

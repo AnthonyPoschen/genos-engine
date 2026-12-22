@@ -451,6 +451,11 @@ Larger jumps clear it. The near clip leads by at most 2 m. Roof scoring
 looks one measured build ahead, capped at 32 m per axis. A flight through
 empty space keeps the existing GPU field when all region offsets match.
 
+The replacement traces four edge rays per surface for one incoming
+region per frame. This adds one frame per missing region to preparation
+and keeps that work separate from the first visibility rays. The first
+field still builds edges immediately because no previous field is visible.
+
 The replacement traces visibility in batches and shades each new
 region's direct contribution once during that sweep. The renderer splits
 the surface samples across eight batches of workgroups. A dense region
@@ -460,6 +465,15 @@ current frame. Seven exchanges and two filters run over subsequent
 frames, up to 65,536 surface updates per frame. A light change invalidates
 a partial solve. The previous frame keeps its own descriptors and buffers
 until its fence signals. No device-wide wait is needed for a normal swap.
+
+With 32 or more scene lights, eight GPU threads share the lamp list for
+each surface. They sum the contributions in a fixed order. Smaller scenes
+use one thread per surface. Both paths test all lamps that reach it.
+Run `cargo test -p genos-render --test gate_presented splitting_a_lamp`
+to compare the reflected light from one lamp and 35 lamps of equal
+combined intensity. For flight performance, compare the slowest frames
+and count frames over budget with `GENOS_GPU_TIMES=1`. Stationary
+`lighting.cone_stats` samples can miss the entire region update.
 
 Run `cargo test -p genos-render --lib landscape_preparation_tests` for
 prediction, completion and invalidation. Use
