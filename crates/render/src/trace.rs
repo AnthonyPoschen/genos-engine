@@ -364,8 +364,13 @@ fn spotlight_weight(scene: &Scene, index: usize, toward: [f32; 3], dist2: f32) -
         t * t * (3.0 - 2.0 * t)
     };
     let cosine = -dot(xyz(spot.axis), toward);
-    smooth((cosine - spot.outer_cos) * 2.0 / (1.0 - spot.outer_cos))
-        * smooth((1.0 - dist2.sqrt() / spot.range_m) * 5.0)
+    let angular = if spot.soft_spill {
+        let x = (2.0 * (1.0 - cosine) / (1.0 - spot.outer_cos) - 1.0).max(0.0);
+        smooth(2.0 * cosine) * (0.0012 + 0.9988 / (1.0 + 7.0 * x * x))
+    } else {
+        smooth((cosine - spot.outer_cos) * 2.0 / (1.0 - spot.outer_cos))
+    };
+    angular * smooth((1.0 - dist2.sqrt() / spot.range_m) * 5.0)
 }
 
 fn spin_light(direction: genos_scene::Vec3, yaw: f32) -> genos_scene::Vec3 {
@@ -975,6 +980,35 @@ mod tests {
             __scene.particles = genos_scene::ParticleSettings::default();
             __scene
         }
+    }
+
+    #[test]
+    fn foreground_rises_into_the_headlight_without_a_dark_gap() {
+        let lamp = Light {
+            position: Vec3::new(0., 1., 0.),
+            color: [24., 21., 16.],
+            direction: Vec3::ZERO,
+        };
+        let mut scene = room(vec![lamp], vec![], vec![]);
+        let axis = Vec3::new(0., -0.08, -1.);
+        let road = |s: &Scene, ahead: f32, side: f32| {
+            direct_light(s, [side, 0., -ahead], [0., 1., 0.])[0]
+        };
+        assert!(scene.aim_spotlight(0, axis, 22., 45.));
+        let core = road(&scene, 4., 0.);
+        assert!(core > 0.);
+        assert_eq!(road(&scene, 0.5, 1.), 0.);
+        assert!(scene.aim_headlight(0, axis, 22., 45.));
+        assert_eq!(road(&scene, 4., 0.), core);
+        assert_eq!(road(&scene, -1., 0.), 0.);
+        let mut previous = 0.;
+        for step in 1_u16..=25 {
+            let next = road(&scene, f32::from(step) / 10., 0.);
+            assert!(next > previous, "at {step} dm, {next} after {previous}");
+            previous = next;
+        }
+        let side = road(&scene, 0.5, 1.);
+        assert!(side > 0. && side < road(&scene, 0.5, 0.));
     }
 
     #[test]

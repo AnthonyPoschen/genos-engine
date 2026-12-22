@@ -65,7 +65,7 @@ mod tests {
         let mut memory = FrameMemory::default();
         for axis in [Vec3::X, Vec3::Z] {
             world.scene.light_mut(515).position = axis * 3.0;
-            assert!(world.scene.aim_spotlight(515, axis, 30.0, 45.0));
+            assert!(world.scene.aim_headlight(515, axis, 30.0, 45.0));
             let pack = pack_frame(&world, &view, [0.0; 3], &mut memory);
             let bytes = scene_bytes(&pack);
             let read_u32 = |i: usize| {
@@ -84,6 +84,7 @@ mod tests {
             assert_eq!(float(cone + 2), axis.z);
             assert_eq!(float(cone + 3), 30.0_f32.to_radians().cos());
             assert_eq!(read_u32(cone + 4), 515);
+            assert_eq!(read_u32(cone + 5), 1);
         }
     }
 }

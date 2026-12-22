@@ -1417,7 +1417,8 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
             push_f32(&mut bytes, value);
         }
         push_u32(&mut bytes, index as u32);
-        bytes.extend_from_slice(&[0; 12]);
+        push_u32(&mut bytes, u32::from(spot.soft_spill));
+        bytes.extend_from_slice(&[0; 8]);
     }
     for word in &grid.words {
         push_u32(&mut bytes, *word);

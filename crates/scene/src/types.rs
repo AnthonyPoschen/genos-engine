@@ -195,6 +195,7 @@ pub struct Light {
 pub struct Spotlight {
     pub axis: Vec3,
     pub outer_cos: f32,
+    pub soft_spill: bool,
     pub range_m: f32,
 }
 

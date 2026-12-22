@@ -407,10 +407,29 @@ impl Scene {
         }
         let spot = crate::Spotlight {
             axis: direction.normalize(),
+            soft_spill: false,
             outer_cos: half_angle_degrees.to_radians().cos(),
             range_m,
         };
         self.spotlights.insert(handle, spot);
+        true
+    }
+
+    /// Aim a spotlight with a continuous falloff into the forward hemisphere.
+    /// The half angle describes the primary beam. The faint spill shares its shadow.
+    pub fn aim_headlight(
+        &mut self,
+        index: usize,
+        direction: crate::Vec3,
+        half_angle_degrees: f32,
+        range_m: f32,
+    ) -> bool {
+        if !self.aim_spotlight(index, direction, half_angle_degrees, range_m) {
+            return false;
+        }
+        if let Some(spot) = self.spotlights.get_mut(&self.light_order[index]) {
+            spot.soft_spill = true;
+        }
         true
     }
 

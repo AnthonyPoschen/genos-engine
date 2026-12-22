@@ -6502,6 +6502,7 @@ fn hash_spotlights(pack: &crate::pack::Pack, hasher: &mut std::collections::hash
     use std::hash::Hash;
     for (index, spot) in &pack.spotlights {
         index.hash(hasher);
+        spot.soft_spill.hash(hasher);
         [spot.axis.x, spot.axis.y, spot.axis.z, spot.outer_cos, spot.range_m]
             .map(f32::to_bits)
             .hash(hasher);

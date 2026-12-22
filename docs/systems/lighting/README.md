@@ -20,6 +20,14 @@ An invalid aim returns `false` and leaves the previous cone intact.
 Read the current cone with `Scene::spotlight`. Call `Scene::clear_spotlight`
 to restore the point lamp.
 
+For a vehicle lamp, use `Scene::aim_headlight` with the same arguments.
+The half angle sets the main beam width. Its intensity falls gradually
+into the foreground and to either side, reaching zero at 90 degrees.
+One source casts one shadow. A separate dim cone can leave a dark gap
+where its pool ends before the bright beam reaches the ground.
+Run `cargo test -p genos-render --lib foreground_rises` to check that
+the road brightens continuously from the bumper into the beam.
+
 The game supplies the aim at runtime. The scene file stores the original
 point lamp. The cone renderer evaluates each spotlight directly on
 visible surfaces every frame. Moving beams cast shadows and leave the

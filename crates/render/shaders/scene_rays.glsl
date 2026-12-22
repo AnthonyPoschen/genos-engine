@@ -697,7 +697,15 @@ vec3 lamp_light(Lamp lamp, vec3 origin, vec3 normal, bool two_sided, out vec3 ta
     float nd = dot(toward, normal);
     if (lamp.pos.w < 0.0) {
         vec4 spot = uintBitsToFloat(scene.tail[uint(-lamp.pos.w)]);
-        nd *= smoothstep(spot.w, mix(spot.w, 1.0, 0.5), dot(-toward, spot.xyz));
+        float cosine = dot(-toward, spot.xyz);
+        if (scene.tail[uint(-lamp.pos.w) + 1u].y != 0u) {
+            // One continuous intensity curve from the core to grazing angles.
+            // Match spotlight_weight in trace.rs.
+            float x = max(0.0, 2.0 * (1.0 - cosine) / (1.0 - spot.w) - 1.0);
+            nd *= smoothstep(0.0, 0.5, cosine) * (0.0012 + 0.9988 / (1.0 + 7.0 * x * x));
+        } else {
+            nd *= smoothstep(spot.w, mix(spot.w, 1.0, 0.5), cosine);
+        }
         nd *= 1.0 - smoothstep(0.8 * lamp.color.w, lamp.color.w, sqrt(dist2));
     }
     if (two_sided) {
