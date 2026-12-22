@@ -13,23 +13,29 @@ fn names_of(command: &Value, key: &str) -> Result<Vec<String>, String> {
 }
 
 
-/// A group-scope `within`: a name or a list of names. Objects, booleans and
-/// numbers belong to other commands (notably `unwrap_uvs` limits) and are
-/// not a scope.
+/// The group scope of one command: `in_groups`, a group name or a list of
+/// names. It is its own key, so it never shares a name with a command's own
+/// parameter (`unwrap_uvs` keeps `within` for its limits). A `within` that is
+/// a name or a list is the old spelling of this key and is refused, so the
+/// scope cannot be lost without a word.
 pub(super) fn group_scope(command: &Value) -> Result<Option<Vec<String>>, String> {
-    Ok(match command.get("within") {
+    if matches!(command.get("within"), Some(Value::String(_) | Value::Array(_))) {
+        return Err("`within` no longer scopes an edit to groups; give in_groups: a group name or a list of names".into());
+    }
+    Ok(match command.get("in_groups") {
         Some(Value::String(name)) => Some(vec![name.clone()]),
         Some(Value::Array(names)) => {
             let mut out = Vec::new();
             for name in names {
-                out.push(name.as_str().map(str::to_owned).ok_or("within is a group name or a list of names")?);
+                out.push(name.as_str().map(str::to_owned).ok_or("in_groups is a group name or a list of names")?);
             }
             if out.is_empty() {
-                return Err("within needs at least one group name".into());
+                return Err("in_groups needs at least one group name".into());
             }
             Some(out)
         }
-        Some(Value::Object(_) | Value::Bool(_) | Value::Number(_) | Value::Null) | None => None,
+        Some(_) => return Err("in_groups is a group name or a list of names".into()),
+        None => None,
     })
 }
 

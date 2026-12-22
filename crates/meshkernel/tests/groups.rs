@@ -102,11 +102,11 @@ fn a_refused_topology_edit_names_the_lock_and_changes_nothing() {
 }
 
 #[test]
-fn within_scopes_one_command_and_falloff_never_leaks_past_the_group() {
+fn in_groups_scopes_one_command_and_falloff_never_leaks_past_the_group() {
     let mut docs = sphere();
     run(&mut docs, TOP).ok();
     let before = mesh(&docs);
-    let reply = run(&mut docs, r#"[{"command":"select_mode","mode":"vertex"},{"command":"select","by":"all"},{"command":"select_move","delta":[0,0.2,0],"proportional":{"radius":0.5},"within":"top"}]"#);
+    let reply = run(&mut docs, r#"[{"command":"select_mode","mode":"vertex"},{"command":"select","by":"all"},{"command":"select_move","delta":[0,0.2,0],"proportional":{"radius":0.5},"in_groups":"top"}]"#);
     assert!(reply.is_ok(), "{reply:?}");
     let after = mesh(&docs);
     for (v, p) in &before.model.vertices {
@@ -123,7 +123,7 @@ fn a_soft_border_fades_an_edit_across_the_weighted_rim() {
     assert!(soft.is_ok(), "{soft:?}");
     let before = mesh(&docs);
     assert!(number(&run(&mut docs, r#"{"command":"group","op":"info","name":"top"}"#).unwrap_or(Value::Null), "soft_vertices") > 0.0);
-    run(&mut docs, r#"[{"command":"select_mode","mode":"vertex"},{"command":"select","by":"all"},{"command":"select_move","delta":[0,0.1,0],"within":"top"}]"#).ok();
+    run(&mut docs, r#"[{"command":"select_mode","mode":"vertex"},{"command":"select","by":"all"},{"command":"select_move","delta":[0,0.1,0],"in_groups":"top"}]"#).ok();
     let after = mesh(&docs);
     let (mut full, mut partial) = (0, 0);
     for (v, w) in &before.groups["top"] {
@@ -256,7 +256,7 @@ fn a_mirrored_edit_onto_a_locked_partner_is_refused_atomically() {
     run(&mut docs, r#"{"command":"group","op":"set","name":"right_only","from":{"box":{"min":[0.1,-1,-1],"max":[1,1,1]}}}"#).ok();
     run(&mut docs, r#"[{"command":"group","op":"lock","names":["side"]},{"command":"select_mode","mode":"vertex"},{"command":"select","by":"box","min":[0.1,-1,-1],"max":[1,1,1]}]"#).ok();
     let before = mesh(&docs);
-    let Err(e) = run(&mut docs, r#"{"command":"select_move","delta":[0,0.05,0],"within":"right_only"}"#) else { panic!("moved onto a locked partner") };
+    let Err(e) = run(&mut docs, r#"{"command":"select_move","delta":[0,0.05,0],"in_groups":"right_only"}"#) else { panic!("moved onto a locked partner") };
     assert!(e.contains("locked"), "{e}");
     assert_eq!(bits(&before), bits(&mesh(&docs)));
 }
@@ -360,4 +360,38 @@ fn group_info_reports_regular_grid_aspect_and_a_known_dent() {
     let quality = run(&mut docs, r#"{"command":"surface_quality","group":"patch"}"#).unwrap_or(Value::Null);
     assert!((number(&quality, "inside_offset_max") - depth).abs() < 1e-12, "surface_quality group should echo the same dent {quality:?}");
     assert!(quality.get("aspect_p50").is_some(), "surface_quality group should echo aspect {quality:?}");
+}
+
+const ALL: &str = r#"{"command":"group","op":"set","name":"all","from":{"box":{"min":[-1,-1,-1],"max":[1,1,1]}}}"#;
+
+#[test]
+fn a_lock_does_not_change_what_unwrap_uvs_within_false_does() {
+    // Before the group scope had its own key, the wrapper removed every
+    // `within` once a lock was on, so `within: false` became a cutting unwrap
+    // (2 islands and 24 cuts on this sphere instead of 1 island).
+    let unwrap = r#"{"command":"unwrap_uvs","within":false}"#;
+    let mut free = sphere();
+    let plain = run(&mut free, unwrap).unwrap_or(Value::Null);
+    let mut locked = sphere();
+    assert!(run(&mut locked, ALL).is_ok() && run(&mut locked, r#"{"command":"group","op":"lock","names":["all"]}"#).is_ok());
+    let held = run(&mut locked, unwrap).unwrap_or(Value::Null);
+    assert!(plain.get("cuts").is_none(), "a plain unwrap makes no cuts: {plain:?}");
+    assert_eq!(number(&plain, "islands"), number(&held, "islands"), "a lock changed the unwrap: {held:?}");
+    assert!(held.get("cuts").is_none(), "a lock turned within:false into a cutting unwrap: {held:?}");
+    // A command's own limits object also reaches it under a lock and under in_groups.
+    let limits = r#"{"command":"unwrap_uvs","within":{"stretch":2,"density_ratio":3},"in_groups":"all"}"#;
+    assert!(run(&mut locked, limits).is_ok_and(|r| r.get("cuts").is_some()));
+}
+
+#[test]
+fn a_within_that_names_groups_is_refused_with_the_key_to_use() {
+    let mut docs = sphere();
+    run(&mut docs, TOP).ok();
+    let before = mesh(&docs);
+    for within in [r#""top""#, r#"["top"]"#] {
+        let command = format!(r#"{{"command":"select_move","delta":[0,0.1,0],"within":{within}}}"#);
+        let Err(e) = run(&mut docs, &command) else { panic!("within {within} scoped or moved something") };
+        assert!(e.contains("in_groups"), "the refusal names the key to use: {e}");
+    }
+    assert_eq!(bits(&before), bits(&mesh(&docs)), "a refused edit changes nothing");
 }

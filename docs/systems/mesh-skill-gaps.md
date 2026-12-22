@@ -1139,7 +1139,7 @@ tool missed, (d) tool not doing what it claims.
     and box selects reached skin that was never meant to change. A post-hoc
     "did anything else move" evaluator would only report it; the kernel has to
     prevent it.
-  - **Ledger: vertex groups + kernel lock (`group`, `within`).**
+  - **Ledger: vertex groups + kernel lock (`group`, `in_groups`).**
     *Artist route:* Blender vertex groups (named, overlapping, weight 0..1),
     Hide (H) and Mask (M) in sculpt mode, face sets; edit with the rest hidden
     or masked. *Why it fails us:* our mask is one per-vertex scalar, parts are
@@ -1150,7 +1150,7 @@ tool missed, (d) tool not doing what it claims.
     soften, cleanup, info, list, rename, delete, lock, unlock, of, stitch,
     mirror, live_mirror, apply) instead of a `region` argument on every tool;
     a kernel wrapper around every command snapshots the mesh and, when a
-    lock is active (`group op:lock`) or the command carries `within`, puts
+    lock is active (`group op:lock`) or the command carries `in_groups`, puts
     every weight-0 vertex back bit-identical, scales moves by weight, and
     refuses (rolling the whole command back) any command that deletes a locked
     vertex or adds, removes or rewires a face of only locked vertices. This
@@ -1165,7 +1165,7 @@ tool missed, (d) tool not doing what it claims.
     group is named, echoes those same figures. Overlaps, and connected
     components with per-island vertex and face count, centroid and distance
     from the main piece; islands are flagged, not refused (`cleanup` drops
-    small ones). The key is `within`, not `region`, because `region` already
+    small ones). The key is `in_groups` (first `within`, renamed because `unwrap_uvs` already uses `within` for its limits), not `region`, because `region` already
     means a reference crop. Overlaps: `selection_save` (session only, no
     weights) and `mask` (one scalar) are kept; groups are the persistent,
     named, enforced form. No existing tool is renamed or merged.
@@ -1205,7 +1205,7 @@ tool missed, (d) tool not doing what it claims.
     "would add a face of only locked vertices". New verts were missing from
     the weight map, so they defaulted to 0 (locked). Fix: vertices created
     by the command are part of the edit (weight 1 for enforcement) and are
-    added to the active / `within` groups at weight 1 after the command.
+    added to the active / `in_groups` groups at weight 1 after the command.
     Pre-existing weight-0 verts stay bit-identical; a new face made only of
     already-locked verts is still refused.
 
