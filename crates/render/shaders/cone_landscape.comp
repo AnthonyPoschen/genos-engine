@@ -15,6 +15,7 @@ const float FLAT_GROUND_MIN_UP = 0.999;
 const float GOLDEN_TURN = 0.618033989;
 const float TANGENT_SWITCH = 0.9;
 const float EDGE_LIFT = 0.025;
+const float WALL_EDGE_LIFT = 0.06;
 const float PHASE_RANGE = 4294967296.0;
 
 // A tile is not part of the landscape triangle tree. Walk the XZ
@@ -166,6 +167,7 @@ void main() {
     vec3 n = land_vec(point+3u);
     vec3 tangent = normalize(cross(n,abs(n.y)<TANGENT_SWITCH ? vec3(0,1,0) : vec3(1,0,0)));
     if (stage == 9u) {
+        float edge_lift = abs(n.y) < LAND_MIN_UP ? WALL_EDGE_LIFT : EDGE_LIFT;
         // Locate discontinuities before the first exchange. A small lift
         // passes over the edge of a floor overlay and still meets the wall.
         for (uint i=0u; i<4u; ++i) {
@@ -173,9 +175,9 @@ void main() {
             vec3 normal;
             float t = land_reach();
             uint plane = 0u;
-            if (landscape_query(pos,n*EDGE_LIFT,dir,true,t,normal)) {
+            if (landscape_query(pos,n*edge_lift,dir,true,t,normal)) {
                 normal = normalize(normal);
-                float d = -dot(normal,n*EDGE_LIFT+t*dir);
+                float d = -dot(normal,n*edge_lift+t*dir);
                 plane = packSnorm4x8(vec4(normal,d/land_reach()));
             }
             land_store(land_values(id)+4u+i, plane);

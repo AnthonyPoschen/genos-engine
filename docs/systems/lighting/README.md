@@ -57,7 +57,11 @@ Play with the workshop lamps on. Move the camera from
 `[-12276,211,-16468.49]` to `[-12274.15,211,-16470.29]` at yaw 1.36 and
 pitch -0.135. Compare the dark ribs above the lower pools of light and
 the pole shadow on the gravel. Exclude editor light icons from the
-comparison. Repeat the movement without captures for frame timing.
+comparison. In nighttime Play, face the wall at yaw 1.495 and pitch
+-0.257 from near `[-12280,209,-16473]`. Check the upper cladding for
+broad vertical bands and isolated bright spots as the player sidesteps.
+The ribs should remain visible across a continuous change in brightness.
+Repeat the movement without captures for frame timing.
 Turning off the nearest pole lamp isolates its contribution.
 
 A 96-second nighttime Play route through the AIR shelter, workshop apron
@@ -753,7 +757,12 @@ and the path lookup reject samples 1.5 cm or more from the plane. A
 sample on the slab below a narrow joint can otherwise darken both panel
 tops across a 25 cm cell. Four short rays
 along the plane locate barriers to interpolation, such as a wall cutting
-across a continuous slab. To reduce blotches from the finite ray count,
+across a continuous slab. These rays start 2.5 cm above floors and
+ceilings and 6 cm out from walls. A smaller offset on a corrugated wall
+can isolate every strip between ribs. The wider offset lets indirect
+light blend across shallow relief. It can also smooth the bounce behind
+a thin projecting lip. Direct shadow rays and the 1.5 cm plane test
+keep their original distances. To reduce blotches from the finite ray count,
 two five-tap passes smooth indirect light along the surface axes. They
 reject neighbors off the plane and stop at barriers. Ambient occlusion still acts on the received
 light at the pixel.
