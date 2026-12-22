@@ -10,6 +10,31 @@ For a [native scope](../scopes.md#native-detail-during-aim), `lighting_eye_dir`
 undoes the clip offset and magnification inside the eyepiece. The rest of the
 frame uses the main projection. The scope chart checks the lamp position.
 
+## Landscape lighting during Play
+
+For an unmapped point lamp, the renderer can reuse the previous frame’s
+voxel visibility when the light list, voxel field, probe cell, sample
+position and surface normal still match. A change in point light position
+or colour invalidates that reuse. Mesh shadows and moving occluders still
+use the current frame. Test with
+`cargo test -p genos-render --test cone_stability an_unmapped_lamp`.
+
+Ground snapshots cover the local clip and selected distant regions.
+Animation outside all those bounds leaves the ground snapshot valid.
+Moving meshes retain their [current shadow trees](../renderer.md#project-view-limits).
+Their motion alone does not invalidate cones traced through the voxel field.
+
+A light change runs all landscape bounce stages in the first frame.
+The next three frames refresh probe history. A new field that arrives
+during those frames still gets current lighting. To check a hard change,
+run `cargo test -p genos-render --test gate_presented hard_day_night`.
+
+On High, landscape views with more than 524,288 two-by-two gather cells
+use four-by-four cells and at least 16 pixels between probes. This limits
+lighting samples as resolution grows. Fine shadow detail and output
+resolution stay unchanged. Unmatched surfaces get a separate gather.
+Custom settings keep the specified sampling grid.
+
 ## Moving spotlights
 
 Use `Scene::aim_spotlight(index, direction, half_angle_degrees, range_m)`

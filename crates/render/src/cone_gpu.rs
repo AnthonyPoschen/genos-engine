@@ -479,6 +479,8 @@ struct ConeGpu {
     /// layer) and whether last frame ran a full world-layer pass.
     light_key: u64,
     light_key_set: bool,
+    point_key: u64,
+    traced_point_key: Option<u64>,
     light_flush: u32,
     prev_world_full: bool,
     /// The passes' timestamp pool ([`CONE_STAMPS`] a flight), and the flight
@@ -496,6 +498,8 @@ struct ConeGpu {
     prev_clip: [u32; 12],
     sun_index: u32,
     map_scene_key: (u64, u64, u64),
+    voxel_inputs: u64,
+    last_voxel_inputs: u64,
 }
 
 impl ConeGpu {
@@ -570,6 +574,8 @@ impl ConeGpu {
             sun_turns: 0,
             light_key: 0,
             light_key_set: false,
+            point_key: 0,
+            traced_point_key: None,
             light_flush: 0,
             prev_world_full: false,
             time_pool: std::ptr::null_mut(),
@@ -581,6 +587,8 @@ impl ConeGpu {
             prev_clip: [0; 12],
             sun_index: u32::MAX,
             map_scene_key: (0, 0, 0),
+            voxel_inputs: 0,
+            last_voxel_inputs: 0,
         }
     }
 }
@@ -632,25 +640,9 @@ fn cone_point_lamps(scene: &genos_scene::Scene) -> u64 {
 /// runs over this many frames.
 const CONE_SUN_SHARE: u32 = 8;
 
-/// What the faces' sun shares depend on besides the field: each sun's
-/// direction and whether it shines.
-fn cone_sun_key(scene: &genos_scene::Scene) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for i in 0..scene.light_len() {
-        let light = scene.light(i);
-        let d = light.direction;
-        if d.x != 0.0 || d.y != 0.0 || d.z != 0.0 {
-            [d.x.to_bits(), d.y.to_bits(), d.z.to_bits()].hash(&mut h);
-            light.color.iter().any(|c| *c > 0.0).hash(&mut h);
-        }
-    }
-    h.finish()
-}
-
 #[path = "cone_gpu/light_key.rs"]
 mod light_key;
-use light_key::cone_light_key;
+use light_key::{cone_light_key, cone_sun_key};
 
 fn cone_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
@@ -1079,7 +1071,7 @@ impl Gpu {
                 }
             }
         }
-        let screen = ConeScreen::new(self.lighting.dims, cone.shade_scale);
+        let (screen, spacing) = self.cone_grid();
         let pixels = screen.pixels();
         // Room for at least 16 lamps, so lamps added in play rarely resize it.
         let lamps = cone_point_lamps(&world.scene).max(16).next_power_of_two();
@@ -1096,6 +1088,7 @@ impl Gpu {
             self.cone.sun_key = sun_key;
             self.cone.sun_turns = CONE_SUN_SHARE;
         }
+        self.cone.point_key = light_key::point_positions(world);
         let light_key = cone_light_key(world, &self.lighting.settings);
         if !self.cone.light_key_set {
             self.cone.light_key = light_key;
@@ -1106,14 +1099,14 @@ impl Gpu {
         }
         // A map for each of the scene's lights (a sun's is never asked for).
         let mapped = if cone.lamp_map_tiles == 0 { 0 } else { (world.scene.light_len() as u64).max(16).next_power_of_two().min(CONE_MAP_LAMPS) };
-        let shape = (cone.theta, cone.count, screen, cone.probe_px, lamps, mapped);
+        let shape = (cone.theta, cone.count, screen, spacing, lamps, mapped);
         if pixels > 0 && (self.cone.work_shape != shape || self.cone.work.buffer.is_null()) {
             // Knockout only: tables for a share of the screen and no room for
             // the world layer (its room alone held a small scene's probes,
             // and the knocked-out gate stayed green).
             let guarded = crate::gate::guard(crate::gate::CONE_TABLE_CAP);
             let sized = if guarded { pixels } else { pixels / CONE_KNOCKOUT_SHARE };
-            let layout = cone_layout(cone.theta, cone.count, sized, cone.probe_px, lamps, screen, if guarded { CONE_WORLD_CAP } else { 0 });
+            let layout = cone_layout(cone.theta, cone.count, sized, spacing, lamps, screen, if guarded { CONE_WORLD_CAP } else { 0 });
             // Two halves: this frame's cascades and last frame's.
             let maps_at = CONE_TABLE_START + 2 * layout.half_words();
             let words = maps_at + CONE_MAP_LIST + mapped * CONE_MAP_LAMP_WORDS;
@@ -1393,10 +1386,10 @@ impl Gpu {
     /// from the scene without reading the field or the probe buffers.
     fn record_cone(&mut self) {
         let cone = self.lighting.settings.cone;
-        let screen = ConeScreen::new(self.lighting.dims, cone.shade_scale);
+        let (screen, spacing) = self.cone_grid();
         let (theta, count, allocated, probe_px, ..) = self.cone.work_shape;
         if !cone.enabled || self.cone.pipes[0].is_null() || self.cone.work.buffer.is_null()
-            || (theta, count, allocated, probe_px) != (cone.theta, cone.count, screen, cone.probe_px)
+            || (theta, count, allocated, probe_px) != (cone.theta, cone.count, screen, spacing)
         {
             self.cone.prev_eye = None;
             self.cone.time_flight = None;
@@ -1468,7 +1461,7 @@ impl Gpu {
         } else {
             u32::MAX
         };
-        let push = |c: u32| [w, h, finest, 0, c, theta, count, cone.probe_px, flags, CONE_T0.to_bits(), radius, 0];
+        let push = |c: u32| [w, h, finest, 0, c, theta, count, spacing, flags, CONE_T0.to_bits(), radius, 0];
         if !self.cone.ready {
             self.cone.prev_eye = None;
             if matches!(view, 0 | 4) && crate::gate::guard(crate::gate::CONE_FIRST_FRAME) {
@@ -1526,6 +1519,13 @@ impl Gpu {
         let maps_at = self.cone.maps_at;
         let maps_lamps = self.cone.maps_lamps;
         let map_scene_key = (self.cone.key, self.mesh_field_key, self.lighting.trace_key);
+        // Cone traces use voxels and analytic occluders. The landscape
+        // triangle trees are tested separately at gather and resolve.
+        let trace_changed = self.cone.last_voxel_inputs != self.cone.voxel_inputs
+            || self.cone.map_scene_key.0 != self.cone.key
+            || self.cone.map_scene_key.2 != self.lighting.trace_key
+            || self.cone.occluders_changed;
+        self.cone.last_voxel_inputs = self.cone.voxel_inputs;
         let geometry_changed = self.cone.map_scene_key != map_scene_key || self.cone.occluders_changed;
         self.cone.occluders_changed = false;
         if self.cone.map_scene_key != map_scene_key {
@@ -1554,7 +1554,7 @@ impl Gpu {
         // A probe traces its cones one frame in `period` and keeps them the
         // others (cone_trace.comp): every frame while a field is new, while
         // lights/sky are flushing, or when no last frame is in the buffer.
-        let same_geometry = !fresh && prev[3] == 1 && !geometry_changed;
+        let same_geometry = !fresh && prev[3] == 1 && !trace_changed;
         let period: u32 = if !same_geometry || flushing {
             1
         } else if dt * 3.0 <= CONE_KEEP_WINDOW {
@@ -1583,6 +1583,10 @@ impl Gpu {
             | if turning { 0x4000_0000 } else { 0 }
             | if prev_world_full { 0x2000_0000 } else { 0 };
         let inputs = (self.cone.light_key, self.cone.map_field);
+        // The landscape solves every bounce stage in one dispatch sequence.
+        // Only the probe history needs the remaining flush frames. Keep
+        // invalidating a field that arrives during a lighting change.
+        let relight = self.cone.light_flush == CONE_LIGHT_FLUSH_FRAMES || (fresh && flushing);
         let prepared = self.cone.prepared.take() == Some(inputs) && !geometry_changed;
         if !self.cone.next.is_empty() && self.cone.pending.is_empty() && !self.cone.next_full {
             self.cone.next_full = !cone.bounce || self.prepare_next_light(push(0), ground, inputs, geometry_changed);
@@ -1596,12 +1600,12 @@ impl Gpu {
         let start = self.cone.visibility_pairs;
         let distant = &self.cone.dispatch.distant;
         for (level, samples) in (0..).zip(std::iter::once(surfaces).chain(distant.regions.iter().map(|r| r.samples))) {
-            if samples == 0 || !cone.bounce || (prepared && !flushing) || !(fresh || start < LANDSCAPE_PAIRS || flushing) {
+            if samples == 0 || !cone.bounce || (prepared && !relight) || !(fresh || start < LANDSCAPE_PAIRS || relight) {
                 continue;
             }
             // Reused regions still hold their filtered irradiance. Moving the
             // local clip alone does not change their light or visibility.
-            if level != 0 && start == LANDSCAPE_PAIRS && !flushing && !geometry_changed
+            if level != 0 && start == LANDSCAPE_PAIRS && !relight && !geometry_changed
                 && distant.regions[usize::try_from(level - 1).unwrap_or(0)].reused
             {
                 continue;
@@ -1754,7 +1758,15 @@ impl Gpu {
         // Each cascade-0 probe's rays at its lamp targets. Knockout only
         // ([`crate::gate::CONE_LAMP_FOLLOW`]): once, then never again.
         if write_lamps && (cone.direct_lamps || cone.bounce || cone.view == genos_scene::ConeView::LampMap) {
-            self.cone_dispatch_indirect(15, push(0), CONE_IND_PROBES_AT);
+            // The unmapped lamp ray reads only the resident voxel field.
+            // The live mesh and moving occluder tests still run this frame.
+            let mut rays = push(0);
+            if !fresh && prev[3] == 1 && self.cone.traced_point_key == Some(self.cone.point_key) {
+                rays[9] = u32::try_from(before.probes_at[0]).unwrap_or(0);
+                rays[11] = u32::try_from(before.seen_at).unwrap_or(0);
+            }
+            self.cone.traced_point_key = Some(self.cone.point_key);
+            self.cone_dispatch_indirect(15, rays, CONE_IND_PROBES_AT);
             compute(self);
             let active_lamps = maps_lamps.min(u64::from(self.cone.scene_lights));
             if active_lamps > 0 {
@@ -1782,6 +1794,8 @@ impl Gpu {
             self.cone_dispatch_indirect(15, seen_push, CONE_IND_PROBES_AT);
             compute(self);
             self.cone.lamps_frozen = true;
+        } else {
+            self.cone.traced_point_key = None;
         }
         self.cone_stamp(14);
         // The gather at one pixel of each square of `scale`, the resolve to
@@ -1876,7 +1890,7 @@ impl Gpu {
         let dirs_at = CONE_PICK_DIRS_AT - usize::try_from(CONE_PICK_AT).unwrap_or(0);
         // The pick is of the pixel that gathers for this one's square.
         let dims = [self.lighting.dims[0], self.lighting.dims[1]];
-        let [x, y] = cone_gather_pixel([x, y], self.lighting.settings.cone.shade_scale.clamp(1, 4), dims);
+        let [x, y] = cone_gather_pixel([x, y], self.cone.work_shape.2.scale.max(1), dims);
         let pixel = y * dims[0] + x + 1;
         if w.len() < words || w[0] != pixel {
             return Ok(None);

@@ -189,6 +189,21 @@ impl ConeBuilt {
 }
 
 impl Gpu {
+    fn cone_grid(&self) -> (ConeScreen, u32) {
+        let settings = &self.lighting.settings;
+        let mut screen = ConeScreen::new(self.lighting.dims, settings.cone.shade_scale);
+        let mut spacing = settings.cone.probe_px;
+        // Bound the High preset's landscape gather above a 1080p grid.
+        // Explicit custom settings and full-resolution shading keep their scale.
+        if self.landscape_layout.0 != 0 && settings.preset == genos_scene::LightingPreset::High
+            && screen.scale == 2 && screen.cells() > CONE_VISIBILITY_CAP
+        {
+            screen.scale = 4;
+            spacing = spacing.max(16);
+        }
+        (screen, spacing)
+    }
+
     // sync_cone runs after this slot's fence, even when cone lighting
     // was just disabled. Rebind before releasing the old field.
     fn retire_cone_slot(&mut self, slot: usize) {

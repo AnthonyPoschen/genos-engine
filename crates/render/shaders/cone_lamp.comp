@@ -116,6 +116,17 @@ void main() {
         vec3 target;
         all += dot(lamp_light(lamp, start, normalize(toward), false, target), CONE_LUMA);
     }
+    // Same cell alone is insufficient. The sample position and surface
+    // normal can change as new pixels enter the probe.
+    uint prior = CONE_NO_BRICK;
+    if (!seeing && pc.lamp.w != 0u && pc.lamp.y != 0u) {
+        ivec3 cell = ivec3(cwork.w[r + 4u], cwork.w[r + 5u], cwork.w[r + 6u]);
+        prior = cone_prev_find(0, lod, cell, cone_key_face(cwork.w[r]));
+        if (prior != CONE_NO_BRICK) {
+            uint old = pc.lamp.y + prior * CONE_PROBE_WORDS;
+            if (cone_word3(old + 12u) != seat || cone_word3(old + 16u) != way) prior = CONE_NO_BRICK;
+        }
+    }
     uint frame = cwork.w[CONE_MAP_HEAD + 3u];
     for (uint k = 0u; k < CONE_TARGETS; k++) {
         uint id = cwork.w[list + k];
@@ -187,6 +198,10 @@ void main() {
             continue;
         }
         if (seeing) {
+            continue;
+        }
+        if (prior != CONE_NO_BRICK && cwork.w[cone_prev_targets_of(0, prior) + k] == id) {
+            cwork.w[cone_seen_of(i) + k] = cwork.w[pc.lamp.w + prior * CONE_TARGETS + k];
             continue;
         }
         // A lamp past the mapped ones: a ray from the probe.

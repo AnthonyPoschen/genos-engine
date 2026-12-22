@@ -10,6 +10,7 @@ impl Gpu {
         live: &[&crate::mesh_field::FieldInstance],
         landscape: crate::landscape::Landscape<'_>,
     ) -> Result<(), String> {
+        self.cone.voxel_inputs = key;
         let (key, geometry) = landscape.keys(key);
         if key == self.mesh_field_key {
             return Ok(());

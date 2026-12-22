@@ -218,6 +218,19 @@ fn draw_for(window: &mut Window, renderer: &mut Renderer, world: &World, camera:
 /// never again.
 #[test]
 fn a_moved_lamp_lights_from_its_new_place_in_the_next_frame() {
+    check_lamp_move(scene);
+}
+
+#[test]
+fn an_unmapped_lamp_discards_cached_rays_on_the_frame_it_moves() {
+    check_lamp_move(|| {
+        let mut world = scene();
+        world.lighting.cone.lamp_map_tiles = 0;
+        world
+    });
+}
+
+fn check_lamp_move(scene: impl Fn() -> Scene) {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;

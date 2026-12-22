@@ -1,5 +1,37 @@
 use super::World;
 
+/// What the faces' sun shares depend on besides the field: each sun's
+/// direction and whether it shines.
+pub(super) fn cone_sun_key(scene: &genos_scene::Scene) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for i in 0..scene.light_len() {
+        let light = scene.light(i);
+        let d = light.direction;
+        if d.x != 0.0 || d.y != 0.0 || d.z != 0.0 {
+            [d.x.to_bits(), d.y.to_bits(), d.z.to_bits()].hash(&mut h);
+            light.color.iter().any(|c| *c > 0.0).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Point shadow rays are independent of sun direction and light colour.
+pub(super) fn point_positions(world: &World) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let scene = &world.scene;
+    for i in 0..scene.light_len() {
+        if scene.spotlight(i).is_none() && !genos_scene::is_sun(scene.light(i)) {
+            i.hash(&mut h);
+            let p = scene.light_translation(i);
+            [p.x, p.y, p.z].map(f32::to_bits).hash(&mut h);
+            scene.light(i).color.map(f32::to_bits).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 /// Only changes to cached lighting should flush the field.
 pub(super) fn cone_light_key(world: &World, settings: &genos_scene::LightingSettings) -> u64 {
     let scene = &world.scene;
@@ -63,11 +95,15 @@ fn moving_spotlight_preserves_cached_lamps() {
     let point = key(&world);
     assert!(world.scene.aim_spotlight(1, Vec3::X, 20., 45.));
     let cached = key(&world);
+    let rays = point_positions(&world);
     assert_ne!(point, cached);
     world.scene.light_mut(1).position = Vec3::Z;
     world.scene.light_mut(1).color = [0.; 3];
     assert!(world.scene.aim_spotlight(1, Vec3::Z, 25., 30.));
     assert_eq!(cached, key(&world));
+    assert_eq!(rays, point_positions(&world));
+    world.scene.light_mut(0).position = Vec3::Z;
+    assert_ne!(rays, point_positions(&world));
     world.scene.light_mut(0).color = [0.; 3];
     assert_ne!(cached, key(&world));
 }
