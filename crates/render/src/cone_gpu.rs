@@ -1325,6 +1325,7 @@ impl Gpu {
 
     /// Write cone timestamp `index` of this frame (0 resets the frame's set).
     fn cone_stamp(&self, index: u32) {
+        self.diagnostics.cone(self.cmd, index);
         if self.cone.time_pool.is_null() {
             return;
         }
@@ -1465,6 +1466,7 @@ impl Gpu {
         if !self.cone.ready {
             self.cone.prev_eye = None;
             if matches!(view, 0 | 4) && crate::gate::guard(crate::gate::CONE_FIRST_FRAME) {
+                self.diagnostics.pass(self.cmd, "startup_direct");
                 self.cone_dispatch(19, push(0), (w.div_ceil(8), h.div_ceil(8)));
                 self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
                 self.cone_stamp(1);
@@ -1772,6 +1774,7 @@ impl Gpu {
             if active_lamps > 0 {
                 // The lamps that moved, the tiles asked for, the tiles to
                 // trace, their rays, then each probe's own share.
+                self.diagnostics.pass(self.cmd, "lamp_maps");
                 let mut map_push = push(0);
                 self.cone_dispatch(16, map_push, cone_line(active_lamps));
                 compute(self);

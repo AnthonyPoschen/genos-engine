@@ -3012,6 +3012,7 @@ impl Gpu {
         unsafe {
             check((self.fns.reset_cmd)(cmd, 0), "reset lighting world cmd")?;
             self.begin_reused(cmd)?;
+            self.diagnostics.pass(cmd, "world_begin");
             let qp = self.lighting.world_qp;
             if !qp.is_null() {
                 (self.fns.cmd_reset_query)(cmd, qp, 0, 6);
@@ -3058,6 +3059,7 @@ impl Gpu {
             if !qp.is_null() {
                 (self.fns.cmd_write_timestamp)(cmd, 0x2000, qp, 1);
             }
+            self.diagnostics.pass(cmd, "world_end");
             check((self.fns.end_cmd)(cmd), "end lighting world")?;
             let cmds = [cmd];
             let submit = Submit {
@@ -3072,7 +3074,7 @@ impl Gpu {
                 signals: std::ptr::null(),
             };
             check((self.fns.reset_fences)(self.device, 1, fences.as_ptr()), "reset lighting world fence")?;
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.compute_queue,
                     1,
@@ -7277,7 +7279,7 @@ impl Gpu {
             signals: std::ptr::null(),
         };
         unsafe {
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.queue,
                     1,
@@ -7300,6 +7302,7 @@ impl Gpu {
             }
         };
         self.oracle_barrier(cmd, 0x1_0000, 0x1000, 0x1_8000, 0x800);
+        self.diagnostics.pass(cmd, "cache_copy");
         let mut copies = Vec::with_capacity(regions.len());
         let mut dst_at = 0u64;
         for (src_at, size) in regions {

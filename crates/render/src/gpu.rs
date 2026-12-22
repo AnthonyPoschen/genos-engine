@@ -199,6 +199,7 @@ mod field_upload;
 mod stream_probe;
 mod view_quality;
 mod memory_log;
+mod diagnostics;
 mod traffic;
 
 pub use stream_probe::{StreamPartProbe, StreamProbe, StreamTextureProbe};
@@ -1192,7 +1193,9 @@ impl Renderer {
         let began = Instant::now();
         let limited = self.gpu.lighting.view_quality.limited_camera(camera);
         let camera = limited.as_ref().unwrap_or(camera);
+        self.gpu.begin_history(camera, world.scene.light_len());
         let result = self.draw_frame(world, camera, overlay, readback, wireframe, prepared);
+        self.gpu.end_history(result.as_ref().err().map(String::as_str));
         self.gpu.draw_ms = Some(began.elapsed().as_secs_f32() * 1000.0);
         if result.is_ok() {
             self.gpu.checkpoint_pipeline_cache();
@@ -2292,6 +2295,7 @@ pub(crate) fn extent_needed(old_w: u32, old_h: u32, new_w: u32, new_h: u32) -> b
 
 #[allow(dead_code)]
 struct Gpu {
+    diagnostics: diagnostics::Diagnostics,
     get_instance: GetProc,
     get_device: GetProc,
     instance: Handle,
@@ -3284,6 +3288,7 @@ impl Gpu {
             if hdr_meta {
                 dev_exts.push(hdr_meta_ext.as_ptr() as *const c_char);
             }
+            let checkpoints = has_props2 && diagnostics::enable(&mut dev_exts, &dev_listed, dev_ext_count);
             push_device_extensions(&mut dev_exts, &dev_listed, dev_ext_count);
             #[repr(C)]
             struct DevInfo {
@@ -3346,6 +3351,7 @@ impl Gpu {
             let args: Vec<String> = std::env::args().skip(1).collect();
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let mut gpu = Self {
+                diagnostics: diagnostics::Diagnostics::new(checkpoints, dload, &prop_bytes),
                 get_instance,
                 get_device,
                 instance,
@@ -4307,9 +4313,11 @@ impl Gpu {
                     return Err(err);
                 }
             };
+            self.diagnostics.pass(cmd, "shape_copy_begin");
             self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
             let mut first = 0;
             for run in spans.chunk_by(|a, b| a.0 == b.0) {
+                self.diagnostics.page("copy_dst", run[0].0, &self.shapes[run[0].0]);
                 unsafe {
                     (self.fns.cmd_copy_buffer)(
                         cmd,
@@ -4323,6 +4331,7 @@ impl Gpu {
             }
             // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ | INDEX_READ.
             self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x6);
+            self.diagnostics.pass(cmd, "shape_copy_end");
             let ended = unsafe { check((self.fns.end_cmd)(cmd), "end shape copy") };
             let fence = match ended.and_then(|()| self.make_plain_fence()) {
                 Ok(fence) => fence,
@@ -4580,6 +4589,9 @@ impl Gpu {
     fn acquire_index(&self, target: Presentation) -> (i32, u32) {
         let previous = self.presenter.before_acquire();
         if previous != VK_SUCCESS {
+            if self.presenter.driver_replied() {
+                self.note_device_loss(previous, "async present");
+            }
             return (previous, 0);
         }
         let mut index = 0u32;
@@ -4594,6 +4606,7 @@ impl Gpu {
                 &mut index,
             )
         };
+        self.note_device_loss(result, "acquire");
         (result, index)
     }
 
@@ -4704,9 +4717,11 @@ impl Gpu {
             self.frame_stamp(slot, FrameStamp::Start);
             self.write_atlas_mode()?;
             self.init_fresh_atlas();
+            self.diagnostics.pass(self.cmd, "scene_upload");
             self.update_resident_scene()?;
             self.update_resident_fields()?;
             self.cone.view_proj = *matrix;
+            self.diagnostics.pass(self.cmd, "field_upload");
             self.cone_upload()?;
             if let Some(image) = swap {
                 // The first transition must wait at the acquire semaphore's color output stage.
@@ -4721,10 +4736,14 @@ impl Gpu {
                     self.lighting_begin(slot)?;
                 }
                 self.frame_stamp(slot, FrameStamp::Setup);
+                self.diagnostics.pass(self.cmd, "particles");
                 self.record_particle_compute()?;
+                self.diagnostics.pass(self.cmd, "skin");
                 self.record_skin_cache();
                 if !self.skin_draws.hiz { self.record_skin_draws(); }
+                self.diagnostics.pass(self.cmd, "plants");
                 self.record_plants(false);
+                self.diagnostics.pass(self.cmd, "raster");
                 self.raster_scene(
                     self.framebuffer,
                     self.extent_w,
@@ -4735,11 +4754,13 @@ impl Gpu {
                 self.color_layout[slot] = 6;
                 self.frame_stamp(slot, FrameStamp::Gbuffer);
                 self.froxel_wrote = false;
+                self.diagnostics.pass(self.cmd, "froxel");
                 self.record_froxel()?;
                 if !self.froxel_wrote {
                     self.release_froxel_header()?;
                 }
                 if lighting {
+                    self.diagnostics.pass(self.cmd, "lighting");
                     self.lighting_passes(slot)?;
                 }
                 self.frame_stamp(slot, FrameStamp::Lighting);
@@ -4822,7 +4843,7 @@ impl Gpu {
                 signal_count: present_count,
                 signals: signal_sem.as_ptr(),
             };
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.queue,
                     1,
@@ -4832,10 +4853,12 @@ impl Gpu {
                 "submit",
             )?;
             self.flight_live[slot] = true;
+            self.history_submitted();
             self.cone.budget.pending[slot] = measure;
             self.particle_stamps_pending[slot] = self.particle_stamped;
             self.particle_query_ready[slot] = false;
             let status = (self.fns.fence_status)(self.device, self.fence);
+            self.note_device_loss(status, "submit fence");
             self.submit_pending = status == 1;
             if profiled {
                 self.stamp_pending[slot] = true;
@@ -4889,6 +4912,7 @@ impl Gpu {
 
     /// A frame timestamp for `GENOS_GPU_TIMES`, at the end of everything recorded so far.
     fn frame_stamp(&self, slot: usize, stamp: FrameStamp) {
+        self.diagnostics.frame(self.cmd, stamp);
         let Some(times) = self.gpu_times.as_ref() else {
             return;
         };
@@ -5363,7 +5387,7 @@ impl Gpu {
         if status == 1 {
             return Ok(None);
         }
-        check(status, "timestamp fence")?;
+        self.check_gpu(status, "timestamp fence")?;
         let duration = self.read_span(slot)?;
         self.stamp_pending[slot] = false;
         self.inflight.pop_front();
@@ -5384,7 +5408,7 @@ impl Gpu {
                 if status == 1 {
                     break;
                 }
-                check(status, "profile fence")?;
+                self.check_gpu(status, "profile fence")?;
             }
             let duration = self.read_span(slot)?;
             self.stamp_pending[slot] = false;
@@ -5437,20 +5461,22 @@ impl Gpu {
         if status == VK_SUCCESS {
             return Ok(());
         }
+        self.note_device_loss(status, what);
         let timed = unsafe { (self.fns.wait_fences)(self.device, 1, &fence, 1, FENCE_BUDGET_NS) };
         if timed == VK_SUCCESS {
             return Ok(());
         }
         if timed != VK_TIMEOUT && timed != VK_NOT_READY {
-            return check(timed, what);
+            return self.check_gpu(timed, what);
         }
+        self.note_slow_wait(fence, what);
         let wait = self.fns.wait_fences;
         let device = self.device;
         let mut result = VK_SUCCESS;
         block(|| {
             result = unsafe { wait(device, 1, &fence, 1, u64::MAX) };
         });
-        check(result, what)
+        self.check_gpu(result, what)
     }
 
     fn wait_flight(&mut self, slot: usize) -> Result<(), String> {
@@ -5556,6 +5582,7 @@ impl Gpu {
             wait: self.render_done,
         };
         let result = self.presenter.submit(request, overlap)?;
+        self.note_device_loss(result, "present");
         match result {
             VK_SUCCESS | SUBOPTIMAL | OUT_OF_DATE => Ok(result),
             _ => Err(format!("present failed: {result}")),
@@ -5606,7 +5633,7 @@ impl Gpu {
                 signal_count: 0,
                 signals: std::ptr::null(),
             };
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.queue,
                     1,
@@ -6366,6 +6393,7 @@ impl Gpu {
             )?;
             check((self.fns.reset_cmd)(self.audio_cmd, 0), "audio reset")?;
             self.begin_reused(self.audio_cmd)?;
+            self.diagnostics.pass(self.audio_cmd, "audio_begin");
             #[repr(C)]
             struct MemBar {
                 s_type: i32,
@@ -6422,6 +6450,7 @@ impl Gpu {
                 0,
                 std::ptr::null(),
             );
+            self.diagnostics.pass(self.audio_cmd, "audio_end");
             check((self.fns.end_cmd)(self.audio_cmd), "audio end")?;
             #[repr(C)]
             struct Submit {
@@ -6447,7 +6476,7 @@ impl Gpu {
                 signal_count: 0,
                 signals: std::ptr::null(),
             };
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.queue,
                     1,
@@ -6520,6 +6549,7 @@ impl Gpu {
             }
         }
         self.memory_barrier(0x1000, 0x10000, 0x1000, 0x20 | 0x8);
+        self.diagnostics.mesh_upload(sent);
         if crate::scene_delta_trace() {
             eprintln!(
                 "field delta runs {} bytes {} of {}",
@@ -8142,6 +8172,7 @@ impl Gpu {
             return true;
         }
         let status = unsafe { (self.fns.fence_status)(self.device, self.transfer_fence) };
+        self.note_device_loss(status, "texture fence");
         status == VK_SUCCESS
     }
 
@@ -8170,6 +8201,7 @@ impl Gpu {
             )?;
             check((self.fns.reset_cmd)(self.transfer_cmd, 0), "transfer reset")?;
             self.begin_reused(self.transfer_cmd)?;
+            self.diagnostics.pass(self.transfer_cmd, "textures_begin");
         }
         let mut copied = 0u64;
         if let Some((staging, _)) = &self.transfer_staging {
@@ -8244,6 +8276,7 @@ impl Gpu {
             self.filter_atlas(false);
         }
         unsafe {
+            self.diagnostics.pass(self.transfer_cmd, "textures_end");
             check((self.fns.end_cmd)(self.transfer_cmd), "transfer end")?;
             #[repr(C)]
             struct Submit {
@@ -8270,7 +8303,7 @@ impl Gpu {
                 signal_count: 1,
                 signals: signal.as_ptr(),
             };
-            check(
+            self.check_gpu(
                 (self.fns.queue_submit)(
                     self.transfer_queue,
                     1,

@@ -2,6 +2,40 @@
 
 The renderer owns the Vulkan draw. It turns a world and a camera into one presented frame. Lighting runs inside that draw.
 
+## Diagnose a device loss
+
+The editor saves stderr under its output directory in `sessions/`. Match
+the PID in the first line to the kernel journal. An ae-world flight ended
+at frame 41622 with `flight wait failed: -4` and NVIDIA Xid 109. That wait
+observed the failure of earlier GPU work. The error alone did not identify
+the pass or resource.
+
+1. Check `gpu_diagnostics` for the device, driver word and checkpoint support.
+   Search for `gpu_device_lost`, `gpu_report`, `gpu_wait` and `gpu_shape_range`.
+   A wait line means a fence passed the 50 ms threshold. A range line means
+   a vertex or index span exceeded the selected shape buffer.
+2. Match `seq` across `gpu_history` and `gpu_page`. The last 32 draw attempts
+   include camera pose, flight slot, submission status, copy volume, retire
+   counts, lighting field keys and sampling settings. The last 64 page events
+   identify allocations, copy destinations, retirement and release by buffer
+   handle. A draw interrupted before submission can still show the previous
+   draw's bound state. Use `presented` to find nearby memory and streaming
+   records. If execution stops before the report, look for `gpu_progress`
+   every 120 draw attempts that reach submission.
+3. On a driver-reported device loss, read `gpu_checkpoint` for each distinct
+   graphics and compute queue when supported. Shape and texture copies share
+   the graphics queue. Stage 0x1 is the top of the pipeline and 0x2000 is
+   the bottom. Markers indicate positions reached in the command stream.
+   Cone stage names mark the end of the corresponding recording interval.
+   The interval between markers can span frames and cannot prove the cause.
+   See [Vulkan checkpoint queries](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueueCheckpointDataNV.html).
+
+For a healthy sample run the editor with `--gpu-times 60 --frames 40`.
+This also prints the history at draw 32. GPU checkpoint queries require
+a lost device. Run `cargo test -p genos-render --lib a_lost_queue` to
+check decoding with simulated driver replies. Default operation adds no
+GPU readback or synchronization for diagnostics.
+
 ## Camera roll
 
 A game can return a tilt in radians from `Preview::camera_roll` after each

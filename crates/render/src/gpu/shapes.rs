@@ -243,6 +243,7 @@ impl Gpu {
         // draw_frame has waited this flight's fence. The other flight may
         // still read pages removed today, so let its own fence retire them.
         for mut page in std::mem::take(&mut self.retired_shapes[self.flight]) {
+            self.diagnostics.page("release", usize::MAX, &page);
             self.destroy_buffer(&mut page);
         }
         let other = 1 - self.flight;
@@ -250,6 +251,7 @@ impl Gpu {
         for (index, page) in pages.iter().enumerate() {
             if !page.active && self.shapes[index].size != 0 {
                 let old = std::mem::replace(&mut self.shapes[index], Buffer::empty());
+                self.diagnostics.page("retire", index, &old);
                 self.retired_shapes[other].push(old);
                 retired = true;
             }
@@ -270,11 +272,18 @@ impl Gpu {
                 result => result?,
             };
             buffer.size = bytes;
+            self.diagnostics.page("allocate", index, &buffer);
             self.shapes[index] = buffer;
             added += 1;
         }
         for draw in draws.iter_mut().filter(|draw| draw.shapes) {
             (draw.page, draw.first) = pool.location(draw.first);
+            let end = u64::from(draw.first) * STRIDE + draw.index_bytes.map_or(
+                u64::from(draw.count) * STRIDE, |offset| offset + u64::from(draw.count) * 4);
+            let size = self.shapes.get(draw.page).map_or(0, |page| page.size);
+            if end > size {
+                eprintln!("gpu_shape_range frame={} slot={} page={} first={} count={} index_bytes={:?} end={end} size={size}", self.presented, self.flight, draw.page, draw.first, draw.count, draw.index_bytes);
+            }
             if !crate::gate::guard(crate::gate::SHAPE_GROWTH) && draw.page + 1 < pages.len() {
                 draw.count = 0;
             }

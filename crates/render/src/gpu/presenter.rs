@@ -84,6 +84,7 @@ pub(super) struct Presenter {
     worker: Option<Worker>,
     pending: Cell<bool>,
     result: Cell<VkResult>,
+    disconnected: Cell<bool>,
 }
 
 impl Presenter {
@@ -117,6 +118,7 @@ impl Presenter {
             }),
             pending: Cell::new(false),
             result: Cell::new(VK_SUCCESS),
+            disconnected: Cell::new(false),
         }
     }
 
@@ -150,7 +152,7 @@ impl Presenter {
         };
         match worker.recv.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return false,
-            Err(mpsc::TryRecvError::Disconnected) => self.result.set(-4),
+            Err(mpsc::TryRecvError::Disconnected) => self.disconnected(),
             Ok(result) => self.result.set(result),
         }
         self.pending.set(false);
@@ -161,9 +163,22 @@ impl Presenter {
         if let Some(worker) = &self.worker {
             if self.pending.replace(false) {
                 // Failure to return a status makes the device unusable (VK_ERROR_DEVICE_LOST).
-                self.result.set(worker.recv.recv().unwrap_or(-4));
+                match worker.recv.recv() {
+                    Ok(result) => self.result.set(result),
+                    Err(_) => self.disconnected(),
+                }
             }
         }
+    }
+
+    fn disconnected(&self) {
+        self.disconnected.set(true);
+        self.result.set(-4);
+        eprintln!("gpu_present_worker disconnected");
+    }
+
+    pub(super) fn driver_replied(&self) -> bool {
+        !self.disconnected.get()
     }
 
     pub(super) fn before_acquire(&self) -> VkResult {
