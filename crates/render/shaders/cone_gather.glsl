@@ -158,7 +158,8 @@ void gather_landscape_lamps(vec3 from, vec3 normal, bool two_sided) {
                 float inset = mix(min(CONE_HALF * footprint, FRONT_MAX_INSET),
                                   min(footprint, COARSE_MAX_INSET), side);
                 float radius = mix(min(half_pixel, WALL_MAX_INSET), inset, coarse);
-                receiver += across * clamp(dot(across, view) * WALL_SIDE_BLEND_PER_METRE, -1.0, 1.0) * radius;
+                float offset = clamp(dot(across, view) * WALL_SIDE_BLEND_PER_METRE, -1.0, 1.0) * radius;
+                if (offset * dot(across, dir) >= 0.0) receiver += across * offset;
             }
             seen = landscape_lamp_visibility(receiver, target, ids[k] - 1u < cone_map_lamps());
             if (seen <= 0.0) continue;

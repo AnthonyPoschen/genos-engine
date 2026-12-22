@@ -35,8 +35,12 @@ one metre keep individual evaluations. No light history is added.
 
 A point lamp just beyond a ribbed wall can catch a sliver of each rib.
 As the camera moves, individual samples turn those slivers into flashes.
-On steep faces lit from the front, the shadow ray samples inside
-the visible edge by up to half a pixel at close range, capped at 15 mm. This can narrow
+On steep faces lit from the front, the shadow ray can sample up to half
+a pixel inside the visible edge at close range, capped at 15 mm.
+Genos skips the sideways offset if it would move the sample away
+from the lamp. At a rib joint that move can put the sample inside
+the wall or rib. The adjoining face then blocks the lamp for part of
+a column as the camera turns. The offset can narrow
 a highlight smaller than a pixel. The lamp still uses the original
 surface position for falloff and moving shadows.
 
@@ -65,6 +69,15 @@ moves. Look for alternating dark and light columns on individual ribs.
 Track the red posts between the windows separately. A narrow flashing
 band beside a post can disappear in the average for the whole wall.
 Check the vent at arm’s length for retained shadows.
+
+For a close daylight check, keep the point lamps on in ae-world. Set
+the sun direction to [0, -1, -0.57735] for noon light. Use
+a 1659 × 1149 view with the camera at [-12235.29, 208.85, -16444.88].
+Turn from yaw 0.25 to 0.30 radians at pitch 0.07. Inspect the joins
+on both sides of the downpipe by the LAND sign. Before the fix, dark
+vertical dashes moved along the joins. Removing the point lamps cleared
+the dashes at the same sun angle. With the lamps on, check that the
+joins stay clear and the pipe bracket still casts a shadow.
 
 On upward-facing diffuse surfaces the resolve pass filters incoming light
 over a 3 × 3 neighbourhood of the gather grid before interpolation.
