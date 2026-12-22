@@ -145,7 +145,7 @@ void gather_landscape_lamps(vec3 from, vec3 normal, bool two_sided) {
                 const float RELIEF_END = 0.08;
                 const float RELIEF_LIFT = 0.04;
                 float half_pixel = length(view) * scene.view_right.w / float(pc.dims.y);
-                float footprint = pc.lamp.w > 1u ? 2.0 * half_pixel * float(pc.lamp.w) : 0.0;
+                float footprint = pc.lamp.w > 1u ? CONE_HALVES * half_pixel * float(pc.lamp.w) : 0.0;
                 float coarse = smoothstep(RELIEF_START, RELIEF_END, footprint);
                 receiver += normal * (RELIEF_LIFT * coarse);
                 // A side face narrower than the sample spacing should

@@ -57,8 +57,9 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, 
     if (scene.scope_mask.w <= 1.0) {
         float half_height = scene.view_up.w > 0.0 ? scene.view_up.w
             : scene.view_right.w * dot(from - scene.eye.xyz, scene.view_forward.xyz);
-        float pixels = CONE_MAP_SOFT * float(pc.dims.y) / max(2.0 * half_height, CONE_TINY);
-        detail = smoothstep(0.25, 1.0, pixels);
+        float pixels = CONE_MAP_SOFT * float(pc.dims.y) / max(CONE_HALVES * half_height, CONE_TINY);
+        const float MIN_DETAIL_PIXELS = 0.25;
+        detail = smoothstep(MIN_DETAIL_PIXELS, 1.0, pixels);
     }
     if (detail == 0.0) return arrives * blended;
     vec3 toward = light.pos.xyz - from;

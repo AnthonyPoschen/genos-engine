@@ -112,7 +112,9 @@ float landscape_lamp_visibility(vec3 from, vec3 target, bool mapped) {
     if (limit <= LANDSCAPE_START) return 1.0;
     // Map refinement can replace the blended share, so mapped lamps keep
     // both trees. Other lamps fade only trim hits, never solid blockers.
-    float fade = mapped ? 0.0 : smoothstep(50.0, 100.0, distance(scene.eye.xyz, from));
+    const float TRIM_FADE_START = 50.0;
+    const float TRIM_FADE_END = 100.0;
+    float fade = mapped ? 0.0 : smoothstep(TRIM_FADE_START, TRIM_FADE_END, distance(scene.eye.xyz, from));
     vec3 normal;
     bool trim;
     // Start at the light so nearby receivers traverse the same branches.

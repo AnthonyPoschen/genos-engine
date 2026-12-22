@@ -701,12 +701,20 @@ vec3 lamp_light(Lamp lamp, vec3 origin, vec3 normal, bool two_sided, out vec3 ta
         if (scene.tail[uint(-lamp.pos.w) + 1u].y != 0u) {
             // One continuous intensity curve from the core to grazing angles.
             // Match spotlight_weight in trace.rs.
-            float x = max(0.0, 2.0 * (1.0 - cosine) / (1.0 - spot.w) - 1.0);
-            nd *= smoothstep(0.0, 0.5, cosine) * (0.0012 + 0.9988 / (1.0 + 7.0 * x * x));
+            const float BEAM_SCALE = 2.0;
+            const float SPILL_FULL_COSINE = 0.5;
+            const float SPILL_GAIN = 0.0012;
+            const float CORE_GAIN = 0.9988;
+            const float CORE_FALLOFF = 7.0;
+            float x = max(0.0, BEAM_SCALE * (1.0 - cosine) / (1.0 - spot.w) - 1.0);
+            nd *= smoothstep(0.0, SPILL_FULL_COSINE, cosine)
+                * (SPILL_GAIN + CORE_GAIN / (1.0 + CORE_FALLOFF * x * x));
         } else {
-            nd *= smoothstep(spot.w, mix(spot.w, 1.0, 0.5), cosine);
+            const float SPOT_BLEND = 0.5;
+            nd *= smoothstep(spot.w, mix(spot.w, 1.0, SPOT_BLEND), cosine);
         }
-        nd *= 1.0 - smoothstep(0.8 * lamp.color.w, lamp.color.w, sqrt(dist2));
+        const float RANGE_FADE_START = 0.8;
+        nd *= 1.0 - smoothstep(RANGE_FADE_START * lamp.color.w, lamp.color.w, sqrt(dist2));
     }
     if (two_sided) {
         nd = abs(nd);
