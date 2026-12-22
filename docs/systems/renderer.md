@@ -201,6 +201,13 @@ Each sample includes the frame number and Unix time in milliseconds.
   and parked bytes stay flat, check driver allocations outside the tracker.
   A lower budget can also reduce headroom.
 
+Transfer buffers retain enough space for the largest upload in each
+command slot. They prefer coherent host memory so a large scene load
+leaves device memory available for shader inputs. On devices without a
+separate host heap they use any compatible coherent memory. To check
+this on a discrete GPU, compare `local_upload_bytes` after loading the
+same scene and count allocation retries while turning through it.
+
 After a driver memory error, `gpu_memory_retry` reports the result of
 the retry after Genos releases parked blocks. Zero means success.
 If an allocation attempt fails, `gpu_allocation_failed` identifies the

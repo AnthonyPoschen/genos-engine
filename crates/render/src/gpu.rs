@@ -4425,7 +4425,9 @@ impl Gpu {
     }
 
     fn make_stage(&self, size: u64, families: &[u32]) -> Result<stage::Staged, String> {
-        let buffer = self.make_buffer_queues(size, 1, Memory::Upload, families)?;
+        // Only the transfer reads this buffer. Keep the high-water mark of
+        // a large scene upload out of the heap used for shader inputs.
+        let buffer = self.make_buffer_queues(size, 1, Memory::Staging, families)?;
         let mut mapped = std::ptr::null_mut();
         let result = unsafe {
             (self.fns.map_mem)(self.device, buffer.memory, 0, buffer.size, 0, &mut mapped)
