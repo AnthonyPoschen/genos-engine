@@ -16,6 +16,9 @@ mod bus;
 mod device;
 mod disk;
 mod engine;
+pub mod dsp;
+pub mod allocation;
+pub mod acoustics;
 pub mod environment;
 mod game;
 pub use game::{
@@ -42,7 +45,7 @@ pub use device::AlsaDevice;
 pub use device::CoreAudioDevice;
 #[cfg(target_os = "windows")]
 pub use device::WasapiDevice;
-pub use engine::{start_disk, start_with, AudioStats, Stream};
+pub use engine::{start_disk, start_with, start_with_impulses, AudioStats, Stream};
 pub use genos_math::Vec3;
 pub use mix::{
     allocating_mix_entries, mix, mix_bus_into, mix_buses, mix_into, mix_into_buses, quantize_into,

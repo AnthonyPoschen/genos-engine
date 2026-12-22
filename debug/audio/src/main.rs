@@ -6,6 +6,8 @@ mod field;
 mod output;
 mod passage;
 mod peaks;
+mod spatial;
+mod studio;
 mod threads;
 
 use std::process::ExitCode;
@@ -20,6 +22,8 @@ const RATE: u32 = 48_000;
 const HELP: &str = "genos-audio-debug [--scene NAME] [--view NAME] [--out DIR]
   --scene NAME   echo (default) plays three bursts. river, lake and ocean run a six-second boat passage.
                  start, cold, drive, grove and boat run the field sounds through the game mixer.
+                 spatial plays six stereo directions then six headphone cues. Answers are in spatial.json.
+                 studio exercises the effects rack, signal routing and meters.
                  peaks checks batch rejection, stereo limiting and recovery with two simultaneous bursts.
                  revs plays the running engine alone at idle, light revs and climbing load.
   --view NAME    dip, open, deck, under, dive or aboard (default for boat, otherwise dip).
@@ -127,8 +131,20 @@ fn run() -> Result<(), String> {
         println!("{}", encode(&benchmark::run()?));
         return Ok(());
     }
-    if matches!(scene.as_str(), "echo" | "peaks") && view.is_some() {
+    render_scene(&output, scene, view.as_deref())
+}
+
+fn render_scene(output: &DebugSettings, scene: String, view: Option<&str>) -> Result<(), String> {
+    if matches!(scene.as_str(), "echo" | "peaks" | "spatial" | "studio") && view.is_some() {
         return Err("--view needs a boat scene".into());
+    }
+    if scene == "spatial" {
+        let (samples, metrics) = spatial::run()?;
+        return save(&output.out, "spatial", &samples, metrics);
+    }
+    if scene == "studio" {
+        let (samples, metrics) = studio::run()?;
+        return save(&output.out, "studio", &samples, metrics);
     }
     if scene == "peaks" {
         let (samples, metrics) = peaks::run()?;
@@ -137,7 +153,7 @@ fn run() -> Result<(), String> {
     let (name, capture) = if scene == "echo" {
         (scene, echo()?)
     } else {
-        let view = view.as_deref().unwrap_or("dip");
+        let view = view.unwrap_or("dip");
         (format!("{scene}-{view}"), passage::capture(&scene, view)?)
     };
     let (samples, metrics) = capture.finish(&name);

@@ -13,8 +13,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use genos_audio::{
-    calling_thread, mix_bus_into, mix_into, mix_into_buses, start_disk, start_with, Barrier, Bus,
-    BusGain, BusGains, Command, FakeDevice, Listener, Source, Vec3,
+    calling_thread, mix_bus_into, mix_into, mix_into_buses, start_disk, start_with_impulses,
+    Barrier, Bus, BusGain, BusGains, Command, FakeDevice, Listener, Source, Vec3,
 };
 use genos_load::Pcm;
 
@@ -130,7 +130,7 @@ fn the_quantum_callback_does_not_allocate() {
     };
     let (device, capture) = FakeDevice::new(64, 256);
     capture.hold();
-    let stream = match start_with(device, vec![pcm], &[]) {
+    let stream = match start_with_impulses(device, vec![pcm], &[], &[vec![[0.5, 0.25]; 300]]) {
         Ok(stream) => stream,
         Err(err) => panic!("stream did not start: {err}"),
     };
@@ -152,6 +152,17 @@ fn the_quantum_callback_does_not_allocate() {
         gain: 1.0,
         position: Vec3::new(-1.0, 0.0, -2.0),
         velocity: Vec3::ZERO,
+    }));
+    assert!(stream
+        .set_mix(&genos_audio::dsp::Mix {
+            ceiling: 0.8,
+            ..Default::default()
+        })
+        .is_ok());
+    assert!(stream.push(Command::Reverb {
+        voice: 0,
+        impulse: 0,
+        gain: 0.5
     }));
     assert!(stream.push(Command::SetBusGain {
         bus: Bus::Music,
@@ -183,14 +194,14 @@ fn the_quantum_callback_does_not_allocate() {
     );
     WATCH.store(capture.worker(), Ordering::SeqCst);
     ARMED.store(true, Ordering::SeqCst);
-    capture.release(1);
+    capture.release(4);
     let began = std::time::Instant::now();
-    while capture.filled() < 128 && began.elapsed() < std::time::Duration::from_secs(2) {
+    while capture.filled() < 512 && began.elapsed() < std::time::Duration::from_secs(2) {
         std::thread::yield_now();
     }
     ARMED.store(false, Ordering::SeqCst);
     WATCH.store(0, Ordering::SeqCst);
-    let wrote = capture.filled() >= 128;
+    let wrote = capture.filled() >= 512;
     capture.release(usize::MAX);
     stream.stop();
     assert!(wrote, "the callback did not write a quantum");

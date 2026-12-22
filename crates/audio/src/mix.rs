@@ -267,6 +267,25 @@ pub(crate) fn render_source(
     gain: f32,
     cursor0: f64,
 ) -> f64 {
+    render_pitched(
+        acc,
+        source,
+        listener,
+        barriers,
+        device_rate,
+        gain,
+        (cursor0, 1.),
+    )
+}
+pub(crate) fn render_pitched(
+    acc: &mut [f32],
+    source: &Source<'_>,
+    listener: &Listener,
+    barriers: &[Barrier],
+    device_rate: u32,
+    gain: f32,
+    (cursor0, pitch): (f64, f64),
+) -> f64 {
     let channels = source.pcm.channels as usize;
     if source.pcm.sample_rate == 0 || (channels != 1 && channels != 2) || device_rate == 0 {
         return cursor0;
@@ -277,6 +296,7 @@ pub(crate) fn render_source(
     }
     let frames = acc.len() / 2;
     let (level_l, level_r, step) = levels(source, listener, barriers, device_rate);
+    let step = step * pitch;
     let mut produced = 0usize;
     for frame in 0..frames {
         let cursor = cursor0 + f64_from_usize(frame) * step;

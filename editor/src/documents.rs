@@ -41,6 +41,7 @@ impl Documents {
     pub(super) fn new(editor: &Editor) -> Self {
         static RESERVED: LazyLock<Vec<&str>> = LazyLock::new(|| {
             let mut names = COMMANDS.to_vec();
+            names.extend(genos_mcp::audio::NAMES);
             names.extend([
                 "editor_context",
                 "editor_surface_trace",
@@ -49,6 +50,7 @@ impl Documents {
             ]);
             names
         });
+        genos_mcp::audio::install();
         command::reserve(&RESERVED);
         Self {
             mirror: editor.scene().clone(),
@@ -93,6 +95,7 @@ impl Documents {
     }
 
     fn serve(&mut self, editor: &mut Editor, camera: &Camera) {
+        genos_mcp::audio::serve();
         let counts = editor.agent_undo_steps();
         self.open
             .retain(|name, _| counts.iter().any(|(open, _)| open == name));

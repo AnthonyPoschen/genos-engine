@@ -124,7 +124,12 @@ impl SpatialFrame {
                     }
                     continue;
                 }
-                Command::SetBusGain { .. } => continue,
+                Command::Route { .. }
+                | Command::Spatial { .. }
+                | Command::Reverb { .. }
+                | Command::Configure(_)
+                | Command::Monitor(_)
+                | Command::SetBusGain { .. } => continue,
             };
             let index = usize::from(voice);
             *loops.get_mut(index).ok_or("unknown voice")? = position;

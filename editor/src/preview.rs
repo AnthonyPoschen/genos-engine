@@ -2,6 +2,7 @@
 use genos_input::{InputCode, InputSystem};
 use genos_scene::Vec3;
 
+pub use genos_mcp::audio as audio_controls;
 pub use genos_audio::environment::{Drive, Motorboat};
 pub use genos_editor_dock::{ExposedObject, ObjectExposure, PlayMenu};
 pub use genos_render::{OverlayAtlas, ScreenLine, ScreenQuad, ScreenRect};

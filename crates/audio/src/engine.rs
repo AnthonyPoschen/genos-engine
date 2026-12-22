@@ -12,7 +12,8 @@ use genos_math::Vec3;
 
 use crate::bus::{Bus, BusGain, BusGains};
 use crate::disk::{spawn_reader, SampleRing};
-use crate::mix::{quantize_into, render_source, Barrier, Listener, Source};
+use crate::dsp::{Rack, Reading, Return, Track};
+use crate::mix::{quantize_into, render_pitched, Barrier, Listener, Source};
 use crate::modulation::{Modulation, PitchHistory};
 use crate::path::DevicePath;
 use crate::ring::{Command, CommandRing};
@@ -119,7 +120,12 @@ fn load_vec(bits: &[AtomicU32; 9], at: usize) -> Vec3 {
     )
 }
 
-struct Counters {
+pub(crate) struct Counters {
+    pub(crate) frame: AtomicU64,
+    pub(crate) late: AtomicU64,
+    pub(crate) max_us: AtomicU64,
+    pub(crate) starts: [AtomicU64; VOICES],
+    pub(crate) meters: [Reading; 17],
     period_frames: AtomicU32,
     xrun: AtomicU64,
     periods: AtomicU64,
@@ -166,7 +172,8 @@ pub struct AudioStats {
 pub struct Stream {
     pub(crate) commands: Arc<CommandRing>,
     listener: Arc<ListenerSlot>,
-    counters: Arc<Counters>,
+    pub(crate) counters: Arc<Counters>,
+    pub(crate) impulses: usize,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     io: Option<JoinHandle<()>>,
@@ -176,8 +183,14 @@ pub struct Stream {
 impl Stream {
     /// Set the transient low-pass intensity on this stream. Zero bypasses it.
     pub fn set_muffle(&self, amount: f32) {
-        let level = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
-        self.counters.muffle.store(level.to_bits(), Ordering::Relaxed);
+        let level = if amount.is_finite() {
+            amount.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.counters
+            .muffle
+            .store(level.to_bits(), Ordering::Relaxed);
     }
 
     /// Limit stereo peaks before quantization. The ceiling is a fraction of full
@@ -258,6 +271,7 @@ impl Drop for Stream {
 }
 
 struct Library {
+    returns: Vec<Return>,
     live: Option<Arc<crate::game::Live>>,
     resident: Vec<Pcm>,
     disk: Option<Arc<SampleRing>>,
@@ -286,6 +300,31 @@ pub fn start_with<D: DevicePath + 'static>(
     start_resident(device, clips, barriers, None)
 }
 
+/// Starts with up to eight normalized stereo impulse responses at 48 kHz.
+/// Trim the direct path and budget 256 frames of return latency.
+///
+/// # Errors
+/// Rejects invalid responses or a failed device or thread start.
+pub fn start_with_impulses<D: DevicePath + 'static>(
+    device: D,
+    clips: Vec<Pcm>,
+    barriers: &[Barrier],
+    impulses: &[Vec<[f32; 2]>],
+) -> Result<Stream, String> {
+    start_inner(
+        device,
+        Library {
+            returns: Return::prepare(impulses)?,
+            live: None,
+            resident: clips,
+            disk: None,
+            disk_rate: 48000,
+            disk_channels: 1,
+        },
+        None,
+        barriers,
+    )
+}
 pub(crate) fn start_resident<D: DevicePath + 'static>(
     device: D,
     clips: Vec<Pcm>,
@@ -295,6 +334,7 @@ pub(crate) fn start_resident<D: DevicePath + 'static>(
     start_inner(
         device,
         Library {
+            returns: Vec::new(),
             live,
             resident: clips,
             disk: None,
@@ -325,6 +365,7 @@ pub fn start_disk<D: DevicePath + 'static>(
     start_inner(
         device,
         Library {
+            returns: Vec::new(),
             live: None,
             resident: Vec::new(),
             disk: Some(Arc::clone(&ring)),
@@ -338,13 +379,19 @@ pub fn start_disk<D: DevicePath + 'static>(
 
 fn start_inner<D: DevicePath + 'static>(
     mut device: D,
-    library: Library,
+    mut library: Library,
     feed: Option<(CookedAudio, Arc<SampleRing>, bool)>,
     barriers: &[Barrier],
 ) -> Result<Stream, String> {
     let commands = Arc::new(CommandRing::new());
     let listener = Arc::new(ListenerSlot::new());
+    let impulses = library.returns.len();
     let counters = Arc::new(Counters {
+        frame: AtomicU64::new(0),
+        late: AtomicU64::new(0),
+        max_us: AtomicU64::new(0),
+        starts: std::array::from_fn(|_| AtomicU64::new(0)),
+        meters: std::array::from_fn(|_| Reading::default()),
         period_frames: AtomicU32::new(0),
         xrun: AtomicU64::new(0),
         periods: AtomicU64::new(0),
@@ -377,7 +424,7 @@ fn start_inner<D: DevicePath + 'static>(
         .spawn(move || {
             run_device(
                 &mut device,
-                &library,
+                &mut library,
                 &barriers,
                 &ThreadIn {
                     commands: &commands_thread,
@@ -400,6 +447,7 @@ fn start_inner<D: DevicePath + 'static>(
     };
     match rx.recv() {
         Ok(Ok(())) => Ok(Stream {
+            impulses,
             commands,
             listener,
             counters,
@@ -438,7 +486,7 @@ struct ThreadIn<'a> {
 
 fn run_device<D: DevicePath>(
     device: &mut D,
-    clips: &Library,
+    clips: &mut Library,
     barriers: &[Barrier],
     thread: &ThreadIn<'_>,
 ) {
@@ -474,9 +522,7 @@ fn run_device<D: DevicePath>(
         channels: clips.disk_channels.max(1),
         samples: vec![0; frames.saturating_mul(2)],
     };
-    let mut voices = vec![Voice::silent(); VOICES];
-    let mut histories = vec![PitchHistory::new(); VOICES];
-    let mut bus_gains = BusGains::UNITY;
+    let mut pool = Pool::new(frames, std::mem::take(&mut clips.returns));
     let mut ear = INITIAL_LISTENER;
     let mut previous = [0.0; 2];
     let release_step = genos_math::f32_from_f64(1.0 / (0.080 * f64::from(format.rate)));
@@ -486,54 +532,53 @@ fn run_device<D: DevicePath>(
             std::hint::spin_loop();
             continue;
         }
+        let started = std::time::Instant::now();
+        counters.frame.store(
+            pool.now.saturating_add(u64::from(format.period_frames)),
+            Ordering::Relaxed,
+        );
         for _ in 0..commands.ready() {
             let Some(command) = commands.pop() else { break };
-            apply(&command, &mut voices, clips, counters, &mut bus_gains);
+            pool.command(&command, clips, counters);
         }
         if let Some(next) = listener.try_load() {
             ear = next;
         } else {
             counters.listener_reuse.fetch_add(1, Ordering::Relaxed);
         }
-        acc.fill(0.0);
-        let mut levels = clips.live.as_ref().map(|live| live.levels());
-        for (index, voice) in voices.iter_mut().enumerate() {
-            render_voice(
-                index,
-                voice,
-                clips,
-                &mut MixIn {
-                    history: &mut histories[index],
-                    levels: levels.as_mut(),
-                    listener: &ear,
-                    barriers,
-                    rate: format.rate,
-                    acc: &mut acc,
-                    window: &mut window,
-                    counters,
-                },
-                bus_gains,
-            );
-        }
+        let active = pool.render(
+            clips,
+            counters,
+            &ear,
+            barriers,
+            format.rate,
+            (&mut acc, &mut window),
+        );
         let amount = gain_of(&counters.muffle);
-        if amount > 0.0 {
-            let pole = amount * 0.96;
-            for pair in acc.as_chunks_mut::<2>().0 {
-                for (sample, last) in pair.iter_mut().zip(&mut previous) {
-                    *last = *sample + pole * (*last - *sample);
-                    *sample = *last;
-                }
-            }
-        } else if let Some(last) = acc.as_chunks::<2>().0.last() {
-            previous = *last;
-        }
+        muffle(&mut acc, &mut previous, amount);
+        let mut audition_previous = pool.rack.monitor_previous;
+        muffle(pool.rack.audition(), &mut audition_previous, amount);
+        pool.rack.monitor_previous = audition_previous;
         let ceiling = gain_of(&counters.peak_limit) * f32::from(i16::MAX);
         if ceiling > 0.0 {
-            limiter_gain = limit_peaks(&mut acc, ceiling, limiter_gain, release_step);
+            limiter_gain = limit_peaks(
+                &mut acc,
+                pool.rack.audition(),
+                ceiling,
+                limiter_gain,
+                release_step,
+            );
         } else {
             limiter_gain = 1.0;
         }
+        pool.rack
+            .finish(&mut acc, &counters.meters[16], active, limiter_gain);
         quantize_into(&acc, &mut pcm);
+        pool.now = pool.now.saturating_add(u64::from(format.period_frames));
+        counters.max_us.fetch_max(
+            u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         if device.write(&pcm).is_err() {
             counters.xrun.fetch_add(1, Ordering::Relaxed);
         }
@@ -542,7 +587,271 @@ fn run_device<D: DevicePath>(
     device.close();
 }
 
-fn limit_peaks(samples: &mut [f32], ceiling: f32, mut limiter_gain: f32, release_step: f32) -> f32 {
+struct Pool {
+    voices: Vec<Voice>,
+    rack: Rack,
+    tracks: Vec<Track>,
+    fading: Vec<(Voice, Track, f32, f32)>,
+    scratch: Vec<f32>,
+    routed: bool,
+    now: u64,
+    histories: Vec<PitchHistory>,
+    bus_gains: BusGains,
+}
+
+impl Pool {
+    fn new(frames: usize, returns: Vec<Return>) -> Self {
+        Self {
+            voices: vec![Voice::silent(); VOICES],
+            rack: Rack::new(frames, returns),
+            tracks: vec![Track::default(); VOICES],
+            fading: vec![(Voice::silent(), Track::default(), 0., 0.); VOICES],
+            scratch: vec![0.; frames * 2],
+            routed: false,
+            now: 0,
+            histories: vec![PitchHistory::new(); VOICES],
+            bus_gains: BusGains::UNITY,
+        }
+    }
+    fn fade(&mut self, voice: u8, clips: &Library) {
+        let i = usize::from(voice);
+        if i < VOICES
+            && self.rack.release > 0.
+            && self.tracks[i].began
+            && self.voices[i].active
+            && clips.live.is_none()
+            && usize::from(self.voices[i].clip) < clips.resident.len()
+        {
+            self.fading[i] = (
+                self.voices[i],
+                self.tracks[i],
+                self.rack.release,
+                self.rack.release,
+            );
+        }
+    }
+    fn command(&mut self, command: &Command, clips: &Library, counters: &Counters) {
+        match *command {
+            Command::Configure(update) => {
+                self.routed = true;
+                self.rack.update(update);
+            }
+            Command::Monitor(mode) => {
+                self.routed = true;
+                self.rack.monitor(mode);
+            }
+            Command::Spatial {
+                voice,
+                start_frame,
+                headphones,
+                transmission_hz,
+            } => {
+                self.routed = true;
+                if let Some(t) = self.tracks.get_mut(usize::from(voice)) {
+                    if !t.began {
+                        t.start = start_frame;
+                        if start_frame != 0 && start_frame < self.now {
+                            counters.late.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    t.headphones = headphones;
+                    t.transmission_hz = transmission_hz.clamp(0., 24000.);
+                }
+            }
+            Command::Route {
+                voice,
+                group,
+                event,
+                layer,
+                effects,
+                pitch,
+            } => {
+                self.routed = true;
+                if let Some(t) = self
+                    .tracks
+                    .get_mut(usize::from(voice))
+                    .filter(|_| group < 16 && effects.valid() && (0.25..=4.).contains(&pitch))
+                {
+                    t.group = group;
+                    t.event = event;
+                    t.layer = layer;
+                    t.effects = effects;
+                    t.pitch = pitch;
+                } else {
+                    counters.voice_drop.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Command::Reverb {
+                voice,
+                impulse,
+                gain,
+            } => {
+                self.routed = true;
+                if let Some(send) = self
+                    .tracks
+                    .get_mut(usize::from(voice))
+                    .and_then(|t| t.sends.get_mut(usize::from(impulse)))
+                    .filter(|_| (0.0..=8.).contains(&gain))
+                {
+                    *send = gain;
+                }
+            }
+            Command::Play { voice, clip, .. } | Command::PlayPropagated { voice, clip, .. }
+                if usize::from(voice) < VOICES && usize::from(clip) < clip_count(clips) =>
+            {
+                self.fade(voice, clips);
+                let i = usize::from(voice);
+                self.tracks[i] = Track::default();
+            }
+            Command::Stop { voice } => self.fade(voice, clips),
+            Command::Play { .. }
+            | Command::PlayPropagated { .. }
+            | Command::SetBusGain { .. }
+            | Command::SetPose { .. }
+            | Command::SetTransmission { .. }
+            | Command::SetPaths { .. } => {}
+        }
+        apply(
+            command,
+            &mut self.voices,
+            clips,
+            counters,
+            &mut self.bus_gains,
+        );
+    }
+    fn render(
+        &mut self,
+        clips: &Library,
+        counters: &Counters,
+        ear: &Listener,
+        barriers: &[Barrier],
+        rate: u32,
+        (acc, window): (&mut [f32], &mut Pcm),
+    ) -> u32 {
+        let Self {
+            voices,
+            tracks,
+            rack,
+            scratch,
+            fading,
+            histories,
+            ..
+        } = self;
+        let (routed, now, bus_gains) = (self.routed, self.now, self.bus_gains);
+        let frames = acc.len() / 2;
+        acc.fill(0.0);
+        let mut levels = clips.live.as_ref().map(|live| live.levels());
+        let mut active = 0;
+        let dry = routed && rack.dry();
+        if routed {
+            rack.reset();
+        }
+        for (index, voice) in voices.iter_mut().enumerate() {
+            let (old, old_track, left, total) = &mut fading[index];
+            for (v, t, tail) in [(old, old_track, true), (voice, &mut tracks[index], false)] {
+                if !v.active {
+                    continue;
+                }
+                let skip = usize::try_from(t.start.saturating_sub(now)).unwrap_or(usize::MAX);
+                if skip >= frames {
+                    continue;
+                }
+                if !t.began {
+                    t.began = true;
+                    counters.starts[index].store(t.start.max(now), Ordering::Relaxed);
+                }
+                let buffer = if routed {
+                    scratch.fill(0.);
+                    &mut *scratch
+                } else {
+                    &mut *acc
+                };
+                let output = &mut buffer[2 * skip..];
+                let draining = t.drain > 0;
+                if !draining {
+                    render_voice(
+                        index,
+                        v,
+                        clips,
+                        &mut MixIn {
+                            history: &mut histories[index],
+                            levels: levels.as_mut(),
+                            listener: ear,
+                            barriers,
+                            rate,
+                            pitch: if t.pitch == 0. { 1. } else { t.pitch },
+                            acc: output,
+                            window,
+                            counters,
+                        },
+                        bus_gains,
+                    );
+                }
+                active += 1;
+                if routed {
+                    t.ear.process(
+                        output,
+                        ear,
+                        v.position,
+                        rate,
+                        t.headphones,
+                        t.transmission_hz,
+                    );
+                    if draining {
+                        t.drain = t.drain.saturating_sub(output.len() / 2);
+                        v.active = t.drain > 0;
+                    } else if !v.active && (t.headphones || t.transmission_hz > 0.) {
+                        t.drain = 64;
+                        v.active = true;
+                    }
+                    if tail {
+                        for frame in output.as_chunks_mut::<2>().0 {
+                            for x in frame {
+                                *x *= *left / *total;
+                            }
+                            *left = (*left - 1.).max(0.);
+                        }
+                        if *left == 0. {
+                            v.active = false;
+                        }
+                    }
+                    rack.add(t, v.clip, buffer);
+                    if dry {
+                        for (dst, x) in acc.iter_mut().zip(scratch.iter()) {
+                            *dst += *x;
+                        }
+                    }
+                }
+            }
+        }
+        if routed {
+            active = rack.mix(acc, &counters.meters, dry);
+        }
+
+        active
+    }
+}
+fn muffle(data: &mut [f32], previous: &mut [f32; 2], amount: f32) {
+    if amount > 0.0 {
+        let pole = amount * 0.96;
+        for pair in data.as_chunks_mut::<2>().0 {
+            for (sample, last) in pair.iter_mut().zip(&mut *previous) {
+                *last = *sample + pole * (*last - *sample);
+                *sample = *last;
+            }
+        }
+    } else if let Some(last) = data.as_chunks::<2>().0.last() {
+        *previous = *last;
+    }
+}
+fn limit_peaks(
+    samples: &mut [f32],
+    monitor: &mut [f32],
+    ceiling: f32,
+    mut limiter_gain: f32,
+    release_step: f32,
+) -> f32 {
+    let mut monitor = monitor.as_chunks_mut::<2>().0.iter_mut();
     for [left, right] in samples.as_chunks_mut::<2>().0 {
         let peak = left.abs().max(right.abs());
         limiter_gain = (limiter_gain + release_step).min(1.0);
@@ -551,11 +860,16 @@ fn limit_peaks(samples: &mut [f32], ceiling: f32, mut limiter_gain: f32, release
         }
         *left *= limiter_gain;
         *right *= limiter_gain;
+        if let Some([l, r]) = monitor.next() {
+            *l *= limiter_gain;
+            *r *= limiter_gain;
+        }
     }
     limiter_gain
 }
 
 struct MixIn<'a> {
+    pitch: f32,
     history: &'a mut PitchHistory,
     levels: Option<&'a mut crate::game::Levels>,
     listener: &'a Listener,
@@ -643,15 +957,21 @@ fn render_voice(
         bus: voice.bus,
         transmission: voice.transmission,
     };
-    voice.cursor = render_source(
+    voice.cursor = render_pitched(
         mix.acc,
         &source,
         mix.listener,
         mix.barriers,
         mix.rate,
         gain,
-        voice.cursor,
+        (voice.cursor, f64::from(mix.pitch)),
     );
+    if !voice.looping
+        && voice.cursor
+            >= crate::mix::f64_from_usize(clip.samples.len() / usize::from(clip.channels.max(1)))
+    {
+        voice.active = false;
+    }
 }
 
 fn render_disk(
@@ -702,7 +1022,7 @@ fn render_disk(
         bus: voice.bus,
         transmission: voice.transmission,
     };
-    let _ = render_source(
+    let _ = crate::mix::render_source(
         mix.acc,
         &source,
         mix.listener,
@@ -738,6 +1058,11 @@ fn apply(
     gains: &mut BusGains,
 ) {
     match *command {
+        Command::Configure(_)
+        | Command::Route { .. }
+        | Command::Reverb { .. }
+        | Command::Spatial { .. }
+        | Command::Monitor(_) => {}
         Command::Play {
             voice,
             clip,
