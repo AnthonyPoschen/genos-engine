@@ -1151,6 +1151,10 @@ fn texel_light(m: &PbrMaterial, images: &[Image], u: f32, v: f32) -> ([f32; 3], 
 /// Mean diffuse albedo of a material over its whole texture space (see
 /// [`surface_mean`], used when a primitive has no texture coordinates).
 pub fn diffuse(m: &PbrMaterial, images: &[Image]) -> [f32; 3] {
+    // Only base colour and metallic can vary the diffuse albedo across UVs.
+    if m.base_color_texture.is_none() && m.metallic_roughness_texture.is_none() {
+        return shade_uv(m, images, [0.5; 2]).diffuse_albedo();
+    }
     // A grid over texture space, fine enough for a mean and cheap on 4k textures.
     const GRID: u32 = 256;
     let mut sum = [0.0f64; 3];
@@ -1276,6 +1280,28 @@ mod tests {
         );
         assert!((o.bounds.half[0] - 2.0).abs() < 1e-4 && (o.bounds.half[1] - 2.0).abs() < 1e-4);
         assert!((pose[13] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn diffuse_averages_metallic_even_with_a_constant_base_colour() {
+        let mut material = PbrMaterial {
+            base_color: [1.0, 0.5, 0.25, 1.0],
+            metallic: 0.5,
+            ..PbrMaterial::default()
+        };
+        assert_eq!(diffuse(&material, &[]), [0.5, 0.25, 0.125]);
+        material.metallic_roughness_texture = Some(genos_load::TextureSlot {
+            image: 0,
+            texcoord: 0,
+            sampler: genos_load::Sampler::default(),
+            scale: 1.0,
+        });
+        let image = Image {
+            width: 4,
+            height: 1,
+            pixels: vec![0, 0, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255],
+        };
+        assert_eq!(diffuse(&material, &[image]), [0.875, 0.4375, 0.21875]);
     }
 
     #[test]
