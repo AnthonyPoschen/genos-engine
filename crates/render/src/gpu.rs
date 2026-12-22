@@ -330,6 +330,8 @@ pub struct Renderer {
     overlay_verts: Vec<crate::pack::GpuVertex>,
     /// Every frame copies its picture into host memory, for `read_earlier_frame`.
     keep_pictures: bool,
+    kept_picture: Option<usize>,
+    earlier_picture: Option<usize>,
     /// Debug view and lighting overrides ([`debug_view`]).
     debug: debug_view::DebugState,
     /// One wait inside `poll_idle`, planted by the quit harness.
@@ -425,6 +427,8 @@ impl Renderer {
             overlay_quads: Vec::new(),
             overlay_verts: Vec::new(),
             keep_pictures: false,
+            kept_picture: None,
+            earlier_picture: None,
             debug: debug_view::DebugState {
                 unfilled,
                 ..debug_view::DebugState::default()
@@ -520,12 +524,12 @@ impl Renderer {
         self.gpu.submit_pending
     }
 
-    /// Pixels from the frame before the latest submit. That frame keeps its own lamp.
+    /// Pixels retained before the latest draw attempt, including a failed acquire.
     ///
     /// Needs `set_keep_pictures(true)` before both draws. A flight whose fence was
     /// reset and not submitted is not waited.
     pub fn read_earlier_frame(&mut self) -> Result<Vec<u8>, String> {
-        let slot = self.gpu.flight;
+        let slot = self.earlier_picture.take().ok_or("no earlier picture retained")?;
         self.gpu.read_host(slot)
     }
 
@@ -1193,6 +1197,9 @@ impl Renderer {
         let began = Instant::now();
         let limited = self.gpu.lighting.view_quality.limited_camera(camera);
         let camera = limited.as_ref().unwrap_or(camera);
+        // Acquire can fail after the next fence resets, before the flight
+        // advances. Only a successful submit gives us a new picture.
+        self.earlier_picture = self.kept_picture.take();
         self.gpu.begin_history(camera, world.scene.light_len());
         let result = self.draw_frame(world, camera, overlay, readback, wireframe, prepared);
         self.gpu.end_history(result.as_ref().err().map(String::as_str));
@@ -1563,6 +1570,7 @@ impl Renderer {
         if !self.gpu.record_and_submit(&matrix)? {
             return Ok(None);
         }
+        self.kept_picture = self.keep_pictures.then_some(slot);
         let pixels = if readback {
             self.gpu.wait_gpu()?;
             self.gpu.collect_plants(slot, &mut self.plant_stats)?;
@@ -5523,6 +5531,10 @@ impl Gpu {
     }
 
     fn read_host(&mut self, slot: usize) -> Result<Vec<u8>, String> {
+        // Recreating the swapchain can release a previously retained host.
+        if self.hosts[slot].memory.is_null() || self.hosts[slot].size < self.picture_host_bytes() {
+            return Err(format!("earlier picture unavailable in flight {slot}"));
+        }
         self.wait_live_fence(self.fences[slot], "earlier frame")?;
         let saved = copy_buffer(&self.host);
         self.host = copy_buffer(&self.hosts[slot]);

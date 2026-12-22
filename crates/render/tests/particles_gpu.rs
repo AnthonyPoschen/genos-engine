@@ -516,7 +516,7 @@ fn an_out_of_date_acquire_does_not_wait_the_reset_fence() {
     drawn.scene.fog.grid_height = 1;
     drawn.scene.fog.grid_slices = 1;
     life.device.set_keep_pictures(true);
-    draw(&mut life, &drawn, &camera);
+    let retained = draw(&mut life, &drawn, &camera);
     life.device.fail_next_acquire();
     let err = life
         .device
@@ -530,6 +530,8 @@ fn an_out_of_date_acquire_does_not_wait_the_reset_fence() {
     let earlier = life.device.read_earlier_frame().expect("earlier frame");
     let pixels = usize::try_from(width).unwrap_or(0) * usize::try_from(height).unwrap_or(0) * 4;
     assert_eq!(earlier.len(), pixels);
+    assert!(earlier == retained, "readback lost the last submitted picture");
+    assert!(life.device.read_earlier_frame().is_err(), "picture already consumed");
     let columns = life.device.frame_fog_columns().expect("frame columns");
     assert!(
         !columns.is_empty(),

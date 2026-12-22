@@ -36,6 +36,16 @@ a lost device. Run `cargo test -p genos-render --lib a_lost_queue` to
 check decoding with simulated driver replies. Default operation adds no
 GPU readback or synchronization for diagnostics.
 
+### Read the last picture after an acquisition failure
+
+If `set_keep_pictures(true)` was active, `read_earlier_frame` consumes the
+picture retained before the latest draw attempt. A failed acquisition
+leaves the next flight unsubmitted. Its host buffer can be empty, so the
+renderer remembers which flight actually submitted the retained picture.
+An unavailable or consumed picture returns an error before Vulkan maps
+memory. Run `cargo test -p genos-render --test particles_gpu an_out_of_date_acquire -- --nocapture`
+to exercise the error report, readback and next draw.
+
 ## Camera roll
 
 A game can return a tilt in radians from `Preview::camera_roll` after each
