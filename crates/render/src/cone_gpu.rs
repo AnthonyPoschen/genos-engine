@@ -1644,6 +1644,13 @@ impl Gpu {
             if samples == 0 || !cone.bounce || !(fresh || start < LANDSCAPE_PAIRS || flushing) {
                 continue;
             }
+            // Reused regions still hold their filtered irradiance. Moving the
+            // local clip alone does not change their light or visibility.
+            if level != 0 && start == LANDSCAPE_PAIRS && !flushing && !geometry_changed
+                && distant.regions[usize::try_from(level - 1).unwrap_or(0)].reused
+            {
+                continue;
+            }
             let mut pass = push(0);
             pass[5] = level;
             // Only the initial field has no predecessor to light the scene.

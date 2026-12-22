@@ -407,6 +407,14 @@ evict tiles immediately. Only one build can run per renderer. A completed
 build for a different world is discarded. Within a world the previous
 lighting remains visible until the replacement finishes uploading.
 
+When the local field moves, the renderer keeps the filtered light of
+reused distant regions with complete visibility links. It still shades
+new regions and refreshes the others when lighting or geometry changes.
+Run `cargo test -p genos-render --test gate_presented landscape_hangars_relight_on_return`
+to check that a changed sun and sky reach previously visited hangars.
+Repeatedly solving all regions on field swaps caused long lighting
+frames during flight. Check `GPU_MS` lighting across the swaps.
+
 For a flight over a populated landscape, set `--gpu-times 1` and inspect
 the `scene` column in `RENDER_US`. It includes snapshot preparation and
 finished field handoff. It used to include hundreds of milliseconds of
