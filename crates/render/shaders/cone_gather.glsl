@@ -137,7 +137,21 @@ void gather_landscape_lamps(vec3 from, vec3 normal, bool two_sided) {
             if (abs(normal.y) < WALL_MAX_UP && dot(normal, dir) > WALL_MIN_FACING) {
                 vec3 across = vec3(normal.z, 0.0, -normal.x);
                 vec3 view = from - scene.eye.xyz;
-                float radius = min(length(view) * scene.view_right.w / float(pc.dims.y), WALL_MAX_INSET);
+                // A thin ridge can occlude just one sample of the coarse
+                // shadow grid and darken a whole column as the camera moves.
+                // Move the visibility test beyond shallow relief once the
+                // grid can no longer resolve it. Keep close contacts intact.
+                const float RELIEF_START = 0.02;
+                const float RELIEF_END = 0.08;
+                const float RELIEF_LIFT = 0.04;
+                float half_pixel = length(view) * scene.view_right.w / float(pc.dims.y);
+                float footprint = pc.lamp.w > 1u ? 2.0 * half_pixel * float(pc.lamp.w) : 0.0;
+                float coarse = smoothstep(RELIEF_START, RELIEF_END, footprint);
+                receiver += normal * (RELIEF_LIFT * coarse);
+                // A side face narrower than the sample spacing should
+                // not alternate between seeing a bulb and the next rib.
+                const float COARSE_MAX_INSET = 0.045;
+                float radius = mix(min(half_pixel, WALL_MAX_INSET), min(CONE_HALF * footprint, COARSE_MAX_INSET), coarse);
                 receiver += across * clamp(dot(across, view) * WALL_SIDE_BLEND_PER_METRE, -1.0, 1.0) * radius;
             }
             seen = landscape_lamp_visibility(receiver, target, ids[k] - 1u < cone_map_lamps());

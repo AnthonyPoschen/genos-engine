@@ -35,10 +35,25 @@ one metre keep individual evaluations. No light history is added.
 
 A point lamp just beyond a ribbed wall can catch a sliver of each rib.
 As the camera moves, individual samples turn those slivers into flashes.
-On steep faces lit from the front, the shadow ray now samples inside
-the visible edge by up to half a pixel, capped at 15 mm. This can narrow
+On steep faces lit from the front, the shadow ray samples inside
+the visible edge by up to half a pixel at close range, capped at 15 mm. This can narrow
 a highlight smaller than a pixel. The lamp still uses the original
 surface position for falloff and moving shadows.
+
+Thin ribs can also cast shadows narrower than the space between lamp
+samples. A single shadowed sample then darkens a column that moves as
+the camera crosses the grid. On those same front-lit faces, the landscape visibility
+ray starts 2 cm out from the wall. With a coarse grid this rises smoothly
+to 6 cm as the estimated sample spacing grows from 2 to 8 cm. The inset
+along the face grows toward half the sample spacing, capped at 45 mm.
+This can omit contact shadows from shallow trim at distance. Full-resolution
+gathers retain the 2 cm offset.
+
+To check this in ae-world Play, strafe past the workshop with the lamps
+on. Track a horizontal strip directly below the bay signs and a second
+strip across the right exterior wall. Align each strip to the wall as it
+moves. Look for alternating dark and light columns on individual ribs.
+Check the vent at arm’s length for retained shadows.
 
 On upward-facing diffuse surfaces the resolve pass filters incoming light
 over a 3 × 3 neighbourhood of the gather grid before interpolation.
@@ -761,8 +776,8 @@ across a continuous slab. These rays start 2.5 cm above floors and
 ceilings and 6 cm out from walls. A smaller offset on a corrugated wall
 can isolate every strip between ribs. The wider offset lets indirect
 light blend across shallow relief. It can also smooth the bounce behind
-a thin projecting lip. Direct shadow rays and the 1.5 cm plane test
-keep their original distances. To reduce blotches from the finite ray count,
+a thin projecting lip. The plane test still uses 1.5 cm.
+To reduce blotches from the finite ray count,
 two five-tap passes smooth indirect light along the surface axes. They
 reject neighbors off the plane and stop at barriers. Ambient occlusion still acts on the received
 light at the pixel.
