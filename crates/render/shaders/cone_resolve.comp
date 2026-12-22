@@ -48,7 +48,7 @@ const uint CONE_RESOLVE_CACHE = CONE_RESOLVE_CACHE_SIDE * CONE_RESOLVE_CACHE_SID
 shared uint sh_word[CONE_RESOLVE_CACHE];
 shared vec3 sh_pos[CONE_RESOLVE_CACHE];
 shared vec3 sh_n[CONE_RESOLVE_CACHE];
-shared uint sh_lamps[CONE_RESOLVE_CACHE * CONE_PIXEL_LAMPS];
+shared uvec4 sh_lamps[CONE_RESOLVE_CACHE];
 
 // Incoming RGB flux along each world axis. A dot with the pixel normal
 // recovers diffuse irradiance, including normal-map detail, without merging
@@ -60,7 +60,7 @@ mat3 landscape_flux(uint index, vec3 pos, vec3 n) {
     mat3 flux = mat3(0.0);
     sh_per_pixel[index] = false;
     for (uint t = 0u; t < CONE_PIXEL_LAMPS; ++t) {
-        uint word = sh_lamps[index * CONE_PIXEL_LAMPS + t];
+        uint word = sh_lamps[index][t];
         uint id = cone_lamp_word_id(word);
         if (id == 0u) break;
         // Preserve per-pixel map refinement and near-bulb falloff.
@@ -252,9 +252,8 @@ void main() {
                 uint w = cwork.w[slot];
                 if (w != CONE_GATHER_NONE && lighting_pos_normal(cone_gather_pixel(uvec2(cell), scale), cpos, cn)) {
                     word = w;
-                    for (uint t = 0u; t < CONE_PIXEL_LAMPS; t++) {
-                        sh_lamps[li * CONE_PIXEL_LAMPS + t] = cwork.w[slot + 1u + t];
-                    }
+                    sh_lamps[li] = uvec4(cwork.w[slot + 1u], cwork.w[slot + 2u],
+                                         cwork.w[slot + 3u], cwork.w[slot + 4u]);
                     if (diffuse_grid) sh_flux[li] = landscape_flux(li, cpos + cn * CONE_SURFACE_LIFT, cn);
                 }
             }
@@ -341,6 +340,14 @@ void main() {
         ivec2 base = ivec2(floor(at));
         vec2 f = at - vec2(base);
         float tolerance = max(CONE_MATCH_NEAR, CONE_MATCH_PLANE * length(pos - scene.eye.xyz));
+        // A distant post and the wall behind it can have identical
+        // normals. Stop the coarse grid from carrying the post's shadow
+        // to the wall when the camera moves by a single grid cell.
+        const float WALL_MAX_UP = 0.5;
+        const float WALL_PLANE_LIMIT = 0.10;
+        bool wall = diffuse_grid && abs(surface_n.y) < WALL_MAX_UP;
+        if (wall) tolerance = min(tolerance, WALL_PLANE_LIMIT);
+        vec3 plane_normal = wall ? surface_n : n;
         ivec2 rel_base = base - cache_origin;
         for (int k = 0; k < 4; k++) {
             ivec2 rc = rel_base + ivec2(k & 1, k >> 1);
@@ -353,7 +360,7 @@ void main() {
             vec3 other_n = sh_n[ci];
             vec2 near = mix(vec2(1.0) - f, f, vec2(k & 1, k >> 1));
             float facing = smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL, dot(n, other_n));
-            float plane = 1.0 - clamp(abs(dot(other - pos, n)) / tolerance, 0.0, 1.0);
+            float plane = 1.0 - clamp(abs(dot(other - pos, plane_normal)) / tolerance, 0.0, 1.0);
             // A little of each match even at the far corner, so one good
             // match beats none.
             float w = (near.x * near.y + CONE_MATCH_LEAST) * facing * plane;
@@ -362,9 +369,21 @@ void main() {
             if (use_flux && !sh_per_pixel[ci] && w > 0.0) {
                 direct += max(sh_flux[ci] * n, vec3(0.0)) * w;
             } else if (want_lamps && w > 0.0) {
-                uint lbase = ci * CONE_PIXEL_LAMPS;
+                // Adjacent samples often rank the same four lamps in order.
+                // Accumulate all four shares together in that case. Preserve
+                // the ordered union below at light and shadow boundaries.
+                uvec4 words = sh_lamps[ci];
+                uvec4 ids = words & CONE_LAMP_WORD_ID;
+                if (diffuse_grid && (lamps[0] == 0u || ids == uvec4(lamps[0], lamps[1], lamps[2], lamps[3]))) {
+                    vec4 shares = vec4(words >> CONE_LAMP_WORD_SHIFT) / CONE_LAMP_WORD_STEPS;
+                    [[unroll]] for (uint t = 0u; t < CONE_PIXEL_LAMPS; ++t) {
+                        lamps[t] = ids[t];
+                        seen[t] += w * shares[t];
+                    }
+                    continue;
+                }
                 for (uint t = 0u; t < CONE_PIXEL_LAMPS; t++) {
-                    uint lw = sh_lamps[lbase + t];
+                    uint lw = words[t];
                     uint id = cone_lamp_word_id(lw);
                     if (id == 0u) {
                         break;

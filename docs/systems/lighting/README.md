@@ -44,15 +44,26 @@ Thin ribs can also cast shadows narrower than the space between lamp
 samples. A single shadowed sample then darkens a column that moves as
 the camera crosses the grid. On those same front-lit faces, the landscape visibility
 ray starts 2 cm out from the wall. With a coarse grid this rises smoothly
-to 6 cm as the estimated sample spacing grows from 2 to 8 cm. The inset
-along the face grows toward half the sample spacing, capped at 45 mm.
+to 6 cm as the estimated sample spacing grows from 2 to 8 cm. At a
+frontal view the inset along the face grows toward half the sample
+spacing, capped at 45 mm. At an oblique view it grows toward the full
+spacing, capped at 65 mm.
 This can omit contact shadows from shallow trim at distance. Full-resolution
 gathers retain the 2 cm offset.
+
+When the landscape ranks lamps, the coarse grid compares steep faces
+using the geometric plane and limits the depth tolerance to 10 cm.
+Otherwise the tolerance grows with distance until a post can share
+shadows with the wall behind it. Samples with the same four ranked lamp
+IDs in the same order can accumulate their visibility together. Where
+the lists differ the resolve still matches lamps individually.
 
 To check this in ae-world Play, strafe past the workshop with the lamps
 on. Track a horizontal strip directly below the bay signs and a second
 strip across the right exterior wall. Align each strip to the wall as it
 moves. Look for alternating dark and light columns on individual ribs.
+Track the red posts between the windows separately. A narrow flashing
+band beside a post can disappear in the average for the whole wall.
 Check the vent at arm’s length for retained shadows.
 
 On upward-facing diffuse surfaces the resolve pass filters incoming light

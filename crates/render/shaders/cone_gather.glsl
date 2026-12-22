@@ -150,8 +150,14 @@ void gather_landscape_lamps(vec3 from, vec3 normal, bool two_sided) {
                 receiver += normal * (RELIEF_LIFT * coarse);
                 // A side face narrower than the sample spacing should
                 // not alternate between seeing a bulb and the next rib.
-                const float COARSE_MAX_INSET = 0.045;
-                float radius = mix(min(half_pixel, WALL_MAX_INSET), min(CONE_HALF * footprint, COARSE_MAX_INSET), coarse);
+                const float COARSE_MAX_INSET = 0.065;
+                const float FRONT_MAX_INSET = 0.045;
+                const float SIDE_START = 0.15;
+                const float SIDE_FULL = 0.35;
+                float side = smoothstep(SIDE_START, SIDE_FULL, abs(dot(across, normalize(view))));
+                float inset = mix(min(CONE_HALF * footprint, FRONT_MAX_INSET),
+                                  min(footprint, COARSE_MAX_INSET), side);
+                float radius = mix(min(half_pixel, WALL_MAX_INSET), inset, coarse);
                 receiver += across * clamp(dot(across, view) * WALL_SIDE_BLEND_PER_METRE, -1.0, 1.0) * radius;
             }
             seen = landscape_lamp_visibility(receiver, target, ids[k] - 1u < cone_map_lamps());
