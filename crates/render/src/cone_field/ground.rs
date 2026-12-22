@@ -144,7 +144,7 @@ impl GroundSnapshot {
 impl GroundRaster {
     // Prefer a broad underside to isolated trim. Bound the area by the
     // footprint so a dense model cannot win just by having more layers.
-    pub(crate) fn roof_anchors(world: &World, eye: V3, limit: usize) -> Vec<V3> {
+    pub(crate) fn roofs(world: &World) -> Vec<(crate::Bounds, f32)> {
         let mut candidates = Vec::new();
         for caster in &world.landscape {
             let Some(obj) = world.objects.get(caster.object).filter(|o| !o.hidden) else {
@@ -155,8 +155,6 @@ impl GroundRaster {
             };
             let half = obj.bounds.half;
             let footprint = (4. * half[0] * half[2]).min(32. * 32.);
-            let delta = sub(obj.bounds.center, eye);
-            let distance2 = dot(delta, delta).max(1.);
             if footprint < 4. {
                 continue;
             }
@@ -172,14 +170,23 @@ impl GroundRaster {
                     break;
                 }
             }
-            let score = area.min(footprint) / distance2;
             if area >= 4. {
-                let anchor: V3 = std::array::from_fn(|i| {
-                    let inset = (half[i] - 32.).max(0.);
-                    obj.bounds.center[i] + (eye[i] - obj.bounds.center[i]).clamp(-inset, inset)
-                });
-                candidates.push((score, anchor.map(|v| (v / 16.).round() * 16.)));
+                candidates.push((obj.bounds, area.min(footprint)));
             }
+        }
+        candidates
+    }
+
+    pub(crate) fn roof_anchors(roofs: &[(crate::Bounds, f32)], eye: V3, limit: usize) -> Vec<V3> {
+        let mut candidates = Vec::with_capacity(roofs.len());
+        for &(bounds, area) in roofs {
+            let delta = sub(bounds.center, eye);
+            let score = area / dot(delta, delta).max(1.);
+            let anchor: V3 = std::array::from_fn(|i| {
+                let inset = (bounds.half[i] - 32.).max(0.);
+                bounds.center[i] + (eye[i] - bounds.center[i]).clamp(-inset, inset)
+            });
+            candidates.push((score, anchor.map(|v| (v / 16.).round() * 16.)));
         }
         candidates.sort_by(|a,b| b.0.total_cmp(&a.0));
         let mut anchors: Vec<V3> = Vec::new();

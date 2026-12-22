@@ -400,6 +400,13 @@ The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.
 
 ## Terrain bounce
 
+The renderer measures roof areas once for a given set of landscape
+casters. Moving the camera changes their distance scores and anchor
+positions. Rechecking every triangle on each move used to stall the editor.
+Terrain snapshots share immutable vertex and index records with the stream.
+Run `cargo test -p genos-render --lib a_lighting_job_can_finish` to check
+shared storage and lighting after the stream evicts a tile.
+
 The renderer chooses the regions to refresh and takes one snapshot of
 the meshes that overlap them. The cone field worker rasterizes the local
 ground and each missing distant region from that snapshot. The stream can

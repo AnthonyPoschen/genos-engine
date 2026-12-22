@@ -21,6 +21,7 @@ struct DistantLandscape {
     budget: u64,
     directory: u64,
     selected_at: [f32; 3],
+    roofs: std::sync::Arc<[(crate::Bounds, f32)]>,
     key: u64,
 }
 
@@ -56,7 +57,13 @@ impl DistantLandscape {
             }
         }
         let limit = usize::try_from(budget / (7 * 256 * 256 * 4)).unwrap_or(0);
-        let anchors = GroundRaster::roof_anchors(world, eye, limit);
+        // Only scores and anchor positions depend on the camera. Retain
+        // the expensive triangle areas while the caster geometry matches.
+        field.roofs = previous.map_or_else(
+            || GroundRaster::roofs(world).into(),
+            |old| std::sync::Arc::clone(&old.roofs),
+        );
+        let anchors = GroundRaster::roof_anchors(&field.roofs, eye, limit);
         for anchor in anchors {
             if let Some(region) = previous.and_then(|old| {
                 old.regions
