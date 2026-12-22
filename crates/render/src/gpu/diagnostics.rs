@@ -398,7 +398,21 @@ impl Gpu {
         self.dump_history(error.unwrap_or("requested"));
     }
 
+    pub(super) fn log_bindings(&self) {
+        eprintln!(
+            "gpu_bindings seq={} raster_sets={:?} scene={:p} mesh_field={:p} instances={:?} bones={:?} cone_work={:p}",
+            self.diagnostics.seq,
+            self.raster_sets,
+            self.frame_scene[0].buffer,
+            self.mesh_field.buffer,
+            self.instance_bufs.each_ref().map(|b| b.buffer),
+            self.bone_bufs.each_ref().map(|b| b.buffer),
+            self.cone.work.buffer
+        );
+    }
+
     fn dump_history(&self, reason: &str) {
+        self.log_bindings();
         let d = &self.diagnostics;
         eprintln!(
             "gpu_report seq={} elapsed_ms={} reason={:?} extent={}x{} live={:?} flight={} shape_copy={} transfer_wait={} nv_checkpoints={}",

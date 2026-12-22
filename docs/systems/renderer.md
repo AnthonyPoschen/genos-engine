@@ -36,6 +36,22 @@ a lost device. Run `cargo test -p genos-render --lib a_lost_queue` to
 check decoding with simulated driver replies. Default operation adds no
 GPU readback or synchronization for diagnostics.
 
+### Match a synchronization warning to a buffer
+
+`gpu_bindings` records the raster descriptor sets and buffer handles at
+setup and on a report. Match handles within the same session. For example,
+synchronization validation flagged a fragment read of binding 0 after a
+previous flight's copy. The handle matched `scene`. If there are no scene
+deltas to upload, `update_resident_scene` still orders transfer writes
+before fragment reads of that buffer.
+
+With the Khronos validation layer available, run
+`VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1 cargo test -p genos-render --test particles_gpu overlapping_flights`.
+The first run must have no hazard. The test then removes the particle
+barrier to verify that validation detects the missing dependency. This
+test checks queue synchronization and cannot identify the cause of a
+particular device timeout.
+
 ### Read the last picture after an acquisition failure
 
 If `set_keep_pictures(true)` was active, `read_earlier_frame` consumes the

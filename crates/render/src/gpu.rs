@@ -5991,6 +5991,7 @@ impl Gpu {
             self.raster_sets = sets;
         }
         self.desc_set = self.raster_sets[0];
+        self.log_bindings();
         self.write_raster_sets()?;
         self.write_buffer(&self.scene_buf, &vec![0u8; pack::SCENE_TAIL])?;
         self.make_compute_pool()?;
@@ -6663,6 +6664,10 @@ impl Gpu {
                 let sent: usize = runs.iter().map(|(a, b)| b - a).sum();
                 eprintln!("scene delta runs {} bytes {} of {}", runs.len(), sent, len);
             }
+        } else {
+            // The other flight can supply the last transfer even when this
+            // frame has no deltas. Make it visible to fragment storage reads.
+            self.buffer_barrier(self.frame_scene[0].buffer, 0x1000, 0x80, 0x1000, 0x20);
         }
         self.frame_bytes = bytes;
         Ok(())
