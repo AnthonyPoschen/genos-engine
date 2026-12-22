@@ -354,8 +354,22 @@ impl World {
         scene: &GltfScene,
     ) -> impl Iterator<Item = (usize, usize)> {
         let parts = self.import_parts(scene, &crate::world::identity_pose(), false, None, None, false);
+        // Only use a collision sibling when it supplies opaque geometry
+        // in the same placement. Unpaired meshes remain full casters.
+        let first = self.landscape.len();
+        let mut names = Vec::new();
         for part in &parts {
             self.register_landscape(part.object);
+            if self.landscape.len() > first + names.len() {
+                let node = &scene.instances[part.instance];
+                names.push((node.node_name.as_deref(), node.transform.map(f32::to_bits)));
+            }
+        }
+        let solids: std::collections::HashSet<_> = names.iter().filter_map(|(name, pose)| {
+            Some(((*name)?.strip_suffix(".solid")?, *pose))
+        }).collect();
+        for (caster, (name, pose)) in self.landscape[first..].iter_mut().zip(&names) {
+            caster.detail = name.is_some_and(|n| solids.contains(&(n, *pose)));
         }
         parts.into_iter()
             .map(|part| (part.instance, part.object))

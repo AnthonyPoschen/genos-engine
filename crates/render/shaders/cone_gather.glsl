@@ -357,9 +357,12 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
         for (uint k = 0u; k < CONE_PIXEL_LAMPS && gather_lamp[k] != 0u; ++k) {
             uint id = gather_lamp[k];
             Lamp lamp = scene_lamp(id - 1u);
-            if (!lamp_reaches(lamp, from) || landscape_lamp_blocked(from, lamp.pos.xyz)) continue;
+            bool mapped = id - 1u < cone_map_lamps();
+            if ((!mapped && gather_seen[k] <= 0.0) || !lamp_reaches(lamp, from)) continue;
+            float visibility = landscape_lamp_visibility(from, lamp.pos.xyz, mapped);
+            if (visibility <= 0.0) continue;
             gather_lamp[next] = id;
-            gather_seen[next++] = gather_seen[k];
+            gather_seen[next++] = gather_seen[k] * visibility;
         }
         if (next < CONE_PIXEL_LAMPS) gather_lamp[next] = 0u;
     }

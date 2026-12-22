@@ -600,6 +600,15 @@ sun and bounce disabled. Run
 `cargo test -p genos-render --test gate_presented distant_point_lamp`
 to compare a blocked lamp with the same lamp after hiding the blocker.
 
+For example, a landscape mesh named `wall` can have an opaque sibling
+named `wall.solid` at the same transform. Point lamps without shadow maps
+fade the shadow of the trim on `wall` between 50 and 100 metres from the
+camera. Beyond that they trace only the structural tree. Leave doorways
+and window openings in the solid mesh. A collision panel that covers a
+window will also stop light. Meshes without a matching sibling keep their
+full geometry. Mapped lamps, sun and diffuse paths traverse both trees,
+which share the original triangle storage.
+
 Only directions that escape reach the [environment](#terrain-sky-light).
 Sun and point lamps have their own shadow checks at the reflector. Seven
 passes exchange diffuse radiance along the saved paths. Changing the lights,

@@ -9,7 +9,7 @@ fn a_distant_point_lamp_needs_a_clear_path_on_first_approach() {
     panel_shadow(true);
 }
 
-fn panel_scene() -> (World, Camera, genos_scene::Vec3, usize) {
+fn panel_scene(paired: bool) -> (World, Camera, genos_scene::Vec3, usize) {
     use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
     use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Vec3};
 
@@ -50,7 +50,7 @@ fn panel_scene() -> (World, Camera, genos_scene::Vec3, usize) {
     let mut receiver = panel(0.0, 0.0, 0.0, 2.5).to_vec();
     receiver.extend(panel(-1.5, 1.8, 1.8, 0.4));
     let above_view = centre + Vec3::new(0.0, 1.8, 1.8);
-    let model = GltfScene {
+    let mut model = GltfScene {
         meshes: vec![
             mesh(receiver, vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]),
             mesh(panel(0.0, 0.0, 0.0, 0.4).to_vec(), vec![0, 1, 2, 0, 2, 3]),
@@ -62,6 +62,14 @@ fn panel_scene() -> (World, Camera, genos_scene::Vec3, usize) {
         }],
         ..GltfScene::default()
     };
+    if paired {
+        // The trim is independent of the collision panel. Hiding just
+        // the solid opens the distant path while close shadows keep trim.
+        model.instances[1].node_name = Some("wall.solid".into());
+        let mut trim = instance(1, above_view);
+        trim.node_name = Some("wall".into());
+        model.instances.push(trim);
+    }
     let caster = world
         .add_landscape_instances(&model)
         .find_map(|(instance, object)| (instance == 1).then_some(object))
@@ -73,7 +81,7 @@ fn panel_scene() -> (World, Camera, genos_scene::Vec3, usize) {
 fn panel_shadow(point: bool) {
     use genos_scene::Vec3;
     let (_gpu, mut owner) = open();
-    let (mut world, mut camera, centre, caster) = panel_scene();
+    let (mut world, mut camera, centre, caster) = panel_scene(point);
     let mut sample = |world: &World, camera: &Camera, far, shadows| {
         owner.device.set_view_quality(far, shadows);
         let view = DebugView {
@@ -90,6 +98,7 @@ fn panel_shadow(point: bool) {
     if point {
         world.scene.lighting.cone.bounce = false;
         world.scene.lighting.cone.sun = false;
+        world.scene.lighting.cone.lamp_map_tiles = 0;
         let light = world.scene.light_mut(0);
         light.position = centre + Vec3::new(0., 3.6, 3.6);
         light.direction = Vec3::ZERO;
@@ -101,6 +110,14 @@ fn panel_shadow(point: bool) {
         let clear = sample(&world, &camera, None, None)[1];
         eprintln!("distant lamp blocked {blocked}, clear {clear}");
         assert!(clear > 60. && blocked < clear * 0.1);
+        camera.set_pose(centre + Vec3::new(0., 0., 75.), 0., 0.);
+        camera.view_tan *= 2.;
+        let partial = sample(&world, &camera, None, None)[1];
+        assert!(partial > clear * 0.1 && partial < clear * 0.9, "trim transition: {partial}");
+        camera.set_pose(centre + Vec3::new(0., 0., 3.), 0., 0.);
+        camera.view_tan *= 25.;
+        let trim = sample(&world, &camera, None, None)[1];
+        assert!(trim < clear * 0.1, "near trim shadow lost: {trim}");
         return;
     }
     let [_, without_shadow, _] = sample(&world, &camera, None, Some(0));

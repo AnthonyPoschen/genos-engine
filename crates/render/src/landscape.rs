@@ -16,6 +16,7 @@ pub(crate) struct Caster {
     pub(crate) object: usize,
     pub(crate) key: u64,
     pub(crate) roof: std::sync::OnceLock<crate::cone_field::RoofArea>,
+    pub(crate) detail: bool,
     triangles: Arc<[u32]>,
     roots: Arc<[(usize, Aabb)]>,
 }
@@ -110,6 +111,7 @@ impl World {
             object,
             key: hash.finish(),
             roof: std::sync::OnceLock::new(),
+            detail: false,
             triangles: triangles.into(),
             roots: roots.into(),
         });
@@ -168,6 +170,7 @@ impl<'a> Landscape<'a> {
         fields.hash(&mut state);
         for part in self.parts {
             part.key.hash(&mut layout);
+            part.detail.hash(&mut layout);
             let Some(object) = self.world.objects.get(part.object) else {
                 continue;
             };
@@ -193,11 +196,11 @@ impl<'a> Landscape<'a> {
             return;
         }
         // Reserve two nodes per draw so hiding one never shifts the triangle data.
-        let capacity = self.parts.iter().map(|p| p.roots.len()).sum::<usize>()
+        let capacity = 2 + self.parts.iter().map(|p| p.roots.len()).sum::<usize>()
             * (2 * NODE_WORDS + INSTANCE_WORDS);
         let mut offset = capacity;
-        let mut boxes = Vec::new();
-        let mut instances = Vec::new();
+        let mut boxes = [Vec::new(), Vec::new()];
+        let mut instances = [Vec::new(), Vec::new()];
         for part in self.parts {
             let root = offset;
             offset += part.triangles.len();
@@ -225,21 +228,30 @@ impl<'a> Landscape<'a> {
                     });
                     world.grow(crate::world::transform_pose(pose, corner));
                 }
-                boxes.push(world);
-                instances.push((word(root + node), rows));
+                let layer = usize::from(part.detail);
+                boxes[layer].push(world);
+                instances[layer].push((word(root + node), rows));
             }
         }
-        let mut top = encode(&boxes, None, |data, i| {
-            let (root, rows) = instances[i];
-            data.push(root);
-            data.extend(rows.into_iter().flatten().map(f32::to_bits));
-        });
+        // Two consecutive stackless trees share the triangle storage.
+        // The header gives the end of structural and then all instances.
+        let mut top = vec![0; 2];
+        for layer in 0..2 {
+            if !boxes[layer].is_empty() {
+                top.extend(encode(&boxes[layer], None, |data, i| {
+                    let (root, rows) = instances[layer][i];
+                    data.push(root);
+                    data.extend(rows.into_iter().flatten().map(f32::to_bits));
+                }));
+            }
+            top[layer] = word(top.len());
+        }
         top.resize(capacity, 0);
         words.extend(top);
         if crate::scene_delta_trace() {
             eprintln!(
                 "landscape sun: {} visible subtrees in {} meshes, {} bytes",
-                boxes.len(),
+                boxes[0].len() + boxes[1].len(),
                 self.parts.len(),
                 offset * 4
             );
