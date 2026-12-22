@@ -156,9 +156,15 @@ The test compares presented masks with `Gpu`, checks that the hidden
 draw disappeared and removes the panel to catch stale occlusion.
 The `gpu_plant_hiz` knockout keeps the image but fails the submission check.
 
-## Skinned crowds
+## Skinned crowds and distant scenery
 
-The renderer groups visible skin draws by buffer page, vertex range and
+In opaque views with at least 256 draws, rigid scenery beyond 32 metres
+and four times its largest half extent can join the skinned batches.
+Near geometry stays in the depth prepass. The distance check selects
+the rendering path. Only a fully obscured bound can fail the depth test.
+Height materials expand the bound to include displaced surfaces.
+
+The renderer groups eligible draws by buffer page, vertex range and
 index range. It binds each page before issuing its indirect commands. One compute workgroup
 per range copies the surviving instance records into a separate part of
 the current frame buffer. Each instance still selects its own material,

@@ -19,12 +19,12 @@ const PUSH_BYTES: u32 = 96;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SkinDrawStats {
-    /// Submitted actor subranges before GPU occlusion.
+    /// Submitted mesh subranges before GPU occlusion.
     pub candidates: usize,
     /// Number of generated indirect commands, including indexed ones.
     pub batches: usize,
     pub indexed: usize,
-    /// Compacted actor subranges on readback frames.
+    /// Compacted mesh subranges on readback frames.
     pub visible: Option<usize>,
     pub hiz: bool,
 }
@@ -80,6 +80,20 @@ struct Plan {
     stats: SkinDrawStats,
     pages: Vec<PageBatches>,
     data: Vec<[u32; 8]>,
+}
+
+// Near geometry stays in the depth prepass as an occluder. The current
+// frame's pyramid can reject fully hidden rigid objects behind it.
+pub(super) fn distant_rigid(object: &crate::Object, eye: [f32; 3], flags: u32) -> bool {
+    if flags & crate::world::MAT_VIEWMODEL != 0
+        || !matches!(object.kind, crate::DrawKind::Mesh { .. })
+    {
+        return false;
+    }
+    let Bounds { center, half } = object.bounds;
+    let radius = half.iter().copied().fold(0.0_f32, f32::max);
+    let range = (radius * 4.).max(32.);
+    (0..3).any(|axis| (center[axis] - eye[axis]).abs() > range)
 }
 
 fn eligible(draw: &DrawSpan, bounds: &[Option<Bounds>]) -> Option<Bounds> {

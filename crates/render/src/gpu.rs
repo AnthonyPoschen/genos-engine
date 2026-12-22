@@ -1369,9 +1369,11 @@ impl Renderer {
                     };
                     let palette = if plants { skin_count | (1 << 31) } else { skin_count };
                     skin_bounds.push(object.filter(|o| {
-                        copies == 1 && skin_count != 0 && material_flags & crate::foliage::MAT_STRAND == 0
-                            && matches!(o.kind, crate::DrawKind::SkinnedMesh { .. })
-                    }).map(|o| o.live_bounds(&world.scene)));
+                        copies == 1 && material_flags & crate::foliage::MAT_STRAND == 0
+                            && ((skin_count != 0 && matches!(o.kind, crate::DrawKind::SkinnedMesh { .. }))
+                                || (opaque && pack.draws.len() >= 256 && !plants
+                                    && skin_draws::distant_rigid(o, eye, *material_flags)))
+                    }).map(|o| pack::draw_bounds(world, o)));
                     instances.push(InstanceRec {
                         model: *model,
                         // w: emitted light as shared-exponent bits (0: none) for the

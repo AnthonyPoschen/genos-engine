@@ -9,7 +9,7 @@ const CELL: f32 = 0.25;
 const RADIUS: f32 = 1.5;
 const EXTRA_VERTICES: usize = 600_000;
 
-pub(super) fn bounds(world: &World, object: &Object) -> crate::Bounds {
+pub(crate) fn bounds(world: &World, object: &Object) -> crate::Bounds {
     let mut bounds = object.live_bounds(&world.scene);
     let surface = match object.kind {
         DrawKind::Mesh {

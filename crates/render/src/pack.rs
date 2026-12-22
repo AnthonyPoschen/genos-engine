@@ -84,6 +84,7 @@ use crate::world::{
 
 pub use genos_scene::{MAX_LAMPS, MAX_OCCLUDERS};
 mod admission;
+pub(crate) use relief::bounds as draw_bounds;
 /// Bytes of the resident scene block: the fixed fields, then the lamps, occluders and
 /// their grids (see [`scene_bytes`]).
 pub const SCENE_CAPACITY: usize = 8 << 20;

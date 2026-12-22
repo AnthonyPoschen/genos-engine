@@ -272,4 +272,44 @@ fn check_crowd(renderer: &mut Renderer, window: &mut Window, camera: &Camera, wi
     assert!(batched.0 > 1000 && batched.1 + batched.2 > 1000);
     renderer.set_skin_draws_enabled(false);
     assert_eq!(draw(renderer), batched, "direct and indirect match");
+    check_distant_scenery(renderer, window, camera, crowd);
+}
+
+fn check_distant_scenery(renderer: &mut Renderer, window: &mut Window, camera: &Camera, mut crowd: World) {
+    // Both columns are in the frustum. Only the left one is behind the wall.
+    for i in 0..130 {
+        let x = if i % 2 == 0 { -16. } else { 16. };
+        let mut pose = identity_pose();
+        pose[12] = x;
+        pose[14] = -37.;
+        crowd.objects.push(Object {
+            hidden: false,
+            affects_light: false,
+            bounds: Bounds { center: [x, 1.7, -37.], half: [2., 2., 0.01] },
+            kind: DrawKind::Mesh {
+                vertices: quad([-2., -0.3], [2., 3.7]),
+                normals: Vec::new(),
+                texcoords: Vec::new(),
+                color: [1., 0., 0.],
+                colors: Vec::new(),
+                pose,
+                emission: [0.; 3],
+                surface: None,
+            },
+        });
+    }
+    let mut render = |batched| {
+        renderer.set_skin_draws_enabled(batched);
+        let mut pixels = Vec::new();
+        for _ in 0..3 {
+            let _ = window.pump();
+            pixels = renderer.draw(&crowd, camera, true).expect("draw").expect("pixels");
+        }
+        (pixels, renderer.skin_draw_stats())
+    };
+    let (direct, _) = render(false);
+    let (batched, stats) = render(true);
+    assert_eq!(stats.candidates, 260);
+    assert_eq!(stats.visible, Some(130));
+    assert!(direct == batched, "occlusion changed the visible actors or scenery");
 }
