@@ -234,3 +234,64 @@ fn a_delayed_one_shot_survives_period_boundaries_and_obeys_world_gain() -> Resul
     assert_eq!(nonzero, [(561, &6000), (1120, &750)]);
     Ok(())
 }
+
+#[test]
+fn stereo_peak_limit_controls_the_sum_and_recovers_across_periods() -> Result<(), String> {
+    let _guard = lock_test();
+    let mut samples = [2_000, -1_000].repeat(4_096);
+    samples[126..128].copy_from_slice(&[12_000, -24_000]);
+    let pcm = Pcm {
+        sample_rate: 48_000,
+        channels: 2,
+        samples,
+    };
+    let (device, capture) = FakeDevice::new(64, 4_160);
+    capture.hold();
+    let stream = start_with(device, vec![pcm], &[])?;
+    assert!(wait_parked(&capture));
+    stream.set_peak_limit(0.5);
+    let voices = [0, 1].map(|voice| Command::Play {
+        voice,
+        clip: 0,
+        bus: Bus::World,
+        positional: false,
+        looping: true,
+        gain: 1.0,
+        position: Vec3::ZERO,
+        velocity: Vec3::ZERO,
+    });
+    assert!(stream.push_batch(&voices));
+    capture.release(64);
+    assert!(wait_until(&capture, 8_192));
+    stream.set_peak_limit(0.0);
+    capture.release(1);
+    assert!(wait_until(&capture, 8_320));
+    stream.stop();
+    let out = capture.samples();
+    assert_eq!(&out[124..128], &[4_000, -2_000, 8_192, -16_384]);
+    assert!((1_360..1_380).contains(&out[128]));
+    assert!((2_000..3_900).contains(&out[3_840]));
+    assert_eq!(&out[8_190..8_192], &[4_000, -2_000]);
+    assert_eq!(&out[8_318..8_320], &[24_000, i16::MIN]);
+    Ok(())
+}
+
+#[test]
+fn a_rejected_batch_leaves_the_last_slot_free_and_plays_no_layers() -> Result<(), String> {
+    let _guard = lock_test();
+    let (device, capture) = FakeDevice::new(64, 64);
+    capture.hold();
+    let stream = start_with(device, vec![tape()], &[])?;
+    assert!(wait_parked(&capture));
+    for _ in 0..255 {
+        assert!(stream.push(Command::Stop { voice: 1 }));
+    }
+    assert!(!stream.push_batch(&[play_command(), play_command()]));
+    assert_eq!(stream.stats().audio_command_drop, 2);
+    assert!(stream.push(Command::Stop { voice: 1 }));
+    capture.release(1);
+    assert!(wait_until(&capture, 128));
+    stream.stop();
+    assert_eq!(&capture.samples()[..128], &[0; 128]);
+    Ok(())
+}

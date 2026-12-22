@@ -5,6 +5,7 @@ mod controls;
 mod field;
 mod output;
 mod passage;
+mod peaks;
 mod threads;
 
 use std::process::ExitCode;
@@ -19,6 +20,7 @@ const RATE: u32 = 48_000;
 const HELP: &str = "genos-audio-debug [--scene NAME] [--view NAME] [--out DIR]
   --scene NAME   echo (default) plays three bursts. river, lake and ocean run a six-second boat passage.
                  start, cold, drive, grove and boat run the field sounds through the game mixer.
+                 peaks checks batch rejection, stereo limiting and recovery with two simultaneous bursts.
                  revs plays the running engine alone at idle, light revs and climbing load.
   --view NAME    dip, open, deck, under, dive or aboard (default for boat, otherwise dip).
   --audio-bank FILE   Read project clips and loop speeds for a field scene (default assets/audio.json).
@@ -125,10 +127,14 @@ fn run() -> Result<(), String> {
         println!("{}", encode(&benchmark::run()?));
         return Ok(());
     }
+    if matches!(scene.as_str(), "echo" | "peaks") && view.is_some() {
+        return Err("--view needs a boat scene".into());
+    }
+    if scene == "peaks" {
+        let (samples, metrics) = peaks::run()?;
+        return save(&output.out, "peaks", &samples, metrics);
+    }
     let (name, capture) = if scene == "echo" {
-        if view.is_some() {
-            return Err("--view needs a boat scene".into());
-        }
         (scene, echo()?)
     } else {
         let view = view.as_deref().unwrap_or("dip");

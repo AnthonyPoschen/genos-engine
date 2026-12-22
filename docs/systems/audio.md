@@ -118,6 +118,22 @@ A single pole per channel filters the summed samples before quantization. Zero b
 Check `controls.json` for the target values and states, and `controls.png` for silence during mute and after stop.
 This probe uses the live threads with a stepped fake device. Pass `--out DIR` to change the output root.
 
+`Stream::set_peak_limit` sets a sample ceiling as a fraction of full scale in (0, 1].
+`AudioStats::peak_limit` reports the setting. Zero (the default) and invalid values bypass the limiter.
+The callback reads the ceiling once per quantum after muffling. It reduces both channels together
+on the first loud frame and restores unity gain linearly over at most 80 ms. It adds no lookahead delay.
+Run `cargo test -p genos-audio --test stream stereo_peak_limit` to check the output.
+
+`Stream::push_batch` publishes commands together to the 256-slot ring. If the remaining slots
+cannot fit the entire batch, the call returns false and `audio_command_drop` counts every command
+in the rejected batch. Use a batch for simultaneous layers that must start in the same period.
+
+Run `cargo run --release -p genos-audio-debug -- --scene peaks` to record the same two layers with the
+limiter off and then at half scale. The first 10 ms should be silent. The ring had only one slot
+left and rejected both commands. In `genos-debug/audio/peaks.json`, check for two command drops,
+zero rejected peak, and a limited peak of 16,384 with the left channel at half the right.
+The quieter tone should recover to 8,000 by 100 ms. Compare the two bursts in `peaks.png` and `peaks.wav`.
+
 ### Low-level mixing
 
 Load PCM with `genos-load`. Build a `Listener` and one `Source` per clip. Call `mix` with the barriers, the device rate, and the frame count. A realtime caller keeps the stereo buffer and calls `mix_into`.

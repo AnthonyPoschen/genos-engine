@@ -129,6 +129,7 @@ struct Counters {
     listener_reuse: AtomicU64,
     history_misses: AtomicU64,
     muffle: AtomicU32,
+    peak_limit: AtomicU32,
     world_gain: AtomicU32,
     music_gain: AtomicU32,
     ui_gain: AtomicU32,
@@ -153,6 +154,8 @@ pub struct AudioStats {
     pub world_gain: f32,
     /// Requested high-frequency attenuation on the output mix.
     pub muffle: f32,
+    /// Requested stereo sample ceiling as a fraction of full scale. Zero bypasses it.
+    pub peak_limit: f32,
     /// Music bus amplitude. Zero silences non-positional music.
     pub music_gain: f32,
     /// UI bus amplitude. UI is summed after the world tail.
@@ -177,6 +180,19 @@ impl Stream {
         self.counters.muffle.store(level.to_bits(), Ordering::Relaxed);
     }
 
+    /// Limit stereo peaks before quantization. The ceiling is a fraction of full
+    /// scale in (0, 1]. Zero (the default) and invalid values bypass limiting.
+    pub fn set_peak_limit(&self, ceiling: f32) {
+        let level = if ceiling > 0.0 && ceiling <= 1.0 {
+            ceiling
+        } else {
+            0.0
+        };
+        self.counters
+            .peak_limit
+            .store(level.to_bits(), Ordering::Relaxed);
+    }
+
     /// Latest listener. This is not a ring entry.
     pub fn set_listener(&self, listener: Listener) {
         self.listener.store(&listener);
@@ -186,6 +202,13 @@ impl Stream {
     #[must_use]
     pub fn push(&self, command: Command) -> bool {
         self.commands.push(&command)
+    }
+
+    /// Publish all commands together. If the ring lacks space, publish none
+    /// and count every dropped command in `audio_command_drop`.
+    #[must_use]
+    pub fn push_batch(&self, commands: &[Command]) -> bool {
+        self.commands.push_batch(commands)
     }
 
     #[must_use]
@@ -205,6 +228,7 @@ impl Stream {
                 .as_ref()
                 .map_or(0, |ring| u64::try_from(ring.filled()).unwrap_or(0)),
             muffle: gain_of(&self.counters.muffle),
+            peak_limit: gain_of(&self.counters.peak_limit),
             world_gain: gain_of(&self.counters.world_gain),
             music_gain: gain_of(&self.counters.music_gain),
             ui_gain: gain_of(&self.counters.ui_gain),
@@ -330,6 +354,7 @@ fn start_inner<D: DevicePath + 'static>(
         listener_reuse: AtomicU64::new(0),
         history_misses: AtomicU64::new(0),
         muffle: AtomicU32::new(0),
+        peak_limit: AtomicU32::new(0),
         world_gain: AtomicU32::new(1.0f32.to_bits()),
         music_gain: AtomicU32::new(1.0f32.to_bits()),
         ui_gain: AtomicU32::new(1.0f32.to_bits()),
@@ -454,6 +479,8 @@ fn run_device<D: DevicePath>(
     let mut bus_gains = BusGains::UNITY;
     let mut ear = INITIAL_LISTENER;
     let mut previous = [0.0; 2];
+    let release_step = genos_math::f32_from_f64(1.0 / (0.080 * f64::from(format.rate)));
+    let mut limiter_gain = 1.0_f32;
     while !stop.load(Ordering::Acquire) {
         if !device.ready() {
             std::hint::spin_loop();
@@ -500,6 +527,12 @@ fn run_device<D: DevicePath>(
         } else if let Some(last) = acc.as_chunks::<2>().0.last() {
             previous = *last;
         }
+        let ceiling = gain_of(&counters.peak_limit) * f32::from(i16::MAX);
+        if ceiling > 0.0 {
+            limiter_gain = limit_peaks(&mut acc, ceiling, limiter_gain, release_step);
+        } else {
+            limiter_gain = 1.0;
+        }
         quantize_into(&acc, &mut pcm);
         if device.write(&pcm).is_err() {
             counters.xrun.fetch_add(1, Ordering::Relaxed);
@@ -507,6 +540,19 @@ fn run_device<D: DevicePath>(
         counters.periods.fetch_add(1, Ordering::Relaxed);
     }
     device.close();
+}
+
+fn limit_peaks(samples: &mut [f32], ceiling: f32, mut limiter_gain: f32, release_step: f32) -> f32 {
+    for [left, right] in samples.as_chunks_mut::<2>().0 {
+        let peak = left.abs().max(right.abs());
+        limiter_gain = (limiter_gain + release_step).min(1.0);
+        if peak * limiter_gain > ceiling {
+            limiter_gain = ceiling / peak;
+        }
+        *left *= limiter_gain;
+        *right *= limiter_gain;
+    }
+    limiter_gain
 }
 
 struct MixIn<'a> {

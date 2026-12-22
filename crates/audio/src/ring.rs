@@ -91,10 +91,17 @@ impl CommandRing {
 
     /// Push `command`. Returns false when the ring is full; the command is dropped.
     pub fn push(&self, command: &Command) -> bool {
-        if self.try_publish(std::slice::from_ref(command)) {
+        self.push_batch(std::slice::from_ref(command))
+    }
+
+    pub(crate) fn push_batch(&self, commands: &[Command]) -> bool {
+        if self.try_publish(commands) {
             return true;
         }
-        self.dropped.fetch_add(1, Ordering::Relaxed);
+        self.dropped.fetch_add(
+            u64::try_from(commands.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         false
     }
 
