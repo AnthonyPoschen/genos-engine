@@ -272,6 +272,7 @@ fn append_particles(glue_text: &mut String, out: &std::path::Path) {
     for (name, key) in [
         ("effects.comp", "EFFECTS_SPV"),
         ("particles_volume.comp", "PARTICLES_VOLUME_SPV"),
+        ("particle_transport.comp", "PARTICLE_TRANSPORT_SPV"),
         ("particles_cache.comp", "PARTICLES_CACHE_SPV"),
     ] {
         let bytes = compile(&format!("shaders/{name}"), &out.join(format!("{name}.spv")));
@@ -286,6 +287,7 @@ fn append_particles(glue_text: &mut String, out: &std::path::Path) {
         "particles_hdr.comp",
         "particles_emit.comp",
         "particles_light.glsl",
+        "particle_field.glsl",
     ] {
         println!("cargo:rerun-if-changed=shaders/{piece}");
     }

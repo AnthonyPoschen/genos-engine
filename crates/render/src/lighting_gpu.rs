@@ -5109,6 +5109,11 @@ impl Gpu {
                     }
                     self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
                 }
+                if pass == 7 && self.particle_stamped {
+                    self.light_particle_volumes(slot, pc)?;
+                    (self.fns.cmd_bind_set)(self.cmd, 1, self.lighting.layout, 0, 1, &set, 0, std::ptr::null());
+                    (self.fns.cmd_push)(self.cmd, self.lighting.layout, 0x20, 0, LIGHTING_PC_BYTES, cur_pc.as_ptr().cast());
+                }
                 if pass == 3 && self.lighting.area_clear && !self.lighting.area_mean.buffer.is_null() {
                     // Allocated after lighting_begin. Zero the mean before the
                     // shade reads it. The next frame's begin covers a resize
@@ -5193,7 +5198,6 @@ impl Gpu {
                 }
             }
         }
-        self.light_particle_volumes(slot, pc)?;
         if compose_full {
             self.lighting.compose_valid = true;
         }

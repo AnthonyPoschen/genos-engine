@@ -50,6 +50,10 @@ void main() {
         v_shade = fx.albedo_fade.a;
         vec4 projection = pc.view_proj[0];
         float r = sphere.w;
+        if (r <= 0.) {
+            gl_Position = vec4(0.,0.,-1.,1.);
+            return;
+        }
         float z = sphere.z;
         vec2 corner = vec2(x, y);
         if (z <= r) {

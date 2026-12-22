@@ -56,9 +56,40 @@ The fragment shader clips the ray to the sphere and, in HDR, to the opaque scene
 It interpolates radiance at four points along that segment and integrates scattering and extinction from front to back.
 When fog is active, the shader estimates foreground in-scattering from the lit fog column and the optical depth up to each sample.
 The result enters the HDR scene before bloom and tone mapping. The legacy path uses the depth-tested display pass.
-This real-time approximation samples light from the scene. The particles do not update the scene GI cache or cast shadows onto other particles.
+The lighting grade controls how the volume returns light to other particles and surfaces.
 
-Run `cargo test --locked -p genos-render --test particles_light` for the presented-frame check with indirect lighting on and off.
+### Particle lighting quality
+
+Set `LightingSettings.particle_quality` or use **Pipeline → Particle lighting**.
+The lighting settings command accepts `particle_quality=low|medium|high|ultra`.
+For a standalone emitter use `genos-particles --gfx FILE --particle-quality high`.
+The particle budget and wind stay the same at all grades.
+
+| Grade | Added work |
+|---|---|
+| Low (default) | Receive scene lighting, integrate extinction along the camera ray |
+| Medium | Accumulate optical depth along the sun direction and apply self-shadowing |
+| High | Shadow opaque receivers and return scattered sunlight, lamp light and particle emission to surfaces |
+| Ultra | Scatter the local light field again and return it to the cloud and nearby receivers |
+
+`Renderer::particle_volume_ms()` reports the GPU time for field construction, receiver lighting and volume shading.
+Call `finish_gpu_times()` after a profiled draw before reading it. A zero value means the measurement is unavailable.
+
+The first grade above Low allocates 16 MiB plus a 56-byte header. The renderer retains this storage across frames.
+Each frame starts with a cleared field. The GPU deposits the live spheres before visibility culling can exclude off-screen casters.
+Only particles with positive density contribute. Two overlapping 64³ grids follow the camera in whole cells.
+The inner cells measure 25 cm and the outer cells measure 1 m. Both grids align with the sun.
+A column scan integrates transmittance. The renderer blends the grids at their edges and fades the outer grid to unshadowed lighting.
+
+High gathers incident light along six axes for up to 12 cells. The phase function biases scattered sunlight in the forward direction.
+The surface pass adds this local indirect light before composition. Static GI caches retain no particle history.
+Ultra uses a second gather with a scattering albedo of 0.75. A particle can then receive light scattered by its neighbours.
+This approximation limits the range and direction detail of the bounce. Thin walls can leak light between cells.
+Only the sun casts particle shadows. The atmospheric fog pass remains separate.
+
+Run `cargo test --locked -p genos-render --test particles_light` to check all grades.
+The off-screen fixture measures the shadow, scattered colour, emission and recovery after clearing the stream.
+Set `GENOS_KNOCKOUT=particle_transport` with `--features knockout` to verify that both transport tests fail.
 
 ### Emitter assets
 

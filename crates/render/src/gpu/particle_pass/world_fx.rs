@@ -12,8 +12,8 @@ pub(super) struct Simulation {
     layout: Handle,
     pipe: Handle,
     slots: Buffer,
-    counters: Buffer,
-    live: Buffer,
+    pub(super) counters: Buffer,
+    pub(super) live: Buffer,
     frames: [Inputs; 2],
 }
 impl Simulation {

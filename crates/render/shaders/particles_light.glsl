@@ -1,3 +1,4 @@
+#include "particle_field.glsl"
 #include "media.glsl"
 #include "froxel_common.glsl"
 layout(local_size_x=8, local_size_y=4) in;
@@ -68,7 +69,14 @@ void main() {
             light += bounce_at(p,n)*(1./(6.*3.14159265));
         }
     }
-    if (pc.volume.w != 0u) {
+    uint quality = pc.volume.w >> 4u;
+    vec4 field = vec4(0,0,0,1);
+    if (quality>0u) {
+        mat3 axes = fieldBasis(-normalize(fieldSun().pos.xyz));
+        field = fieldLight(p,axes);
+        if (quality==3u) light += field.rgb;
+    }
+    if ((pc.volume.w & 3u) != 0u) {
         for (uint j=0u; j<scene.lamp_count; j++) {
             Lamp lamp = scene_lamp(j);
             if (!lamp_reaches(lamp,p)) continue;
@@ -84,8 +92,8 @@ void main() {
             } else
 #endif
             if (scene_occluded(p,target)) continue;
-            float g = .34;
-            float phase = (1.-g*g)/pow(max(.01,1.+g*g-2.*g*dot(view,toward)),1.5);
+            if (sun) incoming *= field.a;
+            float phase = particlePhase(dot(view,toward));
             light += incoming * phase / (4.*3.14159265);
         }
     }

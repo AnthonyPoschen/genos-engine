@@ -10,6 +10,8 @@ cd "$root"
 tests=(
   "particles_light:a_dense_cloud_receives_indirect_light_from_the_cone_field:particle_bounce"
   "particles_light:overlapping_clouds_composite_in_depth_order_from_either_side:particle_sort"
+  "particles_light:sunlight_scattered_inside_a_cloud_reaches_its_shaded_side:particle_transport"
+  "particles_light:an_offscreen_cloud_shades_and_lights_the_floor_until_cleared:particle_transport"
   "material_stream:a_material_beyond_the_device_limit_keeps_its_colour:atlas_strips"
   "gate_presented:projectors_follow_the_light_and_clear_when_removed:projectors"
   "gate_presented:a_mesh_mirror_follows_its_pose_and_respects_depth:mesh_mirror"

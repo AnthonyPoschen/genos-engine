@@ -7,6 +7,7 @@
 
 pub const PARTICLE_BOUNCE: &str = "particle_bounce";
 pub const PARTICLE_SORT: &str = "particle_sort";
+pub const PARTICLE_TRANSPORT: &str = "particle_transport";
 
 /// Reproject native-resolution colour across frames.
 pub const TEMPORAL_AA: &str = "temporal_aa";

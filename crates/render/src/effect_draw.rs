@@ -8,7 +8,13 @@ pub fn present(world: &mut World, particles: &[Particle]) {
     world.effects.extend_from_slice(particles);
 }
 
-pub(crate) fn pack(world: &World, camera: &Camera, aspect: f32, bytes: &mut Vec<u8>) {
+pub(crate) fn pack(
+    world: &World,
+    camera: &Camera,
+    aspect: f32,
+    transport: bool,
+    bytes: &mut Vec<u8>,
+) {
     bytes.clear();
     if world.effects.is_empty() || camera.parallel_half > 0. {
         return;
@@ -22,22 +28,27 @@ pub(crate) fn pack(world: &World, camera: &Camera, aspect: f32, bytes: &mut Vec<
         let d = position - camera.position;
         let v = [d.dot(right), d.dot(up), d.dot(forward)];
         let r = p.radius;
-        if !(r > 0. && p.opacity > 0. && v[2] + r > 0. && v[2] - r < camera.far)
-            || v[0].abs() > (v[2] + r) * tan * aspect + r
-            || v[1].abs() > (v[2] + r) * tan + r
-        {
+        if !(r > 0. && p.opacity > 0.) {
             continue;
         }
-        visible.push((v, p));
+        let on_screen = v[2] + r > 0.
+            && v[2] - r < camera.far
+            && v[0].abs() <= (v[2] + r) * tan * aspect + r
+            && v[1].abs() <= (v[2] + r) * tan + r;
+        if !on_screen && (!transport || p.density <= 0. || d.length() > 56. + r) {
+            continue;
+        }
+        // Negative radii mark lighting-only sources in a static draw.
+        visible.push((v, p, if on_screen { r } else { -r }));
     }
     visible.sort_by(|a, b| b.0[2].total_cmp(&a.0[2]));
-    for ([x, y, z], p) in visible.into_iter().take(1_048_576) {
+    for ([x, y, z], p, radius) in visible.into_iter().take(1_048_576) {
         let [red, green, blue] = p.color;
         for word in [
             x,
             y,
             z,
-            p.radius,
+            radius,
             p.rotation,
             f32::from(u16::try_from(p.seed >> 16).unwrap_or_default()),
             p.density,

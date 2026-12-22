@@ -446,6 +446,15 @@ Role: SAMPLE · Literature: GIBS 6×6 guiding (§1.13); Müller path guiding · 
 Role: SCHED · Literature: — · More detail: S63–S65, SUN-small-sun-step; [`lighting_gpu.rs`](../../crates/render/src/lighting_gpu.rs) ~L3025
 
 ### Participating media
+**Particle lighting quality** controls the grade of volumetric light transport for world-space effects.
+Role: TOOL · Literature: volumetric lighting · More detail: [particle lighting](../systems/particles.md#particle-lighting-quality)
+
+**Self-shadowing** occurs when a cloud blocks sunlight that would otherwise reach particles inside it.
+Role: VIS · Literature: volumetric self-shadowing · More detail: [particle lighting](../systems/particles.md#particle-lighting-quality)
+
+**Multiple scattering** occurs when light scatters more than once in the medium. Ultra approximates it with an extra radiance gather.
+Role: SAMPLE · Literature: second-order scattering · More detail: [particle lighting](../systems/particles.md#particle-lighting-quality)
+
 **Participating medium**: a volume that absorbs and scatters light along a ray.
 Role: OUT · Literature: Hillaire, Frostbite, SIGGRAPH 2015; Novák et al., SIGGRAPH 2018 course · More detail: [fog design](../systems/fog-and-volumetric-lighting-design.md)
 
