@@ -34,24 +34,12 @@ fn run() -> Result<(), String> {
     use project::Project;
     use std::env;
     use std::path::PathBuf;
-    const HELP: &str = "genos-engine mcp <command> [--project ROOT]
-  serve          Provide MCP on stdin/stdout and attach to or start the project server
-  backend [--idle-seconds N]  Run the supervisor directly (default grace period 300 seconds)
-  status [--json]  Inspect the server without starting it
-  stop           Stop a server with no clients, unsaved edits or pending Ask requests
-  restart [--json] [--confirm | --when-idle]
-                   Replace the worker with this build, preserving unsaved edits
-  --confirm        Allow restart with active clients
-  --when-idle      Pin this build and restart after the last client disconnects
-  --json           Report status or restart as JSON
-  --project ROOT   Use this exact project root instead of searching from the current directory
-  --help           Show this help";
     let mut args = env::args().skip(1);
     let command = match args.next().as_deref() {
         None | Some("--help" | "-h") => {
             println!(
                 "genos-engine mcp       Manage project servers and serve MCP over stdio
-genos-engine editor    Open a native project viewport"
+genos-engine editor    Open the configured editor or shared viewport"
             );
             return Ok(());
         }
@@ -61,6 +49,8 @@ genos-engine editor    Open a native project viewport"
     };
     let mut size = None;
     let mut close = false;
+    let mut shared = false;
+    let mut extra = Vec::new();
     let mut root = None;
     let mut idle = None;
     let mut json = false;
@@ -80,16 +70,14 @@ genos-engine editor    Open a native project viewport"
             "--size" if command == "editor" && size.is_none() && !close => {
                 size = Some(args.next().ok_or("missing --size WxH")?);
             }
+            "--shared" if command == "editor" => shared = true,
+            "--" if command == "editor" => {
+                extra.extend(args);
+                break;
+            }
             "--close" if command == "editor" && size.is_none() => close = true,
             "--help" | "-h" if command == "editor" => {
-                println!(
-                    "genos-engine editor [--project ROOT] [--size WxH | --close]
-  --project ROOT   Use this exact project root
-  --size WxH       Initial window size (default 1280x720)
-  --close          Close only the project window
-Drag a solid to move and save it. Ctrl+Z undoes, Ctrl+S saves the shared scene.
-Ask queues text for agents. Play runs the game executable in .genos/project.toml."
-                );
+                println!("{EDITOR_HELP}");
                 return Ok(());
             }
             "--json" if matches!(command.as_str(), "status" | "restart") => json = true,
@@ -99,6 +87,7 @@ Ask queues text for agents. Play runs the game executable in .genos/project.toml
                 println!("{HELP}");
                 return Ok(());
             }
+            _ if command == "editor" => return Err(format!("unexpected {arg}\n{EDITOR_HELP}")),
             _ => return Err(format!("unexpected {arg}\n{HELP}")),
         }
     }
@@ -118,7 +107,7 @@ Ask queues text for agents. Play runs the game executable in .genos/project.toml
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
     let project = Project::discover(root.as_deref().unwrap_or(&cwd), root.is_some())?;
     match command.as_str() {
-        "editor" => server::editor(&project, &runtime, size.as_deref(), close),
+        "editor" => editor(&project, &runtime, size.as_deref(), close, shared, extra),
         "serve" => bridge::serve(project, &runtime),
         "status" | "stop" => server::inspect(&project, &runtime, &command, json),
         "restart" => server::inspect(&project, &runtime, restart, json),
@@ -131,3 +120,55 @@ Ask queues text for agents. Play runs the game executable in .genos/project.toml
         _ => Err(format!("unknown mcp command {command}\n{HELP}")),
     }
 }
+
+#[cfg(target_os = "linux")]
+const HELP: &str = "genos-engine mcp <command> [--project ROOT]
+  serve          Provide MCP on stdin/stdout and attach to or start the project server
+  backend [--idle-seconds N]  Run the supervisor directly (default grace period 300 seconds)
+  status [--json]  Inspect the server without starting it
+  stop           Stop a server with no clients, unsaved edits or pending Ask requests
+  restart [--json] [--confirm | --when-idle]
+                   Replace the worker with this build, preserving unsaved edits
+  --confirm        Allow restart with active clients
+  --when-idle      Pin this build and restart after the last client disconnects
+  --json           Report status or restart as JSON
+  --project ROOT   Use this exact project root instead of searching from the current directory
+  --help           Show this help";
+
+#[cfg(target_os = "linux")]
+fn editor(
+    project: &project::Project,
+    runtime: &std::path::Path,
+    size: Option<&str>,
+    close: bool,
+    shared: bool,
+    extra: Vec<String>,
+) -> Result<(), String> {
+    if !shared && !close {
+        if let Some(mut launch) = project.editor_command()? {
+            use std::os::unix::process::CommandExt;
+            if let Some(size) = size {
+                launch.args(["--size", size]);
+            }
+            return Err(format!(
+                "cannot start cargo for the project editor: {}",
+                launch.args(extra).exec()
+            ));
+        }
+    }
+    if !extra.is_empty() {
+        return Err("editor arguments require .genos/launch.json and cannot be used with --shared or --close".into());
+    }
+    server::editor(project, runtime, size, close)
+}
+
+#[cfg(target_os = "linux")]
+const EDITOR_HELP: &str = "genos-engine editor [--project ROOT] [--size WxH] [--shared | -- EDITOR_ARGS...]
+  Open the Cargo editor from .genos/launch.json in a trusted checkout.
+  --shared         Use the shared viewport (default without launch.json)
+  -- EDITOR_ARGS   Forward options to the configured editor
+  --project ROOT   Use this exact project root
+  --size WxH       Initial window size (default 1280x720)
+  --close          Close only the shared viewport
+In the shared viewport, drag a solid to move and save it. Ctrl+Z undoes, Ctrl+S saves the shared scene.
+Ask queues text for agents. Play runs the game executable in .genos/project.toml.";

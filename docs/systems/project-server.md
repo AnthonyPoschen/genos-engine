@@ -116,10 +116,37 @@ authorship. A new bridge receives a new identity.
 
 ## Open a window and play
 
-From the checkout you want to edit, run `genos-engine editor`. Use
-`--project ROOT` to choose it explicitly and `--size 1280x720` to request
-an initial size. The launcher passes the display name to the worker and
-returns after the first frame. A second launch uses the existing window.
+Run `genos-engine editor` from a trusted checkout. Use `--project ROOT`
+to choose it explicitly and `--size 1280x720` to request an initial size.
+
+A game with a Rust editor can add `.genos/launch.json` alongside
+`.genos/project.toml`.
+
+```json
+{
+  "bin": "my-editor",
+  "features": "editor",
+  "scene": "assets/scenes/region.scene",
+  "env": { "GENOS_MCP_PORT": "8767" }
+}
+```
+
+The command runs the Cargo binary in the foreground from the project root
+with a locked release build. Cargo builds it on demand. The scene must
+resolve inside the checkout. Its filename stem must match the scene name.
+Genos sets `GENOS_SCENES` to the containing directory and passes the stem
+to `--scene`. The optional `features` string selects Cargo features.
+The optional `env` object supplies string defaults for unset variables.
+Pass additional editor arguments after `--`. This launches project code
+and uses the caller’s display. Close it in the editor.
+
+Use `genos-engine editor --shared` for the shared viewport. This is the
+default without `.genos/launch.json`. The shared scene and its Play
+executable still come from `.genos/project.toml`. Only this viewport
+responds to `genos-engine editor --close`. The launcher resolves relative
+Wayland socket names in the caller's runtime directory before sending
+them to the worker, which may have started without `XDG_RUNTIME_DIR`.
+It returns after the first frame. A second launch uses the existing window.
 A named Wayland connection takes priority. X11 needs a display that the
 worker can authenticate to. The author and the bridges must share the
 same private runtime directory.

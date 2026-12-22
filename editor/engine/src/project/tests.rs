@@ -75,3 +75,52 @@ fn play_uses_only_the_configured_executable_in_this_checkout(
     assert!(Project::discover(&home.0, true).is_err());
     Ok(())
 }
+
+#[test]
+fn editor_launch_is_optional_and_keeps_the_shared_scene() -> Result<(), Box<dyn std::error::Error>>
+{
+    let home = Sandbox::new("editor-launch")?;
+    let project = Project::discover(&home.0, true)?;
+    assert!(project.editor_command()?.is_none());
+    let scenes = home.0.join("scenes");
+    fs::create_dir(&scenes)?;
+    fs::write(scenes.join("region.scene"), "name region")?;
+    fs::write(
+        home.0.join(".genos/launch.json"),
+        r#"{"bin":"my-editor","features":"editor","scene":"scenes/region.scene"}"#,
+    )?;
+    let launch = Project::discover(&scenes, false)?
+        .editor_command()?
+        .ok_or("missing launcher")?;
+    assert_eq!(launch.get_current_dir(), Some(home.0.as_path()));
+    assert_eq!(launch.get_program(), "cargo");
+    assert!(launch.get_args().eq([
+        "run",
+        "--quiet",
+        "--locked",
+        "--release",
+        "--features=editor",
+        "--bin=my-editor",
+        "--",
+        "--scene",
+        "region"
+    ]));
+    assert!(launch
+        .get_envs()
+        .any(|(k, v)| k == "GENOS_SCENES" && v == Some(scenes.as_os_str())));
+    assert_eq!(project.verify()?.scene, home.0.join("main.scene"));
+    Ok(())
+}
+
+#[test]
+fn editor_rejects_scene_links_outside_the_checkout() -> Result<(), Box<dyn std::error::Error>> {
+    let home = Sandbox::new("editor-home")?;
+    let other = Sandbox::new("editor-other")?;
+    symlink(other.0.join("main.scene"), home.0.join("outside.scene"))?;
+    fs::write(
+        home.0.join(".genos/launch.json"),
+        r#"{"bin":"app","scene":"outside.scene"}"#,
+    )?;
+    assert!(Project::discover(&home.0, true)?.editor_command().is_err());
+    Ok(())
+}

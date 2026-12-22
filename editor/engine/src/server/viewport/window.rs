@@ -24,7 +24,10 @@ use std::time::Instant;
     clippy::disallowed_methods,
     reason = "the native launcher, not the headless worker, knows the user's display"
 )]
-pub(in crate::server) fn display_request(size: Option<&str>) -> Result<Value, String> {
+pub(in crate::server) fn display_request(
+    runtime: &std::path::Path,
+    size: Option<&str>,
+) -> Result<Value, String> {
     let (w, h) = size
         .unwrap_or("1280x720")
         .split_once('x')
@@ -36,7 +39,9 @@ pub(in crate::server) fn display_request(size: Option<&str>) -> Result<Value, St
             .ok_or("size must be between 128 and 8192")
     };
     let var = |key| std::env::var(key).ok().filter(|s| !s.is_empty());
-    let wayland = var("WAYLAND_DISPLAY");
+    // The worker may have started headless without XDG_RUNTIME_DIR.
+    // Resolve the socket in the launching session before crossing IPC.
+    let wayland = var("WAYLAND_DISPLAY").map(|name| runtime.join(name).display().to_string());
     let x11 = var("DISPLAY");
     if wayland.is_none() && x11.is_none() {
         return Err("no Wayland or X11 display in the editor session".into());
