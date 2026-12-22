@@ -53,8 +53,9 @@ impl Captures {
             if self.0.len() >= 2 {
                 self.0.remove(0);
             }
-            let renderer = Renderer::open_offscreen(width, height)
+            let mut renderer = Renderer::open_offscreen(width, height)
                 .map_err(|e| format!("Vulkan capture unavailable: {e}"))?;
+            renderer.set_antialias(genos_render::Antialias::Fxaa);
             Target {
                 token: token.to_owned(),
                 path: picture.path.clone(),

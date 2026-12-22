@@ -329,6 +329,8 @@ and project-relative `scene`. The default is 960×540. The result includes
 a PNG and its path, client, document, revision, preview flag, dimensions
 and camera. Images go under the client's `capture_dir` in the project.
 The inspection light and sky affect only the rendered copy.
+The native viewport and private captures both use FXAA on supported
+display formats, as the editor does.
 
 The worker creates Vulkan resources on the first capture or window open.
 A failed render leaves scene reads and edits available. Two offscreen
