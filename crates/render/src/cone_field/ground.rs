@@ -677,7 +677,13 @@ pub(crate) fn geometry_key(world: &World, eye: Option<V3>, distant: &[V3]) -> u6
     hidden_floor(world).hash(&mut hash);
     world.color_atlas.key.hash(&mut hash);
     for caster in &world.landscape {
-        let Some(object) = world.objects.get(caster.object).filter(|o| !o.hidden) else {
+        // Match GroundSnapshot::capture_cached. A remote animated prop
+        // outside every sampled region cannot affect this ground field.
+        let Some(object) = world.objects.get(caster.object).filter(|o| {
+            // The roof index (no eye) still covers the entire landscape.
+            eye.map_or(!o.hidden, |at| nearby(o, at, half_extent(false)))
+                || distant.iter().any(|&at| nearby(o, at, half_extent(true)))
+        }) else {
             continue;
         };
         if let DrawKind::Mesh {
@@ -856,6 +862,24 @@ mod tests {
         });
         let eye = [center[0], center[1] + 1.6, center[2]];
         (world, eye)
+    }
+
+    #[test]
+    fn motion_invalidates_only_fields_that_sample_the_caster() {
+        let (mut world, eye) = regional_ground();
+        world.register_landscape(1);
+        let remote = [0.; 3];
+        let outside = super::ground_key(&world, remote, &[]);
+        let local = super::ground_key(&world, eye, &[]);
+        let distant = super::ground_key(&world, remote, &[eye]);
+        if let DrawKind::Mesh { pose, .. } = &mut world.objects[1].kind {
+            pose[12] += 1.;
+        }
+        assert_eq!(outside, super::ground_key(&world, remote, &[]));
+        assert_ne!(local, super::ground_key(&world, eye, &[]));
+        assert_ne!(distant, super::ground_key(&world, remote, &[eye]));
+        world.objects[1].bounds.center = remote;
+        assert_ne!(outside, super::ground_key(&world, remote, &[]));
     }
 
     #[test]
