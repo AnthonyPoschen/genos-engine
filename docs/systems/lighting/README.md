@@ -40,10 +40,25 @@ the visible edge by up to half a pixel, capped at 15 mm. This can narrow
 a highlight smaller than a pixel. The lamp still uses the original
 surface position for falloff and moving shadows.
 
+On upward-facing diffuse surfaces the resolve pass filters incoming light
+over a 3 × 3 neighbourhood of the gather grid before interpolation.
+It rejects incompatible normals, offsets over 3 cm from the plane and
+samples that require individual lamp evaluation. Each workgroup reads an
+extra cell around its tile so adjacent groups compute the same result.
+This softens narrow shadows without reusing previous frames.
+
 When the landscape supplies all the bounce and the surface ranks its
 own lamps, the gather skips the probe calculation. Partial coverage still
 uses probes for the remaining share. Probe views and picks keep the full
 calculation.
+
+To check for flashes in ae-world, use the night sky and moonlight from
+Play with the workshop lamps on. Move the camera from
+`[-12276,211,-16468.49]` to `[-12274.15,211,-16470.29]` at yaw 1.36 and
+pitch -0.135. Compare the dark ribs above the lower pools of light and
+the pole shadow on the gravel. Exclude editor light icons from the
+comparison. Repeat the movement without captures for frame timing.
+Turning off the nearest pole lamp isolates its contribution.
 
 A 96-second nighttime Play route through the AIR shelter, workshop apron
 and back in ae-world averaged 60 FPS on an RTX 4070 at 2494 × 1376 on

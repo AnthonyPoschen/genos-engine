@@ -42,7 +42,7 @@ const float CONE_DBG_LOW = 0.15;
 const float CONE_DBG_TILE_LINE = 0.08;
 // Gather-grid tile cached in shared memory per 8x8 workgroup (fits scale 2..4).
 const uint CONE_RESOLVE_WG = 8u;
-const uint CONE_RESOLVE_CACHE_SIDE = 6u;
+const uint CONE_RESOLVE_CACHE_SIDE = 8u;
 const uint CONE_RESOLVE_CACHE = CONE_RESOLVE_CACHE_SIDE * CONE_RESOLVE_CACHE_SIDE;
 
 shared uint sh_word[CONE_RESOLVE_CACHE];
@@ -205,6 +205,26 @@ vec3 cone_debug_lamp_map(vec3 from, vec3 n, bool two_sided) {
     return col * border;
 }
 
+mat3 filtered_flux(uint center) {
+    const float CENTER_WEIGHT = 4.0;
+    const float SIDE_WEIGHT = 2.0;
+    mat3 sum = sh_flux[center] * CENTER_WEIGHT;
+    float total = CENTER_WEIGHT;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            if (i == 0 && j == 0) continue;
+            uint other = uint(int(center) + j * int(CONE_RESOLVE_CACHE_SIDE) + i);
+            if (sh_word[other] == CONE_GATHER_NONE || sh_per_pixel[other]) continue;
+            if (dot(sh_n[other], sh_n[center]) < CONE_MATCH_FACING ||
+                abs(dot(sh_pos[other] - sh_pos[center], sh_n[center])) > CONE_MATCH_NEAR) continue;
+            float w = (i == 0 || j == 0) ? SIDE_WEIGHT : 1.0;
+            sum += sh_flux[other] * w;
+            total += w;
+        }
+    }
+    return sum / total;
+}
+
 void main() {
     uint scale = max(pc.lamp.w, 1u);
     bool diffuse_grid = scale > 1u && landscape_rank_lamps();
@@ -214,8 +234,13 @@ void main() {
         vec2 wg_at = (vec2(gl_WorkGroupID.xy * CONE_RESOLVE_WG) - float(scale / 2u)) / float(scale);
         cache_origin = ivec2(floor(wg_at));
         uint li = gl_LocalInvocationIndex;
-        // At scale four the 8x8 tile only touches a 4x4 neighbourhood.
-        uint side = scale == 4u ? 4u : CONE_RESOLVE_CACHE_SIDE;
+        // One extra cell on each side keeps the filter identical where tiles meet.
+        uint interior = scale == 4u ? 4u : 6u;
+        uint side = interior;
+        if (diffuse_grid) {
+            cache_origin -= 1;
+            side += 2u;
+        }
         if (li < side * side) {
             li = li / side * CONE_RESOLVE_CACHE_SIDE + li % side;
             ivec2 cell = cache_origin + ivec2(int(li % CONE_RESOLVE_CACHE_SIDE), int(li / CONE_RESOLVE_CACHE_SIDE));
@@ -238,6 +263,18 @@ void main() {
             sh_n[li] = cn;
         }
         barrier();
+        if (diffuse_grid) {
+            uint lane = gl_LocalInvocationIndex;
+            uint center = (lane / interior + 1u) * CONE_RESOLVE_CACHE_SIDE + lane % interior + 1u;
+            const float GROUND_MIN_UP = 0.8;
+            bool ground = lane < interior * interior && sh_word[center] != CONE_GATHER_NONE &&
+                !sh_per_pixel[center] && sh_n[center].y > GROUND_MIN_UP;
+            mat3 value;
+            if (ground) value = filtered_flux(center);
+            barrier();
+            if (ground) sh_flux[center] = value;
+            barrier();
+        }
     }
     uvec2 p = gl_GlobalInvocationID.xy;
     if (any(greaterThanEqual(p, pc.dims.xy))) {
