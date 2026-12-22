@@ -105,10 +105,27 @@ impl DistantLandscape {
         cone_bytes(&words)
     }
 
-    fn gap(&self, size: u64) -> Option<u64> {
+    fn nearest(&self, eye: [f32; 3]) -> Option<LandscapeRegion> {
+        let distance = |region: &LandscapeRegion| {
+            (0..3).map(|a| (region.anchor[a] - eye[a]).abs()).fold(0., f32::max)
+        };
+        self.regions.iter().filter(|r| distance(r) < 128.)
+            .min_by(|a, b| distance(a).total_cmp(&distance(b))).copied()
+    }
+
+    fn retain_readable(&mut self, next: &Self) {
+        self.regions.retain(|old| {
+            !next.regions.is_empty() && self.budget == next.budget && next.regions.iter().all(|new| {
+                new.reused || old.offset + old.size <= new.offset || new.offset + new.size <= old.offset
+            })
+        });
+    }
+
+    fn gap(&self, size: u64, hold: Option<LandscapeRegion>) -> Option<u64> {
         let mut blocks: Vec<_> = self
             .regions
             .iter()
+            .chain(hold.iter())
             .filter(|r| r.size != 0)
             .map(|r| (r.offset, r.size))
             .collect();
@@ -118,14 +135,19 @@ impl DistantLandscape {
             if start + size <= at {
                 return Some(start);
             }
-            start = at + len;
+            start = start.max(at + len);
         }
         (start + size <= self.budget).then_some(start)
     }
 }
 
 impl ConeBuilt {
-    fn with_distant(mut self, mut field: DistantLandscape, input: &crate::cone_field::GroundSnapshot) -> Self {
+    fn with_distant(
+        mut self,
+        mut field: DistantLandscape,
+        input: &crate::cone_field::GroundSnapshot,
+        mut hold: Option<LandscapeRegion>,
+    ) -> Self {
         use std::fmt::Write as _;
         for i in 0..field.regions.len() {
             if field.regions[i].reused {
@@ -143,7 +165,7 @@ impl ConeBuilt {
             if size + 4 > field.budget {
                 continue;
             }
-            let mut gap = field.gap(size);
+            let mut gap = field.gap(size, hold);
             let mut displaced = Vec::new();
             for j in (i + 1..field.regions.len()).rev() {
                 if gap.is_some() {
@@ -152,8 +174,13 @@ impl ConeBuilt {
                 if field.regions[j].reused {
                     displaced.push((j, field.regions[j].size));
                     field.regions[j].size = 0;
-                    gap = field.gap(size);
+                    gap = field.gap(size, hold);
                 }
+            }
+            // A small cache may only fit the leading region once.
+            if gap.is_none() && !field.regions[..i].iter().any(|r| r.size != 0) {
+                hold = None;
+                gap = field.gap(size, hold);
             }
             if let Some(offset) = gap {
                 let region = &mut field.regions[i];
@@ -246,11 +273,7 @@ impl Gpu {
         }
         let old = &mut self.cone.dispatch.distant;
         let count = old.regions.len();
-        old.regions.retain(|r| {
-            next.regions
-                .iter()
-                .any(|n| n.reused && r.offset == n.offset)
-        });
+        old.retain_readable(next);
         self.cone.retire_regions = count != old.regions.len();
         Ok(())
     }
@@ -461,6 +484,31 @@ impl Gpu {
 #[cfg(test)]
 mod landscape_preparation_tests {
     use super::{ConeFieldDispatch, LandscapePreparation, LandscapeRegion, LANDSCAPE_STAGES, landscape_ahead};
+
+    #[test]
+    fn nearby_light_stays_readable_until_its_replacement_is_ready() {
+        let near = LandscapeRegion {
+            anchor: [16.; 3], offset: 4, size: 200, samples: 10, reused: false,
+        };
+        let far = LandscapeRegion { anchor: [240.; 3], offset: 204, ..near };
+        let mut live = super::DistantLandscape {
+            budget: 404,
+            regions: vec![far, near],
+            ..Default::default()
+        };
+        let mut next = super::DistantLandscape { budget: live.budget, ..Default::default() };
+        let held = live.nearest([0.; 3]);
+        let offset = next.gap(near.size, held).expect("room for the replacement");
+        assert_eq!(offset, far.offset);
+        next.regions.push(LandscapeRegion { offset, ..near });
+        assert!(next.gap(4, held).is_none());
+        live.retain_readable(&next);
+        assert_eq!(live.regions.len(), 1);
+        assert_eq!(live.regions[0].offset, near.offset);
+        next.regions[0].offset -= 4;
+        live.retain_readable(&next);
+        assert!(live.regions.is_empty(), "even partial overwrites invalidate the old region");
+    }
 
     #[test]
     fn open_air_reuses_only_the_same_resident_directory() {

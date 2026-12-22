@@ -85,6 +85,22 @@ Animation outside all those bounds leaves the ground snapshot valid.
 Moving meshes retain their [current shadow trees](../renderer.md#project-view-limits).
 Their motion alone does not invalidate cones traced through the voxel field.
 
+In Play, a short step near a region boundary could remove the workshop's
+bounce for the entire background build. Replacing the directory used to
+evict every region that needed a refresh, even before the first upload.
+The allocator now reserves the nearest resident region covering the
+predicted camera position while it places the new data. The active
+directory keeps regions whose bytes remain intact until the swap.
+A budget change or a cache too small to hold both copies of the leading
+region can still require immediate eviction.
+
+Run `cargo test -p genos-render --lib nearby_light_stays_readable`.
+In ae-world Play, step backwards about 2.5 m from the workshop and stop
+for six seconds. Repeat in the other direction. Compare the same patch
+of the wall while stationary, including the interval between
+`next_buffers=4` in the session log and the next field swap. A count of
+bright speckles alone misses the change in brightness across the wall.
+
 A light change runs all landscape bounce stages in the first frame.
 The next three frames refresh probe history. A new field that arrives
 during those frames still gets current lighting. To check a hard change,

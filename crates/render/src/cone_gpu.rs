@@ -1046,6 +1046,7 @@ impl Gpu {
             let fine = !new_world;
             let resident = (self.cone.ready && !new_world && !mover_held && self.cone.visibility_pairs == LANDSCAPE_PAIRS)
                 .then_some(field);
+            let hold = field.nearest(approach).filter(|_| !new_world && field.budget == budget);
             let distant = DistantLandscape::capture(world, approach, budget, resident);
             let anchors: Vec<_> = distant.regions.iter().filter(|r| !r.reused).map(|r| r.anchor).collect();
             let input = crate::cone_field::GroundSnapshot::capture_cached(world, eye, &anchors, &mut self.cone.ground_meshes);
@@ -1054,7 +1055,7 @@ impl Gpu {
                 .name("cone-field".into())
                 .spawn(move || {
                     let ground = input.resolve(eye, false);
-                    cone_build(&scene, gltf.as_deref(), eye, fine, &ground).with_distant(distant, &input)
+                    cone_build(&scene, gltf.as_deref(), eye, fine, &ground).with_distant(distant, &input, hold)
                 })
                 .map_err(|e| format!("cone field thread: {e}"))?;
             self.cone.building = Some((key, eye, handle));
