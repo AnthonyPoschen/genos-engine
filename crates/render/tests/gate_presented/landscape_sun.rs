@@ -1,10 +1,18 @@
 use super::{Camera, DebugView, ViewMode, World, card, open, settled};
 
 pub(super) fn landscape_props_block_the_sun_until_hidden() {
+    panel_shadow(false);
+}
+
+#[test]
+fn a_distant_point_lamp_needs_a_clear_path_on_first_approach() {
+    panel_shadow(true);
+}
+
+fn panel_scene() -> (World, Camera, genos_scene::Vec3, usize) {
     use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
     use genos_scene::{HdrSettings, Light, LightingPreset, LightingSettings, Vec3};
 
-    let (_gpu, mut owner) = open();
     let mut world = card::empty_world();
     world.terrain_horizon_m = 64_000.0;
     world.scene.lighting = LightingSettings::preset(LightingPreset::High);
@@ -59,6 +67,13 @@ pub(super) fn landscape_props_block_the_sun_until_hidden() {
         .find_map(|(instance, object)| (instance == 1).then_some(object))
         .expect("offscreen panel");
 
+    (world, camera, centre, caster)
+}
+
+fn panel_shadow(point: bool) {
+    use genos_scene::Vec3;
+    let (_gpu, mut owner) = open();
+    let (mut world, mut camera, centre, caster) = panel_scene();
     let mut sample = |world: &World, camera: &Camera, far, shadows| {
         owner.device.set_view_quality(far, shadows);
         let view = DebugView {
@@ -72,6 +87,22 @@ pub(super) fn landscape_props_block_the_sun_until_hidden() {
         let light = frame.luma();
         [light[mid - width / 4], light[mid], light[mid + width / 4]]
     };
+    if point {
+        world.scene.lighting.cone.bounce = false;
+        world.scene.lighting.cone.sun = false;
+        let light = world.scene.light_mut(0);
+        light.position = centre + Vec3::new(0., 3.6, 3.6);
+        light.direction = Vec3::ZERO;
+        light.color = [2.; 3];
+        camera.set_pose(centre + Vec3::new(0., 0., 150.), 0., 0.);
+        camera.view_tan /= 50.;
+        let blocked = sample(&world, &camera, None, None)[1];
+        world.objects[caster].hidden = true;
+        let clear = sample(&world, &camera, None, None)[1];
+        eprintln!("distant lamp blocked {blocked}, clear {clear}");
+        assert!(clear > 60. && blocked < clear * 0.1);
+        return;
+    }
     let [_, without_shadow, _] = sample(&world, &camera, None, Some(0));
     let mut distant = camera.clone();
     distant.set_pose(centre + Vec3::new(0.0, 0.0, 150.0), 0.0, 0.0);

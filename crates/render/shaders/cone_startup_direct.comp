@@ -72,6 +72,7 @@ void main() {
             landscape_blocked(p, lighting_surface_normal(gbuf_word(pixel, 4u), n), -normalize(lamp.pos.xyz))) {
             continue;
         }
+        if (!skip_shadow && lamp.pos.w <= CONE_SUN_MARK && landscape_lamp_blocked(from, target)) continue;
         if (skip_shadow || !trace_occluded(from, target)) {
             direct += light;
             if (shiny) {

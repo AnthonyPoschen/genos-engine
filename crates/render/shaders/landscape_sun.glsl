@@ -94,6 +94,17 @@ bool landscape_query(vec3 eye, vec3 origin, vec3 toward, bool nearest, inout flo
     return limit < before;
 }
 
+// A point lamp only sees blockers between the receiver and the bulb.
+// Use the resident triangle tree even outside the camera's voxel field.
+bool landscape_lamp_blocked(vec3 from, vec3 target) {
+    if (mesh_field.words[4] == 0u) return false;
+    vec3 toward = target - from;
+    float limit = length(toward);
+    if (limit <= LANDSCAPE_START) return false;
+    vec3 normal;
+    return landscape_query(from, vec3(0.0), toward / limit, false, limit, normal);
+}
+
 bool landscape_occluded(vec3 eye, vec3 origin, vec3 toward) {
     vec3 normal;
     float limit = 1e30;

@@ -1,3 +1,4 @@
+#include "landscape_sun.glsl"
 // Cone-traced cascades: the probe light a pixel gathers. Included by the
 // gather pass (cone_shade.comp, a share of the pixels) and the fill pass
 // (cone_fill.comp, the pixels the resolve found no match for), after
@@ -347,7 +348,22 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
         dark = mix(shade_dark, dark, w_hi);
         sight_ratio = mix(shade_sight_ratio, sight_ratio, w_hi);
     }
-    irradiance = landscape_irradiance(pos, lighting_surface_normal(gbuf_word(pixel, 4u), n), irradiance);
+    vec3 surface_n = lighting_surface_normal(gbuf_word(pixel, 4u), n);
+    // Keep the wall test at the shared gather sample. Probes alone may
+    // straddle the wall, and a lamp map can restore a zero visibility.
+    if (mesh_field.words[4] != 0u && cone_direct_lamps_on() && !cone_shadow_off()) {
+        vec3 from = pos + surface_n * CONE_SURFACE_LIFT;
+        uint next = 0u;
+        for (uint k = 0u; k < CONE_PIXEL_LAMPS && gather_lamp[k] != 0u; ++k) {
+            uint id = gather_lamp[k];
+            Lamp lamp = scene_lamp(id - 1u);
+            if (!lamp_reaches(lamp, from) || landscape_lamp_blocked(from, lamp.pos.xyz)) continue;
+            gather_lamp[next] = id;
+            gather_seen[next++] = gather_seen[k];
+        }
+        if (next < CONE_PIXEL_LAMPS) gather_lamp[next] = 0u;
+    }
+    irradiance = landscape_irradiance(pos, surface_n, irradiance);
     cone_pick_at = 0u;
     if (picked) {
         cone_put3(CONE_PICK + 12u, irradiance);

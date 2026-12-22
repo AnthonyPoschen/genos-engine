@@ -149,6 +149,7 @@ impl<'a> Landscape<'a> {
         let enabled = !world.landscape.is_empty()
             && world.scene.lighting.cone.enabled
             && (world.scene.lighting.cone.bounce
+                || (world.scene.lighting.cone.direct_lamps && world.scene.lights().any(|l| !genos_scene::is_sun(l)))
                 || (world.scene.lighting.cone.sun
                     && (0..world.scene.light_len()).any(|i| genos_scene::is_sun(world.scene.light(i)))))
             && crate::gate::guard(crate::LANDSCAPE_SUN);

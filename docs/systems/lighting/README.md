@@ -592,6 +592,14 @@ luminance of the second brightest. The near grid keeps its original peaks.
 Compare the same camera with `cone_cascades.bounce=0` and then with only
 `cone_cascades.direct_lamps=0` to isolate these spots.
 
+Direct point lamps also check the segment from the receiver to the bulb
+against the landscape triangle tree. The gather pass removes blocked
+lamps before nearby pixels share the list. Unmatched edge pixels and
+startup frames check their own paths. This works on first approach with
+sun and bounce disabled. Run
+`cargo test -p genos-render --test gate_presented distant_point_lamp`
+to compare a blocked lamp with the same lamp after hiding the blocker.
+
 Only directions that escape reach the [environment](#terrain-sky-light).
 Sun and point lamps have their own shadow checks at the reflector. Seven
 passes exchange diffuse radiance along the saved paths. Changing the lights,
