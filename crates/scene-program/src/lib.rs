@@ -469,6 +469,7 @@ const SLIDER_KNOBS: &[&str] = &[
     "limit_twist_lo",
     "limit_twist_hi",
     "lighting_cone_landscape_cache_mib",
+    "lighting_particle_quality",
 ];
 /// Unordered choices. A long list of scenes uses the same dropdown.
 const DROP_KNOBS: &[&str] = &[
@@ -4225,6 +4226,7 @@ fn fog_counter_row(app: &App, setting: &str) -> PanelRow {
 fn menu_label(name: &str, fallback: &str) -> String {
     match name {
         "lighting_preset" => "Preset",
+        "lighting_particle_quality" => "Particle lighting",
         "lighting_cone_cascades" => "Cone-traced cascades",
         "lighting_cone_direct_lamps" => "Direct lamps",
         "lighting_cone_sun" => "Sun light",

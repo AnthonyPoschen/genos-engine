@@ -1,11 +1,12 @@
 use super::{parse_f32, parse_u32, proof_world};
 use genos_render::effects::{Emitter, GpuEffects, Wind};
-use genos_scene::{Camera, ParticleSettings, Vec3, SPAWN_COUNT};
+use genos_scene::{Camera, ParticleQuality, ParticleSettings, Vec3, SPAWN_COUNT};
 
 #[derive(Default)]
 pub(super) struct Options {
     pub file: Option<String>,
     pub custom: bool,
+    pub quality: ParticleQuality,
     burst: Option<u32>,
     rate: f32,
     wind: Wind,
@@ -24,6 +25,7 @@ impl Options {
             })
         };
         match flag {
+            "--particle-quality" => self.quality = ParticleQuality::parse(value)?,
             "--wind" => {
                 self.wind.velocity = value
                     .split(',')
@@ -83,6 +85,7 @@ pub(super) fn run(
     effects.set_ground(emitter.origin, 1., 33, |_| Some(0.));
     let mut world = proof_world(settings);
     world.scene.particles.enabled = false;
+    world.scene.lighting.particle_quality = gfx.quality;
     world.scene.push_light(genos_scene::Light {
         position: Vec3::ZERO,
         direction: Vec3::new(0.4, -1., 0.6),
@@ -117,6 +120,7 @@ pub(super) fn run(
         format!("{min:?}..{max:?}")
     };
     println!("fx.alive={} fx.dropped={} fx.visible={} fx.bounds={bounds} fx.wind={:?} fx.burst={burst} fx.rate={} fx.seed={} fx.gust={} fx.turbulence={}",stats.alive,stats.dropped,stats.visible,gfx.wind.velocity,gfx.rate,gfx.wind.seed,gfx.wind.gust,gfx.wind.turbulence);
+    println!("fx.particle_quality={}", gfx.quality.name());
     if opts.screenshot {
         let path = std::path::PathBuf::from(&opts.out).join("particles/effect.png");
         if let Some(parent) = path.parent() {

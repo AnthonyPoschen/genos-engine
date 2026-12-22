@@ -15,7 +15,7 @@
 use genos_debug::{Host, Knob};
 use genos_load::{Anisotropy, MaterialSettings, TextureQuality};
 use genos_scene::{
-    AmbientMode, FogInspect, FogSettings, LightingPreset, LightingSettings, ParticleSettings,
+    AmbientMode, FogInspect, FogSettings, LightingPreset, LightingSettings, ParticleQuality, ParticleSettings,
     Scene, HIGH_MAX_PARTICLES,
 };
 
@@ -325,6 +325,12 @@ pub fn lighting_knobs(lighting: &LightingSettings) -> Vec<Knob> {
         .unwrap_or(0);
     vec![
         lighting_preset_knob(lighting),
+        Knob::choice(
+            "lighting_particle_quality",
+            "Particle lighting",
+            lighting.particle_quality as usize,
+            &ParticleQuality::ALL.map(ParticleQuality::name),
+        ),
         Knob::switch("lighting_cone_cascades", "Cone-traced cascades", lighting.cone.enabled),
         Knob::switch("lighting_cone_direct_lamps", "Direct lamps", lighting.cone.direct_lamps),
         Knob::switch("lighting_cone_sun", "Sun light", lighting.cone.sun),
@@ -472,6 +478,12 @@ pub fn apply_lighting_knob(
                 Some(preset) => settings.set_key("preset", preset.name()).map(|()| true),
                 None => Ok(true),
             };
+        }
+        "lighting_particle_quality" => {
+            let quality = ParticleQuality::ALL
+                .get(whole as usize)
+                .ok_or("particle quality must be between 0 and 3")?;
+            return settings.set_key("particle_quality", quality.name()).map(|()| true);
         }
         "lighting_bounces" => (
             "bounces",
@@ -838,6 +850,7 @@ mod tests {
         "scale",
         "layout",
         "lighting_preset",
+        "lighting_particle_quality",
         "lighting_cone_cascades",
         "lighting_cone_direct_lamps",
         "lighting_cone_sun",

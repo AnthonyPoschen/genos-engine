@@ -131,7 +131,11 @@ fn lighting_settings_round_trip_over_mcp() {
     );
     let updated = request(
         "set_lighting_settings",
-        json::object([("gi", json::bool(true)), ("bounces", json::string("1"))]),
+        json::object([
+            ("gi", json::bool(true)),
+            ("bounces", json::string("1")),
+            ("particle_quality", json::string("ultra")),
+        ]),
     );
     let read = request("get_lighting_settings", json::object([]));
     let names: Vec<_> = listed
@@ -173,6 +177,7 @@ fn lighting_settings_round_trip_over_mcp() {
     );
     let read_text = text_of(&read);
     assert!(read_text.contains("cone_cascades=1"), "{read_text}");
+    assert!(read_text.contains("particle_quality=ultra"), "{read_text}");
     let passes = read
         .get("passes")
         .and_then(Value::as_array)

@@ -42,6 +42,8 @@ cargo run -p genos-particles -- --gfx puff.gfx --rate 60 --frames 90 --fx-count 
 The first command releases 48 particles at once. The second emits 60 particles per second and saves `genos-debug/particles/effect.png`.
 Use both flags to combine a burst with a continuous source. Without either flag the burst has 64 particles.
 The default scene caps the live count at 64. Use `--fx-count` for a larger effect.
+Use `--particle-quality low|medium|high|ultra` to set lighting for `--gfx`. The default is `low`.
+The command prints the selected grade as `fx.particle_quality`. The separate `--fx-preset` sets the particle budget.
 The ground plane is at y = 0. The camera faces the emission site from 3 m away.
 
 The `--gfx` path uses an offscreen Vulkan renderer even without a screenshot. It reads back the final GPU frame.

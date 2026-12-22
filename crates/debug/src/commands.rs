@@ -250,7 +250,7 @@ fn plain_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "set_lighting_settings",
-            "Partial lighting update. Keys match the settings text (direct, shadows, gi, bounces, probes, …). A text field overlays key=value lines. The scene keeps the result; a renderer override is cleared. Applies on the next draw.",
+            "Partial lighting update. Keys match the settings text (direct, shadows, gi, bounces, probes, particle_quality, …). Set particle_quality to low, medium, high or ultra for world-space effects. A text field overlays key=value lines. The scene keeps the result; a renderer override is cleared. Applies on the next draw.",
         ),
         spec("list_presets", "fallback, day-cycle, gi-1bounce, low, medium, and high, each with the settings text that preset writes."),
         spec(

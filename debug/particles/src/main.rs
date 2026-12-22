@@ -45,6 +45,7 @@ genos-particles: particle debug binary
   --fx-freeze            hold positions (GENOS_FX_FREEZE)
   --fx-spawn X,Y,Z       origin, and turn the emitter on
   --gfx FILE             load a world-space effect instead of the CPU mirror
+  --particle-quality NAME  --gfx lighting: low (default), medium, high or ultra
   --burst N              initial particles (64 unless --rate is set)
   --rate N               continuous particles per second (default 0)
   --wind X,Y,Z           base wind in metres per second
@@ -416,7 +417,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> 
             "--replay" => opts.replay = true,
             "--screenshot" => opts.screenshot = true,
             "--gfx" => opts.gfx.file = Some(need(&mut args, &arg)?),
-            "--burst" | "--rate" | "--wind" | "--gust" | "--turbulence" | "--seed" => {
+            "--particle-quality" | "--burst" | "--rate" | "--wind" | "--gust" | "--turbulence" | "--seed" => {
                 let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
                 opts.gfx.set(&arg, &value)?;
             }
@@ -618,6 +619,15 @@ fn handle(session: &mut Session, name: &str, args: &Value) -> Result<Value, Stri
 #[allow(clippy::unwrap_used, reason = "a test aborts when a fixture fails")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn particle_quality_applies_only_to_world_space_effects() {
+        let args = |values: &[&str]| parse(values.iter().map(|value| (*value).to_string()));
+        let opts = args(&["--gfx", "smoke.gfx", "--particle-quality", "ultra"]).unwrap().unwrap();
+        assert_eq!(opts.gfx.quality, genos_scene::ParticleQuality::Ultra);
+        assert!(args(&["--particle-quality", "high"]).is_err());
+        assert!(args(&["--gfx", "smoke.gfx", "--particle-quality", "max"]).is_err());
+    }
 
     #[test]
     fn parses_list_replay_and_checkpoint() {

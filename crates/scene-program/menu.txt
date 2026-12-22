@@ -48,6 +48,7 @@ Pipeline | - | - | open | lighting_cone_world_layer
 Pipeline | - | - | open | lighting_cone_sight_test
 Pipeline | - | - | open | lighting_sky
 Pipeline | - | - | open | lighting_emissive
+Pipeline | - | - | open | lighting_particle_quality
 Cascades | inspect | Inspect | open | lighting_cone_view
 Cascades | quality | Cascades | open | lighting_cone_probe_px
 Cascades | quality | Cascades | open | lighting_cone_theta

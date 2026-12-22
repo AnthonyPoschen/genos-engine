@@ -85,7 +85,7 @@ pub use model::{Model, DOCUMENT_SOURCE, ModelClip, ModelJoint, ModelMaterial, Mo
 pub use transform::{world_matrices, yaw_about_y, LocalTransform};
 pub use particles::{
     apply_particle_arg, particle_flag_needs_value, ParticleCli, ParticleEnv, ParticleLight,
-    ParticlePreset, ParticleSettings, DEFAULT_SEED, HIGH_MAX_PARTICLES, LOW_MAX_PARTICLES,
+    ParticlePreset, ParticleQuality, ParticleSettings, DEFAULT_SEED, HIGH_MAX_PARTICLES, LOW_MAX_PARTICLES,
     MAX_PARTICLE_SLOTS, MEDIUM_MAX_PARTICLES, SPAWN_COUNT,
 };
 pub use pose::{

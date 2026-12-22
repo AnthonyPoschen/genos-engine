@@ -907,6 +907,7 @@ pub fn parse_lighting_toggles(text: &str) -> Result<u32, String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LightingSettings {
     pub preset: LightingPreset,
+    pub particle_quality: crate::ParticleQuality,
     pub direct: DirectSettings,
     pub shadows: ShadowSettings,
     pub gi: GiSettings,
@@ -1049,6 +1050,7 @@ impl LightingSettings {
         clear_sh_product(&mut cache);
         Self {
             preset: LightingPreset::High,
+            particle_quality: crate::ParticleQuality::Low,
             direct: DirectSettings {
                 enabled: false,
                 max_lights: 0,
@@ -1408,8 +1410,7 @@ impl LightingSettings {
         scale
     }
 
-    /// A named preset, or `custom` when the knobs are not
-    /// exactly one of those presets. A manual edit clears the named label.
+    /// The matching preset or `custom`.
     pub fn preset_label(&self) -> &'static str {
         for preset in LightingPreset::all() {
             if self.same_knobs(&Self::preset(*preset)) {
@@ -1420,15 +1421,14 @@ impl LightingSettings {
     }
 
     fn same_knobs(&self, other: &Self) -> bool {
-        self.cone == other.cone
+        self.particle_quality == other.particle_quality
+            && self.cone == other.cone
             && self.sky == other.sky
             && self.emissive == other.emissive
             && self.ambient == other.ambient
     }
 
-    /// If the knobs are exactly a named preset, store that name. A manual edit
-    /// that no longer matches leaves the last name in the field; [`Self::preset_label`]
-    /// is what the text form prints.
+    /// Keep the last preset when [`Self::preset_label`] reports a custom edit.
     fn sync_preset_field(&mut self) {
         if let Some(preset) = LightingPreset::all()
             .iter()
@@ -1443,6 +1443,7 @@ impl LightingSettings {
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "preset={}", self.preset_label());
+        let _ = writeln!(out, "particle_quality={}", self.particle_quality.name());
         let _ = writeln!(out, "cone_cascades={}", bit(self.cone.enabled));
         let _ = writeln!(out, "cone_cascades.probe_px={}", self.cone.probe_px);
         let _ = writeln!(out, "cone_cascades.theta={}", self.cone.theta);
@@ -1532,6 +1533,7 @@ impl LightingSettings {
                     *self = Self::preset(preset);
                 }
             }
+            "particle_quality" => self.particle_quality = crate::ParticleQuality::parse(value)?,
             "direct" => self.direct.enabled = on(value)?,
             "direct_lights" => self.direct.max_lights = num_u32(value)?,
             "direct_refresh" => self.direct.refresh_frames = num_u32(value)?.max(1),

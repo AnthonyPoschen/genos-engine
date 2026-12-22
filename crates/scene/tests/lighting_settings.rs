@@ -18,7 +18,7 @@
 //! the text form, and a scene file that overrides them.
 
 use genos_scene::{
-    load_str, AmbientMode, ConeView, EngineSettings, LightingPreset, LightingSettings,
+    load_str, AmbientMode, ConeView, EngineSettings, LightingPreset, LightingSettings, ParticleQuality,
 };
 
 fn room() -> &'static str {
@@ -47,6 +47,25 @@ fn the_engine_settings_trait_reads_and_writes_lighting() {
         <LightingSettings as EngineSettings>::parse(&EngineSettings::to_text(&edited)).unwrap();
     assert_eq!(round.cone.probe_px, 14);
     assert_eq!(round.preset_label(), "custom");
+}
+
+#[test]
+fn particle_lighting_defaults_to_low_and_saves_each_grade() {
+    let mut settings = LightingSettings::parse("preset=high").unwrap();
+    assert_eq!(settings.particle_quality, ParticleQuality::Low);
+    for (name, grade) in [
+        ("low", ParticleQuality::Low),
+        ("medium", ParticleQuality::Medium),
+        ("high", ParticleQuality::High),
+        ("ultra", ParticleQuality::Ultra),
+    ] {
+        settings.set_key("particle_quality", name).unwrap();
+        let text = settings.to_text();
+        assert!(text.contains(&format!("particle_quality={name}\n")));
+        assert_eq!(LightingSettings::parse(&text).unwrap().particle_quality, grade);
+    }
+    assert!(settings.set_key("particle_quality", "unknown").is_err());
+    assert_eq!(settings.particle_quality, ParticleQuality::Ultra);
 }
 
 #[test]
