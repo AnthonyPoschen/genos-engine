@@ -627,7 +627,22 @@ renderer.draw_with_overlay(&world, &camera, &rects, false)?;
 
 Each `ScreenRect` is a pixel rectangle. The draw places those rectangles after the world. The overlay does not test depth. The overlay does not write depth.
 
-The renderer starts in `off`. The editor enables FXAA for the scene and Play by default. A project can still select Off through `Preview::fxaa`. `Renderer::set_antialias` selects the next picture. FXAA is a luminance-edge pass on the scene color. It searches both sides of a luminance boundary together. Where one contrasting pixel lies between similar neighbours, it blends toward their average to reduce crawling on thin geometry. This can soften fine wires. Compare the same camera path with FXAA off to distinguish edge aliasing from changing illumination. The pass runs before the overlay. SSAA was removed with GI v1 (it drew through the v1 fragment shader); panel code 2 now selects FXAA. The overlay is drawn at the presented size after the filter. A switch back to `off` draws the unfiltered image. The filter keeps no history.
+The renderer starts in `off`. The editor enables FXAA for the scene and Play by default. A project can still select Off through `Preview::fxaa`. `Renderer::set_antialias` selects the next picture. FXAA is a luminance-edge pass on the scene color. It searches both sides of a luminance boundary together. Where one contrasting pixel lies between similar neighbours, it blends toward their average to reduce crawling on thin geometry. This can soften fine wires.
+
+For closely spaced edges, FXAA samples five pixels across the dominant
+edge direction. A stripe one or two pixels wide reverses the brightness
+gradient within that span. The filter blends across such stripes, with
+less weight at corners. A single monotone step keeps the usual edge
+filter. This reduces flicker when a rib changes apparent width. A rib
+that misses every pixel centre still leaves no colour to recover.
+
+Run `cargo test -p genos-render --test aa_picture` to compare two-pixel
+stripes, a one-pixel tip, a flat face and a silhouette with FXAA off and
+on. In ae-world, frame the workshop downpipe beside LAND at 800 × 540.
+Turn slowly along the side wall. Watch the distant ribs for alternating
+dark dashes and check that the nearer ribs remain distinct.
+
+Compare the same camera path with FXAA off to distinguish edge aliasing from changing illumination. The pass runs before the overlay. SSAA was removed with GI v1 (it drew through the v1 fragment shader); panel code 2 now selects FXAA. The overlay is drawn at the presented size after the filter. A switch back to `off` draws the unfiltered image. The filter keeps no history.
 
 Set `object.hidden = true` to hide an object and keep its light. Push a `DrawKind::Mesh` and replace `pose` to animate. Push a `DrawKind::SkinnedMesh` with one bone palette in `World::skins` for GPU dual quaternion skinning (`skin_dqs.glsl`); only the palette changes per frame. Its `hidden` triangle ranges are skipped by the draw (the regions an equipped slot option hides), and its `morph` offsets go on the bind pose before skinning (the slot shapes); see [slot hides and shapes](slot-hides-and-shapes.md). A change of `morph` uploads the bind pose once.) Push a `DrawKind::Particles` to draw cards. `color` is the base albedo. Also set `lit`, `emission`, `face_camera`, `angle`, and `image`. Push a `DrawKind::Shader` with a `Displacement` to build a grid from a height map.
 

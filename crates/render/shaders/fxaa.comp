@@ -172,11 +172,30 @@ void main() {
     // Even an axis-aligned step has unknown coverage inside its texel.
     const float MIN_EDGE_BLEND = 0.10;
     vec3 rgb = mix(rgb_m, neighbor, max(edge, MIN_EDGE_BLEND * gradient / contrast));
-    if (coverage > 0.0) {
-        ivec2 opposite = pixel - perp;
-        vec3 pair_rgb = (neighbor + unpack_rgb(load_at(opposite.x, opposite.y))) * HALF_PIXEL;
-        rgb = mix(rgb, pair_rgb, coverage);
-    }
+    ivec2 opposite = pixel - perp;
+    vec3 other = unpack_rgb(load_at(opposite.x, opposite.y));
+    rgb = mix(rgb, (neighbor + other) * HALF_PIXEL, coverage);
+
+    // A stripe one or two pixels wide reverses the gradient across the
+    // edge. A single silhouette stays monotone over the same span.
+    vec3 far_neg = unpack_rgb(load_at(pixel.x - 2 * perp.x, pixel.y - 2 * perp.y));
+    vec3 far_pos = unpack_rgb(load_at(pixel.x + 2 * perp.x, pixel.y + 2 * perp.y));
+    float left = luma_of(far_neg);
+    float right = luma_of(far_pos);
+    float path = abs(left - luma_of(other)) + grad_neg + grad_pos + abs(right - luma_end);
+    float span = max(max(left, right), max(luma_m, max(luma_neg, luma_pos)))
+               - min(min(left, right), min(luma_m, min(luma_neg, luma_pos)));
+    const float REVERSAL_START = 0.2;
+    const float REVERSAL_FULL = 0.8;
+    float reversal = smoothstep(REVERSAL_START, REVERSAL_FULL, (path - span) / max(span, contrast));
+    const float ALIGN_START = 1.2;
+    const float ALIGN_FULL = 3.0;
+    float aligned = smoothstep(ALIGN_START, ALIGN_FULL, max(edge_h, edge_v) / max(min(edge_h, edge_v), contrast));
+    const float CENTER = 0.375;
+    const float INNER = 0.25;
+    const float OUTER = 0.0625;
+    vec3 filtered = CENTER * rgb_m + INNER * (other + neighbor) + OUTER * (far_neg + far_pos);
+    rgb = mix(rgb, filtered, reversal * aligned * (1.0 - coverage));
     if (push.bits == 8u) {
         rgb = dither8(rgb, uvec2(pixel));
     }
