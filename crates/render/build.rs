@@ -315,6 +315,7 @@ fn rerun_shader_pieces() {
         "terrain_morph.glsl",
         "detail_height.glsl",
         "cone_gather.glsl",
+        "cone_landscape_lamps.glsl",
         "cone_landscape.glsl",
         "cone_specular.glsl",
         "lighting_common.glsl",

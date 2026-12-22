@@ -202,3 +202,47 @@ fn splitting_a_lamp_preserves_the_light_reflected_onto_a_wall() {
     assert!(single[0] > 20 && single[0] < 240);
     assert!(single.into_iter().zip(split).all(|(a, b)| a.abs_diff(b) <= 2));
 }
+
+pub(super) fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows() {
+    use genos_scene::{Light, Vec3};
+
+    let (_gpu, mut owner) = open();
+    let (mut world, mut camera, centre, caster) = panel_scene(false);
+    world.scene.lighting.cone.bounce = false;
+    world.scene.lighting.cone.sun = false;
+    world.scene.lighting.cone.lamp_map_tiles = 0;
+    world.scene.light_mut(0).color = [0.; 3];
+    for _ in 0..70 {
+        world.scene.push_light(Light {
+            position: centre + Vec3::new(0., 0., -2.),
+            direction: Vec3::ZERO,
+            color: [0.1; 3],
+        });
+    }
+    world.scene.push_light(Light {
+        position: centre + Vec3::new(0., 3.6, 3.6),
+        direction: Vec3::ZERO,
+        color: [2.; 3],
+    });
+    let mut sample = |world: &World, camera: &Camera| {
+        let view = DebugView {
+            mode: ViewMode::Direct,
+            ..DebugView::default()
+        };
+        let frame = settled(&mut owner.window, &mut owner.device, world, camera, view);
+        let width = usize::try_from(owner.device.width()).expect("width");
+        let height = usize::try_from(owner.device.height()).expect("height");
+        let mid = (height / 2) * width + width / 2;
+        let light = frame.luma();
+        let band = &light[mid - width / 16..=mid + width / 16];
+        (band.iter().copied().fold(f64::MAX, f64::min), light[mid])
+    };
+    let (_, blocked) = sample(&world, &camera);
+    world.objects[caster].hidden = true;
+    let (low, clear) = sample(&world, &camera);
+    assert!(clear > 60. && blocked < clear * 0.1, "blocked {blocked}, clear {clear} (guard {})", genos_render::LANDSCAPE_SUN);
+    assert!(low > clear * 0.9, "dark patch {low}, centre {clear}");
+    camera.set_pose(centre + Vec3::new(0., 0., 8.), 0., 0.);
+    let (moved, _) = sample(&world, &camera);
+    assert!(moved > clear * 0.9, "after moving {moved}, before {clear}");
+}

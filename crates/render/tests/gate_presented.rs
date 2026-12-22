@@ -1126,6 +1126,11 @@ fn terrain_sky_lights_a_lid_more_than_its_shaded_side() {
 }
 
 #[test]
+fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows() {
+    landscape_sun::a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows();
+}
+
+#[test]
 fn landscape_props_block_the_sun_until_hidden() {
     landscape_sun::landscape_props_block_the_sun_until_hidden();
 }

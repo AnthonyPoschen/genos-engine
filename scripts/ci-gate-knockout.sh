@@ -51,6 +51,7 @@ tests=(
   "gate_presented:landscape_hangars_relight_on_return:landscape_distant"
   "gate_presented:landscape_bounce_stays_steady_when_the_field_moves:landscape_ready"
   "gate_presented:landscape_walls_stop_sun_and_sky_bounce_when_closed:landscape_visibility"
+  "gate_presented:a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows:landscape_sun"
   "gate_presented:landscape_props_block_the_sun_until_hidden:landscape_sun"
   "gate_presented:approaching_a_surface_keeps_its_normal_map:normal_distance"
   "gate_presented:mirroring_u_preserves_the_normal_along_v:normal_orientation"

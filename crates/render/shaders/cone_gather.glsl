@@ -1,3 +1,4 @@
+#include "cone_landscape_lamps.glsl"
 #include "landscape_sun.glsl"
 // Cone-traced cascades: the probe light a pixel gathers. Included by the
 // gather pass (cone_shade.comp, a share of the pixels) and the fill pass
@@ -93,7 +94,7 @@ void pick_probes(uint at, int lod, ivec3 own, int count) {
     }
 }
 
-// The lamps the pixel being gathered takes from its probes: each lamp's
+// The lamps a compact scene takes from its probes: each lamp's
 // index plus one and the share of it they see (their rays' shares,
 // cone_lamp.comp, by the probes' weights). The first CONE_PIXEL_LAMPS met.
 uint gather_lamp[CONE_PIXEL_LAMPS];
@@ -114,6 +115,26 @@ void gather_lamp_add(uint id, float share) {
     }
 }
 
+void gather_landscape_lamps(vec3 from, vec3 normal, bool two_sided) {
+    uvec4 ids = landscape_lamp_ids(from, normal, two_sided);
+    uint next = 0u;
+    for (uint k = 0u; k < CONE_PIXEL_LAMPS && ids[k] != 0u; ++k) {
+        Lamp lamp = scene_lamp(ids[k] - 1u);
+        float seen = 1.0;
+        if (!cone_shadow_off()) {
+            vec3 target = lamp.pos.xyz;
+            if (scene.occ_count != 0u && cone_segment_blocked(from, target)) continue;
+            seen = landscape_lamp_visibility(from, target, ids[k] - 1u < cone_map_lamps());
+            if (seen <= 0.0) continue;
+            vec3 ray = target - from;
+            float dist = max(length(ray), CONE_TINY);
+            seen *= cone_moving_visibility(from, normal, ray / dist, true, dist);
+        }
+        gather_lamp[next] = ids[k];
+        gather_seen[next++] = seen;
+    }
+}
+
 // `share` is this level's part of the pixel's light (its blend weight).
 vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
     uint probes[8];
@@ -130,7 +151,7 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
     }
     // Each lamp's share seen, over the probes read.
     float inv_shade_w = shade_weight > 0.0 ? share / shade_weight : 0.0;
-    for (int k = 0; k < count && inv_shade_w > 0.0; k++) {
+    for (int k = 0; k < count && inv_shade_w > 0.0 && !landscape_rank_lamps(); k++) {
         uint list = cone_targets_of(0, probes[k]);
         uint seen = cone_seen_of(probes[k]);
         float pw = inv_shade_w * weights[k];
@@ -351,7 +372,10 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
     vec3 surface_n = lighting_surface_normal(gbuf_word(pixel, 4u), n);
     // Keep the wall test at the shared gather sample. Probes alone may
     // straddle the wall, and a lamp map can restore a zero visibility.
-    if (mesh_field.words[4] != 0u && cone_direct_lamps_on() && !cone_shadow_off()) {
+    if (landscape_rank_lamps() && cone_direct_lamps_on()) {
+        bool two_sided = (gbuf_word(pixel, 2u) & (1u << 24u)) != 0u;
+        gather_landscape_lamps(pos + surface_n * CONE_SURFACE_LIFT, surface_n, two_sided);
+    } else if (mesh_field.words[4] != 0u && cone_direct_lamps_on() && !cone_shadow_off()) {
         vec3 from = pos + surface_n * CONE_SURFACE_LIFT;
         uint next = 0u;
         for (uint k = 0u; k < CONE_PIXEL_LAMPS && gather_lamp[k] != 0u; ++k) {

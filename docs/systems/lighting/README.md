@@ -12,6 +12,40 @@ frame uses the main projection. The scope chart checks the lamp position.
 
 ## Landscape lighting during Play
 
+At night in a crowded landscape a lamp could stay powered while the
+player beneath it went dark. Probes ran out of target slots and a gather
+sample could spend all four slots on lamps behind a wall. Which lamps
+reached the pixel changed when the probe field moved.
+
+When a landscape has more than 16 scene lights, the finest cascade ranks
+point lamps for bounced light at each probe. Direct light uses the same
+ranking independently at each visible surface sample. Both read the
+existing spatial grid and keep four candidates by luminance, incidence
+angle and inverse squared distance. The direct sample checks the paths
+against landscape meshes, analytic blockers and moving objects each frame.
+A blocked candidate still occupies a slot, so four brighter lights behind
+a wall can hide a weaker one. Vehicle beams have their own pass.
+
+For diffuse surfaces the resolve pass shares incoming light across a
+gather cell. It sums the incoming direction weighted by visible intensity
+in each colour channel. Each pixel projects those three vectors onto its
+own normal. Distance and the lit side of each lamp are approximated at
+the sample. Metals, two-sided materials, mapped lamps and lamps within
+one metre keep individual evaluations. No light history is added.
+
+A 96-second nighttime Play route through the AIR shelter, workshop apron
+and back in ae-world averaged 60 FPS on an RTX 4070 at 2494 × 1376 on
+High. The workshop segment averaged 50.3 FPS. Across the route 20 of
+96 one-second intervals fell below 50 FPS. Measure without image readback
+and compare the lamp rays, shade, resolve and fill timings in
+`lighting.cone_stats`. Check the presented player and ground on a separate
+lap since powered lamp counts alone did not reveal the dropout.
+
+Run `cargo test -p genos-render --test gate_presented a_near_lamp`.
+The presented image must stay lit across a panel after 70 weaker lamps,
+darken behind a blocker and stay smooth after the camera moves. The
+`landscape_sun` knockout removes the landscape shadow trees.
+
 For an unmapped point lamp, the renderer can reuse the previous frame’s
 voxel visibility when the light list, voxel field, probe cell, sample
 position and surface normal still match. A change in point light position

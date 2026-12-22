@@ -13,6 +13,7 @@
 layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
+#include "cone_landscape_lamps.glsl"
 
 // A lamp this far behind a probe's way (the cosine to it) can still light a
 // pixel that reads the probe: a pixel's normal is within 55 degrees of its way.
@@ -95,10 +96,20 @@ void main() {
     // waited for that probe's cones' turn; taken from the light grid's lists,
     // which follow the view, the lamps a place was lit by differed after a
     // turn of the camera away and back (gate D).
-    for (uint k = 0u; k < scene.lamp_count && pc.dims.w == 0u; k++) {
-        Lamp each = scene_lamp(k);
-        if (each.pos.w >= 0.0 && each.color.w > 0.0 && lamp_reaches(each, start)) {
-            cone_target_add(list, k + 1u);
+    if (pc.dims.w == 0u) {
+        if (landscape_rank_lamps()) {
+            // Replace the inherited targets here. Only this invocation owns
+            // the probe now, and the visibility pass reads this same list.
+            uvec4 ids = landscape_lamp_ids(start, cone_axis(cone_key_face(cwork.w[r])), false);
+            for (uint k = 0u; k < CONE_PIXEL_LAMPS; ++k) cwork.w[list + k] = ids[k];
+            cwork.w[list + CONE_PIXEL_LAMPS] = 0u;
+        } else {
+            for (uint k = 0u; k < scene.lamp_count; k++) {
+                Lamp each = scene_lamp(k);
+                if (each.pos.w >= 0.0 && each.color.w > 0.0 && lamp_reaches(each, start)) {
+                    cone_target_add(list, k + 1u);
+                }
+            }
         }
     }
     // Each lamp's share of the lamps' light here: a lamp that gives little
