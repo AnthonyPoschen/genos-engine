@@ -1,5 +1,6 @@
 //! Nearby terrain and opaque landscape models. Rasterize in world space, so
 //! turning the camera never removes the source of a wall's indirect light.
+use std::sync::Arc;
 use super::{add, cross, dot, normalize, sub, voxel_size, FieldPoint, V3, WHOLE_FINEST};
 use crate::{
     cache_probe::floor_i32, DrawKind, MaterialAtlas, Object, Surface, World, MAT_ALPHA_METAL,
@@ -87,13 +88,37 @@ fn spacing(distant: bool) -> f32 {
     if distant { DISTANT_STEP } else { STEP }
 }
 
+// A region can leave the cache while the same roof remains in the
+// landscape tree. Keep its area with the caster across terrain changes.
+#[derive(Clone, Debug)]
+pub(crate) struct RoofArea {
+    pose: [f32; 16],
+    footprint: f32,
+    both: bool,
+    area: f32,
+}
+
+struct Reflector {
+    vertices: Vec<V3>,
+    colors: Vec<V3>,
+    texcoords: Vec<[f32; 2]>,
+}
+
+struct GroundInstance {
+    bounds: crate::Bounds,
+    pose: [f32; 16],
+    color: V3,
+    mesh: Arc<Reflector>,
+    material: Option<Surface>,
+}
+
 // The stream may replace any tile immediately after submission. Copy only
 // geometry that contributes to a requested grid, once even where grids overlap.
 #[derive(Default)]
 pub(crate) struct GroundSnapshot {
     omit_floor: bool,
     terrain: Vec<Object>,
-    casters: Vec<(Object, Option<Surface>)>,
+    casters: Vec<GroundInstance>,
     atlas: MaterialAtlas,
 }
 
@@ -116,10 +141,27 @@ impl GroundSnapshot {
             DrawKind::Fixed(_) | DrawKind::Mesh { .. } | DrawKind::SkinnedMesh { .. }
             | DrawKind::Particles { .. } | DrawKind::Shader { .. } => false,
         }).cloned().collect();
-        let casters: Vec<_> = world.landscape.iter().filter_map(|caster| {
+        // The caster key covers local triangles, UVs and vertex colours.
+        // A repeated building needs only one set of those arrays in the job.
+        let mut meshes = std::collections::HashMap::new();
+        let casters = world.landscape.iter().filter_map(|caster| {
             let o = world.objects.get(caster.object)?;
-            let DrawKind::Mesh { surface, .. } = &o.kind else { return None };
-            needed(o).then(|| (o.clone(), surface.map(|i| world.surfaces[i])))
+            if !needed(o) { return None; }
+            let DrawKind::Mesh { vertices, colors, texcoords, pose, color, surface, .. } = &o.kind else {
+                return None;
+            };
+            let mesh = meshes.entry(caster.key).or_insert_with(|| Arc::new(Reflector {
+                vertices: vertices.clone(),
+                colors: colors.clone(),
+                texcoords: texcoords.clone(),
+            }));
+            Some(GroundInstance {
+                bounds: o.bounds,
+                pose: *pose,
+                color: *color,
+                mesh: Arc::clone(mesh),
+                material: surface.map(|i| world.surfaces[i]),
+            })
         }).collect();
         let source = &world.color_atlas;
         let atlas = if world.landscape.is_empty() || source.rgba.is_empty() {
@@ -159,17 +201,28 @@ impl GroundRaster {
                 continue;
             }
             let both = surface.is_some_and(|s| world.surfaces[s].two_sided);
-            let mut area = 0.;
-            for tri in vertices.as_chunks::<3>().0 {
-                let [a, b, c] = tri.map(|v| crate::world::transform_pose(pose, v));
-                let n = cross(sub(b, a), sub(c, a));
-                if (both || n[1] < 0.) && n[1]*n[1] >= MIN_UP*MIN_UP*dot(n, n) {
-                    area += 0.5 * n[1].abs();
+            let measure = || {
+                let mut area = 0.;
+                for tri in vertices.as_chunks::<3>().0 {
+                    let [a, b, c] = tri.map(|v| crate::world::transform_pose(pose, v));
+                    let n = cross(sub(b, a), sub(c, a));
+                    if (both || n[1] < 0.) && n[1]*n[1] >= MIN_UP*MIN_UP*dot(n, n) {
+                        area += 0.5 * n[1].abs();
+                    }
+                    if area >= footprint {
+                        break;
+                    }
                 }
-                if area >= footprint {
-                    break;
-                }
-            }
+                RoofArea { pose: *pose, footprint, both, area }
+            };
+            let saved = caster.roof.get_or_init(measure);
+            let area = if saved.pose.map(f32::to_bits) == pose.map(f32::to_bits)
+                && saved.both == both && saved.footprint.to_bits() == footprint.to_bits()
+            {
+                saved.area
+            } else {
+                measure().area
+            };
             if area >= 4. {
                 candidates.push((obj.bounds, area.min(footprint)));
             }
@@ -235,42 +288,41 @@ impl GroundRaster {
                         grid.triangle(vertices, None, false);
                     }
                 }
-                DrawKind::Mesh { .. } => grid.mesh(obj, None, false),
+                DrawKind::Mesh { vertices, colors, texcoords, pose, color, .. } => {
+                    grid.mesh((vertices, colors, texcoords), pose, *color, None, false);
+                }
                 DrawKind::Fixed(_) | DrawKind::SkinnedMesh { .. }
                 | DrawKind::Particles { .. } | DrawKind::Shader { .. } => {}
             }
         }
         let all_faces = crate::gate::guard(crate::LANDSCAPE_FACES);
-        for (obj, material) in &input.casters {
-            if !nearby(obj, eye, half) { continue; }
-            let texture = material.map(|surface| Texture {
+        for obj in &input.casters {
+            if !overlaps(obj.bounds, eye, half) { continue; }
+            let texture = obj.material.map(|surface| Texture {
                 atlas: &input.atlas,
                 surface,
                 linear: &linear,
             });
-            grid.mesh(obj, texture, all_faces);
+            let mesh = &obj.mesh;
+            grid.mesh((&mesh.vertices, &mesh.colors, &mesh.texcoords), &obj.pose, obj.color, texture, all_faces);
         }
         grid
     }
 
-    fn mesh(&mut self, obj: &Object, texture: Option<Texture<'_>>, all_faces: bool) {
-        let DrawKind::Mesh {
-            vertices,
-            pose,
-            color,
-            colors,
-            texcoords,
-            ..
-        } = &obj.kind
-        else {
-            return;
-        };
+    fn mesh(
+        &mut self,
+        (vertices, colors, texcoords): (&[V3], &[V3], &[[f32; 2]]),
+        pose: &[f32; 16],
+        color: V3,
+        texture: Option<Texture<'_>>,
+        all_faces: bool,
+    ) {
         for (i, tri) in vertices.as_chunks::<3>().0.iter().enumerate() {
             let face = std::array::from_fn(|j| {
                 let index = 3 * i + j;
                 Vertex {
                     pos: crate::world::transform_pose(pose, tri[j]),
-                    color: colors.get(index).copied().unwrap_or(*color),
+                    color: colors.get(index).copied().unwrap_or(color),
                     uv: texcoords.get(index).copied().unwrap_or_default(),
                 }
             });
@@ -528,8 +580,11 @@ impl Ground {
 }
 
 fn nearby(obj: &Object, eye: V3, half: f32) -> bool {
-    !obj.hidden
-        && (0..3).all(|a| (eye[a] - obj.bounds.center[a]).abs() <= half + obj.bounds.half[a])
+    !obj.hidden && overlaps(obj.bounds, eye, half)
+}
+
+fn overlaps(bounds: crate::Bounds, eye: V3, half: f32) -> bool {
+    (0..3).all(|a| (eye[a] - bounds.center[a]).abs() <= half + bounds.half[a])
 }
 
 #[derive(Clone, Copy)]
@@ -782,6 +837,41 @@ mod tests {
         });
         let eye = [center[0], center[1] + 1.6, center[2]];
         (world, eye)
+    }
+
+    #[test]
+    fn repeated_casters_share_only_their_local_geometry() {
+        let (mut world, eye) = regional_ground();
+        world.register_landscape(1);
+        let mut copy = world.objects[1].clone();
+        if let DrawKind::Mesh { pose, color, surface, .. } = &mut copy.kind {
+            pose[12] += 4.;
+            *color = [0.25; 3];
+            *surface = None;
+        }
+        copy.bounds.center[0] += 4.;
+        world.objects.push(copy);
+        world.register_landscape(2);
+        let input = super::GroundSnapshot::capture(&world, eye, &[]);
+        let first = &input.casters[0];
+        let second = &input.casters[1];
+        assert!(std::sync::Arc::ptr_eq(&first.mesh, &second.mesh));
+        assert_ne!(first.pose.map(f32::to_bits), second.pose.map(f32::to_bits));
+        assert_ne!(first.color.map(f32::to_bits), second.color.map(f32::to_bits));
+        assert!(first.material.is_some() && second.material.is_none());
+    }
+
+    #[test]
+    fn a_caster_rechecks_roof_area_after_a_change_in_sidedness() {
+        let (mut world, _) = regional_ground();
+        world.register_landscape(1);
+        let DrawKind::Mesh { surface: Some(index), .. } = world.objects[1].kind else { unreachable!() };
+        world.surfaces[index].two_sided = false;
+        assert!(GroundRaster::roofs(&world).is_empty());
+        world.surfaces[index].two_sided = true;
+        assert_eq!(GroundRaster::roofs(&world).len(), 1);
+        world.surfaces[index].two_sided = false;
+        assert!(GroundRaster::roofs(&world).is_empty());
     }
 
     #[test]

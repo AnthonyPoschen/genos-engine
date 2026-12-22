@@ -15,6 +15,7 @@ const INSTANCE_WORDS: usize = 13;
 pub(crate) struct Caster {
     pub(crate) object: usize,
     pub(crate) key: u64,
+    pub(crate) roof: std::sync::OnceLock<crate::cone_field::RoofArea>,
     triangles: Arc<[u32]>,
     roots: Arc<[(usize, Aabb)]>,
 }
@@ -101,11 +102,14 @@ impl World {
         });
         let mut hash = DefaultHasher::new();
         triangles.hash(&mut hash);
+        // The tree may reorder faces. Snapshot UVs and tints follow source order.
+        for vertex in vertices { vertex.map(f32::to_bits).hash(&mut hash); }
         for uv in texcoords { uv.map(f32::to_bits).hash(&mut hash); }
         for tint in colors { tint.map(f32::to_bits).hash(&mut hash); }
         self.landscape.push(Caster {
             object,
             key: hash.finish(),
+            roof: std::sync::OnceLock::new(),
             triangles: triangles.into(),
             roots: roots.into(),
         });

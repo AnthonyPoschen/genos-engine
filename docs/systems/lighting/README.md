@@ -403,7 +403,17 @@ The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.
 The renderer measures roof areas once for a given set of landscape
 casters. Moving the camera changes their distance scores and anchor
 positions. Rechecking every triangle on each move used to stall the editor.
+Each caster keeps its roof measurement across changes to nearby tiles.
+A different pose, footprint or material sidedness requires a fresh
+measurement. During a flight between towns, checking every roof again
+could add 45 ms to a frame.
+
 Terrain snapshots share immutable vertex and index records with the stream.
+Within one snapshot, repeated models share local positions, colours and
+texture coordinates. Each instance supplies its own transform, tint and
+material. The worker derives face normals from the triangle positions.
+Run `cargo test -p genos-render --lib cone_field::ground` to exercise
+instance sharing and material changes.
 Run `cargo test -p genos-render --lib a_lighting_job_can_finish` to check
 shared storage and lighting after the stream evicts a tile.
 
