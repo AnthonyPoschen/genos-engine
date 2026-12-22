@@ -26,8 +26,27 @@ struct Key {
     source: usize,
     cell: Cell,
     step: u16,
+    rim: [u16; 4],
 }
 impl Key {
+    fn regional(source: usize, cell: Cell, camera: Cell) -> Self {
+        let level = |[x, z]: Cell| match x.abs_diff(camera[0]).max(z.abs_diff(camera[1])) {
+            0 | 1 => 1,
+            NEAR_RADIUS => 4,
+            3..=5 => 8,
+            _ => 16,
+        };
+        let step = level(cell);
+        // Both neighbours choose the same segments, even across source files.
+        // Keep full edges where levels meet and on the sixteen-patch near cells.
+        let [x, z] = cell;
+        let rim = [[-1, 0], [0, 1], [1, 0], [0, -1]].map(|[dx, dz]| {
+            let neighbour = [x.saturating_add(dx), z.saturating_add(dz)];
+            if step > 4 && level(neighbour) == step { step } else { 1 }
+        });
+        Self { source, cell, step, rim }
+    }
+
     fn nearby(self, sources: &[Source]) -> bool {
         self.step <= 4 || sources[self.source].inset.is_some()
     }
@@ -417,13 +436,7 @@ impl Stream {
                     .take_while(|s| s.inset.is_none())
                     .position(|s| s.spec.active_y.contains(&y) && s.data.contains(cell))
                 {
-                    let step = match x.abs_diff(cx).max(z.abs_diff(cz)) {
-                        0 | 1 => 1,
-                        NEAR_RADIUS => 4,
-                        3..=5 => 8,
-                        _ => 16,
-                    };
-                    wanted.insert(Key { source, cell, step });
+                    wanted.insert(Key::regional(source, cell, [cx, cz]));
                 }
             }
         }
@@ -770,7 +783,7 @@ fn mesh(
     let count = 6 * usize::from(width / key.step).pow(2) + 12 * usize::from(width);
     let mut vertices = Vec::new();
     let mut indices = Vec::with_capacity(count);
-    triangles(row, usize::from(key.step), [1; 4], |triangle| {
+    triangles(row, usize::from(key.step), key.rim.map(usize::from), |triangle| {
         for index in triangle {
             let id = *samples[index].get_or_insert_with(|| {
                 let x = sx + u16::try_from(index % row).unwrap_or(0);

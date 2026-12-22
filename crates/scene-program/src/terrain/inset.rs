@@ -71,6 +71,7 @@ impl Source {
                 next.push(Key {
                     source,
                     cell: [x + i32::from(col), z + i32::from(row)],
+                    rim: [1; 4],
                     step: inset.lod.step(eye, [col, row], old),
                 });
             }

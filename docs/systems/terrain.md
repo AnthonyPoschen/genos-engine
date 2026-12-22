@@ -331,7 +331,7 @@ file_bytes = 64 + nx * nz * stride
 
 The [scene program](../../crates/scene-program/src/terrain.rs) loads the first window synchronously. One background worker handles subsequent requests. The editor keeps the previous view until a matching batch arrives. It discards stale batches and reuses resident samples when detail changes. The log reports loaded, evicted and resident counts.
 
-The camera keeps up to 29 × 29 cells in view. Distance in the table counts cells along the longer horizontal axis from the camera cell. Each patch retains every sample on its border to prevent cracks between levels.
+The camera keeps up to 29 × 29 cells in view. Distance in the table counts cells along the longer horizontal axis from the camera cell. Adjacent distant cells at the same level share the interior stride along their common edge. Near patches and transitions between levels retain every border sample so both sides meet without cracks.
 
 | Distance in cells | Interior sample stride | Draws per cell |
 | --- | --- | --- |
