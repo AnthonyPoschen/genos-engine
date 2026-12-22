@@ -244,8 +244,13 @@ void terrain_material(vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 al
     // Blend progressively larger grains instead of aliasing one fine map
     // or leaving the horizon with only the interpolated vertex colours.
     float remaining = 1.0;
+    float repeats_to_eye = length(from_eye) / near_period;
     for (int band = 0; band < 4; ++band) {
-        float amount = remaining * (1.0 - smoothstep(grain_begin, grain_end, texels));
+        float coarse = smoothstep(grain_begin, grain_end, texels);
+        if (atlas_mode.color_last_lod > 0u && band < 3) {
+            coarse *= smoothstep(4.0, 12.0, repeats_to_eye);
+        }
+        float amount = remaining * (1.0 - coarse);
         if (amount > 0.0) {
             // Trace each projection independently so slopes cannot skew one another.
             if (weight.x > 0.0) detail += amount * weight.x * terrain_grain(detail_uv(p.zy, ray.zy), dx.zy, dy.zy);
@@ -260,6 +265,7 @@ void terrain_material(vec3 world, vec3 from_eye, vec3 dx, vec3 dy, inout vec3 al
         dx /= band_scale;
         dy /= band_scale;
         texels /= band_scale;
+        repeats_to_eye /= band_scale;
     }
     albedo *= max(vec3(0), 1.0 + grain_strength * detail);
     n = normalize(n - normal_strength * (relief - n * dot(n, relief)));
@@ -395,6 +401,9 @@ void main() {
     float metal = v_metal;
 #ifndef PLANT_DRAW
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
+    if (v_grass_cover != 0u && (v_mat & MAT_TERRAIN) != 0u) {
+        grass_cover(v_grass_cover - 1u, world, from_eye, albedo);
+    }
     if (textured && (v_mat & MAT_TERRAIN) != 0u) {
         surface_normal = lighting_pack_surface_normal(n);
         terrain_material(world - v_displacement, from_eye, pos_dx, pos_dy, albedo, n);
@@ -442,9 +451,6 @@ void main() {
                 }
             }
         }
-    }
-    if (v_grass_cover != 0u && (v_mat & MAT_TERRAIN) != 0u) {
-        grass_cover(v_grass_cover - 1u, world, from_eye, albedo);
     }
 #endif
     bool two_sided = v_shade > 1.15;

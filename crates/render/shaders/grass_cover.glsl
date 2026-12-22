@@ -21,8 +21,11 @@ float grass_coverage(uint base, vec2 point) {
         if (node.links.y > newest) {
             if (next == i + 1u) {
                 vec2 delta = point - b.xy;
-                if (dot(delta, delta) <= b.z) {
-                    cover = b.w;
+                float distance2 = dot(delta, delta);
+                if (distance2 <= b.z) {
+                    float radius = sqrt(b.z);
+                    float fringe = min(0.45 * radius, 6.0);
+                    cover = b.w * smoothstep(0.0, fringe, radius - sqrt(distance2));
                     newest = node.links.y;
                 }
             } else if (all(greaterThanEqual(point, b.xy)) && all(lessThanEqual(point, b.zw))) {
@@ -112,5 +115,7 @@ void grass_cover(uint base, vec3 world, vec3 from_eye, inout vec3 albedo) {
     const float full_fill_distance = 4.5;
     grass *= 1.0 + variation * variation_contrast + fine * stalks * stalk_contrast + detail * detail_contrast;
     float fill = mix(near_fill, 1.0, smoothstep(0.0, full_fill_distance, length(from_eye)));
-    albedo = mix(albedo, grass, cover * fill);
+    float edge = cover * (1.0 - cover);
+    float blend = clamp(cover + edge * (dry + detail), 0.0, 1.0);
+    albedo = mix(albedo, grass, blend * fill);
 }

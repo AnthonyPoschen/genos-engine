@@ -500,7 +500,7 @@ Lighting is described in [Lighting](lighting/README.md). The raster writes a G-b
 
 [Meadow geometry](../../crates/render/src/foliage/meadow.rs) uses a species code, a canopy colour index and a stable fade phase per blade. The stem and seed head fade together. As the view widens, blades take on the [mean colour of their stand](../../crates/render/shaders/grass_palette.glsl). The terrain underneath uses the same world-space pattern and palette. Plain hair and fur ribbons keep their supplied colours.
 
-Painted terrain shares a [spatial index of brush discs](../../crates/render/src/world/grass_cover.rs) in binding 8. The first visible overlapping patch uploads it. A zero skin count and a one-based offset let the fragment shader look up the most recent stroke. The [cover shader](../../crates/render/shaders/grass_cover.glsl) filters detail by the projected pixel footprint. See the [foliage checks](foliage.md#probes-and-checks).
+Painted terrain shares a [spatial index of brush discs](../../crates/render/src/world/grass_cover.rs) in binding 8. The first visible overlapping patch uploads it. A zero skin count and a one-based offset let the fragment shader look up the most recent stroke. The [cover shader](../../crates/render/shaders/grass_cover.glsl) filters detail by the projected pixel footprint. Across the outer 45% of the brush radius, up to 6 m, the tint fades with the local moisture and grain. The terrain material adds its grain and relief after this blend, including under dense blades. The stroke still wins over earlier strokes throughout its footprint. See the [foliage checks](foliage.md#probes-and-checks).
 
 ### Landscape instances
 
@@ -575,6 +575,11 @@ A weight change updates only the instance. The resident shape keeps its key.
 
 The terrain shader projects a shared detail map in world space.
 The four grain bands start at a 4 m repeat and increase by a factor of 5.3.
+With mip filtering, the shader keeps the first repeat within 16 m of the eye.
+It allows a gradual switch from 16 to 48 m if the pixel footprint needs
+coarser grain. Each subsequent switch uses the same range of four to twelve
+repeats of the current band. This keeps a grazing view from enlarging nearby
+ground features. Without mip filtering, the footprint alone controls the blend.
 Both the regional mesh and its insets request the mip for the widest band
 at the nearest patch bound. Using only the shortest repeat blurred the atlas
 into patches and left diagonal stripes in aerial views.
