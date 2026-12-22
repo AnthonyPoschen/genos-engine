@@ -12,14 +12,35 @@ pub enum Antialias {
     Off,
     /// Luminance-edge post-process.
     Fxaa,
+    /// Native-resolution temporal reconstruction.
+    Taa,
 }
 
 impl Antialias {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "off" => Ok(Self::Off),
+            "fxaa" => Ok(Self::Fxaa),
+            "taa" => Ok(Self::Taa),
+            _ => Err(format!("unknown antialiasing mode {value}")),
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fxaa => "fxaa",
+            Self::Taa => "taa",
+        }
+    }
+
+
     /// Panel code. `0` is off; `1` is FXAA, and so is `2` (SSAA went with the old
     /// lighting: the lighting passes draw at the presented size).
     pub fn from_picture(code: u8) -> Self {
         match code {
             1 | 2 => Self::Fxaa,
+            3 => Self::Taa,
             _ => Self::Off,
         }
     }

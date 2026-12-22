@@ -119,10 +119,9 @@ impl Viewport {
             return Err("editor display closed during attachment".into());
         }
         Renderer::set_blocker(genos_window::seat_enter, genos_window::seat_leave);
-        let (mut renderer, permit) =
+        let (renderer, permit) =
             Renderer::open_with_metrics(window.display, window.surface, first.width, first.height)
                 .inspect_err(|_| Renderer::clear_blocker())?;
-        renderer.set_antialias(genos_render::Antialias::Fxaa);
         Ok(Self {
             owner: Lifecycle::new(window, renderer, permit),
             focus: FocusGate::default(),
@@ -182,6 +181,7 @@ impl Viewport {
             }
         };
         renderer.set_frame_dt(elapsed);
+        renderer.set_antialias(self.menu.prefs.antialias());
         renderer.set_debug_view(genos_render::DebugView {
             mode: self.menu.prefs.view(),
             lamp: 0,

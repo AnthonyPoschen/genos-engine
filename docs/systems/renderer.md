@@ -679,7 +679,28 @@ A screen-space shader does not run a custom program yet. Custom SPIR-V is not lo
 
 The raster draws the opaque shapes' depth first, then shades with an equal-or-nearer depth test, so each pixel shades one opaque surface however many faces cover it. The depth prepass runs `depth_mask.frag` with colour writes off, so an alpha-tested hole is discarded before the G-buffer. The G-buffer uses early fragment tests, and a discard there would not punch the depth that was already written. Material atlases are storage buffers (binding 4 colour, binding 7 normal). Sampling repeats in 0..1. Clamp and mirrored repeat are not in the shader. A normal map perturbs the vertex normal with a screen-space tangent; the mesh does not store tangents. Lighting and raster are two GPU stages in one submit. The CPU does not wait between them. A normal draw does not stall on the GPU fence. There are two frames in flight. An acquire that returns out of date resets that flight's fence and does not submit. `read_earlier_frame` and `frame_fog_columns` wait a flight fence only when that slot still has a submit in flight.
 
-The picture modes are `off` and FXAA. The draw does not run MSAA, SMAA, or TAA. The filter does not change the lighting. The filter does not change the overlay.
+### Native temporal antialiasing
+
+Use `--aa taa` in the editor or `Renderer::set_antialias(Antialias::Taa)`.
+The default remains FXAA in the editor and Off in the renderer. TAA uses
+eight centred projection offsets at display resolution. It reconstructs
+camera motion from the G-buffer distance and the last submitted camera,
+rejects disoccluded history by depth, and clips the cubic history sample
+to the current colour neighbourhood. History holds packed RGB and distance
+in two alternating GPU buffers (16 bytes per pixel total). The overlay
+and particles draw after the resolve. Monitor `aa(Taa)` in `--gpu-times 1`.
+
+History resets on a world or size change, a camera cut or a frame outside
+the temporal path. Scopes own their jitter. Scopes, wireframe, diagnostic
+views, orthographic cameras and defocus use the spatial path. Floating-point
+scRGB skips packed AA. Tagged moving objects use current colour because
+the G-buffer lacks previous skinned positions. Transparent surfaces have
+no independent velocity and can leave trails.
+
+Run `cargo test -p genos-render --test gate_presented temporal_aa -- --nocapture`
+to measure brightness changes and local edge contrast during a continuous
+pan over thin geometry. Compare settled and moving captures separately.
+A single screenshot cannot establish temporal stability.
 
 The swapchain uses mailbox when the surface lists mailbox. The next choice is immediate mode. The last choice is FIFO. `vkAcquireNextImageKHR` returning `VK_ERROR_OUT_OF_DATE_KHR` rebuilds the swapchain and tries once more. A second out-of-date result skips that frame instead of ending the process. A minimized window does not acquire. Each in-flight frame has its own dynamic patch. Both frames share the shape pages.
 

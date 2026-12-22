@@ -1,0 +1,110 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) readonly buffer Src { uint pixels[]; } src;
+layout(std430, binding = 1) writeonly buffer Dst { uint pixels[]; } dst;
+layout(std430, binding = 2) readonly buffer Surface { uvec4 header; uint words[]; } surface;
+layout(std430, binding = 3) readonly buffer Old { uvec2 pixel[]; } history;
+layout(std430, binding = 4) writeonly buffer Next { uvec2 pixel[]; } next_frame;
+layout(push_constant) uniform Frame {
+    uvec2 size;
+    uint bits;
+    uint red;
+    vec4 right, up, forward;
+    vec4 old_right, old_up, old_forward;
+    vec4 delta;
+} frame;
+
+const float HALF = 0.5;
+const float DEPTH_RELATIVE = 0.015;
+const float DEPTH_FLOOR = 0.06;
+const float HISTORY = 0.90;
+const float CLIP_PAD = 0.012;
+const float HISTORY_SCALE = 1023.0;
+const uint STRIDE = 6u;
+
+uint index_at(ivec2 p) {
+    p = clamp(p, ivec2(0), ivec2(frame.size) - 1);
+    return uint(p.y) * frame.size.x + uint(p.x);
+}
+
+uvec3 shifts() {
+    return uvec3(frame.red, frame.bits, 2u * frame.bits - frame.red);
+}
+
+vec3 read_color(uint pixel) {
+    uint mask = (1u << frame.bits) - 1u;
+    return vec3((uvec3(pixel) >> shifts()) & mask) / float(mask);
+}
+
+// Cubic history reconstruction avoids diffusing a moving edge with
+// successive bilinear samples. Reject hidden taps before renormalizing.
+vec4 cubic(float t) {
+    const float THREE_HALVES = 1.5;
+    const float FIVE_HALVES = 2.5;
+    float u = 1.0 - t;
+    return vec4(-HALF * t * u * u, 1.0 + t * t * (THREE_HALVES * t - FIVE_HALVES),
+                1.0 + u * u * (THREE_HALVES * u - FIVE_HALVES), -HALF * u * t * t);
+}
+
+vec3 resolve(ivec2 p, uint i, float depth, vec3 current) {
+    if (frame.delta.w == 0.0 || surface.words[i * STRIDE + 5u] != 0u) return current;
+    vec2 size = vec2(frame.size);
+    vec2 uv = (vec2(p) + HALF - HALF * size) * (2.0 / size.y);
+    vec3 dir = normalize(frame.forward.xyz + frame.right.w * (frame.right.xyz * uv.x - frame.up.xyz * uv.y));
+    vec3 point = depth > 0.0 ? dir * depth + frame.delta.xyz : dir;
+    float z = dot(point, frame.old_forward.xyz);
+    if (z <= 0.0) return current;
+    vec2 old = HALF * size - HALF + (HALF * size.y / (frame.old_right.w * z))
+        * vec2(dot(point, frame.old_right.xyz), -dot(point, frame.old_up.xyz));
+    if (any(lessThan(old, vec2(0))) || any(greaterThan(old, size - 1.0))) return current;
+    vec2 f = fract(old);
+    float expected = depth > 0.0 ? length(point) : 0.0;
+    float tolerance = max(DEPTH_FLOOR, expected * DEPTH_RELATIVE);
+    float total = 0.0;
+    vec3 sum = vec3(0);
+    vec4 wx = cubic(f.x), wy = cubic(f.y);
+    for (int y = -1; y <= 2; ++y) for (int x = -1; x <= 2; ++x) {
+        float weight = wx[x + 1] * wy[y + 1];
+        if (weight == 0.0) continue;
+        uvec2 tap = history.pixel[index_at(ivec2(old) + ivec2(x,y))];
+        if (abs(uintBitsToFloat(tap.y) - expected) > tolerance) continue;
+
+        total += weight;
+        sum += weight * vec3((uvec3(tap.x) >> uvec3(0,10,20)) & 1023u) / HISTORY_SCALE;
+    }
+    if (total < HALF) return current;
+    vec3 lo = current, hi = current;
+    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+        vec3 tap = read_color(src.pixels[index_at(p + ivec2(x,y))]);
+        lo = min(lo, tap);
+        hi = max(hi, tap);
+    }
+    vec3 prior = clamp(sum / total, lo - CLIP_PAD, hi + CLIP_PAD);
+    const float FAST_HISTORY = 0.88;
+    float motion = smoothstep(0.0, HALF, length(old - vec2(p)));
+    return mix(current, prior, mix(HISTORY, FAST_HISTORY, motion));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(gl_GlobalInvocationID.xy, frame.size))) return;
+    uint i = index_at(p);
+    float d = uintBitsToFloat(surface.words[i * STRIDE]);
+    float depth = d > 0.0 && !isinf(d) ? d : 0.0;
+    vec3 rgb = resolve(p, i, depth, read_color(src.pixels[i]));
+    uvec3 h = uvec3(round(rgb * HISTORY_SCALE));
+    next_frame.pixel[i] = uvec2(h.x | h.y << 10 | h.z << 20, floatBitsToUint(depth));
+    // Restore local contrast only on output. Feeding sharpening into history
+    // would amplify ringing on each subsequent reprojection.
+    const float DETAIL = 0.14;
+    vec3 cross_sum = read_color(src.pixels[index_at(p + ivec2(1,0))])
+                   + read_color(src.pixels[index_at(p - ivec2(1,0))])
+                   + read_color(src.pixels[index_at(p + ivec2(0,1))])
+                   + read_color(src.pixels[index_at(p - ivec2(0,1))]);
+    vec3 detail = rgb - cross_sum / 4.0;
+    rgb = clamp(rgb + DETAIL * detail, 0.0, 1.0);
+    uvec3 codes = uvec3(round(rgb * float((1u << frame.bits) - 1u))) << shifts();
+    uint alpha = src.pixels[i] & (~0u << (3u * frame.bits));
+    dst.pixels[i] = alpha | codes.x | codes.y | codes.z;
+}

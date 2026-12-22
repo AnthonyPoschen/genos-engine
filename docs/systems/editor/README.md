@@ -19,6 +19,22 @@ Find an object or project asset, inspect it, move a selection or ask an agent fo
 - The rotation gizmo turns the object around its drawn center and saves its local rotation and any resulting change to its position.
 - The scale gizmo saves the changed axes of the local scale and leaves the authored dimensions alone.
 
+## Antialiasing
+
+In the `genos-engine` project window, choose **Settings → Rendering → Antialiasing**.
+The editor saves this display preference separately from the project.
+For a private project-server `screenshot`, pass `aa` as `off`, `fxaa` (default) or
+`taa`. The reply includes the selected mode. A TAA screenshot draws 16 warmup
+frames before it reads back the image.
+
+For `genos-editor` and installed games, `--aa off|fxaa|taa` overrides the
+project choice for that run, including Play and frame captures. For example,
+`genos-editor --headless --aa taa --frames 96 --out genos-debug/taa` saves
+the last frame at native resolution. The editor defaults to FXAA. Projects
+can return a mode from `Preview::antialias`. Its default implementation reads
+the existing `Preview::fxaa` preference. See [the renderer](../renderer.md)
+for the supported picture formats.
+
 ## The window
 
 `make editor` runs `genos-editor` (`editor/src/main.rs`). The scene fills the window. The editor uses a desktop TrueType font where available and falls back to the engine’s small font.

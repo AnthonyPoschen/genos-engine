@@ -3,7 +3,7 @@ mod file;
 mod tests;
 
 pub(crate) use file::config_path;
-use genos_render::ViewMode;
+use genos_render::{Antialias, ViewMode};
 use genos_scene::{
     AnimQuality, AnimationSettings, DebugSettings, FogSettings, FpsCounterSettings, HdrSettings,
     LightingPreset, LightingSettings, ReflectionSettings, Scene, ScopeQuality, ScopeSettings,
@@ -13,6 +13,7 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Setting {
     View,
+    Antialias,
     Preset,
     Sky,
     Emissive,
@@ -54,7 +55,9 @@ pub(super) struct Control {
 
 impl Setting {
     pub const SCENE: &'static [Self] = &[Self::View, Self::Preset, Self::Sky];
+    const AA: &[Antialias] = &[Antialias::Off, Antialias::Fxaa, Antialias::Taa];
     pub const FEATURES: &'static [Self] = &[
+        Self::Antialias,
         Self::Emissive,
         Self::Reflections,
         Self::Water,
@@ -99,6 +102,7 @@ impl Setting {
     pub(super) fn definition(self) -> (&'static str, &'static str, Scale) {
         use Scale::{Multiplier, Ratio, Toggle};
         match self {
+            Self::Antialias => ("aa", "Antialiasing", Scale::Antialias),
             Self::View => ("view", "View", Scale::View),
             Self::Preset => ("lighting_preset", "Preset", Scale::Preset),
             Self::Sky => ("sky", "Sky", Toggle),
@@ -131,6 +135,7 @@ impl Setting {
         let scale = self.definition().2;
         let step = index.min(scale.range().1);
         match scale {
+            Scale::Antialias => Self::AA[step].name().into(),
             Scale::View => Self::views().nth(step).unwrap_or_default().name().into(),
             Scale::Preset => LightingPreset::all()
                 .get(step)
@@ -149,6 +154,7 @@ impl Setting {
 pub(super) enum Scale {
     Toggle,
     View,
+    Antialias,
     Preset,
     Quality,
     Multiplier,
@@ -159,6 +165,7 @@ pub(super) enum Scale {
 impl Scale {
     fn range(self) -> (Kind, usize) {
         match self {
+            Self::Antialias => (Kind::Choice, Setting::AA.len() - 1),
             Self::View => (Kind::Choice, Setting::views().count() - 1),
             Self::Preset => (Kind::Choice, LightingPreset::all().len()),
             Self::Quality => (Kind::Choice, 1),
@@ -176,6 +183,7 @@ impl Scale {
 #[derive(PartialEq)]
 struct Display {
     view: ViewMode,
+    aa: Antialias,
     preset: Option<LightingPreset>,
     sky: bool,
     emissive: bool,
@@ -192,6 +200,7 @@ impl Default for Display {
     fn default() -> Self {
         Self {
             view: ViewMode::default(),
+            aa: Antialias::Fxaa,
             preset: None,
             sky: true,
             emissive: LightingSettings::preset(LightingPreset::Fallback).emissive,
@@ -214,6 +223,7 @@ impl Display {
                 .unwrap_or(20)
         };
         match setting {
+            Setting::Antialias => Setting::AA.iter().position(|v| *v == self.aa).unwrap_or(0),
             Setting::View => Setting::views().position(|v| v == self.view).unwrap_or(0),
             Setting::Preset => LightingPreset::all()
                 .iter()
@@ -251,7 +261,7 @@ impl Display {
             Scale::Multiplier => Some(10.),
             Scale::Ratio => Some(20.),
             Scale::Hz => Some(1.),
-            Scale::View | Scale::Preset | Scale::Quality | Scale::Toggle => None,
+            Scale::Antialias | Scale::View | Scale::Preset | Scale::Quality | Scale::Toggle => None,
         };
         if let Some(step) = steps_per_unit {
             let scaled = value.parse::<f32>().map_err(|_| "expected a number")? * step;
@@ -261,6 +271,7 @@ impl Display {
         }
         let enabled = || genos_scene::parse_enabled(value);
         match setting {
+            Setting::Antialias => self.aa = Antialias::parse(value)?,
             Setting::View => {
                 self.view = ViewMode::parse(value)
                     .filter(|v| *v != ViewMode::Light)
@@ -328,6 +339,10 @@ impl Preferences {
 
     pub fn fps(&self) -> FpsCounterSettings {
         self.display.fps
+    }
+
+    pub fn antialias(&self) -> Antialias {
+        self.display.aa
     }
 
     pub fn view(&self) -> ViewMode {

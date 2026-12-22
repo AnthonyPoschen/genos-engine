@@ -51,6 +51,7 @@ struct RasterModules {
     wire: PathBuf,
     audio: PathBuf,
     fxaa: PathBuf,
+    taa: PathBuf,
 }
 
 fn compile_raster_modules(out: &std::path::Path) -> RasterModules {
@@ -61,6 +62,7 @@ fn compile_raster_modules(out: &std::path::Path) -> RasterModules {
         wire_vert: compile("shaders/wire.vert", &out.join("wire.vert.spv")),
         wire: compile("shaders/wire.frag", &out.join("wire.frag.spv")),
         audio: compile("shaders/transmit.comp", &out.join("transmit.comp.spv")),
+        taa: compile("shaders/taa.comp", &out.join("taa.comp.spv")),
         fxaa: compile("shaders/fxaa.comp", &out.join("fxaa.comp.spv")),
     }
 }
@@ -201,6 +203,7 @@ fn write_shader_glue(
         ("WIRE_VERT_SPV", &raster.wire_vert),
         ("WIRE_FRAG_SPV", &raster.wire),
         ("AUDIO_SPV", &raster.audio),
+        ("TAA_SPV", &raster.taa),
         ("FXAA_SPV", &raster.fxaa),
         ("MEDIA_CHECK_SPV", &media.check),
         ("FROXEL_INJECT_SPV", &media.inject),
@@ -383,6 +386,7 @@ fn rerun_shader_pieces() {
         "scope_portal.glsl",
         "transmit.comp",
         "fxaa.comp",
+        "taa.comp",
         "skin_draws.comp",
         "skin_cache.comp",
         "plant_cull.comp",

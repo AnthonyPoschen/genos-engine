@@ -1,5 +1,5 @@
 use super::{Preferences, Setting};
-use genos_render::ViewMode;
+use genos_render::{Antialias, ViewMode};
 use genos_scene::{Floor, LightingPreset, Scene, Sky, Vec3};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -34,6 +34,7 @@ fn fresh_viewport_uses_the_saved_display_without_editing_the_project() -> Result
     preferences.set(Setting::Fps, 1)?;
     preferences.set(Setting::FpsHz, 11)?;
     preferences.set(Setting::View, 4)?;
+    preferences.set(Setting::Antialias, 2)?;
     preferences.set(Setting::Preset, 3)?;
     preferences.set(Setting::Sky, 0)?;
     preferences.set(Setting::Fog, 1)?;
@@ -42,6 +43,7 @@ fn fresh_viewport_uses_the_saved_display_without_editing_the_project() -> Result
     preferences.set(Setting::Clamp, 0)?;
     let reopened = Preferences::load(Some(path));
     assert_eq!(reopened.view(), ViewMode::Normal);
+    assert_eq!(reopened.antialias(), Antialias::Taa);
     assert_eq!(reopened.control(Setting::FpsHz).text, "12 Hz");
     let mut studio = Scene::empty(Floor {
         position: Vec3::ZERO,
@@ -52,6 +54,7 @@ fn fresh_viewport_uses_the_saved_display_without_editing_the_project() -> Result
     studio.sky = Some(Sky { color: [1.; 3] });
     let original = studio.lighting.preset;
     let client = Preferences::load(None);
+    assert_eq!(client.antialias(), Antialias::Fxaa);
     assert_eq!(client.control(Setting::Preset).text, "scene");
     client.apply(&mut studio);
     assert_eq!(studio.lighting.preset, original);

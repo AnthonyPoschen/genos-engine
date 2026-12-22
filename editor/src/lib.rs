@@ -63,6 +63,7 @@ genos-editor: the scene editor
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
+  --aa MODE         off, fxaa or taa at native resolution. Overrides project AA in Play.
   --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides
                     the project materials.txt
   --scope K=V[,K=V] weapon optic settings at launch (repeatable): enabled, quality,
@@ -97,6 +98,7 @@ struct Options {
     /// `--scope` key=value pairs, applied to the scene's `ScopeSettings`.
     scope: Vec<(String, String)>,
     anisotropy: Option<String>,
+    aa: Option<Antialias>,
     presses: Vec<[f32; 2]>,
 }
 
@@ -117,6 +119,7 @@ fn options() -> Result<Option<Options>, String> {
         ui_project: PathBuf::from(".genos/editor.json"),
         scope: Vec::new(),
         anisotropy: None,
+        aa: None,
         presses: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
@@ -146,6 +149,7 @@ fn options() -> Result<Option<Options>, String> {
             "--drive" => opts.drive.push(value("--drive")?),
             "--ui-system" => opts.ui_system = Some(value("--ui-system")?.into()),
             "--ui-project" => opts.ui_project = value("--ui-project")?.into(),
+            "--aa" => opts.aa = Some(Antialias::parse(&value("--aa")?)?),
             "--material-anisotropy" => opts.anisotropy = Some(value("--material-anisotropy")?),
             "--scope" => {
                 for pair in value("--scope")?.split(',').filter(|p| !p.trim().is_empty()) {
@@ -265,6 +269,7 @@ struct Rig {
     preview: Option<Box<dyn preview::Preview>>,
     preview_ms: u64,
     launch_filter: genos_load::Anisotropy,
+    aa: Option<Antialias>,
     live: LiveScene,
     tools: genos_debug::Tools,
     camera: Camera,
@@ -452,6 +457,7 @@ fn start(opts: &Options, play: Option<preview::Play>) -> Result<Option<Session>,
         preview: None,
         preview_ms: 0,
         launch_filter: materials.anisotropy,
+        aa: opts.aa,
         live,
         tools,
         camera,
@@ -708,9 +714,8 @@ fn draw_frame(
     }
     let preview = rig.preview.as_deref().filter(|_| rig.editor.viewer_document().is_none());
     let studio = preview.and_then(preview::Preview::world);
-    let default_aa = Antialias::Fxaa;
     rig.camera.roll = preview.map_or(0.0, preview::Preview::camera_roll);
-    preview::apply_graphics(renderer, preview, rig.launch_filter, default_aa);
+    preview::apply_graphics(renderer, preview, rig.launch_filter, Antialias::Fxaa, rig.aa);
     let pixels = if let Some(screen) = rig.preview.as_ref().and_then(|p| p.screen()) {
         renderer.present_pixels(renderer.width(), renderer.height(), screen)?;
         want.then(|| screen.to_vec())
@@ -726,7 +731,6 @@ fn draw_frame(
                     rig.ads_report = Some(line);
                 }
             }
-            renderer.set_antialias(Antialias::Fxaa);
             renderer.draw_with_overlay(
                 rig.viewer_world.world(),
                 rig.viewer_world.camera(),

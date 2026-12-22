@@ -1131,6 +1131,11 @@ fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows() {
 }
 
 #[test]
+fn temporal_aa_stabilises_a_pan_across_thin_ribs() {
+    landscape_sun::temporal_aa_stabilises_a_pan_across_thin_ribs();
+}
+
+#[test]
 fn landscape_props_block_the_sun_until_hidden() {
     landscape_sun::landscape_props_block_the_sun_until_hidden();
 }

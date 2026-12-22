@@ -246,3 +246,89 @@ pub(super) fn a_near_lamp_survives_a_crowded_landscape_and_still_casts_shadows()
     let (moved, _) = sample(&world, &camera);
     assert!(moved > clear * 0.9, "after moving {moved}, before {clear}");
 }
+
+pub(super) fn temporal_aa_stabilises_a_pan_across_thin_ribs() {
+    use genos_load::{GltfMesh, GltfScene, MeshInstance, PbrMaterial, Primitive};
+    use genos_scene::Vec3;
+    use std::f32::consts::FRAC_1_SQRT_2;
+
+    let (_gpu, mut owner) = open();
+    let (mut world, mut camera, centre, _) = panel_scene(false);
+    world.scene.light_mut(0).direction = Vec3::new(0., 0., -1.);
+    world.scene.lighting.cone.bounce = false;
+
+    // Each dark rib covers about 1.5 pixels, with a light gap of three.
+    let mut instances = Vec::new();
+    for index in -12_i16..=12 {
+        let mut transform = genos_render::identity_pose();
+        let x = centre.x + f32::from(index) * 0.087;
+        transform[12..15].copy_from_slice(&[x, centre.y, centre.z]);
+        instances.push(MeshInstance {
+            mesh: 0,
+            transform,
+            node_name: None,
+            skin: None,
+        });
+    }
+    let model = GltfScene {
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![
+                    [0., -1., 0.01],
+                    [0.03, -1., 0.04],
+                    [0.03, 1., 0.04],
+                    [0., 1., 0.01],
+                ],
+                normals: vec![[-FRAC_1_SQRT_2, 0., FRAC_1_SQRT_2]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                material: Some(0),
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances,
+        materials: vec![PbrMaterial {
+            metallic: 0.,
+            base_color: [0.01, 0.01, 0.01, 1.],
+            ..PbrMaterial::default()
+        }],
+        ..GltfScene::default()
+    };
+    world.add_landscape_instances(&model).for_each(drop);
+    owner.device.set_antialias(genos_render::Antialias::Taa);
+    let mut previous = settled(
+        &mut owner.window,
+        &mut owner.device,
+        &world,
+        &camera,
+        DebugView::default(),
+    )
+    .luma();
+    let width = usize::try_from(owner.device.width()).expect("width");
+    let mid = previous.len() / 2 + width / 2;
+    let mut jumps = Vec::new();
+    let mut contrast = Vec::new();
+    // No settling between steps. Pan by one eighth of a pixel each frame.
+    for step in 1_i16..=32 {
+        let yaw = f32::from(step) * camera.view_tan / (90. * 8.);
+        camera.set_pose(centre + Vec3::new(0., 0., 3.), yaw, 0.);
+        let current =
+            super::PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera)
+                .luma();
+        for i in mid - 40..mid + 40 {
+            jumps.push((current[i] - previous[i]).abs());
+            contrast.push((current[i] - current[i + 1]).abs());
+        }
+        previous = current;
+    }
+    jumps.sort_by(f64::total_cmp);
+    contrast.sort_by(f64::total_cmp);
+    let jump = jumps[jumps.len() * 95 / 100];
+    let edge = contrast[contrast.len() * 95 / 100];
+    eprintln!("rib pan p95 jump {jump}, edge {edge}");
+    // The pattern must move and keep visible edges without flashing.
+    assert!(
+        (5.0..40.0).contains(&jump) && edge > 50.,
+        "jump {jump}, edge {edge} (guard temporal_aa)"
+    );
+}

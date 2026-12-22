@@ -1236,6 +1236,7 @@ impl Renderer {
             if self.world_identity != 0 {
                 self.reset_lighting_cache();
             }
+            self.gpu.temporal.previous = None;
             self.world_identity = world.identity();
             self.shape_keys.clear();
             self.warmup = shapes::Warmup::default();
@@ -1263,7 +1264,14 @@ impl Renderer {
             lens.shift = mask.shift_px;
         }
         let (projection, relative_z) = world.projection(camera, aspect);
-        let matrix = crate::scope::jitter_view_proj(projection, camera, lens.jitter, self.width, self.height);
+        let temporal = self.gpu.antialias == Antialias::Taa && self.gpu.defocus == 0.
+            && crate::gate::guard(crate::gate::TEMPORAL_AA)
+            && self.gpu.lighting_active() && self.gpu.antialias.fxaa_layout(self.gpu.format).is_some()
+            && self.scope.is_none() && !wireframe && camera.parallel_half <= 0.
+            && self.debug.view.mode == crate::ViewMode::Full;
+        let jitter = self.gpu.temporal.begin(camera, temporal);
+        let shift = if temporal { jitter } else { lens.jitter };
+        let matrix = crate::scope::jitter_view_proj(projection, camera, shift, self.width, self.height);
         let request = if prepared.is_none() {
             self.water_worker.begin(world, camera, relative_z, aspect, &matrix)?
         } else {
@@ -1523,6 +1531,13 @@ impl Renderer {
             self.memory.clear_image_upload();
         }
         pack::apply_view(&mut pack, camera, aspect);
+        if temporal {
+            // Raster moved right/down, so a pixel centre sees the ray to its left/up.
+            let scale = 2. * camera.view_tan / height.max(1) as f32;
+            for axis in 0..3 {
+                pack.view_forward[axis] += scale * (jitter[1] * pack.view_up[axis] - jitter[0] * pack.view_right[axis]);
+            }
+        }
         self.gpu.unfilled_eye = [camera.position.x, camera.position.y, camera.position.z];
         self.gpu.unfilled_yaw = camera.yaw;
         self.gpu.unfilled_pitch = camera.pitch;
@@ -1570,6 +1585,7 @@ impl Renderer {
         if !self.gpu.record_and_submit(&matrix)? {
             return Ok(None);
         }
+        self.gpu.temporal.submitted(camera);
         self.kept_picture = self.keep_pictures.then_some(slot);
         let pixels = if readback {
             self.gpu.wait_gpu()?;
@@ -2641,6 +2657,7 @@ struct Gpu {
     aa_desc_layout: Handle,
     aa_layout: Handle,
     aa_fxaa: Handle,
+    temporal: Temporal,
     aa_pool: Handle,
     aa_sets: [Handle; 2],
     /// Mirror views, water surfaces and the grade buffer.
@@ -3601,6 +3618,7 @@ impl Gpu {
                 aa_desc_layout: std::ptr::null_mut(),
                 aa_layout: std::ptr::null_mut(),
                 aa_fxaa: std::ptr::null_mut(),
+                temporal: Temporal::new(),
                 aa_pool: std::ptr::null_mut(),
                 aa_sets: [std::ptr::null_mut(); 2],
                 reflection: ReflectionGpu::idle(),
@@ -4791,7 +4809,7 @@ impl Gpu {
                 }
                 self.frame_stamp(slot, FrameStamp::EarlyOverlay);
                 if let Some(layout) = fxaa {
-                    self.resolve_fxaa(slot, layout)?;
+                    self.resolve_aa(slot, layout)?;
                 }
             }
             self.frame_stamp(slot, FrameStamp::Resolve);
@@ -9994,6 +10012,9 @@ impl Gpu {
                     std::ptr::null(),
                 );
             }
+            if !self.temporal.pipe.is_null() {
+                (self.fns.destroy_pipeline)(self.device, self.temporal.pipe, std::ptr::null());
+            }
             if !self.aa_fxaa.is_null() {
                 (self.fns.destroy_pipeline)(self.device, self.aa_fxaa, std::ptr::null());
             }
@@ -10316,6 +10337,7 @@ fn tick_delta(start: u64, end: u64, bits: u32) -> u64 {
 }
 
 include!("aa_gpu.rs");
+include!("temporal.rs");
 include!("scope_gpu.rs");
 include!("lighting_gpu.rs");
 include!("cone_gpu.rs");

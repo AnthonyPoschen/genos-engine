@@ -52,27 +52,18 @@ impl Gpu {
             count: u32,
             bindings: *const Binding,
         }
-        let bindings = [
-            Binding {
-                binding: 0,
-                kind: 7,
-                count: 1,
-                stages: 0x20,
-                samplers: std::ptr::null(),
-            },
-            Binding {
-                binding: 1,
-                kind: 7,
-                count: 1,
-                stages: 0x20,
-                samplers: std::ptr::null(),
-            },
-        ];
+        let bindings = [0, 1, 2, 3, 4].map(|binding| Binding {
+            binding,
+            kind: 7,
+            count: 1,
+            stages: 0x20,
+            samplers: std::ptr::null(),
+        });
         let set_info = SetInfo {
             s_type: 32,
             next: std::ptr::null(),
             flags: 0,
-            count: 2,
+            count: 5,
             bindings: bindings.as_ptr(),
         };
         unsafe {
@@ -106,7 +97,7 @@ impl Gpu {
         let push = Range {
             stage: 0x20,
             offset: 0,
-            size: 20,
+            size: 128,
         };
         let layout = LayoutInfo {
             s_type: 30,
@@ -129,6 +120,7 @@ impl Gpu {
             )?;
         }
         self.aa_fxaa = self.make_aa_pipe(FXAA_SPV)?;
+        self.temporal.pipe = self.make_aa_pipe(TAA_SPV)?;
         #[repr(C)]
         struct Size {
             kind: u32,
@@ -143,7 +135,7 @@ impl Gpu {
             size_count: u32,
             sizes: *const Size,
         }
-        let size = Size { kind: 7, count: 4 };
+        let size = Size { kind: 7, count: 10 };
         let pool = PoolInfo {
             s_type: 33,
             next: std::ptr::null(),
@@ -264,6 +256,13 @@ impl Gpu {
     }
 
     fn write_aa_sets(&self) -> Result<(), String> {
+        for slot in 0..2 {
+            self.write_aa_buffers(slot, 0, [self.aa_src[slot].buffer, self.aa_dst[slot].buffer]);
+        }
+        Ok(())
+    }
+
+    fn write_aa_buffers<const N: usize>(&self, slot: usize, first: u32, buffers: [Handle; N]) {
         #[repr(C)]
         struct BufInfo {
             buffer: Handle,
@@ -283,60 +282,29 @@ impl Gpu {
             buffer: *const BufInfo,
             texel: *const c_void,
         }
-        for slot in 0..2 {
-            let infos = [
-                BufInfo {
-                    buffer: self.aa_src[slot].buffer,
-                    offset: 0,
-                    range: u64::MAX,
-                },
-                BufInfo {
-                    buffer: self.aa_dst[slot].buffer,
-                    offset: 0,
-                    range: u64::MAX,
-                },
-            ];
-            let writes = [
-                Write {
-                    s_type: 35,
-                    next: std::ptr::null(),
-                    set: self.aa_sets[slot],
-                    binding: 0,
-                    element: 0,
-                    count: 1,
-                    kind: 7,
-                    image: std::ptr::null(),
-                    buffer: &infos[0],
-                    texel: std::ptr::null(),
-                },
-                Write {
-                    s_type: 35,
-                    next: std::ptr::null(),
-                    set: self.aa_sets[slot],
-                    binding: 1,
-                    element: 0,
-                    count: 1,
-                    kind: 7,
-                    image: std::ptr::null(),
-                    buffer: &infos[1],
-                    texel: std::ptr::null(),
-                },
-            ];
-            unsafe {
-                (self.fns.update_desc)(
-                    self.device,
-                    2,
-                    writes.as_ptr() as *const u8,
-                    0,
-                    std::ptr::null(),
-                );
-            }
+        let infos = buffers.map(|buffer| BufInfo { buffer, offset: 0, range: u64::MAX });
+        let writes: [Write; N] = std::array::from_fn(|i| Write {
+            s_type: 35,
+            next: std::ptr::null(),
+            set: self.aa_sets[slot],
+            binding: first + i as u32,
+            element: 0,
+            count: 1,
+            kind: 7,
+            image: std::ptr::null(),
+            buffer: &infos[i],
+            texel: std::ptr::null(),
+        });
+        unsafe {
+            (self.fns.update_desc)(self.device, N as u32, writes.as_ptr().cast(), 0, std::ptr::null());
         }
-        Ok(())
     }
 
     fn destroy_aa_targets(&mut self) {
+        self.temporal.previous = None;
         for slot in 0..2 {
+            let mut history = std::mem::replace(&mut self.temporal.history[slot], Buffer::empty());
+            self.destroy_buffer(&mut history);
             let mut src = std::mem::replace(&mut self.aa_src[slot], Buffer::empty());
             let mut dst = std::mem::replace(&mut self.aa_dst[slot], Buffer::empty());
             self.destroy_buffer(&mut src);
@@ -621,7 +589,7 @@ impl Gpu {
         }
     }
 
-    fn resolve_fxaa(&mut self, slot: usize, layout: [u32; 2]) -> Result<(), String> {
+    fn resolve_aa(&mut self, slot: usize, layout: [u32; 2]) -> Result<(), String> {
         let image = self.color.image;
         self.copy_image_buffer(
             image,
@@ -633,6 +601,10 @@ impl Gpu {
             0,
         );
         self.buffer_barrier(self.aa_src[slot].buffer, 0x1000, 0x800, 0x1000, 0x20);
+        if self.temporal.active {
+            self.prepare_temporal(slot)?;
+            self.memory_barrier(0x80 | 0x800 | 0x1000, 0x800, 0x40 | 0x1000, 0x20 | 0x40);
+        }
         self.dispatch_aa(slot, layout);
         self.buffer_barrier(self.aa_dst[slot].buffer, 0x800, 0x1000, 0x40, 0x800);
         self.image_barrier(image, 6, 7, 0x1000, 0x1000, 0x800, 0x1000);
@@ -651,9 +623,13 @@ impl Gpu {
     }
 
     fn dispatch_aa(&self, slot: usize, [bits, red_shift]: [u32; 2]) {
-        let pipe = self.aa_fxaa;
+        let pipe = if self.temporal.active { self.temporal.pipe } else { self.aa_fxaa };
         let set = self.aa_sets[slot];
-        let pc = [self.extent_w, self.extent_h, bits, red_shift, self.defocus.to_bits()];
+        let mut pc = self.temporal.push;
+        pc[..4].copy_from_slice(&[self.extent_w, self.extent_h, bits, red_shift]);
+        if !self.temporal.active {
+            pc[4] = self.defocus.to_bits();
+        }
         let groups_x = self.extent_w.div_ceil(8);
         let groups_y = self.extent_h.div_ceil(8);
         unsafe {
@@ -664,7 +640,7 @@ impl Gpu {
                 self.aa_layout,
                 0x20,
                 0,
-                20,
+                if self.temporal.active { 128 } else { 20 },
                 pc.as_ptr() as *const c_void,
             );
             (self.fns.cmd_dispatch)(self.cmd, groups_x, groups_y, 1);

@@ -31,13 +31,18 @@ pub fn launch_game(id: &str, title: &str, scene: &str, open: OpenPreview) -> ! {
 fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), String> {
     let mut frames = None;
     let mut anisotropy = None;
+    let mut aa = None;
     let mut out = PathBuf::from("genos-debug/game");
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
-                println!("{title}\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt beside the executable.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
+                println!("{title}\n  --aa MODE   override project AA with off, fxaa or taa at native resolution\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt beside the executable.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
                 return Ok(());
+            }
+            Some("--aa") => {
+                let value = args.next().and_then(|n| n.into_string().ok()).ok_or("--aa needs a value")?;
+                aa = Some(genos_render::Antialias::parse(&value)?);
             }
             Some("--material-anisotropy") => {
                 anisotropy = Some(args.next().and_then(|n| n.into_string().ok())
@@ -82,6 +87,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
         &mut live,
         &mut camera,
         project.as_mut(),
+        aa,
         frames,
         &out,
     )
@@ -121,6 +127,7 @@ fn play(
     live: &mut LiveScene,
     camera: &mut Camera,
     project: &mut dyn Preview,
+    aa: Option<genos_render::Antialias>,
     mut frames: Option<u32>,
     out: &Path,
 ) -> Result<(), String> {
@@ -175,7 +182,7 @@ fn play(
         if project.exit_requested() {
             break;
         }
-        super::preview::apply_graphics(renderer, Some(project), launch_filter, default_aa);
+        super::preview::apply_graphics(renderer, Some(project), launch_filter, default_aa, aa);
         view.apply_to(camera, project.camera_roll());
         super::preview::pump_scene(live, camera, renderer, Some(project))?;
         if let Some(sound) = &mut sound {

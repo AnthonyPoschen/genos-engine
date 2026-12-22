@@ -657,7 +657,14 @@ pub trait Preview {
         None
     }
 
-    /// Override the current view's default edge filter.
+    /// Return the project's preferred AA mode. The host honours an explicit
+    /// `--aa` first. Older projects can keep implementing `fxaa`.
+    fn antialias(&self) -> Option<genos_render::Antialias> {
+        use genos_render::Antialias;
+        self.fxaa().map(|enabled| if enabled { Antialias::Fxaa } else { Antialias::Off })
+    }
+
+    /// Legacy on/off preference for FXAA.
     fn fxaa(&self) -> Option<bool> {
         None
     }
@@ -721,8 +728,8 @@ pub(super) fn apply_graphics(
     preview: Option<&dyn Preview>,
     launch_filter: genos_load::Anisotropy,
     default_aa: genos_render::Antialias,
+    forced_aa: Option<genos_render::Antialias>,
 ) {
-    use genos_render::Antialias;
     renderer.set_preview_world(preview.and_then(Preview::world).is_some());
     renderer.set_view_quality(
         preview.and_then(Preview::draw_distance).map(super::f32_of),
@@ -737,11 +744,7 @@ pub(super) fn apply_graphics(
         settings.anisotropy = filter;
         renderer.set_material_settings(settings);
     }
-    renderer.set_antialias(match preview.and_then(Preview::fxaa) {
-        None => default_aa,
-        Some(true) => Antialias::Fxaa,
-        Some(false) => Antialias::Off,
-    });
+    renderer.set_antialias(forced_aa.or_else(|| preview.and_then(Preview::antialias)).unwrap_or(default_aa));
     let scope = preview.and_then(|project| {
         let scope = project.scope()?;
         if project.world().is_some() || project.screen().is_some() || project.has_overlay() || project.menu().is_some() {
@@ -800,11 +803,13 @@ mod tests {
         renderer.set_material_settings(launch);
         for (taps, fxaa, expected) in [(8, true, 8), (16, false, 16), (6, true, 4)] {
             let game = Game(taps, fxaa);
-            apply_graphics(&mut renderer, Some(&game), launch.anisotropy, Antialias::Off);
+            apply_graphics(&mut renderer, Some(&game), launch.anisotropy, Antialias::Off, None);
             assert_eq!(renderer.material_settings().anisotropy.taps(), expected);
             assert_eq!(renderer.antialias() == Antialias::Fxaa, fxaa);
         }
-        apply_graphics(&mut renderer, None, launch.anisotropy, Antialias::Off);
+        apply_graphics(&mut renderer, Some(&Game(4, false)), launch.anisotropy, Antialias::Fxaa, Some(Antialias::Taa));
+        assert_eq!(renderer.antialias(), Antialias::Taa);
+        apply_graphics(&mut renderer, None, launch.anisotropy, Antialias::Off, None);
         assert_eq!(renderer.material_settings(), launch);
         assert_eq!(renderer.antialias(), Antialias::Off);
         Ok(())
@@ -841,7 +846,7 @@ mod tests {
         let camera = genos_scene::Camera::new(0., 0., 0.);
         let chart = scope_fixture::wall_world(&camera);
         let mut applied_scope = |preview: Option<&dyn Preview>| {
-            apply_graphics(&mut renderer, preview, filter, Antialias::Off);
+            apply_graphics(&mut renderer, preview, filter, Antialias::Off, None);
             renderer.draw(&chart, &camera, false)?;
             Ok::<_, String>((renderer.scope().copied(), renderer.native_scope_active()))
         };
