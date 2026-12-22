@@ -609,6 +609,10 @@ window will also stop light. Meshes without a matching sibling keep their
 full geometry. Mapped lamps, sun and diffuse paths traverse both trees,
 which share the original triangle storage.
 
+The landscape tree stores binary visibility. Glass with effective opacity
+below 50% lets light through, even when the pane has solid collision.
+This approximation omits tint and partial absorption.
+
 Only directions that escape reach the [environment](#terrain-sky-light).
 Sun and point lamps have their own shadow checks at the reflector. Seven
 passes exchange diffuse radiance along the saved paths. Changing the lights,

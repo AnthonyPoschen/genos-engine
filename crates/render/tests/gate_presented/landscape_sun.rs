@@ -69,6 +69,19 @@ fn panel_scene(paired: bool) -> (World, Camera, genos_scene::Vec3, usize) {
         let mut trim = instance(1, above_view);
         trim.node_name = Some("wall".into());
         model.instances.push(trim);
+        // A breakable pane collides with bodies but is transparent to light.
+        let mut pane = mesh(panel(0., 0., 0., 0.4).to_vec(), vec![0, 1, 2, 0, 2, 3]);
+        pane.primitives[0].material = Some(1);
+        model.materials.push(PbrMaterial {
+            name: Some("glass".into()),
+            base_color: [0.38, 0.62, 0.66, 0.13],
+            alpha_mode: genos_load::AlphaMode::Blend,
+            ..PbrMaterial::default()
+        });
+        model.meshes.push(pane);
+        let mut window = instance(2, above_view);
+        window.node_name = Some("pane.glass.solid".into());
+        model.instances.push(window);
     }
     let caster = world
         .add_landscape_instances(&model)

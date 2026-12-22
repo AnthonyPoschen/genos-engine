@@ -79,7 +79,12 @@ impl World {
         else {
             return;
         };
-        if surface.is_some_and(|s| self.surfaces[s].cutoff > 0.0) {
+        // This tree has binary visibility. The glass pass clears the
+        // alpha cutoff, so check transmission separately from collision.
+        if surface.is_some_and(|s| {
+            let material = &self.surfaces[s];
+            material.cutoff > 0.0 || material.glass.is_some_and(|pane| pane.effective_opacity() < 0.5)
+        }) {
             return;
         }
         let faces = vertices.as_chunks::<3>().0;
