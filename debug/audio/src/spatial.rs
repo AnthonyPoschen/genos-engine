@@ -89,3 +89,40 @@ pub fn run() -> Result<(Vec<i16>, Value), String> {
     stream.stop();
     Ok((capture.samples().to_vec(), metrics))
 }
+
+#[test]
+fn both_modes_pan_and_headphones_separate_the_median_plane() -> Result<(), String> {
+    let (pcm, _) = run()?;
+    let cues = pcm.as_chunks::<96_000>().0;
+    assert_eq!(cues.len(), 12);
+    let energy = |cue: usize, ear: usize| -> i64 {
+        cues[cue]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i64::from(pair[ear]).pow(2))
+            .sum()
+    };
+    for (left, right) in [(1, 3), (9, 6)] {
+        assert!(energy(left, 0) > energy(left, 1));
+        assert!(energy(right, 1) > energy(right, 0));
+    }
+    // Compare the same noise burst from front, rear, above and below.
+    // Reject silence and require at least 1% RMS difference between directions.
+    for (i, first) in [8, 11, 10, 7].into_iter().enumerate() {
+        let power = energy(first, 0) + energy(first, 1);
+        assert!(power > 0);
+        for second in [8, 11, 10, 7].into_iter().take(i) {
+            let delta: i64 = cues[first]
+                .iter()
+                .zip(&cues[second])
+                .map(|(&x, &y)| (i64::from(x) - i64::from(y)).pow(2))
+                .sum();
+            assert!(
+                delta > power / 10_000,
+                "cues {first} and {second} collapsed"
+            );
+        }
+    }
+    Ok(())
+}
