@@ -77,7 +77,7 @@ impl LandscapeBudget {
         let spare = (18.5 - self.base_ms).clamp(0.6, 5.);
         let groups = spare / self.ms_per_group[kind as usize];
         let maximum = if kind == Sweep::Direct { 256. } else { 2048. };
-        groups.clamp(32., maximum) as u32
+        u32::try_from(genos_math::floor_i32(groups.clamp(32., maximum))).unwrap_or(32)
     }
 
     fn observe(&mut self, frame: f64, work: Option<(Sweep, u32, f64)>) {

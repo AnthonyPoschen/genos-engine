@@ -615,7 +615,7 @@ fn draw_indices<'a>(
     for triangle in primitive.indices.as_chunks::<3>().0 {
         let Some(point) = primitive.positions.get(triangle[0] as usize) else { continue };
         let [x, _, z] = transform_pose(pose, *point);
-        let cell = [(x / 256.).floor() as i32, (z / 256.).floor() as i32];
+        let cell = [x, z].map(|axis| genos_math::floor_i32(f64::from(axis / 256.)));
         cells.entry(cell).or_insert_with(Vec::new).extend_from_slice(triangle);
     }
     let mut draws = Vec::new();

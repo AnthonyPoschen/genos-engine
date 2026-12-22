@@ -1367,7 +1367,7 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
     let lamp_at = 0u32;
     let occ_at = lamp_at + lamp_count as u32 * 2;
     let spot_at = occ_at + occ_count as u32 * 4;
-    let grid_at = spot_at + spots.len() as u32 * 2;
+    let grid_at = spot_at + u32::try_from(spots.len()).unwrap_or(0) * 2;
     for value in [lamp_at, occ_at, grid_at, grid.suns] {
         push_u32(&mut bytes, value);
     }
@@ -1385,7 +1385,7 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
         push_f32(&mut bytes, lamp.pos[2]);
         // A negative tag points to the cone word after the occluders.
         let tag = if spots.get(next_spot).is_some_and(|(index, _)| *index == i) {
-            let offset = spot_at + next_spot as u32 * 2;
+            let offset = spot_at + u32::try_from(next_spot).unwrap_or(0) * 2;
             next_spot += 1;
             -(offset as f32)
         } else {
@@ -1420,7 +1420,7 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
         for value in [spot.axis.x, spot.axis.y, spot.axis.z, spot.outer_cos] {
             push_f32(&mut bytes, value);
         }
-        push_u32(&mut bytes, index as u32);
+        push_u32(&mut bytes, u32::try_from(index).unwrap_or(u32::MAX));
         push_u32(&mut bytes, u32::from(spot.soft_spill));
         bytes.extend_from_slice(&[0; 8]);
     }
