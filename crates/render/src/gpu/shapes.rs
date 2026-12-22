@@ -13,14 +13,14 @@ pub(super) fn growth_target(required: u64, available: u64) -> u64 {
         .max(required)
 }
 
+// Reclaim just the shortfall when the heap enters the reserve. Dropping the
+// entire cache at that boundary causes a second upload on the return turn.
+fn shape_capacity(budget: genos_load::VramBudget, resident: u64) -> u64 {
+    budget.ceiling().saturating_sub(budget.heap_usage.saturating_sub(resident))
+}
+
 fn radius_m(budget: genos_load::VramBudget, horizon_m: f32, resident: u64) -> f32 {
-    let available = budget.ceiling().saturating_sub(budget.heap_usage);
-    if available == 0 {
-        return 0.0;
-    }
-    // A page already on the device costs nothing to keep during a turn.
-    // Including it prevents the cache from evicting itself as it fills.
-    let available = available.saturating_add(resident.min(budget.heap_usage));
+    let available = shape_capacity(budget, resident);
     let full = (budget.heap_budget / 4).max(1);
     let scaled = available.min(full).saturating_mul(1024) / full;
     let fraction = f32::from(u16::try_from(scaled).unwrap_or(1024)) / 1024.0;
@@ -32,6 +32,7 @@ pub(super) struct Warmup {
     matrix: [u32; 16],
     steady: u32,
     next: usize,
+    sampled_resident: u64,
 }
 
 impl Renderer {
@@ -180,18 +181,21 @@ impl Renderer {
     }
 
     pub(super) fn retain_nearby_shapes(&mut self, world: &crate::World, eye: [f32; 3]) -> f32 {
-        let (_, resident) = self.shape_pages();
+        // Charge a shortage once per heap sample, even when the driver's
+        // usage counter still includes pages waiting for their last fence.
+        if self.gpu.budget_tick.is_multiple_of(4) || self.gpu.heap_override.is_some()
+            || self.warmup.sampled_resident == 0
+        {
+            let retiring: u64 = self.gpu.retired_shapes.iter().flatten().map(|page| page.size).sum();
+            self.warmup.sampled_resident = self.shape_pages().1.saturating_add(retiring);
+        }
+        let resident = self.warmup.sampled_resident;
         let radius = radius_m(self.gpu.vram, world.terrain_horizon_m, resident);
         // Admission estimates expanded corners. Only the packed vertices and
         // index suffix occupy the device after admission.
         let used = self.shapes.used_vertices() * STRIDE + self.memory.image_resident_bytes();
         let spare = self.memory.limit().saturating_sub(used);
-        let available = self
-            .gpu
-            .vram
-            .ceiling()
-            .saturating_sub(self.gpu.vram.heap_usage);
-        let room = resident.saturating_add(available).saturating_sub(used);
+        let room = shape_capacity(self.gpu.vram, resident).saturating_sub(used);
         let candidates = self
             .shape_keys
             .iter()
@@ -373,4 +377,18 @@ impl DrawSpan {
             });
         }
     }
+}
+
+#[test]
+fn reserve_pressure_reclaims_only_the_shortfall() {
+    let mib = 1_u64 << 20;
+    let budget = genos_load::VramBudget {
+        heap_budget: 4096 * mib,
+        heap_usage: 3856 * mib,
+        headroom: 256 * mib,
+        ..Default::default()
+    };
+    assert_eq!(shape_capacity(budget, 512 * mib), 496 * mib);
+    assert!(radius_m(budget, 64000., 512 * mib) > 0.);
+    assert_eq!(shape_capacity(budget, 8 * mib), 0);
 }

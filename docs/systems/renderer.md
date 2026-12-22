@@ -49,6 +49,12 @@ above the device reserve and checks the frame budget before each batch.
 Copies share the graphics queue with drawing. A copy fence protects the
 staging buffer and command pool until the upload completes.
 
+Each heap sample includes the pages already on the GPU, including those
+waiting for the last draw to finish. Subtract other allocations from the
+heap ceiling to find room for geometry. If usage enters the reserve, trim
+the farthest cached shapes until the remaining shapes fit. Reuse that
+estimate until the next sample so a single deficit is charged once.
+
 To check retention, hold the camera still until the initial uploads finish.
 With `GENOS_GPU_TIMES=1`, turn through 360 degrees twice and reverse
 direction. Compare `gpu_shapes` cumulative `uploaded_bytes` across turns
