@@ -124,12 +124,19 @@ fn animated_clusters_keep_the_next_layer_at_a_fixed_offset() {
 }
 
 impl World {
+    #[cfg(test)]
     pub(crate) fn register_landscape(&mut self, object: usize) {
+        if let Some(caster) = self.landscape_caster(object) {
+            self.landscape.push(caster);
+        }
+    }
+
+    pub(crate) fn landscape_caster(&self, object: usize) -> Option<Caster> {
         let DrawKind::Mesh {
             vertices, surface, texcoords, colors, ..
         } = &self.objects[object].kind
         else {
-            return;
+            return None;
         };
         // This tree has binary visibility. The glass pass clears the
         // alpha cutoff, so check transmission separately from collision.
@@ -137,7 +144,7 @@ impl World {
             let material = &self.surfaces[s];
             material.cutoff > 0.0 || material.glass.is_some_and(|pane| pane.effective_opacity() < 0.5)
         }) {
-            return;
+            return None;
         }
         let faces = vertices.as_chunks::<3>().0;
         let boxes: Vec<_> = faces
@@ -164,14 +171,14 @@ impl World {
         for vertex in vertices { vertex.map(f32::to_bits).hash(&mut hash); }
         for uv in texcoords { uv.map(f32::to_bits).hash(&mut hash); }
         for tint in colors { tint.map(f32::to_bits).hash(&mut hash); }
-        self.landscape.push(Caster {
+        Some(Caster {
             object,
             key: hash.finish(),
             roof: std::sync::OnceLock::new(),
             detail: false,
             triangles: triangles.into(),
             roots: roots.into(),
-        });
+        })
     }
 
     /// Move a terrain stream's draws, sun casters and material tables together.

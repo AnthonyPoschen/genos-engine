@@ -245,6 +245,13 @@ impl super::App {
     }
 }
 
+fn load_model(dir: &Path, path: &str) -> Result<genos_load::GltfScene, String> {
+    let mut model = genos_load::load_gltf_file(dir.join(path))
+        .map_err(|e| format!("terrain model {path}: {e}"))?;
+    genos_terrain::collision::prepare_model(&mut model)?;
+    Ok(model)
+}
+
 impl Stream {
     pub(super) fn view_m(&self) -> f32 {
         VIEW_SAMPLES * self.ground.spacing_m
@@ -327,15 +334,31 @@ impl Stream {
         let fixed = world.objects.len();
         let mut obstacles = Obstacles::default();
         let mut damage = Damage::default();
-        for path in models {
-            let mut model = genos_load::load_gltf_file(dir.join(path))
-                .map_err(|e| format!("terrain model {path}: {e}"))?;
-            genos_terrain::collision::prepare_model(&mut model)?;
-            obstacles
-                .add_model(&model)
-                .map_err(|err| format!("terrain model {path}: {err}"))?;
-            damage.add_model(world, &model, fixed, &obstacles);
-        }
+        // Decode at most one model ahead. Keep collision IDs, draw order and
+        // errors in scene order, even when the consumer stops on a bad model.
+        std::thread::scope(|scope| {
+            if models.is_empty() {
+                return Ok(());
+            }
+            let (sender, ready) = mpsc::sync_channel(0);
+            scope.spawn(move || {
+                for path in models {
+                    let model = load_model(dir, path);
+                    let failed = model.is_err();
+                    if sender.send((path, model)).is_err() || failed {
+                        break;
+                    }
+                }
+            });
+            for (path, model) in ready {
+                let model = model?;
+                obstacles
+                    .add_model(&model)
+                    .map_err(|err| format!("terrain model {path}: {err}"))?;
+                damage.add_model(world, &model, fixed, &obstacles);
+            }
+            Ok::<_, String>(())
+        })?;
         obstacles.build();
         let id = if let Some(detail) = detail {
             let path = &detail.path;

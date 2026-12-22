@@ -358,9 +358,36 @@ impl World {
         // in the same placement. Unpaired meshes remain full casters.
         let first = self.landscape.len();
         let mut names = Vec::new();
-        for part in &parts {
-            self.register_landscape(part.object);
-            if self.landscape.len() > first + names.len() {
+        let mut casters = Vec::with_capacity(parts.len());
+        casters.resize_with(parts.len(), || None);
+        let triangles = parts.iter().map(|part| part.triangles).sum::<usize>();
+        let workers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(8)
+            .min(triangles.div_ceil(32_768))
+            .max(1);
+        let batch = parts.len().div_ceil(workers).max(1);
+        let world = &*self;
+        // Build independent triangle trees in parallel. Commit in draw order
+        // so the caster list still matches the source nodes and poses.
+        std::thread::scope(|scope| {
+            let build = |(inputs, outputs): (&[GltfPart], &mut [Option<crate::landscape::Caster>])| {
+                for (part, output) in inputs.iter().zip(outputs) {
+                    *output = world.landscape_caster(part.object);
+                }
+            };
+            let mut batches = parts.chunks(batch).zip(casters.chunks_mut(batch));
+            let first_batch = batches.next();
+            for group in batches {
+                scope.spawn(move || build(group));
+            }
+            if let Some(group) = first_batch {
+                build(group);
+            }
+        });
+        for (part, caster) in parts.iter().zip(casters) {
+            if let Some(caster) = caster {
+                self.landscape.push(caster);
                 let node = &scene.instances[part.instance];
                 names.push((node.node_name.as_deref(), node.transform.map(f32::to_bits)));
             }
@@ -420,9 +447,6 @@ impl World {
             for (part, primitive) in mesh.primitives.iter().enumerate() {
                 if primitive.indices.is_empty() { continue; }
                 let material = primitive.material.and_then(|m| scene.materials.get(m));
-                let (mean, glow) = material.map_or(([1.0; 3], [0.0; 3]), |m| {
-                    surface_mean(m, &scene.images, primitive)
-                });
                 let surface = primitive.material.and_then(|index| {
                     let m = scene.materials.get(index)?;
                     let mut built = *ready.entry(index).or_insert_with(|| {
@@ -478,18 +502,24 @@ impl World {
                     !self.occlusion.contains_key(&id) && !self.surfaces[id].mirror
                         && self.surfaces[id].glass.is_none()
                 });
+                let has_uv = primitive.texcoords.len() == primitive.positions.len();
+                let textured = has_uv && surface.is_some_and(|s| self.surfaces[s].color[2] > 0);
+                let base = material.map_or([1.0; 3], |m| {
+                    [m.base_color[0], m.base_color[1], m.base_color[2]]
+                });
+                // Landscape callers only keep object IDs. A textured draw reads
+                // its colour from the atlas and needs no diffuse average.
+                let (mean, glow) = material.map_or((base, [0.0; 3]), |m| {
+                    if max_extent.is_none() && textured && m.emissive == [0.0; 3] {
+                        (base, [0.0; 3])
+                    } else {
+                        surface_mean(m, &scene.images, primitive)
+                    }
+                });
+                let draw_color = if textured { base } else { mean };
                 for indices in draw_indices(primitive, &pose, spatial) {
                     let (vertices, normals, texcoords) = expand(primitive, &indices);
                     if vertices.is_empty() { continue; }
-                    let has_uv = texcoords.len() == vertices.len() && !texcoords.is_empty();
-                    let textured = has_uv && surface.is_some_and(|s| self.surfaces[s].color[2] > 0);
-                    let draw_color = if textured {
-                        material
-                            .map(|m| [m.base_color[0], m.base_color[1], m.base_color[2]])
-                            .unwrap_or([1.0; 3])
-                    } else {
-                        mean
-                    };
                     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
                     for v in &vertices {
                         let p = transform_pose(&pose, *v);
@@ -948,6 +978,13 @@ fn bake_diffuse(
     if img.width == 0 || img.height == 0 || img.pixels.len() < pixels {
         return None;
     }
+    // At matching texel centres, decoding and encoding sRGB returns the source bytes.
+    if exact_centres(img.width, img.height) {
+        let mut out = img.pixels[..pixels].to_vec();
+        if !store_metal || pack_channel(m, images, img.width, img.height, &mut out, 2, m.metallic) {
+            return Some((img.width, img.height, out));
+        }
+    }
     let mut unfactored = m.clone();
     unfactored.base_color = [1.0, 1.0, 1.0, m.base_color[3]];
     let mut out = vec![0u8; pixels];
@@ -1005,7 +1042,31 @@ fn bake_normal_rough(
     (Some((w, h, rgba)), false, rough)
 }
 
+// A half-texel offset is exactly representable at these dimensions.
+fn exact_centres(w: u32, h: u32) -> bool {
+    w.is_power_of_two() && h.is_power_of_two() && w.max(h) <= 1 << 23
+}
+
+fn pack_channel(
+    m: &PbrMaterial, images: &[Image], w: u32, h: u32, rgba: &mut [u8],
+    channel: usize, factor: f32,
+) -> bool {
+    let Some(map) = m.metallic_roughness_texture.and_then(|slot| images.get(slot.image)) else {
+        return false;
+    };
+    if (map.width, map.height) != (w, h) || !exact_centres(w, h) || map.pixels.len() < rgba.len() {
+        return false;
+    }
+    for (dst, src) in rgba.chunks_exact_mut(4).zip(map.pixels.chunks_exact(4)) {
+        dst[3] = quantize_u8(factor * (f32::from(src[channel]) / 255.0));
+    }
+    true
+}
+
 fn fill_roughness(m: &PbrMaterial, images: &[Image], w: u32, h: u32, rgba: &mut [u8]) {
+    if pack_channel(m, images, w, h, rgba, 1, m.roughness) {
+        return;
+    }
     let mut unfactored = m.clone();
     unfactored.base_color = [1.0, 1.0, 1.0, m.base_color[3]];
     for y in 0..h {
@@ -1471,6 +1532,26 @@ mod tests {
             skin: None,
         });
         scene
+    }
+
+    #[test]
+    fn packed_atlas_matches_shading_at_texel_centres() {
+        let mut scene = textured_quad(0.7, AlphaMode::Opaque);
+        let m = &mut scene.materials[0];
+        m.roughness = 0.6;
+        m.metallic_roughness_texture = m.base_color_texture;
+        m.base_color = [1.0; 4];
+        let image = &mut scene.images[0];
+        image.width = 256;
+        image.pixels = (0..=255u8).flat_map(|c| [c, 255 - c, c, 79]).collect();
+        let (_, _, base) = bake_diffuse(m, &scene.images, true).unwrap();
+        let (_, _, normal) = bake_normal_rough(m, &scene.images).0.unwrap();
+        for (i, (color, n)) in base.chunks_exact(4).zip(normal.chunks_exact(4)).enumerate() {
+            let sample = shade_uv(m, &scene.images, [(i as f32 + 0.5) / 256.0, 0.5]);
+            assert_eq!(color[..3], sample.base.map(linear_to_srgb_u8));
+            assert_eq!(color[3], quantize_u8(sample.metallic));
+            assert_eq!(n[3], quantize_u8(sample.roughness));
+        }
     }
 
     #[test]

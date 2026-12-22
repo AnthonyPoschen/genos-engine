@@ -949,6 +949,19 @@ mod terrain_tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        drop(live);
+        // A reopened scene must see external buffer edits even if the glTF is unchanged.
+        let mut raised = vertices;
+        for corner in raised.chunks_exact_mut(3) {
+            corner[1] += 1.;
+        }
+        fs::write(dir.join("deck.bin"), raised.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>())?;
+        let updated = LiveScene::open_catalog(&dir, "deck", genos_scene_lib::load_dir(&dir)?)?;
+        assert_eq!(updated.terrain_height(Vec3::new(-131., 135.7, -127.)), Some(134.));
+        drop(updated);
+        fs::remove_file(dir.join("deck.bin"))?;
+        let missing = LiveScene::open_catalog(&dir, "deck", genos_scene_lib::load_dir(&dir)?);
+        assert!(matches!(missing, Err(error) if error.contains("deck.gltf")));
         fs::remove_dir_all(dir)?;
         Ok(())
     }
