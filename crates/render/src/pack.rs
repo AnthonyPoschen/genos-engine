@@ -104,7 +104,7 @@ pub(crate) const OCC_CELL: f32 = 2.0;
 /// Smallest lamp grid cell, in metres.
 const LAMP_CELL: f32 = 4.0;
 /// Most lamp grid cells along one axis.
-const LAMP_CELLS: f32 = 128.0;
+const LAMP_CELLS: f32 = 48.0;
 
 pub(crate) fn unorm16(value: f32) -> u16 {
     let biased = value.clamp(0.0, 1.0) * 65535.0 + 8_388_608.0;
@@ -636,7 +636,11 @@ pub(crate) fn pack_frame_with_lens(
         });
     }
     admission::select(world, eye, memory, &mut staged, &shape_bytes);
-    let places = resident_atlas(memory, world, view_proj);
+    let places = if staged.iter().any(|d| matches!(d, StagedDraw::Particle { .. })) {
+        resident_atlas(memory, world, view_proj)
+    } else {
+        Vec::new()
+    };
     let mut bones = std::mem::take(&mut memory.bone_scratch);
     let mut tables = crate::correctives::Tables::default();
     let mut skin_ranges = vec![None; world.skins.len()];

@@ -88,3 +88,40 @@ mod tests {
         }
     }
 }
+
+#[test]
+fn a_regional_lamp_cell_keeps_every_reaching_lamp_in_scene_order() {
+    let lamps: Vec<_> = (0..520_u16)
+        .map(|i| GpuLamp {
+            pos: [
+                -12200. + 12. * f32::from(i % 26),
+                210.,
+                -16350. + 18. * f32::from(i / 26),
+            ],
+            color: [1.; 3],
+            directional: false,
+            range: if i % 7 == 0 { 0. } else { 45. },
+        })
+        .collect();
+    for eye in [[0.; 3], [-12200., 210., -16350.]] {
+        let grid = super::build_grid(&lamps, &[], eye, 100.);
+        let [x, z, cell, _] = grid.lamp;
+        let [_, _, nx, nz] = grid.dims;
+        for row in 0..nz {
+            for col in 0..nx {
+                let at = usize::try_from(grid.at[1] + 2 * (row * nx + col)).unwrap();
+                let first = usize::try_from(grid.words[at]).unwrap();
+                let count = usize::try_from(grid.words[at + 1]).unwrap();
+                let ids = &grid.words[first..first + count];
+                assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+                let px = x + (f32::from(u16::try_from(col).unwrap()) + 0.5) * cell;
+                let pz = z + (f32::from(u16::try_from(row).unwrap()) + 0.5) * cell;
+                for (index, lamp) in lamps.iter().enumerate() {
+                    if (lamp.pos[0] - px).hypot(lamp.pos[2] - pz) < lamp.range {
+                        assert!(ids.contains(&u32::try_from(index).unwrap()));
+                    }
+                }
+            }
+        }
+    }
+}
