@@ -398,6 +398,21 @@ The [cone shader](../../../crates/render/shaders/cone_common.glsl) can address p
 
 The [terrain stream](../terrain.md#camera-residency) sets the horizon in `scene.eye.w`. A zero value disables the fade. Both full composition paths blend lit surfaces toward the sky at the horizon. The [direct and bounce checks](../terrain.md#check-the-horizon) show the unfaded contributions. The larger probe range leaves shadow tracing distances and terrain casting unchanged.
 
+## Direct shadow detail in flight
+
+The cone renderer evaluates the lamp's intensity, falloff and angle per
+pixel. When the 6.25 cm soft shadow edge projects to less than one pixel,
+the renderer blends from pixel visibility to the visibility gathered at
+nearby probes. At a quarter pixel it skips the extra map and contact
+queries. Projection uses view depth for perspective cameras and the
+height of the view for parallel cameras. A magnified scope keeps full
+detail. The lamp stays in the lighting calculation across both boundaries.
+
+An empty airborne field has no voxel sun shares. Skip that search and
+still check moving objects and landscape triangles for sun occlusion.
+Run `cargo test -p genos-render --test cone_stability a_lamp_stays_lit -- --nocapture`
+to measure the largest brightness step on a wall through a round trip.
+
 ## Terrain bounce
 
 The renderer measures roof areas once for a given set of landscape

@@ -49,6 +49,17 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, 
     if (lamp >= cone_map_lamps()) {
         return arrives * blended;
     }
+    // The probe already holds the map visibility. As the map's soft
+    // edge shrinks below one pixel, blend out the per-pixel refinement.
+    // Keep intensity, falloff, normal response and highlights per pixel.
+    float detail = 1.0;
+    if (scene.scope_mask.w <= 1.0) {
+        float half_height = scene.view_up.w > 0.0 ? scene.view_up.w
+            : scene.view_right.w * dot(from - scene.eye.xyz, scene.view_forward.xyz);
+        float pixels = CONE_MAP_SOFT * float(pc.dims.y) / max(2.0 * half_height, CONE_TINY);
+        detail = smoothstep(0.25, 1.0, pixels);
+    }
+    if (detail == 0.0) return arrives * blended;
     vec3 toward = light.pos.xyz - from;
     float dist = length(toward);
     vec3 dir = toward / max(dist, CONE_TINY);
@@ -86,5 +97,5 @@ vec3 cone_lamp_on(uint lamp, vec3 from, vec3 n, vec3 surface_n, bool two_sided, 
             && cone_segment_blocked(from, target, uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 8u]))) {
         seen *= smoothstep(CONE_HALF * CONE_MAP_LEAN_LEAST, CONE_MAP_LEAN_LEAST, facing);
     }
-    return arrives * seen;
+    return arrives * mix(blended, seen, detail);
 }

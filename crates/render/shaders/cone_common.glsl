@@ -2353,13 +2353,11 @@ float cone_lamp_lit(uint lamp, vec3 from, vec3 pos, bool back, int wanted, int r
     return got + left * other;
 }
 
-// The share of the sun the field holds for the pixel's side at `pos`:
-// the sun shares the light pass marched for the voxel faces around it
-// (cone_light.comp), trilinear over the finest level the field holds there,
-// the faces turned the way the pixel's normal is. So the sun on a pixel is the
-// sun the field's voxels see and send on as bounce (Anthony, 25 Nov 2026: the
-// sun has to be in the field). Up a level where none of the eight has a face.
+// Interpolate the same face shares cone_light.comp uses for bounce.
+// Use the finest level with a matching face among the eight neighbours.
+// An empty field contributes no shadow. Landscape and mover tests still run.
 float field_sun(vec3 pos, vec3 n) {
+    if (ctab.info.z == 0u && ctab.info.w == 0u) return 1.0;
     int face = cone_face(n);
     for (int level = cone_held_level(CONE_FINEST, pos); level <= CONE_COARSEST; level++) {
         float s = cone_size(level);
