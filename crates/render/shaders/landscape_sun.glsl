@@ -81,6 +81,8 @@ bool landscape_trace(bool structural, vec3 eye, vec3 origin, vec3 toward, bool n
         uint count = mesh_field.words[at + 7u];
         at += LANDSCAPE_NODE;
         [[dont_unroll]] for (uint i = 0u; i < count; i++, at += LANDSCAPE_INSTANCE) {
+            // A zero offset retires a static reference after its owner moves.
+            if (mesh_field.words[at] == 0u) continue;
             mat3 rotation = transpose(mat3(landscape_point(at + 1u),
                 landscape_point(at + 5u), landscape_point(at + 9u)));
             vec3 translation = vec3(mf_f(at + 4u), mf_f(at + 8u), mf_f(at + 12u));
