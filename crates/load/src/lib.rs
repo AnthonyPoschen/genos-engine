@@ -11,6 +11,7 @@
 mod adpcm;
 mod bin;
 mod cache;
+mod cluster_dag;
 mod cooked;
 mod cooked_material;
 mod emitters;
@@ -41,6 +42,10 @@ pub use adpcm::{
     audio_cook_fallbacks, cook_ima, load_audio, parse_cooked, resident_clip, CookedAudio, ImaCursor,
 };
 pub use cache::{object_path, store_import, store_object, write_atomic};
+pub use cluster_dag::{
+    AssemblyPartRef, BackfaceCone, BoundingSphere, ClusterDag, ClusterGroup, ClusterHeader,
+    ClusterLimits, ClusterPage, CookedWindBone, LIMITS_128_128, LIMITS_64_128, LIMITS_64_64,
+};
 pub use cooked::{
     cooked_path, decode_geometry, decode_images, textures_path, CookedError, CookedGeometry,
     CookedImage, CookedImages, Package, GCOOK_VERSION,

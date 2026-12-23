@@ -1,16 +1,19 @@
-//! The `.gcook` record, version 2. Little-endian.
+//! The `.gcook` record, version 3. Little-endian.
 //!
 //! `GCK1`, version, asset id, settings hash, inputs (uri, SHA-256), then the
-//! meshes, the instances and the unsupported notes, then a SHA-256 of every
-//! byte before it. A record of another version, or one whose trailer does not
-//! match, is not returned.
+//! meshes, the instances, the unsupported notes, and the Nanite cluster DAGs,
+//! then a SHA-256 of every byte before it. A record of another version, or one
+//! whose trailer does not match, is not returned.
 //!
 //! Each mesh stores its LOD chain after the name: level count, then each
 //! level's object-space error in metres and that level's primitives. Level 0
-//! is the imported mesh and its error is 0. The chain is length-delimited, so
-//! a later cluster section can follow the notes without rewriting these bytes.
+//! is the imported mesh and its error is 0. Version 3 appends one [`ClusterDag`]
+//! per mesh after the notes.
 
-use genos_load::{sha256, GltfMesh, MeshInstance, Primitive};
+use genos_load::{
+    sha256, AssemblyPartRef, BackfaceCone, BoundingSphere, ClusterDag, ClusterGroup, ClusterHeader,
+    ClusterLimits, ClusterPage, CookedWindBone, GltfMesh, MeshInstance, Primitive,
+};
 
 use crate::{CookError, Cooked, CookedMesh};
 
@@ -65,6 +68,10 @@ pub fn encode(c: &Cooked) -> Vec<u8> {
     }
     w.len(c.unsupported.len());
     c.unsupported.iter().for_each(|s| w.str(s));
+    w.len(c.cluster_dags.len());
+    for dag in &c.cluster_dags {
+        w.cluster_dag(dag);
+    }
     let trailer = sha256(&w.0);
     w.0.extend_from_slice(&trailer);
     w.0
@@ -124,6 +131,10 @@ pub fn decode(bytes: &[u8]) -> Result<Cooked, CookError> {
     for _ in 0..r.len()? {
         unsupported.push(r.str()?);
     }
+    let mut cluster_dags = Vec::new();
+    for _ in 0..r.len()? {
+        cluster_dags.push(r.cluster_dag()?);
+    }
     if r.at != body.len() {
         return Err(CookError::Corrupt("trailing bytes"));
     }
@@ -134,6 +145,7 @@ pub fn decode(bytes: &[u8]) -> Result<Cooked, CookError> {
         meshes,
         instances,
         unsupported,
+        cluster_dags,
     })
 }
 
@@ -178,8 +190,20 @@ fn header(r: &mut R) -> Result<([u8; 32], Header), CookError> {
 pub(crate) struct W(pub(crate) Vec<u8>);
 
 impl W {
+    pub(crate) fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    pub(crate) fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
     pub(crate) fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    pub(crate) fn i32(&mut self, v: i32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    pub(crate) fn f32(&mut self, v: f32) {
+        self.u32(v.to_bits());
     }
     pub(crate) fn len(&mut self, n: usize) {
         self.0
@@ -216,6 +240,108 @@ impl W {
             self.u32(x.to_bits());
         }
     }
+    fn sphere(&mut self, s: BoundingSphere) {
+        for v in s.center {
+            self.f32(v);
+        }
+        self.f32(s.radius);
+    }
+    fn cone(&mut self, c: BackfaceCone) {
+        for v in c.apex {
+            self.f32(v);
+        }
+        for v in c.axis {
+            self.f32(v);
+        }
+        self.f32(c.cutoff);
+    }
+    fn cluster_page(&mut self, page: &ClusterPage) {
+        self.u32(page.page_id);
+        self.u8(u8::from(page.is_root));
+        self.0.extend_from_slice(&page.sha256);
+        for v in page.quant_origin {
+            self.f32(v);
+        }
+        self.f32(page.quant_step);
+        self.len(page.positions_q.len());
+        for p in &page.positions_q {
+            for &c in p {
+                self.i32(c);
+            }
+        }
+        self.floats(&page.normals);
+        self.floats(&page.uvs);
+        self.len(page.indices.len());
+        for &i in &page.indices {
+            self.u32(i);
+        }
+    }
+    fn cluster_dag(&mut self, dag: &ClusterDag) {
+        self.u32(dag.limits.max_vertices);
+        self.u32(dag.limits.max_triangles);
+        self.f32(dag.quant_step);
+        self.len(dag.clusters.len());
+        for c in &dag.clusters {
+            self.u32(c.id);
+            self.u32(c.group_id);
+            self.u32(c.page_id);
+            self.u32(c.material_index);
+            self.u16(c.mip_level);
+            self.u16(c.vertex_count);
+            self.u16(c.triangle_count);
+            self.u8(u8::from(c.is_leaf));
+            self.u32(c.vertex_offset);
+            self.u32(c.triangle_offset);
+            self.sphere(c.bounds);
+            self.cone(c.cone);
+            self.f32(c.self_error);
+            self.f32(c.parent_error);
+            self.sphere(c.parent_bounds);
+        }
+        self.len(dag.groups.len());
+        for g in &dag.groups {
+            self.u32(g.id);
+            self.u32(g.page_id);
+            self.u16(g.mip_level);
+            self.f32(g.parent_error);
+            self.sphere(g.bounds);
+            self.len(g.cluster_indices.len());
+            for &ci in &g.cluster_indices {
+                self.u32(ci);
+            }
+            self.len(g.child_group_ids.len());
+            for &cg in &g.child_group_ids {
+                self.u32(cg);
+            }
+        }
+        self.cluster_page(&dag.root_page);
+        self.len(dag.stream_pages.len());
+        for page in &dag.stream_pages {
+            self.cluster_page(page);
+        }
+        self.len(dag.assemblies.len());
+        for a in &dag.assemblies {
+            self.u32(a.part_mesh_index);
+            self.u32(a.bone_index);
+            self.u8(a.density_tag);
+            for v in a.transform {
+                self.f32(v);
+            }
+        }
+        self.len(dag.wind_bones.len());
+        for b in &dag.wind_bones {
+            self.u32(b.bone_index);
+            self.u32(b.parent_bone);
+            self.f32(b.mass);
+            for v in b.center_of_mass {
+                self.f32(v);
+            }
+            for v in b.center_of_pressure {
+                self.f32(v);
+            }
+            self.f32(b.wind_area);
+        }
+    }
 }
 
 pub(crate) struct R<'a> {
@@ -238,8 +364,20 @@ impl R<'_> {
             .try_into()
             .map_err(|_| CookError::Corrupt("truncated"))
     }
+    pub(crate) fn u8(&mut self) -> Result<u8, CookError> {
+        Ok(self.array::<1>()?[0])
+    }
+    pub(crate) fn u16(&mut self) -> Result<u16, CookError> {
+        Ok(u16::from_le_bytes(self.array()?))
+    }
     pub(crate) fn u32(&mut self) -> Result<u32, CookError> {
         Ok(u32::from_le_bytes(self.array()?))
+    }
+    pub(crate) fn i32(&mut self) -> Result<i32, CookError> {
+        Ok(i32::from_le_bytes(self.array()?))
+    }
+    pub(crate) fn f32(&mut self) -> Result<f32, CookError> {
+        Ok(f32::from_bits(self.u32()?))
     }
     pub(crate) fn len(&mut self) -> Result<usize, CookError> {
         let n = u64::from_le_bytes(self.array()?);
@@ -298,5 +436,169 @@ impl R<'_> {
             out.push(v);
         }
         Ok(out)
+    }
+    fn sphere(&mut self) -> Result<BoundingSphere, CookError> {
+        Ok(BoundingSphere {
+            center: [self.f32()?, self.f32()?, self.f32()?],
+            radius: self.f32()?,
+        })
+    }
+    fn cone(&mut self) -> Result<BackfaceCone, CookError> {
+        Ok(BackfaceCone {
+            apex: [self.f32()?, self.f32()?, self.f32()?],
+            axis: [self.f32()?, self.f32()?, self.f32()?],
+            cutoff: self.f32()?,
+        })
+    }
+    fn cluster_page(&mut self) -> Result<ClusterPage, CookError> {
+        let page_id = self.u32()?;
+        let is_root = self.u8()? != 0;
+        let sha256 = self.array::<32>()?;
+        let quant_origin = [self.f32()?, self.f32()?, self.f32()?];
+        let quant_step = self.f32()?;
+        let pos_count = self.len()?;
+        let mut positions_q = Vec::with_capacity(pos_count.min(self.b.len() / 12));
+        for _ in 0..pos_count {
+            positions_q.push([self.i32()?, self.i32()?, self.i32()?]);
+        }
+        let normals = self.floats::<3>()?;
+        let uvs = self.floats::<2>()?;
+        let idx_count = self.len()?;
+        let mut indices = Vec::with_capacity(idx_count.min(self.b.len() / 4));
+        for _ in 0..idx_count {
+            indices.push(self.u32()?);
+        }
+        let page = ClusterPage {
+            page_id,
+            is_root,
+            sha256,
+            quant_origin,
+            quant_step,
+            positions_q,
+            normals,
+            uvs,
+            indices,
+        };
+        if page.content_hash() != page.sha256 {
+            return Err(CookError::Corrupt("cluster page hash mismatch"));
+        }
+        Ok(page)
+    }
+    fn cluster_header(&mut self) -> Result<ClusterHeader, CookError> {
+        let id = self.u32()?;
+        let group_id = self.u32()?;
+        let page_id = self.u32()?;
+        let material_index = self.u32()?;
+        let mip_level = self.u16()?;
+        let vertex_count = self.u16()?;
+        let triangle_count = self.u16()?;
+        let is_leaf = self.u8()? != 0;
+        let vertex_offset = self.u32()?;
+        let triangle_offset = self.u32()?;
+        let bounds = self.sphere()?;
+        let cone = self.cone()?;
+        let self_error = self.f32()?;
+        let parent_error = self.f32()?;
+        let parent_bounds = self.sphere()?;
+        Ok(ClusterHeader {
+            id,
+            group_id,
+            mip_level,
+            page_id,
+            material_index,
+            vertex_offset,
+            vertex_count,
+            triangle_offset,
+            triangle_count,
+            bounds,
+            cone,
+            self_error,
+            parent_error,
+            parent_bounds,
+            is_leaf,
+        })
+    }
+    fn cluster_group(&mut self) -> Result<ClusterGroup, CookError> {
+        let id = self.u32()?;
+        let page_id = self.u32()?;
+        let mip_level = self.u16()?;
+        let parent_error = self.f32()?;
+        let bounds = self.sphere()?;
+        let mut cluster_indices = Vec::new();
+        for _ in 0..self.len()? {
+            cluster_indices.push(self.u32()?);
+        }
+        let mut child_group_ids = Vec::new();
+        for _ in 0..self.len()? {
+            child_group_ids.push(self.u32()?);
+        }
+        Ok(ClusterGroup {
+            id,
+            mip_level,
+            parent_error,
+            bounds,
+            cluster_indices,
+            child_group_ids,
+            page_id,
+        })
+    }
+    fn cluster_dag(&mut self) -> Result<ClusterDag, CookError> {
+        let limits = ClusterLimits {
+            max_vertices: self.u32()?,
+            max_triangles: self.u32()?,
+        };
+        let quant_step = self.f32()?;
+        let cluster_count = self.len()?;
+        let mut clusters = Vec::with_capacity(cluster_count.min(self.b.len() / 4));
+        for _ in 0..cluster_count {
+            clusters.push(self.cluster_header()?);
+        }
+        let group_count = self.len()?;
+        let mut groups = Vec::with_capacity(group_count.min(self.b.len() / 4));
+        for _ in 0..group_count {
+            groups.push(self.cluster_group()?);
+        }
+        let root_page = self.cluster_page()?;
+        let mut stream_pages = Vec::new();
+        for _ in 0..self.len()? {
+            stream_pages.push(self.cluster_page()?);
+        }
+        let mut assemblies = Vec::new();
+        for _ in 0..self.len()? {
+            let part_mesh_index = self.u32()?;
+            let bone_index = self.u32()?;
+            let density_tag = self.u8()?;
+            let mut transform = [0.0; 16];
+            for v in &mut transform {
+                *v = self.f32()?;
+            }
+            assemblies.push(AssemblyPartRef {
+                part_mesh_index,
+                transform,
+                bone_index,
+                density_tag,
+            });
+        }
+        let mut wind_bones = Vec::new();
+        for _ in 0..self.len()? {
+            wind_bones.push(CookedWindBone {
+                bone_index: self.u32()?,
+                parent_bone: self.u32()?,
+                mass: self.f32()?,
+                center_of_mass: [self.f32()?, self.f32()?, self.f32()?],
+                center_of_pressure: [self.f32()?, self.f32()?, self.f32()?],
+                wind_area: self.f32()?,
+            });
+        }
+        Ok(ClusterDag {
+            limits,
+            quant_step,
+            clusters,
+            groups,
+            root_page,
+            stream_pages,
+            assemblies,
+            wind_bones,
+        })
     }
 }

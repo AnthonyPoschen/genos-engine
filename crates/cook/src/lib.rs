@@ -14,6 +14,7 @@
 //! record. A manifest line with `mat=` can be loaded without the source file.
 //! The draw still reads materials from the source until a later change.
 
+mod cluster_dag;
 mod format;
 pub mod ktx2;
 mod lod;
@@ -26,10 +27,11 @@ use std::path::{Path, PathBuf};
 use genos_bake::{load_or_bake, BakeMesh, BakeSettings};
 use genos_load::{
     decode_materials, decode_skin, encode_materials, encode_skin, hex, materials_path,
-    primitive_shades, sha256, skin_path, ByteSource, GltfMesh, ImportDoc, LoadError, MeshInstance,
-    Sha256, SkinCook, SkinPrimitive,
+    primitive_shades, sha256, skin_path, ByteSource, ClusterDag, ClusterLimits, GltfMesh,
+    ImportDoc, LoadError, MeshInstance, Sha256, SkinCook, SkinPrimitive,
 };
 
+pub use cluster_dag::{build_cluster_dag, STREAM_PAGE_TARGET_BYTES};
 pub use format::{decode, encode, Input, FORMAT_VERSION, MAGIC};
 pub use lod::{
     lod_chain, lod_cover_budget_hits, LOD_COUNT, LOD_COVER_QUERY_BUDGET, LOD_COVER_STOP_M,
@@ -66,6 +68,8 @@ pub struct Cooked {
     pub instances: Vec<MeshInstance>,
     /// Import notes the runtime does not use, one line each.
     pub unsupported: Vec<String>,
+    /// One Nanite Cluster DAG per mesh, parallel to [`Self::meshes`].
+    pub cluster_dags: Vec<ClusterDag>,
 }
 
 /// Why a cook or a cooked load failed.
@@ -116,6 +120,7 @@ pub fn settings_hash(s: &BakeSettings) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(&FORMAT_VERSION.to_le_bytes());
     lod::stamp_settings(&mut h);
+    cluster_dag::stamp_settings(&mut h);
     for v in [s.voxels_per_side, s.voxel_min, s.voxel_max, s.card_texel] {
         h.update(&v.to_bits().to_le_bytes());
     }
@@ -146,7 +151,7 @@ pub fn cook_with(
 ) -> Result<Cooked, CookError> {
     let scene = doc.scene.as_ref().ok_or(CookError::NoScene)?;
     let indices: Vec<usize> = (0..scene.meshes.len()).collect();
-    let meshes = map_by_cost(
+    let cooked_meshes = map_by_cost(
         &indices,
         threads,
         |&i| {
@@ -160,15 +165,18 @@ pub fn cook_with(
             let baked =
                 load_or_bake(&BakeMesh::from_gltf(scene, i), settings).map_err(CookError::Bake)?;
             let mesh = scene.meshes[i].clone();
-            Ok(CookedMesh {
+            let dag = build_cluster_dag(&mesh, ClusterLimits::default());
+            let cooked = CookedMesh {
                 lods: lod::lod_chain(&mesh),
                 mesh,
                 bake_key: baked.key,
-            })
+            };
+            Ok((cooked, dag))
         },
     )
     .into_iter()
     .collect::<Result<Vec<_>, CookError>>()?;
+    let (meshes, cluster_dags): (Vec<_>, Vec<_>) = cooked_meshes.into_iter().unzip();
     Ok(Cooked {
         asset_id: doc.asset_id,
         settings: settings_hash(settings),
@@ -181,6 +189,7 @@ pub fn cook_with(
             .filter(|n| n.support == genos_load::Support::LoadedUnsupported)
             .map(ToString::to_string)
             .collect(),
+        cluster_dags,
     })
 }
 
