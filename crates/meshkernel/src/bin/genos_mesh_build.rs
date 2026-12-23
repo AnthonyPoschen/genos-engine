@@ -11,17 +11,21 @@ use std::process::ExitCode;
 
 use genos_json::encode;
 use genos_meshkernel::bake_maps::BakeOptions;
-use genos_meshkernel::build_asset::{build_game_mesh, BuildRequest, OutputFormat};
+use genos_meshkernel::build_asset::{build_game_mesh, BuildMode, BuildRequest, OutputFormat};
 use genos_meshkernel::material_bake::MaterialOptions;
 
 const HELP: &str = "\
-genos-mesh-build — build a game-ready low-poly mesh and baked PBR maps from a high-poly source.
+genos-mesh-build — build a game-ready mesh and PBR surface maps from a high-poly source.
 
-Every build writes <name>_albedo.png (base colour), <name>_normal.png, <name>_orm.png
-(R occlusion, G roughness, B metallic), <name>_ao.png, <name>_curvature.png,
-<name>_material_id.png, <name>_tint_mask.png (RGBA, one channel per tintable material)
-and <name>_materials.json (the legend). Part materials come from the master's parts
-(set_part_material); a face of no material part takes its part colour or grey.
+In --mode virtual (default), the high-poly master geometry is preserved, UVs are
+kept or unwrapped, surface material maps (<name>_albedo.png, <name>_orm.png,
+<name>_material_id.png, <name>_tint_mask.png, <name>_materials.json) are baked
+directly from the master's part materials, and decoupled collision
+(<name>_collision.<ext>) and GI SDF (<name>_gi_proxy.<ext>) proxies are written.
+
+In --mode cage, the master is projected onto a low-poly cage and tangent-space
+normal (<name>_normal.png), AO (<name>_ao.png), and curvature
+(<name>_curvature.png) maps are baked alongside the material maps.
 
 USAGE:
   genos-mesh-build --source <dir> [OPTIONS]
@@ -38,7 +42,9 @@ OPTIONS:
                             (env: GENOS_MESH_OUT; default: ./genos-debug/mesh-build/<name>
                             when --source is given, or assets/built/<name> with <name>).
   --name <label>            Output filename prefix (env: GENOS_MESH_NAME; default: source dir name).
-  --cage <path>             Explicit low-poly cage mesh (.gmesh or .json)
+  --mode <virtual|cage>     Build pipeline mode: virtual (default) or cage
+                            (env: GENOS_MESH_MODE; default: virtual).
+  --cage <path>             Explicit low-poly cage mesh (.gmesh or .json) for --mode cage
                             (env: GENOS_MESH_CAGE; auto-detects cage.gmesh / cage.json in source).
   --size <px>               Baked map resolution in pixels (env: GENOS_MESH_SIZE; default: 1024).
   --ao-samples <n>          Hemisphere AO samples per texel (env: GENOS_MESH_AO_SAMPLES; default: 16).
@@ -77,6 +83,7 @@ struct CliArgs {
     source: Option<String>,
     out: Option<String>,
     name: Option<String>,
+    mode: Option<String>,
     cage: Option<String>,
     size: Option<String>,
     ao_samples: Option<String>,
@@ -111,6 +118,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             "--source" => parsed.source = Some(next_val(&mut idx, "--source")?),
             "--out" => parsed.out = Some(next_val(&mut idx, "--out")?),
             "--name" => parsed.name = Some(next_val(&mut idx, "--name")?),
+            "--mode" => parsed.mode = Some(next_val(&mut idx, "--mode")?),
             "--cage" => parsed.cage = Some(next_val(&mut idx, "--cage")?),
             "--size" => parsed.size = Some(next_val(&mut idx, "--size")?),
             "--ao-samples" => parsed.ao_samples = Some(next_val(&mut idx, "--ao-samples")?),
@@ -209,6 +217,10 @@ fn run() -> Result<(), String> {
         None => PathBuf::from("./genos-debug/mesh-build").join(&label),
     };
 
+    let mode = match with_env(cli.mode, "GENOS_MESH_MODE") {
+        None => BuildMode::Virtual,
+        Some(s) => BuildMode::parse(&s)?,
+    };
     let cage_path = with_env(cli.cage, "GENOS_MESH_CAGE").map(PathBuf::from);
     let size = parse_usize(with_env(cli.size, "GENOS_MESH_SIZE"), "--size", 1024)?;
     let ao_samples = parse_usize(
@@ -239,6 +251,7 @@ fn run() -> Result<(), String> {
         source_dir,
         out_dir,
         name,
+        mode,
         cage_path,
         bake: BakeOptions {
             size,
