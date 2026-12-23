@@ -25,6 +25,13 @@ const FORMAT: OpenedDevice = OpenedDevice {
     channels: 2,
 };
 static ACTIVE: Mutex<Weak<Endpoint>> = Mutex::new(Weak::new());
+static OPEN_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Last failed device startup, cleared when the shared endpoint opens.
+#[must_use]
+pub fn open_error() -> Option<String> {
+    OPEN_ERROR.lock().ok()?.clone()
+}
 static SHARED: AtomicBool = AtomicBool::new(false);
 
 /// Opt the project's environment bank into the same endpoint as its other
@@ -196,7 +203,11 @@ impl DevicePath for SharedOutput {
         let endpoint = if let Some(active) = registry.upgrade() {
             active
         } else {
-            let active = Endpoint::start(Native::new())?;
+            let result = Endpoint::start(Native::new());
+            if let Ok(mut error) = OPEN_ERROR.lock() {
+                *error = result.as_ref().err().cloned();
+            }
+            let active = result?;
             *registry = Arc::downgrade(&active);
             active
         };

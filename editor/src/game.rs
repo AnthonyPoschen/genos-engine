@@ -145,12 +145,23 @@ fn play(
     let mut pointer = PointerLock::default();
     let mut clock = Instant::now();
     let mut sound = Sound::project(None);
+    let session = Instant::now();
+    let mut next_report = Duration::ZERO;
     let launch_filter = renderer.material_settings().anisotropy;
     let default_aa = renderer.antialias();
     let mut menu = None;
     let mut output = Output::default();
     loop {
         let started = Instant::now();
+        let elapsed = session.elapsed();
+        if elapsed >= next_report {
+            let audio = genos_audio::output::stats().map_or_else(
+                || genos_audio::output::open_error().unwrap_or_else(|| "inactive".into()),
+                |stats| format!("{stats:?}"),
+            );
+            live.log_session(&format!("audio t={}s environment={} {audio}", elapsed.as_secs(), sound.is_some()));
+            next_report = elapsed + Duration::from_secs(10);
+        }
         output.apply(window, renderer, Display::read(project))?;
         let frame = window.pump();
         if frame.closing {

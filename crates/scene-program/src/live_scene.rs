@@ -71,6 +71,12 @@ pub struct LiveScene {
 }
 
 impl LiveScene {
+    /// Record a runtime diagnostic in the current scene session log.
+    pub fn log_session(&mut self, line: &str) {
+        use std::io::Write as _;
+        let _ = writeln!(self.app.log, "{line}");
+    }
+
     /// Read the scene catalog and open `scene`. `out` keeps the folds and the
     /// tab between runs. Mesh scenes are not listed: the mesh viewer is
     /// `genos-mesh`.
