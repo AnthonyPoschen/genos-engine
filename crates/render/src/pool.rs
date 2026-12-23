@@ -31,6 +31,7 @@ struct Live {
     offset: u32,
     count: u32,
     used: bool,
+    prefetched: bool,
     last_draw_eye: [f32; 3],
     indexed_corners: Option<u32>,
 }
@@ -123,6 +124,7 @@ impl MeshPool {
                 self.shared_vertices += u64::from(block.count);
             }
             block.used = true;
+            block.prefetched = false;
             return Some(block.draw());
         }
         self.insert(key, verts, None, false)
@@ -142,6 +144,7 @@ impl MeshPool {
             offset,
             count,
             used: true,
+            prefetched: false,
             last_draw_eye: [0.0; 3],
             indexed_corners,
         });
@@ -154,6 +157,7 @@ impl MeshPool {
     pub(crate) fn prefetched(&mut self, key: u64, eye: [f32; 3]) {
         if let Some(&index) = self.by_key.get(&key) {
             self.live[index].last_draw_eye = eye;
+            self.live[index].prefetched = true;
         }
     }
 
@@ -196,7 +200,10 @@ impl MeshPool {
             self.candidates.push((index, distance));
         }
         if total > remaining {
-            self.candidates.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+            self.candidates.sort_unstable_by(|a, b| {
+                self.live[a.0].prefetched.cmp(&self.live[b.0].prefetched)
+                    .then_with(|| a.1.total_cmp(&b.1))
+            });
         }
         for &(index, _) in &self.candidates {
             let block = &mut self.live[index];
@@ -380,6 +387,23 @@ mod tests {
                 vert
             })
             .collect()
+    }
+
+    #[test]
+    fn turning_back_reuses_a_drawn_mesh_before_a_closer_speculative_one() {
+        let mut pool = MeshPool::default();
+        pool.begin_frame();
+        pool.use_mesh(1, &verts(6));
+        pool.use_mesh(2, &verts(6));
+        pool.prefetched(2, [0.; 3]);
+        pool.finish_frame();
+        pool.begin_frame();
+        pool.keep_nearby([(1, 100.), (2, 5.)], [0.; 3], 200., 6);
+        pool.finish_frame();
+        assert!(!pool.contains(2));
+        pool.begin_frame();
+        assert!(pool.use_mesh(1, &[]).is_some());
+        assert!(pool.dirty().is_empty());
     }
 
     #[test]

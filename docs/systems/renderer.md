@@ -137,6 +137,9 @@ Only frames without visible geometry uploads can prefetch. Each batch
 allows 32 MiB of source vertices and checks elapsed time after each mesh.
 It stops at 7 ms or when the view changes. The renderer leaves 128 MiB
 above the device reserve and checks the frame budget before each batch.
+Prefetch requires a full batch of room within the first quarter of the
+off-camera cache. For example, a 256 MiB cache with 48 MiB already
+retained has only 16 MiB left for prefetch, so the next batch waits.
 Copies share the graphics queue with drawing. A copy fence protects the
 staging buffer and command pool until the upload completes.
 
@@ -428,8 +431,9 @@ The renderer can reuse shapes out to the terrain horizon during a turn.
 An off-camera shape leaves the cache when the camera moves more than
 1,024 m from its last view and the shape is also more than 1,024 m away.
 The renderer measures shape distance from the eye to the nearest point
-on the object bounds. It never loads unseen shapes to fill the cache.
-When space is limited, the nearest candidates get priority.
+on the object bounds. When space is limited, previously drawn shapes
+take priority over speculative uploads. Each group keeps the nearest
+candidates first.
 
 The maximum radius is the larger of 1,024 m and the terrain horizon.
 The cache can use the space above the Vulkan reserve plus the space its
@@ -441,7 +445,10 @@ outstanding draws finish.
 The scene budget limits the combined size of visible shapes, cached
 shapes and particle images. The renderer indexes visible blocks by key.
 It budgets cached blocks against the packed vertex and index sizes once
-the visible blocks are ready.
+the visible blocks are ready. Off-camera blocks may use up to 1/32 of the
+device budget after headroom, capped at 256 MiB. Visible geometry has
+first claim on the scene budget and does not count against this cap.
+Partly occupied pages can hold more bytes than the retained blocks.
 
 Each `gpu_shapes` log entry gives the radius in metres and pool statistics
 before that frame's transfers.

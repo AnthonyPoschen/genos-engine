@@ -19,6 +19,19 @@ fn shape_capacity(budget: genos_load::VramBudget, resident: u64) -> u64 {
     budget.ceiling().saturating_sub(budget.heap_usage.saturating_sub(resident))
 }
 
+// Only off-camera geometry competes for this allowance. Leave most of it
+// for previously drawn meshes so prefetch cannot displace the return view.
+fn cache_limit(budget: genos_load::VramBudget) -> u64 {
+    (budget.ceiling() / 32).min(256 << 20)
+}
+
+fn prefetch_room(budget: genos_load::VramBudget, retained: u64) -> u64 {
+    let free = budget.ceiling().saturating_sub(budget.heap_usage);
+    (cache_limit(budget) / 4)
+        .saturating_sub(retained)
+        .min(free.saturating_sub(128 << 20))
+}
+
 fn radius_m(budget: genos_load::VramBudget, horizon_m: f32, resident: u64) -> f32 {
     let available = shape_capacity(budget, resident);
     let full = (budget.heap_budget / 4).max(1);
@@ -72,9 +85,9 @@ impl Renderer {
             || radius <= 0. || !self.shapes.pending().is_empty() {
             return;
         }
-        let free = self.gpu.vram.ceiling().saturating_sub(self.gpu.vram.heap_usage);
+        let retained = self.shapes.retained_vertices() * STRIDE;
         let live = self.shapes.live_vertices() * STRIDE + self.memory.image_resident_bytes();
-        let room = self.memory.limit().saturating_sub(live).min(free.saturating_sub(128 << 20));
+        let room = self.memory.limit().saturating_sub(live).min(prefetch_room(self.gpu.vram, retained));
         if room < 32 << 20 { return; }
         let start = std::time::Instant::now();
         let mut remaining = 32 << 20;
@@ -95,6 +108,10 @@ impl Renderer {
             let Some(crate::pack::PackedDraw::Shape { key, source, .. }) =
                 crate::pack::pack_draw(world, index, object, eye, None, [1.; 3], &mut self.memory)
                 else { continue };
+            if self.shapes.contains(key) {
+                self.shape_keys[index] = Some(key);
+                continue;
+            }
             let bytes = crate::pack::shape_vertex_bytes(world, &source);
             if bytes > 32 << 20 { continue; }
             if bytes > remaining {
@@ -215,7 +232,7 @@ impl Renderer {
                 Some((key, squared.sqrt()))
             });
         self.shapes
-            .keep_nearby(candidates, eye, radius, spare.min(room) / STRIDE);
+            .keep_nearby(candidates, eye, radius, spare.min(room).min(cache_limit(self.gpu.vram)) / STRIDE);
         radius
     }
 }
@@ -386,6 +403,23 @@ impl DrawSpan {
             });
         }
     }
+}
+
+#[test]
+fn warming_stops_before_it_consumes_the_return_view_cache() {
+    let mib = 1_u64 << 20;
+    let mut budget = genos_load::VramBudget {
+        heap_budget: 16384 * mib,
+        heap_usage: 4096 * mib,
+        headroom: 512 * mib,
+        ..Default::default()
+    };
+    assert_eq!(cache_limit(budget), 256 * mib);
+    assert_eq!(prefetch_room(budget, 64 * mib), 0);
+    budget.heap_budget = 6656 * mib;
+    assert_eq!(prefetch_room(budget, 0), 48 * mib);
+    budget.heap_usage = budget.ceiling() - 128 * mib;
+    assert_eq!(prefetch_room(budget, 0), 0);
 }
 
 #[test]
