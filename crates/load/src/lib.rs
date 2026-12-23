@@ -12,6 +12,7 @@ mod adpcm;
 mod bin;
 mod cache;
 mod cluster_dag;
+mod cluster_stream;
 mod cooked;
 mod cooked_material;
 mod emitters;
@@ -45,6 +46,10 @@ pub use cache::{object_path, store_import, store_object, write_atomic};
 pub use cluster_dag::{
     AssemblyPartRef, BackfaceCone, BoundingSphere, ClusterDag, ClusterGroup, ClusterHeader,
     ClusterLimits, ClusterPage, CookedWindBone, LIMITS_128_128, LIMITS_64_128, LIMITS_64_64,
+};
+pub use cluster_stream::{
+    ClusterStreamBudget, ClusterStreamPool, ClusterStreamSnapshot, ClusterStreamStats, GroupDeps,
+    PageKey, PageRequest, UploadOutcome, UploadTask,
 };
 pub use cooked::{
     cooked_path, decode_geometry, decode_images, textures_path, CookedError, CookedGeometry,
