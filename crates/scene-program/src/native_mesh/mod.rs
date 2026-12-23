@@ -16,7 +16,7 @@ pub(crate) mod stage;
 mod static_mesh;
 pub(crate) mod textures;
 pub use crate::placed::Transform;
-pub use animated::{AnimatedInstance, AnimatedMesh};
+pub use animated::{AnimatedInstance, AnimatedMesh, PreparedAnimatedMesh};
 use corrected_skin::CorrectedSkin;
 use geometry::bounds_of;
 pub use geometry::{triangulate_snapshot, Triangulated};

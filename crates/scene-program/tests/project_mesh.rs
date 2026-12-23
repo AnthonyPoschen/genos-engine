@@ -529,3 +529,62 @@ fn rigid_placement_moves_a_weighted_prop_and_releases_its_palette() -> Result<()
     assert_eq!(world.skins.len(), 0);
     Ok(())
 }
+
+#[test]
+fn prepared_layers_reuse_matching_tiles_and_release_the_changed_suffix() -> Result<(), String> {
+    use genos_scene_program::native_mesh::PreparedAnimatedMesh;
+
+    let (file, mut mesh) = linked_box();
+    mesh.save_file(&file)?;
+    let red = AnimatedMesh::load(&file)?;
+    mesh.texture = Some("assets/green.png".into());
+    let assets = file.parent().and_then(|p| p.parent()).expect("asset directory");
+    fs::write(
+        assets.join("green.png"),
+        genos_debug::png::encode_png(2, 2, &[0, 255, 0, 255].repeat(4)),
+    ).map_err(|e| e.to_string())?;
+    let other = file.with_file_name("green.gmesh");
+    mesh.save_file(&other)?;
+    let green = AnimatedMesh::load(&other)?;
+    let base = || {
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 1.,
+            half_z: 1.,
+            color: [0.5; 3],
+        }));
+        world.add_color_surface(1, 1, vec![127; 4]).expect("background");
+        world
+    };
+    let mut world = base();
+    let start = world.objects.len();
+    let key = world.color_atlas.key;
+    let mut old = Vec::new();
+    for second in [&green, &green, &red, &green, &red] {
+        let mut direct = base();
+        red.clone().attach_gpu(&mut direct)?;
+        second.clone().attach_gpu(&mut direct)?;
+        let layers = vec![red.clone().prepare_gpu()?, second.clone().prepare_gpu()?];
+        old = PreparedAnimatedMesh::replace_gpu(layers, old, &mut world)?;
+        assert_eq!(world.skins, direct.skins);
+        assert_eq!(world.surfaces.len(), direct.surfaces.len());
+        assert_eq!(world.objects.len(), direct.objects.len());
+        assert_eq!(world.color_atlas.key, direct.color_atlas.key);
+        for (a, b) in world.objects[start..].iter().zip(&direct.objects[start..]) {
+            let binding = |kind: &DrawKind| match kind {
+                DrawKind::SkinnedMesh { skin, surface: Some(slot), .. } => Some((*skin, *slot)),
+                _ => None,
+            };
+            assert!(binding(&a.kind).is_some());
+            assert_eq!(binding(&a.kind), binding(&b.kind));
+        }
+    }
+    for layer in old.into_iter().rev() {
+        layer.remove(&mut world);
+    }
+    assert_eq!(world.objects.len(), start);
+    assert!(world.skins.is_empty());
+    assert_eq!(world.surfaces.len(), 1);
+    assert_eq!(world.color_atlas.key, key);
+    Ok(())
+}

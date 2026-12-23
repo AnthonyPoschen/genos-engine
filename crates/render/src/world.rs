@@ -108,6 +108,10 @@ impl MaterialAtlas {
     }
 
     pub(crate) fn rehash(&mut self) {
+        self.rehash_pages(&mut Vec::new());
+    }
+
+    fn rehash_pages(&mut self, pages: &mut Vec<Option<u64>>) {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
         if self.width == 0
@@ -121,7 +125,17 @@ impl MaterialAtlas {
         self.width.hash(&mut hasher);
         self.height.hash(&mut hasher);
         self.block_format.hash(&mut hasher);
-        self.rgba.hash(&mut hasher);
+        // Hash page contents independently so refilling a shelf in the middle
+        // of a large world never invalidates the digest of every later row.
+        pages.resize(self.rgba.len().div_ceil(HASH_PAGE_BYTES), None);
+        for (bytes, key) in self.rgba.chunks(HASH_PAGE_BYTES).zip(pages) {
+            let hash = key.get_or_insert_with(|| {
+                let mut page = DefaultHasher::new();
+                bytes.hash(&mut page);
+                page.finish()
+            });
+            hash.hash(&mut hasher);
+        }
         for mip in &self.block_mips {
             mip.width.hash(&mut hasher);
             mip.height.hash(&mut hasher);
@@ -655,6 +669,28 @@ pub struct StreamedTexture {
 pub(crate) struct AtlasRows {
     pub key: u64,
     pub open: Vec<AtlasRow>,
+    pages: std::sync::Arc<Vec<Option<u64>>>,
+}
+
+const HASH_PAGE_BYTES: usize = 256 * 1024;
+
+impl AtlasRows {
+    pub(crate) fn finish(&mut self, atlas: &mut MaterialAtlas) {
+        atlas.rehash_pages(std::sync::Arc::make_mut(&mut self.pages));
+        self.key = atlas.key;
+    }
+
+    pub(crate) fn invalidate(&mut self, atlas: &MaterialAtlas, width: u32, y: u32, h: u32) {
+        if self.key != atlas.key || width != atlas.width {
+            self.pages = std::sync::Arc::default();
+        } else {
+            let pitch = usize::try_from(width).unwrap_or(0) * 4;
+            let start = usize::try_from(y).unwrap_or(0) * pitch / HASH_PAGE_BYTES;
+            let end = (usize::try_from(y + h).unwrap_or(0) * pitch).div_ceil(HASH_PAGE_BYTES);
+            let n = self.pages.len();
+            std::sync::Arc::make_mut(&mut self.pages)[start.min(n)..end.min(n)].fill(None);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

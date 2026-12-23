@@ -80,6 +80,9 @@
 //! A mesh that `affects_light` stands in as its bounding box for the analytic
 //! tracer (`World::light_scene`). `add_gltf_traced` also stores the baked SDF.
 
+mod prepared;
+pub use prepared::PreparedSurfaces;
+
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -106,12 +109,10 @@ pub struct SurfaceBatch<'a> {
 impl Drop for SurfaceBatch<'_> {
     fn drop(&mut self) {
         if self.color_changed {
-            self.color.rehash();
-            self.color_rows.key = self.color.key;
+            self.color_rows.finish(self.color);
         }
         if self.normal_changed {
-            self.normal.rehash();
-            self.normal_rows.key = self.normal.key;
+            self.normal_rows.finish(self.normal);
         }
     }
 }
@@ -746,7 +747,7 @@ impl Shelf {
             return rect;
         }
         if rows.key != atlas.key {
-            rows.open.clear();
+            *rows = AtlasRows::default();
             rows.key = atlas.key;
         }
         *changed = true;
@@ -769,6 +770,7 @@ impl Shelf {
             at
         };
         shelf.blit(x, y, w, h, &pixels);
+        rows.invalidate(atlas, shelf.width, y, h);
         atlas.width = shelf.width;
         atlas.height = shelf.height;
         atlas.rgba = shelf.rgba.into();
@@ -1766,6 +1768,32 @@ mod tests {
     }
 
     #[test]
+    fn prepared_slots_relocate_share_and_check_all_finish_layers() {
+        let mut source = empty_world();
+        let mut texel = crate::FinishTexel::default();
+        texel.worn = [29; 4];
+        source.add_finish_surface(1, 1, &[texel]).unwrap();
+        source.add_color_surface(1, 1, vec![33; 4]).unwrap();
+        let prepared = PreparedSurfaces::from_world(&source);
+        let mut world = empty_world();
+        world.add_color_surface(1, 1, vec![7; 4]).unwrap();
+        prepared.clone().append(&mut world).unwrap();
+        let key = world.color_atlas.key;
+        assert!(prepared.matches(&world, 1..3));
+        assert!(!prepared.matches(&world, 0..2));
+        prepared.clone().append(&mut world).unwrap();
+        assert!(prepared.matches(&world, 3..5));
+        assert_eq!(world.color_atlas.key, key);
+        world.surfaces[3].two_sided = !world.surfaces[3].two_sided;
+        assert!(!prepared.matches(&world, 3..5));
+        texel.worn = [30; 4];
+        let mut changed = empty_world();
+        changed.add_finish_surface(1, 1, &[texel]).unwrap();
+        changed.add_color_surface(1, 1, vec![33; 4]).unwrap();
+        assert!(!PreparedSurfaces::from_world(&changed).matches(&world, 1..3));
+    }
+
+    #[test]
     fn surface_batch_compares_every_finish_layer() {
         let mut world = empty_world();
         let mut texel = crate::FinishTexel::default();
@@ -1808,6 +1836,26 @@ mod tests {
         assert_eq!(world.color_atlas.key, original.key);
         assert!(world.color_atlas.rgba == original.rgba);
         assert_eq!(add(&mut world, 77), second);
+    }
+
+    #[test]
+    fn edited_shelves_match_the_full_atlas_after_restoring_and_replacing_gear() {
+        let mut world = empty_world();
+        let add = |world: &mut World, w, h, byte| {
+            let len = usize::try_from(w * h * 4).unwrap();
+            world.add_color_surface(w, h, vec![byte; len]).unwrap();
+            let atlas = &world.color_atlas;
+            let full = MaterialAtlas::from_rgba(atlas.width, atlas.height, (*atlas.rgba).clone());
+            assert_eq!(atlas.key, full.key);
+        };
+        add(&mut world, 32, 17, 43);
+        add(&mut world, 64, 97, 125);
+        let mark = world.mark_surfaces();
+        add(&mut world, 32, 17, 177);
+        let previous = world.color_atlas.key;
+        world.restore_surfaces(mark);
+        add(&mut world, 32, 17, 178);
+        assert_ne!(world.color_atlas.key, previous);
     }
 
     #[test]

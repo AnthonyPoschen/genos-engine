@@ -196,16 +196,36 @@ fn calculate(
             }
         }
     }
+    // A visible contribution always beats a hidden one. Walk the frustum
+    // once for both atlases, retaining draw order and all off-budget objects.
+    // Readbacks and validation still describe every part, including hidden ones.
+    let candidates = resident.filter(|streamer| (color || normal) && world.objects.len() > projected::LARGE_VIEW && streamer.texture_count() > 0).map(|_| {
+        let planes = crate::world::frustum_planes(view_proj);
+        world.objects.iter().enumerate().filter_map(|(index, item)| {
+            (!item.hidden && planes.iter().all(|p| !crate::world::fully_outside(*p, item.bounds)))
+                .then_some(index)
+        }).collect::<Vec<_>>()
+    });
     if color || normal {
-        frame.sample_crowd(color, normal);
+        if let Some(indices) = &candidates {
+            frame.sample_crowd(color, normal, indices.iter().copied());
+        } else {
+            frame.sample_crowd(color, normal, 0..world.objects.len());
+        }
     }
-    if let Some(index) = texture_index(color, normal, true) {
-        let view = atlas_view(&mut frame, index, true, &mut out.parts, 0..world.objects.len());
-        out.views.push(view);
-    }
-    if let Some(index) = texture_index(color, normal, false) {
-        let view = atlas_view(&mut frame, index, false, &mut out.parts, 0..world.objects.len());
-        out.views.push(view);
+    for want_color in [true, false] {
+        let Some(index) = texture_index(color, normal, want_color) else { continue };
+        if let Some(indices) = &candidates {
+            let start = out.parts.len();
+            let visible = atlas_view(&mut frame, index, want_color, &mut out.parts, indices.iter().copied());
+            if visible.visible {
+                out.views.push(visible);
+                continue;
+            }
+            // Without a visible tile the nearest hidden tile sets the priority.
+            out.parts.truncate(start);
+        }
+        out.views.push(atlas_view(&mut frame, index, want_color, &mut out.parts, 0..world.objects.len()));
     }
     for streamed in &world.stream_textures {
         if !atlas_live(&streamed.atlas) {
@@ -350,10 +370,11 @@ impl Frame<'_> {
     // A crowd can share bind-pose geometry but each projected footprint
     // still depends on its own transform. Split only the independent samples.
     // atlas_view folds the results in draw order just as on the serial path.
-    fn sample_crowd(&mut self, color: bool, normal: bool) {
+    fn sample_crowd(&mut self, color: bool, normal: bool, candidates: impl Iterator<Item = usize>) {
         let mut jobs = Vec::new();
         let mut samples = 0;
-        for (index, object) in self.world.objects.iter().enumerate() {
+        for index in candidates {
+            let object = &self.world.objects[index];
             let (vertices, texcoords, pose, slot) = match &object.kind {
                 DrawKind::SkinnedMesh { vertices, texcoords, pose, surface: Some(slot), .. } =>
                     (&vertices[..], &texcoords[..], pose, *slot),
@@ -759,9 +780,28 @@ pub(crate) fn downsample(w: u32, h: u32, source: &[u8]) -> MipLevel {
     let width = (w / 2).max(1);
     let height = (h / 2).max(1);
     let mut rgba = vec![0u8; texel_count(width, height)];
+    let out_pitch = texel_count(width, 1);
+    // Workers read disjoint pairs of rows. Keep small levels serial so the
+    // tail of every chain does not pay for creating more threads.
+    if rgba.len() >= 4 << 20 && height >= 4 && source.len() >= texel_count(w, h) {
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let rows = rgba.len().div_ceil(out_pitch * workers);
+        let input_bytes = texel_count(w, 1) * 2 * rows;
+        std::thread::scope(|scope| {
+            for (src, dst) in source.chunks(input_bytes).zip(rgba.chunks_mut(out_pitch * rows)) {
+                scope.spawn(move || filter_rows(w, out_pitch, src, dst));
+            }
+        });
+    } else {
+        filter_rows(w, out_pitch, source, &mut rgba);
+    }
+    MipLevel { width, height, rgba: rgba.into() }
+}
+
+fn filter_rows(w: u32, out_pitch: usize, source: &[u8], rgba: &mut [u8]) {
     let pitch = texel_count(w, 1);
     let mut rows = source.chunks_exact(pitch);
-    for output in rgba.chunks_exact_mut(texel_count(width, 1)) {
+    for output in rgba.chunks_exact_mut(out_pitch) {
         let Some(top) = rows.next() else { break };
         let bottom = rows.next().unwrap_or(top);
         if w == 1 {
@@ -778,11 +818,6 @@ pub(crate) fn downsample(w: u32, h: u32, source: &[u8]) -> MipLevel {
                 pixel[i] = u8::try_from(sum / 4).unwrap_or(255);
             }
         }
-    }
-    MipLevel {
-        width,
-        height,
-        rgba: rgba.into(),
     }
 }
 
@@ -935,6 +970,19 @@ mod tests {
         for (w, h) in [(1, 3), (3, 1)] {
             assert_eq!(downsample(w, h, &pixels[..12]).rgba.as_slice(), &[1, 4, 3, 253]);
         }
+    }
+
+    #[test]
+    fn large_odd_atlas_keeps_the_same_box_filter_across_worker_boundaries() {
+        let width = 2051_usize;
+        let height = 2053_usize;
+        let row = width * 4;
+        let pixels: Vec<_> = (0..row * height).map(|i| (i ^ (i >> 9)).to_le_bytes()[0]).collect();
+        let mip = downsample(2051, 2053, &pixels);
+        let mut expected = vec![0; 1025 * 1026 * 4];
+        super::filter_rows(2051, 1025 * 4, &pixels, &mut expected);
+        assert_eq!(mip.rgba.len(), expected.len());
+        assert!(mip.rgba.as_slice() == expected);
     }
 
     #[test]

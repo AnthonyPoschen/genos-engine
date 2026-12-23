@@ -7,6 +7,8 @@ use super::{
 use crate::pack::{Pack, PackedDraw};
 use genos_load::Streamer;
 
+pub(super) const LARGE_VIEW: usize = 8192;
+
 type Missing<'a> = HashMap<u64, (&'a [[f32; 3]], &'a [[f32; 2]])>;
 
 #[derive(Default)]
@@ -313,7 +315,6 @@ impl DemandCache {
         (pack, readback): (&Pack, bool),
         streamer: &Streamer,
     ) -> FrameDemand {
-        const LARGE_VIEW: usize = 8192;
         let reference = || frame_views(world, camera, size[0], size[1], matrix, lens);
         if self.reference {
             return reference();
@@ -322,7 +323,7 @@ impl DemandCache {
         let demand = calculate(world, camera, size, matrix, lens, Some((self, pack)), fast.then_some(streamer));
         // A full scan can find a fine chart outside the nearest group.
         // Remember only the object index. Recompute its demand next frame.
-        if fast && demand.parts.len() > LARGE_VIEW {
+        if fast {
             let mut best = [f32::INFINITY; 2];
             for part in &demand.parts {
                 if !part.visible || part.texture >= best.len() {
