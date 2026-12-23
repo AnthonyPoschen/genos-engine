@@ -29,6 +29,7 @@ type NativeEval = unsafe extern "C" fn(
 type NativeDestroy = unsafe extern "C" fn(Handle);
 
 struct NativeAa {
+    #[cfg(target_os = "linux")]
     library: Handle,
     context: Handle,
     create: NativeCreate,
