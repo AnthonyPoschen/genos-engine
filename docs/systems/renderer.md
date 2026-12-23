@@ -1059,3 +1059,31 @@ budget, and 4 MiB otherwise. Visible misses can still build synchronously.
 A preview saves the world's texture demand with its sampled images. When
 a caster starts moving, its fixed tree entry becomes inactive and the moving
 tree takes over. A geometry change or insufficient space triggers a rebuild.
+
+The warmup scans a rotating window of up to 2,048 objects while the camera
+moves. Distance and extrapolated camera direction order the candidates.
+The worker packs rigid meshes off the draw thread. A newly visible mesh
+that is still missing draws at full detail after a synchronous build.
+Large visible batches share up to six CPUs. The 96 MiB limit applies to
+input corners per parallel batch. The first draw that waits for a batch
+includes that batch in its `build_us` and `slowest_us` timing.
+
+Preview draws keep a separate object-key table. Pages visible in the
+previous scene take priority over nearby pages if the heap gets tight.
+The renderer can still release resources under pressure. A changed atlas
+can also need a new upload. Stage recurring equipment tiles before the
+first draw and use `AnimatedMesh::prepare_gpu` on a loader thread for
+replacement meshes. Check `atlas` again on the frame that installs them.
+
+`FIELD_US changed` counts changed placements. The renderer compares public
+poses each frame so direct edits remain visible. Only changed placements
+contribute new hashes. The dynamic tree contains only moving instances.
+
+## Test a smaller internal picture
+
+Packaged games accept `--render-scale N` with an integer from 50 to 100.
+The default is 100. The SDR presenter uses a filtered Vulkan blit to fit
+the rendered picture to the window. This includes overlays. Screenshots
+use the internal size. HDR-capable surfaces and devices without linear
+blit support stay native. Compare `size` and `surface` in `CPU_US` to see
+the actual picture and window dimensions.

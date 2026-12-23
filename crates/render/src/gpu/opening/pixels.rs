@@ -28,7 +28,7 @@ impl Renderer {
         let pixels = encode(self.gpu.format, bgra)?;
         let result = self.gpu.present_flat_frame(&[], Some(&pixels))?;
         if matches!(result, OUT_OF_DATE | SUBOPTIMAL) {
-            self.gpu.recreate(width, height)?;
+            self.gpu.recreate_surface()?;
             (self.width, self.height) = self.picture_extent();
         }
         Ok(())

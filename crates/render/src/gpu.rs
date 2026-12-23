@@ -192,6 +192,7 @@ mod pipeline_cache;
 mod present;
 mod presenter;
 mod shapes;
+mod upscale;
 mod skinning;
 mod skin_cache;
 mod skin_draws;
@@ -543,7 +544,7 @@ impl Renderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
-        if !extent_needed(self.width, self.height, width, height) {
+        if !extent_needed(self.gpu.native[0], self.gpu.native[1], width, height) {
             return Ok(());
         }
         self.gpu.recreate(width, height)?;
@@ -1626,7 +1627,7 @@ impl Renderer {
             }
         }
         if result == OUT_OF_DATE || result == SUBOPTIMAL {
-            self.gpu.recreate(self.width, self.height)?;
+            self.gpu.recreate_surface()?;
             self.width = self.gpu.extent_w;
             self.height = self.gpu.extent_h;
         }
@@ -2324,6 +2325,8 @@ struct Gpu {
     scrgb_white: f64,
     /// `VK_EXT_hdr_metadata` was enabled on the device.
     hdr_metadata: bool,
+    native: [u32; 2],
+    scale: u32,
     extent_w: u32,
     extent_h: u32,
     /// Swapchain present mode: 0 immediate, 1 mailbox, 2 FIFO.
@@ -3388,6 +3391,8 @@ impl Gpu {
                 pq_white: 0.0,
                 scrgb_white: 0.0,
                 hdr_metadata: hdr_meta,
+                native: [width.max(1), height.max(1)],
+                scale: 100,
                 extent_w: width.max(1),
                 extent_h: height.max(1),
                 present_mode: 2,
@@ -4013,7 +4018,7 @@ impl Gpu {
         self.overlay_pipeline = block(|| self.make_pipeline(false, true, false))?;
         self.wire_pipeline = block(|| self.make_pipeline(false, false, true))?;
         self.remake_gbuffer_pipe()?;
-        self.create_targets(self.extent_w, self.extent_h)
+        self.create_targets(self.native[0], self.native[1])
     }
 
     fn destroy_color_pipelines(&mut self) {
@@ -4235,6 +4240,7 @@ impl Gpu {
                 ),
                 "image list",
             )?;
+            self.apply_scale(&formats);
             self.make_present_sems()
         }
     }
@@ -4243,6 +4249,7 @@ impl Gpu {
         if let Some(target) = self.presentation {
             self.create_swapchain(target, width, height)?;
         } else {
+            self.native = [width, height];
             self.extent_w = width;
             self.extent_h = height;
         }
@@ -4653,7 +4660,7 @@ impl Gpu {
             if self.extent_w == 0 || self.extent_h == 0 {
                 return Ok(None);
             }
-            self.recreate(self.extent_w, self.extent_h)?;
+            self.recreate_surface()?;
             self.bind_flight();
             (acquire, index) = self.acquire_index(target);
         }
@@ -4829,7 +4836,7 @@ impl Gpu {
             self.finish_hdr(slot);
             self.frame_stamp(slot, FrameStamp::Overlay);
             if let Some(image) = swap {
-                self.copy_color_to(image);
+                self.present_color(image);
                 self.image_barrier(image, 7, 1000001002, 0x1000, 0x2000, 0x1000, 0);
             }
             // The host copy is a whole picture over the bus; only a readback pays it.

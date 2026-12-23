@@ -61,7 +61,15 @@ impl Gpu {
             // Match the acquire wait stage before transitioning the first image.
             self.image_barrier(swap, 0, 7, super::pass_sync::TRANSFER, 0x1000, 0, 0x1000);
             if let Some((source, offset)) = upload {
-                self.copy_image_buffer(swap, 7, source, self.extent_w, self.extent_h, false, offset);
+                if self.scaled_output() {
+                    let color = self.color.image;
+                    self.image_barrier(color, 0, 7, 0x1000, 0x1000, 0, 0x1000);
+                    self.copy_image_buffer(color, 7, source, self.extent_w, self.extent_h, false, offset);
+                    self.image_barrier(color, 7, 6, 0x1000, 0x1000, 0x1000, 0x800);
+                    self.present_color(swap);
+                } else {
+                    self.copy_image_buffer(swap, 7, source, self.extent_w, self.extent_h, false, offset);
+                }
             } else if overlay.is_empty() {
                 let color = [0.04f32, 0.04, 0.05, 1.0];
                 #[repr(C)]
@@ -84,7 +92,7 @@ impl Gpu {
                 // The draw list is empty. This uses the normal raster pass and
                 // the same overlay shader as the next frame, without lighting.
                 self.raster_scene(self.framebuffer, self.extent_w, self.extent_h, &crate::identity_pose(), true);
-                self.copy_color_to(swap);
+                self.present_color(swap);
                 self.note_overlay_count(0);
             }
             self.image_barrier(swap, 7, 1000001002, 0x1000, 0x2000, 0x1000, 0);

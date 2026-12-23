@@ -36,6 +36,7 @@ pub fn launch_game_with_output(id: &str, title: &str, scene: &str, open: OpenPre
 
 fn run(id: &str, title: &str, scene: &Path, open: OpenPreview, mut out: PathBuf) -> Result<(), String> {
     let mut profile = false;
+    let mut render_scale = 100;
     let mut frames = None;
     let mut anisotropy = None;
     let mut aa = None;
@@ -43,10 +44,15 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview, mut out: PathBuf)
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
-                println!("{title}\n  --aa MODE   override project AA with off, fxaa, taa, fsr or dlaa at native resolution\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt in the game resources.\n  --performance-profile  record CPU, GPU and memory samples in performance-profile.log\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default {})", out.display());
+                println!("{title}\n  --aa MODE   override project AA with off, fxaa, taa, fsr or dlaa at the render resolution\n  --render-scale N  render SDR at 50 to 100 percent of window size, including UI (default 100). HDR-capable surfaces stay native.\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt in the game resources.\n  --performance-profile  record CPU, GPU and memory samples in performance-profile.log\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default {})", out.display());
                 return Ok(());
             }
             Some("--performance-profile") => profile = true,
+            Some("--render-scale") => {
+                render_scale = args.next().and_then(|n| n.to_str()?.parse::<u32>().ok())
+                    .filter(|n| (50..=100).contains(n))
+                    .ok_or("--render-scale needs a percentage from 50 to 100")?;
+            }
             Some("--aa") => {
                 let value = args.next().and_then(|n| n.into_string().ok()).ok_or("--aa needs a value")?;
                 aa = Some(genos_render::Antialias::parse(&value)?);
@@ -92,6 +98,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview, mut out: PathBuf)
     let (renderer, permit) =
         Renderer::open_with_cache(window.display, window.surface, first.width, first.height, &out.join("pipeline-cache"))?;
     let mut owner = Lifecycle::new(window, renderer, permit);
+    owner.device.set_render_scale(render_scale)?;
     owner.device.set_material_settings(materials);
     play(
         &mut owner,
@@ -121,10 +128,11 @@ fn prepare_frame(
         super::wait_deadline(Duration::from_millis(16));
         return Ok(false);
     }
+    let [width, height] = renderer.surface_extent();
     if frame.resized
         || genos_window::extent_changed(
-            renderer.width(),
-            renderer.height(),
+            width,
+            height,
             frame.width,
             frame.height,
         )
@@ -199,6 +207,8 @@ fn play(
         let size = [renderer.width(), renderer.height()];
         let viewport = size.map(f32_of);
         let (position, motion) = pointer.input(at, &gated);
+        let surface = renderer.surface_extent();
+        let position = picture_position(position, surface, size);
         let look = if active && (project.capture_mouse() || input.mouse.down(InputCode::mouse_right)) {
             super::preview::mouse_look(motion.unwrap_or_default())
         } else {
@@ -263,10 +273,10 @@ fn play(
             let interval = started.duration_since(previous.replace(started).unwrap_or(started));
             let samples = renderer.take_performance_samples().unwrap_or_default();
             let mut row = format!(
-                "CPU_US t={} interval={} input={} update={} scene={} render={} size={}x{} preview={} scoped={}\n{}",
+                "CPU_US t={} interval={} input={} update={} scene={} render={} size={}x{} preview={} scoped={} surface={}x{}\n{}",
                 elapsed.as_micros(), interval.as_micros(), (update - started).as_micros(),
                 (scene - update).as_micros(), (render - scene).as_micros(), (end - render).as_micros(),
-                size[0], size[1], project.world().is_some(), project.scope().is_some(), samples
+                size[0], size[1], project.world().is_some(), project.scope().is_some(), surface[0], surface[1], samples
             );
             let flush = elapsed >= next_memory;
             if flush {
@@ -323,4 +333,19 @@ fn menu_overlay(
             color: p.color,
         })
         .collect()
+}
+
+// Raw mouse deltas stay in device units. Only absolute hit testing follows
+// the resolution of the rendered overlay.
+fn picture_position(at: [f32; 2], surface: [u32; 2], picture: [u32; 2]) -> [f32; 2] {
+    if surface == picture {
+        return at;
+    }
+    std::array::from_fn(|i| at[i] * f32_of(picture[i]) / f32_of(surface[i].max(1)))
+}
+
+#[test]
+fn scaled_overlay_keeps_the_same_pointer_target_after_resize() {
+    assert_eq!(picture_position([640., 360.], [1280, 720], [960, 540]), [480., 270.]);
+    assert_eq!(picture_position([1720., 684.5], [3440, 1369], [2580, 1027]), [1290., 513.5]);
 }
