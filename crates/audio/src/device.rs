@@ -176,6 +176,9 @@ mod wasapi {
 
     use crate::path::{DevicePath, OpenedDevice};
 
+    const AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM: u32 = 0x8000_0000;
+    const AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY: u32 = 0x0800_0000;
+
     #[repr(C)]
     struct Guid {
         data1: u32,
@@ -325,8 +328,9 @@ mod wasapi {
                     bits: 16,
                     extra: 0,
                 };
-                let duration =
-                    i64::from(super::PERIOD_FRAMES) * 10_000_000 / i64::from(super::DEVICE_RATE);
+                // Keep two periods playing while the worker wakes to refill the third.
+                let duration = 3 * i64::from(super::PERIOD_FRAMES) * 10_000_000
+                    / i64::from(super::DEVICE_RATE);
                 let init: unsafe extern "system" fn(
                     *mut c_void,
                     u32,
@@ -336,15 +340,25 @@ mod wasapi {
                     *const WaveFormat,
                     *const Guid,
                 ) -> i32 = vcall(self.client, 3);
-                let initialized = init(self.client, 0, 0, duration, 0, &format, std::ptr::null());
+                let flags =
+                    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                let initialized = init(
+                    self.client,
+                    0,
+                    flags,
+                    duration,
+                    0,
+                    &format,
+                    std::ptr::null(),
+                );
                 if initialized < 0 {
                     return self.fail(format!("IAudioClient::Initialize failed: {initialized}"));
                 }
                 let buffer_size: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
                     vcall(self.client, 4);
                 let sized = buffer_size(self.client, std::ptr::addr_of_mut!(self.capacity));
-                if sized < 0 || self.capacity == 0 {
-                    return self.fail(format!("GetBufferSize failed: {sized}"));
+                if sized < 0 || self.capacity < super::PERIOD_FRAMES {
+                    return self.fail(format!("GetBufferSize: {sized}, {} frames", self.capacity));
                 }
                 let service: unsafe extern "system" fn(
                     *mut c_void,
@@ -372,11 +386,29 @@ mod wasapi {
             }
         }
 
+        fn ready(&mut self) -> bool {
+            if self.client.is_null() {
+                return false;
+            }
+            // SAFETY: the audio thread owns the live IAudioClient and its padding query.
+            let mut queued = 0;
+            let status = unsafe {
+                let padding: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                    vcall(self.client, 6);
+                padding(self.client, &mut queued)
+            };
+            if status >= 0 && self.capacity.saturating_sub(queued) >= super::PERIOD_FRAMES {
+                return true;
+            }
+            std::thread::park_timeout(std::time::Duration::from_millis(1));
+            false
+        }
+
         fn write(&mut self, interleaved: &[i16]) -> Result<(), &'static str> {
             if self.client.is_null() || self.render.is_null() {
                 return Err("xrun");
             }
-            unsafe { write_quantum(self.client, self.render, interleaved, self.capacity) }
+            unsafe { write_quantum(self.render, interleaved) }
         }
 
         fn close(&mut self) {
@@ -402,28 +434,14 @@ mod wasapi {
         }
     }
 
-    unsafe fn write_quantum(
-        client: *mut c_void,
-        render: *mut c_void,
-        interleaved: &[i16],
-        capacity: u32,
-    ) -> Result<(), &'static str> {
+    unsafe fn write_quantum(render: *mut c_void, interleaved: &[i16]) -> Result<(), &'static str> {
         let frames = interleaved.len() / 2;
-        let padding: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 = vcall(client, 6);
-        let mut pad = 0u32;
-        if padding(client, std::ptr::addr_of_mut!(pad)) < 0 {
-            return Err("xrun");
-        }
-        let room = capacity.saturating_sub(pad);
-        if usize::try_from(room).unwrap_or(0) < frames {
-            return Err("xrun");
-        }
         let get_buffer: unsafe extern "system" fn(*mut c_void, u32, *mut *mut i16) -> i32 =
             vcall(render, 3);
         let release_buffer: unsafe extern "system" fn(*mut c_void, u32, u32) -> i32 =
             vcall(render, 4);
         let mut dest = std::ptr::null_mut();
-        let count = u32::try_from(frames).unwrap_or(0);
+        let count = u32::try_from(frames).map_err(|_| "invalid period")?;
         if get_buffer(render, count, std::ptr::addr_of_mut!(dest)) < 0 || dest.is_null() {
             return Err("xrun");
         }
