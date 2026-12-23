@@ -46,6 +46,11 @@ impl Gpu {
 }
 
 impl Renderer {
+    /// Set this frame's remote camera. An active optic takes priority.
+    pub fn set_monitor(&mut self, view: Option<crate::monitor::MonitorView>) {
+        self.monitor = view;
+    }
+
     /// The optic the eye looks through from the next draw (`docs/systems/scopes.md`).
     /// `None` draws no lens. The frame stays at 1x
     /// ([`crate::scope::ScopeView::render_tan`]); the weapon goes through

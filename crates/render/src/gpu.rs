@@ -342,6 +342,7 @@ pub struct Renderer {
     slow_fence: Option<Duration>,
     /// The optic the eye looks through this frame (`scope.rs`); none draws no lens.
     scope: Option<crate::scope::ScopeView>,
+    monitor: Option<crate::monitor::MonitorView>,
     native_scope: bool,
     /// The lens history's jitter and camera (`scope::LensHistory`).
     lens_history: crate::scope::LensHistory,
@@ -436,6 +437,7 @@ impl Renderer {
             },
             slow_fence: None,
             scope: None,
+            monitor: None,
             native_scope: false,
             lens_history: crate::scope::LensHistory::default(),
             stream_parts: Vec::new(),
@@ -1254,6 +1256,9 @@ impl Renderer {
         let native = self.scope.as_ref()
             .filter(|_| self.native_scope && !wireframe && self.gpu.lighting_active())
             .and_then(|view| view.native_mask(camera, height, aspect));
+        let monitor = self.monitor.as_ref()
+            .filter(|_| self.scope.is_none() && !wireframe && self.gpu.lighting_active())
+            .and_then(|view| view.frame(camera, aspect, [width, height]));
         let history = self.scope.as_ref().filter(|_| native.is_none());
         let mut fresh = false;
         if history.is_some_and(crate::scope::ScopeView::temporal) {
@@ -1268,7 +1273,7 @@ impl Renderer {
         let temporal = matches!(self.gpu.antialias, Antialias::Taa | Antialias::Fsr | Antialias::Dlaa) && self.gpu.defocus == 0.
             && crate::gate::guard(crate::gate::TEMPORAL_AA)
             && self.gpu.lighting_active() && self.gpu.antialias.fxaa_layout(self.gpu.format).is_some()
-            && self.scope.is_none() && !wireframe && camera.parallel_half <= 0.
+            && self.scope.is_none() && monitor.is_none() && !wireframe && camera.parallel_half <= 0.
             && self.debug.view.mode == crate::ViewMode::Full;
         if self.gpu.temporal.mode != self.gpu.antialias {
             self.gpu.temporal.previous = None;
@@ -1294,16 +1299,17 @@ impl Renderer {
         self.shapes.begin_frame();
         self.shape_keys.resize(world.objects.len(), None);
         self.gpu.scope_mask = native;
+        self.gpu.monitor = monitor;
         let zoom = native.map(|mask| {
             self.gpu.scope_lens[7] |= crate::scope::NATIVE;
             mask.project(matrix)
-        });
+        }).or_else(|| monitor.map(|frame| frame.zoom));
         let mut mirrors = crate::mesh_mirror::visible(world, camera, &matrix, aspect, [self.width, self.height]);
         let single_view = world.reflectors.is_empty() && mirrors.is_empty();
         let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && single_view;
         let mask = native.filter(|_| opaque);
-        let indirect = opaque && self.gpu.use_indirect_plants(world);
-        let raster = pack::PlantRaster { opaque, indirect, mirrors: &mirrors };
+        let indirect = opaque && monitor.is_none() && self.gpu.use_indirect_plants(world);
+        let raster = pack::PlantRaster { opaque, indirect, remote: monitor.is_some(), mirrors: &mirrors };
         checkpoint("setup");
         let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
         self.plant_stats = stats;
@@ -1322,7 +1328,7 @@ impl Renderer {
         checkpoint("pack");
         let demand = self.gpu.demand_cache.views(
             world, camera, ([self.width, self.height], &matrix),
-            zoom.as_ref().map(|vp| (vp, f32::from_bits(self.gpu.scope_lens[2]))),
+            zoom.as_ref().map(|vp| (vp, monitor.map_or(f32::from_bits(self.gpu.scope_lens[2]), |frame| frame.power))),
             (&pack, readback), &self.gpu.streamer,
         );
         checkpoint("views");
@@ -1508,6 +1514,7 @@ impl Renderer {
         };
         self.gpu.upload_parts(&dynamic, tail)?;
         let mut pack = pack;
+        pack.monitor = monitor.map(|frame| frame.words);
         pack.scope_mask = native.filter(|_| crate::gate::guard(crate::gate::SCOPE_LIGHTING));
         if crate::gate::guard(crate::gate::TERRAIN_DEPTH) {
             pack.relative_z = relative_z;
@@ -2530,6 +2537,7 @@ struct Gpu {
     particle_stamps_pending: [bool; 2],
     /// View-projection used by the flight that stored scene depth.
     particle_view_proj: [[f32; 16]; 2],
+    monitor: Option<crate::monitor::Frame>,
     scope_mask: Option<crate::scope::ScopeMask>,
     /// The scope portal's fragment push words for this frame (`scope_portal.glsl`).
     scope_portal: [u32; crate::scope::PORTAL_WORDS],
@@ -3517,6 +3525,7 @@ impl Gpu {
                 particle_query_ready: [false, false],
                 particle_stamps_pending: [false, false],
                 particle_view_proj: [[0.0; 16]; 2],
+                monitor: None,
                 scope_mask: None,
                 scope_portal: [0; crate::scope::PORTAL_WORDS],
                 scope_lens: [0; crate::scope::LENS_WORDS],

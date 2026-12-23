@@ -382,6 +382,7 @@ void main() {
     // eye on a face that is seen from the front. A two-sided material keeps
     // its normal and its colour; its shade takes the light on either side.
     vec3 from_eye = scene.relative_z != 0.0 ? v_pos : v_pos - scene.eye.xyz;
+    if (scope_portal.raster.w < -1.) from_eye -= scene.monitor_eye.xyz - scene.eye.xyz;
     bool inside_out = false;
     // Heightfields already passed the winding test. Derivatives of large world
     // coordinates can reverse the apparent face of a patch close to the eye.

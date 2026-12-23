@@ -56,8 +56,27 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     uvec4 grid_at;
     vec4 scope_mask; // NDC centre, radius in half heights, magnification
     vec4 scope_offset; // xy clip translation per unit w
+    vec4 monitor_eye; // w is one for a live feed
+    vec4 monitor_forward;
+    vec4 monitor_right;
+    vec4 monitor_down;
+    vec4 monitor_inverse[6]; // three inverse homography rows per display
     uvec4 tail[];
 } scene;
+
+int monitor_panel(vec2 ndc, out vec2 uv) {
+    vec3 p = vec3(ndc, 1.);
+    for (int i = 0; i < 6; i += 3) {
+        vec3 q = vec3(dot(scene.monitor_inverse[i].xyz, p),
+                      dot(scene.monitor_inverse[i+1].xyz, p),
+                      dot(scene.monitor_inverse[i+2].xyz, p));
+        if (max(abs(q.x), abs(q.y)) < q.z) {
+            uv = q.xy / q.z;
+            return i / 3;
+        }
+    }
+    return -1;
+}
 
 vec3 scene_world(vec3 p) {
     return scene.relative_z != 0.0 ? p + scene.eye.xyz : p;

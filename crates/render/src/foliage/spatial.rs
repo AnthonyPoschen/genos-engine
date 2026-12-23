@@ -147,6 +147,22 @@ impl Batch {
 }
 
 impl Index {
+    /// A scope is contained by the main view. An independent sensor can
+    /// also see whole batches behind the viewer, with separate occlusion.
+    pub(crate) fn classify_views(&self, view: &View<'_>, remote: Option<&[f32; 16]>, stats: &mut PlantCullStats) -> Vec<Visibility> {
+        use Visibility::{Both, Hidden, Lens, Main};
+        let mut flags = self.classify(view, stats);
+        if let Some(vp) = remote {
+            let sensor = View { vp, lens: None, terrain: None, mask: None, wind: view.wind };
+            for (main, feed) in flags.iter_mut().zip(self.classify(&sensor, stats)) {
+                if feed != Hidden {
+                    *main = if *main == Main { Both } else { Lens };
+                }
+            }
+        }
+        flags
+    }
+
     pub(crate) fn envelope(&self, id: u16) -> Bounds {
         let p = &self.plants[usize::from(id)];
         let mut bounds = p.envelope();

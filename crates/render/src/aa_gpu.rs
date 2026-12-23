@@ -406,11 +406,22 @@ impl Gpu {
             self.bind_raster_set();
             let viewport = [0.0f32, 0.0, width as f32, height as f32, 0.0, 1.0];
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
-            for zoomed in [false, true].into_iter().take(if native.is_some() { 2 } else { 1 }) {
+            let passes = if self.monitor.is_some() { 3 } else if native.is_some() { 2 } else { 1 };
+            for pass in 0..passes {
+                let zoomed = pass != 0;
                 let mut portal = self.scope_portal_words();
                 portal[12..].fill(0);
                 let mut scissor = full;
                 let mut projection = *matrix;
+                if let Some(frame) = self.monitor {
+                    let side = if zoomed {
+                        let Some(panel) = frame.panels[pass - 1] else { continue };
+                        projection = panel.projection;
+                        scissor = panel.scissor.map(|v| v as i32);
+                        -1. - pass as f32
+                    } else { 2. };
+                    portal[12..].copy_from_slice(&[2. / width as f32, 2. / height as f32, 0., side].map(f32::to_bits));
+                }
                 if let Some(mask) = native {
                     let radius = mask.radius * height as f32 * 0.5;
                     let cx = (1. + mask.centre[0]) * width as f32 * 0.5;
@@ -490,7 +501,7 @@ impl Gpu {
                     }
                 }
             }
-            if native.is_some() {
+            if passes > 1 {
                 (self.fns.cmd_scissor)(self.cmd, 0, 1, full.as_ptr());
             }
         }

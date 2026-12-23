@@ -387,3 +387,38 @@ fn horseshoe_grows_with_power_and_only_the_centre_lights_up() {
         assert!((0..4).any(bright), "missing central aim mark at {power}x");
     }
 }
+
+/// The chart is behind the viewing eye and only visible to the remote camera.
+#[test]
+fn two_displays_share_a_remote_zoom_and_keep_the_middle_clear() {
+    use genos_render::monitor::{MonitorView, Screen};
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let eye = base_camera();
+    let (right, up, forward) = eye.basis();
+    let screens = [-0.33, 0.33].map(|offset| Some(Screen {
+        center: eye.position + forward + right * offset,
+        right: right * 0.24,
+        up: up * 0.16,
+    }));
+    let mut camera = eye.clone();
+    camera.yaw += std::f32::consts::PI;
+    camera.position += right * 10.;
+    let (world, _) = sf::chart_world(&camera, false);
+    let mut previous = 0;
+    for (name, tan) in [("panels.ppm", 0.4), ("zoom.ppm", 0.4 / 60.)] {
+        camera.view_tan = tan;
+        renderer.set_monitor(Some(MonitorView { camera: camera.clone(), screens }));
+        let frame = settle_n(window, renderer, &world, &eye, SETTLE);
+        dump(name, &frame);
+        let luma = frame.luma();
+        let row = &luma[240 * 640..241 * 640];
+        let lit = |line: &[f64]| line.iter().filter(|v| **v > 100.).count();
+        let left = lit(&row[..300]);
+        let right = lit(&row[340..]);
+        assert_eq!(lit(&row[300..340]), 0);
+        assert!(left.abs_diff(right) <= 2 && left > previous, "{name} left {left} right {right}");
+        previous = left;
+    }
+}

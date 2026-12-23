@@ -561,6 +561,11 @@ pub trait Preview {
         0.0
     }
 
+    /// A live feed on world-space displays.
+    fn monitor(&self) -> Option<genos_render::monitor::MonitorView> {
+        None
+    }
+
     /// The optic for this frame of the live scene. Return None to lower it.
     fn scope(&self) -> Option<genos_render::scope::ScopeView> {
         None
@@ -753,6 +758,7 @@ pub(super) fn apply_graphics(
         }
         Some(scope)
     });
+    renderer.set_monitor(preview.filter(|p| p.world().is_none()).and_then(Preview::monitor));
     renderer.set_native_scope(scope.is_some());
     renderer.set_scope(scope);
 }

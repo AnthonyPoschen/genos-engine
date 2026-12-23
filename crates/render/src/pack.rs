@@ -206,6 +206,7 @@ pub struct Pack {
     pub eye: [f32; 3],
     pub(crate) terrain_horizon_m: f32,
     pub(crate) relative_z: f32,
+    pub(crate) monitor: Option<[[f32; 4]; 10]>,
     pub(crate) scope_mask: Option<crate::scope::ScopeMask>,
     pub floor_center: [f32; 3],
     pub floor_half_x: f32,
@@ -553,6 +554,7 @@ pub(crate) struct PlantRaster<'a> {
     pub mirrors: &'a [crate::mesh_mirror::MeshMirror],
     pub opaque: bool,
     pub indirect: bool,
+    pub remote: bool,
 }
 
 pub(crate) fn pack_frame_with_lens(
@@ -567,7 +569,7 @@ pub(crate) fn pack_frame_with_lens(
     use crate::foliage::{PlantCulling, PlantCullStats, spatial::View};
     let mut stats = PlantCullStats::default();
     let mut view = View {
-        vp: view_proj, lens, wind: world.plant_wind, terrain: None,
+        vp: view_proj, lens: lens.filter(|_| !raster.remote), wind: world.plant_wind, terrain: None,
         mask: mask.filter(|_| matches!(world.plant_culling, PlantCulling::HiZ | PlantCulling::Gpu | PlantCulling::Hierarchy | PlantCulling::Mask)),
     };
     let terrain_grid = world.plant_occluder.as_ref().filter(|_| {
@@ -584,11 +586,12 @@ pub(crate) fn pack_frame_with_lens(
     let (fire, puffs) = particles::medium(world, eye);
     let mut panes = Vec::new();
     for (index, object) in world.objects.iter().enumerate() {
+        let remote = raster.remote && !particle_cards(object) && lens.is_some_and(|vp| world.object_in_view(object, vp));
         if let DrawKind::Mesh { surface: Some(slot), vertices, color, pose, .. } = &object.kind {
             if let Some((glass, roughness)) = world.surfaces.get(*slot)
                 .and_then(|s| s.glass.map(|g| (g, s.roughness)))
             {
-                if !object.hidden && world.object_in_view(object, view_proj) {
+                if !object.hidden && (remote || world.object_in_view(object, view_proj)) {
                     let [x, y, z] = object.bounds.center;
                     let depth = view_proj[2] * x + view_proj[6] * y + view_proj[10] * z;
                     panes.push((depth, vertices, pose, *color, glass, roughness));
@@ -611,7 +614,7 @@ pub(crate) fn pack_frame_with_lens(
             if world.plants.contains_key(slot));
         let reflect = !plant && (!world.reflectors.is_empty() || raster.mirrors.iter()
             .any(|mirror| mirror.sees(object.live_bounds(&world.scene), eye)));
-        if object.hidden || (!reflect && !world.object_in_view(object, view_proj)) {
+        if object.hidden || (!reflect && !remote && !world.object_in_view(object, view_proj)) {
             continue;
         }
         let color = object_color(world, object);
@@ -682,9 +685,9 @@ pub(crate) fn pack_frame_with_lens(
                     Some(DrawKind::Mesh { surface: Some(slot), .. }) if world.plants.contains_key(slot) => {
                         let batch = &world.plants[slot];
                         let branches = world.plant_branches.get(slot);
-                        let flags = (world.plant_culling != PlantCulling::Linear).then(|| {
+                        let flags = (raster.remote || world.plant_culling != PlantCulling::Linear).then(|| {
                             visibility.entry(batch.family).or_insert_with(|| {
-                                batch.index.classify(&view, &mut stats)
+                                batch.index.classify_views(&view, lens.filter(|_| raster.remote), &mut stats)
                             }).as_slice()
                         });
                         let (original, other) = batch.members.split_at(branches.map_or(batch.members.len(), |b| b.original_count));
@@ -815,6 +818,7 @@ pub(crate) fn pack_frame_with_lens(
         eye,
         terrain_horizon_m: world.terrain_horizon_m,
         relative_z: 0.0,
+        monitor: None,
         scope_mask: None,
         floor_center: floor_center_of(&world.scene),
         floor_half_x: world.scene.floor.half_x,
@@ -1284,7 +1288,7 @@ pub(crate) fn shape_corners(world: &World, view_proj: &[f32; 16]) -> Vec<[f32; 3
 
 /// Byte offset of the tail in the scene block (scene_data.glsl): the fixed fields end
 /// here and the lamps, occluders and grid words follow.
-pub const SCENE_TAIL: usize = 288;
+pub const SCENE_TAIL: usize = 288 + 10 * 16;
 
 /// Bytes matching the std430 scene block the shaders read (scene_data.glsl): the fixed
 /// fields, then a tail of 16-byte words with the lamps (two words each), the occluders
@@ -1375,6 +1379,9 @@ pub fn scene_bytes(pack: &Pack) -> Vec<u8> {
         push_u32(&mut bytes, value);
     }
     for value in pack.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words) {
+        push_f32(&mut bytes, value);
+    }
+    for value in pack.monitor.unwrap_or_default().into_iter().flatten() {
         push_f32(&mut bytes, value);
     }
     debug_assert_eq!(bytes.len(), SCENE_TAIL);

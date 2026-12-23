@@ -35,6 +35,7 @@ mod reflections;
 mod reflections_grade;
 mod restir_live;
 mod scene_mesh;
+pub mod monitor;
 pub mod scope;
 mod shown_age;
 mod terrain;

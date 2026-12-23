@@ -52,6 +52,24 @@ widened the moving edge to 1.99 pixels. The native projection measured
 of a lamp on a wall. With the `scope_lighting` guard disabled, the bright spot
 stays at 1× while the wall moves to 4×.
 
+## Displays with a separate camera
+
+Use `Preview::monitor` or `Renderer::set_monitor` for a live feed on one or
+two unobstructed panels. Pass the camera and each panel's world centre,
+half-width vector to the right and half-height vector up. Both panels use
+the first panel's aspect ratio. Omit folded or covered panels. Facing away
+from all panels skips the feed. A weapon optic takes priority.
+
+The native lens path draws the sensor frustum inside each panel's projected
+edges. It shares geometry and lighting with the main picture. Plants and
+objects behind the viewer can still appear on the panels. The project must
+keep the sensor's scenery loaded. Water, reflections and particles still use
+the main view. The panels act as openings and need a clear line of sight.
+
+Run `cargo test -p genos-render --test scope_picture two_displays` for a
+backwards-facing camera at 1× and 60×. Check `panels.ppm` and `zoom.ppm`
+under `target/tmp/scope_picture` for matching images and a clear centre.
+
 ## Screen lens intent
 
 - **One 1x frame.** The world is rendered once at the base tangent (`ScopeView::render_tan`). Nothing outside the lens zooms. The weapon goes through `scope::viewmodel_pose` only to keep the eyepiece past the 5 cm near plane (a uniform scale about the eye).

@@ -208,7 +208,13 @@ const vec4 LIGHTING_MISS = vec4(-1.0, 0.0, 0.0, 0.0);
 // scene.view_up.w is 0 for a perspective view. Above 0 the view is parallel
 // and it is half the picture's height in metres: every ray runs along the
 // view, and starts at the pixel's place on the plane through the eye.
+bool monitor_pixel(uvec2 p, out vec2 uv) {
+    vec2 ndc = (vec2(p) + 0.5) * (2. / vec2(pc.dims.xy)) - 1.;
+    return monitor_panel(ndc, uv) >= 0;
+}
 vec3 lighting_eye_origin(uvec2 p) {
+    vec2 uv;
+    if (scene.monitor_eye.w > 0. && monitor_pixel(p, uv)) return scene.monitor_eye.xyz;
     float half_height = scene.view_up.w;
     if (!(half_height > 0.0)) {
         return scene.eye.xyz;
@@ -219,6 +225,10 @@ vec3 lighting_eye_origin(uvec2 p) {
            + ndc.y * half_height * scene.view_up.xyz;
 }
 vec3 lighting_eye_dir(uvec2 p) {
+    vec2 uv;
+    if (scene.monitor_eye.w > 0. && monitor_pixel(p, uv)) {
+        return normalize(scene.monitor_forward.xyz + uv.x * scene.monitor_right.xyz + uv.y * scene.monitor_down.xyz);
+    }
     if (scene.view_up.w > 0.0) {
         return scene.view_forward.xyz;
     }

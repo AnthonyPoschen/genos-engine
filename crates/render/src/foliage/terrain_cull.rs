@@ -473,6 +473,7 @@ mod tests {
                     mirrors: &[],
                     opaque,
                     indirect: false,
+                    remote: false,
                 },
             );
             (
