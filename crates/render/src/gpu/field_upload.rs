@@ -14,8 +14,9 @@ impl Gpu {
             || self.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1);
         let start = timed.then(std::time::Instant::now);
         let elapsed = || start.map_or(0, |t| t.elapsed().as_micros());
+        let fields = key;
         self.cone.voxel_inputs = key;
-        let (key, geometry) = landscape.keys(key);
+        let (key, geometry) = self.instance_trees.keys(landscape, key);
         let keys = elapsed();
         let report = |gpu: &mut Self, mode: &str, parts: u128| {
             if timed {
@@ -56,7 +57,7 @@ impl Gpu {
         if !repack {
             let mut trees = std::mem::take(&mut self.instance_trees);
             let start = tail_at + parts.emission.len();
-            trees.update(landscape, geometry, false, |at, data| {
+            trees.update(landscape, geometry, (fields, key), false, |at, data| {
                 self.mark_field((start + at) * 4, &crate::mesh_field::words_bytes(data));
             });
             self.instance_trees = trees;
@@ -70,7 +71,7 @@ impl Gpu {
         words.extend(crate::mesh_field::field_parts(live, true).data);
         words.extend(parts.emission);
         let start = words.len();
-        let capacity = self.instance_trees.update(landscape, geometry, true, |at, data| {
+        let capacity = self.instance_trees.update(landscape, geometry, (fields, key), true, |at, data| {
             words.resize(words.len().max(start + at + data.len()), 0);
             words[start + at..start + at + data.len()].copy_from_slice(data);
         });
