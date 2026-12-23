@@ -29,6 +29,8 @@ layout(std430, set = 0, binding = 0) readonly buffer WaterData {
     vec4 sunlight; // incident light on a horizontal patch
     vec4 ambient;  // scaled sky RGB, crest foam enabled
     vec4 lens;   // local surface normal, near distance (0 outside the crossing)
+    vec4 scope_mask;   // NDC centre, height-relative radius, magnification
+    vec4 scope_offset;
     vec4 grid;   // columns (0 for CPU geometry), rows, wave count, shore cap
     vec4 sea;    // camera-relative level, depth, reserved
     vec4 wave_data[16]; // 8 pairs of vec4, see OceanWave

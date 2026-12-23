@@ -18,6 +18,9 @@ vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss, float range) {
     float travel = dot(ray, water.forward.xyz);
     vec2 projected = vec2(dot(ray, water.right.xyz) / water.up.w, -dot(ray, water.up.xyz));
     vec2 slope = GRADE_HALF * projected / water.eye.w - travel * (uv - GRADE_HALF);
+    if (v_zoom != 0) {
+        slope = GRADE_HALF * (projected * water.scope_mask.w / water.eye.w - travel * water_ndc(uv) * water.scope_mask.w);
+    }
     // A ray along the viewing direction cannot find a different screen sample.
     float pixels = length(slope * water.params.zw);
     if (pixels * far_limit < start) return miss;
@@ -27,6 +30,7 @@ vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss, float range) {
         float z = start + travel * t;
         if (z <= DEPTH_ALONG_EPS) break;
         vec2 at = uv + slope * (t / z);
+        if (in_scope(at) != (v_zoom != 0)) break;
         if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(1.0)))) break;
         float depth = textureLod(scene_depth, at, 0.0).r;
         if (depth < 1.0 && forward_distance(depth) <= z) {
@@ -38,6 +42,7 @@ vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss, float range) {
                 float mid = (lo + hi) * GRADE_HALF;
                 float ahead = start + travel * mid;
                 vec2 candidate = uv + slope * (mid / ahead);
+                if (in_scope(candidate) != (v_zoom != 0)) return miss;
                 float d = textureLod(scene_depth, candidate, 0.0).r;
                 float dz = ahead - forward_distance(d);
                 if (d < 1.0 && dz >= 0.0) {
@@ -49,7 +54,7 @@ vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss, float range) {
                 }
             }
             // Convert the axial gap to world distance along the pixel ray.
-            vec2 screen = (at * NDC_SCALE - 1.0) * vec2(water.up.w, 1.0) * water.eye.w;
+            vec2 screen = water_ndc(at) * vec2(water.up.w, 1.0) * water.eye.w;
             if (gap * length(vec3(screen, 1.0)) > thickness || hi * ray.y <= min_rise) break;
             vec2 border = min(at, vec2(1.0) - at);
             float weight = smoothstep(0.0, edge_fade, min(border.x, border.y))

@@ -9,6 +9,7 @@ layout(location = 3) in float v_shade;
 layout(location = 4) in vec2 v_uv;
 layout(location = 5) flat in vec4 v_appearance; // scattering RGB, relative clarity
 layout(location = 6) in vec2 v_river;
+layout(location = 7) flat in int v_zoom;
 layout(location = 0) out vec4 out_color;
 
 #include "water_data.glsl"
@@ -21,6 +22,17 @@ const float HIT_MIN_T = 0.01;
 const float MISS_T = 1.0e9;
 const float COUNT_ROUND = 0.5;
 const float NDC_SCALE = 2.0;
+
+bool in_scope(vec2 uv) {
+    if (water.scope_mask.w <= 1.0) return false;
+    vec2 delta = (uv * NDC_SCALE - 1.0 - water.scope_mask.xy) * vec2(water.up.w, 1.0);
+    return dot(delta, delta) < water.scope_mask.z * water.scope_mask.z;
+}
+
+vec2 water_ndc(vec2 uv) {
+    vec2 ndc = uv * NDC_SCALE - 1.0;
+    return in_scope(uv) ? (ndc - water.scope_offset.xy) / water.scope_mask.w : ndc;
+}
 const float DEPTH_ALONG_EPS = 1.0e-4;
 const float NORMAL_EPS = 1.0e-8;
 const float CLEAR_DEPTH = 0.9995;
@@ -76,7 +88,7 @@ vec3 nearest_plane(vec3 origin, vec3 dir, vec3 miss) {
 vec3 reconstruct(float depth, vec2 frag) {
     vec2 size = max(water.params.zw, vec2(1.0));
     vec2 uv = frag / size;
-    vec2 ndc = uv * NDC_SCALE - 1.0;
+    vec2 ndc = water_ndc(uv);
     float hx = ndc.x * water.up.w * water.params.y;
     float hy = -ndc.y * water.params.y;
     vec3 dir = normalize(water.forward.xyz + water.right.xyz * hx + water.up.xyz * hy);
@@ -335,7 +347,10 @@ vec3 sampled_surface(vec2 uv, float depth) {
         vec2 offset = vec2(dot(hit, water.right.xyz) / water.up.w, -dot(hit, water.up.xyz));
         float ahead = dot(hit, water.forward.xyz);
         vec2 bent = GRADE_HALF + GRADE_HALF * offset / (max(ahead, DEPTH_ALONG_EPS) * water.eye.w);
-        if (ahead <= 0.0 || any(lessThan(bent, vec2(0.0))) || any(greaterThan(bent, vec2(1.0)))
+        if (v_zoom != 0) {
+            bent = GRADE_HALF + (bent - GRADE_HALF) * water.scope_mask.w + GRADE_HALF * water.scope_offset.xy;
+        }
+        if (ahead <= 0.0 || in_scope(bent) != (v_zoom != 0) || any(lessThan(bent, vec2(0.0))) || any(greaterThan(bent, vec2(1.0)))
             || texture(scene_depth, bent).r <= gl_FragCoord.z) {
             bent = uv;
         }
@@ -362,9 +377,11 @@ vec3 sampled_surface(vec2 uv, float depth) {
 void main() {
     vec2 frag = gl_FragCoord.xy;
     vec2 uv = frag / max(water.params.zw, vec2(1.0));
+    // The underwater overlay covers both views once. Surface geometry has two projections.
+    if (v_shade != 0.0 && in_scope(uv) != (v_zoom != 0)) discard;
     float depth = texture(scene_depth, uv).r;
     if (v_shade == 0.0) {
-        vec2 screen = (uv * NDC_SCALE - 1.0) * vec2(water.up.w, 1.0) * water.eye.w;
+        vec2 screen = water_ndc(uv) * vec2(water.up.w, 1.0) * water.eye.w;
         vec3 view = water.forward.xyz + screen.x * water.right.xyz - screen.y * water.up.xyz;
         float coverage = 1.0;
         if (water.lens.w > 0.0) {

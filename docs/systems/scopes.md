@@ -42,8 +42,8 @@ in one projection even if it is hidden in the other.
 The screen lens takes over if the camera centre leaves the glass, the mask
 extends off screen or the aperture lacks room for refraction and filtering.
 Wireframe and orthographic views also use the screen lens. Read `native_scope_active()`
-after drawing. This experiment covers opaque scene geometry and foliage. The
-later water and reflection passes still assume the main
+after drawing. Water uses the same mask, magnification and offset as opaque geometry. The
+underwater overlay reconstructs each ray once. Mirrors still assume the main
 camera. The benchmark uses fixed fallback lighting.
 Run `cargo test -p genos-render --test gate_presented native_glass -- --nocapture`
 to compare the edge width before and during a turn. The old screen lens

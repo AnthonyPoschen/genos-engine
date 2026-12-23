@@ -14,7 +14,7 @@ use crate::world::{Reflector, ReflectorKind, ShadePlane};
 /// Reflectors and shade planes share [`crate::reflections::REFLECTOR_CAP`].
 const PLANES: usize = crate::reflections::REFLECTOR_CAP;
 const WATER_BYTES: u64 =
-    11 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
+    13 * 16 + (PLANES as u64) * 80 + (crate::water_mesh::WAKE_CAP as u64) * 32
     + (OCEAN_BLOCKS as u64) * 16;
 const LINK_BYTES: u64 = 13 * 16;
 const GGX_BYTES: u64 = 6 * std::mem::size_of::<GpuVertex>() as u64;
@@ -496,6 +496,8 @@ impl Gpu {
 
     fn draw_water_surfaces(&self, matrix: &[f32; 16]) {
         let r = &self.reflection;
+        // The second instance range uses the lens projection and the same depth.
+        let views = if self.scope_mask.is_some() { 2 } else { 1 };
         self.begin_target_pass(self.keep_pass_store, self.framebuffer, false);
         unsafe {
             (self.fns.cmd_bind_pipe)(self.cmd, 0, r.water_pipe);
@@ -516,12 +518,12 @@ impl Gpu {
                     continue;
                 }
                 let [x, y, width, height] = plane.scissor;
-                if width == 0 || height == 0 {
+                if views == 2 || width == 0 || height == 0 {
                     self.set_scissor(0, 0, self.extent_w, self.extent_h);
                 } else {
                     self.set_scissor(x, y, width, height);
                 }
-                (self.fns.cmd_draw)(self.cmd, 6, 1, r.quad_first + index * 6, 0);
+                (self.fns.cmd_draw)(self.cmd, 6, views, r.quad_first + index * 6, 0);
             }
             self.set_scissor(0, 0, self.extent_w, self.extent_h);
             if r.water.overlay() {
@@ -534,7 +536,7 @@ impl Gpu {
                 project(&relative);
                 (self.fns.cmd_bind_pipe)(self.cmd, 0, r.surface_pipe);
                 let cells = r.water.ocean.as_ref().map_or(1, |grid| grid.cells);
-                (self.fns.cmd_draw)(self.cmd, r.water.count, cells, r.water.first, 0);
+                (self.fns.cmd_draw)(self.cmd, r.water.count, cells * views, r.water.first, 0);
             }
             (self.fns.cmd_end_rp)(self.cmd);
         }
@@ -734,6 +736,9 @@ impl Gpu {
         push4(&mut bytes, &mut at, surface.light.sunlight);
         push4(&mut bytes, &mut at, surface.light.ambient);
         push4(&mut bytes, &mut at, surface.lens);
+        for value in self.scope_mask.map_or([0.; 8], crate::scope::ScopeMask::lighting_words) {
+            push(&mut bytes, &mut at, value);
+        }
         debug_assert_eq!(at + OCEAN_BLOCKS * 16, bytes.len());
         if let Some(grid) = &surface.ocean {
             for &block in grid.blocks.as_ref() {

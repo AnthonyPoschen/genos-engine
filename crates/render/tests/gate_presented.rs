@@ -2497,6 +2497,11 @@ fn grass_clumps_thin_across_the_valley_from_35_m() {
 }
 
 #[test]
+fn native_glass_water_follows_the_magnified_horizon() {
+    vegetation::scoped_water();
+}
+
+#[test]
 fn native_glass_resolves_the_chart_and_preserves_the_periphery() {
     vegetation::native_glass_resolves_the_chart_and_preserves_the_periphery();
 }

@@ -151,3 +151,37 @@ pub(super) fn shared_branches_match_whole_plants() -> Result<(), String> {
     assert!(changed < 100, "indirect shrub draws changed {changed} channels");
     Ok(())
 }
+
+pub(super) fn scoped_water() {
+    let (_gpu, mut owner) = open_size(sf::WIDTH, sf::HEIGHT);
+    let mut camera = Camera::new(0., 0., 0.);
+    camera.position.y = 1.;
+    camera.view_tan = sf::BASE_TAN;
+    owner.device.set_scope(Some(sf::acog_view([0.; 3], sf::measure_settings())));
+    owner.device.set_native_scope(true);
+    for pitch in [0.035, -0.035] {
+        camera.pitch = pitch;
+        let mut world = sf::wall_world(&camera);
+        world.scene.water.add_ocean(0., 30., Vec::new()).expect("flat ocean");
+        let mut draw = |water| {
+            world.scene.reflections.water = water;
+            PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera).luma()
+        };
+        let dry = draw(false);
+        let wet = draw(true);
+        assert!(owner.device.native_scope_active());
+        // The 1x ray here points down by about 0.1 rad. Through the 4x
+        // lens it points down by only 0.025 rad relative to the aim.
+        let delta = |x: usize| {
+            let at: usize = 282 * 640 + x;
+            (dry[at] - wet[at]).abs()
+        };
+        eprintln!("pitch={pitch} lens={} outside={}", delta(330), delta(500));
+        assert!(delta(500) > 50.);
+        if pitch > 0. {
+            assert!(delta(330) < 4., "ocean covered the wall above the horizon");
+        } else {
+            assert!(delta(330) > 50., "missing water below the horizon");
+        }
+    }
+}

@@ -11,6 +11,7 @@ layout(location = 4) in vec2 in_uv;
 layout(location = 6) in vec4 in_weights;
 layout(location = 5) flat out vec4 v_appearance;
 layout(location = 6) out vec2 v_river;
+layout(location = 7) flat out int v_zoom;
 layout(location = 0) out vec3 v_pos;
 layout(location = 1) out vec3 v_albedo;
 layout(location = 2) out vec3 v_normal;
@@ -26,6 +27,8 @@ OceanWave ocean_wave(int i) {
 
 void main() {
     int columns = int(water.grid.x);
+    int cells = in_shade < 0.0 ? max(1, columns * int(water.grid.y)) : 1;
+    v_zoom = int(gl_InstanceIndex >= cells);
     v_shade = in_shade;
     v_river = vec2(in_weights.w, in_weights.w * in_uv.x);
     v_appearance = vec4(in_weights.rgb, in_uv.y);
@@ -36,7 +39,8 @@ void main() {
         v_normal = in_normal;
         v_uv = in_uv;
     } else {
-        ivec2 cell = ivec2(gl_InstanceIndex % columns, gl_InstanceIndex / columns);
+        int index = gl_InstanceIndex - v_zoom * cells;
+        ivec2 cell = ivec2(index % columns, index / columns);
         ivec2 corner = cell + ivec2(in_pos.xz);
         vec2 xz = vec2(water.axes[corner.x].x, water.axes[corner.y].y);
         OceanSample wave = ocean_sample(xz, int(water.grid.z), water.sea.y, water.grid.w);
@@ -46,4 +50,7 @@ void main() {
         v_uv = vec2(wave.compression, in_uv.y);
     }
     gl_Position = pc.view_proj * vec4(v_pos, 1.0);
+    if (v_zoom != 0) {
+        gl_Position.xy = gl_Position.xy * water.scope_mask.w + water.scope_offset.xy * gl_Position.w;
+    }
 }
