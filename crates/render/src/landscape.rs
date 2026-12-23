@@ -266,10 +266,10 @@ impl<'a> Landscape<'a> {
         (!object.hidden).then_some(*pose)
     }
 
-    fn trees(&self, moving: &[bool], dynamic: bool, roots_at: &[usize]) -> [Vec<u32>; 2] {
+    fn trees(&self, moving: &[bool], dynamic: bool, roots_at: &[usize], mut owners: Option<&mut [Vec<(u32, u32)>; 2]>) -> [Vec<u32>; 2] {
         let mut boxes = [Vec::new(), Vec::new()];
         let mut instances = [Vec::new(), Vec::new()];
-        for ((part, &moves), &root) in self.parts.iter().zip(moving).zip(roots_at) {
+        for (index, ((part, &moves), &root)) in self.parts.iter().zip(moving).zip(roots_at).enumerate() {
             if moves != dynamic {
                 continue;
             }
@@ -303,15 +303,16 @@ impl<'a> Landscape<'a> {
                 }
                 let layer = usize::from(part.detail);
                 boxes[layer].push(world);
-                instances[layer].push((word(root + node), rows));
+                instances[layer].push((word(root + node), rows, word(index)));
             }
         }
         std::array::from_fn(|layer| {
             if boxes[layer].is_empty() {
+                if let Some(entries) = owners.as_mut() { entries[layer].clear(); }
                 return Vec::new();
             }
             let emit = |data: &mut Vec<u32>, i: usize| {
-                let (root, rows) = instances[layer][i];
+                let (root, rows, _) = instances[layer][i];
                 data.push(root);
                 data.extend(rows.into_iter().flatten().map(f32::to_bits));
             };
@@ -321,7 +322,12 @@ impl<'a> Landscape<'a> {
                 moving_tree(&boxes[layer], &mut ids, &mut words, &emit);
                 words
             } else {
-                encode(&boxes[layer], None, emit)
+                let entries = &mut owners.as_mut().expect("static tree owners")[layer];
+                entries.clear();
+                encode(&boxes[layer], None, |data, i| {
+                    entries.push((word(data.len()), instances[layer][i].2));
+                    emit(data, i);
+                })
             }
         })
     }
@@ -339,6 +345,8 @@ pub(crate) struct InstanceTrees {
     poses: Vec<Option<[f32; 16]>>,
     moving: Vec<bool>,
     fixed: [Vec<u32>; 2],
+    // Word offset and owner of each static subtree instance.
+    owners: [Vec<(u32, u32)>; 2],
     detail_start: usize,
 }
 
@@ -404,6 +412,7 @@ impl InstanceTrees {
         let capacity = 2 + parts.iter().map(|p| p.roots.len()).sum::<usize>()
             * (2 * NODE_WORDS + INSTANCE_WORDS);
         let mut rebuild = self.geometry != geometry;
+        let mut promoted = false;
         if rebuild {
             self.pack_triangles(parts, capacity);
             self.geometry = geometry;
@@ -415,7 +424,7 @@ impl InstanceTrees {
                 let next = landscape.pose(part);
                 if !*moving && next != *pose {
                     *moving = true;
-                    rebuild = true;
+                    promoted = true;
                 }
                 *pose = next;
             }
@@ -423,14 +432,31 @@ impl InstanceTrees {
         if parts.is_empty() {
             return 0;
         }
+        let dynamic = landscape.trees(&self.moving, true, &self.roots_at, None);
+        // A moving instance gets a new box in the dynamic tree. Invalidate its
+        // old references in place. The unchanged boxes stay conservative for
+        // every remaining caster. Compact if both forests no longer fit.
+        let required = 2 + self.fixed.iter().chain(&dynamic).map(Vec::len).sum::<usize>();
+        rebuild |= required > capacity;
         if rebuild {
-            self.fixed = landscape.trees(&self.moving, false, &self.roots_at);
+            self.fixed = landscape.trees(&self.moving, false, &self.roots_at, Some(&mut self.owners));
         }
-        let dynamic = landscape.trees(&self.moving, true, &self.roots_at);
         let mut ends = [0; 2];
         let mut at = 2;
         for layer in 0..2 {
-            if full || rebuild || (layer == 1 && self.detail_start != at) {
+            let whole = full || rebuild || (layer == 1 && self.detail_start != at);
+            if promoted && !rebuild {
+                for &(offset, owner) in &self.owners[layer] {
+                    let root = &mut self.fixed[layer][offset as usize];
+                    if self.moving[owner as usize] && *root != 0 {
+                        *root = 0;
+                        if !whole {
+                            write(at + offset as usize, &[0]);
+                        }
+                    }
+                }
+            }
+            if whole {
                 write(at, &self.fixed[layer]);
             }
             if layer == 1 {
