@@ -18,8 +18,13 @@ use std::{
 
 /// Start the project's Play session directly from an installed directory.
 pub fn launch_game(id: &str, title: &str, scene: &str, open: OpenPreview) -> ! {
+    launch_game_with_output(id, title, scene, open, PathBuf::from("genos-debug/game"))
+}
+
+/// Start an installed game with a project-selected writable output directory.
+pub fn launch_game_with_output(id: &str, title: &str, scene: &str, open: OpenPreview, out: PathBuf) -> ! {
     genos_window::release_driver_on_process_exit();
-    match run(id, title, Path::new(scene), open) {
+    match run(id, title, Path::new(scene), open, out) {
         Ok(()) => genos_window::exit(0),
         Err(error) => {
             eprintln!("{title}: {error}");
@@ -28,16 +33,15 @@ pub fn launch_game(id: &str, title: &str, scene: &str, open: OpenPreview) -> ! {
     }
 }
 
-fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), String> {
+fn run(id: &str, title: &str, scene: &Path, open: OpenPreview, mut out: PathBuf) -> Result<(), String> {
     let mut frames = None;
     let mut anisotropy = None;
     let mut aa = None;
-    let mut out = PathBuf::from("genos-debug/game");
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
-                println!("{title}\n  --aa MODE   override project AA with off, fxaa, taa, fsr or dlaa at native resolution\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt beside the executable.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default genos-debug/game beside the executable)");
+                println!("{title}\n  --aa MODE   override project AA with off, fxaa, taa, fsr or dlaa at native resolution\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt in the game resources.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default {})", out.display());
                 return Ok(());
             }
             Some("--aa") => {
@@ -65,6 +69,10 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
     }
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let root = exe.parent().ok_or("missing game directory")?;
+    #[cfg(target_os = "macos")]
+    let resources = root.parent().map(|dir| dir.join("Resources"));
+    #[cfg(target_os = "macos")]
+    let root = resources.as_deref().filter(|dir| root.ends_with("Contents/MacOS") && dir.is_dir()).unwrap_or(root);
     env::set_current_dir(root).map_err(|e| e.to_string())?;
     let materials = super::materials::load(anisotropy.as_deref())?;
     let mut live = LiveScene::open_game(root, scene, &out)?;
@@ -79,7 +87,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview) -> Result<(), Str
         return Ok(());
     }
     let (renderer, permit) =
-        Renderer::open(window.display, window.surface, first.width, first.height)?;
+        Renderer::open_with_cache(window.display, window.surface, first.width, first.height, &out.join("pipeline-cache"))?;
     let mut owner = Lifecycle::new(window, renderer, permit);
     owner.device.set_material_settings(materials);
     play(

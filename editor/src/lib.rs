@@ -21,7 +21,7 @@ mod docs;
 mod documents;
 mod game;
 mod materials;
-pub use game::launch_game;
+pub use game::{launch_game, launch_game_with_output};
 pub mod preview;
 pub mod audio_workstation;
 pub use road_motion::VehicleLoadPoint;

@@ -350,62 +350,9 @@ pub struct Renderer {
     stream_parts: Vec<crate::material_stream::PartDemand>,
 }
 
+mod startup;
+
 impl Renderer {
-    pub fn open(
-        display: *mut c_void,
-        surface: *mut c_void,
-        width: u32,
-        height: u32,
-    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        Self::open_with_overlay(display, surface, width, height, &[])
-    }
-
-    /// Present an initial set of screen rectangles before compiling lighting.
-    /// This transient presentation does not advance scene history or frame counters.
-    /// An empty slice preserves the normal clear on launch.
-    ///
-    /// # Errors
-    /// Returns the device, swapchain or pipeline error that prevented startup.
-    pub fn open_with_overlay(
-        display: *mut c_void,
-        surface: *mut c_void,
-        width: u32,
-        height: u32,
-        overlay: &[ScreenRect],
-    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        Self::open_window(display, surface, width, height, overlay, false)
-    }
-
-    /// Open one window with GI counters for its performance panel.
-    ///
-    /// # Errors
-    /// Returns the device, swapchain or pipeline error that prevented startup.
-    pub fn open_with_metrics(
-        display: *mut c_void, surface: *mut c_void, width: u32, height: u32,
-    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        Self::open_window(display, surface, width, height, &[], true)
-    }
-
-    fn open_window(
-        display: *mut c_void, surface: *mut c_void, width: u32, height: u32,
-        overlay: &[ScreenRect], metrics: bool,
-    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        let mut gpu = Gpu::open(Some((display, surface)), width, height, overlay, metrics)?;
-        gpu.window_owned = true;
-        Ok((Self::from_gpu(gpu), genos_window::ShutdownPermit::issue()))
-    }
-
-    /// Draw into SDR color targets without a display connection. Drop retires all GPU work.
-    ///
-    /// # Errors
-    /// Returns the Vulkan startup error or an invalid extent.
-    pub fn open_offscreen(width: u32, height: u32) -> Result<Self, String> {
-        if width == 0 || height == 0 {
-            return Err("offscreen dimensions must be positive".into());
-        }
-        Gpu::open(None, width, height, &[], false).map(Self::from_gpu)
-    }
-
     fn from_gpu(gpu: Gpu) -> Self {
         let width = gpu.extent_w;
         let height = gpu.extent_h;
@@ -2943,6 +2890,7 @@ impl Gpu {
         height: u32,
         opening: &[ScreenRect],
         metrics: bool,
+        cache: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         unsafe {
             let get_instance = load_instance_proc()?;
@@ -3486,7 +3434,7 @@ impl Gpu {
                 depth_equal_only: false,
                 pipeline_times: Vec::new(),
                 pipeline_cache: std::ptr::null_mut(),
-                pipeline_cache_disk: pipeline_cache::DiskCache::from_properties(&prop_bytes),
+                pipeline_cache_disk: pipeline_cache::DiskCache::from_properties(&prop_bytes, cache),
                 desc_layout: std::ptr::null_mut(),
                 desc_pool: std::ptr::null_mut(),
                 desc_set: std::ptr::null_mut(),
@@ -10715,8 +10663,6 @@ fn note_startup(name: &str, start: Instant) {
     );
 }
 
-/// Driver pipeline cache file. Lives under ./genos-debug so the renderer
-/// does not read the environment to choose a path.
 fn teardown_phase(name: &str, f: impl FnOnce()) {
     let start = Instant::now();
     f();

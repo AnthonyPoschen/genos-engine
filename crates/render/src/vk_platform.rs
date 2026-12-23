@@ -116,6 +116,7 @@ fn load_instance_proc() -> Result<GetProc, String> {
         // `brew install molten-vk` (or vulkan-loader) is named by full path.
         let names: &[&[u8]] = if cfg!(target_os = "macos") {
             &[
+                b"@executable_path/../Frameworks/libMoltenVK.dylib\0",
                 b"libvulkan.dylib\0",
                 b"libvulkan.1.dylib\0",
                 b"libMoltenVK.dylib\0",

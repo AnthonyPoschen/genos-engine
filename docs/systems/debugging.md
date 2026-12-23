@@ -291,7 +291,8 @@ incompatible or header-only data and retries with an empty cache if the
 driver rejects an older blob. Writes use a staging file and atomic rename.
 For a cold-cache comparison, launch from a separate working directory and
 keep the same scene, assets and driver. Run again from that directory to
-measure reuse. The `--out` flag selects the debug artifacts independently.
+measure reuse. Editor tools select debug artifacts independently with `--out`.
+[Installed games](packaging.md) use `pipeline-cache` under their output directory.
 
 Scripted verdicts (`docs/VERIFY.md`) judge a repeat of the same picture or
 frame time. They print one PASS, FAIL, UNSURE, or ERROR line and leave the evidence
