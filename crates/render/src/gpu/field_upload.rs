@@ -45,13 +45,16 @@ impl Gpu {
         });
         words.resize(start + capacity, 0);
         let bytes = crate::mesh_field::words_bytes(&words);
-        let trees = landscape.triangles().map(|t| std::mem::size_of_val(&**t));
+        let trees = self.instance_trees.triangles.iter().map(|t| std::mem::size_of_val(&**t));
         let size = bytes.len() + trees.sum::<usize>();
         if size as u64 > self.mesh_field_cap {
             // The old buffer may be in use by frames in flight.
             self.idle_device();
             let share = self.light_families();
-            let cap = (size as u64).next_power_of_two();
+            // Leave room for small edits without doubling large landscapes.
+            let required = size as u64;
+            let spare = (required / 8).min(16 << 20) & !3;
+            let cap = required.saturating_add(spare).min(u64::from(self.max_storage_range)).max(required);
             let mut old = std::mem::replace(&mut self.mesh_field, Buffer::empty());
             self.destroy_buffer(&mut old);
             self.mesh_field = self.make_buffer_queues(cap, 0x20 | 0x2, Memory::Device, &share)?;
@@ -64,7 +67,7 @@ impl Gpu {
             self.landscape_layout = (0, 0, 0);
         }
         if self.landscape_layout != (geometry, bytes.len(), size) {
-            self.landscape_pending = landscape.triangles().cloned().collect();
+            self.landscape_pending.clone_from(&self.instance_trees.triangles);
             self.landscape_layout = (geometry, bytes.len(), size);
         }
         self.mark_field(0, &bytes);

@@ -17,6 +17,7 @@ pub(crate) struct Caster {
     pub(crate) key: u64,
     pub(crate) roof: std::sync::OnceLock<crate::cone_field::RoofArea>,
     pub(crate) detail: bool,
+    tree_key: u64,
     triangles: Arc<[u32]>,
     roots: Arc<[(usize, Aabb)]>,
 }
@@ -167,6 +168,7 @@ impl World {
         });
         let mut hash = DefaultHasher::new();
         triangles.hash(&mut hash);
+        let tree_key = hash.finish();
         // The tree may reorder faces. Snapshot UVs and tints follow source order.
         for vertex in vertices { vertex.map(f32::to_bits).hash(&mut hash); }
         for uv in texcoords { uv.map(f32::to_bits).hash(&mut hash); }
@@ -176,6 +178,7 @@ impl World {
             key: hash.finish(),
             roof: std::sync::OnceLock::new(),
             detail: false,
+            tree_key,
             triangles: triangles.into(),
             roots: roots.into(),
         })
@@ -251,10 +254,6 @@ impl<'a> Landscape<'a> {
         (state.finish() | 1, key)
     }
 
-    pub fn triangles(&self) -> impl Iterator<Item = &Arc<[u32]>> {
-        self.parts.iter().map(|part| &part.triangles)
-    }
-
     fn pose(&self, part: &Caster) -> Option<[f32; 16]> {
         let object = self.world.objects.get(part.object)?;
         let DrawKind::Mesh { pose, .. } = &object.kind else {
@@ -263,13 +262,10 @@ impl<'a> Landscape<'a> {
         (!object.hidden).then_some(*pose)
     }
 
-    fn trees(&self, moving: &[bool], dynamic: bool, capacity: usize) -> [Vec<u32>; 2] {
-        let mut offset = capacity;
+    fn trees(&self, moving: &[bool], dynamic: bool, roots_at: &[usize]) -> [Vec<u32>; 2] {
         let mut boxes = [Vec::new(), Vec::new()];
         let mut instances = [Vec::new(), Vec::new()];
-        for (part, &moves) in self.parts.iter().zip(moving) {
-            let root = offset;
-            offset += part.triangles.len();
+        for ((part, &moves), &root) in self.parts.iter().zip(moving).zip(roots_at) {
             if moves != dynamic {
                 continue;
             }
@@ -332,6 +328,8 @@ impl<'a> Landscape<'a> {
 #[derive(Default)]
 pub(crate) struct InstanceTrees {
     geometry: u64,
+    roots_at: Vec<usize>,
+    pub(crate) triangles: Vec<Arc<[u32]>>,
     poses: Vec<Option<[f32; 16]>>,
     moving: Vec<bool>,
     fixed: [Vec<u32>; 2],
@@ -339,6 +337,26 @@ pub(crate) struct InstanceTrees {
 }
 
 impl InstanceTrees {
+    // Only local triangle words are shared. The instance trees still own
+    // each placement's transform, visibility, detail layer and motion.
+    fn pack_triangles(&mut self, parts: &[Caster], mut offset: usize) {
+        let mut seen = std::collections::HashMap::new();
+        self.roots_at.clear();
+        self.triangles.clear();
+        for part in parts {
+            if let Some(&(first, root)) = seen.get(&part.tree_key) {
+                if first == &part.triangles {
+                    self.roots_at.push(root);
+                    continue;
+                }
+            }
+            seen.insert(part.tree_key, (&part.triangles, offset));
+            self.roots_at.push(offset);
+            offset += part.triangles.len();
+            self.triangles.push(part.triangles.clone());
+        }
+    }
+
     /// Emit word ranges relative to the landscape header. Triangle offsets
     /// stay fixed even when a draw is hidden or changes trees.
     pub fn update(
@@ -349,8 +367,11 @@ impl InstanceTrees {
         mut write: impl FnMut(usize, &[u32]),
     ) -> usize {
         let parts = landscape.parts;
+        let capacity = 2 + parts.iter().map(|p| p.roots.len()).sum::<usize>()
+            * (2 * NODE_WORDS + INSTANCE_WORDS);
         let mut rebuild = self.geometry != geometry;
         if rebuild {
+            self.pack_triangles(parts, capacity);
             self.geometry = geometry;
             self.poses = parts.iter().map(|p| landscape.pose(p)).collect();
             self.moving = vec![false; parts.len()];
@@ -365,12 +386,10 @@ impl InstanceTrees {
         if parts.is_empty() {
             return 0;
         }
-        let capacity = 2 + parts.iter().map(|p| p.roots.len()).sum::<usize>()
-            * (2 * NODE_WORDS + INSTANCE_WORDS);
         if rebuild {
-            self.fixed = landscape.trees(&self.moving, false, capacity);
+            self.fixed = landscape.trees(&self.moving, false, &self.roots_at);
         }
-        let dynamic = landscape.trees(&self.moving, true, capacity);
+        let dynamic = landscape.trees(&self.moving, true, &self.roots_at);
         let mut ends = [0; 2];
         let mut at = 2;
         for layer in 0..2 {
@@ -392,5 +411,29 @@ impl InstanceTrees {
                 parts.len(), self.moving.iter().filter(|&&m| m).count());
         }
         capacity
+    }
+}
+
+#[test]
+fn repeated_casters_share_only_identical_triangle_words() {
+    let caster = |object, triangles: &[u32]| Caster {
+        object,
+        key: u64::from(word(object)),
+        tree_key: 7,
+        roof: std::sync::OnceLock::new(),
+        detail: false,
+        triangles: triangles.into(),
+        roots: Arc::default(),
+    };
+    let parts = [caster(0, &[1, 2]), caster(1, &[1, 2]), caster(2, &[1, 3])];
+    let mut trees = InstanceTrees::default();
+    for start in [64, 128] {
+        trees.pack_triangles(&parts, start);
+        let uploaded: Vec<_> = trees.triangles.iter().flat_map(|t| t.iter().copied()).collect();
+        assert_eq!(uploaded, [1, 2, 1, 3]);
+        for (part, root) in parts.iter().zip(&trees.roots_at) {
+            let offset = root - start;
+            assert_eq!(&uploaded[offset..offset + part.triangles.len()], &*part.triangles);
+        }
     }
 }

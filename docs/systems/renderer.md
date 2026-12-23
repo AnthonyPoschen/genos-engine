@@ -101,7 +101,10 @@ Run `cargo test -p genos-render --test gate_presented landscape_props_block_the_
 to compare presented sunlight with and without a caster, at two ranges,
 with a clipped far plane and after restoring the default.
 
-Landscape occlusion trees share the world’s triangle data until upload.
+Landscape objects with identical local triangle trees share one GPU copy,
+even when their transforms or tints differ. Genos compares the encoded
+words before sharing a tree. The mesh field reserves up to 12.5% for
+growth, capped at 16 MiB when the allocation grows.
 Each layer keeps a static tree and a smaller tree for objects that have
 moved or changed visibility. The first change removes the object from
 the static tree. Later poses update the moving tree without rebuilding
