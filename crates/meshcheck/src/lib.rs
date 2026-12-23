@@ -12,6 +12,8 @@ pub mod evaluate;
 pub mod fit;
 mod json;
 pub mod model;
+pub mod nanite;
+mod nanite_geom;
 pub mod skin;
 pub mod topology;
 pub mod uv;
@@ -20,6 +22,7 @@ use genos_json::{array, bool as json_bool, object, string, Value};
 
 pub use evaluate::{evaluate, project, ClothingPair, Evaluation, Mask};
 pub use model::{load, parse, Model};
+pub use nanite::AssetRole;
 
 /// What to grade against.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +56,10 @@ pub struct Options {
     pub clothing: Option<evaluate::ClothingPair>,
     /// Vertices of the face or head. `None` leaves the face score unchecked.
     pub face_vertices: Option<Vec<u64>>,
+    /// Run UE5 Nanite readiness checks (7 preparation rules + foliage checks).
+    pub nanite: bool,
+    /// Asset role for Nanite density and modularity checks.
+    pub asset_role: nanite::AssetRole,
 }
 
 impl Default for Options {
@@ -73,6 +80,8 @@ impl Default for Options {
             silhouette_iou_limit: 0.8,
             clothing: None,
             face_vertices: None,
+            nanite: false,
+            asset_role: nanite::AssetRole::Prop,
         }
     }
 }
@@ -86,6 +95,7 @@ pub struct Report {
     pub pose: skin::Pose,
     pub fit: fit::Fit,
     pub budget: budget::Budget,
+    pub nanite: Option<nanite::Nanite>,
     /// Every failure, each starting with the check that found it.
     pub failures: Vec<String>,
 }
@@ -109,6 +119,9 @@ pub fn run(model: &Model, options: &Options) -> Report {
         options.fit_centroid_ratio,
     );
     let budget = budget::check(model, options.triangle_budget);
+    let nanite = options
+        .nanite
+        .then(|| nanite::check(model, options.asset_role, options.uv_stretch_limit));
     let mut failures = Vec::new();
     let mut gather = |check: &str, list: Vec<String>| {
         failures.extend(list.into_iter().map(|f| format!("{check}: {f}")));
@@ -122,6 +135,9 @@ pub fn run(model: &Model, options: &Options) -> Report {
     gather("pose", pose.failures());
     gather("fit", fit.failures());
     gather("budget", budget.failures());
+    if let Some(n) = &nanite {
+        gather("nanite", n.failures());
+    }
     Report {
         topology,
         uv,
@@ -129,6 +145,7 @@ pub fn run(model: &Model, options: &Options) -> Report {
         pose,
         fit,
         budget,
+        nanite,
         failures,
     }
 }
@@ -149,6 +166,10 @@ impl Report {
             ("pose", json::pose(&self.pose)),
             ("fit", json::fit(&self.fit)),
             ("budget", json::budget(&self.budget)),
+            (
+                "nanite",
+                self.nanite.as_ref().map_or(Value::Null, json::nanite),
+            ),
         ])
     }
 
@@ -194,6 +215,28 @@ impl Report {
                 "budget: LOD{} {} triangles in {} objects",
                 level.lod, level.triangles, level.objects
             ));
+        }
+        if let Some(n) = &self.nanite {
+            lines.push(format!(
+                "nanite ({}): {} tris (~{} clusters, {:.0} tris/m^2), diag {:.2} m, {} slivers, {} overlaps, collision {} shapes",
+                n.role,
+                n.render_triangles,
+                n.estimated_clusters,
+                n.triangles_per_m2,
+                n.bounds_diagonal_m,
+                n.sliver_faces.len(),
+                n.overlapping_faces.len(),
+                n.collision_shapes,
+            ));
+            if let Some(f) = &n.foliage {
+                lines.push(format!(
+                    "nanite-foliage: {} alpha-card faces, {} assembly parts, skeleton {}, assembly_ready {}",
+                    f.alpha_card_faces.len(),
+                    f.assembly_parts,
+                    if f.has_skeleton { "yes" } else { "no" },
+                    if f.assembly_ready { "yes" } else { "no" },
+                ));
+            }
         }
         if self.failures.is_empty() {
             lines.push("ok".into());

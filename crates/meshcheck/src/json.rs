@@ -2,7 +2,7 @@
 
 use genos_json::{array, float, int, object, string, Value};
 
-use crate::{budget, fit, skin, topology, uv};
+use crate::{budget, fit, nanite, skin, topology, uv};
 
 pub(crate) fn num(n: usize) -> Value {
     int(i64::try_from(n).unwrap_or(i64::MAX))
@@ -295,4 +295,73 @@ pub(crate) fn fit(f: &fit::Fit) -> Value {
 
 fn crate_bool(value: bool) -> Value {
     genos_json::bool(value)
+}
+
+pub(crate) fn nanite(n: &nanite::Nanite) -> Value {
+    let foliage = n.foliage.as_ref().map_or(Value::Null, |f| {
+        object([
+            ("alpha_card_faces", num(f.alpha_card_faces.len())),
+            ("alpha_card_sample", ids(&f.alpha_card_faces)),
+            ("assembly_parts", num(f.assembly_parts)),
+            ("has_skeleton", crate_bool(f.has_skeleton)),
+            ("assembly_ready", crate_bool(f.assembly_ready)),
+        ])
+    });
+    object([
+        ("role", string(n.role.as_str().to_owned())),
+        ("render_triangles", num(n.render_triangles)),
+        ("estimated_clusters", num(n.estimated_clusters)),
+        ("surface_area_m2", float(n.surface_area_m2)),
+        ("triangles_per_m2", float(n.triangles_per_m2)),
+        ("density_limit_per_m2", float(n.density_limit_per_m2)),
+        ("degenerate_area", crate_bool(n.degenerate_area)),
+        ("worst_aspect_ratio", float(n.worst_aspect_ratio)),
+        ("min_angle_deg", float(n.min_angle_deg)),
+        ("sliver_faces", num(n.sliver_faces.len())),
+        (
+            "sliver_sample",
+            array(
+                n.sliver_faces
+                    .iter()
+                    .take(20)
+                    .map(|s| {
+                        object([
+                            ("face", int(i64::try_from(s.face).unwrap_or(i64::MAX))),
+                            ("aspect_ratio", float(s.aspect_ratio)),
+                            ("min_angle_deg", float(s.min_angle_deg)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("overlapping_faces", num(n.overlapping_faces.len())),
+        ("overlapping_sample", pairs(&n.overlapping_faces)),
+        ("bounds_diagonal_m", float(n.bounds_diagonal_m)),
+        ("non_finite_bounds", crate_bool(n.non_finite_bounds)),
+        ("max_part_diagonal_m", float(n.max_part_diagonal_m)),
+        ("part_diagonal_limit_m", float(n.part_diagonal_limit_m)),
+        (
+            "oversized_parts",
+            array(
+                n.oversized_parts
+                    .iter()
+                    .take(20)
+                    .map(|p| {
+                        object([
+                            ("name", string(p.name.clone())),
+                            ("diagonal_m", float(p.diagonal_m)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("uv_unmapped", crate_bool(n.uv_unmapped)),
+        ("uv_incomplete_faces", num(n.uv_incomplete_faces.len())),
+        ("uv_degenerate_faces", num(n.uv_degenerate_faces.len())),
+        ("uv_stretch_p95", float(n.uv_stretch_p95)),
+        ("uv_stretch_limit", float(n.uv_stretch_limit)),
+        ("collision_shapes", num(n.collision_shapes)),
+        ("collision_proxy_triangles", num(n.collision_proxy_triangles)),
+        ("foliage", foliage),
+    ])
 }

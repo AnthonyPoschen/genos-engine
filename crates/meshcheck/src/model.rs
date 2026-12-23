@@ -90,6 +90,13 @@ pub struct Object {
     pub vertices: Vec<u64>,
 }
 
+/// Decoupled collision proxy metadata declared in `project.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CollisionMeta {
+    pub shapes: usize,
+    pub triangles: usize,
+}
+
 /// A mesh with its UVs and rig.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
@@ -101,6 +108,7 @@ pub struct Model {
     pub bones: Vec<Bone>,
     pub weights: BTreeMap<u64, Vec<Influence>>,
     pub correctives: Vec<CorrectiveShape>,
+    pub collision: Option<CollisionMeta>,
 }
 
 impl Model {
@@ -218,7 +226,33 @@ pub fn parse(text: &str) -> Result<Model, String> {
     if model.correctives.is_empty() {
         parse_correctives(mesh.get("correctives"), &mut model.correctives)?;
     }
+    model.collision = parse_collision(mesh.get("collision").or_else(|| root.get("collision")));
     Ok(model)
+}
+
+fn parse_collision(value: Option<&Value>) -> Option<CollisionMeta> {
+    let v = value?;
+    if let Some(arr) = v.as_array() {
+        return Some(CollisionMeta {
+            shapes: arr.len(),
+            triangles: 0,
+        });
+    }
+    let shapes = v
+        .get("shapes")
+        .and_then(|s| {
+            s.as_array()
+                .map(<[Value]>::len)
+                .or_else(|| s.as_u64().and_then(|n| usize::try_from(n).ok()))
+        })
+        .unwrap_or(0);
+    let triangles = v
+        .get("triangles")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let shapes = if shapes == 0 && triangles > 0 { 1 } else { shapes };
+    Some(CollisionMeta { shapes, triangles })
 }
 
 fn parse_axis(value: &Value) -> Result<[f64; 3], String> {
