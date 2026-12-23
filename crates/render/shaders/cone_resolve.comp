@@ -461,6 +461,7 @@ void main() {
             if (!cone_shadow_off()) {
                 if (scene.occ_count > 0u && cone_segment_blocked(from, target)) continue;
                 beam *= landscape_lamp_visibility(from, target, false);
+                if (!any(greaterThan(beam, vec3(0.0)))) continue;
                 beam *= cone_moving_visibility(from, surface_n, dir, true, dist);
             }
             irradiance += beam;

@@ -274,6 +274,7 @@ float cone_moving_visibility(vec3 pos, vec3 n, vec3 toward, bool sun, float reac
             float width = clamp(sun_min_width + sun_spread * along,
                                 sun_min_width, sun_max_width);
             visibility = min(visibility, cone_shape_visibility(occ, vec3(0.0), cylinder ? ray.yxz : ray, width));
+            if (visibility == 0.0) return 0.0;
         } else {
             // Approximate the projected solid angle of the nearest face.
             // Use radial distance for a wheel so spin cannot change coverage.

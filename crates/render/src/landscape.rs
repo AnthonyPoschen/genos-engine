@@ -232,32 +232,6 @@ impl<'a> Landscape<'a> {
         self.parts.len()
     }
 
-    fn keys(&self, fields: u64) -> (u64, u64) {
-        if self.parts.is_empty() {
-            return (fields, 0);
-        }
-        let mut layout = DefaultHasher::new();
-        let mut state = DefaultHasher::new();
-        fields.hash(&mut state);
-        for part in self.parts {
-            part.key.hash(&mut layout);
-            part.detail.hash(&mut layout);
-            let Some(object) = self.world.objects.get(part.object) else {
-                continue;
-            };
-            object.hidden.hash(&mut state);
-            if object.hidden {
-                continue;
-            }
-            if let DrawKind::Mesh { pose, .. } = &object.kind {
-                pose.map(f32::to_bits).hash(&mut state);
-            }
-        }
-        let key = layout.finish() | 1;
-        key.hash(&mut state);
-        (state.finish() | 1, key)
-    }
-
     fn pose(&self, part: &Caster) -> Option<[f32; 16]> {
         let object = self.world.objects.get(part.object)?;
         let DrawKind::Mesh { pose, .. } = &object.kind else {
@@ -266,13 +240,18 @@ impl<'a> Landscape<'a> {
         (!object.hidden).then_some(*pose)
     }
 
-    fn trees(&self, moving: &[bool], dynamic: bool, roots_at: &[usize], mut owners: Option<&mut [Vec<(u32, u32)>; 2]>) -> [Vec<u32>; 2] {
+    fn trees(
+        &self,
+        indices: impl Iterator<Item = usize>,
+        roots_at: &[usize],
+        mut owners: Option<&mut [Vec<(u32, u32)>; 2]>,
+    ) -> [Vec<u32>; 2] {
+        let dynamic = owners.is_none();
         let mut boxes = [Vec::new(), Vec::new()];
         let mut instances = [Vec::new(), Vec::new()];
-        for (index, ((part, &moves), &root)) in self.parts.iter().zip(moving).zip(roots_at).enumerate() {
-            if moves != dynamic {
-                continue;
-            }
+        for index in indices {
+            let part = &self.parts[index];
+            let root = roots_at[index];
             let Some(ref pose) = self.pose(part) else {
                 continue;
             };
@@ -335,14 +314,17 @@ impl<'a> Landscape<'a> {
 
 /// Each layer is a forest in the existing stackless format. A draw leaves
 /// the static tree once, on first motion, until the geometry changes.
+mod changes;
+
 #[derive(Default)]
 pub(crate) struct InstanceTrees {
     geometry: u64,
-    keys: Option<(u64, u64)>,
-    layout: Vec<(u64, bool)>,
+    changes: changes::Changes,
+    capacity: usize,
+    movers: Vec<usize>,
+    dynamic: [Vec<u32>; 2],
     roots_at: Vec<usize>,
     pub(crate) triangles: Vec<Arc<[u32]>>,
-    poses: Vec<Option<[f32; 16]>>,
     moving: Vec<bool>,
     fixed: [Vec<u32>; 2],
     // Word offset and owner of each static subtree instance.
@@ -351,30 +333,12 @@ pub(crate) struct InstanceTrees {
 }
 
 impl InstanceTrees {
-    /// Camera motion rarely changes any caster. Compare the registered geometry
-    /// and the public poses with the last tree before hashing the entire scene.
-    pub(crate) fn keys(&self, landscape: Landscape<'_>, fields: u64) -> (u64, u64) {
-        let parts = landscape.parts;
-        if parts.is_empty() {
-            return (fields, 0);
-        }
-        if let Some((old_fields, key)) = self.keys {
-            if old_fields == fields && parts.len() == self.layout.len() && parts.iter()
-                .zip(&self.layout).zip(&self.poses).all(|((part, &layout), old)| {
-                    if (part.key, part.detail) != layout {
-                        return false;
-                    }
-                    match (landscape.pose(part), old) {
-                        (Some(a), Some(b)) => a.map(f32::to_bits) == b.map(f32::to_bits),
-                        (None, None) => true,
-                        _ => false,
-                    }
-                })
-            {
-                return (key, self.geometry);
-            }
-        }
-        landscape.keys(fields)
+    pub(crate) fn keys(&mut self, landscape: Landscape<'_>, fields: u64) -> (u64, u64) {
+        self.changes.keys(landscape, self.geometry, fields)
+    }
+
+    pub(crate) fn changed_count(&self) -> usize {
+        self.changes.count()
     }
 
     // Only local triangle words are shared. The instance trees still own
@@ -403,43 +367,47 @@ impl InstanceTrees {
         &mut self,
         landscape: Landscape<'_>,
         geometry: u64,
-        keys: (u64, u64),
         full: bool,
         mut write: impl FnMut(usize, &[u32]),
     ) -> usize {
         let parts = landscape.parts;
-        self.keys = Some(keys);
-        let capacity = 2 + parts.iter().map(|p| p.roots.len()).sum::<usize>()
-            * (2 * NODE_WORDS + INSTANCE_WORDS);
         let mut rebuild = self.geometry != geometry;
         let mut promoted = false;
         if rebuild {
-            self.pack_triangles(parts, capacity);
+            self.capacity = 2 + parts.iter().map(|p| p.roots.len()).sum::<usize>()
+                * (2 * NODE_WORDS + INSTANCE_WORDS);
+            self.pack_triangles(parts, self.capacity);
             self.geometry = geometry;
-            self.layout = parts.iter().map(|p| (p.key, p.detail)).collect();
-            self.poses = parts.iter().map(|p| landscape.pose(p)).collect();
+            self.changes.reset(landscape);
+            self.movers.clear();
             self.moving = vec![false; parts.len()];
         } else {
-            for ((part, pose), moving) in parts.iter().zip(&mut self.poses).zip(&mut self.moving) {
-                let next = landscape.pose(part);
-                if !*moving && next != *pose {
-                    *moving = true;
+            for index in self.changes.apply() {
+                if !self.moving[index] {
+                    self.moving[index] = true;
+                    self.movers.push(index);
                     promoted = true;
                 }
-                *pose = next;
             }
         }
         if parts.is_empty() {
             return 0;
         }
-        let dynamic = landscape.trees(&self.moving, true, &self.roots_at, None);
+        let capacity = self.capacity;
+        let changed = rebuild || self.changes.count() != 0;
+        if changed {
+            self.dynamic = landscape.trees(self.movers.iter().copied(), &self.roots_at, None);
+        }
+        let dynamic = &self.dynamic;
         // A moving instance gets a new box in the dynamic tree. Invalidate its
         // old references in place. The unchanged boxes stay conservative for
         // every remaining caster. Compact if both forests no longer fit.
-        let required = 2 + self.fixed.iter().chain(&dynamic).map(Vec::len).sum::<usize>();
+        let required = 2 + self.fixed.iter().chain(dynamic).map(Vec::len).sum::<usize>();
         rebuild |= required > capacity;
         if rebuild {
-            self.fixed = landscape.trees(&self.moving, false, &self.roots_at, Some(&mut self.owners));
+            self.fixed = landscape.trees(
+                (0..parts.len()).filter(|&i| !self.moving[i]), &self.roots_at, Some(&mut self.owners),
+            );
         }
         let mut ends = [0; 2];
         let mut at = 2;
@@ -463,7 +431,9 @@ impl InstanceTrees {
                 self.detail_start = at;
             }
             at += self.fixed[layer].len();
-            write(at, &dynamic[layer]);
+            if changed || whole {
+                write(at, &dynamic[layer]);
+            }
             at += dynamic[layer].len();
             ends[layer] = word(at);
         }
@@ -471,7 +441,7 @@ impl InstanceTrees {
         debug_assert!(at <= capacity);
         if crate::scene_delta_trace() {
             eprintln!("landscape sun: {} meshes, {} moving, static rebuild={rebuild}, {at} instance words",
-                parts.len(), self.moving.iter().filter(|&&m| m).count());
+                parts.len(), self.movers.len());
         }
         capacity
     }
@@ -526,13 +496,29 @@ fn cached_landscape_keys_follow_live_edits_and_visibility() {
         },
     });
     world.register_landscape(index);
+    // Keep a static forest in both layers while one caster moves and hides.
+    for n in 0..64 {
+        let i = world.objects.len();
+        world.objects.push(world.objects[index].clone());
+        world.register_landscape(i);
+        world.landscape[n + 1].detail = n % 2 == 0;
+    }
+    let mut resident = Vec::new();
     let mut trees = InstanceTrees::default();
     let mut sync = |world: &World, fields| {
         let scene = Landscape { world, parts: &world.landscape };
         let (key, geometry) = trees.keys(scene, fields);
-        assert_eq!((key, geometry), scene.keys(fields));
-        trees.update(scene, geometry, (fields, key), false, |_, _| {});
+        assert_eq!((key, geometry), InstanceTrees::default().keys(scene, fields));
+        let mut patch = |at: usize, data: &[u32]| {
+            resident.resize(resident.len().max(at + data.len()), 0);
+            resident[at..at + data.len()].copy_from_slice(data);
+        };
+        trees.update(scene, geometry, false, &mut patch);
         assert_eq!(trees.keys(scene, fields), (key, geometry));
+        // Every byte a fresh upload would write must already be resident.
+        trees.update(scene, geometry, true, |at, data| {
+            assert_eq!(&resident[at..at + data.len()], data);
+        });
         key
     };
     let original = sync(&world, 1);
