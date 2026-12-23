@@ -10,17 +10,40 @@ impl Gpu {
         live: &[&crate::mesh_field::FieldInstance],
         landscape: crate::landscape::Landscape<'_>,
     ) -> Result<(), String> {
+        let timed = self.profile.is_some()
+            || self.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1);
+        let start = timed.then(std::time::Instant::now);
+        let elapsed = || start.map_or(0, |t| t.elapsed().as_micros());
         self.cone.voxel_inputs = key;
         let (key, geometry) = landscape.keys(key);
+        let keys = elapsed();
+        let report = |gpu: &mut Self, mode: &str, parts: u128| {
+            if timed {
+                let update = elapsed().saturating_sub(keys + parts);
+                let row = format!(
+                    "FIELD_US mode={mode} live={} casters={} keys={keys} parts={parts} update={update}",
+                    live.len(), landscape.caster_count()
+                );
+                if let Some(profile) = &mut gpu.profile {
+                    profile.push_str(&row);
+                    profile.push('\n');
+                } else {
+                    eprintln!("{row}");
+                }
+            }
+        };
         if key == self.mesh_field_key {
+            report(self, "reuse", 0);
             return Ok(());
         }
         let mut parts = crate::mesh_field::field_parts(live, false);
+        let packing = elapsed().saturating_sub(keys);
         // A field-free preview only needs a zero instance count and no landscape
         // pointer. Keep the resident layout so returning restores just the header.
         if self.preview_materials && live.is_empty() && geometry == 0 && self.landscape_layout.0 != 0 {
             self.mark_field(0, &crate::mesh_field::words_bytes(&parts.head));
             self.mesh_field_key = key;
+            report(self, "preview", packing);
             return Ok(());
         }
         let layout = parts.layout ^ geometry;
@@ -40,6 +63,7 @@ impl Gpu {
             self.mark_field(0, &crate::mesh_field::words_bytes(&parts.head));
             self.mark_field(tail_at * 4, &crate::mesh_field::words_bytes(&parts.emission));
             self.mesh_field_key = key;
+            report(self, "patch", packing);
             return Ok(());
         }
         let mut words = parts.head;
@@ -81,6 +105,7 @@ impl Gpu {
         self.mesh_field_shadow.truncate(bytes.len());
         self.mesh_field_layout = layout;
         self.mesh_field_key = key;
+        report(self, "repack", packing);
         Ok(())
     }
 
