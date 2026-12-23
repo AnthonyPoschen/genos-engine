@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "scripts/rust-package",
     "crates/input",
     "crates/math",
     "crates/fog-ref",

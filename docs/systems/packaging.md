@@ -1,59 +1,65 @@
 # Package a game
 
-Run [package-game](../../scripts/package-game) from the game project with Python 3.9 or later.
-Select the Cargo binary that starts the game.
-The tool builds that binary with `cargo build --locked --release`.
-It puts the executable and the selected files in one ZIP for the target.
+Run the [Rust packager](../../scripts/rust-package) from the game root.
+Use a locked game manifest and finish all asset builds first.
 
 ```sh
-../genos-engine/scripts/package-game --bin client --name sample \
-  --features player --include assets --include missions --out dist
+cargo run --locked --release --manifest-path ../genos-engine/Cargo.toml -p genos-package -- --bin client --name sample --features player --include assets --include missions --out dist
 ```
 
-On an x86-64 Linux GNU host, this example produces
-`dist/sample-x86_64-unknown-linux-gnu.zip`.
-Extract the entire ZIP. Run `sample/sample`.
-Windows builds keep the `.exe` extension.
-On Unix, use an extractor that preserves execute permissions, such as `unzip`.
+On Unix, [package-game](../../scripts/package-game) forwards the same options.
+The tool asks Cargo for the release executable. Each target gets its own
+`<name>-<target>/` directory. The tool builds in a temporary directory
+and replaces the previous generated directory only after packaging succeeds.
+Keep personal files outside that directory.
 
-| Option | Use |
+| Option | Purpose |
 | --- | --- |
-| `--bin NAME` | Select the required Cargo binary. |
-| `--manifest-path FILE` | Select the game's Cargo manifest. The default is `Cargo.toml` in the current directory. |
-| `--name NAME` | Set the name of the folder and executable, and the ZIP prefix. The default is the binary name. |
-| `--features LIST` | Enable comma-separated Cargo features in addition to the default features. |
-| `--include PATH` | Select a file or directory relative to the manifest. Repeat for each path. With no selection, the tool includes the entire `assets` directory. |
-| `--target TRIPLE` | Build for one Rust target. The default is the host from `rustc -vV`. |
-| `--out DIR` | Write the ZIP here. The default is `./genos-debug/packages` in the current directory. |
-| `--help` | Show the options and exit. |
+| `--bin NAME` | Select the required game binary. |
+| `--manifest-path FILE` | Select the game's manifest. Defaults to `Cargo.toml` in the current directory. |
+| `--name NAME` | Set the executable name and archive prefix. Defaults to the binary name. |
+| `--title TITLE` | Set the macOS app name. Defaults to the executable name. |
+| `--features LIST` | Enable comma-separated Cargo features in addition to default features. |
+| `--include PATH` | Select a project file or tree relative to the manifest. Repeat for each path. Defaults to `assets`. |
+| `--exclude PATH` | Skip a subtree when walking a selection. Explicit includes still apply. Repeat for each path. |
+| `--target TRIPLE` | Select a Rust target. Repeat for multiple targets. Defaults to the host. |
+| `--runtime-dir DIR` | Supply Linux libraries, Windows DLLs or the directory containing `libMoltenVK.dylib`. |
+| `--steam APP DEPOT` | Supply two positive numeric IDs for one target. |
+| `--out DIR` | Select the parent directory. Defaults to `./genos-debug/packages`. |
+| `--help` | Show the options. |
 
-## Build requirements and limits
+Distribute the ZIP directly or use the matching `content/` tree for Steam.
+The ZIP adds one game directory and preserves Unix permissions.
+The tool generates `app_build.vdf.in` with placeholders. With `--steam`,
+it writes `app_build.vdf` for that depot instead. Packaging never contacts Steam.
+The build script maps only `content/`. Keep it beside that directory.
 
-Each target requires Rust support, a linker, the platform libraries, and a game that builds for that target.
-The tool uses the executable that Cargo reports for the selected target.
-The tool does not install SDKs, collect system libraries, sign binaries, or create macOS app bundles.
-A successful build alone cannot prove that a player can run the game on another machine.
+## Requirements and checks
 
-Prepare game files before you run the command.
-The ZIP preserves paths relative to the manifest.
-The game must locate those files relative to its executable.
-Include each required directory, including any [cooked assets](asset-loading.md).
-The tool does not infer dependencies from scenes or change absolute paths.
+Each target needs its Rust libraries, compiler, linker and SDK.
+Linux builds use `ldd` and search `$ORIGIN/lib` first. For ALSA, the game
+prefers the system library to match the installed audio plugins. A bundled
+copy in `lib/fallback` covers hosts without ALSA in the system directories.
+On GNU Linux, `--runtime-dir` adds a linker search directory. Supply the
+linker names, versioned shared objects and optional flat `licenses/` directory.
+The packager runs `ld.so --list` against these libraries before staging them.
+The host supplies glibc, the compiler runtime and graphics drivers.
+Check library versions against the oldest supported system.
+The tool copies recognized notices from `/usr/share/licenses` when available.
+Review the final notices against the dependencies on the build host.
 
-If the build fails, the previous ZIP stays in place.
-Missing selections, symbolic links, checkout directories such as `.git`, and Git LFS pointers stop the command.
-Fetch the actual asset if the command reports a pointer.
-Keep the output directory outside the selected directories.
+Windows keeps the `.exe` suffix. Include additional DLLs through `--runtime-dir`.
+Linux and Windows use the system Vulkan loader.
+On macOS the packager checks MoltenVK with `lipo`, puts it in
+`Contents/Frameworks` and runs `codesign` with an ad hoc identity.
+Without `--runtime-dir`, it searches `VULKAN_SDK/lib` and the Homebrew library directories.
+Prepare distribution signing and notarization separately.
 
-## Verification
-
-Run `python3 scripts/tests/test_package_game.py` from the engine root.
-The test builds a small Cargo project, extracts the game, and runs it with its asset.
-It also checks failed builds and invalid inputs.
-
-Before distribution, extract the ZIP outside the checkout on the target platform.
-Start the game from another directory.
-Check the opening scene, sound, controls, and exit.
+Select every required asset, including [cooked assets](asset-loading.md).
+The tool rejects symlinks, incomplete `.build.*` directories, checkout metadata,
+missing files and Git LFS pointers. Keep output outside selected trees.
+Run `cargo test --locked -p genos-package` to exercise both distribution paths.
+Launch an extracted game outside the checkout on each target before shipping.
 
 ## Start a game that uses Play
 
@@ -69,20 +75,21 @@ fn main() {
 ```
 
 The callback has the same signature as the [Play callback](editor/README.md#preview-project-controls).
-The game process sets its working directory to the executable directory.
+The game resolves content beside the executable or in the macOS bundle’s `Contents/Resources`.
 It opens only that scene and resolves Rhai scripts from the same root.
 It bypasses the editor catalogue, toolbar, settings, command server and
 drive arguments. Closing the window ends the session. The project handles
 Escape, menu choices and its own screens.
 
 This host still builds the editor library for shared Play, vehicle, sound
-and menu code. It does not start an editor session. The installation
-directory must be writable for project caches and logs.
+and menu code. It does not start an editor session. For a read-only installation,
+use `launch_game_with_output` and pass a writable per-user directory.
+Store project recordings and player preferences outside the installation.
 
 | Game option | Effect |
 | --- | --- |
 | `--frames N` | Draw a positive number of frames, save the final frame as `game.png` and exit. |
-| `--out DIR` | Write the game log and capture here. Relative paths use the caller's directory. The default is `genos-debug/game` beside the executable. |
+| `--out DIR` | Write the game log, pipeline cache and capture here. Relative paths use the caller's directory. Defaults to the project output directory or `genos-debug/game`. |
 | `--help` | Show the game options and exit. |
 
 Run `cargo test -p genos-scene-program --features mesh --test installed_game`
