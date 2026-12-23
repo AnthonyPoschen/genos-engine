@@ -30,7 +30,16 @@ the pass or resource.
    The interval between markers can span frames and cannot prove the cause.
    See [Vulkan checkpoint queries](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueueCheckpointDataNV.html).
 
-For a healthy sample run the editor with `--gpu-times 60 --frames 40`.
+If the timeout coincides with the first `ready=true` draw, check the
+scene buffer layout. In one ae-world build the CPU wrote the first lamp at
+byte 448 while the landscape shader read byte 288. The GPU then read the
+wrong grid entries. `cargo build --release --bin genos-editor` checks the
+compiled landscape shader's `SceneData.tail` offset against `pack::SCENE_TAIL`.
+Keep the fixed fields in `scene_data.glsl` and `pack::scene_bytes` in the same
+order. The offset check cannot detect two fields exchanged within the header.
+
+From the game root, run `GENOS_GPU_TIMES=60 genos-engine editor -- --frames 240`.
+Check for `gpu_progress` with `ready=true` after the handoff and a clean exit.
 This also prints the history at draw 32. GPU checkpoint queries require
 a lost device. Run `cargo test -p genos-render --lib a_lost_queue` to
 check decoding with simulated driver replies. Default operation adds no

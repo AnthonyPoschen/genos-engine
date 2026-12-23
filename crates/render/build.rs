@@ -183,6 +183,32 @@ fn compile_lighting_modules(out: &std::path::Path) -> Vec<(&'static str, PathBuf
     .collect()
 }
 
+// Read the compiled std430 offset. A mismatched scene header made the first
+// landscape lighting dispatch interpret monitor data as lamps and grid indices.
+fn scene_tail_offset(path: &std::path::Path) -> u32 {
+    let bytes = std::fs::read(path).expect("compiled landscape shader");
+    let words: Vec<_> = bytes.as_chunks::<4>().0.iter().copied().map(u32::from_le_bytes).collect();
+    let mut module = &words[5..]; // SPIR-V header
+    let mut tail = None;
+    while let Some(&header) = module.first() {
+        let count = usize::try_from(header >> 16).unwrap();
+        assert!(count > 0, "empty SPIR-V instruction");
+        let (op, rest) = module.split_at(count);
+        module = rest;
+        match (header & 0xffff, op) {
+            // OpMemberName followed by OpMemberDecorate Offset.
+            (6, [_, block, member, name, 0]) if name.to_le_bytes() == *b"tail" => {
+                tail = Some((*block, *member));
+            }
+            (72, [_, block, member, 35, offset]) if tail == Some((*block, *member)) => {
+                return *offset;
+            }
+            _ => {}
+        }
+    }
+    panic!("missing SceneData.tail offset in cone_landscape.comp");
+}
+
 fn append_shader(text: &mut String, name: &str, path: &std::path::Path) {
     let file = path.file_name().unwrap().to_str().unwrap();
     writeln!(text, "pub static {name}: &[u8] = include_bytes!({file:?});").unwrap();
@@ -215,6 +241,8 @@ fn write_shader_glue(
     ] {
         append_shader(&mut glue_text, name, path);
     }
+    let tail = scene_tail_offset(&out.join("cone_landscape.comp.spv"));
+    writeln!(glue_text, "const _: () = assert!(crate::pack::SCENE_TAIL == {tail}, \"Rust scene header disagrees with SceneData.tail in cone_landscape.comp\");").unwrap();
     for (name, path) in lighting.iter().chain(reflection_spv) {
         append_shader(&mut glue_text, name, path);
     }
