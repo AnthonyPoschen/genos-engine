@@ -992,7 +992,7 @@ pub(crate) fn frustum_planes(view_proj: &[f32; 16]) -> [[f32; 4]; 6] {
     ]
 }
 
-fn fully_outside(plane: [f32; 4], bounds: Bounds) -> bool {
+pub(crate) fn fully_outside(plane: [f32; 4], bounds: Bounds) -> bool {
     let extent = bounds.half[0] * plane[0].abs()
         + bounds.half[1] * plane[1].abs()
         + bounds.half[2] * plane[2].abs();

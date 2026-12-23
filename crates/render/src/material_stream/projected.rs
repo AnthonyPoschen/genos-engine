@@ -134,7 +134,7 @@ impl DemandCache {
         }
     }
 
-    fn begin(&mut self, world: &World) {
+    pub(super) fn begin(&mut self, world: &World) {
         if self.world != world.identity() {
             *self = Self {
                 world: world.identity(),
@@ -143,17 +143,36 @@ impl DemandCache {
                 ..Self::default()
             };
         }
+        self.hits = 0;
+        self.misses = 0;
+    }
+
+    pub(super) fn recheck(&self, frame: &mut Frame<'_>, pack: &Pack) {
+        for index in self.finest.into_iter().flatten() {
+            // Admission retains object order. Check the current draw key so
+            // a replaced object never inherits its predecessor's UV density.
+            let Ok(at) = pack.draw_object.binary_search(&index) else { continue };
+            let PackedDraw::Shape { key, model, .. } = &pack.draws[at] else { continue };
+            let Some((Some(density), _)) = self.densities.get(key) else { continue };
+            let object = &frame.world.objects[index];
+            if object.hidden || !in_view(frame.view_proj, object.bounds) {
+                continue;
+            }
+            // The single part can prove full detail without projecting the
+            // rest of its group. A miss falls back to the group calculation.
+            let pixels = pixels_per_metre(object.bounds, frame.view_proj, frame.viewport);
+            Self::project(frame, index, *density, pixels * stretch(model));
+        }
+    }
+
+    pub(super) fn prepare(&mut self, frame: &mut Frame<'_>, pack: &Pack) {
+        // Age geometry only on scans. Otherwise a long run of mip-zero
+        // proofs would evict the whole scene before the next turn.
         self.tick = self.tick.wrapping_add(1);
         if self.tick.is_multiple_of(120) {
             self.densities
                 .retain(|_, (_, seen)| self.tick.wrapping_sub(*seen) <= 240);
         }
-        self.hits = 0;
-        self.misses = 0;
-    }
-
-    pub(super) fn prepare(&mut self, frame: &mut Frame<'_>, pack: &Pack) {
-        self.begin(frame.world);
         let mut draws = Vec::new();
         let mut missing = HashMap::new();
         for (&index, draw) in pack.draw_object.iter().zip(&pack.draws) {
@@ -225,26 +244,29 @@ impl DemandCache {
             let Some(density) = self.densities[&key].0 else {
                 continue;
             };
-            let step = (density / (self.groups[&id].pixels * scale)).clamp(1.0e-12, 1.0e10);
-            if !step.is_finite() {
-                continue;
+            if Self::project(frame, index, density, self.groups[&id].pixels * scale) {
+                self.hits += 1;
             }
-            self.hits += 1;
-            frame.hits.insert(
-                index,
-                Hit {
-                    projected: true,
-                    distance: bounds_distance(frame.world.objects[index].bounds, frame.eye),
-                    visible: true,
-                    derivatives: Some(Derivatives {
-                        dudx: step,
-                        dvdx: 0.,
-                        dudy: 0.,
-                        dvdy: step,
-                    }),
-                },
-            );
         }
+    }
+
+    fn project(frame: &mut Frame<'_>, index: usize, density: f32, pixels: f32) -> bool {
+        let step = (density / pixels).clamp(1.0e-12, 1.0e10);
+        if !step.is_finite() {
+            return false;
+        }
+        frame.hits.insert(index, Hit {
+            projected: true,
+            distance: bounds_distance(frame.world.objects[index].bounds, frame.eye),
+            visible: true,
+            derivatives: Some(Derivatives {
+                dudx: step,
+                dvdx: 0.,
+                dudy: 0.,
+                dvdy: step,
+            }),
+        });
+        true
     }
 
     fn build(&mut self, frame: &Frame<'_>, missing: Missing<'_>) {
@@ -515,6 +537,32 @@ mod tests {
             assert_eq!(demand.parts.len(), levels.len());
             let d = demand.views[0].derivatives.expect("visible atlas");
             assert_eq!(streamer.wanted_for(0, d), Some(0));
+            let warm = calculate(
+                &world,
+                &camera,
+                [1024, 1024],
+                &matrix,
+                Some((&matrix, 4.)),
+                Some((&mut cache, &pack)),
+                Some(&streamer),
+            );
+            let zoomed = warm.views[0].derivatives.expect("visible atlas through lens");
+            assert!((zoomed.dudx * 4. - d.dudx).abs() < 1.0e-6);
+            // Reuse the same world and renderer. A turn can invalidate the
+            // winner even when the geometry and atlas stay resident.
+            let mut away = matrix;
+            away[12] = 4.;
+            let turned = calculate(
+                &world,
+                &camera,
+                [1024, 1024],
+                &away,
+                None,
+                Some((&mut cache, &pack)),
+                Some(&streamer),
+            );
+            assert!(!turned.views[0].visible);
+            assert!(turned.views[0].derivatives.is_none());
         }
     }
 }
