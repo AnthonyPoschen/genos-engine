@@ -193,23 +193,43 @@ impl MeshPool {
         }
     }
 
+    #[cfg(test)]
     pub fn keep_nearby(
+        &mut self, candidates: impl IntoIterator<Item = (u64, f32)>,
+        eye: [f32; 3], radius: f32, remaining: u64,
+    ) {
+        self.keep_nearby_pages(candidates, eye, radius, remaining, u64::MAX);
+    }
+
+    // Charge holes in partially occupied pages too. A page already drawn
+    // this frame has no additional device cost when retaining its neighbours.
+    pub(crate) fn keep_nearby_pages(
         &mut self,
         candidates: impl IntoIterator<Item = (u64, f32)>,
         eye: [f32; 3],
         radius: f32,
         mut remaining: u64,
-    ) {
+        page_limit: u64,
+    ) -> u64 {
+        let mut pages = page_limit;
+        self.covered_pages.clear();
+        self.covered_pages.resize(self.pages.len(), false);
+        let active: u64 = self.pages.iter().filter(|page| page.active)
+            .map(|page| u64::from(page.count)).sum();
         for block in &mut self.live {
             if !self.preview {
                 block.scene_draw = block.used;
             }
             if block.used {
+                if !self.covered_pages[block.page] {
+                    pages = pages.saturating_sub(u64::from(self.pages[block.page].count));
+                    self.covered_pages[block.page] = true;
+                }
                 block.last_draw_eye = eye;
             }
         }
         if radius <= 0.0 || remaining == 0 {
-            return;
+            return pages;
         }
         self.candidates.clear();
         let mut total = 0;
@@ -234,7 +254,7 @@ impl MeshPool {
             total += u64::from(block.count);
             self.candidates.push((index, distance));
         }
-        if total > remaining {
+        if total > remaining || active > page_limit {
             self.candidates.sort_unstable_by(|a, b| {
                 self.live[a.0].prefetched.cmp(&self.live[b.0].prefetched)
                     .then_with(|| a.1.total_cmp(&b.1))
@@ -244,11 +264,20 @@ impl MeshPool {
             let block = &mut self.live[index];
             let count = u64::from(block.count);
             if !block.used && count <= remaining {
+                if !self.covered_pages[block.page] {
+                    let cost = u64::from(self.pages[block.page].count);
+                    if cost > pages {
+                        continue;
+                    }
+                    pages -= cost;
+                    self.covered_pages[block.page] = true;
+                }
                 block.used = true;
                 remaining -= count;
                 self.retained += count;
             }
         }
+        pages
     }
 
     pub fn retained_vertices(&self) -> u64 {
@@ -455,6 +484,28 @@ mod tests {
         assert!(!pool.contains(1));
         assert!(pool.contains(2));
     }
+
+    #[test]
+    fn sparse_pages_cost_their_full_allocation_and_share_it_with_visible_geometry() {
+        let mut pool = MeshPool::default();
+        pool.begin_frame();
+        pool.use_mesh(1, &verts(6));
+        pool.use_mesh(2, &verts(6));
+        pool.use_mesh(3, &verts(1024));
+        pool.finish_frame();
+        let first = u64::from(pool.pages[0].count);
+        let second = u64::from(pool.pages[1].count);
+        pool.begin_frame();
+        pool.use_mesh(1, &[]);
+        // Enough for the individual blocks but one vertex short of the second page.
+        pool.keep_nearby_pages([(2, 5.), (3, 1.)], [0.; 3], 10., 1500, first + second - 1);
+        pool.finish_frame();
+        assert!(pool.contains(1));
+        assert!(pool.contains(2));
+        assert!(!pool.contains(3));
+        assert!(!pool.pages[1].active);
+    }
+
 
     #[test]
     fn turning_back_reuses_a_drawn_mesh_before_a_closer_speculative_one() {
