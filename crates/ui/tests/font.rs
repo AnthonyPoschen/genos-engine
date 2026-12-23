@@ -94,3 +94,14 @@ fn frame_paints_an_outline_face_from_state() {
         painted.paints.iter().map(|paint| paint.alpha).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn desktop_labels_have_visible_printable_ascii() {
+    let face = genos_ui::desktop_face();
+    for ch in '!'..='~' {
+        assert!(
+            face.masks.get(&ch).is_some_and(|mask| mask.pixels.iter().any(|&p| p > 0)),
+            "missing ink for {ch}"
+        );
+    }
+}

@@ -90,6 +90,7 @@ fn movable_zip_and_steam_content_survive_a_failed_build() -> Result<()> {
         .file_names()
         .any(|name| name.ends_with("full.wav") || name.ends_with("app_build.vdf")));
     let other = tempfile::tempdir()?;
+    assert!(zip.file_names().any(|name| name.ends_with("/LiberationSans-OFL.txt")));
     zip.extract(other.path())?;
     let exe = if cfg!(windows) {
         "sample.exe"

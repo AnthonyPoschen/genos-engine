@@ -1,4 +1,4 @@
-//! Desktop labels shared by editor windows. The fallback uses the built-in face.
+//! Shared desktop labels use the same bundled face on every platform.
 use crate::{OutlineFont, Paint, Rect};
 use std::collections::BTreeMap;
 
@@ -9,19 +9,9 @@ pub fn desktop_face() -> OutlineFont {
 
 #[must_use]
 pub fn desktop_face_at(px: f32) -> OutlineFont {
-    let paths = [
-        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-    ];
-    let Some(font) = paths
-        .iter()
-        .find_map(|file| genos_load::load_font(&genos_load::FileSource::new(file)).ok())
-    else {
-        return OutlineFont::default();
-    };
+    let source = genos_load::MemorySource::new(include_bytes!("../fonts/LiberationSans-Regular.ttf"));
+    #[expect(clippy::expect_used, reason = "the embedded font is validated by the UI tests")]
+    let font = genos_load::load_font(&source).expect("invalid bundled Liberation Sans font");
     let units = font.units_per_em();
     let mut face = crate::OutlineFont::default();
     for ch in ' '..='~' {

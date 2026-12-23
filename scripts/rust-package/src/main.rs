@@ -201,6 +201,11 @@ impl Options {
             fs::create_dir_all(to.parent().ok_or("missing parent")?)?;
             fs::copy(root.join(file), to)?;
         }
+        fs::create_dir_all(&resources)?;
+        fs::write(
+            resources.join("LiberationSans-OFL.txt"),
+            include_bytes!("../../../crates/ui/fonts/OFL.txt"),
+        )?;
         native::stage(
             target,
             &self.name,
