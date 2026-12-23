@@ -232,7 +232,7 @@ impl<'a> Landscape<'a> {
         self.parts.len()
     }
 
-    pub fn keys(&self, fields: u64) -> (u64, u64) {
+    fn keys(&self, fields: u64) -> (u64, u64) {
         if self.parts.is_empty() {
             return (fields, 0);
         }
@@ -332,6 +332,8 @@ impl<'a> Landscape<'a> {
 #[derive(Default)]
 pub(crate) struct InstanceTrees {
     geometry: u64,
+    keys: Option<(u64, u64)>,
+    layout: Vec<(u64, bool)>,
     roots_at: Vec<usize>,
     pub(crate) triangles: Vec<Arc<[u32]>>,
     poses: Vec<Option<[f32; 16]>>,
@@ -341,6 +343,32 @@ pub(crate) struct InstanceTrees {
 }
 
 impl InstanceTrees {
+    /// Camera motion rarely changes any caster. Compare the registered geometry
+    /// and the public poses with the last tree before hashing the entire scene.
+    pub(crate) fn keys(&self, landscape: Landscape<'_>, fields: u64) -> (u64, u64) {
+        let parts = landscape.parts;
+        if parts.is_empty() {
+            return (fields, 0);
+        }
+        if let Some((old_fields, key)) = self.keys {
+            if old_fields == fields && parts.len() == self.layout.len() && parts.iter()
+                .zip(&self.layout).zip(&self.poses).all(|((part, &layout), old)| {
+                    if (part.key, part.detail) != layout {
+                        return false;
+                    }
+                    match (landscape.pose(part), old) {
+                        (Some(a), Some(b)) => a.map(f32::to_bits) == b.map(f32::to_bits),
+                        (None, None) => true,
+                        _ => false,
+                    }
+                })
+            {
+                return (key, self.geometry);
+            }
+        }
+        landscape.keys(fields)
+    }
+
     // Only local triangle words are shared. The instance trees still own
     // each placement's transform, visibility, detail layer and motion.
     fn pack_triangles(&mut self, parts: &[Caster], mut offset: usize) {
@@ -367,24 +395,29 @@ impl InstanceTrees {
         &mut self,
         landscape: Landscape<'_>,
         geometry: u64,
+        keys: (u64, u64),
         full: bool,
         mut write: impl FnMut(usize, &[u32]),
     ) -> usize {
         let parts = landscape.parts;
+        self.keys = Some(keys);
         let capacity = 2 + parts.iter().map(|p| p.roots.len()).sum::<usize>()
             * (2 * NODE_WORDS + INSTANCE_WORDS);
         let mut rebuild = self.geometry != geometry;
         if rebuild {
             self.pack_triangles(parts, capacity);
             self.geometry = geometry;
+            self.layout = parts.iter().map(|p| (p.key, p.detail)).collect();
             self.poses = parts.iter().map(|p| landscape.pose(p)).collect();
             self.moving = vec![false; parts.len()];
         } else {
             for ((part, pose), moving) in parts.iter().zip(&mut self.poses).zip(&mut self.moving) {
-                if !*moving && landscape.pose(part) != *pose {
+                let next = landscape.pose(part);
+                if !*moving && next != *pose {
                     *moving = true;
                     rebuild = true;
                 }
+                *pose = next;
             }
         }
         if parts.is_empty() {
@@ -440,4 +473,54 @@ fn repeated_casters_share_only_identical_triangle_words() {
             assert_eq!(&uploaded[offset..offset + part.triangles.len()], &*part.triangles);
         }
     }
+}
+
+#[test]
+fn cached_landscape_keys_follow_live_edits_and_visibility() {
+    let mut world = World::from_scene(genos_scene::Scene::empty(genos_scene::Floor {
+        position: genos_math::Vec3::ZERO,
+        half_x: 1.,
+        half_z: 1.,
+        color: [0.; 3],
+    }));
+    let index = world.objects.len();
+    world.objects.push(crate::Object {
+        hidden: false,
+        affects_light: false,
+        bounds: crate::Bounds { center: [0.; 3], half: [1.; 3] },
+        kind: DrawKind::Mesh {
+            vertices: vec![[0.; 3], [1., 0., 0.], [0., 1., 0.]],
+            normals: vec![],
+            texcoords: vec![],
+            color: [1.; 3],
+            colors: vec![],
+            pose: crate::identity_pose(),
+            emission: [0.; 3],
+            surface: None,
+        },
+    });
+    world.register_landscape(index);
+    let mut trees = InstanceTrees::default();
+    let mut sync = |world: &World, fields| {
+        let scene = Landscape { world, parts: &world.landscape };
+        let (key, geometry) = trees.keys(scene, fields);
+        assert_eq!((key, geometry), scene.keys(fields));
+        trees.update(scene, geometry, (fields, key), false, |_, _| {});
+        assert_eq!(trees.keys(scene, fields), (key, geometry));
+        key
+    };
+    let original = sync(&world, 1);
+    assert_ne!(sync(&world, 2), original);
+    for x in [5., 9., 0.] {
+        if let DrawKind::Mesh { pose, .. } = &mut world.objects[index].kind {
+            pose[12] = x;
+        }
+        assert_eq!(sync(&world, 1) == original, x == 0.);
+    }
+    world.objects[index].hidden = true;
+    assert_ne!(sync(&world, 1), original);
+    world.objects[index].hidden = false;
+    assert_eq!(sync(&world, 1), original);
+    world.landscape[0].detail = true;
+    assert_ne!(sync(&world, 1), original);
 }
