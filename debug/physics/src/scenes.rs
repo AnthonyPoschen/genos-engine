@@ -32,7 +32,7 @@ impl SceneInfo {
     }
 }
 
-pub const SCENES: [SceneInfo; 16] = [
+pub const SCENES: [SceneInfo; 17] = [
     SceneInfo {
         name: "ship_lanes",
         summary: "four swept wedge-hull ship pairs head on at 30, 120, 600 and 3000 m/s, 36 m apart (tests/ship_impact.rs)",
@@ -62,6 +62,12 @@ pub const SCENES: [SceneInfo; 16] = [
         summary: "1 024 resting spheres on a plane (scale bench)",
         steps: 30,
         build: resting_1025,
+    },
+    SceneInfo {
+        name: "explosion",
+        summary: "radial 20 N·s with 15 N·s reflection, one excluded source and two masses (peak speed 12.5 m/s)",
+        steps: 30,
+        build: explosion,
     },
     SceneInfo {
         name: "layer_filter",
@@ -314,6 +320,18 @@ fn resting_1025() -> World {
             ));
         }
     }
+    world
+}
+
+fn explosion() -> World {
+    let mut world = World::new(Vec3::ZERO);
+    let source = world.insert(Body::sphere(Vec3::ZERO, 0.5, 0.2));
+    world.insert(Body::sphere(Vec3::X, 2.0, 0.2));
+    world.insert(Body::sphere(-Vec3::X * 3.0, 4.0, 0.2));
+    let blast = genos_physics::Explosion::new(Vec3::ZERO, 5.0, 20.0)
+        .with_core_radius(1.0)
+        .with_reflection(Vec3::Y, 15.0);
+    world.explode(&blast, &[source]);
     world
 }
 

@@ -43,6 +43,8 @@ mod contact;
 mod destruction;
 pub mod differential;
 pub mod drivetrain;
+mod explosion;
+pub use explosion::{Explosion, ExplosionTarget};
 mod island;
 mod mesh;
 pub mod point;
