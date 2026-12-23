@@ -1,5 +1,5 @@
 //! Convert packed corners to local indices once, on a shape cache miss.
-use super::{Block, GpuVertex, HashMap, MeshPool};
+use super::{Block, GpuVertex, MeshPool};
 
 pub(crate) const WORDS: u32 = 16;
 type Record = [u32; 16];
@@ -120,6 +120,10 @@ impl MeshPool {
         self.insert(key, &packed.records, packed.indexed_corners, true)
     }
 
+    pub fn insert_packed_static(&mut self, key: u64, packed: &PackedVertices) -> Option<Block> {
+        self.insert(key, &packed.records, packed.indexed_corners, false)
+    }
+
     pub fn insert_static(&mut self, key: u64, corners: &[GpuVertex]) -> Option<Block> {
         if let Some(packed) = PackedVertices::indexed(corners) {
             return self.insert(key, &packed.records, packed.indexed_corners, false);
@@ -133,16 +137,35 @@ impl MeshPool {
         let count = u32::try_from(corners.len()).ok()?;
         let records = count.div_ceil(WORDS);
         let mut unique = Vec::new();
-        let mut ids = HashMap::with_capacity(corners.len() / 2);
+        // A full corner weighs 64 bytes. Keep one compact index per slot
+        // instead of copying each unique corner into the lookup table too.
+        use std::hash::{BuildHasher, RandomState};
+        let hash = RandomState::new();
+        let slots = corners.len().checked_mul(2)?.checked_next_power_of_two()?;
+        let mut ids = vec![u32::MAX; slots];
         let mut indices = Vec::with_capacity(corners.len().div_ceil(16));
         for chunk in corners.chunks(16) {
             let mut words = [0; 16];
             for (word, &corner) in words.iter_mut().zip(chunk) {
-                let next = u32::try_from(unique.len()).ok()?;
-                *word = *ids.entry(bits(corner)).or_insert_with(|| {
-                    unique.push(corner);
-                    next
-                });
+                let value = bits(corner);
+                let mut slot = usize::try_from(hash.hash_one(value) & u64::try_from(slots - 1).ok()?).ok()?;
+                loop {
+                    let id = ids[slot];
+                    if id == u32::MAX {
+                        if unique.len() >= (count - records) as usize {
+                            return self.use_mesh(key, corners);
+                        }
+                        *word = u32::try_from(unique.len()).ok()?;
+                        ids[slot] = *word;
+                        unique.push(corner);
+                        break;
+                    }
+                    if bits(unique[id as usize]) == value {
+                        *word = id;
+                        break;
+                    }
+                    slot = (slot + 1) & (slots - 1);
+                }
             }
             indices.push(index_record(words));
         }

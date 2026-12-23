@@ -1,3 +1,4 @@
+mod worker;
 use super::{traffic, Buffer, DrawSpan, Gpu, GpuVertex, Memory, Renderer};
 use crate::pool::MeshPool;
 
@@ -24,6 +25,17 @@ fn shape_capacity(budget: genos_load::VramBudget, resident: u64) -> u64 {
 fn cache_limit(budget: genos_load::VramBudget) -> u64 {
     (budget.ceiling() / 32).min(256 << 20)
 }
+fn prefetch_batch(budget: genos_load::VramBudget, threads: usize) -> u64 {
+    if threads <= 8 || budget.heap_budget <= 8 << 30 { 1 << 20 } else { 4 << 20 }
+}
+
+// A turn can retain more already-visible geometry than we would ever
+// upload speculatively. Trim the extra pages before reaching the reserve.
+fn return_budget(budget: genos_load::VramBudget, room: u64, resident: u64) -> u64 {
+    let extra = room.saturating_sub(512 << 20).min(budget.ceiling() / 4)
+        .min(resident.max(768 << 20)).min(2 << 30);
+    cache_limit(budget).max(extra).min(room)
+}
 
 fn prefetch_room(budget: genos_load::VramBudget, retained: u64) -> u64 {
     let free = budget.ceiling().saturating_sub(budget.heap_usage);
@@ -42,6 +54,8 @@ fn radius_m(budget: genos_load::VramBudget, horizon_m: f32, resident: u64) -> f3
 
 #[derive(Default)]
 pub(super) struct Warmup {
+    worker: worker::Worker,
+    threads: Option<usize>,
     matrix: [u32; 16],
     steady: u32,
     next: usize,
@@ -89,30 +103,47 @@ impl Renderer {
             return;
         }
         self.warmup.steady = self.warmup.steady.saturating_add(1);
-        if self.warmup.steady < 5 || self.warmup.next >= world.objects.len()
-            || radius <= 0. || !self.shapes.pending().is_empty() {
+        if self.warmup.steady < 5 || radius <= 0. || !self.shapes.pending().is_empty() {
             return;
         }
         let retained = self.shapes.retained_vertices() * STRIDE;
         let live = self.shapes.live_vertices() * STRIDE + self.memory.image_resident_bytes();
         let room = self.memory.limit().saturating_sub(live).min(prefetch_room(self.gpu.vram, retained));
-        if room < 32 << 20 { return; }
+        let threads = *self.warmup.threads.get_or_insert_with(|| {
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+        });
+        let mut remaining = prefetch_batch(self.gpu.vram, threads);
+        if room < remaining { return; }
+        let Ok(mut ready) = self.warmup.worker.poll() else { return };
         let start = std::time::Instant::now();
-        let mut remaining = 32 << 20;
-        while let Some(object) = world.objects.get(self.warmup.next) {
-            let index = self.warmup.next;
-            self.warmup.next += 1;
+        while start.elapsed() < std::time::Duration::from_millis(1) {
+            let completed = ready.take();
+            let index = if let Some(mesh) = &completed {
+                mesh.index
+            } else {
+                if self.warmup.next >= world.objects.len() { break; }
+                self.warmup.next += 1;
+                self.warmup.next - 1
+            };
+            let Some(object) = world.objects.get(index) else { continue };
             if object.hidden || self.shape_keys[index].is_some() { continue; }
-            match &object.kind {
-                crate::DrawKind::Terrain { .. } | crate::DrawKind::Mesh { surface: None, .. } => {}
-                crate::DrawKind::Mesh { surface: Some(slot), .. }
-                    if !world.plants.contains_key(slot)
-                    && world.surfaces.get(*slot).is_some_and(|s| s.glass.is_none()) => {}
-                crate::DrawKind::Fixed(_) | crate::DrawKind::Mesh { .. } | crate::DrawKind::SkinnedMesh { .. }
-                | crate::DrawKind::Particles { .. } | crate::DrawKind::Shader { .. } => continue,
-            }
             let b = object.bounds;
             if (0..3).any(|i| (b.center[i] - eye[i]).abs() > radius + b.half[i]) { continue; }
+            let bytes = match &object.kind {
+                crate::DrawKind::Terrain { patch, .. } => patch.storage_bytes(),
+                crate::DrawKind::Mesh { vertices, surface, .. }
+                    if surface.is_none_or(|slot| !world.plants.contains_key(&slot)
+                        && world.surfaces.get(slot).is_some_and(|s| s.glass.is_none())) =>
+                    vertices.len() as u64 * STRIDE,
+                _ => continue,
+            };
+            if bytes > remaining {
+                if completed.is_none() && bytes <= prefetch_batch(self.gpu.vram, threads) {
+                    self.warmup.next -= 1;
+                    break;
+                }
+                continue;
+            }
             let Some(crate::pack::PackedDraw::Shape { key, source, .. }) =
                 crate::pack::pack_draw(world, index, object, eye, None, [1.; 3], &mut self.memory)
                 else { continue };
@@ -120,18 +151,26 @@ impl Renderer {
                 self.shape_keys[index] = Some(key);
                 continue;
             }
-            let bytes = crate::pack::shape_vertex_bytes(world, &source);
-            if bytes > 32 << 20 { continue; }
-            if bytes > remaining {
-                self.warmup.next -= 1;
+            let block = if let Some(mesh) = completed {
+                // The world may have changed while the worker owned the old inputs.
+                if key != mesh.key { continue; }
+                self.shapes.insert_packed_static(key, &mesh.packed)
+            } else if let crate::DrawKind::Terrain { patch, .. } = &object.kind {
+                self.shapes.insert_terrain(key, &patch.vertices)
+            } else {
+                let crate::pack::ShapeSource::MeshRef { shade, .. } = source else { continue };
+                self.warmup.worker.send(worker::Job {
+                    key, index, shade,
+                    kind: object.kind.clone(),
+                    occlusion: world.mesh_occlusion(&object.kind).cloned(),
+                });
                 break;
-            }
-            if self.resident_shape(key, world, &source).is_some() {
+            };
+            if block.is_some() {
                 self.shapes.prefetched(key, eye);
                 self.shape_keys[index] = Some(key);
                 remaining -= bytes;
             }
-            if start.elapsed().as_millis() >= 7 { break; }
         }
     }
 
@@ -218,9 +257,11 @@ impl Renderer {
         let radius = radius_m(self.gpu.vram, world.terrain_horizon_m, resident);
         // Admission estimates expanded corners. Only the packed vertices and
         // index suffix occupy the device after admission.
-        let used = self.shapes.used_vertices() * STRIDE + self.memory.image_resident_bytes();
+        let visible = self.shapes.used_vertices() * STRIDE;
+        let used = visible + self.memory.image_resident_bytes();
         let spare = self.memory.limit().saturating_sub(used);
         let room = shape_capacity(self.gpu.vram, resident).saturating_sub(used);
+        let allowance = spare.min(return_budget(self.gpu.vram, room, resident));
         let candidates = self
             .shape_keys
             .iter()
@@ -239,12 +280,13 @@ impl Renderer {
                 }
                 Some((key, squared.sqrt()))
             });
-        self.shapes
-            .keep_nearby(candidates, eye, radius, spare.min(room).min(cache_limit(self.gpu.vram)) / STRIDE);
+        let pages_left = self.shapes.keep_nearby_pages(
+            candidates, eye, radius, allowance / STRIDE, (visible + allowance) / STRIDE,
+        );
         if self.shapes.preview {
-            let allowance = (self.gpu.vram.ceiling() / 8).min(768 << 20);
-            let free = room.saturating_sub(self.shapes.retained_vertices() * STRIDE);
-            self.shapes.keep_scene(free.min(allowance) / STRIDE);
+            let preview_cap = (self.gpu.vram.ceiling() / 8).min(768 << 20);
+            let free = room.saturating_sub(allowance).saturating_add(pages_left * STRIDE);
+            self.shapes.keep_scene(free.min(preview_cap) / STRIDE);
         }
         radius
     }

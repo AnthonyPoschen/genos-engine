@@ -423,28 +423,8 @@ pub(crate) fn build_shape<'a>(world: &'a World, source: &'a ShapeSource) -> std:
             shade,
         } => match world.objects.get(*object_index).map(|o| &o.kind) {
             Some(DrawKind::Terrain { patch, .. }) => return patch.vertices.corners().collect::<Vec<_>>().into(),
-            Some(kind @ DrawKind::Mesh {
-                vertices,
-                normals,
-                texcoords,
-                colors,
-                ..
-            }) => {
-                let pose = crate::world::identity_pose();
-                push_mesh(
-                    &mut verts, vertices, normals, texcoords, *shade, white, colors, &pose,
-                );
-                if let Some(map) = world.mesh_occlusion(kind) {
-                    for (i, vertex) in verts.iter_mut().enumerate() {
-                        let uv = map.texcoords.get(i).copied().unwrap_or(vertex.uv);
-                        let [u, v] = uv.map(|x| {
-                            let [a, b, c, d] = x.to_le_bytes();
-                            [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
-                        });
-                        vertex.joints = map.rect;
-                        vertex.weights = [u[0], u[1], v[0], v[1]];
-                    }
-                }
+            Some(kind @ DrawKind::Mesh { .. }) => {
+                return rigid_vertices(kind, *shade, world.mesh_occlusion(kind)).into();
             }
             Some(DrawKind::SkinnedMesh {
                 vertices,
@@ -2813,4 +2793,30 @@ mod tests {
         let sx = (model[0] * model[0] + model[1] * model[1] + model[2] * model[2]).sqrt();
         assert!((sx - 2.0).abs() < 0.05, "scale x {sx}");
     }
+}
+pub(crate) fn rigid_vertices(
+    kind: &DrawKind,
+    shade: f32,
+    occlusion: Option<&crate::world::MeshOcclusion>,
+) -> Vec<GpuVertex> {
+    let DrawKind::Mesh { vertices, normals, texcoords, colors, .. } = kind else {
+        return Vec::new();
+    };
+    let mut verts = Vec::with_capacity(vertices.len());
+    push_mesh(
+        &mut verts, vertices, normals, texcoords, shade, [1.; 3], colors,
+        &crate::world::identity_pose(),
+    );
+    if let Some(map) = occlusion {
+        for (i, vertex) in verts.iter_mut().enumerate() {
+            let uv = map.texcoords.get(i).copied().unwrap_or(vertex.uv);
+            let [u, v] = uv.map(|x| {
+                let [a, b, c, d] = x.to_le_bytes();
+                [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
+            });
+            vertex.joints = map.rect;
+            vertex.weights = [u[0], u[1], v[0], v[1]];
+        }
+    }
+    verts
 }
