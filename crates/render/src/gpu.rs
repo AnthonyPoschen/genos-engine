@@ -997,6 +997,22 @@ impl Renderer {
         self.gpu.device_bytes.get()
     }
 
+    /// Window allocations grouped by call site. Driver heap usage includes
+    /// resources outside the allocation tracker. Field and mip bytes overlap sites.
+    #[must_use]
+    pub fn memory_report(&self) -> String {
+        let gpu = &self.gpu;
+        let heap = gpu.heap_usage().map_or_else(
+            || "budget=unknown".to_owned(),
+            |(budget, usage)| format!("budget_bytes={budget} usage_bytes={usage}"),
+        );
+        let fields = gpu.landscape_layout.2;
+        let reserved = gpu.mesh_field_cap;
+        let mips = self.material_page_bytes();
+        let sites = traffic::local_sites(&gpu.memory_props.types);
+        format!("gpu frame={} {heap} field_bytes={fields} field_capacity={reserved} mip_bytes={mips} {sites}", gpu.presented)
+    }
+
     /// Vulkan traffic for the window since process startup. Offscreen devices use
     /// separate entry points. Their memory usage is available via [`Self::device_bytes`].
     #[must_use]

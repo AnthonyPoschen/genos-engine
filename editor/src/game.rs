@@ -160,6 +160,7 @@ fn play(
                 |stats| format!("{stats:?}"),
             );
             live.log_session(&format!("audio t={}s environment={} {audio}", elapsed.as_secs(), sound.is_some()));
+            live.log_session(&renderer.memory_report());
             next_report = elapsed + Duration::from_secs(10);
         }
         output.apply(window, renderer, Display::read(project))?;

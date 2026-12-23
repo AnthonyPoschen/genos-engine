@@ -278,6 +278,17 @@ with a wall hiding half of a batch.
 
 ## GPU memory diagnostics
 
+Standalone games write a snapshot to `game.log` at startup and every ten
+seconds during play. Look for `gpu frame=`. Compare `usage_bytes` with
+`budget_bytes` to see the headroom the driver reports. Each row below the
+snapshot groups device-local allocations by source file, line and resource.
+Sites below 1 MiB share the last row. Together the rows sum to `local_bytes`.
+
+The mesh field uses `field_bytes` of `field_capacity`. The capacity and
+`mip_bytes` already appear in the allocation rows. Adding them again would
+double count the mesh field and streamed mip pages. For a comparison, use
+the same camera path and let the scenery cache warm up before sampling.
+
 The [editor session log](editor/README.md#session-logs) includes the renderer's
 stderr. Search for `gpu_memory` and `gpu_allocation_failed`. The renderer
 samples at the first present, every 300 presents and before teardown.
