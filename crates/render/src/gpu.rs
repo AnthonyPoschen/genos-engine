@@ -795,6 +795,16 @@ impl Renderer {
         self.gpu.lighting_span_ms()
     }
 
+    /// Stop accumulating profile rows if the output fills up.
+    pub fn stop_performance_samples(&mut self) {
+        self.gpu.profile = None;
+    }
+
+    /// Read profile data collected since the previous call.
+    pub fn take_performance_samples(&mut self) -> Option<String> {
+        self.gpu.profile.as_mut().map(std::mem::take)
+    }
+
     /// Surface-cache counters from the latest world round, or the frame copy
     /// when that round has not written yet.
     ///
@@ -1186,9 +1196,9 @@ impl Renderer {
         wireframe: bool,
         prepared: Option<&crate::WaterFrame>,
     ) -> Result<Option<Vec<u8>>, String> {
-        let mut timings = self.gpu.gpu_times.as_ref()
-            .filter(|times| times.print && times.every == 1)
-            .map(|_| (std::time::Instant::now(), String::new()));
+        let mut timings = (self.gpu.profile.is_some() || self.gpu.gpu_times.as_ref()
+            .is_some_and(|times| times.print && times.every == 1))
+            .then(|| (std::time::Instant::now(), String::new()));
         let mut checkpoint = |phase: &str| {
             if let Some((last, line)) = &mut timings {
                 use std::fmt::Write;
@@ -1579,7 +1589,12 @@ impl Renderer {
         let result = self.gpu.present_scene(!readback)?;
         checkpoint("present");
         if let Some((_, line)) = timings {
-            eprintln!("RENDER_US frame={}{}", self.gpu.presented, line);
+            if let Some(profile) = &mut self.gpu.profile {
+                use std::fmt::Write;
+                let _ = writeln!(profile, "RENDER_US frame={}{}", self.gpu.presented, line);
+            } else {
+                eprintln!("RENDER_US frame={}{}", self.gpu.presented, line);
+            }
         }
         if result == OUT_OF_DATE || result == SUBOPTIMAL {
             self.gpu.recreate(self.width, self.height)?;
@@ -2577,6 +2592,7 @@ struct Gpu {
     /// per-pass GPU times of every frame and light build,
     /// averaged and printed every `frames` frames ([`GPU_TIMES_FRAMES`] by default).
     gpu_times: Option<Box<GpuTimes>>,
+    profile: Option<String>,
     demand_cache: crate::material_stream::DemandCache,
     profile_submit: bool,
     stamp_pending: [bool; 2],
@@ -3537,12 +3553,22 @@ impl Gpu {
                 demand_cache: {
                     crate::material_stream::DemandCache::new(&refs, std::env::var("GENOS_MIP_MODE").ok().as_deref())
                 },
+                profile: refs.contains(&"--performance-profile").then(|| {
+                    // VkPhysicalDeviceProperties starts with five words and deviceName[256].
+                    let word = |i| u32::from_ne_bytes(prop_bytes[i..i+4].try_into().unwrap());
+                    let name = String::from_utf8_lossy(&prop_bytes[20..276]);
+                    format!(
+                        "GPU model={:?} vendor_id={:04x} device_id={:04x} driver_raw={} vulkan_raw={} local_bytes={} timestamps={}\n",
+                        name.trim_end_matches('\0'), word(8), word(12), word(4), word(0),
+                        memory_props.device_local_bytes, timestamp_period > 0.0
+                    )
+                }),
                 gpu_times: {
                     let env = std::env::var("GENOS_GPU_TIMES").ok();
                     let metrics_env = std::env::var("GENOS_GI_METRICS").ok();
                     let every = gpu_times_every(&refs, env.as_deref())?;
                     let record = metrics || gi_metrics_enabled(&refs, metrics_env.as_deref())?;
-                    if every.is_none() && !record {
+                    if every.is_none() && !record && !refs.contains(&"--performance-profile") {
                         None
                     } else {
                         Some(Box::new(GpuTimes {
@@ -5026,6 +5052,17 @@ impl Gpu {
         };
         if got != 0 {
             return;
+        }
+        if let Some(profile) = &mut self.profile {
+            use std::fmt::Write;
+            let spans = std::array::from_fn(|i| {
+                tick_delta(raw[i], raw[i + 1], bits) as f64 * period / 1.0e6
+            });
+            let p = pass_times(&spans);
+            let _ = writeln!(profile,
+                "GPU_MS collected_at={} slot={slot} frame={:.3} setup={:.3} gbuffer={:.3} lighting={:.3} reflections={:.3} glass={:.3} aa({antialias:?})={:.3} overlay={:.3} copy={:.3}",
+                self.presented, p.frame, p.setup, p.gbuffer, p.lighting, p.reflections,
+                p.glass, p.aa, p.overlay, p.copy);
         }
         let mut lighting_span = 0.0;
         if times.print {

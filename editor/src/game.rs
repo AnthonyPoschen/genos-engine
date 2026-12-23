@@ -1,3 +1,4 @@
+mod profile;
 mod display;
 use display::{Display, Output};
 use super::{
@@ -34,6 +35,7 @@ pub fn launch_game_with_output(id: &str, title: &str, scene: &str, open: OpenPre
 }
 
 fn run(id: &str, title: &str, scene: &Path, open: OpenPreview, mut out: PathBuf) -> Result<(), String> {
+    let mut profile = false;
     let mut frames = None;
     let mut anisotropy = None;
     let mut aa = None;
@@ -41,9 +43,10 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview, mut out: PathBuf)
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
-                println!("{title}\n  --aa MODE   override project AA with off, fxaa, taa, fsr or dlaa at native resolution\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt in the game resources.\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default {})", out.display());
+                println!("{title}\n  --aa MODE   override project AA with off, fxaa, taa, fsr or dlaa at native resolution\n  --material-anisotropy N  texture filtering at 4, 8 (default) or 16. Overrides materials.txt in the game resources.\n  --performance-profile  record CPU, GPU and memory samples in performance-profile.log\n  --frames N  save game.png after N frames and exit\n  --out DIR   session and screenshot directory (default {})", out.display());
                 return Ok(());
             }
+            Some("--performance-profile") => profile = true,
             Some("--aa") => {
                 let value = args.next().and_then(|n| n.into_string().ok()).ok_or("--aa needs a value")?;
                 aa = Some(genos_render::Antialias::parse(&value)?);
@@ -98,6 +101,7 @@ fn run(id: &str, title: &str, scene: &Path, open: OpenPreview, mut out: PathBuf)
         aa,
         frames,
         &out,
+        profile,
     )
 }
 
@@ -138,8 +142,23 @@ fn play(
     aa: Option<genos_render::Antialias>,
     mut frames: Option<u32>,
     out: &Path,
+    profile: bool,
 ) -> Result<(), String> {
     let (window, renderer) = (&mut *owner.window, &mut *owner.device);
+    use std::io::Write;
+    let mut log = if profile {
+        let path = out.join("performance-profile.log");
+        let file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut writer = std::io::BufWriter::new(file);
+        writeln!(writer, "{}\n{}", profile::hardware(), renderer.take_performance_samples().unwrap_or_default()).map_err(|e| e.to_string())?;
+        writeln!(writer, "CPU_US elapsed wall times include waits. GPU_MS samples arrive after the flight fence.").map_err(|e| e.to_string())?;
+        Some(writer)
+    } else {
+        None
+    };
+    let mut bytes = 0usize;
+    let mut previous = None;
+    let mut next_memory = Duration::ZERO;
     let mut focus = FocusGate::default();
     let mut input = InputSystem::new();
     let mut pointer = PointerLock::default();
@@ -198,10 +217,12 @@ fn play(
         if active && input.mouse.pressed(InputCode::mouse_left) {
             controls.menu_choice = PlayMenu::game_overlay(menu.as_ref(), "", viewport, position).1;
         }
+        let update = log.as_ref().map(|_| Instant::now());
         let view = project.update(live, controls)?;
         if project.exit_requested() {
             break;
         }
+        let scene = log.as_ref().map(|_| Instant::now());
         super::preview::apply_graphics(renderer, Some(project), launch_filter, default_aa, aa);
         view.apply_to(camera, project.camera_roll());
         super::preview::pump_scene(live, camera, renderer, Some(project))?;
@@ -217,6 +238,7 @@ fn play(
         pointer.follow(window, looking, at);
         let last = frames == Some(1);
         renderer.set_frame_dt(dt);
+        let render = log.as_ref().map(|_| Instant::now());
         let pixels = if let Some(screen) = project.screen() {
             renderer.set_overlay_lines(&[]);
             renderer.set_overlay_quads(&[]);
@@ -234,6 +256,37 @@ fn play(
             let overlay = menu_overlay(menu.as_ref(), &view.hint, viewport, position);
             renderer.draw_with_overlay(live.world(), camera, &overlay, last, false)?
         };
+        if let (Some(writer), Some(update), Some(scene), Some(render)) =
+            (&mut log, update, scene, render)
+        {
+            let end = Instant::now();
+            let interval = started.duration_since(previous.replace(started).unwrap_or(started));
+            let samples = renderer.take_performance_samples().unwrap_or_default();
+            let mut row = format!(
+                "CPU_US t={} interval={} input={} update={} scene={} render={} size={}x{} preview={} scoped={}\n{}",
+                elapsed.as_micros(), interval.as_micros(), (update - started).as_micros(),
+                (scene - update).as_micros(), (render - scene).as_micros(), (end - render).as_micros(),
+                size[0], size[1], project.world().is_some(), project.scope().is_some(), samples
+            );
+            let flush = elapsed >= next_memory;
+            if flush {
+                row.push_str(&format!("SETTINGS vsync={:?} fps_limit={:?} distance={:?} shadows={:?} aa={:?} anisotropy={:?}\n",
+                    project.vsync(), project.fps_limit(), project.draw_distance(), project.shadow_quality(),
+                    renderer.antialias(), renderer.material_settings().anisotropy));
+                row.push_str(&renderer.memory_report());
+                row.push('\n');
+                next_memory = elapsed + Duration::from_secs(1);
+            }
+            bytes += row.len();
+            let full = bytes >= 64 * 1024 * 1024;
+            if full {
+                row.push_str("Recording stopped at 64 MiB.\n");
+            }
+            if writer.write_all(row.as_bytes()).is_err() || (flush && writer.flush().is_err()) || full {
+                renderer.stop_performance_samples();
+                log = None;
+            }
+        }
         if last {
             genos_debug::png::write_png(
                 &out.join("game.png"),

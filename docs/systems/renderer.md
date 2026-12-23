@@ -1032,3 +1032,13 @@ Run `cargo test -p genos-render --test gate_presented caustics_light_submerged_s
 - [ADR 0007](../adr/0007-native-calls-go-to-the-system-and-vulkan.md) forbids a renderer framework.
 - [ADR 0015](../adr/0015-hdr-output.md) stores scene-referred radiance through the display transform.
 - [Lighting](lighting/README.md) owns the light pass that this draw calls.
+
+## Standalone performance profiles
+
+Start the installed executable with `--performance-profile --frames 100`.
+Check `performance-profile.log` in the game output directory. Expect one
+hardware header, CPU intervals and render checkpoints. With Vulkan timestamps
+available, look for completed `GPU_MS` samples after the first frames in
+flight. The game drains samples without waiting for extra fences. Verify
+that the selected GPU matches the device used to draw the scene. A normal
+launch must leave the previous profile alone.
