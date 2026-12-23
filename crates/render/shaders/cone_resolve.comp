@@ -54,6 +54,7 @@ shared uvec4 sh_lamps[CONE_RESOLVE_CACHE];
 // recovers diffuse irradiance, including normal-map detail, without merging
 // four lamp lists per pixel. The shadow check stays at the gather sample.
 shared mat3 sh_flux[CONE_RESOLVE_CACHE];
+shared bool sh_shadow_edge[CONE_RESOLVE_CACHE];
 shared bool sh_per_pixel[CONE_RESOLVE_CACHE];
 
 mat3 landscape_flux(uint index, vec3 pos, vec3 n) {
@@ -217,6 +218,9 @@ mat3 filtered_flux(uint center) {
             if (sh_word[other] == CONE_GATHER_NONE || sh_per_pixel[other]) continue;
             if (dot(sh_n[other], sh_n[center]) < CONE_MATCH_FACING ||
                 abs(dot(sh_pos[other] - sh_pos[center], sh_n[center])) > CONE_MATCH_NEAR) continue;
+            if (cone_lamp_word_id(sh_lamps[other].x) != cone_lamp_word_id(sh_lamps[center].x)) {
+                sh_shadow_edge[center] = true;
+            }
             float w = (i == 0 || j == 0) ? SIDE_WEIGHT : 1.0;
             sum += sh_flux[other] * w;
             total += w;
@@ -250,11 +254,15 @@ void main() {
             if (all(greaterThanEqual(cell, ivec2(0))) && all(lessThan(cell, ivec2(cells)))) {
                 uint slot = cone_gather_at() + (uint(cell.y) * cells.x + uint(cell.x)) * CONE_GATHER_WORDS;
                 uint w = cwork.w[slot];
-                if (w != CONE_GATHER_NONE && lighting_pos_normal(cone_gather_pixel(uvec2(cell), scale), cpos, cn)) {
+                uvec2 sample_p = cone_gather_pixel(uvec2(cell), scale);
+                if (w != CONE_GATHER_NONE && lighting_pos_normal(sample_p, cpos, cn)) {
                     word = w;
                     sh_lamps[li] = uvec4(cwork.w[slot + 1u], cwork.w[slot + 2u],
                                          cwork.w[slot + 3u], cwork.w[slot + 4u]);
-                    if (diffuse_grid) sh_flux[li] = landscape_flux(li, cpos + cn * CONE_SURFACE_LIFT, cn);
+                    if (diffuse_grid) {
+                        cn = lighting_surface_normal(gbuf_word(sample_p.y * pc.dims.x + sample_p.x, 4u), cn);
+                        sh_flux[li] = landscape_flux(li, cpos + cn * CONE_SURFACE_LIFT, cn);
+                    }
                 }
             }
             sh_word[li] = word;
@@ -269,6 +277,7 @@ void main() {
             bool ground = lane < interior * interior && sh_word[center] != CONE_GATHER_NONE &&
                 !sh_per_pixel[center] && sh_n[center].y > GROUND_MIN_UP;
             mat3 value;
+            if (lane < interior * interior) sh_shadow_edge[center] = false;
             if (ground) value = filtered_flux(center);
             barrier();
             if (ground) sh_flux[center] = value;
@@ -307,6 +316,7 @@ void main() {
     vec3 direct = vec3(0.0);
     bool want_sun = cone_sun_on() && view != CONE_VIEW_BOUNCE;
     vec3 light = vec3(0.0);
+    bool shadow_edge = false;
     float weight = 0.0;
     // The lamps of the gathered pixels matched, and each one's share seen.
     uint lamps[CONE_RESOLVE_LAMPS];
@@ -347,7 +357,7 @@ void main() {
         const float WALL_PLANE_LIMIT = 0.10;
         bool wall = diffuse_grid && abs(surface_n.y) < WALL_MAX_UP;
         if (wall) tolerance = min(tolerance, WALL_PLANE_LIMIT);
-        vec3 plane_normal = wall ? surface_n : n;
+        vec3 match_n = diffuse_grid ? surface_n : n;
         ivec2 rel_base = base - cache_origin;
         for (int k = 0; k < 4; k++) {
             ivec2 rc = rel_base + ivec2(k & 1, k >> 1);
@@ -359,14 +369,15 @@ void main() {
             vec3 other = sh_pos[ci];
             vec3 other_n = sh_n[ci];
             vec2 near = mix(vec2(1.0) - f, f, vec2(k & 1, k >> 1));
-            float facing = smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL, dot(n, other_n));
-            float plane = 1.0 - clamp(abs(dot(other - pos, plane_normal)) / tolerance, 0.0, 1.0);
+            float facing = smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL, dot(match_n, other_n));
+            float plane = 1.0 - clamp(abs(dot(other - pos, match_n)) / tolerance, 0.0, 1.0);
             // A little of each match even at the far corner, so one good
             // match beats none.
             float w = (near.x * near.y + CONE_MATCH_LEAST) * facing * plane;
             light += lighting_unpack_rgb9e5(word) * w;
             weight += w;
             if (use_flux && !sh_per_pixel[ci] && w > 0.0) {
+                shadow_edge = shadow_edge || sh_shadow_edge[ci];
                 direct += max(sh_flux[ci] * n, vec3(0.0)) * w;
             } else if (want_lamps && w > 0.0) {
                 // Adjacent samples often rank the same four lamps in order.
@@ -409,7 +420,9 @@ void main() {
     }
     vec3 specular = vec3(0.0);
     vec3 irradiance = vec3(0.0);
-    if (weight >= CONE_MATCH_LEAST) {
+    const float SHADOW_DETAIL_RANGE = 12.0;
+    bool refine = shadow_edge && distance(pos, scene.eye.xyz) < SHADOW_DETAIL_RANGE;
+    if (weight >= CONE_MATCH_LEAST && !refine) {
         vec3 bounce_irr = want_bounce ? (light / weight) * gbuf_ambient_visibility(pixel) *
             cone_moving_visibility(pos, surface_n, vec3(0.0), false) : vec3(0.0);
         irradiance = bounce_irr + direct / weight;
@@ -430,7 +443,7 @@ void main() {
             }
         }
     } else {
-        // No gathered pixel is on this surface: the fill pass gathers here.
+        // The fill pass resolves unmatched surfaces and close ground shadow edges.
         cwork.w[cone_fill_at() + atomicAdd(cwork.w[CONE_FILL_COUNT], 1u)] = pixel;
     }
     // Evaluate moving beams on the actual receiver. Probe slots and cached

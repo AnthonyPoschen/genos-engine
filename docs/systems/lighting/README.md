@@ -84,7 +84,23 @@ over a 3 × 3 neighbourhood of the gather grid before interpolation.
 It rejects incompatible normals, offsets over 3 cm from the plane and
 samples that require individual lamp evaluation. Each workgroup reads an
 extra cell around its tile so adjacent groups compute the same result.
-This softens narrow shadows without reusing previous frames.
+The grid matches the mesh normals. The normal map still controls how
+each pixel responds to light. This keeps bumps in a gravel texture from
+splitting a flat patch into separate surfaces at shallow viewing angles.
+
+Within 12 m of the eye, a change in the strongest visible lamp between
+matching ground samples sends the affected pixels to the fill pass.
+It traces lamp visibility at each pixel. Beyond that distance the grid
+softens narrow shadows. A change in a weaker lamp alone keeps the grid
+result. A thin caster missed by every sample cannot trigger refinement.
+
+To check the shadow of the AIR shelter post at Long Rise, use the night
+lamps and a four-pixel gather grid. Place the camera at
+`[-12221.0127, 209.26532, -16395.24414]` with yaw 2.55 radians. Tilt
+from pitch -0.322 to -0.33 and then -0.55. Follow the shadow from the
+concrete foot across the gravel. The edges should stay straight and the
+stones should remain visible inside the shadow. Before refinement, the
+shadow broke into darker patches as the camera tilted.
 
 When the landscape supplies all the bounce and the surface ranks its
 own lamps, the gather skips the probe calculation. Partial coverage still
