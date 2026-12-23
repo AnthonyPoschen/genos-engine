@@ -248,3 +248,27 @@ Decisions confirmed by Anthony on 24 Dec 2026:
 - Paolo Cignoni et al., "Batched Multi Triangulation", IEEE Visualization 2005
 - Ulrich Haar and Sebastian Aaltonen, "GPU-Driven Rendering Pipelines", SIGGRAPH 2015
 - Ned Greene et al., "Hierarchical Z-Buffer Visibility", SIGGRAPH 1993
+
+## 10. Implementation status (24 Dec 2026)
+
+All six phases (Phases 0–6) are implemented, compiled to Vulkan 1.3 SPIR-V, and verified with deterministic test suites and the headless `genos-geometry-view --nanite-check` probe.
+
+| Phase | Implemented modules and shaders | Verification |
+|---|---|---|
+| Phase 0 | `crates/meshcheck/src/nanite.rs` (`--nanite`, `--asset-role`), `crates/meshasset/` (`GeometryMode::Virtual`, `AssemblyPart`, `gi_proxy`), `crates/meshkernel/src/build_asset.rs` (`--mode virtual` default + collision/GI proxies), `crates/foliage/src/assembly.rs` (`PlantRecipe::generate_assembly`), `skills/` (6 art skills updated) | `genos-meshcheck` (28 passed), `genos-meshasset` (17 passed), `genos-meshkernel --test build_game_mesh` (6 passed), `genos-foliage` (40 passed) |
+| Phase 1 | `crates/scene/src/geometry.rs` (`GeometrySettings`), `crates/debug/src/commands_geometry.rs` (9 MCP probes), `crates/render/src/gpu_scene.rs` (48-byte `GpuInstanceRecord`, up to 1M instances), `crates/render/src/reversed_z.rs` (5 cm @ 16 km), `scene_cull.comp`, `scene_hiz.comp` | `genos-scene` (54 unit + integration passed), `genos-debug --lib` (55 passed), `genos-render --test gpu_scene` (4 passed) |
+| Phase 2 | `crates/load/src/cluster_dag.rs`, `crates/cook/src/cluster_dag.rs`, `.gcook` v3 (`format.rs`, `cooked.rs`, v2 backward compatible) | `genos-cook` + `genos-load` (all passed, 7/7 in `cluster_dag`) |
+| Phase 3 | `crates/render/src/nanite_vis.rs`, `cluster_cull.comp`, `vis_hw.vert`, `vis_hw.frag`, `vis_classify.comp`, `vis_shade.comp` (64-bit VisBuffer + 1x1 compute shade binning) | `genos-render --test nanite_vis` (7 passed; 5 SPIR-V modules valid) |
+| Phase 4 | `crates/load/src/cluster_stream.rs` (`ClusterStreamPool`, fixed VRAM pool, post-fence feedback, atomic group flip, deferred retirement, SHA-256 + generation checks, snapshot/restore) | `genos-load --test cluster_stream` (8 passed) |
+| Phase 5 | `crates/render/src/nanite_raster.rs`, `cluster_sw_raster.comp` (64-bit atomic SW raster), `cluster_voxel_raster.comp` (4x4x4 foliage `VoxelBrick`), `cluster_task.task`, `cluster_mesh.mesh` (Tier 2 `GL_EXT_mesh_shader`), `DeviceRasterCaps` + `select_raster_tier` (GTX 1060 / lavapipe floor preserved) | `genos-render --test nanite_raster` (6 passed; 4 Vulkan 1.3 SPIR-V modules valid) |
+| Phase 6 | `crates/render/src/nanite_skin.rs` (pose-expanded bounds, border-weight certification, `NaniteScopeView`), `crates/foliage/src/dynamic_wind.rs` (skeletal Dynamic Wind solver, zero WPO), `debug/geometry/src/nanite_probe.rs` (`--nanite-check`), [ADR 0052](../adr/0052-scopes-are-a-screen-space-lens.md) Nanite Scope amendment | `genos-geometry-view --nanite-check`: `clusters=83 dag_levels=7 root_bytes=2912 stream_bytes=258368 reuse=45.33x wind_bones=58 pass=true` |
+
+### Measured cluster-size benchmark (24x48 UV sphere)
+
+- `64v/64t`: 73 clusters, 3.55 vertex reuse ratio, 39.1 bytes/triangle
+- `64v/128t`: 59 clusters, 3.68 vertex reuse ratio, 38.1 bytes/triangle (fits NVIDIA 64v/126t mesh-shader output limit)
+- `128v/128t`: 37 clusters, 3.92 vertex reuse ratio, 36.5 bytes/triangle (lowest cluster count and bytes/triangle)
+
+### Next hardware validation (owner PC)
+
+Run `debug/geometry` release benchmarks on the RTX 4070 (1440p High <= 8.3 ms) and GTX 1060 (1080p Low <= 16.6 ms Tier 0/1 fallback) to lock the final default cluster size (`64v/128t` vs `128v/128t`) from live GPU frame timings.

@@ -50,3 +50,11 @@ The renderer is one Vulkan raster into a G-buffer, traced lighting in compute, a
 ## Sources
 
 The research is in [`docs/systems/scopes.md`](../systems/scopes.md#research). The jitter and history follow the general temporal-accumulation method (a sub-pixel jitter sequence, a reprojected history clamped to the current neighbourhood); no game source was found for a magnified lens that accumulates.
+
+## Amendment: Nanite virtualized geometry scopes (2026-12-24)
+
+Anthony Poschen amended ADR 0052 for the Nanite virtualized geometry renderer:
+
+1. **Scope pixels-per-degree drives DAG traversal and streaming:** When looking through a magnified optic, the renderer feeds local scope pixels-per-degree (`scope_ppd`) into Nanite cluster DAG traversal and streaming page priority (`projected_error_px`). Distant targets inside the scope cone therefore traverse to finer geometry clusters and prioritize their resident pages ahead of peripheral 1x geometry.
+2. **Dedicated narrow-frustum Visibility Buffer pass permitted:** When a dedicated narrow-frustum Visibility Buffer pass (or non-uniform projection) for the lens region is measured faster or cleaner than uniform 1x sampling with temporal reconstruction, the Nanite pipeline may execute that narrow-frustum Visibility Buffer pass while shading through the shared material pipeline.
+3. **Tier 0 fallback unchanged:** The single-camera, no-picture-in-picture contract in Decisions 1–8 remains mandatory for the Tier 0 fallback renderer and for any hardware tier where Nanite virtualized geometry is inactive.
