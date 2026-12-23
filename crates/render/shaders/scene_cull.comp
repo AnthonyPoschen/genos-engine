@@ -1,0 +1,235 @@
+#version 450
+
+// Tier 0 two-pass GPU scene cull, projected-error LOD selection, and
+// 4-bin indirect draw compaction for vkCmdDrawIndexedIndirectCount (ADR 0050).
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+const float WORLD_CELL_SIZE_M = 256.0;
+const uint FLAG_VISIBLE = 1u;
+
+// Exact 48-byte std430 layout matching Rust GpuInstanceRecord (no vec3 padding).
+struct GpuInstanceRecord {
+    int cell_x;
+    int cell_y;
+    float off_x;
+    float off_y;
+    float off_z;
+    uint rot_xy;
+    uint rot_z_meta;
+    uint scale_flags;
+    uint mesh_id;
+    uint material_id;
+    float bounds_radius;
+    uint lod_count_and_bias;
+};
+
+struct MeshLodEntry {
+    uint index_count;
+    uint first_index;
+    int vertex_offset;
+    float geometric_error;
+};
+
+struct DrawIndexedIndirectCommand {
+    uint index_count;
+    uint instance_count;
+    uint first_index;
+    int vertex_offset;
+    uint first_instance;
+};
+
+layout(std140, binding = 0) uniform CullUniforms {
+    mat4 view_proj;
+    ivec2 cam_cell;
+    uint instance_count;
+    uint pass_index;
+    vec4 cam_offset_and_near;
+    vec4 viewport_and_lod;
+    uvec4 hiz_and_bins;
+} u;
+
+layout(std430, binding = 1) readonly buffer Instances {
+    GpuInstanceRecord instances[];
+};
+
+layout(std430, binding = 2) readonly buffer MeshLods {
+    MeshLodEntry mesh_lods[];
+};
+
+layout(std430, binding = 3) readonly buffer MeshRanges {
+    uvec2 mesh_lod_ranges[];
+};
+
+layout(std430, binding = 4) readonly buffer PrevVisibility {
+    uint prev_visible[];
+};
+
+layout(std430, binding = 5) writeonly buffer CurrVisibility {
+    uint curr_visible[];
+};
+
+layout(std430, binding = 6) writeonly buffer IndirectCommands {
+    DrawIndexedIndirectCommand cmds[];
+};
+
+layout(std430, binding = 7) buffer DrawCounts {
+    uint bin_counts[4];
+};
+
+layout(binding = 8) uniform sampler2D hiz_pyramid;
+
+vec4 vp_row(int r) {
+    return vec4(u.view_proj[0][r], u.view_proj[1][r], u.view_proj[2][r], u.view_proj[3][r]);
+}
+
+bool sphere_in_frustum(vec3 center, float radius) {
+    vec4 rx = vp_row(0);
+    vec4 ry = vp_row(1);
+    vec4 rz = vp_row(2);
+    vec4 rw = vp_row(3);
+
+    vec4 planes[6];
+    planes[0] = rw + rx;
+    planes[1] = rw - rx;
+    planes[2] = rw + ry;
+    planes[3] = rw - ry;
+    planes[4] = rw - rz;
+    planes[5] = rz;
+
+    for (int i = 0; i < 6; ++i) {
+        float norm = length(planes[i].xyz);
+        if (norm <= 1e-12) {
+            continue;
+        }
+        float d = (dot(planes[i].xyz, center) + planes[i].w) / norm;
+        if (d + radius < 0.0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool hiz_occluded(vec3 center, float radius, float dist) {
+    float near_plane = u.cam_offset_and_near.w;
+    if (dist - radius <= near_plane || u.hiz_and_bins.x == 0u || u.hiz_and_bins.y == 0u) {
+        return false;
+    }
+
+    vec2 min_xy = vec2(1.0);
+    vec2 max_xy = vec2(-1.0);
+    for (int ix = 0; ix < 2; ++ix) {
+        for (int iy = 0; iy < 2; ++iy) {
+            for (int iz = 0; iz < 2; ++iz) {
+                vec3 corner = center + vec3(
+                    ix == 0 ? -radius : radius,
+                    iy == 0 ? -radius : radius,
+                    iz == 0 ? -radius : radius
+                );
+                vec4 clip = u.view_proj * vec4(corner, 1.0);
+                if (clip.w <= 1e-4) {
+                    return false;
+                }
+                vec2 ndc = clamp(clip.xy / clip.w, vec2(-1.0), vec2(1.0));
+                min_xy = min(min_xy, ndc);
+                max_xy = max(max_xy, ndc);
+            }
+        }
+    }
+
+    vec2 uv_min = clamp(min_xy * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+    vec2 uv_max = clamp(max_xy * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+    vec2 hiz_dim = vec2(u.hiz_and_bins.xy);
+    float span = max((uv_max.x - uv_min.x) * hiz_dim.x, (uv_max.y - uv_min.y) * hiz_dim.y);
+    float mip = ceil(log2(max(span, 1.0)));
+
+    float d00 = textureLod(hiz_pyramid, vec2(uv_min.x, uv_min.y), mip).r;
+    float d10 = textureLod(hiz_pyramid, vec2(uv_max.x, uv_min.y), mip).r;
+    float d01 = textureLod(hiz_pyramid, vec2(uv_min.x, uv_max.y), mip).r;
+    float d11 = textureLod(hiz_pyramid, vec2(uv_max.x, uv_max.y), mip).r;
+    float hiz_min = min(min(d00, d10), min(d01, d11));
+
+    float z_near_sphere = near_plane / (dist - radius);
+    return z_near_sphere < hiz_min;
+}
+
+uint select_lod(uvec2 range, float scale, float dist, int bias) {
+    if (range.y <= 1u) {
+        return range.x;
+    }
+    float d = max(dist, u.cam_offset_and_near.w);
+    float denom = 2.0 * d * max(u.viewport_and_lod.y, 1e-5);
+    float factor = max(abs(scale), 1e-4) * u.viewport_and_lod.x / denom;
+    uint chosen = 0u;
+    for (uint i = 0u; i < range.y; ++i) {
+        float projected_px = mesh_lods[range.x + i].geometric_error * factor;
+        if (projected_px <= u.viewport_and_lod.z) {
+            chosen = i;
+        }
+    }
+    int biased = clamp(int(chosen) + bias, 0, int(range.y) - 1);
+    return range.x + uint(biased);
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= u.instance_count) {
+        return;
+    }
+
+    GpuInstanceRecord rec = instances[idx];
+    uint flags = rec.scale_flags >> 16u;
+    if ((flags & FLAG_VISIBLE) == 0u) {
+        if (u.pass_index == 0u) {
+            curr_visible[idx] = 0u;
+        }
+        return;
+    }
+
+    bool was_visible = prev_visible[idx] != 0u;
+    if (u.pass_index == 0u && !was_visible) {
+        curr_visible[idx] = 0u;
+        return;
+    }
+    if (u.pass_index == 1u && was_visible) {
+        return;
+    }
+
+    vec3 pos = vec3(
+        float(rec.cell_x - u.cam_cell.x) * WORLD_CELL_SIZE_M + rec.off_x,
+        rec.off_y,
+        float(rec.cell_y - u.cam_cell.y) * WORLD_CELL_SIZE_M + rec.off_z
+    );
+    float scale = max(abs(unpackHalf2x16(rec.scale_flags & 0xFFFFu).x), 1e-4);
+    float radius = rec.bounds_radius * scale;
+    float dist = length(pos - u.cam_offset_and_near.xyz);
+
+    if (dist - radius > u.viewport_and_lod.w || !sphere_in_frustum(pos, radius)) {
+        curr_visible[idx] = 0u;
+        return;
+    }
+
+    if (u.pass_index == 1u && hiz_occluded(pos, radius, dist)) {
+        curr_visible[idx] = 0u;
+        return;
+    }
+
+    curr_visible[idx] = 1u;
+
+    int lod_bias = bitfieldExtract(int(rec.lod_count_and_bias), 8, 8);
+    uvec2 range = mesh_lod_ranges[rec.mesh_id];
+    uint lod_entry_idx = select_lod(range, scale, max(dist - radius, u.cam_offset_and_near.w), lod_bias);
+    MeshLodEntry lod = mesh_lods[lod_entry_idx];
+
+    uint bin = (flags >> 2u) & 3u;
+    uint dst = atomicAdd(bin_counts[bin], 1u);
+    uint bin_capacity = u.hiz_and_bins.z;
+    if (dst < bin_capacity) {
+        uint out_slot = bin * bin_capacity + dst;
+        cmds[out_slot].index_count = lod.index_count;
+        cmds[out_slot].instance_count = 1u;
+        cmds[out_slot].first_index = lod.first_index;
+        cmds[out_slot].vertex_offset = lod.vertex_offset;
+        cmds[out_slot].first_instance = idx;
+    }
+}

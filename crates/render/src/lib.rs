@@ -13,6 +13,7 @@ mod gate;
 mod gltf_draw;
 mod gltf_surface;
 mod gpu;
+pub mod gpu_scene;
 mod hdr_output;
 #[cfg(test)]
 mod lamp_pick;
@@ -34,6 +35,7 @@ mod mesh_mirror;
 mod reflections;
 mod reflections_grade;
 mod restir_live;
+pub mod reversed_z;
 mod scene_mesh;
 pub mod monitor;
 pub mod scope;

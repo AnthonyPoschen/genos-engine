@@ -283,6 +283,8 @@ fn write_shader_glue(
     for (name, spv) in [("PLANT_HIZ_SPV", pyramid), ("PLANT_OCCLUSION_SPV", occlusion)] {
         append_shader(&mut glue_text, name, &spv);
     }
+    let _scene_cull = compile("shaders/scene_cull.comp", &out.join("scene_cull.comp.spv"));
+    let _scene_hiz = compile("shaders/scene_hiz.comp", &out.join("scene_hiz.comp.spv"));
     std::fs::write(&glue, glue_text).unwrap();
 }
 
@@ -450,6 +452,8 @@ fn rerun_shader_pieces() {
         "plant_depth.vert",
         "plant_depth.frag",
         "plant_skyline.glsl",
+        "scene_cull.comp",
+        "scene_hiz.comp",
     ] {
         println!("cargo:rerun-if-changed=shaders/{piece}");
     }
