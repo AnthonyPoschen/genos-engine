@@ -93,6 +93,14 @@ fn pixels_per_metre(bounds: Bounds, matrix: &[f32; 16], viewport: [f32; 2]) -> f
 }
 
 impl DemandCache {
+    pub(crate) fn empty_peer(&self) -> Self {
+        Self {
+            reference: self.reference,
+            validate: self.validate,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn new(args: &[&str], mirror: Option<&str>) -> Self {
         let mode = args.windows(2).rev().find(|pair| pair[0] == "--mip-mode")
             .map(|pair| pair[1]).or(mirror);

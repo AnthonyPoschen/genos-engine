@@ -21,6 +21,7 @@ pub(super) struct Saved {
     keys: Vec<u64>,
     sources: Vec<StreamSource>,
     pages: Vec<StreamPage>,
+    demand: crate::material_stream::DemandCache,
     streamer: genos_load::Streamer,
 }
 
@@ -45,6 +46,7 @@ impl Saved {
             keys: Vec::new(),
             sources: Vec::new(),
             pages: Vec::new(),
+            demand: gpu.demand_cache.empty_peer(),
             streamer: genos_load::Streamer::new(
                 settings.quality_floor(),
                 settings.mip_bias,
@@ -71,6 +73,7 @@ impl Saved {
         swap(&mut self.keys, &mut gpu.stream_keys);
         swap(&mut self.sources, &mut gpu.stream_sources);
         swap(&mut self.pages, &mut gpu.stream_pages);
+        swap(&mut self.demand, &mut gpu.demand_cache);
         swap(&mut self.streamer, &mut gpu.streamer);
     }
 
