@@ -1042,3 +1042,20 @@ available, look for completed `GPU_MS` samples after the first frames in
 flight. The game drains samples without waiting for extra fences. Verify
 that the selected GPU matches the device used to draw the scene. A normal
 launch must leave the previous profile alone.
+
+## Diagnose stalls when turning or closing a preview
+
+Use `--performance-profile` for a packaged game. Compare two turns along the
+same path. The `GEOMETRY` row separates visible uploads from speculative ones.
+High `build_us` and repeated `visible_bytes` on the second turn suggest evictions.
+Check `FIELD_US` for the time spent checking caster keys and updating light fields.
+
+The renderer retains previously drawn mesh pages within the device budget.
+The extra allowance is capped at a quarter of usable memory or 2 GiB, whichever
+is smaller. It shrinks as the heap fills. Background preparation gets 1 MiB per
+frame on machines reporting up to eight logical CPUs or up to 8 GiB of heap
+budget, and 4 MiB otherwise. Visible misses can still build synchronously.
+
+A preview saves the world's texture demand with its sampled images. When
+a caster starts moving, its fixed tree entry becomes inactive and the moving
+tree takes over. A geometry change or insufficient space triggers a rebuild.

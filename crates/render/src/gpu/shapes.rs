@@ -490,3 +490,21 @@ fn reserve_pressure_reclaims_only_the_shortfall() {
     assert!(radius_m(budget, 64000., 512 * mib) > 0.);
     assert_eq!(shape_capacity(budget, 8 * mib), 0);
 }
+
+#[test]
+fn background_work_scales_without_changing_visible_detail() {
+    let mib = 1_u64 << 20;
+    let mut budget = genos_load::VramBudget {
+        heap_budget: 8192 * mib,
+        headroom: 512 * mib,
+        ..Default::default()
+    };
+    assert_eq!(prefetch_batch(budget, 16), mib);
+    budget.heap_budget *= 2;
+    assert_eq!(prefetch_batch(budget, 8), mib);
+    assert_eq!(prefetch_batch(budget, 16), 4 * mib);
+    assert_eq!(return_budget(budget, 4096 * mib, 4096 * mib), 2048 * mib);
+    assert_eq!(return_budget(budget, 1024 * mib, 4096 * mib), 512 * mib);
+    assert_eq!(return_budget(budget, 32 * mib, 4096 * mib), 32 * mib);
+    assert_eq!(return_budget(budget, 0, 4096 * mib), 0);
+}
