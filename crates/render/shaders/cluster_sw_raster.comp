@@ -1,0 +1,151 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+
+// Phase 5 (Tier 3): Compute software triangle rasterizer for micro-triangle clusters.
+// Writes reversed-Z depth and visibility ID into the shared 64-bit Visibility Buffer
+// via 64-bit atomicMax((uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(vis_id)).
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// 96-byte std430 cluster descriptor matching Rust GpuClusterRecord.
+struct GpuClusterRecord {
+    vec4 bounds_center_radius;
+    vec4 parent_bounds_center_radius;
+    vec4 cone_apex_self_error;
+    vec4 cone_axis_cutoff;
+    float parent_error;
+    uint page_id;
+    uint child_page_id;
+    uint material_id;
+    uint vertex_offset;
+    uint index_offset;
+    uint triangle_count;
+    uint asset_and_mip;
+};
+
+layout(std140, binding = 0) uniform SwRasterUniforms {
+    mat4 view_proj;
+    uvec4 viewport_and_count; // x = width, y = height, z = sw_cluster_count, w = cull_backface
+    vec4 instance_scale;      // x = scale
+} u;
+
+layout(std430, binding = 1) readonly buffer Clusters {
+    GpuClusterRecord clusters[];
+};
+
+layout(std430, binding = 2) readonly buffer SwQueue {
+    uint sw_cluster_ids[];
+};
+
+layout(std430, binding = 3) readonly buffer VertexPositions {
+    vec4 positions[];
+};
+
+layout(std430, binding = 4) readonly buffer ClusterIndices {
+    uint indices[];
+};
+
+layout(std430, binding = 5) buffer VisibilityBuffer {
+    uint64_t vis_buffer[];
+};
+
+float edge_fn(vec2 a, vec2 b, vec2 p) {
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+bool is_top_left(vec2 a, vec2 b) {
+    vec2 e = b - a;
+    return (e.y < 0.0) || (e.y == 0.0 && e.x > 0.0);
+}
+
+void main() {
+    uint queue_idx = gl_WorkGroupID.x;
+    if (queue_idx >= u.viewport_and_count.z) {
+        return;
+    }
+
+    uint cluster_slot = sw_cluster_ids[queue_idx];
+    GpuClusterRecord rec = clusters[cluster_slot];
+    uint tri_count = rec.triangle_count;
+    uint width = u.viewport_and_count.x;
+    uint height = u.viewport_and_count.y;
+    float wf = float(width);
+    float hf = float(height);
+    float scale = max(abs(u.instance_scale.x), 1e-4);
+    bool cull_backface = u.viewport_and_count.w != 0u;
+
+    for (uint tri = gl_LocalInvocationIndex; tri < tri_count; tri += 64u) {
+        uint ib = rec.index_offset + tri * 3u;
+        uint i0 = rec.vertex_offset + indices[ib];
+        uint i1 = rec.vertex_offset + indices[ib + 1u];
+        uint i2 = rec.vertex_offset + indices[ib + 2u];
+
+        vec4 c0 = u.view_proj * vec4(positions[i0].xyz * scale, 1.0);
+        vec4 c1 = u.view_proj * vec4(positions[i1].xyz * scale, 1.0);
+        vec4 c2 = u.view_proj * vec4(positions[i2].xyz * scale, 1.0);
+        if (c0.w <= 1e-6 || c1.w <= 1e-6 || c2.w <= 1e-6) {
+            continue;
+        }
+
+        vec2 s0 = (c0.xy / c0.w * 0.5 + 0.5) * vec2(wf, hf);
+        vec2 s1 = (c1.xy / c1.w * 0.5 + 0.5) * vec2(wf, hf);
+        vec2 s2 = (c2.xy / c2.w * 0.5 + 0.5) * vec2(wf, hf);
+
+        float area = edge_fn(s0, s1, s2);
+        if (abs(area) <= 1e-8) {
+            continue;
+        }
+        if (cull_backface && area < 0.0) {
+            continue;
+        }
+
+        // Flip winding if double-sided negative area so edge tests stay >= 0.
+        vec2 v0 = s0;
+        vec2 v1 = (area > 0.0) ? s1 : s2;
+        vec2 v2 = (area > 0.0) ? s2 : s1;
+        float z0 = c0.z / c0.w;
+        float z1 = (area > 0.0) ? (c1.z / c1.w) : (c2.z / c2.w);
+        float z2 = (area > 0.0) ? (c2.z / c2.w) : (c1.z / c1.w);
+        float inv_area = 1.0 / abs(area);
+
+        int x_lo = clamp(int(floor(min(v0.x, min(v1.x, v2.x)))), 0, int(width) - 1);
+        int x_hi = clamp(int(floor(max(v0.x, max(v1.x, v2.x)))), 0, int(width) - 1);
+        int y_lo = clamp(int(floor(min(v0.y, min(v1.y, v2.y)))), 0, int(height) - 1);
+        int y_hi = clamp(int(floor(max(v0.y, max(v1.y, v2.y)))), 0, int(height) - 1);
+
+        bool tl0 = is_top_left(v1, v2);
+        bool tl1 = is_top_left(v2, v0);
+        bool tl2 = is_top_left(v0, v1);
+
+        uint vis_id = (cluster_slot << 8u) | (tri & 0xFFu);
+
+        for (int py = y_lo; py <= y_hi; ++py) {
+            for (int px = x_lo; px <= x_hi; ++px) {
+                vec2 p = vec2(float(px) + 0.5, float(py) + 0.5);
+                float e0 = edge_fn(v1, v2, p);
+                float e1 = edge_fn(v2, v0, p);
+                float e2 = edge_fn(v0, v1, p);
+
+                bool in0 = tl0 ? (e0 >= 0.0) : (e0 > 0.0);
+                bool in1 = tl1 ? (e1 >= 0.0) : (e1 > 0.0);
+                bool in2 = tl2 ? (e2 >= 0.0) : (e2 > 0.0);
+                if (!in0 || !in1 || !in2) {
+                    continue;
+                }
+
+                float w0 = e0 * inv_area;
+                float w1 = e1 * inv_area;
+                float w2 = 1.0 - w0 - w1;
+                float z = w0 * z0 + w1 * z1 + w2 * z2;
+                if (z <= 0.0 || z > 1.0) {
+                    continue;
+                }
+
+                uint64_t packed = (uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(vis_id);
+                uint pixel_idx = uint(py) * width + uint(px);
+                atomicMax(vis_buffer[pixel_idx], packed);
+            }
+        }
+    }
+}

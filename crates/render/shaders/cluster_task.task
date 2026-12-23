@@ -1,0 +1,117 @@
+#version 450
+#extension GL_EXT_mesh_shader : require
+
+// Phase 5 (Tier 2): Task shader for hardware mesh-shader cluster culling.
+// Each workgroup evaluates up to 32 candidate clusters (frustum + backface cone),
+// compacts surviving cluster IDs into taskPayloadSharedEXT, and emits one mesh
+// workgroup per surviving cluster.
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+struct GpuClusterRecord {
+    vec4 bounds_center_radius;
+    vec4 parent_bounds_center_radius;
+    vec4 cone_apex_self_error;
+    vec4 cone_axis_cutoff;
+    float parent_error;
+    uint page_id;
+    uint child_page_id;
+    uint material_id;
+    uint vertex_offset;
+    uint index_offset;
+    uint triangle_count;
+    uint asset_and_mip;
+};
+
+layout(std140, binding = 0) uniform MeshCullUniforms {
+    mat4 view_proj;
+    vec4 cam_pos_and_scale; // xyz = camera pos, w = instance_scale
+    uvec4 counts;           // x = cluster_count, y = enable_cone_cull
+} u;
+
+layout(std430, binding = 1) readonly buffer Clusters {
+    GpuClusterRecord clusters[];
+};
+
+struct TaskPayload {
+    uint cluster_ids[32];
+};
+
+taskPayloadSharedEXT TaskPayload payload;
+shared uint s_surviving_count;
+
+vec4 vp_row(int r) {
+    return vec4(u.view_proj[0][r], u.view_proj[1][r], u.view_proj[2][r], u.view_proj[3][r]);
+}
+
+bool sphere_in_frustum(vec3 center, float radius) {
+    vec4 rx = vp_row(0);
+    vec4 ry = vp_row(1);
+    vec4 rz = vp_row(2);
+    vec4 rw = vp_row(3);
+
+    vec4 planes[6];
+    planes[0] = rw + rx;
+    planes[1] = rw - rx;
+    planes[2] = rw + ry;
+    planes[3] = rw - ry;
+    planes[4] = rw - rz;
+    planes[5] = rz;
+
+    for (int i = 0; i < 6; ++i) {
+        float norm = length(planes[i].xyz);
+        if (norm <= 1e-12) {
+            continue;
+        }
+        float d = (dot(planes[i].xyz, center) + planes[i].w) / norm;
+        if (d + radius < 0.0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_cone_backfacing(vec3 apex, vec3 axis, float cutoff, vec3 cam_pos) {
+    if (cutoff >= 0.9999) {
+        return false;
+    }
+    vec3 v = apex - cam_pos;
+    float len = length(v);
+    if (len <= 1e-5) {
+        return false;
+    }
+    return (dot(v, axis) / len) >= cutoff;
+}
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) {
+        s_surviving_count = 0u;
+    }
+    barrier();
+
+    uint cluster_id = gl_WorkGroupID.x * 32u + gl_LocalInvocationIndex;
+    bool visible = false;
+    if (cluster_id < u.counts.x) {
+        GpuClusterRecord rec = clusters[cluster_id];
+        float scale = max(abs(u.cam_pos_and_scale.w), 1e-4);
+        vec3 center = rec.bounds_center_radius.xyz * scale;
+        float radius = rec.bounds_center_radius.w * scale;
+        visible = sphere_in_frustum(center, radius);
+        if (visible && u.counts.y != 0u) {
+            vec3 apex = rec.cone_apex_self_error.xyz * scale;
+            if (is_cone_backfacing(apex, rec.cone_axis_cutoff.xyz, rec.cone_axis_cutoff.w, u.cam_pos_and_scale.xyz)) {
+                visible = false;
+            }
+        }
+    }
+
+    if (visible) {
+        uint slot = atomicAdd(s_surviving_count, 1u);
+        payload.cluster_ids[slot] = cluster_id;
+    }
+    barrier();
+
+    if (gl_LocalInvocationIndex == 0u) {
+        EmitMeshTasksEXT(s_surviving_count, 1u, 1u);
+    }
+}

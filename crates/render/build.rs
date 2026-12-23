@@ -295,6 +295,19 @@ fn write_shader_glue(
         println!("cargo:rerun-if-changed=shaders/{file}");
         let _ = compile(&format!("shaders/{file}"), &out.join(format!("{file}.spv")));
     }
+    for file in [
+        "cluster_sw_raster.comp",
+        "cluster_voxel_raster.comp",
+        "cluster_task.task",
+        "cluster_mesh.mesh",
+    ] {
+        println!("cargo:rerun-if-changed=shaders/{file}");
+        let _ = compile_args(
+            &format!("shaders/{file}"),
+            &out.join(format!("{file}.spv")),
+            &["--target-env=vulkan1.3"],
+        );
+    }
     std::fs::write(&glue, glue_text).unwrap();
 }
 

@@ -1,0 +1,75 @@
+#version 450
+#extension GL_EXT_mesh_shader : require
+
+// Phase 5 (Tier 2): Mesh shader emitting one surviving cluster directly to the
+// hardware Visibility Buffer (up to 64 vertices / 128 triangles per cluster).
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = 64, max_primitives = 128) out;
+
+struct GpuClusterRecord {
+    vec4 bounds_center_radius;
+    vec4 parent_bounds_center_radius;
+    vec4 cone_apex_self_error;
+    vec4 cone_axis_cutoff;
+    float parent_error;
+    uint page_id;
+    uint child_page_id;
+    uint material_id;
+    uint vertex_offset;
+    uint index_offset;
+    uint triangle_count;
+    uint asset_and_mip;
+};
+
+layout(std140, binding = 0) uniform MeshCullUniforms {
+    mat4 view_proj;
+    vec4 cam_pos_and_scale; // xyz = camera pos, w = instance_scale
+    uvec4 counts;           // x = cluster_count, y = enable_cone_cull
+} u;
+
+layout(std430, binding = 1) readonly buffer Clusters {
+    GpuClusterRecord clusters[];
+};
+
+layout(std430, binding = 2) readonly buffer VertexPositions {
+    vec4 positions[];
+};
+
+layout(std430, binding = 3) readonly buffer ClusterIndices {
+    uint indices[];
+};
+
+struct TaskPayload {
+    uint cluster_ids[32];
+};
+
+taskPayloadSharedEXT TaskPayload payload;
+
+layout(location = 0) perprimitiveEXT out uint out_vis_id[];
+
+void main() {
+    uint cluster_slot = payload.cluster_ids[gl_WorkGroupID.x];
+    GpuClusterRecord rec = clusters[cluster_slot];
+
+    uint tri_count = min(rec.triangle_count, 128u);
+    uint vert_count = 64u;
+    SetMeshOutputsEXT(vert_count, tri_count);
+
+    float scale = max(abs(u.cam_pos_and_scale.w), 1e-4);
+    uint lane = gl_LocalInvocationIndex;
+
+    if (lane < vert_count) {
+        vec3 pos = positions[rec.vertex_offset + lane].xyz * scale;
+        gl_MeshVerticesEXT[lane].gl_Position = u.view_proj * vec4(pos, 1.0);
+    }
+
+    for (uint t = lane; t < tri_count; t += 64u) {
+        uint ib = rec.index_offset + t * 3u;
+        uint i0 = indices[ib] & 63u;
+        uint i1 = indices[ib + 1u] & 63u;
+        uint i2 = indices[ib + 2u] & 63u;
+        gl_PrimitiveTriangleIndicesEXT[t] = uvec3(i0, i1, i2);
+        out_vis_id[t] = (cluster_slot << 8u) | (t & 0xFFu);
+    }
+}

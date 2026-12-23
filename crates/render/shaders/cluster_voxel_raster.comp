@@ -1,0 +1,103 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+
+// Phase 5 (Tier 3): Compute Nanite Voxel rasterizer for distant porous foliage DAG nodes.
+// Each workgroup processes one 4x4x4 VoxelBrick (64 cells, 1 lane per cell), transforms
+// occupied cells by their bone/instance matrix, projects their screen footprint, and writes
+// packed (depth_bits << 32) | voxel_vis_id into the shared 64-bit Visibility Buffer via
+// atomicMax so vis_classify.comp and vis_shade.comp shade voxels and triangles uniformly.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+const uint VOXEL_PRIM_FLAG = 0x80u;
+
+// 48-byte std430 VoxelBrick record matching Rust GpuVoxelBrick.
+struct VoxelBrick {
+    uvec2 mask64; // x = low 32 bits, y = high 32 bits of 4x4x4 occupancy
+    vec4 bounds;  // xyz = brick min corner, w = brick cubic extent
+    uvec4 meta;   // x = packed normal (3x i8), y = material_id, z = bone_index, w = cluster_slot
+};
+
+layout(std140, binding = 0) uniform VoxelRasterUniforms {
+    mat4 view_proj;
+    uvec4 viewport_and_count; // x = width, y = height, z = brick_count, w = bone_count
+    vec4 projection_params;   // x = tan_half_fov_y, y = near_plane, z = instance_scale, w = 0
+} u;
+
+layout(std430, binding = 1) readonly buffer VoxelBricks {
+    VoxelBrick bricks[];
+};
+
+layout(std430, binding = 2) readonly buffer BoneMatrices {
+    mat4 bone_matrices[];
+};
+
+layout(std430, binding = 3) buffer VisibilityBuffer {
+    uint64_t vis_buffer[];
+};
+
+void main() {
+    uint brick_idx = gl_WorkGroupID.x;
+    if (brick_idx >= u.viewport_and_count.z) {
+        return;
+    }
+
+    uint cell_idx = gl_LocalInvocationIndex; // 0..63
+    VoxelBrick brick = bricks[brick_idx];
+
+    uint mask_word = (cell_idx < 32u) ? brick.mask64.x : brick.mask64.y;
+    uint bit = 1u << (cell_idx & 31u);
+    if ((mask_word & bit) == 0u) {
+        return;
+    }
+
+    uint cx = cell_idx & 3u;
+    uint cy = (cell_idx >> 2u) & 3u;
+    uint cz = (cell_idx >> 4u) & 3u;
+
+    float cell_size = brick.bounds.w * 0.25;
+    vec3 local_center = brick.bounds.xyz + (vec3(float(cx), float(cy), float(cz)) + 0.5) * cell_size;
+
+    uint bone_idx = min(brick.meta.z, max(u.viewport_and_count.w, 1u) - 1u);
+    vec4 world_pos = bone_matrices[bone_idx] * vec4(local_center, 1.0);
+    vec4 clip = u.view_proj * world_pos;
+    if (clip.w <= 1e-6) {
+        return;
+    }
+
+    float z = clip.z / clip.w;
+    if (z <= 0.0 || z > 1.0) {
+        return;
+    }
+
+    uint width = u.viewport_and_count.x;
+    uint height = u.viewport_and_count.y;
+    float wf = float(width);
+    float hf = float(height);
+
+    vec2 screen = (clip.xy / clip.w * 0.5 + 0.5) * vec2(wf, hf);
+
+    // Conservative screen-space half-extent of the voxel cell.
+    float radius_px = clamp(
+        (cell_size * 0.5 * hf) / max(2.0 * clip.w * max(u.projection_params.x, 1e-5), 1e-4),
+        0.5,
+        8.0
+    );
+
+    int x_lo = clamp(int(floor(screen.x - radius_px)), 0, int(width) - 1);
+    int x_hi = clamp(int(floor(screen.x + radius_px)), 0, int(width) - 1);
+    int y_lo = clamp(int(floor(screen.y - radius_px)), 0, int(height) - 1);
+    int y_hi = clamp(int(floor(screen.y + radius_px)), 0, int(height) - 1);
+
+    uint cluster_slot = brick.meta.w;
+    uint voxel_vis_id = (cluster_slot << 8u) | (VOXEL_PRIM_FLAG | (cell_idx & 0x3Fu));
+    uint64_t packed = (uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(voxel_vis_id);
+
+    for (int py = y_lo; py <= y_hi; ++py) {
+        for (int px = x_lo; px <= x_hi; ++px) {
+            uint pixel_idx = uint(py) * width + uint(px);
+            atomicMax(vis_buffer[pixel_idx], packed);
+        }
+    }
+}
