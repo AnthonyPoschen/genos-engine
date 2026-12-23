@@ -1,6 +1,7 @@
 //! The same world-space wind and contact samples drive bones and strand guides.
 
 pub mod assembly;
+pub mod dynamic_wind;
 pub mod grass;
 pub mod procedural;
 pub mod strand;
