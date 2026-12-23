@@ -495,12 +495,17 @@ impl World {
     /// A plant batch can span the camera even with every placement outside.
     #[must_use]
     pub fn object_in_view(&self, object: &crate::world::Object, view_proj: &[f32; 16]) -> bool {
-        if object.hidden || !crate::world::in_view(view_proj, relief::bounds(self, object)) {
+        self.object_in_frustum(object, &crate::world::frustum_planes(view_proj))
+    }
+
+    fn object_in_frustum(&self, object: &crate::world::Object, planes: &[[f32; 4]; 6]) -> bool {
+        let visible = |bounds| planes.iter().all(|plane| !crate::world::fully_outside(*plane, bounds));
+        if object.hidden || !visible(relief::bounds(self, object)) {
             return false;
         }
         if let DrawKind::Mesh { surface: Some(slot), .. } = &object.kind {
             if let Some(batch) = self.plants.get(slot) {
-                return batch.iter().any(|p| crate::world::in_view(view_proj, p.wind_bounds(self.plant_wind)));
+                return batch.iter().any(|p| visible(p.wind_bounds(self.plant_wind)));
             }
         }
         true
@@ -565,13 +570,16 @@ pub(crate) fn pack_frame_with_lens(
     let mut object_occluder: Vec<Option<u32>> = vec![None; world.objects.len()];
     let (fire, puffs) = particles::medium(world, eye);
     let mut panes = Vec::new();
+    let planes = crate::world::frustum_planes(view_proj);
+    let lens_planes = lens.map(crate::world::frustum_planes);
     for (index, object) in world.objects.iter().enumerate() {
-        let remote = raster.remote && !particle_cards(object) && lens.is_some_and(|vp| world.object_in_view(object, vp));
+        let remote = raster.remote && !particle_cards(object)
+            && lens_planes.as_ref().is_some_and(|vp| world.object_in_frustum(object, vp));
         if let DrawKind::Mesh { surface: Some(slot), vertices, color, pose, .. } = &object.kind {
             if let Some((glass, roughness)) = world.surfaces.get(*slot)
                 .and_then(|s| s.glass.map(|g| (g, s.roughness)))
             {
-                if !object.hidden && (remote || world.object_in_view(object, view_proj)) {
+                if !object.hidden && (remote || world.object_in_frustum(object, &planes)) {
                     let [x, y, z] = object.bounds.center;
                     let depth = view_proj[2] * x + view_proj[6] * y + view_proj[10] * z;
                     panes.push((depth, vertices, pose, *color, glass, roughness));
@@ -579,23 +587,28 @@ pub(crate) fn pack_frame_with_lens(
                 continue;
             }
         }
-        if object.affects_light {
+        if object.affects_light && occs.len() < MAX_OCCLUDERS {
             if let Some(occ) = occluder(world, object) {
-                if occs.len() < MAX_OCCLUDERS {
-                    object_occluder[index] = Some(u32::try_from(occs.len()).unwrap_or(u32::MAX));
-                    occs.push(occ);
-                }
+                object_occluder[index] = Some(u32::try_from(occs.len()).unwrap_or(u32::MAX));
+                occs.push(occ);
             }
         }
         // Reflections may see beyond the main frustum.
         // Plant palettes are only consumed by the main raster. An empty LOD
         // batch has no palette and would otherwise become a rigid origin draw.
-        let plant = matches!(&object.kind, DrawKind::Mesh { surface: Some(slot), .. }
-            if world.plants.contains_key(slot));
-        let reflect = !plant && (!world.reflectors.is_empty() || raster.mirrors.iter()
-            .any(|mirror| mirror.sees(object.live_bounds(&world.scene), eye)));
-        if object.hidden || (!reflect && !remote && !world.object_in_view(object, view_proj)) {
+        if object.hidden {
             continue;
+        }
+        if !remote && !world.object_in_frustum(object, &planes) {
+            if world.reflectors.is_empty() && raster.mirrors.is_empty() {
+                continue;
+            }
+            let plant = matches!(&object.kind, DrawKind::Mesh { surface: Some(slot), .. }
+                if world.plants.contains_key(slot));
+            if plant || (world.reflectors.is_empty() && !raster.mirrors.iter()
+                .any(|mirror| mirror.sees(object.live_bounds(&world.scene), eye))) {
+                continue;
+            }
         }
         let color = object_color(world, object);
         if particle_cards(object) {
@@ -629,11 +642,11 @@ pub(crate) fn pack_frame_with_lens(
     let mut skin_ranges = vec![None; world.skins.len()];
     let mut cover_base = None;
     let mut wind_base = None;
-    let mut draws = Vec::new();
-    let mut draw_object = Vec::new();
-    let mut draw_occluder = Vec::new();
-    let mut draw_skin = Vec::new();
-    let mut objects = Vec::new();
+    let mut draws = Vec::with_capacity(staged.len());
+    let mut draw_object = Vec::with_capacity(staged.len());
+    let mut draw_occluder = Vec::with_capacity(staged.len());
+    let mut draw_skin = Vec::with_capacity(staged.len());
+    let mut objects = Vec::with_capacity(staged.len());
     for item in staged {
         match item {
             StagedDraw::Ready {
@@ -728,7 +741,7 @@ pub(crate) fn pack_frame_with_lens(
                 draws.push(draw);
                 if split {
                     if skin_range.1 == 0 || !matches!(world.objects[object_index].kind, DrawKind::Mesh { .. }) {
-                        copies.lens = if lens.is_some_and(|vp| world.object_in_view(&world.objects[object_index], vp)) { u32::MAX } else { 0 };
+                        copies.lens = if lens_planes.as_ref().is_some_and(|vp| world.object_in_frustum(&world.objects[object_index], vp)) { u32::MAX } else { 0 };
                     }
                     ranges.push(copies);
                 }

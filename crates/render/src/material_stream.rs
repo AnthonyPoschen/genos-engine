@@ -178,9 +178,20 @@ fn calculate(
         hits: HashMap::new(),
     };
     if let Some((cache, pack)) = projected {
+        cache.begin(world);
+        // A current projection or terrain sample can prove the last winner
+        // still needs mip zero before we visit every visible texture group.
+        // Only the object index survives. Visibility, UVs and lens change.
+        if let Some(streamer) = resident {
+            cache.recheck(&mut frame, pack);
+            if let Some(full) = frame.full_detail(None, streamer, color, normal, &mut cache.finest) {
+                return full;
+            }
+            frame.hits.clear();
+        }
         cache.prepare(&mut frame, pack);
         if let Some(streamer) = resident {
-            if let Some(full) = frame.full_detail(pack, streamer, color, normal, &mut cache.finest) {
+            if let Some(full) = frame.full_detail(Some(pack), streamer, color, normal, &mut cache.finest) {
                 return full;
             }
         }
@@ -266,7 +277,7 @@ impl Frame<'_> {
     // so no upload priority depends on the exact distance or footprint.
     fn full_detail(
         &mut self,
-        pack: &crate::pack::Pack,
+        pack: Option<&crate::pack::Pack>,
         streamer: &genos_load::Streamer,
         color: bool,
         normal: bool,
@@ -303,6 +314,7 @@ impl Frame<'_> {
             // additional visible objects beyond the draw cap.
             for packed in [true, false] {
                 if found.is_some() { break; }
+                let pack = pack?;
                 let mut near = Vec::new();
                 let consider = |index: usize| {
                     let Some(item) = world.objects.get(index) else { return };
@@ -319,8 +331,14 @@ impl Frame<'_> {
                 }
                 // Spend at most a small batch of direct triangle projections
                 // before leaving the full scan to the parallel sampler.
-                near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-                found = near.into_iter().take(32).find_map(|(_, index)| prove(index));
+                const CANDIDATES: usize = 32;
+                let closest = |a: &(f32, usize), b: &(f32, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+                if near.len() > CANDIDATES {
+                    near.select_nth_unstable_by(CANDIDATES, closest);
+                    near.truncate(CANDIDATES);
+                }
+                near.sort_unstable_by(closest);
+                found = near.into_iter().find_map(|(_, index)| prove(index));
             }
             let (index, view) = found?;
             finest[i] = Some(index);
