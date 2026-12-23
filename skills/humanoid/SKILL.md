@@ -46,6 +46,11 @@ A fixed outfit cannot replace the skin that a player can uncover.
 5. **Clothing and kit** (`mesh-editing`, "Clothing layers, rig and clips"). Repeat the review across layers.
 6. **Clips** ([ANIMATION.md](ANIMATION.md)). Keep shared clips in the skeleton's `.clips` set and character-specific clips in the character document. Recheck every affected body.
 
+## Build mode and virtualized geometry
+
+- **Skinned characters (`--mode cage`):** Deforming bodies, heads, and skinned clothing stay on discrete LODs and the cage workflow (`genos-mesh-build --mode cage`) through Phase 5. They graduate to GPU-skinned cluster DAGs in Phase 6 once pose-expanded cluster bounds and border-weight preservation are certified.
+- **Rigid kit and gear attachments (`--mode virtual`):** Non-deforming socketed gear (helmets, optics, rigid plates, hard pouches, weapons) builds with the default `genos-mesh-build --mode virtual`. Keep source detail, decoupled simple collision, and pass `genos-meshcheck --nanite --asset-role hero` (or `prop`).
+
 ## What the engine does with a humanoid
 
 The engine repository's plan is `docs/systems/animation/plan.md`. Each frame: directional locomotion, warping, upper-body layers through a mask, an aim offset, hand poses, then IK for the off hand and the feet. Data that follows this skill plugs into each stage; data that does not needs per-character fixes.

@@ -572,6 +572,18 @@ For a humanoid character, load the `humanoid` skill first: its [MESH.md](../huma
 - **Do not `undo` after `load`.** Undo steps into the file's saved history and can revert an older edit. Use `checkpoint_revert` or `load` the file again.
 - **Long id lists come as ranges.** A change reply over 64 ids gives `{count, ranges}` (`[first, last]` runs). Select new geometry by those ranges with `select by ids`, not by box. `checkpoint` replies with the new checkpoint only; `checkpoint_list` shows them all.
 
+## Nanite-ready geometry (7 Essential Rules)
+
+Follow these seven rules on every mesh targeting `genos-mesh-build --mode virtual` (the default) and check them with `genos-meshcheck --nanite --asset-role <hero|prop|architecture|foliage>`:
+
+1. **Match the asset-role density tier.** Author triangle density for the asset's role (`hero`, `prop`, `architecture`, or `foliage`). Avoid wasteful uniform subdivision on flat or distant surfaces.
+2. **Avoid long, thin sliver triangles.** Keep triangles well-shaped with healthy aspect ratios and interior angles so cluster simplification and rasterization stay clean. Use `junk_report`, `region_remesh`, or edge splits to fix slivers.
+3. **Remove hidden and overlapping internal geometry.** Delete occluded interior faces, coplanar duplicates, and unneeded self-intersections that waste cluster area and cause overdraw.
+4. **Author at real-world metre scale with unit instance scale.** Build in true metres and place instances at uniform `1.0` scale. Avoid non-uniform scale or extreme instance scales (`< 0.25x` or `> 4.0x`) that distort error projection and raster routing.
+5. **Split large objects into modular parts.** Break monolithic props or architecture (for example, exceeding a 16 m bounding diagonal) into modular sub-parts so frustum culling, occlusion culling, and page streaming work at fine granularity.
+6. **Keep clean UVs for Lerp UV simplification.** Unwrap and pack with clean chart seams and low distortion so cook-time simplification interpolates UVs cleanly across edge collapses while locking chart seams.
+7. **Decouple simple collision.** Never use the high-poly render mesh as a physics collider or load it on the headless server. Ship explicit simple collision shapes (box, sphere, capsule, convex hull, or a `<= 256`-triangle proxy) in the `Sim` subset; `genos-mesh-build --mode virtual` generates a lightweight proxy when none is authored.
+
 ## Batching and undo
 
 - `command` takes a list of up to 1024 commands, applied as one transaction. A failure rejects the whole batch and names the failing command, so check the reply before you score.

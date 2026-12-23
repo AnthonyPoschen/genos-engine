@@ -57,6 +57,12 @@ The engine's test rifle (`assets/test/meshes/test_rifle.json`, one attachment pe
 - Delete scratch copies of an asset in `genos-debug/` before `genos-assets check`. The check lists `genos-debug/` documents and reports each copy as `key_duplicate`.
 - Run `describe` on each document (no failures, no boundary loops), the `backfacing` count of each render, and `genos-assets check` (0 findings).
 
+## Virtualized detail vs. legacy cage builds
+
+New machined weapons and attachments author at source geometric detail and build with `genos-mesh-build` (default `--mode virtual`). Model real bevels, Picatinny rails, vents, recesses, and silhouettes directly in geometry instead of relying on a low-poly cage and baked normal maps to fake them. Keep clean silhouettes, modular moving parts for the weapon rig, no hidden internal faces outside visible cavities (such as an open ejection port), and decoupled simple collision proxies. Validate with `genos-meshcheck --nanite --asset-role hero`.
+
+Use the dual-level `hi`/`lo` cage workflow below with `genos-mesh-build --mode cage` only for legacy assets that still require a baked low-poly cage.
+
 ## Master and game mesh from one description
 
 The M4, its twelve attachments and the pistol are built this way (`assets/source/m4/build/`, README there). Use it for a new weapon.
@@ -75,7 +81,7 @@ The M4, its twelve attachments and the pistol are built this way (`assets/source
 
 - `project_uvs {projection: box, size: 1}`, then `pack_uvs {equalize: true, gap: 0.0005, texture_size: 4096}`. The box projection cuts a seam between faces that take different sides; `equalize` gives every island one texel density and lays tall islands flat. The M4 body: 71% of the map covered, 0.18 mm a texel at 4096.
 - Do not `unwrap_uvs` a prism: its caps fan into narrow triangles (a bowtie) and the markings and edges smear. Before the seam fix a box projection overlapped a closed shell's sides; a 4096 bake covered 6% of the map.
-- `genos-mesh-build` keeps the cage's UVs only when every face has them; otherwise it unwraps its own.
+- `genos-mesh-build` defaults to `--mode virtual` (keeping source geometry and its UVs while baking surface material maps and generating simple collision + a coarse GI proxy). In `--mode cage`, it keeps the cage's UVs only when every face has them; otherwise it unwraps its own.
 - Run the bake from the repository root, or pass `--materials` as an absolute path: the recipe folder is found from the working directory.
 - A `--param` override lasts for one bake only. Record it in the build script (the pistol's coyote slide is `--param painted_steel.tint=0.42,0.33,0.22`).
 - Normals: the bake, the mesh viewer and the game draw all use `Mesh::corner_normals(HARD_EDGE_DEGREES)` (55 degrees): smooth across bevels and curves, split at harder edges. A bevelled game mesh therefore shades its bevels smooth and keeps hard corners hard, and the map is lit against the normals it was baked against.

@@ -35,7 +35,7 @@ Run one `set_part_material` command per part. Each line below is a separate exam
 - A **reference** `{path, key}` points at one `.recipe` file. `genos-assets refs` then shows it in uses and used-by.
 - A child part with no material takes its parent's. Set the material on the parent part (`body`, `rifle`) and override only the children that differ (`sling`, `scope_lens`).
 - The reply gives `faces`: how many faces take that material now. Zero means the part has no whole faces; check the part first.
-- Put the materials on the **master** (high) mesh. The bake ray carries the high face's material to the low texel. A face of the high mesh with no material takes its low face's.
+- Put the materials on the **master** (high) mesh. In `--mode virtual` (the default), `genos-mesh-build` bakes surface material maps directly on that source mesh without requiring a high-to-low normal-map cage. In `--mode cage`, the bake ray carries the high face's material to the low texel, and a high face with no material takes its low face's.
 - `part` and `parts` list each part's `material`.
 
 ## 2. Pick or make a recipe
@@ -189,7 +189,7 @@ Inspect projected islands for subpixel crossings and check their padding
 at the target mip. Full coverage and low stretch both passed when the
 two legs of a character shared a side projection.
 
-`genos-mesh-build` writes these beside the mesh:
+`genos-mesh-build` writes these beside the mesh (in default `--mode virtual`, it bakes surface material maps — `albedo`, `orm`, `material_id`, `tint_mask` — without requiring a high-to-low normal-map cage; `--mode cage` also bakes tangent-space `<name>_normal.png` from the master):
 
 | File | Read it for |
 |---|---|
@@ -264,3 +264,4 @@ When a finish slider seems stuck, test three distinct values in sequence at one 
 - Do not paint colours into a texture by hand for a material that a recipe can make.
 - Do not put two materials on one part. Split the part (`select_separate`) and give each part its own material.
 - Do not raise a recipe default outside its range. Change the range in `params` first, on purpose.
+- Do not use alpha-masked foliage cards or heavy World Position Offset (WPO) shaders on virtualized (Nanite) foliage. Author opaque leaf/needle assemblies and drive wind through skeletal skinning instead.

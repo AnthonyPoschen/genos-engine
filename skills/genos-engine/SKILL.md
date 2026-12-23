@@ -70,7 +70,8 @@ Check `editor.ui` → `effective.inspectors` before adding controls. The default
 - Add the server to your agent's MCP config as `genos-editor` (HTTP). If the tools do not answer, the editor is not running; ask the user to start it. Do not open windows or move the pointer on the user's desktop yourself.
 - Command-line tools work with no editor running:
   - `genos-assets` - the asset index: `catalogue`, `search`, `related`, `fits`, `layout`, `new`, `refs`, `check`, `actions`, `key`, `sync`, `forget`.
-  - `genos-mesh-build` - bakes a high-poly master onto a game mesh with PBR maps.
+  - `genos-mesh-build` - builds a game mesh and PBR maps from a high-poly master. Defaults to `--mode virtual` (preserves high-poly source geometry with decoupled simple collision and a coarse GI proxy); pass `--mode cage` for legacy or skinned cage builds.
+  - `genos-meshcheck` - validates topology, UVs, rigs, and Nanite readiness (`genos-meshcheck --nanite --asset-role <hero|prop|architecture|foliage>`).
 - Give a trial bake an explicit `--out`. In this repository the positional `genos-mesh-build NAME` form targets `assets/built/NAME`. The `--source` form defaults to the debug directory.
 
 ## A project's assets
@@ -100,7 +101,7 @@ Assets are organised by thing, not by file type. A **family** folder holds what 
 
 ## Every piece of work ends the same way
 
-1. Run the stage gates in `mesh-critique/GATES.md`: a check must fail on a fault you can see before you trust it, and you look at the renders yourself at grazing angles.
+1. Run the stage gates in `mesh-critique/GATES.md` (including `genos-meshcheck --nanite` for virtualized assets): a check must fail on a fault you can see before you trust it, and you look at the renders yourself at grazing angles.
 2. Run `genos-assets check` (0 findings).
 3. Run `session-retro`.
 
@@ -128,7 +129,7 @@ A long art session costs about (model requests) x (context size). One soldier st
 
 ## Two kinds of session
 
-- **Game project.** You build the project's own assets with the engine's tools. Paths in these skills that start with `docs/`, `crates/` or `assets/test/`, and `cargo run` commands, belong to the engine repository. In a project, use the installed tools (`genos-editor`, `genos-assets`, `genos-mesh-build`) and the project's own `assets/` folders. The engine's test fixtures (`test_*` files) show each file format; do not ship them as game art.
+- **Game project.** You build the project's own assets with the engine's tools. Paths in these skills that start with `docs/`, `crates/` or `assets/test/`, and `cargo run` commands, belong to the engine repository. In a project, use the installed tools (`genos-editor`, `genos-assets`, `genos-mesh-build`, `genos-meshcheck`) and the project's own `assets/` folders. The engine's test fixtures (`test_*` files) show each file format; do not ship them as game art.
 - **Engine repository.** You also change the engine. Follow the repository's `AGENTS.md` for its rules (rubric, tests, lint, pull requests). When a session finds a missing tool, add it there with a test, and fix the skill in the same pull request.
 
 When a skill is wrong or missing something, say so in the session retro. In the engine repository, fix the skill in the same pull request as the tool change.

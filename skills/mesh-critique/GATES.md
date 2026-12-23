@@ -403,6 +403,23 @@ simulation, runtime blending or collisions.
 - **One neck bone:** the neck skin stretched to 3.9 times its rest length with one neck bone. With `neck_1` and `neck_2`, gate the neck skin and the collar at 1.15 times rest in every aim, carry and action pose (`STRETCH` lines).
 - **A stale copy of a socket:** a script that keeps its own copy of an asset's socket (`body.py` `WEAR_POCKET`) goes stale when the asset changes. The tops stage moved the shoulder pockets 4 cm inboard, and the editor's aim put the butt 2.7 cm off the worn pocket while the script's gate said 0.5 cm. Measure on the asset (the engine gate), and print the asset's commit with the copy.
 
+### Nanite readiness
+
+Run `genos-meshcheck --nanite --asset-role <hero|prop|architecture|foliage>` (add `--json` for per-rule face and part IDs) on every virtualized asset before closing the stage:
+
+- **7 Essential Rules:**
+  1. **Density tier:** triangle density fits the declared `--asset-role` (`hero`, `prop`, `architecture`, or `foliage`) with no wasteful uniform over-subdivision.
+  2. **No sliver triangles:** no long, thin high-aspect-ratio or acute-angle sliver triangles.
+  3. **No hidden or overlapping internal geometry:** occluded interior faces, coplanar overlaps, and unneeded self-intersections are removed.
+  4. **Real-world metre scale:** authored in true metres with uniform `1.0` instance scale (no non-uniform scale or `< 0.25x` / `> 4.0x` distortion).
+  5. **Modular splitting:** large objects (for example, `> 16 m` bounding diagonal) are split into modular parts for culling and streaming.
+  6. **Clean UVs for Lerp UV simplification:** clean chart seams and low distortion so cook-time simplification interpolates UVs cleanly across collapses.
+  7. **Decoupled simple collision:** explicit simple collision shapes (box, sphere, capsule, convex hull, or `<= 256`-triangle proxy) exist in the `Sim` subset; the high-poly render mesh never enters physics or the headless server.
+- **Nanite Foliage (UE 5.7 rules, `--asset-role foliage`):**
+  - Author solid opaque leaf and needle assemblies (modular trunk, branch, spray, and leaf-cluster parts) rather than flat alpha-masked cards that cause pixel overdraw.
+  - Drive motion with skeletal wind (bone weights and wood/leaf tags) instead of material World Position Offset (WPO).
+  - Ship decoupled simple collision shapes for trunks and solid obstacles.
+
 ## 5. Report
 
 - Write the fault list from `SKILL.md` (region, fault, severity, edit), worst first.
