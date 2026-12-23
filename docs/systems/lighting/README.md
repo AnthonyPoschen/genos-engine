@@ -12,6 +12,12 @@ frame uses the main projection. The scope chart checks the lamp position.
 
 ## Landscape lighting during Play
 
+The cone renderer keeps two sets of cascades and lamp data for temporal
+reuse. Both use the same screen buffers for the sun, gather, fill and
+specular passes. Each frame rebuilds those lists after the previous reads
+complete. Run `cargo test -p genos-render --test cone_stability` to check
+probe coverage and the image after returning to an earlier view.
+
 At night in a crowded landscape a lamp could stay powered while the
 player beneath it went dark. Probes ran out of target slots and a gather
 sample could spend all four slots on lamps behind a wall. Which lamps

@@ -279,6 +279,7 @@ struct ConeLayout {
     targets_at: [u64; 5],
     /// What cascade 0's probes' rays saw of their targets.
     seen_at: u64,
+    half_words: u64,
     words: u64,
 }
 
@@ -313,6 +314,17 @@ fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, lamps: u64, s
     l.lamp_hash = (2 * lamps.max(1) * CONE_LAMP_ENTRIES).next_power_of_two();
     l.lamp_at = at;
     at += l.lamp_hash * CONE_LAMP_WORDS;
+    for c in 0..count as usize {
+        l.targets_at[c] = at;
+        at += l.cap[c] * CONE_TARGETS;
+    }
+    l.seen_at = at;
+    at += l.cap[0] * CONE_TARGETS;
+    // Only the cascades and their lamp data survive into the next frame.
+    // The shade and resolve passes rebuild all screen lists after the
+    // previous compute reads have completed. Share them across both halves.
+    l.half_words = at - CONE_TABLE_START;
+    at += l.half_words;
     l.sun_at = at;
     at += screen.pixels();
     l.gather_at = at;
@@ -321,12 +333,6 @@ fn cone_layout(theta: u32, count: u32, pixels: u64, probe_px: u32, lamps: u64, s
     at += screen.pixels();
     l.specular_at = at;
     at += screen.pixels();
-    for c in 0..count as usize {
-        l.targets_at[c] = at;
-        at += l.cap[c] * CONE_TARGETS;
-    }
-    l.seen_at = at;
-    at += l.cap[0] * CONE_TARGETS;
     l.words = at;
     l
 }
@@ -339,15 +345,10 @@ impl ConeLayout {
         for at in l.hash_at.iter_mut().chain(&mut l.probes_at).chain(&mut l.cones_at).chain(&mut l.targets_at) {
             *at += by;
         }
-        for at in [&mut l.lamp_at, &mut l.sun_at, &mut l.gather_at, &mut l.fill_at, &mut l.specular_at, &mut l.seen_at] {
+        for at in [&mut l.lamp_at, &mut l.seen_at] {
             *at += by;
         }
         l
-    }
-
-    /// The words one half holds, after the common header and shared bounds.
-    fn half_words(&self) -> u64 {
-        self.words - CONE_TABLE_START
     }
 
     /// Last frame's tables as the shaders read them (`cone_common.glsl`
@@ -1110,8 +1111,7 @@ impl Gpu {
             let guarded = crate::gate::guard(crate::gate::CONE_TABLE_CAP);
             let sized = if guarded { pixels } else { pixels / CONE_KNOCKOUT_SHARE };
             let layout = cone_layout(cone.theta, cone.count, sized, spacing, lamps, screen, if guarded { CONE_WORLD_CAP } else { 0 });
-            // Two halves: this frame's cascades and last frame's.
-            let maps_at = CONE_TABLE_START + 2 * layout.half_words();
+            let maps_at = layout.words;
             let words = maps_at + CONE_MAP_LIST + mapped * CONE_MAP_LAMP_WORDS;
             self.idle_device();
             let mut old = std::mem::replace(&mut self.cone.work, Buffer::empty());
@@ -1485,8 +1485,8 @@ impl Gpu {
         let write_lamps = crate::gate::guard(crate::gate::CONE_LAMP_FOLLOW) || !self.cone.lamps_frozen;
         // This frame's half of the work buffer, and last frame's.
         let base = self.cone.layout;
-        let layout = base.shifted(self.cone.half * base.half_words());
-        let before = base.shifted((1 - self.cone.half) * base.half_words());
+        let layout = base.shifted(self.cone.half * base.half_words);
+        let before = base.shifted((1 - self.cone.half) * base.half_words);
         self.cone.half = 1 - self.cone.half;
         self.cone.last_layout = layout;
         let header = layout.header();
@@ -2063,6 +2063,24 @@ impl Gpu {
 mod cone_field_tests {
     use super::{cone_build, cone_clip_stale, cone_eye_ahead, CONE_UPLOAD_STEP};
     use crate::cone_field::{FIELD_FINEST, FIELD_LEVELS, WHOLE_FINEST};
+
+    #[test]
+    fn both_cascade_histories_fit_before_one_screen_of_scratch() {
+        use super::{cone_layout, ConeScreen, CONE_GATHER_WORDS, CONE_TARGETS, CONE_WORLD_CAP};
+        for scale in 1..=4 {
+            let screen = ConeScreen::new([1921, 1081, 0, 0], scale);
+            let first = cone_layout(2, 5, screen.pixels(), 12, 32, screen, CONE_WORLD_CAP);
+            let second = first.shifted(first.half_words);
+            assert_eq!(first.seen_at + first.cap[0] * CONE_TARGETS, second.hash_at[0]);
+            assert_eq!(second.seen_at + second.cap[0] * CONE_TARGETS, first.sun_at);
+            for frame in [first, second] {
+                assert_eq!(frame.sun_at + screen.pixels(), frame.gather_at);
+                assert_eq!(frame.gather_at + screen.cells() * CONE_GATHER_WORDS, frame.fill_at);
+                assert_eq!(frame.fill_at + screen.pixels(), frame.specular_at);
+                assert_eq!(frame.specular_at + screen.pixels(), first.words);
+            }
+        }
+    }
 
     // Read the shader's lv[2*k + 1].w from the uploaded layout, after head.
     fn directory_widths(table: &[u8]) -> [u32; FIELD_LEVELS] {
