@@ -32,6 +32,7 @@ struct Live {
     count: u32,
     used: bool,
     prefetched: bool,
+    scene_draw: bool,
     last_draw_eye: [f32; 3],
     indexed_corners: Option<u32>,
 }
@@ -75,6 +76,8 @@ pub struct MeshPool {
     dirty: Vec<(u32, u32)>,
     shared_vertices: u64,
     retained: u64,
+    pub(crate) preview: bool,
+    covered_pages: Vec<bool>,
 }
 
 impl MeshPool {
@@ -145,6 +148,7 @@ impl MeshPool {
             count,
             used: true,
             prefetched: false,
+            scene_draw: false,
             last_draw_eye: [0.0; 3],
             indexed_corners,
         });
@@ -161,6 +165,34 @@ impl MeshPool {
         }
     }
 
+    /// Reserve the last visible scene while a preview uses the same pool.
+    /// Charge every page once, including its free spans. A page already
+    /// needed by the preview costs no extra device memory.
+    pub(crate) fn keep_scene(&mut self, mut remaining: u64) {
+        self.covered_pages.clear();
+        self.covered_pages.resize(self.pages.len(), false);
+        for block in &self.live {
+            if block.used {
+                self.covered_pages[block.page] = true;
+            }
+        }
+        for block in &mut self.live {
+            if !block.scene_draw || block.used {
+                continue;
+            }
+            if !self.covered_pages[block.page] {
+                let cost = u64::from(self.pages[block.page].count);
+                if cost > remaining {
+                    continue;
+                }
+                remaining -= cost;
+                self.covered_pages[block.page] = true;
+            }
+            block.used = true;
+            self.retained += u64::from(block.count);
+        }
+    }
+
     pub fn keep_nearby(
         &mut self,
         candidates: impl IntoIterator<Item = (u64, f32)>,
@@ -169,6 +201,9 @@ impl MeshPool {
         mut remaining: u64,
     ) {
         for block in &mut self.live {
+            if !self.preview {
+                block.scene_draw = block.used;
+            }
             if block.used {
                 block.last_draw_eye = eye;
             }
@@ -387,6 +422,38 @@ mod tests {
                 vert
             })
             .collect()
+    }
+
+    #[test]
+    fn a_preview_preserves_scene_pages_until_the_device_needs_them() {
+        let mut pool = MeshPool::default();
+        pool.begin_frame();
+        let scene = pool.use_mesh(1, &verts(6)).expect("scene");
+        pool.keep_nearby([], [0.; 3], 0., 0);
+        pool.finish_frame();
+        let page = u64::from(pool.pages()[0].count);
+        pool.preview = true;
+        for _ in 0..3 {
+            pool.begin_frame();
+            pool.use_mesh(2, &verts(2048)).expect("preview");
+            pool.keep_nearby([], [0.; 3], 0., 0);
+            pool.keep_scene(page);
+            pool.finish_frame();
+        }
+        pool.preview = false;
+        pool.begin_frame();
+        assert_eq!(pool.use_mesh(1, &[]), Some(scene));
+        assert!(pool.dirty().is_empty());
+        pool.keep_nearby([], [0.; 3], 0., 0);
+        pool.finish_frame();
+        pool.preview = true;
+        pool.begin_frame();
+        pool.use_mesh(2, &verts(2048)).expect("preview");
+        pool.keep_nearby([], [0.; 3], 0., 0);
+        pool.keep_scene(page - 1);
+        pool.finish_frame();
+        assert!(!pool.contains(1));
+        assert!(pool.contains(2));
     }
 
     #[test]

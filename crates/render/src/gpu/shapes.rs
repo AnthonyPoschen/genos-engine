@@ -50,6 +50,14 @@ pub(super) struct Warmup {
 
 impl Renderer {
     pub(super) fn begin_geometry(&mut self, requested: u64) {
+        let preview = self.scene_exposure.is_some();
+        if preview && !self.shapes.preview {
+            // Clear the previous scene's admission records before the smaller
+            // preview budget can evict its resident pages via take_dropped.
+            self.memory.begin_frame();
+            self.memory.finish_frame();
+        }
+        self.shapes.preview = preview;
         if self.gpu.budget_tick == 0 || self.gpu.heap_override.is_some() {
             self.gpu.refresh_vram(0);
         }
@@ -233,6 +241,11 @@ impl Renderer {
             });
         self.shapes
             .keep_nearby(candidates, eye, radius, spare.min(room).min(cache_limit(self.gpu.vram)) / STRIDE);
+        if self.shapes.preview {
+            let allowance = (self.gpu.vram.ceiling() / 8).min(768 << 20);
+            let free = room.saturating_sub(self.shapes.retained_vertices() * STRIDE);
+            self.shapes.keep_scene(free.min(allowance) / STRIDE);
+        }
         radius
     }
 }

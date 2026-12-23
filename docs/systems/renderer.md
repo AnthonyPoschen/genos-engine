@@ -282,6 +282,16 @@ and pyramid use. Visible counts require a readback frame. Run
 `cargo test -p genos-render --test skinned_regions` to compare coverage
 with a wall hiding half of a batch.
 
+## Returning from a preview
+
+Call `Renderer::set_preview_world(true)` before drawing a separate preview and
+pass `false` when returning. With enough reported heap space the renderer keeps
+one set of scene textures and streaming state. It checks the material keys on
+return and drops the saved images under pressure. The last visible scene mesh
+pages can use up to one eighth of the usable budget, capped at 768 MiB. A preview
+without mesh fields or terrain overwrites only the header of the existing field
+buffer. The next scene draw restores the header or repacks a changed layout.
+
 ## GPU memory diagnostics
 
 Standalone games write a snapshot to `game.log` at startup and every ten

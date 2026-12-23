@@ -713,3 +713,46 @@ fn a_published_large_atlas_releases_its_transfer_images_and_can_change_level() {
         }
     }
 }
+
+#[test]
+fn preview_reuses_the_world_atlas_until_the_heap_needs_it() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let main = world();
+    let mut preview = world();
+    preview.color_atlas = solid_atlas(64, 99);
+    let camera = Camera::new(0.0, 4.0, 0.0);
+    renderer.set_heap_budget_override(Some((4 << 30, 0)));
+    for _ in 0..6 {
+        draw(window, renderer, &main, &camera);
+    }
+    assert_eq!(renderer.material_texel(), [255, 255]);
+    for pressure in [false, true] {
+        renderer.set_preview_world(true);
+        for _ in 0..6 {
+            draw(window, renderer, &preview, &camera);
+        }
+        assert_eq!(renderer.material_texel(), [99, 99]);
+        if pressure {
+            renderer.set_heap_budget_override(Some((4 << 30, 4 << 30)));
+            draw(window, renderer, &preview, &camera);
+            renderer.set_heap_budget_override(Some((4 << 30, 0)));
+        }
+        let before = renderer.vk_traffic().create_image;
+        renderer.set_preview_world(false);
+        draw(window, renderer, &main, &camera);
+        let images = renderer.vk_traffic().create_image - before;
+        eprintln!("preview return pressure={pressure} new images={images}");
+        assert_eq!(images > 0, pressure);
+        assert_eq!(renderer.material_texel(), [255, 255]);
+    }
+
+    renderer.set_preview_world(true);
+    draw(window, renderer, &preview, &camera);
+    let mut replacement = world();
+    replacement.color_atlas = solid_atlas(8, 53);
+    renderer.set_preview_world(false);
+    draw(window, renderer, &replacement, &camera);
+    assert_eq!(renderer.material_texel(), [53, 53]);
+}

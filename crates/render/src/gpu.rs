@@ -176,6 +176,7 @@ use crate::world::World;
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
 mod atlas;
+mod preview_materials;
 mod exposure;
 mod compute_batch;
 mod fog;
@@ -1211,7 +1212,7 @@ impl Renderer {
         // (lighting_wrc_note_lamps: the change ring and the settle rounds drain
         // the old bounce), not by dropping the cache: a reset showed the frame
         // after a power step with no bounce at all, a pop below both levels.
-        self.gpu.sync_materials(world)?;
+        self.gpu.sync_materials(world, self.scene_exposure.is_some())?;
         // A resize may arrive before the next snapshot. Keep the projection
         // and the worker's near-plane waterline on the same aspect meanwhile.
         let [width, height] = prepared.map_or([self.width, self.height], crate::WaterFrame::extent);
@@ -2401,6 +2402,8 @@ struct Gpu {
     stream_sources: Vec<StreamSource>,
     /// Device images that received a real transfer copy.
     stream_pages: Vec<StreamPage>,
+    preview_materials: bool,
+    saved_materials: std::cell::Cell<Option<Box<preview_materials::Saved>>>,
     /// Signalled by a transfer submit the next graphics submit must see.
     transfer_done: Handle,
     /// The graphics submit waits on `transfer_done` once.
@@ -3429,6 +3432,8 @@ impl Gpu {
                 stream_keys: Vec::new(),
                 stream_sources: Vec::new(),
                 stream_pages: Vec::new(),
+                preview_materials: false,
+                saved_materials: std::cell::Cell::new(None),
                 transfer_done: std::ptr::null_mut(),
                 transfer_wait: false,
                 mesh_field: Buffer::empty(),
@@ -6640,11 +6645,24 @@ impl Gpu {
         Ok(())
     }
 
-    fn sync_materials(&mut self, world: &World) -> Result<(), String> {
+    fn sync_materials(&mut self, world: &World, preview: bool) -> Result<(), String> {
+        let entering = preview && !self.preview_materials;
+        self.preview_materials = preview;
         if self.materials_current(world) {
+            if !preview {
+                self.discard_saved_materials();
+            }
             return Ok(());
         }
         self.idle_device();
+        self.transfer_busy = false;
+        self.transfer_bytes = 0;
+        if !preview && self.restore_materials(world) {
+            return self.write_raster_sets();
+        }
+        if entering {
+            self.save_materials(world)?;
+        }
         self.drop_stream_resources();
         self.streamer.replace_atlas();
         // The last draw timed the old atlas. Give the new one its normal first frame.
@@ -8035,12 +8053,21 @@ impl Gpu {
         };
         let mut memory = std::ptr::null_mut();
         unsafe {
-            let result = (self.fns.alloc_mem)(
+            let mut result = (self.fns.alloc_mem)(
                 self.device,
                 &info as *const Info as *const u8,
                 std::ptr::null(),
                 &mut memory,
             );
+            if result == VK_ERROR_OUT_OF_DEVICE_MEMORY && self.discard_saved_materials() {
+                traffic::free_parked(self.device);
+                result = (self.fns.alloc_mem)(
+                    self.device,
+                    &info as *const Info as *const u8,
+                    std::ptr::null(),
+                    &mut memory,
+                );
+            }
             if result != VK_SUCCESS {
                 self.log_failure(size, kind, resource, Some(index), &result.to_string());
             }
@@ -8077,6 +8104,9 @@ impl Gpu {
             .saturating_add(self.non_texture_extra)
             .saturating_add(pixels);
         self.refresh_vram(non_texture);
+        if self.preview_materials && self.vram.heap_usage > self.vram.ceiling() {
+            self.discard_saved_materials();
+        }
         let ready = self.transfer_signaled();
         if self.transfer_busy && ready {
             if self.transfer_bytes > 0 {
@@ -9823,7 +9853,10 @@ impl Gpu {
         // Stream pages and staging buffers are device memory. Free them here,
         // on the lifecycle step, instead of waiting idle in Drop.
         teardown_phase("drop_stages", || self.drop_stages());
-        teardown_phase("drop_stream_resources", || self.drop_stream_resources());
+        teardown_phase("drop_stream_resources", || {
+            self.discard_saved_materials();
+            self.drop_stream_resources();
+        });
         let rest = Instant::now();
         unsafe {
             self.destroy_targets();

@@ -16,6 +16,13 @@ impl Gpu {
             return Ok(());
         }
         let mut parts = crate::mesh_field::field_parts(live, false);
+        // A field-free preview only needs a zero instance count and no landscape
+        // pointer. Keep the resident layout so returning restores just the header.
+        if self.preview_materials && live.is_empty() && geometry == 0 && self.landscape_layout.0 != 0 {
+            self.mark_field(0, &crate::mesh_field::words_bytes(&parts.head));
+            self.mesh_field_key = key;
+            return Ok(());
+        }
         let layout = parts.layout ^ geometry;
         let tail_at = parts.head.len() + parts.data_len;
         if geometry != 0 {
