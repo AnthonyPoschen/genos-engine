@@ -38,7 +38,7 @@ pub struct Growth {
 }
 
 impl Growth {
-    fn bounded(self) -> Self {
+    pub(crate) fn bounded(self) -> Self {
         let limit = |v: f32, min, max, fallback| {
             if v.is_finite() {
                 v.clamp(min, max)
@@ -56,7 +56,7 @@ impl Growth {
 
     // Cubic Hermite spline with zero slope at the anchored root and tip.
     // Apply the same displacement to the stem and its attachments at every LOD.
-    fn stem(self, point: Vec3) -> Vec3 {
+    pub(crate) fn stem(self, point: Vec3) -> Vec3 {
         let t = point.y.clamp(0., 1.);
         point + Vec3::new(self.bend[0], 0., self.bend[1]) * (t * t * (3. - 2. * t))
     }
