@@ -25,6 +25,13 @@ pub struct Block {
 
 pub(crate) const LOCALITY_M: f32 = 1024.0;
 
+#[derive(PartialEq)]
+enum SceneUse {
+    Drawn,
+    Nearby,
+    None,
+}
+
 struct Live {
     key: u64,
     page: usize,
@@ -32,7 +39,7 @@ struct Live {
     count: u32,
     used: bool,
     prefetched: bool,
-    scene_draw: bool,
+    scene: SceneUse,
     last_draw_eye: [f32; 3],
     indexed_corners: Option<u32>,
 }
@@ -148,7 +155,7 @@ impl MeshPool {
             count,
             used: true,
             prefetched: false,
-            scene_draw: false,
+            scene: SceneUse::None,
             last_draw_eye: [0.0; 3],
             indexed_corners,
         });
@@ -176,20 +183,23 @@ impl MeshPool {
                 self.covered_pages[block.page] = true;
             }
         }
-        for block in &mut self.live {
-            if !block.scene_draw || block.used {
-                continue;
-            }
-            if !self.covered_pages[block.page] {
-                let cost = u64::from(self.pages[block.page].count);
-                if cost > remaining {
+        // If the heap shrank, preserve the view at the counter first.
+        for priority in [SceneUse::Drawn, SceneUse::Nearby] {
+            for block in &mut self.live {
+                if block.scene != priority || block.used {
                     continue;
                 }
-                remaining -= cost;
-                self.covered_pages[block.page] = true;
+                if !self.covered_pages[block.page] {
+                    let cost = u64::from(self.pages[block.page].count);
+                    if cost > remaining {
+                        continue;
+                    }
+                    remaining -= cost;
+                    self.covered_pages[block.page] = true;
+                }
+                block.used = true;
+                self.retained += u64::from(block.count);
             }
-            block.used = true;
-            self.retained += u64::from(block.count);
         }
     }
 
@@ -218,7 +228,7 @@ impl MeshPool {
             .map(|page| u64::from(page.count)).sum();
         for block in &mut self.live {
             if !self.preview {
-                block.scene_draw = block.used;
+                block.scene = if block.used { SceneUse::Drawn } else { SceneUse::None };
             }
             if block.used {
                 if !self.covered_pages[block.page] {
@@ -274,10 +284,17 @@ impl MeshPool {
                 }
                 block.used = true;
                 remaining -= count;
+                if !self.preview {
+                    block.scene = SceneUse::Nearby;
+                }
                 self.retained += count;
             }
         }
         pages
+    }
+
+    pub(crate) fn speculative_vertices(&self) -> u64 {
+        self.live.iter().filter(|block| block.prefetched).map(|block| u64::from(block.count)).sum()
     }
 
     pub fn retained_vertices(&self) -> u64 {
@@ -483,6 +500,33 @@ mod tests {
         pool.finish_frame();
         assert!(!pool.contains(1));
         assert!(pool.contains(2));
+    }
+
+    #[test]
+    fn preview_keeps_neighbours_when_possible_and_prioritises_the_counter_view() {
+        let mut pool = MeshPool::default();
+        pool.begin_frame();
+        pool.use_mesh(1, &verts(6)).expect("neighbour");
+        pool.use_mesh(2, &verts(1024)).expect("counter");
+        pool.finish_frame();
+        let counter_page = u64::from(pool.pages[1].count);
+        pool.begin_frame();
+        pool.use_mesh(2, &[]).expect("counter");
+        pool.keep_nearby([(1, 1.)], [0.; 3], 10., 6);
+        pool.finish_frame();
+        pool.preview = true;
+        for budget in [u64::MAX, counter_page] {
+            pool.begin_frame();
+            pool.use_mesh(3, &verts(4096)).expect("preview");
+            pool.keep_scene(budget);
+            pool.finish_frame();
+            assert_eq!(pool.contains(1), budget == u64::MAX);
+            assert!(pool.contains(2));
+        }
+        pool.preview = false;
+        pool.begin_frame();
+        pool.use_mesh(2, &[]).expect("counter");
+        assert!(pool.dirty().is_empty());
     }
 
     #[test]

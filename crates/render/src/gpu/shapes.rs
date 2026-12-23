@@ -56,13 +56,39 @@ fn radius_m(budget: genos_load::VramBudget, horizon_m: f32, resident: u64) -> f3
 pub(super) struct Warmup {
     worker: worker::Worker,
     threads: Option<usize>,
-    matrix: [u32; 16],
-    steady: u32,
+    saved: Option<(u64, Vec<Option<u64>>)>,
+    look: [f32; 3],
     next: usize,
     sampled_resident: u64,
 }
 
+impl Warmup {
+    fn threads(&mut self) -> usize {
+        *self.threads.get_or_insert_with(|| {
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+        })
+    }
+}
+
 impl Renderer {
+    pub(super) fn switch_shape_world(&mut self, id: u64) {
+        if self.scene_exposure.is_some() {
+            if self.warmup.saved.is_none() {
+                self.warmup.saved = Some((self.world_identity, std::mem::take(&mut self.shape_keys)));
+            }
+            self.shape_keys.clear();
+            return;
+        }
+        if let Some((saved, keys)) = self.warmup.saved.take() {
+            if saved == id {
+                self.shape_keys = keys;
+                return;
+            }
+        }
+        self.shape_keys.clear();
+        self.warmup = Warmup::default();
+    }
+
     pub(super) fn begin_geometry(&mut self, requested: u64) {
         let preview = self.scene_exposure.is_some();
         if preview && !self.shapes.preview {
@@ -87,7 +113,7 @@ impl Renderer {
     }
 
 
-    // One opportunistic walk over a landscape. Visible draws and retained
+    // A rolling walk over a landscape. Visible draws and retained
     // neighbours get first claim. Never evict a page for speculative work.
     pub(super) fn warm_scenery(
         &mut self,
@@ -96,37 +122,47 @@ impl Renderer {
         radius: f32,
         matrix: &[f32; 16],
     ) {
-        let view = matrix.map(f32::to_bits);
-        if self.warmup.matrix != view {
-            self.warmup.matrix = view;
-            self.warmup.steady = 0;
+        if self.shapes.preview || radius <= 0. || world.objects.is_empty() {
             return;
         }
-        self.warmup.steady = self.warmup.steady.saturating_add(1);
-        if self.warmup.steady < 5 || radius <= 0. || !self.shapes.pending().is_empty() {
-            return;
-        }
+        let look = [matrix[3], matrix[7], matrix[11]];
+        let forward = std::array::from_fn::<_, 3, _>(|i| look[i] + (look[i] - self.warmup.look[i]) * 6.);
+        self.warmup.look = look;
         let retained = self.shapes.retained_vertices() * STRIDE;
         let live = self.shapes.live_vertices() * STRIDE + self.memory.image_resident_bytes();
-        let room = self.memory.limit().saturating_sub(live).min(prefetch_room(self.gpu.vram, retained));
-        let threads = *self.warmup.threads.get_or_insert_with(|| {
-            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
-        });
-        let mut remaining = prefetch_batch(self.gpu.vram, threads);
-        if room < remaining { return; }
+        let room = self.memory.limit().saturating_sub(live)
+            .min(prefetch_room(self.gpu.vram, self.shapes.speculative_vertices() * STRIDE))
+            .min(return_budget(self.gpu.vram, self.memory.limit().saturating_sub(live) + retained,
+                self.warmup.sampled_resident).saturating_sub(retained));
+        let threads = self.warmup.threads();
+        let mut remaining = prefetch_batch(self.gpu.vram, threads).min(room);
+        if remaining < STRIDE { return; }
         let Ok(mut ready) = self.warmup.worker.poll() else { return };
         let start = std::time::Instant::now();
+        // Scan a bounded rotating window, including objects behind the camera.
+        // Prefer the predicted direction and close objects within that window.
+        let mut candidates = Vec::new();
+        for _ in 0..world.objects.len().min(2048) {
+            let index = self.warmup.next % world.objects.len();
+            self.warmup.next = index + 1;
+            let object = &world.objects[index];
+            if object.hidden || self.shape_keys[index].is_some_and(|key| self.shapes.contains(key)) { continue; }
+            let delta = std::array::from_fn::<_, 3, _>(|i| object.bounds.center[i] - eye[i]);
+            let distance = delta.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let projected = delta.into_iter().zip(forward).map(|(a, b)| a * b).sum::<f32>();
+            candidates.push((distance - projected * 0.75, index));
+        }
+        candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         while start.elapsed() < std::time::Duration::from_millis(1) {
             let completed = ready.take();
             let index = if let Some(mesh) = &completed {
                 mesh.index
             } else {
-                if self.warmup.next >= world.objects.len() { break; }
-                self.warmup.next += 1;
-                self.warmup.next - 1
+                let Some((_, index)) = candidates.pop() else { break };
+                index
             };
             let Some(object) = world.objects.get(index) else { continue };
-            if object.hidden || self.shape_keys[index].is_some() { continue; }
+            if object.hidden || self.shape_keys[index].is_some_and(|key| self.shapes.contains(key)) { continue; }
             let b = object.bounds;
             if (0..3).any(|i| (b.center[i] - eye[i]).abs() > radius + b.half[i]) { continue; }
             let bytes = match &object.kind {
@@ -135,13 +171,11 @@ impl Renderer {
                     if surface.is_none_or(|slot| !world.plants.contains_key(&slot)
                         && world.surfaces.get(slot).is_some_and(|s| s.glass.is_none())) =>
                     vertices.len() as u64 * STRIDE,
-                _ => continue,
+                crate::DrawKind::Mesh { .. } | crate::DrawKind::SkinnedMesh { .. }
+                | crate::DrawKind::Fixed(_) | crate::DrawKind::Particles { .. }
+                | crate::DrawKind::Shader { .. } => continue,
             };
             if bytes > remaining {
-                if completed.is_none() && bytes <= prefetch_batch(self.gpu.vram, threads) {
-                    self.warmup.next -= 1;
-                    break;
-                }
                 continue;
             }
             let Some(crate::pack::PackedDraw::Shape { key, source, .. }) =
@@ -179,6 +213,7 @@ impl Renderer {
         key: u64,
         world: &crate::World,
         source: &crate::pack::ShapeSource,
+        ready: &mut worker::Visible<'_>,
     ) -> Option<crate::pool::Block> {
         if self.shapes.contains(key) {
             return self.shapes.use_mesh(key, &[]);
@@ -187,6 +222,9 @@ impl Renderer {
             let kind = &world.objects.get(*object_index)?.kind;
             if let crate::DrawKind::Terrain { patch, .. } = kind {
                 return self.shapes.insert_terrain(key, &patch.vertices);
+            }
+            if let Some(packed) = ready.take(key) {
+                return self.shapes.insert_packed_static(key, &packed);
             }
             let local = crate::pack::build_shape(world, source);
             if matches!(kind, crate::DrawKind::SkinnedMesh { .. }) {
@@ -284,9 +322,8 @@ impl Renderer {
             candidates, eye, radius, allowance / STRIDE, (visible + allowance) / STRIDE,
         );
         if self.shapes.preview {
-            let preview_cap = (self.gpu.vram.ceiling() / 8).min(768 << 20);
             let free = room.saturating_sub(allowance).saturating_add(pages_left * STRIDE);
-            self.shapes.keep_scene(free.min(preview_cap) / STRIDE);
+            self.shapes.keep_scene(free / STRIDE);
         }
         radius
     }

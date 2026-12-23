@@ -1,5 +1,5 @@
 //! Pack the next unseen rigid mesh off the render thread. Keep only one
-//! request or result alive. A visible miss always takes the direct path.
+//! request or result alive. Visible batches borrow their inputs separately.
 use crate::pack::rigid_vertices;
 use crate::pool::PackedVertices;
 use crate::world::{DrawKind, MeshOcclusion};
@@ -126,5 +126,163 @@ fn prepared_mesh_keeps_corner_colors_normals_and_occlusion_mapping() {
         assert_eq!(corner.uv, [0.5, 0.25]);
         assert_eq!(corner.joints, [7, 8, 9, 10]);
         assert_eq!(corner.weights, [0, 0x3f40, 0, 0x3f00]);
+    }
+}
+
+// Draw order and page allocation stay serial. Borrow visible input arrays for
+// the duration of one draw and prepare a bounded batch on the first miss.
+struct Input<'a> {
+    key: u64,
+    kind: &'a DrawKind,
+    shade: f32,
+    occlusion: Option<&'a MeshOcclusion>,
+    bytes: usize,
+}
+
+#[derive(Default)]
+pub(in crate::gpu) struct Visible<'a> {
+    jobs: std::collections::VecDeque<Input<'a>>,
+    prepared: std::collections::HashMap<u64, PackedVertices>,
+    threads: usize,
+}
+
+impl super::Renderer {
+    pub(in crate::gpu) fn prepare_visible<'a>(
+        &mut self,
+        world: &'a crate::World,
+        draws: &[crate::pack::PackedDraw],
+    ) -> Visible<'a> {
+        use crate::pack::{PackedDraw, ShapeSource};
+        let mut batch = Visible {
+            threads: self.warmup.threads().saturating_sub(1).clamp(1, 6),
+            ..Visible::default()
+        };
+        if batch.threads < 2 {
+            return batch;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for draw in draws {
+            let PackedDraw::Shape {
+                key,
+                source:
+                    ShapeSource::MeshRef {
+                        object_index,
+                        shade,
+                    },
+                ..
+            } = draw
+            else {
+                continue;
+            };
+            let Some(object) = world.objects.get(*object_index) else {
+                continue;
+            };
+            let DrawKind::Mesh {
+                vertices, surface, ..
+            } = &object.kind
+            else {
+                continue;
+            };
+            if vertices.len() < 96
+                || self.shapes.contains(*key)
+                || !self.memory.contains_shape(*key)
+                || surface.is_some_and(|slot| world.plants.contains_key(&slot))
+                || !seen.insert(*key)
+            {
+                continue;
+            }
+            batch.jobs.push_back(Input {
+                key: *key,
+                kind: &object.kind,
+                shade: *shade,
+                occlusion: world.mesh_occlusion(&object.kind),
+                bytes: vertices.len() * std::mem::size_of::<super::GpuVertex>(),
+            });
+        }
+        batch
+    }
+}
+
+impl Visible<'_> {
+    pub(super) fn take(&mut self, key: u64) -> Option<PackedVertices> {
+        if self.jobs.front().is_some_and(|job| job.key == key) {
+            let mut size = 0;
+            let count = self
+                .jobs
+                .iter()
+                .take_while(|job| {
+                    size += job.bytes;
+                    size <= 96 << 20
+                })
+                .count();
+            if size < 512 << 10 {
+                self.jobs.clear();
+                return None;
+            }
+            if count < 2 {
+                self.jobs.pop_front();
+                return None;
+            }
+            let mut jobs: Vec<_> = self.jobs.drain(..count).collect();
+            jobs.sort_unstable_by_key(|job| std::cmp::Reverse(job.bytes));
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let build = || {
+                let mut out = Vec::new();
+                while let Some(job) =
+                    jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let corners = rigid_vertices(job.kind, job.shade, job.occlusion);
+                    out.push((job.key, PackedVertices::new(corners)));
+                }
+                out
+            };
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (1..self.threads.min(count))
+                    .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, build).ok())
+                    .collect();
+                self.prepared.extend(build());
+                for handle in handles {
+                    self.prepared
+                        .extend(handle.join().unwrap_or_default());
+                }
+            });
+        }
+        self.prepared.remove(&key)
+    }
+}
+
+#[test]
+fn concurrent_visible_misses_preserve_their_own_corner_streams() {
+    let triangle = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    let kind = DrawKind::Mesh {
+        vertices: triangle.repeat(1600),
+        normals: vec![],
+        texcoords: vec![],
+        colors: vec![],
+        color: [1.; 3],
+        emission: [0.; 3],
+        pose: crate::world::identity_pose(),
+        surface: None,
+    };
+    let mut batch = Visible {
+        threads: 2,
+        ..Visible::default()
+    };
+    for (key, shade) in [(42, 0.5), (19, 0.9)] {
+        batch.jobs.push_back(Input {
+            key,
+            kind: &kind,
+            shade,
+            occlusion: None,
+            bytes: 4800 * 64,
+        });
+    }
+    for (key, shade) in [(42, 0.5), (19, 0.9)] {
+        let vertices = batch.take(key).expect("prepared mesh");
+        assert_eq!(vertices.len(), 4800);
+        for (corner, point) in vertices.corners().zip(triangle.into_iter().cycle()) {
+            assert_eq!(corner.pos, point);
+            assert_eq!(corner.shade, shade);
+        }
     }
 }

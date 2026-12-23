@@ -1214,9 +1214,8 @@ impl Renderer {
                 self.reset_lighting_cache();
             }
             self.gpu.temporal.previous = None;
+            self.switch_shape_world(world.identity());
             self.world_identity = world.identity();
-            self.shape_keys.clear();
-            self.warmup = shapes::Warmup::default();
         }
         // A lamp added, removed, recoloured or dimmed is followed incrementally
         // (lighting_wrc_note_lamps: the change ring and the settle rounds drain
@@ -1337,6 +1336,8 @@ impl Renderer {
         let mut misses = 0;
         let mut build_us = 0;
         let mut largest = (0, 0);
+        let mut ready = self.prepare_visible(world, &pack.draws);
+        checkpoint("prepare");
         for (draw_i, item) in pack.draws.iter().enumerate() {
             match item {
                 pack::PackedDraw::Shape {
@@ -1356,7 +1357,7 @@ impl Renderer {
                         continue;
                     }
                     let miss = (profile_geometry && !self.shapes.contains(*key)).then(std::time::Instant::now);
-                    let Some(block) = self.resident_shape(*key, world, source) else {
+                    let Some(block) = self.resident_shape(*key, world, source, &mut ready) else {
                         continue;
                     };
                     if let Some(start) = miss {
