@@ -1222,7 +1222,9 @@ impl Renderer {
         // (lighting_wrc_note_lamps: the change ring and the settle rounds drain
         // the old bounce), not by dropping the cache: a reset showed the frame
         // after a power step with no bounce at all, a pop below both levels.
+        checkpoint("switch");
         self.gpu.sync_materials(world, self.scene_exposure.is_some())?;
+        checkpoint("atlas");
         // A resize may arrive before the next snapshot. Keep the projection
         // and the worker's near-plane waterline on the same aspect meanwhile.
         let [width, height] = prepared.map_or([self.width, self.height], crate::WaterFrame::extent);
@@ -1325,12 +1327,16 @@ impl Renderer {
         self.gpu.bind_flight();
         // Field movers must be noted before instance oid tagging so mesh KEEP
         // ids (10001+) match this frame's live set.
-        self.sync_fields(world)?;
+        self.sync_fields(world, &mut checkpoint)?;
         checkpoint("fields");
         let mut dynamic = Vec::new();
         let mut draws = Vec::new();
         let mut instances = vec![identity_instance()];
         let mut skin_bounds = vec![None];
+        let profile_geometry = self.gpu.profile.is_some() || self.gpu.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1);
+        let mut misses = 0;
+        let mut build_us = 0;
+        let mut largest = (0, 0);
         for (draw_i, item) in pack.draws.iter().enumerate() {
             match item {
                 pack::PackedDraw::Shape {
@@ -1349,9 +1355,16 @@ impl Renderer {
                     if !self.memory.contains_shape(*key) {
                         continue;
                     }
+                    let miss = (profile_geometry && !self.shapes.contains(*key)).then(std::time::Instant::now);
                     let Some(block) = self.resident_shape(*key, world, source) else {
                         continue;
                     };
+                    if let Some(start) = miss {
+                        let us = start.elapsed().as_micros();
+                        misses += 1;
+                        build_us += us;
+                        largest = largest.max((us, *key));
+                    }
                     let instance = instances.len() as u32;
                     // Stable draw→mover id: occluder KEEP index + 1, or mesh
                     // field KEEP index + 10001. Static / non-KEEP stays 0.
@@ -1425,13 +1438,28 @@ impl Renderer {
                 }
             }
         }
+        checkpoint("draws");
         self.memory.finish_frame();
         let radius = self.retain_nearby_shapes(world, eye);
         self.shapes.finish_frame();
+        checkpoint("retain");
+        let visible_vertices = self.shapes.pending().len();
         if !readback && world.terrain_horizon_m > 0. {
             self.warm_scenery(world, eye, radius, &matrix);
         }
-        checkpoint("draws");
+        checkpoint("prefetch");
+        if profile_geometry {
+            let stride = shapes::STRIDE;
+            let visible = visible_vertices as u64 * stride;
+            let prefetch = self.shapes.pending().len() as u64 * stride - visible;
+            let row = format!("GEOMETRY frame={} misses={misses} build_us={build_us} slowest_us={} key={:x} visible_bytes={visible} speculative_bytes={prefetch} retained_bytes={}\n",
+                self.gpu.presented + 1, largest.0, largest.1, self.shapes.retained_vertices() * stride);
+            if let Some(profile) = &mut self.gpu.profile {
+                profile.push_str(&row);
+            } else {
+                eprint!("{row}");
+            }
+        }
         if let Err(error) = self.gpu.upload_shapes(&self.shapes, &mut draws, radius) {
             self.gpu.wait_all_inflight()?;
             self.gpu.release_shape_pages();
@@ -1605,9 +1633,10 @@ impl Renderer {
     }
 
     /// Hand the GPU tracer the world's mesh SDF instances when they changed.
-    fn sync_fields(&mut self, world: &World) -> Result<(), String> {
+    fn sync_fields(&mut self, world: &World, checkpoint: &mut dyn FnMut(&str)) -> Result<(), String> {
         let live = crate::mesh_field::live_instances(world);
         self.gpu.note_field_movers(&live);
+        checkpoint("movers");
         let key = crate::mesh_field::field_key(&live);
         self.gpu.sync_fields(key, &live, crate::landscape::Landscape::new(world))
     }
@@ -1622,7 +1651,7 @@ impl Renderer {
         let aspect = self.width as f32 / self.height.max(1) as f32;
         pack::apply_view(&mut pack, &camera, aspect);
         self.gpu.wait_all_inflight()?;
-        self.sync_fields(world)?;
+        self.sync_fields(world, &mut |_| {})?;
         self.gpu.upload_scene(&pack)?;
         Ok(())
     }

@@ -228,6 +228,10 @@ impl<'a> Landscape<'a> {
         }
     }
 
+    pub(crate) fn caster_count(&self) -> usize {
+        self.parts.len()
+    }
+
     pub fn keys(&self, fields: u64) -> (u64, u64) {
         if self.parts.is_empty() {
             return (fields, 0);
