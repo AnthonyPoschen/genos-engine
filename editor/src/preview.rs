@@ -67,12 +67,16 @@ pub fn key_label(key: InputCode) -> String {
         "gamepad_left_trigger" => "LT".into(),
         "gamepad_right_trigger" => "RT".into(),
         "gamepad_dpad_left" => "D-pad left".into(),
+        "gamepad_right_stick_left" => "RS left".into(),
         "gamepad_left_stick_left" => "LS left".into(),
         "gamepad_dpad_right" => "D-pad right".into(),
+        "gamepad_right_stick_right" => "RS right".into(),
         "gamepad_left_stick_right" => "LS right".into(),
         "gamepad_dpad_up" => "D-pad up".into(),
+        "gamepad_right_stick_up" => "RS up".into(),
         "gamepad_left_stick_up" => "LS up".into(),
         "gamepad_dpad_down" => "D-pad down".into(),
+        "gamepad_right_stick_down" => "RS down".into(),
         "gamepad_left_stick_down" => "LS down".into(),
         name => name.to_ascii_uppercase(),
     }
@@ -330,14 +334,26 @@ impl<'a> Controls<'a> {
             return 0.;
         };
         let pad = &input.gamepads[slot];
-        let stick = self.stick(K::gamepad_left_stick);
-        if code == K::gamepad_left_stick_right { return stick.x.max(0.); }
-        if code == K::gamepad_left_stick_left { return (-stick.x).max(0.); }
-        if code == K::gamepad_left_stick_up { return stick.y.max(0.); }
-        if code == K::gamepad_left_stick_down { return (-stick.y).max(0.); }
-        if code == K::gamepad_left_trigger && pad.left_trigger > 0.01 { return pad.left_trigger; }
-        if code == K::gamepad_right_trigger && pad.right_trigger > 0.01 { return pad.right_trigger; }
-        f32::from(u8::from(pad.down(code)))
+        match code {
+            K::gamepad_left_stick_right => self.stick(K::gamepad_left_stick).x.max(0.),
+            K::gamepad_left_stick_left => (-self.stick(K::gamepad_left_stick).x).max(0.),
+            K::gamepad_left_stick_up => self.stick(K::gamepad_left_stick).y.max(0.),
+            K::gamepad_left_stick_down => (-self.stick(K::gamepad_left_stick).y).max(0.),
+            K::gamepad_right_stick_right => self.stick(K::gamepad_right_stick).x.max(0.),
+            K::gamepad_right_stick_left => (-self.stick(K::gamepad_right_stick).x).max(0.),
+            K::gamepad_right_stick_up => self.stick(K::gamepad_right_stick).y.max(0.),
+            K::gamepad_right_stick_down => (-self.stick(K::gamepad_right_stick).y).max(0.),
+            K::gamepad_left_trigger if pad.left_trigger > 0.01 => pad.left_trigger,
+            K::gamepad_right_trigger if pad.right_trigger > 0.01 => pad.right_trigger,
+            _ => f32::from(u8::from(pad.down(code))),
+        }
+    }
+
+    /// A held key or mouse button gives full strength. Otherwise use the
+    /// controller binding's directional or trigger pressure after deadzones.
+    #[must_use]
+    pub fn strength(&self, logical: InputCode) -> f32 {
+        if self.held_key(logical) { 1. } else { self.pressure(logical) }
     }
 
     #[must_use]
@@ -783,6 +799,33 @@ mod scope_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_stick_bindings_keep_pressure_and_respect_the_right_deadzone() {
+        use genos_input::{Axis2d, InputCode as K};
+        let mut input = InputSystem::new();
+        input.connect_gamepad(0, true, "Xbox Wireless Controller");
+        let pad = [
+            (K::key_w, Some(K::gamepad_right_stick_up)),
+            (K::key_s, Some(K::gamepad_right_stick_down)),
+            (K::key_a, Some(K::gamepad_right_stick_left)),
+            (K::key_d, Some(K::gamepad_right_stick_right)),
+        ];
+        let keys = [(K::key_w, K::key_u)];
+        for (x, y, expected) in [(-0.25, 0.5, [0., 0.5]), (0.75, -0.375, [0.75, -0.375])] {
+            input.set_gamepad_stick(0, K::gamepad_right_stick, Axis2d { x, y });
+            let frame = Controls::sample(0.01, Some(&input), [0.; 2])
+                .configured_with_sticks(&keys, [1.; 2], [0.05, 0.3], 0.)
+                .with_controller(&pad);
+            assert_eq!(frame.movement, [expected[0], expected[1], 0.]);
+            assert_eq!(frame.strength(K::key_w) - frame.strength(K::key_s), expected[1]);
+            assert_eq!(frame.prompt(K::key_w), "RS up");
+        }
+        input.set_key(K::key_u, true);
+        let frame = Controls::sample(0.01, Some(&input), [0.; 2])
+            .configured(&keys, [1.; 2]).with_controller(&pad);
+        assert_eq!(frame.strength(K::key_w), 1.);
+    }
 
     #[test]
     #[ignore = "requires a Vulkan renderer"]
