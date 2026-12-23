@@ -17,6 +17,7 @@ mod debug_settings;
 mod event_loop;
 mod fog;
 mod fps_counter;
+mod geometry;
 mod hdr;
 mod hierarchy;
 mod lighting;
@@ -56,6 +57,7 @@ pub use fog::{
     FogVolume,
 };
 pub use fps_counter::{parse_enabled, parse_rate, FpsCli, FpsCounterSettings};
+pub use geometry::{GeometryPreset, GeometrySettings, RasterPath};
 pub use scope::{ScopeQuality, ScopeSettings};
 pub use genos_ecs::SceneHandle;
 pub use genos_math::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};

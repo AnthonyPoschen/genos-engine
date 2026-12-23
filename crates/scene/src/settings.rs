@@ -62,3 +62,17 @@ impl EngineSettings for crate::LightingSettings {
         crate::LightingSettings::set_key(self, key, value)
     }
 }
+
+impl EngineSettings for crate::GeometrySettings {
+    fn to_text(&self) -> String {
+        crate::GeometrySettings::to_text(self)
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        crate::GeometrySettings::parse(text)
+    }
+
+    fn set_key(&mut self, key: &str, value: &str) -> Result<(), String> {
+        crate::GeometrySettings::set_key(self, key, value)
+    }
+}

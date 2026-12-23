@@ -9,8 +9,8 @@ use genos_ecs::{SceneHandle, World};
 use genos_math::{Mat4, Vec3};
 
 use crate::{
-    DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, LightingSettings,
-    MenuSettings, ReflectionSettings,
+    DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, GeometrySettings,
+    LightingSettings, MenuSettings, ReflectionSettings,
 };
 
 /// World matrices in draw-list order, reused across a frame.
@@ -303,6 +303,8 @@ pub struct Scene {
     /// GPU particle budget and the stage-1 emitter. Off until `enabled` and
     /// `count` are set, so an existing picture is unchanged.
     pub particles: crate::ParticleSettings,
+    /// Virtualized geometry LOD, Hi-Z, streaming, and rasterizer knobs.
+    pub geometry: GeometrySettings,
 }
 
 impl Scene {

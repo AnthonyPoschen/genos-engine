@@ -16,6 +16,8 @@ mod net;
 mod scope;
 #[path = "commands_foliage.rs"]
 mod foliage;
+#[path = "commands_geometry.rs"]
+mod geometry;
 
 pub(crate) fn spec(name: &str, description: &str) -> CommandSpec {
     CommandSpec {
@@ -43,7 +45,10 @@ pub fn section_of(name: &str) -> &'static str {
     let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
     if name.starts_with("mesh_") {
         "mesh"
-    } else if has(&["reflection", "hdr", "fog", "particle", "material"]) || name.starts_with("fx") {
+    } else if has(&["reflection", "hdr", "fog", "particle", "material", "geometry"])
+        || name.starts_with("fx")
+        || name.starts_with("geom_")
+    {
         "render"
     } else if has(&["lighting", "preset", "gi_metrics", "level0", "cone"]) || matches!(name, "lights" | "light" | "projectors") {
         "lighting"
@@ -96,6 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
     specs.extend(scope::specs());
     specs.extend(foliage::specs());
+    specs.extend(geometry::specs());
     specs.extend(net::specs());
     specs.extend(genos_mcp::inspect::command_specs());
     specs.extend(assets::specs());
@@ -679,6 +685,8 @@ mod tests {
             ("lights", "lighting.lights"),
             ("mesh_view", "mesh.view"),
             ("set_fog_settings", "render.set_fog_settings"),
+            ("get_geometry_settings", "render.get_geometry_settings"),
+            ("geom_metrics", "render.geom_metrics"),
             ("save_hdr_to_scene", "render.save_hdr_to_scene"),
             ("fx.spawn", "fx.spawn"),
             ("capture", "capture.capture"),
@@ -695,6 +703,15 @@ mod tests {
             ("apply_preset", "lighting"),
             ("lighting_cascade_gaps", "lighting"),
             ("set_fog_settings", "render"),
+            ("get_geometry_settings", "render"),
+            ("set_geometry_settings", "render"),
+            ("geom_metrics", "render"),
+            ("geom_pick", "render"),
+            ("geom_stream_stats", "render"),
+            ("geom_raster_stats", "render"),
+            ("geom_foliage_stats", "render"),
+            ("geom_snapshot", "render"),
+            ("geom_restore", "render"),
             ("fx.spawn", "render"),
             ("load_scene", "scene"),
             ("camera", "scene"),

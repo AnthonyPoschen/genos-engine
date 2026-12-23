@@ -20,8 +20,8 @@ use crate::model::Model;
 use crate::transform::{attach_transform, LocalTransform};
 use crate::types::{Floor, Light, Scene, Solid, Wall};
 use crate::{
-    DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, HdrSettings,
-    LightingSettings, MenuSettings, ParticleSettings, ReflectionSettings,
+    DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, GeometrySettings,
+    HdrSettings, LightingSettings, MenuSettings, ParticleSettings, ReflectionSettings,
 };
 
 impl Scene {
@@ -66,6 +66,7 @@ impl Scene {
             hdr: HdrSettings::default(),
             fog: FogSettings::default(),
             particles: ParticleSettings::default(),
+            geometry: GeometrySettings::default(),
         }
     }
 
@@ -111,6 +112,7 @@ impl Scene {
         scene.hdr.clone_from(&self.hdr);
         scene.fog.clone_from(&self.fog);
         scene.particles.clone_from(&self.particles);
+        scene.geometry = self.geometry;
         scene.jobs = self.jobs;
         scene.net.clone_from(&self.net);
         scene
@@ -586,6 +588,7 @@ impl PartialEq for Scene {
             && self.hdr == other.hdr
             && self.fog == other.fog
             && self.particles == other.particles
+            && self.geometry == other.geometry
             && self.jobs == other.jobs
             && self.net == other.net
             && self.walls().eq(other.walls())
@@ -631,6 +634,7 @@ impl std::fmt::Debug for Scene {
             .field("hdr", &self.hdr)
             .field("fog", &self.fog)
             .field("particles", &self.particles)
+            .field("geometry", &self.geometry)
             .field("jobs", &self.jobs)
             .field("net", &self.net)
             .finish()
