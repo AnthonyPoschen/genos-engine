@@ -8388,6 +8388,7 @@ impl Gpu {
             let levels = self.streamer.level_count(index);
             for level in 0..levels {
                 if self.streamer.is_resident(index, level)
+                    && self.needs_resident_page(index, level)
                     && !self.page_has(index, level)
                     && !due.contains(&(index, level))
                 {
@@ -8396,6 +8397,16 @@ impl Gpu {
             }
         }
         due
+    }
+
+    /// After the transfer fence, the sampled atlas owns the visible texels.
+    /// Keep small fallbacks ready for pressure changes. Rebuild larger ones
+    /// from the source chain only when a change of level needs another blit.
+    fn needs_resident_page(&self, index: usize, level: u32) -> bool {
+        let source = &self.stream_sources[index];
+        !source.sampled
+            || source.chain.levels[level as usize].rgba.len() < 1024 * 1024
+            || (source.shown != Some(level) && self.streamer.finest_resident(index) == Some(level))
     }
 
     fn page_has(&self, index: usize, level: u32) -> bool {
@@ -8985,10 +8996,16 @@ impl Gpu {
     }
 
     fn reclaim_unheld(&mut self) {
+        if self.transfer_busy && !self.transfer_signaled() {
+            return;
+        }
         let pages = std::mem::take(&mut self.stream_pages);
         let mut keep = Vec::new();
         for mut page in pages {
-            if self.streamer.holds_memory(page.index, page.level) {
+            if self.streamer.holds_memory(page.index, page.level)
+                && (!self.streamer.is_resident(page.index, page.level)
+                    || self.needs_resident_page(page.index, page.level))
+            {
                 keep.push(page);
             } else {
                 self.free_page(&mut page);

@@ -681,3 +681,35 @@ fn a_material_beyond_the_device_limit_keeps_its_colour() {
     assert!(texture.width.max(texture.height) <= limit, "{texture:?}");
     assert!(visible.abs_diff(reference) < reference / 20, "red pixels {visible} vs {reference} (guard atlas_strips)");
 }
+
+#[test]
+fn a_published_large_atlas_releases_its_transfer_images_and_can_change_level() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut settings = renderer.material_settings();
+    settings.headroom_percent = 0;
+    settings.headroom_floor_mb = 0;
+    settings.dwell_frames = 0;
+    renderer.set_material_settings(settings);
+    let mut card = world();
+    card.color_atlas = solid_atlas(1024, 211);
+    let camera = Camera::new(0.0, 4.0, 0.0);
+    for (target, level) in [(None, 0), (Some(2 << 20), 1), (None, 0)] {
+        let heap = renderer.vram_budget().non_texture;
+        renderer.set_heap_budget_override(target.map(|bytes| (heap + bytes, 0)));
+        for _ in 0..128 {
+            draw(window, renderer, &card, &camera);
+            if renderer.stream_probe().textures[0].shown == Some(level) {
+                break;
+            }
+        }
+        for _ in 0..3 {
+            draw(window, renderer, &card, &camera);
+            assert_eq!(renderer.stream_probe().textures[0].shown, Some(level));
+            assert_eq!(renderer.material_texel(), [211, 211]);
+            let pages = renderer.material_page_bytes();
+            assert!(pages < 1 << 20, "still holding {pages} bytes of transfer images");
+        }
+    }
+}
