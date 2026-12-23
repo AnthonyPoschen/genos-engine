@@ -1,6 +1,7 @@
 # Genos project server
 
-Use this Linux server to read and edit saved solids in a shared scene.
+Use this Linux server to edit saved solids in a shared scene. The stdio
+bridge also edits [private mesh documents](#edit-a-mesh).
 Each project root has a separate backend. A chat can change its target
 without moving another chat or restarting Codex.
 
@@ -80,6 +81,65 @@ Only registered worktrees of the same repository at the same relative
 project location qualify. A standalone project can select only itself.
 Each stdio connection has one active selection. Chats that share a
 transport must use separate connections for independent selections.
+
+## Edit a mesh
+
+Use the project MCP connection for native meshes. After a bridge upgrade,
+reconnect the client and check `tools/list` for `mesh.doc_open`. A worker
+restart alone leaves the old stdio bridge in place.
+
+Select the checkout as above. Pass its `selection_id` on **every** mesh
+call. Each connection keeps a separate set of documents per checkout.
+Switch back to resume an edit. Disconnecting drops unsaved meshes.
+No mesh command changes the shared scene or its revision.
+
+1. Call `mesh.docs` to list open names, kinds and revisions.
+   Call `mesh.native_help` with just `selection_id` for the full index by
+   task and a starter batch. Pass `query` to search for a task such as
+   `bevel` or a command such as `select_move`. Exact names come first.
+   If `more` is true, choose a name from `groups` to narrow the search.
+2. Call `mesh.doc_open` with a name and `"native":{}` for a new mesh.
+   Use `"native":{"import":"assets/cab.gmesh"}` to edit a binary mesh.
+   To resume a native JSON file or restore saved history, open an empty
+   document and send `load` with its path as a separate command.
+3. Call `mesh.doc_command` with `{"command":"describe"}` in the
+   `command` field. Use the returned mesh revision for `expect_revision`.
+   Send one intent per batch, up to 1024 commands. For example, this
+   request adds a named panel to a new document.
+
+```json
+{
+  "selection_id": "<from worktree.select>",
+  "name": "cab",
+  "expect_revision": 1,
+  "command": [
+    {"command":"add_primitive","part":"roof","primitive":{"kind":"cuboid","size":[2,0.2,1]}},
+    {"command":"set_part_material","name":"roof","material":"paint"}
+  ]
+}
+```
+
+4. Inspect the result with `describe`, `check` and
+   `{"command":"render_view","yaw":35,"pitch":20,"size":384,"png":"roof.png"}`.
+   Read `mesh.doc_journal` to see the requests. Use `mesh.doc_undo` with
+   the document name to undo the batch. Add `"redo":true` to replay it.
+5. Save a kept edit separately with
+   `{"command":"save","path":"cab.gmesh"}`. The file stem must match
+   the document name. Reopen and check it before `mesh.doc_close`.
+   Undo changes memory only. Save again to update the file.
+
+Use relative paths inside the selected checkout. Run only in trusted
+projects. Mesh commands run synchronously with local file access. File
+outputs survive undo and failed batches. Coordinate saves with other
+editors because mesh revisions cover private memory only.
+
+For a [mesh asset](mesh-asset.md) use `"asset":{}` and retrieve the
+bundle as JSON with `read`. For live placement and mesh-workbench
+sessions use the [standalone editor](mesh-workbench.md).
+
+Run `cargo test -p genos-engine --test project_server mesh_edits` to
+check discovery, selection, revision conflicts, undo, isolation and a
+binary round trip through the stdio bridge.
 
 ## Share a scene
 

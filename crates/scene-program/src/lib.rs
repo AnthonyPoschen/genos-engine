@@ -435,6 +435,8 @@ mod mesh_view;
 pub use mesh_view::{read_catalogue, set_out_dir as set_mesh_out_dir, CommandDoc, MeshView};
 
 pub use live_scene::{LiveScene, PanelModel};
+#[cfg(feature = "mesh")]
+pub use mesh_documents::tools::ProjectMeshes;
 pub use mesh_documents::{JournalEntry, MeshDocuments, OpenMeshDocuments};
 use panel_actions::{apply_actions, PanelCtx};
 use rows::{net_row, net_slider, number_row};

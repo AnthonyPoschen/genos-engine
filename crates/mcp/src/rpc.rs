@@ -35,7 +35,7 @@ pub fn project_initialize(params: &Value) -> Value {
         params,
         false,
         true,
-        "Select a checkout with worktree.select before editing. Check editor.context and read_scene for saved solids. Scripts and assets stay unloaded. Pass selection_id on writes. Include expected_revision from read_scene on edits, undo and save. Supply scene to address a background document.",
+        "Select a checkout with worktree.select before editing. Check editor.context and read_scene for saved solids. Pass selection_id on writes. Include expected_revision from read_scene on scene edits, undo and save. Supply scene to address a background document. In the project bridge prefer mesh.doc_open and mesh.doc_command for mesh editing. Pass selection_id on every mesh tool and expect_revision from the mesh. Start with mesh.native_help without a query for the full command index and example batch. Search by task or command name with query.",
     )
 }
 

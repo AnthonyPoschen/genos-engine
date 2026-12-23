@@ -11,6 +11,8 @@ mod captures;
 mod edits;
 #[path = "project_server/history.rs"]
 mod history;
+#[path = "project_server/mesh.rs"]
+mod mesh;
 #[path = "../../../debug/project-server/idle.rs"]
 mod idle;
 #[path = "project_server/process.rs"]

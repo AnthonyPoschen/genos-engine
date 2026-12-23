@@ -393,6 +393,7 @@ name = "genos-engine"
 version = "0.1.0"
 dependencies = [
  "genos-ask",
+ "genos-debug",
  "genos-editor-dock",
  "genos-gizmo",
  "genos-input",

@@ -1,3 +1,4 @@
+mod mesh;
 use crate::{
     project::Project,
     server::{self, Connection},
@@ -19,6 +20,7 @@ enum ToolNotifications {
 }
 
 struct Bridge<'a> {
+    meshes: mesh::Sessions,
     runtime: &'a Path,
     identity: String,
     suggested: Project,
@@ -229,6 +231,13 @@ impl Bridge<'_> {
                 if let Err(error) = self.guard_tool(&name, &mut args) {
                     return Ok(tool_result(Err(error)));
                 }
+                if let Some(tool) = mesh::resolve(&name) {
+                    return Ok(tool_result(self.meshes.call(
+                        &self.target.root,
+                        tool,
+                        &args,
+                    )));
+                }
                 self.forward(
                     method,
                     object([("name", string(name)), ("arguments", args)]),
@@ -287,6 +296,7 @@ fn tool_result(outcome: Result<Value, String>) -> Value {
 }
 
 fn catalog(mut tools: Vec<Value>) -> Value {
+    tools.extend(mesh::catalog());
     let path = object([
         ("type", string("string")),
         (
@@ -335,6 +345,7 @@ pub fn serve(project: Project, runtime: &Path) -> Result<(), String> {
         eprintln!("{error}");
     }
     let mut bridge = Bridge {
+        meshes: mesh::Sessions::default(),
         runtime,
         identity,
         connection,

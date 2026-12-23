@@ -194,6 +194,37 @@ pub(crate) mod tools {
         let native = native.get_or_insert_with(Documents::new);
         let mut assets = ASSETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let assets = assets.get_or_insert_with(Assets::new);
+        run_in(native, assets, opener, tool, args, &genos_scene_lib::repo_root())
+    }
+
+    #[derive(Default)]
+    pub struct ProjectMeshes {
+        native: Documents,
+        assets: Assets,
+    }
+
+    impl ProjectMeshes {
+        /// # Errors
+        /// The document, command or revision is invalid.
+        pub fn execute(&mut self, root: &Path, tool: &str, args: &Value) -> Result<Value, String> {
+            if tool == "mesh_doc_open" {
+                if args.get("workspace").is_some() || (args.get("native").is_none() && args.get("asset").is_none()) {
+                    return Err("open with native or asset; use the standalone editor for workbench workspaces".into());
+                }
+            } else if tool != "mesh_docs" {
+                let name = required(tool, args, "name")?;
+                if !self.native.holds(&name) && !self.assets.holds(&name) {
+                    return Err(format!("{name} is not open here; check mesh.docs"));
+                }
+            }
+            run_in(&mut self.native, &mut self.assets, None, tool, args, root).ok_or_else(|| format!("unknown mesh tool {tool}"))?
+        }
+    }
+
+    fn run_in(native: &mut Documents, assets: &mut Assets, opener: Option<OpenMeshDocuments>, tool: &str, args: &Value, root: &Path) -> Option<Result<Value, String>> {
+        if !TOOLS.contains(&tool) {
+            return None;
+        }
         let name = args.get("name").and_then(Value::as_str);
         let kind = match (tool, name) {
             ("mesh_doc_open", _) if args.get("native").is_some() => Kind::Native,
@@ -222,7 +253,7 @@ pub(crate) mod tools {
             }
             Kind::Native => return Some(dispatch_store(native, "native", tool, args, starting_mesh)),
             Kind::Asset if tool == "mesh_doc_command" => {
-                let args = with_known(args, &native.names());
+                let args = with_known(args, &native.names(), root);
                 return Some(dispatch_store(assets, "asset", tool, &args, |_| Ok(MeshAsset::default())));
             }
             Kind::Asset => return Some(dispatch_store(assets, "asset", tool, args, |_| Ok(MeshAsset::default()))),
@@ -272,10 +303,10 @@ pub(crate) mod tools {
     /// and textures by path, from the asset list. Whatever is not listed (all
     /// clips, and every kind under `"open"`) stays unlisted, so the check
     /// reports it as not checked.
-    fn with_known(args: &Value, native: &[String]) -> Value {
+    fn with_known(args: &Value, native: &[String], root: &Path) -> Value {
         let lists = |word: &str| match word {
             "open" => Some(Value::Object(vec![("meshes".to_owned(), Value::Array(native.iter().cloned().map(Value::String).collect()))])),
-            "project" => Some(crate::asset_tools::known_lists(&genos_assets::Library::scan(&genos_scene_lib::repo_root()), native)),
+            "project" => Some(crate::asset_tools::known_lists(&genos_assets::Library::scan(root), native)),
             _ => None,
         };
         let fill = |command: &Value| -> Value {

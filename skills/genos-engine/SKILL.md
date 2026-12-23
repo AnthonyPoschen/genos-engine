@@ -9,6 +9,10 @@ Genos Engine is a game engine and a Linux editor. An agent works through the edi
 
 ## Connect
 
+For mesh work, prefer [project MCP mesh tools](../../docs/systems/project-server.md#edit-a-mesh)
+on the current connection. Load [mesh-editing](../mesh-editing/SKILL.md).
+Use `mesh.native_help` to find operations before writing a script.
+
 If `worktree.current` is available, use the [project server](../../docs/systems/project-server.md).
 Check `worktree.list` against the assigned checkout and call `worktree.select`
 with its absolute project path before editing. A resumed chat can still point
