@@ -1,0 +1,266 @@
+#version 450
+
+// Phase 3: GPU Cluster DAG culling, residency check with parent fallback +
+// deduplicated page request feedback, and HW / SW raster queue splitting.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+const uint INVALID_ID = 0xFFFFFFFFu;
+const float PI = 3.14159265359;
+
+// 96-byte std430 layout matching Rust GpuClusterRecord.
+struct GpuClusterRecord {
+    vec4 bounds_center_radius;        // xyz = center, w = radius
+    vec4 parent_bounds_center_radius; // xyz = parent center, w = parent radius
+    vec4 cone_apex_self_error;        // xyz = backface cone apex, w = self_error
+    vec4 cone_axis_cutoff;            // xyz = backface cone axis, w = cone_cutoff
+    float parent_error;
+    uint page_id;
+    uint child_page_id;               // INVALID_ID for leaf clusters
+    uint material_id;
+    uint vertex_offset;
+    uint index_offset;
+    uint triangle_count;
+    uint asset_and_mip;               // low 16 = mip_level, high 16 = asset_id
+};
+
+struct GpuPageRequest {
+    uint asset_id;
+    uint page_id;
+    float priority;
+    uint flags;
+};
+
+struct DrawIndexedIndirectCommand {
+    uint index_count;
+    uint instance_count;
+    uint first_index;
+    int vertex_offset;
+    uint first_instance;
+};
+
+layout(std140, binding = 0) uniform ClusterCullUniforms {
+    mat4 view_proj;
+    vec4 cam_pos_and_near;     // xyz = camera pos, w = near plane
+    vec4 viewport_and_lod;     // x = H, y = tan(fov/2), z = lod_error_px, w = sw_raster_tri_px
+    uvec4 counts_and_hiz;      // x = cluster_count, y = hiz_w, z = hiz_h, w = max_requests
+    vec4 scale_and_capacities; // x = scale, y = scope_ppd, z = max_hw_draws, w = max_sw_clusters
+} u;
+
+layout(std430, binding = 1) readonly buffer Clusters {
+    GpuClusterRecord clusters[];
+};
+
+layout(std430, binding = 2) readonly buffer PageResidency {
+    uint page_resident[];
+};
+
+layout(std430, binding = 3) buffer PageRequestSeen {
+    uint page_requested[];
+};
+
+layout(std430, binding = 4) writeonly buffer PageRequests {
+    GpuPageRequest requests[];
+};
+
+layout(std430, binding = 5) buffer FeedbackCount {
+    uint request_count;
+};
+
+layout(std430, binding = 6) writeonly buffer HwIndirect {
+    DrawIndexedIndirectCommand hw_cmds[];
+};
+
+layout(std430, binding = 7) writeonly buffer SwQueue {
+    uint sw_cluster_ids[];
+};
+
+layout(std430, binding = 8) buffer QueueCounts {
+    uint hw_draw_count;
+    uint sw_cluster_count;
+};
+
+layout(binding = 9) uniform sampler2D hiz_pyramid;
+
+vec4 vp_row(int r) {
+    return vec4(u.view_proj[0][r], u.view_proj[1][r], u.view_proj[2][r], u.view_proj[3][r]);
+}
+
+bool sphere_in_frustum(vec3 center, float radius) {
+    vec4 rx = vp_row(0);
+    vec4 ry = vp_row(1);
+    vec4 rz = vp_row(2);
+    vec4 rw = vp_row(3);
+
+    vec4 planes[6];
+    planes[0] = rw + rx;
+    planes[1] = rw - rx;
+    planes[2] = rw + ry;
+    planes[3] = rw - ry;
+    planes[4] = rw - rz;
+    planes[5] = rz;
+
+    for (int i = 0; i < 6; ++i) {
+        float norm = length(planes[i].xyz);
+        if (norm <= 1e-12) {
+            continue;
+        }
+        float d = (dot(planes[i].xyz, center) + planes[i].w) / norm;
+        if (d + radius < 0.0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool hiz_occluded(vec3 center, float radius, float dist) {
+    float near_plane = u.cam_pos_and_near.w;
+    if (dist - radius <= near_plane || u.counts_and_hiz.y == 0u || u.counts_and_hiz.z == 0u) {
+        return false;
+    }
+
+    vec2 min_xy = vec2(1.0);
+    vec2 max_xy = vec2(-1.0);
+    for (int ix = 0; ix < 2; ++ix) {
+        for (int iy = 0; iy < 2; ++iy) {
+            for (int iz = 0; iz < 2; ++iz) {
+                vec3 corner = center + vec3(
+                    ix == 0 ? -radius : radius,
+                    iy == 0 ? -radius : radius,
+                    iz == 0 ? -radius : radius
+                );
+                vec4 clip = u.view_proj * vec4(corner, 1.0);
+                if (clip.w <= 1e-4) {
+                    return false;
+                }
+                vec2 ndc = clamp(clip.xy / clip.w, vec2(-1.0), vec2(1.0));
+                min_xy = min(min_xy, ndc);
+                max_xy = max(max_xy, ndc);
+            }
+        }
+    }
+
+    vec2 uv_min = clamp(min_xy * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+    vec2 uv_max = clamp(max_xy * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+    vec2 hiz_dim = vec2(float(u.counts_and_hiz.y), float(u.counts_and_hiz.z));
+    float span = max((uv_max.x - uv_min.x) * hiz_dim.x, (uv_max.y - uv_min.y) * hiz_dim.y);
+    float mip = ceil(log2(max(span, 1.0)));
+
+    float d00 = textureLod(hiz_pyramid, vec2(uv_min.x, uv_min.y), mip).r;
+    float d10 = textureLod(hiz_pyramid, vec2(uv_max.x, uv_min.y), mip).r;
+    float d01 = textureLod(hiz_pyramid, vec2(uv_min.x, uv_max.y), mip).r;
+    float d11 = textureLod(hiz_pyramid, vec2(uv_max.x, uv_max.y), mip).r;
+    float hiz_min = min(min(d00, d10), min(d01, d11));
+
+    float z_near_sphere = near_plane / (dist - radius);
+    return z_near_sphere < hiz_min;
+}
+
+float projected_error_px(vec4 sphere, float err_m, float scale) {
+    if (err_m <= 0.0) {
+        return 0.0;
+    }
+    if (err_m >= 1e30) {
+        return 1e30;
+    }
+    vec3 center = sphere.xyz * scale;
+    float radius = sphere.w * scale;
+    float dist_center = length(center - u.cam_pos_and_near.xyz);
+    float d = max(dist_center - radius, u.cam_pos_and_near.w);
+    float denom = 2.0 * d * max(u.viewport_and_lod.y, 1e-5);
+    return (err_m * scale * u.viewport_and_lod.x * max(u.scale_and_capacities.y, 1e-4)) / denom;
+}
+
+void emit_page_request(uint asset_id, uint page_id, float priority) {
+    if (atomicExchange(page_requested[page_id], 1u) == 0u) {
+        uint slot = atomicAdd(request_count, 1u);
+        if (slot < u.counts_and_hiz.w) {
+            requests[slot].asset_id = asset_id;
+            requests[slot].page_id = page_id;
+            requests[slot].priority = priority;
+            requests[slot].flags = 0u;
+        }
+    }
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= u.counts_and_hiz.x) {
+        return;
+    }
+
+    GpuClusterRecord rec = clusters[idx];
+    float scale = max(abs(u.scale_and_capacities.x), 1e-4);
+    float lod_error_px = u.viewport_and_lod.z;
+    uint asset_id = rec.asset_and_mip >> 16u;
+
+    float self_px = projected_error_px(rec.bounds_center_radius, rec.cone_apex_self_error.w, scale);
+    float parent_px = projected_error_px(rec.parent_bounds_center_radius, rec.parent_error, scale);
+
+    bool in_cut = (self_px <= lod_error_px) && (lod_error_px < parent_px);
+    bool resident = page_resident[rec.page_id] != 0u;
+    bool draw_cluster = false;
+
+    if (in_cut) {
+        if (resident) {
+            draw_cluster = true;
+        } else {
+            emit_page_request(asset_id, rec.page_id, max(parent_px, self_px));
+            return;
+        }
+    } else if (self_px > lod_error_px && resident && rec.child_page_id != INVALID_ID) {
+        // Parent wants to refine into children, but child page is not resident yet:
+        // emit a deduplicated page request and draw this resident parent as fallback.
+        if (page_resident[rec.child_page_id] == 0u) {
+            emit_page_request(asset_id, rec.child_page_id, self_px);
+            draw_cluster = true;
+        }
+    }
+
+    if (!draw_cluster) {
+        return;
+    }
+
+    vec3 center = rec.bounds_center_radius.xyz * scale;
+    float radius = rec.bounds_center_radius.w * scale;
+    if (!sphere_in_frustum(center, radius)) {
+        return;
+    }
+
+    // Backface cone culling (meshopt convention).
+    vec3 to_apex = rec.cone_apex_self_error.xyz * scale - u.cam_pos_and_near.xyz;
+    float apex_len = length(to_apex);
+    if (rec.cone_axis_cutoff.w < 0.9999 && apex_len > 1e-5) {
+        if (dot(to_apex / apex_len, rec.cone_axis_cutoff.xyz) >= rec.cone_axis_cutoff.w) {
+            return;
+        }
+    }
+
+    float dist_center = length(center - u.cam_pos_and_near.xyz);
+    if (hiz_occluded(center, radius, dist_center)) {
+        return;
+    }
+
+    // Split between HW raster queue (large triangles or near-plane clips) and SW raster queue.
+    float near_plane = u.cam_pos_and_near.w;
+    bool near_clip = (dist_center - radius) <= (near_plane * 1.5);
+    float d = max(dist_center - radius, near_plane);
+    float proj_r_px = (radius * u.viewport_and_lod.x) / (2.0 * d * max(u.viewport_and_lod.y, 1e-5));
+    float tri_area_px = (PI * proj_r_px * proj_r_px) / max(float(rec.triangle_count), 1.0);
+
+    if (!near_clip && tri_area_px <= u.viewport_and_lod.w) {
+        uint sw_slot = atomicAdd(sw_cluster_count, 1u);
+        if (sw_slot < uint(u.scale_and_capacities.w)) {
+            sw_cluster_ids[sw_slot] = idx;
+        }
+    } else {
+        uint hw_slot = atomicAdd(hw_draw_count, 1u);
+        if (hw_slot < uint(u.scale_and_capacities.z)) {
+            hw_cmds[hw_slot].index_count = rec.triangle_count * 3u;
+            hw_cmds[hw_slot].instance_count = 1u;
+            hw_cmds[hw_slot].first_index = rec.index_offset;
+            hw_cmds[hw_slot].vertex_offset = int(rec.vertex_offset);
+            hw_cmds[hw_slot].first_instance = idx;
+        }
+    }
+}

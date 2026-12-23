@@ -285,6 +285,16 @@ fn write_shader_glue(
     }
     let _scene_cull = compile("shaders/scene_cull.comp", &out.join("scene_cull.comp.spv"));
     let _scene_hiz = compile("shaders/scene_hiz.comp", &out.join("scene_hiz.comp.spv"));
+    for file in [
+        "cluster_cull.comp",
+        "vis_hw.vert",
+        "vis_hw.frag",
+        "vis_classify.comp",
+        "vis_shade.comp",
+    ] {
+        println!("cargo:rerun-if-changed=shaders/{file}");
+        let _ = compile(&format!("shaders/{file}"), &out.join(format!("{file}.spv")));
+    }
     std::fs::write(&glue, glue_text).unwrap();
 }
 

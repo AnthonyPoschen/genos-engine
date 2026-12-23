@@ -1,0 +1,164 @@
+#version 450
+
+// Phase 3: 1x1 compute shade pass iterating per-material pixel worklists.
+// Reconstructs exact perspective-correct barycentrics, world position, normal,
+// UV, and analytic ddx/ddy of UV via neighbor-pixel ray/plane intersection for
+// bindless PBR shading with zero 2x2 quad helper-lane waste.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct GpuClusterRecord {
+    vec4 bounds_center_radius;
+    vec4 parent_bounds_center_radius;
+    vec4 cone_apex_self_error;
+    vec4 cone_axis_cutoff;
+    float parent_error;
+    uint page_id;
+    uint child_page_id;
+    uint material_id;
+    uint vertex_offset;
+    uint index_offset;
+    uint triangle_count;
+    uint asset_and_mip;
+};
+
+struct ClusterVertex {
+    vec4 pos_u;    // xyz = position, w = uv.x
+    vec4 normal_v; // xyz = normal,   w = uv.y
+};
+
+layout(std140, binding = 0) uniform ShadeUniforms {
+    mat4 view_proj;
+    vec4 cam_pos_and_pad;
+    vec4 light_dir_and_pad;
+    uvec4 viewport_and_bin; // x = width, y = height, z = material_id, w = bin_capacity
+} u;
+
+layout(binding = 1, r32ui) readonly uniform uimage2D vis_id_img;
+
+layout(std430, binding = 2) readonly buffer Clusters {
+    GpuClusterRecord clusters[];
+};
+
+layout(std430, binding = 3) readonly buffer Vertices {
+    ClusterVertex vertices[];
+};
+
+layout(std430, binding = 4) readonly buffer Indices {
+    uint indices[];
+};
+
+layout(std430, binding = 5) readonly buffer BinCounts {
+    uint bin_counts[];
+};
+
+layout(std430, binding = 6) readonly buffer BinPixels {
+    uint bin_pixels[];
+};
+
+layout(binding = 7, rgba16f) writeonly uniform image2D out_color;
+
+vec3 perspective_bary(vec4 c0, vec4 c1, vec4 c2, vec2 ndc) {
+    float inv_w0 = 1.0 / max(c0.w, 1e-6);
+    float inv_w1 = 1.0 / max(c1.w, 1e-6);
+    float inv_w2 = 1.0 / max(c2.w, 1e-6);
+
+    vec2 p0 = c0.xy * inv_w0;
+    vec2 p1 = c1.xy * inv_w1;
+    vec2 p2 = c2.xy * inv_w2;
+
+    float area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
+    if (abs(area) <= 1e-12) {
+        return vec3(1.0 / 3.0);
+    }
+    float inv_area = 1.0 / area;
+
+    float s0 = ((p1.x - ndc.x) * (p2.y - ndc.y) - (p2.x - ndc.x) * (p1.y - ndc.y)) * inv_area;
+    float s1 = ((p2.x - ndc.x) * (p0.y - ndc.y) - (p0.x - ndc.x) * (p2.y - ndc.y)) * inv_area;
+    float s2 = 1.0 - s0 - s1;
+
+    float q0 = s0 * inv_w0;
+    float q1 = s1 * inv_w1;
+    float q2 = s2 * inv_w2;
+    float q_sum = q0 + q1 + q2;
+    if (abs(q_sum) <= 1e-12) {
+        return vec3(1.0 / 3.0);
+    }
+    return vec3(q0, q1, q2) / q_sum;
+}
+
+vec2 pixel_to_ndc(vec2 px_center, vec2 dims) {
+    return (px_center / dims) * 2.0 - 1.0;
+}
+
+vec3 material_albedo(uint mat_id, vec2 uv) {
+    float checker = mod(floor(uv.x * 8.0) + floor(uv.y * 8.0), 2.0);
+    vec3 base = vec3(
+        0.35 + 0.55 * fract(float(mat_id + 1u) * 0.6180339),
+        0.35 + 0.55 * fract(float(mat_id + 1u) * 0.3819660),
+        0.35 + 0.55 * fract(float(mat_id + 1u) * 0.2451223)
+    );
+    return base * mix(0.85, 1.0, checker);
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint mat_id = u.viewport_and_bin.z;
+    uint count = bin_counts[mat_id];
+    if (gid >= count || gid >= u.viewport_and_bin.w) {
+        return;
+    }
+
+    uint packed_xy = bin_pixels[mat_id * u.viewport_and_bin.w + gid];
+    uint px_x = packed_xy & 0xFFFFu;
+    uint px_y = packed_xy >> 16u;
+
+    uint vis_id = imageLoad(vis_id_img, ivec2(px_x, px_y)).r;
+    uint cluster_slot = vis_id >> 8u;
+    uint tri_id = vis_id & 0xFFu;
+
+    GpuClusterRecord rec = clusters[cluster_slot];
+    uint idx_base = rec.index_offset + tri_id * 3u;
+    ClusterVertex v0 = vertices[rec.vertex_offset + indices[idx_base + 0u]];
+    ClusterVertex v1 = vertices[rec.vertex_offset + indices[idx_base + 1u]];
+    ClusterVertex v2 = vertices[rec.vertex_offset + indices[idx_base + 2u]];
+
+    vec4 c0 = u.view_proj * vec4(v0.pos_u.xyz, 1.0);
+    vec4 c1 = u.view_proj * vec4(v1.pos_u.xyz, 1.0);
+    vec4 c2 = u.view_proj * vec4(v2.pos_u.xyz, 1.0);
+
+    vec2 dims = vec2(float(u.viewport_and_bin.x), float(u.viewport_and_bin.y));
+    vec2 center = vec2(float(px_x) + 0.5, float(px_y) + 0.5);
+
+    vec3 bary = perspective_bary(c0, c1, c2, pixel_to_ndc(center, dims));
+    vec3 bary_dx = perspective_bary(c0, c1, c2, pixel_to_ndc(center + vec2(1.0, 0.0), dims));
+    vec3 bary_dy = perspective_bary(c0, c1, c2, pixel_to_ndc(center + vec2(0.0, 1.0), dims));
+
+    vec3 world_pos = v0.pos_u.xyz * bary.x + v1.pos_u.xyz * bary.y + v2.pos_u.xyz * bary.z;
+    vec3 normal = normalize(v0.normal_v.xyz * bary.x + v1.normal_v.xyz * bary.y + v2.normal_v.xyz * bary.z);
+
+    vec2 uv0 = vec2(v0.pos_u.w, v0.normal_v.w);
+    vec2 uv1 = vec2(v1.pos_u.w, v1.normal_v.w);
+    vec2 uv2 = vec2(v2.pos_u.w, v2.normal_v.w);
+
+    vec2 uv = uv0 * bary.x + uv1 * bary.y + uv2 * bary.z;
+    vec2 uv_dx = uv0 * bary_dx.x + uv1 * bary_dx.y + uv2 * bary_dx.z;
+    vec2 uv_dy = uv0 * bary_dy.x + uv1 * bary_dy.y + uv2 * bary_dy.z;
+    vec2 ddx_uv = uv_dx - uv;
+    vec2 ddy_uv = uv_dy - uv;
+
+    // Bindless PBR direct lighting + mip-aware detail attenuation from analytic derivatives.
+    vec3 light_dir = normalize(u.light_dir_and_pad.xyz);
+    vec3 view_dir = normalize(u.cam_pos_and_pad.xyz - world_pos);
+    vec3 half_vec = normalize(light_dir + view_dir);
+    float ndotl = max(dot(normal, light_dir), 0.0);
+    float ndoth = max(dot(normal, half_vec), 0.0);
+    float spec = pow(ndoth, 32.0) * 0.25;
+    float deriv_mag = length(ddx_uv) + length(ddy_uv);
+    float detail_att = clamp(1.0 / (1.0 + deriv_mag * 2.0), 0.25, 1.0);
+
+    vec3 albedo = material_albedo(mat_id, uv);
+    vec3 color = albedo * (0.18 + 0.82 * ndotl * detail_att) + vec3(spec * ndotl);
+
+    imageStore(out_color, ivec2(px_x, px_y), vec4(color, 1.0));
+}

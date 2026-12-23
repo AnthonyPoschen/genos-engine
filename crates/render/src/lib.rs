@@ -21,6 +21,7 @@ pub mod lighting_sh;
 mod material_stream;
 mod mesh;
 mod mesh_field;
+pub mod nanite_vis;
 mod landscape;
 mod occ_grid;
 mod correctives;
