@@ -171,6 +171,20 @@ lighting samples as resolution grows. Fine shadow detail and output
 resolution stay unchanged. Unmatched surfaces get a separate gather.
 Custom settings keep the specified sampling grid.
 
+When a terrain horizon is active, the renderer gradually widens indirect
+light probe spacing from 100 to 200 metres away, reaching twice the
+nominal spacing. This keeps distant hills from consuming the probes
+needed by nearer surfaces during flight. It leaves the gather grid and
+direct shadows unchanged.
+
+To check for black patches that follow the camera, compare Bounce with
+Coverage and inspect each cascade in `lighting.cone_stats`. Red holes
+that coincide with nonzero `dropped_compact` indicate probe overflow.
+The Assault Element regression `terrain_light_coverage_in_flight` looks
+across the packed regional terrain at 1024 × 600 from about 103 metres
+above the pad. The first cascade used to drop 23,568 of 65,554 requested
+probes there. Check that no cascade drops probes.
+
 ## Moving spotlights
 
 Use `Scene::aim_spotlight(index, direction, half_angle_degrees, range_m)`
