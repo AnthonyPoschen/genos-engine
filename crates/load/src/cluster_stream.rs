@@ -5,7 +5,7 @@
 //! pages upload within a per-frame byte cap, flip atomically by replacement
 //! group, and retire with a deferred `in_flight_frames` delay.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -135,6 +135,8 @@ struct AssetRecord {
     root_bytes: u64,
     generation: u64,
     group_deps: BTreeMap<u32, GroupDeps>,
+    page_to_groups: BTreeMap<u32, Vec<u32>>,
+    children: BTreeMap<u32, Vec<u32>>,
     relevant: bool,
     left_relevancy_at: Option<u64>,
 }
@@ -193,7 +195,13 @@ pub struct ClusterStreamPool {
     stream_pages: BTreeMap<PageKey, ResidentPage>,
     pending: BTreeMap<PageKey, PageRequest>,
     in_flight: BTreeMap<PageKey, InFlightUpload>,
-    retired: Vec<RetiredSlot>,
+    retired: VecDeque<RetiredSlot>,
+    cached_root_bytes: u64,
+    cached_stream_bytes: u64,
+    cached_in_flight_bytes: u64,
+    cached_retired_bytes: u64,
+    pinned_ancestors: BTreeSet<([u8; 32], u32)>,
+    pinned_page_counts: BTreeMap<PageKey, u32>,
     page_misses: u64,
     uploads_this_frame: u64,
     bytes_uploaded_this_frame: u64,
@@ -214,7 +222,13 @@ impl ClusterStreamPool {
             stream_pages: BTreeMap::new(),
             pending: BTreeMap::new(),
             in_flight: BTreeMap::new(),
-            retired: Vec::new(),
+            retired: VecDeque::new(),
+            cached_root_bytes: 0,
+            cached_stream_bytes: 0,
+            cached_in_flight_bytes: 0,
+            cached_retired_bytes: 0,
+            pinned_ancestors: BTreeSet::new(),
+            pinned_page_counts: BTreeMap::new(),
             page_misses: 0,
             uploads_this_frame: 0,
             bytes_uploaded_this_frame: 0,
@@ -266,19 +280,24 @@ impl ClusterStreamPool {
         for dep in group_deps {
             dep_map.insert(dep.group_id, dep);
         }
+        let (page_to_groups, children) = build_asset_indices(&dep_map);
 
         let (new_gen, relevant, left_relevancy_at) =
             if let Some(existing) = self.assets.get(&asset_id) {
                 let next_gen = existing.generation.saturating_add(1);
                 let rel = existing.relevant;
                 let left = existing.left_relevancy_at;
+                let old_root_bytes = existing.root_bytes;
+                self.unpin_asset(asset_id);
                 self.retire_asset_stream_pages(asset_id);
+                self.cached_root_bytes = self.cached_root_bytes.saturating_sub(old_root_bytes);
                 (next_gen, rel, left)
             } else {
                 (1, true, None)
             };
 
         self.generation = self.generation.saturating_add(1).max(new_gen);
+        self.cached_root_bytes = self.cached_root_bytes.saturating_add(root_bytes);
         self.assets.insert(
             asset_id,
             AssetRecord {
@@ -287,6 +306,8 @@ impl ClusterStreamPool {
                 root_bytes,
                 generation: new_gen,
                 group_deps: dep_map,
+                page_to_groups,
+                children,
                 relevant,
                 left_relevancy_at,
             },
@@ -312,8 +333,16 @@ impl ClusterStreamPool {
             }
         }
 
-        self.pending
-            .retain(|key, _| relevant_set.contains(&key.asset_id));
+        let removed_pending: Vec<PageKey> = self
+            .pending
+            .keys()
+            .copied()
+            .filter(|key| !relevant_set.contains(&key.asset_id))
+            .collect();
+        for key in removed_pending {
+            self.pending.remove(&key);
+            self.refresh_page_pins(key);
+        }
     }
 
     /// Ingest post-fence GPU feedback requests.
@@ -343,17 +372,15 @@ impl ClusterStreamPool {
                 continue;
             }
 
-            match self.pending.get_mut(&req.key) {
-                Some(existing) => {
-                    if req.priority > existing.priority {
-                        existing.priority = req.priority;
-                        existing.group_id = req.group_id;
-                        existing.byte_size = req.byte_size;
-                    }
+            if let Some(existing) = self.pending.get_mut(&req.key) {
+                if req.priority > existing.priority {
+                    existing.priority = req.priority;
+                    existing.group_id = req.group_id;
+                    existing.byte_size = req.byte_size;
                 }
-                None => {
-                    self.pending.insert(req.key, req);
-                }
+            } else {
+                self.pending.insert(req.key, req);
+                self.refresh_page_pins(req.key);
             }
         }
     }
@@ -369,15 +396,24 @@ impl ClusterStreamPool {
         let _reclaimed = self.evict_retired(frame);
         self.evict_expired_relevancy(frame);
 
-        self.pending.retain(|key, _| {
-            let Some(asset) = self.assets.get(&key.asset_id) else {
-                return false;
-            };
-            asset.relevant
-                && key.page_id != asset.root_page_id
-                && !self.stream_pages.contains_key(key)
-                && !self.in_flight.contains_key(key)
-        });
+        let stale_pending: Vec<PageKey> = self
+            .pending
+            .keys()
+            .copied()
+            .filter(|key| {
+                let Some(asset) = self.assets.get(&key.asset_id) else {
+                    return true;
+                };
+                !asset.relevant
+                    || key.page_id == asset.root_page_id
+                    || self.stream_pages.contains_key(key)
+                    || self.in_flight.contains_key(key)
+            })
+            .collect();
+        for key in stale_pending {
+            self.pending.remove(&key);
+            self.refresh_page_pins(key);
+        }
 
         let mut ordered: Vec<PageRequest> = self.pending.values().copied().collect();
         ordered.sort_by(|a, b| {
@@ -388,6 +424,7 @@ impl ClusterStreamPool {
 
         let mut scheduled = Vec::new();
         let mut planned_pending_bytes: u64 = 0;
+        let mut eviction_exhausted = false;
 
         for req in ordered {
             if self.bytes_uploaded_this_frame >= self.budget.per_frame_upload_bytes {
@@ -408,11 +445,14 @@ impl ClusterStreamPool {
                 .active_vram_bytes()
                 .saturating_add(planned_pending_bytes)
                 .saturating_add(req.byte_size);
-            if target_active > self.budget.max_resident_bytes {
+            if target_active > self.budget.max_resident_bytes && !eviction_exhausted {
                 let deficit = target_active.saturating_sub(self.budget.max_resident_bytes);
-                self.evict_for_bytes(frame, deficit);
+                let freed = self.evict_for_bytes(frame, deficit);
                 if self.budget.in_flight_frames == 0 {
                     let _ = self.evict_retired(frame);
+                }
+                if freed == 0 {
+                    eviction_exhausted = true;
                 }
             }
 
@@ -429,13 +469,20 @@ impl ClusterStreamPool {
                     byte_size: req.byte_size,
                 };
                 self.pending.remove(&req.key);
-                self.in_flight.insert(
+                if let Some(old) = self.in_flight.insert(
                     req.key,
                     InFlightUpload {
                         task,
                         priority: req.priority,
                     },
-                );
+                ) {
+                    self.cached_in_flight_bytes = self
+                        .cached_in_flight_bytes
+                        .saturating_sub(old.task.byte_size);
+                }
+                self.cached_in_flight_bytes = self
+                    .cached_in_flight_bytes
+                    .saturating_add(task.byte_size);
                 self.uploads_this_frame = self.uploads_this_frame.saturating_add(1);
                 self.bytes_uploaded_this_frame = self
                     .bytes_uploaded_this_frame
@@ -479,13 +526,17 @@ impl ClusterStreamPool {
             self.stale_rejections = self.stale_rejections.saturating_add(1);
             return UploadOutcome::RejectedStale;
         };
+        self.cached_in_flight_bytes = self
+            .cached_in_flight_bytes
+            .saturating_sub(flight.task.byte_size);
 
         if actual_sha256 != expected_sha256 {
             self.corrupt_rejections = self.corrupt_rejections.saturating_add(1);
+            self.refresh_page_pins(key);
             return UploadOutcome::RejectedCorrupt;
         }
 
-        self.stream_pages.insert(
+        if let Some(old) = self.stream_pages.insert(
             key,
             ResidentPage {
                 key,
@@ -495,7 +546,13 @@ impl ClusterStreamPool {
                 last_used_frame: frame,
                 last_priority: flight.priority,
             },
-        );
+        ) {
+            self.cached_stream_bytes = self.cached_stream_bytes.saturating_sub(old.byte_size);
+        }
+        self.cached_stream_bytes = self
+            .cached_stream_bytes
+            .saturating_add(flight.task.byte_size);
+        self.refresh_page_pins(key);
 
         let missing_pages = self.missing_group_pages(key.asset_id, flight.task.group_id);
         if missing_pages == 0 {
@@ -517,15 +574,18 @@ impl ClusterStreamPool {
         let delay = self.budget.in_flight_frames;
         let mut reclaimed: u64 = 0;
 
-        self.retired.retain(|slot| {
-            let ready = frame >= slot.retired_at.saturating_add(delay);
-            if ready {
+        while let Some(front) = self.retired.front() {
+            if frame >= front.retired_at.saturating_add(delay) {
+                let Some(slot) = self.retired.pop_front() else {
+                    break;
+                };
+                self.cached_retired_bytes =
+                    self.cached_retired_bytes.saturating_sub(slot.byte_size);
                 reclaimed = reclaimed.saturating_add(slot.byte_size);
-                false
             } else {
-                true
+                break;
             }
-        });
+        }
 
         reclaimed
     }
@@ -563,7 +623,7 @@ impl ClusterStreamPool {
         let root_bytes = self.root_bytes();
         let stream_bytes = self.stream_bytes();
         let resident_bytes = self.total_vram_bytes();
-        let pinned_ancestors = u64::try_from(self.pinned_ancestor_groups().len()).unwrap_or(u64::MAX);
+        let pinned_ancestors = u64::try_from(self.pinned_ancestors.len()).unwrap_or(u64::MAX);
         let queue_depth = u64::try_from(self.pending.len()).unwrap_or(u64::MAX);
 
         ClusterStreamStats {
@@ -614,7 +674,7 @@ impl ClusterStreamPool {
             stream_pages: self.stream_pages.values().copied().collect(),
             pending: self.pending.values().copied().collect(),
             in_flight: self.in_flight.values().copied().collect(),
-            retired: self.retired.clone(),
+            retired: self.retired.iter().copied().collect(),
             page_misses: self.page_misses,
             uploads_this_frame: self.uploads_this_frame,
             bytes_uploaded_this_frame: self.bytes_uploaded_this_frame,
@@ -653,70 +713,106 @@ impl ClusterStreamPool {
             .copied()
             .map(|flight| (flight.task.key, flight))
             .collect();
-        self.retired.clone_from(&snapshot.retired);
+        self.retired = snapshot.retired.iter().copied().collect();
         self.page_misses = snapshot.page_misses;
         self.uploads_this_frame = snapshot.uploads_this_frame;
         self.bytes_uploaded_this_frame = snapshot.bytes_uploaded_this_frame;
         self.evictions_total = snapshot.evictions_total;
         self.corrupt_rejections = snapshot.corrupt_rejections;
         self.stale_rejections = snapshot.stale_rejections;
+        self.rebuild_caches();
     }
 
-    fn root_bytes(&self) -> u64 {
-        self.assets
-            .values()
-            .fold(0u64, |acc, asset| acc.saturating_add(asset.root_bytes))
+    const fn root_bytes(&self) -> u64 {
+        self.cached_root_bytes
     }
 
-    fn stream_bytes(&self) -> u64 {
-        self.stream_pages
-            .values()
-            .fold(0u64, |acc, page| acc.saturating_add(page.byte_size))
+    const fn stream_bytes(&self) -> u64 {
+        self.cached_stream_bytes
     }
 
-    fn in_flight_bytes(&self) -> u64 {
-        self.in_flight
-            .values()
-            .fold(0u64, |acc, flight| acc.saturating_add(flight.task.byte_size))
+    const fn in_flight_bytes(&self) -> u64 {
+        self.cached_in_flight_bytes
     }
 
-    fn retired_bytes(&self) -> u64 {
-        self.retired
-            .iter()
-            .fold(0u64, |acc, slot| acc.saturating_add(slot.byte_size))
+    const fn retired_bytes(&self) -> u64 {
+        self.cached_retired_bytes
     }
 
-    fn active_vram_bytes(&self) -> u64 {
+    const fn active_vram_bytes(&self) -> u64 {
         self.root_bytes()
             .saturating_add(self.stream_bytes())
             .saturating_add(self.in_flight_bytes())
     }
 
-    fn total_vram_bytes(&self) -> u64 {
+    const fn total_vram_bytes(&self) -> u64 {
         self.active_vram_bytes().saturating_add(self.retired_bytes())
     }
 
     fn retire_asset_stream_pages(&mut self, asset_id: [u8; 32]) {
-        self.pending.retain(|key, _| key.asset_id != asset_id);
-        self.in_flight.retain(|key, _| key.asset_id != asset_id);
+        let range = PageKey {
+            asset_id,
+            page_id: 0,
+        }..=PageKey {
+            asset_id,
+            page_id: u32::MAX,
+        };
+
+        let pending_keys: Vec<PageKey> = self
+            .pending
+            .range(range.clone())
+            .map(|(&key, _)| key)
+            .collect();
+        for key in pending_keys {
+            self.pending.remove(&key);
+        }
+
+        let flight_keys: Vec<PageKey> = self
+            .in_flight
+            .range(range.clone())
+            .map(|(&key, _)| key)
+            .collect();
+        for key in flight_keys {
+            if let Some(flight) = self.in_flight.remove(&key) {
+                self.cached_in_flight_bytes = self
+                    .cached_in_flight_bytes
+                    .saturating_sub(flight.task.byte_size);
+            }
+        }
 
         let to_retire: Vec<PageKey> = self
             .stream_pages
-            .keys()
-            .copied()
-            .filter(|key| key.asset_id == asset_id)
+            .range(range)
+            .map(|(&key, _)| key)
             .collect();
 
         for key in to_retire {
             if let Some(page) = self.stream_pages.remove(&key) {
-                self.retired.push(RetiredSlot {
+                self.cached_stream_bytes = self.cached_stream_bytes.saturating_sub(page.byte_size);
+                self.retired.push_back(RetiredSlot {
                     key: page.key,
                     byte_size: page.byte_size,
                     retired_at: self.frame,
                 });
+                self.cached_retired_bytes =
+                    self.cached_retired_bytes.saturating_add(page.byte_size);
                 self.evictions_total = self.evictions_total.saturating_add(1);
             }
         }
+    }
+
+    fn retire_stream_page(&mut self, key: PageKey, retired_at: u64) -> Option<u64> {
+        let page = self.stream_pages.remove(&key)?;
+        self.cached_stream_bytes = self.cached_stream_bytes.saturating_sub(page.byte_size);
+        self.retired.push_back(RetiredSlot {
+            key: page.key,
+            byte_size: page.byte_size,
+            retired_at,
+        });
+        self.cached_retired_bytes = self.cached_retired_bytes.saturating_add(page.byte_size);
+        self.evictions_total = self.evictions_total.saturating_add(1);
+        self.refresh_page_pins(key);
+        Some(page.byte_size)
     }
 
     fn missing_group_pages(&self, asset_id: [u8; 32], group_id: u32) -> usize {
@@ -747,36 +843,139 @@ impl ClusterStreamPool {
         })
     }
 
-    fn pinned_ancestor_groups(&self) -> BTreeSet<([u8; 32], u32)> {
-        let mut pinned = BTreeSet::new();
-        for asset in self.assets.values() {
-            for dep in asset.group_deps.values() {
-                let Some(parent_id) = dep.parent_group_id else {
-                    continue;
-                };
-                if !self.is_group_ready(asset.asset_id, dep.group_id)
-                    && self.group_has_activity(asset, dep)
-                    && self.is_group_ready(asset.asset_id, parent_id)
-                {
-                    pinned.insert((asset.asset_id, parent_id));
-                }
-            }
-        }
-        pinned
+    fn is_page_pinned(&self, key: PageKey) -> bool {
+        !self.pinned_page_counts.is_empty() && self.pinned_page_counts.contains_key(&key)
     }
 
-    fn pinned_pages(&self) -> BTreeSet<PageKey> {
-        let mut pages = BTreeSet::new();
-        for (asset_id, group_id) in self.pinned_ancestor_groups() {
-            if let Some(asset) = self.assets.get(&asset_id) {
-                if let Some(dep) = asset.group_deps.get(&group_id) {
-                    for &page_id in &dep.required_pages {
-                        pages.insert(PageKey { asset_id, page_id });
+    fn should_group_be_pinned(&self, asset_id: [u8; 32], group_id: u32) -> bool {
+        let Some(asset) = self.assets.get(&asset_id) else {
+            return false;
+        };
+        if !self.is_group_ready(asset_id, group_id) {
+            return false;
+        }
+        let Some(children) = asset.children.get(&group_id) else {
+            return false;
+        };
+        children.iter().any(|&child_id| {
+            asset.group_deps.get(&child_id).is_some_and(|child_dep| {
+                !self.is_group_ready(asset_id, child_id)
+                    && self.group_has_activity(asset, child_dep)
+            })
+        })
+    }
+
+    fn set_group_pinned(&mut self, asset_id: [u8; 32], group_id: u32, pinned: bool) {
+        let key = (asset_id, group_id);
+        if pinned {
+            if !self.pinned_ancestors.insert(key) {
+                return;
+            }
+            let Some(asset) = self.assets.get(&asset_id) else {
+                return;
+            };
+            let Some(dep) = asset.group_deps.get(&group_id) else {
+                return;
+            };
+            for &page_id in &dep.required_pages {
+                let page_key = PageKey { asset_id, page_id };
+                let count = self.pinned_page_counts.entry(page_key).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+        } else {
+            if !self.pinned_ancestors.remove(&key) {
+                return;
+            }
+            let Some(asset) = self.assets.get(&asset_id) else {
+                return;
+            };
+            let Some(dep) = asset.group_deps.get(&group_id) else {
+                return;
+            };
+            for &page_id in &dep.required_pages {
+                let page_key = PageKey { asset_id, page_id };
+                if let Some(count) = self.pinned_page_counts.get_mut(&page_key) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        self.pinned_page_counts.remove(&page_key);
                     }
                 }
             }
         }
-        pages
+    }
+
+    fn refresh_group_and_parent_pin(&mut self, asset_id: [u8; 32], group_id: u32) {
+        let parent_id = self
+            .assets
+            .get(&asset_id)
+            .and_then(|asset| asset.group_deps.get(&group_id))
+            .and_then(|dep| dep.parent_group_id);
+
+        let self_pinned = self.should_group_be_pinned(asset_id, group_id);
+        self.set_group_pinned(asset_id, group_id, self_pinned);
+
+        if let Some(pid) = parent_id {
+            let parent_pinned = self.should_group_be_pinned(asset_id, pid);
+            self.set_group_pinned(asset_id, pid, parent_pinned);
+        }
+    }
+
+    fn refresh_page_pins(&mut self, key: PageKey) {
+        let affected_groups: Vec<u32> = self
+            .assets
+            .get(&key.asset_id)
+            .and_then(|asset| asset.page_to_groups.get(&key.page_id))
+            .cloned()
+            .unwrap_or_default();
+
+        for group_id in affected_groups {
+            self.refresh_group_and_parent_pin(key.asset_id, group_id);
+        }
+    }
+
+    fn unpin_asset(&mut self, asset_id: [u8; 32]) {
+        let pinned_groups: Vec<u32> = self
+            .pinned_ancestors
+            .range((asset_id, 0)..=(asset_id, u32::MAX))
+            .map(|&(_, group_id)| group_id)
+            .collect();
+        for group_id in pinned_groups {
+            self.set_group_pinned(asset_id, group_id, false);
+        }
+    }
+
+    fn rebuild_caches(&mut self) {
+        self.cached_root_bytes = self
+            .assets
+            .values()
+            .fold(0u64, |acc, asset| acc.saturating_add(asset.root_bytes));
+        self.cached_stream_bytes = self
+            .stream_pages
+            .values()
+            .fold(0u64, |acc, page| acc.saturating_add(page.byte_size));
+        self.cached_in_flight_bytes = self
+            .in_flight
+            .values()
+            .fold(0u64, |acc, flight| acc.saturating_add(flight.task.byte_size));
+        self.cached_retired_bytes = self
+            .retired
+            .iter()
+            .fold(0u64, |acc, slot| acc.saturating_add(slot.byte_size));
+
+        self.pinned_ancestors.clear();
+        self.pinned_page_counts.clear();
+
+        let mut to_pin = Vec::new();
+        for asset in self.assets.values() {
+            for &parent_id in asset.children.keys() {
+                if self.should_group_be_pinned(asset.asset_id, parent_id) {
+                    to_pin.push((asset.asset_id, parent_id));
+                }
+            }
+        }
+        for (asset_id, group_id) in to_pin {
+            self.set_group_pinned(asset_id, group_id, true);
+        }
     }
 
     fn is_relevancy_expired(&self, asset_id: [u8; 32], frame: u64) -> bool {
@@ -792,33 +991,30 @@ impl ClusterStreamPool {
     }
 
     fn evict_expired_relevancy(&mut self, frame: u64) {
-        let pinned = self.pinned_pages();
+        if self.stream_pages.is_empty() {
+            return;
+        }
         let expired: Vec<PageKey> = self
             .stream_pages
             .keys()
             .copied()
             .filter(|key| {
-                !pinned.contains(key) && self.is_relevancy_expired(key.asset_id, frame)
+                !self.is_page_pinned(*key) && self.is_relevancy_expired(key.asset_id, frame)
             })
             .collect();
 
         for key in expired {
-            if let Some(page) = self.stream_pages.remove(&key) {
-                self.retired.push(RetiredSlot {
-                    key: page.key,
-                    byte_size: page.byte_size,
-                    retired_at: frame,
-                });
-                self.evictions_total = self.evictions_total.saturating_add(1);
+            if self.is_page_pinned(key) {
+                continue;
             }
+            let _ = self.retire_stream_page(key, self.frame);
         }
     }
 
-    fn evict_for_bytes(&mut self, frame: u64, needed_bytes: u64) {
-        if needed_bytes == 0 {
-            return;
+    fn evict_for_bytes(&mut self, frame: u64, needed_bytes: u64) -> u64 {
+        if needed_bytes == 0 || self.stream_pages.is_empty() {
+            return 0;
         }
-        let pinned = self.pinned_pages();
         let over_budget = self.total_vram_bytes() > self.budget.max_resident_bytes;
 
         let mut candidates: Vec<(u8, ResidentPage)> = self
@@ -826,28 +1022,26 @@ impl ClusterStreamPool {
             .values()
             .copied()
             .filter(|page| {
-                if pinned.contains(&page.key) {
+                if self.is_page_pinned(page.key) {
                     return false;
                 }
-                let dwell_ok =
-                    frame >= page.uploaded_frame.saturating_add(self.budget.dwell_frames);
-                over_budget || dwell_ok
+                over_budget || frame >= page.uploaded_frame.saturating_add(self.budget.dwell_frames)
             })
             .map(|page| {
-                let tier = if self.is_relevancy_expired(page.key.asset_id, frame) {
-                    0
-                } else if self
-                    .assets
-                    .get(&page.key.asset_id)
-                    .is_some_and(|asset| !asset.relevant)
-                {
-                    1
-                } else {
-                    2
+                let tier = match self.assets.get(&page.key.asset_id) {
+                    None => 0,
+                    Some(asset) if asset.relevant => 2,
+                    Some(asset) => u8::from(!asset.left_relevancy_at.is_some_and(|left| {
+                        frame >= left.saturating_add(self.budget.relevancy_hold_frames)
+                    })),
                 };
                 (tier, page)
             })
             .collect();
+
+        if candidates.is_empty() {
+            return 0;
+        }
 
         candidates.sort_by(|(tier_a, a), (tier_b, b)| {
             tier_a
@@ -862,17 +1056,36 @@ impl ClusterStreamPool {
             if freed >= needed_bytes {
                 break;
             }
-            if let Some(page) = self.stream_pages.remove(&candidate.key) {
-                self.retired.push(RetiredSlot {
-                    key: page.key,
-                    byte_size: page.byte_size,
-                    retired_at: frame,
-                });
-                self.evictions_total = self.evictions_total.saturating_add(1);
-                freed = freed.saturating_add(page.byte_size);
+            if self.is_page_pinned(candidate.key) {
+                continue;
+            }
+            if let Some(bytes) = self.retire_stream_page(candidate.key, self.frame) {
+                freed = freed.saturating_add(bytes);
             }
         }
+        freed
     }
+}
+
+fn build_asset_indices(
+    dep_map: &BTreeMap<u32, GroupDeps>,
+) -> (BTreeMap<u32, Vec<u32>>, BTreeMap<u32, Vec<u32>>) {
+    let mut page_to_groups: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+
+    for dep in dep_map.values() {
+        for &page_id in &dep.required_pages {
+            let groups = page_to_groups.entry(page_id).or_default();
+            if groups.last().copied() != Some(dep.group_id) {
+                groups.push(dep.group_id);
+            }
+        }
+        if let Some(parent_id) = dep.parent_group_id {
+            children.entry(parent_id).or_default().push(dep.group_id);
+        }
+    }
+
+    (page_to_groups, children)
 }
 
 fn u64_to_f64(value: u64) -> f64 {

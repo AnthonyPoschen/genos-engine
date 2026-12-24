@@ -2,6 +2,7 @@
 
 use genos_load::{
     sha256, ClusterStreamBudget, ClusterStreamPool, GroupDeps, PageKey, PageRequest, UploadOutcome,
+    UploadTask,
 };
 
 fn asset_id(tag: u8) -> [u8; 32] {
@@ -691,4 +692,216 @@ fn snapshot_and_restore_reproduces_exact_pool_state() {
     );
     assert_eq!(restored_mut.stats(), pool.stats());
     assert_eq!(restored_mut.snapshot(), pool.snapshot());
+}
+
+fn indexed_asset_id(index: u32) -> [u8; 32] {
+    let mut id = [0xA5u8; 32];
+    id[0..4].copy_from_slice(&index.to_le_bytes());
+    id
+}
+
+fn hierarchy_deps_20() -> Vec<GroupDeps> {
+    let mut deps = Vec::with_capacity(20);
+    deps.push(GroupDeps {
+        group_id: 0,
+        parent_group_id: None,
+        required_pages: vec![0],
+    });
+    for group_id in 1u32..20 {
+        let parent_group_id = Some((group_id - 1) / 3);
+        let required_pages = if group_id % 2 == 1 {
+            vec![group_id * 2 - 1, group_id * 2]
+        } else {
+            vec![group_id * 2]
+        };
+        deps.push(GroupDeps {
+            group_id,
+            parent_group_id,
+            required_pages,
+        });
+    }
+    deps
+}
+
+fn build_stress_requests(
+    assets: &[[u8; 32]],
+    frame: u64,
+    groups_per_asset: u32,
+    count: usize,
+    page_bytes: u64,
+) -> Vec<PageRequest> {
+    let asset_count = u32::try_from(assets.len()).unwrap_or(1);
+    let frame_u32 = u32::try_from(frame).unwrap_or(0);
+    let mut requests = Vec::with_capacity(count);
+    for i in 0..count {
+        let i_u32 = u32::try_from(i).unwrap_or(0);
+        let asset_idx = usize::try_from((i_u32 + frame_u32 * 13) % asset_count).unwrap_or(0);
+        let group_id = 1 + ((i_u32 / 2 + frame_u32) % (groups_per_asset - 1));
+        let page_id = if group_id % 2 == 1 && i_u32 % 2 == 0 {
+            group_id * 2 - 1
+        } else {
+            group_id * 2
+        };
+        let priority = f32::from(u16::try_from((i % 200) + 1).unwrap_or(1))
+            + f32::from(u16::try_from(frame + 1).unwrap_or(1)) * 0.5;
+        requests.push(PageRequest {
+            key: PageKey {
+                asset_id: assets[asset_idx],
+                page_id,
+            },
+            group_id,
+            priority,
+            byte_size: page_bytes,
+        });
+    }
+    requests
+}
+
+fn process_stress_tasks(
+    pool: &mut ClusterStreamPool,
+    frame: u64,
+    tasks: Vec<UploadTask>,
+    delayed_tasks: &mut Vec<UploadTask>,
+    saw_corrupt_rejection: &mut bool,
+    saw_stale_rejection: &mut bool,
+) {
+    for task in delayed_tasks.drain(..) {
+        let hash = page_hash(task.key, task.generation);
+        if pool.complete_upload(frame, task.key, task.generation, hash, hash)
+            == UploadOutcome::RejectedStale
+        {
+            *saw_stale_rejection = true;
+        }
+    }
+
+    for (idx, task) in tasks.into_iter().enumerate() {
+        if idx % 7 == 6 {
+            delayed_tasks.push(task);
+            continue;
+        }
+        let expected = page_hash(task.key, task.generation);
+        if idx % 10 == 9 {
+            let mut bad = expected;
+            bad[0] ^= 0xFF;
+            assert_eq!(
+                pool.complete_upload(frame, task.key, task.generation, bad, expected),
+                UploadOutcome::RejectedCorrupt
+            );
+            *saw_corrupt_rejection = true;
+        } else {
+            let outcome = pool.complete_upload(frame, task.key, task.generation, expected, expected);
+            assert!(matches!(
+                outcome,
+                UploadOutcome::GroupActivated { .. }
+                    | UploadOutcome::PageInstalledWaitingSiblings { .. }
+            ));
+        }
+    }
+}
+
+#[test]
+fn large_scene_stress_and_cache_parity() {
+    use std::time::{Duration, Instant};
+
+    const ASSET_COUNT: u32 = 200;
+    const GROUPS_PER_ASSET: u32 = 20;
+    const FRAMES: u64 = 20;
+    const REQUESTS_PER_FRAME: usize = 1000;
+    const PAGE_BYTES: u64 = 1024;
+
+    let root_total_bytes = u64::from(ASSET_COUNT) * PAGE_BYTES;
+    let budget = ClusterStreamBudget {
+        max_resident_bytes: root_total_bytes + 64 * PAGE_BYTES,
+        per_frame_upload_bytes: 32 * PAGE_BYTES,
+        in_flight_frames: 2,
+        relevancy_hold_frames: 3,
+        dwell_frames: 2,
+    };
+    let mut pool = ClusterStreamPool::new(budget);
+    let deps = hierarchy_deps_20();
+    assert_eq!(deps.len(), usize::try_from(GROUPS_PER_ASSET).unwrap_or(0));
+
+    let assets: Vec<[u8; 32]> = (0..ASSET_COUNT).map(indexed_asset_id).collect();
+    for &aid in &assets {
+        assert_eq!(pool.admit_asset(aid, 0, PAGE_BYTES, deps.clone()), 1);
+    }
+
+    let mut saw_eviction = false;
+    let mut saw_pinned_ancestor = false;
+    let mut saw_corrupt_rejection = false;
+    let mut saw_stale_rejection = false;
+    let mut delayed_tasks: Vec<UploadTask> = Vec::new();
+    let mut hot_loop_elapsed = Duration::ZERO;
+
+    for frame in 0..FRAMES {
+        let frame_start = Instant::now();
+
+        let window_start = usize::try_from((frame * 10) % u64::from(ASSET_COUNT)).unwrap_or(0);
+        let relevant: Vec<[u8; 32]> = (0..160)
+            .map(|offset| assets[(window_start + offset) % assets.len()])
+            .collect();
+        pool.set_relevancy(frame, &relevant);
+
+        let requests =
+            build_stress_requests(&assets, frame, GROUPS_PER_ASSET, REQUESTS_PER_FRAME, PAGE_BYTES);
+        pool.submit_feedback(frame, &requests);
+
+        let tasks = pool.schedule_uploads(frame);
+        let stats_mid = pool.stats();
+        assert!(stats_mid.resident_bytes <= budget.max_resident_bytes);
+        assert!(stats_mid.bytes_uploaded_this_frame <= budget.per_frame_upload_bytes);
+        assert_eq!(stats_mid.root_bytes, root_total_bytes);
+        saw_eviction |= stats_mid.evictions_total > 0;
+        saw_pinned_ancestor |= stats_mid.pinned_ancestors > 0;
+
+        process_stress_tasks(
+            &mut pool,
+            frame,
+            tasks,
+            &mut delayed_tasks,
+            &mut saw_corrupt_rejection,
+            &mut saw_stale_rejection,
+        );
+
+        if frame == 6 || frame == 13 {
+            for &aid in assets.iter().take(5) {
+                assert!(pool.admit_asset(aid, 0, PAGE_BYTES, deps.clone()) >= 2);
+            }
+            if let Some(task) = delayed_tasks.first().copied() {
+                let _ = pool.admit_asset(task.key.asset_id, 0, PAGE_BYTES, deps.clone());
+            }
+        }
+
+        let stats_end = pool.stats();
+        hot_loop_elapsed += frame_start.elapsed();
+
+        assert!(stats_end.resident_bytes <= budget.max_resident_bytes);
+        assert_eq!(stats_end.root_bytes, root_total_bytes);
+        assert!(stats_end.resident_bytes >= stats_end.root_bytes + stats_end.stream_bytes);
+        saw_pinned_ancestor |= stats_end.pinned_ancestors > 0;
+
+        let snap = pool.snapshot();
+        let restored = ClusterStreamPool::from_snapshot(&snap);
+        assert_eq!(
+            restored.stats(),
+            stats_end,
+            "frame {frame}: incremental caches diverged from ground-truth rebuild"
+        );
+    }
+
+    for &aid in &assets {
+        assert!(pool.is_page_resident(PageKey {
+            asset_id: aid,
+            page_id: 0,
+        }));
+    }
+
+    assert!(saw_eviction, "tight VRAM stress test must trigger evictions");
+    assert!(saw_pinned_ancestor, "stress test must exercise pinned ancestors");
+    assert!(saw_corrupt_rejection, "stress test must exercise corrupt upload rejection");
+    assert!(saw_stale_rejection, "stress test must exercise stale rejection");
+    assert!(
+        hot_loop_elapsed.as_millis() < 100,
+        "20-frame 200-asset stress test took {hot_loop_elapsed:?}, expected < 100 ms"
+    );
 }
