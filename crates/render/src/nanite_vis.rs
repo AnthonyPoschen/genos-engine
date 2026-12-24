@@ -38,6 +38,97 @@ pub const VIS_EMPTY: u32 = u32::MAX;
 /// Sentinel ID for absent parent/child references in GPU records.
 pub const INVALID_GPU_ID: u32 = u32::MAX;
 
+/// Stride in `u32` words per pixel in Genos Engine's G-buffer (`gbuffer_layout.glsl`).
+pub const GBUF_STRIDE: usize = 6;
+
+const GBUF_FLAG_BASE: u32 = 1;
+const GBUF_FLAG_PBR: u32 = 2;
+
+/// 6-word G-buffer pixel record matching `gbuffer_layout.glsl` and `lighting_pack.glsl`.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GbufferPixelWords(pub [u32; 6]);
+
+impl GbufferPixelWords {
+    /// Unpack linear eye-to-surface distance in metres from word 0.
+    #[must_use]
+    pub const fn distance_m(self) -> f32 {
+        f32::from_bits(self.0[0])
+    }
+
+    /// Unpack octahedral shading normal from word 1 (`lighting_unpack_normal`).
+    #[must_use]
+    pub fn normal(self) -> [f32; 3] {
+        oct_decode(unpack_snorm2x16(self.0[1]))
+    }
+
+    /// Unpack geometric surface normal from word 4 (`lighting_surface_normal`).
+    #[must_use]
+    pub fn surface_normal(self) -> [f32; 3] {
+        unpack_surface_normal(self.0[4], self.normal())
+    }
+
+    /// Unpack RGB base albedo from word 2.
+    #[must_use]
+    pub fn albedo(self) -> [f32; 3] {
+        let rgba = unpack_unorm4x8(self.0[2]);
+        [rgba[0], rgba[1], rgba[2]]
+    }
+
+    /// Unpack RGB9E5 emission from word 3 (`lighting_unpack_rgb9e5`).
+    #[must_use]
+    pub fn emission(self) -> [f32; 3] {
+        unpack_rgb9e5(self.0[3])
+    }
+
+    /// Unpack `(roughness, metallic)` from word 4, respecting `GBUF_FLAG_BASE`.
+    #[must_use]
+    pub fn roughness_metallic(self) -> (f32, f32) {
+        let mr = unpack_unorm4x8(self.0[4]);
+        let flags = (self.0[4] >> 24) & 3;
+        let metallic = if (flags & GBUF_FLAG_BASE) != 0 {
+            mr[1]
+        } else {
+            0.0
+        };
+        (mr[0], metallic)
+    }
+
+    /// Return the packed object / transform ID from word 5 (`0` = none).
+    #[must_use]
+    pub const fn object_id(self) -> u32 {
+        self.0[5]
+    }
+}
+
+/// Pack a surface sample into Genos Engine's exact 6-word G-buffer layout
+/// (`gbuffer_layout.glsl` + `lighting_pack.glsl`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the 6-word G-buffer surface fields directly"
+)]
+#[must_use]
+pub fn pack_gbuffer_words(
+    distance_m: f32,
+    normal: [f32; 3],
+    geo_normal: [f32; 3],
+    albedo: [f32; 3],
+    emission: [f32; 3],
+    roughness: f32,
+    metallic: f32,
+    object_id: u32,
+) -> GbufferPixelWords {
+    let w0 = distance_m.max(1.0e-6).to_bits();
+    let w1 = pack_snorm2x16(oct_encode(normal));
+    let w2 = pack_unorm4x8([albedo[0], albedo[1], albedo[2], 0.0]);
+    let w3 = pack_rgb9e5(emission);
+    let w4 = pack_unorm4x8([roughness, metallic, 0.0, 0.0])
+        | ((GBUF_FLAG_BASE | GBUF_FLAG_PBR) << 24)
+        | pack_surface_normal(geo_normal);
+    let w5 = object_id;
+    GbufferPixelWords([w0, w1, w2, w3, w4, w5])
+}
+
 /// Debug visualization modes for the Visibility Buffer pipeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VisViewMode {
@@ -64,31 +155,56 @@ impl VisViewMode {
     }
 }
 
-/// 96-byte std430 cluster descriptor matching `cluster_cull.comp`, `vis_classify.comp`,
-/// and `vis_shade.comp`.
+/// 112-byte std430 cluster descriptor matching `nanite_common.glsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuClusterRecord {
     pub bounds_center_radius: [f32; 4],
+    pub self_group_bounds_center_radius: [f32; 4],
     pub parent_bounds_center_radius: [f32; 4],
     pub cone_apex_self_error: [f32; 4],
     pub cone_axis_cutoff: [f32; 4],
     pub parent_error: f32,
     pub page_id: u32,
-    pub child_page_id: u32,
+    pub child_group_id: u32,
     pub material_id: u32,
     pub vertex_offset: u32,
     pub index_offset: u32,
-    pub triangle_count: u32,
+    pub tri_and_vert_count: u32,
     pub asset_and_mip: u32,
 }
 
-const _: () = assert!(size_of::<GpuClusterRecord>() == 96);
+const _: () = assert!(size_of::<GpuClusterRecord>() == 112);
 
 impl GpuClusterRecord {
+    /// Pack `(tri_count, vert_count)` into `tri_and_vert_count` (low 16 = triangles, high 16 = vertices).
+    #[must_use]
+    pub const fn pack_tri_vert_count(tri_count: u16, vert_count: u16) -> u32 {
+        let lo = tri_count.to_le_bytes();
+        let hi = vert_count.to_le_bytes();
+        u32::from_le_bytes([lo[0], lo[1], hi[0], hi[1]])
+    }
+
+    /// Unpack the triangle count from the low 16 bits of `tri_and_vert_count`.
+    #[must_use]
+    pub const fn triangle_count(&self) -> u32 {
+        self.tri_and_vert_count & 0xFFFF
+    }
+
+    /// Unpack the vertex count from the high 16 bits of `tri_and_vert_count`.
+    #[must_use]
+    pub const fn vertex_count(&self) -> u32 {
+        let v = self.tri_and_vert_count >> 16;
+        if v == 0 {
+            64
+        } else {
+            v
+        }
+    }
+
     /// Pack a [`ClusterHeader`] into its GPU std430 representation.
     #[must_use]
-    pub fn from_header(header: &ClusterHeader, asset_id: u16, child_page_id: u32) -> Self {
+    pub fn from_header(header: &ClusterHeader, asset_id: u16, child_group_id: u32) -> Self {
         let parent_error = if header.parent_error.is_finite() {
             header.parent_error
         } else {
@@ -100,6 +216,12 @@ impl GpuClusterRecord {
                 header.bounds.center[1],
                 header.bounds.center[2],
                 header.bounds.radius,
+            ],
+            self_group_bounds_center_radius: [
+                header.self_group_bounds.center[0],
+                header.self_group_bounds.center[1],
+                header.self_group_bounds.center[2],
+                header.self_group_bounds.radius,
             ],
             parent_bounds_center_radius: [
                 header.parent_bounds.center[0],
@@ -121,11 +243,14 @@ impl GpuClusterRecord {
             ],
             parent_error,
             page_id: header.page_id,
-            child_page_id,
+            child_group_id,
             material_id: header.material_index,
             vertex_offset: header.vertex_offset,
             index_offset: header.triangle_offset.saturating_mul(3),
-            triangle_count: u32::from(header.triangle_count),
+            tri_and_vert_count: Self::pack_tri_vert_count(
+                header.triangle_count,
+                header.vertex_count,
+            ),
             asset_and_mip: (u32::from(asset_id) << 16) | u32::from(header.mip_level),
         }
     }
@@ -564,7 +689,7 @@ fn select_resident_cut(
     let mut replaced_groups: HashSet<u32> = HashSet::new();
 
     for (idx, cluster) in dag.clusters.iter().enumerate() {
-        let self_px = projected_error_px(cluster.bounds, cluster.self_error, cam);
+        let self_px = projected_error_px(cluster.self_group_bounds, cluster.self_error, cam);
         let parent_px = projected_error_px(cluster.parent_bounds, cluster.parent_error, cam);
         let in_cut = if opts.reverse_error_mutation {
             self_px > cam.lod_error_px && cam.lod_error_px >= parent_px
@@ -818,6 +943,7 @@ pub struct ClusterSizeMetrics {
     pub total_triangles: usize,
     pub vertex_reuse_ratio: f32,
     pub bytes_per_triangle: f32,
+    pub compact_bytes_per_triangle: f32,
 }
 
 impl ClusterSizeMetrics {
@@ -827,10 +953,12 @@ impl ClusterSizeMetrics {
         let mut total_vertices = dag.root_page.positions_q.len();
         let mut total_indices = dag.root_page.indices.len();
         let mut total_bytes = page_geometry_bytes(&dag.root_page);
+        let mut total_compact_bytes = dag.root_page.encoded_byte_size();
         for page in &dag.stream_pages {
             total_vertices = total_vertices.saturating_add(page.positions_q.len());
             total_indices = total_indices.saturating_add(page.indices.len());
             total_bytes = total_bytes.saturating_add(page_geometry_bytes(page));
+            total_compact_bytes = total_compact_bytes.saturating_add(page.encoded_byte_size());
         }
         let total_triangles = total_indices / 3;
         let vertex_reuse_ratio = if total_vertices > 0 {
@@ -843,6 +971,11 @@ impl ClusterSizeMetrics {
         } else {
             0.0
         };
+        let compact_bytes_per_triangle = if total_triangles > 0 {
+            usize_to_f32(total_compact_bytes) / usize_to_f32(total_triangles)
+        } else {
+            0.0
+        };
         Self {
             max_vertices: dag.limits.max_vertices,
             max_triangles: dag.limits.max_triangles,
@@ -852,6 +985,7 @@ impl ClusterSizeMetrics {
             total_triangles,
             vertex_reuse_ratio,
             bytes_per_triangle,
+            compact_bytes_per_triangle,
         }
     }
 }
@@ -986,4 +1120,136 @@ fn i32_to_f32(v: i32) -> f32 {
 
 fn usize_to_f32(v: usize) -> f32 {
     u32_to_f32(u32::try_from(v).unwrap_or(u32::MAX))
+}
+
+fn oct_wrap(v: [f32; 2]) -> [f32; 2] {
+    let sx = if v[0] >= 0.0 { 1.0 } else { -1.0 };
+    let sy = if v[1] >= 0.0 { 1.0 } else { -1.0 };
+    [(1.0 - v[1].abs()) * sx, (1.0 - v[0].abs()) * sy]
+}
+
+fn oct_encode(n: [f32; 3]) -> [f32; 2] {
+    let n = normalize3(n);
+    let l1 = n[0].abs() + n[1].abs() + n[2].abs();
+    let inv = if l1 > 1.0e-8 { 1.0 / l1 } else { 1.0 };
+    let nx = n[0] * inv;
+    let ny = n[1] * inv;
+    let nz = n[2] * inv;
+    if nz >= 0.0 {
+        [nx, ny]
+    } else {
+        oct_wrap([nx, ny])
+    }
+}
+
+fn oct_decode(e: [f32; 2]) -> [f32; 3] {
+    let nz = 1.0 - e[0].abs() - e[1].abs();
+    let xy = if nz < 0.0 { oct_wrap(e) } else { e };
+    normalize3([xy[0], xy[1], nz])
+}
+
+fn pack_snorm_i16(v: f32) -> u16 {
+    let clamped = (v.clamp(-1.0, 1.0) * 32_767.0).round();
+    let q = floor_i32(f64::from(clamped)).clamp(-32_767, 32_767);
+    let signed = i16::try_from(q).unwrap_or(0);
+    u16::from_ne_bytes(signed.to_ne_bytes())
+}
+
+fn pack_snorm2x16(v: [f32; 2]) -> u32 {
+    u32::from(pack_snorm_i16(v[0])) | (u32::from(pack_snorm_i16(v[1])) << 16)
+}
+
+fn unpack_snorm_i16(bits: u16) -> f32 {
+    let signed = i16::from_ne_bytes(bits.to_ne_bytes());
+    (f32::from(signed) / 32_767.0).clamp(-1.0, 1.0)
+}
+
+fn unpack_snorm2x16(w: u32) -> [f32; 2] {
+    let lo = u16::try_from(w & 0xFFFF).unwrap_or(0);
+    let hi = u16::try_from(w >> 16).unwrap_or(0);
+    [unpack_snorm_i16(lo), unpack_snorm_i16(hi)]
+}
+
+fn pack_unorm_u8(v: f32) -> u32 {
+    let scaled = (v.clamp(0.0, 1.0) * 255.0).round();
+    let q = floor_i32(f64::from(scaled)).clamp(0, 255);
+    u32::try_from(q).unwrap_or(0)
+}
+
+fn pack_unorm4x8(v: [f32; 4]) -> u32 {
+    pack_unorm_u8(v[0])
+        | (pack_unorm_u8(v[1]) << 8)
+        | (pack_unorm_u8(v[2]) << 16)
+        | (pack_unorm_u8(v[3]) << 24)
+}
+
+fn unpack_unorm4x8(w: u32) -> [f32; 4] {
+    let b0 = u8::try_from(w & 0xFF).unwrap_or(0);
+    let b1 = u8::try_from((w >> 8) & 0xFF).unwrap_or(0);
+    let b2 = u8::try_from((w >> 16) & 0xFF).unwrap_or(0);
+    let b3 = u8::try_from((w >> 24) & 0xFF).unwrap_or(0);
+    [
+        f32::from(b0) / 255.0,
+        f32::from(b1) / 255.0,
+        f32::from(b2) / 255.0,
+        f32::from(b3) / 255.0,
+    ]
+}
+
+fn pack_surface_normal(n: [f32; 3]) -> u32 {
+    const RANGE: f32 = 63.0;
+    const ZERO: f32 = 64.0;
+    let e = oct_encode(n);
+    let ox = u32::try_from(floor_i32(f64::from((e[0] * RANGE).round() + ZERO)).clamp(1, 127))
+        .unwrap_or(64);
+    let oy = u32::try_from(floor_i32(f64::from((e[1] * RANGE).round() + ZERO)).clamp(1, 127))
+        .unwrap_or(64);
+    let pair = ox | (oy << 7);
+    ((pair & 255) << 16) | ((pair >> 8) << 26)
+}
+
+fn unpack_surface_normal(material: u32, fallback: [f32; 3]) -> [f32; 3] {
+    const RANGE: f32 = 63.0;
+    const ZERO: f32 = 64.0;
+    let pair = ((material >> 16) & 255) | ((material >> 26) << 8);
+    if pair == 0 {
+        return fallback;
+    }
+    let ox = u32_to_f32(pair & 127);
+    let oy = u32_to_f32(pair >> 7);
+    oct_decode([(ox - ZERO) / RANGE, (oy - ZERO) / RANGE])
+}
+
+fn pack_rgb9e5(rgb: [f32; 3]) -> u32 {
+    const MAX: f32 = 65_408.0;
+    let c = [
+        rgb[0].clamp(0.0, MAX),
+        rgb[1].clamp(0.0, MAX),
+        rgb[2].clamp(0.0, MAX),
+    ];
+    let m = c[0].max(c[1]).max(c[2]);
+    let mut e = floor_i32(f64::from(m.max(1.0e-30).log2())).max(-16) + 1;
+    let mut scale = i32_to_f32(9 - e).exp2();
+    if (m * scale + 0.5).floor() >= 512.0 {
+        e += 1;
+        scale *= 0.5;
+    }
+    let qr = u32::try_from(floor_i32(f64::from((c[0] * scale + 0.5).floor().min(511.0))).clamp(0, 511))
+        .unwrap_or(0);
+    let qg = u32::try_from(floor_i32(f64::from((c[1] * scale + 0.5).floor().min(511.0))).clamp(0, 511))
+        .unwrap_or(0);
+    let qb = u32::try_from(floor_i32(f64::from((c[2] * scale + 0.5).floor().min(511.0))).clamp(0, 511))
+        .unwrap_or(0);
+    let exp_bits = u32::try_from((e + 15).clamp(0, 31)).unwrap_or(0);
+    qr | (qg << 9) | (qb << 18) | (exp_bits << 27)
+}
+
+fn unpack_rgb9e5(w: u32) -> [f32; 3] {
+    let exp_raw = i32::try_from(w >> 27).unwrap_or(0);
+    let scale = i32_to_f32(exp_raw - 15 - 9).exp2();
+    [
+        u32_to_f32(w & 511) * scale,
+        u32_to_f32((w >> 9) & 511) * scale,
+        u32_to_f32((w >> 18) & 511) * scale,
+    ]
 }

@@ -1,40 +1,37 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
 // Phase 3: 1x1 compute shade pass iterating per-material pixel worklists.
 // Reconstructs exact perspective-correct barycentrics, world position, normal,
-// UV, and analytic ddx/ddy of UV via neighbor-pixel ray/plane intersection for
-// bindless PBR shading with zero 2x2 quad helper-lane waste.
+// UV, and analytic ddx/ddy of UV via neighbor-pixel ray/plane intersection and
+// writes Genos Engine's exact 6-word G-buffer record directly for Lighting v3
+// with zero conversion pass and zero 2x2 quad helper-lane waste.
+
+#include "lighting_pack.glsl"
+#include "nanite_common.glsl"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-struct GpuClusterRecord {
-    vec4 bounds_center_radius;
-    vec4 parent_bounds_center_radius;
-    vec4 cone_apex_self_error;
-    vec4 cone_axis_cutoff;
-    float parent_error;
-    uint page_id;
-    uint child_page_id;
-    uint material_id;
-    uint vertex_offset;
-    uint index_offset;
-    uint triangle_count;
-    uint asset_and_mip;
-};
+const uint GBUF_STRIDE = 6u;
+const uint GBUF_FLAG_BASE = 1u;
+const uint GBUF_FLAG_PBR = 2u;
 
 struct ClusterVertex {
     vec4 pos_u;    // xyz = position, w = uv.x
     vec4 normal_v; // xyz = normal,   w = uv.y
 };
 
-layout(std140, binding = 0) uniform ShadeUniforms {
+layout(std430, binding = 0) readonly buffer VisibilityBuffer {
+    uint64_t vis_buffer[];
+};
+
+layout(std140, binding = 1) uniform ShadeUniforms {
     mat4 view_proj;
     vec4 cam_pos_and_pad;
     vec4 light_dir_and_pad;
     uvec4 viewport_and_bin; // x = width, y = height, z = material_id, w = bin_capacity
 } u;
-
-layout(binding = 1, r32ui) readonly uniform uimage2D vis_id_img;
 
 layout(std430, binding = 2) readonly buffer Clusters {
     GpuClusterRecord clusters[];
@@ -56,7 +53,10 @@ layout(std430, binding = 6) readonly buffer BinPixels {
     uint bin_pixels[];
 };
 
-layout(binding = 7, rgba16f) writeonly uniform image2D out_color;
+layout(std430, binding = 7) writeonly buffer GBuffer {
+    uvec4 header;
+    uint words[];
+} gbuf;
 
 vec3 perspective_bary(vec4 c0, vec4 c1, vec4 c2, vec2 ndc) {
     float inv_w0 = 1.0 / max(c0.w, 1e-6);
@@ -113,11 +113,45 @@ void main() {
     uint px_x = packed_xy & 0xFFFFu;
     uint px_y = packed_xy >> 16u;
 
-    uint vis_id = imageLoad(vis_id_img, ivec2(px_x, px_y)).r;
+    uint pixel_idx = px_y * u.viewport_and_bin.x + px_x;
+    uint64_t packed = vis_buffer[pixel_idx];
+    if (packed == 0ul) {
+        return;
+    }
+    float depth = uintBitsToFloat(uint(packed >> 32ul));
+    if (depth <= 0.0) {
+        return;
+    }
+    uint vis_id = uint(packed & 0xFFFFFFFFul);
     uint cluster_slot = vis_id >> 8u;
     uint tri_id = vis_id & 0xFFu;
 
     GpuClusterRecord rec = clusters[cluster_slot];
+    uint instance_id = rec.asset_and_mip >> 16u;
+    uint base = pixel_idx * GBUF_STRIDE;
+
+    // Nanite Foliage Voxel pixel: bypass triangle index lookup (bit 7 = NANITE_VOXEL_PRIM_FLAG)
+    // and shade directly from cluster/voxel metadata + reversed-Z depth.
+    if ((tri_id & NANITE_VOXEL_PRIM_FLAG) != 0u) {
+        vec3 voxel_center = rec.bounds_center_radius.xyz;
+        float distance_m = max(length(voxel_center - u.cam_pos_and_pad.xyz), 1.0e-6);
+        vec3 axis = rec.cone_axis_cutoff.xyz;
+        float axis_len = length(axis);
+        vec3 normal = (axis_len > 1.0e-6) ? (axis / axis_len) : vec3(0.0, 1.0, 0.0);
+        vec3 albedo = clamp(material_albedo(mat_id, vec2(0.5, 0.5)), vec3(0.0), vec3(1.0));
+        float roughness = 0.72;
+        float metallic = 0.0;
+        gbuf.words[base + 0u] = floatBitsToUint(distance_m);
+        gbuf.words[base + 1u] = lighting_pack_normal(normal);
+        gbuf.words[base + 2u] = packUnorm4x8(vec4(albedo, 0.0)) | 1u; // bit 0: two-sided foliage
+        gbuf.words[base + 3u] = lighting_pack_rgb9e5(vec3(0.0));
+        gbuf.words[base + 4u] = packUnorm4x8(vec4(roughness, metallic, 0.0, 0.0))
+            | ((GBUF_FLAG_BASE | GBUF_FLAG_PBR) << 24u)
+            | lighting_pack_surface_normal(normal);
+        gbuf.words[base + 5u] = instance_id + 1u;
+        return;
+    }
+
     uint idx_base = rec.index_offset + tri_id * 3u;
     ClusterVertex v0 = vertices[rec.vertex_offset + indices[idx_base + 0u]];
     ClusterVertex v1 = vertices[rec.vertex_offset + indices[idx_base + 1u]];
@@ -147,18 +181,28 @@ void main() {
     vec2 ddx_uv = uv_dx - uv;
     vec2 ddy_uv = uv_dy - uv;
 
-    // Bindless PBR direct lighting + mip-aware detail attenuation from analytic derivatives.
-    vec3 light_dir = normalize(u.light_dir_and_pad.xyz);
-    vec3 view_dir = normalize(u.cam_pos_and_pad.xyz - world_pos);
-    vec3 half_vec = normalize(light_dir + view_dir);
-    float ndotl = max(dot(normal, light_dir), 0.0);
-    float ndoth = max(dot(normal, half_vec), 0.0);
-    float spec = pow(ndoth, 32.0) * 0.25;
+    // Geometric triangle normal for shadow-ray origin offset in Lighting v3.
+    vec3 raw_geo = cross(v1.pos_u.xyz - v0.pos_u.xyz, v2.pos_u.xyz - v0.pos_u.xyz);
+    float geo_len = length(raw_geo);
+    vec3 geo_normal = (geo_len > 1.0e-8) ? (raw_geo / geo_len) : normal;
+    if (dot(geo_normal, normal) < 0.0) {
+        geo_normal = -geo_normal;
+    }
+
+    float distance_m = max(length(world_pos - u.cam_pos_and_pad.xyz), 1.0e-6);
     float deriv_mag = length(ddx_uv) + length(ddy_uv);
-    float detail_att = clamp(1.0 / (1.0 + deriv_mag * 2.0), 0.25, 1.0);
+    vec3 albedo = clamp(material_albedo(mat_id, uv), vec3(0.0), vec3(1.0));
+    vec3 emission = vec3(0.0);
+    float roughness = clamp(0.5 + deriv_mag * 0.25, 0.04, 1.0);
+    float metallic = 0.0;
+    uint flags_occ = 0u;
 
-    vec3 albedo = material_albedo(mat_id, uv);
-    vec3 color = albedo * (0.18 + 0.82 * ndotl * detail_att) + vec3(spec * ndotl);
-
-    imageStore(out_color, ivec2(px_x, px_y), vec4(color, 1.0));
+    gbuf.words[base + 0u] = floatBitsToUint(distance_m);
+    gbuf.words[base + 1u] = lighting_pack_normal(normal);
+    gbuf.words[base + 2u] = packUnorm4x8(vec4(albedo, 0.0)) | flags_occ;
+    gbuf.words[base + 3u] = lighting_pack_rgb9e5(emission);
+    gbuf.words[base + 4u] = packUnorm4x8(vec4(roughness, metallic, 0.0, 0.0))
+        | ((GBUF_FLAG_BASE | GBUF_FLAG_PBR) << 24u)
+        | lighting_pack_surface_normal(geo_normal);
+    gbuf.words[base + 5u] = instance_id + 1u;
 }

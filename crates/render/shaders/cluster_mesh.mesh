@@ -1,26 +1,14 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_mesh_shader : require
 
 // Phase 5 (Tier 2): Mesh shader emitting one surviving cluster directly to the
-// hardware Visibility Buffer (up to 64 vertices / 128 triangles per cluster).
+// hardware Visibility Buffer (up to 128 vertices / 128 triangles per cluster).
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(triangles, max_vertices = 64, max_primitives = 128) out;
+#include "nanite_common.glsl"
 
-struct GpuClusterRecord {
-    vec4 bounds_center_radius;
-    vec4 parent_bounds_center_radius;
-    vec4 cone_apex_self_error;
-    vec4 cone_axis_cutoff;
-    float parent_error;
-    uint page_id;
-    uint child_page_id;
-    uint material_id;
-    uint vertex_offset;
-    uint index_offset;
-    uint triangle_count;
-    uint asset_and_mip;
-};
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = 128, max_primitives = 128) out;
 
 layout(std140, binding = 0) uniform MeshCullUniforms {
     mat4 view_proj;
@@ -46,14 +34,14 @@ struct TaskPayload {
 
 taskPayloadSharedEXT TaskPayload payload;
 
-layout(location = 0) perprimitiveEXT out uint out_vis_id[];
+layout(location = 0) perprimitiveEXT out uint out_cluster_slot[];
 
 void main() {
     uint cluster_slot = payload.cluster_ids[gl_WorkGroupID.x];
     GpuClusterRecord rec = clusters[cluster_slot];
 
-    uint tri_count = min(rec.triangle_count, 128u);
-    uint vert_count = 64u;
+    uint tri_count = min(cluster_tri_count(rec), 128u);
+    uint vert_count = min(cluster_vert_count(rec), 128u);
     SetMeshOutputsEXT(vert_count, tri_count);
 
     float scale = max(abs(u.cam_pos_and_scale.w), 1e-4);
@@ -64,12 +52,14 @@ void main() {
         gl_MeshVerticesEXT[lane].gl_Position = u.view_proj * vec4(pos, 1.0);
     }
 
-    for (uint t = lane; t < tri_count; t += 64u) {
-        uint ib = rec.index_offset + t * 3u;
-        uint i0 = indices[ib] & 63u;
-        uint i1 = indices[ib + 1u] & 63u;
-        uint i2 = indices[ib + 2u] & 63u;
-        gl_PrimitiveTriangleIndicesEXT[t] = uvec3(i0, i1, i2);
-        out_vis_id[t] = (cluster_slot << 8u) | (t & 0xFFu);
+    if (lane < tri_count) {
+        uint max_vi = max(vert_count, 1u) - 1u;
+        uint ib = rec.index_offset + lane * 3u;
+        uint i0 = min(indices[ib], max_vi);
+        uint i1 = min(indices[ib + 1u], max_vi);
+        uint i2 = min(indices[ib + 2u], max_vi);
+        gl_PrimitiveTriangleIndicesEXT[lane] = uvec3(i0, i1, i2);
+        gl_MeshPrimitivesEXT[lane].gl_PrimitiveID = int(lane);
+        out_cluster_slot[lane] = cluster_slot;
     }
 }

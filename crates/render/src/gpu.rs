@@ -181,6 +181,8 @@ mod exposure;
 mod compute_batch;
 mod fog;
 mod media_check;
+mod nanite_pass;
+pub use nanite_pass::{NaniteGpuFrameInput, NaniteGpuFrameReport};
 mod opening;
 mod particle_pass;
 mod profile;

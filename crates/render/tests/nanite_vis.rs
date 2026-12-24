@@ -9,11 +9,12 @@ use genos_load::{
     ClusterDag, GltfMesh, Primitive, LIMITS_128_128, LIMITS_64_128, LIMITS_64_64,
 };
 use genos_math::{floor_i32, Mat4, Vec3};
+use genos_render::nanite_raster::CLUSTER_SW_RASTER_SPV;
 use genos_render::nanite_vis::{
-    pack_vis, perspective_barycentrics, render_vis_cpu_reference, unpack_vis,
-    ClusterSizeBenchmark, GpuClusterRecord, VisBuffer, VisCamera, VisCullOptions, VisViewMode,
-    CLUSTER_CULL_SPV, INVALID_GPU_ID, VIS_CLASSIFY_SPV, VIS_HW_FRAG_SPV, VIS_HW_VERT_SPV,
-    VIS_SHADE_SPV,
+    pack_gbuffer_words, pack_vis, perspective_barycentrics, render_vis_cpu_reference, unpack_vis,
+    ClusterSizeBenchmark, GbufferPixelWords, GpuClusterRecord, VisBuffer, VisCamera,
+    VisCullOptions, VisViewMode, CLUSTER_CULL_SPV, INVALID_GPU_ID, VIS_CLASSIFY_SPV,
+    VIS_HW_FRAG_SPV, VIS_HW_VERT_SPV, VIS_SHADE_SPV,
 };
 use genos_render::reversed_z::{perspective_reversed_z, DEFAULT_NEAR_PLANE_M};
 
@@ -203,7 +204,7 @@ fn all_five_phase3_shaders_compile_to_valid_spirv() {
         VisViewMode::VisBins,
     ];
     for mode in modes {
-        assert!(!mode.label().is_empty());
+        assert_ne!(mode.label(), "");
     }
 }
 
@@ -217,10 +218,21 @@ fn silhouette_crack_test_mixed_dag_levels_zero_holes() {
     );
 
     // Verify GpuClusterRecord packing on first cluster.
+    assert_eq!(std::mem::size_of::<GpuClusterRecord>(), 112);
     if let Some(first) = dag.clusters.first() {
         let rec = GpuClusterRecord::from_header(first, 7, INVALID_GPU_ID);
         assert_eq!(rec.page_id, first.page_id);
-        assert_eq!(rec.triangle_count, u32::from(first.triangle_count));
+        assert_eq!(rec.triangle_count(), u32::from(first.triangle_count));
+        assert_eq!(rec.vertex_count(), u32::from(first.vertex_count));
+        assert_eq!(
+            rec.self_group_bounds_center_radius,
+            [
+                first.self_group_bounds.center[0],
+                first.self_group_bounds.center[1],
+                first.self_group_bounds.center[2],
+                first.self_group_bounds.radius,
+            ]
+        );
     }
 
     let eye = Vec3::new(0.0, 0.2, 4.2);
@@ -274,8 +286,8 @@ fn direct_rasterize(dag: &ClusterDag, cam: &VisCamera, visible_slots: &[u32]) ->
     let mut map: HashMap<(u32, u32), DirectSample> = HashMap::new();
     let w_f = f32::from(u16::try_from(cam.width).unwrap_or(1));
     let h_f = f32::from(u16::try_from(cam.height).unwrap_or(1));
-    let max_x = i32::try_from(cam.width.saturating_sub(1)).unwrap_or(0);
-    let max_y = i32::try_from(cam.height.saturating_sub(1)).unwrap_or(0);
+    let bound_x = i32::try_from(cam.width.saturating_sub(1)).unwrap_or(0);
+    let bound_y = i32::try_from(cam.height.saturating_sub(1)).unwrap_or(0);
 
     for &slot in visible_slots {
         let Some(cluster) = dag.clusters.get(usize::try_from(slot).unwrap_or(0)) else {
@@ -315,18 +327,18 @@ fn direct_rasterize(dag: &ClusterDag, cam: &VisCamera, visible_slots: &[u32]) ->
                 continue;
             }
             let inv_area = 1.0 / area;
-            let min_x = floor_i32(f64::from(s0[0].min(s1[0]).min(s2[0]))).clamp(0, max_x);
-            let max_px = floor_i32(f64::from(s0[0].max(s1[0]).max(s2[0]))).clamp(0, max_x);
-            let min_y = floor_i32(f64::from(s0[1].min(s1[1]).min(s2[1]))).clamp(0, max_y);
-            let max_py = floor_i32(f64::from(s0[1].max(s1[1]).max(s2[1]))).clamp(0, max_y);
+            let col_lo = floor_i32(f64::from(s0[0].min(s1[0]).min(s2[0]))).clamp(0, bound_x);
+            let col_hi = floor_i32(f64::from(s0[0].max(s1[0]).max(s2[0]))).clamp(0, bound_x);
+            let row_lo = floor_i32(f64::from(s0[1].min(s1[1]).min(s2[1]))).clamp(0, bound_y);
+            let row_hi = floor_i32(f64::from(s0[1].max(s1[1]).max(s2[1]))).clamp(0, bound_y);
             let z0 = c0[2] / c0[3];
             let z1 = c1[2] / c1[3];
             let z2 = c2[2] / c2[3];
             let tri_id = u32::try_from(tri).unwrap_or(0);
 
-            for py in min_y..=max_py {
+            for py in row_lo..=row_hi {
                 let fy = f32::from(i16::try_from(py).unwrap_or(0)) + 0.5;
-                for px in min_x..=max_px {
+                for px in col_lo..=col_hi {
                     let fx = f32::from(i16::try_from(px).unwrap_or(0)) + 0.5;
                     let w0 = ((s1[0] - fx) * (s2[1] - fy) - (s2[0] - fx) * (s1[1] - fy)) * inv_area;
                     let w1 = ((s2[0] - fx) * (s0[1] - fy) - (s0[0] - fx) * (s2[1] - fy)) * inv_area;
@@ -457,20 +469,20 @@ fn visibility_buffer_parity_matches_direct_rasterization() {
                         && dy_s.cluster_slot == d.cluster_slot
                         && dy_s.tri_id == d.tri_id
                     {
-                        let direct_ddx = [dx_s.uv[0] - d.uv[0], dx_s.uv[1] - d.uv[1]];
-                        let direct_ddy = [dy_s.uv[0] - d.uv[0], dy_s.uv[1] - d.uv[1]];
+                        let ref_duv_right = [dx_s.uv[0] - d.uv[0], dx_s.uv[1] - d.uv[1]];
+                        let ref_duv_down = [dy_s.uv[0] - d.uv[0], dy_s.uv[1] - d.uv[1]];
                         for axis in 0..2 {
                             assert!(
-                                (px.ddx_uv[axis] - direct_ddx[axis]).abs() < 1.0e-3,
+                                (px.ddx_uv[axis] - ref_duv_right[axis]).abs() < 1.0e-3,
                                 "ddx_uv mismatch: {} vs {}",
                                 px.ddx_uv[axis],
-                                direct_ddx[axis]
+                                ref_duv_right[axis]
                             );
                             assert!(
-                                (px.ddy_uv[axis] - direct_ddy[axis]).abs() < 1.0e-3,
+                                (px.ddy_uv[axis] - ref_duv_down[axis]).abs() < 1.0e-3,
                                 "ddy_uv mismatch: {} vs {}",
                                 px.ddy_uv[axis],
-                                direct_ddy[axis]
+                                ref_duv_down[axis]
                             );
                         }
                         checked_derivs += 1;
@@ -655,6 +667,8 @@ fn cluster_size_comparison_64_64_vs_64_128_vs_128_128() {
         assert!(m.leaf_clusters > 0);
         assert!(m.vertex_reuse_ratio > 1.0);
         assert!(m.bytes_per_triangle > 0.0);
+        assert!(m.compact_bytes_per_triangle > 0.0);
+        assert!(m.compact_bytes_per_triangle < m.bytes_per_triangle);
     }
     assert!(bench.limits_128_128.leaf_clusters <= bench.limits_64_64.leaf_clusters);
 
@@ -675,17 +689,110 @@ fn cluster_size_comparison_64_64_vs_64_128_vs_128_128() {
     assert!(r_128_128.vis_buffer.visible_pixel_count() > 500);
 
     eprintln!(
-        "ClusterSizeBenchmark: 64v/64t=(clusters={}, reuse={:.2}, B/tri={:.1}) | \
-         64v/128t=(clusters={}, reuse={:.2}, B/tri={:.1}) | \
-         128v/128t=(clusters={}, reuse={:.2}, B/tri={:.1})",
+        "ClusterSizeBenchmark: 64v/64t=(clusters={}, reuse={:.2}, B/tri={:.1}, compact_B/tri={:.1}) | \
+         64v/128t=(clusters={}, reuse={:.2}, B/tri={:.1}, compact_B/tri={:.1}) | \
+         128v/128t=(clusters={}, reuse={:.2}, B/tri={:.1}, compact_B/tri={:.1})",
         bench.limits_64_64.total_clusters,
         bench.limits_64_64.vertex_reuse_ratio,
         bench.limits_64_64.bytes_per_triangle,
+        bench.limits_64_64.compact_bytes_per_triangle,
         bench.limits_64_128.total_clusters,
         bench.limits_64_128.vertex_reuse_ratio,
         bench.limits_64_128.bytes_per_triangle,
+        bench.limits_64_128.compact_bytes_per_triangle,
         bench.limits_128_128.total_clusters,
         bench.limits_128_128.vertex_reuse_ratio,
         bench.limits_128_128.bytes_per_triangle,
+        bench.limits_128_128.compact_bytes_per_triangle,
     );
+}
+
+#[test]
+fn optimized_vis_shade_and_sw_raster_spirv_and_gbuffer_words_round_trip() {
+    let magic = 0x0723_0203_u32.to_le_bytes();
+    for (name, bytes) in [
+        ("vis_shade.comp", VIS_SHADE_SPV),
+        ("cluster_sw_raster.comp", CLUSTER_SW_RASTER_SPV),
+    ] {
+        assert!(bytes.len() >= 20, "{name} SPIR-V must be non-empty");
+        assert_eq!(bytes.len() % 4, 0, "{name} SPIR-V must be 4-byte aligned");
+        assert_eq!(&bytes[..4], &magic, "{name} SPIR-V magic mismatch");
+    }
+
+    let distance_m = 14.25_f32;
+    let normal = normalize3([0.3, 0.85, -0.42]);
+    let geo_normal = normalize3([0.1, 0.98, -0.15]);
+    let albedo = [0.75_f32, 0.40, 0.20];
+    let emission = [2.5_f32, 0.75, 0.125];
+    let roughness = 0.62_f32;
+    let metallic = 0.25_f32;
+    let object_id = 42_u32;
+
+    let packed: GbufferPixelWords = pack_gbuffer_words(
+        distance_m,
+        normal,
+        geo_normal,
+        albedo,
+        emission,
+        roughness,
+        metallic,
+        object_id,
+    );
+
+    assert_eq!(packed.distance_m().to_bits(), distance_m.to_bits());
+    assert_eq!(packed.object_id(), object_id);
+    assert_eq!((packed.0[4] >> 24) & 3, 3, "GBUF_FLAG_BASE | GBUF_FLAG_PBR must be set");
+
+    let n_out = packed.normal();
+    let gn_out = packed.surface_normal();
+    let alb_out = packed.albedo();
+    let emit_out = packed.emission();
+    let (r_out, m_out) = packed.roughness_metallic();
+
+    for axis in 0..3 {
+        assert!(
+            (n_out[axis] - normal[axis]).abs() < 1.0e-3,
+            "normal[{axis}] drift: {} vs {}",
+            n_out[axis],
+            normal[axis]
+        );
+        assert!(
+            (gn_out[axis] - geo_normal[axis]).abs() < 3.0e-2,
+            "geo_normal[{axis}] drift: {} vs {}",
+            gn_out[axis],
+            geo_normal[axis]
+        );
+        assert!(
+            (alb_out[axis] - albedo[axis]).abs() <= 1.0 / 255.0 + 1.0e-5,
+            "albedo[{axis}] drift: {} vs {}",
+            alb_out[axis],
+            albedo[axis]
+        );
+        assert!(
+            (emit_out[axis] - emission[axis]).abs() < 2.0e-2,
+            "emission[{axis}] drift: {} vs {}",
+            emit_out[axis],
+            emission[axis]
+        );
+    }
+    assert!((r_out - roughness).abs() <= 1.0 / 255.0 + 1.0e-5);
+    assert!((m_out - metallic).abs() <= 1.0 / 255.0 + 1.0e-5);
+
+    // Negative-Z normal exercises octahedral wrap branch.
+    let back_normal = normalize3([-0.25, -0.35, -0.9]);
+    let packed_back = pack_gbuffer_words(
+        3.0,
+        back_normal,
+        back_normal,
+        [0.1, 0.2, 0.3],
+        [0.0, 0.0, 0.0],
+        0.9,
+        0.0,
+        1,
+    );
+    assert_eq!(packed_back.0[3], 0, "zero emission must pack to 0");
+    let bn_out = packed_back.normal();
+    for axis in 0..3 {
+        assert!((bn_out[axis] - back_normal[axis]).abs() < 1.0e-3);
+    }
 }

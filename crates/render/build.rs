@@ -285,17 +285,18 @@ fn write_shader_glue(
     }
     let _scene_cull = compile("shaders/scene_cull.comp", &out.join("scene_cull.comp.spv"));
     let _scene_hiz = compile("shaders/scene_hiz.comp", &out.join("scene_hiz.comp.spv"));
+    println!("cargo:rerun-if-changed=shaders/nanite_common.glsl");
     for file in [
         "cluster_cull.comp",
         "vis_hw.vert",
-        "vis_hw.frag",
-        "vis_classify.comp",
-        "vis_shade.comp",
     ] {
         println!("cargo:rerun-if-changed=shaders/{file}");
         let _ = compile(&format!("shaders/{file}"), &out.join(format!("{file}.spv")));
     }
     for file in [
+        "vis_hw.frag",
+        "vis_classify.comp",
+        "vis_shade.comp",
         "cluster_sw_raster.comp",
         "cluster_voxel_raster.comp",
         "cluster_task.task",

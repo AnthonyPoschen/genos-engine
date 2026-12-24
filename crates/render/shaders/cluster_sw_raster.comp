@@ -1,28 +1,17 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_shader_atomic_int64 : require
 
 // Phase 5 (Tier 3): Compute software triangle rasterizer for micro-triangle clusters.
-// Writes reversed-Z depth and visibility ID into the shared 64-bit Visibility Buffer
-// via 64-bit atomicMax((uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(vis_id)).
+// Phase 1 caches transformed vertices in workgroup shared memory so each cluster vertex
+// transforms once per workgroup instead of 3x per triangle. Phase 2 reads cached vertices,
+// performs backface + sub-pixel culling, and writes reversed-Z depth and visibility ID into
+// the shared 64-bit Visibility Buffer via 64-bit atomicMax.
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#include "nanite_common.glsl"
 
-// 96-byte std430 cluster descriptor matching Rust GpuClusterRecord.
-struct GpuClusterRecord {
-    vec4 bounds_center_radius;
-    vec4 parent_bounds_center_radius;
-    vec4 cone_apex_self_error;
-    vec4 cone_axis_cutoff;
-    float parent_error;
-    uint page_id;
-    uint child_page_id;
-    uint material_id;
-    uint vertex_offset;
-    uint index_offset;
-    uint triangle_count;
-    uint asset_and_mip;
-};
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
 layout(std140, binding = 0) uniform SwRasterUniforms {
     mat4 view_proj;
@@ -50,6 +39,10 @@ layout(std430, binding = 5) buffer VisibilityBuffer {
     uint64_t vis_buffer[];
 };
 
+shared vec4 s_clip_pos[128];
+shared vec2 s_screen_pos[128];
+shared float s_depth[128];
+
 float edge_fn(vec2 a, vec2 b, vec2 p) {
     return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
@@ -67,7 +60,7 @@ void main() {
 
     uint cluster_slot = sw_cluster_ids[queue_idx];
     GpuClusterRecord rec = clusters[cluster_slot];
-    uint tri_count = rec.triangle_count;
+    uint tri_count = cluster_tri_count(rec);
     uint width = u.viewport_and_count.x;
     uint height = u.viewport_and_count.y;
     float wf = float(width);
@@ -75,22 +68,46 @@ void main() {
     float scale = max(abs(u.instance_scale.x), 1e-4);
     bool cull_backface = u.viewport_and_count.w != 0u;
 
-    for (uint tri = gl_LocalInvocationIndex; tri < tri_count; tri += 64u) {
-        uint ib = rec.index_offset + tri * 3u;
-        uint i0 = rec.vertex_offset + indices[ib];
-        uint i1 = rec.vertex_offset + indices[ib + 1u];
-        uint i2 = rec.vertex_offset + indices[ib + 2u];
+    uint lane = gl_LocalInvocationIndex;
+    uint pos_len = uint(positions.length());
+    uint max_avail = (rec.vertex_offset < pos_len) ? (pos_len - rec.vertex_offset) : 0u;
+    uint vertex_count = min(min(cluster_vert_count(rec), 128u), max_avail);
 
-        vec4 c0 = u.view_proj * vec4(positions[i0].xyz * scale, 1.0);
-        vec4 c1 = u.view_proj * vec4(positions[i1].xyz * scale, 1.0);
-        vec4 c2 = u.view_proj * vec4(positions[i2].xyz * scale, 1.0);
+    // Phase 1: Transform each cluster vertex once into shared memory.
+    if (lane < vertex_count) {
+        vec4 clip = u.view_proj * vec4(positions[rec.vertex_offset + lane].xyz * scale, 1.0);
+        s_clip_pos[lane] = clip;
+        if (clip.w > 1e-6) {
+            float inv_w = 1.0 / clip.w;
+            s_screen_pos[lane] = (clip.xy * inv_w * 0.5 + 0.5) * vec2(wf, hf);
+            s_depth[lane] = clip.z * inv_w;
+        } else {
+            s_screen_pos[lane] = vec2(0.0);
+            s_depth[lane] = 0.0;
+        }
+    }
+    barrier();
+
+    // Phase 2: Read cached vertices, cull backfacing/sub-pixel triangles, and rasterize.
+    for (uint tri = lane; tri < tri_count; tri += 128u) {
+        uint ib = rec.index_offset + tri * 3u;
+        uint li0 = indices[ib];
+        uint li1 = indices[ib + 1u];
+        uint li2 = indices[ib + 2u];
+        if (li0 >= vertex_count || li1 >= vertex_count || li2 >= vertex_count) {
+            continue;
+        }
+
+        vec4 c0 = s_clip_pos[li0];
+        vec4 c1 = s_clip_pos[li1];
+        vec4 c2 = s_clip_pos[li2];
         if (c0.w <= 1e-6 || c1.w <= 1e-6 || c2.w <= 1e-6) {
             continue;
         }
 
-        vec2 s0 = (c0.xy / c0.w * 0.5 + 0.5) * vec2(wf, hf);
-        vec2 s1 = (c1.xy / c1.w * 0.5 + 0.5) * vec2(wf, hf);
-        vec2 s2 = (c2.xy / c2.w * 0.5 + 0.5) * vec2(wf, hf);
+        vec2 s0 = s_screen_pos[li0];
+        vec2 s1 = s_screen_pos[li1];
+        vec2 s2 = s_screen_pos[li2];
 
         float area = edge_fn(s0, s1, s2);
         if (abs(area) <= 1e-8) {
@@ -104,21 +121,27 @@ void main() {
         vec2 v0 = s0;
         vec2 v1 = (area > 0.0) ? s1 : s2;
         vec2 v2 = (area > 0.0) ? s2 : s1;
-        float z0 = c0.z / c0.w;
-        float z1 = (area > 0.0) ? (c1.z / c1.w) : (c2.z / c2.w);
-        float z2 = (area > 0.0) ? (c2.z / c2.w) : (c1.z / c1.w);
+        float z0 = s_depth[li0];
+        float z1 = (area > 0.0) ? s_depth[li1] : s_depth[li2];
+        float z2 = (area > 0.0) ? s_depth[li2] : s_depth[li1];
         float inv_area = 1.0 / abs(area);
 
-        int x_lo = clamp(int(floor(min(v0.x, min(v1.x, v2.x)))), 0, int(width) - 1);
-        int x_hi = clamp(int(floor(max(v0.x, max(v1.x, v2.x)))), 0, int(width) - 1);
-        int y_lo = clamp(int(floor(min(v0.y, min(v1.y, v2.y)))), 0, int(height) - 1);
-        int y_hi = clamp(int(floor(max(v0.y, max(v1.y, v2.y)))), 0, int(height) - 1);
+        // Sub-pixel and off-screen bounding-box culling: skip triangles covering no pixel centers.
+        vec2 bb_min = min(v0, min(v1, v2));
+        vec2 bb_max = max(v0, max(v1, v2));
+        int x_lo = max(int(ceil(bb_min.x - 0.5)), 0);
+        int x_hi = min(int(floor(bb_max.x - 0.5)), int(width) - 1);
+        int y_lo = max(int(ceil(bb_min.y - 0.5)), 0);
+        int y_hi = min(int(floor(bb_max.y - 0.5)), int(height) - 1);
+        if (x_lo > x_hi || y_lo > y_hi) {
+            continue;
+        }
 
         bool tl0 = is_top_left(v1, v2);
         bool tl1 = is_top_left(v2, v0);
         bool tl2 = is_top_left(v0, v1);
 
-        uint vis_id = (cluster_slot << 8u) | (tri & 0xFFu);
+        uint vis_id = (cluster_slot << 8u) | (tri & 0x7Fu);
 
         for (int py = y_lo; py <= y_hi; ++py) {
             for (int px = x_lo; px <= x_hi; ++px) {

@@ -37,6 +37,9 @@ layout(std430, binding = 3) buffer VisibilityBuffer {
     uint64_t vis_buffer[];
 };
 
+shared VoxelBrick s_brick;
+shared mat4 s_mvp;
+
 void main() {
     uint brick_idx = gl_WorkGroupID.x;
     if (brick_idx >= u.viewport_and_count.z) {
@@ -44,7 +47,15 @@ void main() {
     }
 
     uint cell_idx = gl_LocalInvocationIndex; // 0..63
-    VoxelBrick brick = bricks[brick_idx];
+    if (cell_idx == 0u) {
+        VoxelBrick b = bricks[brick_idx];
+        s_brick = b;
+        uint bone_idx = min(b.meta.z, max(u.viewport_and_count.w, 1u) - 1u);
+        s_mvp = u.view_proj * bone_matrices[bone_idx];
+    }
+    barrier();
+
+    VoxelBrick brick = s_brick;
 
     uint mask_word = (cell_idx < 32u) ? brick.mask64.x : brick.mask64.y;
     uint bit = 1u << (cell_idx & 31u);
@@ -59,9 +70,7 @@ void main() {
     float cell_size = brick.bounds.w * 0.25;
     vec3 local_center = brick.bounds.xyz + (vec3(float(cx), float(cy), float(cz)) + 0.5) * cell_size;
 
-    uint bone_idx = min(brick.meta.z, max(u.viewport_and_count.w, 1u) - 1u);
-    vec4 world_pos = bone_matrices[bone_idx] * vec4(local_center, 1.0);
-    vec4 clip = u.view_proj * world_pos;
+    vec4 clip = s_mvp * vec4(local_center, 1.0);
     if (clip.w <= 1e-6) {
         return;
     }
@@ -84,6 +93,11 @@ void main() {
         0.5,
         8.0
     );
+
+    if (screen.x + radius_px < 0.0 || screen.x - radius_px >= wf
+        || screen.y + radius_px < 0.0 || screen.y - radius_px >= hf) {
+        return;
+    }
 
     int x_lo = clamp(int(floor(screen.x - radius_px)), 0, int(width) - 1);
     int x_hi = clamp(int(floor(screen.x + radius_px)), 0, int(width) - 1);

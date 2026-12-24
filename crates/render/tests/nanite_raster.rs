@@ -358,6 +358,60 @@ fn voxel_brick_preserves_porous_foliage_coverage_and_sky_gaps() {
 }
 
 #[test]
+fn offscreen_voxel_brick_does_not_smear_screen_border() {
+    let positions = vec![
+        [-0.5, -0.5, 0.0],
+        [0.5, -0.5, 0.0],
+        [0.5, 0.5, 0.0],
+        [-0.5, 0.5, 0.0],
+    ];
+    let indices = vec![0, 1, 2, 0, 2, 3];
+    let brick = voxelize_triangles(&positions, &indices, 1, 0);
+    assert!(brick.occupied_count() > 0);
+
+    let cam = make_vis_camera(
+        Vec3::new(0.0, 0.0, 4.0),
+        Vec3::new(0.0, 0.0, 0.0),
+        96,
+        96,
+        1.0,
+    );
+
+    let offscreen_offsets = [
+        ("left", [-50.0_f32, 0.0, 0.0]),
+        ("right", [50.0, 0.0, 0.0]),
+        ("top", [0.0, 50.0, 0.0]),
+        ("bottom", [0.0, -50.0, 0.0]),
+    ];
+
+    for (label, offset) in offscreen_offsets {
+        let mut bone = Mat4::IDENTITY.cols;
+        bone[12] = offset[0];
+        bone[13] = offset[1];
+        bone[14] = offset[2];
+
+        let mut vis = VisBuffer::new(cam.width, cam.height);
+        let written = rasterize_voxel_brick_cpu(
+            &brick,
+            1,
+            &bone,
+            &cam.view_proj,
+            cam.tan_half_fov_y,
+            &mut vis,
+        );
+        assert_eq!(
+            written, 0,
+            "offscreen voxel brick ({label}) smeared {written} writes onto screen border"
+        );
+        assert_eq!(
+            vis.visible_pixel_count(),
+            0,
+            "offscreen voxel brick ({label}) left visible pixels on screen border"
+        );
+    }
+}
+
+#[test]
 fn skinned_cluster_bounds_expand_conservatively_and_verify_border_weights() {
     let positions = vec![
         [0.0, 0.0, 0.0],
@@ -439,15 +493,16 @@ fn skinned_cluster_bounds_expand_conservatively_and_verify_border_weights() {
         bones_b: [0, 1, 0, 0],
         weights_b: [0.3, 0.7, 0.0, 0.0],
     }];
-    match verify_border_weights(&cracked_borders, 1.0e-3) {
-        SkinnedClusterCertification::Certified => {
-            panic!("diverging border weights must trigger discrete fallback");
-        }
-        SkinnedClusterCertification::DiscreteFallback { mismatches } => {
-            assert_eq!(mismatches.len(), 1);
-            assert_eq!(mismatches[0].vertex_id, 99);
-            assert!((mismatches[0].max_weight_delta - 0.5).abs() < 1.0e-5);
-        }
+    let cert = verify_border_weights(&cracked_borders, 1.0e-3);
+    assert_ne!(
+        cert,
+        SkinnedClusterCertification::Certified,
+        "diverging border weights must trigger discrete fallback"
+    );
+    if let SkinnedClusterCertification::DiscreteFallback { mismatches } = cert {
+        assert_eq!(mismatches.len(), 1);
+        assert_eq!(mismatches[0].vertex_id, 99);
+        assert!((mismatches[0].max_weight_delta - 0.5).abs() < 1.0e-5);
     }
 }
 

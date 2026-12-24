@@ -557,6 +557,14 @@ pub fn rasterize_voxel_brick_cpu(
             / (2.0 * clip[3] * tan_half_fov_y.max(1.0e-5)).max(1.0e-4))
         .clamp(0.5, 8.0);
 
+        if screen[0] + radius_px < 0.0
+            || screen[0] - radius_px >= wf
+            || screen[1] + radius_px < 0.0
+            || screen[1] - radius_px >= hf
+        {
+            continue;
+        }
+
         let x_lo = floor_i32(f64::from(screen[0] - radius_px)).clamp(0, bound_x);
         let x_hi = floor_i32(f64::from(screen[0] + radius_px)).clamp(0, bound_x);
         let y_lo = floor_i32(f64::from(screen[1] - radius_px)).clamp(0, bound_y);

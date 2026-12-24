@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_mesh_shader : require
 
 // Phase 5 (Tier 2): Task shader for hardware mesh-shader cluster culling.
@@ -6,22 +7,9 @@
 // compacts surviving cluster IDs into taskPayloadSharedEXT, and emits one mesh
 // workgroup per surviving cluster.
 
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#include "nanite_common.glsl"
 
-struct GpuClusterRecord {
-    vec4 bounds_center_radius;
-    vec4 parent_bounds_center_radius;
-    vec4 cone_apex_self_error;
-    vec4 cone_axis_cutoff;
-    float parent_error;
-    uint page_id;
-    uint child_page_id;
-    uint material_id;
-    uint vertex_offset;
-    uint index_offset;
-    uint triangle_count;
-    uint asset_and_mip;
-};
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 layout(std140, binding = 0) uniform MeshCullUniforms {
     mat4 view_proj;
@@ -39,31 +27,19 @@ struct TaskPayload {
 
 taskPayloadSharedEXT TaskPayload payload;
 shared uint s_surviving_count;
+shared vec4 s_planes[6];
 
 vec4 vp_row(int r) {
     return vec4(u.view_proj[0][r], u.view_proj[1][r], u.view_proj[2][r], u.view_proj[3][r]);
 }
 
 bool sphere_in_frustum(vec3 center, float radius) {
-    vec4 rx = vp_row(0);
-    vec4 ry = vp_row(1);
-    vec4 rz = vp_row(2);
-    vec4 rw = vp_row(3);
-
-    vec4 planes[6];
-    planes[0] = rw + rx;
-    planes[1] = rw - rx;
-    planes[2] = rw + ry;
-    planes[3] = rw - ry;
-    planes[4] = rw - rz;
-    planes[5] = rz;
-
     for (int i = 0; i < 6; ++i) {
-        float norm = length(planes[i].xyz);
-        if (norm <= 1e-12) {
+        vec4 plane = s_planes[i];
+        if (plane == vec4(0.0)) {
             continue;
         }
-        float d = (dot(planes[i].xyz, center) + planes[i].w) / norm;
+        float d = dot(plane.xyz, center) + plane.w;
         if (d + radius < 0.0) {
             return false;
         }
@@ -84,8 +60,28 @@ bool is_cone_backfacing(vec3 apex, vec3 axis, float cutoff, vec3 cam_pos) {
 }
 
 void main() {
-    if (gl_LocalInvocationIndex == 0u) {
+    uint lane = gl_LocalInvocationIndex;
+    if (lane == 0u) {
         s_surviving_count = 0u;
+    }
+    if (lane < 6u) {
+        vec4 rw = vp_row(3);
+        vec4 plane;
+        if (lane == 0u) {
+            plane = rw + vp_row(0);
+        } else if (lane == 1u) {
+            plane = rw - vp_row(0);
+        } else if (lane == 2u) {
+            plane = rw + vp_row(1);
+        } else if (lane == 3u) {
+            plane = rw - vp_row(1);
+        } else if (lane == 4u) {
+            plane = rw - vp_row(2);
+        } else {
+            plane = vp_row(2);
+        }
+        float norm = length(plane.xyz);
+        s_planes[lane] = (norm > 1e-12) ? (plane / norm) : vec4(0.0);
     }
     barrier();
 
