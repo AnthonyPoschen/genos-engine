@@ -14,6 +14,10 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+layout(push_constant) uniform ShadePush {
+    uint mat_id;
+} pc;
+
 const uint GBUF_STRIDE = 6u;
 const uint GBUF_FLAG_BASE = 1u;
 const uint GBUF_FLAG_PBR = 2u;
@@ -186,7 +190,7 @@ vec3 perturb_normal_cotangent(vec3 n, vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, 
 
 void main() {
     uint gid = gl_GlobalInvocationID.x;
-    uint mat_id = u.viewport_and_bin.z;
+    uint mat_id = pc.mat_id;
     uint count = bin_counts[mat_id];
     if (gid >= count || gid >= u.viewport_and_bin.w) {
         return;

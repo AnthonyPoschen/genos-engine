@@ -67,14 +67,16 @@ layout(std430, binding = 7) writeonly buffer SwQueue {
 };
 
 layout(std430, binding = 8) buffer QueueCounts {
-    uint hw_draw_count;
-    uint sw_cluster_count;
+    uint sw_cluster_count; // offset 0 -> VkDispatchIndirectCommand.x
+    uint sw_dispatch_y;    // offset 4 -> initialized to 1
+    uint sw_dispatch_z;    // offset 8 -> initialized to 1
+    uint hw_draw_count;    // offset 12
 };
 
 layout(binding = 9) uniform sampler2D hiz_pyramid;
 
 layout(std430, binding = 10) readonly buffer InstanceTransforms {
-    vec4 inst_pos_scale[]; // xyz = world_pos, w = uniform_scale
+    GpuInstanceTransform instances[];
 };
 
 shared uint s_hw_flag[64];
@@ -135,14 +137,15 @@ bool hiz_occluded(vec3 center, float radius, float dist) {
     return z_near_sphere < hiz_min;
 }
 
-float projected_error_px(vec4 sphere, float err_m, vec3 inst_pos, float scale) {
+float projected_error_px(vec4 sphere, float err_m, GpuInstanceTransform inst) {
     if (err_m <= 0.0) {
         return 0.0;
     }
     if (err_m >= 1e30) {
         return 1e30;
     }
-    vec3 center = sphere.xyz * scale + inst_pos;
+    float scale = inst.pos_scale.w;
+    vec3 center = nanite_transform_point(inst, sphere.xyz);
     float radius = sphere.w * scale;
     float dist_center = length(center - u.cam_pos_and_near.xyz);
     float d = max(dist_center - radius, u.cam_pos_and_near.w);
@@ -179,9 +182,9 @@ void main() {
         uint cluster_idx = idx % clusters_per_mesh;
 
         GpuClusterRecord rec = clusters[cluster_idx];
-        vec4 inst = inst_pos_scale[inst_idx];
-        vec3 inst_pos = inst.xyz;
-        float scale = max(abs(u.scale_and_capacities.x * inst.w), 1e-4);
+        GpuInstanceTransform inst = instances[inst_idx];
+        inst.pos_scale.w = max(abs(u.scale_and_capacities.x * inst.pos_scale.w), 1e-4);
+        float scale = inst.pos_scale.w;
         float lod_error_px = u.viewport_and_lod.z;
         uint asset_id = rec.asset_and_mip >> 16u;
 
@@ -190,14 +193,12 @@ void main() {
         float self_px = projected_error_px(
             rec.self_group_bounds_center_radius,
             rec.cone_apex_self_error.w,
-            inst_pos,
-            scale
+            inst
         );
         float parent_px = projected_error_px(
             rec.parent_bounds_center_radius,
             rec.parent_error,
-            inst_pos,
-            scale
+            inst
         );
 
         bool in_cut = (self_px <= lod_error_px) && (lod_error_px < parent_px);
@@ -221,7 +222,7 @@ void main() {
         }
 
         if (draw_cluster) {
-            vec3 center = rec.bounds_center_radius.xyz * scale + inst_pos;
+            vec3 center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
             float radius = rec.bounds_center_radius.w * scale;
             if (!sphere_in_frustum(center, radius)) {
                 draw_cluster = false;
@@ -229,10 +230,12 @@ void main() {
 
             if (draw_cluster) {
                 // Backface cone culling (meshopt convention).
-                vec3 to_apex = (rec.cone_apex_self_error.xyz * scale + inst_pos) - u.cam_pos_and_near.xyz;
+                vec3 to_apex = nanite_transform_point(inst, rec.cone_apex_self_error.xyz) - u.cam_pos_and_near.xyz;
                 float apex_len = length(to_apex);
-                if (rec.cone_axis_cutoff.w < 0.9999 && apex_len > 1e-5) {
-                    if (dot(to_apex / apex_len, rec.cone_axis_cutoff.xyz) >= rec.cone_axis_cutoff.w) {
+                if (rec.cone_axis_cutoff.w < 0.9999 && apex_len > 1e-5
+                    && dot(rec.cone_axis_cutoff.xyz, rec.cone_axis_cutoff.xyz) > 1e-12) {
+                    vec3 world_axis = nanite_transform_normal(inst, rec.cone_axis_cutoff.xyz);
+                    if (dot(to_apex / apex_len, world_axis) >= rec.cone_axis_cutoff.w) {
                         draw_cluster = false;
                     }
                 }

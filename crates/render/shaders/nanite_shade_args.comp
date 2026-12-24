@@ -1,0 +1,32 @@
+#version 450
+
+// Converts per-material pixel bin counts produced by vis_classify.comp into
+// 12-byte VkDispatchIndirectCommand entries for vis_shade.comp.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform ShadeArgsPush {
+    uint material_count;
+    uint bin_capacity;
+} pc;
+
+layout(std430, binding = 0) readonly buffer BinCounts {
+    uint bin_counts[];
+};
+
+layout(std430, binding = 1) writeonly buffer ShadeIndirect {
+    uint args[];
+};
+
+void main() {
+    uint mat_id = gl_GlobalInvocationID.x;
+    if (mat_id >= pc.material_count) {
+        return;
+    }
+    uint count = min(bin_counts[mat_id], pc.bin_capacity);
+    uint groups = (count + 63u) / 64u;
+    uint base = mat_id * 3u;
+    args[base + 0u] = groups;
+    args[base + 1u] = 1u;
+    args[base + 2u] = 1u;
+}

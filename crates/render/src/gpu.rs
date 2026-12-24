@@ -183,7 +183,10 @@ mod fog;
 mod media_check;
 mod nanite_caps;
 mod nanite_pass;
-pub use nanite_pass::{NaniteGpuFrameInput, NaniteGpuFrameReport};
+pub use nanite_pass::{
+    NaniteClusterVertex, NaniteFullFrameInput, NaniteFullFrameReport, NaniteGpuFrameInput,
+    NaniteGpuFrameReport,
+};
 mod opening;
 mod particle_pass;
 mod profile;
@@ -2433,6 +2436,7 @@ struct Gpu {
     atlas_linear: u32,
     atlas_lod: [u32; 2],
     plant_hiz: plant_hiz::HiZ,
+    nanite_pass: nanite_pass::NanitePass,
     plant_pass: plant_pass::PlantPass,
     plant_draw_limit: u32,
     plant_pipes: [Handle; 2],
@@ -3475,6 +3479,7 @@ impl Gpu {
                 atlas_lod: [0, 0],
                 plant_pipes: [std::ptr::null_mut(); 2],
                 plant_hiz: plant_hiz::HiZ::default(),
+                nanite_pass: nanite_pass::NanitePass::default(),
                 // VkPhysicalDeviceLimits::maxPerStageDescriptorStorageBuffers
                 plant_pass: plant_pass::PlantPass::new(have[10] != 0, u32::from_ne_bytes(prop_bytes[372..376].try_into().unwrap()) >= 5),
                 // VkPhysicalDeviceLimits::maxDrawIndirectCount.
@@ -10017,6 +10022,7 @@ impl Gpu {
             self.destroy_plant_pipes();
             self.destroy_hiz();
             self.destroy_plant_pass();
+            self.destroy_nanite_pass();
             self.destroy_particle_pass();
             self.destroy_froxel();
             if !self.audio_fence.is_null() {

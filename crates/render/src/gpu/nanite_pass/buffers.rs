@@ -1,0 +1,326 @@
+//! Persistent GPU buffer, image, and uniform structs for [`super::NanitePass`].
+
+use std::mem::size_of;
+use std::ptr::{null, null_mut};
+
+use super::super::{Buffer, Gpu, Handle, Image, Memory};
+use crate::gpu_scene::GpuInstanceRecord;
+use crate::nanite_vis::{GpuClusterRecord, GpuInstanceTransform, INVALID_GPU_ID};
+
+pub(super) const USAGE_TRANSFER_SRC: u32 = 0x1;
+pub(super) const USAGE_TRANSFER_DST: u32 = 0x2;
+pub(super) const USAGE_UNIFORM: u32 = 0x10;
+pub(super) const USAGE_STORAGE: u32 = 0x20;
+pub(super) const USAGE_INDIRECT: u32 = 0x100;
+
+pub(super) const MAX_PAGE_REQUESTS: u32 = 4096;
+pub(super) const DRAW_INDIRECT_BYTES: u64 = 20;
+pub(super) const GBUF_HEADER_BYTES: u64 = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct ClusterCullUniforms {
+    pub(super) view_proj: [f32; 16],
+    pub(super) frustum_planes: [[f32; 4]; 6],
+    pub(super) cam_pos_and_near: [f32; 4],
+    pub(super) viewport_and_lod: [f32; 4],
+    pub(super) counts_and_hiz: [u32; 4],
+    pub(super) scale_and_capacities: [f32; 4],
+    pub(super) inst_and_residency: [u32; 4],
+}
+const _: () = assert!(size_of::<ClusterCullUniforms>() == 240);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SwRasterUniforms {
+    pub(super) view_proj: [f32; 16],
+    pub(super) viewport_and_count: [u32; 4],
+    pub(super) meta: [u32; 4],
+}
+const _: () = assert!(size_of::<SwRasterUniforms>() == 96);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct ShadeUniforms {
+    pub(super) view_proj: [f32; 16],
+    pub(super) cam_pos_and_pad: [f32; 4],
+    pub(super) viewport_and_bin: [u32; 4],
+    pub(super) mesh_and_atlas: [u32; 4],
+    pub(super) atlas_grids: [i32; 4],
+}
+const _: () = assert!(size_of::<ShadeUniforms>() == 128);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct ClassifyPush {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) max_materials: u32,
+    pub(super) bin_capacity: u32,
+    pub(super) clusters_per_mesh: u32,
+}
+const _: () = assert!(size_of::<ClassifyPush>() == 20);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct ShadeArgsPush {
+    pub(super) material_count: u32,
+    pub(super) bin_capacity: u32,
+}
+const _: () = assert!(size_of::<ShadeArgsPush>() == 8);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct ShadePush {
+    pub(super) mat_id: u32,
+}
+const _: () = assert!(size_of::<ShadePush>() == 4);
+
+pub(super) struct PersistentBuffers {
+    pub(super) cull_ubo: Buffer,
+    pub(super) sw_ubo: Buffer,
+    pub(super) shade_ubo: Buffer,
+    pub(super) clusters: Buffer,
+    pub(super) vertices: Buffer,
+    pub(super) indices: Buffer,
+    pub(super) instances: Buffer,
+    pub(super) materials: Buffer,
+    pub(super) residency: Buffer,
+    pub(super) req_seen: Buffer,
+    pub(super) requests: Buffer,
+    pub(super) feedback_cnt: Buffer,
+    pub(super) hw_indirect: Buffer,
+    pub(super) sw_queue: Buffer,
+    pub(super) queue_cnt: Buffer,
+    pub(super) vis_buffer: Buffer,
+    pub(super) bin_counts: Buffer,
+    pub(super) bin_pixels: Buffer,
+    pub(super) shade_indirect: Buffer,
+    pub(super) gbuf: Buffer,
+    pub(super) counts_readback: Buffer,
+    pub(super) gbuf_readback: Buffer,
+    pub(super) tex_staging: Buffer,
+    pub(super) hiz_image: Image,
+    pub(super) hiz_ready: bool,
+    pub(super) color_image: Image,
+    pub(super) color_dims: (u32, u32),
+    pub(super) color_ready: bool,
+    pub(super) normal_image: Image,
+    pub(super) normal_ready: bool,
+    pub(super) sampler: Handle,
+}
+
+impl Default for PersistentBuffers {
+    fn default() -> Self {
+        Self {
+            cull_ubo: Buffer::empty(), sw_ubo: Buffer::empty(), shade_ubo: Buffer::empty(),
+            clusters: Buffer::empty(), vertices: Buffer::empty(), indices: Buffer::empty(),
+            instances: Buffer::empty(), materials: Buffer::empty(), residency: Buffer::empty(),
+            req_seen: Buffer::empty(), requests: Buffer::empty(), feedback_cnt: Buffer::empty(),
+            hw_indirect: Buffer::empty(), sw_queue: Buffer::empty(), queue_cnt: Buffer::empty(),
+            vis_buffer: Buffer::empty(), bin_counts: Buffer::empty(), bin_pixels: Buffer::empty(),
+            shade_indirect: Buffer::empty(), gbuf: Buffer::empty(), counts_readback: Buffer::empty(),
+            gbuf_readback: Buffer::empty(), tex_staging: Buffer::empty(),
+            hiz_image: Image::empty(), hiz_ready: false,
+            color_image: Image::empty(), color_dims: (0, 0), color_ready: false,
+            normal_image: Image::empty(), normal_ready: false, sampler: null_mut(),
+        }
+    }
+}
+
+impl PersistentBuffers {
+    pub(super) fn destroy(&mut self, gpu: &Gpu) {
+        // SAFETY: `gpu` is idle or all work referencing `self.sampler` has completed.
+        unsafe {
+            if !self.sampler.is_null() {
+                (gpu.fns.destroy_sampler)(gpu.device, self.sampler, null());
+            }
+        }
+        gpu.destroy_image(&mut self.hiz_image);
+        gpu.destroy_image(&mut self.color_image);
+        gpu.destroy_image(&mut self.normal_image);
+        for buf in [
+            &mut self.cull_ubo, &mut self.sw_ubo, &mut self.shade_ubo, &mut self.clusters,
+            &mut self.vertices, &mut self.indices, &mut self.instances, &mut self.materials,
+            &mut self.residency, &mut self.req_seen, &mut self.requests, &mut self.feedback_cnt,
+            &mut self.hw_indirect, &mut self.sw_queue, &mut self.queue_cnt, &mut self.vis_buffer,
+            &mut self.bin_counts, &mut self.bin_pixels, &mut self.shade_indirect, &mut self.gbuf,
+            &mut self.counts_readback, &mut self.gbuf_readback, &mut self.tex_staging,
+        ] {
+            gpu.destroy_buffer(buf);
+        }
+        *self = Self::default();
+    }
+}
+
+pub(super) fn ensure_buffer(
+    gpu: &Gpu,
+    slot: &mut Buffer,
+    needed: u64,
+    usage: u32,
+    memory: Memory,
+) -> Result<(), String> {
+    let size = needed.max(16);
+    if !slot.buffer.is_null() && slot.size >= size {
+        return Ok(());
+    }
+    gpu.destroy_buffer(slot);
+    *slot = gpu.make_buffer(size, usage, memory)?;
+    Ok(())
+}
+
+pub(super) fn ensure_sampler_and_hiz(gpu: &Gpu, bufs: &mut PersistentBuffers) -> Result<(), String> {
+    if bufs.sampler.is_null() {
+        bufs.sampler = gpu.make_sampler()?;
+    }
+    if bufs.hiz_image.image.is_null() {
+        bufs.hiz_image = gpu.make_image(100, 0x4, 1, 1, 1)?;
+        bufs.hiz_ready = false;
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_rgba_image(
+    gpu: &Gpu,
+    image: &mut Image,
+    dims: &mut (u32, u32),
+    ready: &mut bool,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let w = width.max(1);
+    let h = height.max(1);
+    if !image.image.is_null() && *dims == (w, h) {
+        return Ok(());
+    }
+    gpu.destroy_image(image);
+    *image = gpu.make_image(37, 0x4 | 0x2, 1, w, h)?;
+    *dims = (w, h);
+    *ready = false;
+    Ok(())
+}
+
+pub(super) struct StagedTextures {
+    pub(super) color: Option<(u64, u32, u32)>,
+    pub(super) normal: Option<u64>,
+}
+
+pub(super) fn stage_nanite_textures(
+    gpu: &Gpu,
+    bufs: &mut PersistentBuffers,
+    color_atlas_rgba: Option<(&[u8], u32, u32)>,
+) -> Result<StagedTextures, String> {
+    let white_px: [u8; 4] = [255, 255, 255, 255];
+    let flat_normal: [u8; 4] = [128, 128, 255, 255];
+    let (color_bytes, cw, ch, force_color) = match color_atlas_rgba {
+        Some((bytes, w, h))
+            if w > 0
+                && h > 0
+                && bytes.len() >= usize::try_from(w.saturating_mul(h).saturating_mul(4)).unwrap_or(usize::MAX) =>
+        {
+            (bytes, w, h, true)
+        }
+        _ => (&white_px[..], 1_u32, 1_u32, !bufs.color_ready),
+    };
+    ensure_rgba_image(gpu, &mut bufs.color_image, &mut bufs.color_dims, &mut bufs.color_ready, cw, ch)?;
+    let mut normal_dims = if bufs.normal_image.image.is_null() { (0, 0) } else { (1, 1) };
+    ensure_rgba_image(gpu, &mut bufs.normal_image, &mut normal_dims, &mut bufs.normal_ready, 1, 1)?;
+
+    let need_color = force_color || !bufs.color_ready;
+    let need_normal = !bufs.normal_ready;
+    if !need_color && !need_normal {
+        return Ok(StagedTextures { color: None, normal: None });
+    }
+    let color_len = if need_color { usize::try_from(cw.saturating_mul(ch).saturating_mul(4)).unwrap_or(4) } else { 0 };
+    let mut staged = Vec::with_capacity(color_len.saturating_add(16));
+    let color = if need_color {
+        staged.extend_from_slice(&color_bytes[..color_len]);
+        Some((0_u64, cw, ch))
+    } else {
+        None
+    };
+    while staged.len() % 16 != 0 {
+        staged.push(0);
+    }
+    let normal = if need_normal {
+        let off = u64::try_from(staged.len()).unwrap_or(0);
+        staged.extend_from_slice(&flat_normal);
+        Some(off)
+    } else {
+        None
+    };
+    let staged_u64 = u64::try_from(staged.len()).unwrap_or(16);
+    ensure_buffer(gpu, &mut bufs.tex_staging, staged_u64, USAGE_TRANSFER_SRC, Memory::Upload)?;
+    gpu.write_buffer(&bufs.tex_staging, &staged)?;
+    Ok(StagedTextures { color, normal })
+}
+
+pub(super) fn collect_instance_transforms(instances: &[GpuInstanceRecord]) -> Vec<GpuInstanceTransform> {
+    if instances.is_empty() {
+        return vec![GpuInstanceTransform::default()];
+    }
+    instances.iter().filter(|inst| inst.is_visible()).map(GpuInstanceTransform::from_instance_record).collect()
+}
+
+pub(super) fn extract_normalized_frustum_planes(m: [f32; 16]) -> [[f32; 4]; 6] {
+    let rx = [m[0], m[4], m[8], m[12]];
+    let ry = [m[1], m[5], m[9], m[13]];
+    let rz = [m[2], m[6], m[10], m[14]];
+    let rw = [m[3], m[7], m[11], m[15]];
+    let raw = [
+        [rw[0] + rx[0], rw[1] + rx[1], rw[2] + rx[2], rw[3] + rx[3]],
+        [rw[0] - rx[0], rw[1] - rx[1], rw[2] - rx[2], rw[3] - rx[3]],
+        [rw[0] + ry[0], rw[1] + ry[1], rw[2] + ry[2], rw[3] + ry[3]],
+        [rw[0] - ry[0], rw[1] - ry[1], rw[2] - ry[2], rw[3] - ry[3]],
+        [rw[0] - rz[0], rw[1] - rz[1], rw[2] - rz[2], rw[3] - rz[3]],
+        rz,
+    ];
+    let mut out = [[0.0_f32; 4]; 6];
+    for (dst, p) in out.iter_mut().zip(raw) {
+        let norm = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        *dst = if norm > 1.0e-12 { [p[0] / norm, p[1] / norm, p[2] / norm, p[3] / norm] } else { [0.0, 0.0, 0.0, 1.0] };
+    }
+    out
+}
+
+pub(super) fn compute_residency_layout(clusters: &[GpuClusterRecord]) -> (u32, u32) {
+    let (mut max_page, mut max_group) = (0_u32, 0_u32);
+    for c in clusters {
+        max_page = max_page.max(c.page_id);
+        if c.child_group_id != INVALID_GPU_ID {
+            max_group = max_group.max(c.child_group_id);
+        }
+    }
+    let page_count = max_page.saturating_add(1);
+    (page_count, page_count.saturating_add(max_group.saturating_add(1)))
+}
+
+pub(super) fn u64_to_f64(value: u64) -> f64 {
+    let hi = u32::try_from(value >> 32).unwrap_or(0);
+    let lo = u32::try_from(value & 0xFFFF_FFFF).unwrap_or(0);
+    f64::from(hi) * 4_294_967_296.0 + f64::from(lo)
+}
+
+pub(super) fn u32_to_f32(value: u32) -> f32 {
+    let hi = u16::try_from(value >> 16).unwrap_or(0);
+    let lo = u16::try_from(value & 0xFFFF).unwrap_or(0);
+    f32::from(hi) * 65_536.0 + f32::from(lo)
+}
+
+pub(super) fn physical_device_name(gpu: &Gpu) -> String {
+    type FnGetProps = unsafe extern "system" fn(Handle, *mut u8);
+    // SAFETY: `vkGetPhysicalDeviceProperties` is a Vulkan 1.0 instance command.
+    let proc = unsafe { (gpu.get_instance)(gpu.instance, c"vkGetPhysicalDeviceProperties".as_ptr()) };
+    if proc.is_null() {
+        return format!("{:?}", gpu.gpu_kind);
+    }
+    let mut props = [0_u8; 1024];
+    // SAFETY: `proc` is `vkGetPhysicalDeviceProperties` and `props` exceeds `sizeof(VkPhysicalDeviceProperties)`.
+    unsafe {
+        let get_props: FnGetProps = std::mem::transmute(proc);
+        get_props(gpu.physical, props.as_mut_ptr());
+    }
+    let raw_name = props.get(20..276).and_then(|s| s.split(|&b| b == 0).next()).unwrap_or_default();
+    let name = String::from_utf8_lossy(raw_name).trim().to_string();
+    if name.is_empty() { format!("{:?}", gpu.gpu_kind) } else { name }
+}

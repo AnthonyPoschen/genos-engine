@@ -1,0 +1,321 @@
+//! Command-buffer recording, GPU timestamp readback, and execution for [`super::NanitePass`].
+
+use std::ffi::c_void;
+use std::ptr::{from_ref, null};
+
+use super::super::{check, pod_bytes, tick_delta, Gpu, Handle};
+use super::buffers::{
+    u64_to_f64, ClassifyPush, PersistentBuffers, ShadeArgsPush, ShadePush, GBUF_HEADER_BYTES,
+};
+use super::pipelines::PersistentPipelines;
+use super::vk_ops::{
+    cmd_copy_buffer, cmd_copy_buffer_to_image, cmd_image_layout, cmd_memory_barrier,
+    BOTTOM_OF_PIPE_STAGE, COMPUTE_STAGE, DRAW_INDIRECT_STAGE, HOST_READ, HOST_STAGE, HOST_WRITE,
+    INDIRECT_READ, SHADER_READ, SHADER_WRITE, TOP_OF_PIPE_STAGE, TRANSFER_READ, TRANSFER_STAGE,
+    TRANSFER_WRITE,
+};
+
+pub(super) struct FullDispatchParams {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) total_work: u32,
+    pub(super) clusters_per_mesh: u32,
+    pub(super) material_count: u32,
+    pub(super) bin_capacity: u32,
+    pub(super) residency_bytes: u64,
+    pub(super) vis_bytes: u64,
+    pub(super) gbuf_bytes: u64,
+    pub(super) dispatches: u32,
+    pub(super) readback_gbuf: bool,
+    pub(super) upload_color: Option<(u64, u32, u32)>,
+    pub(super) upload_normal: Option<u64>,
+}
+
+pub(super) struct FullTimings {
+    pub(super) cull_ms: f64,
+    pub(super) sw_raster_ms: f64,
+    pub(super) classify_ms: f64,
+    pub(super) shade_ms: f64,
+    pub(super) total_gpu_ms: f64,
+}
+
+fn submit_and_wait(gpu: &Gpu, cmd: Handle, fence: Handle) -> Result<(), String> {
+    #[repr(C)]
+    struct SubmitInfo {
+        s_type: i32, next: *const c_void, wait_count: u32, waits: *const Handle,
+        stages: *const u32, cmd_count: u32, cmds: *const Handle,
+        signal_count: u32, signals: *const Handle,
+    }
+    let cmds = [cmd];
+    let submit = SubmitInfo {
+        s_type: 4, next: null(), wait_count: 0, waits: null(), stages: null(),
+        cmd_count: 1, cmds: cmds.as_ptr(), signal_count: 0, signals: null(),
+    };
+    // SAFETY: `cmd` is ended, `fence` is valid and unsignaled after reset, and `submit` is valid.
+    unsafe {
+        check((gpu.fns.reset_fences)(gpu.device, 1, from_ref(&fence)), "nanite reset fence")?;
+        check((gpu.fns.queue_submit)(gpu.queue, 1, from_ref(&submit).cast(), fence), "nanite queue submit")?;
+    }
+    gpu.wait_fence(fence, "nanite fence wait")
+}
+
+fn bind_compute(gpu: &Gpu, cmd: Handle, stage: &super::pipelines::ComputeStage) {
+    // SAFETY: `cmd` is recording and `stage` holds valid pipeline/layout/descriptor set handles.
+    unsafe {
+        (gpu.fns.cmd_bind_pipe)(cmd, 1, stage.pipeline);
+        (gpu.fns.cmd_bind_set)(cmd, 1, stage.pipe_layout, 0, 1, from_ref(&stage.desc_set), 0, null());
+    }
+}
+
+fn write_ts(gpu: &Gpu, cmd: Handle, pool: Handle, stage: u32, query: u32) {
+    if !pool.is_null() {
+        // SAFETY: `cmd` is recording and `query` is within `pool` capacity.
+        unsafe { (gpu.fns.cmd_write_timestamp)(cmd, stage, pool, query); }
+    }
+}
+
+pub(super) fn record_and_submit_cull(
+    gpu: &mut Gpu,
+    pipes: &PersistentPipelines,
+    bufs: &mut PersistentBuffers,
+    total_work: u32,
+    residency_bytes: u64,
+    dispatches: u32,
+) -> Result<(), String> {
+    let cmd = pipes.cmd;
+    let groups = total_work.div_ceil(64).max(1);
+    let init_queue_cnt: [u32; 4] = [0, 1, 1, 0];
+    gpu.begin_reused(cmd)?;
+
+    if !bufs.hiz_ready {
+        cmd_image_layout(gpu, cmd, bufs.hiz_image.image, 0, 5, TOP_OF_PIPE_STAGE, COMPUTE_STAGE, 0, SHADER_READ);
+        bufs.hiz_ready = true;
+    }
+    cmd_memory_barrier(gpu, cmd, HOST_STAGE, COMPUTE_STAGE, HOST_WRITE, SHADER_READ);
+
+    // SAFETY: `cmd` is recording, `query_pool` has `2 * dispatches` slots when non-null,
+    // and every bound buffer/image lives until after `wait_fence`.
+    unsafe {
+        if !pipes.query_pool.is_null() {
+            (gpu.fns.cmd_reset_query)(cmd, pipes.query_pool, 0, dispatches.saturating_mul(2));
+        }
+        bind_compute(gpu, cmd, &pipes.cull);
+        for iter in 0..dispatches {
+            (gpu.fns.cmd_fill_buffer)(cmd, bufs.req_seen.buffer, 0, residency_bytes, 0);
+            (gpu.fns.cmd_fill_buffer)(cmd, bufs.feedback_cnt.buffer, 0, 16, 0);
+            (gpu.fns.cmd_update_buffer)(cmd, bufs.queue_cnt.buffer, 0, 16, pod_bytes(&init_queue_cnt).as_ptr().cast());
+            cmd_memory_barrier(gpu, cmd, TRANSFER_STAGE | COMPUTE_STAGE, COMPUTE_STAGE, TRANSFER_WRITE | SHADER_WRITE, SHADER_READ | SHADER_WRITE);
+            write_ts(gpu, cmd, pipes.query_pool, TOP_OF_PIPE_STAGE, iter * 2);
+            (gpu.fns.cmd_dispatch)(cmd, groups, 1, 1);
+            write_ts(gpu, cmd, pipes.query_pool, BOTTOM_OF_PIPE_STAGE, iter * 2 + 1);
+            cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, TRANSFER_STAGE | COMPUTE_STAGE, SHADER_WRITE, TRANSFER_READ | TRANSFER_WRITE | SHADER_READ | SHADER_WRITE);
+        }
+        cmd_copy_buffer(gpu, cmd, bufs.queue_cnt.buffer, 0, bufs.counts_readback.buffer, 0, 16);
+        cmd_copy_buffer(gpu, cmd, bufs.feedback_cnt.buffer, 0, bufs.counts_readback.buffer, 16, 16);
+        cmd_memory_barrier(gpu, cmd, TRANSFER_STAGE, HOST_STAGE, TRANSFER_WRITE, HOST_READ);
+        check((gpu.fns.end_cmd)(cmd), "nanite cull end cmd")?;
+    }
+    submit_and_wait(gpu, cmd, pipes.fence)
+}
+
+pub(super) fn record_and_submit_full(
+    gpu: &mut Gpu,
+    pipes: &PersistentPipelines,
+    bufs: &mut PersistentBuffers,
+    p: &FullDispatchParams,
+) -> Result<(), String> {
+    let cmd = pipes.cmd;
+    let cull_groups = p.total_work.div_ceil(64).max(1);
+    let classify_x = p.width.div_ceil(8).max(1);
+    let classify_y = p.height.div_ceil(8).max(1);
+    let args_groups = p.material_count.div_ceil(64).max(1);
+    let init_queue_cnt: [u32; 4] = [0, 1, 1, 0];
+    let gbuf_header: [u32; 4] = [p.width, p.height, 0, 0];
+    let bin_counts_bytes = u64::from(p.material_count).saturating_mul(4).max(4);
+    let classify_push = ClassifyPush {
+        width: p.width,
+        height: p.height,
+        max_materials: p.material_count,
+        bin_capacity: p.bin_capacity,
+        clusters_per_mesh: p.clusters_per_mesh,
+    };
+    let args_push = ShadeArgsPush {
+        material_count: p.material_count,
+        bin_capacity: p.bin_capacity,
+    };
+
+    gpu.begin_reused(cmd)?;
+    cmd_memory_barrier(
+        gpu,
+        cmd,
+        HOST_STAGE,
+        TRANSFER_STAGE | COMPUTE_STAGE,
+        HOST_WRITE,
+        TRANSFER_READ | SHADER_READ,
+    );
+
+    if !bufs.hiz_ready {
+        cmd_image_layout(gpu, cmd, bufs.hiz_image.image, 0, 5, TOP_OF_PIPE_STAGE, COMPUTE_STAGE, 0, SHADER_READ);
+        bufs.hiz_ready = true;
+    }
+    if let Some((off, w, h)) = p.upload_color {
+        cmd_image_layout(gpu, cmd, bufs.color_image.image, 0, 7, TOP_OF_PIPE_STAGE, TRANSFER_STAGE, 0, TRANSFER_WRITE);
+        cmd_copy_buffer_to_image(gpu, cmd, bufs.tex_staging.buffer, off, bufs.color_image.image, w, h);
+        cmd_image_layout(gpu, cmd, bufs.color_image.image, 7, 5, TRANSFER_STAGE, COMPUTE_STAGE, TRANSFER_WRITE, SHADER_READ);
+        bufs.color_ready = true;
+    }
+    if let Some(off) = p.upload_normal {
+        cmd_image_layout(gpu, cmd, bufs.normal_image.image, 0, 7, TOP_OF_PIPE_STAGE, TRANSFER_STAGE, 0, TRANSFER_WRITE);
+        cmd_copy_buffer_to_image(gpu, cmd, bufs.tex_staging.buffer, off, bufs.normal_image.image, 1, 1);
+        cmd_image_layout(gpu, cmd, bufs.normal_image.image, 7, 5, TRANSFER_STAGE, COMPUTE_STAGE, TRANSFER_WRITE, SHADER_READ);
+        bufs.normal_ready = true;
+    }
+
+    // SAFETY: `cmd` is recording, `query_pool` has `5 * dispatches` slots when non-null,
+    // and every bound buffer/image lives until after `wait_fence`.
+    unsafe {
+        if !pipes.query_pool.is_null() {
+            (gpu.fns.cmd_reset_query)(cmd, pipes.query_pool, 0, p.dispatches.saturating_mul(5));
+        }
+        for iter in 0..p.dispatches {
+            let qbase = iter.saturating_mul(5);
+            (gpu.fns.cmd_fill_buffer)(cmd, bufs.vis_buffer.buffer, 0, p.vis_bytes, 0);
+            (gpu.fns.cmd_fill_buffer)(cmd, bufs.bin_counts.buffer, 0, bin_counts_bytes, 0);
+            (gpu.fns.cmd_fill_buffer)(cmd, bufs.req_seen.buffer, 0, p.residency_bytes, 0);
+            (gpu.fns.cmd_fill_buffer)(cmd, bufs.feedback_cnt.buffer, 0, 16, 0);
+            (gpu.fns.cmd_fill_buffer)(cmd, bufs.gbuf.buffer, GBUF_HEADER_BYTES, p.gbuf_bytes.saturating_sub(GBUF_HEADER_BYTES), u32::MAX);
+            (gpu.fns.cmd_update_buffer)(cmd, bufs.gbuf.buffer, 0, GBUF_HEADER_BYTES, pod_bytes(&gbuf_header).as_ptr().cast());
+            (gpu.fns.cmd_update_buffer)(cmd, bufs.queue_cnt.buffer, 0, 16, pod_bytes(&init_queue_cnt).as_ptr().cast());
+            cmd_memory_barrier(gpu, cmd, TRANSFER_STAGE | COMPUTE_STAGE, COMPUTE_STAGE, TRANSFER_WRITE | SHADER_WRITE, SHADER_READ | SHADER_WRITE);
+
+            // Stage 1: Cluster Cull
+            write_ts(gpu, cmd, pipes.query_pool, TOP_OF_PIPE_STAGE, qbase);
+            bind_compute(gpu, cmd, &pipes.cull);
+            (gpu.fns.cmd_dispatch)(cmd, cull_groups, 1, 1);
+            cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, COMPUTE_STAGE | DRAW_INDIRECT_STAGE, SHADER_WRITE, SHADER_READ | INDIRECT_READ);
+            write_ts(gpu, cmd, pipes.query_pool, BOTTOM_OF_PIPE_STAGE, qbase + 1);
+
+            // Stage 2: SW Compute Raster (GPU-driven indirect dispatch via queue_cnt[0..12])
+            bind_compute(gpu, cmd, &pipes.sw_raster);
+            (gpu.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, 0);
+            cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ);
+            write_ts(gpu, cmd, pipes.query_pool, BOTTOM_OF_PIPE_STAGE, qbase + 2);
+
+            // Stage 3: 8x8 Tile Classify
+            bind_compute(gpu, cmd, &pipes.classify);
+            (gpu.fns.cmd_push)(cmd, pipes.classify.pipe_layout, 0x20, 0, 20, pod_bytes(&classify_push).as_ptr().cast());
+            (gpu.fns.cmd_dispatch)(cmd, classify_x, classify_y, 1);
+            cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ);
+            write_ts(gpu, cmd, pipes.query_pool, BOTTOM_OF_PIPE_STAGE, qbase + 3);
+
+            // Stage 4: Build Shade Indirect Args + Stage 5: Indirect 1x1 PBR Shade
+            bind_compute(gpu, cmd, &pipes.shade_args);
+            (gpu.fns.cmd_push)(cmd, pipes.shade_args.pipe_layout, 0x20, 0, 8, pod_bytes(&args_push).as_ptr().cast());
+            (gpu.fns.cmd_dispatch)(cmd, args_groups, 1, 1);
+            cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, DRAW_INDIRECT_STAGE, SHADER_WRITE, INDIRECT_READ);
+
+            bind_compute(gpu, cmd, &pipes.shade);
+            for mat_id in 0..p.material_count {
+                let push = ShadePush { mat_id };
+                (gpu.fns.cmd_push)(cmd, pipes.shade.pipe_layout, 0x20, 0, 4, pod_bytes(&push).as_ptr().cast());
+                (gpu.fns.cmd_dispatch_indirect)(cmd, bufs.shade_indirect.buffer, u64::from(mat_id) * 12);
+            }
+            cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, TRANSFER_STAGE | COMPUTE_STAGE, SHADER_WRITE, TRANSFER_READ | TRANSFER_WRITE | SHADER_READ | SHADER_WRITE);
+            write_ts(gpu, cmd, pipes.query_pool, BOTTOM_OF_PIPE_STAGE, qbase + 4);
+        }
+
+        cmd_copy_buffer(gpu, cmd, bufs.queue_cnt.buffer, 0, bufs.counts_readback.buffer, 0, 16);
+        cmd_copy_buffer(gpu, cmd, bufs.feedback_cnt.buffer, 0, bufs.counts_readback.buffer, 16, 16);
+        cmd_copy_buffer(gpu, cmd, bufs.bin_counts.buffer, 0, bufs.counts_readback.buffer, 32, bin_counts_bytes);
+        if p.readback_gbuf {
+            cmd_copy_buffer(gpu, cmd, bufs.gbuf.buffer, 0, bufs.gbuf_readback.buffer, 0, p.gbuf_bytes);
+        }
+        cmd_memory_barrier(gpu, cmd, TRANSFER_STAGE, HOST_STAGE, TRANSFER_WRITE, HOST_READ);
+        check((gpu.fns.end_cmd)(cmd), "nanite full end cmd")?;
+    }
+    submit_and_wait(gpu, cmd, pipes.fence)
+}
+
+pub(super) fn read_cull_timestamps(gpu: &Gpu, query_pool: Handle, dispatches: u32) -> (f64, f64) {
+    let raw = fetch_queries(gpu, query_pool, dispatches.saturating_mul(2));
+    if raw.is_empty() {
+        return (0.0, 0.0);
+    }
+    let period_ns = f64::from(gpu.timestamp_period);
+    let (mut sum_ms, mut valid) = (0.0_f64, 0_u32);
+    for pair in raw.chunks_exact(2) {
+        let ms = u64_to_f64(tick_delta(pair[0], pair[1], gpu.timestamp_bits)) * period_ns / 1_000_000.0;
+        if ms.is_finite() && ms >= 0.0 {
+            sum_ms += ms;
+            valid = valid.saturating_add(1);
+        }
+    }
+    let cull_ms = if valid > 0 { sum_ms / f64::from(valid) } else { 0.0 };
+    let total_delta = raw
+        .first()
+        .zip(raw.last())
+        .map_or(0, |(&a, &b)| tick_delta(a, b, gpu.timestamp_bits));
+    let total_ms = u64_to_f64(total_delta) * period_ns / 1_000_000.0;
+    (cull_ms, if total_ms.is_finite() && total_ms >= 0.0 { total_ms } else { sum_ms })
+}
+
+pub(super) fn read_full_timestamps(gpu: &Gpu, query_pool: Handle, dispatches: u32) -> FullTimings {
+    let raw = fetch_queries(gpu, query_pool, dispatches.saturating_mul(5));
+    if raw.is_empty() {
+        return FullTimings {
+            cull_ms: 0.0,
+            sw_raster_ms: 0.0,
+            classify_ms: 0.0,
+            shade_ms: 0.0,
+            total_gpu_ms: 0.0,
+        };
+    }
+    let period_ns = f64::from(gpu.timestamp_period);
+    let to_ms = |a: u64, b: u64| -> f64 {
+        let ms = u64_to_f64(tick_delta(a, b, gpu.timestamp_bits)) * period_ns / 1_000_000.0;
+        if ms.is_finite() && ms >= 0.0 { ms } else { 0.0 }
+    };
+    let mut sums = [0.0_f64; 5];
+    let mut valid = 0_u32;
+    for chunk in raw.chunks_exact(5) {
+        sums[0] += to_ms(chunk[0], chunk[1]);
+        sums[1] += to_ms(chunk[1], chunk[2]);
+        sums[2] += to_ms(chunk[2], chunk[3]);
+        sums[3] += to_ms(chunk[3], chunk[4]);
+        sums[4] += to_ms(chunk[0], chunk[4]);
+        valid = valid.saturating_add(1);
+    }
+    let denom = if valid > 0 { f64::from(valid) } else { 1.0 };
+    FullTimings {
+        cull_ms: sums[0] / denom,
+        sw_raster_ms: sums[1] / denom,
+        classify_ms: sums[2] / denom,
+        shade_ms: sums[3] / denom,
+        total_gpu_ms: sums[4] / denom,
+    }
+}
+
+fn fetch_queries(gpu: &Gpu, query_pool: Handle, count: u32) -> Vec<u64> {
+    if query_pool.is_null() || gpu.timestamp_period <= 0.0 || count == 0 {
+        return Vec::new();
+    }
+    let len = usize::try_from(count).unwrap_or(0);
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut raw = vec![0_u64; len];
+    // SAFETY: `raw` holds `len` `u64` entries and the fence for `query_pool` has completed.
+    let status = unsafe {
+        (gpu.fns.get_query_results)(
+            gpu.device,
+            query_pool,
+            0,
+            count,
+            size_of_val(raw.as_slice()),
+            raw.as_mut_ptr().cast(),
+            8,
+            0x1 | 0x2,
+        )
+    };
+    if status == 0 { raw } else { Vec::new() }
+}

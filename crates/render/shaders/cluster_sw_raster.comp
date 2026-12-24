@@ -27,8 +27,13 @@ layout(std430, binding = 2) readonly buffer SwQueue {
     uint sw_cluster_ids[];
 };
 
-layout(std430, binding = 3) readonly buffer VertexPositions {
-    vec4 positions[];
+struct ClusterVertex {
+    vec4 pos_u;    // xyz = position, w = uv.x
+    vec4 normal_v; // xyz = normal,   w = uv.y
+};
+
+layout(std430, binding = 3) readonly buffer Vertices {
+    ClusterVertex vertices[];
 };
 
 layout(std430, binding = 4) readonly buffer ClusterIndices {
@@ -81,13 +86,13 @@ void main() {
     }
     barrier();
 
-    uint pos_len = uint(positions.length());
+    uint pos_len = uint(vertices.length());
     uint max_avail = (rec.vertex_offset < pos_len) ? (pos_len - rec.vertex_offset) : 0u;
     uint vertex_count = min(min(cluster_vert_count(rec), 128u), max_avail);
 
     // Phase 1: Transform each cluster vertex once into shared memory.
     if (lane < vertex_count) {
-        vec3 world_pos = nanite_transform_point(s_inst, positions[rec.vertex_offset + lane].xyz);
+        vec3 world_pos = nanite_transform_point(s_inst, vertices[rec.vertex_offset + lane].pos_u.xyz);
         vec4 clip = u.view_proj * vec4(world_pos, 1.0);
         s_clip_pos[lane] = clip;
         if (clip.w > 1e-6) {
