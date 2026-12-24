@@ -78,6 +78,11 @@ kind = "mirror"
 detail = "--max-distance"
 
 [[var]]
+name = "GENOS_MESH_MODE"
+kind = "mirror"
+detail = "--mode"
+
+[[var]]
 name = "GENOS_MESH_NAME"
 kind = "mirror"
 detail = "--name"
