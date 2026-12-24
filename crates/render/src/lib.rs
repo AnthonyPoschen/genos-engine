@@ -22,6 +22,7 @@ mod material_stream;
 mod mesh;
 mod mesh_field;
 pub mod nanite_raster;
+pub mod nanite_scene;
 pub mod nanite_skin;
 pub mod nanite_vis;
 mod landscape;
@@ -127,6 +128,7 @@ pub use hdr_output::{
 };
 pub use mesh::tone;
 pub use mesh_field::{field_words, instance_distance, FieldInstance, FIELD_STEPS};
+pub use nanite_scene::{build_runtime_clusters, GpuVoxelBrick, NaniteScenePack, NaniteStreamBridge};
 pub use occ_grid::{analytic_hit, walk_grid, GridHit};
 pub use pack::{build_grid, lamp_range, pack_frame, Pack, PackedDraw, SceneGrid, LAMP_CUTOFF};
 pub use particle_sim::{

@@ -7,15 +7,23 @@ use super::super::{check, Buffer, Gpu, Handle};
 
 pub(super) const TOP_OF_PIPE_STAGE: u32 = 0x1;
 pub(super) const DRAW_INDIRECT_STAGE: u32 = 0x2;
+pub(super) const VERTEX_INPUT_STAGE: u32 = 0x4;
+pub(super) const VERTEX_SHADER_STAGE: u32 = 0x8;
 pub(super) const FRAGMENT_STAGE: u32 = 0x80;
+pub(super) const EARLY_FRAG_STAGE: u32 = 0x100;
+pub(super) const LATE_FRAG_STAGE: u32 = 0x200;
 pub(super) const COMPUTE_STAGE: u32 = 0x800;
 pub(super) const TRANSFER_STAGE: u32 = 0x1000;
 pub(super) const BOTTOM_OF_PIPE_STAGE: u32 = 0x2000;
 pub(super) const HOST_STAGE: u32 = 0x4000;
 
 pub(super) const INDIRECT_READ: u32 = 0x1;
+pub(super) const INDEX_READ: u32 = 0x2;
+pub(super) const VERTEX_ATTR_READ: u32 = 0x4;
 pub(super) const SHADER_READ: u32 = 0x20;
 pub(super) const SHADER_WRITE: u32 = 0x40;
+pub(super) const DEPTH_READ: u32 = 0x200;
+pub(super) const DEPTH_WRITE: u32 = 0x400;
 pub(super) const TRANSFER_READ: u32 = 0x800;
 pub(super) const TRANSFER_WRITE: u32 = 0x1000;
 pub(super) const HOST_READ: u32 = 0x2000;
@@ -49,6 +57,28 @@ pub(super) fn cmd_image_layout(
     src_access: u32,
     dst_access: u32,
 ) {
+    cmd_image_layout_range(
+        gpu, cmd, image, old_layout, new_layout, src_stage, dst_stage, src_access, dst_access, 0, 1,
+    );
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors VkImageMemoryBarrier fields directly for mip-range transitions"
+)]
+pub(super) fn cmd_image_layout_range(
+    gpu: &Gpu,
+    cmd: Handle,
+    image: Handle,
+    old_layout: u32,
+    new_layout: u32,
+    src_stage: u32,
+    dst_stage: u32,
+    src_access: u32,
+    dst_access: u32,
+    base_mip: u32,
+    level_count: u32,
+) {
     #[repr(C)]
     struct Range { aspect_mask: u32, base_mip: u32, level_count: u32, base_layer: u32, layer_count: u32 }
     #[repr(C)]
@@ -60,7 +90,7 @@ pub(super) fn cmd_image_layout(
     let barrier = ImgBarrier {
         s_type: 45, next: null(), src_access, dst_access, old_layout, new_layout,
         src_family: u32::MAX, dst_family: u32::MAX, image,
-        range: Range { aspect_mask: 1, base_mip: 0, level_count: 1, base_layer: 0, layer_count: 1 },
+        range: Range { aspect_mask: 1, base_mip, level_count: level_count.max(1), base_layer: 0, layer_count: 1 },
     };
     // SAFETY: `cmd` is recording and `barrier` is a valid `VkImageMemoryBarrier`.
     unsafe {
@@ -157,6 +187,23 @@ pub(super) fn write_sampler_binding(gpu: &Gpu, set: Handle, binding_idx: u32, sa
     let write = Write {
         s_type: 35, next: null(), set, binding: binding_idx, element: 0, count: 1,
         kind: 1, image: from_ref(&info), buffer: null(), texel: null(),
+    };
+    // SAFETY: `write` points to live `info` for `set`.
+    unsafe { (gpu.fns.update_desc)(gpu.device, 1, from_ref(&write).cast(), 0, null()); }
+}
+
+pub(super) fn write_storage_image_binding(gpu: &Gpu, set: Handle, binding_idx: u32, view: Handle) {
+    #[repr(C)]
+    struct ImgInfo { sampler: Handle, view: Handle, layout: u32 }
+    #[repr(C)]
+    struct Write {
+        s_type: i32, next: *const c_void, set: Handle, binding: u32, element: u32,
+        count: u32, kind: u32, image: *const ImgInfo, buffer: *const c_void, texel: *const c_void,
+    }
+    let info = ImgInfo { sampler: null_mut(), view, layout: 1 };
+    let write = Write {
+        s_type: 35, next: null(), set, binding: binding_idx, element: 0, count: 1,
+        kind: 3, image: from_ref(&info), buffer: null(), texel: null(),
     };
     // SAFETY: `write` points to live `info` for `set`.
     unsafe { (gpu.fns.update_desc)(gpu.device, 1, from_ref(&write).cast(), 0, null()); }

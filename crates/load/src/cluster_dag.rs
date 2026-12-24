@@ -15,7 +15,7 @@ pub struct ClusterLimits {
     pub max_triangles: u32,
 }
 
-/// 64 vertices / 64 triangles per cluster (default until Phase 3 GPU benchmark).
+/// 64 vertices / 64 triangles per cluster.
 pub const LIMITS_64_64: ClusterLimits = ClusterLimits {
     max_vertices: 64,
     max_triangles: 64,
@@ -27,7 +27,7 @@ pub const LIMITS_64_128: ClusterLimits = ClusterLimits {
     max_triangles: 128,
 };
 
-/// 128 vertices / 128 triangles per cluster.
+/// 128 vertices / 128 triangles per cluster (benchmarked default).
 pub const LIMITS_128_128: ClusterLimits = ClusterLimits {
     max_vertices: 128,
     max_triangles: 128,
@@ -40,8 +40,9 @@ impl ClusterLimits {
 }
 
 impl Default for ClusterLimits {
+    /// Returns [`LIMITS_128_128`], the benchmarked default cluster cap (128 vertices / 128 triangles).
     fn default() -> Self {
-        LIMITS_64_64
+        LIMITS_128_128
     }
 }
 

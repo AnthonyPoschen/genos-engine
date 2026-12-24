@@ -4,6 +4,7 @@
 
 mod buffers;
 mod execute;
+mod graphics;
 mod live;
 mod pipelines;
 mod vk_ops;
@@ -21,31 +22,56 @@ use buffers::{
     collect_instance_transforms, compute_residency_layout, ensure_buffer, ensure_sampler_and_hiz,
     extract_normalized_frustum_planes, physical_device_name, stage_nanite_textures,
     u32_to_f32, ClusterCullUniforms, PersistentBuffers, ShadeUniforms, SwRasterUniforms,
-    DRAW_INDIRECT_BYTES, GBUF_HEADER_BYTES, MAX_PAGE_REQUESTS, USAGE_INDIRECT, USAGE_STORAGE,
-    USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM,
+    DRAW_INDIRECT_BYTES, GBUF_HEADER_BYTES, MAX_PAGE_REQUESTS, USAGE_INDEX, USAGE_INDIRECT,
+    USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
 };
 use execute::{
     read_cull_timestamps, read_full_timestamps, record_and_submit_cull, record_and_submit_full,
     FullDispatchParams,
 };
+use graphics::ensure_hw_vis_framebuffer;
 use pipelines::{
     ensure_cmd_and_cull, ensure_full_pipelines, ensure_query_pool, update_cull_descriptors,
     update_full_descriptors, PersistentPipelines,
 };
 use vk_ops::read_u32s;
 
-/// 32-byte interleaved cluster vertex matching `ClusterVertex` in `cluster_sw_raster.comp`
-/// and `vis_shade.comp`.
+/// 48-byte interleaved cluster vertex matching `ClusterVertex` in `nanite_common.glsl`.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NaniteClusterVertex {
     /// `xyz` = local position, `w` = texture coordinate `u`.
     pub pos_u: [f32; 4],
     /// `xyz` = local unit normal, `w` = texture coordinate `v`.
     pub normal_v: [f32; 4],
+    /// `x` = packed RGBA8 vertex color (`0xFFFF_FFFF` = white), `y` = joints01,
+    /// `z` = joints23, `w` = packed RGBA8 bone weights.
+    pub color_skin: [u32; 4],
 }
 
-const _: () = assert!(size_of::<NaniteClusterVertex>() == 32);
+const _: () = assert!(size_of::<NaniteClusterVertex>() == 48);
+
+impl Default for NaniteClusterVertex {
+    fn default() -> Self {
+        Self {
+            pos_u: [0.0; 4],
+            normal_v: [0.0, 1.0, 0.0, 0.0],
+            color_skin: [0xFFFF_FFFF, 0, 0, 0],
+        }
+    }
+}
+
+impl NaniteClusterVertex {
+    /// Construct a static cluster vertex with white (`0xFFFF_FFFF`) vertex color and no skinning.
+    #[must_use]
+    pub const fn new(pos: [f32; 3], normal: [f32; 3], uv: [f32; 2]) -> Self {
+        Self {
+            pos_u: [pos[0], pos[1], pos[2], uv[0]],
+            normal_v: [normal[0], normal[1], normal[2], uv[1]],
+            color_skin: [0xFFFF_FFFF, 0, 0, 0],
+        }
+    }
+}
 
 /// Inputs for a live Vulkan GPU Nanite cluster-culling dispatch.
 #[derive(Clone, Copy, Debug)]
@@ -217,7 +243,7 @@ impl Gpu {
         height: u32,
         lod_error_px: f32,
         sw_raster_tri_px: f32,
-    ) -> Result<(u32, u32, u32, u64, u32), String> {
+    ) -> Result<(u32, u32, u64, u32, u32, u32), String> {
         let clusters_per_mesh = u32::try_from(clusters.len())
             .map_err(|_| "nanite cluster count overflow".to_string())?;
         let instance_count = u32::try_from(inst_transforms.len())
@@ -239,7 +265,12 @@ impl Gpu {
         let max_sw_cap = (u64::from(self.max_storage_range) / 4)
             .min(u64::from(total_work))
             .max(1);
+        let max_vis_cap = (u64::from(self.max_storage_range) / 8)
+            .min(u64::from(total_work))
+            .clamp(1, 0x00FF_FFFF);
+        let max_hw_u32 = u32::try_from(max_hw_cap).unwrap_or(u32::MAX);
         let max_sw_u32 = u32::try_from(max_sw_cap).unwrap_or(u32::MAX);
+        let max_vis_u32 = u32::try_from(max_vis_cap).unwrap_or(0x00FF_FFFF);
         let uniforms = ClusterCullUniforms {
             view_proj,
             frustum_planes: extract_normalized_frustum_planes(view_proj),
@@ -254,7 +285,7 @@ impl Gpu {
             scale_and_capacities: [
                 1.0,
                 1.0,
-                u32_to_f32(u32::try_from(max_hw_cap).unwrap_or(u32::MAX)),
+                u32_to_f32(max_hw_u32),
                 u32_to_f32(max_sw_u32),
             ],
             inst_and_residency: [instance_count, total_work, group_residency_offset, 0],
@@ -274,14 +305,16 @@ impl Gpu {
         ensure_buffer(self, &mut pass.bufs.req_seen, residency_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.requests, req_bytes, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.feedback_cnt, 16, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.hw_indirect, max_hw_cap * DRAW_INDIRECT_BYTES, USAGE_STORAGE | USAGE_INDIRECT, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.hw_indirect, max_hw_cap * DRAW_INDIRECT_BYTES, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.sw_queue, max_sw_cap * 4, USAGE_STORAGE, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.queue_cnt, 16, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.queue_cnt, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.candidates, 16, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.visible_clusters, max_vis_cap * 8, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.instances, instance_bytes, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&pass.bufs.instances, pod_slice(inst_transforms))?;
         ensure_sampler_and_hiz(self, &mut pass.bufs)?;
 
-        Ok((clusters_per_mesh, instance_count, total_work, residency_bytes, max_sw_u32))
+        Ok((clusters_per_mesh, total_work, residency_bytes, max_hw_u32, max_sw_u32, max_vis_u32))
     }
 
     fn execute_cull_only(
@@ -292,7 +325,7 @@ impl Gpu {
         dispatches: u32,
         device_name: String,
     ) -> Result<NaniteGpuFrameReport, String> {
-        let (_, _, total_work, residency_bytes, _) = self.prepare_cull_buffers(
+        let (_, total_work, residency_bytes, _, _, max_vis_u32) = self.prepare_cull_buffers(
             pass,
             input.clusters,
             inst_transforms,
@@ -306,7 +339,7 @@ impl Gpu {
         ensure_cmd_and_cull(self, &mut pass.pipes)?;
         ensure_query_pool(self, &mut pass.pipes, dispatches.saturating_mul(2))?;
         update_cull_descriptors(self, &pass.pipes, &pass.bufs)?;
-        record_and_submit_cull(self, &pass.pipes, &mut pass.bufs, total_work, residency_bytes, dispatches)?;
+        record_and_submit_cull(self, &pass.pipes, &mut pass.bufs, total_work, max_vis_u32, residency_bytes, dispatches)?;
 
         let (cull_gpu_ms, total_gpu_ms) = read_cull_timestamps(self, pass.pipes.query_pool, dispatches);
         let counts = read_u32s(self, &pass.bufs.counts_readback, 0, 8)?;
@@ -329,7 +362,7 @@ impl Gpu {
         dispatches: u32,
         device_name: String,
     ) -> Result<NaniteFullFrameReport, String> {
-        let (clusters_per_mesh, instance_count, total_work, residency_bytes, max_sw_u32) = self
+        let (clusters_per_mesh, total_work, residency_bytes, max_hw_u32, max_sw_u32, max_vis_u32) = self
             .prepare_cull_buffers(
                 pass,
                 input.clusters,
@@ -360,7 +393,8 @@ impl Gpu {
         let sw_ubo = SwRasterUniforms {
             view_proj: input.view_proj,
             viewport_and_count: [input.width, input.height, max_sw_u32, 0],
-            meta: [clusters_per_mesh, instance_count, 0, 0],
+            scissor_rect: [0, 0, input.width, input.height],
+            circle_mask: [0.0; 4],
         };
         let shade_ubo = ShadeUniforms {
             view_proj: input.view_proj,
@@ -370,16 +404,16 @@ impl Gpu {
             atlas_grids: [1, 1, 1, 1],
         };
 
-        ensure_buffer(self, &mut pass.bufs.sw_ubo, 96, USAGE_UNIFORM, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.sw_ubo, 112, USAGE_UNIFORM, Memory::Upload)?;
         self.write_buffer(&pass.bufs.sw_ubo, pod_bytes(&sw_ubo))?;
         ensure_buffer(self, &mut pass.bufs.shade_ubo, 128, USAGE_UNIFORM, Memory::Upload)?;
         self.write_buffer(&pass.bufs.shade_ubo, pod_bytes(&shade_ubo))?;
         let vert_bytes = u64::try_from(size_of_val(input.vertices)).map_err(|_| "vertex size".to_string())?;
         let idx_bytes = u64::try_from(size_of_val(input.indices)).map_err(|_| "index size".to_string())?;
         let mat_bytes = u64::try_from(size_of_val(mats)).map_err(|_| "material size".to_string())?;
-        ensure_buffer(self, &mut pass.bufs.vertices, vert_bytes, USAGE_STORAGE, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.vertices, vert_bytes, USAGE_STORAGE | USAGE_VERTEX, Memory::Upload)?;
         self.write_buffer(&pass.bufs.vertices, pod_slice(input.vertices))?;
-        ensure_buffer(self, &mut pass.bufs.indices, idx_bytes, USAGE_STORAGE, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.indices, idx_bytes, USAGE_STORAGE | USAGE_INDEX, Memory::Upload)?;
         self.write_buffer(&pass.bufs.indices, pod_slice(input.indices))?;
         ensure_buffer(self, &mut pass.bufs.materials, mat_bytes, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&pass.bufs.materials, pod_slice(mats))?;
@@ -396,14 +430,17 @@ impl Gpu {
 
         let staged = stage_nanite_textures(self, &mut pass.bufs, input.color_atlas_rgba)?;
         ensure_full_pipelines(self, &mut pass.pipes)?;
+        ensure_hw_vis_framebuffer(self, &mut pass.pipes.hw_vis, input.width, input.height)?;
         ensure_query_pool(self, &mut pass.pipes, dispatches.saturating_mul(5))?;
         update_full_descriptors(self, &pass.pipes, &pass.bufs)?;
 
         let params = FullDispatchParams {
             width: input.width,
             height: input.height,
+            view_proj: input.view_proj,
             total_work,
-            clusters_per_mesh,
+            max_hw_draws: max_hw_u32,
+            max_vis_clusters: max_vis_u32,
             material_count,
             bin_capacity,
             residency_bytes,

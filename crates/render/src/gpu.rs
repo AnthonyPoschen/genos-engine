@@ -3278,15 +3278,14 @@ impl Gpu {
             } else {
                 None
             };
-            // VkPhysicalDeviceFeatures: fragmentStoresAndAtomics (26) for the GI
-            // G-buffer, textureCompressionBC (22) when the device has it, and
-            // shaderInt64 (40) only when the device reports it. A SPIR-V module
-            // that declares OpCapability Int64 is illegal without the feature.
+            // VkPhysicalDeviceFeatures: fragmentStoresAndAtomics (26), geometryShader (4,
+            // gl_PrimitiveID in vis_hw), textureCompressionBC (22), shaderInt64 (40).
             type FnFeatures = unsafe extern "system" fn(Handle, *mut u32);
             let get_features: FnFeatures = transmute(load(b"vkGetPhysicalDeviceFeatures\0"));
             let mut have = [0u32; 55];
             get_features(physical, have.as_mut_ptr());
             let mut features = [0u32; 55];
+            features[4] = have[4];
             features[26] = 1;
             if native_library(Antialias::Fsr).is_some() {
                 features[29] = have[29]; // shaderStorageImageExtendedFormats

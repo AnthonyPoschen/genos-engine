@@ -16,8 +16,10 @@ use genos_render::nanite_raster::{
 use genos_render::nanite_vis::{
     pack_gbuffer_words, pack_vis, perspective_barycentrics, render_vis_cpu_reference, unpack_vis,
     ClusterSizeBenchmark, GbufferPixelWords, GpuClusterRecord, GpuInstanceTransform,
-    NaniteMaterialDesc, VisBuffer, VisCamera, VisCullOptions, VisViewMode, CLUSTER_CULL_SPV,
-    INVALID_GPU_ID, VIS_CLASSIFY_SPV, VIS_HW_FRAG_SPV, VIS_HW_VERT_SPV, VIS_SHADE_SPV,
+    GpuVisibleCluster, NaniteMaterialDesc, VisBuffer, VisCamera, VisCullOptions, VisViewMode,
+    CLUSTER_CULL_SPV, INVALID_GPU_ID, NANITE_DEPTH_RESOLVE_FRAG_SPV, NANITE_DEPTH_RESOLVE_VERT_SPV,
+    NANITE_VIS_TO_HIZ_SPV, SCENE_HIZ_SPV, VIS_CLASSIFY_SPV, VIS_HW_FRAG_SPV, VIS_HW_VERT_SPV,
+    VIS_SHADE_SPV,
 };
 use genos_render::reversed_z::{perspective_reversed_z, DEFAULT_NEAR_PLANE_M};
 
@@ -811,14 +813,21 @@ fn cutover_shaders_compile_to_valid_spirv_and_structs_round_trip() {
         ("cluster_task.task", CLUSTER_TASK_SPV),
         ("vis_classify.comp", VIS_CLASSIFY_SPV),
         ("vis_shade.comp", VIS_SHADE_SPV),
+        ("nanite_vis_to_hiz.comp", NANITE_VIS_TO_HIZ_SPV),
+        ("nanite_depth_resolve.vert", NANITE_DEPTH_RESOLVE_VERT_SPV),
+        ("nanite_depth_resolve.frag", NANITE_DEPTH_RESOLVE_FRAG_SPV),
+        ("scene_hiz.comp", SCENE_HIZ_SPV),
     ] {
         assert!(bytes.len() >= 20, "{name} SPIR-V must be non-empty");
         assert_eq!(bytes.len() % 4, 0, "{name} SPIR-V must be 4-byte aligned");
         assert_eq!(&bytes[..4], &magic, "{name} SPIR-V magic mismatch");
     }
 
-    // Verify GpuInstanceTransform layout and multi-cell conversion from GpuInstanceRecord.
-    assert_eq!(std::mem::size_of::<GpuInstanceTransform>(), 32);
+    // Verify 64-byte GpuInstanceTransform and 8-byte GpuVisibleCluster layouts.
+    assert_eq!(std::mem::size_of::<GpuInstanceTransform>(), 64);
+    assert_eq!(std::mem::size_of::<GpuVisibleCluster>(), 8);
+    assert_eq!(std::mem::size_of::<genos_render::NaniteClusterVertex>(), 48);
+
     let angle = 0.7_f32;
     let half = angle * 0.5;
     let rot = [0.0_f32, half.sin(), 0.0, half.cos()];
@@ -840,20 +849,64 @@ fn cutover_shaders_compile_to_valid_spirv_and_structs_round_trip() {
     let expected_x = 3.0 * WORLD_CELL_SIZE_M + 12.5;
     let expected_y = 4.25;
     let expected_z = -2.0 * WORLD_CELL_SIZE_M - 7.75;
-    assert!((tf.pos_scale[0] - expected_x).abs() < 1.0e-3);
-    assert!((tf.pos_scale[1] - expected_y).abs() < 1.0e-5);
-    assert!((tf.pos_scale[2] - expected_z).abs() < 1.0e-3);
-    assert!((tf.pos_scale[3] - 2.5).abs() < 1.0e-2);
-    let dot_q = tf.rot_quat[0] * rot[0]
-        + tf.rot_quat[1] * rot[1]
-        + tf.rot_quat[2] * rot[2]
-        + tf.rot_quat[3] * rot[3];
-    assert!(
-        dot_q.abs() > 0.9999,
-        "unpacked quaternion drifted: {:?} vs {:?}",
-        tf.rot_quat,
-        rot
-    );
+    assert!((tf.col3[0] - expected_x).abs() < 1.0e-3);
+    assert!((tf.col3[1] - expected_y).abs() < 1.0e-5);
+    assert!((tf.col3[2] - expected_z).abs() < 1.0e-3);
+    assert!((tf.max_scale() - 2.5).abs() < 1.0e-2);
+    // Rotating +X by angle around +Y yields (cos(angle), 0, -sin(angle)) * scale.
+    let p_world = tf.transform_point([1.0, 0.0, 0.0]);
+    assert!((p_world[0] - (expected_x + 2.5 * angle.cos())).abs() < 1.0e-2);
+    assert!((p_world[1] - expected_y).abs() < 1.0e-4);
+    assert!((p_world[2] - (expected_z - 2.5 * angle.sin())).abs() < 1.0e-2);
+    assert_eq!(tf.object_id(9), 10);
+
+    // Non-uniform scale normal transformation: diag(2, 1, 1) maps normal (1, 1, 0)/sqrt(2)
+    // to normalize(M^{-T} * n) = normalize(0.5, 1.0, 0.0) = (1/sqrt(5), 2/sqrt(5), 0).
+    let non_uniform_cols = [
+        2.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 0.5, 0.0,
+        1.0, 2.0, 3.0, 1.0,
+    ];
+    let nu_tf = GpuInstanceTransform::from_matrix(non_uniform_cols, 77, true).with_skin(12, 64);
+    assert!((nu_tf.max_scale() - 2.0).abs() < 1.0e-5);
+    assert_eq!(nu_tf.object_id(0), 77);
+    assert!(nu_tf.is_two_sided());
+    assert_eq!(nu_tf.skin_base(), 12);
+    assert_eq!(nu_tf.skin_count(), 64);
+    let nu_n = nu_tf.transform_normal(normalize3([1.0, 1.0, 0.0]));
+    let expected_nu_n = normalize3([0.5, 1.0, 0.0]);
+    for axis in 0..3 {
+        assert!(
+            (nu_n[axis] - expected_nu_n[axis]).abs() < 1.0e-5,
+            "non-uniform normal[{axis}] mismatch: {} vs {}",
+            nu_n[axis],
+            expected_nu_n[axis]
+        );
+    }
+
+    // Mirrored (negative determinant) transform: diag(-1, 2, 1) must flip X normal and keep Y normal.
+    let mirrored_cols = [
+        -1.0, 0.0, 0.0, 0.0,
+        0.0, 2.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let mir_tf = GpuInstanceTransform::from_matrix(mirrored_cols, 0, false);
+    let mir_nx = mir_tf.transform_normal([1.0, 0.0, 0.0]);
+    assert!((mir_nx[0] + 1.0).abs() < 1.0e-5 && mir_nx[1].abs() < 1.0e-5 && mir_nx[2].abs() < 1.0e-5);
+    let mir_ny = mir_tf.transform_normal([0.0, 1.0, 0.0]);
+    assert!(mir_ny[0].abs() < 1.0e-5 && (mir_ny[1] - 1.0).abs() < 1.0e-5 && mir_ny[2].abs() < 1.0e-5);
+    let mir_nxy = mir_tf.transform_normal(normalize3([1.0, 1.0, 0.0]));
+    let expected_mir_nxy = normalize3([-1.0, 0.5, 0.0]);
+    for axis in 0..3 {
+        assert!(
+            (mir_nxy[axis] - expected_mir_nxy[axis]).abs() < 1.0e-5,
+            "mirrored normal[{axis}] mismatch: {} vs {}",
+            mir_nxy[axis],
+            expected_mir_nxy[axis]
+        );
+    }
 
     // Verify NaniteMaterialDesc layout and roughness/metallic/flags + atlas rect packing.
     assert_eq!(std::mem::size_of::<NaniteMaterialDesc>(), 64);

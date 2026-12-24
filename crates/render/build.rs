@@ -289,6 +289,7 @@ fn write_shader_glue(
     for file in [
         "cluster_cull.comp",
         "vis_hw.vert",
+        "nanite_depth_resolve.vert",
     ] {
         println!("cargo:rerun-if-changed=shaders/{file}");
         let _ = compile(&format!("shaders/{file}"), &out.join(format!("{file}.spv")));
@@ -302,6 +303,8 @@ fn write_shader_glue(
         "cluster_voxel_raster.comp",
         "cluster_task.task",
         "cluster_mesh.mesh",
+        "nanite_vis_to_hiz.comp",
+        "nanite_depth_resolve.frag",
     ] {
         println!("cargo:rerun-if-changed=shaders/{file}");
         let _ = compile_args(

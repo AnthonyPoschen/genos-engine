@@ -2,11 +2,11 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
-// Phase 3: 1x1 pixel material classification pass with 8x8 tile shared-memory
-// compaction. Reads the unified 64-bit Visibility Buffer, deduplicates materials
-// per 8x8 tile in shared memory, executes one global atomicAdd per unique
-// material in the tile, and scatters coalesced pixel coordinates into
-// per-material worklists with zero 2x2 quad waste.
+// Phase 3 / Production Cutover: 1x1 pixel material classification pass with 8x8 tile
+// shared-memory compaction. Reads the unified 64-bit Visibility Buffer, resolves
+// cluster_idx through VisibleClusters (zero integer division), deduplicates materials
+// per 8x8 tile in shared memory, executes one global atomicAdd per unique material in
+// the tile, and scatters coalesced pixel coordinates into per-material worklists.
 
 #include "nanite_common.glsl"
 
@@ -17,7 +17,6 @@ layout(push_constant) uniform ClassifyPush {
     uint height;
     uint max_materials;
     uint bin_capacity;
-    uint clusters_per_mesh;
 } pc;
 
 layout(std430, binding = 0) readonly buffer VisibilityBuffer {
@@ -34,6 +33,10 @@ layout(std430, binding = 2) buffer BinCounts {
 
 layout(std430, binding = 3) writeonly buffer BinPixels {
     uint bin_pixels[];
+};
+
+layout(std430, binding = 4) readonly buffer VisibleClusters {
+    uvec2 visible_clusters[];
 };
 
 shared uint s_mat[64];
@@ -53,7 +56,8 @@ void main() {
         uint64_t packed = vis_buffer[px.y * pc.width + px.x];
         if (packed != 0ul) {
             uint vis_id = uint(packed & 0xFFFFFFFFul);
-            uint cluster_idx = (vis_id >> 8u) % max(pc.clusters_per_mesh, 1u);
+            uint vis_slot = vis_id >> 8u;
+            uint cluster_idx = visible_clusters[vis_slot].y;
             my_mat = min(clusters[cluster_idx].material_id, max(pc.max_materials, 1u) - 1u);
         }
     }

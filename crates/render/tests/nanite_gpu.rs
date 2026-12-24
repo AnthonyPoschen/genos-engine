@@ -207,10 +207,7 @@ fn flatten_dag_for_gpu(
                 .map_or([0.0; 3], |&q| page.dequantize(q));
             let nrm = page.normals.get(idx).copied().unwrap_or([0.0, 1.0, 0.0]);
             let uv = page.uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
-            vertices.push(NaniteClusterVertex {
-                pos_u: [pos[0], pos[1], pos[2], uv[0]],
-                normal_v: [nrm[0], nrm[1], nrm[2], uv[1]],
-            });
+            vertices.push(NaniteClusterVertex::new(pos, nrm, uv));
         }
         if let Some(slice) = page.indices.get(i_start..i_start.saturating_add(i_count)) {
             indices.extend_from_slice(slice);

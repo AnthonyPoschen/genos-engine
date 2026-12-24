@@ -1,0 +1,26 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// Converts the 64-bit Visibility Buffer into mip 0 of the Reversed-Z Hi-Z pyramid.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform VisToHizPush {
+    uvec2 dims;
+} pc;
+
+layout(std430, binding = 0) readonly buffer VisibilityBuffer {
+    uint64_t vis_buffer[];
+};
+
+layout(r32f, binding = 1) writeonly uniform image2D dst_hiz_mip0;
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    if (px.x >= pc.dims.x || px.y >= pc.dims.y) {
+        return;
+    }
+    uint64_t packed = vis_buffer[px.y * pc.dims.x + px.x];
+    float depth = (packed != 0ul) ? uintBitsToFloat(uint(packed >> 32ul)) : 0.0;
+    imageStore(dst_hiz_mip0, ivec2(px), vec4(depth, 0.0, 0.0, 0.0));
+}

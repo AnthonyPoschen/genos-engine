@@ -33,6 +33,18 @@ pub static VIS_CLASSIFY_SPV: &[u8] =
 /// Compiled SPIR-V bytecode for `shaders/vis_shade.comp`.
 pub static VIS_SHADE_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/vis_shade.comp.spv"));
+/// Compiled SPIR-V bytecode for `shaders/nanite_vis_to_hiz.comp`.
+pub static NANITE_VIS_TO_HIZ_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/nanite_vis_to_hiz.comp.spv"));
+/// Compiled SPIR-V bytecode for `shaders/nanite_depth_resolve.vert`.
+pub static NANITE_DEPTH_RESOLVE_VERT_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/nanite_depth_resolve.vert.spv"));
+/// Compiled SPIR-V bytecode for `shaders/nanite_depth_resolve.frag`.
+pub static NANITE_DEPTH_RESOLVE_FRAG_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/nanite_depth_resolve.frag.spv"));
+/// Compiled SPIR-V bytecode for `shaders/scene_hiz.comp`.
+pub static SCENE_HIZ_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/scene_hiz.comp.spv"));
 
 /// Sentinel visibility ID for an empty pixel in a 32-bit `R32_UINT` visibility target.
 pub const VIS_EMPTY: u32 = u32::MAX;
@@ -270,29 +282,64 @@ pub struct GpuPageRequest {
 
 const _: () = assert!(size_of::<GpuPageRequest>() == 16);
 
-/// 32-byte std430 per-instance transform matching `nanite_common.glsl`.
+/// 8-byte visible cluster indirection record matching `VisibleClusters` in Nanite shaders.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuVisibleCluster {
+    pub instance_id: u32,
+    pub cluster_id: u32,
+}
+
+const _: () = assert!(size_of::<GpuVisibleCluster>() == 8);
+
+/// 64-byte std430 full-affine per-instance transform matching `nanite_common.glsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuInstanceTransform {
-    /// `xyz` = world position in metres, `w` = uniform scale.
-    pub pos_scale: [f32; 4],
-    /// `xyzw` = unit rotation quaternion.
-    pub rot_quat: [f32; 4],
+    /// `xyz` = basis X column, `w` = `f32::from_bits(skin_base)`.
+    pub col0: [f32; 4],
+    /// `xyz` = basis Y column, `w` = `f32::from_bits((flags << 16) | skin_count)`.
+    pub col1: [f32; 4],
+    /// `xyz` = basis Z column, `w` = `f32::from_bits(object_id)` (`0` = fallback `inst_idx + 1`).
+    pub col2: [f32; 4],
+    /// `xyz` = world translation in metres, `w` = conservative max axis scale (`> 0`).
+    pub col3: [f32; 4],
 }
 
-const _: () = assert!(size_of::<GpuInstanceTransform>() == 32);
+const _: () = assert!(size_of::<GpuInstanceTransform>() == 64);
 
 impl Default for GpuInstanceTransform {
     fn default() -> Self {
         Self {
-            pos_scale: [0.0, 0.0, 0.0, 1.0],
-            rot_quat: [0.0, 0.0, 0.0, 1.0],
+            col0: [1.0, 0.0, 0.0, 0.0],
+            col1: [0.0, 1.0, 0.0, 0.0],
+            col2: [0.0, 0.0, 1.0, 0.0],
+            col3: [0.0, 0.0, 0.0, 1.0],
         }
     }
 }
 
 impl GpuInstanceTransform {
-    /// Convert a 48-byte [`GpuInstanceRecord`] into its unpacked 32-byte shader transform.
+    /// Build a full-affine 64-byte instance transform from a column-major 4x4 matrix.
+    #[must_use]
+    pub fn from_matrix(cols: [f32; 16], object_id: u32, two_sided: bool) -> Self {
+        let c0 = [cols[0], cols[1], cols[2]];
+        let c1 = [cols[4], cols[5], cols[6]];
+        let c2 = [cols[8], cols[9], cols[10]];
+        let sx = (c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]).sqrt();
+        let sy = (c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2]).sqrt();
+        let sz = (c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2]).sqrt();
+        let max_scale = sx.max(sy).max(sz).max(1.0e-4);
+        let flags = u32::from(two_sided);
+        Self {
+            col0: [c0[0], c0[1], c0[2], f32::from_bits(0)],
+            col1: [c1[0], c1[1], c1[2], f32::from_bits(flags << 16)],
+            col2: [c2[0], c2[1], c2[2], f32::from_bits(object_id)],
+            col3: [cols[12], cols[13], cols[14], max_scale],
+        }
+    }
+
+    /// Convert a 48-byte [`GpuInstanceRecord`] into its unpacked 64-byte shader transform.
     #[must_use]
     pub fn from_instance_record(rec: &GpuInstanceRecord) -> Self {
         let wx =
@@ -300,10 +347,135 @@ impl GpuInstanceTransform {
         let wy = rec.offset[1];
         let wz =
             f32_from_f64(f64::from(rec.cell[1]) * f64::from(WORLD_CELL_SIZE_M)) + rec.offset[2];
+        let scale = rec.scale();
+        let q = unpack_quat(rec.rot_packed, rec.rot_meta);
+        let (qx, qy, qz, qw) = (q[0], q[1], q[2], q[3]);
+        let xx = qx * qx;
+        let yy = qy * qy;
+        let zz = qz * qz;
+        let xy = qx * qy;
+        let xz = qx * qz;
+        let yz = qy * qz;
+        let qwx = qw * qx;
+        let qwy = qw * qy;
+        let qwz = qw * qz;
         Self {
-            pos_scale: [wx, wy, wz, rec.scale()],
-            rot_quat: unpack_quat(rec.rot_packed, rec.rot_meta),
+            col0: [
+                (1.0 - 2.0 * (yy + zz)) * scale,
+                2.0 * (xy + qwz) * scale,
+                2.0 * (xz - qwy) * scale,
+                f32::from_bits(0),
+            ],
+            col1: [
+                2.0 * (xy - qwz) * scale,
+                (1.0 - 2.0 * (xx + zz)) * scale,
+                2.0 * (yz + qwx) * scale,
+                f32::from_bits(0),
+            ],
+            col2: [
+                2.0 * (xz + qwy) * scale,
+                2.0 * (yz - qwx) * scale,
+                (1.0 - 2.0 * (xx + yy)) * scale,
+                f32::from_bits(0),
+            ],
+            col3: [wx, wy, wz, scale.abs().max(1.0e-4)],
         }
+    }
+
+    /// Attach a skinning palette range (`skin_base`, `skin_count`) to this instance transform.
+    #[must_use]
+    pub const fn with_skin(mut self, skin_base: u32, skin_count: u16) -> Self {
+        self.col0[3] = f32::from_bits(skin_base);
+        let flags = self.col1[3].to_bits() & 0xFFFF_0000;
+        let lo = skin_count.to_le_bytes();
+        let count_u32 = u32::from_le_bytes([lo[0], lo[1], 0, 0]);
+        self.col1[3] = f32::from_bits(flags | count_u32);
+        self
+    }
+
+    /// Transform a local-space point into world space, matching `nanite_transform_point`.
+    #[must_use]
+    pub fn transform_point(&self, p: [f32; 3]) -> [f32; 3] {
+        [
+            self.col0[0] * p[0] + self.col1[0] * p[1] + self.col2[0] * p[2] + self.col3[0],
+            self.col0[1] * p[0] + self.col1[1] * p[1] + self.col2[1] * p[2] + self.col3[1],
+            self.col0[2] * p[0] + self.col1[2] * p[1] + self.col2[2] * p[2] + self.col3[2],
+        ]
+    }
+
+    /// Transform a local-space normal via the sign-corrected cofactor matrix, matching
+    /// `nanite_transform_normal` in `nanite_common.glsl`.
+    #[must_use]
+    pub fn transform_normal(&self, n: [f32; 3]) -> [f32; 3] {
+        let a = [self.col0[0], self.col0[1], self.col0[2]];
+        let b = [self.col1[0], self.col1[1], self.col1[2]];
+        let c = [self.col2[0], self.col2[1], self.col2[2]];
+        let c0 = [
+            b[1] * c[2] - b[2] * c[1],
+            b[2] * c[0] - b[0] * c[2],
+            b[0] * c[1] - b[1] * c[0],
+        ];
+        let c1 = [
+            c[1] * a[2] - c[2] * a[1],
+            c[2] * a[0] - c[0] * a[2],
+            c[0] * a[1] - c[1] * a[0],
+        ];
+        let c2 = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let det = a[0] * c0[0] + a[1] * c0[1] + a[2] * c0[2];
+        let mut wn = [
+            c0[0] * n[0] + c1[0] * n[1] + c2[0] * n[2],
+            c0[1] * n[0] + c1[1] * n[1] + c2[1] * n[2],
+            c0[2] * n[0] + c1[2] * n[1] + c2[2] * n[2],
+        ];
+        if det < 0.0 {
+            wn = [-wn[0], -wn[1], -wn[2]];
+        }
+        let len2 = wn[0] * wn[0] + wn[1] * wn[1] + wn[2] * wn[2];
+        if len2 > 1.0e-20 {
+            let inv = len2.sqrt().recip();
+            [wn[0] * inv, wn[1] * inv, wn[2] * inv]
+        } else {
+            [0.0, 1.0, 0.0]
+        }
+    }
+
+    /// Return the conservative max axis scale (`> 0`).
+    #[must_use]
+    pub fn max_scale(&self) -> f32 {
+        self.col3[3].abs().max(1.0e-4)
+    }
+
+    /// Return the unpacked `object_id`, falling back to `inst_idx + 1` when zero.
+    #[must_use]
+    pub const fn object_id(&self, inst_idx: u32) -> u32 {
+        let oid = self.col2[3].to_bits();
+        if oid != 0 {
+            oid
+        } else {
+            inst_idx.saturating_add(1)
+        }
+    }
+
+    /// Return the unpacked skin palette base index.
+    #[must_use]
+    pub const fn skin_base(&self) -> u32 {
+        self.col0[3].to_bits()
+    }
+
+    /// Return the unpacked skin bone count.
+    #[must_use]
+    pub const fn skin_count(&self) -> u32 {
+        self.col1[3].to_bits() & 0xFFFF
+    }
+
+    /// Return whether bit 0 (two-sided) is set in the instance flags.
+    #[must_use]
+    pub const fn is_two_sided(&self) -> bool {
+        ((self.col1[3].to_bits() >> 16) & 1) != 0
     }
 }
 

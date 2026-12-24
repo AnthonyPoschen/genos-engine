@@ -596,6 +596,12 @@ pub struct NaniteBatch {
     pub indices: Vec<u32>,
     pub materials: Vec<crate::nanite_vis::NaniteMaterialDesc>,
     pub instances: Vec<crate::gpu_scene::GpuInstanceRecord>,
+    /// Optional full-affine per-instance transforms. When non-empty, overrides `instances`.
+    pub transforms: Vec<crate::nanite_vis::GpuInstanceTransform>,
+    /// Optional 4x4x4 Nanite voxel bricks rasterized into the shared visibility buffer.
+    pub voxel_bricks: Vec<crate::nanite_scene::GpuVoxelBrick>,
+    /// Optional per-bone 4x4 matrices indexed by `voxel_bricks[i].meta[2]`.
+    pub bone_matrices: Vec<[f32; 16]>,
     pub color_atlas_rgba: Option<(Vec<u8>, u32, u32)>,
     pub lod_error_px: f32,
     pub sw_raster_tri_px: f32,
@@ -609,6 +615,9 @@ impl Default for NaniteBatch {
             indices: Vec::new(),
             materials: Vec::new(),
             instances: Vec::new(),
+            transforms: Vec::new(),
+            voxel_bricks: Vec::new(),
+            bone_matrices: Vec::new(),
             color_atlas_rgba: None,
             lod_error_px: 1.0,
             sw_raster_tri_px: 1.0e9,
@@ -945,10 +954,7 @@ impl World {
                     .map_or([0.0; 3], |&q| page.dequantize(q));
                 let nrm = page.normals.get(idx).copied().unwrap_or([0.0, 1.0, 0.0]);
                 let uv = page.uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
-                vertices.push(crate::NaniteClusterVertex {
-                    pos_u: [pos[0], pos[1], pos[2], uv[0]],
-                    normal_v: [nrm[0], nrm[1], nrm[2], uv[1]],
-                });
+                vertices.push(crate::NaniteClusterVertex::new(pos, nrm, uv));
             }
             if let Some(slice) = page.indices.get(i_start..i_start.saturating_add(i_count)) {
                 indices.extend_from_slice(slice);
@@ -978,6 +984,7 @@ impl World {
             color_atlas_rgba,
             lod_error_px: 1.0,
             sw_raster_tri_px: 1.0e9,
+            ..NaniteBatch::default()
         })
     }
 

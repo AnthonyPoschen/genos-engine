@@ -13,15 +13,15 @@ layout(triangles, max_vertices = 128, max_primitives = 128) out;
 layout(std140, binding = 0) uniform MeshCullUniforms {
     mat4 view_proj;
     vec4 cam_pos_and_scale; // xyz = camera pos, w = unused
-    uvec4 counts;           // x = total_work, y = enable_cone_cull, z = clusters_per_mesh, w = instance_count
+    uvec4 counts;           // x = total_work, y = enable_cone_cull, z = clusters_per_mesh (0 = VisibleClusters), w = instance_count
 } u;
 
 layout(std430, binding = 1) readonly buffer Clusters {
     GpuClusterRecord clusters[];
 };
 
-layout(std430, binding = 2) readonly buffer VertexPositions {
-    vec4 positions[];
+layout(std430, binding = 2) readonly buffer Vertices {
+    ClusterVertex vertices[];
 };
 
 layout(std430, binding = 3) readonly buffer ClusterIndices {
@@ -30,6 +30,10 @@ layout(std430, binding = 3) readonly buffer ClusterIndices {
 
 layout(std430, binding = 4) readonly buffer InstanceTransforms {
     GpuInstanceTransform instances[];
+};
+
+layout(std430, binding = 5) readonly buffer VisibleClusters {
+    uvec2 visible_clusters[];
 };
 
 struct TaskPayload {
@@ -42,9 +46,11 @@ layout(location = 0) perprimitiveEXT out uint out_cluster_slot[];
 
 void main() {
     uint vis_slot = payload.cluster_ids[gl_WorkGroupID.x];
-    uint cpm = max(u.counts.z, 1u);
-    uint inst_idx = vis_slot / cpm;
-    uint cluster_idx = vis_slot % cpm;
+    uvec2 vc = (u.counts.z > 0u)
+        ? uvec2(vis_slot / u.counts.z, vis_slot % u.counts.z)
+        : visible_clusters[vis_slot];
+    uint inst_idx = vc.x;
+    uint cluster_idx = vc.y;
     GpuClusterRecord rec = clusters[cluster_idx];
     GpuInstanceTransform inst = instances[inst_idx];
 
@@ -55,7 +61,7 @@ void main() {
     uint lane = gl_LocalInvocationIndex;
 
     if (lane < vert_count) {
-        vec3 pos = nanite_transform_point(inst, positions[rec.vertex_offset + lane].xyz);
+        vec3 pos = nanite_transform_point(inst, vertices[rec.vertex_offset + lane].pos_u.xyz);
         gl_MeshVerticesEXT[lane].gl_Position = u.view_proj * vec4(pos, 1.0);
     }
 

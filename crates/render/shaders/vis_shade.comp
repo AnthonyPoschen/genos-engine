@@ -3,11 +3,11 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
 // Phase 3 / Production Cutover: 1x1 compute shade pass iterating per-material pixel worklists.
-// Unpacks per-instance transforms, reconstructs exact perspective-correct barycentrics,
-// world position, normal, UV, and analytic ddx/ddy of UV and world position, samples
-// Genos Engine's real BC7/RGBA8 color and BC5/RGBA8 normal atlases with mip LOD selection
-// and cotangent-frame normal perturbation, and writes the 6-word Lighting v3 G-buffer
-// record directly with zero 2x2 quad helper-lane waste.
+// Unpacks per-instance transforms via VisibleClusters, reconstructs exact perspective-correct
+// barycentrics, world position, normal, UV, vertex color, and analytic ddx/ddy of UV and
+// world position, samples Genos Engine's real BC7/RGBA8 color and BC5/RGBA8 normal atlases
+// with mip LOD selection and cotangent-frame normal perturbation, and writes the 6-word
+// Lighting v3 G-buffer record directly with zero 2x2 quad helper-lane waste.
 
 #include "lighting_pack.glsl"
 #include "nanite_common.glsl"
@@ -24,11 +24,6 @@ const uint GBUF_FLAG_PBR = 2u;
 const float kTexelCentre = 0.5;
 const float kTexelStep = 1.0;
 
-struct ClusterVertex {
-    vec4 pos_u;    // xyz = position, w = uv.x
-    vec4 normal_v; // xyz = normal,   w = uv.y
-};
-
 layout(std430, binding = 0) readonly buffer VisibilityBuffer {
     uint64_t vis_buffer[];
 };
@@ -37,7 +32,7 @@ layout(std140, binding = 1) uniform ShadeUniforms {
     mat4 view_proj;
     vec4 cam_pos_and_pad;
     uvec4 viewport_and_bin; // x = width, y = height, z = material_id, w = bin_capacity
-    uvec4 mesh_and_atlas;   // x = clusters_per_mesh, y = color_linear, z = color_lod, w = normal_lod
+    uvec4 mesh_and_atlas;   // x = reserved, y = color_linear, z = color_lod, w = normal_lod
     ivec4 atlas_grids;      // xy = color_grid, zw = normal_grid
 } u;
 
@@ -76,6 +71,10 @@ layout(std430, binding = 9) readonly buffer Materials {
 
 layout(binding = 10) uniform sampler2D material_color;
 layout(binding = 11) uniform sampler2D material_normal;
+
+layout(std430, binding = 12) readonly buffer VisibleClusters {
+    uvec2 visible_clusters[];
+};
 
 vec3 perspective_bary(vec4 c0, vec4 c1, vec4 c2, vec2 ndc) {
     float inv_w0 = 1.0 / max(c0.w, 1e-6);
@@ -213,9 +212,9 @@ void main() {
     uint vis_id = uint(packed & 0xFFFFFFFFul);
     uint vis_slot = vis_id >> 8u;
     uint tri_id = vis_id & 0xFFu;
-    uint cpm = max(u.mesh_and_atlas.x, 1u);
-    uint inst_idx = vis_slot / cpm;
-    uint cluster_idx = vis_slot % cpm;
+    uvec2 vc = visible_clusters[vis_slot];
+    uint inst_idx = vc.x;
+    uint cluster_idx = vc.y;
 
     GpuClusterRecord rec = clusters[cluster_idx];
     GpuInstanceTransform inst = instances[inst_idx];
@@ -252,7 +251,7 @@ void main() {
         gbuf.words[base + 4u] = packUnorm4x8(vec4(roughness, metallic, 0.0, 0.0))
             | ((GBUF_FLAG_BASE | GBUF_FLAG_PBR) << 24u)
             | lighting_pack_surface_normal(normal);
-        gbuf.words[base + 5u] = inst_idx + 1u;
+        gbuf.words[base + 5u] = nanite_inst_object_id(inst, inst_idx);
         return;
     }
 
@@ -298,6 +297,11 @@ void main() {
     vec2 ddx_uv = uv_dx - uv;
     vec2 ddy_uv = uv_dy - uv;
 
+    vec3 vc0 = nanite_vertex_color(v0);
+    vec3 vc1 = nanite_vertex_color(v1);
+    vec3 vc2 = nanite_vertex_color(v2);
+    vec3 vertex_color = vc0 * bary.x + vc1 * bary.y + vc2 * bary.z;
+
     // Sample real BC7/RGBA8 base colour atlas when a valid rect is present.
     vec3 albedo = mat.base_color_factor.rgb;
     if (mat.color_atlas_rect.z > 0.5 && mat.color_atlas_rect.w > 0.5 && uv.x >= 0.0) {
@@ -320,7 +324,7 @@ void main() {
         }
         albedo *= texel;
     }
-    albedo = clamp(albedo, vec3(0.0), vec3(1.0));
+    albedo = clamp(albedo * vertex_color, vec3(0.0), vec3(1.0));
 
     // Perturb shading normal with BC5/RGBA8 normal atlas via screen-space cotangent frame.
     vec3 shading_normal = vertex_normal;
@@ -362,7 +366,7 @@ void main() {
     if (prev_bits != ~0u && uintBitsToFloat(prev_bits) < distance_m) {
         return;
     }
-    uint flags_occ = mat_flags & 1u;
+    uint flags_occ = (mat_flags | nanite_inst_flags(inst)) & 1u;
 
     gbuf.words[base + 0u] = floatBitsToUint(distance_m);
     gbuf.words[base + 1u] = lighting_pack_normal(shading_normal);
@@ -371,5 +375,5 @@ void main() {
     gbuf.words[base + 4u] = packUnorm4x8(vec4(roughness, metallic, 0.0, 0.0))
         | ((GBUF_FLAG_BASE | GBUF_FLAG_PBR) << 24u)
         | lighting_pack_surface_normal(geo_normal);
-    gbuf.words[base + 5u] = inst_idx + 1u;
+    gbuf.words[base + 5u] = nanite_inst_object_id(inst, inst_idx);
 }

@@ -1,9 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-// Phase 3: GPU Cluster DAG culling, whole-group residency check with parent fallback +
-// deduplicated page request feedback, per-instance GPU indirection, and workgroup
-// prefix-sum compaction for HW / SW raster queues.
+// Phase 3 / Production Cutover: GPU Cluster DAG culling, whole-group residency check
+// with parent fallback + deduplicated page request feedback, unified multi-mesh
+// VisibleCluster indirection, and workgroup prefix-sum compaction for HW / SW raster queues.
 
 #include "nanite_common.glsl"
 
@@ -31,7 +31,7 @@ layout(std140, binding = 0) uniform ClusterCullUniforms {
     vec4 frustum_planes[6];    // pre-normalized on CPU; degenerate planes are (0,0,0,1)
     vec4 cam_pos_and_near;     // xyz = camera pos, w = near plane
     vec4 viewport_and_lod;     // x = H, y = tan(fov/2), z = lod_error_px, w = sw_raster_tri_px
-    uvec4 counts_and_hiz;      // x = clusters_per_mesh, y = hiz_w, z = hiz_h, w = max_requests
+    uvec4 counts_and_hiz;      // x = clusters_per_mesh (0 = read Candidates), y = hiz_w, z = hiz_h, w = max_requests
     vec4 scale_and_capacities; // x = global_scale, y = scope_ppd, z = max_hw_draws, w = max_sw_clusters
     uvec4 inst_and_residency;  // x = instance_count, y = total_work, z = group_residency_offset, w = 0
 } u;
@@ -67,10 +67,14 @@ layout(std430, binding = 7) writeonly buffer SwQueue {
 };
 
 layout(std430, binding = 8) buffer QueueCounts {
-    uint sw_cluster_count; // offset 0 -> VkDispatchIndirectCommand.x
-    uint sw_dispatch_y;    // offset 4 -> initialized to 1
-    uint sw_dispatch_z;    // offset 8 -> initialized to 1
-    uint hw_draw_count;    // offset 12
+    uint sw_cluster_count;      // offset 0 -> VkDispatchIndirectCommand.x
+    uint sw_dispatch_y;         // offset 4 -> initialized to 1
+    uint sw_dispatch_z;         // offset 8 -> initialized to 1
+    uint hw_draw_count;         // offset 12
+    uint visible_count;         // offset 16
+    uint max_visible_clusters;  // offset 20
+    uint pad1;                  // offset 24
+    uint pad2;                  // offset 28
 };
 
 layout(binding = 9) uniform sampler2D hiz_pyramid;
@@ -79,8 +83,18 @@ layout(std430, binding = 10) readonly buffer InstanceTransforms {
     GpuInstanceTransform instances[];
 };
 
+layout(std430, binding = 11) readonly buffer Candidates {
+    uvec2 candidates[];
+};
+
+layout(std430, binding = 12) writeonly buffer VisibleClusters {
+    uvec2 visible_clusters[];
+};
+
+shared uint s_vis_flag[64];
 shared uint s_hw_flag[64];
 shared uint s_sw_flag[64];
+shared uint s_vis_base;
 shared uint s_hw_base;
 shared uint s_sw_base;
 
@@ -144,7 +158,7 @@ float projected_error_px(vec4 sphere, float err_m, GpuInstanceTransform inst) {
     if (err_m >= 1e30) {
         return 1e30;
     }
-    float scale = inst.pos_scale.w;
+    float scale = nanite_inst_scale(inst);
     vec3 center = nanite_transform_point(inst, sphere.xyz);
     float radius = sphere.w * scale;
     float dist_center = length(center - u.cam_pos_and_near.xyz);
@@ -170,6 +184,8 @@ void main() {
     uint lane = gl_LocalInvocationIndex;
     bool alive = idx < u.inst_and_residency.y;
 
+    uint inst_idx = 0u;
+    uint cluster_idx = 0u;
     uint is_hw = 0u;
     uint is_sw = 0u;
     uint tri_count = 0u;
@@ -178,13 +194,25 @@ void main() {
 
     if (alive) {
         uint clusters_per_mesh = u.counts_and_hiz.x;
-        uint inst_idx = idx / clusters_per_mesh;
-        uint cluster_idx = idx % clusters_per_mesh;
+        if (clusters_per_mesh > 0u) {
+            inst_idx = idx / clusters_per_mesh;
+            cluster_idx = idx % clusters_per_mesh;
+        } else {
+            uvec2 cand = candidates[idx];
+            inst_idx = cand.x;
+            cluster_idx = cand.y;
+        }
 
         GpuClusterRecord rec = clusters[cluster_idx];
         GpuInstanceTransform inst = instances[inst_idx];
-        inst.pos_scale.w = max(abs(u.scale_and_capacities.x * inst.pos_scale.w), 1e-4);
-        float scale = inst.pos_scale.w;
+        float global_scale = u.scale_and_capacities.x;
+        if (global_scale != 1.0) {
+            inst.col0.xyz *= global_scale;
+            inst.col1.xyz *= global_scale;
+            inst.col2.xyz *= global_scale;
+            inst.col3.w *= abs(global_scale);
+        }
+        float scale = nanite_inst_scale(inst);
         float lod_error_px = u.viewport_and_lod.z;
         uint asset_id = rec.asset_and_mip >> 16u;
 
@@ -229,14 +257,18 @@ void main() {
             }
 
             if (draw_cluster) {
-                // Backface cone culling (meshopt convention).
-                vec3 to_apex = nanite_transform_point(inst, rec.cone_apex_self_error.xyz) - u.cam_pos_and_near.xyz;
-                float apex_len = length(to_apex);
-                if (rec.cone_axis_cutoff.w < 0.9999 && apex_len > 1e-5
-                    && dot(rec.cone_axis_cutoff.xyz, rec.cone_axis_cutoff.xyz) > 1e-12) {
-                    vec3 world_axis = nanite_transform_normal(inst, rec.cone_axis_cutoff.xyz);
-                    if (dot(to_apex / apex_len, world_axis) >= rec.cone_axis_cutoff.w) {
-                        draw_cluster = false;
+                // Backface cone culling (meshopt convention); skip two-sided or mirrored instances.
+                bool skip_backface = ((nanite_inst_flags(inst) & 1u) != 0u)
+                    || (dot(inst.col0.xyz, cross(inst.col1.xyz, inst.col2.xyz)) < 0.0);
+                if (!skip_backface) {
+                    vec3 to_apex = nanite_transform_point(inst, rec.cone_apex_self_error.xyz) - u.cam_pos_and_near.xyz;
+                    float apex_len = length(to_apex);
+                    if (rec.cone_axis_cutoff.w < 0.9999 && apex_len > 1e-5
+                        && dot(rec.cone_axis_cutoff.xyz, rec.cone_axis_cutoff.xyz) > 1e-12) {
+                        vec3 world_axis = nanite_transform_normal(inst, rec.cone_axis_cutoff.xyz);
+                        if (dot(to_apex / apex_len, world_axis) >= rec.cone_axis_cutoff.w) {
+                            draw_cluster = false;
+                        }
                     }
                 }
             }
@@ -267,7 +299,37 @@ void main() {
         }
     }
 
-    // Workgroup prefix-sum compaction: every lane participates in all barriers.
+    // Stage 1 prefix-sum: allocate vis_slot for every surviving cluster.
+    uint is_vis = (is_hw != 0u || is_sw != 0u) ? 1u : 0u;
+    s_vis_flag[lane] = is_vis;
+    barrier();
+
+    for (uint stride = 1u; stride < 64u; stride <<= 1u) {
+        uint vis_add = (lane >= stride) ? s_vis_flag[lane - stride] : 0u;
+        barrier();
+        s_vis_flag[lane] += vis_add;
+        barrier();
+    }
+
+    if (lane == 63u) {
+        uint total_vis = s_vis_flag[63];
+        s_vis_base = (total_vis > 0u) ? atomicAdd(visible_count, total_vis) : 0u;
+    }
+    barrier();
+
+    uint max_vis_cap = min(max(max_visible_clusters, 1u), 0x00FFFFFFu);
+    uint vis_slot = 0u;
+    if (is_vis != 0u) {
+        vis_slot = s_vis_base + (s_vis_flag[lane] - 1u);
+        if (vis_slot < max_vis_cap) {
+            visible_clusters[vis_slot] = uvec2(inst_idx, cluster_idx);
+        } else {
+            is_hw = 0u;
+            is_sw = 0u;
+        }
+    }
+
+    // Stage 2 prefix-sum: compact valid surviving clusters into HW / SW queues.
     s_hw_flag[lane] = is_hw;
     s_sw_flag[lane] = is_sw;
     barrier();
@@ -296,12 +358,12 @@ void main() {
             hw_cmds[hw_slot].instance_count = 1u;
             hw_cmds[hw_slot].first_index = index_offset;
             hw_cmds[hw_slot].vertex_offset = int(vertex_offset);
-            hw_cmds[hw_slot].first_instance = idx;
+            hw_cmds[hw_slot].first_instance = vis_slot;
         }
     } else if (is_sw != 0u) {
         uint sw_slot = s_sw_base + (s_sw_flag[lane] - 1u);
         if (sw_slot < uint(u.scale_and_capacities.w)) {
-            sw_cluster_ids[sw_slot] = idx;
+            sw_cluster_ids[sw_slot] = vis_slot;
         }
     }
 }

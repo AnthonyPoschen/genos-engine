@@ -14,7 +14,7 @@ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 layout(std140, binding = 0) uniform MeshCullUniforms {
     mat4 view_proj;
     vec4 cam_pos_and_scale; // xyz = camera pos, w = unused
-    uvec4 counts;           // x = total_work, y = enable_cone_cull, z = clusters_per_mesh, w = instance_count
+    uvec4 counts;           // x = total_work, y = enable_cone_cull, z = clusters_per_mesh (0 = VisibleClusters), w = instance_count
 } u;
 
 layout(std430, binding = 1) readonly buffer Clusters {
@@ -23,6 +23,10 @@ layout(std430, binding = 1) readonly buffer Clusters {
 
 layout(std430, binding = 2) readonly buffer InstanceTransforms {
     GpuInstanceTransform instances[];
+};
+
+layout(std430, binding = 3) readonly buffer VisibleClusters {
+    uvec2 visible_clusters[];
 };
 
 struct TaskPayload {
@@ -92,12 +96,14 @@ void main() {
     uint vis_slot = gl_WorkGroupID.x * 32u + gl_LocalInvocationIndex;
     bool visible = false;
     if (vis_slot < u.counts.x) {
-        uint cpm = max(u.counts.z, 1u);
-        uint inst_idx = vis_slot / cpm;
-        uint cluster_idx = vis_slot % cpm;
+        uvec2 vc = (u.counts.z > 0u)
+            ? uvec2(vis_slot / u.counts.z, vis_slot % u.counts.z)
+            : visible_clusters[vis_slot];
+        uint inst_idx = vc.x;
+        uint cluster_idx = vc.y;
         GpuClusterRecord rec = clusters[cluster_idx];
         GpuInstanceTransform inst = instances[inst_idx];
-        float scale = max(abs(inst.pos_scale.w), 1e-4);
+        float scale = nanite_inst_scale(inst);
         vec3 center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
         float radius = rec.bounds_center_radius.w * scale;
         visible = sphere_in_frustum(center, radius);

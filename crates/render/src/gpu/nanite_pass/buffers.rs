@@ -11,6 +11,8 @@ pub(super) const USAGE_TRANSFER_SRC: u32 = 0x1;
 pub(super) const USAGE_TRANSFER_DST: u32 = 0x2;
 pub(super) const USAGE_UNIFORM: u32 = 0x10;
 pub(super) const USAGE_STORAGE: u32 = 0x20;
+pub(super) const USAGE_INDEX: u32 = 0x40;
+pub(super) const USAGE_VERTEX: u32 = 0x80;
 pub(super) const USAGE_INDIRECT: u32 = 0x100;
 
 pub(super) const MAX_PAGE_REQUESTS: u32 = 4096;
@@ -35,9 +37,19 @@ const _: () = assert!(size_of::<ClusterCullUniforms>() == 240);
 pub(super) struct SwRasterUniforms {
     pub(super) view_proj: [f32; 16],
     pub(super) viewport_and_count: [u32; 4],
-    pub(super) meta: [u32; 4],
+    pub(super) scissor_rect: [u32; 4],
+    pub(super) circle_mask: [f32; 4],
 }
-const _: () = assert!(size_of::<SwRasterUniforms>() == 96);
+const _: () = assert!(size_of::<SwRasterUniforms>() == 112);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct VoxelRasterUniforms {
+    pub(super) view_proj: [f32; 16],
+    pub(super) viewport_and_count: [u32; 4],
+    pub(super) projection_params: [f32; 4],
+}
+const _: () = assert!(size_of::<VoxelRasterUniforms>() == 96);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -52,14 +64,50 @@ const _: () = assert!(size_of::<ShadeUniforms>() == 128);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(super) struct VisHwFragPush {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) pad0: u32,
+    pub(super) pad1: u32,
+    pub(super) circle_mask: [f32; 4],
+}
+const _: () = assert!(size_of::<VisHwFragPush>() == 32);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct DepthResolvePush {
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+const _: () = assert!(size_of::<DepthResolvePush>() == 8);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct VisToHizPush {
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+const _: () = assert!(size_of::<VisToHizPush>() == 8);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct HizReducePush {
+    pub(super) src_w: u32,
+    pub(super) src_h: u32,
+    pub(super) dst_w: u32,
+    pub(super) dst_h: u32,
+}
+const _: () = assert!(size_of::<HizReducePush>() == 16);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(super) struct ClassifyPush {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) max_materials: u32,
     pub(super) bin_capacity: u32,
-    pub(super) clusters_per_mesh: u32,
 }
-const _: () = assert!(size_of::<ClassifyPush>() == 20);
+const _: () = assert!(size_of::<ClassifyPush>() == 16);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -79,12 +127,15 @@ const _: () = assert!(size_of::<ShadePush>() == 4);
 pub(super) struct PersistentBuffers {
     pub(super) cull_ubo: Buffer,
     pub(super) sw_ubo: Buffer,
+    pub(super) voxel_ubo: Buffer,
     pub(super) shade_ubo: Buffer,
     pub(super) clusters: Buffer,
     pub(super) vertices: Buffer,
     pub(super) indices: Buffer,
     pub(super) instances: Buffer,
     pub(super) materials: Buffer,
+    pub(super) voxel_bricks: Buffer,
+    pub(super) bone_matrices: Buffer,
     pub(super) residency: Buffer,
     pub(super) req_seen: Buffer,
     pub(super) requests: Buffer,
@@ -92,6 +143,8 @@ pub(super) struct PersistentBuffers {
     pub(super) hw_indirect: Buffer,
     pub(super) sw_queue: Buffer,
     pub(super) queue_cnt: Buffer,
+    pub(super) candidates: Buffer,
+    pub(super) visible_clusters: Buffer,
     pub(super) vis_buffer: Buffer,
     pub(super) bin_counts: Buffer,
     pub(super) bin_pixels: Buffer,
@@ -101,7 +154,12 @@ pub(super) struct PersistentBuffers {
     pub(super) gbuf_readback: Buffer,
     pub(super) tex_staging: Buffer,
     pub(super) hiz_image: Image,
+    pub(super) hiz_mip_views: Vec<Handle>,
+    pub(super) hiz_dims: (u32, u32),
+    pub(super) hiz_mips: u32,
     pub(super) hiz_ready: bool,
+    pub(super) hiz_populated: bool,
+    pub(super) prev_view_proj: Option<[f32; 16]>,
     pub(super) color_image: Image,
     pub(super) color_dims: (u32, u32),
     pub(super) color_ready: bool,
@@ -110,44 +168,66 @@ pub(super) struct PersistentBuffers {
     pub(super) sampler: Handle,
     pub(super) uploaded_revision: u64,
     pub(super) uploaded_residency_bytes: u64,
+    pub(super) uploaded_group_offset: u32,
+    pub(super) uploaded_instance_count: u32,
+    pub(super) uploaded_candidate_count: u32,
+    pub(super) uploaded_material_count: u32,
+    pub(super) uploaded_voxel_count: u32,
+    pub(super) uploaded_bone_count: u32,
+    pub(super) uploaded_lod_error_px: f32,
+    pub(super) uploaded_sw_raster_tri_px: f32,
+    pub(super) uploaded_has_color_override: bool,
 }
 
 impl Default for PersistentBuffers {
     fn default() -> Self {
         Self {
-            cull_ubo: Buffer::empty(), sw_ubo: Buffer::empty(), shade_ubo: Buffer::empty(),
-            clusters: Buffer::empty(), vertices: Buffer::empty(), indices: Buffer::empty(),
-            instances: Buffer::empty(), materials: Buffer::empty(), residency: Buffer::empty(),
+            cull_ubo: Buffer::empty(), sw_ubo: Buffer::empty(), voxel_ubo: Buffer::empty(),
+            shade_ubo: Buffer::empty(), clusters: Buffer::empty(), vertices: Buffer::empty(),
+            indices: Buffer::empty(), instances: Buffer::empty(), materials: Buffer::empty(),
+            voxel_bricks: Buffer::empty(), bone_matrices: Buffer::empty(), residency: Buffer::empty(),
             req_seen: Buffer::empty(), requests: Buffer::empty(), feedback_cnt: Buffer::empty(),
             hw_indirect: Buffer::empty(), sw_queue: Buffer::empty(), queue_cnt: Buffer::empty(),
+            candidates: Buffer::empty(), visible_clusters: Buffer::empty(),
             vis_buffer: Buffer::empty(), bin_counts: Buffer::empty(), bin_pixels: Buffer::empty(),
             shade_indirect: Buffer::empty(), gbuf: Buffer::empty(), counts_readback: Buffer::empty(),
             gbuf_readback: Buffer::empty(), tex_staging: Buffer::empty(),
-            hiz_image: Image::empty(), hiz_ready: false,
+            hiz_image: Image::empty(), hiz_mip_views: Vec::new(), hiz_dims: (0, 0), hiz_mips: 0,
+            hiz_ready: false, hiz_populated: false, prev_view_proj: None,
             color_image: Image::empty(), color_dims: (0, 0), color_ready: false,
             normal_image: Image::empty(), normal_ready: false, sampler: null_mut(),
-            uploaded_revision: 0, uploaded_residency_bytes: 0,
+            uploaded_revision: 0, uploaded_residency_bytes: 0, uploaded_group_offset: 0,
+            uploaded_instance_count: 0, uploaded_candidate_count: 0, uploaded_material_count: 0,
+            uploaded_voxel_count: 0, uploaded_bone_count: 0, uploaded_lod_error_px: 1.0,
+            uploaded_sw_raster_tri_px: 1.0e9, uploaded_has_color_override: false,
         }
     }
 }
 
 impl PersistentBuffers {
     pub(super) fn destroy(&mut self, gpu: &Gpu) {
-        // SAFETY: `gpu` is idle or all work referencing `self.sampler` has completed.
+        // SAFETY: `gpu` is idle or all work referencing `self.sampler` and mip views has completed.
         unsafe {
             if !self.sampler.is_null() {
                 (gpu.fns.destroy_sampler)(gpu.device, self.sampler, null());
+            }
+            for view in self.hiz_mip_views.drain(..) {
+                if !view.is_null() {
+                    (gpu.fns.destroy_image_view)(gpu.device, view, null());
+                }
             }
         }
         gpu.destroy_image(&mut self.hiz_image);
         gpu.destroy_image(&mut self.color_image);
         gpu.destroy_image(&mut self.normal_image);
         for buf in [
-            &mut self.cull_ubo, &mut self.sw_ubo, &mut self.shade_ubo, &mut self.clusters,
-            &mut self.vertices, &mut self.indices, &mut self.instances, &mut self.materials,
+            &mut self.cull_ubo, &mut self.sw_ubo, &mut self.voxel_ubo, &mut self.shade_ubo,
+            &mut self.clusters, &mut self.vertices, &mut self.indices, &mut self.instances,
+            &mut self.materials, &mut self.voxel_bricks, &mut self.bone_matrices,
             &mut self.residency, &mut self.req_seen, &mut self.requests, &mut self.feedback_cnt,
-            &mut self.hw_indirect, &mut self.sw_queue, &mut self.queue_cnt, &mut self.vis_buffer,
-            &mut self.bin_counts, &mut self.bin_pixels, &mut self.shade_indirect, &mut self.gbuf,
+            &mut self.hw_indirect, &mut self.sw_queue, &mut self.queue_cnt, &mut self.candidates,
+            &mut self.visible_clusters, &mut self.vis_buffer, &mut self.bin_counts,
+            &mut self.bin_pixels, &mut self.shade_indirect, &mut self.gbuf,
             &mut self.counts_readback, &mut self.gbuf_readback, &mut self.tex_staging,
         ] {
             gpu.destroy_buffer(buf);
@@ -178,7 +258,10 @@ pub(super) fn ensure_sampler_and_hiz(gpu: &Gpu, bufs: &mut PersistentBuffers) ->
     }
     if bufs.hiz_image.image.is_null() {
         bufs.hiz_image = gpu.make_image(100, 0x4, 1, 1, 1)?;
+        bufs.hiz_dims = (1, 1);
+        bufs.hiz_mips = 1;
         bufs.hiz_ready = false;
+        bufs.hiz_populated = false;
     }
     Ok(())
 }

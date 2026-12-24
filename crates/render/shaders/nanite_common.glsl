@@ -1,6 +1,8 @@
 // Shared Nanite GPU structures and helpers (single source of truth across
 // cluster_cull, cluster_task, cluster_mesh, cluster_sw_raster, vis_hw,
-// vis_classify, and vis_shade). Matches Rust `GpuClusterRecord` (112 bytes).
+// vis_classify, and vis_shade). Matches Rust `GpuClusterRecord` (112 bytes),
+// `GpuInstanceTransform` (64 bytes), `ClusterVertex` (48 bytes), and
+// `NaniteMaterialDesc` (64 bytes).
 #ifndef NANITE_COMMON_GLSL
 #define NANITE_COMMON_GLSL
 
@@ -33,22 +35,73 @@ uint cluster_vert_count(GpuClusterRecord r) {
     return v == 0u ? 64u : v;
 }
 
-// 32-byte std430 per-instance transform (2 x 16-byte aligned).
+// 64-byte std430 full-affine per-instance transform (4 x vec4).
 struct GpuInstanceTransform {
-    vec4 pos_scale; // xyz = world position, w = uniform scale
-    vec4 rot_quat;  // xyzw = unit quaternion
+    vec4 col0; // xyz = basis X column, w = uintBitsToFloat(skin_base)
+    vec4 col1; // xyz = basis Y column, w = uintBitsToFloat(skin_count_and_flags) (low 16 = skin_count, high 16 = flags: bit 0 = two_sided)
+    vec4 col2; // xyz = basis Z column, w = uintBitsToFloat(object_id) (0 means fallback inst_idx + 1u)
+    vec4 col3; // xyz = world translation, w = conservative max axis scale (> 0)
 };
 
-vec3 nanite_quat_rotate(vec4 q, vec3 v) {
-    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+float nanite_inst_scale(GpuInstanceTransform t) {
+    return max(abs(t.col3.w), 1e-4);
+}
+
+uint nanite_inst_object_id(GpuInstanceTransform t, uint inst_idx) {
+    uint oid = floatBitsToUint(t.col2.w);
+    return oid != 0u ? oid : (inst_idx + 1u);
+}
+
+uint nanite_inst_skin_base(GpuInstanceTransform t) {
+    return floatBitsToUint(t.col0.w);
+}
+
+uint nanite_inst_skin_count(GpuInstanceTransform t) {
+    return floatBitsToUint(t.col1.w) & 0xFFFFu;
+}
+
+uint nanite_inst_flags(GpuInstanceTransform t) {
+    return floatBitsToUint(t.col1.w) >> 16u;
 }
 
 vec3 nanite_transform_point(GpuInstanceTransform t, vec3 p) {
-    return nanite_quat_rotate(t.rot_quat, p * t.pos_scale.w) + t.pos_scale.xyz;
+    return t.col0.xyz * p.x + t.col1.xyz * p.y + t.col2.xyz * p.z + t.col3.xyz;
 }
 
 vec3 nanite_transform_normal(GpuInstanceTransform t, vec3 n) {
-    return normalize(nanite_quat_rotate(t.rot_quat, n));
+    vec3 c0 = cross(t.col1.xyz, t.col2.xyz);
+    vec3 c1 = cross(t.col2.xyz, t.col0.xyz);
+    vec3 c2 = cross(t.col0.xyz, t.col1.xyz);
+    float det = dot(t.col0.xyz, c0);
+    vec3 wn = c0 * n.x + c1 * n.y + c2 * n.z;
+    if (det < 0.0) {
+        wn = -wn;
+    }
+    float len2 = dot(wn, wn);
+    return (len2 > 1e-20) ? (wn * inversesqrt(len2)) : vec3(0.0, 1.0, 0.0);
+}
+
+// 48-byte std430 cluster vertex (3 x 16-byte aligned).
+struct ClusterVertex {
+    vec4 pos_u;       // xyz = local position, w = uv.x
+    vec4 normal_v;    // xyz = local normal,   w = uv.y
+    uvec4 color_skin; // x = packed RGBA8 vertex color (0xFFFFFFFFu = white), y = joints01, z = joints23, w = packed RGBA8 bone weights
+};
+
+vec3 nanite_vertex_color(ClusterVertex v) {
+    return unpackUnorm4x8(v.color_skin.x).rgb;
+}
+
+bool nanite_scope_reject(vec2 px_center, vec4 circle_mask) {
+    if (circle_mask.w == 0.0) {
+        return false;
+    }
+    vec2 d = px_center - circle_mask.xy;
+    float d2 = dot(d, d);
+    if (circle_mask.w > 0.0) {
+        return d2 < circle_mask.z;
+    }
+    return d2 > circle_mask.z;
 }
 
 // 64-byte std430 PBR material descriptor matching Genos Engine's material_atlas.glsl.

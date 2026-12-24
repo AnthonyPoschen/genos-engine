@@ -10,8 +10,8 @@
 use genos_cook::build_cluster_dag;
 use genos_load::{GltfMesh, Primitive, LIMITS_128_128};
 use genos_render::gpu_scene::{GpuInstanceRecord, PipelineBin};
-use genos_render::nanite_vis::NaniteMaterialDesc;
-use genos_render::{Renderer, World, NANITE_VIS_GBUFFER};
+use genos_render::nanite_vis::{GpuInstanceTransform, NaniteMaterialDesc};
+use genos_render::{build_runtime_clusters, NaniteBatch, Renderer, World, NANITE_VIS_GBUFFER};
 use genos_scene::{
     AmbientMode, Camera, Floor, LampPickMode, Light, LightingPreset, LightingSettings, Scene, Vec3,
     Wall,
@@ -314,5 +314,149 @@ fn nanite_meshes_render_through_live_lighting_v3_and_present() {
     assert!(
         red_sum > blue_sum.saturating_mul(2),
         "expected brick-red Nanite shading to dominate blue channel (red_sum={red_sum}, blue_sum={blue_sum}) (guard {NANITE_VIS_GBUFFER})"
+    );
+}
+
+fn make_box_mesh(hx: f32, hy: f32, hz: f32, color: [f32; 3]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<[f32; 3]>, Vec<u32>) {
+    let faces: [([[f32; 3]; 4], [f32; 3]); 6] = [
+        ([[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]], [0.0, 0.0, 1.0]),
+        ([[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]], [0.0, 0.0, -1.0]),
+        ([[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]], [-1.0, 0.0, 0.0]),
+        ([[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]], [1.0, 0.0, 0.0]),
+        ([[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]], [0.0, 1.0, 0.0]),
+        ([[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]], [0.0, -1.0, 0.0]),
+    ];
+    let mut positions = Vec::with_capacity(24);
+    let mut normals = Vec::with_capacity(24);
+    let mut uvs = Vec::with_capacity(24);
+    let mut colors = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    for (quad, n) in faces {
+        let base = u32::try_from(positions.len()).unwrap_or(0);
+        for (k, p) in quad.iter().enumerate() {
+            positions.push(*p);
+            normals.push(n);
+            uvs.push([if k == 1 || k == 2 { 1.0 } else { 0.0 }, if k >= 2 { 1.0 } else { 0.0 }]);
+            colors.push(color);
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    (positions, normals, uvs, colors, indices)
+}
+
+#[test]
+fn nanite_multi_batch_hybrid_hw_sw_and_hiz_present() {
+    let width = 640_u32;
+    let height = 360_u32;
+    let Ok(mut renderer) = Renderer::open_offscreen(width, height) else {
+        panic!("Renderer::open_offscreen({width}, {height}) failed");
+    };
+
+    let mut world = World::from_scene(build_lit_scene());
+
+    // Batch 0: cooked ClusterDag UV spheres (warm brick-red textured atlas).
+    let sphere = make_uv_sphere_mesh(24, 48);
+    let dag = build_cluster_dag(&sphere, LIMITS_128_128);
+    let atlas_w = 64_u32;
+    let atlas_h = 64_u32;
+    let atlas_rgba = make_brick_atlas_rgba8(atlas_w, atlas_h);
+    let sphere_mats = vec![NaniteMaterialDesc {
+        base_color_factor: [1.0, 1.0, 1.0, 0.0],
+        emissive_rm: [0.0, 0.0, 0.0, NaniteMaterialDesc::pack_rm_flags(0.45, 0.05, 0)],
+        color_atlas_rect: [0.0, 0.0, 64.0, 64.0],
+        normal_atlas_rect: [0.0; 4],
+    }];
+    let sphere_instances = vec![GpuInstanceRecord::new(
+        [0, 0],
+        [-2.2, 1.6, -4.6],
+        [0.0, 0.0, 0.0, 1.0],
+        1.0,
+        PipelineBin::Opaque,
+        true,
+        false,
+        0,
+        0,
+        1.0,
+        1,
+        0,
+    )];
+    world.add_nanite_dag(&dag, sphere_instances, sphere_mats, Some((atlas_rgba, atlas_w, atlas_h)));
+
+    // Batch 1: runtime-clustered large emerald-green pillar (routes large triangles through HW VisBuffer!).
+    let (bpos, bnrm, buv, bcol, bidx) = make_box_mesh(1.1, 1.8, 1.1, [0.05, 0.45, 0.10]);
+    let (b_clusters, b_verts, b_indices) =
+        build_runtime_clusters(&bpos, &bnrm, &buv, &bcol, &bidx, 0, 0);
+    assert!(!b_clusters.is_empty());
+    let pillar_mat = NaniteMaterialDesc {
+        base_color_factor: [1.0, 1.0, 1.0, 0.0],
+        emissive_rm: [0.0, 0.0, 0.0, NaniteMaterialDesc::pack_rm_flags(0.35, 0.0, 0)],
+        color_atlas_rect: [0.0; 4],
+        normal_atlas_rect: [0.0; 4],
+    };
+    let pillar_xform = GpuInstanceTransform::from_matrix(
+        [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            2.1, 1.8, -4.2, 1.0,
+        ],
+        42,
+        false,
+    );
+    world.add_nanite_batch(NaniteBatch {
+        clusters: b_clusters,
+        vertices: b_verts,
+        indices: b_indices,
+        materials: vec![pillar_mat],
+        transforms: vec![pillar_xform],
+        lod_error_px: 1.0,
+        // Hybrid HW + SW threshold: large pillar triangles go through HW `vis_hw`, small sphere tris via SW!
+        sw_raster_tri_px: 16.0,
+        ..NaniteBatch::default()
+    });
+
+    let mut camera = Camera::new(0.0, 2.8, 0.0);
+    camera.position = Vec3::new(0.0, 2.1, 2.6);
+    camera.pitch = -0.02;
+
+    // Render 2 frames so Frame 2 exercises live Hi-Z occlusion culling + Depth Resolve + HW+SW merge.
+    let mut presented = Vec::new();
+    for _ in 0..2 {
+        let frame = match renderer.draw(&world, &camera, true) {
+            Ok(Some(pixels)) => pixels,
+            Ok(None) => panic!("Renderer::draw returned no pixels on readback"),
+            Err(err) => panic!("Renderer::draw failed: {err}"),
+        };
+        presented = frame;
+    }
+
+    let mut rgb = Vec::with_capacity(presented.len() / 4 * 3);
+    let mut warm_red_pixels = 0_u32;
+    let mut emerald_pillar_pixels = 0_u32;
+    for bgra in presented.chunks_exact(4) {
+        let (b, g, r) = (bgra[0], bgra[1], bgra[2]);
+        rgb.extend_from_slice(&[r, g, b]);
+        if r > 60 && r > b.saturating_add(25) {
+            warm_red_pixels = warm_red_pixels.saturating_add(1);
+        }
+        if g > 60 && g > r.saturating_add(20) && g > b.saturating_add(20) {
+            emerald_pillar_pixels = emerald_pillar_pixels.saturating_add(1);
+        }
+    }
+
+    let out_path = std::path::Path::new("genos-debug/nanite-presented/multi_batch_hybrid.png");
+    write_uncompressed_png(out_path, width, height, &rgb);
+    println!(
+        "NANITE_MULTI_HYBRID width={width} height={height} warm_red_pixels={warm_red_pixels} emerald_pillar_pixels={emerald_pillar_pixels} png={}",
+        out_path.display()
+    );
+
+    assert!(
+        warm_red_pixels >= 2_500,
+        "expected >= 2500 warm red-brick pixels from Batch 0 sphere, got {warm_red_pixels}"
+    );
+    assert!(
+        emerald_pillar_pixels >= 8_000,
+        "expected >= 8000 emerald-green pixels from Batch 1 HW-rasterized runtime pillar, got {emerald_pillar_pixels}"
     );
 }

@@ -6,8 +6,8 @@
 // Phase 5 (Tier 3): Compute software triangle rasterizer for micro-triangle clusters.
 // Phase 1 caches transformed vertices in workgroup shared memory so each cluster vertex
 // transforms once per workgroup instead of 3x per triangle. Phase 2 reads cached vertices,
-// performs backface + sub-pixel culling, and writes reversed-Z depth and visibility ID into
-// the shared 64-bit Visibility Buffer via 64-bit atomicMax.
+// performs backface + sub-pixel + scissor + scope-circle culling, and writes reversed-Z
+// depth and visibility ID into the shared 64-bit Visibility Buffer via 64-bit atomicMax.
 
 #include "nanite_common.glsl"
 
@@ -16,7 +16,8 @@ layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 layout(std140, binding = 0) uniform SwRasterUniforms {
     mat4 view_proj;
     uvec4 viewport_and_count; // x = width, y = height, z = sw_cluster_count, w = cull_backface
-    uvec4 meta;               // x = clusters_per_mesh, y = instance_count, z = 0, w = 0
+    uvec4 scissor_rect;       // x = min_x, y = min_y, z = max_x_excl, w = max_y_excl (0,0 = full viewport)
+    vec4 circle_mask;         // xy = center px, z = radius^2, w = side (0 off, >0 reject inside, <0 reject outside)
 } u;
 
 layout(std430, binding = 1) readonly buffer Clusters {
@@ -25,11 +26,6 @@ layout(std430, binding = 1) readonly buffer Clusters {
 
 layout(std430, binding = 2) readonly buffer SwQueue {
     uint sw_cluster_ids[];
-};
-
-struct ClusterVertex {
-    vec4 pos_u;    // xyz = position, w = uv.x
-    vec4 normal_v; // xyz = normal,   w = uv.y
 };
 
 layout(std430, binding = 3) readonly buffer Vertices {
@@ -48,7 +44,12 @@ layout(std430, binding = 6) readonly buffer InstanceTransforms {
     GpuInstanceTransform instances[];
 };
 
+layout(std430, binding = 7) readonly buffer VisibleClusters {
+    uvec2 visible_clusters[];
+};
+
 shared GpuInstanceTransform s_inst;
+shared bool s_mirrored;
 shared vec4 s_clip_pos[128];
 shared vec2 s_screen_pos[128];
 shared float s_depth[128];
@@ -69,22 +70,33 @@ void main() {
     }
 
     uint vis_slot = sw_cluster_ids[queue_idx];
-    uint cpm = max(u.meta.x, 1u);
-    uint inst_idx = vis_slot / cpm;
-    uint cluster_idx = vis_slot % cpm;
+    uvec2 vc = visible_clusters[vis_slot];
+    uint inst_idx = vc.x;
+    uint cluster_idx = vc.y;
     GpuClusterRecord rec = clusters[cluster_idx];
     uint tri_count = cluster_tri_count(rec);
     uint width = u.viewport_and_count.x;
     uint height = u.viewport_and_count.y;
     float wf = float(width);
     float hf = float(height);
-    bool cull_backface = u.viewport_and_count.w != 0u;
+
+    uint sc_min_x = u.scissor_rect.x;
+    uint sc_min_y = u.scissor_rect.y;
+    uint sc_max_x = (u.scissor_rect.z == 0u && u.scissor_rect.w == 0u) ? width : min(u.scissor_rect.z, width);
+    uint sc_max_y = (u.scissor_rect.z == 0u && u.scissor_rect.w == 0u) ? height : min(u.scissor_rect.w, height);
+    int sc_x0 = int(sc_min_x);
+    int sc_x1 = int(sc_max_x) - 1;
+    int sc_y0 = int(sc_min_y);
+    int sc_y1 = int(sc_max_y) - 1;
 
     uint lane = gl_LocalInvocationIndex;
     if (lane == 0u) {
         s_inst = instances[inst_idx];
+        s_mirrored = (dot(s_inst.col0.xyz, cross(s_inst.col1.xyz, s_inst.col2.xyz)) < 0.0);
     }
     barrier();
+
+    bool cull_backface = (u.viewport_and_count.w != 0u) && ((nanite_inst_flags(s_inst) & 1u) == 0u);
 
     uint pos_len = uint(vertices.length());
     uint max_avail = (rec.vertex_offset < pos_len) ? (pos_len - rec.vertex_offset) : 0u;
@@ -131,7 +143,7 @@ void main() {
         if (abs(area) <= 1e-8) {
             continue;
         }
-        if (cull_backface && area < 0.0) {
+        if (cull_backface && (s_mirrored ? (area > 0.0) : (area < 0.0))) {
             continue;
         }
 
@@ -144,13 +156,13 @@ void main() {
         float z2 = (area > 0.0) ? s_depth[li2] : s_depth[li1];
         float inv_area = 1.0 / abs(area);
 
-        // Sub-pixel and off-screen bounding-box culling: skip triangles covering no pixel centers.
+        // Sub-pixel, off-screen, and scissor bounding-box culling.
         vec2 bb_min = min(v0, min(v1, v2));
         vec2 bb_max = max(v0, max(v1, v2));
-        int x_lo = max(int(ceil(bb_min.x - 0.5)), 0);
-        int x_hi = min(int(floor(bb_max.x - 0.5)), int(width) - 1);
-        int y_lo = max(int(ceil(bb_min.y - 0.5)), 0);
-        int y_hi = min(int(floor(bb_max.y - 0.5)), int(height) - 1);
+        int x_lo = max(int(ceil(bb_min.x - 0.5)), sc_x0);
+        int x_hi = min(int(floor(bb_max.x - 0.5)), sc_x1);
+        int y_lo = max(int(ceil(bb_min.y - 0.5)), sc_y0);
+        int y_hi = min(int(floor(bb_max.y - 0.5)), sc_y1);
         if (x_lo > x_hi || y_lo > y_hi) {
             continue;
         }
@@ -164,6 +176,9 @@ void main() {
         for (int py = y_lo; py <= y_hi; ++py) {
             for (int px = x_lo; px <= x_hi; ++px) {
                 vec2 p = vec2(float(px) + 0.5, float(py) + 0.5);
+                if (nanite_scope_reject(p, u.circle_mask)) {
+                    continue;
+                }
                 float e0 = edge_fn(v1, v2, p);
                 float e1 = edge_fn(v2, v0, p);
                 float e2 = edge_fn(v0, v1, p);
