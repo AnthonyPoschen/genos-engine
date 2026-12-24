@@ -35,7 +35,7 @@ vec2 water_ndc(vec2 uv) {
 }
 const float DEPTH_ALONG_EPS = 1.0e-4;
 const float NORMAL_EPS = 1.0e-8;
-const float CLEAR_DEPTH = 0.9995;
+const float CLEAR_DEPTH = 0.0005;
 const float COS_T_FLOOR = 0.05;
 
 #include "water_light.glsl"
@@ -93,19 +93,14 @@ vec3 reconstruct(float depth, vec2 frag) {
     float hy = -ndc.y * water.params.y;
     vec3 dir = normalize(water.forward.xyz + water.right.xyz * hx + water.up.xyz * hy);
     const float near_z = 0.05;
-    const float far_z = 200.0;
-    float row_z = far_z / (near_z - far_z);
-    float row_w = (far_z * near_z) / (near_z - far_z);
-    float z_cam = -row_w / (depth + row_z);
-    float dist_fwd = -z_cam;
+    float dist_fwd = near_z / max(depth, 1.0e-7);
     float along = max(dot(water.forward.xyz, dir), DEPTH_ALONG_EPS);
     return water.eye.xyz + dir * (dist_fwd / along);
 }
 
 float forward_distance(float depth) {
-    float offset = water.surface.z;
-    float far = water.surface.y;
-    return offset / (depth - 1.0 + offset / far);
+    float near = water.surface.z;
+    return near / max(depth, 1.0e-7);
 }
 
 const vec4 RIVER_KX = vec4(1.08, -0.58, 7.83, -3.59);
@@ -351,12 +346,12 @@ vec3 sampled_surface(vec2 uv, float depth) {
             bent = GRADE_HALF + (bent - GRADE_HALF) * water.scope_mask.w + GRADE_HALF * water.scope_offset.xy;
         }
         if (ahead <= 0.0 || in_scope(bent) != (v_zoom != 0) || any(lessThan(bent, vec2(0.0))) || any(greaterThan(bent, vec2(1.0)))
-            || texture(scene_depth, bent).r <= gl_FragCoord.z) {
+            || texture(scene_depth, bent).r >= gl_FragCoord.z) {
             bent = uv;
         }
         vec3 background = texture(scene_color, bent).rgb;
         vec3 transmission = background;
-        if (below && texture(scene_depth, bent).r >= 1.0) {
+        if (below && texture(scene_depth, bent).r <= 0.0) {
             transmission = sky_reflection(transmitted);
         } else if (!below) {
             vec3 light = water_light(transmitted);
@@ -423,7 +418,7 @@ void main() {
         transmitted = nearest_plane(v_pos, transmitted_dir, v_albedo);
     }
     float beer_dist = 0.0;
-    if (depth < CLEAR_DEPTH) {
+    if (depth > CLEAR_DEPTH) {
         vec3 hit = reconstruct(depth, frag);
         float thickness = abs(dot(hit - v_pos, facing));
         float cos_t = bent ? max(abs(dot(normalize(transmitted_dir), facing)), COS_T_FLOOR) : 1.0;

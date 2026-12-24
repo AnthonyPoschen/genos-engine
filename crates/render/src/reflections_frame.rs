@@ -251,7 +251,7 @@ impl Gpu {
         self.reflection.shade = shade;
         self.reflection.shade_count = shade_count;
         self.reflection.relative_z = if self.reflection.relative_z == 0.0 {
-            camera.far * genos_scene::CAMERA_NEAR / (genos_scene::CAMERA_NEAR - camera.far)
+            genos_scene::CAMERA_NEAR
         } else {
             self.reflection.relative_z
         };
@@ -332,9 +332,9 @@ impl Gpu {
         let mut relative = *matrix;
         relative[12..].copy_from_slice(&[0.0, 0.0, self.reflection.relative_z, 0.0]);
         // The opaque face and the composite transform vertices in different
-        // orders. Keep the latter four depth ULPs in front at unit depth.
+        // orders. Keep the latter four depth ULPs in front (larger Z in reversed-Z).
         for col in relative.chunks_exact_mut(4) {
-            col[2] -= 4.0 * f32::EPSILON * col[3];
+            col[2] += 4.0 * f32::EPSILON * col[3];
         }
         for index in 0..self.reflection.meshes.len() {
             let mesh = &self.reflection.meshes[index];
@@ -1114,7 +1114,7 @@ impl Gpu {
             clears: *const f32,
         }
         let [r, g, b] = self.background;
-        let mut clears = [[r, g, b, 1.0], [1.0, 0.0, 0.0, 0.0]];
+        let mut clears = [[r, g, b, 1.0], [0.0, 0.0, 0.0, 0.0]];
         let rp = RpBegin {
             s_type: 43,
             next: std::ptr::null(),

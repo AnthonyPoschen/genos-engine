@@ -569,7 +569,7 @@ fn depth_fade(input: &StepInput, position: [f64; 3]) -> f64 {
     let Some(sample) = input.depth.get(texel).copied() else {
         return 1.0;
     };
-    let delta = f64::from(sample) - ndc[2];
+    let delta = ndc[2] - f64::from(sample);
     if delta < 0.0 {
         return -1.0;
     }
@@ -874,20 +874,20 @@ mod tests {
         let mut input = still(1, 1, 10.0);
         input.spread = 0.0;
         input.rise = 0.0;
-        input.origin = [0.0, 0.0, 0.9];
+        input.origin = [0.0, 0.0, 0.1];
         input.depth_collision = true;
         input.depth_w = 1;
         input.depth_h = 1;
-        input.depth = vec![0.2];
+        input.depth = vec![0.8];
         input.soft_band = 0.1;
         sim.step(&input);
         assert_eq!(sim.alive(), 1);
         input.rate = 0.0;
         sim.step(&input);
-        assert_eq!(sim.alive(), 0, "a particle at z 0.9 is behind depth 0.2");
+        assert_eq!(sim.alive(), 0, "a particle at reversed-Z 0.1 is behind depth 0.8");
 
         let mut near = CpuParticles::new();
-        input.origin = [0.0, 0.0, 0.15];
+        input.origin = [0.0, 0.0, 0.85];
         input.rate = 60.0;
         near.step(&input);
         input.rate = 0.0;

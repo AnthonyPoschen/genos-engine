@@ -193,16 +193,16 @@ pub fn plane_in_front(point: Vec3, origin: Vec3, normal: Vec3) -> bool {
     normal.dot(point - origin) >= 0.0
 }
 
-/// Move the near plane of a Vulkan projection onto `plane`.
+/// Move the near plane of a Vulkan reversed-Z projection onto `plane`.
 ///
-/// `plane` is camera space, `nx x + ny y + nz z + d = 0`, with the camera on
-/// the positive side. Clip Z is 0..1, so the third row is `c` and the scale
-/// is 1. Lengyel's listing subtracts the fourth row and uses 2, because that
-/// lands the plane on the OpenGL near plane `z/w = -1`. `sgn(0)` is +1.
+/// `plane` is camera space, `nx x + ny y + nz z + d = 0`. In reversed-Z clip
+/// space, the near plane is `z/w = 1` (`M_3 = M_4`) and the far plane is
+/// `z/w = 0`, so `M_3 = M_4 - plane * scale` lands `plane` on `z/w = 1` and
+/// the opposite far corner on `z/w = 0`. `sgn(0)` is +1.
 #[must_use]
 pub fn oblique_projection(projection: Mat4, plane: Vec4) -> Mat4 {
     let inverse = inverse_mat4(projection);
-    let corner = Vec4::new(sgn(plane.x), sgn(plane.y), 1.0, 1.0);
+    let corner = Vec4::new(sgn(plane.x), -sgn(plane.y), 0.0, 1.0);
     let q = mul_mat_vec(inverse, corner);
     let denom = plane.dot(q);
     let scale = if denom.abs() < 1.0e-12 {
@@ -210,8 +210,9 @@ pub fn oblique_projection(projection: Mat4, plane: Vec4) -> Mat4 {
     } else {
         1.0 / denom
     };
+    let row3 = mat_row(projection, 3);
     let mut out = projection;
-    set_row(&mut out, 2, plane * scale);
+    set_row(&mut out, 2, row3 - plane * scale);
     out
 }
 
@@ -400,18 +401,17 @@ fn inverse_mat4(m: Mat4) -> Mat4 {
     m.inverse()
 }
 
-/// Vulkan perspective used by the oblique-clip parity row. Y is flipped.
+/// Vulkan reversed-Z infinite-far perspective used by the oblique-clip parity row. Y is flipped.
 #[must_use]
 pub fn parity_projection() -> Mat4 {
     let h = 1.0 / (60.0_f32.to_radians() * 0.5).tan();
     let near = 0.05_f32;
-    let far = 200.0_f32;
     let mut cols = [0.0; 16];
     cols[0] = h;
     cols[5] = -h;
-    cols[10] = far / (near - far);
+    cols[10] = 0.0;
     cols[11] = -1.0;
-    cols[14] = (far * near) / (near - far);
+    cols[14] = near;
     Mat4::from_cols(cols)
 }
 

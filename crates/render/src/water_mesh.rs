@@ -208,11 +208,11 @@ impl MeshInput {
         let relative_z = self.relative_z;
         let aspect = self.aspect;
         let relative_z = if relative_z == 0.0 {
-            self.far * CAMERA_NEAR / (CAMERA_NEAR - self.far)
+            CAMERA_NEAR
         } else {
             relative_z
         };
-        let near = -relative_z / (1.0 - relative_z / self.far);
+        let near = relative_z;
         let column = grid
             .water
             .sample(grid.eye, grid.seconds)

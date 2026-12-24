@@ -615,26 +615,26 @@ pub const CAMERA_FAR: f32 = 200.0;
 /// Tangent of half of 60 degrees: the field of view of [`Camera::new`].
 pub const DEFAULT_VIEW_TAN: f32 = 0.577_350_26;
 
-fn perspective(view_tan: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+fn perspective(view_tan: f32, aspect: f32, near: f32, _far: f32) -> Mat4 {
     let h = 1.0 / view_tan;
     let w = h / aspect;
     let mut cols = [0.0; 16];
     cols[0] = w;
     cols[5] = -h;
-    cols[10] = far / (near - far);
+    cols[10] = 0.0;
     cols[11] = -1.0;
-    cols[14] = (far * near) / (near - far);
+    cols[14] = near;
     Mat4::from_cols(cols)
 }
 
 /// A parallel projection for the same clip space as [`perspective`]: Y
-/// flipped, depth 0 at `near` and 1 at `far`. `half_height` is in metres.
+/// flipped, reversed-Z depth 1 at `near` and 0 at `far`. `half_height` is in metres.
 fn parallel(half_height: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     let mut cols = [0.0; 16];
     cols[0] = 1.0 / (half_height * aspect);
     cols[5] = -1.0 / half_height;
-    cols[10] = 1.0 / (near - far);
-    cols[14] = near / (near - far);
+    cols[10] = 1.0 / (far - near);
+    cols[14] = far / (far - near);
     cols[15] = 1.0;
     Mat4::from_cols(cols)
 }
@@ -654,4 +654,55 @@ pub fn viewport_uv(camera: &Camera, aspect: f32, world: [f32; 3]) -> Option<[f32
 pub fn transform_point(m: &[f32; 16], p: [f32; 3]) -> [f32; 4] {
     let clip = Mat4::from_cols(*m).transform_homogeneous(Vec3::new(p[0], p[1], p[2]));
     [clip.x, clip.y, clip.z, clip.w]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reversed_z_perspective_maps_near_to_one_and_preserves_5cm_at_16km() {
+        let mut camera = Camera::new(0.0, 0.0, 0.0);
+        camera.position = Vec3::ZERO;
+        let vp = view_proj(&camera, 16.0 / 9.0);
+
+        let near_clip = transform_point(&vp, [0.0, 0.0, -CAMERA_NEAR]);
+        let near_ndc = near_clip[2] / near_clip[3];
+        assert!((near_ndc - 1.0).abs() < 1.0e-6, "near ndc {near_ndc}");
+
+        let d = 100.0_f32;
+        let mid_clip = transform_point(&vp, [0.0, 0.0, -d]);
+        let mid_ndc = mid_clip[2] / mid_clip[3];
+        assert!(
+            (mid_ndc - CAMERA_NEAR / d).abs() < 1.0e-7,
+            "mid ndc {mid_ndc} vs {}",
+            CAMERA_NEAR / d
+        );
+
+        let c1 = transform_point(&vp, [0.0, 0.0, -16_000.0]);
+        let c2 = transform_point(&vp, [0.0, 0.0, -16_000.05]);
+        let z1 = c1[2] / c1[3];
+        let z2 = c2[2] / c2[3];
+        assert!(z1 > z2, "expected z1 ({z1}) > z2 ({z2})");
+        assert!(z1.to_bits() > z2.to_bits());
+    }
+
+    #[test]
+    fn reversed_z_parallel_maps_near_to_one_and_far_to_zero() {
+        let mut camera = Camera::new(0.0, 0.0, 0.0);
+        camera.position = Vec3::ZERO;
+        camera.parallel_half = 5.0;
+        let vp = view_proj(&camera, 16.0 / 9.0);
+
+        let near_clip = transform_point(&vp, [0.0, 0.0, -CAMERA_NEAR]);
+        let far_clip = transform_point(&vp, [0.0, 0.0, -camera.far]);
+        assert!(
+            (near_clip[2] / near_clip[3] - 1.0).abs() < 1.0e-6,
+            "near {near_clip:?}"
+        );
+        assert!(
+            (far_clip[2] / far_clip[3]).abs() < 1.0e-6,
+            "far {far_clip:?}"
+        );
+    }
 }

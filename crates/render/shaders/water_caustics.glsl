@@ -50,7 +50,7 @@ float river_focus(vec2 entry, float depth, float footprint) {
 vec3 caustic_receiver(vec3 base, vec2 uv, float surface_y) {
     if (water.right.w == 0.0 || water.sun.y <= 0.0) return base;
     float d = textureLod(scene_depth, uv, 0.0).r;
-    if (d >= 1.0) return base;
+    if (d <= 0.0) return base;
     vec2 screen = water_ndc(uv) * vec2(water.up.w, 1.0) * water.eye.w;
     vec3 view = water.forward.xyz + screen.x * water.right.xyz - screen.y * water.up.xyz;
     float z = forward_distance(d);

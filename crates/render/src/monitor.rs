@@ -54,7 +54,7 @@ impl MonitorView {
         let zoom = view_proj_with_near(sensor, ratio, NEAR);
         let panels = self
             .screens
-            .map(|slot| slot?.project(eye, aspect, size, &zoom, sensor.far));
+            .map(|slot| slot?.project(eye, aspect, size, &zoom));
         if panels.iter().all(Option::is_none) {
             return None;
         }
@@ -90,7 +90,6 @@ impl Screen {
         aspect: f32,
         size: [u32; 2],
         zoom: &[f32; 16],
-        far: f32,
     ) -> Option<Panel> {
         let (right, up, forward) = eye.basis();
         let clip = |v: Vec3| {
@@ -144,7 +143,7 @@ impl Screen {
         projection[12..].copy_from_slice(&[
             0.,
             0.,
-            min_w * far * NEAR / (NEAR - far),
+            min_w * NEAR,
             f32::NEG_INFINITY,
         ]);
         Some(Panel {

@@ -33,7 +33,7 @@ vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss, float range) {
         if (in_scope(at) != (v_zoom != 0)) break;
         if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(1.0)))) break;
         float depth = textureLod(scene_depth, at, 0.0).r;
-        if (depth < 1.0 && forward_distance(depth) <= z) {
+        if (depth > 0.0 && forward_distance(depth) <= z) {
             // Resolve the first crossing. A discontinuity with no receiver
             // within the thickness budget is a silhouette, not a hit.
             float hi = t;
@@ -45,7 +45,7 @@ vec3 reflect_scene(vec2 uv, vec3 ray, vec3 miss, float range) {
                 if (in_scope(candidate) != (v_zoom != 0)) return miss;
                 float d = textureLod(scene_depth, candidate, 0.0).r;
                 float dz = ahead - forward_distance(d);
-                if (d < 1.0 && dz >= 0.0) {
+                if (d > 0.0 && dz >= 0.0) {
                     hi = mid;
                     at = candidate;
                     gap = dz;

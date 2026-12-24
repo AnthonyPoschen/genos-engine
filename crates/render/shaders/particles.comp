@@ -123,7 +123,7 @@ float depth_fade(vec3 position, bool image) {
         uint y = min(uint(floor(uv.y * float(depth_h))), depth_h - 1u);
         sample_z = depth_buf.samples[y * depth_w + x];
     }
-    float delta = sample_z - ndc.z;
+    float delta = ndc.z - sample_z;
     if (delta < 0.0) {
         return -1.0;
     }

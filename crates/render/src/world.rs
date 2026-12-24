@@ -799,7 +799,7 @@ impl World {
         // The corner ray reaches the empty box before the centre ray can.
         let corner = (1.0 + camera.view_tan.powi(2) * (1.0 + aspect.powi(2))).sqrt();
         let near = (0.5 * clearance / corner).max(genos_scene::CAMERA_NEAR);
-        let relative_z = (camera.far * near) / (near - camera.far);
+        let relative_z = near;
         (genos_scene::view_proj_with_near(camera, aspect, near), relative_z)
     }
 

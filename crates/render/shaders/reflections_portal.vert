@@ -63,13 +63,12 @@ void main() {
     float h = 1.0 / tan(radians(GRADE_FOV_DEG) * GRADE_HALF);
     float w = h / aspect;
     const float near_z = GRADE_NEAR;
-    const float far_z = GRADE_FAR;
     mat4 proj = mat4(0.0);
     proj[0][0] = w;
     proj[1][1] = -h;
-    proj[2][2] = far_z / (near_z - far_z);
+    proj[2][2] = 0.0;
     proj[2][3] = -1.0;
-    proj[3][2] = (far_z * near_z) / (near_z - far_z);
+    proj[3][2] = near_z;
     vec3 rel = destination - eye;
     vec3 origin_cam = vec3(dot(right, rel), dot(up, rel), -dot(forward, rel));
     vec3 normal_cam = vec3(dot(right, plane_n), dot(up, plane_n), -dot(forward, plane_n));

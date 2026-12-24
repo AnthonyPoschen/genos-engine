@@ -277,7 +277,7 @@ fn gpu_matches_the_cpu_mirror_and_the_cap_holds() {
     draw(&mut life, &world(depth_settings.clone()), &camera);
     assert_eq!(life.device.particle_stats().alive, 1);
     depth_settings.rate = 0.0;
-    life.device.set_particle_depth(1, 1, &[0.0]);
+    life.device.set_particle_depth(1, 1, &[1.0]);
     let mut depth_cpu = CpuParticles::new();
     step_cpu(
         &mut depth_cpu,
@@ -308,7 +308,7 @@ fn gpu_matches_the_cpu_mirror_and_the_cap_holds() {
         &camera,
         1,
         1,
-        vec![0.0],
+        vec![1.0],
     );
     draw(&mut life, &world(depth_settings), &camera);
     let gpu = life.device.particle_positions().expect("depth");
@@ -316,7 +316,7 @@ fn gpu_matches_the_cpu_mirror_and_the_cap_holds() {
     assert!(peak <= POS_ABS, "depth step drifted {peak}");
     assert_eq!(
         life.device.particle_stats().alive, 0,
-        "a particle in front of the camera is behind depth 0"
+        "a particle in front of the camera is behind reversed-Z depth 1"
     );
     let depth_bytes = u64::from(width).saturating_mul(u64::from(height)) * 8;
     let vram = life.device.particle_stats().vram_bytes;

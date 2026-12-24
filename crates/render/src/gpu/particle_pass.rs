@@ -3054,7 +3054,7 @@ fn create_draw_pipe(
         flags: 0,
         test: u32::from(depth_test),
         write: 0,
-        compare: 3,
+        compare: 6,
         bounds: 0,
         stencil: 0,
         front_fail: 0,

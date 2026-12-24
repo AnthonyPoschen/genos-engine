@@ -7439,15 +7439,15 @@ impl Gpu {
                 flags: 0,
                 test: depth_on,
                 write: depth_write,
-                // LESS for the depth pass, LESS_OR_EQUAL after it: the same shape
-                // (scene.vert's invariant position) passes at the depth it wrote.
+                // GREATER for the reversed-Z depth pass, GREATER_OR_EQUAL after it:
+                // the same shape (scene.vert's invariant position) passes at the depth it wrote.
                 // EQUAL for a pass that only shades what the depth pass kept.
                 compare: if depth_only {
-                    1
+                    4
                 } else if self.depth_equal_only {
                     2
                 } else {
-                    3
+                    6
                 },
                 bounds: 0,
                 stencil: 0,

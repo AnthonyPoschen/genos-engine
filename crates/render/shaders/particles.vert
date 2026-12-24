@@ -62,7 +62,7 @@ void main() {
             vec2 extent = sqrt(sphere.xy*sphere.xy + (z*z-r*r));
             ray = clamp((sphere.xy*z + corner*r*extent)/(z*z-r*r), -projection.xy, projection.xy);
         }
-        float depth = projection.w/(projection.w-projection.z)*(1.0-projection.z/max(z,projection.z));
+        float depth = projection.z / max(z, projection.z);
         gl_Position = vec4(ray / vec2(projection.x,-projection.y), depth, 1.);
         return;
     }

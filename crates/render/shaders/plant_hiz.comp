@@ -1,5 +1,5 @@
 #version 450
-// One workgroup per 16x16 tile. Conventional depth clears to one, so a
+// One workgroup per 16x16 tile. Reversed-Z depth clears to zero, so a
 // single uncovered pixel prevents rejection at every enclosing level.
 layout(local_size_x=8, local_size_y=8) in;
 layout(binding=0) uniform sampler2D sceneDepth;
@@ -10,10 +10,10 @@ shared float fine[16];
 void main() {
     ivec2 at = ivec2(gl_GlobalInvocationID.xy)*2;
     ivec2 last = textureSize(sceneDepth, 0)-1;
-    float depth = 0.;
+    float depth = 1.;
     for (int y=0;y<2;y++)
         for (int x=0;x<2;x++)
-            depth = max(depth,texelFetch(sceneDepth,min(at+ivec2(x,y),last),0).r);
+            depth = min(depth,texelFetch(sceneDepth,min(at+ivec2(x,y),last),0).r);
     // Reduce the four lanes in each 4x4 block, then reduce the 16 blocks.
     uint tile = gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x;
     uvec2 p = gl_LocalInvocationID.xy;
@@ -22,14 +22,14 @@ void main() {
     samples[lane]=depth;
     barrier();
     if (((p.x|p.y)&1u)==0u) {
-        float d=max(max(samples[lane],samples[lane+1]),max(samples[lane+8],samples[lane+9]));
+        float d=min(min(samples[lane],samples[lane+1]),min(samples[lane+8],samples[lane+9]));
         fine[cell]=d;
         depths[tile*17+cell]=d;
     }
     barrier();
     if (lane==0) {
-        float d=0.;
-        for (uint i=0;i<16;i++) d=max(d,fine[i]);
+        float d=1.;
+        for (uint i=0;i<16;i++) d=min(d,fine[i]);
         depths[tile*17+16]=d;
     }
 }
