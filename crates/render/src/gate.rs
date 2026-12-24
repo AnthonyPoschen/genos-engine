@@ -186,6 +186,9 @@ pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
 /// Filter small opaque details from a pyramid of the published colour atlas.
 pub const ATLAS_MINIFY: &str = "atlas_minify";
 
+/// Write Nanite visibility-buffer shading directly into the live Lighting v3 G-buffer.
+pub const NANITE_VIS_GBUFFER: &str = "nanite_vis_gbuffer";
+
 /// Remap texture coordinates into the strips of an oversized atlas.
 pub const ATLAS_STRIPS: &str = "atlas_strips";
 
@@ -369,6 +372,7 @@ mod tests {
         assert!(super::guard(super::GPU_PLANT_HIZ));
         assert!(super::guard(super::SHAPE_GROWTH));
         assert!(super::guard(super::ATLAS_MINIFY));
+        assert!(super::guard(super::NANITE_VIS_GBUFFER));
         assert!(super::guard("unknown_guard"));
     }
 }

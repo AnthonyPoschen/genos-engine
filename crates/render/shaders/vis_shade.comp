@@ -61,7 +61,7 @@ layout(std430, binding = 6) readonly buffer BinPixels {
     uint bin_pixels[];
 };
 
-layout(std430, binding = 7) writeonly buffer GBuffer {
+layout(std430, binding = 7) buffer GBuffer {
     uvec4 header;
     uint words[];
 } gbuf;
@@ -236,6 +236,10 @@ void main() {
     if ((tri_id & NANITE_VOXEL_PRIM_FLAG) != 0u) {
         vec3 voxel_center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
         float distance_m = max(length(voxel_center - u.cam_pos_and_pad.xyz), 1.0e-6);
+        uint prev_bits = gbuf.words[base + 0u];
+        if (prev_bits != ~0u && uintBitsToFloat(prev_bits) < distance_m) {
+            return;
+        }
         vec3 axis = rec.cone_axis_cutoff.xyz;
         float axis_len = length(axis);
         vec3 local_normal = (axis_len > 1.0e-6) ? (axis / axis_len) : vec3(0.0, 1.0, 0.0);
@@ -354,6 +358,10 @@ void main() {
     }
 
     float distance_m = max(length(world_pos - u.cam_pos_and_pad.xyz), 1.0e-6);
+    uint prev_bits = gbuf.words[base + 0u];
+    if (prev_bits != ~0u && uintBitsToFloat(prev_bits) < distance_m) {
+        return;
+    }
     uint flags_occ = mat_flags & 1u;
 
     gbuf.words[base + 0u] = floatBitsToUint(distance_m);

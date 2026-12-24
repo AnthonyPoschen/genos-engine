@@ -7,6 +7,7 @@ use super::super::{check, Buffer, Gpu, Handle};
 
 pub(super) const TOP_OF_PIPE_STAGE: u32 = 0x1;
 pub(super) const DRAW_INDIRECT_STAGE: u32 = 0x2;
+pub(super) const FRAGMENT_STAGE: u32 = 0x80;
 pub(super) const COMPUTE_STAGE: u32 = 0x800;
 pub(super) const TRANSFER_STAGE: u32 = 0x1000;
 pub(super) const BOTTOM_OF_PIPE_STAGE: u32 = 0x2000;

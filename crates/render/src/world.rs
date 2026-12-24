@@ -588,6 +588,34 @@ pub struct MovingOccluder {
     pub cylinder: bool,
 }
 
+/// A GPU-driven Nanite cluster batch rendered directly into the live Lighting v3 G-buffer.
+#[derive(Clone, Debug)]
+pub struct NaniteBatch {
+    pub clusters: Vec<crate::nanite_vis::GpuClusterRecord>,
+    pub vertices: Vec<crate::NaniteClusterVertex>,
+    pub indices: Vec<u32>,
+    pub materials: Vec<crate::nanite_vis::NaniteMaterialDesc>,
+    pub instances: Vec<crate::gpu_scene::GpuInstanceRecord>,
+    pub color_atlas_rgba: Option<(Vec<u8>, u32, u32)>,
+    pub lod_error_px: f32,
+    pub sw_raster_tri_px: f32,
+}
+
+impl Default for NaniteBatch {
+    fn default() -> Self {
+        Self {
+            clusters: Vec::new(),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            materials: Vec::new(),
+            instances: Vec::new(),
+            color_atlas_rgba: None,
+            lod_error_px: 1.0,
+            sw_raster_tri_px: 1.0e9,
+        }
+    }
+}
+
 // An object slot can never have this index. Distinguish a leader (its own
 // index) from a standalone draw so removing one draw stays constant-time.
 const NO_TEXTURE_GROUP: usize = usize::MAX;
@@ -651,6 +679,10 @@ pub struct World {
     /// carries one record per shape (parent rotation in real, weight in dual.x).
     /// Omit all driver records for ordinary blended skinning at distance.
     pub correctives: std::collections::HashMap<usize, std::sync::Arc<crate::CorrectiveTable>>,
+    /// GPU-driven Nanite cluster batches shaded directly into the live Lighting v3 G-buffer.
+    pub(crate) nanite_batches: Vec<NaniteBatch>,
+    /// Monotonic revision bumped whenever `nanite_batches` changes.
+    pub(crate) nanite_revision: u64,
     /// Which scene this is, from its fixed layout (see `scene_identity`). The
     /// same scene built twice gets the same value. The renderer drops the surface cache when the
     /// value changes. The light key cannot do that: it changes every frame with
@@ -857,8 +889,96 @@ impl World {
             stream_textures: Vec::new(),
             skins: Vec::new(),
             correctives: std::collections::HashMap::new(),
+            nanite_batches: Vec::new(),
+            nanite_revision: 0,
             identity,
         }
+    }
+
+    /// Register a pre-built [`NaniteBatch`] to be rendered directly into the live
+    /// Lighting v3 G-buffer. Returns the batch index.
+    pub fn add_nanite_batch(&mut self, batch: NaniteBatch) -> usize {
+        let index = self.nanite_batches.len();
+        self.nanite_batches.push(batch);
+        self.nanite_revision = self.nanite_revision.wrapping_add(1).max(1);
+        index
+    }
+
+    /// Remove all registered Nanite cluster batches from the world.
+    pub fn clear_nanite_batches(&mut self) {
+        if !self.nanite_batches.is_empty() {
+            self.nanite_batches.clear();
+            self.nanite_revision = self.nanite_revision.wrapping_add(1).max(1);
+        }
+    }
+
+    /// Convert a cooked `.gcook` v3 [`genos_load::ClusterDag`] into a [`NaniteBatch`]
+    /// and register it on the world. Returns the batch index.
+    pub fn add_nanite_dag(
+        &mut self,
+        dag: &genos_load::ClusterDag,
+        instances: Vec<crate::gpu_scene::GpuInstanceRecord>,
+        materials: Vec<crate::nanite_vis::NaniteMaterialDesc>,
+        color_atlas_rgba: Option<(Vec<u8>, u32, u32)>,
+    ) -> usize {
+        let mut clusters = Vec::with_capacity(dag.clusters.len());
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+
+        for header in &dag.clusters {
+            let Some(page) = dag.page(header.page_id) else {
+                continue;
+            };
+            let v_start = usize::try_from(header.vertex_offset).unwrap_or(0);
+            let v_count = usize::from(header.vertex_count);
+            let i_start = usize::try_from(header.triangle_offset.saturating_mul(3)).unwrap_or(0);
+            let i_count = usize::from(header.triangle_count).saturating_mul(3);
+
+            let gpu_v_off = u32::try_from(vertices.len()).unwrap_or(0);
+            let gpu_i_off = u32::try_from(indices.len()).unwrap_or(0);
+
+            for local in 0..v_count {
+                let idx = v_start.saturating_add(local);
+                let pos = page
+                    .positions_q
+                    .get(idx)
+                    .map_or([0.0; 3], |&q| page.dequantize(q));
+                let nrm = page.normals.get(idx).copied().unwrap_or([0.0, 1.0, 0.0]);
+                let uv = page.uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
+                vertices.push(crate::NaniteClusterVertex {
+                    pos_u: [pos[0], pos[1], pos[2], uv[0]],
+                    normal_v: [nrm[0], nrm[1], nrm[2], uv[1]],
+                });
+            }
+            if let Some(slice) = page.indices.get(i_start..i_start.saturating_add(i_count)) {
+                indices.extend_from_slice(slice);
+            }
+
+            let child_group_id = if header.is_leaf {
+                crate::nanite_vis::INVALID_GPU_ID
+            } else {
+                header.group_id
+            };
+            let mut rec = crate::nanite_vis::GpuClusterRecord::from_header(
+                header,
+                0,
+                child_group_id,
+            );
+            rec.vertex_offset = gpu_v_off;
+            rec.index_offset = gpu_i_off;
+            clusters.push(rec);
+        }
+
+        self.add_nanite_batch(NaniteBatch {
+            clusters,
+            vertices,
+            indices,
+            materials,
+            instances,
+            color_atlas_rgba,
+            lod_error_px: 1.0,
+            sw_raster_tri_px: 1.0e9,
+        })
     }
 
     /// Object index used to collect a single texture footprint for related draws.

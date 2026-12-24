@@ -108,6 +108,8 @@ pub(super) struct PersistentBuffers {
     pub(super) normal_image: Image,
     pub(super) normal_ready: bool,
     pub(super) sampler: Handle,
+    pub(super) uploaded_revision: u64,
+    pub(super) uploaded_residency_bytes: u64,
 }
 
 impl Default for PersistentBuffers {
@@ -124,6 +126,7 @@ impl Default for PersistentBuffers {
             hiz_image: Image::empty(), hiz_ready: false,
             color_image: Image::empty(), color_dims: (0, 0), color_ready: false,
             normal_image: Image::empty(), normal_ready: false, sampler: null_mut(),
+            uploaded_revision: 0, uploaded_residency_bytes: 0,
         }
     }
 }

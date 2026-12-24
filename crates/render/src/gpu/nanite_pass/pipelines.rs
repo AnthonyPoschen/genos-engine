@@ -428,6 +428,15 @@ pub(super) fn update_full_descriptors(
     pipes: &PersistentPipelines,
     bufs: &PersistentBuffers,
 ) -> Result<(), String> {
+    update_full_descriptors_with_gbuf(gpu, pipes, bufs, bufs.gbuf.buffer)
+}
+
+pub(super) fn update_full_descriptors_with_gbuf(
+    gpu: &Gpu,
+    pipes: &PersistentPipelines,
+    bufs: &PersistentBuffers,
+    gbuf_buffer: Handle,
+) -> Result<(), String> {
     update_cull_descriptors(gpu, pipes, bufs)?;
 
     write_ubo_binding(gpu, pipes.sw_raster.desc_set, 0, bufs.sw_ubo.buffer);
@@ -476,7 +485,7 @@ pub(super) fn update_full_descriptors(
             bufs.indices.buffer,
             bufs.bin_counts.buffer,
             bufs.bin_pixels.buffer,
-            bufs.gbuf.buffer,
+            gbuf_buffer,
             bufs.instances.buffer,
             bufs.materials.buffer,
         ],

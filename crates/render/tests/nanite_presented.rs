@@ -1,0 +1,318 @@
+//! Presented-frame gate for live GPU-driven Nanite rendering through Lighting v3.
+//!
+//! Renders a cooked `.gcook` v3 `ClusterDag` (24x48 UV sphere, 128v/128t) registered
+//! on `World` via `World::add_nanite_dag` straight through the real `Renderer::draw`
+//! frame loop and Lighting v3 compute pipeline, depth-merged into `self.lighting.gbuf`.
+//!
+//! Passes with `NANITE_VIS_GBUFFER` enabled, and goes red under
+//! `GENOS_KNOCKOUT=nanite_vis_gbuffer` (`scripts/ci-gate-knockout.sh`).
+
+use genos_cook::build_cluster_dag;
+use genos_load::{GltfMesh, Primitive, LIMITS_128_128};
+use genos_render::gpu_scene::{GpuInstanceRecord, PipelineBin};
+use genos_render::nanite_vis::NaniteMaterialDesc;
+use genos_render::{Renderer, World, NANITE_VIS_GBUFFER};
+use genos_scene::{
+    AmbientMode, Camera, Floor, LampPickMode, Light, LightingPreset, LightingSettings, Scene, Vec3,
+    Wall,
+};
+
+fn make_uv_sphere_mesh(rings: u16, sectors: u16) -> GltfMesh {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut texcoords = Vec::new();
+    let mut indices = Vec::new();
+
+    for r in 0..=rings {
+        let v = f32::from(r) / f32::from(rings);
+        let theta = v * core::f32::consts::PI;
+        let (sin_t, cos_t) = theta.sin_cos();
+        for s in 0..=sectors {
+            let u = f32::from(s) / f32::from(sectors);
+            let phi = u * core::f32::consts::TAU;
+            let (sin_p, cos_p) = phi.sin_cos();
+            let nx = sin_t * cos_p;
+            let ny = cos_t;
+            let nz = sin_t * sin_p;
+            positions.push([nx, ny, nz]);
+            normals.push([nx, ny, nz]);
+            texcoords.push([u, v]);
+        }
+    }
+
+    let stride = u32::from(sectors) + 1;
+    for r in 0..u32::from(rings) {
+        for s in 0..u32::from(sectors) {
+            let i0 = r * stride + s;
+            let i1 = i0 + 1;
+            let i2 = (r + 1) * stride + s;
+            let i3 = i2 + 1;
+            indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
+        }
+    }
+
+    GltfMesh {
+        name: Some("nanite_presented_sphere".to_string()),
+        primitives: vec![Primitive {
+            positions,
+            normals,
+            texcoords,
+            indices,
+            material: Some(0),
+            ..Primitive::default()
+        }],
+    }
+}
+
+fn make_brick_atlas_rgba8(width: u32, height: u32) -> Vec<u8> {
+    let cap = usize::try_from(width.saturating_mul(height).saturating_mul(4)).unwrap_or(0);
+    let mut out = Vec::with_capacity(cap);
+    for y in 0..height {
+        let shift = if ((y / 8) & 1) == 0 { 0 } else { 8 };
+        for x in 0..width {
+            if ((x + shift) % 16) == 0 || (y % 8) == 0 {
+                out.extend_from_slice(&[218, 210, 198, 255]);
+            } else {
+                let jitter =
+                    u8::try_from((x.wrapping_mul(17) ^ y.wrapping_mul(31)) & 0x1F).unwrap_or(0);
+                out.extend_from_slice(&[
+                    195_u8.saturating_add(jitter),
+                    68_u8.saturating_add(jitter / 2),
+                    42_u8.saturating_add(jitter / 3),
+                    255,
+                ]);
+            }
+        }
+    }
+    out
+}
+
+fn write_uncompressed_png(path: &std::path::Path, width: u32, height: u32, rgb: &[u8]) {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFF_u32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+    fn adler32(data: &[u8]) -> u32 {
+        let (mut s1, mut s2) = (1_u32, 0_u32);
+        for &b in data {
+            s1 = (s1 + u32::from(b)) % 65_521;
+            s2 = (s2 + s1) % 65_521;
+        }
+        (s2 << 16) | s1
+    }
+    fn push_chunk(out: &mut Vec<u8>, kind: [u8; 4], payload: &[u8]) {
+        out.extend_from_slice(&u32::try_from(payload.len()).unwrap_or(0).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(payload);
+        out.extend_from_slice(&crc32(&out[start..]).to_be_bytes());
+    }
+    let row_bytes = usize::try_from(width).unwrap_or(0).saturating_mul(3);
+    let h_usize = usize::try_from(height).unwrap_or(0);
+    let mut raw = Vec::with_capacity(h_usize * (row_bytes + 1));
+    for y in 0..h_usize {
+        raw.push(0);
+        raw.extend_from_slice(&rgb[y * row_bytes..(y + 1) * row_bytes]);
+    }
+    let mut zlib = Vec::with_capacity(raw.len() + raw.len() / 65_535 * 5 + 16);
+    zlib.extend_from_slice(&[0x78, 0x01]);
+    let mut pos = 0;
+    while pos < raw.len() {
+        let len = (raw.len() - pos).min(65_535);
+        let len_u16 = u16::try_from(len).unwrap_or(0);
+        zlib.push(u8::from(pos + len == raw.len()));
+        zlib.extend_from_slice(&len_u16.to_le_bytes());
+        zlib.extend_from_slice(&(!len_u16).to_le_bytes());
+        zlib.extend_from_slice(&raw[pos..pos + len]);
+        pos += len;
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+    let mut png = Vec::with_capacity(zlib.len() + 128);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = [0_u8; 13];
+    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    push_chunk(&mut png, *b"IHDR", &ihdr);
+    push_chunk(&mut png, *b"IDAT", &zlib);
+    push_chunk(&mut png, *b"IEND", &[]);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, png);
+}
+
+fn build_lit_scene() -> Scene {
+    let mut settings = LightingSettings::preset(LightingPreset::Fallback);
+    settings.direct.max_lights = 0;
+    settings.direct.refresh_frames = 1;
+    settings.direct.resolution_scale = 1;
+    settings.direct.specular = true;
+    settings.sky = true;
+    settings.ambient.mode = AmbientMode::Off;
+    settings.shadows.enabled = true;
+    settings.gi.enabled = false;
+    settings.bounce.count = 0;
+    settings.probes.enabled = false;
+    settings.world_cache.enabled = false;
+    settings.lamp_pick.mode = LampPickMode::Off;
+    settings.lamp_pick.radius = 0;
+    settings.compose_reuse = false;
+    settings.restir_di = false;
+
+    let mut scene = Scene::from_lists(
+        Floor {
+            position: Vec3::ZERO,
+            half_x: 16.0,
+            half_z: 16.0,
+            color: [0.32, 0.34, 0.38],
+        },
+        vec![Wall {
+            position: Vec3::new(0.0, 0.0, -10.5),
+            half_x: 16.0,
+            half_z: 0.25,
+            height: 8.0,
+            base: 0.0,
+            color: [0.18, 0.22, 0.28],
+            absorption: 0.0,
+            reflectance: -1.0,
+            color_mix: -1.0,
+        }],
+        Vec::new(),
+        vec![
+            Light {
+                position: Vec3::new(3.5, 5.5, 2.0),
+                color: [16.0, 14.5, 12.5],
+                direction: Vec3::ZERO,
+            },
+            Light {
+                position: Vec3::new(-4.0, 3.8, 1.5),
+                color: [5.0, 6.5, 9.0],
+                direction: Vec3::ZERO,
+            },
+        ],
+    );
+    scene.ceiling = None;
+    scene.lighting = settings;
+    scene
+}
+
+fn build_sphere_instances() -> Vec<GpuInstanceRecord> {
+    let mut instances = Vec::with_capacity(6);
+    for row in 0_u32..2 {
+        for col in 0_u32..3 {
+            let idx = row * 3 + col;
+            let x = (f32::from(u8::try_from(col).unwrap_or(0)) - 1.0) * 2.55;
+            let y = 1.35 + f32::from(u8::try_from(row).unwrap_or(0)) * 2.15;
+            let z = -4.8 - f32::from(u8::try_from(row).unwrap_or(0)) * 0.9;
+            let angle = 0.45 * f32::from(u8::try_from(idx).unwrap_or(0));
+            let (s, c) = (angle * 0.5).sin_cos();
+            let scale = 0.85 + 0.08 * f32::from(u8::try_from(idx % 3).unwrap_or(0));
+            instances.push(GpuInstanceRecord::new(
+                [0, 0],
+                [x, y, z],
+                [0.0, s, 0.0, c],
+                scale,
+                PipelineBin::Opaque,
+                true,
+                false,
+                0,
+                0,
+                1.0,
+                1,
+                0,
+            ));
+        }
+    }
+    instances
+}
+
+#[test]
+fn nanite_meshes_render_through_live_lighting_v3_and_present() {
+    let width = 640_u32;
+    let height = 360_u32;
+    let Ok(mut renderer) = Renderer::open_offscreen(width, height) else {
+        panic!("Renderer::open_offscreen({width}, {height}) failed");
+    };
+
+    let mut world = World::from_scene(build_lit_scene());
+    let sphere = make_uv_sphere_mesh(24, 48);
+    let dag = build_cluster_dag(&sphere, LIMITS_128_128);
+    assert!(!dag.clusters.is_empty(), "cooked ClusterDag was empty");
+
+    let atlas_w = 64_u32;
+    let atlas_h = 64_u32;
+    let atlas_rgba = make_brick_atlas_rgba8(atlas_w, atlas_h);
+    let materials = vec![NaniteMaterialDesc {
+        base_color_factor: [1.0, 1.0, 1.0, 0.0],
+        emissive_rm: [0.0, 0.0, 0.0, NaniteMaterialDesc::pack_rm_flags(0.45, 0.05, 0)],
+        color_atlas_rect: [0.0, 0.0, 64.0, 64.0],
+        normal_atlas_rect: [0.0; 4],
+    }];
+    let instances = build_sphere_instances();
+    world.add_nanite_dag(&dag, instances, materials, Some((atlas_rgba, atlas_w, atlas_h)));
+
+    let mut camera = Camera::new(0.0, 2.8, 0.0);
+    camera.position = Vec3::new(0.0, 2.2, 2.8);
+    camera.pitch = -0.02;
+
+    // Render 2 frames so Lighting v3 + persistent Nanite buffers settle and prove multi-frame safety.
+    let mut presented = Vec::new();
+    for _ in 0..2 {
+        let frame = match renderer.draw(&world, &camera, true) {
+            Ok(Some(pixels)) => pixels,
+            Ok(None) => panic!("Renderer::draw returned no pixels on readback"),
+            Err(err) => panic!("Renderer::draw failed: {err}"),
+        };
+        presented = frame;
+    }
+
+    let expected_bytes = usize::try_from(width)
+        .unwrap_or(0)
+        .saturating_mul(usize::try_from(height).unwrap_or(0))
+        .saturating_mul(4);
+    assert_eq!(presented.len(), expected_bytes, "presented BGRA size mismatch");
+
+    // Convert BGRA8 presented frame to RGB8 and write visual proof PNG.
+    let mut rgb = Vec::with_capacity(presented.len() / 4 * 3);
+    let mut warm_lit_pixels = 0_u32;
+    let mut red_sum = 0_u64;
+    let mut blue_sum = 0_u64;
+    for bgra in presented.chunks_exact(4) {
+        let (b, g, r) = (bgra[0], bgra[1], bgra[2]);
+        rgb.extend_from_slice(&[r, g, b]);
+        // Warm red-brick Nanite spheres lit by the key lamp have R significantly above B.
+        if r > 60 && r > b.saturating_add(25) {
+            warm_lit_pixels = warm_lit_pixels.saturating_add(1);
+            red_sum = red_sum.saturating_add(u64::from(r));
+            blue_sum = blue_sum.saturating_add(u64::from(b));
+        }
+    }
+
+    let out_path = std::path::Path::new("genos-debug/nanite-presented/lit_presented.png");
+    write_uncompressed_png(out_path, width, height, &rgb);
+    println!(
+        "NANITE_PRESENTED width={width} height={height} warm_lit_pixels={warm_lit_pixels} red_sum={red_sum} blue_sum={blue_sum} png={}",
+        out_path.display()
+    );
+
+    assert!(
+        warm_lit_pixels >= 8_000,
+        "expected >= 8000 lit red-brick Nanite pixels in the presented Lighting v3 frame, got {warm_lit_pixels} (guard {NANITE_VIS_GBUFFER})"
+    );
+    assert!(
+        red_sum > blue_sum.saturating_mul(2),
+        "expected brick-red Nanite shading to dominate blue channel (red_sum={red_sum}, blue_sum={blue_sum}) (guard {NANITE_VIS_GBUFFER})"
+    );
+}

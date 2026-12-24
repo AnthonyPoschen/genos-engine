@@ -1604,7 +1604,7 @@ impl Renderer {
         self.gpu.sync_cone(world, [camera.position.x, camera.position.y, camera.position.z])?;
         self.gpu.set_froxel_frame(&world.scene, camera, aspect);
         checkpoint("scene");
-        if !self.gpu.record_and_submit(&matrix)? {
+        if !self.gpu.record_and_submit(world, &matrix, eye)? {
             return Ok(None);
         }
         self.gpu.temporal.submitted(camera);
@@ -4699,7 +4699,7 @@ impl Gpu {
         Ok(Some(self.swap_images[image]))
     }
 
-    fn record_and_submit(&mut self, matrix: &[f32; 16]) -> Result<bool, String> {
+    fn record_and_submit(&mut self, world: &World, matrix: &[f32; 16], eye: [f32; 3]) -> Result<bool, String> {
         if self.unfilled.dump_pct.is_some() {
             self.copy_picture = true;
         }
@@ -4807,6 +4807,8 @@ impl Gpu {
                     matrix,
                     !filtering && !lighting && self.glass_span.1 == 0,
                 );
+                self.diagnostics.pass(self.cmd, "nanite");
+                self.record_nanite_into_live_gbuf(world, self.extent_w, self.extent_h, matrix, eye)?;
                 self.color_layout[slot] = 6;
                 self.frame_stamp(slot, FrameStamp::Gbuffer);
                 self.froxel_wrote = false;

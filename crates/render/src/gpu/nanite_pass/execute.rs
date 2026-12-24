@@ -59,7 +59,7 @@ fn submit_and_wait(gpu: &Gpu, cmd: Handle, fence: Handle) -> Result<(), String> 
     gpu.wait_fence(fence, "nanite fence wait")
 }
 
-fn bind_compute(gpu: &Gpu, cmd: Handle, stage: &super::pipelines::ComputeStage) {
+pub(super) fn bind_compute(gpu: &Gpu, cmd: Handle, stage: &super::pipelines::ComputeStage) {
     // SAFETY: `cmd` is recording and `stage` holds valid pipeline/layout/descriptor set handles.
     unsafe {
         (gpu.fns.cmd_bind_pipe)(cmd, 1, stage.pipeline);

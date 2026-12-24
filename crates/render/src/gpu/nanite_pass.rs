@@ -4,6 +4,7 @@
 
 mod buffers;
 mod execute;
+mod live;
 mod pipelines;
 mod vk_ops;
 

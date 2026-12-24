@@ -95,6 +95,7 @@ tests=(
   "scope_picture:the_lens_makes_no_render_image:${SCOPE_ONE_VIEW_GUARD:-scope_one_view}"
   "atlas_stream:a_far_fine_draw_is_sharp_beside_a_near_coarse_one:${ATLAS_FINEST_GUARD:-atlas_finest_draw}"
   "atlas_stream:a_coarse_resident_mip_draws_a_ramp_not_a_step:${ATLAS_STRETCH_GUARD:-atlas_linear_stretch}"
+  "nanite_presented:nanite_meshes_render_through_live_lighting_v3_and_present:nanite_vis_gbuffer"
 )
 
 # The knockout feature must stay test-only, and it is never a default.
@@ -128,6 +129,7 @@ cargo test -p genos-render --test cone_specular -- --test-threads=1 --nocapture
 cargo test -p genos-render --test scope_picture -- --test-threads=1 --nocapture
 cargo test -p genos-render --test material_stream a_material_beyond_the_device_limit_keeps_its_colour -- --exact
 cargo test -p genos-render --test atlas_stream -- --test-threads=1 --nocapture
+cargo test -p genos-render --test nanite_presented -- --test-threads=1 --nocapture
 
 for entry in "${tests[@]}"; do
   binary=${entry%%:*}
