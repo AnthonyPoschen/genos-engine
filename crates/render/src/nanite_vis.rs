@@ -300,7 +300,7 @@ pub struct GpuInstanceTransform {
     pub col0: [f32; 4],
     /// `xyz` = basis Y column, `w` = `f32::from_bits((flags << 16) | skin_count)`.
     pub col1: [f32; 4],
-    /// `xyz` = basis Z column, `w` = `f32::from_bits(object_id)` (`0` = fallback `inst_idx + 1`).
+    /// `xyz` = basis Z column, `w` = `f32::from_bits(object_id)` (`INVALID_GPU_ID` = fallback `inst_idx + 1`).
     pub col2: [f32; 4],
     /// `xyz` = world translation in metres, `w` = conservative max axis scale (`> 0`).
     pub col3: [f32; 4],
@@ -313,7 +313,7 @@ impl Default for GpuInstanceTransform {
         Self {
             col0: [1.0, 0.0, 0.0, 0.0],
             col1: [0.0, 1.0, 0.0, 0.0],
-            col2: [0.0, 0.0, 1.0, 0.0],
+            col2: [0.0, 0.0, 1.0, f32::from_bits(INVALID_GPU_ID)],
             col3: [0.0, 0.0, 0.0, 1.0],
         }
     }
@@ -376,7 +376,7 @@ impl GpuInstanceTransform {
                 2.0 * (xz + qwy) * scale,
                 2.0 * (yz - qwx) * scale,
                 (1.0 - 2.0 * (xx + yy)) * scale,
-                f32::from_bits(0),
+                f32::from_bits(INVALID_GPU_ID),
             ],
             col3: [wx, wy, wz, scale.abs().max(1.0e-4)],
         }
@@ -449,14 +449,14 @@ impl GpuInstanceTransform {
         self.col3[3].abs().max(1.0e-4)
     }
 
-    /// Return the unpacked `object_id`, falling back to `inst_idx + 1` when zero.
+    /// Return the unpacked `object_id`, falling back to `inst_idx + 1` when `INVALID_GPU_ID`.
     #[must_use]
     pub const fn object_id(&self, inst_idx: u32) -> u32 {
         let oid = self.col2[3].to_bits();
-        if oid != 0 {
-            oid
-        } else {
+        if oid == INVALID_GPU_ID {
             inst_idx.saturating_add(1)
+        } else {
+            oid
         }
     }
 
@@ -499,7 +499,12 @@ impl Default for NaniteMaterialDesc {
     fn default() -> Self {
         Self {
             base_color_factor: [1.0, 1.0, 1.0, 0.0],
-            emissive_rm: [0.0, 0.0, 0.0, Self::pack_rm_flags(0.5, 0.0, 0)],
+            emissive_rm: [
+                0.0,
+                0.0,
+                0.0,
+                Self::pack_rm_flags(0.5, 0.0, crate::world::MAT_BASE | crate::world::MAT_PBR, false),
+            ],
             color_atlas_rect: [0.0; 4],
             normal_atlas_rect: [0.0; 4],
         }
@@ -507,23 +512,77 @@ impl Default for NaniteMaterialDesc {
 }
 
 impl NaniteMaterialDesc {
-    /// Pack `(roughness, metallic, flags)` into the `f32` bit pattern stored in `emissive_rm[3]`.
+    /// Pack `(roughness, metallic, mat_flags_32, two_sided)` into the `f32` bit pattern
+    /// stored in `emissive_rm[3]`:
+    /// - bits `0..8`: roughness byte
+    /// - bits `8..16`: metallic byte
+    /// - bits `16..24`: low `world_mat_flags` bits `0..=6` + `two_sided` at bit 7
+    /// - bits `24..32`: bit 24 = `MAT_TERRAIN`, bit 25 = `MAT_DETAIL_HEIGHT`
     #[must_use]
-    pub fn pack_rm_flags(roughness: f32, metallic: f32, flags: u8) -> f32 {
+    pub fn pack_rm_flags(roughness: f32, metallic: f32, mat_flags_32: u32, two_sided: bool) -> f32 {
         let r = pack_unorm_u8(roughness);
         let m = pack_unorm_u8(metallic);
-        let packed = r | (m << 8) | (u32::from(flags) << 16);
+        let low_flags = (mat_flags_32 & 0x7F) | if two_sided { 0x80 } else { 0 };
+        let high_flags = u32::from((mat_flags_32 & crate::world::MAT_TERRAIN) != 0)
+            | (u32::from((mat_flags_32 & crate::world::MAT_DETAIL_HEIGHT) != 0) << 1);
+        let packed = r | (m << 8) | (low_flags << 16) | (high_flags << 24);
         f32::from_bits(packed)
     }
 
-    /// Unpack `(roughness, metallic, flags)` from `emissive_rm[3]`.
+    /// Build a [`NaniteMaterialDesc`] matching `gbuffer.vert` / `gbuffer.frag` surface rules.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors World::Surface fields directly for G-buffer parity"
+    )]
     #[must_use]
-    pub fn unpack_rm_flags(&self) -> (f32, f32, u8) {
+    pub fn from_world_surface(
+        color: [f32; 3],
+        emission: [f32; 3],
+        color_rect: [f32; 4],
+        normal_rect: [f32; 4],
+        roughness: f32,
+        metallic: f32,
+        world_mat_flags: u32,
+        two_sided: bool,
+        cutoff: f32,
+    ) -> Self {
+        let rough = if roughness == 0.0 {
+            1.0
+        } else if roughness < 0.0 {
+            0.0
+        } else {
+            roughness.clamp(0.0, 1.0)
+        };
+        Self {
+            base_color_factor: [color[0], color[1], color[2], cutoff],
+            emissive_rm: [
+                emission[0],
+                emission[1],
+                emission[2],
+                Self::pack_rm_flags(rough, metallic, world_mat_flags, two_sided),
+            ],
+            color_atlas_rect: color_rect,
+            normal_atlas_rect: normal_rect,
+        }
+    }
+
+    /// Unpack `(roughness, metallic, world_mat_flags, two_sided)` from `emissive_rm[3]`.
+    #[must_use]
+    pub fn unpack_rm_flags(&self) -> (f32, f32, u32, bool) {
         let bits = self.emissive_rm[3].to_bits();
         let r = u8::try_from(bits & 0xFF).unwrap_or(0);
         let m = u8::try_from((bits >> 8) & 0xFF).unwrap_or(0);
-        let f = u8::try_from((bits >> 16) & 0xFF).unwrap_or(0);
-        (f32::from(r) / 255.0, f32::from(m) / 255.0, f)
+        let low_flags = (bits >> 16) & 0xFF;
+        let high_flags = (bits >> 24) & 0xFF;
+        let two_sided = (low_flags & 0x80) != 0;
+        let mut world_flags = low_flags & 0x7F;
+        if (high_flags & 1) != 0 {
+            world_flags |= crate::world::MAT_TERRAIN;
+        }
+        if (high_flags & 2) != 0 {
+            world_flags |= crate::world::MAT_DETAIL_HEIGHT;
+        }
+        (f32::from(r) / 255.0, f32::from(m) / 255.0, world_flags, two_sided)
     }
 }
 

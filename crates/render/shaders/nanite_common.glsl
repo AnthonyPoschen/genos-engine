@@ -39,7 +39,7 @@ uint cluster_vert_count(GpuClusterRecord r) {
 struct GpuInstanceTransform {
     vec4 col0; // xyz = basis X column, w = uintBitsToFloat(skin_base)
     vec4 col1; // xyz = basis Y column, w = uintBitsToFloat(skin_count_and_flags) (low 16 = skin_count, high 16 = flags: bit 0 = two_sided)
-    vec4 col2; // xyz = basis Z column, w = uintBitsToFloat(object_id) (0 means fallback inst_idx + 1u)
+    vec4 col2; // xyz = basis Z column, w = uintBitsToFloat(object_id) (NANITE_INVALID_ID means fallback inst_idx + 1u)
     vec4 col3; // xyz = world translation, w = conservative max axis scale (> 0)
 };
 
@@ -49,7 +49,7 @@ float nanite_inst_scale(GpuInstanceTransform t) {
 
 uint nanite_inst_object_id(GpuInstanceTransform t, uint inst_idx) {
     uint oid = floatBitsToUint(t.col2.w);
-    return oid != 0u ? oid : (inst_idx + 1u);
+    return (oid == NANITE_INVALID_ID) ? (inst_idx + 1u) : oid;
 }
 
 uint nanite_inst_skin_base(GpuInstanceTransform t) {

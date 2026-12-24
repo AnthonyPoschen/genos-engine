@@ -256,7 +256,17 @@ fn nanite_meshes_render_through_live_lighting_v3_and_present() {
     let atlas_rgba = make_brick_atlas_rgba8(atlas_w, atlas_h);
     let materials = vec![NaniteMaterialDesc {
         base_color_factor: [1.0, 1.0, 1.0, 0.0],
-        emissive_rm: [0.0, 0.0, 0.0, NaniteMaterialDesc::pack_rm_flags(0.45, 0.05, 0)],
+        emissive_rm: [
+            0.0,
+            0.0,
+            0.0,
+            NaniteMaterialDesc::pack_rm_flags(
+                0.45,
+                0.05,
+                genos_render::MAT_BASE | genos_render::MAT_PBR,
+                false,
+            ),
+        ],
         color_atlas_rect: [0.0, 0.0, 64.0, 64.0],
         normal_atlas_rect: [0.0; 4],
     }];
@@ -362,7 +372,17 @@ fn nanite_multi_batch_hybrid_hw_sw_and_hiz_present() {
     let atlas_rgba = make_brick_atlas_rgba8(atlas_w, atlas_h);
     let sphere_mats = vec![NaniteMaterialDesc {
         base_color_factor: [1.0, 1.0, 1.0, 0.0],
-        emissive_rm: [0.0, 0.0, 0.0, NaniteMaterialDesc::pack_rm_flags(0.45, 0.05, 0)],
+        emissive_rm: [
+            0.0,
+            0.0,
+            0.0,
+            NaniteMaterialDesc::pack_rm_flags(
+                0.45,
+                0.05,
+                genos_render::MAT_BASE | genos_render::MAT_PBR,
+                false,
+            ),
+        ],
         color_atlas_rect: [0.0, 0.0, 64.0, 64.0],
         normal_atlas_rect: [0.0; 4],
     }];
@@ -389,7 +409,17 @@ fn nanite_multi_batch_hybrid_hw_sw_and_hiz_present() {
     assert!(!b_clusters.is_empty());
     let pillar_mat = NaniteMaterialDesc {
         base_color_factor: [1.0, 1.0, 1.0, 0.0],
-        emissive_rm: [0.0, 0.0, 0.0, NaniteMaterialDesc::pack_rm_flags(0.35, 0.0, 0)],
+        emissive_rm: [
+            0.0,
+            0.0,
+            0.0,
+            NaniteMaterialDesc::pack_rm_flags(
+                0.35,
+                0.0,
+                genos_render::MAT_BASE | genos_render::MAT_PBR,
+                false,
+            ),
+        ],
         color_atlas_rect: [0.0; 4],
         normal_atlas_rect: [0.0; 4],
     };

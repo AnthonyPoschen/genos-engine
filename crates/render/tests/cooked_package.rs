@@ -387,6 +387,12 @@ fn compare(label: &str, source: &Path, out: &Path, check: bool) {
     let cold_cooked_ms = cold_c.elapsed().as_secs_f64() * 1e3;
     assert_eq!(report.fallback.len(), 0, "{:?}", report.fallback);
     assert_ne!(report.objects.len(), 0);
+    for &obj in &report.objects {
+        assert!(
+            base.cooked_dag(obj).is_some(),
+            "World::add_cooked must preserve .gcook v3 ClusterDag for object {obj}"
+        );
+    }
     let block_bytes = report.texture_bytes;
     let cooked_pic = settle(&mut app.window, &mut app.device, &base, &camera);
 
@@ -395,6 +401,9 @@ fn compare(label: &str, source: &Path, out: &Path, check: bool) {
     let warm = again.add_cooked(out, source, &place, false, true);
     let warm_cooked_ms = warm_c.elapsed().as_secs_f64() * 1e3;
     assert_eq!(warm.objects.len(), report.objects.len());
+    for &obj in &warm.objects {
+        assert!(again.cooked_dag(obj).is_some());
+    }
 
     let (sum, samples, p99) = picture_error(&gltf_pic, &cooked_pic);
     let mean = mean_text(sum, samples);

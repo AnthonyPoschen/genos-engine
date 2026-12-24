@@ -20,10 +20,11 @@ use crate::reversed_z::DEFAULT_NEAR_PLANE_M;
 
 use buffers::{
     collect_instance_transforms, compute_residency_layout, ensure_buffer, ensure_sampler_and_hiz,
-    extract_normalized_frustum_planes, physical_device_name, stage_nanite_textures,
-    u32_to_f32, ClusterCullUniforms, PersistentBuffers, ShadeUniforms, SwRasterUniforms,
-    DRAW_INDIRECT_BYTES, GBUF_HEADER_BYTES, MAX_PAGE_REQUESTS, USAGE_INDEX, USAGE_INDIRECT,
-    USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
+    extract_normalized_frustum_planes, extract_view_forward_and_ortho, physical_device_name,
+    stage_nanite_textures, u32_to_f32, ClusterCullUniforms, PersistentBuffers, ShadeUniforms,
+    SwRasterUniforms, DRAW_INDIRECT_BYTES, GBUF_HEADER_BYTES, MAX_PAGE_REQUESTS, USAGE_INDEX,
+    USAGE_INDIRECT, USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM,
+    USAGE_VERTEX,
 };
 use execute::{
     read_cull_timestamps, read_full_timestamps, record_and_submit_cull, record_and_submit_full,
@@ -402,11 +403,13 @@ impl Gpu {
             viewport_and_bin: [input.width, input.height, 0, bin_capacity],
             mesh_and_atlas: [clusters_per_mesh, 0, 0, 0],
             atlas_grids: [1, 1, 1, 1],
+            view_forward_and_ortho: extract_view_forward_and_ortho(&input.view_proj),
+            atlas_bases: [0, 0, 0, 0],
         };
 
         ensure_buffer(self, &mut pass.bufs.sw_ubo, 112, USAGE_UNIFORM, Memory::Upload)?;
         self.write_buffer(&pass.bufs.sw_ubo, pod_bytes(&sw_ubo))?;
-        ensure_buffer(self, &mut pass.bufs.shade_ubo, 128, USAGE_UNIFORM, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.shade_ubo, 160, USAGE_UNIFORM, Memory::Upload)?;
         self.write_buffer(&pass.bufs.shade_ubo, pod_bytes(&shade_ubo))?;
         let vert_bytes = u64::try_from(size_of_val(input.vertices)).map_err(|_| "vertex size".to_string())?;
         let idx_bytes = u64::try_from(size_of_val(input.indices)).map_err(|_| "index size".to_string())?;

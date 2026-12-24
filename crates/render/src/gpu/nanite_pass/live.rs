@@ -6,10 +6,10 @@ use std::mem::{size_of, size_of_val};
 use super::super::{pod_bytes, pod_slice, Gpu, Handle, Memory};
 use super::buffers::{
     compute_residency_layout, ensure_buffer, extract_normalized_frustum_planes,
-    stage_nanite_textures, u32_to_f32, ClassifyPush, ClusterCullUniforms, ShadeArgsPush,
-    ShadePush, ShadeUniforms, SwRasterUniforms, VoxelRasterUniforms, DRAW_INDIRECT_BYTES,
-    MAX_PAGE_REQUESTS, USAGE_INDEX, USAGE_INDIRECT, USAGE_STORAGE, USAGE_TRANSFER_DST,
-    USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
+    extract_view_forward_and_ortho, stage_nanite_textures, u32_to_f32, ClassifyPush,
+    ClusterCullUniforms, ShadeArgsPush, ShadePush, ShadeUniforms, SwRasterUniforms,
+    VoxelRasterUniforms, DRAW_INDIRECT_BYTES, MAX_PAGE_REQUESTS, USAGE_INDEX, USAGE_INDIRECT,
+    USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
 };
 use super::execute::bind_compute;
 use super::graphics::{
@@ -158,13 +158,32 @@ impl Gpu {
         let use_live_atlas = !pass.bufs.uploaded_has_color_override
             && !self.sampled_color.view.is_null()
             && !self.atlas_sampler.is_null();
-        let (atlas_binding, mesh_and_atlas, atlas_grids) = if use_live_atlas {
+        let (atlas_binding, mesh_and_atlas, atlas_grids, atlas_bases) = if use_live_atlas {
             let normal_view = if !self.sampled_normal.view.is_null() {
                 self.sampled_normal.view
             } else {
                 pass.bufs.normal_image.view
             };
             let grid_i32 = |v: u32| i32::try_from(v).unwrap_or(1).max(1);
+            let strips = crate::gate::guard(crate::gate::ATLAS_STRIPS);
+            let color_grid = if strips { self.atlas_layout[0].grid } else { [1, 1] };
+            let normal_grid = if strips { self.atlas_layout[1].grid } else { [1, 1] };
+            let color_base = if strips { self.atlas_layout[0].base } else { 0 };
+            let normal_base = if strips { self.atlas_layout[1].base } else { 0 };
+            let last_lod = |color: bool| -> u32 {
+                let slot = usize::from(!color);
+                if self.sampled_format[slot] == 37
+                    && crate::gate::guard(crate::gate::ATLAS_MINIFY)
+                    && self
+                        .stream_sources
+                        .iter()
+                        .any(|s| s.sampled && s.color == color && s.shown.is_some())
+                {
+                    self.sampled_mips[slot].saturating_sub(1)
+                } else {
+                    0
+                }
+            };
             (
                 AtlasBinding {
                     color_view: self.sampled_color.view,
@@ -173,11 +192,12 @@ impl Gpu {
                 },
                 [0, self.atlas_linear, self.atlas_lod[0], self.atlas_lod[1]],
                 [
-                    grid_i32(self.atlas_layout[0].grid[0]),
-                    grid_i32(self.atlas_layout[0].grid[1]),
-                    grid_i32(self.atlas_layout[1].grid[0]),
-                    grid_i32(self.atlas_layout[1].grid[1]),
+                    grid_i32(color_grid[0]),
+                    grid_i32(color_grid[1]),
+                    grid_i32(normal_grid[0]),
+                    grid_i32(normal_grid[1]),
                 ],
+                [color_base, normal_base, last_lod(true), last_lod(false)],
             )
         } else {
             (
@@ -188,6 +208,7 @@ impl Gpu {
                 },
                 [0, 0, 0, 0],
                 [1, 1, 1, 1],
+                [0, 0, 0, 0],
             )
         };
 
@@ -223,6 +244,8 @@ impl Gpu {
             viewport_and_bin: [width, height, 0, bin_capacity],
             mesh_and_atlas,
             atlas_grids,
+            view_forward_and_ortho: extract_view_forward_and_ortho(&view_proj),
+            atlas_bases,
         };
 
         let cull_ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(240);
@@ -232,7 +255,7 @@ impl Gpu {
         self.write_buffer(&pass.bufs.sw_ubo, pod_bytes(&sw_ubo))?;
         ensure_buffer(self, &mut pass.bufs.voxel_ubo, 96, USAGE_UNIFORM, Memory::Upload)?;
         self.write_buffer(&pass.bufs.voxel_ubo, pod_bytes(&voxel_ubo))?;
-        ensure_buffer(self, &mut pass.bufs.shade_ubo, 128, USAGE_UNIFORM, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.shade_ubo, 160, USAGE_UNIFORM, Memory::Upload)?;
         self.write_buffer(&pass.bufs.shade_ubo, pod_bytes(&shade_ubo))?;
 
         let req_bytes = u64::from(MAX_PAGE_REQUESTS)

@@ -341,7 +341,17 @@ fn nanite_full_gpu_pipeline_cull_raster_classify_shade_and_stream() {
     let atlas_rgba = make_brick_atlas_rgba8(atlas_w, atlas_h);
     let materials = [NaniteMaterialDesc {
         base_color_factor: [1.0, 1.0, 1.0, 0.0],
-        emissive_rm: [0.0, 0.0, 0.0, NaniteMaterialDesc::pack_rm_flags(0.55, 0.1, 0)],
+        emissive_rm: [
+            0.0,
+            0.0,
+            0.0,
+            NaniteMaterialDesc::pack_rm_flags(
+                0.55,
+                0.1,
+                genos_render::MAT_BASE | genos_render::MAT_PBR,
+                false,
+            ),
+        ],
         color_atlas_rect: [0.0, 0.0, 64.0, 64.0],
         normal_atlas_rect: [0.0; 4],
     }];

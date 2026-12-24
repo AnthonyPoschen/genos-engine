@@ -59,8 +59,10 @@ pub(super) struct ShadeUniforms {
     pub(super) viewport_and_bin: [u32; 4],
     pub(super) mesh_and_atlas: [u32; 4],
     pub(super) atlas_grids: [i32; 4],
+    pub(super) view_forward_and_ortho: [f32; 4],
+    pub(super) atlas_bases: [u32; 4],
 }
-const _: () = assert!(size_of::<ShadeUniforms>() == 128);
+const _: () = assert!(size_of::<ShadeUniforms>() == 160);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -346,6 +348,23 @@ pub(super) fn collect_instance_transforms(instances: &[GpuInstanceRecord]) -> Ve
         return vec![GpuInstanceTransform::default()];
     }
     instances.iter().filter(|inst| inst.is_visible()).map(GpuInstanceTransform::from_instance_record).collect()
+}
+
+pub(super) fn extract_view_forward_and_ortho(m: &[f32; 16]) -> [f32; 4] {
+    let r3 = [m[3], m[7], m[11]];
+    let r3_len2 = r3[0] * r3[0] + r3[1] * r3[1] + r3[2] * r3[2];
+    if r3_len2 < 1.0e-6 {
+        let f = [-m[2], -m[6], -m[10]];
+        let len = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+        if len > 1.0e-8 {
+            [f[0] / len, f[1] / len, f[2] / len, 1.0]
+        } else {
+            [0.0, 0.0, -1.0, 1.0]
+        }
+    } else {
+        let len = r3_len2.sqrt();
+        [r3[0] / len, r3[1] / len, r3[2] / len, 0.0]
+    }
 }
 
 pub(super) fn extract_normalized_frustum_planes(m: [f32; 16]) -> [[f32; 4]; 6] {

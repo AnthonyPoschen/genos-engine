@@ -886,6 +886,8 @@ fn cutover_shaders_compile_to_valid_spirv_and_structs_round_trip() {
     }
 
     // Mirrored (negative determinant) transform: diag(-1, 2, 1) must flip X normal and keep Y normal.
+    // Also verify literal object_id == 0 is preserved (static room geometry in Lighting v3),
+    // while GpuInstanceTransform::default() falls back to inst_idx + 1.
     let mirrored_cols = [
         -1.0, 0.0, 0.0, 0.0,
         0.0, 2.0, 0.0, 0.0,
@@ -893,6 +895,8 @@ fn cutover_shaders_compile_to_valid_spirv_and_structs_round_trip() {
         0.0, 0.0, 0.0, 1.0,
     ];
     let mir_tf = GpuInstanceTransform::from_matrix(mirrored_cols, 0, false);
+    assert_eq!(mir_tf.object_id(5), 0);
+    assert_eq!(GpuInstanceTransform::default().object_id(5), 6);
     let mir_nx = mir_tf.transform_normal([1.0, 0.0, 0.0]);
     assert!((mir_nx[0] + 1.0).abs() < 1.0e-5 && mir_nx[1].abs() < 1.0e-5 && mir_nx[2].abs() < 1.0e-5);
     let mir_ny = mir_tf.transform_normal([0.0, 1.0, 0.0]);
@@ -910,16 +914,60 @@ fn cutover_shaders_compile_to_valid_spirv_and_structs_round_trip() {
 
     // Verify NaniteMaterialDesc layout and roughness/metallic/flags + atlas rect packing.
     assert_eq!(std::mem::size_of::<NaniteMaterialDesc>(), 64);
+    let world_flags = genos_render::MAT_BASE
+        | genos_render::MAT_ALPHA_METAL
+        | genos_render::MAT_PBR
+        | genos_render::MAT_TERRAIN
+        | genos_render::MAT_DETAIL_HEIGHT;
     let mat = NaniteMaterialDesc {
         base_color_factor: [0.8, 0.4, 0.2, 0.5],
-        emissive_rm: [1.5, 0.25, 0.0, NaniteMaterialDesc::pack_rm_flags(0.65, 0.2, 0x03)],
+        emissive_rm: [
+            1.5,
+            0.25,
+            0.0,
+            NaniteMaterialDesc::pack_rm_flags(0.65, 0.2, world_flags, true),
+        ],
         color_atlas_rect: [64.0, 128.0, 256.0, 256.0],
         normal_atlas_rect: [320.0, 128.0, 256.0, 256.0],
     };
-    let (rough, metal, flags) = mat.unpack_rm_flags();
+    let (rough, metal, flags, two_sided) = mat.unpack_rm_flags();
     assert!((rough - 0.65).abs() <= 1.0 / 255.0 + 1.0e-5);
     assert!((metal - 0.2).abs() <= 1.0 / 255.0 + 1.0e-5);
-    assert_eq!(flags, 0x03);
+    assert_eq!(flags, world_flags);
+    assert!(two_sided);
     assert_eq!(mat.color_atlas_rect, [64.0, 128.0, 256.0, 256.0]);
     assert_eq!(mat.normal_atlas_rect, [320.0, 128.0, 256.0, 256.0]);
+
+    // Verify default material sets MAT_BASE | MAT_PBR and from_world_surface applies gbuffer.vert roughness rules.
+    let (_, _, def_flags, def_two_sided) = NaniteMaterialDesc::default().unpack_rm_flags();
+    assert_eq!(def_flags, genos_render::MAT_BASE | genos_render::MAT_PBR);
+    assert!(!def_two_sided);
+
+    let unset_rough = NaniteMaterialDesc::from_world_surface(
+        [1.0, 1.0, 1.0],
+        [0.0, 0.0, 0.0],
+        [0.0; 4],
+        [0.0; 4],
+        0.0,
+        0.0,
+        genos_render::MAT_BASE | genos_render::MAT_PBR,
+        false,
+        0.0,
+    );
+    assert!((unset_rough.unpack_rm_flags().0 - 1.0).abs() < 1.0e-5);
+
+    let mirror_rough = NaniteMaterialDesc::from_world_surface(
+        [1.0, 1.0, 1.0],
+        [0.0, 0.0, 0.0],
+        [0.0; 4],
+        [0.0; 4],
+        -1.0,
+        0.5,
+        genos_render::MAT_BASE | genos_render::MAT_PBR,
+        true,
+        0.25,
+    );
+    assert!(mirror_rough.unpack_rm_flags().0.abs() < 1.0e-5);
+    assert!(mirror_rough.unpack_rm_flags().3);
+    assert!((mirror_rough.base_color_factor[3] - 0.25).abs() < 1.0e-5);
 }

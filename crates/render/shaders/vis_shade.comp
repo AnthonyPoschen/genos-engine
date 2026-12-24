@@ -31,9 +31,11 @@ layout(std430, binding = 0) readonly buffer VisibilityBuffer {
 layout(std140, binding = 1) uniform ShadeUniforms {
     mat4 view_proj;
     vec4 cam_pos_and_pad;
-    uvec4 viewport_and_bin; // x = width, y = height, z = material_id, w = bin_capacity
-    uvec4 mesh_and_atlas;   // x = reserved, y = color_linear, z = color_lod, w = normal_lod
-    ivec4 atlas_grids;      // xy = color_grid, zw = normal_grid
+    uvec4 viewport_and_bin;      // x = width, y = height, z = material_id, w = bin_capacity
+    uvec4 mesh_and_atlas;        // x = reserved, y = color_linear, z = color_lod, w = normal_lod
+    ivec4 atlas_grids;           // xy = color_grid, zw = normal_grid
+    vec4 view_forward_and_ortho; // xyz = view_forward, w = parallel_half > 0 ? 1.0 : 0.0
+    uvec4 atlas_bases;           // x = color_base, y = normal_base, z = color_last_lod, w = normal_last_lod
 } u;
 
 layout(std430, binding = 2) readonly buffer Clusters {
@@ -131,11 +133,16 @@ ivec2 nanite_atlas_texel(ivec2 p, ivec2 tile, ivec2 grid) {
     return p;
 }
 
-int select_atlas_lod(sampler2D atlas, vec4 rect, vec2 ddx_uv, vec2 ddy_uv, uint min_lod) {
+int select_atlas_lod(sampler2D atlas, vec4 rect, vec2 ddx_uv, vec2 ddy_uv, uint min_lod, uint last_lod) {
     int max_mip = max(textureQueryLevels(atlas) - 1, 0);
+    int lo_mip = clamp(int(min_lod), 0, max_mip);
+    if (last_lod == 0u) {
+        return lo_mip;
+    }
+    int hi_mip = max(lo_mip, min(max_mip, int(last_lod)));
     float footprint = max(length(ddx_uv * rect.zw), length(ddy_uv * rect.zw));
     int computed = int(floor(log2(max(footprint, 1.0)) + 0.5));
-    return clamp(max(computed, int(min_lod)), 0, max_mip);
+    return clamp(computed, lo_mip, hi_mip);
 }
 
 vec4 sample_atlas_bilinear(sampler2D atlas, ivec2 raw_grid, vec4 rect, vec2 uv, int lod) {
@@ -223,9 +230,10 @@ void main() {
     NaniteMaterialDesc mat = materials[safe_mat];
 
     uint rm_bits = floatBitsToUint(mat.emissive_rm.w);
-    float roughness = clamp(float(rm_bits & 0xFFu) / 255.0, 0.04, 1.0);
+    float roughness = float(rm_bits & 0xFFu) / 255.0;
     float metallic = float((rm_bits >> 8u) & 0xFFu) / 255.0;
-    uint mat_flags = (rm_bits >> 16u) & 0xFFu;
+    uint low_flags = (rm_bits >> 16u) & 0xFFu;
+    uint high_flags = (rm_bits >> 24u) & 0xFFu;
     vec3 emission = max(mat.emissive_rm.rgb, vec3(0.0));
 
     uint base = pixel_idx * GBUF_STRIDE;
@@ -234,7 +242,10 @@ void main() {
     // and shade directly from cluster/voxel metadata + NaniteMaterialDesc.
     if ((tri_id & NANITE_VOXEL_PRIM_FLAG) != 0u) {
         vec3 voxel_center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
-        float distance_m = max(length(voxel_center - u.cam_pos_and_pad.xyz), 1.0e-6);
+        vec3 voxel_from_eye = voxel_center - u.cam_pos_and_pad.xyz;
+        float distance_m = (u.view_forward_and_ortho.w > 0.0)
+            ? max(dot(voxel_from_eye, u.view_forward_and_ortho.xyz), 1.0e-6)
+            : max(length(voxel_from_eye), 1.0e-6);
         uint prev_bits = gbuf.words[base + 0u];
         if (prev_bits != ~0u && uintBitsToFloat(prev_bits) < distance_m) {
             return;
@@ -244,13 +255,18 @@ void main() {
         vec3 local_normal = (axis_len > 1.0e-6) ? (axis / axis_len) : vec3(0.0, 1.0, 0.0);
         vec3 normal = nanite_transform_normal(inst, local_normal);
         vec3 albedo = clamp(mat.base_color_factor.rgb, vec3(0.0), vec3(1.0));
+        uint gbuf_flags = ((low_flags & 1u) != 0u ? GBUF_FLAG_BASE : 0u)
+            | ((low_flags & 16u) != 0u ? GBUF_FLAG_PBR : 0u);
         gbuf.words[base + 0u] = floatBitsToUint(distance_m);
         gbuf.words[base + 1u] = lighting_pack_normal(normal);
-        gbuf.words[base + 2u] = packUnorm4x8(vec4(albedo, 0.0)) | 1u; // bit 0: two-sided foliage
+        gbuf.words[base + 2u] = packUnorm4x8(vec4(albedo, 1.0 / 255.0));
         gbuf.words[base + 3u] = lighting_pack_rgb9e5(emission);
-        gbuf.words[base + 4u] = packUnorm4x8(vec4(roughness, metallic, 0.0, 0.0))
-            | ((GBUF_FLAG_BASE | GBUF_FLAG_PBR) << 24u)
-            | lighting_pack_surface_normal(normal);
+        gbuf.words[base + 4u] = packUnorm4x8(vec4(
+            clamp(roughness, 0.0, 1.0),
+            clamp(metallic, 0.0, 1.0),
+            0.0,
+            float(gbuf_flags) / 255.0
+        )) | lighting_pack_surface_normal(normal);
         gbuf.words[base + 5u] = nanite_inst_object_id(inst, inst_idx);
         return;
     }
@@ -302,78 +318,131 @@ void main() {
     vec3 vc2 = nanite_vertex_color(v2);
     vec3 vertex_color = vc0 * bary.x + vc1 * bary.y + vc2 * bary.z;
 
+    bool two_sided = ((low_flags & 128u) != 0u) || ((nanite_inst_flags(inst) & 1u) != 0u);
+    bool is_terrain = (high_flags & 1u) != 0u;
+    vec3 from_eye = world_pos - u.cam_pos_and_pad.xyz;
+    vec3 to_eye = (u.view_forward_and_ortho.w > 0.0) ? -u.view_forward_and_ortho.xyz : -from_eye;
+    vec3 face = cross(p1 - p0, p2 - p0);
+    if (dot(face, to_eye) < 0.0) {
+        face = -face;
+    }
+    bool inside_out = false;
+    if (!two_sided && !is_terrain && dot(vertex_normal, face) < 0.0) {
+        vertex_normal = -vertex_normal;
+        inside_out = true;
+    }
+
+    vec4 color_rect = mat.color_atlas_rect * exp2(-float(u.atlas_bases.x));
+    vec4 normal_rect = mat.normal_atlas_rect * exp2(-float(u.atlas_bases.y));
+
     // Sample real BC7/RGBA8 base colour atlas when a valid rect is present.
-    vec3 albedo = mat.base_color_factor.rgb;
-    if (mat.color_atlas_rect.z > 0.5 && mat.color_atlas_rect.w > 0.5 && uv.x >= 0.0) {
+    vec3 albedo = mat.base_color_factor.rgb * vertex_color;
+    if (color_rect.z > 0.5 && color_rect.w > 0.5 && uv.x >= 0.0) {
         int color_lod = select_atlas_lod(
             material_color,
-            mat.color_atlas_rect,
+            color_rect,
             ddx_uv,
             ddy_uv,
-            u.mesh_and_atlas.z
+            u.mesh_and_atlas.z,
+            u.atlas_bases.z
         );
-        vec3 texel = sample_atlas_bilinear(
+        vec4 texel = sample_atlas_bilinear(
             material_color,
             u.atlas_grids.xy,
-            mat.color_atlas_rect,
+            color_rect,
             uv,
             color_lod
-        ).rgb;
+        );
+        vec3 rgb = texel.rgb;
         if (u.mesh_and_atlas.y == 0u) {
-            texel = srgb_to_linear(texel);
+            rgb = srgb_to_linear(rgb);
         }
-        albedo *= texel;
+        albedo *= rgb;
+        if ((low_flags & 2u) != 0u) {
+            metallic = texel.a;
+        }
     }
-    albedo = clamp(albedo * vertex_color, vec3(0.0), vec3(1.0));
 
-    // Perturb shading normal with BC5/RGBA8 normal atlas via screen-space cotangent frame.
+    // Perturb shading normal with BC5/RGBA8 normal atlas via screen-space cotangent frame (ADR 0035).
     vec3 shading_normal = vertex_normal;
-    if (mat.normal_atlas_rect.z > 0.5 && mat.normal_atlas_rect.w > 0.5 && uv.x >= 0.0) {
-        int normal_lod = select_atlas_lod(
-            material_normal,
-            mat.normal_atlas_rect,
-            ddx_uv,
-            ddy_uv,
-            u.mesh_and_atlas.w
-        );
-        vec3 mapped = sample_atlas_bilinear(
-            material_normal,
-            u.atlas_grids.zw,
-            mat.normal_atlas_rect,
-            uv,
-            normal_lod
-        ).rgb;
-        shading_normal = perturb_normal_cotangent(
-            vertex_normal,
-            ddx_pos,
-            ddy_pos,
-            ddx_uv,
-            ddy_uv,
-            mapped
-        );
+    uint surface_normal = 0u;
+    if (normal_rect.z > 0.5 && normal_rect.w > 0.5 && uv.x >= 0.0) {
+        bool want_normal = (low_flags & 8u) == 0u;
+        bool want_rough = (low_flags & 4u) != 0u;
+        bool want_cavity = (low_flags & 64u) != 0u;
+        if (want_normal || want_rough || want_cavity) {
+            int normal_lod = select_atlas_lod(
+                material_normal,
+                normal_rect,
+                ddx_uv,
+                ddy_uv,
+                u.mesh_and_atlas.w,
+                u.atlas_bases.w
+            );
+            vec4 norm_tex = sample_atlas_bilinear(
+                material_normal,
+                u.atlas_grids.zw,
+                normal_rect,
+                uv,
+                normal_lod
+            );
+            if (want_normal) {
+                vec2 xy = norm_tex.xy * 2.0 - 1.0;
+                float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
+                vec3 mapped = vec3(norm_tex.xy, z * 0.5 + 0.5);
+                surface_normal = lighting_pack_surface_normal(vertex_normal);
+                shading_normal = perturb_normal_cotangent(
+                    vertex_normal,
+                    ddx_pos,
+                    ddy_pos,
+                    ddx_uv,
+                    ddy_uv,
+                    mapped
+                );
+            }
+            if (want_rough) {
+                roughness = norm_tex.a;
+            }
+            if (want_cavity) {
+                albedo *= norm_tex.b;
+            }
+        }
     }
 
-    // Geometric triangle normal for shadow-ray origin offset in Lighting v3.
-    vec3 raw_geo = cross(p1 - p0, p2 - p0);
-    float geo_len = length(raw_geo);
-    vec3 geo_normal = (geo_len > 1.0e-8) ? (raw_geo / geo_len) : vertex_normal;
-    if (dot(geo_normal, vertex_normal) < 0.0) {
-        geo_normal = -geo_normal;
-    }
-
-    float distance_m = max(length(world_pos - u.cam_pos_and_pad.xyz), 1.0e-6);
+    float distance_m = (u.view_forward_and_ortho.w > 0.0)
+        ? max(dot(from_eye, u.view_forward_and_ortho.xyz), 1.0e-6)
+        : max(length(from_eye), 1.0e-6);
     uint prev_bits = gbuf.words[base + 0u];
     if (prev_bits != ~0u && uintBitsToFloat(prev_bits) < distance_m) {
         return;
     }
-    uint flags_occ = (mat_flags | nanite_inst_flags(inst)) & 1u;
+
+    const float GBUF_BAYER[16] = float[16](
+        0.0, 8.0, 2.0, 10.0,
+        12.0, 4.0, 14.0, 6.0,
+        3.0, 11.0, 1.0, 9.0,
+        15.0, 7.0, 13.0, 5.0
+    );
+    ivec2 cell = ivec2(px_x & 3u, px_y & 3u);
+    float dither = ((GBUF_BAYER[cell.y * 4 + cell.x] + 0.5) / 16.0 - 0.5) / 255.0;
+    vec3 stored_albedo = clamp(albedo + dither, 0.0, 1.0);
+    if (inside_out) {
+        stored_albedo = vec3(0.0);
+        emission = vec3(0.0);
+    }
+
+    uint gbuf_flags = ((low_flags & 1u) != 0u ? GBUF_FLAG_BASE : 0u)
+        | ((low_flags & 16u) != 0u ? GBUF_FLAG_PBR : 0u);
 
     gbuf.words[base + 0u] = floatBitsToUint(distance_m);
     gbuf.words[base + 1u] = lighting_pack_normal(shading_normal);
-    gbuf.words[base + 2u] = packUnorm4x8(vec4(albedo, 0.0)) | flags_occ;
+    gbuf.words[base + 2u] = packUnorm4x8(vec4(stored_albedo, two_sided ? (1.0 / 255.0) : 0.0));
     gbuf.words[base + 3u] = lighting_pack_rgb9e5(emission);
-    gbuf.words[base + 4u] = packUnorm4x8(vec4(roughness, metallic, 0.0, 0.0))
-        | ((GBUF_FLAG_BASE | GBUF_FLAG_PBR) << 24u)
-        | lighting_pack_surface_normal(geo_normal);
+    gbuf.words[base + 4u] = packUnorm4x8(vec4(
+        clamp(roughness, 0.0, 1.0),
+        clamp(metallic, 0.0, 1.0),
+        0.0,
+        float(gbuf_flags) / 255.0
+    )) | surface_normal;
     gbuf.words[base + 5u] = nanite_inst_object_id(inst, inst_idx);
 }

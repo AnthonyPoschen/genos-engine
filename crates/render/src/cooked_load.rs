@@ -6,15 +6,16 @@
 //! mesh stays the rigid `.gcook` geometry.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use genos_load::{
-    decode_geometry, decode_images, decode_skin, image_spaces, sha256, skin_path, CookedImage,
-    DecodedSkin, GltfScene, MipSpace, Package,
+    decode_geometry, decode_images, decode_skin, image_spaces, sha256, skin_path, ClusterDag,
+    CookedImage, DecodedSkin, GltfScene, MipSpace, Package,
 };
 
 use crate::material_stream::MipLevel;
-use crate::world::{MaterialAtlas, Surface, World};
+use crate::world::{DrawKind, MaterialAtlas, Surface, World};
 
 /// Where an opt-in cooked package lives. Unset keeps the glTF and PNG path.
 #[derive(Clone, Debug, Default)]
@@ -79,6 +80,7 @@ impl World {
         } else {
             self.add_gltf_cooked(&scene.scene, &scene.cooked, place, affects_light)
         };
+        self.attach_cooked_dags(&scene.scene, scene.cluster_dags, &objects);
         let texture_bytes = block_bytes(&self.color_atlas) + block_bytes(&self.normal_atlas);
         CookedReport {
             objects,
@@ -87,11 +89,68 @@ impl World {
             texture_bytes,
         }
     }
+
+    fn attach_cooked_dags(
+        &mut self,
+        scene: &GltfScene,
+        cluster_dags: Vec<ClusterDag>,
+        objects: &[usize],
+    ) {
+        if cluster_dags.is_empty() || objects.is_empty() {
+            return;
+        }
+        let arc_dags: Vec<Arc<ClusterDag>> = cluster_dags.into_iter().map(Arc::new).collect();
+        let mut obj_iter = objects.iter().copied();
+        for instance in &scene.instances {
+            let Some(mesh) = scene.meshes.get(instance.mesh) else {
+                continue;
+            };
+            let dag = arc_dags
+                .get(instance.mesh)
+                .filter(|d| !d.clusters.is_empty());
+            for primitive in &mesh.primitives {
+                if primitive.indices.is_empty() {
+                    continue;
+                }
+                let has_vertices = primitive
+                    .indices
+                    .iter()
+                    .any(|&idx| usize::try_from(idx).is_ok_and(|i| i < primitive.positions.len()));
+                if !has_vertices {
+                    continue;
+                }
+                let Some(obj_idx) = obj_iter.next() else {
+                    return;
+                };
+                let Some(dag) = dag else {
+                    continue;
+                };
+                if instance.skin.is_some() {
+                    continue;
+                }
+                let is_rigid_opaque = self.objects.get(obj_idx).is_some_and(|obj| {
+                    matches!(
+                        obj.kind,
+                        DrawKind::Mesh { surface, .. }
+                            if surface.is_none_or(|s| {
+                                self.surfaces
+                                    .get(s)
+                                    .is_none_or(|surf| surf.glass.is_none() && !surf.mirror)
+                            })
+                    )
+                });
+                if is_rigid_opaque {
+                    self.cooked_dags.insert(obj_idx, Arc::clone(dag));
+                }
+            }
+        }
+    }
 }
 
 struct Loaded {
     scene: GltfScene,
     cooked: Vec<CookedImage>,
+    cluster_dags: Vec<ClusterDag>,
 }
 
 fn load_scene(
@@ -119,6 +178,7 @@ fn load_scene(
     let mut scene = genos_load::load_gltf_file(source).map_err(|e| e.to_string())?;
     scene.meshes = geom.meshes;
     scene.instances = geom.instances;
+    let cluster_dags = geom.cluster_dags;
     scene.skins.clear();
     scene.clips.clear();
     scene.skin_notes.clear();
@@ -142,12 +202,14 @@ fn load_scene(
         return Ok(Loaded {
             scene,
             cooked: Vec::new(),
+            cluster_dags,
         });
     }
     if !line.contains(" gtex=") {
         return Ok(Loaded {
             scene,
             cooked: Vec::new(),
+            cluster_dags,
         });
     }
     let images = decode_images(
@@ -157,6 +219,7 @@ fn load_scene(
     Ok(Loaded {
         scene,
         cooked: images.images,
+        cluster_dags,
     })
 }
 

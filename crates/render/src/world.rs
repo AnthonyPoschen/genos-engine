@@ -692,6 +692,8 @@ pub struct World {
     pub(crate) nanite_batches: Vec<NaniteBatch>,
     /// Monotonic revision bumped whenever `nanite_batches` changes.
     pub(crate) nanite_revision: u64,
+    /// Pre-cooked `.gcook` v3 Nanite cluster DAGs keyed by `World::objects` index.
+    pub(crate) cooked_dags: std::collections::HashMap<usize, std::sync::Arc<genos_load::ClusterDag>>,
     /// Which scene this is, from its fixed layout (see `scene_identity`). The
     /// same scene built twice gets the same value. The renderer drops the surface cache when the
     /// value changes. The light key cannot do that: it changes every frame with
@@ -900,8 +902,14 @@ impl World {
             correctives: std::collections::HashMap::new(),
             nanite_batches: Vec::new(),
             nanite_revision: 0,
+            cooked_dags: std::collections::HashMap::new(),
             identity,
         }
+    }
+
+    /// Return the pre-cooked `.gcook` v3 [`genos_load::ClusterDag`] for `object_index`, if any.
+    pub fn cooked_dag(&self, object_index: usize) -> Option<&std::sync::Arc<genos_load::ClusterDag>> {
+        self.cooked_dags.get(&object_index)
     }
 
     /// Register a pre-built [`NaniteBatch`] to be rendered directly into the live
