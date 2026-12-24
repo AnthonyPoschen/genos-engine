@@ -181,6 +181,7 @@ mod exposure;
 mod compute_batch;
 mod fog;
 mod media_check;
+mod nanite_caps;
 mod nanite_pass;
 pub use nanite_pass::{NaniteGpuFrameInput, NaniteGpuFrameReport};
 mod opening;
@@ -2438,6 +2439,8 @@ struct Gpu {
     plants: plant_inputs::Inputs,
     /// The device enabled `textureCompressionBC`.
     bc_textures: bool,
+    nanite_caps: crate::nanite_raster::DeviceRasterCaps,
+    draw_indirect_count: bool,
     /// One texel copied from the colour atlas by the transfer. The CPU never
     /// stores a mip byte here.
     atlas_readback: Buffer,
@@ -3031,7 +3034,7 @@ impl Gpu {
                 app_version: 1,
                 engine: app_name.as_ptr() as *const c_char,
                 engine_version: 1,
-                api: if native_library(Antialias::Fsr).is_some() || native_library(Antialias::Dlaa).is_some() { API_VERSION | (2 << 12) } else { API_VERSION },
+                api: nanite_caps::instance_api_version(get_instance, if native_library(Antialias::Fsr).is_some() || native_library(Antialias::Dlaa).is_some() { API_VERSION | (2 << 12) } else { API_VERSION }),
             };
             #[repr(C)]
             struct InstInfo {
@@ -3325,9 +3328,13 @@ impl Gpu {
                 features: *const c_void,
             }
             let native_address = NativeAddress::enable(&mut dev_exts, &dev_listed, dev_ext_count);
+            let mut nanite_enable = nanite_caps::NaniteDeviceEnable::prepare(
+                (get_instance, instance, physical), has_props2, &prop_bytes, have[40] != 0,
+                &mut dev_exts, &dev_listed, dev_ext_count,
+            );
             let dev_info = DevInfo {
                 s_type: 3,
-                next: native_address.as_ref().map_or(std::ptr::null(), |a| std::ptr::from_ref(a).cast()),
+                next: nanite_enable.chain_onto(native_address.as_ref().map_or(std::ptr::null(), |a| std::ptr::from_ref(a).cast())),
                 flags: 0,
                 queue_count: queue_info_count,
                 queues: queue_infos.as_ptr(),
@@ -3478,6 +3485,8 @@ impl Gpu {
                 },
                 plants: plant_inputs::Inputs::default(),
                 bc_textures,
+                nanite_caps: nanite_enable.caps(),
+                draw_indirect_count: nanite_enable.draw_indirect_count(),
                 atlas_readback: Buffer::empty(),
                 page_readback: Buffer::empty(),
                 material_key: 0,
