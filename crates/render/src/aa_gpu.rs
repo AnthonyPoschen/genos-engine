@@ -365,14 +365,9 @@ impl Gpu {
     }
 
     fn raster_scene_after_nanite(&self, fb: Handle, width: u32, height: u32, matrix: &[f32; 16], overlay: bool) {
-        if self.plants.hiz || self.skin_draws.hiz {
+        if self.skin_draws.hiz {
             self.record_hiz();
-            if self.plants.hiz {
-                self.record_plants(true);
-            }
-            if self.skin_draws.hiz {
-                self.record_skin_draws();
-            }
+            self.record_skin_draws();
         }
         let has_legacy_draws = self.draws.iter().any(|d| !self.is_nanite_skipped(d.instance));
         let draw_overlay = overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null();
@@ -448,7 +443,7 @@ impl Gpu {
             clear_count: u32,
             clears: *const f32,
         }
-        let pass = if (self.plants.hiz || self.skin_draws.hiz || self.store_scene_depth || self.glass_span.1 > 0 || self.reflection.enabled) && !self.render_pass_store.is_null() {
+        let pass = if (self.skin_draws.hiz || self.store_scene_depth || self.glass_span.1 > 0 || self.reflection.enabled) && !self.render_pass_store.is_null() {
             self.render_pass_store
         } else {
             self.render_pass
@@ -472,7 +467,7 @@ impl Gpu {
             // Render opaque occluders for both projections before testing plants.
             // A native scope uses disjoint pixel masks in the same depth image.
             for early in [true, false] {
-                if early && !(self.plants.hiz || self.skin_draws.hiz) {
+                if early && !self.skin_draws.hiz {
                     continue;
                 }
                 (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
@@ -480,9 +475,6 @@ impl Gpu {
                 if early {
                     (self.fns.cmd_end_rp)(self.cmd);
                     self.record_hiz();
-                    if self.plants.hiz {
-                        self.record_plants(true);
-                    }
                     if self.skin_draws.hiz {
                         self.record_skin_draws();
                     }
@@ -560,25 +552,21 @@ impl Gpu {
                     // Commands retain their original indices across the two depth
                     // passes. Skip complete draws without compacting the buffer.
                     let include = |span: &DrawSpan| {
-                        if !depth || !(self.plants.hiz || self.skin_draws.hiz) {
+                        if !depth || !self.skin_draws.hiz {
                             return true;
                         }
-                        let occluder = !self.plants.hiz || !span.plants || span.count >= plant_pass::EARLY_VERTICES;
-                        early == occluder
+                        let _ = span;
+                        early
                     };
-                    let mut command = 0;
-                    let mut draws = self.draws.iter().peekable();
-                    while let Some(draw) = draws.next() {
+                    for draw in &self.draws {
                         if self.is_nanite_skipped(draw.instance) {
                             continue;
                         }
                         let copies = if zoomed { draw.lens_copies } else { draw.copies - draw.lens_only };
-                        let indirect = draw.plants && self.plants.active;
                         if !include(draw) {
-                            command += u64::from(indirect);
                             continue;
                         }
-                        if !indirect && (draw.count == 0 || copies == 0 || (depth && !draw.shapes)) {
+                        if draw.count == 0 || copies == 0 || (depth && !draw.shapes) {
                             continue;
                         }
                         let buffer = if draw.shapes { self.shapes[draw.page].buffer } else { self.vertex.buffer };
@@ -587,19 +575,6 @@ impl Gpu {
                             let off = [0u64];
                             (self.fns.cmd_bind_vb)(self.cmd, 0, 1, vb.as_ptr(), off.as_ptr());
                             bound = buffer;
-                        }
-                        if indirect {
-                            let mut count = 1;
-                            while count < self.plant_draw_limit
-                                && draws.next_if(|next| next.plants && next.page == draw.page && include(next)).is_some()
-                            {
-                                count += 1;
-                            }
-                            (self.fns.cmd_bind_pipe)(self.cmd, 0, self.plant_pipes[usize::from(!depth)]);
-                            self.draw_plants(command, count, zoomed);
-                            (self.fns.cmd_bind_pipe)(self.cmd, 0, standard);
-                            command += u64::from(count);
-                            continue;
                         }
                         let first_copy = draw.first_copy + if zoomed { 0 } else { draw.lens_only };
                         self.draw_span(&DrawSpan { first_copy, copies, ..*draw });

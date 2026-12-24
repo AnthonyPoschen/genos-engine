@@ -48,6 +48,10 @@ layout(std430, binding = 7) readonly buffer VisibleClusters {
     uvec2 visible_clusters[];
 };
 
+layout(std430, binding = 8) readonly buffer BoneMatrices {
+    mat4 bone_matrices[];
+};
+
 shared GpuInstanceTransform s_inst;
 shared bool s_mirrored;
 shared vec4 s_clip_pos[128];
@@ -104,7 +108,20 @@ void main() {
 
     // Phase 1: Transform each cluster vertex once into shared memory.
     if (lane < vertex_count) {
-        vec3 world_pos = nanite_transform_point(s_inst, vertices[rec.vertex_offset + lane].pos_u.xyz);
+        ClusterVertex vert = vertices[rec.vertex_offset + lane];
+        vec3 local_pos = vert.pos_u.xyz;
+        uint skin_count = nanite_inst_skin_count(s_inst);
+        if ((nanite_inst_flags(s_inst) & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
+            uint skin_base = nanite_inst_skin_base(s_inst);
+            uint bone_len = max(uint(bone_matrices.length()), 1u);
+            uint j0 = vert.color_skin.y & 0xFFFFu;
+            uint j1 = vert.color_skin.y >> 16u;
+            uint idx0 = min(skin_base + min(j0, skin_count - 1u), bone_len - 1u);
+            uint idx1 = min(skin_base + min(j1, skin_count - 1u), bone_len - 1u);
+            vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
+            nanite_apply_wind_mat4_blend(local_pos, dummy_nrm, vert.color_skin, bone_matrices[idx0], bone_matrices[idx1]);
+        }
+        vec3 world_pos = nanite_transform_point(s_inst, local_pos);
         vec4 clip = u.view_proj * vec4(world_pos, 1.0);
         s_clip_pos[lane] = clip;
         if (clip.w > 1e-6) {

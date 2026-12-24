@@ -6,10 +6,11 @@ use std::mem::{size_of, size_of_val};
 use super::super::{pod_bytes, pod_slice, Gpu, Handle, Memory};
 use super::buffers::{
     compute_residency_layout, ensure_buffer, extract_normalized_frustum_planes,
-    extract_view_forward_and_ortho, stage_nanite_textures, u32_to_f32, ClassifyPush,
-    ClusterCullUniforms, ShadeArgsPush, ShadePush, ShadeUniforms, SwRasterUniforms,
-    VoxelRasterUniforms, DRAW_INDIRECT_BYTES, MAX_PAGE_REQUESTS, USAGE_INDEX, USAGE_INDIRECT,
-    USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
+    extract_view_forward_and_ortho, grow_capacity, stage_nanite_textures, u32_to_f32,
+    ClassifyPush, ClusterCullUniforms, PersistentBuffers, ShadeArgsPush, ShadePush, ShadeUniforms,
+    SwRasterUniforms, VoxelRasterUniforms, DRAW_INDIRECT_BYTES, MAX_PAGE_REQUESTS, USAGE_INDEX,
+    USAGE_INDIRECT, USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM,
+    USAGE_VERTEX,
 };
 use super::execute::bind_compute;
 use super::graphics::{
@@ -28,7 +29,17 @@ use super::NanitePass;
 use crate::nanite_scene::NaniteScenePack;
 use crate::nanite_vis::{GpuPageRequest, NaniteMaterialDesc};
 use crate::nanite_world::{NaniteFrameUpload, NaniteStaticGeometry};
-use crate::world::{identity_pose, World};
+use crate::world::{identity_pose, BoneDualQuat, World};
+
+/// Deferred single-view Nanite classify+shade payload executed AFTER `raster_scene_after_nanite`
+/// so legacy `gbuffer.frag` (`MAT_STRAND` grass, skinned meshes) writes into a fresh `~0u` G-buffer
+/// without `atomicMin` color poisoning from occluded Nanite terrain behind it.
+pub(in crate::gpu) struct PendingNaniteShade {
+    width: u32,
+    height: u32,
+    material_count: u32,
+    bin_capacity: u32,
+}
 
 type StagedTextures = (Option<(u64, u32, u32)>, Option<u64>);
 
@@ -70,6 +81,8 @@ impl Gpu {
     pub(in crate::gpu) fn invalidate_nanite_cache(&mut self) {
         self.nanite_pass.bufs.uploaded_geometry_hash = 0;
         self.nanite_pass.bufs.uploaded_instances_hash = 0;
+        self.nanite_pass.bufs.uploaded_bones_hash = 0;
+        self.nanite_pass.bufs.uploaded_grass_cover_hash = 0;
         self.nanite_pass.bufs.uploaded_revision = 0;
         self.nanite_pass.bufs.live_desc_key = 0;
         self.nanite_pass.bufs.hiz_populated = false;
@@ -123,8 +136,12 @@ impl Gpu {
             if f.geometry.is_some()
                 || bufs.uploaded_geometry_hash != f.geometry_hash
                 || bufs.uploaded_instances_hash != f.instances_hash
+                || bufs.uploaded_bones_hash != f.bones_hash
+                || bufs.uploaded_grass_cover_hash != f.grass_cover_hash
                 || bufs.clusters.buffer.is_null()
                 || bufs.instances.buffer.is_null()
+                || bufs.bone_matrices.buffer.is_null()
+                || bufs.grass_cover.buffer.is_null()
             {
                 return true;
             }
@@ -142,14 +159,14 @@ impl Gpu {
         bufs.live_desc_key != expected_desc
     }
 
-    pub(in crate::gpu) fn record_nanite_into_live_gbuf(
+    pub(in crate::gpu) fn record_nanite_vis_and_depth(
         &mut self,
         world: &World,
         width: u32,
         height: u32,
         view_proj: &[f32; 16],
         eye: [f32; 3],
-    ) -> Result<(), String> {
+    ) -> Result<Option<PendingNaniteShade>, String> {
         let frame = self.nanite_frame.take();
         let has_work = frame.as_ref().is_some_and(|f| f.has_work) || !world.nanite_batches.is_empty();
         if !has_work
@@ -161,7 +178,7 @@ impl Gpu {
             || width == 0
             || height == 0
         {
-            return Ok(());
+            return Ok(None);
         }
 
         // Wait on the other flight ONLY when host-visible Nanite buffers, allocations,
@@ -186,6 +203,44 @@ impl Gpu {
         result
     }
 
+    /// Execute Phase B (2-pass tile classify + prefix-sum shade args + indirect 1x1 PBR shade)
+    /// for a single-view frame AFTER `raster_scene_after_nanite` has written legacy foreground
+    /// surfaces (such as `MAT_STRAND` grass and skinned meshes) into `self.lighting.gbuf.buffer`.
+    pub(in crate::gpu) fn record_nanite_deferred_shade(&self, shade: &PendingNaniteShade) {
+        let cmd = self.cmd;
+        let bufs = &self.nanite_pass.bufs;
+        let pipes = &self.nanite_pass.pipes;
+        // Make legacy fragment G-buffer writes (or initial lighting_begin clear) visible to compute shade.
+        cmd_buffer_barriers(
+            self,
+            cmd,
+            TRANSFER_STAGE | FRAGMENT_STAGE,
+            COMPUTE_STAGE,
+            TRANSFER_WRITE | SHADER_WRITE,
+            SHADER_READ | SHADER_WRITE,
+            &[self.lighting.gbuf.buffer],
+        );
+        self.record_classify_and_shade(
+            cmd,
+            pipes,
+            bufs,
+            shade.width,
+            shade.height,
+            shade.material_count,
+            shade.bin_capacity,
+        );
+        // Publish Nanite G-buffer writes to Lighting v3 compute passes and any subsequent raster.
+        cmd_buffer_barriers(
+            self,
+            cmd,
+            COMPUTE_STAGE,
+            COMPUTE_STAGE | FRAGMENT_STAGE,
+            SHADER_WRITE,
+            SHADER_READ | SHADER_WRITE,
+            &[self.lighting.gbuf.buffer],
+        );
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "live Nanite pass requires world, compiled frame payload, viewport, matrix, and eye"
@@ -199,7 +254,16 @@ impl Gpu {
         height: u32,
         view_proj: [f32; 16],
         eye: [f32; 3],
-    ) -> Result<(), String> {
+    ) -> Result<Option<PendingNaniteShade>, String> {
+        let geometry_or_instances_changed = match frame.as_ref() {
+            Some(f) => {
+                f.geometry.is_some()
+                    || pass.bufs.uploaded_geometry_hash != f.geometry_hash
+                    || pass.bufs.uploaded_instances_hash != f.instances_hash
+            }
+            None => pass.bufs.uploaded_revision != world.nanite_revision,
+        };
+
         let (upload_color, upload_normal, relative_z, parallel_half, view_forward) =
             if let Some(frame) = frame {
                 let (c, n) = self.upload_compiled_frame(pass, &frame)?;
@@ -212,7 +276,7 @@ impl Gpu {
         let total_work = pass.bufs.uploaded_candidate_count;
         let voxel_count = pass.bufs.uploaded_voxel_count;
         if total_work == 0 && voxel_count == 0 {
-            return Ok(());
+            return Ok(None);
         }
 
         let instance_count = pass.bufs.uploaded_instance_count;
@@ -227,18 +291,19 @@ impl Gpu {
         let bin_capacity = u32::try_from(pixel_count).unwrap_or(u32::MAX);
         let vis_bytes = pixel_count.saturating_mul(8);
         let bin_counts_bytes = u64::from(material_count).saturating_mul(4).max(16);
-        let bin_pixels_bytes = u64::from(material_count)
-            .saturating_mul(u64::from(bin_capacity))
-            .saturating_mul(4);
+        let bin_pixels_bytes = pixel_count.saturating_mul(4).max(16);
         let shade_indirect_bytes = u64::from(material_count).saturating_mul(12).max(16);
 
         let work_u64 = u64::from(total_work.max(1));
+        let vis_work_u64 = u64::from(total_work)
+            .saturating_add(u64::from(voxel_count))
+            .max(1);
         let max_hw_cap = (u64::from(self.max_storage_range) / DRAW_INDIRECT_BYTES)
             .min(work_u64)
             .max(1);
         let max_sw_cap = (u64::from(self.max_storage_range) / 4).min(work_u64).max(1);
         let max_vis_cap = (u64::from(self.max_storage_range) / 8)
-            .min(work_u64)
+            .min(vis_work_u64)
             .clamp(1, 0x00FF_FFFF);
         let max_hw_u32 = u32::try_from(max_hw_cap).unwrap_or(u32::MAX);
         let max_sw_u32 = u32::try_from(max_sw_cap).unwrap_or(u32::MAX);
@@ -272,12 +337,16 @@ impl Gpu {
             mesh_and_atlas,
             atlas_grids,
             atlas_bases,
+            geometry_or_instances_changed,
         );
 
         let cull_ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(240);
+        let shade_ubo_bytes = u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(176);
+        let gen = &mut pass.bufs.buf_generation;
         ensure_buffer(
             self,
             &mut pass.bufs.cull_ubo,
+            gen,
             cull_ubo_bytes,
             USAGE_UNIFORM | USAGE_TRANSFER_DST,
             Memory::Upload,
@@ -285,6 +354,7 @@ impl Gpu {
         ensure_buffer(
             self,
             &mut pass.bufs.sw_ubo,
+            gen,
             112,
             USAGE_UNIFORM | USAGE_TRANSFER_DST,
             Memory::Upload,
@@ -292,6 +362,7 @@ impl Gpu {
         ensure_buffer(
             self,
             &mut pass.bufs.voxel_ubo,
+            gen,
             96,
             USAGE_UNIFORM | USAGE_TRANSFER_DST,
             Memory::Upload,
@@ -299,24 +370,33 @@ impl Gpu {
         ensure_buffer(
             self,
             &mut pass.bufs.shade_ubo,
-            160,
+            gen,
+            shade_ubo_bytes,
             USAGE_UNIFORM | USAGE_TRANSFER_DST,
             Memory::Upload,
         )?;
 
         let req_bytes = u64::from(MAX_PAGE_REQUESTS)
             * u64::try_from(size_of::<GpuPageRequest>()).unwrap_or(16);
-        ensure_buffer(self, &mut pass.bufs.req_seen, residency_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.requests, req_bytes, USAGE_STORAGE, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.feedback_cnt, 16, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.hw_indirect, max_hw_cap * DRAW_INDIRECT_BYTES, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.sw_queue, max_sw_cap * 4, USAGE_STORAGE, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.queue_cnt, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.visible_clusters, max_vis_cap * 8, USAGE_STORAGE, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.vis_buffer, vis_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.bin_counts, bin_counts_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.bin_pixels, bin_pixels_bytes, USAGE_STORAGE, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.shade_indirect, shade_indirect_bytes, USAGE_STORAGE | USAGE_INDIRECT, Memory::Device)?;
+        let hw_alloc = grow_capacity(max_hw_cap * DRAW_INDIRECT_BYTES, 4096 * DRAW_INDIRECT_BYTES);
+        let sw_alloc = grow_capacity(max_sw_cap * 4, 4096 * 4);
+        let vis_cluster_alloc = grow_capacity(max_vis_cap * 8, 4096 * 8);
+        let bin_meta_alloc = grow_capacity(bin_counts_bytes, 256 * 4);
+        let shade_ind_alloc = grow_capacity(shade_indirect_bytes, 256 * 12);
+        let req_seen_alloc = grow_capacity(residency_bytes, 4096);
+        ensure_buffer(self, &mut pass.bufs.req_seen, gen, req_seen_alloc, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.requests, gen, req_bytes, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.feedback_cnt, gen, 16, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.hw_indirect, gen, hw_alloc, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.sw_queue, gen, sw_alloc, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.queue_cnt, gen, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.visible_clusters, gen, vis_cluster_alloc, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.vis_buffer, gen, vis_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.bin_counts, gen, bin_meta_alloc, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.bin_offsets, gen, bin_meta_alloc, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.bin_cursors, gen, bin_meta_alloc, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.bin_pixels, gen, bin_pixels_bytes, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.shade_indirect, gen, shade_ind_alloc, USAGE_STORAGE | USAGE_INDIRECT, Memory::Device)?;
 
         ensure_full_pipelines(self, &mut pass.pipes)?;
         ensure_hw_vis_framebuffer(self, &mut pass.pipes.hw_vis, width, height)?;
@@ -356,9 +436,9 @@ impl Gpu {
             upload_normal,
             views,
         };
-        self.record_live_commands(pass, &dispatch);
+        let pending = self.record_live_commands(pass, &dispatch);
         pass.bufs.prev_view_proj = primary_vp;
-        Ok(())
+        Ok(pending)
     }
 
     fn resolve_atlas_binding(
@@ -451,6 +531,7 @@ impl Gpu {
         mesh_and_atlas: [u32; 4],
         atlas_grids: [i32; 4],
         atlas_bases: [u32; 4],
+        geometry_or_instances_changed: bool,
     ) -> Vec<ViewPass> {
         let full_w = i32::try_from(width).unwrap_or(i32::MAX);
         let full_h = i32::try_from(height).unwrap_or(i32::MAX);
@@ -530,6 +611,7 @@ impl Gpu {
             let is_ortho = parallel_half > 0.0;
             let use_hiz = !zoomed
                 && !is_ortho
+                && !geometry_or_instances_changed
                 && pass.bufs.hiz_populated
                 && pass.bufs.hiz_dims == (width, height)
                 && pass.bufs.prev_view_proj == Some(raw_vp);
@@ -585,6 +667,7 @@ impl Gpu {
                 atlas_grids,
                 view_forward_and_ortho: vf_ortho,
                 atlas_bases,
+                world_origin_and_pad: [base_origin[0], base_origin[1], base_origin[2], relative_z],
             };
 
             views.push(ViewPass {
@@ -628,21 +711,79 @@ impl Gpu {
             } else {
                 &frame.materials[..]
             };
-            let inst_bytes = u64::try_from(size_of_val(frame.instances.as_slice()))
-                .unwrap_or(16)
-                .max(16);
-            let mat_bytes = u64::try_from(size_of_val(mats)).unwrap_or(16).max(16);
+            let inst_bytes = grow_capacity(
+                u64::try_from(size_of_val(frame.instances.as_slice())).unwrap_or(16),
+                16_384,
+            );
+            let mat_bytes = grow_capacity(
+                u64::try_from(size_of_val(mats)).unwrap_or(16),
+                16_384,
+            );
 
-            ensure_buffer(self, &mut pass.bufs.instances, inst_bytes, USAGE_STORAGE, Memory::Upload)?;
+            let gen = &mut pass.bufs.buf_generation;
+            ensure_buffer(self, &mut pass.bufs.instances, gen, inst_bytes, USAGE_STORAGE, Memory::Upload)?;
             if !frame.instances.is_empty() {
                 self.write_buffer(&pass.bufs.instances, pod_slice(&frame.instances))?;
             }
-            ensure_buffer(self, &mut pass.bufs.materials, mat_bytes, USAGE_STORAGE, Memory::Upload)?;
+            ensure_buffer(self, &mut pass.bufs.materials, gen, mat_bytes, USAGE_STORAGE, Memory::Upload)?;
             self.write_buffer(&pass.bufs.materials, pod_slice(mats))?;
 
             pass.bufs.uploaded_instance_count = u32::try_from(frame.instances.len()).unwrap_or(0);
             pass.bufs.uploaded_material_count = u32::try_from(mats.len()).unwrap_or(1);
             pass.bufs.uploaded_instances_hash = frame.instances_hash;
+        }
+
+        let need_bones = frame.geometry.is_some()
+            || pass.bufs.uploaded_bones_hash != frame.bones_hash
+            || pass.bufs.bone_matrices.buffer.is_null();
+        if need_bones {
+            let default_bone = [identity_pose()];
+            let bones = if frame.bone_matrices.is_empty() {
+                &default_bone[..]
+            } else {
+                &frame.bone_matrices[..]
+            };
+            let bone_bytes = grow_capacity(
+                u64::try_from(size_of_val(bones)).unwrap_or(64),
+                16_384,
+            );
+            ensure_buffer(
+                self,
+                &mut pass.bufs.bone_matrices,
+                &mut pass.bufs.buf_generation,
+                bone_bytes,
+                USAGE_STORAGE,
+                Memory::Upload,
+            )?;
+            self.write_buffer(&pass.bufs.bone_matrices, pod_slice(bones))?;
+            pass.bufs.uploaded_bone_count = u32::try_from(bones.len()).unwrap_or(1);
+            pass.bufs.uploaded_bones_hash = frame.bones_hash;
+        }
+
+        let need_grass_cover = frame.geometry.is_some()
+            || pass.bufs.uploaded_grass_cover_hash != frame.grass_cover_hash
+            || pass.bufs.grass_cover.buffer.is_null();
+        if need_grass_cover {
+            let dummy_grass = [BoneDualQuat { real: [0.0; 4], dual: [0.0; 4] }];
+            let nodes = if frame.grass_cover.is_empty() {
+                &dummy_grass[..]
+            } else {
+                &frame.grass_cover[..]
+            };
+            let grass_bytes = grow_capacity(
+                u64::try_from(size_of_val(nodes)).unwrap_or(32),
+                4096,
+            );
+            ensure_buffer(
+                self,
+                &mut pass.bufs.grass_cover,
+                &mut pass.bufs.buf_generation,
+                grass_bytes,
+                USAGE_STORAGE,
+                Memory::Upload,
+            )?;
+            self.write_buffer(&pass.bufs.grass_cover, pod_slice(nodes))?;
+            pass.bufs.uploaded_grass_cover_hash = frame.grass_cover_hash;
         }
 
         Ok((upload_color, upload_normal))
@@ -665,44 +806,52 @@ impl Gpu {
             .ok_or_else(|| "nanite live residency size overflow".to_string())?;
         let residency = vec![1_u32; usize::try_from(residency_count).unwrap_or(1)];
 
-        let cluster_bytes = u64::try_from(size_of_val(geo.clusters.as_slice())).unwrap_or(16).max(16);
-        let vert_bytes = u64::try_from(size_of_val(geo.vertices.as_slice())).unwrap_or(16).max(16);
-        let idx_bytes = u64::try_from(size_of_val(geo.indices.as_slice())).unwrap_or(16).max(16);
-        let cand_bytes = u64::try_from(size_of_val(geo.candidates.as_slice())).unwrap_or(16).max(16);
+        let cluster_bytes = grow_capacity(
+            u64::try_from(size_of_val(geo.clusters.as_slice())).unwrap_or(16),
+            16_384,
+        );
+        let vert_bytes = grow_capacity(
+            u64::try_from(size_of_val(geo.vertices.as_slice())).unwrap_or(16),
+            65_536,
+        );
+        let idx_bytes = grow_capacity(
+            u64::try_from(size_of_val(geo.indices.as_slice())).unwrap_or(16),
+            65_536,
+        );
+        let cand_bytes = grow_capacity(
+            u64::try_from(size_of_val(geo.candidates.as_slice())).unwrap_or(16),
+            16_384,
+        );
+        let res_alloc = grow_capacity(residency_bytes, 4096);
+        let voxel_bytes = grow_capacity(
+            u64::try_from(size_of_val(geo.voxel_bricks.as_slice())).unwrap_or(48),
+            4096,
+        );
 
-        ensure_buffer(self, &mut pass.bufs.clusters, cluster_bytes, USAGE_STORAGE, Memory::Upload)?;
+        let gen = &mut pass.bufs.buf_generation;
+        ensure_buffer(self, &mut pass.bufs.clusters, gen, cluster_bytes, USAGE_STORAGE, Memory::Upload)?;
         if !geo.clusters.is_empty() {
             self.write_buffer(&pass.bufs.clusters, pod_slice(&geo.clusters))?;
         }
-        ensure_buffer(self, &mut pass.bufs.vertices, vert_bytes, USAGE_STORAGE | USAGE_VERTEX, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.vertices, gen, vert_bytes, USAGE_STORAGE | USAGE_VERTEX, Memory::Upload)?;
         if !geo.vertices.is_empty() {
             self.write_buffer(&pass.bufs.vertices, pod_slice(&geo.vertices))?;
         }
-        ensure_buffer(self, &mut pass.bufs.indices, idx_bytes, USAGE_STORAGE | USAGE_INDEX, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.indices, gen, idx_bytes, USAGE_STORAGE | USAGE_INDEX, Memory::Upload)?;
         if !geo.indices.is_empty() {
             self.write_buffer(&pass.bufs.indices, pod_slice(&geo.indices))?;
         }
-        ensure_buffer(self, &mut pass.bufs.candidates, cand_bytes, USAGE_STORAGE, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.candidates, gen, cand_bytes, USAGE_STORAGE, Memory::Upload)?;
         if !geo.candidates.is_empty() {
             self.write_buffer(&pass.bufs.candidates, pod_slice(&geo.candidates))?;
         }
-        ensure_buffer(self, &mut pass.bufs.residency, residency_bytes, USAGE_STORAGE, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.residency, gen, res_alloc, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&pass.bufs.residency, pod_slice(&residency))?;
 
-        let voxel_bytes = u64::try_from(size_of_val(geo.voxel_bricks.as_slice())).unwrap_or(48).max(48);
-        ensure_buffer(self, &mut pass.bufs.voxel_bricks, voxel_bytes, USAGE_STORAGE, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.voxel_bricks, gen, voxel_bytes, USAGE_STORAGE, Memory::Upload)?;
         if !geo.voxel_bricks.is_empty() {
             self.write_buffer(&pass.bufs.voxel_bricks, pod_slice(&geo.voxel_bricks))?;
         }
-        let default_bone = [identity_pose()];
-        let bones = if geo.bone_matrices.is_empty() {
-            &default_bone[..]
-        } else {
-            &geo.bone_matrices[..]
-        };
-        let bone_bytes = u64::try_from(size_of_val(bones)).unwrap_or(64).max(64);
-        ensure_buffer(self, &mut pass.bufs.bone_matrices, bone_bytes, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.bone_matrices, pod_slice(bones))?;
 
         let color_opt = geo
             .color_atlas_rgba
@@ -714,7 +863,6 @@ impl Gpu {
         pass.bufs.uploaded_group_offset = group_residency_offset;
         pass.bufs.uploaded_candidate_count = u32::try_from(geo.candidates.len()).unwrap_or(0);
         pass.bufs.uploaded_voxel_count = u32::try_from(geo.voxel_bricks.len()).unwrap_or(0);
-        pass.bufs.uploaded_bone_count = u32::try_from(bones.len()).unwrap_or(1);
         pass.bufs.uploaded_lod_error_px = geo.lod_error_px;
         pass.bufs.uploaded_sw_raster_tri_px = geo.sw_raster_tri_px;
         pass.bufs.uploaded_has_color_override = geo.color_atlas_rgba.is_some();
@@ -745,7 +893,6 @@ impl Gpu {
             indices: pack.indices,
             candidates: pack.candidates,
             voxel_bricks: pack.voxel_bricks,
-            bone_matrices: pack.bone_matrices,
             color_atlas_rgba: pack.color_atlas_rgba,
             lod_error_px: pack.lod_error_px,
             sw_raster_tri_px: pack.sw_raster_tri_px,
@@ -753,8 +900,12 @@ impl Gpu {
         let frame = NaniteFrameUpload {
             geometry_hash: world.nanite_revision.max(1),
             instances_hash: world.nanite_revision.max(1),
+            bones_hash: world.nanite_revision.max(1),
+            grass_cover_hash: 0,
             instances: pack.instances,
             materials: pack.materials,
+            bone_matrices: pack.bone_matrices,
+            grass_cover: Vec::new(),
             geometry: Some(geo),
             has_work: true,
             relative_z: 0.0,
@@ -766,26 +917,106 @@ impl Gpu {
         Ok(res)
     }
 
-    fn record_live_commands(&self, pass: &mut NanitePass, d: &LiveDispatch) {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared 2-pass classify + prefix-sum shade args + indirect shade helper"
+    )]
+    fn record_classify_and_shade(
+        &self,
+        cmd: Handle,
+        pipes: &super::pipelines::PersistentPipelines,
+        bufs: &PersistentBuffers,
+        width: u32,
+        height: u32,
+        material_count: u32,
+        bin_capacity: u32,
+    ) {
+        let classify_x = width.div_ceil(8).max(1);
+        let classify_y = height.div_ceil(8).max(1);
+        let classify_count_push = ClassifyPush {
+            width,
+            height,
+            max_materials: material_count,
+            bin_capacity,
+            pass_mode: 0,
+        };
+        let classify_scatter_push = ClassifyPush {
+            width,
+            height,
+            max_materials: material_count,
+            bin_capacity,
+            pass_mode: 1,
+        };
+        let args_push = ShadeArgsPush {
+            material_count,
+            bin_capacity,
+        };
+        // SAFETY: `cmd` is recording, `vis_buffer` is readable by compute, and `bin_counts` is zeroed.
+        unsafe {
+            // Stage 3a: 8x8 Tile Classify (pass 0: count per material)
+            bind_compute(self, cmd, &pipes.classify);
+            (self.fns.cmd_push)(cmd, pipes.classify.pipe_layout, 0x20, 0, 20, pod_bytes(&classify_count_push).as_ptr().cast());
+            (self.fns.cmd_dispatch)(cmd, classify_x, classify_y, 1);
+            cmd_buffer_barriers(
+                self,
+                cmd,
+                COMPUTE_STAGE,
+                COMPUTE_STAGE,
+                SHADER_WRITE,
+                SHADER_READ,
+                &[bufs.bin_counts.buffer],
+            );
+
+            // Stage 3b: Prefix Sum Offsets + Shade Indirect Args (single workgroup)
+            bind_compute(self, cmd, &pipes.shade_args);
+            (self.fns.cmd_push)(cmd, pipes.shade_args.pipe_layout, 0x20, 0, 8, pod_bytes(&args_push).as_ptr().cast());
+            (self.fns.cmd_dispatch)(cmd, 1, 1, 1);
+            cmd_buffer_barriers(
+                self,
+                cmd,
+                COMPUTE_STAGE,
+                COMPUTE_STAGE | DRAW_INDIRECT_STAGE,
+                SHADER_WRITE,
+                SHADER_READ | SHADER_WRITE | INDIRECT_READ,
+                &[
+                    bufs.bin_offsets.buffer,
+                    bufs.bin_cursors.buffer,
+                    bufs.shade_indirect.buffer,
+                ],
+            );
+
+            // Stage 3c: 8x8 Tile Classify (pass 1: scatter compact worklist)
+            bind_compute(self, cmd, &pipes.classify);
+            (self.fns.cmd_push)(cmd, pipes.classify.pipe_layout, 0x20, 0, 20, pod_bytes(&classify_scatter_push).as_ptr().cast());
+            (self.fns.cmd_dispatch)(cmd, classify_x, classify_y, 1);
+            cmd_buffer_barriers(
+                self,
+                cmd,
+                COMPUTE_STAGE,
+                COMPUTE_STAGE,
+                SHADER_WRITE,
+                SHADER_READ,
+                &[bufs.bin_pixels.buffer],
+            );
+
+            // Stage 5: Indirect 1x1 PBR Shade directly into `self.lighting.gbuf.buffer`
+            bind_compute(self, cmd, &pipes.shade);
+            for mat_id in 0..material_count {
+                let push = ShadePush { mat_id };
+                (self.fns.cmd_push)(cmd, pipes.shade.pipe_layout, 0x20, 0, 4, pod_bytes(&push).as_ptr().cast());
+                (self.fns.cmd_dispatch_indirect)(cmd, bufs.shade_indirect.buffer, u64::from(mat_id) * 12);
+            }
+        }
+    }
+
+    fn record_live_commands(&self, pass: &mut NanitePass, d: &LiveDispatch) -> Option<PendingNaniteShade> {
         let cmd = self.cmd;
         let bufs = &mut pass.bufs;
         let pipes = &pass.pipes;
         let cull_groups = d.total_work.div_ceil(64).max(1);
-        let classify_x = d.width.div_ceil(8).max(1);
-        let classify_y = d.height.div_ceil(8).max(1);
-        let args_groups = d.material_count.div_ceil(64).max(1);
         let init_queue_cnt: [u32; 8] = [0, 1, 1, 0, 0, d.max_vis_clusters, 0, 0];
         let bin_counts_bytes = u64::from(d.material_count).saturating_mul(4).max(4);
-        let classify_push = ClassifyPush {
-            width: d.width,
-            height: d.height,
-            max_materials: d.material_count,
-            bin_capacity: d.bin_capacity,
-        };
-        let args_push = ShadeArgsPush {
-            material_count: d.material_count,
-            bin_capacity: d.bin_capacity,
-        };
+        let defer_shade = d.views.len() == 1;
 
         // Synchronize host uploads and prior-flight Nanite scratch buffers without
         // imposing a global COMPUTE memory barrier on unrelated passes (e.g. particles).
@@ -808,11 +1039,14 @@ impl Gpu {
                 bufs.materials.buffer,
                 bufs.voxel_bricks.buffer,
                 bufs.bone_matrices.buffer,
+                bufs.grass_cover.buffer,
                 bufs.residency.buffer,
                 bufs.candidates.buffer,
                 bufs.visible_clusters.buffer,
                 bufs.vis_buffer.buffer,
                 bufs.bin_counts.buffer,
+                bufs.bin_offsets.buffer,
+                bufs.bin_cursors.buffer,
                 bufs.bin_pixels.buffer,
                 bufs.req_seen.buffer,
                 bufs.requests.buffer,
@@ -874,6 +1108,8 @@ impl Gpu {
                             bufs.shade_ubo.buffer,
                             bufs.vis_buffer.buffer,
                             bufs.bin_counts.buffer,
+                            bufs.bin_offsets.buffer,
+                            bufs.bin_cursors.buffer,
                             bufs.req_seen.buffer,
                             bufs.feedback_cnt.buffer,
                             bufs.hw_indirect.buffer,
@@ -908,7 +1144,7 @@ impl Gpu {
                     cmd,
                     bufs.shade_ubo.buffer,
                     0,
-                    u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(160),
+                    u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(176),
                     pod_bytes(&view.shade_ubo).as_ptr().cast(),
                 );
 
@@ -1002,6 +1238,21 @@ impl Gpu {
 
                 // Stage 2c: Voxel Compute Raster (distant porous foliage bricks)
                 if d.voxel_count > 0 {
+                    if d.total_work > 0 {
+                        cmd_buffer_barriers(
+                            self,
+                            cmd,
+                            COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE,
+                            COMPUTE_STAGE,
+                            SHADER_READ | SHADER_WRITE | INDIRECT_READ,
+                            SHADER_READ | SHADER_WRITE,
+                            &[
+                                bufs.visible_clusters.buffer,
+                                bufs.queue_cnt.buffer,
+                                bufs.vis_buffer.buffer,
+                            ],
+                        );
+                    }
                     bind_compute(self, cmd, &pipes.voxel_raster);
                     (self.fns.cmd_dispatch)(cmd, d.voxel_count, 1, 1);
                 }
@@ -1013,7 +1264,7 @@ impl Gpu {
                     COMPUTE_STAGE | FRAGMENT_STAGE,
                     SHADER_WRITE,
                     SHADER_READ,
-                    &[bufs.vis_buffer.buffer],
+                    &[bufs.vis_buffer.buffer, bufs.visible_clusters.buffer],
                 );
 
                 // Stage 2d: Depth Resolve (`vis_buffer` -> `self.depth` with COMPARE_OP_GREATER)
@@ -1024,41 +1275,25 @@ impl Gpu {
                     record_hiz_build(self, cmd, pipes, bufs, d.width, d.height);
                 }
 
-                // Stage 3: 8x8 Tile Classify
-                bind_compute(self, cmd, &pipes.classify);
-                (self.fns.cmd_push)(cmd, pipes.classify.pipe_layout, 0x20, 0, 16, pod_bytes(&classify_push).as_ptr().cast());
-                (self.fns.cmd_dispatch)(cmd, classify_x, classify_y, 1);
-                cmd_buffer_barriers(
-                    self,
-                    cmd,
-                    COMPUTE_STAGE,
-                    COMPUTE_STAGE,
-                    SHADER_WRITE,
-                    SHADER_READ,
-                    &[bufs.bin_counts.buffer, bufs.bin_pixels.buffer],
-                );
-
-                // Stage 4: Build Shade Indirect Args
-                bind_compute(self, cmd, &pipes.shade_args);
-                (self.fns.cmd_push)(cmd, pipes.shade_args.pipe_layout, 0x20, 0, 8, pod_bytes(&args_push).as_ptr().cast());
-                (self.fns.cmd_dispatch)(cmd, args_groups, 1, 1);
-                cmd_buffer_barriers(
-                    self,
-                    cmd,
-                    COMPUTE_STAGE,
-                    DRAW_INDIRECT_STAGE,
-                    SHADER_WRITE,
-                    INDIRECT_READ,
-                    &[bufs.shade_indirect.buffer],
-                );
-
-                // Stage 5: Indirect 1x1 PBR Shade directly into `self.lighting.gbuf.buffer`
-                bind_compute(self, cmd, &pipes.shade);
-                for mat_id in 0..d.material_count {
-                    let push = ShadePush { mat_id };
-                    (self.fns.cmd_push)(cmd, pipes.shade.pipe_layout, 0x20, 0, 4, pod_bytes(&push).as_ptr().cast());
-                    (self.fns.cmd_dispatch_indirect)(cmd, bufs.shade_indirect.buffer, u64::from(mat_id) * 12);
+                if !defer_shade {
+                    self.record_classify_and_shade(
+                        cmd,
+                        pipes,
+                        bufs,
+                        d.width,
+                        d.height,
+                        d.material_count,
+                        d.bin_capacity,
+                    );
                 }
+            }
+            if defer_shade {
+                return Some(PendingNaniteShade {
+                    width: d.width,
+                    height: d.height,
+                    material_count: d.material_count,
+                    bin_capacity: d.bin_capacity,
+                });
             }
             // Publish Nanite G-buffer writes to Lighting v3 compute passes and any subsequent raster.
             cmd_buffer_barriers(
@@ -1071,43 +1306,53 @@ impl Gpu {
                 &[self.lighting.gbuf.buffer],
             );
         }
+        None
     }
 }
 
 fn compute_live_desc_key(
-    bufs: &super::buffers::PersistentBuffers,
+    bufs: &PersistentBuffers,
     gbuf: Handle,
     atlas: &AtlasBinding,
 ) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut h = DefaultHasher::new();
+    bufs.buf_generation.hash(&mut h);
+    gbuf.addr().hash(&mut h);
+    for buf in [
+        &bufs.cull_ubo,
+        &bufs.sw_ubo,
+        &bufs.voxel_ubo,
+        &bufs.shade_ubo,
+        &bufs.clusters,
+        &bufs.vertices,
+        &bufs.indices,
+        &bufs.instances,
+        &bufs.materials,
+        &bufs.voxel_bricks,
+        &bufs.bone_matrices,
+        &bufs.grass_cover,
+        &bufs.residency,
+        &bufs.req_seen,
+        &bufs.requests,
+        &bufs.feedback_cnt,
+        &bufs.hw_indirect,
+        &bufs.sw_queue,
+        &bufs.queue_cnt,
+        &bufs.candidates,
+        &bufs.visible_clusters,
+        &bufs.vis_buffer,
+        &bufs.bin_counts,
+        &bufs.bin_offsets,
+        &bufs.bin_cursors,
+        &bufs.bin_pixels,
+        &bufs.shade_indirect,
+    ] {
+        buf.buffer.addr().hash(&mut h);
+        buf.size.hash(&mut h);
+    }
     for handle in [
-        gbuf,
-        bufs.cull_ubo.buffer,
-        bufs.sw_ubo.buffer,
-        bufs.voxel_ubo.buffer,
-        bufs.shade_ubo.buffer,
-        bufs.clusters.buffer,
-        bufs.vertices.buffer,
-        bufs.indices.buffer,
-        bufs.instances.buffer,
-        bufs.materials.buffer,
-        bufs.voxel_bricks.buffer,
-        bufs.bone_matrices.buffer,
-        bufs.residency.buffer,
-        bufs.req_seen.buffer,
-        bufs.requests.buffer,
-        bufs.feedback_cnt.buffer,
-        bufs.hw_indirect.buffer,
-        bufs.sw_queue.buffer,
-        bufs.queue_cnt.buffer,
-        bufs.candidates.buffer,
-        bufs.visible_clusters.buffer,
-        bufs.vis_buffer.buffer,
-        bufs.bin_counts.buffer,
-        bufs.bin_pixels.buffer,
-        bufs.shade_indirect.buffer,
         bufs.hiz_image.view,
         bufs.sampler,
         atlas.color_view,

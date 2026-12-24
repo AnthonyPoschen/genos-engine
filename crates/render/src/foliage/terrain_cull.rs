@@ -280,35 +280,6 @@ impl Row {
 }
 
 impl TerrainView<'_> {
-    /// Layout for `plant_skyline.glsl`. Relative offsets for -X, +X, -Z, +Z
-    /// precede the projection and bin parameters. Each sector stores its row
-    /// count, first-row upper bounds, depths and cumulative lower bounds.
-    pub(crate) fn gpu_words(&self) -> Vec<u32> {
-        let capacity = 12
-            + self
-                .sectors
-                .iter()
-                .flatten()
-                .map(|s| (1 + BINS) * (1 + s.below.len()))
-                .sum::<usize>();
-        let mut words = Vec::with_capacity(capacity);
-        words.extend([0; 4]);
-        words.extend(self.forward.map(f32::to_bits));
-        words.extend([DEPTH_MARGIN, PAD, SCALE, HALF].map(f32::to_bits));
-        words.push(u32::try_from(BINS).unwrap_or(0));
-        for (index, sector) in self.sectors.iter().enumerate() {
-            let Some(s) = sector else { continue };
-            words[index] = u32::try_from(words.len()).unwrap_or(0);
-            words.push(u32::try_from(s.below.len()).unwrap_or(0));
-            words.extend(s.above.map(f32::to_bits));
-            words.extend(s.below.iter().map(|r| (r.row.z - s.origin).abs().to_bits()));
-            for row in &s.below {
-                words.extend(row.slopes.map(f32::to_bits));
-            }
-        }
-        words
-    }
-
     /// Reject only if all rays to this wind-padded box start above the
     /// first row and pass below the skyline before reaching the box.
     pub(crate) fn hidden(&self, bounds: Bounds) -> bool {

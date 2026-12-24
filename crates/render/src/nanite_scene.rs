@@ -22,13 +22,12 @@ const DEFAULT_STREAM_PAGE_BYTES: u64 = 64 * 1024;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GpuVoxelBrick {
-    pub mask_lo: u32,
-    pub mask_hi: u32,
-    pub pad0: u32,
-    pub pad1: u32,
-    /// `xyz` = brick min corner, `w` = brick cubic extent.
+    /// `x = mask_lo`, `y = mask_hi`, `z = inst_idx`, `w = cluster_idx`.
+    pub mask_and_ids: [u32; 4],
+    /// `xyz` = local brick min corner, `w` = brick cubic extent.
     pub bounds: [f32; 4],
-    /// `x` = packed normal (3x i8 + flags), `y` = `material_id`, `z` = `bone_index`, `w` = `cluster_slot`.
+    /// `x` = packed normal (3x i8 + flags), `y` = `material_id`, `z` = `bone_index`,
+    /// `w` = packed RGBA8 brick color (`0xFFFF_FFFF` = white).
     pub meta: [u32; 4],
 }
 
@@ -47,16 +46,13 @@ impl GpuVoxelBrick {
             brick.flags,
         ]);
         Self {
-            mask_lo,
-            mask_hi,
-            pad0: 0,
-            pad1: 0,
+            mask_and_ids: [mask_lo, mask_hi, 0, u32::from(brick.cluster_slot)],
             bounds: [brick.min[0], brick.min[1], brick.min[2], brick.extent],
             meta: [
                 packed_normal,
                 brick.material_id,
                 u32::from(brick.bone_index),
-                u32::from(brick.cluster_slot),
+                0xFFFF_FFFF,
             ],
         }
     }
@@ -115,7 +111,7 @@ impl NaniteScenePack {
                 continue;
             }
 
-            let batch_transforms: Vec<GpuInstanceTransform> = if !batch.transforms.is_empty() {
+            let mut batch_transforms: Vec<GpuInstanceTransform> = if !batch.transforms.is_empty() {
                 batch.transforms.clone()
             } else if !batch.instances.is_empty() {
                 batch
@@ -124,7 +120,7 @@ impl NaniteScenePack {
                     .filter(|inst| inst.is_visible())
                     .map(GpuInstanceTransform::from_instance_record)
                     .collect()
-            } else if has_tris {
+            } else if has_tris || has_voxels {
                 vec![GpuInstanceTransform::default()]
             } else {
                 Vec::new()
@@ -147,7 +143,7 @@ impl NaniteScenePack {
                 out.materials.extend_from_slice(&batch.materials);
             }
 
-            if has_tris && !batch_transforms.is_empty() {
+            if !batch.clusters.is_empty() {
                 let mut max_page = 0_u32;
                 let mut max_group = 0_u32;
                 let mut any_group = false;
@@ -171,10 +167,24 @@ impl NaniteScenePack {
                 if any_group {
                     group_base = group_base.saturating_add(max_group.saturating_add(1));
                 }
+            }
 
+            if !batch_transforms.is_empty() {
+                if bone_base > 0 {
+                    for xform in &mut batch_transforms {
+                        let skin_count = xform.col1[3].to_bits() & 0xFFFF;
+                        if skin_count > 0 {
+                            let skin_base = xform.col0[3].to_bits().saturating_add(bone_base);
+                            xform.col0[3] = f32::from_bits(skin_base);
+                        }
+                    }
+                }
+                out.instances.extend_from_slice(&batch_transforms);
+            }
+
+            if has_tris && !batch_transforms.is_empty() {
                 out.vertices.extend_from_slice(&batch.vertices);
                 out.indices.extend_from_slice(&batch.indices);
-                out.instances.extend_from_slice(&batch_transforms);
 
                 let inst_count = u32::try_from(batch_transforms.len()).unwrap_or(0);
                 let cluster_count = u32::try_from(batch.clusters.len()).unwrap_or(0);
@@ -195,11 +205,14 @@ impl NaniteScenePack {
             if has_voxels {
                 for &brick in &batch.voxel_bricks {
                     let mut b = brick;
+                    b.mask_and_ids[2] = b.mask_and_ids[2].saturating_add(inst_base);
+                    b.mask_and_ids[3] = b.mask_and_ids[3].saturating_add(cluster_base);
                     b.meta[1] = b.meta[1].saturating_add(mat_base);
                     b.meta[2] = b.meta[2].saturating_add(bone_base);
-                    b.meta[3] = b.meta[3].saturating_add(cluster_base);
                     out.voxel_bricks.push(b);
                 }
+            }
+            if !batch.bone_matrices.is_empty() {
                 out.bone_matrices.extend_from_slice(&batch.bone_matrices);
             }
 

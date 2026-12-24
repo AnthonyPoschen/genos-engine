@@ -602,15 +602,18 @@ fn create_graphics_pipeline(
     ];
     let stride = u32::try_from(size_of::<NaniteClusterVertex>()).unwrap_or(48);
     let vbind = VertBinding { binding: 0, stride, input_rate: 0 };
-    let vattr = VertAttr { location: 0, binding: 0, format: 106, offset: 0 }; // R32G32B32_SFLOAT
+    let vattrs = [
+        VertAttr { location: 0, binding: 0, format: 106, offset: 0 },  // R32G32B32_SFLOAT
+        VertAttr { location: 1, binding: 0, format: 107, offset: 32 }, // R32G32B32A32_UINT
+    ];
     let vert_info = VertInfo {
         s_type: 19,
         next: null(),
         flags: 0,
         bind_count: u32::from(with_vertex_pos),
         binds: if with_vertex_pos { from_ref(&vbind) } else { null() },
-        attr_count: u32::from(with_vertex_pos),
-        attrs: if with_vertex_pos { from_ref(&vattr) } else { null() },
+        attr_count: if with_vertex_pos { 2 } else { 0 },
+        attrs: if with_vertex_pos { vattrs.as_ptr() } else { null() },
     };
     let ia = Ia { s_type: 20, next: null(), flags: 0, topo: 3, restart: 0 };
     let viewport = ViewportState { s_type: 22, next: null(), flags: 0, vp_count: 1, vps: null(), sc_count: 1, scs: null() };
@@ -693,6 +696,7 @@ pub(super) fn ensure_hw_vis_pipeline(gpu: &Gpu, hw: &mut HwVisStage) -> Result<(
         BindingDesc { binding: 0, kind: DESC_STORAGE_BUFFER, count: 1, stages: FRAGMENT_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 1, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 2, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
+        BindingDesc { binding: 3, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
     ];
     let (dl, dp, ds) = create_desc_layout_and_set(gpu, &bindings, "nanite hw vis desc")?;
     hw.desc_layout = dl;
@@ -750,7 +754,12 @@ pub(super) fn update_hw_vis_descriptors(
         gpu,
         hw.desc_set,
         0,
-        &[bufs.vis_buffer.buffer, bufs.instances.buffer, bufs.visible_clusters.buffer],
+        &[
+            bufs.vis_buffer.buffer,
+            bufs.instances.buffer,
+            bufs.visible_clusters.buffer,
+            bufs.bone_matrices.buffer,
+        ],
     )
 }
 
@@ -1047,6 +1056,7 @@ pub(super) fn ensure_hiz_pyramid(
     let h = height.max(1);
     if bufs.sampler.is_null() {
         bufs.sampler = gpu.make_sampler()?;
+        bufs.buf_generation = bufs.buf_generation.wrapping_add(1);
     }
     if !bufs.hiz_image.image.is_null() && bufs.hiz_dims == (w, h) {
         return Ok(());
@@ -1107,6 +1117,7 @@ pub(super) fn ensure_hiz_pyramid(
     bufs.hiz_ready = false;
     bufs.hiz_populated = false;
     bufs.prev_view_proj = None;
+    bufs.buf_generation = bufs.buf_generation.wrapping_add(1);
     Ok(())
 }
 

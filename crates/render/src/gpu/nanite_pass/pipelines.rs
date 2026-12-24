@@ -354,6 +354,7 @@ pub(super) fn ensure_full_pipelines(
             binding(5, DESC_STORAGE_BUFFER),
             binding(6, DESC_STORAGE_BUFFER),
             binding(7, DESC_STORAGE_BUFFER),
+            binding(8, DESC_STORAGE_BUFFER),
         ];
         pipes.sw_raster = build_stage(gpu, &bindings, 0, CLUSTER_SW_RASTER_SPV, "nanite sw raster")?;
     }
@@ -363,6 +364,8 @@ pub(super) fn ensure_full_pipelines(
             binding(1, DESC_STORAGE_BUFFER),
             binding(2, DESC_STORAGE_BUFFER),
             binding(3, DESC_STORAGE_BUFFER),
+            binding(4, DESC_STORAGE_BUFFER),
+            binding(5, DESC_STORAGE_BUFFER),
         ];
         pipes.voxel_raster = build_stage(gpu, &bindings, 0, CLUSTER_VOXEL_RASTER_SPV, "nanite voxel raster")?;
     }
@@ -373,11 +376,17 @@ pub(super) fn ensure_full_pipelines(
             binding(2, DESC_STORAGE_BUFFER),
             binding(3, DESC_STORAGE_BUFFER),
             binding(4, DESC_STORAGE_BUFFER),
+            binding(5, DESC_STORAGE_BUFFER),
         ];
-        pipes.classify = build_stage(gpu, &bindings, 16, VIS_CLASSIFY_SPV, "nanite vis classify")?;
+        pipes.classify = build_stage(gpu, &bindings, 20, VIS_CLASSIFY_SPV, "nanite vis classify")?;
     }
     if pipes.shade_args.pipeline.is_null() {
-        let bindings = [binding(0, DESC_STORAGE_BUFFER), binding(1, DESC_STORAGE_BUFFER)];
+        let bindings = [
+            binding(0, DESC_STORAGE_BUFFER),
+            binding(1, DESC_STORAGE_BUFFER),
+            binding(2, DESC_STORAGE_BUFFER),
+            binding(3, DESC_STORAGE_BUFFER),
+        ];
         pipes.shade_args = build_stage(gpu, &bindings, 8, NANITE_SHADE_ARGS_SPV, "nanite shade args")?;
     }
     if pipes.shade.pipeline.is_null() {
@@ -395,6 +404,9 @@ pub(super) fn ensure_full_pipelines(
             binding(10, DESC_COMBINED_SAMPLER),
             binding(11, DESC_COMBINED_SAMPLER),
             binding(12, DESC_STORAGE_BUFFER),
+            binding(13, DESC_STORAGE_BUFFER),
+            binding(14, DESC_STORAGE_BUFFER),
+            binding(15, DESC_STORAGE_BUFFER),
         ];
         pipes.shade = build_stage(gpu, &bindings, 4, VIS_SHADE_SPV, "nanite vis shade")?;
     }
@@ -514,6 +526,7 @@ pub(super) fn update_full_descriptors_with_gbuf(
             bufs.vis_buffer.buffer,
             bufs.instances.buffer,
             bufs.visible_clusters.buffer,
+            bufs.bone_matrices.buffer,
         ],
     )?;
 
@@ -526,7 +539,13 @@ pub(super) fn update_full_descriptors_with_gbuf(
             gpu,
             pipes.voxel_raster.desc_set,
             1,
-            &[bufs.voxel_bricks.buffer, bufs.bone_matrices.buffer, bufs.vis_buffer.buffer],
+            &[
+                bufs.voxel_bricks.buffer,
+                bufs.bone_matrices.buffer,
+                bufs.vis_buffer.buffer,
+                bufs.visible_clusters.buffer,
+                bufs.queue_cnt.buffer,
+            ],
         )?;
     }
 
@@ -540,6 +559,7 @@ pub(super) fn update_full_descriptors_with_gbuf(
             bufs.bin_counts.buffer,
             bufs.bin_pixels.buffer,
             bufs.visible_clusters.buffer,
+            bufs.bin_cursors.buffer,
         ],
     )?;
 
@@ -547,7 +567,12 @@ pub(super) fn update_full_descriptors_with_gbuf(
         gpu,
         pipes.shade_args.desc_set,
         0,
-        &[bufs.bin_counts.buffer, bufs.shade_indirect.buffer],
+        &[
+            bufs.bin_counts.buffer,
+            bufs.shade_indirect.buffer,
+            bufs.bin_offsets.buffer,
+            bufs.bin_cursors.buffer,
+        ],
     )?;
 
     write_storage_bindings_from(gpu, pipes.shade.desc_set, 0, &[bufs.vis_buffer.buffer])?;
@@ -583,6 +608,16 @@ pub(super) fn update_full_descriptors_with_gbuf(
         atlas.normal_view,
         atlas.normal_layout,
     );
-    write_storage_bindings_from(gpu, pipes.shade.desc_set, 12, &[bufs.visible_clusters.buffer])?;
+    write_storage_bindings_from(
+        gpu,
+        pipes.shade.desc_set,
+        12,
+        &[
+            bufs.visible_clusters.buffer,
+            bufs.bone_matrices.buffer,
+            bufs.grass_cover.buffer,
+            bufs.bin_offsets.buffer,
+        ],
+    )?;
     Ok(())
 }

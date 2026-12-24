@@ -17,6 +17,7 @@ layout(push_constant) uniform ClassifyPush {
     uint height;
     uint max_materials;
     uint bin_capacity;
+    uint pass_mode;
 } pc;
 
 layout(std430, binding = 0) readonly buffer VisibilityBuffer {
@@ -37,6 +38,10 @@ layout(std430, binding = 3) writeonly buffer BinPixels {
 
 layout(std430, binding = 4) readonly buffer VisibleClusters {
     uvec2 visible_clusters[];
+};
+
+layout(std430, binding = 5) buffer BinCursors {
+    uint bin_cursors[];
 };
 
 shared uint s_mat[64];
@@ -99,10 +104,19 @@ void main() {
     }
     barrier();
 
+    if (pc.pass_mode == 0u) {
+        if (lane < s_unique_total) {
+            uint m = s_tile_unique_mats[lane];
+            uint cnt = s_tile_unique_counts[lane];
+            atomicAdd(bin_counts[m], cnt);
+        }
+        return;
+    }
+
     if (lane < s_unique_total) {
         uint m = s_tile_unique_mats[lane];
         uint cnt = s_tile_unique_counts[lane];
-        s_tile_global_bases[lane] = atomicAdd(bin_counts[m], cnt);
+        s_tile_global_bases[lane] = atomicAdd(bin_cursors[m], cnt);
     }
     barrier();
 
@@ -110,7 +124,7 @@ void main() {
         uint u_idx = s_lane_unique_idx[lane];
         uint dst = s_tile_global_bases[u_idx] + s_lane_local_off[lane];
         if (dst < pc.bin_capacity) {
-            bin_pixels[my_mat * pc.bin_capacity + dst] = (px.y << 16u) | px.x;
+            bin_pixels[dst] = (px.y << 16u) | px.x;
         }
     }
 }

@@ -271,7 +271,7 @@ impl Index {
                 && (glass_disk == Relation::Outside
                     || (narrow == Relation::Inside
                         && (view.mask.is_none() || glass_disk == Relation::Inside)))
-                && (ids.len() <= LEAF || view.terrain.is_none())
+                && view.terrain.is_none()
                 && disk != Relation::Edge
             {
                 let value = if covered {
@@ -290,6 +290,10 @@ impl Index {
                 for &id in ids {
                     let i = usize::from(id);
                     let b = self.plants[i].wind_bounds(view.wind);
+                    if view.terrain.as_ref().is_some_and(|t| t.hidden(b)) {
+                        stats.terrain_rejected += 1;
+                        continue;
+                    }
                     if wide == Relation::Inside || in_view(view.vp, b) {
                         let hit = glass_disk != Relation::Outside
                             && view.lens.is_some_and(|l| {

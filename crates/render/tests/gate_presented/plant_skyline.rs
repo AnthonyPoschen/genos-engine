@@ -96,14 +96,13 @@ pub(super) fn gpu_culling_keeps_crowns_above_the_ridge() -> Result<(), String> {
         assert!(visible > 100, "missing reference crown on turn {turn}");
         assert_eq!(changed, 0, "GPU changed the crown on turn {turn}");
         assert_eq!(
-            stats.gpu_candidates, 2,
-            "GPU culling inactive on turn {turn}"
+            stats.gpu_candidates, 1,
+            "expected 1 surviving crown submitted to Nanite on turn {turn}"
         );
         assert_eq!(
             stats.terrain_rejected, 1,
-            "turn {turn} (guard gpu_plant_skyline)"
+            "expected skyline culling to reject hidden plant on turn {turn}"
         );
-        assert_eq!(owner.device.plant_raster_counts()[0][1], 1, "turn {turn}");
     }
     Ok(())
 }

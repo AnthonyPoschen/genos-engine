@@ -9,6 +9,7 @@
 #include "nanite_common.glsl"
 
 layout(location = 0) in vec3 in_pos;
+layout(location = 1) in uvec4 in_color_skin;
 
 layout(location = 0) flat out uint out_cluster_slot;
 
@@ -24,10 +25,27 @@ layout(std430, binding = 2) readonly buffer VisibleClusters {
     uvec2 visible_clusters[];
 };
 
+layout(std430, binding = 3) readonly buffer BoneMatrices {
+    mat4 bone_matrices[];
+};
+
 void main() {
     uint vis_slot = uint(gl_InstanceIndex);
     uint inst_idx = visible_clusters[vis_slot].x;
-    vec3 world_pos = nanite_transform_point(instances[inst_idx], in_pos);
+    GpuInstanceTransform inst = instances[inst_idx];
+    vec3 local_pos = in_pos;
+    uint skin_count = nanite_inst_skin_count(inst);
+    if ((nanite_inst_flags(inst) & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
+        uint skin_base = nanite_inst_skin_base(inst);
+        uint bone_len = max(uint(bone_matrices.length()), 1u);
+        uint j0 = in_color_skin.y & 0xFFFFu;
+        uint j1 = in_color_skin.y >> 16u;
+        uint idx0 = min(skin_base + min(j0, skin_count - 1u), bone_len - 1u);
+        uint idx1 = min(skin_base + min(j1, skin_count - 1u), bone_len - 1u);
+        vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
+        nanite_apply_wind_mat4_blend(local_pos, dummy_nrm, in_color_skin, bone_matrices[idx0], bone_matrices[idx1]);
+    }
+    vec3 world_pos = nanite_transform_point(inst, local_pos);
     gl_Position = pc.view_proj * vec4(world_pos, 1.0);
     out_cluster_slot = vis_slot;
 }

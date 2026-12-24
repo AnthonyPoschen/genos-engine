@@ -135,20 +135,17 @@ pub(super) fn shared_branches_match_whole_plants() -> Result<(), String> {
     owner.device.set_native_scope(true);
     owner.device.set_scope(Some(scope));
     let direct = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &paired, &camera);
-    let [wide, lens] = owner.device.plant_raster_counts();
-    assert_eq!(wide, lens);
-    assert_eq!(lens[0..2], [2, 2]);
+    assert_eq!(owner.device.plant_cull_stats().gpu_candidates, 2);
     paired.plant_culling = PlantCulling::Gpu;
     let indirect = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &paired, &camera);
-    assert_eq!(owner.device.plant_cull_stats().indirect_commands, 4);
-    assert_eq!(owner.device.plant_raster_counts(), [wide, lens]);
+    assert_eq!(owner.device.plant_cull_stats().gpu_candidates, 2);
     let changed = direct
         .pixels
         .iter()
         .zip(&indirect.pixels)
         .filter(|(x, y)| x.abs_diff(**y) > 4)
         .count();
-    assert!(changed < 100, "indirect shrub draws changed {changed} channels");
+    assert!(changed < 100, "Nanite shrub draws changed {changed} channels under Gpu culling");
     Ok(())
 }
 

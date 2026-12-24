@@ -133,15 +133,22 @@ pub(super) fn record_and_submit_full(
     let cull_groups = p.total_work.div_ceil(64).max(1);
     let classify_x = p.width.div_ceil(8).max(1);
     let classify_y = p.height.div_ceil(8).max(1);
-    let args_groups = p.material_count.div_ceil(64).max(1);
     let init_queue_cnt: [u32; 8] = [0, 1, 1, 0, 0, p.max_vis_clusters, 0, 0];
     let gbuf_header: [u32; 4] = [p.width, p.height, 0, 0];
     let bin_counts_bytes = u64::from(p.material_count).saturating_mul(4).max(4);
-    let classify_push = ClassifyPush {
+    let classify_count_push = ClassifyPush {
         width: p.width,
         height: p.height,
         max_materials: p.material_count,
         bin_capacity: p.bin_capacity,
+        pass_mode: 0,
+    };
+    let classify_scatter_push = ClassifyPush {
+        width: p.width,
+        height: p.height,
+        max_materials: p.material_count,
+        bin_capacity: p.bin_capacity,
+        pass_mode: 1,
     };
     let args_push = ShadeArgsPush {
         material_count: p.material_count,
@@ -239,19 +246,33 @@ pub(super) fn record_and_submit_full(
             cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ);
             write_ts(gpu, cmd, pipes.query_pool, BOTTOM_OF_PIPE_STAGE, qbase + 2);
 
-            // Stage 3: 8x8 Tile Classify
+            // Stage 3a: 8x8 Tile Classify (pass 0: count per material)
             bind_compute(gpu, cmd, &pipes.classify);
-            (gpu.fns.cmd_push)(cmd, pipes.classify.pipe_layout, 0x20, 0, 16, pod_bytes(&classify_push).as_ptr().cast());
+            (gpu.fns.cmd_push)(cmd, pipes.classify.pipe_layout, 0x20, 0, 20, pod_bytes(&classify_count_push).as_ptr().cast());
+            (gpu.fns.cmd_dispatch)(cmd, classify_x, classify_y, 1);
+            cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ);
+
+            // Stage 3b: Prefix Sum Offsets + Shade Indirect Args (single workgroup)
+            bind_compute(gpu, cmd, &pipes.shade_args);
+            (gpu.fns.cmd_push)(cmd, pipes.shade_args.pipe_layout, 0x20, 0, 8, pod_bytes(&args_push).as_ptr().cast());
+            (gpu.fns.cmd_dispatch)(cmd, 1, 1, 1);
+            cmd_memory_barrier(
+                gpu,
+                cmd,
+                COMPUTE_STAGE,
+                COMPUTE_STAGE | DRAW_INDIRECT_STAGE,
+                SHADER_WRITE,
+                SHADER_READ | SHADER_WRITE | INDIRECT_READ,
+            );
+
+            // Stage 3c: 8x8 Tile Classify (pass 1: scatter compact worklist)
+            bind_compute(gpu, cmd, &pipes.classify);
+            (gpu.fns.cmd_push)(cmd, pipes.classify.pipe_layout, 0x20, 0, 20, pod_bytes(&classify_scatter_push).as_ptr().cast());
             (gpu.fns.cmd_dispatch)(cmd, classify_x, classify_y, 1);
             cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ);
             write_ts(gpu, cmd, pipes.query_pool, BOTTOM_OF_PIPE_STAGE, qbase + 3);
 
-            // Stage 4: Build Shade Indirect Args + Stage 5: Indirect 1x1 PBR Shade
-            bind_compute(gpu, cmd, &pipes.shade_args);
-            (gpu.fns.cmd_push)(cmd, pipes.shade_args.pipe_layout, 0x20, 0, 8, pod_bytes(&args_push).as_ptr().cast());
-            (gpu.fns.cmd_dispatch)(cmd, args_groups, 1, 1);
-            cmd_memory_barrier(gpu, cmd, COMPUTE_STAGE, DRAW_INDIRECT_STAGE, SHADER_WRITE, INDIRECT_READ);
-
+            // Stage 5: Indirect 1x1 PBR Shade
             bind_compute(gpu, cmd, &pipes.shade);
             for mat_id in 0..p.material_count {
                 let push = ShadePush { mat_id };

@@ -14,9 +14,9 @@ const uint VOXEL_PRIM_FLAG = 0x80u;
 
 // 48-byte std430 VoxelBrick record matching Rust GpuVoxelBrick.
 struct VoxelBrick {
-    uvec2 mask64; // x = low 32 bits, y = high 32 bits of 4x4x4 occupancy
-    vec4 bounds;  // xyz = brick min corner, w = brick cubic extent
-    uvec4 meta;   // x = packed normal (3x i8), y = material_id, z = bone_index, w = cluster_slot
+    uvec4 mask_and_ids; // x = mask_lo, y = mask_hi, z = inst_idx, w = cluster_idx
+    vec4 bounds;        // xyz = local brick min corner, w = brick cubic extent
+    uvec4 meta;         // x = packed normal (3x i8 + flags), y = material_id, z = bone_index, w = packed RGBA8 color
 };
 
 layout(std140, binding = 0) uniform VoxelRasterUniforms {
@@ -37,8 +37,26 @@ layout(std430, binding = 3) buffer VisibilityBuffer {
     uint64_t vis_buffer[];
 };
 
+layout(std430, binding = 4) writeonly buffer VisibleClusters {
+    uvec2 visible_clusters[];
+};
+
+layout(std430, binding = 5) buffer QueueCounts {
+    uint sw_cluster_count;
+    uint sw_dispatch_y;
+    uint sw_dispatch_z;
+    uint hw_draw_count;
+    uint visible_count;
+    uint max_visible_clusters;
+    uint pad1;
+    uint pad2;
+};
+
 shared VoxelBrick s_brick;
 shared mat4 s_mvp;
+shared float s_world_scale;
+shared uint s_vis_slot;
+shared bool s_vis_valid;
 
 void main() {
     uint brick_idx = gl_WorkGroupID.x;
@@ -50,14 +68,28 @@ void main() {
     if (cell_idx == 0u) {
         VoxelBrick b = bricks[brick_idx];
         s_brick = b;
+        uint slot = atomicAdd(visible_count, 1u);
+        uint max_vis = min(max(max_visible_clusters, 1u), 0x00FFFFFFu);
+        bool valid = (slot < max_vis);
+        s_vis_slot = slot;
+        s_vis_valid = valid;
+        if (valid) {
+            visible_clusters[slot] = uvec2(b.mask_and_ids.z, b.mask_and_ids.w);
+        }
         uint bone_idx = min(b.meta.z, max(u.viewport_and_count.w, 1u) - 1u);
-        s_mvp = u.view_proj * bone_matrices[bone_idx];
+        mat4 world_mat = bone_matrices[bone_idx];
+        s_mvp = u.view_proj * world_mat;
+        s_world_scale = max(length(world_mat[1].xyz), 1e-4);
     }
     barrier();
 
+    if (!s_vis_valid) {
+        return;
+    }
+
     VoxelBrick brick = s_brick;
 
-    uint mask_word = (cell_idx < 32u) ? brick.mask64.x : brick.mask64.y;
+    uint mask_word = (cell_idx < 32u) ? brick.mask_and_ids.x : brick.mask_and_ids.y;
     uint bit = 1u << (cell_idx & 31u);
     if ((mask_word & bit) == 0u) {
         return;
@@ -87,25 +119,34 @@ void main() {
 
     vec2 screen = (clip.xy / clip.w * 0.5 + 0.5) * vec2(wf, hf);
 
-    // Conservative screen-space half-extent of the voxel cell.
-    float radius_px = clamp(
-        (cell_size * 0.5 * hf) / max(2.0 * clip.w * max(u.projection_params.x, 1e-5), 1e-4),
-        0.5,
-        8.0
-    );
+    // Sub-pixel voxel cells write a single crisp pixel; larger cells cap at a 1.0 px half-extent.
+    float raw_radius = (cell_size * s_world_scale * 0.5 * hf) / max(2.0 * clip.w * max(u.projection_params.x, 1e-5), 1e-4);
+    float radius_px = min(raw_radius, 1.0);
 
     if (screen.x + radius_px < 0.0 || screen.x - radius_px >= wf
         || screen.y + radius_px < 0.0 || screen.y - radius_px >= hf) {
         return;
     }
 
-    int x_lo = clamp(int(floor(screen.x - radius_px)), 0, int(width) - 1);
-    int x_hi = clamp(int(floor(screen.x + radius_px)), 0, int(width) - 1);
-    int y_lo = clamp(int(floor(screen.y - radius_px)), 0, int(height) - 1);
-    int y_hi = clamp(int(floor(screen.y + radius_px)), 0, int(height) - 1);
+    int x_lo;
+    int x_hi;
+    int y_lo;
+    int y_hi;
+    if (raw_radius <= 0.5) {
+        int px = clamp(int(floor(screen.x)), 0, int(width) - 1);
+        int py = clamp(int(floor(screen.y)), 0, int(height) - 1);
+        x_lo = px;
+        x_hi = px;
+        y_lo = py;
+        y_hi = py;
+    } else {
+        x_lo = clamp(int(floor(screen.x - radius_px)), 0, int(width) - 1);
+        x_hi = clamp(int(floor(screen.x + radius_px)), 0, int(width) - 1);
+        y_lo = clamp(int(floor(screen.y - radius_px)), 0, int(height) - 1);
+        y_hi = clamp(int(floor(screen.y + radius_px)), 0, int(height) - 1);
+    }
 
-    uint cluster_slot = brick.meta.w;
-    uint voxel_vis_id = (cluster_slot << 8u) | (VOXEL_PRIM_FLAG | (cell_idx & 0x3Fu));
+    uint voxel_vis_id = (s_vis_slot << 8u) | (VOXEL_PRIM_FLAG | (cell_idx & 0x3Fu));
     uint64_t packed = (uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(voxel_vis_id);
 
     for (int py = y_lo; py <= y_hi; ++py) {

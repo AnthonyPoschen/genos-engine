@@ -61,8 +61,9 @@ pub(super) struct ShadeUniforms {
     pub(super) atlas_grids: [i32; 4],
     pub(super) view_forward_and_ortho: [f32; 4],
     pub(super) atlas_bases: [u32; 4],
+    pub(super) world_origin_and_pad: [f32; 4],
 }
-const _: () = assert!(size_of::<ShadeUniforms>() == 160);
+const _: () = assert!(size_of::<ShadeUniforms>() == 176);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -108,8 +109,9 @@ pub(super) struct ClassifyPush {
     pub(super) height: u32,
     pub(super) max_materials: u32,
     pub(super) bin_capacity: u32,
+    pub(super) pass_mode: u32,
 }
-const _: () = assert!(size_of::<ClassifyPush>() == 16);
+const _: () = assert!(size_of::<ClassifyPush>() == 20);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -138,6 +140,7 @@ pub(super) struct PersistentBuffers {
     pub(super) materials: Buffer,
     pub(super) voxel_bricks: Buffer,
     pub(super) bone_matrices: Buffer,
+    pub(super) grass_cover: Buffer,
     pub(super) residency: Buffer,
     pub(super) req_seen: Buffer,
     pub(super) requests: Buffer,
@@ -149,6 +152,8 @@ pub(super) struct PersistentBuffers {
     pub(super) visible_clusters: Buffer,
     pub(super) vis_buffer: Buffer,
     pub(super) bin_counts: Buffer,
+    pub(super) bin_offsets: Buffer,
+    pub(super) bin_cursors: Buffer,
     pub(super) bin_pixels: Buffer,
     pub(super) shade_indirect: Buffer,
     pub(super) gbuf: Buffer,
@@ -171,6 +176,8 @@ pub(super) struct PersistentBuffers {
     pub(super) uploaded_revision: u64,
     pub(super) uploaded_geometry_hash: u64,
     pub(super) uploaded_instances_hash: u64,
+    pub(super) uploaded_bones_hash: u64,
+    pub(super) uploaded_grass_cover_hash: u64,
     pub(super) uploaded_residency_bytes: u64,
     pub(super) uploaded_group_offset: u32,
     pub(super) uploaded_instance_count: u32,
@@ -181,6 +188,7 @@ pub(super) struct PersistentBuffers {
     pub(super) uploaded_lod_error_px: f32,
     pub(super) uploaded_sw_raster_tri_px: f32,
     pub(super) uploaded_has_color_override: bool,
+    pub(super) buf_generation: u64,
     pub(super) live_desc_key: u64,
 }
 
@@ -190,11 +198,13 @@ impl Default for PersistentBuffers {
             cull_ubo: Buffer::empty(), sw_ubo: Buffer::empty(), voxel_ubo: Buffer::empty(),
             shade_ubo: Buffer::empty(), clusters: Buffer::empty(), vertices: Buffer::empty(),
             indices: Buffer::empty(), instances: Buffer::empty(), materials: Buffer::empty(),
-            voxel_bricks: Buffer::empty(), bone_matrices: Buffer::empty(), residency: Buffer::empty(),
+            voxel_bricks: Buffer::empty(), bone_matrices: Buffer::empty(), grass_cover: Buffer::empty(),
+            residency: Buffer::empty(),
             req_seen: Buffer::empty(), requests: Buffer::empty(), feedback_cnt: Buffer::empty(),
             hw_indirect: Buffer::empty(), sw_queue: Buffer::empty(), queue_cnt: Buffer::empty(),
             candidates: Buffer::empty(), visible_clusters: Buffer::empty(),
-            vis_buffer: Buffer::empty(), bin_counts: Buffer::empty(), bin_pixels: Buffer::empty(),
+            vis_buffer: Buffer::empty(), bin_counts: Buffer::empty(), bin_offsets: Buffer::empty(),
+            bin_cursors: Buffer::empty(), bin_pixels: Buffer::empty(),
             shade_indirect: Buffer::empty(), gbuf: Buffer::empty(), counts_readback: Buffer::empty(),
             gbuf_readback: Buffer::empty(), tex_staging: Buffer::empty(),
             hiz_image: Image::empty(), hiz_mip_views: Vec::new(), hiz_dims: (0, 0), hiz_mips: 0,
@@ -202,11 +212,12 @@ impl Default for PersistentBuffers {
             color_image: Image::empty(), color_dims: (0, 0), color_ready: false,
             normal_image: Image::empty(), normal_ready: false, sampler: null_mut(),
             uploaded_revision: 0, uploaded_geometry_hash: 0, uploaded_instances_hash: 0,
+            uploaded_bones_hash: 0, uploaded_grass_cover_hash: 0,
             uploaded_residency_bytes: 0, uploaded_group_offset: 0,
             uploaded_instance_count: 0, uploaded_candidate_count: 0, uploaded_material_count: 0,
             uploaded_voxel_count: 0, uploaded_bone_count: 0, uploaded_lod_error_px: 1.0,
             uploaded_sw_raster_tri_px: 1.0e9, uploaded_has_color_override: false,
-            live_desc_key: 0,
+            buf_generation: 0, live_desc_key: 0,
         }
     }
 }
@@ -231,9 +242,10 @@ impl PersistentBuffers {
             &mut self.cull_ubo, &mut self.sw_ubo, &mut self.voxel_ubo, &mut self.shade_ubo,
             &mut self.clusters, &mut self.vertices, &mut self.indices, &mut self.instances,
             &mut self.materials, &mut self.voxel_bricks, &mut self.bone_matrices,
-            &mut self.residency, &mut self.req_seen, &mut self.requests, &mut self.feedback_cnt,
-            &mut self.hw_indirect, &mut self.sw_queue, &mut self.queue_cnt, &mut self.candidates,
-            &mut self.visible_clusters, &mut self.vis_buffer, &mut self.bin_counts,
+            &mut self.grass_cover, &mut self.residency, &mut self.req_seen, &mut self.requests,
+            &mut self.feedback_cnt, &mut self.hw_indirect, &mut self.sw_queue, &mut self.queue_cnt,
+            &mut self.candidates, &mut self.visible_clusters, &mut self.vis_buffer,
+            &mut self.bin_counts, &mut self.bin_offsets, &mut self.bin_cursors,
             &mut self.bin_pixels, &mut self.shade_indirect, &mut self.gbuf,
             &mut self.counts_readback, &mut self.gbuf_readback, &mut self.tex_staging,
         ] {
@@ -243,9 +255,15 @@ impl PersistentBuffers {
     }
 }
 
+pub(super) fn grow_capacity(needed: u64, min_cap: u64) -> u64 {
+    let target = needed.max(min_cap).max(16);
+    target.checked_next_power_of_two().unwrap_or(target)
+}
+
 pub(super) fn ensure_buffer(
     gpu: &Gpu,
     slot: &mut Buffer,
+    generation: &mut u64,
     needed: u64,
     usage: u32,
     memory: Memory,
@@ -256,12 +274,14 @@ pub(super) fn ensure_buffer(
     }
     gpu.destroy_buffer(slot);
     *slot = gpu.make_buffer(size, usage, memory)?;
+    *generation = generation.wrapping_add(1);
     Ok(())
 }
 
 pub(super) fn ensure_sampler_and_hiz(gpu: &Gpu, bufs: &mut PersistentBuffers) -> Result<(), String> {
     if bufs.sampler.is_null() {
         bufs.sampler = gpu.make_sampler()?;
+        bufs.buf_generation = bufs.buf_generation.wrapping_add(1);
     }
     if bufs.hiz_image.image.is_null() {
         bufs.hiz_image = gpu.make_image(100, 0x4, 1, 1, 1)?;
@@ -269,6 +289,7 @@ pub(super) fn ensure_sampler_and_hiz(gpu: &Gpu, bufs: &mut PersistentBuffers) ->
         bufs.hiz_mips = 1;
         bufs.hiz_ready = false;
         bufs.hiz_populated = false;
+        bufs.buf_generation = bufs.buf_generation.wrapping_add(1);
     }
     Ok(())
 }
@@ -278,6 +299,7 @@ pub(super) fn ensure_rgba_image(
     image: &mut Image,
     dims: &mut (u32, u32),
     ready: &mut bool,
+    generation: &mut u64,
     width: u32,
     height: u32,
 ) -> Result<(), String> {
@@ -290,6 +312,7 @@ pub(super) fn ensure_rgba_image(
     *image = gpu.make_image(37, 0x4 | 0x2, 1, w, h)?;
     *dims = (w, h);
     *ready = false;
+    *generation = generation.wrapping_add(1);
     Ok(())
 }
 
@@ -315,9 +338,25 @@ pub(super) fn stage_nanite_textures(
         }
         _ => (&white_px[..], 1_u32, 1_u32, !bufs.color_ready),
     };
-    ensure_rgba_image(gpu, &mut bufs.color_image, &mut bufs.color_dims, &mut bufs.color_ready, cw, ch)?;
+    ensure_rgba_image(
+        gpu,
+        &mut bufs.color_image,
+        &mut bufs.color_dims,
+        &mut bufs.color_ready,
+        &mut bufs.buf_generation,
+        cw,
+        ch,
+    )?;
     let mut normal_dims = if bufs.normal_image.image.is_null() { (0, 0) } else { (1, 1) };
-    ensure_rgba_image(gpu, &mut bufs.normal_image, &mut normal_dims, &mut bufs.normal_ready, 1, 1)?;
+    ensure_rgba_image(
+        gpu,
+        &mut bufs.normal_image,
+        &mut normal_dims,
+        &mut bufs.normal_ready,
+        &mut bufs.buf_generation,
+        1,
+        1,
+    )?;
 
     let need_color = force_color || !bufs.color_ready;
     let need_normal = !bufs.normal_ready;
@@ -343,7 +382,14 @@ pub(super) fn stage_nanite_textures(
         None
     };
     let staged_u64 = u64::try_from(staged.len()).unwrap_or(16);
-    ensure_buffer(gpu, &mut bufs.tex_staging, staged_u64, USAGE_TRANSFER_SRC, Memory::Upload)?;
+    ensure_buffer(
+        gpu,
+        &mut bufs.tex_staging,
+        &mut bufs.buf_generation,
+        staged_u64,
+        USAGE_TRANSFER_SRC,
+        Memory::Upload,
+    )?;
     gpu.write_buffer(&bufs.tex_staging, &staged)?;
     Ok(StagedTextures { color, normal })
 }

@@ -1,5 +1,6 @@
 //! Resident foliage geometry. Animation changes only the palette and bounds.
 mod meadow;
+pub mod nanite_foliage;
 pub(crate) mod plants;
 mod plant_lod;
 pub(crate) mod spatial;

@@ -560,3 +560,198 @@ fn standard_world_room_renders_exclusively_through_nanite() {
         "expected red solid in World::from_scene to render via NanitePass (got {red_solid_pixels} red pixels, guard {NANITE_VIS_GBUFFER})"
     );
 }
+
+fn make_pine_plant_mesh() -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let mut verts = Vec::new();
+    let mut norms = Vec::new();
+    let mut cols = Vec::new();
+
+    let mut push_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3], col: [f32; 3]| {
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let cr = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let len = (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt().max(1.0e-6);
+        let n = [cr[0] / len, cr[1] / len, cr[2] / len];
+        verts.extend_from_slice(&[a, b, c]);
+        norms.extend_from_slice(&[n, n, n]);
+        cols.extend_from_slice(&[col, col, col]);
+    };
+
+    // Trunk (4-sided tapered prism from y=0.0 to y=0.45)
+    let trunk_col = [0.22, 0.14, 0.08];
+    for s in 0_u8..4 {
+        let a0 = f32::from(s) * core::f32::consts::FRAC_PI_2;
+        let a1 = f32::from(s + 1) * core::f32::consts::FRAC_PI_2;
+        let (s0, c0) = a0.sin_cos();
+        let (s1, c1) = a1.sin_cos();
+        let rb = 0.06;
+        let rt = 0.035;
+        let p00 = [c0 * rb, 0.0, s0 * rb];
+        let p10 = [c1 * rb, 0.0, s1 * rb];
+        let p01 = [c0 * rt, 0.45, s0 * rt];
+        let p11 = [c1 * rt, 0.45, s1 * rt];
+        push_tri(p00, p10, p11, trunk_col);
+        push_tri(p00, p11, p01, trunk_col);
+    }
+
+    // 3 stacked lush conifer canopy tiers (y=0.28..1.0)
+    let tiers: [(f32, f32, f32, [f32; 3]); 3] = [
+        (0.28, 0.62, 0.38, [0.06, 0.36, 0.08]),
+        (0.50, 0.82, 0.30, [0.08, 0.44, 0.10]),
+        (0.70, 1.00, 0.21, [0.11, 0.52, 0.12]),
+    ];
+    for (y0, y1, rad, col) in tiers {
+        let apex = [0.0, y1, 0.0];
+        let segs = 8_u8;
+        for s in 0..segs {
+            let a0 = f32::from(s) * (core::f32::consts::TAU / f32::from(segs));
+            let a1 = f32::from(s + 1) * (core::f32::consts::TAU / f32::from(segs));
+            let (s0, c0) = a0.sin_cos();
+            let (s1, c1) = a1.sin_cos();
+            let p0 = [c0 * rad, y0, s0 * rad];
+            let p1 = [c1 * rad, y0, s1 * rad];
+            push_tri(p0, p1, apex, col);
+        }
+    }
+
+    (verts, norms, cols)
+}
+
+#[test]
+fn nanite_foliage_assemblies_dynamic_wind_and_voxels_present() {
+    use genos_render::foliage::Plant;
+
+    let width = 640_u32;
+    let height = 360_u32;
+    let Ok(mut renderer) = Renderer::open_offscreen(width, height) else {
+        panic!("Renderer::open_offscreen({width}, {height}) failed");
+    };
+
+    let mut scene = Scene::from_lists(
+        Floor {
+            position: Vec3::ZERO,
+            half_x: 16.0,
+            half_z: 16.0,
+            color: [0.32, 0.34, 0.38],
+        },
+        Vec::new(),
+        Vec::new(),
+        vec![
+            Light {
+                position: Vec3::new(3.5, 5.5, 2.0),
+                color: [16.0, 14.5, 12.5],
+                direction: Vec3::ZERO,
+            },
+            Light {
+                position: Vec3::new(100.0, 120.0, -420.0),
+                color: [12_000.0, 11_500.0, 10_500.0],
+                direction: Vec3::ZERO,
+            },
+        ],
+    );
+    scene.ceiling = None;
+    scene.lighting = build_lit_scene().lighting;
+    scene.lighting.ambient.intensity = 0.25;
+    scene.lighting.sky = true;
+
+    let mut world = World::from_scene(scene);
+    let (verts, norms, cols) = make_pine_plant_mesh();
+
+    // Near swaying Nanite foliage trees on the left/center (distance ~6m <= 220*height -> triangle clusters).
+    let near_plants = [
+        Plant { root: Vec3::new(-1.8, 0.0, -3.6), height: 2.8, yaw: 0.3 },
+        Plant { root: Vec3::new(-0.4, 0.0, -4.4), height: 3.1, yaw: 1.4 },
+    ];
+    // Distant Nanite voxel grove on the right horizon (height=2.0 -> voxel_switch_m=440m, dist~465m -> cluster_voxel_raster.comp!).
+    let mut all_plants = near_plants.to_vec();
+    for row in 0_u8..4 {
+        for col in 0_u8..10 {
+            let x = 32.0 + f32::from(col) * 14.0;
+            let y = 4.0 + f32::from(row) * 4.5;
+            let z = -460.0 - f32::from(row) * 14.0;
+            all_plants.push(Plant {
+                root: Vec3::new(x, y, z),
+                height: 2.0,
+                yaw: f32::from(col) * 0.7,
+            });
+        }
+    }
+    world
+        .add_plants(verts, norms, cols, &all_plants)
+        .expect("add_plants failed");
+
+    let mut camera = Camera::new(0.0, 2.2, 0.0);
+    camera.position = Vec3::new(0.0, 1.8, 2.2);
+    camera.pitch = -0.02;
+
+    // Frame A: calm rest pose (wind strength = 0.0).
+    world.set_plant_wind(0.0, 0.0);
+    let mut calm = Vec::new();
+    for _ in 0..2 {
+        calm = renderer
+            .draw(&world, &camera, true)
+            .expect("Renderer::draw calm failed")
+            .expect("no readback pixels");
+    }
+
+    // Frame B: skeletal dynamic wind active (t = 1.5s, strength = 0.8).
+    world.set_plant_wind(1.5, 0.8);
+    let breezy = renderer
+        .draw(&world, &camera, true)
+        .expect("Renderer::draw breezy failed")
+        .expect("no readback pixels");
+
+    let w_usize = usize::try_from(width).unwrap_or(0);
+    let h_usize = usize::try_from(height).unwrap_or(0);
+    let mut rgb = Vec::with_capacity(w_usize * h_usize * 3);
+    let mut near_green_pixels = 0_u32;
+    let mut distant_voxel_green_pixels = 0_u32;
+    let mut wind_changed_pixels = 0_u32;
+
+    for y in 0..h_usize {
+        for x in 0..w_usize {
+            let idx = (y * w_usize + x) * 4;
+            let (b, g, r) = (breezy[idx], breezy[idx + 1], breezy[idx + 2]);
+            rgb.extend_from_slice(&[r, g, b]);
+
+            let is_green = g > 35 && g > r.saturating_add(12) && g > b.saturating_add(8);
+            if x < w_usize / 2 {
+                if is_green {
+                    near_green_pixels = near_green_pixels.saturating_add(1);
+                }
+                let dr = r.abs_diff(calm[idx + 2]);
+                let dg = g.abs_diff(calm[idx + 1]);
+                let db = b.abs_diff(calm[idx]);
+                if dr > 10 || dg > 10 || db > 10 {
+                    wind_changed_pixels = wind_changed_pixels.saturating_add(1);
+                }
+            } else if is_green {
+                distant_voxel_green_pixels = distant_voxel_green_pixels.saturating_add(1);
+            }
+        }
+    }
+
+    let out_path = std::path::Path::new("genos-debug/nanite-presented/nanite_foliage_voxels.png");
+    write_uncompressed_png(out_path, width, height, &rgb);
+    println!(
+        "NANITE_FOLIAGE_VOXELS width={width} height={height} near_green={near_green_pixels} distant_voxel_green={distant_voxel_green_pixels} wind_changed={wind_changed_pixels} png={}",
+        out_path.display()
+    );
+
+    assert!(
+        near_green_pixels >= 1_000,
+        "expected >= 1000 lit near Nanite foliage pixels, got {near_green_pixels}"
+    );
+    assert!(
+        distant_voxel_green_pixels >= 25,
+        "expected >= 25 lit distant Nanite voxel brick pixels, got {distant_voxel_green_pixels}"
+    );
+    assert!(
+        wind_changed_pixels >= 100,
+        "expected skeletal dynamic wind (t=0.0 -> t=1.5) to move >= 100 foliage pixels, got {wind_changed_pixels}"
+    );
+}

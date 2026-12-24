@@ -173,7 +173,14 @@ use crate::budget::FrameMemory;
 use crate::pack::{self, GpuVertex, Pack};
 use crate::world::World;
 
-include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
+#[allow(
+    dead_code,
+    reason = "build.rs still emits legacy plant SPIR-V constants until final shader cleanup"
+)]
+mod compiled_shaders {
+    include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
+}
+use compiled_shaders::*;
 
 mod atlas;
 mod preview_materials;
@@ -192,8 +199,6 @@ mod particle_pass;
 mod profile;
 mod pass_sync;
 mod plant_hiz;
-mod plant_inputs;
-mod plant_pass;
 mod pipeline_cache;
 mod present;
 mod presenter;
@@ -1295,8 +1300,7 @@ impl Renderer {
         let single_view = world.reflectors.is_empty() && mirrors.is_empty();
         let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && single_view;
         let mask = native.filter(|_| opaque);
-        let indirect = opaque && monitor.is_none() && self.gpu.use_indirect_plants(world);
-        let raster = pack::PlantRaster { opaque, indirect, remote: monitor.is_some(), mirrors: &mirrors };
+        let raster = pack::PlantRaster { opaque, indirect: false, remote: monitor.is_some(), mirrors: &mirrors };
         checkpoint("setup");
         let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
         self.plant_stats = stats;
@@ -1356,6 +1360,7 @@ impl Renderer {
             && (world.projectors.is_empty() || !crate::gate::guard(crate::gate::PROJECTORS));
         self.nanite_world.begin_frame();
         let mut nanite_skip_instance = Vec::new();
+        let mut nanite_plant_candidates = 0_usize;
         for (draw_i, item) in pack.draws.iter().enumerate() {
             match item {
                 pack::PackedDraw::Shape {
@@ -1386,6 +1391,37 @@ impl Renderer {
                     let plants = skin_count != 0 && matches!(
                         object.map(|o| &o.kind), Some(crate::world::DrawKind::Mesh { .. })
                     );
+                    let nanite_plant_eligible = nanite_rigid && plants;
+                    if nanite_plant_eligible {
+                        let start = usize::try_from(skin_base).unwrap_or(0);
+                        let count = usize::try_from(skin_count).unwrap_or(0);
+                        let placements = pack
+                            .bones
+                            .get(start..start.saturating_add(count))
+                            .unwrap_or(&[]);
+                        nanite_plant_candidates += self.nanite_world.push_plant_batch(
+                            world,
+                            &crate::nanite_world::NanitePlantInput {
+                                key: *key,
+                                object_id,
+                                color: *color,
+                                emission: *emission,
+                                roughness: *roughness,
+                                metallic: *metallic,
+                                material_flags: *material_flags,
+                                obj_index: obj,
+                                placements,
+                                branches: ranges.get(draw_i).copied().unwrap_or_default(),
+                                eye,
+                            },
+                        );
+                        if single_view {
+                            if let Some(index) = obj {
+                                self.shape_keys[index] = Some(*key);
+                            }
+                            continue;
+                        }
+                    }
                     let nanite_eligible = nanite_rigid
                         && !plants
                         && !matches!(object.map(|o| &o.kind), Some(crate::world::DrawKind::SkinnedMesh { .. }))
@@ -1421,6 +1457,13 @@ impl Renderer {
                                 metallic: *metallic,
                                 material_flags: *material_flags,
                                 two_sided,
+                                grass_cover: if skin_count == 0
+                                    && (*material_flags & crate::MAT_TERRAIN) != 0
+                                {
+                                    skin_base
+                                } else {
+                                    0
+                                },
                                 obj_index: obj,
                                 source,
                             },
@@ -1443,7 +1486,7 @@ impl Renderer {
                         largest = largest.max((us, *key));
                     }
                     let instance = instances.len() as u32;
-                    if nanite_eligible {
+                    if nanite_eligible || nanite_plant_eligible {
                         nanite_skip_instance.resize(instance as usize + 1, false);
                         nanite_skip_instance[instance as usize] = true;
                     }
@@ -1506,6 +1549,9 @@ impl Renderer {
                     });
                 }
             }
+        }
+        if nanite_plant_candidates > 0 {
+            self.plant_stats.gpu_candidates = nanite_plant_candidates;
         }
         checkpoint("draws");
         self.memory.finish_frame();
@@ -1594,10 +1640,10 @@ impl Renderer {
         self.gpu.prepare_skin_cache(&mut pack.bones, &pack.tables)?;
         let batch = !wireframe && zoom.is_none() && single_view;
         self.gpu.prepare_skin_draws(&mut draws, &skin_bounds, batch, opaque, pack.relative_z)?;
-        let plants = indirect.then_some(plant_inputs::Frame {
-            world, pack: &pack, matrix: &matrix, eye, zoom: zoom.as_ref(), mask, draws: &draws,
-        });
-        self.gpu.write_palettes(&mut instances, &pack.bones, &pack.tables, plants)?;
+        self.gpu.write_bones(&pack.bones, &pack.tables, 0)?;
+        if self.nanite_world.needs_grass_cover() {
+            self.nanite_world.set_grass_cover(&pack.bones);
+        }
         pack.bones.clear();
         self.memory.bone_scratch = std::mem::take(&mut pack.bones);
         checkpoint("palettes");
@@ -1688,7 +1734,6 @@ impl Renderer {
         self.kept_picture = self.keep_pictures.then_some(slot);
         let pixels = if readback {
             self.gpu.wait_gpu()?;
-            self.gpu.collect_plants(slot, &mut self.plant_stats)?;
             self.gpu.collect_skin_draws(slot)?;
             let pixels = self.gpu.read_color()?;
             if !self.keep_pictures {
@@ -2381,6 +2426,22 @@ pub(crate) fn extent_needed(old_w: u32, old_h: u32, new_w: u32, new_h: u32) -> b
     new_w > 0 && new_h > 0 && (new_w != old_w || new_h != old_h)
 }
 
+struct PlantPassCaps {
+    supported: bool,
+    hiz_supported: bool,
+}
+
+impl PlantPassCaps {
+    const fn supported(&self) -> bool {
+        self.supported
+    }
+}
+
+#[derive(Default)]
+struct LegacyPlantFlag {
+    active: bool,
+}
+
 #[allow(dead_code)]
 struct Gpu {
     diagnostics: diagnostics::Diagnostics,
@@ -2516,10 +2577,9 @@ struct Gpu {
     nanite_pass: nanite_pass::NanitePass,
     nanite_frame: Option<crate::nanite_world::NaniteFrameUpload>,
     nanite_skip_instance: Vec<bool>,
-    plant_pass: plant_pass::PlantPass,
+    plant_pass: PlantPassCaps,
     plant_draw_limit: u32,
-    plant_pipes: [Handle; 2],
-    plants: plant_inputs::Inputs,
+    plants: LegacyPlantFlag,
     /// The device enabled `textureCompressionBC`.
     bc_textures: bool,
     nanite_caps: crate::nanite_raster::DeviceRasterCaps,
@@ -3555,20 +3615,22 @@ impl Gpu {
                 atlas_mode: Buffer::empty(),
                 atlas_linear: 0,
                 atlas_lod: [0, 0],
-                plant_pipes: [std::ptr::null_mut(); 2],
                 plant_hiz: plant_hiz::HiZ::default(),
                 nanite_pass: nanite_pass::NanitePass::default(),
                 nanite_frame: None,
                 nanite_skip_instance: Vec::new(),
                 // VkPhysicalDeviceLimits::maxPerStageDescriptorStorageBuffers
-                plant_pass: plant_pass::PlantPass::new(have[10] != 0, u32::from_ne_bytes(prop_bytes[372..376].try_into().unwrap()) >= 5),
+                plant_pass: PlantPassCaps {
+                    supported: have[10] != 0,
+                    hiz_supported: u32::from_ne_bytes(prop_bytes[372..376].try_into().unwrap()) >= 5,
+                },
                 // VkPhysicalDeviceLimits::maxDrawIndirectCount.
                 plant_draw_limit: if have[9] == 0 {
                     1
                 } else {
                     u32::from_ne_bytes(prop_bytes[560..564].try_into().unwrap()).max(1)
                 },
-                plants: plant_inputs::Inputs::default(),
+                plants: LegacyPlantFlag::default(),
                 bc_textures,
                 nanite_caps: nanite_enable.caps(),
                 draw_indirect_count: nanite_enable.draw_indirect_count(),
@@ -4099,7 +4161,6 @@ impl Gpu {
         self.idle_device();
         self.destroy_targets();
         self.destroy_swapchain();
-        self.destroy_plant_pipes();
         self.destroy_color_pipelines();
         self.format = format;
         self.color_space = space;
@@ -4839,7 +4900,6 @@ impl Gpu {
             } else {
                 None
             };
-            if self.plants.hiz { self.bind_hiz()?; }
             self.bind_skin_draws(matrix)?;
             check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
             self.begin_reused(self.cmd)?;
@@ -4877,12 +4937,16 @@ impl Gpu {
                 self.diagnostics.pass(self.cmd, "skin");
                 self.record_skin_cache();
                 if !self.skin_draws.hiz { self.record_skin_draws(); }
-                self.diagnostics.pass(self.cmd, "plants");
-                self.record_plants(false);
                 if self.has_nanite_work(world) {
                     self.clear_scene_targets(self.framebuffer, self.extent_w, self.extent_h);
                     self.diagnostics.pass(self.cmd, "nanite");
-                    self.record_nanite_into_live_gbuf(world, self.extent_w, self.extent_h, matrix, eye)?;
+                    let pending_shade = self.record_nanite_vis_and_depth(
+                        world,
+                        self.extent_w,
+                        self.extent_h,
+                        matrix,
+                        eye,
+                    )?;
                     self.diagnostics.pass(self.cmd, "raster");
                     self.raster_scene_after_nanite(
                         self.framebuffer,
@@ -4891,6 +4955,10 @@ impl Gpu {
                         matrix,
                         !filtering && !lighting && self.glass_span.1 == 0,
                     );
+                    if let Some(shade) = pending_shade {
+                        self.diagnostics.pass(self.cmd, "nanite_shade");
+                        self.record_nanite_deferred_shade(&shade);
+                    }
                 } else {
                     self.diagnostics.pass(self.cmd, "raster");
                     self.raster_scene(
@@ -10113,9 +10181,7 @@ impl Gpu {
             self.destroy_buffer(&mut audio_rays);
             self.destroy_buffer(&mut audio_gains);
             self.destroy_media_check();
-            self.destroy_plant_pipes();
             self.destroy_hiz();
-            self.destroy_plant_pass();
             self.destroy_nanite_pass();
             self.destroy_particle_pass();
             self.destroy_froxel();

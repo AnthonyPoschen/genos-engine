@@ -8,6 +8,8 @@
 
 const uint NANITE_INVALID_ID = 0xFFFFFFFFu;
 const uint NANITE_VOXEL_PRIM_FLAG = 0x80u;
+const uint NANITE_INST_FLAG_TWO_SIDED = 1u;
+const uint NANITE_INST_FLAG_WIND_MAT4 = 2u;
 
 // 112-byte std430 layout (7 x 16-byte aligned).
 struct GpuClusterRecord {
@@ -90,6 +92,27 @@ struct ClusterVertex {
 
 vec3 nanite_vertex_color(ClusterVertex v) {
     return unpackUnorm4x8(v.color_skin.x).rgb;
+}
+
+void nanite_apply_wind_mat4_blend(
+    inout vec3 pos,
+    inout vec3 nrm,
+    uvec4 color_skin,
+    mat4 b0,
+    mat4 b1
+) {
+    vec4 w = unpackUnorm4x8(color_skin.w);
+    float wsum = w.x + w.y;
+    if (wsum <= 1e-5) {
+        return;
+    }
+    mat4 m = (w.y <= 1e-5)
+        ? b0
+        : ((w.x / wsum) * b0 + (w.y / wsum) * b1);
+    pos = (m * vec4(pos, 1.0)).xyz;
+    vec3 wn = mat3(m) * nrm;
+    float len2 = dot(wn, wn);
+    nrm = (len2 > 1e-20) ? (wn * inversesqrt(len2)) : nrm;
 }
 
 bool nanite_scope_reject(vec2 px_center, vec4 circle_mask) {
