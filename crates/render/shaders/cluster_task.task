@@ -13,12 +13,16 @@ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 layout(std140, binding = 0) uniform MeshCullUniforms {
     mat4 view_proj;
-    vec4 cam_pos_and_scale; // xyz = camera pos, w = instance_scale
-    uvec4 counts;           // x = cluster_count, y = enable_cone_cull
+    vec4 cam_pos_and_scale; // xyz = camera pos, w = unused
+    uvec4 counts;           // x = total_work, y = enable_cone_cull, z = clusters_per_mesh, w = instance_count
 } u;
 
 layout(std430, binding = 1) readonly buffer Clusters {
     GpuClusterRecord clusters[];
+};
+
+layout(std430, binding = 2) readonly buffer InstanceTransforms {
+    GpuInstanceTransform instances[];
 };
 
 struct TaskPayload {
@@ -85,17 +89,22 @@ void main() {
     }
     barrier();
 
-    uint cluster_id = gl_WorkGroupID.x * 32u + gl_LocalInvocationIndex;
+    uint vis_slot = gl_WorkGroupID.x * 32u + gl_LocalInvocationIndex;
     bool visible = false;
-    if (cluster_id < u.counts.x) {
-        GpuClusterRecord rec = clusters[cluster_id];
-        float scale = max(abs(u.cam_pos_and_scale.w), 1e-4);
-        vec3 center = rec.bounds_center_radius.xyz * scale;
+    if (vis_slot < u.counts.x) {
+        uint cpm = max(u.counts.z, 1u);
+        uint inst_idx = vis_slot / cpm;
+        uint cluster_idx = vis_slot % cpm;
+        GpuClusterRecord rec = clusters[cluster_idx];
+        GpuInstanceTransform inst = instances[inst_idx];
+        float scale = max(abs(inst.pos_scale.w), 1e-4);
+        vec3 center = nanite_transform_point(inst, rec.bounds_center_radius.xyz);
         float radius = rec.bounds_center_radius.w * scale;
         visible = sphere_in_frustum(center, radius);
         if (visible && u.counts.y != 0u) {
-            vec3 apex = rec.cone_apex_self_error.xyz * scale;
-            if (is_cone_backfacing(apex, rec.cone_axis_cutoff.xyz, rec.cone_axis_cutoff.w, u.cam_pos_and_scale.xyz)) {
+            vec3 apex = nanite_transform_point(inst, rec.cone_apex_self_error.xyz);
+            vec3 cone_axis = nanite_transform_normal(inst, rec.cone_axis_cutoff.xyz);
+            if (is_cone_backfacing(apex, cone_axis, rec.cone_axis_cutoff.w, u.cam_pos_and_scale.xyz)) {
                 visible = false;
             }
         }
@@ -103,7 +112,7 @@ void main() {
 
     if (visible) {
         uint slot = atomicAdd(s_surviving_count, 1u);
-        payload.cluster_ids[slot] = cluster_id;
+        payload.cluster_ids[slot] = vis_slot;
     }
     barrier();
 

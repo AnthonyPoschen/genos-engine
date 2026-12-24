@@ -12,8 +12,8 @@ layout(triangles, max_vertices = 128, max_primitives = 128) out;
 
 layout(std140, binding = 0) uniform MeshCullUniforms {
     mat4 view_proj;
-    vec4 cam_pos_and_scale; // xyz = camera pos, w = instance_scale
-    uvec4 counts;           // x = cluster_count, y = enable_cone_cull
+    vec4 cam_pos_and_scale; // xyz = camera pos, w = unused
+    uvec4 counts;           // x = total_work, y = enable_cone_cull, z = clusters_per_mesh, w = instance_count
 } u;
 
 layout(std430, binding = 1) readonly buffer Clusters {
@@ -28,6 +28,10 @@ layout(std430, binding = 3) readonly buffer ClusterIndices {
     uint indices[];
 };
 
+layout(std430, binding = 4) readonly buffer InstanceTransforms {
+    GpuInstanceTransform instances[];
+};
+
 struct TaskPayload {
     uint cluster_ids[32];
 };
@@ -37,18 +41,21 @@ taskPayloadSharedEXT TaskPayload payload;
 layout(location = 0) perprimitiveEXT out uint out_cluster_slot[];
 
 void main() {
-    uint cluster_slot = payload.cluster_ids[gl_WorkGroupID.x];
-    GpuClusterRecord rec = clusters[cluster_slot];
+    uint vis_slot = payload.cluster_ids[gl_WorkGroupID.x];
+    uint cpm = max(u.counts.z, 1u);
+    uint inst_idx = vis_slot / cpm;
+    uint cluster_idx = vis_slot % cpm;
+    GpuClusterRecord rec = clusters[cluster_idx];
+    GpuInstanceTransform inst = instances[inst_idx];
 
     uint tri_count = min(cluster_tri_count(rec), 128u);
     uint vert_count = min(cluster_vert_count(rec), 128u);
     SetMeshOutputsEXT(vert_count, tri_count);
 
-    float scale = max(abs(u.cam_pos_and_scale.w), 1e-4);
     uint lane = gl_LocalInvocationIndex;
 
     if (lane < vert_count) {
-        vec3 pos = positions[rec.vertex_offset + lane].xyz * scale;
+        vec3 pos = nanite_transform_point(inst, positions[rec.vertex_offset + lane].xyz);
         gl_MeshVerticesEXT[lane].gl_Position = u.view_proj * vec4(pos, 1.0);
     }
 
@@ -60,6 +67,6 @@ void main() {
         uint i2 = min(indices[ib + 2u], max_vi);
         gl_PrimitiveTriangleIndicesEXT[lane] = uvec3(i0, i1, i2);
         gl_MeshPrimitivesEXT[lane].gl_PrimitiveID = int(lane);
-        out_cluster_slot[lane] = cluster_slot;
+        out_cluster_slot[lane] = vis_slot;
     }
 }

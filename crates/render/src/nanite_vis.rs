@@ -11,9 +11,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of;
 
 use genos_load::{BackfaceCone, BoundingSphere, ClusterDag, ClusterHeader, ClusterPage};
-use genos_math::floor_i32;
+use genos_math::{f32_from_f64, floor_i32};
 
-use crate::gpu_scene::{sphere_in_frustum, HiZPyramid};
+use crate::gpu_scene::{
+    sphere_in_frustum, unpack_quat, GpuInstanceRecord, HiZPyramid, WORLD_CELL_SIZE_M,
+};
 use crate::reversed_z::depth_at_distance;
 
 /// Compiled SPIR-V bytecode for `shaders/cluster_cull.comp`.
@@ -267,6 +269,91 @@ pub struct GpuPageRequest {
 }
 
 const _: () = assert!(size_of::<GpuPageRequest>() == 16);
+
+/// 32-byte std430 per-instance transform matching `nanite_common.glsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuInstanceTransform {
+    /// `xyz` = world position in metres, `w` = uniform scale.
+    pub pos_scale: [f32; 4],
+    /// `xyzw` = unit rotation quaternion.
+    pub rot_quat: [f32; 4],
+}
+
+const _: () = assert!(size_of::<GpuInstanceTransform>() == 32);
+
+impl Default for GpuInstanceTransform {
+    fn default() -> Self {
+        Self {
+            pos_scale: [0.0, 0.0, 0.0, 1.0],
+            rot_quat: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+impl GpuInstanceTransform {
+    /// Convert a 48-byte [`GpuInstanceRecord`] into its unpacked 32-byte shader transform.
+    #[must_use]
+    pub fn from_instance_record(rec: &GpuInstanceRecord) -> Self {
+        let wx =
+            f32_from_f64(f64::from(rec.cell[0]) * f64::from(WORLD_CELL_SIZE_M)) + rec.offset[0];
+        let wy = rec.offset[1];
+        let wz =
+            f32_from_f64(f64::from(rec.cell[1]) * f64::from(WORLD_CELL_SIZE_M)) + rec.offset[2];
+        Self {
+            pos_scale: [wx, wy, wz, rec.scale()],
+            rot_quat: unpack_quat(rec.rot_packed, rec.rot_meta),
+        }
+    }
+}
+
+/// 64-byte std430 PBR material descriptor matching `nanite_common.glsl` and `material_atlas.glsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NaniteMaterialDesc {
+    /// `rgb` = linear base colour factor, `a` = alpha cutoff / flags.
+    pub base_color_factor: [f32; 4],
+    /// `rgb` = linear emissive, `w` = bit-packed roughness (low 8) + metallic (bits 8..15) + flags (bits 16..23).
+    pub emissive_rm: [f32; 4],
+    /// `xy` = origin px, `zw` = size px (`<= 0` means untextured factor).
+    pub color_atlas_rect: [f32; 4],
+    /// `xy` = origin px, `zw` = size px (`<= 0` means flat vertex normal).
+    pub normal_atlas_rect: [f32; 4],
+}
+
+const _: () = assert!(size_of::<NaniteMaterialDesc>() == 64);
+
+impl Default for NaniteMaterialDesc {
+    fn default() -> Self {
+        Self {
+            base_color_factor: [1.0, 1.0, 1.0, 0.0],
+            emissive_rm: [0.0, 0.0, 0.0, Self::pack_rm_flags(0.5, 0.0, 0)],
+            color_atlas_rect: [0.0; 4],
+            normal_atlas_rect: [0.0; 4],
+        }
+    }
+}
+
+impl NaniteMaterialDesc {
+    /// Pack `(roughness, metallic, flags)` into the `f32` bit pattern stored in `emissive_rm[3]`.
+    #[must_use]
+    pub fn pack_rm_flags(roughness: f32, metallic: f32, flags: u8) -> f32 {
+        let r = pack_unorm_u8(roughness);
+        let m = pack_unorm_u8(metallic);
+        let packed = r | (m << 8) | (u32::from(flags) << 16);
+        f32::from_bits(packed)
+    }
+
+    /// Unpack `(roughness, metallic, flags)` from `emissive_rm[3]`.
+    #[must_use]
+    pub fn unpack_rm_flags(&self) -> (f32, f32, u8) {
+        let bits = self.emissive_rm[3].to_bits();
+        let r = u8::try_from(bits & 0xFF).unwrap_or(0);
+        let m = u8::try_from((bits >> 8) & 0xFF).unwrap_or(0);
+        let f = u8::try_from((bits >> 16) & 0xFF).unwrap_or(0);
+        (f32::from(r) / 255.0, f32::from(m) / 255.0, f)
+    }
+}
 
 /// Split of visible clusters into hardware-raster and software-raster queues.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

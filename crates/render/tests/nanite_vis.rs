@@ -9,12 +9,15 @@ use genos_load::{
     ClusterDag, GltfMesh, Primitive, LIMITS_128_128, LIMITS_64_128, LIMITS_64_64,
 };
 use genos_math::{floor_i32, Mat4, Vec3};
-use genos_render::nanite_raster::CLUSTER_SW_RASTER_SPV;
+use genos_render::gpu_scene::{GpuInstanceRecord, PipelineBin, WORLD_CELL_SIZE_M};
+use genos_render::nanite_raster::{
+    CLUSTER_MESH_SPV, CLUSTER_SW_RASTER_SPV, CLUSTER_TASK_SPV,
+};
 use genos_render::nanite_vis::{
     pack_gbuffer_words, pack_vis, perspective_barycentrics, render_vis_cpu_reference, unpack_vis,
-    ClusterSizeBenchmark, GbufferPixelWords, GpuClusterRecord, VisBuffer, VisCamera,
-    VisCullOptions, VisViewMode, CLUSTER_CULL_SPV, INVALID_GPU_ID, VIS_CLASSIFY_SPV,
-    VIS_HW_FRAG_SPV, VIS_HW_VERT_SPV, VIS_SHADE_SPV,
+    ClusterSizeBenchmark, GbufferPixelWords, GpuClusterRecord, GpuInstanceTransform,
+    NaniteMaterialDesc, VisBuffer, VisCamera, VisCullOptions, VisViewMode, CLUSTER_CULL_SPV,
+    INVALID_GPU_ID, VIS_CLASSIFY_SPV, VIS_HW_FRAG_SPV, VIS_HW_VERT_SPV, VIS_SHADE_SPV,
 };
 use genos_render::reversed_z::{perspective_reversed_z, DEFAULT_NEAR_PLANE_M};
 
@@ -795,4 +798,75 @@ fn optimized_vis_shade_and_sw_raster_spirv_and_gbuffer_words_round_trip() {
     for axis in 0..3 {
         assert!((bn_out[axis] - back_normal[axis]).abs() < 1.0e-3);
     }
+}
+
+#[test]
+fn cutover_shaders_compile_to_valid_spirv_and_structs_round_trip() {
+    let magic = 0x0723_0203_u32.to_le_bytes();
+    for (name, bytes) in [
+        ("vis_hw.vert", VIS_HW_VERT_SPV),
+        ("vis_hw.frag", VIS_HW_FRAG_SPV),
+        ("cluster_sw_raster.comp", CLUSTER_SW_RASTER_SPV),
+        ("cluster_mesh.mesh", CLUSTER_MESH_SPV),
+        ("cluster_task.task", CLUSTER_TASK_SPV),
+        ("vis_classify.comp", VIS_CLASSIFY_SPV),
+        ("vis_shade.comp", VIS_SHADE_SPV),
+    ] {
+        assert!(bytes.len() >= 20, "{name} SPIR-V must be non-empty");
+        assert_eq!(bytes.len() % 4, 0, "{name} SPIR-V must be 4-byte aligned");
+        assert_eq!(&bytes[..4], &magic, "{name} SPIR-V magic mismatch");
+    }
+
+    // Verify GpuInstanceTransform layout and multi-cell conversion from GpuInstanceRecord.
+    assert_eq!(std::mem::size_of::<GpuInstanceTransform>(), 32);
+    let angle = 0.7_f32;
+    let half = angle * 0.5;
+    let rot = [0.0_f32, half.sin(), 0.0, half.cos()];
+    let rec = GpuInstanceRecord::new(
+        [3, -2],
+        [12.5, 4.25, -7.75],
+        rot,
+        2.5,
+        PipelineBin::Opaque,
+        true,
+        true,
+        1,
+        2,
+        5.0,
+        4,
+        0,
+    );
+    let tf = GpuInstanceTransform::from_instance_record(&rec);
+    let expected_x = 3.0 * WORLD_CELL_SIZE_M + 12.5;
+    let expected_y = 4.25;
+    let expected_z = -2.0 * WORLD_CELL_SIZE_M - 7.75;
+    assert!((tf.pos_scale[0] - expected_x).abs() < 1.0e-3);
+    assert!((tf.pos_scale[1] - expected_y).abs() < 1.0e-5);
+    assert!((tf.pos_scale[2] - expected_z).abs() < 1.0e-3);
+    assert!((tf.pos_scale[3] - 2.5).abs() < 1.0e-2);
+    let dot_q = tf.rot_quat[0] * rot[0]
+        + tf.rot_quat[1] * rot[1]
+        + tf.rot_quat[2] * rot[2]
+        + tf.rot_quat[3] * rot[3];
+    assert!(
+        dot_q.abs() > 0.9999,
+        "unpacked quaternion drifted: {:?} vs {:?}",
+        tf.rot_quat,
+        rot
+    );
+
+    // Verify NaniteMaterialDesc layout and roughness/metallic/flags + atlas rect packing.
+    assert_eq!(std::mem::size_of::<NaniteMaterialDesc>(), 64);
+    let mat = NaniteMaterialDesc {
+        base_color_factor: [0.8, 0.4, 0.2, 0.5],
+        emissive_rm: [1.5, 0.25, 0.0, NaniteMaterialDesc::pack_rm_flags(0.65, 0.2, 0x03)],
+        color_atlas_rect: [64.0, 128.0, 256.0, 256.0],
+        normal_atlas_rect: [320.0, 128.0, 256.0, 256.0],
+    };
+    let (rough, metal, flags) = mat.unpack_rm_flags();
+    assert!((rough - 0.65).abs() <= 1.0 / 255.0 + 1.0e-5);
+    assert!((metal - 0.2).abs() <= 1.0 / 255.0 + 1.0e-5);
+    assert_eq!(flags, 0x03);
+    assert_eq!(mat.color_atlas_rect, [64.0, 128.0, 256.0, 256.0]);
+    assert_eq!(mat.normal_atlas_rect, [320.0, 128.0, 256.0, 256.0]);
 }
