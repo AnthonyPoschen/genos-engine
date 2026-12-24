@@ -18,21 +18,34 @@ use super::graphics::{
 };
 use super::pipelines::{ensure_full_pipelines, update_full_descriptors_with_gbuf, AtlasBinding};
 use super::vk_ops::{
-    cmd_copy_buffer_to_image, cmd_image_layout, cmd_image_layout_range, cmd_memory_barrier,
+    cmd_buffer_barriers, cmd_copy_buffer_to_image, cmd_image_layout, cmd_image_layout_range,
     COMPUTE_STAGE, DRAW_INDIRECT_STAGE, FRAGMENT_STAGE, HOST_STAGE, HOST_WRITE, INDEX_READ,
-    INDIRECT_READ, SHADER_READ, SHADER_WRITE, TOP_OF_PIPE_STAGE, TRANSFER_READ, TRANSFER_STAGE,
-    TRANSFER_WRITE, VERTEX_ATTR_READ, VERTEX_INPUT_STAGE, VERTEX_SHADER_STAGE,
+    INDIRECT_READ, LATE_FRAG_STAGE, SHADER_READ, SHADER_WRITE, TOP_OF_PIPE_STAGE, TRANSFER_READ,
+    TRANSFER_STAGE, TRANSFER_WRITE, UNIFORM_READ, VERTEX_ATTR_READ, VERTEX_INPUT_STAGE,
+    VERTEX_SHADER_STAGE,
 };
 use super::NanitePass;
 use crate::nanite_scene::NaniteScenePack;
 use crate::nanite_vis::{GpuPageRequest, NaniteMaterialDesc};
-use crate::reversed_z::DEFAULT_NEAR_PLANE_M;
+use crate::nanite_world::{NaniteFrameUpload, NaniteStaticGeometry};
 use crate::world::{identity_pose, World};
+
+type StagedTextures = (Option<(u64, u32, u32)>, Option<u64>);
+
+struct ViewPass {
+    view_proj: [f32; 16],
+    scissor_i32: [i32; 4],
+    circle_mask: [f32; 4],
+    cull_ubo: ClusterCullUniforms,
+    sw_ubo: SwRasterUniforms,
+    voxel_ubo: VoxelRasterUniforms,
+    shade_ubo: ShadeUniforms,
+    build_hiz: bool,
+}
 
 struct LiveDispatch {
     width: u32,
     height: u32,
-    view_proj: [f32; 16],
     total_work: u32,
     max_hw_draws: u32,
     max_vis_clusters: u32,
@@ -44,13 +57,91 @@ struct LiveDispatch {
     depth_fb: Handle,
     upload_color: Option<(u64, u32, u32)>,
     upload_normal: Option<u64>,
+    views: Vec<ViewPass>,
 }
 
 impl Gpu {
+    /// Return the static geometry hash currently resident in `NanitePass` GPU buffers.
+    pub(in crate::gpu) const fn nanite_uploaded_geometry_hash(&self) -> u64 {
+        self.nanite_pass.bufs.uploaded_geometry_hash
+    }
+
+    /// Force a full Nanite geometry re-upload and Hi-Z reset on the next frame (e.g. world switch).
+    pub(in crate::gpu) fn invalidate_nanite_cache(&mut self) {
+        self.nanite_pass.bufs.uploaded_geometry_hash = 0;
+        self.nanite_pass.bufs.uploaded_instances_hash = 0;
+        self.nanite_pass.bufs.uploaded_revision = 0;
+        self.nanite_pass.bufs.live_desc_key = 0;
+        self.nanite_pass.bufs.hiz_populated = false;
+        self.nanite_pass.bufs.prev_view_proj = None;
+    }
+
+    /// True when the current frame has rigid world geometry or explicit Nanite batches to render.
+    pub(in crate::gpu) fn has_nanite_work(&self, world: &World) -> bool {
+        self.nanite_caps.atomic_int64_buffer
+            && self.lighting_active()
+            && !self.wire_on
+            && (self.nanite_frame.as_ref().is_some_and(|f| f.has_work)
+                || !world.nanite_batches.is_empty())
+    }
+
     /// Record the live GPU-driven Nanite visibility-buffer chain directly into `self.cmd`,
-    /// merging all non-empty `world.nanite_batches` via [`NaniteScenePack::from_batches`],
-    /// executing HW + SW + Voxel rasterization, resolving `self.depth`, building Hi-Z, and
-    /// writing shaded Nanite pixels straight into `self.lighting.gbuf.buffer`.
+    /// consuming the compiled rigid world + explicit Nanite batches, executing HW + SW + Voxel
+    /// rasterization across all active views (main, scope, monitor), resolving `self.depth`,
+    /// building Hi-Z, and writing shaded Nanite pixels straight into `self.lighting.gbuf.buffer`.
+    fn nanite_needs_host_sync(
+        &self,
+        world: &World,
+        frame: Option<&NaniteFrameUpload>,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        let bufs = &self.nanite_pass.bufs;
+        let pipes = &self.nanite_pass.pipes;
+        if pipes.cull.pipeline.is_null()
+            || pipes.hw_vis.pipeline.is_null()
+            || pipes.depth_resolve.pipeline.is_null()
+            || bufs.live_desc_key == 0
+            || bufs.hiz_dims != (width.max(1), height.max(1))
+            || pipes.hw_vis.fb_dims != (width.max(1), height.max(1))
+        {
+            return true;
+        }
+        let pixel_count = u64::from(width).saturating_mul(u64::from(height));
+        if bufs.vis_buffer.size < pixel_count.saturating_mul(8) {
+            return true;
+        }
+        let depth_cached = pipes
+            .depth_resolve
+            .fbs
+            .iter()
+            .any(|&(v, w, h, fb)| v == self.depth.view && w == width && h == height && !fb.is_null());
+        if !self.depth.view.is_null() && !depth_cached {
+            return true;
+        }
+        if let Some(f) = frame {
+            if f.geometry.is_some()
+                || bufs.uploaded_geometry_hash != f.geometry_hash
+                || bufs.uploaded_instances_hash != f.instances_hash
+                || bufs.clusters.buffer.is_null()
+                || bufs.instances.buffer.is_null()
+            {
+                return true;
+            }
+        } else if bufs.uploaded_revision != world.nanite_revision
+            || bufs.clusters.buffer.is_null()
+            || bufs.instances.buffer.is_null()
+        {
+            return true;
+        }
+        let use_live_atlas = !bufs.uploaded_has_color_override
+            && !self.sampled_color.view.is_null()
+            && !self.atlas_sampler.is_null();
+        let (atlas_binding, _, _, _) = self.resolve_atlas_binding(&self.nanite_pass, use_live_atlas);
+        let expected_desc = compute_live_desc_key(bufs, self.lighting.gbuf.buffer, &atlas_binding);
+        bufs.live_desc_key != expected_desc
+    }
+
     pub(in crate::gpu) fn record_nanite_into_live_gbuf(
         &mut self,
         world: &World,
@@ -59,9 +150,12 @@ impl Gpu {
         view_proj: &[f32; 16],
         eye: [f32; 3],
     ) -> Result<(), String> {
-        if world.nanite_batches.is_empty()
+        let frame = self.nanite_frame.take();
+        let has_work = frame.as_ref().is_some_and(|f| f.has_work) || !world.nanite_batches.is_empty();
+        if !has_work
             || !self.nanite_caps.atomic_int64_buffer
             || !self.lighting_active()
+            || self.wire_on
             || self.lighting.gbuf.buffer.is_null()
             || !crate::gate::guard(crate::gate::NANITE_VIS_GBUFFER)
             || width == 0
@@ -70,42 +164,50 @@ impl Gpu {
             return Ok(());
         }
 
-        // Ensure the previous in-flight frame is no longer referencing `nanite_pass`
-        // upload buffers or descriptor sets before updating them.
+        // Wait on the other flight ONLY when host-visible Nanite buffers, allocations,
+        // or descriptor sets must mutate. Steady-state frames overlap freely on the GPU.
         let other = 1 - self.flight;
-        if self.flight_live[other] {
+        if self.flight_live[other] && self.nanite_needs_host_sync(world, frame.as_ref(), width, height) {
             self.wait_flight(other)?;
             self.flight_live[other] = false;
         }
 
         let mut pass = std::mem::take(&mut self.nanite_pass);
-        let result = self.record_nanite_scene_live(&mut pass, world, width, height, *view_proj, eye);
+        let result = self.record_nanite_scene_live(
+            &mut pass,
+            world,
+            frame,
+            width,
+            height,
+            *view_proj,
+            eye,
+        );
         self.nanite_pass = pass;
         result
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "live Nanite pass requires world, compiled frame payload, viewport, matrix, and eye"
+    )]
     fn record_nanite_scene_live(
         &self,
         pass: &mut NanitePass,
         world: &World,
+        frame: Option<NaniteFrameUpload>,
         width: u32,
         height: u32,
         view_proj: [f32; 16],
         eye: [f32; 3],
     ) -> Result<(), String> {
-        let need_static_upload = pass.bufs.uploaded_revision != world.nanite_revision
-            || pass.bufs.clusters.buffer.is_null()
-            || pass.bufs.vertices.buffer.is_null()
-            || pass.bufs.indices.buffer.is_null()
-            || pass.bufs.instances.buffer.is_null()
-            || pass.bufs.candidates.buffer.is_null()
-            || pass.bufs.materials.buffer.is_null();
-
-        let (upload_color, upload_normal) = if need_static_upload {
-            self.upload_live_scene_pack(pass, world)?
-        } else {
-            (None, None)
-        };
+        let (upload_color, upload_normal, relative_z, parallel_half, view_forward) =
+            if let Some(frame) = frame {
+                let (c, n) = self.upload_compiled_frame(pass, &frame)?;
+                (c, n, frame.relative_z, frame.parallel_half, frame.view_forward)
+            } else {
+                let (c, n) = self.upload_legacy_batches(pass, world)?;
+                (c, n, 0.0, 0.0, [0.0, 0.0, -1.0])
+            };
 
         let total_work = pass.bufs.uploaded_candidate_count;
         let voxel_count = pass.bufs.uploaded_voxel_count;
@@ -144,119 +246,63 @@ impl Gpu {
 
         ensure_hiz_pyramid(self, &mut pass.bufs, width, height)?;
 
-        let use_hiz = pass.bufs.hiz_populated
-            && pass.bufs.hiz_dims == (width, height)
-            && pass.bufs.prev_view_proj == Some(view_proj);
-        let (hiz_w, hiz_h) = if use_hiz { (width, height) } else { (0, 0) };
-
-        let tan_half_fov = if view_proj[5].abs() > 1.0e-4 {
-            1.0 / view_proj[5].abs()
-        } else {
-            (60.0_f32.to_radians() * 0.5).tan()
-        };
-
         let use_live_atlas = !pass.bufs.uploaded_has_color_override
             && !self.sampled_color.view.is_null()
             && !self.atlas_sampler.is_null();
-        let (atlas_binding, mesh_and_atlas, atlas_grids, atlas_bases) = if use_live_atlas {
-            let normal_view = if !self.sampled_normal.view.is_null() {
-                self.sampled_normal.view
-            } else {
-                pass.bufs.normal_image.view
-            };
-            let grid_i32 = |v: u32| i32::try_from(v).unwrap_or(1).max(1);
-            let strips = crate::gate::guard(crate::gate::ATLAS_STRIPS);
-            let color_grid = if strips { self.atlas_layout[0].grid } else { [1, 1] };
-            let normal_grid = if strips { self.atlas_layout[1].grid } else { [1, 1] };
-            let color_base = if strips { self.atlas_layout[0].base } else { 0 };
-            let normal_base = if strips { self.atlas_layout[1].base } else { 0 };
-            let last_lod = |color: bool| -> u32 {
-                let slot = usize::from(!color);
-                if self.sampled_format[slot] == 37
-                    && crate::gate::guard(crate::gate::ATLAS_MINIFY)
-                    && self
-                        .stream_sources
-                        .iter()
-                        .any(|s| s.sampled && s.color == color && s.shown.is_some())
-                {
-                    self.sampled_mips[slot].saturating_sub(1)
-                } else {
-                    0
-                }
-            };
-            (
-                AtlasBinding {
-                    color_view: self.sampled_color.view,
-                    normal_view,
-                    sampler: self.atlas_sampler,
-                },
-                [0, self.atlas_linear, self.atlas_lod[0], self.atlas_lod[1]],
-                [
-                    grid_i32(color_grid[0]),
-                    grid_i32(color_grid[1]),
-                    grid_i32(normal_grid[0]),
-                    grid_i32(normal_grid[1]),
-                ],
-                [color_base, normal_base, last_lod(true), last_lod(false)],
-            )
-        } else {
-            (
-                AtlasBinding {
-                    color_view: pass.bufs.color_image.view,
-                    normal_view: pass.bufs.normal_image.view,
-                    sampler: pass.bufs.sampler,
-                },
-                [0, 0, 0, 0],
-                [1, 1, 1, 1],
-                [0, 0, 0, 0],
-            )
-        };
+        let (atlas_binding, mesh_and_atlas, atlas_grids, atlas_bases) =
+            self.resolve_atlas_binding(pass, use_live_atlas);
 
-        let cull_ubo = ClusterCullUniforms {
+        let views = self.build_view_passes(
+            pass,
+            width,
+            height,
             view_proj,
-            frustum_planes: extract_normalized_frustum_planes(view_proj),
-            cam_pos_and_near: [eye[0], eye[1], eye[2], DEFAULT_NEAR_PLANE_M],
-            viewport_and_lod: [
-                u32_to_f32(height.max(1)),
-                tan_half_fov,
-                pass.bufs.uploaded_lod_error_px.max(0.01),
-                pass.bufs.uploaded_sw_raster_tri_px.max(0.0),
-            ],
-            // counts_and_hiz[0] = 0 -> read heterogeneous (inst_idx, cluster_idx) from Candidates
-            counts_and_hiz: [0, hiz_w, hiz_h, MAX_PAGE_REQUESTS],
-            scale_and_capacities: [1.0, 1.0, u32_to_f32(max_hw_u32), u32_to_f32(max_sw_u32)],
-            inst_and_residency: [instance_count, total_work, group_residency_offset, 0],
-        };
-        let sw_ubo = SwRasterUniforms {
-            view_proj,
-            viewport_and_count: [width, height, max_sw_u32, 0],
-            scissor_rect: [0, 0, width, height],
-            circle_mask: [0.0; 4],
-        };
-        let voxel_ubo = VoxelRasterUniforms {
-            view_proj,
-            viewport_and_count: [width, height, voxel_count, bone_count],
-            projection_params: [tan_half_fov, DEFAULT_NEAR_PLANE_M, 1.0, 0.0],
-        };
-        let shade_ubo = ShadeUniforms {
-            view_proj,
-            cam_pos_and_pad: [eye[0], eye[1], eye[2], 0.0],
-            viewport_and_bin: [width, height, 0, bin_capacity],
+            eye,
+            relative_z,
+            parallel_half,
+            view_forward,
+            instance_count,
+            total_work,
+            group_residency_offset,
+            max_hw_u32,
+            max_sw_u32,
+            voxel_count,
+            bone_count,
+            bin_capacity,
             mesh_and_atlas,
             atlas_grids,
-            view_forward_and_ortho: extract_view_forward_and_ortho(&view_proj),
             atlas_bases,
-        };
+        );
 
         let cull_ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(240);
-        ensure_buffer(self, &mut pass.bufs.cull_ubo, cull_ubo_bytes, USAGE_UNIFORM, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.cull_ubo, pod_bytes(&cull_ubo))?;
-        ensure_buffer(self, &mut pass.bufs.sw_ubo, 112, USAGE_UNIFORM, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.sw_ubo, pod_bytes(&sw_ubo))?;
-        ensure_buffer(self, &mut pass.bufs.voxel_ubo, 96, USAGE_UNIFORM, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.voxel_ubo, pod_bytes(&voxel_ubo))?;
-        ensure_buffer(self, &mut pass.bufs.shade_ubo, 160, USAGE_UNIFORM, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.shade_ubo, pod_bytes(&shade_ubo))?;
+        ensure_buffer(
+            self,
+            &mut pass.bufs.cull_ubo,
+            cull_ubo_bytes,
+            USAGE_UNIFORM | USAGE_TRANSFER_DST,
+            Memory::Upload,
+        )?;
+        ensure_buffer(
+            self,
+            &mut pass.bufs.sw_ubo,
+            112,
+            USAGE_UNIFORM | USAGE_TRANSFER_DST,
+            Memory::Upload,
+        )?;
+        ensure_buffer(
+            self,
+            &mut pass.bufs.voxel_ubo,
+            96,
+            USAGE_UNIFORM | USAGE_TRANSFER_DST,
+            Memory::Upload,
+        )?;
+        ensure_buffer(
+            self,
+            &mut pass.bufs.shade_ubo,
+            160,
+            USAGE_UNIFORM | USAGE_TRANSFER_DST,
+            Memory::Upload,
+        )?;
 
         let req_bytes = u64::from(MAX_PAGE_REQUESTS)
             * u64::try_from(size_of::<GpuPageRequest>()).unwrap_or(16);
@@ -281,18 +327,22 @@ impl Gpu {
             width,
             height,
         )?;
-        update_full_descriptors_with_gbuf(
-            self,
-            &pass.pipes,
-            &pass.bufs,
-            self.lighting.gbuf.buffer,
-            &atlas_binding,
-        )?;
+        let desc_key = compute_live_desc_key(&pass.bufs, self.lighting.gbuf.buffer, &atlas_binding);
+        if pass.bufs.live_desc_key != desc_key {
+            update_full_descriptors_with_gbuf(
+                self,
+                &pass.pipes,
+                &pass.bufs,
+                self.lighting.gbuf.buffer,
+                &atlas_binding,
+            )?;
+            pass.bufs.live_desc_key = desc_key;
+        }
 
+        let primary_vp = views.first().map(|v| v.view_proj);
         let dispatch = LiveDispatch {
             width,
             height,
-            view_proj,
             total_work,
             max_hw_draws: max_hw_u32,
             max_vis_clusters: max_vis_u32,
@@ -304,17 +354,384 @@ impl Gpu {
             depth_fb,
             upload_color,
             upload_normal,
+            views,
         };
         self.record_live_commands(pass, &dispatch);
-        pass.bufs.prev_view_proj = Some(view_proj);
+        pass.bufs.prev_view_proj = primary_vp;
         Ok(())
     }
 
-    fn upload_live_scene_pack(
+    fn resolve_atlas_binding(
+        &self,
+        pass: &NanitePass,
+        use_live_atlas: bool,
+    ) -> (AtlasBinding, [u32; 4], [i32; 4], [u32; 4]) {
+        let aniso = self.materials.anisotropy.taps().max(1);
+        if use_live_atlas {
+            let (normal_view, normal_layout) = if !self.sampled_normal.view.is_null() {
+                (self.sampled_normal.view, 1)
+            } else {
+                (pass.bufs.normal_image.view, 5)
+            };
+            let grid_i32 = |v: u32| i32::try_from(v).unwrap_or(1).max(1);
+            let strips = crate::gate::guard(crate::gate::ATLAS_STRIPS);
+            let color_grid = if strips { self.atlas_layout[0].grid } else { [1, 1] };
+            let normal_grid = if strips { self.atlas_layout[1].grid } else { [1, 1] };
+            let color_base = if strips { self.atlas_layout[0].base } else { 0 };
+            let normal_base = if strips { self.atlas_layout[1].base } else { 0 };
+            let last_lod = |color: bool| -> u32 {
+                let slot = usize::from(!color);
+                if self.sampled_format[slot] == 37
+                    && crate::gate::guard(crate::gate::ATLAS_MINIFY)
+                    && self
+                        .stream_sources
+                        .iter()
+                        .any(|s| s.sampled && s.color == color && s.shown.is_some())
+                {
+                    self.sampled_mips[slot].saturating_sub(1)
+                } else {
+                    0
+                }
+            };
+            (
+                AtlasBinding {
+                    color_view: self.sampled_color.view,
+                    color_layout: 1,
+                    normal_view,
+                    normal_layout,
+                    sampler: self.atlas_sampler,
+                },
+                [aniso, self.atlas_linear, self.atlas_lod[0], self.atlas_lod[1]],
+                [
+                    grid_i32(color_grid[0]),
+                    grid_i32(color_grid[1]),
+                    grid_i32(normal_grid[0]),
+                    grid_i32(normal_grid[1]),
+                ],
+                [color_base, normal_base, last_lod(true), last_lod(false)],
+            )
+        } else {
+            (
+                AtlasBinding {
+                    color_view: pass.bufs.color_image.view,
+                    color_layout: 5,
+                    normal_view: pass.bufs.normal_image.view,
+                    normal_layout: 5,
+                    sampler: pass.bufs.sampler,
+                },
+                [aniso, 0, 0, 0],
+                [1, 1, 1, 1],
+                [0, 0, 0, 0],
+            )
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "view-pass builder packs camera, viewport, capacities, and atlas uniforms"
+    )]
+    fn build_view_passes(
+        &self,
+        pass: &NanitePass,
+        width: u32,
+        height: u32,
+        matrix: [f32; 16],
+        eye: [f32; 3],
+        relative_z: f32,
+        parallel_half: f32,
+        view_forward: [f32; 3],
+        instance_count: u32,
+        total_work: u32,
+        group_residency_offset: u32,
+        max_hw_u32: u32,
+        max_sw_u32: u32,
+        voxel_count: u32,
+        bone_count: u32,
+        bin_capacity: u32,
+        mesh_and_atlas: [u32; 4],
+        atlas_grids: [i32; 4],
+        atlas_bases: [u32; 4],
+    ) -> Vec<ViewPass> {
+        let full_w = i32::try_from(width).unwrap_or(i32::MAX);
+        let full_h = i32::try_from(height).unwrap_or(i32::MAX);
+        let full_sc = [0_i32, 0, full_w, full_h];
+        let wf = u32_to_f32(width);
+        let hf = u32_to_f32(height);
+        let base_origin = if relative_z != 0.0 { eye } else { [0.0; 3] };
+
+        let pass_count = if self.monitor.is_some() {
+            3_usize
+        } else if self.scope_mask.is_some() {
+            2_usize
+        } else {
+            1_usize
+        };
+        let mut views = Vec::with_capacity(pass_count);
+
+        for pass_idx in 0..pass_count {
+            let zoomed = pass_idx != 0;
+            let mut raw_vp = matrix;
+            let mut scissor = full_sc;
+            let mut circle_mask = [0.0_f32; 4];
+            let mut cam_pos = [
+                eye[0] - base_origin[0],
+                eye[1] - base_origin[1],
+                eye[2] - base_origin[2],
+            ];
+            let mut near_plane = if relative_z != 0.0 {
+                relative_z
+            } else {
+                genos_scene::CAMERA_NEAR
+            };
+
+            if let Some(frame) = self.monitor {
+                if zoomed {
+                    let Some(panel) = frame.panels[pass_idx - 1] else {
+                        continue;
+                    };
+                    let mon_eye = [frame.words[0][0], frame.words[0][1], frame.words[0][2]];
+                    raw_vp = adjust_monitor_projection(panel.projection, base_origin, mon_eye);
+                    cam_pos = [
+                        mon_eye[0] - base_origin[0],
+                        mon_eye[1] - base_origin[1],
+                        mon_eye[2] - base_origin[2],
+                    ];
+                    near_plane = panel.projection[14].abs().max(genos_scene::CAMERA_NEAR);
+                    let sx = clamp_f32_to_i32(panel.scissor[0], 0, full_w);
+                    let sy = clamp_f32_to_i32(panel.scissor[1], 0, full_h);
+                    let sw = clamp_f32_to_i32(panel.scissor[2], 0, full_w.saturating_sub(sx));
+                    let sh = clamp_f32_to_i32(panel.scissor[3], 0, full_h.saturating_sub(sy));
+                    scissor = [sx, sy, sw, sh];
+                }
+            } else if let Some(mask) = self.scope_mask {
+                let radius = mask.radius * hf * 0.5;
+                let cx = (1.0 + mask.centre[0]) * wf * 0.5;
+                let cy = (1.0 + mask.centre[1]) * hf * 0.5;
+                let side = if zoomed { -1.0 } else { 1.0 };
+                circle_mask = [cx, cy, radius * radius, side];
+                if zoomed {
+                    raw_vp = mask.project(raw_vp);
+                    let x0 = clamp_f32_to_i32((cx - radius).max(0.0), 0, full_w);
+                    let y0 = clamp_f32_to_i32((cy - radius).max(0.0), 0, full_h);
+                    let x1 = clamp_f32_to_i32((cx + radius).ceil(), x0, full_w);
+                    let y1 = clamp_f32_to_i32((cy + radius).ceil(), y0, full_h);
+                    scissor = [x0, y0, x1 - x0, y1 - y0];
+                }
+            }
+
+            // Convert world-space perspective matrix to eye-relative when `relative_z != 0.0`.
+            if relative_z != 0.0 && parallel_half <= 0.0 && !raw_vp[15].is_infinite() && !(self.monitor.is_some() && zoomed) {
+                raw_vp[12] = 0.0;
+                raw_vp[13] = 0.0;
+                raw_vp[14] = relative_z;
+                raw_vp[15] = 0.0;
+            }
+
+            let is_ortho = parallel_half > 0.0;
+            let use_hiz = !zoomed
+                && !is_ortho
+                && pass.bufs.hiz_populated
+                && pass.bufs.hiz_dims == (width, height)
+                && pass.bufs.prev_view_proj == Some(raw_vp);
+            let (hiz_w, hiz_h) = if use_hiz { (width, height) } else { (0, 0) };
+
+            let tan_half_fov = if raw_vp[5].abs() > 1.0e-4 {
+                1.0 / raw_vp[5].abs()
+            } else {
+                (60.0_f32.to_radians() * 0.5).tan()
+            };
+
+            let sc_x0 = u32::try_from(scissor[0].max(0)).unwrap_or(0);
+            let sc_y0 = u32::try_from(scissor[1].max(0)).unwrap_or(0);
+            let sc_x1 = sc_x0.saturating_add(u32::try_from(scissor[2].max(0)).unwrap_or(width));
+            let sc_y1 = sc_y0.saturating_add(u32::try_from(scissor[3].max(0)).unwrap_or(height));
+
+            let vf_ortho = if is_ortho {
+                [view_forward[0], view_forward[1], view_forward[2], 1.0]
+            } else {
+                extract_view_forward_and_ortho(&raw_vp)
+            };
+
+            let cull_ubo = ClusterCullUniforms {
+                view_proj: raw_vp,
+                frustum_planes: extract_normalized_frustum_planes(raw_vp),
+                cam_pos_and_near: [cam_pos[0], cam_pos[1], cam_pos[2], near_plane],
+                viewport_and_lod: [
+                    u32_to_f32(height.max(1)),
+                    tan_half_fov,
+                    pass.bufs.uploaded_lod_error_px.max(0.01),
+                    pass.bufs.uploaded_sw_raster_tri_px.max(0.0),
+                ],
+                counts_and_hiz: [0, hiz_w, hiz_h, MAX_PAGE_REQUESTS],
+                scale_and_capacities: [1.0, 1.0, u32_to_f32(max_hw_u32), u32_to_f32(max_sw_u32)],
+                inst_and_residency: [instance_count, total_work, group_residency_offset, 0],
+            };
+            let sw_ubo = SwRasterUniforms {
+                view_proj: raw_vp,
+                viewport_and_count: [width, height, max_sw_u32, 0],
+                scissor_rect: [sc_x0, sc_y0, sc_x1.min(width), sc_y1.min(height)],
+                circle_mask,
+            };
+            let voxel_ubo = VoxelRasterUniforms {
+                view_proj: raw_vp,
+                viewport_and_count: [width, height, voxel_count, bone_count],
+                projection_params: [tan_half_fov, near_plane, 1.0, 0.0],
+            };
+            let shade_ubo = ShadeUniforms {
+                view_proj: raw_vp,
+                cam_pos_and_pad: [cam_pos[0], cam_pos[1], cam_pos[2], 0.0],
+                viewport_and_bin: [width, height, 0, bin_capacity],
+                mesh_and_atlas,
+                atlas_grids,
+                view_forward_and_ortho: vf_ortho,
+                atlas_bases,
+            };
+
+            views.push(ViewPass {
+                view_proj: raw_vp,
+                scissor_i32: scissor,
+                circle_mask,
+                cull_ubo,
+                sw_ubo,
+                voxel_ubo,
+                shade_ubo,
+                build_hiz: !zoomed && !is_ortho,
+            });
+        }
+        views
+    }
+
+    fn upload_compiled_frame(
+        &self,
+        pass: &mut NanitePass,
+        frame: &NaniteFrameUpload,
+    ) -> Result<StagedTextures, String> {
+        let mut upload_color = None;
+        let mut upload_normal = None;
+
+        if let Some(geo) = frame.geometry.as_ref() {
+            let (c, n) = self.upload_static_geometry(pass, geo)?;
+            upload_color = c;
+            upload_normal = n;
+            pass.bufs.uploaded_geometry_hash = frame.geometry_hash;
+        }
+
+        let need_instances = frame.geometry.is_some()
+            || pass.bufs.uploaded_instances_hash != frame.instances_hash
+            || pass.bufs.instances.buffer.is_null()
+            || pass.bufs.materials.buffer.is_null();
+
+        if need_instances {
+            let default_mat = [NaniteMaterialDesc::default()];
+            let mats = if frame.materials.is_empty() {
+                &default_mat[..]
+            } else {
+                &frame.materials[..]
+            };
+            let inst_bytes = u64::try_from(size_of_val(frame.instances.as_slice()))
+                .unwrap_or(16)
+                .max(16);
+            let mat_bytes = u64::try_from(size_of_val(mats)).unwrap_or(16).max(16);
+
+            ensure_buffer(self, &mut pass.bufs.instances, inst_bytes, USAGE_STORAGE, Memory::Upload)?;
+            if !frame.instances.is_empty() {
+                self.write_buffer(&pass.bufs.instances, pod_slice(&frame.instances))?;
+            }
+            ensure_buffer(self, &mut pass.bufs.materials, mat_bytes, USAGE_STORAGE, Memory::Upload)?;
+            self.write_buffer(&pass.bufs.materials, pod_slice(mats))?;
+
+            pass.bufs.uploaded_instance_count = u32::try_from(frame.instances.len()).unwrap_or(0);
+            pass.bufs.uploaded_material_count = u32::try_from(mats.len()).unwrap_or(1);
+            pass.bufs.uploaded_instances_hash = frame.instances_hash;
+        }
+
+        Ok((upload_color, upload_normal))
+    }
+
+    fn upload_static_geometry(
+        &self,
+        pass: &mut NanitePass,
+        geo: &NaniteStaticGeometry,
+    ) -> Result<StagedTextures, String> {
+        if geo.candidates.is_empty() && geo.voxel_bricks.is_empty() {
+            pass.bufs.uploaded_candidate_count = 0;
+            pass.bufs.uploaded_voxel_count = 0;
+            return Ok((None, None));
+        }
+
+        let (group_residency_offset, residency_count) = compute_residency_layout(&geo.clusters);
+        let residency_bytes = u64::from(residency_count)
+            .checked_mul(4)
+            .ok_or_else(|| "nanite live residency size overflow".to_string())?;
+        let residency = vec![1_u32; usize::try_from(residency_count).unwrap_or(1)];
+
+        let cluster_bytes = u64::try_from(size_of_val(geo.clusters.as_slice())).unwrap_or(16).max(16);
+        let vert_bytes = u64::try_from(size_of_val(geo.vertices.as_slice())).unwrap_or(16).max(16);
+        let idx_bytes = u64::try_from(size_of_val(geo.indices.as_slice())).unwrap_or(16).max(16);
+        let cand_bytes = u64::try_from(size_of_val(geo.candidates.as_slice())).unwrap_or(16).max(16);
+
+        ensure_buffer(self, &mut pass.bufs.clusters, cluster_bytes, USAGE_STORAGE, Memory::Upload)?;
+        if !geo.clusters.is_empty() {
+            self.write_buffer(&pass.bufs.clusters, pod_slice(&geo.clusters))?;
+        }
+        ensure_buffer(self, &mut pass.bufs.vertices, vert_bytes, USAGE_STORAGE | USAGE_VERTEX, Memory::Upload)?;
+        if !geo.vertices.is_empty() {
+            self.write_buffer(&pass.bufs.vertices, pod_slice(&geo.vertices))?;
+        }
+        ensure_buffer(self, &mut pass.bufs.indices, idx_bytes, USAGE_STORAGE | USAGE_INDEX, Memory::Upload)?;
+        if !geo.indices.is_empty() {
+            self.write_buffer(&pass.bufs.indices, pod_slice(&geo.indices))?;
+        }
+        ensure_buffer(self, &mut pass.bufs.candidates, cand_bytes, USAGE_STORAGE, Memory::Upload)?;
+        if !geo.candidates.is_empty() {
+            self.write_buffer(&pass.bufs.candidates, pod_slice(&geo.candidates))?;
+        }
+        ensure_buffer(self, &mut pass.bufs.residency, residency_bytes, USAGE_STORAGE, Memory::Upload)?;
+        self.write_buffer(&pass.bufs.residency, pod_slice(&residency))?;
+
+        let voxel_bytes = u64::try_from(size_of_val(geo.voxel_bricks.as_slice())).unwrap_or(48).max(48);
+        ensure_buffer(self, &mut pass.bufs.voxel_bricks, voxel_bytes, USAGE_STORAGE, Memory::Upload)?;
+        if !geo.voxel_bricks.is_empty() {
+            self.write_buffer(&pass.bufs.voxel_bricks, pod_slice(&geo.voxel_bricks))?;
+        }
+        let default_bone = [identity_pose()];
+        let bones = if geo.bone_matrices.is_empty() {
+            &default_bone[..]
+        } else {
+            &geo.bone_matrices[..]
+        };
+        let bone_bytes = u64::try_from(size_of_val(bones)).unwrap_or(64).max(64);
+        ensure_buffer(self, &mut pass.bufs.bone_matrices, bone_bytes, USAGE_STORAGE, Memory::Upload)?;
+        self.write_buffer(&pass.bufs.bone_matrices, pod_slice(bones))?;
+
+        let color_opt = geo
+            .color_atlas_rgba
+            .as_ref()
+            .map(|(bytes, w, h)| (bytes.as_slice(), *w, *h));
+        let staged = stage_nanite_textures(self, &mut pass.bufs, color_opt)?;
+
+        pass.bufs.uploaded_residency_bytes = residency_bytes;
+        pass.bufs.uploaded_group_offset = group_residency_offset;
+        pass.bufs.uploaded_candidate_count = u32::try_from(geo.candidates.len()).unwrap_or(0);
+        pass.bufs.uploaded_voxel_count = u32::try_from(geo.voxel_bricks.len()).unwrap_or(0);
+        pass.bufs.uploaded_bone_count = u32::try_from(bones.len()).unwrap_or(1);
+        pass.bufs.uploaded_lod_error_px = geo.lod_error_px;
+        pass.bufs.uploaded_sw_raster_tri_px = geo.sw_raster_tri_px;
+        pass.bufs.uploaded_has_color_override = geo.color_atlas_rgba.is_some();
+        Ok((staged.color, staged.normal))
+    }
+
+    fn upload_legacy_batches(
         &self,
         pass: &mut NanitePass,
         world: &World,
-    ) -> Result<(Option<(u64, u32, u32)>, Option<u64>), String> {
+    ) -> Result<StagedTextures, String> {
+        let need = pass.bufs.uploaded_revision != world.nanite_revision
+            || pass.bufs.clusters.buffer.is_null()
+            || pass.bufs.instances.buffer.is_null();
+        if !need {
+            return Ok((None, None));
+        }
         let pack = NaniteScenePack::from_batches(&world.nanite_batches);
         if pack.is_empty() {
             pass.bufs.uploaded_revision = world.nanite_revision;
@@ -322,85 +739,31 @@ impl Gpu {
             pass.bufs.uploaded_voxel_count = 0;
             return Ok((None, None));
         }
-
-        let (group_residency_offset, residency_count) = compute_residency_layout(&pack.clusters);
-        let residency_bytes = u64::from(residency_count)
-            .checked_mul(4)
-            .ok_or_else(|| "nanite live residency size overflow".to_string())?;
-        let residency = vec![1_u32; usize::try_from(residency_count).unwrap_or(1)];
-
-        let default_mat = [NaniteMaterialDesc::default()];
-        let mats = if pack.materials.is_empty() {
-            &default_mat[..]
-        } else {
-            &pack.materials[..]
+        let geo = NaniteStaticGeometry {
+            clusters: pack.clusters,
+            vertices: pack.vertices,
+            indices: pack.indices,
+            candidates: pack.candidates,
+            voxel_bricks: pack.voxel_bricks,
+            bone_matrices: pack.bone_matrices,
+            color_atlas_rgba: pack.color_atlas_rgba,
+            lod_error_px: pack.lod_error_px,
+            sw_raster_tri_px: pack.sw_raster_tri_px,
         };
-
-        let cluster_bytes = u64::try_from(size_of_val(pack.clusters.as_slice())).unwrap_or(16).max(16);
-        let vert_bytes = u64::try_from(size_of_val(pack.vertices.as_slice())).unwrap_or(16).max(16);
-        let idx_bytes = u64::try_from(size_of_val(pack.indices.as_slice())).unwrap_or(16).max(16);
-        let inst_bytes = u64::try_from(size_of_val(pack.instances.as_slice())).unwrap_or(16).max(16);
-        let cand_bytes = u64::try_from(size_of_val(pack.candidates.as_slice())).unwrap_or(16).max(16);
-        let mat_bytes = u64::try_from(size_of_val(mats)).unwrap_or(16).max(16);
-
-        ensure_buffer(self, &mut pass.bufs.clusters, cluster_bytes, USAGE_STORAGE, Memory::Upload)?;
-        if !pack.clusters.is_empty() {
-            self.write_buffer(&pass.bufs.clusters, pod_slice(&pack.clusters))?;
-        }
-        ensure_buffer(self, &mut pass.bufs.vertices, vert_bytes, USAGE_STORAGE | USAGE_VERTEX, Memory::Upload)?;
-        if !pack.vertices.is_empty() {
-            self.write_buffer(&pass.bufs.vertices, pod_slice(&pack.vertices))?;
-        }
-        ensure_buffer(self, &mut pass.bufs.indices, idx_bytes, USAGE_STORAGE | USAGE_INDEX, Memory::Upload)?;
-        if !pack.indices.is_empty() {
-            self.write_buffer(&pass.bufs.indices, pod_slice(&pack.indices))?;
-        }
-        ensure_buffer(self, &mut pass.bufs.instances, inst_bytes, USAGE_STORAGE, Memory::Upload)?;
-        if !pack.instances.is_empty() {
-            self.write_buffer(&pass.bufs.instances, pod_slice(&pack.instances))?;
-        }
-        ensure_buffer(self, &mut pass.bufs.candidates, cand_bytes, USAGE_STORAGE, Memory::Upload)?;
-        if !pack.candidates.is_empty() {
-            self.write_buffer(&pass.bufs.candidates, pod_slice(&pack.candidates))?;
-        }
-        ensure_buffer(self, &mut pass.bufs.materials, mat_bytes, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.materials, pod_slice(mats))?;
-        ensure_buffer(self, &mut pass.bufs.residency, residency_bytes, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.residency, pod_slice(&residency))?;
-
-        let voxel_bytes = u64::try_from(size_of_val(pack.voxel_bricks.as_slice())).unwrap_or(48).max(48);
-        ensure_buffer(self, &mut pass.bufs.voxel_bricks, voxel_bytes, USAGE_STORAGE, Memory::Upload)?;
-        if !pack.voxel_bricks.is_empty() {
-            self.write_buffer(&pass.bufs.voxel_bricks, pod_slice(&pack.voxel_bricks))?;
-        }
-        let default_bone = [identity_pose()];
-        let bones = if pack.bone_matrices.is_empty() {
-            &default_bone[..]
-        } else {
-            &pack.bone_matrices[..]
+        let frame = NaniteFrameUpload {
+            geometry_hash: world.nanite_revision.max(1),
+            instances_hash: world.nanite_revision.max(1),
+            instances: pack.instances,
+            materials: pack.materials,
+            geometry: Some(geo),
+            has_work: true,
+            relative_z: 0.0,
+            parallel_half: 0.0,
+            view_forward: [0.0, 0.0, -1.0],
         };
-        let bone_bytes = u64::try_from(size_of_val(bones)).unwrap_or(64).max(64);
-        ensure_buffer(self, &mut pass.bufs.bone_matrices, bone_bytes, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.bone_matrices, pod_slice(bones))?;
-
-        let color_opt = pack
-            .color_atlas_rgba
-            .as_ref()
-            .map(|(bytes, w, h)| (bytes.as_slice(), *w, *h));
-        let staged = stage_nanite_textures(self, &mut pass.bufs, color_opt)?;
-
+        let res = self.upload_compiled_frame(pass, &frame)?;
         pass.bufs.uploaded_revision = world.nanite_revision;
-        pass.bufs.uploaded_residency_bytes = residency_bytes;
-        pass.bufs.uploaded_group_offset = group_residency_offset;
-        pass.bufs.uploaded_instance_count = u32::try_from(pack.instances.len()).unwrap_or(0);
-        pass.bufs.uploaded_candidate_count = u32::try_from(pack.candidates.len()).unwrap_or(0);
-        pass.bufs.uploaded_material_count = u32::try_from(mats.len()).unwrap_or(1);
-        pass.bufs.uploaded_voxel_count = u32::try_from(pack.voxel_bricks.len()).unwrap_or(0);
-        pass.bufs.uploaded_bone_count = u32::try_from(bones.len()).unwrap_or(1);
-        pass.bufs.uploaded_lod_error_px = pack.lod_error_px;
-        pass.bufs.uploaded_sw_raster_tri_px = pack.sw_raster_tri_px;
-        pass.bufs.uploaded_has_color_override = pack.color_atlas_rgba.is_some();
-        Ok((staged.color, staged.normal))
+        Ok(res)
     }
 
     fn record_live_commands(&self, pass: &mut NanitePass, d: &LiveDispatch) {
@@ -424,14 +787,43 @@ impl Gpu {
             bin_capacity: d.bin_capacity,
         };
 
-        // Wait for host uploads and `raster_scene` fragment writes to `self.lighting.gbuf`.
-        cmd_memory_barrier(
+        // Synchronize host uploads and prior-flight Nanite scratch buffers without
+        // imposing a global COMPUTE memory barrier on unrelated passes (e.g. particles).
+        cmd_buffer_barriers(
             self,
             cmd,
-            HOST_STAGE | FRAGMENT_STAGE,
-            TRANSFER_STAGE | COMPUTE_STAGE | VERTEX_INPUT_STAGE | VERTEX_SHADER_STAGE,
-            HOST_WRITE | SHADER_WRITE,
-            TRANSFER_READ | SHADER_READ | SHADER_WRITE | INDEX_READ | VERTEX_ATTR_READ,
+            HOST_STAGE | COMPUTE_STAGE | FRAGMENT_STAGE | LATE_FRAG_STAGE,
+            TRANSFER_STAGE | COMPUTE_STAGE | VERTEX_INPUT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE,
+            HOST_WRITE | SHADER_READ | SHADER_WRITE,
+            TRANSFER_READ | TRANSFER_WRITE | SHADER_READ | SHADER_WRITE | INDEX_READ | VERTEX_ATTR_READ,
+            &[
+                bufs.cull_ubo.buffer,
+                bufs.sw_ubo.buffer,
+                bufs.voxel_ubo.buffer,
+                bufs.shade_ubo.buffer,
+                bufs.clusters.buffer,
+                bufs.vertices.buffer,
+                bufs.indices.buffer,
+                bufs.instances.buffer,
+                bufs.materials.buffer,
+                bufs.voxel_bricks.buffer,
+                bufs.bone_matrices.buffer,
+                bufs.residency.buffer,
+                bufs.candidates.buffer,
+                bufs.visible_clusters.buffer,
+                bufs.vis_buffer.buffer,
+                bufs.bin_counts.buffer,
+                bufs.bin_pixels.buffer,
+                bufs.req_seen.buffer,
+                bufs.requests.buffer,
+                bufs.feedback_cnt.buffer,
+                bufs.hw_indirect.buffer,
+                bufs.sw_queue.buffer,
+                bufs.queue_cnt.buffer,
+                bufs.shade_indirect.buffer,
+                bufs.tex_staging.buffer,
+                self.lighting.gbuf.buffer,
+            ],
         );
 
         if !bufs.hiz_ready {
@@ -466,100 +858,289 @@ impl Gpu {
         // SAFETY: `self.cmd` is recording inside `record_and_submit`, all bound buffers/images
         // stay alive across this flight, and `self.lighting.gbuf` is already initialized.
         unsafe {
-            // Clear only Nanite's own scratch buffers; preserve `self.lighting.gbuf` from `raster_scene`.
-            (self.fns.cmd_fill_buffer)(cmd, bufs.vis_buffer.buffer, 0, d.vis_bytes, 0);
-            (self.fns.cmd_fill_buffer)(cmd, bufs.bin_counts.buffer, 0, bin_counts_bytes, 0);
-            (self.fns.cmd_fill_buffer)(cmd, bufs.req_seen.buffer, 0, d.residency_bytes, 0);
-            (self.fns.cmd_fill_buffer)(cmd, bufs.feedback_cnt.buffer, 0, 16, 0);
-            if pipes.hw_vis.draw_indirect_count_fn.is_none() && d.total_work > 0 {
-                let clear_hw = u64::from(d.max_hw_draws.min(65_536)).saturating_mul(20);
-                if clear_hw > 0 {
-                    (self.fns.cmd_fill_buffer)(cmd, bufs.hw_indirect.buffer, 0, clear_hw, 0);
+            for (view_idx, view) in d.views.iter().enumerate() {
+                if view_idx > 0 {
+                    cmd_buffer_barriers(
+                        self,
+                        cmd,
+                        COMPUTE_STAGE | FRAGMENT_STAGE | LATE_FRAG_STAGE,
+                        TRANSFER_STAGE,
+                        SHADER_READ | SHADER_WRITE,
+                        TRANSFER_WRITE,
+                        &[
+                            bufs.cull_ubo.buffer,
+                            bufs.sw_ubo.buffer,
+                            bufs.voxel_ubo.buffer,
+                            bufs.shade_ubo.buffer,
+                            bufs.vis_buffer.buffer,
+                            bufs.bin_counts.buffer,
+                            bufs.req_seen.buffer,
+                            bufs.feedback_cnt.buffer,
+                            bufs.hw_indirect.buffer,
+                            bufs.queue_cnt.buffer,
+                        ],
+                    );
+                }
+
+                // Update per-view UBOs inline on the command buffer.
+                (self.fns.cmd_update_buffer)(
+                    cmd,
+                    bufs.cull_ubo.buffer,
+                    0,
+                    u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(240),
+                    pod_bytes(&view.cull_ubo).as_ptr().cast(),
+                );
+                (self.fns.cmd_update_buffer)(
+                    cmd,
+                    bufs.sw_ubo.buffer,
+                    0,
+                    u64::try_from(size_of::<SwRasterUniforms>()).unwrap_or(112),
+                    pod_bytes(&view.sw_ubo).as_ptr().cast(),
+                );
+                (self.fns.cmd_update_buffer)(
+                    cmd,
+                    bufs.voxel_ubo.buffer,
+                    0,
+                    u64::try_from(size_of::<VoxelRasterUniforms>()).unwrap_or(96),
+                    pod_bytes(&view.voxel_ubo).as_ptr().cast(),
+                );
+                (self.fns.cmd_update_buffer)(
+                    cmd,
+                    bufs.shade_ubo.buffer,
+                    0,
+                    u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(160),
+                    pod_bytes(&view.shade_ubo).as_ptr().cast(),
+                );
+
+                // Clear Nanite's own scratch buffers for this view pass.
+                (self.fns.cmd_fill_buffer)(cmd, bufs.vis_buffer.buffer, 0, d.vis_bytes, 0);
+                (self.fns.cmd_fill_buffer)(cmd, bufs.bin_counts.buffer, 0, bin_counts_bytes, 0);
+                (self.fns.cmd_fill_buffer)(cmd, bufs.req_seen.buffer, 0, d.residency_bytes, 0);
+                (self.fns.cmd_fill_buffer)(cmd, bufs.feedback_cnt.buffer, 0, 16, 0);
+                if pipes.hw_vis.draw_indirect_count_fn.is_none() && d.total_work > 0 {
+                    let clear_hw = u64::from(d.max_hw_draws.min(65_536)).saturating_mul(20);
+                    if clear_hw > 0 {
+                        (self.fns.cmd_fill_buffer)(cmd, bufs.hw_indirect.buffer, 0, clear_hw, 0);
+                    }
+                }
+                (self.fns.cmd_update_buffer)(
+                    cmd,
+                    bufs.queue_cnt.buffer,
+                    0,
+                    32,
+                    pod_bytes(&init_queue_cnt).as_ptr().cast(),
+                );
+                cmd_buffer_barriers(
+                    self,
+                    cmd,
+                    TRANSFER_STAGE | COMPUTE_STAGE,
+                    COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_SHADER_STAGE,
+                    TRANSFER_WRITE | SHADER_WRITE,
+                    UNIFORM_READ | SHADER_READ | SHADER_WRITE | INDIRECT_READ,
+                    &[
+                        bufs.cull_ubo.buffer,
+                        bufs.sw_ubo.buffer,
+                        bufs.voxel_ubo.buffer,
+                        bufs.shade_ubo.buffer,
+                        bufs.vis_buffer.buffer,
+                        bufs.bin_counts.buffer,
+                        bufs.req_seen.buffer,
+                        bufs.feedback_cnt.buffer,
+                        bufs.hw_indirect.buffer,
+                        bufs.queue_cnt.buffer,
+                    ],
+                );
+
+                if d.total_work > 0 {
+                    // Stage 1: Cluster Cull (heterogeneous Candidates)
+                    bind_compute(self, cmd, &pipes.cull);
+                    (self.fns.cmd_dispatch)(cmd, cull_groups, 1, 1);
+                    cmd_buffer_barriers(
+                        self,
+                        cmd,
+                        COMPUTE_STAGE,
+                        COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE,
+                        SHADER_WRITE,
+                        SHADER_READ | SHADER_WRITE | INDIRECT_READ,
+                        &[
+                            bufs.visible_clusters.buffer,
+                            bufs.hw_indirect.buffer,
+                            bufs.sw_queue.buffer,
+                            bufs.queue_cnt.buffer,
+                            bufs.requests.buffer,
+                            bufs.feedback_cnt.buffer,
+                        ],
+                    );
+
+                    // Stage 2a: HW VisBuffer Graphics Raster (large triangles & near-plane clips)
+                    record_hw_vis_pass(
+                        self,
+                        cmd,
+                        &pipes.hw_vis,
+                        bufs,
+                        d.width,
+                        d.height,
+                        &view.view_proj,
+                        view.scissor_i32,
+                        view.circle_mask,
+                        d.max_hw_draws,
+                    );
+                    cmd_buffer_barriers(
+                        self,
+                        cmd,
+                        FRAGMENT_STAGE,
+                        COMPUTE_STAGE,
+                        SHADER_WRITE,
+                        SHADER_READ | SHADER_WRITE,
+                        &[bufs.vis_buffer.buffer],
+                    );
+
+                    // Stage 2b: SW Compute Raster (micro-triangles via indirect dispatch)
+                    bind_compute(self, cmd, &pipes.sw_raster);
+                    (self.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, 0);
+                }
+
+                // Stage 2c: Voxel Compute Raster (distant porous foliage bricks)
+                if d.voxel_count > 0 {
+                    bind_compute(self, cmd, &pipes.voxel_raster);
+                    (self.fns.cmd_dispatch)(cmd, d.voxel_count, 1, 1);
+                }
+
+                cmd_buffer_barriers(
+                    self,
+                    cmd,
+                    COMPUTE_STAGE | FRAGMENT_STAGE,
+                    COMPUTE_STAGE | FRAGMENT_STAGE,
+                    SHADER_WRITE,
+                    SHADER_READ,
+                    &[bufs.vis_buffer.buffer],
+                );
+
+                // Stage 2d: Depth Resolve (`vis_buffer` -> `self.depth` with COMPARE_OP_GREATER)
+                record_depth_resolve_pass(self, cmd, &pipes.depth_resolve, d.depth_fb, d.width, d.height);
+
+                // Stage 2e: Build Multi-Mip Reversed-Z Hi-Z Pyramid for next frame's occlusion culling
+                if view.build_hiz {
+                    record_hiz_build(self, cmd, pipes, bufs, d.width, d.height);
+                }
+
+                // Stage 3: 8x8 Tile Classify
+                bind_compute(self, cmd, &pipes.classify);
+                (self.fns.cmd_push)(cmd, pipes.classify.pipe_layout, 0x20, 0, 16, pod_bytes(&classify_push).as_ptr().cast());
+                (self.fns.cmd_dispatch)(cmd, classify_x, classify_y, 1);
+                cmd_buffer_barriers(
+                    self,
+                    cmd,
+                    COMPUTE_STAGE,
+                    COMPUTE_STAGE,
+                    SHADER_WRITE,
+                    SHADER_READ,
+                    &[bufs.bin_counts.buffer, bufs.bin_pixels.buffer],
+                );
+
+                // Stage 4: Build Shade Indirect Args
+                bind_compute(self, cmd, &pipes.shade_args);
+                (self.fns.cmd_push)(cmd, pipes.shade_args.pipe_layout, 0x20, 0, 8, pod_bytes(&args_push).as_ptr().cast());
+                (self.fns.cmd_dispatch)(cmd, args_groups, 1, 1);
+                cmd_buffer_barriers(
+                    self,
+                    cmd,
+                    COMPUTE_STAGE,
+                    DRAW_INDIRECT_STAGE,
+                    SHADER_WRITE,
+                    INDIRECT_READ,
+                    &[bufs.shade_indirect.buffer],
+                );
+
+                // Stage 5: Indirect 1x1 PBR Shade directly into `self.lighting.gbuf.buffer`
+                bind_compute(self, cmd, &pipes.shade);
+                for mat_id in 0..d.material_count {
+                    let push = ShadePush { mat_id };
+                    (self.fns.cmd_push)(cmd, pipes.shade.pipe_layout, 0x20, 0, 4, pod_bytes(&push).as_ptr().cast());
+                    (self.fns.cmd_dispatch_indirect)(cmd, bufs.shade_indirect.buffer, u64::from(mat_id) * 12);
                 }
             }
-            (self.fns.cmd_update_buffer)(cmd, bufs.queue_cnt.buffer, 0, 32, pod_bytes(&init_queue_cnt).as_ptr().cast());
-            cmd_memory_barrier(
+            // Publish Nanite G-buffer writes to Lighting v3 compute passes and any subsequent raster.
+            cmd_buffer_barriers(
                 self,
                 cmd,
-                TRANSFER_STAGE | COMPUTE_STAGE,
-                COMPUTE_STAGE | DRAW_INDIRECT_STAGE,
-                TRANSFER_WRITE | SHADER_WRITE,
-                SHADER_READ | SHADER_WRITE | INDIRECT_READ,
+                COMPUTE_STAGE,
+                COMPUTE_STAGE | FRAGMENT_STAGE,
+                SHADER_WRITE,
+                SHADER_READ | SHADER_WRITE,
+                &[self.lighting.gbuf.buffer],
             );
-
-            if d.total_work > 0 {
-                // Stage 1: Cluster Cull (heterogeneous Candidates)
-                bind_compute(self, cmd, &pipes.cull);
-                (self.fns.cmd_dispatch)(cmd, cull_groups, 1, 1);
-                cmd_memory_barrier(
-                    self,
-                    cmd,
-                    COMPUTE_STAGE,
-                    COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_INPUT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE,
-                    SHADER_WRITE,
-                    SHADER_READ | SHADER_WRITE | INDIRECT_READ | INDEX_READ | VERTEX_ATTR_READ,
-                );
-
-                // Stage 2a: HW VisBuffer Graphics Raster (large triangles & near-plane clips)
-                record_hw_vis_pass(
-                    self,
-                    cmd,
-                    &pipes.hw_vis,
-                    bufs,
-                    d.width,
-                    d.height,
-                    &d.view_proj,
-                    d.max_hw_draws,
-                );
-                cmd_memory_barrier(
-                    self,
-                    cmd,
-                    FRAGMENT_STAGE,
-                    COMPUTE_STAGE,
-                    SHADER_WRITE,
-                    SHADER_READ | SHADER_WRITE,
-                );
-
-                // Stage 2b: SW Compute Raster (micro-triangles via indirect dispatch)
-                bind_compute(self, cmd, &pipes.sw_raster);
-                (self.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, 0);
-            }
-
-            // Stage 2c: Voxel Compute Raster (distant porous foliage bricks)
-            if d.voxel_count > 0 {
-                bind_compute(self, cmd, &pipes.voxel_raster);
-                (self.fns.cmd_dispatch)(cmd, d.voxel_count, 1, 1);
-            }
-
-            cmd_memory_barrier(self, cmd, COMPUTE_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ);
-
-            // Stage 2d: Depth Resolve (`vis_buffer` -> `self.depth` with COMPARE_OP_GREATER)
-            record_depth_resolve_pass(self, cmd, &pipes.depth_resolve, d.depth_fb, d.width, d.height);
-
-            // Stage 2e: Build Multi-Mip Reversed-Z Hi-Z Pyramid for next frame's occlusion culling
-            record_hiz_build(self, cmd, pipes, bufs, d.width, d.height);
-
-            // Stage 3: 8x8 Tile Classify
-            bind_compute(self, cmd, &pipes.classify);
-            (self.fns.cmd_push)(cmd, pipes.classify.pipe_layout, 0x20, 0, 16, pod_bytes(&classify_push).as_ptr().cast());
-            (self.fns.cmd_dispatch)(cmd, classify_x, classify_y, 1);
-            cmd_memory_barrier(self, cmd, COMPUTE_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ);
-
-            // Stage 4: Build Shade Indirect Args
-            bind_compute(self, cmd, &pipes.shade_args);
-            (self.fns.cmd_push)(cmd, pipes.shade_args.pipe_layout, 0x20, 0, 8, pod_bytes(&args_push).as_ptr().cast());
-            (self.fns.cmd_dispatch)(cmd, args_groups, 1, 1);
-            cmd_memory_barrier(self, cmd, COMPUTE_STAGE, DRAW_INDIRECT_STAGE, SHADER_WRITE, INDIRECT_READ);
-
-            // Stage 5: Indirect 1x1 PBR Shade directly into `self.lighting.gbuf.buffer`
-            bind_compute(self, cmd, &pipes.shade);
-            for mat_id in 0..d.material_count {
-                let push = ShadePush { mat_id };
-                (self.fns.cmd_push)(cmd, pipes.shade.pipe_layout, 0x20, 0, 4, pod_bytes(&push).as_ptr().cast());
-                (self.fns.cmd_dispatch_indirect)(cmd, bufs.shade_indirect.buffer, u64::from(mat_id) * 12);
-            }
-            // Publish Nanite G-buffer writes to Lighting v3 compute passes.
-            cmd_memory_barrier(self, cmd, COMPUTE_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ | SHADER_WRITE);
         }
     }
+}
+
+fn compute_live_desc_key(
+    bufs: &super::buffers::PersistentBuffers,
+    gbuf: Handle,
+    atlas: &AtlasBinding,
+) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    for handle in [
+        gbuf,
+        bufs.cull_ubo.buffer,
+        bufs.sw_ubo.buffer,
+        bufs.voxel_ubo.buffer,
+        bufs.shade_ubo.buffer,
+        bufs.clusters.buffer,
+        bufs.vertices.buffer,
+        bufs.indices.buffer,
+        bufs.instances.buffer,
+        bufs.materials.buffer,
+        bufs.voxel_bricks.buffer,
+        bufs.bone_matrices.buffer,
+        bufs.residency.buffer,
+        bufs.req_seen.buffer,
+        bufs.requests.buffer,
+        bufs.feedback_cnt.buffer,
+        bufs.hw_indirect.buffer,
+        bufs.sw_queue.buffer,
+        bufs.queue_cnt.buffer,
+        bufs.candidates.buffer,
+        bufs.visible_clusters.buffer,
+        bufs.vis_buffer.buffer,
+        bufs.bin_counts.buffer,
+        bufs.bin_pixels.buffer,
+        bufs.shade_indirect.buffer,
+        bufs.hiz_image.view,
+        bufs.sampler,
+        atlas.color_view,
+        atlas.normal_view,
+        atlas.sampler,
+    ] {
+        handle.addr().hash(&mut h);
+    }
+    atlas.color_layout.hash(&mut h);
+    atlas.normal_layout.hash(&mut h);
+    h.finish().max(1)
+}
+
+fn adjust_monitor_projection(
+    mut vp: [f32; 16],
+    base_origin: [f32; 3],
+    monitor_eye: [f32; 3],
+) -> [f32; 16] {
+    let dx = base_origin[0] - monitor_eye[0];
+    let dy = base_origin[1] - monitor_eye[1];
+    let dz = base_origin[2] - monitor_eye[2];
+    let near_z = vp[14];
+    vp[12] = vp[0] * dx + vp[4] * dy + vp[8] * dz;
+    vp[13] = vp[1] * dx + vp[5] * dy + vp[9] * dz;
+    vp[14] = vp[2] * dx + vp[6] * dy + vp[10] * dz + near_z;
+    vp[15] = vp[3] * dx + vp[7] * dy + vp[11] * dz;
+    vp
+}
+
+fn clamp_f32_to_i32(value: f32, lo: i32, hi: i32) -> i32 {
+    if !value.is_finite() {
+        return lo;
+    }
+    let clamped = genos_math::floor_i32(f64::from(value));
+    clamped.clamp(lo, hi)
 }

@@ -490,3 +490,73 @@ fn nanite_multi_batch_hybrid_hw_sw_and_hiz_present() {
         "expected >= 8000 emerald-green pixels from Batch 1 HW-rasterized runtime pillar, got {emerald_pillar_pixels}"
     );
 }
+
+#[test]
+fn standard_world_room_renders_exclusively_through_nanite() {
+    use genos_scene::{Shape, Solid};
+
+    let width = 640_u32;
+    let height = 360_u32;
+    let Ok(mut renderer) = Renderer::open_offscreen(width, height) else {
+        panic!("Renderer::open_offscreen({width}, {height}) failed");
+    };
+
+    let mut scene = build_lit_scene();
+    scene.sky = None;
+    scene.push_solid(Solid {
+        shape: Shape::Square,
+        position: Vec3::new(0.0, 0.0, -4.5),
+        size: 2.4,
+        height: 2.6,
+        color: [0.65, 0.08, 0.05],
+        absorption: 0.0,
+        reflectance: -1.0,
+        color_mix: -1.0,
+    });
+    // ZERO add_nanite_dag / add_nanite_batch calls — pure World::from_scene!
+    let world = World::from_scene(scene);
+
+    let mut camera = Camera::new(0.0, 2.6, 0.0);
+    camera.position = Vec3::new(0.0, 2.2, 2.6);
+    camera.pitch = -0.05;
+
+    let mut presented = Vec::new();
+    for _ in 0..2 {
+        let frame = match renderer.draw(&world, &camera, true) {
+            Ok(Some(pixels)) => pixels,
+            Ok(None) => panic!("Renderer::draw returned no pixels on readback"),
+            Err(err) => panic!("Renderer::draw failed: {err}"),
+        };
+        presented = frame;
+    }
+
+    let mut rgb = Vec::with_capacity(presented.len() / 4 * 3);
+    let mut lit_world_pixels = 0_u32;
+    let mut red_solid_pixels = 0_u32;
+    for bgra in presented.chunks_exact(4) {
+        let (b, g, r) = (bgra[0], bgra[1], bgra[2]);
+        rgb.extend_from_slice(&[r, g, b]);
+        if r > 20 || g > 20 || b > 20 {
+            lit_world_pixels = lit_world_pixels.saturating_add(1);
+        }
+        if r > 70 && r > b.saturating_add(30) {
+            red_solid_pixels = red_solid_pixels.saturating_add(1);
+        }
+    }
+
+    let out_path = std::path::Path::new("genos-debug/nanite-presented/world_room_nanite_only.png");
+    write_uncompressed_png(out_path, width, height, &rgb);
+    println!(
+        "NANITE_WORLD_ONLY width={width} height={height} lit_world_pixels={lit_world_pixels} red_solid_pixels={red_solid_pixels} png={}",
+        out_path.display()
+    );
+
+    assert!(
+        lit_world_pixels >= 80_000,
+        "expected standard World::from_scene floor+walls+solid to render via NanitePass (got {lit_world_pixels} lit pixels, guard {NANITE_VIS_GBUFFER})"
+    );
+    assert!(
+        red_solid_pixels >= 12_000,
+        "expected red solid in World::from_scene to render via NanitePass (got {red_solid_pixels} red pixels, guard {NANITE_VIS_GBUFFER})"
+    );
+}

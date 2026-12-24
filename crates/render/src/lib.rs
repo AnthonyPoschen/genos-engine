@@ -25,6 +25,7 @@ pub mod nanite_raster;
 pub mod nanite_scene;
 pub mod nanite_skin;
 pub mod nanite_vis;
+mod nanite_world;
 mod landscape;
 mod occ_grid;
 mod correctives;

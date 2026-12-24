@@ -314,6 +314,112 @@ impl Gpu {
         }
     }
 
+    fn is_nanite_skipped(&self, instance: u32) -> bool {
+        self.nanite_skip_instance
+            .get(instance as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    fn clear_scene_targets(&self, fb: Handle, width: u32, height: u32) {
+        let [r, g, b] = self.background;
+        let clears = [[r, g, b, 1.0_f32], [0.0, 0.0, 0.0, 0.0]];
+        #[repr(C)]
+        struct Offset { x: i32, y: i32 }
+        #[repr(C)]
+        struct Extent { w: u32, h: u32 }
+        #[repr(C)]
+        struct Rect { offset: Offset, extent: Extent }
+        #[repr(C)]
+        struct RpBegin {
+            s_type: i32,
+            next: *const c_void,
+            pass: Handle,
+            fb: Handle,
+            area: Rect,
+            clear_count: u32,
+            clears: *const f32,
+        }
+        let pass = if !self.render_pass_store.is_null() {
+            self.render_pass_store
+        } else {
+            self.render_pass
+        };
+        let rp = RpBegin {
+            s_type: 43,
+            next: std::ptr::null(),
+            pass,
+            fb,
+            area: Rect {
+                offset: Offset { x: 0, y: 0 },
+                extent: Extent { w: width, h: height },
+            },
+            clear_count: 2,
+            clears: clears.as_ptr().cast(),
+        };
+        // SAFETY: `self.cmd` is recording, `fb` matches `width x height`, and `pass` clears color+depth.
+        unsafe {
+            (self.fns.cmd_begin_rp)(self.cmd, std::ptr::from_ref(&rp).cast(), 0);
+            (self.fns.cmd_end_rp)(self.cmd);
+        }
+    }
+
+    fn raster_scene_after_nanite(&self, fb: Handle, width: u32, height: u32, matrix: &[f32; 16], overlay: bool) {
+        if self.plants.hiz || self.skin_draws.hiz {
+            self.record_hiz();
+            if self.plants.hiz {
+                self.record_plants(true);
+            }
+            if self.skin_draws.hiz {
+                self.record_skin_draws();
+            }
+        }
+        let has_legacy_draws = self.draws.iter().any(|d| !self.is_nanite_skipped(d.instance));
+        let draw_overlay = overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null();
+        if !has_legacy_draws && self.skin_draws.stats.batches == 0 && !draw_overlay {
+            return;
+        }
+        #[repr(C)]
+        struct Offset { x: i32, y: i32 }
+        #[repr(C)]
+        struct Extent { w: u32, h: u32 }
+        #[repr(C)]
+        struct Rect { offset: Offset, extent: Extent }
+        #[repr(C)]
+        struct RpBegin {
+            s_type: i32,
+            next: *const c_void,
+            pass: Handle,
+            fb: Handle,
+            area: Rect,
+            clear_count: u32,
+            clears: *const f32,
+        }
+        let rp = RpBegin {
+            s_type: 43,
+            next: std::ptr::null(),
+            pass: self.keep_pass_store,
+            fb,
+            area: Rect {
+                offset: Offset { x: 0, y: 0 },
+                extent: Extent { w: width, h: height },
+            },
+            clear_count: 0,
+            clears: std::ptr::null(),
+        };
+        // SAFETY: `self.cmd` is recording and `self.keep_pass_store` loads color + Nanite-resolved depth.
+        unsafe {
+            (self.fns.cmd_begin_rp)(self.cmd, std::ptr::from_ref(&rp).cast(), 0);
+            if has_legacy_draws || self.skin_draws.stats.batches != 0 {
+                self.raster_world(width, height, matrix, RasterStage::World);
+            }
+            if draw_overlay {
+                self.draw_overlay_quads(width, height);
+            }
+            (self.fns.cmd_end_rp)(self.cmd);
+        }
+    }
+
     fn raster_scene(&self, fb: Handle, width: u32, height: u32, matrix: &[f32; 16], overlay: bool) {
         let [r, g, b] = self.background;
         let mut clears = [[r, g, b, 1.0], [0.0, 0.0, 0.0, 0.0]];
@@ -463,6 +569,9 @@ impl Gpu {
                     let mut command = 0;
                     let mut draws = self.draws.iter().peekable();
                     while let Some(draw) = draws.next() {
+                        if self.is_nanite_skipped(draw.instance) {
+                            continue;
+                        }
                         let copies = if zoomed { draw.lens_copies } else { draw.copies - draw.lens_only };
                         let indirect = draw.plants && self.plants.active;
                         if !include(draw) {

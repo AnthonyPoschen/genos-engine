@@ -20,6 +20,7 @@ pub(super) const HOST_STAGE: u32 = 0x4000;
 pub(super) const INDIRECT_READ: u32 = 0x1;
 pub(super) const INDEX_READ: u32 = 0x2;
 pub(super) const VERTEX_ATTR_READ: u32 = 0x4;
+pub(super) const UNIFORM_READ: u32 = 0x8;
 pub(super) const SHADER_READ: u32 = 0x20;
 pub(super) const SHADER_WRITE: u32 = 0x40;
 pub(super) const DEPTH_READ: u32 = 0x200;
@@ -43,6 +44,67 @@ pub(super) fn cmd_memory_barrier(
     // SAFETY: `cmd` is recording and `barrier` is a valid `VkMemoryBarrier`.
     unsafe {
         (gpu.fns.cmd_barrier)(cmd, src_stage, dst_stage, 0, 1, from_ref(&barrier).cast(), 0, null(), 0, null());
+    }
+}
+
+pub(super) fn cmd_buffer_barriers(
+    gpu: &Gpu,
+    cmd: Handle,
+    src_stage: u32,
+    dst_stage: u32,
+    src_access: u32,
+    dst_access: u32,
+    buffers: &[Handle],
+) {
+    #[repr(C)]
+    struct BufBarrier {
+        s_type: i32,
+        next: *const c_void,
+        src_access: u32,
+        dst_access: u32,
+        src_family: u32,
+        dst_family: u32,
+        buffer: Handle,
+        offset: u64,
+        size: u64,
+    }
+    if buffers.is_empty() {
+        return;
+    }
+    let mut list = Vec::with_capacity(buffers.len());
+    for &buffer in buffers {
+        if !buffer.is_null() {
+            list.push(BufBarrier {
+                s_type: 44, // VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER
+                next: null(),
+                src_access,
+                dst_access,
+                src_family: u32::MAX,
+                dst_family: u32::MAX,
+                buffer,
+                offset: 0,
+                size: u64::MAX,
+            });
+        }
+    }
+    let count = u32::try_from(list.len()).unwrap_or(0);
+    if count == 0 {
+        return;
+    }
+    // SAFETY: `cmd` is recording and `list` holds `count` valid `VkBufferMemoryBarrier`s.
+    unsafe {
+        (gpu.fns.cmd_barrier)(
+            cmd,
+            src_stage,
+            dst_stage,
+            0,
+            0,
+            null(),
+            count,
+            list.as_ptr().cast(),
+            0,
+            null(),
+        );
     }
 }
 
@@ -176,6 +238,17 @@ pub(super) fn write_ubo_binding(gpu: &Gpu, set: Handle, binding_idx: u32, buffer
 }
 
 pub(super) fn write_sampler_binding(gpu: &Gpu, set: Handle, binding_idx: u32, sampler: Handle, view: Handle) {
+    write_sampler_binding_layout(gpu, set, binding_idx, sampler, view, 5);
+}
+
+pub(super) fn write_sampler_binding_layout(
+    gpu: &Gpu,
+    set: Handle,
+    binding_idx: u32,
+    sampler: Handle,
+    view: Handle,
+    layout: u32,
+) {
     #[repr(C)]
     struct ImgInfo { sampler: Handle, view: Handle, layout: u32 }
     #[repr(C)]
@@ -183,7 +256,7 @@ pub(super) fn write_sampler_binding(gpu: &Gpu, set: Handle, binding_idx: u32, sa
         s_type: i32, next: *const c_void, set: Handle, binding: u32, element: u32,
         count: u32, kind: u32, image: *const ImgInfo, buffer: *const c_void, texel: *const c_void,
     }
-    let info = ImgInfo { sampler, view, layout: 5 };
+    let info = ImgInfo { sampler, view, layout };
     let write = Write {
         s_type: 35, next: null(), set, binding: binding_idx, element: 0, count: 1,
         kind: 1, image: from_ref(&info), buffer: null(), texel: null(),

@@ -169,6 +169,8 @@ pub(super) struct PersistentBuffers {
     pub(super) normal_ready: bool,
     pub(super) sampler: Handle,
     pub(super) uploaded_revision: u64,
+    pub(super) uploaded_geometry_hash: u64,
+    pub(super) uploaded_instances_hash: u64,
     pub(super) uploaded_residency_bytes: u64,
     pub(super) uploaded_group_offset: u32,
     pub(super) uploaded_instance_count: u32,
@@ -179,6 +181,7 @@ pub(super) struct PersistentBuffers {
     pub(super) uploaded_lod_error_px: f32,
     pub(super) uploaded_sw_raster_tri_px: f32,
     pub(super) uploaded_has_color_override: bool,
+    pub(super) live_desc_key: u64,
 }
 
 impl Default for PersistentBuffers {
@@ -198,10 +201,12 @@ impl Default for PersistentBuffers {
             hiz_ready: false, hiz_populated: false, prev_view_proj: None,
             color_image: Image::empty(), color_dims: (0, 0), color_ready: false,
             normal_image: Image::empty(), normal_ready: false, sampler: null_mut(),
-            uploaded_revision: 0, uploaded_residency_bytes: 0, uploaded_group_offset: 0,
+            uploaded_revision: 0, uploaded_geometry_hash: 0, uploaded_instances_hash: 0,
+            uploaded_residency_bytes: 0, uploaded_group_offset: 0,
             uploaded_instance_count: 0, uploaded_candidate_count: 0, uploaded_material_count: 0,
             uploaded_voxel_count: 0, uploaded_bone_count: 0, uploaded_lod_error_px: 1.0,
             uploaded_sw_raster_tri_px: 1.0e9, uploaded_has_color_override: false,
+            live_desc_key: 0,
         }
     }
 }

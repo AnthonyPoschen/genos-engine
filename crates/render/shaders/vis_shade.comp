@@ -79,32 +79,17 @@ layout(std430, binding = 12) readonly buffer VisibleClusters {
 };
 
 vec3 perspective_bary(vec4 c0, vec4 c1, vec4 c2, vec2 ndc) {
-    float inv_w0 = 1.0 / max(c0.w, 1e-6);
-    float inv_w1 = 1.0 / max(c1.w, 1e-6);
-    float inv_w2 = 1.0 / max(c2.w, 1e-6);
-
-    vec2 p0 = c0.xy * inv_w0;
-    vec2 p1 = c1.xy * inv_w1;
-    vec2 p2 = c2.xy * inv_w2;
-
-    float area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
-    if (abs(area) <= 1e-12) {
+    // Homogeneous clip-space barycentrics (Olano & Greer 1997 / Nanite):
+    // Exact even when 1 or 2 vertices lie behind the camera (c.w <= 0).
+    vec3 w = vec3(c0.w, c1.w, c2.w);
+    vec3 x = vec3(c0.x, c1.x, c2.x) - ndc.x * w;
+    vec3 y = vec3(c0.y, c1.y, c2.y) - ndc.y * w;
+    vec3 b = cross(x, y);
+    float sum = b.x + b.y + b.z;
+    if (abs(sum) <= 1e-12) {
         return vec3(1.0 / 3.0);
     }
-    float inv_area = 1.0 / area;
-
-    float s0 = ((p1.x - ndc.x) * (p2.y - ndc.y) - (p2.x - ndc.x) * (p1.y - ndc.y)) * inv_area;
-    float s1 = ((p2.x - ndc.x) * (p0.y - ndc.y) - (p0.x - ndc.x) * (p2.y - ndc.y)) * inv_area;
-    float s2 = 1.0 - s0 - s1;
-
-    float q0 = s0 * inv_w0;
-    float q1 = s1 * inv_w1;
-    float q2 = s2 * inv_w2;
-    float q_sum = q0 + q1 + q2;
-    if (abs(q_sum) <= 1e-12) {
-        return vec3(1.0 / 3.0);
-    }
-    return vec3(q0, q1, q2) / q_sum;
+    return b / sum;
 }
 
 vec2 pixel_to_ndc(vec2 px_center, vec2 dims) {
@@ -260,7 +245,10 @@ void main() {
         gbuf.words[base + 0u] = floatBitsToUint(distance_m);
         gbuf.words[base + 1u] = lighting_pack_normal(normal);
         gbuf.words[base + 2u] = packUnorm4x8(vec4(albedo, 1.0 / 255.0));
-        gbuf.words[base + 3u] = lighting_pack_rgb9e5(emission);
+        uint v_emitted = lighting_pack_rgb9e5(emission);
+        if (v_emitted != 0u) {
+            gbuf.words[base + 3u] = v_emitted;
+        }
         gbuf.words[base + 4u] = packUnorm4x8(vec4(
             clamp(roughness, 0.0, 1.0),
             clamp(metallic, 0.0, 1.0),
@@ -437,7 +425,12 @@ void main() {
     gbuf.words[base + 0u] = floatBitsToUint(distance_m);
     gbuf.words[base + 1u] = lighting_pack_normal(shading_normal);
     gbuf.words[base + 2u] = packUnorm4x8(vec4(stored_albedo, two_sided ? (1.0 / 255.0) : 0.0));
-    gbuf.words[base + 3u] = lighting_pack_rgb9e5(emission);
+    if (!inside_out) {
+        uint emitted = lighting_pack_rgb9e5(emission);
+        if (emitted != 0u) {
+            gbuf.words[base + 3u] = emitted;
+        }
+    }
     gbuf.words[base + 4u] = packUnorm4x8(vec4(
         clamp(roughness, 0.0, 1.0),
         clamp(metallic, 0.0, 1.0),

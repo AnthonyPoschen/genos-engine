@@ -356,6 +356,8 @@ pub struct Renderer {
     lens_history: crate::scope::LensHistory,
     /// Each draw's own demand on its streamed atlas, last frame ([`Self::stream_probe`]).
     stream_parts: Vec<crate::material_stream::PartDemand>,
+    /// Cached World -> Nanite compiler for rigid opaque scene geometry.
+    nanite_world: crate::nanite_world::NaniteWorldCompiler,
 }
 
 mod startup;
@@ -396,6 +398,7 @@ impl Renderer {
             native_scope: false,
             lens_history: crate::scope::LensHistory::default(),
             stream_parts: Vec::new(),
+            nanite_world: crate::nanite_world::NaniteWorldCompiler::default(),
         }
     }
 
@@ -1222,6 +1225,8 @@ impl Renderer {
             }
             self.gpu.temporal.previous = None;
             self.switch_shape_world(world.identity());
+            self.nanite_world.clear();
+            self.gpu.invalidate_nanite_cache();
             self.world_identity = world.identity();
         }
         // A lamp added, removed, recoloured or dimmed is followed incrementally
@@ -1345,6 +1350,12 @@ impl Renderer {
         let mut largest = (0, 0);
         let mut ready = self.prepare_visible(world, &pack.draws);
         checkpoint("prepare");
+        let nanite_rigid = self.gpu.lighting_active()
+            && !wireframe
+            && self.gpu.nanite_caps.atomic_int64_buffer
+            && (world.projectors.is_empty() || !crate::gate::guard(crate::gate::PROJECTORS));
+        self.nanite_world.begin_frame();
+        let mut nanite_skip_instance = Vec::new();
         for (draw_i, item) in pack.draws.iter().enumerate() {
             match item {
                 pack::PackedDraw::Shape {
@@ -1363,6 +1374,64 @@ impl Renderer {
                     if !self.memory.contains_shape(*key) {
                         continue;
                     }
+                    // Stable draw→mover id: occluder KEEP index + 1, or mesh
+                    // field KEEP index + 10001. Static / non-KEEP stays 0.
+                    let occ = pack.draw_occluder.get(draw_i).copied().flatten();
+                    let obj = pack.draw_object.get(draw_i).copied();
+                    let object_id = self.gpu.mover_object_id_for_draw(occ, obj);
+                    let (skin_base, skin_count) =
+                        pack.draw_skin.get(draw_i).copied().unwrap_or((0, 0));
+                    let object = obj.and_then(|i| world.objects.get(i));
+                    // Only static plant batches use a nonempty palette on a rigid mesh.
+                    let plants = skin_count != 0 && matches!(
+                        object.map(|o| &o.kind), Some(crate::world::DrawKind::Mesh { .. })
+                    );
+                    let nanite_eligible = nanite_rigid
+                        && !plants
+                        && !matches!(object.map(|o| &o.kind), Some(crate::world::DrawKind::SkinnedMesh { .. }))
+                        && (*material_flags & crate::foliage::MAT_STRAND) == 0
+                        && *cutoff <= 0.0
+                        && (*material_flags & (1 << 26)) == 0
+                        && (*material_flags & crate::world::MAT_DETAIL_HEIGHT) == 0
+                        && (*material_flags & 128) == 0
+                        && (*material_flags & crate::world::MAT_VIEWMODEL) == 0;
+                    if nanite_eligible {
+                        let two_sided = match source {
+                            pack::ShapeSource::MeshRef { shade, .. }
+                            | pack::ShapeSource::Refined { shade, .. } => *shade > 1.15,
+                            pack::ShapeSource::Baked(verts) => {
+                                verts.first().is_some_and(|v| v.shade > 1.15)
+                            }
+                            pack::ShapeSource::Floor { .. }
+                            | pack::ShapeSource::Ceiling { .. }
+                            | pack::ShapeSource::Box { .. }
+                            | pack::ShapeSource::Cylinder { .. } => false,
+                        };
+                        self.nanite_world.push_rigid_shape(
+                            world,
+                            &crate::nanite_world::NaniteRigidInput {
+                                key: *key,
+                                model: *model,
+                                object_id,
+                                color: *color,
+                                emission: *emission,
+                                color_rect: *color_rect,
+                                normal_rect: *normal_rect,
+                                roughness: *roughness,
+                                metallic: *metallic,
+                                material_flags: *material_flags,
+                                two_sided,
+                                obj_index: obj,
+                                source,
+                            },
+                        );
+                        if single_view {
+                            if let Some(index) = obj {
+                                self.shape_keys[index] = Some(*key);
+                            }
+                            continue;
+                        }
+                    }
                     let miss = (profile_geometry && !self.shapes.contains(*key)).then(std::time::Instant::now);
                     let Some(block) = self.resident_shape(*key, world, source, &mut ready) else {
                         continue;
@@ -1374,21 +1443,13 @@ impl Renderer {
                         largest = largest.max((us, *key));
                     }
                     let instance = instances.len() as u32;
-                    // Stable draw→mover id: occluder KEEP index + 1, or mesh
-                    // field KEEP index + 10001. Static / non-KEEP stays 0.
-                    let occ = pack.draw_occluder.get(draw_i).copied().flatten();
-                    let obj = pack.draw_object.get(draw_i).copied();
+                    if nanite_eligible {
+                        nanite_skip_instance.resize(instance as usize + 1, false);
+                        nanite_skip_instance[instance as usize] = true;
+                    }
                     if let Some(index) = obj {
                         self.shape_keys[index] = Some(*key);
                     }
-                    let object_id = self.gpu.mover_object_id_for_draw(occ, obj);
-                    let (skin_base, skin_count) =
-                        pack.draw_skin.get(draw_i).copied().unwrap_or((0, 0));
-                    let object = obj.and_then(|i| world.objects.get(i));
-                    // Only static plant batches use a nonempty palette on a rigid mesh.
-                    let plants = skin_count != 0 && matches!(
-                        object.map(|o| &o.kind), Some(crate::world::DrawKind::Mesh { .. })
-                    );
                     let copies = if plants { skin_count } else {
                         crate::foliage::copies(*material_flags, object)
                     };
@@ -1593,6 +1654,22 @@ impl Renderer {
         self.gpu.reflection.relative_z = pack.relative_z;
         self.gpu.note_vertex_count(world_dynamic);
         self.gpu.set_draws(draws);
+        self.gpu.nanite_skip_instance = nanite_skip_instance;
+        self.gpu.nanite_frame = if self.gpu.lighting_active()
+            && !wireframe
+            && self.gpu.nanite_caps.atomic_int64_buffer
+        {
+            Some(self.nanite_world.finish_frame(
+                world,
+                eye,
+                pack.relative_z,
+                camera.parallel_half,
+                pack.view_forward,
+                self.gpu.nanite_uploaded_geometry_hash(),
+            ))
+        } else {
+            None
+        };
         self.gpu.note_overlay_count(overlay_count);
         self.gpu
             .note_reflections(world, camera, aspect, quad_first, water);
@@ -2437,6 +2514,8 @@ struct Gpu {
     atlas_lod: [u32; 2],
     plant_hiz: plant_hiz::HiZ,
     nanite_pass: nanite_pass::NanitePass,
+    nanite_frame: Option<crate::nanite_world::NaniteFrameUpload>,
+    nanite_skip_instance: Vec<bool>,
     plant_pass: plant_pass::PlantPass,
     plant_draw_limit: u32,
     plant_pipes: [Handle; 2],
@@ -3479,6 +3558,8 @@ impl Gpu {
                 plant_pipes: [std::ptr::null_mut(); 2],
                 plant_hiz: plant_hiz::HiZ::default(),
                 nanite_pass: nanite_pass::NanitePass::default(),
+                nanite_frame: None,
+                nanite_skip_instance: Vec::new(),
                 // VkPhysicalDeviceLimits::maxPerStageDescriptorStorageBuffers
                 plant_pass: plant_pass::PlantPass::new(have[10] != 0, u32::from_ne_bytes(prop_bytes[372..376].try_into().unwrap()) >= 5),
                 // VkPhysicalDeviceLimits::maxDrawIndirectCount.
@@ -4798,16 +4879,28 @@ impl Gpu {
                 if !self.skin_draws.hiz { self.record_skin_draws(); }
                 self.diagnostics.pass(self.cmd, "plants");
                 self.record_plants(false);
-                self.diagnostics.pass(self.cmd, "raster");
-                self.raster_scene(
-                    self.framebuffer,
-                    self.extent_w,
-                    self.extent_h,
-                    matrix,
-                    !filtering && !lighting && self.glass_span.1 == 0,
-                );
-                self.diagnostics.pass(self.cmd, "nanite");
-                self.record_nanite_into_live_gbuf(world, self.extent_w, self.extent_h, matrix, eye)?;
+                if self.has_nanite_work(world) {
+                    self.clear_scene_targets(self.framebuffer, self.extent_w, self.extent_h);
+                    self.diagnostics.pass(self.cmd, "nanite");
+                    self.record_nanite_into_live_gbuf(world, self.extent_w, self.extent_h, matrix, eye)?;
+                    self.diagnostics.pass(self.cmd, "raster");
+                    self.raster_scene_after_nanite(
+                        self.framebuffer,
+                        self.extent_w,
+                        self.extent_h,
+                        matrix,
+                        !filtering && !lighting && self.glass_span.1 == 0,
+                    );
+                } else {
+                    self.diagnostics.pass(self.cmd, "raster");
+                    self.raster_scene(
+                        self.framebuffer,
+                        self.extent_w,
+                        self.extent_h,
+                        matrix,
+                        !filtering && !lighting && self.glass_span.1 == 0,
+                    );
+                }
                 self.color_layout[slot] = 6;
                 self.frame_stamp(slot, FrameStamp::Gbuffer);
                 self.froxel_wrote = false;

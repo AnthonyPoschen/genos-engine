@@ -10,7 +10,7 @@ use super::graphics::{
     ensure_depth_resolve_pipeline, ensure_hw_vis_pipeline, update_depth_resolve_descriptors,
     update_hiz_descriptors, update_hw_vis_descriptors, DepthResolveStage, HwVisStage,
 };
-use super::vk_ops::{write_sampler_binding, write_ubo_binding};
+use super::vk_ops::{write_sampler_binding, write_sampler_binding_layout, write_ubo_binding};
 use crate::nanite_raster::{CLUSTER_SW_RASTER_SPV, CLUSTER_VOXEL_RASTER_SPV};
 use crate::nanite_vis::{
     CLUSTER_CULL_SPV, NANITE_VIS_TO_HIZ_SPV, SCENE_HIZ_SPV, VIS_CLASSIFY_SPV, VIS_SHADE_SPV,
@@ -37,7 +37,9 @@ struct BindingDesc {
 
 pub(super) struct AtlasBinding {
     pub(super) color_view: Handle,
+    pub(super) color_layout: u32,
     pub(super) normal_view: Handle,
+    pub(super) normal_layout: u32,
     pub(super) sampler: Handle,
 }
 
@@ -479,7 +481,9 @@ pub(super) fn update_full_descriptors(
 ) -> Result<(), String> {
     let atlas = AtlasBinding {
         color_view: bufs.color_image.view,
+        color_layout: 5,
         normal_view: bufs.normal_image.view,
+        normal_layout: 5,
         sampler: bufs.sampler,
     };
     update_full_descriptors_with_gbuf(gpu, pipes, bufs, bufs.gbuf.buffer, &atlas)
@@ -563,8 +567,22 @@ pub(super) fn update_full_descriptors_with_gbuf(
             bufs.materials.buffer,
         ],
     )?;
-    write_sampler_binding(gpu, pipes.shade.desc_set, 10, atlas.sampler, atlas.color_view);
-    write_sampler_binding(gpu, pipes.shade.desc_set, 11, atlas.sampler, atlas.normal_view);
+    write_sampler_binding_layout(
+        gpu,
+        pipes.shade.desc_set,
+        10,
+        atlas.sampler,
+        atlas.color_view,
+        atlas.color_layout,
+    );
+    write_sampler_binding_layout(
+        gpu,
+        pipes.shade.desc_set,
+        11,
+        atlas.sampler,
+        atlas.normal_view,
+        atlas.normal_layout,
+    );
     write_storage_bindings_from(gpu, pipes.shade.desc_set, 12, &[bufs.visible_clusters.buffer])?;
     Ok(())
 }

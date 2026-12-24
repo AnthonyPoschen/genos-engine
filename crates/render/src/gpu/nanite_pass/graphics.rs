@@ -14,8 +14,8 @@ use super::execute::bind_compute;
 use super::pipelines::PersistentPipelines;
 use super::vk_ops::{
     cmd_image_layout_range, cmd_memory_barrier, write_sampler_binding, write_storage_image_binding,
-    COMPUTE_STAGE, DEPTH_READ, DEPTH_WRITE, EARLY_FRAG_STAGE, FRAGMENT_STAGE, LATE_FRAG_STAGE,
-    SHADER_READ, SHADER_WRITE,
+    COMPUTE_STAGE, DEPTH_READ, DEPTH_WRITE, EARLY_FRAG_STAGE, LATE_FRAG_STAGE, SHADER_READ,
+    SHADER_WRITE,
 };
 use crate::nanite_vis::{
     NANITE_DEPTH_RESOLVE_FRAG_SPV, NANITE_DEPTH_RESOLVE_VERT_SPV, VIS_HW_FRAG_SPV, VIS_HW_VERT_SPV,
@@ -766,6 +766,8 @@ pub(super) fn record_hw_vis_pass(
     width: u32,
     height: u32,
     view_proj: &[f32; 16],
+    scissor: [i32; 4],
+    circle_mask: [f32; 4],
     max_hw_draws: u32,
 ) {
     if hw.pipeline.is_null() || hw.fb.is_null() || max_hw_draws == 0 {
@@ -813,13 +815,18 @@ pub(super) fn record_hw_vis_pass(
         clears: null(),
     };
     let vp = Viewport { x: 0.0, y: 0.0, w: u32_to_f32(width), h: u32_to_f32(height), min_d: 0.0, max_d: 1.0 };
-    let sc = Rect2D { x: 0, y: 0, w: width, h: height };
+    let sc = Rect2D {
+        x: scissor[0].max(0),
+        y: scissor[1].max(0),
+        w: u32::try_from(scissor[2].max(0)).unwrap_or(width),
+        h: u32::try_from(scissor[3].max(0)).unwrap_or(height),
+    };
     let frag_push = VisHwFragPush {
         width,
         height,
         pad0: 0,
         pad1: 0,
-        circle_mask: [0.0; 4],
+        circle_mask,
     };
     let zero_off: u64 = 0;
     // SAFETY: `cmd` is recording, `hw.fb` matches `width x height`, and buffers are valid.
@@ -958,10 +965,10 @@ pub(super) fn record_depth_resolve_pass(
     cmd_memory_barrier(
         gpu,
         cmd,
-        COMPUTE_STAGE | EARLY_FRAG_STAGE | LATE_FRAG_STAGE,
-        FRAGMENT_STAGE | EARLY_FRAG_STAGE | LATE_FRAG_STAGE,
-        SHADER_WRITE | DEPTH_WRITE,
-        SHADER_READ | DEPTH_READ | DEPTH_WRITE,
+        EARLY_FRAG_STAGE | LATE_FRAG_STAGE,
+        EARLY_FRAG_STAGE | LATE_FRAG_STAGE,
+        DEPTH_WRITE,
+        DEPTH_READ | DEPTH_WRITE,
     );
     let rp_info = BeginRp {
         s_type: 43,

@@ -213,7 +213,24 @@ pub(super) fn record_and_submit_full(
             write_ts(gpu, cmd, pipes.query_pool, BOTTOM_OF_PIPE_STAGE, qbase + 1);
 
             // Stage 2a: HW VisBuffer Graphics Raster (large triangles & near-plane clips)
-            record_hw_vis_pass(gpu, cmd, &pipes.hw_vis, bufs, p.width, p.height, &p.view_proj, p.max_hw_draws);
+            let full_sc = [
+                0_i32,
+                0,
+                i32::try_from(p.width).unwrap_or(i32::MAX),
+                i32::try_from(p.height).unwrap_or(i32::MAX),
+            ];
+            record_hw_vis_pass(
+                gpu,
+                cmd,
+                &pipes.hw_vis,
+                bufs,
+                p.width,
+                p.height,
+                &p.view_proj,
+                full_sc,
+                [0.0; 4],
+                p.max_hw_draws,
+            );
             cmd_memory_barrier(gpu, cmd, FRAGMENT_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ | SHADER_WRITE);
 
             // Stage 2b: SW Compute Raster (GPU-driven indirect dispatch via queue_cnt[0..12])
