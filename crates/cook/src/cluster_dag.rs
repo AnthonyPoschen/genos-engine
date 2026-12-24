@@ -24,7 +24,7 @@ use genos_load::{
 /// Target byte budget per streamable cluster page (64 KiB).
 pub const STREAM_PAGE_TARGET_BYTES: usize = 64 * 1024;
 
-const CLUSTER_DAG_ALGO_VERSION: u32 = 1;
+const CLUSTER_DAG_ALGO_VERSION: u32 = 2;
 const GROUP_MIN: usize = 4;
 const GROUP_MAX: usize = 8;
 const MAX_MIP_LEVELS: u16 = 32;
@@ -54,6 +54,7 @@ struct BuildCluster {
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
     bounds: BoundingSphere,
+    self_group_bounds: BoundingSphere,
     cone: BackfaceCone,
     self_error: f32,
     parent_error: f32,
@@ -258,6 +259,7 @@ fn partition_into_clusters(
             uvs: c_uv,
             indices: c_idx,
             bounds,
+            self_group_bounds: bounds,
             cone,
             self_error,
             parent_error: f32::INFINITY,
@@ -371,52 +373,160 @@ fn partition_adjacent_groups(
         }
     }
 
-    let mut unassigned: BTreeSet<usize> = active.iter().copied().collect();
+    let mut min_p = [f32::INFINITY; 3];
+    let mut max_p = [f32::NEG_INFINITY; 3];
+    for &ci in active {
+        let c = all_clusters[ci].bounds.center;
+        for axis in 0..3 {
+            min_p[axis] = min_p[axis].min(c[axis]);
+            max_p[axis] = max_p[axis].max(c[axis]);
+        }
+    }
+
+    let mut morton_of: BTreeMap<usize, u32> = BTreeMap::new();
+    let mut unassigned: BTreeSet<(u32, usize)> = BTreeSet::new();
+    for &ci in active {
+        let code = morton3d_10bit(all_clusters[ci].bounds.center, min_p, max_p);
+        morton_of.insert(ci, code);
+        unassigned.insert((code, ci));
+    }
+
     let mut groups: Vec<Vec<usize>> = Vec::new();
 
-    while let Some(&seed) = unassigned.iter().next() {
-        unassigned.remove(&seed);
-        let mut group = vec![seed];
+    while let Some((seed_morton, seed)) = unassigned.pop_first() {
+        let mut group = Vec::with_capacity(GROUP_MAX);
+        let mut frontier: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut sum_center = [0.0_f32; 3];
+        let mut last_key = (seed_morton, seed);
+
+        add_member_to_group(
+            seed,
+            &mut group,
+            &mut sum_center,
+            &unassigned,
+            &mut frontier,
+            &adj,
+            &morton_of,
+            all_clusters,
+        );
 
         while group.len() < GROUP_MAX && !unassigned.is_empty() {
-            let mut best: Option<(usize, f32, usize)> = None;
-            let group_center = average_center(&group, all_clusters);
+            let inv_len = 1.0 / f32::from(u16::try_from(group.len()).unwrap_or(1));
+            let group_center = [
+                sum_center[0] * inv_len,
+                sum_center[1] * inv_len,
+                sum_center[2] * inv_len,
+            ];
 
-            for &cand in &unassigned {
-                let mut weight = 0usize;
-                if let Some(neighbors) = adj.get(&cand) {
-                    for &member in &group {
-                        weight += neighbors.get(&member).copied().unwrap_or(0);
-                    }
-                }
-                let dist = dist_sq(all_clusters[cand].bounds.center, group_center);
-                let better = match best {
-                    None => true,
-                    Some((bw, bd, bi)) => {
-                        weight > bw
-                            || (weight == bw && dist < bd)
-                            || (weight == bw && (dist - bd).abs() <= f32::EPSILON && cand < bi)
-                    }
-                };
-                if better {
-                    best = Some((weight, dist, cand));
-                }
-            }
+            let chosen = if let Some((best_id, _)) = pick_best_from_frontier(
+                &frontier,
+                group_center,
+                all_clusters,
+            ) {
+                Some(best_id)
+            } else if group.len() < GROUP_MIN {
+                pick_morton_neighbor(&unassigned, last_key, group_center, all_clusters)
+            } else {
+                None
+            };
 
-            let Some((best_w, _, best_id)) = best else {
+            let Some(best_id) = chosen else {
                 break;
             };
-            if best_w == 0 && group.len() >= GROUP_MIN {
-                break;
-            }
-            unassigned.remove(&best_id);
-            group.push(best_id);
+            let best_morton = morton_of.get(&best_id).copied().unwrap_or(0);
+            unassigned.remove(&(best_morton, best_id));
+            frontier.remove(&best_id);
+            last_key = (best_morton, best_id);
+
+            add_member_to_group(
+                best_id,
+                &mut group,
+                &mut sum_center,
+                &unassigned,
+                &mut frontier,
+                &adj,
+                &morton_of,
+                all_clusters,
+            );
         }
         groups.push(group);
     }
 
     merge_small_groups(&mut groups, all_clusters);
     groups
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_member_to_group(
+    member: usize,
+    group: &mut Vec<usize>,
+    sum_center: &mut [f32; 3],
+    unassigned: &BTreeSet<(u32, usize)>,
+    frontier: &mut BTreeMap<usize, usize>,
+    adj: &BTreeMap<usize, BTreeMap<usize, usize>>,
+    morton_of: &BTreeMap<usize, u32>,
+    all_clusters: &[BuildCluster],
+) {
+    group.push(member);
+    let c = all_clusters[member].bounds.center;
+    sum_center[0] += c[0];
+    sum_center[1] += c[1];
+    sum_center[2] += c[2];
+    if let Some(neighbors) = adj.get(&member) {
+        for (&nbr, &w) in neighbors {
+            let nbr_morton = morton_of.get(&nbr).copied().unwrap_or(0);
+            if unassigned.contains(&(nbr_morton, nbr)) {
+                *frontier.entry(nbr).or_insert(0) += w;
+            }
+        }
+    }
+}
+
+fn pick_best_from_frontier(
+    frontier: &BTreeMap<usize, usize>,
+    group_center: [f32; 3],
+    all_clusters: &[BuildCluster],
+) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, f32, usize)> = None;
+    for (&cand, &weight) in frontier {
+        let dist = dist_sq(all_clusters[cand].bounds.center, group_center);
+        let better = match best {
+            None => true,
+            Some((bw, bd, bi)) => {
+                weight > bw
+                    || (weight == bw && dist < bd)
+                    || (weight == bw && (dist - bd).abs() <= f32::EPSILON && cand < bi)
+            }
+        };
+        if better {
+            best = Some((weight, dist, cand));
+        }
+    }
+    best.map(|(w, _, id)| (id, w))
+}
+
+fn pick_morton_neighbor(
+    unassigned: &BTreeSet<(u32, usize)>,
+    anchor: (u32, usize),
+    group_center: [f32; 3],
+    all_clusters: &[BuildCluster],
+) -> Option<usize> {
+    let next = unassigned.range(anchor..).next().copied();
+    let prev = unassigned.range(..anchor).next_back().copied();
+    match (prev, next) {
+        (Some((_, p)), Some((_, n))) => {
+            let dp = dist_sq(all_clusters[p].bounds.center, group_center);
+            let dn = dist_sq(all_clusters[n].bounds.center, group_center);
+            if dp < dn || ((dp - dn).abs() <= f32::EPSILON && p < n) {
+                Some(p)
+            } else {
+                Some(n)
+            }
+        }
+        (Some((_, p)), None) => Some(p),
+        (None, Some((_, n))) => Some(n),
+        (None, None) => None,
+    }
 }
 
 fn merge_small_groups(groups: &mut Vec<Vec<usize>>, all_clusters: &[BuildCluster]) {
@@ -488,7 +598,10 @@ fn simplify_group(
         return Vec::new();
     }
 
-    let group_bounds = compute_group_bounds(&merged.positions);
+    let mut group_bounds = compute_group_bounds(&merged.positions);
+    for &ci in g_clusters {
+        group_bounds = merge_spheres(group_bounds, all_clusters[ci].self_group_bounds);
+    }
     let max_child_error = g_clusters
         .iter()
         .map(|&ci| all_clusters[ci].self_error)
@@ -542,12 +655,15 @@ fn simplify_group(
         cluster_indices,
         child_group_ids,
         page_id: 0,
+        page_count: 1,
     });
 
     let mut new_indices = Vec::with_capacity(parent_clusters.len());
     for mut pc in parent_clusters {
         let idx = all_clusters.len();
         pc.id = u32::try_from(idx).unwrap_or(u32::MAX);
+        pc.self_group_bounds = group_bounds;
+        pc.self_error = parent_error;
         all_clusters.push(pc);
         new_indices.push(idx);
     }
@@ -647,6 +763,22 @@ fn merge_group_geometry(
     }
 }
 
+fn ensure_stream_page_capacity(
+    stream_pages: &mut Vec<ClusterPage>,
+    needed_bytes: usize,
+    quant_origin: [f32; 3],
+    quant_step: f32,
+) {
+    let need_new = stream_pages.last().is_none_or(|page| {
+        !page.positions_q.is_empty()
+            && page.encoded_byte_size().saturating_add(needed_bytes) > STREAM_PAGE_TARGET_BYTES
+    });
+    if need_new {
+        let next_id = u32::try_from(stream_pages.len().saturating_add(1)).unwrap_or(u32::MAX);
+        stream_pages.push(empty_page(next_id, false, quant_origin, quant_step));
+    }
+}
+
 fn pack_pages(
     limits: ClusterLimits,
     quant_origin: [f32; 3],
@@ -658,43 +790,67 @@ fn pack_pages(
     let mut stream_pages: Vec<ClusterPage> = Vec::new();
     let mut headers: Vec<Option<ClusterHeader>> = vec![None; all_clusters.len()];
 
-    let mut root_ids = Vec::new();
-    let mut stream_ids = Vec::new();
     for (idx, c) in all_clusters.iter().enumerate() {
-        if c.parent_error.is_finite() {
-            stream_ids.push(idx);
-        } else {
-            root_ids.push(idx);
+        if !c.parent_error.is_finite() {
+            headers[idx] = Some(append_cluster_to_page(
+                c,
+                &mut root_page,
+                quant_origin,
+                quant_step,
+            ));
         }
     }
-    stream_ids.sort_by_key(|&idx| {
-        let c = &all_clusters[idx];
-        (Reverse(c.mip_level), c.group_id, c.id)
-    });
 
-    for idx in root_ids {
-        headers[idx] = Some(append_cluster_to_page(
-            &all_clusters[idx],
-            &mut root_page,
-            quant_origin,
-            quant_step,
-        ));
+    let mut group_order: Vec<usize> = (0..groups.len()).collect();
+    group_order.sort_by_key(|&gi| (Reverse(groups[gi].mip_level), groups[gi].id));
+
+    for gi in group_order {
+        let member_indices: Vec<usize> = groups[gi]
+            .cluster_indices
+            .iter()
+            .filter_map(|&cid| {
+                let idx = usize::try_from(cid).ok()?;
+                let c = all_clusters.get(idx)?;
+                (headers.get(idx).is_some_and(Option::is_none) && c.parent_error.is_finite())
+                    .then_some(idx)
+            })
+            .collect();
+        if member_indices.is_empty() {
+            continue;
+        }
+
+        let group_bytes: usize = member_indices
+            .iter()
+            .map(|&idx| estimate_cluster_bytes(&all_clusters[idx], quant_origin, quant_step))
+            .sum();
+        ensure_stream_page_capacity(&mut stream_pages, group_bytes, quant_origin, quant_step);
+
+        let first_page_id = stream_pages.last().map_or(0, |p| p.page_id);
+        let mut last_page_id = first_page_id;
+
+        for idx in member_indices {
+            let c = &all_clusters[idx];
+            let cluster_bytes = estimate_cluster_bytes(c, quant_origin, quant_step);
+            ensure_stream_page_capacity(&mut stream_pages, cluster_bytes, quant_origin, quant_step);
+            if let Some(page) = stream_pages.last_mut() {
+                last_page_id = page.page_id;
+                headers[idx] = Some(append_cluster_to_page(c, page, quant_origin, quant_step));
+            }
+        }
+
+        groups[gi].page_id = first_page_id;
+        groups[gi].page_count =
+            u16::try_from(last_page_id.saturating_sub(first_page_id).saturating_add(1))
+                .unwrap_or(1);
     }
 
-    for idx in stream_ids {
-        let c = &all_clusters[idx];
-        let cluster_bytes = estimate_cluster_bytes(c);
-        let need_new = stream_pages.last().is_none_or(|page| {
-            !page.positions_q.is_empty()
-                && estimate_page_bytes(page).saturating_add(cluster_bytes)
-                    > STREAM_PAGE_TARGET_BYTES
-        });
-        if need_new {
-            let next_id = u32::try_from(stream_pages.len().saturating_add(1)).unwrap_or(u32::MAX);
-            stream_pages.push(empty_page(next_id, false, quant_origin, quant_step));
-        }
-        if let Some(page) = stream_pages.last_mut() {
-            headers[idx] = Some(append_cluster_to_page(c, page, quant_origin, quant_step));
+    for (idx, c) in all_clusters.iter().enumerate() {
+        if headers[idx].is_none() {
+            let cluster_bytes = estimate_cluster_bytes(c, quant_origin, quant_step);
+            ensure_stream_page_capacity(&mut stream_pages, cluster_bytes, quant_origin, quant_step);
+            if let Some(page) = stream_pages.last_mut() {
+                headers[idx] = Some(append_cluster_to_page(c, page, quant_origin, quant_step));
+            }
         }
     }
 
@@ -704,22 +860,14 @@ fn pack_pages(
     }
 
     let clusters: Vec<ClusterHeader> = headers.into_iter().flatten().collect();
-    for group in groups.iter_mut() {
-        if let Some(&first_cid) = group.cluster_indices.first() {
-            if let Some(h) = clusters
-                .get(usize::try_from(first_cid).unwrap_or(usize::MAX))
-                .or_else(|| clusters.iter().find(|c| c.id == first_cid))
-            {
-                group.page_id = h.page_id;
-            }
-        }
-    }
+    let bvh_nodes = ClusterDag::build_bvh_nodes(groups);
 
     ClusterDag {
         limits,
         quant_step,
         clusters,
         groups: groups.to_vec(),
+        bvh_nodes,
         root_page,
         stream_pages,
         assemblies: Vec::new(),
@@ -738,6 +886,7 @@ fn empty_page(page_id: u32, is_root: bool, quant_origin: [f32; 3], quant_step: f
         normals: Vec::new(),
         uvs: Vec::new(),
         indices: Vec::new(),
+        encoded: Vec::new(),
     }
 }
 
@@ -752,13 +901,12 @@ fn append_cluster_to_page(
     let triangle_offset = u32::try_from(page.indices.len() / 3).unwrap_or(u32::MAX);
     let triangle_count = u16::try_from(c.indices.len() / 3).unwrap_or(u16::MAX);
 
-    for &p in &c.positions {
-        page.positions_q
-            .push(quantize_pos(p, quant_origin, quant_step));
-    }
-    page.normals.extend_from_slice(&c.normals);
-    page.uvs.extend_from_slice(&c.uvs);
-    page.indices.extend_from_slice(&c.indices);
+    let positions_q: Vec<[i32; 3]> = c
+        .positions
+        .iter()
+        .map(|&p| quantize_pos(p, quant_origin, quant_step))
+        .collect();
+    let quant_base = page.append_compact_cluster(&positions_q, &c.normals, &c.uvs, &c.indices);
 
     ClusterHeader {
         id: c.id,
@@ -771,20 +919,73 @@ fn append_cluster_to_page(
         triangle_offset,
         triangle_count,
         bounds: c.bounds,
+        self_group_bounds: c.self_group_bounds,
         cone: c.cone,
         self_error: c.self_error,
         parent_error: c.parent_error,
         parent_bounds: c.parent_bounds,
+        quant_base,
         is_leaf: c.is_leaf,
     }
 }
 
-fn estimate_cluster_bytes(c: &BuildCluster) -> usize {
-    c.positions.len() * (12 + 12 + 8) + c.indices.len() * 4
+fn estimate_cluster_bytes(c: &BuildCluster, quant_origin: [f32; 3], quant_step: f32) -> usize {
+    let mut base = [i32::MAX; 3];
+    let mut max_q = [i32::MIN; 3];
+    for &p in &c.positions {
+        let q = quantize_pos(p, quant_origin, quant_step);
+        for axis in 0..3 {
+            base[axis] = base[axis].min(q[axis]);
+            max_q[axis] = max_q[axis].max(q[axis]);
+        }
+    }
+    let fits_u16 = c.positions.is_empty()
+        || (0..3).all(|axis| {
+            max_q[axis]
+                .checked_sub(base[axis])
+                .and_then(|d| u16::try_from(d).ok())
+                .is_some()
+        });
+    let pos_bytes = if fits_u16 {
+        12 + c.positions.len() * 6
+    } else {
+        c.positions.len() * 12
+    };
+    let norm_bytes = c.normals.len() * 4;
+    let uv_bytes = c.uvs.len() * 4;
+    let idx_bytes = if c.positions.len() <= 256 && c.indices.iter().all(|&i| i <= 255) {
+        c.indices.len()
+    } else {
+        c.indices.len() * 2
+    };
+    6 + pos_bytes + norm_bytes + uv_bytes + idx_bytes
 }
 
-fn estimate_page_bytes(page: &ClusterPage) -> usize {
-    page.positions_q.len() * (12 + 12 + 8) + page.indices.len() * 4
+fn merge_spheres(a: BoundingSphere, b: BoundingSphere) -> BoundingSphere {
+    let dx = b.center[0] - a.center[0];
+    let dy = b.center[1] - a.center[1];
+    let dz = b.center[2] - a.center[2];
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    if dist + b.radius <= a.radius {
+        return a;
+    }
+    if dist + a.radius <= b.radius {
+        return b;
+    }
+    let new_radius = 0.5 * (dist + a.radius + b.radius);
+    let t = if dist > 1.0e-12 {
+        (new_radius - a.radius) / dist
+    } else {
+        0.5
+    };
+    BoundingSphere {
+        center: [
+            a.center[0] + dx * t,
+            a.center[1] + dy * t,
+            a.center[2] + dz * t,
+        ],
+        radius: new_radius,
+    }
 }
 
 fn compute_group_bounds(positions: &[[f32; 3]]) -> BoundingSphere {
@@ -834,6 +1035,32 @@ fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dy = a[1] - b[1];
     let dz = a[2] - b[2];
     dx * dx + dy * dy + dz * dz
+}
+
+fn morton3d_10bit(p: [f32; 3], min_p: [f32; 3], max_p: [f32; 3]) -> u32 {
+    let x = quantize_axis_10bit(p[0], min_p[0], max_p[0]);
+    let y = quantize_axis_10bit(p[1], min_p[1], max_p[1]);
+    let z = quantize_axis_10bit(p[2], min_p[2], max_p[2]);
+    expand_bits_10(x) | (expand_bits_10(y) << 1) | (expand_bits_10(z) << 2)
+}
+
+fn expand_bits_10(v: u32) -> u32 {
+    let mut x = v & 0x03FF;
+    x = (x | (x << 16)) & 0x0300_00FF;
+    x = (x | (x << 8)) & 0x0300_F00F;
+    x = (x | (x << 4)) & 0x030C_30C3;
+    x = (x | (x << 2)) & 0x0924_9249;
+    x
+}
+
+fn quantize_axis_10bit(v: f32, lo: f32, hi: f32) -> u32 {
+    let span = hi - lo;
+    if !span.is_finite() || span <= 1.0e-8 {
+        return 0;
+    }
+    let norm = ((v - lo) / span).clamp(0.0, 1.0);
+    let scaled = (norm * 1023.0).round();
+    u32::try_from(round_f32_to_i32(scaled).clamp(0, 1023)).unwrap_or(0)
 }
 
 fn quantize_pos(pos: [f32; 3], origin: [f32; 3], step: f32) -> [i32; 3] {

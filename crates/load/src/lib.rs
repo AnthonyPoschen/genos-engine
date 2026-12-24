@@ -44,8 +44,9 @@ pub use adpcm::{
 };
 pub use cache::{object_path, store_import, store_object, write_atomic};
 pub use cluster_dag::{
-    AssemblyPartRef, BackfaceCone, BoundingSphere, ClusterDag, ClusterGroup, ClusterHeader,
-    ClusterLimits, ClusterPage, CookedWindBone, LIMITS_128_128, LIMITS_64_128, LIMITS_64_64,
+    AssemblyPartRef, BackfaceCone, BoundingSphere, ClusterBvhNode, ClusterDag, ClusterGroup,
+    ClusterHeader, ClusterLimits, ClusterPage, CookedWindBone, LIMITS_128_128, LIMITS_64_128,
+    LIMITS_64_64,
 };
 pub use cluster_stream::{
     ClusterStreamBudget, ClusterStreamPool, ClusterStreamSnapshot, ClusterStreamStats, GroupDeps,

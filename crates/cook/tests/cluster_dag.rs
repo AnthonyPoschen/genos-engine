@@ -10,6 +10,7 @@ mod scratch;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use genos_bake::{BakeMode, BakeSettings};
 use genos_cook::{
@@ -465,4 +466,324 @@ fn gcook_v2_backward_compatibility_decodes_in_genos_load() {
         decode_geometry(&bad_bytes),
         Err(CookedError::Corrupt("gcook version"))
     ));
+}
+
+fn collect_and_verify_group_parents(
+    dag: &ClusterDag,
+    by_id: &BTreeMap<u32, &genos_load::ClusterHeader>,
+) -> BTreeMap<u32, Vec<u32>> {
+    let mut group_parents: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for g in &dag.groups {
+        for &cid in &g.cluster_indices {
+            let child = by_id[&cid];
+            assert_eq!(
+                child.parent_bounds.center.map(f32::to_bits),
+                g.bounds.center.map(f32::to_bits),
+                "child {cid} parent_bounds center must match group {} bit-identically",
+                g.id
+            );
+            assert_eq!(
+                child.parent_bounds.radius.to_bits(),
+                g.bounds.radius.to_bits(),
+                "child {cid} parent_bounds radius must match group {} bit-identically",
+                g.id
+            );
+            assert_eq!(
+                child.parent_error.to_bits(),
+                g.parent_error.to_bits(),
+                "child {cid} parent_error must match group {} bit-identically",
+                g.id
+            );
+        }
+
+        let parents: Vec<u32> = dag
+            .clusters
+            .iter()
+            .filter(|p| {
+                !p.is_leaf
+                    && p.mip_level == g.mip_level.saturating_add(1)
+                    && p.self_group_bounds.center.map(f32::to_bits)
+                        == g.bounds.center.map(f32::to_bits)
+                    && p.self_group_bounds.radius.to_bits() == g.bounds.radius.to_bits()
+                    && p.self_error.to_bits() == g.parent_error.to_bits()
+            })
+            .map(|p| p.id)
+            .collect();
+        assert_ne!(
+            parents.len(),
+            0,
+            "group {} must have at least one parent cluster with bit-identical self_group_bounds and self_error",
+            g.id
+        );
+        for &pid in &parents {
+            let p = by_id[&pid];
+            for &cid in &g.cluster_indices {
+                let c = by_id[&cid];
+                assert_eq!(
+                    p.self_group_bounds.center.map(f32::to_bits),
+                    c.parent_bounds.center.map(f32::to_bits)
+                );
+                assert_eq!(
+                    p.self_group_bounds.radius.to_bits(),
+                    c.parent_bounds.radius.to_bits()
+                );
+                assert_eq!(p.self_error.to_bits(), c.parent_error.to_bits());
+            }
+        }
+        group_parents.insert(g.id, parents);
+    }
+    group_parents
+}
+
+#[test]
+fn crack_free_self_group_bounds_invariant_and_zero_holes_or_duplicates_across_50_distances() {
+    let mesh = sphere_mesh(24, 32);
+    let dag = build_cluster_dag(&mesh, LIMITS_64_64);
+    assert_ne!(dag.groups.len(), 0);
+
+    let by_id: BTreeMap<u32, _> = dag.clusters.iter().map(|c| (c.id, c)).collect();
+    let group_parents = collect_and_verify_group_parents(&dag, &by_id);
+
+    let proj_scale = 1080.0 / (2.0 * (std::f32::consts::FRAC_PI_3 * 0.5).tan());
+    let group_by_id: BTreeMap<u32, _> = dag.groups.iter().map(|g| (g.id, g)).collect();
+    let mut parent_to_child_group: BTreeMap<u32, u32> = BTreeMap::new();
+    for (&gid, parents) in &group_parents {
+        for &pid in parents {
+            parent_to_child_group.insert(pid, gid);
+        }
+    }
+    let root_ids: Vec<u32> = dag
+        .clusters
+        .iter()
+        .filter(|c| !c.parent_error.is_finite())
+        .map(|c| c.id)
+        .collect();
+    assert_ne!(root_ids.len(), 0);
+
+    for step in 0_u16..50 {
+        let t = f32::from(step) / 49.0;
+        let dist = 2.2_f32 * (20_000.0_f32 / 2.2_f32).powf(t);
+        let cut = dag.select_cut([0.0, 0.0, dist], 1.0, proj_scale, 1.0);
+        assert_ne!(cut.len(), 0, "cut at dist {dist} must be non-empty");
+
+        let cut_set: BTreeSet<u32> = cut.iter().copied().collect();
+        assert_eq!(
+            cut_set.len(),
+            cut.len(),
+            "cut at dist {dist} must not contain duplicate cluster IDs"
+        );
+
+        let mut visited_cut = BTreeSet::new();
+        let mut verified = BTreeSet::new();
+        for &rid in &root_ids {
+            verify_dag_cut_cover(
+                rid,
+                dist,
+                &cut_set,
+                &by_id,
+                &group_by_id,
+                &parent_to_child_group,
+                &mut visited_cut,
+                &mut verified,
+            );
+        }
+        assert_eq!(
+            visited_cut, cut_set,
+            "stray cluster in cut at dist {dist} not reachable from roots"
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_dag_cut_cover(
+    cid: u32,
+    dist: f32,
+    cut_set: &BTreeSet<u32>,
+    by_id: &BTreeMap<u32, &genos_load::ClusterHeader>,
+    group_by_id: &BTreeMap<u32, &genos_load::ClusterGroup>,
+    parent_to_child_group: &BTreeMap<u32, u32>,
+    visited_cut: &mut BTreeSet<u32>,
+    verified: &mut BTreeSet<u32>,
+) {
+    if !verified.insert(cid) {
+        return;
+    }
+    if cut_set.contains(&cid) {
+        visited_cut.insert(cid);
+        if let Some(&child_gid) = parent_to_child_group.get(&cid) {
+            let mut stack = vec![child_gid];
+            let mut seen_groups = BTreeSet::new();
+            while let Some(gid) = stack.pop() {
+                if !seen_groups.insert(gid) {
+                    continue;
+                }
+                for &child_id in &group_by_id[&gid].cluster_indices {
+                    assert!(
+                        !cut_set.contains(&child_id),
+                        "duplicate/overlap at dist {dist}: both ancestor {cid} and descendant {child_id} are in cut"
+                    );
+                    if let Some(&next_gid) = parent_to_child_group.get(&child_id) {
+                        stack.push(next_gid);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    let c = by_id[&cid];
+    assert!(
+        !c.is_leaf,
+        "hole detected at dist {dist}: leaf cluster {cid} is neither selected nor covered by an ancestor"
+    );
+    let child_gid = parent_to_child_group[&cid];
+    for &child_id in &group_by_id[&child_gid].cluster_indices {
+        verify_dag_cut_cover(
+            child_id,
+            dist,
+            cut_set,
+            by_id,
+            group_by_id,
+            parent_to_child_group,
+            visited_cut,
+            verified,
+        );
+    }
+}
+
+#[test]
+fn whole_group_page_packing_keeps_every_normal_group_on_one_page() {
+    let mesh = sphere_mesh(24, 48);
+    let dag = build_cluster_dag(&mesh, LIMITS_64_64);
+    assert_ne!(dag.groups.len(), 0);
+
+    let by_id: BTreeMap<u32, _> = dag.clusters.iter().map(|c| (c.id, c)).collect();
+    for group in &dag.groups {
+        assert_eq!(
+            group.page_count, 1,
+            "normal group {} should fit on a single page, got page_count {}",
+            group.id, group.page_count
+        );
+        for &cid in &group.cluster_indices {
+            let c = by_id[&cid];
+            assert_eq!(
+                c.page_id, group.page_id,
+                "cluster {} in group {} was split onto page {} instead of group page {}",
+                cid, group.id, c.page_id, group.page_id
+            );
+        }
+    }
+}
+
+#[test]
+fn compact_encoding_achieves_target_bytes_per_triangle_and_bit_exact_borders() {
+    let mesh = sphere_mesh(24, 48);
+    let dag = build_cluster_dag(&mesh, LIMITS_64_64);
+
+    let mut total_encoded_bytes = dag.root_page.encoded_byte_size();
+    let mut total_raw_bytes =
+        dag.root_page.positions_q.len() * (12 + 12 + 8) + dag.root_page.indices.len() * 4;
+    let mut total_tris = dag.root_page.indices.len() / 3;
+    for page in &dag.stream_pages {
+        total_encoded_bytes += page.encoded_byte_size();
+        total_raw_bytes += page.positions_q.len() * (12 + 12 + 8) + page.indices.len() * 4;
+        total_tris += page.indices.len() / 3;
+    }
+    assert!(total_tris > 0);
+    let tris_f = f64::from(u32::try_from(total_tris).unwrap());
+    let raw_b_per_tri = f64::from(u32::try_from(total_raw_bytes).unwrap()) / tris_f;
+    let bytes_per_tri = f64::from(u32::try_from(total_encoded_bytes).unwrap()) / tris_f;
+    println!(
+        "24x48 sphere: raw={raw_b_per_tri:.2} B/tri ({total_raw_bytes} B), compact={bytes_per_tri:.2} B/tri ({total_encoded_bytes} B) across {total_tris} tris"
+    );
+    assert!(
+        bytes_per_tri <= 18.0,
+        "compact encoding should be <= 18.0 B/tri, got {bytes_per_tri:.2} B/tri ({total_encoded_bytes} B / {total_tris} tris)"
+    );
+
+    let cooked = Cooked {
+        asset_id: [0x33; 32],
+        settings: [0x44; 32],
+        inputs: vec![],
+        meshes: vec![CookedMesh {
+            lods: vec![MeshLod {
+                error_m: 0.0,
+                primitives: mesh.primitives.clone(),
+            }],
+            mesh,
+            bake_key: 7,
+        }],
+        instances: vec![],
+        unsupported: vec![],
+        cluster_dags: vec![dag.clone()],
+    };
+    let bytes = encode(&cooked);
+    let decoded_cook = decode(&bytes).unwrap();
+    let decoded_load = decode_geometry(&bytes).unwrap();
+    assert_eq!(decoded_cook.cluster_dags[0], dag);
+    assert_eq!(decoded_load.cluster_dags[0], dag);
+
+    let rt_dag = &decoded_load.cluster_dags[0];
+    assert_eq!(rt_dag.root_page.positions_q, dag.root_page.positions_q);
+    for (a, b) in rt_dag.stream_pages.iter().zip(&dag.stream_pages) {
+        assert_eq!(a.positions_q, b.positions_q);
+    }
+}
+
+#[test]
+fn bvh_nodes_enclose_every_group_bounding_sphere() {
+    let mesh = sphere_mesh(24, 32);
+    let dag = build_cluster_dag(&mesh, LIMITS_64_64);
+    assert_ne!(dag.groups.len(), 0);
+    assert_ne!(dag.bvh_nodes.len(), 0);
+
+    let root = dag.bvh_nodes[0];
+    for g in &dag.groups {
+        let dx = g.bounds.center[0] - root.bounds.center[0];
+        let dy = g.bounds.center[1] - root.bounds.center[1];
+        let dz = g.bounds.center[2] - root.bounds.center[2];
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        assert!(
+            dist + g.bounds.radius <= root.bounds.radius + 1.0e-3,
+            "BVH root sphere (r={}) does not enclose group {} (dist={}, r={})",
+            root.bounds.radius,
+            g.id,
+            dist,
+            g.bounds.radius
+        );
+        assert!(
+            root.max_parent_error >= g.parent_error,
+            "BVH root max_parent_error {} < group {} parent_error {}",
+            root.max_parent_error,
+            g.id,
+            g.parent_error
+        );
+    }
+}
+
+#[test]
+fn fast_n_log_n_cook_on_ten_thousand_triangle_grid_is_fast_and_deterministic() {
+    let mesh = grid_mesh(71, 71, Some(0));
+    let expected_tris = mesh.primitives[0].indices.len() / 3;
+    assert!(expected_tris >= 10_000);
+
+    let t0 = Instant::now();
+    let dag_a = build_cluster_dag(&mesh, LIMITS_64_64);
+    let elapsed = t0.elapsed();
+    let dag_b = build_cluster_dag(&mesh, LIMITS_64_64);
+
+    println!(
+        "10k-tri grid ({expected_tris} tris): cooked in {:.3}s ({} clusters, {} groups, {} bvh_nodes, {} stream_pages)",
+        elapsed.as_secs_f64(),
+        dag_a.clusters.len(),
+        dag_a.groups.len(),
+        dag_a.bvh_nodes.len(),
+        dag_a.stream_pages.len(),
+    );
+    assert_eq!(dag_a, dag_b);
+    assert_ne!(dag_a.bvh_nodes.len(), 0);
+    assert!(
+        elapsed.as_secs_f64() < 15.0,
+        "10k-tri cook took too long: {:.3}s",
+        elapsed.as_secs_f64()
+    );
 }

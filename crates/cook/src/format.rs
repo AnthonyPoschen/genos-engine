@@ -263,18 +263,8 @@ impl W {
             self.f32(v);
         }
         self.f32(page.quant_step);
-        self.len(page.positions_q.len());
-        for p in &page.positions_q {
-            for &c in p {
-                self.i32(c);
-            }
-        }
-        self.floats(&page.normals);
-        self.floats(&page.uvs);
-        self.len(page.indices.len());
-        for &i in &page.indices {
-            self.u32(i);
-        }
+        self.len(page.encoded.len());
+        self.0.extend_from_slice(&page.encoded);
     }
     fn cluster_dag(&mut self, dag: &ClusterDag) {
         self.u32(dag.limits.max_vertices);
@@ -293,15 +283,20 @@ impl W {
             self.u32(c.vertex_offset);
             self.u32(c.triangle_offset);
             self.sphere(c.bounds);
+            self.sphere(c.self_group_bounds);
             self.cone(c.cone);
             self.f32(c.self_error);
             self.f32(c.parent_error);
             self.sphere(c.parent_bounds);
+            for coord in c.quant_base {
+                self.i32(coord);
+            }
         }
         self.len(dag.groups.len());
         for g in &dag.groups {
             self.u32(g.id);
             self.u32(g.page_id);
+            self.u16(g.page_count);
             self.u16(g.mip_level);
             self.f32(g.parent_error);
             self.sphere(g.bounds);
@@ -313,6 +308,14 @@ impl W {
             for &cg in &g.child_group_ids {
                 self.u32(cg);
             }
+        }
+        self.len(dag.bvh_nodes.len());
+        for node in &dag.bvh_nodes {
+            self.sphere(node.bounds);
+            self.f32(node.max_parent_error);
+            self.u32(node.child_offset);
+            self.u16(node.child_count);
+            self.u8(u8::from(node.is_leaf_group));
         }
         self.cluster_page(&dag.root_page);
         self.len(dag.stream_pages.len());
@@ -456,33 +459,10 @@ impl R<'_> {
         let sha256 = self.array::<32>()?;
         let quant_origin = [self.f32()?, self.f32()?, self.f32()?];
         let quant_step = self.f32()?;
-        let pos_count = self.len()?;
-        let mut positions_q = Vec::with_capacity(pos_count.min(self.b.len() / 12));
-        for _ in 0..pos_count {
-            positions_q.push([self.i32()?, self.i32()?, self.i32()?]);
-        }
-        let normals = self.floats::<3>()?;
-        let uvs = self.floats::<2>()?;
-        let idx_count = self.len()?;
-        let mut indices = Vec::with_capacity(idx_count.min(self.b.len() / 4));
-        for _ in 0..idx_count {
-            indices.push(self.u32()?);
-        }
-        let page = ClusterPage {
-            page_id,
-            is_root,
-            sha256,
-            quant_origin,
-            quant_step,
-            positions_q,
-            normals,
-            uvs,
-            indices,
-        };
-        if page.content_hash() != page.sha256 {
-            return Err(CookError::Corrupt("cluster page hash mismatch"));
-        }
-        Ok(page)
+        let encoded_len = self.len()?;
+        let encoded = self.take(encoded_len)?.to_vec();
+        ClusterPage::decode_from_encoded(page_id, is_root, sha256, quant_origin, quant_step, encoded)
+            .map_err(|_| CookError::Corrupt("cluster page"))
     }
     fn cluster_header(&mut self) -> Result<ClusterHeader, CookError> {
         let id = self.u32()?;
@@ -496,10 +476,12 @@ impl R<'_> {
         let vertex_offset = self.u32()?;
         let triangle_offset = self.u32()?;
         let bounds = self.sphere()?;
+        let self_group_bounds = self.sphere()?;
         let cone = self.cone()?;
         let self_error = self.f32()?;
         let parent_error = self.f32()?;
         let parent_bounds = self.sphere()?;
+        let quant_base = [self.i32()?, self.i32()?, self.i32()?];
         Ok(ClusterHeader {
             id,
             group_id,
@@ -511,16 +493,19 @@ impl R<'_> {
             triangle_offset,
             triangle_count,
             bounds,
+            self_group_bounds,
             cone,
             self_error,
             parent_error,
             parent_bounds,
+            quant_base,
             is_leaf,
         })
     }
     fn cluster_group(&mut self) -> Result<ClusterGroup, CookError> {
         let id = self.u32()?;
         let page_id = self.u32()?;
+        let page_count = self.u16()?;
         let mip_level = self.u16()?;
         let parent_error = self.f32()?;
         let bounds = self.sphere()?;
@@ -540,6 +525,7 @@ impl R<'_> {
             cluster_indices,
             child_group_ids,
             page_id,
+            page_count,
         })
     }
     fn cluster_dag(&mut self) -> Result<ClusterDag, CookError> {
@@ -557,6 +543,22 @@ impl R<'_> {
         let mut groups = Vec::with_capacity(group_count.min(self.b.len() / 4));
         for _ in 0..group_count {
             groups.push(self.cluster_group()?);
+        }
+        let bvh_count = self.len()?;
+        let mut bvh_nodes = Vec::with_capacity(bvh_count.min(self.b.len() / 4));
+        for _ in 0..bvh_count {
+            let bounds = self.sphere()?;
+            let max_parent_error = self.f32()?;
+            let child_offset = self.u32()?;
+            let child_count = self.u16()?;
+            let is_leaf_group = self.u8()? != 0;
+            bvh_nodes.push(ClusterDag::make_bvh_node(
+                bounds,
+                max_parent_error,
+                child_offset,
+                child_count,
+                is_leaf_group,
+            ));
         }
         let root_page = self.cluster_page()?;
         let mut stream_pages = Vec::new();
@@ -595,6 +597,7 @@ impl R<'_> {
             quant_step,
             clusters,
             groups,
+            bvh_nodes,
             root_page,
             stream_pages,
             assemblies,
