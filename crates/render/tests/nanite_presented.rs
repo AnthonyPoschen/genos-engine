@@ -755,3 +755,240 @@ fn nanite_foliage_assemblies_dynamic_wind_and_voxels_present() {
         "expected skeletal dynamic wind (t=0.0 -> t=1.5) to move >= 100 foliage pixels, got {wind_changed_pixels}"
     );
 }
+
+fn dq_from_rot_z_about_pivot(angle_rad: f32, pivot: [f32; 3]) -> genos_render::BoneDualQuat {
+    let (s, c) = (angle_rad * 0.5).sin_cos();
+    let qr = [0.0_f32, 0.0, s, c];
+    let (sa, ca) = angle_rad.sin_cos();
+    // R(p) around Z: (ca*x - sa*y, sa*x + ca*y, z)
+    let rp = [
+        ca * pivot[0] - sa * pivot[1],
+        sa * pivot[0] + ca * pivot[1],
+        pivot[2],
+    ];
+    let t = [pivot[0] - rp[0], pivot[1] - rp[1], pivot[2] - rp[2]];
+    // dual = 0.5 * (t_quat * qr) where t_quat = (t.x, t.y, t.z, 0)
+    let qd = [
+        0.5 * (t[0] * qr[3] + t[1] * qr[2] - t[2] * qr[1]),
+        0.5 * (-t[0] * qr[2] + t[1] * qr[3] + t[2] * qr[0]),
+        0.5 * (t[0] * qr[1] - t[1] * qr[0] + t[2] * qr[3]),
+        0.5 * (-t[0] * qr[0] - t[1] * qr[1] - t[2] * qr[2]),
+    ];
+    genos_render::BoneDualQuat { real: qr, dual: qd }
+}
+
+#[test]
+fn nanite_skinned_character_dqs_morph_hidden_and_correctives_present() {
+    use genos_render::{identity_pose, BoneDualQuat, Bounds, CorrectiveTable, DrawKind, Object};
+
+    let width = 640_u32;
+    let height = 360_u32;
+    let Ok(mut renderer) = Renderer::open_offscreen(width, height) else {
+        panic!("Renderer::open_offscreen({width}, {height}) failed");
+    };
+
+    let mut scene = build_lit_scene();
+    scene.sky = None;
+    let mut world = World::from_scene(scene);
+
+    let mut verts: Vec<[f32; 3]> = Vec::new();
+    let mut norms: Vec<[f32; 3]> = Vec::new();
+    let mut cols: Vec<[f32; 3]> = Vec::new();
+    let mut joints: Vec<[u16; 4]> = Vec::new();
+    let mut weights: Vec<[f32; 4]> = Vec::new();
+
+    let mut push_box = |center: [f32; 3],
+                        half: [f32; 3],
+                        color: [f32; 3],
+                        joint: u16| -> (usize, usize) {
+        let start_vert = verts.len();
+        let (bpos, bnrm, _buv, bcol, bidx) =
+            make_box_mesh(half[0], half[1], half[2], color);
+        for &idx in &bidx {
+            let i = usize::try_from(idx).unwrap_or(0);
+            let p = bpos[i];
+            verts.push([p[0] + center[0], p[1] + center[1], p[2] + center[2]]);
+            norms.push(bnrm[i]);
+            cols.push(bcol[i]);
+            joints.push([joint, 0, 0, 0]);
+            weights.push([1.0, 0.0, 0.0, 0.0]);
+        }
+        (start_vert, verts.len())
+    };
+
+    // Part 0: Torso (bone 0, royal blue).
+    let _torso = push_box([0.0, 1.35, -3.5], [0.38, 0.48, 0.22], [0.10, 0.28, 0.78], 0);
+    // Part 1: Head (bone 0, warm amber; will also receive a bind-pose slot morph).
+    let (head_v0, head_v1) = push_box([0.0, 2.08, -3.5], [0.24, 0.24, 0.24], [0.85, 0.60, 0.35], 0);
+    // Part 2: Articulated arm (bone 1 + synthetic corrective joints, vivid green).
+    let (arm_v0, arm_v1) = push_box([0.92, 1.60, -3.5], [0.52, 0.16, 0.16], [0.04, 0.45, 0.08], 1);
+    // Part 3: Removable chest badge (bone 0, bright magenta -> hidden region test).
+    let (badge_v0, badge_v1) =
+        push_box([0.0, 1.35, -3.22], [0.22, 0.22, 0.08], [0.95, 0.04, 0.95], 0);
+    let badge_tri_start = u32::try_from(badge_v0 / 3).unwrap_or(0);
+    let badge_tri_end = u32::try_from(badge_v1 / 3).unwrap_or(0);
+
+    // Assign synthetic corrective joints (2..2+arm_count) to the arm vertices.
+    let arm_count = arm_v1 - arm_v0;
+    for (local, slot) in joints[arm_v0..arm_v1].iter_mut().enumerate() {
+        let syn = u16::try_from(2 + local).unwrap_or(1);
+        *slot = [syn, 0, 0, 0];
+    }
+    let corr_bindings = vec![([1_u16, 0, 0, 0], [1.0_f32, 0.0, 0.0, 0.0]); arm_count];
+    let corr_shape = genos_scene::SnapshotCorrective {
+        bone: 1,
+        parent: Some(0),
+        axis: [0.0, 0.0, 1.0],
+        trigger_deg: 45.0,
+        falloff_deg: 45.0,
+        deltas: (0..arm_count)
+            .map(|i| (u32::try_from(i).unwrap_or(0), [0.0, 0.14, 0.0]))
+            .collect(),
+    };
+    let corr_table = CorrectiveTable::new(2, &corr_bindings, &[corr_shape])
+        .expect("valid character corrective table");
+    world.correctives.insert(0, corr_table.into());
+
+    // Rest pose: 2 bones (identity) + 1 corrective driver (weight = 0.0).
+    world.skins = vec![vec![
+        BoneDualQuat::IDENTITY,
+        BoneDualQuat::IDENTITY,
+        BoneDualQuat {
+            real: [0.0, 0.0, 0.0, 1.0],
+            dual: [0.0, 0.0, 0.0, 0.0],
+        },
+    ]];
+
+    let total_verts = verts.len();
+    world.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds {
+            center: [0.25, 1.65, -3.5],
+            half: [1.8, 1.4, 1.0],
+        },
+        kind: DrawKind::SkinnedMesh {
+            vertices: verts.into(),
+            normals: norms.into(),
+            texcoords: Vec::new().into(),
+            color: [1.0; 3],
+            colors: cols.into(),
+            joints: joints.into(),
+            weights: weights.into(),
+            pose: identity_pose(),
+            emission: [0.0; 3],
+            surface: None,
+            skin: 0,
+            morph: Vec::new(),
+            hidden: Vec::new(),
+        },
+    });
+
+    let mut camera = Camera::new(0.0, 1.5, 0.0);
+    camera.position = Vec3::new(0.2, 1.65, 0.8);
+    camera.pitch = -0.02;
+
+    // Frame A: rest pose, badge visible.
+    let mut rest_pixels = Vec::new();
+    for _ in 0..2 {
+        rest_pixels = renderer
+            .draw(&world, &camera, true)
+            .expect("Renderer::draw rest failed")
+            .expect("no readback pixels");
+    }
+    assert_eq!(renderer.shape_upload_bytes(), 0, "skinned character must not allocate gpu_shapes");
+    assert_eq!(renderer.shape_pages(), (0, 0), "skinned character must not allocate shape pages");
+    assert_eq!(renderer.skin_cache_failure(), None);
+    assert_eq!(
+        renderer.skin_cache_vertices(),
+        u32::try_from(arm_count).unwrap_or(0),
+        "skin_cache should compute all corrected arm bindings"
+    );
+
+    let count_magenta = |pixels: &[u8]| -> u32 {
+        let mut n = 0_u32;
+        for bgra in pixels.chunks_exact(4) {
+            let (b, g, r) = (bgra[0], bgra[1], bgra[2]);
+            if r > g.saturating_add(35) && b > g.saturating_add(25) {
+                n = n.saturating_add(1);
+            }
+        }
+        n
+    };
+    let rest_magenta = count_magenta(&rest_pixels);
+    assert!(
+        rest_magenta >= 200,
+        "expected >= 200 magenta badge pixels when unhidden, got {rest_magenta}"
+    );
+
+    // Frame B: rotate arm bone +45 deg around shoulder pivot, activate corrective driver,
+    // apply bind-pose head morph (+0.18m Y), and hide the magenta badge triangle range.
+    world.skins[0][1] = dq_from_rot_z_about_pivot(45.0_f32.to_radians(), [0.42, 1.60, -3.5]);
+    world.skins[0][2].dual[0] = 1.0;
+    let mut morph = vec![[0.0_f32; 3]; total_verts];
+    for delta in &mut morph[head_v0..head_v1] {
+        *delta = [0.0, 0.18, 0.0];
+    }
+    if let Some(Object {
+        kind: DrawKind::SkinnedMesh { morph: m, hidden: h, .. },
+        ..
+    }) = world.objects.last_mut()
+    {
+        *m = morph;
+        *h = vec![[badge_tri_start, badge_tri_end]];
+    }
+
+    let mut posed_pixels = Vec::new();
+    for _ in 0..2 {
+        posed_pixels = renderer
+            .draw(&world, &camera, true)
+            .expect("Renderer::draw posed failed")
+            .expect("no readback pixels");
+    }
+    assert_eq!(renderer.shape_upload_bytes(), 0, "posed skinned character must not allocate gpu_shapes");
+    assert_eq!(renderer.shape_pages(), (0, 0), "posed skinned character must not allocate shape pages");
+    assert_eq!(renderer.skin_cache_failure(), None);
+
+    let posed_magenta = count_magenta(&posed_pixels);
+    let mut rgb = Vec::with_capacity(posed_pixels.len() / 4 * 3);
+    let mut green_arm_pixels = 0_u32;
+    let mut blue_torso_pixels = 0_u32;
+    let mut pose_changed_pixels = 0_u32;
+    for (a, b) in rest_pixels.chunks_exact(4).zip(posed_pixels.chunks_exact(4)) {
+        let (pb, pg, pr) = (b[0], b[1], b[2]);
+        rgb.extend_from_slice(&[pr, pg, pb]);
+        if pg > 55 && pg > pr.saturating_add(12) && pg > pb.saturating_add(10) {
+            green_arm_pixels = green_arm_pixels.saturating_add(1);
+        }
+        if pb > 55 && pb > pr.saturating_add(20) {
+            blue_torso_pixels = blue_torso_pixels.saturating_add(1);
+        }
+        if a[0].abs_diff(pb) > 12 || a[1].abs_diff(pg) > 12 || a[2].abs_diff(pr) > 12 {
+            pose_changed_pixels = pose_changed_pixels.saturating_add(1);
+        }
+    }
+
+    let out_path = std::path::Path::new("genos-debug/nanite-presented/nanite_skinned_character.png");
+    write_uncompressed_png(out_path, width, height, &rgb);
+    println!(
+        "NANITE_SKINNED_CHARACTER width={width} height={height} rest_magenta={rest_magenta} posed_magenta={posed_magenta} green_arm={green_arm_pixels} blue_torso={blue_torso_pixels} pose_changed={pose_changed_pixels} png={}",
+        out_path.display()
+    );
+
+    assert_eq!(
+        posed_magenta, 0,
+        "hidden badge region must draw 0 magenta pixels, got {posed_magenta}"
+    );
+    assert!(
+        green_arm_pixels >= 500,
+        "expected >= 500 green articulated arm pixels, got {green_arm_pixels}"
+    );
+    assert!(
+        blue_torso_pixels >= 500,
+        "expected >= 500 blue torso pixels, got {blue_torso_pixels}"
+    );
+    assert!(
+        pose_changed_pixels >= 500,
+        "expected DQS rotation + morph + correctives to move >= 500 pixels, got {pose_changed_pixels}"
+    );
+}

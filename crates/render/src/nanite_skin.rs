@@ -88,6 +88,60 @@ impl SkinnedClusterBounds {
         sphere.radius += self.extra_margin.max(0.0);
         sphere
     }
+
+    /// Compute a tight conservative bounding sphere for rigid (orthonormal rotation +
+    /// translation) bone transforms such as dual-quaternion skinning. Avoids the `sqrt(3)`
+    /// corner-box bloat so identity-pose skinned meshes keep their exact rest-pose sphere.
+    #[must_use]
+    pub fn expanded_sphere_rigid(
+        &self,
+        bone_matrices: &[[f32; 16]],
+        extra_margin: f32,
+    ) -> BoundingSphere {
+        let margin = self.extra_margin.max(0.0) + extra_margin.max(0.0);
+        if self.bone_indices.is_empty() || bone_matrices.is_empty() {
+            return BoundingSphere {
+                center: self.rest_bounds.center,
+                radius: self.rest_bounds.radius + margin,
+            };
+        }
+
+        let c = self.rest_bounds.center;
+        let r = self.rest_bounds.radius;
+        let mut centers = Vec::with_capacity(self.bone_indices.len());
+        let mut has_out_of_range = false;
+        for &bone_idx in &self.bone_indices {
+            if let Some(mat) = bone_matrices.get(usize::from(bone_idx)) {
+                centers.push(transform_point(mat, c));
+            } else {
+                has_out_of_range = true;
+            }
+        }
+        if has_out_of_range {
+            // Synthetic corrective joints (>= bone_count) can blend any real bone.
+            centers.clear();
+            for mat in bone_matrices {
+                centers.push(transform_point(mat, c));
+            }
+        }
+        if centers.is_empty() {
+            return BoundingSphere {
+                center: c,
+                radius: r + margin,
+            };
+        }
+        if centers.len() == 1 {
+            return BoundingSphere {
+                center: centers[0],
+                radius: r + margin,
+            };
+        }
+        let hull = bounding_sphere_from_points(&centers);
+        BoundingSphere {
+            center: hull.center,
+            radius: hull.radius + r + margin,
+        }
+    }
 }
 
 /// Shared border vertex record comparing skinning weights across two adjacent clusters.

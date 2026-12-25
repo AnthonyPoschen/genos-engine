@@ -192,13 +192,12 @@ mod nanite_caps;
 mod nanite_pass;
 pub use nanite_pass::{
     NaniteClusterVertex, NaniteFullFrameInput, NaniteFullFrameReport, NaniteGpuFrameInput,
-    NaniteGpuFrameReport,
+    NaniteGpuFrameReport, SkinDrawStats,
 };
 mod opening;
 mod particle_pass;
 mod profile;
 mod pass_sync;
-mod plant_hiz;
 mod pipeline_cache;
 mod present;
 mod presenter;
@@ -206,8 +205,6 @@ mod shapes;
 mod upscale;
 mod skinning;
 mod skin_cache;
-mod skin_draws;
-pub use skin_draws::SkinDrawStats;
 mod stage;
 mod field_upload;
 mod stream_probe;
@@ -1347,7 +1344,6 @@ impl Renderer {
         let mut dynamic = Vec::new();
         let mut draws = Vec::new();
         let mut instances = vec![identity_instance()];
-        let mut skin_bounds = vec![None];
         let profile_geometry = self.gpu.profile.is_some() || self.gpu.gpu_times.as_ref().is_some_and(|t| t.print && t.every == 1);
         let mut misses = 0;
         let mut build_us = 0;
@@ -1422,58 +1418,25 @@ impl Renderer {
                             continue;
                         }
                     }
-                    let nanite_eligible = nanite_rigid
+                    let nanite_routed = nanite_rigid
                         && !plants
-                        && !matches!(object.map(|o| &o.kind), Some(crate::world::DrawKind::SkinnedMesh { .. }))
-                        && (*material_flags & crate::foliage::MAT_STRAND) == 0
-                        && *cutoff <= 0.0
-                        && (*material_flags & (1 << 26)) == 0
-                        && (*material_flags & crate::world::MAT_DETAIL_HEIGHT) == 0
-                        && (*material_flags & 128) == 0
-                        && (*material_flags & crate::world::MAT_VIEWMODEL) == 0;
-                    if nanite_eligible {
-                        let two_sided = match source {
-                            pack::ShapeSource::MeshRef { shade, .. }
-                            | pack::ShapeSource::Refined { shade, .. } => *shade > 1.15,
-                            pack::ShapeSource::Baked(verts) => {
-                                verts.first().is_some_and(|v| v.shade > 1.15)
-                            }
-                            pack::ShapeSource::Floor { .. }
-                            | pack::ShapeSource::Ceiling { .. }
-                            | pack::ShapeSource::Box { .. }
-                            | pack::ShapeSource::Cylinder { .. } => false,
-                        };
-                        self.nanite_world.push_rigid_shape(
+                        && self.nanite_world.push_packed_shape(
                             world,
-                            &crate::nanite_world::NaniteRigidInput {
-                                key: *key,
-                                model: *model,
+                            &crate::nanite_world::NanitePackedShape {
+                                draw: item,
                                 object_id,
-                                color: *color,
-                                emission: *emission,
-                                color_rect: *color_rect,
-                                normal_rect: *normal_rect,
-                                roughness: *roughness,
-                                metallic: *metallic,
-                                material_flags: *material_flags,
-                                two_sided,
-                                grass_cover: if skin_count == 0
-                                    && (*material_flags & crate::MAT_TERRAIN) != 0
-                                {
-                                    skin_base
-                                } else {
-                                    0
-                                },
                                 obj_index: obj,
-                                source,
+                                skin_base,
+                                skin_count,
+                                opaque_batch_track: opaque && pack.draws.len() >= 256,
+                                eye,
                             },
                         );
-                        if single_view {
-                            if let Some(index) = obj {
-                                self.shape_keys[index] = Some(*key);
-                            }
-                            continue;
+                    if nanite_routed && single_view {
+                        if let Some(index) = obj {
+                            self.shape_keys[index] = Some(*key);
                         }
+                        continue;
                     }
                     let miss = (profile_geometry && !self.shapes.contains(*key)).then(std::time::Instant::now);
                     let Some(block) = self.resident_shape(*key, world, source, &mut ready) else {
@@ -1486,7 +1449,7 @@ impl Renderer {
                         largest = largest.max((us, *key));
                     }
                     let instance = instances.len() as u32;
-                    if nanite_eligible || nanite_plant_eligible {
+                    if nanite_routed || nanite_plant_eligible {
                         nanite_skip_instance.resize(instance as usize + 1, false);
                         nanite_skip_instance[instance as usize] = true;
                     }
@@ -1497,12 +1460,6 @@ impl Renderer {
                         crate::foliage::copies(*material_flags, object)
                     };
                     let palette = if plants { skin_count | (1 << 31) } else { skin_count };
-                    skin_bounds.push(object.filter(|o| {
-                        copies == 1 && material_flags & crate::foliage::MAT_STRAND == 0
-                            && ((skin_count != 0 && matches!(o.kind, crate::DrawKind::SkinnedMesh { .. }))
-                                || (opaque && pack.draws.len() >= 256 && !plants
-                                    && skin_draws::distant_rigid(o, eye, *material_flags)))
-                    }).map(|o| pack::draw_bounds(world, o)));
                     instances.push(InstanceRec {
                         model: *model,
                         // w: emitted light as shared-exponent bits (0: none) for the
@@ -1638,8 +1595,6 @@ impl Renderer {
         }
         checkpoint("parts");
         self.gpu.prepare_skin_cache(&mut pack.bones, &pack.tables)?;
-        let batch = !wireframe && zoom.is_none() && single_view;
-        self.gpu.prepare_skin_draws(&mut draws, &skin_bounds, batch, opaque, pack.relative_z)?;
         self.gpu.write_bones(&pack.bones, &pack.tables, 0)?;
         if self.nanite_world.needs_grass_cover() {
             self.nanite_world.set_grass_cover(&pack.bones);
@@ -1734,7 +1689,7 @@ impl Renderer {
         self.kept_picture = self.keep_pictures.then_some(slot);
         let pixels = if readback {
             self.gpu.wait_gpu()?;
-            self.gpu.collect_skin_draws(slot)?;
+            self.gpu.collect_nanite_cull_stats()?;
             let pixels = self.gpu.read_color()?;
             if !self.keep_pictures {
                 self.gpu.free_picture_host();
@@ -2426,17 +2381,6 @@ pub(crate) fn extent_needed(old_w: u32, old_h: u32, new_w: u32, new_h: u32) -> b
     new_w > 0 && new_h > 0 && (new_w != old_w || new_h != old_h)
 }
 
-struct PlantPassCaps {
-    supported: bool,
-    hiz_supported: bool,
-}
-
-impl PlantPassCaps {
-    const fn supported(&self) -> bool {
-        self.supported
-    }
-}
-
 #[derive(Default)]
 struct LegacyPlantFlag {
     active: bool,
@@ -2496,7 +2440,6 @@ struct Gpu {
     bone_bufs: [Buffer; 2],
     table_keys: [Vec<u64>; 2],
     skin_cache: skin_cache::Cache,
-    skin_draws: skin_draws::Pass,
     draws: Vec<DrawSpan>,
     vertex_count: u32,
     overlay_count: u32,
@@ -2573,12 +2516,9 @@ struct Gpu {
     atlas_mode: Buffer,
     atlas_linear: u32,
     atlas_lod: [u32; 2],
-    plant_hiz: plant_hiz::HiZ,
     nanite_pass: nanite_pass::NanitePass,
     nanite_frame: Option<crate::nanite_world::NaniteFrameUpload>,
     nanite_skip_instance: Vec<bool>,
-    plant_pass: PlantPassCaps,
-    plant_draw_limit: u32,
     plants: LegacyPlantFlag,
     /// The device enabled `textureCompressionBC`.
     bc_textures: bool,
@@ -3563,7 +3503,6 @@ impl Gpu {
                 bone_bufs: [Buffer::empty(), Buffer::empty()],
                 table_keys: Default::default(),
                 skin_cache: skin_cache::Cache::default(),
-                skin_draws: skin_draws::Pass::default(),
                 draws: Vec::new(),
                 vertex_count: 0,
                 overlay_count: 0,
@@ -3615,21 +3554,9 @@ impl Gpu {
                 atlas_mode: Buffer::empty(),
                 atlas_linear: 0,
                 atlas_lod: [0, 0],
-                plant_hiz: plant_hiz::HiZ::default(),
                 nanite_pass: nanite_pass::NanitePass::default(),
                 nanite_frame: None,
                 nanite_skip_instance: Vec::new(),
-                // VkPhysicalDeviceLimits::maxPerStageDescriptorStorageBuffers
-                plant_pass: PlantPassCaps {
-                    supported: have[10] != 0,
-                    hiz_supported: u32::from_ne_bytes(prop_bytes[372..376].try_into().unwrap()) >= 5,
-                },
-                // VkPhysicalDeviceLimits::maxDrawIndirectCount.
-                plant_draw_limit: if have[9] == 0 {
-                    1
-                } else {
-                    u32::from_ne_bytes(prop_bytes[560..564].try_into().unwrap()).max(1)
-                },
                 plants: LegacyPlantFlag::default(),
                 bc_textures,
                 nanite_caps: nanite_enable.caps(),
@@ -4900,7 +4827,6 @@ impl Gpu {
             } else {
                 None
             };
-            self.bind_skin_draws(matrix)?;
             check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
             self.begin_reused(self.cmd)?;
             let measure = self.lighting.settings.cone.enabled && !self.query_pool.is_null();
@@ -4936,7 +4862,6 @@ impl Gpu {
                 self.record_particle_compute()?;
                 self.diagnostics.pass(self.cmd, "skin");
                 self.record_skin_cache();
-                if !self.skin_draws.hiz { self.record_skin_draws(); }
                 if self.has_nanite_work(world) {
                     self.clear_scene_targets(self.framebuffer, self.extent_w, self.extent_h);
                     self.diagnostics.pass(self.cmd, "nanite");
@@ -10131,7 +10056,6 @@ impl Gpu {
                 std::mem::replace(&mut self.instance_bufs, [Buffer::empty(), Buffer::empty()]);
             self.destroy_buffer(&mut instance_bufs[0]);
             self.destroy_buffer(&mut instance_bufs[1]);
-            self.destroy_skin_draws();
             self.destroy_bone_buffers();
             self.destroy_buffer(&mut scene_buf);
             // [1] names the same buffer as [0] (S70C).
@@ -10181,7 +10105,6 @@ impl Gpu {
             self.destroy_buffer(&mut audio_rays);
             self.destroy_buffer(&mut audio_gains);
             self.destroy_media_check();
-            self.destroy_hiz();
             self.destroy_nanite_pass();
             self.destroy_particle_pass();
             self.destroy_froxel();

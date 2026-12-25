@@ -140,6 +140,7 @@ pub(super) struct PersistentBuffers {
     pub(super) materials: Buffer,
     pub(super) voxel_bricks: Buffer,
     pub(super) bone_matrices: Buffer,
+    pub(super) dummy_skin: Buffer,
     pub(super) grass_cover: Buffer,
     pub(super) residency: Buffer,
     pub(super) req_seen: Buffer,
@@ -189,7 +190,10 @@ pub(super) struct PersistentBuffers {
     pub(super) uploaded_sw_raster_tri_px: f32,
     pub(super) uploaded_has_color_override: bool,
     pub(super) buf_generation: u64,
-    pub(super) live_desc_key: u64,
+    pub(super) shared_desc_key: u64,
+    pub(super) live_desc_key: [u64; 2],
+    pub(super) last_hiz_used: bool,
+    pub(super) readback_counts_ready: bool,
 }
 
 impl Default for PersistentBuffers {
@@ -198,7 +202,8 @@ impl Default for PersistentBuffers {
             cull_ubo: Buffer::empty(), sw_ubo: Buffer::empty(), voxel_ubo: Buffer::empty(),
             shade_ubo: Buffer::empty(), clusters: Buffer::empty(), vertices: Buffer::empty(),
             indices: Buffer::empty(), instances: Buffer::empty(), materials: Buffer::empty(),
-            voxel_bricks: Buffer::empty(), bone_matrices: Buffer::empty(), grass_cover: Buffer::empty(),
+            voxel_bricks: Buffer::empty(), bone_matrices: Buffer::empty(), dummy_skin: Buffer::empty(),
+            grass_cover: Buffer::empty(),
             residency: Buffer::empty(),
             req_seen: Buffer::empty(), requests: Buffer::empty(), feedback_cnt: Buffer::empty(),
             hw_indirect: Buffer::empty(), sw_queue: Buffer::empty(), queue_cnt: Buffer::empty(),
@@ -217,7 +222,8 @@ impl Default for PersistentBuffers {
             uploaded_instance_count: 0, uploaded_candidate_count: 0, uploaded_material_count: 0,
             uploaded_voxel_count: 0, uploaded_bone_count: 0, uploaded_lod_error_px: 1.0,
             uploaded_sw_raster_tri_px: 1.0e9, uploaded_has_color_override: false,
-            buf_generation: 0, live_desc_key: 0,
+            buf_generation: 0, shared_desc_key: 0, live_desc_key: [0; 2],
+            last_hiz_used: false, readback_counts_ready: false,
         }
     }
 }
@@ -242,7 +248,7 @@ impl PersistentBuffers {
             &mut self.cull_ubo, &mut self.sw_ubo, &mut self.voxel_ubo, &mut self.shade_ubo,
             &mut self.clusters, &mut self.vertices, &mut self.indices, &mut self.instances,
             &mut self.materials, &mut self.voxel_bricks, &mut self.bone_matrices,
-            &mut self.grass_cover, &mut self.residency, &mut self.req_seen, &mut self.requests,
+            &mut self.dummy_skin, &mut self.grass_cover, &mut self.residency, &mut self.req_seen, &mut self.requests,
             &mut self.feedback_cnt, &mut self.hw_indirect, &mut self.sw_queue, &mut self.queue_cnt,
             &mut self.candidates, &mut self.visible_clusters, &mut self.vis_buffer,
             &mut self.bin_counts, &mut self.bin_offsets, &mut self.bin_cursors,

@@ -63,12 +63,21 @@ fn submit_and_wait(gpu: &Gpu, cmd: Handle, fence: Handle) -> Result<(), String> 
     gpu.wait_fence(fence, "nanite fence wait")
 }
 
-pub(super) fn bind_compute(gpu: &Gpu, cmd: Handle, stage: &super::pipelines::ComputeStage) {
-    // SAFETY: `cmd` is recording and `stage` holds valid pipeline/layout/descriptor set handles.
+pub(super) fn bind_compute_set(
+    gpu: &Gpu,
+    cmd: Handle,
+    stage: &super::pipelines::ComputeStage,
+    set: Handle,
+) {
+    // SAFETY: `cmd` is recording and `stage` holds valid pipeline/layout and `set` is valid.
     unsafe {
         (gpu.fns.cmd_bind_pipe)(cmd, 1, stage.pipeline);
-        (gpu.fns.cmd_bind_set)(cmd, 1, stage.pipe_layout, 0, 1, from_ref(&stage.desc_set), 0, null());
+        (gpu.fns.cmd_bind_set)(cmd, 1, stage.pipe_layout, 0, 1, from_ref(&set), 0, null());
     }
+}
+
+pub(super) fn bind_compute(gpu: &Gpu, cmd: Handle, stage: &super::pipelines::ComputeStage) {
+    bind_compute_set(gpu, cmd, stage, stage.desc_set);
 }
 
 fn write_ts(gpu: &Gpu, cmd: Handle, pool: Handle, stage: u32, query: u32) {
@@ -237,6 +246,7 @@ pub(super) fn record_and_submit_full(
                 full_sc,
                 [0.0; 4],
                 p.max_hw_draws,
+                0,
             );
             cmd_memory_barrier(gpu, cmd, FRAGMENT_STAGE, COMPUTE_STAGE, SHADER_WRITE, SHADER_READ | SHADER_WRITE);
 

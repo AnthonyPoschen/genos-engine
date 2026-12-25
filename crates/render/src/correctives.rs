@@ -121,6 +121,50 @@ impl CorrectiveTable {
             alias: None,
         })
     }
+
+    /// Number of real skeleton bones before synthetic corrective vertex joints.
+    #[must_use]
+    pub(crate) const fn bone_count(&self) -> u32 {
+        self.bones
+    }
+
+    /// Maximum post-skin displacement magnitude across all vertices for the active driver pose.
+    /// Returns `0.0` when drivers are inactive or all driver weights are zero.
+    #[must_use]
+    pub(crate) fn max_active_delta(&self, palette: &[BoneDualQuat]) -> f32 {
+        let bone_count = index_of(self.bones);
+        if self.drivers == 0 || palette.len() != bone_count.saturating_add(self.drivers) {
+            return 0.0;
+        }
+        let vert_count = index_of(self.vertices);
+        let mut max_disp = 0.0_f32;
+        for v in 0..vert_count {
+            let Some(binding) = self.records.get(v) else {
+                continue;
+            };
+            let first = index_of(binding.real[2].to_bits());
+            let count = index_of(binding.real[3].to_bits());
+            let mut sum = 0.0_f32;
+            for i in first..first.saturating_add(count) {
+                let Some(pair) = self.records.get(vert_count.saturating_add(i >> 1)) else {
+                    continue;
+                };
+                let delta = if (i & 1) == 0 { pair.real } else { pair.dual };
+                let driver_id = index_of(delta[3].to_bits());
+                let weight = palette
+                    .get(bone_count.saturating_add(driver_id))
+                    .map_or(0.0, |d| d.dual[0]);
+                if weight > 1.0e-6 {
+                    let len = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+                    sum += weight * len;
+                }
+            }
+            if sum > max_disp {
+                max_disp = sum;
+            }
+        }
+        max_disp
+    }
 }
 
 /// Tables grow backwards from the end of the buffer, leaving the existing

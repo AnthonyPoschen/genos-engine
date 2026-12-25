@@ -10,6 +10,29 @@ const uint NANITE_INVALID_ID = 0xFFFFFFFFu;
 const uint NANITE_VOXEL_PRIM_FLAG = 0x80u;
 const uint NANITE_INST_FLAG_TWO_SIDED = 1u;
 const uint NANITE_INST_FLAG_WIND_MAT4 = 2u;
+const uint NANITE_INST_FLAG_SKIN_DQS = 4u;
+const uint NANITE_INST_FLAG_SKIN_CORRECTIVE = 8u;
+const uint NANITE_INST_FLAG_STAT_TRACKED = 16u;
+
+const float NANITE_SKIN_WEIGHT_EPS = 1e-6;
+const float NANITE_SKIN_NORM_EPS = 1e-12;
+const float NANITE_SKIN_DOUBLE = 2.0;
+
+struct NaniteBoneDq {
+    vec4 real;
+    vec4 dual;
+};
+
+struct NaniteSkinTransform {
+    vec4 rotation;
+    vec4 translation;
+};
+
+void nanite_apply_skin_transform(NaniteSkinTransform skin, inout vec3 pos, inout vec3 norm) {
+    vec4 qr = skin.rotation;
+    pos = pos + NANITE_SKIN_DOUBLE * cross(qr.xyz, cross(qr.xyz, pos) + qr.w * pos) + skin.translation.xyz;
+    norm = norm + NANITE_SKIN_DOUBLE * cross(qr.xyz, cross(qr.xyz, norm) + qr.w * norm);
+}
 
 // 112-byte std430 layout (7 x 16-byte aligned).
 struct GpuClusterRecord {

@@ -121,10 +121,7 @@ impl Gpu {
             hasher.finish()
         };
         let slot = self.flight;
-        // Compute compacts visible skins into disjoint ranges after the
-        // original instances. The CPU uploads only the original prefix.
-        let suffix = self.skin_draws.stats.candidates * INSTANCE_REC_BYTES;
-        let need = u64::try_from(bytes.len() + suffix).map_err(|_| "instance buffer overflow".to_owned())?;
+        let need = u64::try_from(bytes.len()).map_err(|_| "instance buffer overflow".to_owned())?;
         if self.instance_bufs[slot].size < need {
             self.wait_all_inflight()?;
             let next = self.grow_upload(need.max(5120))?;

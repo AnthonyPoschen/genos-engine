@@ -286,6 +286,7 @@ fn write_shader_glue(
     let _scene_cull = compile("shaders/scene_cull.comp", &out.join("scene_cull.comp.spv"));
     let _scene_hiz = compile("shaders/scene_hiz.comp", &out.join("scene_hiz.comp.spv"));
     println!("cargo:rerun-if-changed=shaders/nanite_common.glsl");
+    println!("cargo:rerun-if-changed=shaders/nanite_skin_dqs.glsl");
     for file in [
         "cluster_cull.comp",
         "vis_hw.vert",

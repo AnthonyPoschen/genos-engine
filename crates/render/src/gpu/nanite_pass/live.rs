@@ -12,18 +12,20 @@ use super::buffers::{
     USAGE_INDIRECT, USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM,
     USAGE_VERTEX,
 };
-use super::execute::bind_compute;
+use super::execute::{bind_compute, bind_compute_set};
 use super::graphics::{
     ensure_depth_resolve_framebuffer, ensure_hiz_pyramid, ensure_hw_vis_framebuffer,
     record_depth_resolve_pass, record_hiz_build, record_hw_vis_pass,
 };
-use super::pipelines::{ensure_full_pipelines, update_full_descriptors_with_gbuf, AtlasBinding};
+use super::pipelines::{
+    ensure_full_pipelines, update_flight_skin_descriptors, update_shared_descriptors, AtlasBinding,
+};
 use super::vk_ops::{
-    cmd_buffer_barriers, cmd_copy_buffer_to_image, cmd_image_layout, cmd_image_layout_range,
-    COMPUTE_STAGE, DRAW_INDIRECT_STAGE, FRAGMENT_STAGE, HOST_STAGE, HOST_WRITE, INDEX_READ,
-    INDIRECT_READ, LATE_FRAG_STAGE, SHADER_READ, SHADER_WRITE, TOP_OF_PIPE_STAGE, TRANSFER_READ,
-    TRANSFER_STAGE, TRANSFER_WRITE, UNIFORM_READ, VERTEX_ATTR_READ, VERTEX_INPUT_STAGE,
-    VERTEX_SHADER_STAGE,
+    cmd_buffer_barriers, cmd_copy_buffer, cmd_copy_buffer_to_image, cmd_image_layout,
+    cmd_image_layout_range, read_u32s, COMPUTE_STAGE, DRAW_INDIRECT_STAGE, FRAGMENT_STAGE,
+    HOST_READ, HOST_STAGE, HOST_WRITE, INDEX_READ, INDIRECT_READ, LATE_FRAG_STAGE, SHADER_READ,
+    SHADER_WRITE, TOP_OF_PIPE_STAGE, TRANSFER_READ, TRANSFER_STAGE, TRANSFER_WRITE, UNIFORM_READ,
+    VERTEX_ATTR_READ, VERTEX_INPUT_STAGE, VERTEX_SHADER_STAGE,
 };
 use super::NanitePass;
 use crate::nanite_scene::NaniteScenePack;
@@ -66,6 +68,9 @@ struct LiveDispatch {
     residency_bytes: u64,
     vis_bytes: u64,
     depth_fb: Handle,
+    skin_bones_buf: Handle,
+    skin_transforms_buf: Handle,
+    readback_counts: bool,
     upload_color: Option<(u64, u32, u32)>,
     upload_normal: Option<u64>,
     views: Vec<ViewPass>,
@@ -84,9 +89,23 @@ impl Gpu {
         self.nanite_pass.bufs.uploaded_bones_hash = 0;
         self.nanite_pass.bufs.uploaded_grass_cover_hash = 0;
         self.nanite_pass.bufs.uploaded_revision = 0;
-        self.nanite_pass.bufs.live_desc_key = 0;
+        self.nanite_pass.bufs.shared_desc_key = 0;
+        self.nanite_pass.bufs.live_desc_key = [0; 2];
         self.nanite_pass.bufs.hiz_populated = false;
         self.nanite_pass.bufs.prev_view_proj = None;
+    }
+
+    /// Read back GPU-culled tracked visibility counts after `wait_gpu` on readback frames.
+    pub(in crate::gpu) fn collect_nanite_cull_stats(&mut self) -> Result<(), String> {
+        if !self.nanite_pass.bufs.readback_counts_ready
+            || self.nanite_pass.bufs.counts_readback.buffer.is_null()
+        {
+            return Ok(());
+        }
+        self.nanite_pass.bufs.readback_counts_ready = false;
+        let counts = read_u32s(self, &self.nanite_pass.bufs.counts_readback, 0, 8)?;
+        self.nanite_pass.skin_stats.visible = Some(usize::try_from(counts[6]).unwrap_or(0));
+        Ok(())
     }
 
     /// True when the current frame has rigid world geometry or explicit Nanite batches to render.
@@ -114,7 +133,9 @@ impl Gpu {
         if pipes.cull.pipeline.is_null()
             || pipes.hw_vis.pipeline.is_null()
             || pipes.depth_resolve.pipeline.is_null()
-            || bufs.live_desc_key == 0
+            || bufs.shared_desc_key == 0
+            || bufs.dummy_skin.buffer.is_null()
+            || (self.copy_picture && bufs.counts_readback.size < 32)
             || bufs.hiz_dims != (width.max(1), height.max(1))
             || pipes.hw_vis.fb_dims != (width.max(1), height.max(1))
         {
@@ -151,12 +172,8 @@ impl Gpu {
         {
             return true;
         }
-        let use_live_atlas = !bufs.uploaded_has_color_override
-            && !self.sampled_color.view.is_null()
-            && !self.atlas_sampler.is_null();
-        let (atlas_binding, _, _, _) = self.resolve_atlas_binding(&self.nanite_pass, use_live_atlas);
-        let expected_desc = compute_live_desc_key(bufs, self.lighting.gbuf.buffer, &atlas_binding);
-        bufs.live_desc_key != expected_desc
+        let expected_shared = compute_shared_desc_key(bufs);
+        bufs.shared_desc_key != expected_shared
     }
 
     pub(in crate::gpu) fn record_nanite_vis_and_depth(
@@ -264,6 +281,9 @@ impl Gpu {
             None => pass.bufs.uploaded_revision != world.nanite_revision,
         };
 
+        let (tracked_candidates, tracked_batches) = frame
+            .as_ref()
+            .map_or((0, 0), |f| (f.tracked_candidates, f.tracked_batches));
         let (upload_color, upload_normal, relative_z, parallel_half, view_forward) =
             if let Some(frame) = frame {
                 let (c, n) = self.upload_compiled_frame(pass, &frame)?;
@@ -397,6 +417,21 @@ impl Gpu {
         ensure_buffer(self, &mut pass.bufs.bin_cursors, gen, bin_meta_alloc, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.bin_pixels, gen, bin_pixels_bytes, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.shade_indirect, gen, shade_ind_alloc, USAGE_STORAGE | USAGE_INDIRECT, Memory::Device)?;
+        if pass.bufs.dummy_skin.buffer.is_null() {
+            ensure_buffer(self, &mut pass.bufs.dummy_skin, gen, 32, USAGE_STORAGE, Memory::Upload)?;
+            self.write_buffer(&pass.bufs.dummy_skin, pod_slice(&[BoneDualQuat::IDENTITY]))?;
+        }
+        let readback_counts = self.copy_picture && total_work > 0;
+        if readback_counts {
+            ensure_buffer(
+                self,
+                &mut pass.bufs.counts_readback,
+                gen,
+                32,
+                USAGE_TRANSFER_DST,
+                Memory::Readback,
+            )?;
+        }
 
         ensure_full_pipelines(self, &mut pass.pipes)?;
         ensure_hw_vis_framebuffer(self, &mut pass.pipes.hw_vis, width, height)?;
@@ -407,17 +442,54 @@ impl Gpu {
             width,
             height,
         )?;
-        let desc_key = compute_live_desc_key(&pass.bufs, self.lighting.gbuf.buffer, &atlas_binding);
-        if pass.bufs.live_desc_key != desc_key {
-            update_full_descriptors_with_gbuf(
+        let slot = self.flight & 1;
+        let skin_bones_buf = if !self.bone_bufs[slot].buffer.is_null() {
+            self.bone_bufs[slot].buffer
+        } else {
+            pass.bufs.dummy_skin.buffer
+        };
+        let skin_transforms_ref = self.skin_cache.output(slot, &self.bone_bufs[slot]);
+        let skin_transforms_buf = if !skin_transforms_ref.buffer.is_null() {
+            skin_transforms_ref.buffer
+        } else {
+            skin_bones_buf
+        };
+        let shared_key = compute_shared_desc_key(&pass.bufs);
+        if pass.bufs.shared_desc_key != shared_key {
+            update_shared_descriptors(self, &pass.pipes, &pass.bufs)?;
+            pass.bufs.shared_desc_key = shared_key;
+        }
+        let flight_key = compute_flight_desc_key(
+            &pass.bufs,
+            self.lighting.gbuf.buffer,
+            &atlas_binding,
+            skin_bones_buf,
+            skin_transforms_buf,
+        );
+        if pass.bufs.live_desc_key[slot] != flight_key {
+            update_flight_skin_descriptors(
                 self,
                 &pass.pipes,
                 &pass.bufs,
                 self.lighting.gbuf.buffer,
                 &atlas_binding,
+                slot,
+                skin_bones_buf,
+                skin_transforms_buf,
             )?;
-            pass.bufs.live_desc_key = desc_key;
+            pass.bufs.live_desc_key[slot] = flight_key;
         }
+
+        let used_hiz = views.first().is_some_and(|v| v.cull_ubo.counts_and_hiz[1] > 0);
+        pass.bufs.last_hiz_used = used_hiz;
+        pass.bufs.readback_counts_ready = readback_counts;
+        pass.skin_stats = super::SkinDrawStats {
+            candidates: tracked_candidates,
+            batches: tracked_batches,
+            indexed: 0,
+            visible: None,
+            hiz: used_hiz,
+        };
 
         let primary_vp = views.first().map(|v| v.view_proj);
         let dispatch = LiveDispatch {
@@ -432,6 +504,9 @@ impl Gpu {
             residency_bytes,
             vis_bytes,
             depth_fb,
+            skin_bones_buf,
+            skin_transforms_buf,
+            readback_counts,
             upload_color,
             upload_normal,
             views,
@@ -609,7 +684,8 @@ impl Gpu {
             }
 
             let is_ortho = parallel_half > 0.0;
-            let use_hiz = !zoomed
+            let use_hiz = !pass.hiz_disabled
+                && !zoomed
                 && !is_ortho
                 && !geometry_or_instances_changed
                 && pass.bufs.hiz_populated
@@ -908,6 +984,8 @@ impl Gpu {
             grass_cover: Vec::new(),
             geometry: Some(geo),
             has_work: true,
+            tracked_candidates: 0,
+            tracked_batches: 0,
             relative_z: 0.0,
             parallel_half: 0.0,
             view_forward: [0.0, 0.0, -1.0],
@@ -1000,7 +1078,7 @@ impl Gpu {
             );
 
             // Stage 5: Indirect 1x1 PBR Shade directly into `self.lighting.gbuf.buffer`
-            bind_compute(self, cmd, &pipes.shade);
+            bind_compute_set(self, cmd, &pipes.shade, pipes.shade.desc_sets[self.flight & 1]);
             for mat_id in 0..material_count {
                 let push = ShadePush { mat_id };
                 (self.fns.cmd_push)(cmd, pipes.shade.pipe_layout, 0x20, 0, 4, pod_bytes(&push).as_ptr().cast());
@@ -1056,6 +1134,8 @@ impl Gpu {
                 bufs.queue_cnt.buffer,
                 bufs.shade_indirect.buffer,
                 bufs.tex_staging.buffer,
+                d.skin_bones_buf,
+                d.skin_transforms_buf,
                 self.lighting.gbuf.buffer,
             ],
         );
@@ -1195,9 +1275,9 @@ impl Gpu {
                         self,
                         cmd,
                         COMPUTE_STAGE,
-                        COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE,
+                        COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE | TRANSFER_STAGE,
                         SHADER_WRITE,
-                        SHADER_READ | SHADER_WRITE | INDIRECT_READ,
+                        SHADER_READ | SHADER_WRITE | INDIRECT_READ | TRANSFER_READ,
                         &[
                             bufs.visible_clusters.buffer,
                             bufs.hw_indirect.buffer,
@@ -1207,6 +1287,18 @@ impl Gpu {
                             bufs.feedback_cnt.buffer,
                         ],
                     );
+                    if view_idx == 0 && d.readback_counts {
+                        cmd_copy_buffer(self, cmd, bufs.queue_cnt.buffer, 0, bufs.counts_readback.buffer, 0, 32);
+                        cmd_buffer_barriers(
+                            self,
+                            cmd,
+                            TRANSFER_STAGE,
+                            HOST_STAGE,
+                            TRANSFER_WRITE,
+                            HOST_READ,
+                            &[bufs.counts_readback.buffer],
+                        );
+                    }
 
                     // Stage 2a: HW VisBuffer Graphics Raster (large triangles & near-plane clips)
                     record_hw_vis_pass(
@@ -1220,6 +1312,7 @@ impl Gpu {
                         view.scissor_i32,
                         view.circle_mask,
                         d.max_hw_draws,
+                        self.flight & 1,
                     );
                     cmd_buffer_barriers(
                         self,
@@ -1232,7 +1325,7 @@ impl Gpu {
                     );
 
                     // Stage 2b: SW Compute Raster (micro-triangles via indirect dispatch)
-                    bind_compute(self, cmd, &pipes.sw_raster);
+                    bind_compute_set(self, cmd, &pipes.sw_raster, pipes.sw_raster.desc_sets[self.flight & 1]);
                     (self.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, 0);
                 }
 
@@ -1310,29 +1403,18 @@ impl Gpu {
     }
 }
 
-fn compute_live_desc_key(
-    bufs: &PersistentBuffers,
-    gbuf: Handle,
-    atlas: &AtlasBinding,
-) -> u64 {
+fn compute_shared_desc_key(bufs: &PersistentBuffers) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut h = DefaultHasher::new();
     bufs.buf_generation.hash(&mut h);
-    gbuf.addr().hash(&mut h);
     for buf in [
         &bufs.cull_ubo,
-        &bufs.sw_ubo,
         &bufs.voxel_ubo,
-        &bufs.shade_ubo,
         &bufs.clusters,
-        &bufs.vertices,
-        &bufs.indices,
         &bufs.instances,
-        &bufs.materials,
         &bufs.voxel_bricks,
         &bufs.bone_matrices,
-        &bufs.grass_cover,
         &bufs.residency,
         &bufs.req_seen,
         &bufs.requests,
@@ -1352,13 +1434,46 @@ fn compute_live_desc_key(
         buf.buffer.addr().hash(&mut h);
         buf.size.hash(&mut h);
     }
-    for handle in [
-        bufs.hiz_image.view,
-        bufs.sampler,
-        atlas.color_view,
-        atlas.normal_view,
-        atlas.sampler,
+    bufs.hiz_image.view.addr().hash(&mut h);
+    bufs.sampler.addr().hash(&mut h);
+    h.finish().max(1)
+}
+
+fn compute_flight_desc_key(
+    bufs: &PersistentBuffers,
+    gbuf: Handle,
+    atlas: &AtlasBinding,
+    skin_bones: Handle,
+    skin_transforms: Handle,
+) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    bufs.buf_generation.hash(&mut h);
+    gbuf.addr().hash(&mut h);
+    skin_bones.addr().hash(&mut h);
+    skin_transforms.addr().hash(&mut h);
+    for buf in [
+        &bufs.sw_ubo,
+        &bufs.shade_ubo,
+        &bufs.clusters,
+        &bufs.vertices,
+        &bufs.indices,
+        &bufs.instances,
+        &bufs.materials,
+        &bufs.bone_matrices,
+        &bufs.grass_cover,
+        &bufs.sw_queue,
+        &bufs.visible_clusters,
+        &bufs.vis_buffer,
+        &bufs.bin_counts,
+        &bufs.bin_offsets,
+        &bufs.bin_pixels,
     ] {
+        buf.buffer.addr().hash(&mut h);
+        buf.size.hash(&mut h);
+    }
+    for handle in [atlas.color_view, atlas.normal_view, atlas.sampler] {
         handle.addr().hash(&mut h);
     }
     atlas.color_layout.hash(&mut h);

@@ -17,13 +17,33 @@ use crate::foliage::nanite_foliage::{
     wind_bucket_base, CachedFoliageMesh, NANITE_INST_FLAG_TWO_SIDED, NANITE_INST_FLAG_WIND_MAT4,
     WIND_BONES_PER_CHAIN,
 };
-use crate::nanite_scene::{build_runtime_clusters, GpuVoxelBrick, NaniteScenePack};
+use crate::nanite_scene::{
+    build_runtime_clusters, build_runtime_clusters_skinned, GpuVoxelBrick, NaniteScenePack,
+};
+use crate::nanite_skin::SkinnedClusterBounds;
 use crate::nanite_vis::{
     GpuClusterRecord, GpuInstanceTransform, NaniteMaterialDesc, INVALID_GPU_ID,
 };
 use crate::pack::{build_shape, CopyRanges, ShapeSource};
-use crate::world::{BoneDualQuat, DrawKind, World, MAT_BASE, MAT_PBR, MAT_TERRAIN};
+use crate::world::{BoneDualQuat, Bounds, DrawKind, Object, World, MAT_BASE, MAT_PBR, MAT_TERRAIN};
 use crate::NaniteClusterVertex;
+
+const NANITE_INST_FLAG_SKIN_DQS: u32 = 4;
+const NANITE_INST_FLAG_SKIN_CORRECTIVE: u32 = 8;
+const NANITE_INST_FLAG_STAT_TRACKED: u32 = 16;
+
+/// Near geometry stays in the depth occluder set; distant rigid objects are tracked for Hi-Z stats.
+pub(crate) fn distant_rigid(object: &Object, eye: [f32; 3], flags: u32) -> bool {
+    if flags & crate::world::MAT_VIEWMODEL != 0
+        || !matches!(object.kind, DrawKind::Mesh { .. })
+    {
+        return false;
+    }
+    let Bounds { center, half } = object.bounds;
+    let radius = half.iter().copied().fold(0.0_f32, f32::max);
+    let range = (radius * 4.0).max(32.0);
+    (0..3).any(|axis| (center[axis] - eye[axis]).abs() > range)
+}
 
 /// Hybrid HW+SW raster threshold (triangle projected area in square pixels) for rigid world shapes:
 /// large walls/floors/rooms route to HW VisBuffer (`vis_hw`), micro-triangles to SW compute.
@@ -34,6 +54,7 @@ struct CachedClusters {
     clusters: Vec<GpuClusterRecord>,
     vertices: Vec<NaniteClusterVertex>,
     indices: Vec<u32>,
+    skin_bounds: Vec<SkinnedClusterBounds>,
 }
 
 struct ShapeSubmission {
@@ -41,8 +62,21 @@ struct ShapeSubmission {
     model: [f32; 16],
     object_id: u32,
     two_sided: bool,
+    tracked: bool,
     grass_cover: u32,
     material: NaniteMaterialDesc,
+}
+
+struct SkinnedSubmission {
+    cache_key: u64,
+    model: [f32; 16],
+    object_id: u32,
+    two_sided: bool,
+    skin_base: u32,
+    skin_count: u32,
+    material: NaniteMaterialDesc,
+    expanded_spheres: Vec<[f32; 4]>,
+    pose_moved: bool,
 }
 
 struct CookedSubmission {
@@ -97,8 +131,40 @@ pub(crate) struct NaniteRigidInput<'a> {
     pub metallic: f32,
     pub material_flags: u32,
     pub two_sided: bool,
+    pub tracked: bool,
     pub grass_cover: u32,
     pub obj_index: Option<usize>,
+    pub source: &'a ShapeSource,
+}
+
+/// Inputs for one `PackedDraw::Shape` (rigid or skinned) dispatched from `gpu.rs`.
+pub(crate) struct NanitePackedShape<'a> {
+    pub draw: &'a crate::pack::PackedDraw,
+    pub object_id: u32,
+    pub obj_index: Option<usize>,
+    pub skin_base: u32,
+    pub skin_count: u32,
+    pub opaque_batch_track: bool,
+    pub eye: [f32; 3],
+}
+
+/// Inputs for one GPU-skinned `DrawKind::SkinnedMesh` pushed into [`NaniteWorldCompiler`].
+pub(crate) struct NaniteSkinnedInput<'a> {
+    pub key: u64,
+    pub model: [f32; 16],
+    pub object_id: u32,
+    pub color: [f32; 3],
+    pub emission: [f32; 3],
+    pub color_rect: [f32; 4],
+    pub normal_rect: [f32; 4],
+    pub roughness: f32,
+    pub metallic: f32,
+    pub material_flags: u32,
+    pub two_sided: bool,
+    pub skin_base: u32,
+    pub skin_count: u32,
+    pub skin_slot: usize,
+    pub hidden: &'a [[u32; 2]],
     pub source: &'a ShapeSource,
 }
 
@@ -126,6 +192,8 @@ pub(crate) struct NaniteFrameUpload {
     pub grass_cover: Vec<BoneDualQuat>,
     pub geometry: Option<NaniteStaticGeometry>,
     pub has_work: bool,
+    pub tracked_candidates: usize,
+    pub tracked_batches: usize,
     pub relative_z: f32,
     pub parallel_half: f32,
     pub view_forward: [f32; 3],
@@ -138,6 +206,7 @@ pub(crate) struct NaniteWorldCompiler {
     dag_cache: HashMap<usize, CachedClusters>,
     foliage_cache: HashMap<u64, CachedFoliageMesh>,
     frame_shapes: Vec<ShapeSubmission>,
+    frame_skinned: Vec<SkinnedSubmission>,
     frame_cooked: Vec<CookedSubmission>,
     frame_cooked_map: HashMap<(usize, [u32; 16]), usize>,
     frame_plants: Vec<PlantBatchSubmission>,
@@ -151,6 +220,7 @@ impl NaniteWorldCompiler {
         self.dag_cache.clear();
         self.foliage_cache.clear();
         self.frame_shapes.clear();
+        self.frame_skinned.clear();
         self.frame_cooked.clear();
         self.frame_cooked_map.clear();
         self.frame_plants.clear();
@@ -160,6 +230,7 @@ impl NaniteWorldCompiler {
     /// Reset per-frame staging lists while keeping persistent CPU cluster caches warm.
     pub(crate) fn begin_frame(&mut self) {
         self.frame_shapes.clear();
+        self.frame_skinned.clear();
         self.frame_cooked.clear();
         self.frame_cooked_map.clear();
         self.frame_plants.clear();
@@ -327,6 +398,95 @@ impl NaniteWorldCompiler {
         accepted
     }
 
+    /// Route an eligible rigid or skinned `PackedDraw::Shape` into Nanite. Returns `true` if accepted.
+    pub(crate) fn push_packed_shape(&mut self, world: &World, input: &NanitePackedShape<'_>) -> bool {
+        let crate::pack::PackedDraw::Shape {
+            key,
+            model,
+            color,
+            emission,
+            color_rect,
+            normal_rect,
+            cutoff,
+            roughness,
+            metallic,
+            material_flags,
+            source,
+        } = input.draw
+        else {
+            return false;
+        };
+        if (*material_flags & crate::foliage::MAT_STRAND) != 0
+            || *cutoff > 0.0
+            || (*material_flags & (1 << 26)) != 0
+            || (*material_flags & crate::world::MAT_DETAIL_HEIGHT) != 0
+            || (*material_flags & 128) != 0
+            || (*material_flags & crate::world::MAT_VIEWMODEL) != 0
+        {
+            return false;
+        }
+        let two_sided = match source {
+            ShapeSource::MeshRef { shade, .. } | ShapeSource::Refined { shade, .. } => *shade > 1.15,
+            ShapeSource::Baked(verts) => verts.first().is_some_and(|v| v.shade > 1.15),
+            ShapeSource::Floor { .. }
+            | ShapeSource::Ceiling { .. }
+            | ShapeSource::Box { .. }
+            | ShapeSource::Cylinder { .. } => false,
+        };
+        let object = input.obj_index.and_then(|i| world.objects.get(i));
+        if let Some(DrawKind::SkinnedMesh { skin, hidden, .. }) = object.map(|o| &o.kind) {
+            self.push_skinned_shape(
+                world,
+                &NaniteSkinnedInput {
+                    key: *key,
+                    model: *model,
+                    object_id: input.object_id,
+                    color: *color,
+                    emission: *emission,
+                    color_rect: *color_rect,
+                    normal_rect: *normal_rect,
+                    roughness: *roughness,
+                    metallic: *metallic,
+                    material_flags: *material_flags,
+                    two_sided,
+                    skin_base: input.skin_base,
+                    skin_count: input.skin_count,
+                    skin_slot: *skin,
+                    hidden,
+                    source,
+                },
+            );
+            return true;
+        }
+        let tracked = input.opaque_batch_track
+            && object.is_some_and(|o| distant_rigid(o, input.eye, *material_flags));
+        self.push_rigid_shape(
+            world,
+            &NaniteRigidInput {
+                key: *key,
+                model: *model,
+                object_id: input.object_id,
+                color: *color,
+                emission: *emission,
+                color_rect: *color_rect,
+                normal_rect: *normal_rect,
+                roughness: *roughness,
+                metallic: *metallic,
+                material_flags: *material_flags,
+                two_sided,
+                tracked,
+                grass_cover: if input.skin_count == 0 && (*material_flags & MAT_TERRAIN) != 0 {
+                    input.skin_base
+                } else {
+                    0
+                },
+                obj_index: input.obj_index,
+                source,
+            },
+        );
+        true
+    }
+
     /// Push one eligible rigid opaque `PackedDraw::Shape` for the current frame.
     pub(crate) fn push_rigid_shape(&mut self, world: &World, input: &NaniteRigidInput<'_>) {
         let material = NaniteMaterialDesc::from_world_surface(
@@ -403,8 +563,48 @@ impl NaniteWorldCompiler {
             model: input.model,
             object_id: input.object_id,
             two_sided: input.two_sided,
+            tracked: input.tracked,
             grass_cover: input.grass_cover,
             material,
+        });
+    }
+
+    /// Push one eligible GPU-skinned `DrawKind::SkinnedMesh` for the current frame.
+    pub(crate) fn push_skinned_shape(&mut self, world: &World, input: &NaniteSkinnedInput<'_>) {
+        let material = NaniteMaterialDesc::from_world_surface(
+            input.color,
+            input.emission,
+            input.color_rect,
+            input.normal_rect,
+            input.roughness,
+            input.metallic,
+            input.material_flags,
+            input.two_sided,
+            0.0,
+        );
+        let cache_key = fold_hidden_key(input.key, input.hidden);
+        let cached = self
+            .shape_cache
+            .entry(cache_key)
+            .or_insert_with(|| build_cached_skinned_shape(world, input.source, input.hidden));
+        if cached.clusters.is_empty() {
+            return;
+        }
+        let (expanded_spheres, pose_moved) = compute_skinned_spheres(
+            cached,
+            world.skins.get(input.skin_slot).map(Vec::as_slice),
+            world.correctives.get(&input.skin_slot).map(AsRef::as_ref),
+        );
+        self.frame_skinned.push(SkinnedSubmission {
+            cache_key,
+            model: input.model,
+            object_id: input.object_id,
+            two_sided: input.two_sided,
+            skin_base: input.skin_base,
+            skin_count: input.skin_count,
+            material,
+            expanded_spheres,
+            pose_moved,
         });
     }
 
@@ -421,7 +621,13 @@ impl NaniteWorldCompiler {
     ) -> NaniteFrameUpload {
         let has_explicit = !world.nanite_batches.is_empty();
         let has_plants = !self.frame_plants.is_empty();
-        if self.frame_shapes.is_empty() && self.frame_cooked.is_empty() && !has_plants && !has_explicit {
+        let has_skinned = !self.frame_skinned.is_empty();
+        if self.frame_shapes.is_empty()
+            && !has_skinned
+            && self.frame_cooked.is_empty()
+            && !has_plants
+            && !has_explicit
+        {
             return NaniteFrameUpload {
                 geometry_hash: 0,
                 instances_hash: 0,
@@ -433,6 +639,8 @@ impl NaniteWorldCompiler {
                 grass_cover: Vec::new(),
                 geometry: None,
                 has_work: false,
+                tracked_candidates: 0,
+                tracked_batches: 0,
                 relative_z,
                 parallel_half,
                 view_forward,
@@ -447,6 +655,7 @@ impl NaniteWorldCompiler {
             .map(|p| p.tri_placements.len() + p.voxel_placements.len())
             .sum();
         let cap = self.frame_shapes.len()
+            + self.frame_skinned.len()
             + self.frame_cooked.len()
             + plant_inst_cap
             + world.nanite_batches.len();
@@ -472,6 +681,9 @@ impl NaniteWorldCompiler {
         let mut page_base = 0_u32;
         let mut group_base = 0_u32;
 
+        let mut tracked_candidates = 0_usize;
+        let mut tracked_keys: std::collections::HashSet<u64> = std::collections::HashSet::new();
+
         for sub in &self.frame_shapes {
             let inst_idx = u32::try_from(instances.len()).unwrap_or(0);
             let mat_idx = intern_material(&mut materials, &mut material_map, sub.material);
@@ -485,9 +697,77 @@ impl NaniteWorldCompiler {
             if sub.grass_cover != 0 {
                 xform = xform.with_skin(sub.grass_cover, 0);
             }
+            if sub.tracked {
+                tracked_candidates = tracked_candidates.saturating_add(1);
+                tracked_keys.insert(sub.cache_key);
+                let prev = xform.col1[3].to_bits();
+                xform.col1[3] = f32::from_bits(prev | (NANITE_INST_FLAG_STAT_TRACKED << 16));
+            }
             instances.push(xform);
             if let (Some(g), Some(cached)) = (geo.as_mut(), self.shape_cache.get(&sub.cache_key)) {
                 append_cached_clusters(g, cached, inst_idx, mat_idx, 1, &mut page_base, &mut group_base);
+            }
+        }
+
+        let mut skinned_dedup: HashMap<(u64, u32, u64), (u32, u32)> = HashMap::new();
+        for sub in &self.frame_skinned {
+            let inst_idx = u32::try_from(instances.len()).unwrap_or(0);
+            let mat_idx = intern_material(&mut materials, &mut material_map, sub.material);
+            tracked_candidates = tracked_candidates.saturating_add(1);
+            tracked_keys.insert(sub.cache_key);
+            let mut flags = NANITE_INST_FLAG_SKIN_DQS | NANITE_INST_FLAG_STAT_TRACKED;
+            if sub.two_sided {
+                flags |= NANITE_INST_FLAG_TWO_SIDED;
+            }
+            if (sub.skin_count & 0x4000_0000) != 0 {
+                flags |= NANITE_INST_FLAG_SKIN_CORRECTIVE;
+            }
+            let count_lo = u16::try_from(sub.skin_count & 0xFFFF).unwrap_or(0);
+            let mut xform = make_instance_transform(
+                sub.model,
+                sub.object_id,
+                sub.two_sided,
+                eye,
+                relative_z,
+            )
+            .with_skin(sub.skin_base, count_lo);
+            xform.col1[3] = f32::from_bits((flags << 16) | u32::from(count_lo));
+            instances.push(xform);
+            if let (Some(g), Some(cached)) = (geo.as_mut(), self.shape_cache.get(&sub.cache_key)) {
+                let bounds_hash = hash_spheres(&sub.expanded_spheres);
+                let dedup_key = (sub.cache_key, mat_idx, bounds_hash);
+                let (cluster_base, cluster_count) = if let Some(&entry) = skinned_dedup.get(&dedup_key) {
+                    entry
+                } else {
+                    let cb = u32::try_from(g.clusters.len()).unwrap_or(0);
+                    let vert_base = u32::try_from(g.vertices.len()).unwrap_or(0);
+                    let idx_base = u32::try_from(g.indices.len()).unwrap_or(0);
+                    let mut max_page = 0_u32;
+                    for (ci, &orig) in cached.clusters.iter().enumerate() {
+                        max_page = max_page.max(orig.page_id);
+                        let mut rec = orig;
+                        rec.vertex_offset = rec.vertex_offset.saturating_add(vert_base);
+                        rec.index_offset = rec.index_offset.saturating_add(idx_base);
+                        rec.material_id = mat_idx;
+                        rec.page_id = rec.page_id.saturating_add(page_base);
+                        if let Some(&sphere) = sub.expanded_spheres.get(ci) {
+                            rec.bounds_center_radius = sphere;
+                            rec.self_group_bounds_center_radius = sphere;
+                            rec.parent_bounds_center_radius = sphere;
+                        }
+                        g.clusters.push(rec);
+                    }
+                    page_base = page_base.saturating_add(max_page.saturating_add(1));
+                    g.vertices.extend_from_slice(&cached.vertices);
+                    g.indices.extend_from_slice(&cached.indices);
+                    let cc = u32::try_from(cached.clusters.len()).unwrap_or(0);
+                    skinned_dedup.insert(dedup_key, (cb, cc));
+                    (cb, cc)
+                };
+                for lc in 0..cluster_count {
+                    g.candidates
+                        .push([inst_idx, cluster_base.saturating_add(lc)]);
+                }
             }
         }
 
@@ -619,7 +899,8 @@ impl NaniteWorldCompiler {
             }
         }
 
-        let has_rigid = !self.frame_shapes.is_empty() || !self.frame_cooked.is_empty() || has_plants;
+        let has_rigid =
+            !self.frame_shapes.is_empty() || has_skinned || !self.frame_cooked.is_empty() || has_plants;
         let has_explicit_work = has_explicit
             && append_explicit_batches(
                 world,
@@ -649,6 +930,8 @@ impl NaniteWorldCompiler {
             grass_cover: self.frame_grass_cover.clone(),
             geometry: geo,
             has_work,
+            tracked_candidates,
+            tracked_batches: tracked_keys.len(),
             relative_z,
             parallel_half,
             view_forward,
@@ -662,6 +945,15 @@ impl NaniteWorldCompiler {
             sub.cache_key.hash(&mut hasher);
             sub.two_sided.hash(&mut hasher);
             hash_material(&sub.material, &mut hasher);
+        }
+        self.frame_skinned.len().hash(&mut hasher);
+        for sub in &self.frame_skinned {
+            sub.cache_key.hash(&mut hasher);
+            sub.two_sided.hash(&mut hasher);
+            hash_material(&sub.material, &mut hasher);
+            if sub.pose_moved {
+                hash_spheres(&sub.expanded_spheres).hash(&mut hasher);
+            }
         }
         self.frame_cooked.len().hash(&mut hasher);
         for sub in &self.frame_cooked {
@@ -914,6 +1206,7 @@ fn convert_cooked_dag(dag: &ClusterDag) -> CachedClusters {
         clusters,
         vertices,
         indices,
+        skin_bounds: Vec::new(),
     }
 }
 
@@ -932,6 +1225,7 @@ fn build_cached_shape(
             clusters: Vec::new(),
             vertices: Vec::new(),
             indices: Vec::new(),
+            skin_bounds: Vec::new(),
         };
     }
 
@@ -1002,6 +1296,7 @@ fn build_cached_shape(
             clusters: Vec::new(),
             vertices: Vec::new(),
             indices: Vec::new(),
+            skin_bounds: Vec::new(),
         };
     }
 
@@ -1017,7 +1312,200 @@ fn build_cached_shape(
         clusters,
         vertices,
         indices,
+        skin_bounds: Vec::new(),
     }
+}
+
+fn fold_hidden_key(key: u64, hidden: &[[u32; 2]]) -> u64 {
+    if hidden.is_empty() {
+        return key;
+    }
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    hidden.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn build_cached_skinned_shape(
+    world: &World,
+    source: &ShapeSource,
+    hidden: &[[u32; 2]],
+) -> CachedClusters {
+    let verts = build_shape(world, source);
+    if verts.is_empty() {
+        return CachedClusters {
+            clusters: Vec::new(),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            skin_bounds: Vec::new(),
+        };
+    }
+
+    let tri_count = verts.len() / 3;
+    let mut positions = Vec::with_capacity(tri_count * 3);
+    let mut normals = Vec::with_capacity(tri_count * 3);
+    let mut uvs = Vec::with_capacity(tri_count * 3);
+    let mut colors = Vec::with_capacity(tri_count * 3);
+    let mut joints = Vec::with_capacity(tri_count * 3);
+    let mut weights_u16 = Vec::with_capacity(tri_count * 3);
+
+    for (ti, tri) in verts.as_chunks::<3>().0.iter().enumerate() {
+        let tri_idx = u32::try_from(ti).unwrap_or(u32::MAX);
+        if hidden
+            .iter()
+            .any(|&[start, end]| start <= tri_idx && tri_idx < end)
+        {
+            continue;
+        }
+        if tri.iter().any(|v| v.shade < 0.5 || v.shade > 1.5) {
+            continue;
+        }
+        for v in tri {
+            positions.push(v.pos);
+            normals.push(v.normal);
+            uvs.push(v.uv);
+            colors.push(v.albedo);
+            joints.push(v.joints);
+            weights_u16.push(v.weights);
+        }
+    }
+
+    if positions.is_empty() {
+        return CachedClusters {
+            clusters: Vec::new(),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            skin_bounds: Vec::new(),
+        };
+    }
+
+    let (mut clusters, vertices, indices, skin_bounds) = build_runtime_clusters_skinned(
+        &positions,
+        &normals,
+        &uvs,
+        &colors,
+        &joints,
+        &weights_u16,
+        &[],
+        0,
+        0,
+    );
+    for rec in &mut clusters {
+        rec.cone_axis_cutoff[3] = 1.0;
+    }
+    CachedClusters {
+        clusters,
+        vertices,
+        indices,
+        skin_bounds,
+    }
+}
+
+fn dual_quat_to_mat4(dq: BoneDualQuat) -> [f32; 16] {
+    let [qx, qy, qz, qw] = dq.real;
+    let len2 = qx * qx + qy * qy + qz * qz + qw * qw;
+    let inv = if len2 > 1.0e-12 {
+        len2.sqrt().recip()
+    } else {
+        return crate::world::identity_pose();
+    };
+    let (rx, ry, rz, rw) = (qx * inv, qy * inv, qz * inv, qw * inv);
+    let (dx, dy, dz, dw) = (
+        dq.dual[0] * inv,
+        dq.dual[1] * inv,
+        dq.dual[2] * inv,
+        dq.dual[3] * inv,
+    );
+    let cx = ry * dz - rz * dy;
+    let cy = rz * dx - rx * dz;
+    let cz = rx * dy - ry * dx;
+    let tx = 2.0 * (rw * dx - dw * rx + cx);
+    let ty = 2.0 * (rw * dy - dw * ry + cy);
+    let tz = 2.0 * (rw * dz - dw * rz + cz);
+
+    let xx = rx * rx;
+    let yy = ry * ry;
+    let zz = rz * rz;
+    let xy = rx * ry;
+    let xz = rx * rz;
+    let yz = ry * rz;
+    let wx = rw * rx;
+    let wy = rw * ry;
+    let wz = rw * rz;
+
+    [
+        1.0 - 2.0 * (yy + zz),
+        2.0 * (xy + wz),
+        2.0 * (xz - wy),
+        0.0,
+        2.0 * (xy - wz),
+        1.0 - 2.0 * (xx + zz),
+        2.0 * (yz + wx),
+        0.0,
+        2.0 * (xz + wy),
+        2.0 * (yz - wx),
+        1.0 - 2.0 * (xx + yy),
+        0.0,
+        tx,
+        ty,
+        tz,
+        1.0,
+    ]
+}
+
+fn is_identity_dq(dq: BoneDualQuat) -> bool {
+    (dq.real[0].abs() <= 1.0e-6)
+        && (dq.real[1].abs() <= 1.0e-6)
+        && (dq.real[2].abs() <= 1.0e-6)
+        && ((dq.real[3].abs() - 1.0).abs() <= 1.0e-6)
+        && dq.dual.iter().all(|v| v.abs() <= 1.0e-6)
+}
+
+fn compute_skinned_spheres(
+    cached: &CachedClusters,
+    palette: Option<&[BoneDualQuat]>,
+    corrective: Option<&crate::CorrectiveTable>,
+) -> (Vec<[f32; 4]>, bool) {
+    let Some(palette) = palette.filter(|p| !p.is_empty()) else {
+        return (
+            cached.clusters.iter().map(|c| c.bounds_center_radius).collect(),
+            false,
+        );
+    };
+    let real_count = corrective.map_or(palette.len(), |t| {
+        usize::try_from(t.bone_count()).unwrap_or(palette.len()).min(palette.len())
+    });
+    let real_bones = &palette[..real_count];
+    let corr_margin = corrective.map_or(0.0, |t| t.max_active_delta(palette));
+    let all_identity = corr_margin <= 1.0e-6 && real_bones.iter().all(|&b| is_identity_dq(b));
+    if all_identity {
+        return (
+            cached.clusters.iter().map(|c| c.bounds_center_radius).collect(),
+            false,
+        );
+    }
+    let mats: Vec<[f32; 16]> = real_bones.iter().copied().map(dual_quat_to_mat4).collect();
+    let mut out = Vec::with_capacity(cached.clusters.len());
+    for (ci, rec) in cached.clusters.iter().enumerate() {
+        if let Some(sb) = cached.skin_bounds.get(ci) {
+            let s = sb.expanded_sphere_rigid(&mats, corr_margin);
+            out.push([s.center[0], s.center[1], s.center[2], s.radius.max(1.0e-4)]);
+        } else {
+            out.push(rec.bounds_center_radius);
+        }
+    }
+    (out, true)
+}
+
+fn hash_spheres(spheres: &[[f32; 4]]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    spheres.len().hash(&mut hasher);
+    for s in spheres {
+        for v in s {
+            v.to_bits().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 fn compute_instances_hash(

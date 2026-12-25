@@ -1,5 +1,5 @@
 #[derive(Clone, Copy, PartialEq)]
-enum RasterStage { Early, World, Glass }
+enum RasterStage { World, Glass }
 
 impl Gpu {
     fn ensure_glass_pipeline(&mut self) -> Result<(), String> {
@@ -365,13 +365,9 @@ impl Gpu {
     }
 
     fn raster_scene_after_nanite(&self, fb: Handle, width: u32, height: u32, matrix: &[f32; 16], overlay: bool) {
-        if self.skin_draws.hiz {
-            self.record_hiz();
-            self.record_skin_draws();
-        }
         let has_legacy_draws = self.draws.iter().any(|d| !self.is_nanite_skipped(d.instance));
         let draw_overlay = overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null();
-        if !has_legacy_draws && self.skin_draws.stats.batches == 0 && !draw_overlay {
+        if !has_legacy_draws && !draw_overlay {
             return;
         }
         #[repr(C)]
@@ -405,7 +401,7 @@ impl Gpu {
         // SAFETY: `self.cmd` is recording and `self.keep_pass_store` loads color + Nanite-resolved depth.
         unsafe {
             (self.fns.cmd_begin_rp)(self.cmd, std::ptr::from_ref(&rp).cast(), 0);
-            if has_legacy_draws || self.skin_draws.stats.batches != 0 {
+            if has_legacy_draws {
                 self.raster_world(width, height, matrix, RasterStage::World);
             }
             if draw_overlay {
@@ -443,12 +439,12 @@ impl Gpu {
             clear_count: u32,
             clears: *const f32,
         }
-        let pass = if (self.skin_draws.hiz || self.store_scene_depth || self.glass_span.1 > 0 || self.reflection.enabled) && !self.render_pass_store.is_null() {
+        let pass = if (self.store_scene_depth || self.glass_span.1 > 0 || self.reflection.enabled) && !self.render_pass_store.is_null() {
             self.render_pass_store
         } else {
             self.render_pass
         };
-        let mut rp = RpBegin {
+        let rp = RpBegin {
             s_type: 43,
             next: std::ptr::null(),
             pass,
@@ -464,23 +460,8 @@ impl Gpu {
             clears: clears.as_mut_ptr() as *const f32,
         };
         unsafe {
-            // Render opaque occluders for both projections before testing plants.
-            // A native scope uses disjoint pixel masks in the same depth image.
-            for early in [true, false] {
-                if early && !self.skin_draws.hiz {
-                    continue;
-                }
-                (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
-                self.raster_world(width, height, matrix, if early { RasterStage::Early } else { RasterStage::World });
-                if early {
-                    (self.fns.cmd_end_rp)(self.cmd);
-                    self.record_hiz();
-                    if self.skin_draws.hiz {
-                        self.record_skin_draws();
-                    }
-                    rp.pass = self.keep_pass_store;
-                }
-            }
+            (self.fns.cmd_begin_rp)(self.cmd, &rp as *const RpBegin as *const u8, 0);
+            self.raster_world(width, height, matrix, RasterStage::World);
             if overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null() {
                 self.draw_overlay_quads(width, height);
             }
@@ -489,7 +470,6 @@ impl Gpu {
     }
 
     fn raster_world(&self, width: u32, height: u32, matrix: &[f32; 16], stage: RasterStage) {
-        let early = stage == RasterStage::Early;
         unsafe {
             let world_pipe = if self.wire_on {
                 self.wire_pipeline
@@ -544,28 +524,16 @@ impl Gpu {
                 }
                 let mut bound = std::ptr::null_mut();
                 for depth in [true, false] {
-                    if (depth && !depth_first) || (early && !depth) {
+                    if depth && !depth_first {
                         continue;
                     }
                     let standard = if depth { self.depth_pipeline } else { world_pipe };
                     (self.fns.cmd_bind_pipe)(self.cmd, 0, standard);
-                    // Commands retain their original indices across the two depth
-                    // passes. Skip complete draws without compacting the buffer.
-                    let include = |span: &DrawSpan| {
-                        if !depth || !self.skin_draws.hiz {
-                            return true;
-                        }
-                        let _ = span;
-                        early
-                    };
                     for draw in &self.draws {
                         if self.is_nanite_skipped(draw.instance) {
                             continue;
                         }
                         let copies = if zoomed { draw.lens_copies } else { draw.copies - draw.lens_only };
-                        if !include(draw) {
-                            continue;
-                        }
                         if draw.count == 0 || copies == 0 || (depth && !draw.shapes) {
                             continue;
                         }
@@ -578,10 +546,6 @@ impl Gpu {
                         }
                         let first_copy = draw.first_copy + if zoomed { 0 } else { draw.lens_only };
                         self.draw_span(&DrawSpan { first_copy, copies, ..*draw });
-                    }
-                    if !early && self.skin_draws.stats.batches != 0 {
-                        self.draw_skin_batches();
-                        bound = std::ptr::null_mut();
                     }
                 }
             }

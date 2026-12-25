@@ -29,13 +29,27 @@ layout(std430, binding = 3) readonly buffer BoneMatrices {
     mat4 bone_matrices[];
 };
 
+layout(std430, binding = 4) readonly buffer SkinBones {
+    NaniteBoneDq items[];
+} nanite_skin_bones;
+
+layout(std430, binding = 5) readonly buffer SkinTransforms {
+    NaniteSkinTransform items[];
+} nanite_skin_transforms;
+
+#include "nanite_skin_dqs.glsl"
+
 void main() {
     uint vis_slot = uint(gl_InstanceIndex);
     uint inst_idx = visible_clusters[vis_slot].x;
     GpuInstanceTransform inst = instances[inst_idx];
     vec3 local_pos = in_pos;
+    uint flags = nanite_inst_flags(inst);
     uint skin_count = nanite_inst_skin_count(inst);
-    if ((nanite_inst_flags(inst) & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
+    if ((flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
+        vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
+        nanite_apply_dqs_skin(inst, in_color_skin, local_pos, dummy_nrm);
+    } else if ((flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
         uint skin_base = nanite_inst_skin_base(inst);
         uint bone_len = max(uint(bone_matrices.length()), 1u);
         uint j0 = in_color_skin.y & 0xFFFFu;

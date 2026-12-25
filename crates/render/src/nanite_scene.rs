@@ -8,6 +8,7 @@ use genos_load::{ClusterStreamPool, PageKey, PageRequest};
 use genos_math::floor_i32;
 
 use crate::nanite_raster::VoxelBrick;
+use crate::nanite_skin::SkinnedClusterBounds;
 use crate::nanite_vis::{
     GpuClusterRecord, GpuInstanceTransform, GpuPageRequest, NaniteMaterialDesc, INVALID_GPU_ID,
 };
@@ -254,8 +255,80 @@ pub fn build_runtime_clusters(
     material_id: u32,
     page_id: u32,
 ) -> (Vec<GpuClusterRecord>, Vec<NaniteClusterVertex>, Vec<u32>) {
+    let (clusters, vertices, out_indices, _) = build_runtime_clusters_inner(
+        positions,
+        normals,
+        uvs,
+        colors,
+        &[],
+        &[],
+        indices,
+        material_id,
+        page_id,
+    );
+    (clusters, vertices, out_indices)
+}
+
+/// Fast `O(T log T)` runtime cluster builder for GPU-skinned meshes obeying `LIMITS_128_128`.
+/// Packs per-vertex 4-bone `joints` (`u16 x 4`) and `weights_u16` (`unorm16 x 4` quantized to
+/// `unorm4x8`) into `NaniteClusterVertex::color_skin[1..4]` while keeping vertex color in `[0]`,
+/// and returns matching per-cluster [`SkinnedClusterBounds`].
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "skinned cluster builder accepts per-vertex attribute slices plus joints and weights"
+)]
+pub fn build_runtime_clusters_skinned(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    colors: &[[f32; 3]],
+    joints: &[[u16; 4]],
+    weights_u16: &[[u16; 4]],
+    indices: &[u32],
+    material_id: u32,
+    page_id: u32,
+) -> (
+    Vec<GpuClusterRecord>,
+    Vec<NaniteClusterVertex>,
+    Vec<u32>,
+    Vec<SkinnedClusterBounds>,
+) {
+    build_runtime_clusters_inner(
+        positions,
+        normals,
+        uvs,
+        colors,
+        joints,
+        weights_u16,
+        indices,
+        material_id,
+        page_id,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared runtime cluster builder takes mesh attributes plus optional skinning slices"
+)]
+fn build_runtime_clusters_inner(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    colors: &[[f32; 3]],
+    joints: &[[u16; 4]],
+    weights_u16: &[[u16; 4]],
+    indices: &[u32],
+    material_id: u32,
+    page_id: u32,
+) -> (
+    Vec<GpuClusterRecord>,
+    Vec<NaniteClusterVertex>,
+    Vec<u32>,
+    Vec<SkinnedClusterBounds>,
+) {
     if positions.is_empty() {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
 
     let pos_len = positions.len();
@@ -282,7 +355,7 @@ pub fn build_runtime_clusters(
     };
 
     if tris.is_empty() {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
 
     // Derive smooth fallback normals if caller passed an empty normal slice.
@@ -355,6 +428,8 @@ pub fn build_runtime_clusters(
     let mut out_clusters = Vec::new();
     let mut out_vertices = Vec::new();
     let mut out_indices = Vec::new();
+    let mut out_skin_bounds = Vec::new();
+    let collect_skin = !joints.is_empty() && !weights_u16.is_empty();
 
     let mut local_map: HashMap<u32, u32> = HashMap::with_capacity(MAX_CLUSTER_VERTS);
     let mut local_verts: Vec<u32> = Vec::with_capacity(MAX_CLUSTER_VERTS);
@@ -382,11 +457,15 @@ pub fn build_runtime_clusters(
                 active_normals,
                 uvs,
                 colors,
+                joints,
+                weights_u16,
+                collect_skin,
                 material_id,
                 page_id,
                 &mut out_clusters,
                 &mut out_vertices,
                 &mut out_indices,
+                &mut out_skin_bounds,
             );
             local_map.clear();
             local_verts.clear();
@@ -413,15 +492,24 @@ pub fn build_runtime_clusters(
             active_normals,
             uvs,
             colors,
+            joints,
+            weights_u16,
+            collect_skin,
             material_id,
             page_id,
             &mut out_clusters,
             &mut out_vertices,
             &mut out_indices,
+            &mut out_skin_bounds,
         );
     }
 
-    (out_clusters, out_vertices, out_indices)
+    (out_clusters, out_vertices, out_indices, out_skin_bounds)
+}
+
+fn quantize_unorm16_to_unorm4x8(w: [u16; 4]) -> u32 {
+    let q = |v: u16| ((u32::from(v) * 255 + 32_767) / 65_535).min(255);
+    q(w[0]) | (q(w[1]) << 8) | (q(w[2]) << 16) | (q(w[3]) << 24)
 }
 
 #[allow(
@@ -435,17 +523,25 @@ fn flush_runtime_cluster(
     normals: &[[f32; 3]],
     uvs: &[[f32; 2]],
     colors: &[[f32; 3]],
+    joints: &[[u16; 4]],
+    weights_u16: &[[u16; 4]],
+    collect_skin: bool,
     material_id: u32,
     page_id: u32,
     out_clusters: &mut Vec<GpuClusterRecord>,
     out_vertices: &mut Vec<NaniteClusterVertex>,
     out_indices: &mut Vec<u32>,
+    out_skin_bounds: &mut Vec<SkinnedClusterBounds>,
 ) {
+    const INV_U16: f32 = 1.0 / 65_535.0;
     let vert_offset = u32::try_from(out_vertices.len()).unwrap_or(0);
     let idx_offset = u32::try_from(out_indices.len()).unwrap_or(0);
 
     let mut bmin = [f32::INFINITY; 3];
     let mut bmax = [f32::NEG_INFINITY; 3];
+    let mut skin_pos = if collect_skin { Vec::with_capacity(local_verts.len()) } else { Vec::new() };
+    let mut skin_j = if collect_skin { Vec::with_capacity(local_verts.len()) } else { Vec::new() };
+    let mut skin_w = if collect_skin { Vec::with_capacity(local_verts.len()) } else { Vec::new() };
     for &gi in local_verts {
         let idx = usize::try_from(gi).unwrap_or(0);
         let pos = positions.get(idx).copied().unwrap_or([0.0; 3]);
@@ -458,11 +554,35 @@ fn flush_runtime_cluster(
         let rgba8 = colors
             .get(idx)
             .map_or(0xFFFF_FFFF, |&rgb| pack_rgb_u8(rgb));
+        let (j01, j23, packed_w) = if collect_skin {
+            let j = joints.get(idx).copied().unwrap_or([0; 4]);
+            let w = weights_u16.get(idx).copied().unwrap_or([65_535, 0, 0, 0]);
+            skin_pos.push(pos);
+            skin_j.push(j);
+            skin_w.push([
+                f32::from(w[0]) * INV_U16,
+                f32::from(w[1]) * INV_U16,
+                f32::from(w[2]) * INV_U16,
+                f32::from(w[3]) * INV_U16,
+            ]);
+            (
+                u32::from(j[0]) | (u32::from(j[1]) << 16),
+                u32::from(j[2]) | (u32::from(j[3]) << 16),
+                quantize_unorm16_to_unorm4x8(w),
+            )
+        } else {
+            (0, 0, 0)
+        };
         out_vertices.push(NaniteClusterVertex {
             pos_u: [pos[0], pos[1], pos[2], uv[0]],
             normal_v: [nrm[0], nrm[1], nrm[2], uv[1]],
-            color_skin: [rgba8, 0, 0, 0],
+            color_skin: [rgba8, j01, j23, packed_w],
         });
+    }
+    if collect_skin {
+        out_skin_bounds.push(SkinnedClusterBounds::from_cluster_vertices(
+            &skin_pos, &skin_j, &skin_w,
+        ));
     }
 
     let center = [

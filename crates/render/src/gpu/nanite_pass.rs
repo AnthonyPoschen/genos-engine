@@ -135,11 +135,26 @@ pub struct NaniteFullFrameReport {
     pub gbuf_words: Vec<u32>,
 }
 
+/// Per-frame GPU-driven visibility & occlusion stats for skinned meshes and distant scenery.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SkinDrawStats {
+    /// Submitted tracked instances before GPU occlusion.
+    pub candidates: usize,
+    /// Number of unique tracked mesh batches.
+    pub batches: usize,
+    pub indexed: usize,
+    /// Surviving tracked clusters after GPU Hi-Z occlusion on readback frames.
+    pub visible: Option<usize>,
+    pub hiz: bool,
+}
+
 /// Persistent Vulkan pipelines, descriptors, and device-local buffers for Nanite passes.
 #[derive(Default)]
 pub(super) struct NanitePass {
     bufs: PersistentBuffers,
     pipes: PersistentPipelines,
+    pub(super) hiz_disabled: bool,
+    pub(super) skin_stats: SkinDrawStats,
 }
 
 impl NanitePass {
@@ -150,6 +165,17 @@ impl NanitePass {
 }
 
 impl Renderer {
+    /// Toggle Nanite Hi-Z occlusion culling for comparison against unculled rendering.
+    pub fn set_skin_draws_enabled(&mut self, enabled: bool) {
+        self.gpu.nanite_pass.hiz_disabled = !enabled;
+    }
+
+    /// Return the latest GPU-driven Nanite skinned / distant-scenery culling statistics.
+    #[must_use]
+    pub fn skin_draw_stats(&self) -> SkinDrawStats {
+        self.gpu.nanite_pass.skin_stats
+    }
+
     /// Run `cluster_cull.comp` on the active Vulkan device for `iterations` dispatches
     /// and return GPU timestamps plus HW/SW/page-request counts.
     ///
@@ -434,6 +460,9 @@ impl Gpu {
         let dummy_grass = [crate::world::BoneDualQuat { real: [0.0; 4], dual: [0.0; 4] }];
         ensure_buffer(self, &mut pass.bufs.grass_cover, gen, 32, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&pass.bufs.grass_cover, pod_slice(&dummy_grass))?;
+        let dummy_skin = [crate::world::BoneDualQuat::IDENTITY];
+        ensure_buffer(self, &mut pass.bufs.dummy_skin, gen, 32, USAGE_STORAGE, Memory::Upload)?;
+        self.write_buffer(&pass.bufs.dummy_skin, pod_slice(&dummy_skin))?;
 
         ensure_buffer(self, &mut pass.bufs.vis_buffer, gen, vis_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.bin_counts, gen, bin_counts_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;

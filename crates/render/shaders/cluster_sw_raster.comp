@@ -52,6 +52,16 @@ layout(std430, binding = 8) readonly buffer BoneMatrices {
     mat4 bone_matrices[];
 };
 
+layout(std430, binding = 9) readonly buffer SkinBones {
+    NaniteBoneDq items[];
+} nanite_skin_bones;
+
+layout(std430, binding = 10) readonly buffer SkinTransforms {
+    NaniteSkinTransform items[];
+} nanite_skin_transforms;
+
+#include "nanite_skin_dqs.glsl"
+
 shared GpuInstanceTransform s_inst;
 shared bool s_mirrored;
 shared vec4 s_clip_pos[128];
@@ -110,8 +120,12 @@ void main() {
     if (lane < vertex_count) {
         ClusterVertex vert = vertices[rec.vertex_offset + lane];
         vec3 local_pos = vert.pos_u.xyz;
+        uint inst_flags = nanite_inst_flags(s_inst);
         uint skin_count = nanite_inst_skin_count(s_inst);
-        if ((nanite_inst_flags(s_inst) & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
+        if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
+            vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
+            nanite_apply_dqs_skin(s_inst, vert.color_skin, local_pos, dummy_nrm);
+        } else if ((inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
             uint skin_base = nanite_inst_skin_base(s_inst);
             uint bone_len = max(uint(bone_matrices.length()), 1u);
             uint j0 = vert.color_skin.y & 0xFFFFu;

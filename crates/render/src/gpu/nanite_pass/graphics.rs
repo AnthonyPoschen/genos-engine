@@ -35,7 +35,7 @@ pub(super) struct HwVisStage {
     pub(super) pipe_layout: Handle,
     pub(super) pipeline: Handle,
     pub(super) desc_pool: Handle,
-    pub(super) desc_set: Handle,
+    pub(super) desc_sets: [Handle; 2],
     pub(super) fb: Handle,
     pub(super) fb_dims: (u32, u32),
     pub(super) draw_indirect_count_fn: Option<FnDrawIndexedIndirectCount>,
@@ -49,7 +49,7 @@ impl Default for HwVisStage {
             pipe_layout: null_mut(),
             pipeline: null_mut(),
             desc_pool: null_mut(),
-            desc_set: null_mut(),
+            desc_sets: [null_mut(); 2],
             fb: null_mut(),
             fb_dims: (0, 0),
             draw_indirect_count_fn: None,
@@ -154,11 +154,12 @@ struct PushRange {
     size: u32,
 }
 
-fn create_desc_layout_and_set(
+fn create_desc_layout_and_sets(
     gpu: &Gpu,
     bindings: &[BindingDesc],
+    set_count: u32,
     label: &str,
-) -> Result<(Handle, Handle, Handle), String> {
+) -> Result<(Handle, Handle, Vec<Handle>), String> {
     #[repr(C)]
     struct SetLayoutInfo {
         s_type: i32,
@@ -189,6 +190,7 @@ fn create_desc_layout_and_set(
         count: u32,
         layouts: *const Handle,
     }
+    let sets_n = set_count.max(1);
     let count = u32::try_from(bindings.len()).map_err(|_| format!("{label}: binding overflow"))?;
     let layout_info = SetLayoutInfo {
         s_type: 32,
@@ -199,19 +201,19 @@ fn create_desc_layout_and_set(
     };
     let size = PoolSize {
         kind: DESC_STORAGE_BUFFER,
-        count: count.max(1),
+        count: count.max(1).saturating_mul(sets_n),
     };
     let pool_info = PoolInfo {
         s_type: 33,
         next: null(),
         flags: 0,
-        max_sets: 1,
+        max_sets: sets_n,
         size_count: 1,
         sizes: from_ref(&size),
     };
     let mut desc_layout = null_mut();
     let mut desc_pool = null_mut();
-    let mut desc_set = null_mut();
+    let mut desc_sets = vec![null_mut(); usize::try_from(sets_n).unwrap_or(1)];
     // SAFETY: Vulkan 1.0 descriptor layout/pool/set ABI.
     unsafe {
         check(
@@ -222,19 +224,29 @@ fn create_desc_layout_and_set(
             (gpu.fns.create_desc_pool)(gpu.device, from_ref(&pool_info).cast(), null(), &mut desc_pool),
             label,
         )?;
+        let layouts = vec![desc_layout; desc_sets.len()];
         let alloc = AllocInfo {
             s_type: 34,
             next: null(),
             pool: desc_pool,
-            count: 1,
-            layouts: from_ref(&desc_layout),
+            count: sets_n,
+            layouts: layouts.as_ptr(),
         };
         check(
-            (gpu.fns.alloc_desc)(gpu.device, from_ref(&alloc).cast(), &mut desc_set),
+            (gpu.fns.alloc_desc)(gpu.device, from_ref(&alloc).cast(), desc_sets.as_mut_ptr()),
             label,
         )?;
     }
-    Ok((desc_layout, desc_pool, desc_set))
+    Ok((desc_layout, desc_pool, desc_sets))
+}
+
+fn create_desc_layout_and_set(
+    gpu: &Gpu,
+    bindings: &[BindingDesc],
+    label: &str,
+) -> Result<(Handle, Handle, Handle), String> {
+    let (dl, dp, sets) = create_desc_layout_and_sets(gpu, bindings, 1, label)?;
+    Ok((dl, dp, sets.first().copied().unwrap_or(null_mut())))
 }
 
 fn create_pipe_layout_ranges(
@@ -697,11 +709,16 @@ pub(super) fn ensure_hw_vis_pipeline(gpu: &Gpu, hw: &mut HwVisStage) -> Result<(
         BindingDesc { binding: 1, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 2, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 3, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
+        BindingDesc { binding: 4, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
+        BindingDesc { binding: 5, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
     ];
-    let (dl, dp, ds) = create_desc_layout_and_set(gpu, &bindings, "nanite hw vis desc")?;
+    let (dl, dp, sets) = create_desc_layout_and_sets(gpu, &bindings, 2, "nanite hw vis desc")?;
     hw.desc_layout = dl;
     hw.desc_pool = dp;
-    hw.desc_set = ds;
+    hw.desc_sets = [
+        sets.first().copied().unwrap_or(null_mut()),
+        sets.get(1).copied().unwrap_or(null_mut()),
+    ];
     let ranges = [
         PushRange { stages: VERTEX_STAGE_BIT, offset: 0, size: 64 },
         PushRange { stages: FRAGMENT_STAGE_BIT, offset: 64, size: 32 },
@@ -746,26 +763,32 @@ pub(super) fn update_hw_vis_descriptors(
     gpu: &Gpu,
     hw: &HwVisStage,
     bufs: &PersistentBuffers,
+    slot: usize,
+    skin_bones: Handle,
+    skin_transforms: Handle,
 ) -> Result<(), String> {
-    if hw.desc_set.is_null() {
+    let set = hw.desc_sets[slot & 1];
+    if set.is_null() {
         return Ok(());
     }
     write_storage_bindings_from(
         gpu,
-        hw.desc_set,
+        set,
         0,
         &[
             bufs.vis_buffer.buffer,
             bufs.instances.buffer,
             bufs.visible_clusters.buffer,
             bufs.bone_matrices.buffer,
+            skin_bones,
+            skin_transforms,
         ],
     )
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "HW VisBuffer pass requires viewport dims, camera matrix, buffers, and draw cap"
+    reason = "HW VisBuffer pass requires viewport dims, camera matrix, buffers, flight slot, and draw cap"
 )]
 pub(super) fn record_hw_vis_pass(
     gpu: &Gpu,
@@ -778,6 +801,7 @@ pub(super) fn record_hw_vis_pass(
     scissor: [i32; 4],
     circle_mask: [f32; 4],
     max_hw_draws: u32,
+    slot: usize,
 ) {
     if hw.pipeline.is_null() || hw.fb.is_null() || max_hw_draws == 0 {
         return;
@@ -844,7 +868,7 @@ pub(super) fn record_hw_vis_pass(
         (gpu.fns.cmd_bind_pipe)(cmd, 0, hw.pipeline);
         (gpu.fns.cmd_viewport)(cmd, 0, 1, from_ref(&vp).cast());
         (gpu.fns.cmd_scissor)(cmd, 0, 1, from_ref(&sc).cast());
-        (gpu.fns.cmd_bind_set)(cmd, 0, hw.pipe_layout, 0, 1, from_ref(&hw.desc_set), 0, null());
+        (gpu.fns.cmd_bind_set)(cmd, 0, hw.pipe_layout, 0, 1, from_ref(&hw.desc_sets[slot & 1]), 0, null());
         (gpu.fns.cmd_push)(cmd, hw.pipe_layout, VERTEX_STAGE_BIT, 0, 64, pod_bytes(view_proj).as_ptr().cast());
         (gpu.fns.cmd_push)(cmd, hw.pipe_layout, FRAGMENT_STAGE_BIT, 64, 32, pod_bytes(&frag_push).as_ptr().cast());
         (gpu.fns.cmd_bind_vb)(cmd, 0, 1, from_ref(&bufs.vertices.buffer), from_ref(&zero_off));

@@ -97,6 +97,16 @@ layout(std430, binding = 15) readonly buffer BinOffsets {
     uint bin_offsets[];
 };
 
+layout(std430, binding = 16) readonly buffer SkinBones {
+    NaniteBoneDq items[];
+} nanite_skin_bones;
+
+layout(std430, binding = 17) readonly buffer SkinTransforms {
+    NaniteSkinTransform items[];
+} nanite_skin_transforms;
+
+#include "nanite_skin_dqs.glsl"
+
 vec3 perspective_bary(vec4 c0, vec4 c1, vec4 c2, vec2 ndc) {
     // Homogeneous clip-space barycentrics (Olano & Greer 1997 / Nanite):
     // Exact even when 1 or 2 vertices lie behind the camera (c.w <= 0).
@@ -608,8 +618,13 @@ void main() {
     vec3 ln1 = v1.normal_v.xyz;
     vec3 ln2 = v2.normal_v.xyz;
 
+    uint inst_flags = nanite_inst_flags(inst);
     uint skin_count = nanite_inst_skin_count(inst);
-    if ((nanite_inst_flags(inst) & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
+    if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
+        nanite_apply_dqs_skin(inst, v0.color_skin, lp0, ln0);
+        nanite_apply_dqs_skin(inst, v1.color_skin, lp1, ln1);
+        nanite_apply_dqs_skin(inst, v2.color_skin, lp2, ln2);
+    } else if ((inst_flags & NANITE_INST_FLAG_WIND_MAT4) != 0u && skin_count > 0u) {
         uint skin_base = nanite_inst_skin_base(inst);
         uint bone_len = max(uint(bone_matrices.length()), 1u);
         uint j00 = v0.color_skin.y & 0xFFFFu;
