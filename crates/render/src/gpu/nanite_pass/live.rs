@@ -14,10 +14,10 @@ use super::super::{pod_bytes, pod_slice, tick_delta, Gpu, Handle, Memory};
 use super::buffers::{
     ensure_buffer, ensure_device_pool_buffer, extract_normalized_frustum_planes,
     extract_view_forward_and_ortho, grow_capacity, grow_pool_capacity, stage_nanite_textures,
-    u32_to_f32, u64_to_f64, ClassifyPush, ClusterCullUniforms, LiveProfileMeta, PersistentBuffers,
-    ShadeArgsPush, ShadePush, ShadeUniforms, SwRasterUniforms, VoxelRasterUniforms,
-    DRAW_INDIRECT_BYTES, MAX_PAGE_REQUESTS, USAGE_INDEX, USAGE_INDIRECT, USAGE_STORAGE,
-    USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
+    u32_to_f32, u64_to_f64, ClassifyPush, ClusterCullUniforms, CullPush, LiveProfileMeta,
+    PersistentBuffers, ShadeArgsPush, ShadePush, ShadeUniforms, SwRasterUniforms,
+    VoxelRasterUniforms, DRAW_INDIRECT_BYTES, MAX_PAGE_REQUESTS, USAGE_INDEX, USAGE_INDIRECT,
+    USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
 };
 use super::execute::{bind_compute, bind_compute_set};
 use super::graphics::{
@@ -44,7 +44,8 @@ const MIN_POOL_CLUSTERS_BYTES: u64 = 1 << 20;
 const MIN_POOL_VERTICES_BYTES: u64 = 4 << 20;
 const MIN_POOL_INDICES_BYTES: u64 = 1 << 20;
 const MIN_POOL_RESIDENCY_BYTES: u64 = 16 << 10;
-const LIVE_QUERY_STRIDE: u32 = 12;
+const LIVE_QUERY_STRIDE: u32 = 16;
+const LIVE_QUERY_READ_COUNT: u32 = 15;
 
 struct PoolCopyPlan {
     growth_copies: Vec<(Handle, Handle, u64)>,
@@ -69,6 +70,7 @@ struct ViewPass {
     voxel_ubo: VoxelRasterUniforms,
     shade_ubo: ShadeUniforms,
     build_hiz: bool,
+    two_pass_hiz: bool,
 }
 
 struct LiveDispatch {
@@ -139,14 +141,14 @@ impl Gpu {
             return None;
         }
         let qbase = u32::try_from(flight).unwrap_or(0).saturating_mul(LIVE_QUERY_STRIDE);
-        let mut raw = [0_u64; 12];
-        // SAFETY: `flight`'s fence was waited; `raw` holds 12 `u64` timestamps within `pool`.
+        let mut raw = [0_u64; 15];
+        // SAFETY: `flight`'s fence was waited; `raw` holds 15 `u64` timestamps within `pool`.
         let status = unsafe {
             (self.fns.get_query_results)(
                 self.device,
                 pool,
                 qbase,
-                12,
+                LIVE_QUERY_READ_COUNT,
                 size_of_val(&raw),
                 raw.as_mut_ptr().cast::<c_void>(),
                 8,
@@ -163,6 +165,8 @@ impl Gpu {
         };
         let counts = read_u32s(self, &self.nanite_pass.bufs.live_counts_readback[flight], 0, 8)
             .unwrap_or_else(|_| vec![0; 8]);
+        let post = read_u32s(self, &self.nanite_pass.bufs.live_post_readback[flight], 0, 8)
+            .unwrap_or_else(|_| vec![0; 8]);
         let meta = self.nanite_pass.bufs.live_profile_meta[flight];
         let legacy_ms = to_ms(raw[10], raw[11]);
         let cls_start = if self.monitor.is_none() { raw[11] } else { raw[7] };
@@ -170,20 +174,39 @@ impl Gpu {
         let nan_cull = to_ms(raw[1], raw[2]);
         let nan_hw = to_ms(raw[2], raw[3]);
         let nan_sw = to_ms(raw[3], raw[4]);
-        let nan_vox = to_ms(raw[4], raw[5]);
+        let nan_hiz1 = to_ms(raw[4], raw[14]);
+        let nan_p2_cull = to_ms(raw[14], raw[12]);
+        let nan_p2_rast = to_ms(raw[12], raw[13]);
+        let nan_vox = to_ms(raw[13], raw[5]);
         let nan_dep = to_ms(raw[5], raw[6]);
         let nan_hiz = to_ms(raw[6], raw[7]);
         let nan_cls = to_ms(cls_start, raw[8]);
         let nan_shd = to_ms(raw[8], raw[9]);
-        let nan_tot = nan_setup + nan_cull + nan_hw + nan_sw + nan_vox + nan_dep + nan_hiz + nan_cls + nan_shd;
+        let nan_tot = nan_setup
+            + nan_cull
+            + nan_hw
+            + nan_sw
+            + nan_hiz1
+            + nan_p2_cull
+            + nan_p2_rast
+            + nan_vox
+            + nan_dep
+            + nan_hiz
+            + nan_cls
+            + nan_shd;
+        let total_hw = post[4].saturating_add(counts[3]);
+        let total_sw = post[5].saturating_add(counts[0]);
         Some(format!(
-            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} vis={} hw_cnt={} sw_cnt={} vox_cnt={} inst={} mats={} pool_cl={} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={}",
+            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={}",
             nan_tot,
             legacy_ms,
             nan_setup,
             nan_cull,
             nan_hw,
             nan_sw,
+            nan_hiz1,
+            nan_p2_cull,
+            nan_p2_rast,
             nan_vox,
             nan_dep,
             nan_hiz,
@@ -191,13 +214,16 @@ impl Gpu {
             nan_shd,
             meta.candidates,
             counts[4],
-            counts[3],
-            counts[0],
+            total_hw,
+            total_sw,
+            post[6],
+            if meta.hiz_mode == 2 { counts[3] } else { 0 },
+            if meta.hiz_mode == 2 { counts[0] } else { 0 },
             meta.voxels,
             meta.instances,
             meta.materials,
             meta.pool_clusters,
-            u8::from(meta.hiz_used),
+            meta.hiz_mode,
             meta.legacy_draws,
             meta.legacy_strand_tris,
             meta.legacy_cutoff_tris,
@@ -276,6 +302,7 @@ impl Gpu {
         let profile_live = self.gpu_times.as_ref().is_some_and(|t| t.print)
             && self.timestamp_period > 0.0;
         if pipes.cull.pipeline.is_null()
+            || pipes.post_args.pipeline.is_null()
             || pipes.hw_vis.pipeline.is_null()
             || pipes.depth_resolve.pipeline.is_null()
             || (profile_live && pipes.live_query_pool.is_null())
@@ -362,6 +389,8 @@ impl Gpu {
         if bufs.hw_indirect.size < max_hw_cap * DRAW_INDIRECT_BYTES
             || bufs.sw_queue.size < max_sw_cap * 4
             || bufs.visible_clusters.size < max_vis_cap * 8
+            || bufs.post_candidates.size < max_vis_cap * 8
+            || bufs.post_dispatch.size < 32
             || bufs.bin_counts.size < bin_counts_bytes
             || bufs.bin_offsets.size < bin_offsets_bytes
             || bufs.bin_cursors.size < bin_counts_bytes
@@ -453,7 +482,8 @@ impl Gpu {
             self.destroy_buffer(&mut old);
         }
 
-        let geometry_or_instances_changed = pass.bufs.pool_epoch != frame.pool_epoch
+        let pool_epoch_changed = pass.bufs.pool_epoch != frame.pool_epoch;
+        let geometry_or_instances_changed = pool_epoch_changed
             || frame.pool_delta.is_some()
             || pass.bufs.uploaded_instances_hash != frame.instances_hash;
 
@@ -502,6 +532,7 @@ impl Gpu {
         let max_vis_u32 = u32::try_from(max_vis_cap).unwrap_or(0x00FF_FFFF);
 
         ensure_hiz_pyramid(self, &mut pass.bufs, width, height)?;
+        ensure_full_pipelines(self, &mut pass.pipes)?;
 
         let use_live_atlas = !pass.bufs.uploaded_has_color_override
             && !self.sampled_color.view.is_null()
@@ -509,6 +540,7 @@ impl Gpu {
         let (atlas_binding, mesh_and_atlas, atlas_grids, atlas_bases) =
             self.resolve_atlas_binding(pass, use_live_atlas);
 
+        let base_origin = if frame.relative_z != 0.0 { eye } else { [0.0; 3] };
         let views = self.build_view_passes(
             pass,
             width,
@@ -529,10 +561,11 @@ impl Gpu {
             mesh_and_atlas,
             atlas_grids,
             atlas_bases,
+            pool_epoch_changed,
             geometry_or_instances_changed,
         );
 
-        let cull_ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(240);
+        let cull_ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(320);
         let shade_ubo_bytes = u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(224);
         let gen = &mut pass.bufs.buf_generation;
         ensure_buffer(self, &mut pass.bufs.cull_ubo, gen, cull_ubo_bytes, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
@@ -555,6 +588,8 @@ impl Gpu {
         ensure_buffer(self, &mut pass.bufs.sw_queue, gen, sw_alloc, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.queue_cnt, gen, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.visible_clusters, gen, vis_cluster_alloc, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.post_candidates, gen, vis_cluster_alloc, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.post_dispatch, gen, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.vis_buffer, gen, vis_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.bin_counts, gen, bin_meta_alloc, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.bin_offsets, gen, bin_off_alloc, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
@@ -588,9 +623,16 @@ impl Gpu {
                 USAGE_TRANSFER_DST,
                 Memory::Readback,
             )?;
+            ensure_buffer(
+                self,
+                &mut pass.bufs.live_post_readback[slot],
+                gen,
+                32,
+                USAGE_TRANSFER_DST,
+                Memory::Readback,
+            )?;
         }
 
-        ensure_full_pipelines(self, &mut pass.pipes)?;
         ensure_hw_vis_framebuffer(self, &mut pass.pipes.hw_vis, width, height)?;
         let depth_fb = ensure_depth_resolve_framebuffer(
             self,
@@ -637,7 +679,16 @@ impl Gpu {
             pass.bufs.live_desc_key[slot] = flight_key;
         }
 
-        let used_hiz = views.first().is_some_and(|v| v.cull_ubo.counts_and_hiz[1] > 0);
+        let hiz_mode = views.first().map_or(0_u8, |v| {
+            if v.two_pass_hiz {
+                2
+            } else if v.cull_ubo.counts_and_hiz[1] > 0 {
+                1
+            } else {
+                0
+            }
+        });
+        let used_hiz = hiz_mode > 0;
         pass.bufs.last_hiz_used = used_hiz;
         pass.bufs.readback_counts_ready = readback_counts;
         pass.bufs.live_profile_pending[slot] = profile_live;
@@ -654,7 +705,7 @@ impl Gpu {
                 materials: material_count,
                 voxels: voxel_count,
                 pool_clusters,
-                hiz_used: used_hiz,
+                hiz_mode,
                 legacy_draws: leg.legacy_draws,
                 legacy_strand_tris: leg.legacy_strand_tris,
                 legacy_cutoff_tris: leg.legacy_cutoff_tris,
@@ -672,7 +723,10 @@ impl Gpu {
             hiz: used_hiz,
         };
 
-        let primary_vp = views.first().map(|v| v.view_proj);
+        let primary_vp = views
+            .first()
+            .filter(|v| v.build_hiz)
+            .map(|v| (v.view_proj, base_origin, eye));
         let dispatch = LiveDispatch {
             slot,
             width,
@@ -793,6 +847,7 @@ impl Gpu {
         mesh_and_atlas: [u32; 4],
         atlas_grids: [i32; 4],
         atlas_bases: [u32; 4],
+        pool_epoch_changed: bool,
         geometry_or_instances_changed: bool,
     ) -> Vec<ViewPass> {
         let full_w = i32::try_from(width).unwrap_or(i32::MAX);
@@ -870,14 +925,40 @@ impl Gpu {
             }
 
             let is_ortho = parallel_half > 0.0;
-            let use_hiz = !pass.hiz_disabled
+            let can_hiz = !pass.hiz_disabled
                 && !zoomed
                 && !is_ortho
-                && !geometry_or_instances_changed
+                && !pool_epoch_changed
                 && pass.bufs.hiz_populated
-                && pass.bufs.hiz_dims == (width, height)
-                && pass.bufs.prev_view_proj == Some(raw_vp);
-            let (hiz_w, hiz_h) = if use_hiz { (width, height) } else { (0, 0) };
+                && pass.bufs.hiz_dims == (width, height);
+            let (hiz_w, hiz_h, two_pass_hiz, prev_vp_adj, prev_cam_in_cur) = if can_hiz {
+                if let Some((prev_vp, prev_origin, prev_eye)) = pass.bufs.prev_view_proj {
+                    if prev_vp == raw_vp
+                        && prev_origin == base_origin
+                        && !geometry_or_instances_changed
+                    {
+                        (width, height, false, raw_vp, cam_pos)
+                    } else if pass.pipes.hw_vis.draw_indirect_count_fn.is_some() {
+                        (
+                            width,
+                            height,
+                            true,
+                            reproject_prev_vp(prev_vp, prev_origin, base_origin),
+                            [
+                                prev_eye[0] - base_origin[0],
+                                prev_eye[1] - base_origin[1],
+                                prev_eye[2] - base_origin[2],
+                            ],
+                        )
+                    } else {
+                        (0, 0, false, raw_vp, cam_pos)
+                    }
+                } else {
+                    (0, 0, false, raw_vp, cam_pos)
+                }
+            } else {
+                (0, 0, false, raw_vp, cam_pos)
+            };
 
             let tan_half_fov = if raw_vp[5].abs() > 1.0e-4 {
                 1.0 / raw_vp[5].abs()
@@ -916,10 +997,18 @@ impl Gpu {
                 f32::from_bits(self.scope_portal[11]),
             ];
 
+            let cull_flags = u32::from(zoomed) | (u32::from(is_ortho) << 1);
             let cull_ubo = ClusterCullUniforms {
                 view_proj: raw_vp,
+                prev_view_proj: prev_vp_adj,
                 frustum_planes: extract_normalized_frustum_planes(raw_vp),
                 cam_pos_and_near: [cam_pos[0], cam_pos[1], cam_pos[2], near_plane],
+                prev_cam_and_far: [
+                    prev_cam_in_cur[0],
+                    prev_cam_in_cur[1],
+                    prev_cam_in_cur[2],
+                    max_view_dist,
+                ],
                 viewport_and_lod: [
                     u32_to_f32(height.max(1)),
                     tan_half_fov,
@@ -928,7 +1017,7 @@ impl Gpu {
                 ],
                 counts_and_hiz: [0, hiz_w, hiz_h, MAX_PAGE_REQUESTS],
                 scale_and_capacities: [1.0, 1.0, u32_to_f32(max_hw_u32), u32_to_f32(max_sw_u32)],
-                inst_and_residency: [instance_count, total_work, group_residency_offset, u32::from(zoomed)],
+                inst_and_residency: [instance_count, total_work, group_residency_offset, cull_flags],
             };
             let sw_ubo = SwRasterUniforms {
                 view_proj: raw_vp,
@@ -964,6 +1053,7 @@ impl Gpu {
                 voxel_ubo,
                 shade_ubo,
                 build_hiz: !zoomed && !is_ortho,
+                two_pass_hiz,
             });
         }
         views
@@ -1319,6 +1409,7 @@ impl Gpu {
         let slot = d.slot;
         let cull_groups = d.total_work.div_ceil(64).max(1);
         let init_queue_cnt: [u32; 8] = [0, 1, 1, 0, 0, d.max_vis_clusters, 0, 0];
+        let init_post_dispatch: [u32; 8] = [0, 1, 1, 0, 0, 0, 0, d.max_vis_clusters];
         let bin_counts_bytes = u64::from(d.material_count).saturating_mul(4).max(4);
         let qpool = if d.profile_live { pipes.live_query_pool } else { std::ptr::null_mut() };
         let qbase = u32::try_from(slot).unwrap_or(0).saturating_mul(LIVE_QUERY_STRIDE);
@@ -1406,6 +1497,8 @@ impl Gpu {
                 bufs.grass_cover[slot].buffer,
                 bufs.dyn_spheres[slot].buffer,
                 bufs.visible_clusters.buffer,
+                bufs.post_candidates.buffer,
+                bufs.post_dispatch.buffer,
                 bufs.vis_buffer.buffer,
                 bufs.bin_counts.buffer,
                 bufs.bin_offsets.buffer,
@@ -1463,9 +1556,9 @@ impl Gpu {
                     cmd_buffer_barriers(
                         self,
                         cmd,
-                        TRANSFER_STAGE | COMPUTE_STAGE | FRAGMENT_STAGE | LATE_FRAG_STAGE,
+                        TRANSFER_STAGE | COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE | LATE_FRAG_STAGE,
                         TRANSFER_STAGE,
-                        TRANSFER_READ | SHADER_READ | SHADER_WRITE,
+                        TRANSFER_READ | INDIRECT_READ | SHADER_READ | SHADER_WRITE,
                         TRANSFER_WRITE,
                         &[
                             bufs.cull_ubo.buffer,
@@ -1480,6 +1573,8 @@ impl Gpu {
                             bufs.feedback_cnt.buffer,
                             bufs.hw_indirect.buffer,
                             bufs.queue_cnt.buffer,
+                            bufs.post_candidates.buffer,
+                            bufs.post_dispatch.buffer,
                         ],
                     );
                     if d.interleave_legacy {
@@ -1500,7 +1595,7 @@ impl Gpu {
                     cmd,
                     bufs.cull_ubo.buffer,
                     0,
-                    u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(240),
+                    u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(320),
                     pod_bytes(&view.cull_ubo).as_ptr().cast(),
                 );
                 (self.fns.cmd_update_buffer)(
@@ -1543,6 +1638,13 @@ impl Gpu {
                     32,
                     pod_bytes(&init_queue_cnt).as_ptr().cast(),
                 );
+                (self.fns.cmd_update_buffer)(
+                    cmd,
+                    bufs.post_dispatch.buffer,
+                    0,
+                    32,
+                    pod_bytes(&init_post_dispatch).as_ptr().cast(),
+                );
                 cmd_buffer_barriers(
                     self,
                     cmd,
@@ -1561,6 +1663,7 @@ impl Gpu {
                         bufs.feedback_cnt.buffer,
                         bufs.hw_indirect.buffer,
                         bufs.queue_cnt.buffer,
+                        bufs.post_dispatch.buffer,
                     ],
                 );
 
@@ -1569,8 +1672,19 @@ impl Gpu {
                 }
 
                 if d.total_work > 0 {
-                    // Stage 1: Cluster Cull (heterogeneous Candidates)
+                    // Stage 1: Cluster Cull (heterogeneous Candidates; Pass 1 in 2-pass Hi-Z)
+                    let pass1_push = CullPush {
+                        pass_mode: u32::from(view.two_pass_hiz),
+                    };
                     bind_compute_set(self, cmd, &pipes.cull, pipes.cull.desc_sets[slot]);
+                    (self.fns.cmd_push)(
+                        cmd,
+                        pipes.cull.pipe_layout,
+                        0x20,
+                        0,
+                        4,
+                        pod_bytes(&pass1_push).as_ptr().cast(),
+                    );
                     (self.fns.cmd_dispatch)(cmd, cull_groups, 1, 1);
                     cmd_buffer_barriers(
                         self,
@@ -1586,12 +1700,14 @@ impl Gpu {
                             bufs.queue_cnt.buffer,
                             bufs.requests.buffer,
                             bufs.feedback_cnt.buffer,
+                            bufs.post_candidates.buffer,
+                            bufs.post_dispatch.buffer,
                         ],
                     );
                     if !vqpool.is_null() {
                         (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 2);
                     }
-                    if view_idx == 0 && d.readback_counts {
+                    if !view.two_pass_hiz && view_idx == 0 && d.readback_counts {
                         cmd_copy_buffer(self, cmd, bufs.queue_cnt.buffer, 0, bufs.counts_readback.buffer, 0, 32);
                         cmd_buffer_barriers(
                             self,
@@ -1637,10 +1753,133 @@ impl Gpu {
                     if !vqpool.is_null() {
                         (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 4);
                     }
+
+                    if view.two_pass_hiz {
+                        // Stage 2b-Post: Build current-frame Hi-Z from Pass 1, then re-cull & raster
+                        // disoccluded candidates into the same visibility buffer with zero holes.
+                        cmd_buffer_barriers(
+                            self,
+                            cmd,
+                            COMPUTE_STAGE | FRAGMENT_STAGE,
+                            COMPUTE_STAGE,
+                            SHADER_WRITE,
+                            SHADER_READ,
+                            &[bufs.vis_buffer.buffer],
+                        );
+                        record_hiz_build(self, cmd, pipes, bufs, d.width, d.height);
+                        if !vqpool.is_null() {
+                            (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 14);
+                        }
+
+                        cmd_buffer_barriers(
+                            self,
+                            cmd,
+                            COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE,
+                            COMPUTE_STAGE,
+                            SHADER_READ | SHADER_WRITE | INDIRECT_READ,
+                            SHADER_READ | SHADER_WRITE,
+                            &[
+                                bufs.visible_clusters.buffer,
+                                bufs.hw_indirect.buffer,
+                                bufs.sw_queue.buffer,
+                                bufs.queue_cnt.buffer,
+                                bufs.post_dispatch.buffer,
+                            ],
+                        );
+                        bind_compute(self, cmd, &pipes.post_args);
+                        (self.fns.cmd_dispatch)(cmd, 1, 1, 1);
+                        cmd_buffer_barriers(
+                            self,
+                            cmd,
+                            COMPUTE_STAGE,
+                            COMPUTE_STAGE | DRAW_INDIRECT_STAGE,
+                            SHADER_WRITE,
+                            SHADER_READ | SHADER_WRITE | INDIRECT_READ,
+                            &[bufs.queue_cnt.buffer, bufs.post_dispatch.buffer],
+                        );
+
+                        let pass2_push = CullPush { pass_mode: 2 };
+                        bind_compute_set(self, cmd, &pipes.cull, pipes.cull.desc_sets[slot]);
+                        (self.fns.cmd_push)(
+                            cmd,
+                            pipes.cull.pipe_layout,
+                            0x20,
+                            0,
+                            4,
+                            pod_bytes(&pass2_push).as_ptr().cast(),
+                        );
+                        (self.fns.cmd_dispatch_indirect)(cmd, bufs.post_dispatch.buffer, 0);
+                        cmd_buffer_barriers(
+                            self,
+                            cmd,
+                            COMPUTE_STAGE,
+                            COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE | TRANSFER_STAGE,
+                            SHADER_READ | SHADER_WRITE,
+                            SHADER_READ | SHADER_WRITE | INDIRECT_READ | TRANSFER_READ,
+                            &[
+                                bufs.visible_clusters.buffer,
+                                bufs.hw_indirect.buffer,
+                                bufs.sw_queue.buffer,
+                                bufs.queue_cnt.buffer,
+                                bufs.vis_buffer.buffer,
+                            ],
+                        );
+                        if !vqpool.is_null() {
+                            (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 12);
+                        }
+                        if view_idx == 0 && d.readback_counts {
+                            cmd_copy_buffer(self, cmd, bufs.queue_cnt.buffer, 0, bufs.counts_readback.buffer, 0, 32);
+                            cmd_buffer_barriers(
+                                self,
+                                cmd,
+                                TRANSFER_STAGE,
+                                HOST_STAGE,
+                                TRANSFER_WRITE,
+                                HOST_READ,
+                                &[bufs.counts_readback.buffer],
+                            );
+                        }
+
+                        record_hw_vis_pass(
+                            self,
+                            cmd,
+                            &pipes.hw_vis,
+                            bufs,
+                            d.width,
+                            d.height,
+                            &view.view_proj,
+                            view.scissor_i32,
+                            view.circle_mask,
+                            d.max_hw_draws,
+                            slot,
+                        );
+                        cmd_buffer_barriers(
+                            self,
+                            cmd,
+                            FRAGMENT_STAGE,
+                            COMPUTE_STAGE,
+                            SHADER_WRITE,
+                            SHADER_READ | SHADER_WRITE,
+                            &[bufs.vis_buffer.buffer],
+                        );
+
+                        bind_compute_set(self, cmd, &pipes.sw_raster, pipes.sw_raster.desc_sets[slot]);
+                        (self.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, 0);
+                        if !vqpool.is_null() {
+                            (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 13);
+                        }
+                    } else if !vqpool.is_null() {
+                        (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 14);
+                        (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 12);
+                        (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 13);
+                    }
                 } else if !vqpool.is_null() {
                     (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 2);
                     (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 3);
                     (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 4);
+                    (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 14);
+                    (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 12);
+                    (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 13);
                 }
 
                 // Stage 2c: Voxel Compute Raster (distant porous foliage bricks)
@@ -1674,7 +1913,12 @@ impl Gpu {
                     COMPUTE_STAGE | FRAGMENT_STAGE | TRANSFER_STAGE,
                     SHADER_WRITE,
                     SHADER_READ | TRANSFER_READ,
-                    &[bufs.vis_buffer.buffer, bufs.visible_clusters.buffer, bufs.queue_cnt.buffer],
+                    &[
+                        bufs.vis_buffer.buffer,
+                        bufs.visible_clusters.buffer,
+                        bufs.queue_cnt.buffer,
+                        bufs.post_dispatch.buffer,
+                    ],
                 );
                 if !vqpool.is_null() {
                     cmd_copy_buffer(
@@ -1686,6 +1930,15 @@ impl Gpu {
                         0,
                         32,
                     );
+                    cmd_copy_buffer(
+                        self,
+                        cmd,
+                        bufs.post_dispatch.buffer,
+                        0,
+                        bufs.live_post_readback[slot].buffer,
+                        0,
+                        32,
+                    );
                     cmd_buffer_barriers(
                         self,
                         cmd,
@@ -1693,7 +1946,10 @@ impl Gpu {
                         HOST_STAGE,
                         TRANSFER_WRITE,
                         HOST_READ,
-                        &[bufs.live_counts_readback[slot].buffer],
+                        &[
+                            bufs.live_counts_readback[slot].buffer,
+                            bufs.live_post_readback[slot].buffer,
+                        ],
                     );
                 }
 
@@ -1780,6 +2036,8 @@ fn compute_shared_desc_key(bufs: &PersistentBuffers) -> u64 {
     let mut h = DefaultHasher::new();
     for buf in [
         &bufs.vis_buffer,
+        &bufs.queue_cnt,
+        &bufs.post_dispatch,
         &bufs.bin_counts,
         &bufs.bin_offsets,
         &bufs.bin_cursors,
@@ -1827,6 +2085,8 @@ fn compute_flight_desc_key(
         &bufs.sw_queue,
         &bufs.queue_cnt,
         &bufs.visible_clusters,
+        &bufs.post_candidates,
+        &bufs.post_dispatch,
         &bufs.vis_buffer,
         &bufs.bin_counts,
         &bufs.bin_offsets,
@@ -1851,6 +2111,23 @@ fn compute_flight_desc_key(
     atlas.color_layout.hash(&mut h);
     atlas.normal_layout.hash(&mut h);
     h.finish().max(1)
+}
+
+fn reproject_prev_vp(
+    mut prev_vp: [f32; 16],
+    prev_origin: [f32; 3],
+    cur_origin: [f32; 3],
+) -> [f32; 16] {
+    let dx = cur_origin[0] - prev_origin[0];
+    let dy = cur_origin[1] - prev_origin[1];
+    let dz = cur_origin[2] - prev_origin[2];
+    if dx != 0.0 || dy != 0.0 || dz != 0.0 {
+        for row in 0..4 {
+            prev_vp[12 + row] +=
+                prev_vp[row] * dx + prev_vp[4 + row] * dy + prev_vp[8 + row] * dz;
+        }
+    }
+    prev_vp
 }
 
 fn adjust_monitor_projection(

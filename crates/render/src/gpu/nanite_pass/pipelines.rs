@@ -18,6 +18,8 @@ use crate::nanite_vis::{
 
 static NANITE_SHADE_ARGS_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/nanite_shade_args.comp.spv"));
+static NANITE_POST_ARGS_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/nanite_post_args.comp.spv"));
 
 const COMPUTE_SHADER_STAGE: u32 = 0x20;
 const DESC_COMBINED_SAMPLER: u32 = 1;
@@ -81,6 +83,7 @@ impl ComputeStage {
 
 pub(super) struct PersistentPipelines {
     pub(super) cull: ComputeStage,
+    pub(super) post_args: ComputeStage,
     pub(super) sw_raster: ComputeStage,
     pub(super) voxel_raster: ComputeStage,
     pub(super) classify: ComputeStage,
@@ -103,6 +106,7 @@ impl Default for PersistentPipelines {
     fn default() -> Self {
         Self {
             cull: ComputeStage::default(),
+            post_args: ComputeStage::default(),
             sw_raster: ComputeStage::default(),
             voxel_raster: ComputeStage::default(),
             classify: ComputeStage::default(),
@@ -144,6 +148,7 @@ impl PersistentPipelines {
         self.hw_vis.destroy(gpu);
         self.depth_resolve.destroy(gpu);
         self.cull.destroy(gpu);
+        self.post_args.destroy(gpu);
         self.sw_raster.destroy(gpu);
         self.voxel_raster.destroy(gpu);
         self.classify.destroy(gpu);
@@ -345,9 +350,18 @@ pub(super) fn ensure_cmd_and_cull(
             binding(11, DESC_STORAGE_BUFFER),
             binding(12, DESC_STORAGE_BUFFER),
             binding(13, DESC_STORAGE_BUFFER),
+            binding(14, DESC_STORAGE_BUFFER),
+            binding(15, DESC_STORAGE_BUFFER),
         ];
-        let (stage, _) = build_stage_n(gpu, &bindings, 0, CLUSTER_CULL_SPV, 2, "nanite cluster cull")?;
+        let (stage, _) = build_stage_n(gpu, &bindings, 4, CLUSTER_CULL_SPV, 2, "nanite cluster cull")?;
         pipes.cull = stage;
+    }
+    if pipes.post_args.pipeline.is_null() {
+        let bindings = [
+            binding(0, DESC_STORAGE_BUFFER),
+            binding(1, DESC_STORAGE_BUFFER),
+        ];
+        pipes.post_args = build_stage(gpu, &bindings, 0, NANITE_POST_ARGS_SPV, "nanite post args")?;
     }
     Ok(())
 }
@@ -515,6 +529,8 @@ pub(super) fn update_cull_descriptors(
             bufs.candidates[flight].buffer,
             bufs.visible_clusters.buffer,
             bufs.dyn_spheres[flight].buffer,
+            bufs.post_candidates.buffer,
+            bufs.post_dispatch.buffer,
         ],
     )
 }
@@ -551,6 +567,13 @@ pub(super) fn update_shared_descriptors(
 ) -> Result<(), String> {
     update_depth_resolve_descriptors(gpu, &pipes.depth_resolve, bufs)?;
     update_hiz_descriptors(gpu, pipes, bufs)?;
+
+    write_storage_bindings_from(
+        gpu,
+        pipes.post_args.desc_set,
+        0,
+        &[bufs.queue_cnt.buffer, bufs.post_dispatch.buffer],
+    )?;
 
     write_storage_bindings_from(
         gpu,

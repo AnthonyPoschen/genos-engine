@@ -275,6 +275,7 @@ fn write_shader_glue(
         "vis_hw.frag",
         "vis_classify.comp",
         "nanite_shade_args.comp",
+        "nanite_post_args.comp",
         "vis_shade.comp",
         "cluster_sw_raster.comp",
         "cluster_voxel_raster.comp",

@@ -23,14 +23,23 @@ pub(super) const GBUF_HEADER_BYTES: u64 = 16;
 #[derive(Clone, Copy)]
 pub(super) struct ClusterCullUniforms {
     pub(super) view_proj: [f32; 16],
+    pub(super) prev_view_proj: [f32; 16],
     pub(super) frustum_planes: [[f32; 4]; 6],
     pub(super) cam_pos_and_near: [f32; 4],
+    pub(super) prev_cam_and_far: [f32; 4],
     pub(super) viewport_and_lod: [f32; 4],
     pub(super) counts_and_hiz: [u32; 4],
     pub(super) scale_and_capacities: [f32; 4],
     pub(super) inst_and_residency: [u32; 4],
 }
-const _: () = assert!(size_of::<ClusterCullUniforms>() == 240);
+const _: () = assert!(size_of::<ClusterCullUniforms>() == 320);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct CullPush {
+    pub(super) pass_mode: u32,
+}
+const _: () = assert!(size_of::<CullPush>() == 4);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -138,7 +147,7 @@ pub(super) struct LiveProfileMeta {
     pub(super) materials: u32,
     pub(super) voxels: u32,
     pub(super) pool_clusters: u32,
-    pub(super) hiz_used: bool,
+    pub(super) hiz_mode: u8,
     pub(super) legacy_draws: u32,
     pub(super) legacy_strand_tris: u64,
     pub(super) legacy_cutoff_tris: u64,
@@ -180,6 +189,8 @@ pub(super) struct PersistentBuffers {
     pub(super) sw_queue: Buffer,
     pub(super) queue_cnt: Buffer,
     pub(super) visible_clusters: Buffer,
+    pub(super) post_candidates: Buffer,
+    pub(super) post_dispatch: Buffer,
     pub(super) vis_buffer: Buffer,
     pub(super) bin_counts: Buffer,
     pub(super) bin_offsets: Buffer,
@@ -189,6 +200,7 @@ pub(super) struct PersistentBuffers {
     pub(super) gbuf: Buffer,
     pub(super) counts_readback: Buffer,
     pub(super) live_counts_readback: [Buffer; 2],
+    pub(super) live_post_readback: [Buffer; 2],
     pub(super) live_profile_pending: [bool; 2],
     pub(super) live_profile_meta: [LiveProfileMeta; 2],
     pub(super) next_legacy_meta: LiveProfileMeta,
@@ -200,7 +212,7 @@ pub(super) struct PersistentBuffers {
     pub(super) hiz_mips: u32,
     pub(super) hiz_ready: bool,
     pub(super) hiz_populated: bool,
-    pub(super) prev_view_proj: Option<[f32; 16]>,
+    pub(super) prev_view_proj: Option<([f32; 16], [f32; 3], [f32; 3])>,
     pub(super) color_image: Image,
     pub(super) color_dims: (u32, u32),
     pub(super) color_ready: bool,
@@ -252,10 +264,13 @@ impl Default for PersistentBuffers {
             req_seen: Buffer::empty(), requests: Buffer::empty(), feedback_cnt: Buffer::empty(),
             hw_indirect: Buffer::empty(), sw_queue: Buffer::empty(), queue_cnt: Buffer::empty(),
             visible_clusters: Buffer::empty(),
+            post_candidates: Buffer::empty(),
+            post_dispatch: Buffer::empty(),
             vis_buffer: Buffer::empty(), bin_counts: Buffer::empty(), bin_offsets: Buffer::empty(),
             bin_cursors: Buffer::empty(), bin_pixels: Buffer::empty(),
             shade_indirect: Buffer::empty(), gbuf: Buffer::empty(), counts_readback: Buffer::empty(),
             live_counts_readback: [Buffer::empty(), Buffer::empty()],
+            live_post_readback: [Buffer::empty(), Buffer::empty()],
             live_profile_pending: [false; 2],
             live_profile_meta: [LiveProfileMeta::default(); 2],
             next_legacy_meta: LiveProfileMeta::default(),
@@ -310,6 +325,7 @@ impl PersistentBuffers {
             &mut self.grass_cover,
             &mut self.dyn_spheres,
             &mut self.live_counts_readback,
+            &mut self.live_post_readback,
         ] {
             for buf in pair {
                 gpu.destroy_buffer(buf);
@@ -320,7 +336,8 @@ impl PersistentBuffers {
             &mut self.clusters, &mut self.vertices, &mut self.indices, &mut self.residency,
             &mut self.dummy_skin, &mut self.req_seen, &mut self.requests,
             &mut self.feedback_cnt, &mut self.hw_indirect, &mut self.sw_queue, &mut self.queue_cnt,
-            &mut self.visible_clusters, &mut self.vis_buffer,
+            &mut self.visible_clusters, &mut self.post_candidates, &mut self.post_dispatch,
+            &mut self.vis_buffer,
             &mut self.bin_counts, &mut self.bin_offsets, &mut self.bin_cursors,
             &mut self.bin_pixels, &mut self.shade_indirect, &mut self.gbuf,
             &mut self.counts_readback, &mut self.gbuf_readback, &mut self.tex_staging,

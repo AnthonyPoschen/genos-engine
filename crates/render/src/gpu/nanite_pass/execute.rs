@@ -5,7 +5,8 @@ use std::ptr::{from_ref, null};
 
 use super::super::{check, pod_bytes, tick_delta, Gpu, Handle};
 use super::buffers::{
-    u64_to_f64, ClassifyPush, PersistentBuffers, ShadeArgsPush, ShadePush, GBUF_HEADER_BYTES,
+    u64_to_f64, ClassifyPush, CullPush, PersistentBuffers, ShadeArgsPush, ShadePush,
+    GBUF_HEADER_BYTES,
 };
 use super::graphics::record_hw_vis_pass;
 use super::pipelines::PersistentPipelines;
@@ -128,7 +129,9 @@ pub(super) fn record_and_submit_cull(
         if !pipes.query_pool.is_null() {
             (gpu.fns.cmd_reset_query)(cmd, pipes.query_pool, 0, dispatches.saturating_mul(2));
         }
+        let cull_push = CullPush { pass_mode: 0 };
         bind_compute_set(gpu, cmd, &pipes.cull, pipes.cull.desc_sets[0]);
+        (gpu.fns.cmd_push)(cmd, pipes.cull.pipe_layout, 0x20, 0, 4, pod_bytes(&cull_push).as_ptr().cast());
         for iter in 0..dispatches {
             (gpu.fns.cmd_fill_buffer)(cmd, bufs.req_seen.buffer, 0, residency_bytes, 0);
             (gpu.fns.cmd_fill_buffer)(cmd, bufs.feedback_cnt.buffer, 0, 16, 0);
@@ -250,8 +253,10 @@ pub(super) fn record_and_submit_full(
             cmd_memory_barrier(gpu, cmd, TRANSFER_STAGE | COMPUTE_STAGE, COMPUTE_STAGE | DRAW_INDIRECT_STAGE, TRANSFER_WRITE | SHADER_WRITE, SHADER_READ | SHADER_WRITE | INDIRECT_READ);
 
             // Stage 1: Cluster Cull
+            let cull_push = CullPush { pass_mode: 0 };
             write_ts(gpu, cmd, pipes.query_pool, TOP_OF_PIPE_STAGE, qbase);
             bind_compute_set(gpu, cmd, &pipes.cull, pipes.cull.desc_sets[0]);
+            (gpu.fns.cmd_push)(cmd, pipes.cull.pipe_layout, 0x20, 0, 4, pod_bytes(&cull_push).as_ptr().cast());
             (gpu.fns.cmd_dispatch)(cmd, cull_groups, 1, 1);
             cmd_memory_barrier(
                 gpu,

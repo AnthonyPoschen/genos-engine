@@ -1,0 +1,40 @@
+#version 450
+
+// Converts Pass-1 Hi-Z occluded candidate count into Pass-2 indirect dispatch
+// arguments and resets per-pass HW/SW draw counters while preserving `visible_count`.
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) buffer QueueCounts {
+    uint sw_cluster_count;
+    uint sw_dispatch_y;
+    uint sw_dispatch_z;
+    uint hw_draw_count;
+    uint visible_count;
+    uint max_visible_clusters;
+    uint tracked_visible_count;
+    uint pad2;
+};
+
+layout(std430, binding = 1) buffer PostDispatch {
+    uint post_groups_x;
+    uint post_groups_y;
+    uint post_groups_z;
+    uint post_count;
+    uint pass1_hw_count;
+    uint pass1_sw_count;
+    uint pass2_post_count;
+    uint max_post_candidates;
+};
+
+void main() {
+    uint clamped_post = min(post_count, max_post_candidates);
+    post_groups_x = (clamped_post + 63u) / 64u;
+    post_groups_y = 1u;
+    post_groups_z = 1u;
+    pass1_hw_count = hw_draw_count;
+    pass1_sw_count = sw_cluster_count;
+    pass2_post_count = clamped_post;
+    sw_cluster_count = 0u;
+    hw_draw_count = 0u;
+}

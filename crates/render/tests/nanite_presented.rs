@@ -998,3 +998,107 @@ fn nanite_skinned_character_dqs_morph_hidden_and_correctives_present() {
         "expected DQS rotation + morph + correctives to move >= 500 pixels, got {pose_changed_pixels}"
     );
 }
+
+#[test]
+fn nanite_two_pass_hiz_disoccludes_on_first_moved_camera_frame() {
+    use genos_scene::{Shape, Solid};
+
+    let width = 640_u32;
+    let height = 360_u32;
+    let Ok(mut renderer) = Renderer::open_offscreen(width, height) else {
+        panic!("Renderer::open_offscreen({width}, {height}) failed");
+    };
+
+    let mut scene = build_lit_scene();
+    scene.sky = None;
+    // Near neutral-gray occluder pillar on the left/center that hides the green target from pose A.
+    scene.push_solid(Solid {
+        shape: Shape::Square,
+        position: Vec3::new(-0.3, 0.0, -2.0),
+        size: 2.2,
+        height: 4.0,
+        color: [0.35, 0.35, 0.38],
+        absorption: 0.0,
+        reflectance: -1.0,
+        color_mix: -1.0,
+    });
+    // Bright emerald-green target behind the occluder pillar.
+    scene.push_solid(Solid {
+        shape: Shape::Square,
+        position: Vec3::new(-0.2, 0.0, -5.2),
+        size: 1.5,
+        height: 3.0,
+        color: [0.05, 0.65, 0.08],
+        absorption: 0.0,
+        reflectance: -1.0,
+        color_mix: -1.0,
+    });
+    let world = World::from_scene(scene);
+
+    let count_green = |pixels: &[u8]| -> u32 {
+        let mut n = 0_u32;
+        for bgra in pixels.chunks_exact(4) {
+            let (b, g, r) = (bgra[0], bgra[1], bgra[2]);
+            if g > 55 && g > r.saturating_add(25) && g > b.saturating_add(25) {
+                n = n.saturating_add(1);
+            }
+        }
+        n
+    };
+
+    // Pose A: target is completely hidden behind the near gray pillar (populates Frame 1/2 Hi-Z).
+    let mut pose_a = Camera::new(0.0, 1.8, 0.0);
+    pose_a.position = Vec3::new(-0.3, 1.8, 1.4);
+    pose_a.pitch = -0.02;
+    let mut occluded_pixels = Vec::new();
+    for _ in 0..2 {
+        occluded_pixels = renderer
+            .draw(&world, &pose_a, true)
+            .expect("Renderer::draw pose A failed")
+            .expect("no readback pixels");
+    }
+    let occluded_green = count_green(&occluded_pixels);
+    assert_eq!(
+        occluded_green, 0,
+        "target behind near pillar must be occluded in Pose A, got {occluded_green} green pixels"
+    );
+
+    // Pose B: camera strafes right and turns left so the green target is newly disoccluded
+    // while still projecting behind Pose A's pillar in previous-frame Hi-Z.
+    let mut pose_b = Camera::new(0.0, 1.8, 0.0);
+    pose_b.position = Vec3::new(2.6, 1.8, 1.4);
+    pose_b.yaw = -0.36;
+    pose_b.pitch = -0.02;
+    let disoccluded_pixels = renderer
+        .draw(&world, &pose_b, true)
+        .expect("Renderer::draw pose B failed")
+        .expect("no readback pixels");
+    let stats_b = renderer.skin_draw_stats();
+    let disoccluded_green = count_green(&disoccluded_pixels);
+
+    // Reference at Pose B with Hi-Z disabled.
+    renderer.set_skin_draws_enabled(false);
+    let ref_pixels = renderer
+        .draw(&world, &pose_b, true)
+        .expect("Renderer::draw pose B ref failed")
+        .expect("no readback pixels");
+    let ref_green = count_green(&ref_pixels);
+
+    println!(
+        "NANITE_TWO_PASS_HIZ occluded_green={occluded_green} disoccluded_green={disoccluded_green} ref_green={ref_green} hiz_active={}",
+        stats_b.hiz
+    );
+    assert!(
+        stats_b.hiz,
+        "2-pass moving-camera Hi-Z must stay active on the moved frame"
+    );
+    assert!(
+        ref_green >= 2_500,
+        "expected >= 2500 reference green pixels at Pose B, got {ref_green}"
+    );
+    let diff = disoccluded_green.abs_diff(ref_green);
+    assert!(
+        diff * 50 <= ref_green,
+        "first moved frame with 2-pass Hi-Z must match Hi-Z-off reference within 2% (got {disoccluded_green} vs ref {ref_green})"
+    );
+}

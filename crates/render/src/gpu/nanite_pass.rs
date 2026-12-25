@@ -300,8 +300,10 @@ impl Gpu {
         let max_vis_u32 = u32::try_from(max_vis_cap).unwrap_or(0x00FF_FFFF);
         let uniforms = ClusterCullUniforms {
             view_proj,
+            prev_view_proj: view_proj,
             frustum_planes: extract_normalized_frustum_planes(view_proj),
             cam_pos_and_near: [eye[0], eye[1], eye[2], DEFAULT_NEAR_PLANE_M],
+            prev_cam_and_far: [eye[0], eye[1], eye[2], 0.0],
             viewport_and_lod: [
                 u32_to_f32(height.max(1)),
                 (60.0_f32.to_radians() * 0.5).tan(),
@@ -318,7 +320,7 @@ impl Gpu {
             inst_and_residency: [instance_count, total_work, group_residency_offset, 0],
         };
 
-        let ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(240);
+        let ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(320);
         let req_bytes = u64::from(MAX_PAGE_REQUESTS)
             * u64::try_from(size_of::<GpuPageRequest>()).unwrap_or(16);
 
@@ -342,6 +344,8 @@ impl Gpu {
         ensure_buffer(self, &mut pass.bufs.queue_cnt, gen, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.candidates[0], gen, 16, USAGE_STORAGE, Memory::Upload)?;
         ensure_buffer(self, &mut pass.bufs.visible_clusters, gen, max_vis_cap * 8, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.post_candidates, gen, 16, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.post_dispatch, gen, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.instances[0], gen, instance_bytes, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&pass.bufs.instances[0], pod_slice(inst_transforms))?;
         ensure_buffer(self, &mut pass.bufs.dyn_spheres[0], gen, 16, USAGE_STORAGE, Memory::Upload)?;
