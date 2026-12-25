@@ -269,6 +269,6 @@ All six phases (Phases 0–6) are implemented, compiled to Vulkan 1.3 SPIR-V, an
 - `64v/128t`: 59 clusters, 3.68 vertex reuse ratio, 38.1 bytes/triangle (fits NVIDIA 64v/126t mesh-shader output limit)
 - `128v/128t`: 37 clusters, 3.92 vertex reuse ratio, 36.5 bytes/triangle (lowest cluster count and bytes/triangle)
 
-### Next hardware validation (owner PC)
+### Production cutover validation (26 Dec 2026)
 
-Run `debug/geometry` release benchmarks on the RTX 4070 (1440p High <= 8.3 ms) and GTX 1060 (1080p Low <= 16.6 ms Tier 0/1 fallback) to lock the final default cluster size (`64v/128t` vs `128v/128t`) from live GPU frame timings.
+All six production cutover stages (Stages 1–6) are complete on branch `nanite/production-cutover`. `NanitePass` now handles all opaque 3D geometry with a free-list GPU pool (`MAX_POOL_SSBO_BYTES = 1984 MiB`), parallel and background runtime clustering, live post-fence `GpuPageRequest` feedback + `ClusterStreamPool` residency for cooked `.gcook` v3 DAGs, and `GeometrySettings` wiring. On RTX 4070 `assault-element` (`long_rise_turn_profile`, 65 km valley, `15,555` meshes), Stage 6 achieves `1637.9 ms` Frame 1 (vs `1767.2 ms` Legacy), `1937.3 ms` cold Lap 0 / `92.3 ms` max hitch / `8 >50ms` frames (vs `2105.4 ms` / `102.2 ms` / `13 >50ms` Legacy), `992.8 ms` warm Lap 1 / `0 >20ms` frames (vs `1041.3 ms` Legacy), and `1.399 ms` median `gbuffer` GPU time (vs `3.029 ms` Legacy, 2.17x faster). Full stage checklists and evidence live in [nanite-production-cutover-plan.md](nanite-production-cutover-plan.md).
