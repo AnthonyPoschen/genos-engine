@@ -395,6 +395,15 @@ impl ClusterStreamPool {
 
         let _reclaimed = self.evict_retired(frame);
         self.evict_expired_relevancy(frame);
+        let over = self
+            .active_vram_bytes()
+            .saturating_sub(self.budget.max_resident_bytes);
+        if over > 0 {
+            let _ = self.evict_for_bytes(frame, over);
+            if self.budget.in_flight_frames == 0 {
+                let _ = self.evict_retired(frame);
+            }
+        }
 
         let stale_pending: Vec<PageKey> = self
             .pending

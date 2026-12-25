@@ -526,7 +526,7 @@ fn build_runtime_clusters_inner(
             })
             .collect()
     };
-    let mut tris = raw_tris;
+    let tris = raw_tris;
 
     if tris.is_empty() {
         return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -595,28 +595,37 @@ fn build_runtime_clusters_inner(
         .collect();
     order.sort_unstable_by_key(|&(code, ti)| (code, ti));
 
-    let sorted_tris: Vec<[u32; 3]> = order.into_iter().map(|(_, ti)| tris[ti]).collect();
-    tris = sorted_tris;
+    let est_clusters = tris.len().div_ceil(MAX_CLUSTER_TRIS).max(1);
+    let mut out_clusters = Vec::with_capacity(est_clusters);
+    let mut out_vertices = Vec::with_capacity(tris.len().min(pos_len));
+    let mut out_indices = Vec::with_capacity(tris.len().saturating_mul(3));
+    let mut out_skin_bounds = if matches!(extra, ExtraVertexAttr::Skinned { .. }) {
+        Vec::with_capacity(est_clusters)
+    } else {
+        Vec::new()
+    };
 
-    let mut out_clusters = Vec::new();
-    let mut out_vertices = Vec::new();
-    let mut out_indices = Vec::new();
-    let mut out_skin_bounds = Vec::new();
-
-    let mut local_map: HashMap<u32, u32, BuildHasherDefault<FastVertexHasher>> =
-        HashMap::with_capacity_and_hasher(MAX_CLUSTER_VERTS, BuildHasherDefault::default());
+    // O(1) generation-stamped vertex remapping table: eliminates per-corner HashMap
+    // lookups inside the cluster-packing inner loop.
+    let mut local_id: Vec<u32> = vec![0; pos_len];
+    let mut local_stamp: Vec<u32> = vec![0; pos_len];
+    let mut stamp: u32 = 1;
     let mut local_verts: Vec<u32> = Vec::with_capacity(MAX_CLUSTER_VERTS);
     let mut local_tris: Vec<[u32; 3]> = Vec::with_capacity(MAX_CLUSTER_TRIS);
 
-    for tri in tris {
+    for &(_, ti) in &order {
+        let tri = tris[ti];
+        let u0 = usize::try_from(tri[0]).unwrap_or(0);
+        let u1 = usize::try_from(tri[1]).unwrap_or(0);
+        let u2 = usize::try_from(tri[2]).unwrap_or(0);
         let mut new_verts = 0_usize;
-        if !local_map.contains_key(&tri[0]) {
+        if local_stamp[u0] != stamp {
             new_verts += 1;
         }
-        if tri[1] != tri[0] && !local_map.contains_key(&tri[1]) {
+        if tri[1] != tri[0] && local_stamp[u1] != stamp {
             new_verts += 1;
         }
-        if tri[2] != tri[0] && tri[2] != tri[1] && !local_map.contains_key(&tri[2]) {
+        if tri[2] != tri[0] && tri[2] != tri[1] && local_stamp[u2] != stamp {
             new_verts += 1;
         }
 
@@ -638,18 +647,27 @@ fn build_runtime_clusters_inner(
                 &mut out_indices,
                 &mut out_skin_bounds,
             );
-            local_map.clear();
+            stamp = stamp.wrapping_add(1);
+            if stamp == 0 {
+                local_stamp.fill(0);
+                stamp = 1;
+            }
             local_verts.clear();
             local_tris.clear();
         }
 
         let mut mapped = [0_u32; 3];
         for (slot, &gi) in mapped.iter_mut().zip(&tri) {
-            let li = *local_map.entry(gi).or_insert_with(|| {
+            let ui = usize::try_from(gi).unwrap_or(0);
+            let li = if local_stamp[ui] == stamp {
+                local_id[ui]
+            } else {
                 let id = u32::try_from(local_verts.len()).unwrap_or(0);
                 local_verts.push(gi);
+                local_id[ui] = id;
+                local_stamp[ui] = stamp;
                 id
-            });
+            };
             *slot = li;
         }
         local_tris.push(mapped);

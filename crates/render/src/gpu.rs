@@ -1337,6 +1337,8 @@ impl Renderer {
         // OUT_OF_DATE acquire leaves the slot in that state.
         if self.gpu.flight_live[slot] {
             self.gpu.wait_flight(slot)?;
+            let fb = self.gpu.collect_nanite_feedback(slot);
+            self.gpu.nanite_feedback.extend(fb);
         }
         checkpoint("wait");
         self.gpu.bind_flight();
@@ -1356,12 +1358,28 @@ impl Renderer {
             && self.gpu.nanite_caps.atomic_int64_buffer
             && (world.projectors.is_empty() || !crate::gate::guard(crate::gate::PROJECTORS));
         let mut ready = self.prepare_visible(world, &pack.draws, nanite_rigid && single_view);
-        checkpoint("prepare");
         if let Some(unconsumed) = self.gpu.nanite_frame.take() {
             let recycled = self.nanite_world.reclaim_unconsumed_frame(unconsumed);
             self.gpu.nanite_frame_recycle = Some(recycled);
         }
+        self.nanite_world
+            .configure_frame(world.scene.geometry, self.gpu.vram.ceiling());
         self.nanite_world.begin_frame();
+        if !self.gpu.nanite_feedback.is_empty() || self.nanite_world.has_streamed_dags() {
+            let feedback = std::mem::take(&mut self.gpu.nanite_feedback);
+            self.nanite_world.process_gpu_feedback(&feedback);
+        }
+        if nanite_rigid {
+            self.nanite_world.prepare_visible_misses(
+                world,
+                &pack.draws,
+                &pack.draw_object,
+                &pack.draw_skin,
+                &ranges,
+                &self.memory,
+            );
+        }
+        checkpoint("prepare");
         let mut nanite_skip_instance = Vec::new();
         let mut nanite_plant_candidates = 0_usize;
         let track_legacy = self.gpu.gpu_times.as_ref().is_some_and(|t| t.print);
@@ -1550,6 +1568,17 @@ impl Renderer {
         let visible_vertices = self.shapes.pending().len();
         if !readback && world.terrain_horizon_m > 0. {
             self.warm_scenery(world, eye, radius, &matrix, nanite_rigid && single_view);
+            if nanite_rigid && single_view && self.scene_exposure.is_none() {
+                self.nanite_world.warm_scenery(
+                    world,
+                    eye,
+                    radius,
+                    &matrix,
+                    &mut self.memory,
+                    &mut self.shape_keys,
+                    self.gpu.vram,
+                );
+            }
         }
         checkpoint("prefetch");
         if profile_geometry {
@@ -1732,6 +1761,8 @@ impl Renderer {
         let pixels = if readback {
             self.gpu.wait_gpu()?;
             self.gpu.collect_nanite_cull_stats()?;
+            let fb = self.gpu.collect_nanite_feedback(slot);
+            self.gpu.nanite_feedback.extend(fb);
             let pixels = self.gpu.read_color()?;
             if !self.keep_pictures {
                 self.gpu.free_picture_host();
@@ -2556,6 +2587,7 @@ struct Gpu {
     nanite_pass: nanite_pass::NanitePass,
     nanite_frame: Option<crate::nanite_world::NaniteFrameUpload>,
     nanite_frame_recycle: Option<crate::nanite_world::NaniteFrameUpload>,
+    nanite_feedback: Vec<crate::nanite_vis::GpuPageRequest>,
     nanite_skip_instance: Vec<bool>,
     /// The device enabled `textureCompressionBC`.
     bc_textures: bool,
@@ -3594,6 +3626,7 @@ impl Gpu {
                 nanite_pass: nanite_pass::NanitePass::default(),
                 nanite_frame: None,
                 nanite_frame_recycle: None,
+                nanite_feedback: Vec::new(),
                 nanite_skip_instance: Vec::new(),
                 bc_textures,
                 nanite_caps: nanite_enable.caps(),

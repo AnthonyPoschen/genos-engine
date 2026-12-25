@@ -248,6 +248,17 @@ impl Renderer {
         self.plant_stats
     }
 
+    /// Live virtualized-geometry cluster page streaming telemetry.
+    #[must_use]
+    pub fn nanite_stream_stats(&self) -> genos_load::ClusterStreamStats {
+        self.nanite_world.stream_stats()
+    }
+
+    /// Override the live cooked-DAG cluster page streaming budget.
+    pub fn set_nanite_stream_budget(&mut self, budget: genos_load::ClusterStreamBudget) {
+        self.nanite_world.set_stream_budget(budget);
+    }
+
     /// Plant draws, placements and triangles submitted per raster projection
     /// on the last frame. Row zero is the main view, row one the native lens.
     /// Count the colour pass once, excluding the matching depth prepass.

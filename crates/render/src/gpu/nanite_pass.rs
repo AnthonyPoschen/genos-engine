@@ -7,6 +7,7 @@ mod execute;
 mod graphics;
 mod live;
 mod pipelines;
+mod streaming;
 mod vk_ops;
 
 use std::mem::size_of;

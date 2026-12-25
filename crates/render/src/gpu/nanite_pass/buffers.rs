@@ -147,6 +147,11 @@ pub(super) struct LiveProfileMeta {
     pub(super) materials: u32,
     pub(super) voxels: u32,
     pub(super) pool_clusters: u32,
+    pub(super) pool_free_bytes: u64,
+    pub(super) pool_evictions: u64,
+    pub(super) bg_ready: u64,
+    pub(super) page_reqs: u32,
+    pub(super) stream_bytes: u64,
     pub(super) hiz_mode: u8,
     pub(super) legacy_draws: u32,
     pub(super) legacy_strand_tris: u64,
@@ -171,6 +176,8 @@ pub(super) struct PersistentBuffers {
     pub(super) stage_clusters: [Buffer; 2],
     pub(super) stage_vertices: [Buffer; 2],
     pub(super) stage_indices: [Buffer; 2],
+    pub(super) stage_residency: [Buffer; 2],
+    pub(super) stage_idle_frames: [u32; 2],
     /// Old `Memory::Device` pool buffers retired after geometric growth copy completes.
     pub(super) retired_pool: [Vec<Buffer>; 2],
     /// Per-flight `[2]` `Memory::Upload` dynamic frame buffers (zero cross-flight stalls).
@@ -201,6 +208,9 @@ pub(super) struct PersistentBuffers {
     pub(super) counts_readback: Buffer,
     pub(super) live_counts_readback: [Buffer; 2],
     pub(super) live_post_readback: [Buffer; 2],
+    pub(super) live_feedback_cnt: [Buffer; 2],
+    pub(super) live_feedback_reqs: [Buffer; 2],
+    pub(super) live_feedback_pending: [bool; 2],
     pub(super) live_profile_pending: [bool; 2],
     pub(super) live_profile_meta: [LiveProfileMeta; 2],
     pub(super) next_legacy_meta: LiveProfileMeta,
@@ -252,6 +262,8 @@ impl Default for PersistentBuffers {
             stage_clusters: [Buffer::empty(), Buffer::empty()],
             stage_vertices: [Buffer::empty(), Buffer::empty()],
             stage_indices: [Buffer::empty(), Buffer::empty()],
+            stage_residency: [Buffer::empty(), Buffer::empty()],
+            stage_idle_frames: [0; 2],
             retired_pool: [Vec::new(), Vec::new()],
             instances: [Buffer::empty(), Buffer::empty()],
             materials: [Buffer::empty(), Buffer::empty()],
@@ -271,6 +283,9 @@ impl Default for PersistentBuffers {
             shade_indirect: Buffer::empty(), gbuf: Buffer::empty(), counts_readback: Buffer::empty(),
             live_counts_readback: [Buffer::empty(), Buffer::empty()],
             live_post_readback: [Buffer::empty(), Buffer::empty()],
+            live_feedback_cnt: [Buffer::empty(), Buffer::empty()],
+            live_feedback_reqs: [Buffer::empty(), Buffer::empty()],
+            live_feedback_pending: [false; 2],
             live_profile_pending: [false; 2],
             live_profile_meta: [LiveProfileMeta::default(); 2],
             next_legacy_meta: LiveProfileMeta::default(),
@@ -317,6 +332,7 @@ impl PersistentBuffers {
             &mut self.stage_clusters,
             &mut self.stage_vertices,
             &mut self.stage_indices,
+            &mut self.stage_residency,
             &mut self.instances,
             &mut self.materials,
             &mut self.candidates,
@@ -326,6 +342,8 @@ impl PersistentBuffers {
             &mut self.dyn_spheres,
             &mut self.live_counts_readback,
             &mut self.live_post_readback,
+            &mut self.live_feedback_cnt,
+            &mut self.live_feedback_reqs,
         ] {
             for buf in pair {
                 gpu.destroy_buffer(buf);
@@ -369,7 +387,8 @@ pub(super) fn ensure_device_pool_buffer(
     if !slot.buffer.is_null() && slot.size >= needed {
         return Ok(None);
     }
-    let cap = grow_pool_capacity(needed, min_cap);
+    let max_ssbo = u64::from(gpu.max_storage_range).min(MAX_POOL_SSBO_BYTES) & !63_u64;
+    let cap = grow_pool_capacity(needed, min_cap).min(max_ssbo).max(needed);
     let new_buf = gpu.make_buffer(cap, usage | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::Device)?;
     let old_buf = std::mem::replace(slot, new_buf);
     *generation = generation.wrapping_add(1);
@@ -391,26 +410,47 @@ pub(super) fn grow_capacity(needed: u64, min_cap: u64) -> u64 {
     target.checked_next_power_of_two().unwrap_or(target)
 }
 
-/// Bounded growth for large geometry pool buffers: power-of-2 up to 64 MiB, then
-/// 1.25x rounded to 16 MiB so multi-hundred-MiB scenes never double into multi-GB OOM spikes.
+/// Maximum safe byte size for any single Vulkan SSBO geometry pool buffer
+/// (`clusters`, `vertices`, `indices`). Staying strictly below 2 GiB (`0x8000_0000`)
+/// prevents signed 32-bit `OpArrayLength` (`.length()`) wraparound on Vulkan drivers
+/// (observed on NVIDIA RTX 4070 when `vertices` hit exactly 2048 MiB).
+pub(super) const MAX_POOL_SSBO_BYTES: u64 = 1984 << 20;
+
+/// Coarser bounded growth for large geometry pool buffers: power-of-2 up to 256 MiB,
+/// 1.5x rounded to 64 MiB up to 1 GiB, then 1.33x rounded to 64 MiB above 1 GiB,
+/// clamped to [`MAX_POOL_SSBO_BYTES`] so padding never pushes an SSBO to 2 GiB.
 pub(super) fn grow_pool_capacity(needed: u64, min_cap: u64) -> u64 {
-    const LINEAR_THRESHOLD: u64 = 64 << 20;
-    const ALIGN_STEP: u64 = 16 << 20;
+    const POW2_THRESHOLD: u64 = 256 << 20;
+    const MID_THRESHOLD: u64 = 1024 << 20;
+    const ALIGN_STEP: u64 = 64 << 20;
     let target = needed.max(min_cap).max(16);
-    if target <= LINEAR_THRESHOLD {
+    if target <= POW2_THRESHOLD {
         target.checked_next_power_of_two().unwrap_or(target)
     } else {
-        let padded = target.saturating_add(target / 4);
+        let padded = if target <= MID_THRESHOLD {
+            target.saturating_add(target / 2)
+        } else {
+            target.saturating_add(target / 3)
+        };
         let rem = padded % ALIGN_STEP;
-        if rem == 0 {
+        let rounded = if rem == 0 {
             padded
         } else {
             padded.saturating_add(ALIGN_STEP - rem)
+        };
+        if target <= MAX_POOL_SSBO_BYTES {
+            rounded.min(MAX_POOL_SSBO_BYTES)
+        } else {
+            rounded
         }
     }
 }
 
-pub(super) const MAX_RETAINED_STAGE_BYTES: u64 = 4 << 20;
+/// Host-RAM staging buffers (`Memory::Staging`) consume zero VRAM. Keep up to 128 MiB
+/// retained per flight so burst turns do not thrash `vkAllocateMemory` / `vkFreeMemory`
+/// or Linux zero-page faults; trim only truly huge bursts (> 128 MiB) after 4 flights below cap.
+pub(super) const MAX_RETAINED_STAGE_BYTES: u64 = 128 << 20;
+pub(super) const STAGE_IDLE_RELEASE_FRAMES: u32 = 4;
 
 pub(super) fn ensure_buffer(
     gpu: &Gpu,
@@ -430,18 +470,15 @@ pub(super) fn ensure_buffer(
     Ok(())
 }
 
-/// Ensure a host-RAM `Memory::Staging` transfer-source buffer can hold `needed` bytes,
-/// shrinking oversized buffers once a large burst upload finishes.
+/// Ensure a host-RAM `Memory::Staging` transfer-source buffer can hold `needed` bytes
+/// without thrashing allocations on varying per-frame delta sizes during active turns.
 pub(super) fn ensure_staging_buffer(
     gpu: &Gpu,
     slot: &mut Buffer,
     needed: u64,
 ) -> Result<(), String> {
     let size = needed.max(16);
-    if !slot.buffer.is_null()
-        && slot.size >= size
-        && (slot.size <= MAX_RETAINED_STAGE_BYTES || slot.size <= size.saturating_mul(2))
-    {
+    if !slot.buffer.is_null() && slot.size >= size {
         return Ok(());
     }
     gpu.destroy_buffer(slot);
@@ -449,12 +486,13 @@ pub(super) fn ensure_staging_buffer(
     Ok(())
 }
 
-/// Release large transfer staging buffers for an idle flight slot so burst uploads never pin memory.
+/// Release large host-RAM transfer staging buffers for an idle flight slot once streaming settles.
 pub(super) fn release_oversized_staging(gpu: &Gpu, bufs: &mut PersistentBuffers, slot: usize) {
     for buf in [
         &mut bufs.stage_clusters[slot],
         &mut bufs.stage_vertices[slot],
         &mut bufs.stage_indices[slot],
+        &mut bufs.stage_residency[slot],
     ] {
         if !buf.buffer.is_null() && buf.size > MAX_RETAINED_STAGE_BYTES {
             gpu.destroy_buffer(buf);
@@ -679,4 +717,23 @@ pub(super) fn physical_device_name(gpu: &Gpu) -> String {
     let raw_name = props.get(20..276).and_then(|s| s.split(|&b| b == 0).next()).unwrap_or_default();
     let name = String::from_utf8_lossy(raw_name).trim().to_string();
     if name.is_empty() { format!("{:?}", gpu.gpu_kind) } else { name }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grow_pool_capacity, MAX_POOL_SSBO_BYTES};
+
+    #[test]
+    fn grow_pool_capacity_never_pads_ssbo_to_two_gib() {
+        const TWO_GIB: u64 = 2048 << 20;
+        for mb in [256_u64, 512, 1024, 1408, 1472, 1536, 1792, 1920, 1984] {
+            let needed = mb << 20;
+            let cap = grow_pool_capacity(needed, 4 << 20);
+            assert!(cap >= needed, "cap {cap} < needed {needed}");
+            assert!(
+                cap <= MAX_POOL_SSBO_BYTES && cap < TWO_GIB,
+                "cap {cap} for {mb} MiB reached or exceeded 2 GiB signed SSBO boundary"
+            );
+        }
+    }
 }

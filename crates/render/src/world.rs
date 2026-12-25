@@ -915,6 +915,16 @@ impl World {
         self.cooked_dags.get(&object_index)
     }
 
+    /// Attach a cooked `.gcook` v3 [`genos_load::ClusterDag`] to `object_index` for
+    /// root-first GPU-driven cluster page streaming.
+    pub fn attach_cooked_dag(
+        &mut self,
+        object_index: usize,
+        dag: std::sync::Arc<genos_load::ClusterDag>,
+    ) {
+        self.cooked_dags.insert(object_index, dag);
+    }
+
     /// Register a pre-built [`NaniteBatch`] to be rendered directly into the live
     /// Lighting v3 G-buffer. Returns the batch index.
     pub fn add_nanite_batch(&mut self, batch: NaniteBatch) -> usize {

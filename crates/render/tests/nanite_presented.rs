@@ -1102,3 +1102,216 @@ fn nanite_two_pass_hiz_disoccludes_on_first_moved_camera_frame() {
         "first moved frame with 2-pass Hi-Z must match Hi-Z-off reference within 2% (got {disoccluded_green} vs ref {ref_green})"
     );
 }
+
+#[test]
+fn nanite_cooked_dag_live_gpu_streaming_and_parent_fallback() {
+    use genos_cook::build_cluster_dag;
+    use genos_load::{ClusterLimits, ClusterStreamBudget, GltfMesh, Primitive};
+    use genos_render::{identity_pose, Bounds, DrawKind, Object};
+    use genos_scene::RasterPath;
+    use std::sync::Arc;
+
+    let width = 640_u32;
+    let height = 360_u32;
+    let Ok(mut renderer) = Renderer::open_offscreen(width, height) else {
+        panic!("Renderer::open_offscreen({width}, {height}) failed");
+    };
+
+    // Build a 32x32 wavy green panel (2,048 triangles) so `build_cluster_dag`
+    // emits multiple cluster levels (`root_page` + `stream_pages` + `groups`).
+    let grid = 32_usize;
+    let mut pos = Vec::with_capacity((grid + 1) * (grid + 1));
+    let mut nrm = Vec::with_capacity((grid + 1) * (grid + 1));
+    let mut uvs = Vec::with_capacity((grid + 1) * (grid + 1));
+    for iy in 0..=grid {
+        let v = f32::from(u16::try_from(iy).unwrap_or(0)) / f32::from(u16::try_from(grid).unwrap_or(1));
+        for ix in 0..=grid {
+            let u = f32::from(u16::try_from(ix).unwrap_or(0)) / f32::from(u16::try_from(grid).unwrap_or(1));
+            let x = (u - 0.5) * 4.0;
+            let y = 0.2 + v * 3.0;
+            let z = -3.8 + 0.25 * (u * 12.566).sin() * (v * 9.424).cos();
+            pos.push([x, y, z]);
+            nrm.push([0.0, 0.0, 1.0]);
+            uvs.push([u, v]);
+        }
+    }
+    let mut indices = Vec::with_capacity(grid * grid * 6);
+    for iy in 0..grid {
+        for ix in 0..grid {
+            let a = u32::try_from(iy * (grid + 1) + ix).unwrap_or(0);
+            let b = a + 1;
+            let c = a + u32::try_from(grid + 1).unwrap_or(0);
+            let d = c + 1;
+            indices.extend_from_slice(&[a, b, d, a, d, c]);
+        }
+    }
+    let gltf_mesh = GltfMesh {
+        name: Some("wavy_panel".to_string()),
+        primitives: vec![Primitive {
+            positions: pos.clone(),
+            normals: nrm.clone(),
+            colors: Vec::new(),
+            texcoords: uvs.clone(),
+            texcoord_sets: Vec::new(),
+            tangents: Vec::new(),
+            indices: indices.clone(),
+            material: Some(0),
+            joints: Vec::new(),
+            weights: Vec::new(),
+        }],
+    };
+    let dag = Arc::new(build_cluster_dag(&gltf_mesh, ClusterLimits::LIMITS_128_128));
+    assert!(
+        !dag.stream_pages.is_empty() && !dag.groups.is_empty(),
+        "32x32 wavy mesh must cook into root + stream pages (got {} stream pages, {} groups)",
+        dag.stream_pages.len(),
+        dag.groups.len()
+    );
+
+    let mut scene = build_lit_scene();
+    scene.sky = None;
+    scene.geometry.lod_error_px = 0.25;
+    let mut world = World::from_scene(scene);
+    let mut mesh_verts = Vec::with_capacity(indices.len());
+    let mut mesh_norms = Vec::with_capacity(indices.len());
+    for &idx in &indices {
+        let i = usize::try_from(idx).unwrap_or(0);
+        mesh_verts.push(pos[i]);
+        mesh_norms.push(nrm[i]);
+    }
+    let obj_idx = world.objects.len();
+    world.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds {
+            center: [0.0, 1.7, -3.8],
+            half: [2.1, 1.6, 0.4],
+        },
+        kind: DrawKind::Mesh {
+            vertices: mesh_verts,
+            normals: mesh_norms,
+            texcoords: Vec::new(),
+            color: [0.06, 0.72, 0.14],
+            colors: Vec::new(),
+            pose: identity_pose(),
+            emission: [0.0; 3],
+            surface: None,
+        },
+    });
+    world.attach_cooked_dag(obj_idx, Arc::clone(&dag));
+
+    let mut camera = Camera::new(0.0, 1.7, 0.0);
+    camera.position = Vec3::new(0.0, 1.7, 0.4);
+    camera.pitch = -0.02;
+
+    let count_green = |pixels: &[u8]| -> u32 {
+        let mut n = 0_u32;
+        for bgra in pixels.chunks_exact(4) {
+            let (b, g, r) = (bgra[0], bgra[1], bgra[2]);
+            if g > 50 && g > r.saturating_add(20) && g > b.saturating_add(20) {
+                n = n.saturating_add(1);
+            }
+        }
+        n
+    };
+
+    // Frame 1: root-page-only admission -> draws root fallback cleanly and emits GPU GpuPageRequest.
+    let frame1 = renderer
+        .draw(&world, &camera, true)
+        .expect("frame 1 draw failed")
+        .expect("frame 1 readback missing");
+    let stats1 = renderer.nanite_stream_stats();
+    let green1 = count_green(&frame1);
+    assert_eq!(renderer.shape_upload_bytes(), 0);
+    assert!(stats1.root_bytes > 0, "root page must be resident on frame 1");
+    assert_eq!(stats1.stream_bytes, 0, "no stream pages should upload before GPU feedback");
+    assert!(
+        green1 >= 2_000,
+        "root fallback on frame 1 must render without holes (got {green1} green pixels)"
+    );
+
+    // Frames 2..4: GPU post-fence feedback streams finer child pages and flips group residency atomically.
+    let mut frame_fine = Vec::new();
+    let mut stats_fine = stats1;
+    for _ in 0..3 {
+        frame_fine = renderer
+            .draw(&world, &camera, true)
+            .expect("stream frame draw failed")
+            .expect("stream frame readback missing");
+        stats_fine = renderer.nanite_stream_stats();
+        if stats_fine.stream_bytes > 0 {
+            break;
+        }
+    }
+    let green_fine = count_green(&frame_fine);
+    assert!(
+        stats_fine.stream_bytes > 0,
+        "GPU GpuPageRequest feedback must stream child pages (stats={stats_fine:?})"
+    );
+    assert!(
+        green_fine >= 2_000,
+        "fine streamed DAG must render cleanly with zero holes (got {green_fine} green pixels)"
+    );
+
+    // Verify GeometrySettings raster_path + hiz knobs run cleanly on live frames.
+    world.scene.geometry.raster_path = RasterPath::Software;
+    world.scene.geometry.hiz = false;
+    let frame_sw = renderer
+        .draw(&world, &camera, true)
+        .expect("SW raster path draw failed")
+        .expect("SW readback missing");
+    assert!(count_green(&frame_sw) >= 2_000, "RasterPath::Software must render cleanly");
+    world.scene.geometry.raster_path = RasterPath::Indirect;
+    let frame_hw = renderer
+        .draw(&world, &camera, true)
+        .expect("HW indirect raster path draw failed")
+        .expect("HW readback missing");
+    assert!(count_green(&frame_hw) >= 2_000, "RasterPath::Indirect must render cleanly");
+    world.scene.geometry.raster_path = RasterPath::Auto;
+    world.scene.geometry.hiz = true;
+
+    // Force stream-page eviction by capping budget to root_bytes only -> instant parent fallback!
+    renderer.set_nanite_stream_budget(ClusterStreamBudget {
+        max_resident_bytes: stats_fine.root_bytes,
+        per_frame_upload_bytes: 16 << 20,
+        in_flight_frames: 0,
+        relevancy_hold_frames: 60,
+        dwell_frames: 0,
+    });
+    let frame_evict = renderer
+        .draw(&world, &camera, true)
+        .expect("eviction fallback frame failed")
+        .expect("eviction readback missing");
+    let stats_evict = renderer.nanite_stream_stats();
+    let green_evict = count_green(&frame_evict);
+
+    let mut rgb = Vec::with_capacity(frame_fine.len() / 4 * 3);
+    for bgra in frame_fine.chunks_exact(4) {
+        rgb.extend_from_slice(&[bgra[2], bgra[1], bgra[0]]);
+    }
+    let out_path = std::path::Path::new("genos-debug/nanite-presented/nanite_cooked_streaming.png");
+    write_uncompressed_png(out_path, width, height, &rgb);
+    println!(
+        "NANITE_COOKED_STREAMING root_bytes={} fine_stream_bytes={} evictions={} green_root={} green_fine={} green_evict={} png={}",
+        stats1.root_bytes,
+        stats_fine.stream_bytes,
+        stats_evict.evictions_total,
+        green1,
+        green_fine,
+        green_evict,
+        out_path.display()
+    );
+
+    assert!(
+        stats_evict.evictions_total >= 1,
+        "shrinking stream budget must evict stream pages (stats={stats_evict:?})"
+    );
+    assert_eq!(
+        stats_evict.stream_bytes, 0,
+        "all stream pages must evict when budget == root_bytes"
+    );
+    assert!(
+        green_evict >= 2_000,
+        "forced eviction must immediately fall back to resident parent with zero holes (got {green_evict})"
+    );
+}

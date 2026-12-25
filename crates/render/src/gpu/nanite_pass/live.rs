@@ -12,14 +12,13 @@ use std::mem::{size_of, size_of_val};
 
 use super::super::{pod_bytes, pod_slice, tick_delta, Gpu, Handle, Memory};
 use super::buffers::{
-    ensure_buffer, ensure_device_pool_buffer, ensure_staging_buffer,
-    extract_normalized_frustum_planes, extract_view_forward_and_ortho, grow_capacity,
-    grow_pool_capacity, release_oversized_staging, shrink_device_pool_if_oversized,
-    stage_nanite_textures, u32_to_f32, u64_to_f64, ClassifyPush, ClusterCullUniforms, CullPush,
-    LiveProfileMeta, PersistentBuffers, ShadeArgsPush, ShadePush, ShadeUniforms, SwRasterUniforms,
-    VoxelRasterUniforms, DRAW_INDIRECT_BYTES, MAX_PAGE_REQUESTS, MAX_RETAINED_STAGE_BYTES,
-    USAGE_INDEX, USAGE_INDIRECT, USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC,
-    USAGE_UNIFORM, USAGE_VERTEX,
+    ensure_buffer, ensure_device_pool_buffer, extract_normalized_frustum_planes,
+    extract_view_forward_and_ortho, grow_capacity, release_oversized_staging,
+    shrink_device_pool_if_oversized, stage_nanite_textures, u32_to_f32, u64_to_f64, ClassifyPush,
+    ClusterCullUniforms, CullPush, LiveProfileMeta, PersistentBuffers, ShadeArgsPush, ShadePush,
+    ShadeUniforms, SwRasterUniforms, VoxelRasterUniforms, DRAW_INDIRECT_BYTES, MAX_PAGE_REQUESTS,
+    MAX_RETAINED_STAGE_BYTES, STAGE_IDLE_RELEASE_FRAMES, USAGE_INDEX, USAGE_INDIRECT,
+    USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
 };
 use super::execute::{bind_compute, bind_compute_set};
 use super::graphics::{
@@ -28,6 +27,10 @@ use super::graphics::{
 };
 use super::pipelines::{
     ensure_full_pipelines, update_flight_skin_descriptors, update_shared_descriptors, AtlasBinding,
+};
+use super::streaming::{
+    collect_feedback_requests, ensure_feedback_readback_buffers, record_feedback_readback,
+    record_pool_copies, stage_pool_delta, stage_residency_words, PoolCopyPlan,
 };
 use super::vk_ops::{
     cmd_buffer_barriers, cmd_copy_buffer, cmd_copy_buffer_to_image, cmd_image_layout,
@@ -38,7 +41,7 @@ use super::vk_ops::{
 };
 use super::NanitePass;
 use crate::nanite_vis::{GpuClusterRecord, GpuPageRequest, NaniteMaterialDesc};
-use crate::nanite_world::{NaniteFrameUpload, NanitePoolDelta};
+use crate::nanite_world::NaniteFrameUpload;
 use crate::world::{identity_pose, BoneDualQuat, World};
 use crate::NaniteClusterVertex;
 
@@ -48,20 +51,6 @@ const MIN_POOL_INDICES_BYTES: u64 = 1 << 20;
 const MIN_POOL_RESIDENCY_BYTES: u64 = 16 << 10;
 const LIVE_QUERY_STRIDE: u32 = 16;
 const LIVE_QUERY_READ_COUNT: u32 = 15;
-
-struct PoolCopyPlan {
-    growth_copies: Vec<(Handle, Handle, u64)>,
-    delta_copies: Vec<(Handle, Handle, u64, u64)>,
-    residency_fill: Option<(u64, u64)>,
-}
-
-impl PoolCopyPlan {
-    fn is_empty(&self) -> bool {
-        self.growth_copies.is_empty()
-            && self.delta_copies.is_empty()
-            && self.residency_fill.is_none()
-    }
-}
 
 struct ViewPass {
     view_proj: [f32; 16],
@@ -91,6 +80,7 @@ struct LiveDispatch {
     skin_bones_buf: Handle,
     skin_transforms_buf: Handle,
     readback_counts: bool,
+    stream_active: bool,
     profile_live: bool,
     interleave_legacy: bool,
     draw_overlay: bool,
@@ -115,6 +105,16 @@ impl Gpu {
         self.nanite_pass.bufs.live_desc_key = [0; 2];
         self.nanite_pass.bufs.hiz_populated = false;
         self.nanite_pass.bufs.prev_view_proj = None;
+        self.nanite_pass.bufs.live_feedback_pending = [false; 2];
+        self.nanite_feedback.clear();
+    }
+
+    /// Collect completed post-fence `GpuPageRequest` feedback for `slot` with zero GPU stalls.
+    pub(in crate::gpu) fn collect_nanite_feedback(&mut self, slot: usize) -> Vec<GpuPageRequest> {
+        let mut pass = std::mem::take(&mut self.nanite_pass);
+        let reqs = collect_feedback_requests(self, &mut pass.bufs, slot);
+        self.nanite_pass = pass;
+        reqs
     }
 
     /// Read back GPU-culled tracked visibility counts after `wait_gpu` on readback frames.
@@ -210,8 +210,10 @@ impl Gpu {
                 .saturating_add(bufs.vertices.size)
                 .saturating_add(bufs.indices.size),
         ) / (1024.0 * 1024.0);
+        let free_mb = u64_to_f64(meta.pool_free_bytes) / (1024.0 * 1024.0);
+        let strm_mb = u64_to_f64(meta.stream_bytes) / (1024.0 * 1024.0);
         Some(format!(
-            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={}",
+            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} hiz1={:.3} p2_cull={:.3} p2_rast={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} vis={} hw_cnt={} sw_cnt={} post={} p2_hw={} p2_sw={} vox_cnt={} inst={} mats={} pool_cl={} pool_mb={:.1}/{:.1} free_mb={:.1} evict={} bg={} reqs={} strm_mb={:.1} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={}",
             nan_tot,
             legacy_ms,
             nan_setup,
@@ -239,6 +241,11 @@ impl Gpu {
             meta.pool_clusters,
             pool_used_mb,
             pool_cap_mb,
+            free_mb,
+            meta.pool_evictions,
+            meta.bg_ready,
+            meta.page_reqs,
+            strm_mb,
             meta.hiz_mode,
             meta.legacy_draws,
             meta.legacy_strand_tris,
@@ -353,21 +360,9 @@ impl Gpu {
             return true;
         }
         if let Some(delta) = frame.pool_delta.as_ref() {
-            let need_clusters = pool_end_bytes(
-                delta.cluster_base,
-                delta.clusters.len(),
-                size_of::<GpuClusterRecord>(),
-            );
-            let need_vertices = pool_end_bytes(
-                delta.vertex_base,
-                delta.vertices.len(),
-                size_of::<NaniteClusterVertex>(),
-            );
-            let need_indices = pool_end_bytes(
-                delta.index_base,
-                delta.indices.len(),
-                size_of::<u32>(),
-            );
+            let need_clusters = pool_end_bytes(delta.cluster_high_water, size_of::<GpuClusterRecord>());
+            let need_vertices = pool_end_bytes(delta.vertex_high_water, size_of::<NaniteClusterVertex>());
+            let need_indices = pool_end_bytes(delta.index_high_water, size_of::<u32>());
             if bufs.clusters.size < need_clusters
                 || bufs.vertices.size < need_vertices
                 || bufs.indices.size < need_indices
@@ -376,10 +371,12 @@ impl Gpu {
             }
         }
         let residency_count = frame
-            .total_pages
-            .max(1)
-            .saturating_add(frame.total_groups)
-            .max(1);
+            .residency_words
+            .as_ref()
+            .map_or_else(
+                || frame.total_pages.max(1).saturating_add(frame.total_groups).max(1),
+                |w| u32::try_from(w.len()).unwrap_or(u32::MAX).max(1),
+            );
         let residency_bytes = u64::from(residency_count).saturating_mul(4).max(16);
         if bufs.residency.size < residency_bytes || bufs.req_seen.size < residency_bytes {
             return true;
@@ -512,7 +509,9 @@ impl Gpu {
             for mut old in pass.bufs.retired_pool[other].drain(..) {
                 self.destroy_buffer(&mut old);
             }
-            release_oversized_staging(self, &mut pass.bufs, other);
+            if pass.bufs.stage_idle_frames[other] >= STAGE_IDLE_RELEASE_FRAMES {
+                release_oversized_staging(self, &mut pass.bufs, other);
+            }
             if !pass.bufs.tex_staging.buffer.is_null()
                 && pass.bufs.tex_staging.size > MAX_RETAINED_STAGE_BYTES
                 && frame.color_atlas_override.is_none()
@@ -522,8 +521,18 @@ impl Gpu {
                 self.destroy_buffer(&mut pass.bufs.tex_staging);
             }
         }
-        if frame.pool_delta.is_none() {
-            release_oversized_staging(self, &mut pass.bufs, slot);
+        let needs_oversized_stage = frame.pool_delta.as_ref().is_some_and(|d| {
+            (d.vertices.len() as u64).saturating_mul(48) > MAX_RETAINED_STAGE_BYTES
+                || (d.indices.len() as u64).saturating_mul(4) > MAX_RETAINED_STAGE_BYTES
+                || (d.clusters.len() as u64).saturating_mul(112) > MAX_RETAINED_STAGE_BYTES
+        });
+        if !needs_oversized_stage {
+            pass.bufs.stage_idle_frames[slot] = pass.bufs.stage_idle_frames[slot].saturating_add(1);
+            if pass.bufs.stage_idle_frames[slot] >= STAGE_IDLE_RELEASE_FRAMES {
+                release_oversized_staging(self, &mut pass.bufs, slot);
+            }
+        } else {
+            pass.bufs.stage_idle_frames[slot] = 0;
         }
 
         let pool_epoch_changed = pass.bufs.pool_epoch != frame.pool_epoch;
@@ -607,6 +616,7 @@ impl Gpu {
             atlas_bases,
             pool_epoch_changed,
             geometry_or_instances_changed,
+            frame.hiz_enabled,
         );
 
         let cull_ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(320);
@@ -619,14 +629,14 @@ impl Gpu {
 
         let req_bytes = u64::from(MAX_PAGE_REQUESTS)
             * u64::try_from(size_of::<GpuPageRequest>()).unwrap_or(16);
-        let hw_alloc = grow_capacity(max_hw_cap * DRAW_INDIRECT_BYTES, 4096 * DRAW_INDIRECT_BYTES);
-        let sw_alloc = grow_capacity(max_sw_cap * 4, 4096 * 4);
-        let vis_cluster_alloc = grow_capacity(max_vis_cap * 8, 4096 * 8);
+        let hw_alloc = grow_capacity(max_hw_cap * DRAW_INDIRECT_BYTES, 65_536 * DRAW_INDIRECT_BYTES);
+        let sw_alloc = grow_capacity(max_sw_cap * 4, 65_536 * 4);
+        let vis_cluster_alloc = grow_capacity(max_vis_cap * 8, 65_536 * 8);
         let bin_meta_alloc = grow_capacity(bin_counts_bytes, 256 * 4);
         let bin_off_alloc = grow_capacity(bin_offsets_bytes, 256 * 4);
         let req_seen_alloc = grow_capacity(residency_bytes, 4096);
         ensure_buffer(self, &mut pass.bufs.req_seen, gen, req_seen_alloc, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.requests, gen, req_bytes, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.requests, gen, req_bytes, USAGE_STORAGE | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.feedback_cnt, gen, 16, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.hw_indirect, gen, hw_alloc, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.sw_queue, gen, sw_alloc, USAGE_STORAGE, Memory::Device)?;
@@ -645,6 +655,7 @@ impl Gpu {
             self.write_buffer(&pass.bufs.dummy_skin, pod_slice(&[BoneDualQuat::IDENTITY]))?;
         }
         let readback_counts = self.copy_picture && total_work > 0;
+        let stream_active = frame.stream_active && total_work > 0;
         if readback_counts {
             ensure_buffer(
                 self,
@@ -675,6 +686,9 @@ impl Gpu {
                 USAGE_TRANSFER_DST,
                 Memory::Readback,
             )?;
+        }
+        if stream_active {
+            ensure_feedback_readback_buffers(self, &mut pass.bufs, slot)?;
         }
 
         ensure_hw_vis_framebuffer(self, &mut pass.pipes.hw_vis, width, height)?;
@@ -735,6 +749,7 @@ impl Gpu {
         let used_hiz = hiz_mode > 0;
         pass.bufs.last_hiz_used = used_hiz;
         pass.bufs.readback_counts_ready = readback_counts;
+        pass.bufs.live_feedback_pending[slot] = stream_active;
         pass.bufs.live_profile_pending[slot] = profile_live;
         if profile_live {
             let pool_clusters = u32::try_from(
@@ -749,6 +764,11 @@ impl Gpu {
                 materials: material_count,
                 voxels: voxel_count,
                 pool_clusters,
+                pool_free_bytes: frame.pool_free_bytes,
+                pool_evictions: frame.pool_evictions,
+                bg_ready: frame.bg_ready,
+                page_reqs: frame.page_reqs,
+                stream_bytes: frame.stream_bytes,
                 hiz_mode,
                 legacy_draws: leg.legacy_draws,
                 legacy_strand_tris: leg.legacy_strand_tris,
@@ -787,6 +807,7 @@ impl Gpu {
             skin_bones_buf,
             skin_transforms_buf,
             readback_counts,
+            stream_active,
             profile_live,
             interleave_legacy,
             draw_overlay,
@@ -893,6 +914,7 @@ impl Gpu {
         atlas_bases: [u32; 4],
         pool_epoch_changed: bool,
         geometry_or_instances_changed: bool,
+        hiz_enabled: bool,
     ) -> Vec<ViewPass> {
         let full_w = i32::try_from(width).unwrap_or(i32::MAX);
         let full_h = i32::try_from(height).unwrap_or(i32::MAX);
@@ -970,6 +992,7 @@ impl Gpu {
 
             let is_ortho = parallel_half > 0.0;
             let can_hiz = !pass.hiz_disabled
+                && hiz_enabled
                 && !zoomed
                 && !is_ortho
                 && !pool_epoch_changed
@@ -1109,11 +1132,7 @@ impl Gpu {
         frame: &NaniteFrameUpload,
         slot: usize,
     ) -> Result<(PoolCopyPlan, Option<(u64, u32, u32)>, Option<u64>), String> {
-        let mut plan = PoolCopyPlan {
-            growth_copies: Vec::new(),
-            delta_copies: Vec::new(),
-            residency_fill: None,
-        };
+        let mut plan = PoolCopyPlan::new();
 
         let epoch_reset = pass.bufs.pool_epoch != frame.pool_epoch;
         if epoch_reset {
@@ -1124,15 +1143,15 @@ impl Gpu {
             pass.bufs.pool_residency_filled_bytes = 0;
         }
 
-        // Ensure persistent Memory::Device geometry pools exist and stage any incremental append delta.
+        // Ensure persistent Memory::Device geometry pools exist and stage any incremental delta.
         let need_clusters = frame.pool_delta.as_ref().map_or(pass.bufs.pool_cluster_bytes, |d| {
-            pool_end_bytes(d.cluster_base, d.clusters.len(), size_of::<GpuClusterRecord>())
+            pool_end_bytes(d.cluster_high_water, size_of::<GpuClusterRecord>())
         });
         let need_vertices = frame.pool_delta.as_ref().map_or(pass.bufs.pool_vertex_bytes, |d| {
-            pool_end_bytes(d.vertex_base, d.vertices.len(), size_of::<NaniteClusterVertex>())
+            pool_end_bytes(d.vertex_high_water, size_of::<NaniteClusterVertex>())
         });
         let need_indices = frame.pool_delta.as_ref().map_or(pass.bufs.pool_index_bytes, |d| {
-            pool_end_bytes(d.index_base, d.indices.len(), size_of::<u32>())
+            pool_end_bytes(d.index_high_water, size_of::<u32>())
         });
 
         let bufs = &mut pass.bufs;
@@ -1197,11 +1216,14 @@ impl Gpu {
         }
 
         if let Some(delta) = frame.pool_delta.as_ref() {
-            self.stage_pool_delta(bufs, delta, slot, &mut plan)?;
+            stage_pool_delta(self, bufs, delta, slot, &mut plan)?;
         }
 
         let group_offset = frame.total_pages.max(1);
-        let residency_count = group_offset.saturating_add(frame.total_groups).max(1);
+        let residency_count = frame.residency_words.as_ref().map_or_else(
+            || group_offset.saturating_add(frame.total_groups).max(1),
+            |w| u32::try_from(w.len()).unwrap_or(u32::MAX).max(1),
+        );
         let residency_bytes = u64::from(residency_count).saturating_mul(4).max(16);
         if bufs.residency.buffer.is_null() || bufs.residency.size < residency_bytes {
             let cap = grow_capacity(residency_bytes, MIN_POOL_RESIDENCY_BYTES);
@@ -1215,7 +1237,9 @@ impl Gpu {
             )?;
             bufs.pool_residency_filled_bytes = 0;
         }
-        if residency_bytes > bufs.pool_residency_filled_bytes {
+        if let Some(words) = frame.residency_words.as_ref() {
+            stage_residency_words(self, bufs, words, slot, &mut plan)?;
+        } else if residency_bytes > bufs.pool_residency_filled_bytes {
             let off = bufs.pool_residency_filled_bytes;
             plan.residency_fill = Some((off, residency_bytes - off));
             bufs.pool_residency_filled_bytes = residency_bytes;
@@ -1325,54 +1349,6 @@ impl Gpu {
         bufs.uploaded_instances_hash = frame.instances_hash;
 
         Ok((plan, upload_color, upload_normal))
-    }
-
-    fn stage_pool_delta(
-        &self,
-        bufs: &mut PersistentBuffers,
-        delta: &NanitePoolDelta,
-        slot: usize,
-        plan: &mut PoolCopyPlan,
-    ) -> Result<(), String> {
-        if !delta.clusters.is_empty() {
-            let bytes = u64::try_from(size_of_val(delta.clusters.as_slice())).unwrap_or(0);
-            let dst_off = u64::from(delta.cluster_base)
-                .saturating_mul(u64::try_from(size_of::<GpuClusterRecord>()).unwrap_or(112));
-            let cap = grow_capacity(bytes, 65_536);
-            ensure_staging_buffer(self, &mut bufs.stage_clusters[slot], cap)?;
-            self.write_buffer(&bufs.stage_clusters[slot], pod_slice(&delta.clusters))?;
-            plan.delta_copies
-                .push((bufs.stage_clusters[slot].buffer, bufs.clusters.buffer, dst_off, bytes));
-            bufs.pool_cluster_bytes = bufs.pool_cluster_bytes.max(dst_off.saturating_add(bytes));
-        } else if bufs.stage_clusters[slot].size > MAX_RETAINED_STAGE_BYTES {
-            self.destroy_buffer(&mut bufs.stage_clusters[slot]);
-        }
-        if !delta.vertices.is_empty() {
-            let bytes = u64::try_from(size_of_val(delta.vertices.as_slice())).unwrap_or(0);
-            let dst_off = u64::from(delta.vertex_base)
-                .saturating_mul(u64::try_from(size_of::<NaniteClusterVertex>()).unwrap_or(48));
-            let cap = grow_pool_capacity(bytes, 262_144);
-            ensure_staging_buffer(self, &mut bufs.stage_vertices[slot], cap)?;
-            self.write_buffer(&bufs.stage_vertices[slot], pod_slice(&delta.vertices))?;
-            plan.delta_copies
-                .push((bufs.stage_vertices[slot].buffer, bufs.vertices.buffer, dst_off, bytes));
-            bufs.pool_vertex_bytes = bufs.pool_vertex_bytes.max(dst_off.saturating_add(bytes));
-        } else if bufs.stage_vertices[slot].size > MAX_RETAINED_STAGE_BYTES {
-            self.destroy_buffer(&mut bufs.stage_vertices[slot]);
-        }
-        if !delta.indices.is_empty() {
-            let bytes = u64::try_from(size_of_val(delta.indices.as_slice())).unwrap_or(0);
-            let dst_off = u64::from(delta.index_base).saturating_mul(4);
-            let cap = grow_capacity(bytes, 65_536);
-            ensure_staging_buffer(self, &mut bufs.stage_indices[slot], cap)?;
-            self.write_buffer(&bufs.stage_indices[slot], pod_slice(&delta.indices))?;
-            plan.delta_copies
-                .push((bufs.stage_indices[slot].buffer, bufs.indices.buffer, dst_off, bytes));
-            bufs.pool_index_bytes = bufs.pool_index_bytes.max(dst_off.saturating_add(bytes));
-        } else if bufs.stage_indices[slot].size > MAX_RETAINED_STAGE_BYTES {
-            self.destroy_buffer(&mut bufs.stage_indices[slot]);
-        }
-        Ok(())
     }
 
     #[expect(
@@ -1496,62 +1472,8 @@ impl Gpu {
             }
         }
 
-        // Execute any incremental pool growth / append / residency tail copies on the GPU.
-        if !d.pool_copies.is_empty() {
-            let mut pre_bufs: Vec<Handle> = Vec::with_capacity(10);
-            for &(old_h, _, _) in &d.pool_copies.growth_copies {
-                pre_bufs.push(old_h);
-            }
-            for &(stage_h, _, _, _) in &d.pool_copies.delta_copies {
-                pre_bufs.push(stage_h);
-            }
-            pre_bufs.extend_from_slice(&[
-                bufs.clusters.buffer,
-                bufs.vertices.buffer,
-                bufs.indices.buffer,
-                bufs.residency.buffer,
-            ]);
-            cmd_buffer_barriers(
-                self,
-                cmd,
-                HOST_STAGE | COMPUTE_STAGE | VERTEX_INPUT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE,
-                TRANSFER_STAGE,
-                HOST_WRITE | SHADER_READ | INDEX_READ | VERTEX_ATTR_READ,
-                TRANSFER_READ | TRANSFER_WRITE,
-                &pre_bufs,
-            );
-            if crate::gate::guard(crate::gate::SHAPE_GROWTH) {
-                for &(old_h, new_h, used) in &d.pool_copies.growth_copies {
-                    cmd_copy_buffer(self, cmd, old_h, 0, new_h, 0, used);
-                }
-            }
-            if !d.pool_copies.growth_copies.is_empty() && !d.pool_copies.delta_copies.is_empty() {
-                cmd_buffer_barriers(
-                    self,
-                    cmd,
-                    TRANSFER_STAGE,
-                    TRANSFER_STAGE,
-                    TRANSFER_WRITE,
-                    TRANSFER_WRITE,
-                    &[bufs.clusters.buffer, bufs.vertices.buffer, bufs.indices.buffer],
-                );
-            }
-            for &(stage_h, dst_h, dst_off, bytes) in &d.pool_copies.delta_copies {
-                if !crate::gate::guard(crate::gate::SHAPE_GROWTH) && dst_off > 0 {
-                    // SAFETY: `cmd` is recording and `[0..dst_off)` is a 4-byte-aligned prefix of `dst_h`.
-                    unsafe {
-                        (self.fns.cmd_fill_buffer)(cmd, dst_h, 0, dst_off, 0);
-                    }
-                }
-                cmd_copy_buffer(self, cmd, stage_h, 0, dst_h, dst_off, bytes);
-            }
-            if let Some((off, bytes)) = d.pool_copies.residency_fill {
-                // SAFETY: `cmd` is recording and `[off..off+bytes)` fits inside `bufs.residency`.
-                unsafe {
-                    (self.fns.cmd_fill_buffer)(cmd, bufs.residency.buffer, off, bytes, 1);
-                }
-            }
-        }
+        // Execute any incremental pool growth / scatter delta / residency copies on the GPU.
+        record_pool_copies(self, cmd, bufs, &d.pool_copies);
 
         // Synchronize host uploads, pool transfers, legacy G-buffer writes, and prior-flight scratch buffers.
         cmd_buffer_barriers(
@@ -1787,6 +1709,9 @@ impl Gpu {
                     );
                     if !vqpool.is_null() {
                         (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 2);
+                    }
+                    if view_idx == 0 && d.stream_active {
+                        record_feedback_readback(self, cmd, bufs, slot);
                     }
                     if !view.two_pass_hiz && view_idx == 0 && d.readback_counts {
                         cmd_copy_buffer(self, cmd, bufs.queue_cnt.buffer, 0, bufs.counts_readback.buffer, 0, 32);
@@ -2106,9 +2031,8 @@ impl Gpu {
     }
 }
 
-fn pool_end_bytes(base: u32, count: usize, stride: usize) -> u64 {
-    let end_elems = u64::from(base).saturating_add(u64::try_from(count).unwrap_or(0));
-    end_elems.saturating_mul(u64::try_from(stride).unwrap_or(1))
+fn pool_end_bytes(high_water: u32, stride: usize) -> u64 {
+    u64::from(high_water).saturating_mul(u64::try_from(stride).unwrap_or(1))
 }
 
 fn compute_shared_desc_key(bufs: &PersistentBuffers) -> u64 {

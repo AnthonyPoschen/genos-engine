@@ -53,22 +53,30 @@ impl Hasher for FastFxHasher {
 type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastFxHasher>>;
 type FastSet<K> = HashSet<K, BuildHasherDefault<FastFxHasher>>;
 
-use genos_load::ClusterDag;
+use genos_load::ClusterStreamStats;
+use genos_scene::{GeometrySettings, RasterPath};
 
+use crate::budget::FrameMemory;
 use crate::foliage::nanite_foliage::{
     build_foliage_clusters, build_wind_bone_palettes, mul_mat4, plant_model_matrix,
     wind_bucket_base, NANITE_INST_FLAG_TWO_SIDED, NANITE_INST_FLAG_WIND_MAT4,
     WIND_BONES_PER_CHAIN,
 };
+use crate::nanite_pool::{FreeListSpanAllocator, NanitePoolDelta, PendingPoolWrites, PoolSpan};
 use crate::nanite_scene::{
     build_runtime_clusters, build_runtime_clusters_skinned, build_runtime_clusters_terrain,
     build_runtime_clusters_with_occ, GpuVoxelBrick, NaniteScenePack,
 };
 use crate::nanite_skin::SkinnedClusterBounds;
+use crate::nanite_stream::NaniteStreamManager;
 use crate::nanite_vis::{
-    GpuClusterRecord, GpuInstanceTransform, NaniteMaterialDesc, INVALID_GPU_ID,
+    GpuClusterRecord, GpuInstanceTransform, GpuPageRequest, NaniteMaterialDesc, INVALID_GPU_ID,
 };
-use crate::pack::{build_shape, CopyRanges, ShapeSource};
+use crate::nanite_worker::{
+    build_direct_mesh_clusters, build_direct_skinned_clusters, build_direct_terrain_clusters,
+    prepare_visible_clusters, BgJob, BgJobKind, NaniteWarmupWorker, PreparedVisibleClusters,
+};
+use crate::pack::{build_shape, pack_draw, CopyRanges, PackedDraw, ShapeSource};
 use crate::world::{BoneDualQuat, Bounds, DrawKind, Object, World, MAT_BASE, MAT_PBR, MAT_TERRAIN};
 use crate::NaniteClusterVertex;
 
@@ -124,10 +132,11 @@ pub(crate) fn distant_rigid(object: &Object, eye: [f32; 3], flags: u32) -> bool 
 /// Hybrid HW+SW raster threshold (triangle projected area in square pixels) for rigid world shapes:
 /// large walls/floors/rooms route to HW VisBuffer (`vis_hw`), micro-triangles to SW compute.
 const WORLD_SW_RASTER_TRI_PX: f32 = 32.0;
-const POOL_COMPACT_TRIGGER_BYTES: u64 = 512 << 20;
-const POOL_COMPACT_HARD_CAP_BYTES: u64 = 1536 << 20;
-const POOL_COMPACT_MIN_RECLAIM_BYTES: u64 = 256 << 20;
-const POOL_STALE_FRAMES: u64 = 300;
+const DEFAULT_RUNTIME_POOL_BUDGET_BYTES: u64 = 2048 << 20;
+const MIN_RUNTIME_POOL_BUDGET_BYTES: u64 = 512 << 20;
+const MAX_AUTO_RUNTIME_POOL_BUDGET_BYTES: u64 = 2176 << 20;
+/// Keep the vertex SSBO below 1984 MiB (`< 2 GiB`) so GLSL `vertices.length()` never wraps signed 32-bit int.
+const MAX_POOL_VERTEX_BYTES: u64 = 1920 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TerrainKind {
@@ -137,33 +146,53 @@ enum TerrainKind {
 }
 
 #[derive(Clone, Debug)]
-struct CachedClusters {
-    clusters: Vec<GpuClusterRecord>,
-    vertices: Vec<NaniteClusterVertex>,
-    indices: Vec<u32>,
-    skin_bounds: Vec<SkinnedClusterBounds>,
+pub(crate) struct CachedClusters {
+    pub(crate) clusters: Vec<GpuClusterRecord>,
+    pub(crate) vertices: Vec<NaniteClusterVertex>,
+    pub(crate) indices: Vec<u32>,
+    pub(crate) skin_bounds: Vec<SkinnedClusterBounds>,
+}
+
+impl CachedClusters {
+    pub(crate) const fn empty() -> Self {
+        Self {
+            clusters: Vec::new(),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            skin_bounds: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum PoolKey {
     Shape(u64),
     Skinned(u64),
-    Dag(usize),
     FoliageTri(u64),
     FoliageVoxel(u64),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct PoolSlice {
-    cluster_base: u32,
-    cluster_count: u32,
+pub(crate) struct PoolSlice {
+    pub(crate) cluster_base: u32,
+    pub(crate) cluster_count: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct PoolEntry {
     slice: PoolSlice,
+    vertex_span: PoolSpan,
+    index_span: PoolSpan,
     bytes: u64,
     last_used_frame: u64,
+    pinned: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct AllocatedSpans {
+    slice: PoolSlice,
+    vertex_span: PoolSpan,
+    index_span: PoolSpan,
 }
 
 struct CachedSkinnedMeta {
@@ -180,7 +209,9 @@ struct CachedFoliageMeta {
 }
 
 struct CachedExplicit {
-    cluster_base: u32,
+    cluster_slice: PoolSlice,
+    vertex_span: PoolSpan,
+    index_span: PoolSpan,
     instances: Vec<GpuInstanceTransform>,
     materials: Vec<NaniteMaterialDesc>,
     bone_matrices: Vec<[f32; 16]>,
@@ -310,22 +341,15 @@ pub(crate) struct NaniteSkinnedInput<'a> {
     pub source: &'a ShapeSource,
 }
 
-/// Incremental append delta for the persistent GPU `Memory::Device` geometry pool.
-/// Empty (`None`) on steady-state frames and camera turns once nearby meshes are resident.
-pub(crate) struct NanitePoolDelta {
-    pub cluster_base: u32,
-    pub vertex_base: u32,
-    pub index_base: u32,
-    pub clusters: Vec<GpuClusterRecord>,
-    pub vertices: Vec<NaniteClusterVertex>,
-    pub indices: Vec<u32>,
-}
-
 /// Per-frame merged Nanite payload consumed by `Gpu::record_nanite_vis_and_depth`.
 #[derive(Default)]
 pub(crate) struct NaniteFrameUpload {
     pub pool_epoch: u64,
     pub pool_delta: Option<NanitePoolDelta>,
+    pub pool_delta_spare: Option<NanitePoolDelta>,
+    pub residency_words: Option<Vec<u32>>,
+    pub stream_active: bool,
+    pub hiz_enabled: bool,
     pub total_pages: u32,
     pub total_groups: u32,
     pub color_atlas_override: Option<(Vec<u8>, u32, u32)>,
@@ -343,6 +367,11 @@ pub(crate) struct NaniteFrameUpload {
     pub has_work: bool,
     pub tracked_candidates: usize,
     pub tracked_batches: usize,
+    pub pool_free_bytes: u64,
+    pub pool_evictions: u64,
+    pub bg_ready: u64,
+    pub page_reqs: u32,
+    pub stream_bytes: u64,
     pub relative_z: f32,
     pub parallel_half: f32,
     pub view_forward: [f32; 3],
@@ -352,7 +381,13 @@ impl NaniteFrameUpload {
     /// Reset per-frame slices while retaining heap capacities across frames to avoid
     /// per-frame `mmap`/`munmap` page faults on large `candidates` / `instances` buffers.
     pub(crate) fn clear_preserving_capacity(&mut self) {
-        self.pool_delta = None;
+        if let Some(mut delta) = self.pool_delta.take() {
+            delta.clear_preserving_capacity();
+            self.pool_delta_spare = Some(delta);
+        }
+        self.residency_words = None;
+        self.stream_active = false;
+        self.hiz_enabled = true;
         self.color_atlas_override = None;
         self.has_color_override = false;
         self.instances_hash = 0;
@@ -366,30 +401,37 @@ impl NaniteFrameUpload {
         self.has_work = false;
         self.tracked_candidates = 0;
         self.tracked_batches = 0;
+        self.pool_free_bytes = 0;
+        self.pool_evictions = 0;
+        self.bg_ready = 0;
+        self.page_reqs = 0;
+        self.stream_bytes = 0;
     }
 }
 
-/// Persistent GPU pool directory (with bounded stale eviction) and per-frame World -> Nanite scene assembler.
+/// Persistent free-list GPU pool directory (with zero-stall LRU eviction) and
+/// per-frame World -> Nanite scene assembler.
 pub(crate) struct NaniteWorldCompiler {
     pool_epoch: u64,
     frame_seq: u64,
-    pool_compactions: u64,
+    pool_evictions: u64,
+    runtime_budget_bytes: u64,
+    geometry_settings: GeometrySettings,
     pool_map: FastMap<PoolKey, PoolEntry>,
     skin_meta_cache: FastMap<u64, CachedSkinnedMeta>,
     foliage_meta_cache: FastMap<u64, CachedFoliageMeta>,
     explicit_revision: Option<u64>,
     explicit_cache: Option<CachedExplicit>,
-    pool_clusters_len: u32,
-    pool_vertices_len: u32,
-    pool_indices_len: u32,
+    cluster_alloc: FreeListSpanAllocator,
+    vertex_alloc: FreeListSpanAllocator,
+    index_alloc: FreeListSpanAllocator,
     pool_pages_len: u32,
     pool_groups_len: u32,
-    pending_cluster_base: u32,
-    pending_vertex_base: u32,
-    pending_index_base: u32,
-    pending_clusters: Vec<GpuClusterRecord>,
-    pending_vertices: Vec<NaniteClusterVertex>,
-    pending_indices: Vec<u32>,
+    pending_writes: PendingPoolWrites,
+    idle_upload_frames: u64,
+    stream: NaniteStreamManager,
+    precomputed: PreparedVisibleClusters,
+    warmup: NaniteWarmupWorker,
     frame_shapes: Vec<ShapeSubmission>,
     frame_skinned: Vec<SkinnedSubmission>,
     frame_cooked: Vec<CookedSubmission>,
@@ -407,23 +449,24 @@ impl Default for NaniteWorldCompiler {
         Self {
             pool_epoch: 1,
             frame_seq: 0,
-            pool_compactions: 0,
+            pool_evictions: 0,
+            runtime_budget_bytes: DEFAULT_RUNTIME_POOL_BUDGET_BYTES,
+            geometry_settings: GeometrySettings::default(),
             pool_map: FastMap::default(),
             skin_meta_cache: FastMap::default(),
             foliage_meta_cache: FastMap::default(),
             explicit_revision: None,
             explicit_cache: None,
-            pool_clusters_len: 0,
-            pool_vertices_len: 0,
-            pool_indices_len: 0,
+            cluster_alloc: FreeListSpanAllocator::default(),
+            vertex_alloc: FreeListSpanAllocator::default(),
+            index_alloc: FreeListSpanAllocator::default(),
             pool_pages_len: 0,
             pool_groups_len: 0,
-            pending_cluster_base: 0,
-            pending_vertex_base: 0,
-            pending_index_base: 0,
-            pending_clusters: Vec::new(),
-            pending_vertices: Vec::new(),
-            pending_indices: Vec::new(),
+            pending_writes: PendingPoolWrites::default(),
+            idle_upload_frames: 0,
+            stream: NaniteStreamManager::default(),
+            precomputed: PreparedVisibleClusters::default(),
+            warmup: NaniteWarmupWorker::default(),
             frame_shapes: Vec::new(),
             frame_skinned: Vec::new(),
             frame_cooked: Vec::new(),
@@ -439,12 +482,76 @@ impl Default for NaniteWorldCompiler {
 }
 
 impl NaniteWorldCompiler {
-    /// Total pooled device geometry bytes across clusters, vertices, and indices.
-    pub(crate) fn pool_total_bytes(&self) -> u64 {
-        u64::from(self.pool_clusters_len)
+    /// Live (non-evicted) pooled geometry bytes across clusters, vertices, and indices.
+    pub(crate) fn pool_live_bytes(&self) -> u64 {
+        u64::from(self.cluster_alloc.live_elems())
             .saturating_mul(112)
-            .saturating_add(u64::from(self.pool_vertices_len).saturating_mul(48))
-            .saturating_add(u64::from(self.pool_indices_len).saturating_mul(4))
+            .saturating_add(u64::from(self.vertex_alloc.live_elems()).saturating_mul(48))
+            .saturating_add(u64::from(self.index_alloc.live_elems()).saturating_mul(4))
+    }
+
+    /// Free-list + cooling recyclable bytes inside the persistent pool buffers.
+    pub(crate) fn pool_free_bytes(&self) -> u64 {
+        let c = u64::from(
+            self.cluster_alloc
+                .free_elems()
+                .saturating_add(self.cluster_alloc.cooling_elems()),
+        );
+        let v = u64::from(
+            self.vertex_alloc
+                .free_elems()
+                .saturating_add(self.vertex_alloc.cooling_elems()),
+        );
+        let i = u64::from(
+            self.index_alloc
+                .free_elems()
+                .saturating_add(self.index_alloc.cooling_elems()),
+        );
+        c.saturating_mul(112)
+            .saturating_add(v.saturating_mul(48))
+            .saturating_add(i.saturating_mul(4))
+    }
+
+    /// True when at least one cooked `.gcook` v3 DAG with streamable pages is admitted.
+    pub(crate) fn has_streamed_dags(&self) -> bool {
+        self.stream.has_stream_pages()
+    }
+
+    /// Live cooked-DAG [`ClusterStreamStats`] telemetry.
+    pub(crate) fn stream_stats(&self) -> ClusterStreamStats {
+        self.stream.stats()
+    }
+
+    /// Override the cooked-DAG [`genos_load::ClusterStreamBudget`].
+    pub(crate) fn set_stream_budget(&mut self, budget: genos_load::ClusterStreamBudget) {
+        self.stream.set_budget(budget);
+    }
+
+    /// Update active [`GeometrySettings`] and dynamic runtime pool budget from GPU VRAM ceiling.
+    pub(crate) fn configure_frame(&mut self, settings: GeometrySettings, vram_ceiling: u64) {
+        self.geometry_settings = settings;
+        self.stream.sync_settings(settings);
+        let setting_bytes = u64::from(settings.max_resident_cluster_mb.max(1)) << 20;
+        self.runtime_budget_bytes = if settings.max_resident_cluster_mb < 512 {
+            setting_bytes
+        } else if vram_ceiling > 0 {
+            let auto_bytes = (vram_ceiling / 4)
+                .clamp(MIN_RUNTIME_POOL_BUDGET_BYTES, MAX_AUTO_RUNTIME_POOL_BUDGET_BYTES);
+            setting_bytes.max(auto_bytes)
+        } else {
+            setting_bytes.max(DEFAULT_RUNTIME_POOL_BUDGET_BYTES)
+        };
+    }
+
+    /// Ingest post-fence GPU [`GpuPageRequest`] feedback into the cooked `.gcook` v3 stream pool.
+    pub(crate) fn process_gpu_feedback(&mut self, feedback: &[GpuPageRequest]) {
+        self.stream.process_feedback(
+            feedback,
+            self.frame_seq,
+            &mut self.vertex_alloc,
+            &mut self.index_alloc,
+            &mut self.pending_writes,
+        );
     }
 
     /// Re-attach an unconsumed `NaniteFrameUpload` (e.g. after a skipped `OUT_OF_DATE` resize
@@ -452,74 +559,88 @@ impl NaniteWorldCompiler {
     pub(crate) fn reclaim_unconsumed_frame(&mut self, mut frame: NaniteFrameUpload) -> NaniteFrameUpload {
         if let Some(delta) = frame.pool_delta.take() {
             if frame.pool_epoch == self.pool_epoch {
-                if self.pending_clusters.is_empty()
-                    && self.pending_vertices.is_empty()
-                    && self.pending_indices.is_empty()
-                {
-                    self.pending_cluster_base = delta.cluster_base;
-                    self.pending_vertex_base = delta.vertex_base;
-                    self.pending_index_base = delta.index_base;
-                    self.pending_clusters = delta.clusters;
-                    self.pending_vertices = delta.vertices;
-                    self.pending_indices = delta.indices;
-                } else {
-                    let mut c = delta.clusters;
-                    c.extend_from_slice(&self.pending_clusters);
-                    let mut v = delta.vertices;
-                    v.extend_from_slice(&self.pending_vertices);
-                    let mut i = delta.indices;
-                    i.extend_from_slice(&self.pending_indices);
-                    self.pending_cluster_base = delta.cluster_base;
-                    self.pending_vertex_base = delta.vertex_base;
-                    self.pending_index_base = delta.index_base;
-                    self.pending_clusters = c;
-                    self.pending_vertices = v;
-                    self.pending_indices = i;
-                }
+                self.pending_writes.prepend_delta(delta);
             }
         }
         frame.clear_preserving_capacity();
         frame
     }
 
-    /// Compact the GPU geometry pool by bumping `pool_epoch` when streamed-out world geometry
-    /// leaves substantial dead VRAM behind.
-    pub(crate) fn compact_pool_if_needed(
-        &mut self,
-        trigger_bytes: u64,
-        hard_cap_bytes: u64,
-        min_reclaim_bytes: u64,
-        stale_frames: u64,
-    ) -> bool {
-        if !self.pending_clusters.is_empty()
-            || !self.pending_vertices.is_empty()
-            || !self.pending_indices.is_empty()
-            || self.frame_seq < stale_frames
-        {
-            return false;
+    /// Evict coldest unreferenced runtime pool entries into the deferred free-list
+    /// until `pool_live_bytes() <= target_bytes`. Never evicts entries used on the
+    /// current frame or pinned entries, and never triggers a `pool_epoch` stall.
+    pub(crate) fn evict_lru_to_target(&mut self, target_bytes: u64) -> u64 {
+        let mut live = self.pool_live_bytes();
+        if live <= target_bytes {
+            return 0;
         }
-        let total = self.pool_total_bytes();
-        if total < trigger_bytes {
-            return false;
+        let mut victims: Vec<(u64, u64, PoolKey)> = self
+            .pool_map
+            .iter()
+            .filter_map(|(&key, entry)| {
+                if entry.pinned || entry.last_used_frame >= self.frame_seq {
+                    return None;
+                }
+                Some((entry.last_used_frame, entry.bytes, key))
+            })
+            .collect();
+        if victims.is_empty() {
+            return 0;
         }
-        let mut stale_bytes = 0_u64;
-        for entry in self.pool_map.values() {
-            if self.frame_seq.saturating_sub(entry.last_used_frame) >= stale_frames {
-                stale_bytes = stale_bytes.saturating_add(entry.bytes);
+        victims.sort_unstable_by_key(|&(last_used, bytes, _)| (last_used, std::cmp::Reverse(bytes)));
+
+        let mut freed_bytes = 0_u64;
+        for (_, _, key) in victims {
+            if live <= target_bytes {
+                break;
+            }
+            let Some(entry) = self.pool_map.remove(&key) else {
+                continue;
+            };
+            self.free_entry_spans(entry);
+            freed_bytes = freed_bytes.saturating_add(entry.bytes);
+            live = live.saturating_sub(entry.bytes);
+            self.pool_evictions = self.pool_evictions.saturating_add(1);
+            match key {
+                PoolKey::Skinned(k) => {
+                    self.skin_meta_cache.remove(&k);
+                }
+                PoolKey::FoliageTri(k) => {
+                    self.foliage_meta_cache.remove(&k);
+                    if let Some(v_entry) = self.pool_map.remove(&PoolKey::FoliageVoxel(k)) {
+                        self.free_entry_spans(v_entry);
+                        freed_bytes = freed_bytes.saturating_add(v_entry.bytes);
+                        live = live.saturating_sub(v_entry.bytes);
+                    }
+                }
+                PoolKey::FoliageVoxel(k) => {
+                    self.foliage_meta_cache.remove(&k);
+                    if let Some(t_entry) = self.pool_map.remove(&PoolKey::FoliageTri(k)) {
+                        self.free_entry_spans(t_entry);
+                        freed_bytes = freed_bytes.saturating_add(t_entry.bytes);
+                        live = live.saturating_sub(t_entry.bytes);
+                    }
+                }
+                PoolKey::Shape(_) => {}
             }
         }
-        if stale_bytes >= total / 3 || (total >= hard_cap_bytes && stale_bytes >= min_reclaim_bytes) {
-            let entries = self.pool_map.len();
-            self.clear();
-            self.pool_compactions = self.pool_compactions.saturating_add(1);
-            eprintln!(
-                "nanite_pool_compact epoch={} compactions={} before_bytes={} stale_bytes={} entries={}",
-                self.pool_epoch, self.pool_compactions, total, stale_bytes, entries
-            );
-            return true;
-        }
-        false
+        freed_bytes
     }
+
+    fn free_entry_spans(&mut self, entry: PoolEntry) {
+        self.cluster_alloc.free_deferred(
+            PoolSpan {
+                offset: entry.slice.cluster_base,
+                len: entry.slice.cluster_count,
+            },
+            self.frame_seq,
+        );
+        self.vertex_alloc
+            .free_deferred(entry.vertex_span, self.frame_seq);
+        self.index_alloc
+            .free_deferred(entry.index_span, self.frame_seq);
+    }
+
     /// Drop all pooled geometry metadata and bump the pool epoch on a world switch.
     pub(crate) fn clear(&mut self) {
         self.pool_epoch = self.pool_epoch.wrapping_add(1).max(1);
@@ -528,17 +649,18 @@ impl NaniteWorldCompiler {
         self.foliage_meta_cache.clear();
         self.explicit_revision = None;
         self.explicit_cache = None;
-        self.pool_clusters_len = 0;
-        self.pool_vertices_len = 0;
-        self.pool_indices_len = 0;
+        self.cluster_alloc.clear();
+        self.vertex_alloc.clear();
+        self.index_alloc.clear();
         self.pool_pages_len = 0;
         self.pool_groups_len = 0;
-        self.pending_cluster_base = 0;
-        self.pending_vertex_base = 0;
-        self.pending_index_base = 0;
-        self.pending_clusters.clear();
-        self.pending_vertices.clear();
-        self.pending_indices.clear();
+        self.pending_writes.clear();
+        self.idle_upload_frames = 0;
+        self.stream.clear();
+        self.precomputed.shapes.clear();
+        self.precomputed.skinned.clear();
+        self.precomputed.plants.clear();
+        self.warmup.reset();
         self.frame_shapes.clear();
         self.frame_skinned.clear();
         self.frame_cooked.clear();
@@ -557,74 +679,91 @@ impl NaniteWorldCompiler {
         vertices: &[NaniteClusterVertex],
         indices: &[u32],
         preserve_local_material: bool,
-    ) -> PoolSlice {
+    ) -> AllocatedSpans {
         if clusters.is_empty() {
-            return PoolSlice::default();
+            return AllocatedSpans::default();
         }
-        if self.pending_clusters.is_empty()
-            && self.pending_vertices.is_empty()
-            && self.pending_indices.is_empty()
-        {
-            self.pending_cluster_base = self.pool_clusters_len;
-            self.pending_vertex_base = self.pool_vertices_len;
-            self.pending_index_base = self.pool_indices_len;
+        let needed_bytes = cluster_payload_bytes(clusters.len(), vertices.len(), indices.len());
+        let add_vertex_bytes = u64::try_from(vertices.len()).unwrap_or(0).saturating_mul(48);
+        let vertex_high_bytes = u64::from(self.vertex_alloc.high_water()).saturating_mul(48);
+        let over_budget = self.pool_live_bytes().saturating_add(needed_bytes) > self.runtime_budget_bytes;
+        let over_vertex_ssbo = vertex_high_bytes.saturating_add(add_vertex_bytes) > MAX_POOL_VERTEX_BYTES;
+        if over_budget || over_vertex_ssbo {
+            let target = if over_budget {
+                self.runtime_budget_bytes.saturating_sub(needed_bytes)
+            } else {
+                self.pool_live_bytes()
+                    .saturating_sub(needed_bytes.max(64 << 20))
+            };
+            self.evict_lru_to_target(target);
         }
-        let cluster_base = self.pool_clusters_len;
-        let vert_base = self.pool_vertices_len;
-        let idx_base = self.pool_indices_len;
+
+        let cluster_count = u32::try_from(clusters.len()).unwrap_or(0);
+        let vert_count = u32::try_from(vertices.len()).unwrap_or(0);
+        let idx_count = u32::try_from(indices.len()).unwrap_or(0);
+
+        let cluster_span = self.cluster_alloc.allocate(cluster_count);
+        let vertex_span = self.vertex_alloc.allocate(vert_count);
+        let index_span = self.index_alloc.allocate(idx_count);
+
         let page_base = self.pool_pages_len;
         let group_base = self.pool_groups_len;
 
         let mut max_page = 0_u32;
         let mut max_group = 0_u32;
         let mut any_group = false;
-        self.pending_clusters.reserve(clusters.len());
-        for &orig in clusters {
-            max_page = max_page.max(orig.page_id);
-            let mut rec = orig;
-            rec.vertex_offset = rec.vertex_offset.saturating_add(vert_base);
-            rec.index_offset = rec.index_offset.saturating_add(idx_base);
-            if !preserve_local_material {
-                rec.material_id = 0;
-            }
-            rec.page_id = rec.page_id.saturating_add(page_base);
-            if rec.child_group_id != INVALID_GPU_ID {
-                max_group = max_group.max(orig.child_group_id);
-                any_group = true;
-                rec.child_group_id = rec.child_group_id.saturating_add(group_base);
-            }
-            self.pending_clusters.push(rec);
-        }
-        self.pending_vertices.extend_from_slice(vertices);
-        self.pending_indices.extend_from_slice(indices);
+        let v_off = vertex_span.offset;
+        let i_off = index_span.offset;
+        self.pending_writes.push_clusters_iter(
+            cluster_span.offset,
+            clusters.len(),
+            clusters.iter().map(|&orig| {
+                max_page = max_page.max(orig.page_id);
+                let mut rec = orig;
+                rec.vertex_offset = rec.vertex_offset.saturating_add(v_off);
+                rec.index_offset = rec.index_offset.saturating_add(i_off);
+                if !preserve_local_material {
+                    rec.material_id = 0;
+                }
+                rec.page_id = rec.page_id.saturating_add(page_base);
+                if rec.child_group_id != INVALID_GPU_ID {
+                    max_group = max_group.max(orig.child_group_id);
+                    any_group = true;
+                    rec.child_group_id = rec.child_group_id.saturating_add(group_base);
+                }
+                rec
+            }),
+        );
+        self.pending_writes.push_vertices(vertex_span.offset, vertices);
+        self.pending_writes.push_indices(index_span.offset, indices);
 
-        let cluster_count = u32::try_from(clusters.len()).unwrap_or(0);
-        let vert_count = u32::try_from(vertices.len()).unwrap_or(0);
-        let idx_count = u32::try_from(indices.len()).unwrap_or(0);
-        self.pool_clusters_len = self.pool_clusters_len.saturating_add(cluster_count);
-        self.pool_vertices_len = self.pool_vertices_len.saturating_add(vert_count);
-        self.pool_indices_len = self.pool_indices_len.saturating_add(idx_count);
         self.pool_pages_len = self.pool_pages_len.saturating_add(max_page.saturating_add(1));
         if any_group {
             self.pool_groups_len = self.pool_groups_len.saturating_add(max_group.saturating_add(1));
         }
 
-        PoolSlice {
-            cluster_base,
-            cluster_count,
+        AllocatedSpans {
+            slice: PoolSlice {
+                cluster_base: cluster_span.offset,
+                cluster_count: cluster_span.len,
+            },
+            vertex_span,
+            index_span,
         }
     }
 
-    /// Reset per-frame staging lists while keeping persistent CPU cluster caches warm,
-    /// compacting the pool first if streamed-out geometry left substantial dead VRAM.
+    /// Reset per-frame staging lists, reclaim cooled free-list spans, and proactively
+    /// evict coldest unused runtime entries if live bytes approach the VRAM budget.
     pub(crate) fn begin_frame(&mut self) {
         self.frame_seq = self.frame_seq.saturating_add(1);
-        self.compact_pool_if_needed(
-            POOL_COMPACT_TRIGGER_BYTES,
-            POOL_COMPACT_HARD_CAP_BYTES,
-            POOL_COMPACT_MIN_RECLAIM_BYTES,
-            POOL_STALE_FRAMES,
-        );
+        self.cluster_alloc.tick(self.frame_seq);
+        self.vertex_alloc.tick(self.frame_seq);
+        self.index_alloc.tick(self.frame_seq);
+        let high_water_mark = self.runtime_budget_bytes.saturating_mul(90) / 100;
+        if self.pool_live_bytes() > high_water_mark {
+            let low_water_mark = self.runtime_budget_bytes.saturating_mul(78) / 100;
+            self.evict_lru_to_target(low_water_mark);
+        }
         self.frame_shapes.clear();
         self.frame_skinned.clear();
         self.frame_cooked.clear();
@@ -635,6 +774,226 @@ impl NaniteWorldCompiler {
         self.frame_material_map.clear();
         self.last_material = None;
         self.frame_tracked_keys.clear();
+        self.precomputed.shapes.clear();
+        self.precomputed.skinned.clear();
+        self.precomputed.plants.clear();
+    }
+
+    /// Cluster newly visible Nanite misses in parallel across up to 6 worker threads
+    /// before the serial draw loop inserts them in deterministic draw order.
+    pub(crate) fn prepare_visible_misses(
+        &mut self,
+        world: &World,
+        draws: &[PackedDraw],
+        draw_objects: &[usize],
+        draw_skins: &[(u32, u32)],
+        ranges: &[CopyRanges],
+        memory: &FrameMemory,
+    ) {
+        let threads = self.warmup.threads();
+        let pool_map = &self.pool_map;
+        let skin_cache = &self.skin_meta_cache;
+        let foliage_cache = &self.foliage_meta_cache;
+        self.precomputed = prepare_visible_clusters(
+            world,
+            draws,
+            draw_objects,
+            draw_skins,
+            ranges,
+            memory,
+            |key| pool_map.contains_key(&PoolKey::Shape(key)),
+            |skey| skin_cache.contains_key(&skey),
+            |pkey| foliage_cache.contains_key(&pkey),
+            threads,
+        );
+    }
+
+    /// Background scenery warmup for approaching offscreen Nanite meshes and terrain patches.
+    /// Drains ready results into the free-list pool within a per-frame speculative cap and
+    /// enqueues new jobs off-thread within a 1 ms render-thread budget and VRAM headroom.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "background warmup requires world, camera/matrix, radius, memory, shape keys, and VRAM budget"
+    )]
+    pub(crate) fn warm_scenery(
+        &mut self,
+        world: &World,
+        eye: [f32; 3],
+        radius: f32,
+        matrix: &[f32; 16],
+        memory: &mut FrameMemory,
+        shape_keys: &mut [Option<u64>],
+        vram: genos_load::VramBudget,
+    ) {
+        if radius <= 0.0 || world.objects.is_empty() {
+            return;
+        }
+        let world_id = world.identity();
+        let spec_cap_bytes = self.runtime_budget_bytes.saturating_mul(80) / 100;
+        let per_frame_spec = if vram.heap_budget <= 8 << 30 {
+            6 << 20
+        } else {
+            24 << 20
+        };
+
+        // Step 1: drain completed background jobs without blocking.
+        let mut ready_batch = Vec::new();
+        let live_start = self.pool_live_bytes();
+        let mut projected_live = live_start;
+        self.warmup.drain_ready(world_id, per_frame_spec, |ready| {
+            if projected_live.saturating_add(ready.bytes) > spec_cap_bytes {
+                return false;
+            }
+            projected_live = projected_live.saturating_add(ready.bytes);
+            ready_batch.push(ready);
+            true
+        });
+        for ready in ready_batch {
+            let pool_key = PoolKey::Shape(ready.key);
+            if let Some(slot) = shape_keys.get_mut(ready.object_index) {
+                *slot = Some(ready.key);
+            }
+            if self.pool_map.contains_key(&pool_key) || ready.built.clusters.is_empty() {
+                continue;
+            }
+            let alloc = self.append_clusters_to_pool(
+                &ready.built.clusters,
+                &ready.built.vertices,
+                &ready.built.indices,
+                false,
+            );
+            self.pool_map.insert(
+                pool_key,
+                PoolEntry {
+                    slice: alloc.slice,
+                    vertex_span: alloc.vertex_span,
+                    index_span: alloc.index_span,
+                    bytes: ready.bytes,
+                    last_used_frame: self.frame_seq,
+                    pinned: false,
+                },
+            );
+        }
+
+        // Step 2: scan rotating window and enqueue approaching unseen Nanite objects.
+        let free_vram = vram.ceiling().saturating_sub(vram.heap_usage);
+        if self.pool_live_bytes() >= spec_cap_bytes
+            || (vram.ceiling() > 0 && free_vram < (256 << 20))
+            || !self.warmup.has_room()
+        {
+            return;
+        }
+
+        let look = [matrix[3], matrix[7], matrix[11]];
+        let forward = std::array::from_fn::<_, 3, _>(|i| {
+            look[i] + (look[i] - self.warmup.look[i]) * 6.0
+        });
+        self.warmup.look = look;
+
+        let start = std::time::Instant::now();
+        let scan_count = world.objects.len().min(4096);
+        let mut candidates: Vec<(f32, usize)> = Vec::with_capacity(64);
+        for _ in 0..scan_count {
+            let index = self.warmup.scan_cursor % world.objects.len();
+            self.warmup.scan_cursor = index + 1;
+            let object = &world.objects[index];
+            if object.hidden {
+                continue;
+            }
+            if shape_keys
+                .get(index)
+                .copied()
+                .flatten()
+                .is_some_and(|k| {
+                    self.pool_map.contains_key(&PoolKey::Shape(k)) || self.warmup.is_in_flight(k)
+                })
+            {
+                continue;
+            }
+            if world.cooked_dag(index).is_some() {
+                continue;
+            }
+            let b = object.bounds;
+            if (0..3).any(|i| (b.center[i] - eye[i]).abs() > radius + b.half[i]) {
+                continue;
+            }
+            if !matches!(
+                &object.kind,
+                DrawKind::Mesh { .. } | DrawKind::Terrain { .. }
+            ) || !object_is_nanite_eligible(world, object)
+            {
+                continue;
+            }
+            if let DrawKind::Mesh { surface, .. } = &object.kind {
+                if surface.is_some_and(|slot| world.plants.contains_key(&slot)) {
+                    continue;
+                }
+            }
+            let delta = std::array::from_fn::<_, 3, _>(|i| b.center[i] - eye[i]);
+            let distance = delta.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let projected = delta
+                .into_iter()
+                .zip(forward)
+                .map(|(a, b)| a * b)
+                .sum::<f32>();
+            candidates.push((distance - projected * 0.75, index));
+        }
+        candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+
+        while self.warmup.has_room()
+            && start.elapsed() < std::time::Duration::from_millis(1)
+        {
+            let Some((_, index)) = candidates.pop() else {
+                break;
+            };
+            let Some(object) = world.objects.get(index) else {
+                continue;
+            };
+            let Some(PackedDraw::Shape {
+                key,
+                cutoff,
+                material_flags,
+                source,
+                ..
+            }) = pack_draw(world, index, object, eye, None, [1.0; 3], memory)
+            else {
+                continue;
+            };
+            if !packed_shape_is_nanite_eligible(material_flags, cutoff) {
+                continue;
+            }
+            if let Some(slot) = shape_keys.get_mut(index) {
+                *slot = Some(key);
+            }
+            if self.pool_map.contains_key(&PoolKey::Shape(key)) || self.warmup.is_in_flight(key) {
+                continue;
+            }
+            let job_kind = match &object.kind {
+                DrawKind::Terrain { patch, .. } => BgJobKind::Terrain {
+                    patch: patch.clone(),
+                    morphed: !patch.is_regional(),
+                },
+                DrawKind::Mesh { .. } => {
+                    let ShapeSource::MeshRef { shade, .. } = source else {
+                        continue;
+                    };
+                    let has_occlusion = (material_flags & (1 << 26)) != 0;
+                    BgJobKind::Mesh {
+                        kind: object.kind.clone(),
+                        shade,
+                        occlusion: world.mesh_occlusion(&object.kind).cloned(),
+                        has_occlusion,
+                    }
+                }
+                _ => continue,
+            };
+            let _ = self.warmup.send(BgJob {
+                world_id,
+                key,
+                object_index: index,
+                kind: job_kind,
+            });
+        }
     }
 
     #[inline]
@@ -765,21 +1124,19 @@ impl NaniteWorldCompiler {
         eye: [f32; 3],
     ) -> usize {
         if !self.foliage_meta_cache.contains_key(&cache_key) {
-            let built = build_foliage_clusters(vertices, normals, colors, 0);
-            let tri_slice = self.append_clusters_to_pool(
+            let built = self
+                .precomputed
+                .plants
+                .remove(&cache_key)
+                .unwrap_or_else(|| build_foliage_clusters(vertices, normals, colors, 0));
+            let tri_alloc = self.append_clusters_to_pool(
                 &built.clusters,
                 &built.vertices,
                 &built.indices,
                 false,
             );
-            let voxel_cluster_idx = if built.voxel_brick.occupied_count() > 0 {
-                let vslice = self.append_clusters_to_pool(
-                    &[built.voxel_cluster],
-                    &[],
-                    &[],
-                    false,
-                );
-                Some(vslice.cluster_base)
+            let voxel_alloc = if built.voxel_brick.occupied_count() > 0 {
+                Some(self.append_clusters_to_pool(&[built.voxel_cluster], &[], &[], false))
             } else {
                 None
             };
@@ -791,28 +1148,32 @@ impl NaniteWorldCompiler {
             self.pool_map.insert(
                 PoolKey::FoliageTri(cache_key),
                 PoolEntry {
-                    slice: tri_slice,
+                    slice: tri_alloc.slice,
+                    vertex_span: tri_alloc.vertex_span,
+                    index_span: tri_alloc.index_span,
                     bytes: tri_bytes,
                     last_used_frame: self.frame_seq,
+                    pinned: false,
                 },
             );
-            if let Some(vidx) = voxel_cluster_idx {
+            let voxel_cluster_idx = voxel_alloc.map(|va| {
                 self.pool_map.insert(
                     PoolKey::FoliageVoxel(cache_key),
                     PoolEntry {
-                        slice: PoolSlice {
-                            cluster_base: vidx,
-                            cluster_count: 1,
-                        },
+                        slice: va.slice,
+                        vertex_span: va.vertex_span,
+                        index_span: va.index_span,
                         bytes: 112,
                         last_used_frame: self.frame_seq,
+                        pinned: false,
                     },
                 );
-            }
+                va.slice.cluster_base
+            });
             self.foliage_meta_cache.insert(
                 cache_key,
                 CachedFoliageMeta {
-                    tri_slice,
+                    tri_slice: tri_alloc.slice,
                     voxel_cluster_idx,
                     voxel_brick: built.voxel_brick,
                     avg_color: built.avg_color,
@@ -990,7 +1351,7 @@ impl NaniteWorldCompiler {
         .with_occlusion_rect(occlusion_rect);
 
         let viewmodel = (input.material_flags & crate::world::MAT_VIEWMODEL) != 0;
-        // Fast path: cooked `.gcook` v3 ClusterDag attached to this object.
+        // Fast path: cooked `.gcook` v3 ClusterDag attached to this object (root-first streaming).
         if let Some(dag) = input.obj_index.and_then(|i| world.cooked_dag(i)) {
             let dag_addr = std::ptr::from_ref(dag.as_ref()).addr();
             let model_bits = input.model.map(f32::to_bits);
@@ -1002,33 +1363,16 @@ impl NaniteWorldCompiler {
                 }
                 return;
             }
-            let pool_key = PoolKey::Dag(dag_addr);
-            let slice = if let Some(existing) = self.pool_map.get_mut(&pool_key) {
-                existing.last_used_frame = self.frame_seq;
-                existing.slice
-            } else {
-                let built = convert_cooked_dag(dag);
-                let bytes = cluster_payload_bytes(
-                    built.clusters.len(),
-                    built.vertices.len(),
-                    built.indices.len(),
-                );
-                let s = self.append_clusters_to_pool(
-                    &built.clusters,
-                    &built.vertices,
-                    &built.indices,
-                    true,
-                );
-                self.pool_map.insert(
-                    pool_key,
-                    PoolEntry {
-                        slice: s,
-                        bytes,
-                        last_used_frame: self.frame_seq,
-                    },
-                );
-                s
-            };
+            let slice = self.stream.get_or_admit_dag(
+                dag,
+                self.frame_seq,
+                &mut self.cluster_alloc,
+                &mut self.vertex_alloc,
+                &mut self.index_alloc,
+                &mut self.pending_writes,
+                &mut self.pool_pages_len,
+                &mut self.pool_groups_len,
+            );
             if slice.cluster_count == 0 {
                 return;
             }
@@ -1075,13 +1419,19 @@ impl NaniteWorldCompiler {
             existing.last_used_frame = self.frame_seq;
             existing.slice
         } else {
-            let built = build_cached_shape(world, input.source, terrain_kind, has_occlusion);
+            let built = self
+                .precomputed
+                .shapes
+                .remove(&cache_key)
+                .unwrap_or_else(|| {
+                    build_cached_shape(world, input.source, terrain_kind, has_occlusion)
+                });
             let bytes = cluster_payload_bytes(
                 built.clusters.len(),
                 built.vertices.len(),
                 built.indices.len(),
             );
-            let s = self.append_clusters_to_pool(
+            let alloc = self.append_clusters_to_pool(
                 &built.clusters,
                 &built.vertices,
                 &built.indices,
@@ -1090,12 +1440,15 @@ impl NaniteWorldCompiler {
             self.pool_map.insert(
                 pool_key,
                 PoolEntry {
-                    slice: s,
+                    slice: alloc.slice,
+                    vertex_span: alloc.vertex_span,
+                    index_span: alloc.index_span,
                     bytes,
                     last_used_frame: self.frame_seq,
+                    pinned: false,
                 },
             );
-            s
+            alloc.slice
         };
         if slice.cluster_count == 0 {
             return;
@@ -1129,13 +1482,17 @@ impl NaniteWorldCompiler {
         );
         let cache_key = fold_hidden_key(input.key, input.hidden);
         if !self.skin_meta_cache.contains_key(&cache_key) {
-            let built = build_cached_skinned_shape(world, input.source, input.hidden);
+            let built = self
+                .precomputed
+                .skinned
+                .remove(&cache_key)
+                .unwrap_or_else(|| build_cached_skinned_shape(world, input.source, input.hidden));
             let bytes = cluster_payload_bytes(
                 built.clusters.len(),
                 built.vertices.len(),
                 built.indices.len(),
             );
-            let slice = self.append_clusters_to_pool(
+            let alloc = self.append_clusters_to_pool(
                 &built.clusters,
                 &built.vertices,
                 &built.indices,
@@ -1146,15 +1503,18 @@ impl NaniteWorldCompiler {
             self.pool_map.insert(
                 PoolKey::Skinned(cache_key),
                 PoolEntry {
-                    slice,
+                    slice: alloc.slice,
+                    vertex_span: alloc.vertex_span,
+                    index_span: alloc.index_span,
                     bytes,
                     last_used_frame: self.frame_seq,
+                    pinned: false,
                 },
             );
             self.skin_meta_cache.insert(
                 cache_key,
                 CachedSkinnedMeta {
-                    slice,
+                    slice: alloc.slice,
                     bind_spheres,
                     skin_bounds: built.skin_bounds,
                 },
@@ -1222,12 +1582,22 @@ impl NaniteWorldCompiler {
         }
 
         if has_explicit && self.explicit_revision != Some(world.nanite_revision) {
-            if self.explicit_revision.is_some() {
-                // Explicit batch revision mutated in place: drop stale explicit clusters.
-                self.explicit_cache = None;
+            if let Some(old) = self.explicit_cache.take() {
+                // Explicit batch revision mutated in place: release old spans after GPU cooldown.
+                self.cluster_alloc.free_deferred(
+                    PoolSpan {
+                        offset: old.cluster_slice.cluster_base,
+                        len: old.cluster_slice.cluster_count,
+                    },
+                    self.frame_seq,
+                );
+                self.vertex_alloc
+                    .free_deferred(old.vertex_span, self.frame_seq);
+                self.index_alloc
+                    .free_deferred(old.index_span, self.frame_seq);
             }
             let pack = NaniteScenePack::from_batches(&world.nanite_batches);
-            let slice = self.append_clusters_to_pool(
+            let alloc = self.append_clusters_to_pool(
                 &pack.clusters,
                 &pack.vertices,
                 &pack.indices,
@@ -1235,7 +1605,9 @@ impl NaniteWorldCompiler {
             );
             let atlas_pending = pack.color_atlas_rgba.is_some();
             self.explicit_cache = (!pack.is_empty()).then_some(CachedExplicit {
-                cluster_base: slice.cluster_base,
+                cluster_slice: alloc.slice,
+                vertex_span: alloc.vertex_span,
+                index_span: alloc.index_span,
                 instances: pack.instances,
                 materials: pack.materials,
                 bone_matrices: pack.bone_matrices,
@@ -1470,8 +1842,20 @@ impl NaniteWorldCompiler {
             }
         }
 
-        let mut lod_error_px = 1.0_f32;
-        let mut sw_raster_tri_px = WORLD_SW_RASTER_TRI_PX;
+        let settings = self.geometry_settings;
+        let mut lod_error_px = if settings.cluster_lod {
+            (settings.lod_error_px * 2.0_f32.powf(settings.lod_bias)).clamp(0.01, 1024.0)
+        } else {
+            1.0e-6
+        };
+        let mut sw_raster_tri_px = match settings.raster_path {
+            RasterPath::Auto => settings.sw_raster_tri_px.max(0.0),
+            RasterPath::Indirect | RasterPath::Mesh => 0.0,
+            RasterPath::Software => 1.0e9,
+        };
+        if settings == GeometrySettings::default() {
+            sw_raster_tri_px = WORLD_SW_RASTER_TRI_PX;
+        }
         let mut color_atlas_override = None;
         let mut has_color_override = false;
         let mut has_explicit_work = false;
@@ -1515,13 +1899,14 @@ impl NaniteWorldCompiler {
                 for &[li, lc] in &exp.candidates {
                     candidates.push([
                         inst_base.saturating_add(li),
-                        exp.cluster_base.saturating_add(lc),
+                        exp.cluster_slice.cluster_base.saturating_add(lc),
                     ]);
                 }
                 for &orig in &exp.voxel_bricks {
                     let mut brick = orig;
                     brick.mask_and_ids[2] = brick.mask_and_ids[2].saturating_add(inst_base);
-                    brick.mask_and_ids[3] = brick.mask_and_ids[3].saturating_add(exp.cluster_base);
+                    brick.mask_and_ids[3] =
+                        brick.mask_and_ids[3].saturating_add(exp.cluster_slice.cluster_base);
                     brick.meta[1] = brick.meta[1].saturating_add(mat_base);
                     brick.meta[2] = brick.meta[2].saturating_add(bone_base);
                     voxel_bricks.push(brick);
@@ -1541,26 +1926,36 @@ impl NaniteWorldCompiler {
             }
         }
 
-        let pool_delta = if !self.pending_clusters.is_empty()
-            || !self.pending_vertices.is_empty()
-            || !self.pending_indices.is_empty()
-        {
-            Some(NanitePoolDelta {
-                cluster_base: self.pending_cluster_base,
-                vertex_base: self.pending_vertex_base,
-                index_base: self.pending_index_base,
-                clusters: std::mem::take(&mut self.pending_clusters),
-                vertices: std::mem::take(&mut self.pending_vertices),
-                indices: std::mem::take(&mut self.pending_indices),
-            })
+        let spare_delta = out.pool_delta_spare.take();
+        let pool_delta = self.pending_writes.take_delta_recycling(
+            self.cluster_alloc.high_water(),
+            self.vertex_alloc.high_water(),
+            self.index_alloc.high_water(),
+            spare_delta,
+        );
+        let oversized_delta = pool_delta
+            .as_ref()
+            .is_some_and(|d| d.vertices.len().saturating_mul(48) > (128 << 20));
+        if oversized_delta {
+            self.idle_upload_frames = 0;
         } else {
-            None
-        };
+            self.idle_upload_frames = self.idle_upload_frames.saturating_add(1);
+            if self.idle_upload_frames >= 4 {
+                self.pending_writes.shrink_if_oversized();
+            }
+        }
+        let residency_words = self
+            .stream
+            .take_residency_update(self.pool_pages_len, self.pool_groups_len);
+        let stream_stats = self.stream.stats();
 
         let has_work = has_rigid || has_explicit_work;
         out.instances_hash = compute_instances_hash(&out.instances, &out.materials);
         out.pool_epoch = self.pool_epoch;
         out.pool_delta = pool_delta;
+        out.residency_words = residency_words;
+        out.stream_active = self.stream.has_stream_pages();
+        out.hiz_enabled = self.geometry_settings.hiz;
         out.total_pages = self.pool_pages_len;
         out.total_groups = self.pool_groups_len;
         out.color_atlas_override = color_atlas_override;
@@ -1571,6 +1966,11 @@ impl NaniteWorldCompiler {
         out.has_work = has_work;
         out.tracked_candidates = tracked_candidates;
         out.tracked_batches = self.frame_tracked_keys.len();
+        out.pool_free_bytes = self.pool_free_bytes();
+        out.pool_evictions = self.pool_evictions;
+        out.bg_ready = self.warmup.ready_total;
+        out.page_reqs = self.stream.last_frame_requests();
+        out.stream_bytes = stream_stats.resident_bytes;
         out
     }
 }
@@ -1600,61 +2000,11 @@ fn make_instance_transform(
 }
 
 #[inline]
-fn cluster_payload_bytes(clusters: usize, vertices: usize, indices: usize) -> u64 {
+pub(crate) fn cluster_payload_bytes(clusters: usize, vertices: usize, indices: usize) -> u64 {
     let c = u64::try_from(clusters).unwrap_or(0).saturating_mul(112);
     let v = u64::try_from(vertices).unwrap_or(0).saturating_mul(48);
     let i = u64::try_from(indices).unwrap_or(0).saturating_mul(4);
     c.saturating_add(v).saturating_add(i)
-}
-
-fn convert_cooked_dag(dag: &ClusterDag) -> CachedClusters {
-    let mut clusters = Vec::with_capacity(dag.clusters.len());
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-
-    for header in &dag.clusters {
-        let Some(page) = dag.page(header.page_id) else {
-            continue;
-        };
-        let v_start = usize::try_from(header.vertex_offset).unwrap_or(0);
-        let v_count = usize::from(header.vertex_count);
-        let i_start = usize::try_from(header.triangle_offset.saturating_mul(3)).unwrap_or(0);
-        let i_count = usize::from(header.triangle_count).saturating_mul(3);
-
-        let vert_base = u32::try_from(vertices.len()).unwrap_or(0);
-        let idx_base = u32::try_from(indices.len()).unwrap_or(0);
-
-        for local in 0..v_count {
-            let idx = v_start.saturating_add(local);
-            let pos = page
-                .positions_q
-                .get(idx)
-                .map_or([0.0; 3], |&q| page.dequantize(q));
-            let nrm = page.normals.get(idx).copied().unwrap_or([0.0, 1.0, 0.0]);
-            let uv = page.uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
-            vertices.push(NaniteClusterVertex::new(pos, nrm, uv));
-        }
-        if let Some(slice) = page.indices.get(i_start..i_start.saturating_add(i_count)) {
-            indices.extend_from_slice(slice);
-        }
-
-        let child_group_id = if header.is_leaf {
-            INVALID_GPU_ID
-        } else {
-            header.group_id
-        };
-        let mut rec = GpuClusterRecord::from_header(header, 0, child_group_id);
-        rec.vertex_offset = vert_base;
-        rec.index_offset = idx_base;
-        clusters.push(rec);
-    }
-
-    CachedClusters {
-        clusters,
-        vertices,
-        indices,
-        skin_bounds: Vec::new(),
-    }
 }
 
 fn build_cached_shape(
@@ -1663,62 +2013,28 @@ fn build_cached_shape(
     terrain_kind: TerrainKind,
     has_occlusion: bool,
 ) -> CachedClusters {
-    // Fast indexed path for `DrawKind::Terrain`: read unique vertices + indices directly from
-    // `PackedVertices` without expanding to unindexed triangle soup or re-welding in a HashMap.
-    if terrain_kind != TerrainKind::None {
-        if let ShapeSource::MeshRef { object_index, .. } = source {
-            if let Some(DrawKind::Terrain { patch, .. }) =
-                world.objects.get(*object_index).map(|o| &o.kind)
-            {
-                if let Some((unique, indices)) = patch.vertices.unpacked_indexed() {
-                    if !unique.is_empty()
-                        && !indices.is_empty()
-                        && unique.iter().all(|v| v.shade >= 0.5 && v.shade <= 1.5)
+    // Fast indexed path for `DrawKind::Terrain` and zero-copy direct-slice path for `DrawKind::Mesh`.
+    if let ShapeSource::MeshRef {
+        object_index,
+        shade,
+    } = source
+    {
+        if let Some(object) = world.objects.get(*object_index) {
+            if terrain_kind != TerrainKind::None {
+                if let DrawKind::Terrain { patch, .. } = &object.kind {
+                    if let Some(direct) =
+                        build_direct_terrain_clusters(patch, terrain_kind == TerrainKind::Morphed)
                     {
-                        let n = unique.len();
-                        let mut positions = Vec::with_capacity(n);
-                        let mut normals = Vec::with_capacity(n);
-                        let mut uvs = Vec::with_capacity(n);
-                        let mut colors = Vec::with_capacity(n);
-                        let mut joints = if terrain_kind == TerrainKind::Morphed {
-                            Vec::with_capacity(n)
-                        } else {
-                            Vec::new()
-                        };
-                        let mut weights = if terrain_kind == TerrainKind::Morphed {
-                            Vec::with_capacity(n)
-                        } else {
-                            Vec::new()
-                        };
-                        for v in unique {
-                            positions.push(v.pos);
-                            normals.push(v.normal);
-                            uvs.push(v.uv);
-                            colors.push(v.albedo);
-                            if terrain_kind == TerrainKind::Morphed {
-                                joints.push(v.joints);
-                                weights.push(v.weights);
-                            }
-                        }
-                        let (clusters, vertices, out_indices) =
-                            if terrain_kind == TerrainKind::Morphed {
-                                build_runtime_clusters_terrain(
-                                    &positions, &normals, &uvs, &colors, &joints, &weights,
-                                    &indices, 0, 0,
-                                )
-                            } else {
-                                build_runtime_clusters(
-                                    &positions, &normals, &uvs, &colors, &indices, 0, 0,
-                                )
-                            };
-                        return CachedClusters {
-                            clusters,
-                            vertices,
-                            indices: out_indices,
-                            skin_bounds: Vec::new(),
-                        };
+                        return direct;
                     }
                 }
+            } else if matches!(object.kind, DrawKind::Mesh { .. }) {
+                return build_direct_mesh_clusters(
+                    &object.kind,
+                    *shade,
+                    world.mesh_occlusion(&object.kind),
+                    has_occlusion,
+                );
             }
         }
     }
@@ -1812,7 +2128,7 @@ fn build_cached_shape(
     }
 }
 
-fn fold_hidden_key(key: u64, hidden: &[[u32; 2]]) -> u64 {
+pub(crate) fn fold_hidden_key(key: u64, hidden: &[[u32; 2]]) -> u64 {
     if hidden.is_empty() {
         return key;
     }
@@ -1827,6 +2143,17 @@ fn build_cached_skinned_shape(
     source: &ShapeSource,
     hidden: &[[u32; 2]],
 ) -> CachedClusters {
+    if let ShapeSource::MeshRef {
+        object_index,
+        shade,
+    } = source
+    {
+        if let Some(object) = world.objects.get(*object_index) {
+            if matches!(object.kind, DrawKind::SkinnedMesh { .. }) {
+                return build_direct_skinned_clusters(&object.kind, *shade, hidden);
+            }
+        }
+    }
     let verts = build_shape(world, source);
     if verts.is_empty() {
         return CachedClusters {
@@ -2174,7 +2501,7 @@ mod tests {
             let frame = compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], recycle);
             if step == 0 {
                 let delta = frame.pool_delta.as_ref().expect("first frame appends terrain");
-                initial_verts = compiler.pool_vertices_len;
+                initial_verts = compiler.vertex_alloc.high_water();
                 assert!(initial_verts > 0);
                 // Bounds must cover both fine (-2.5) and coarse (-0.8) heights.
                 let sphere = delta.clusters[0].bounds_center_radius;
@@ -2190,11 +2517,11 @@ mod tests {
             recycle = Some(frame);
         }
         assert_eq!(compiler.pool_map.len(), 1);
-        assert_eq!(compiler.pool_vertices_len, initial_verts);
+        assert_eq!(compiler.vertex_alloc.high_water(), initial_verts);
     }
 
     #[test]
-    fn pool_compaction_evicts_stale_shapes_and_bumps_epoch() {
+    fn free_list_lru_eviction_reuses_slots_without_bumping_epoch() {
         let (world, _, _) = terrain_world();
         let mut compiler = NaniteWorldCompiler::default();
         let box_a = ShapeSource::Box {
@@ -2234,35 +2561,40 @@ mod tests {
         compiler.begin_frame();
         push(&mut compiler, 101, &box_a);
         push(&mut compiler, 202, &box_b);
-        push(&mut compiler, 203, &box_b);
-        push(&mut compiler, 204, &box_b);
         let _ = compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], None);
-        let bytes_all = compiler.pool_total_bytes();
         let epoch_before = compiler.pool_epoch;
-        assert_eq!(compiler.pool_map.len(), 4);
+        let single_box_bytes = compiler.pool_live_bytes() / 2;
+        assert_eq!(compiler.pool_map.len(), 2);
 
-        for _ in 0..10 {
+        // Advance one frame touching only box 202, then enforce a strict budget that evicts box 101.
+        compiler.begin_frame();
+        push(&mut compiler, 202, &box_b);
+        let _ = compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], None);
+
+        let freed = compiler.evict_lru_to_target(single_box_bytes);
+        assert!(freed >= single_box_bytes);
+        assert_eq!(compiler.pool_epoch, epoch_before, "LRU eviction must not bump pool_epoch");
+        assert_eq!(compiler.pool_map.len(), 1);
+        assert!(compiler.pool_map.contains_key(&PoolKey::Shape(202)));
+
+        // Advance past POOL_COOLDOWN_FRAMES so slot 0 cools and becomes reusable!
+        for _ in 0..crate::nanite_pool::POOL_COOLDOWN_FRAMES {
             compiler.begin_frame();
             push(&mut compiler, 202, &box_b);
-            push(&mut compiler, 203, &box_b);
-            push(&mut compiler, 204, &box_b);
             let _ = compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], None);
         }
-
-        // 1/4 stale (< 1/3) and below `min_reclaim_bytes` must NOT trigger a full pool rebuild.
-        assert!(!compiler.compact_pool_if_needed(1, 1, u64::MAX, 5));
-        assert_eq!(compiler.pool_epoch, epoch_before);
-
-        assert!(compiler.compact_pool_if_needed(1, 1, 1, 5));
-        assert_eq!(compiler.pool_epoch, epoch_before + 1);
-        assert!(compiler.pool_map.is_empty());
+        assert!(compiler.cluster_alloc.free_elems() > 0);
+        let hw_before = compiler.vertex_alloc.high_water();
 
         compiler.begin_frame();
         push(&mut compiler, 202, &box_b);
+        push(&mut compiler, 303, &box_a);
         let frame = compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], None);
-        assert!(frame.pool_delta.is_some());
-        assert_eq!(compiler.pool_map.len(), 1);
-        assert!(compiler.pool_total_bytes() < bytes_all);
+        let delta = frame.pool_delta.as_ref().expect("reused slot delta");
+        assert_eq!(delta.cluster_writes[0].dst_offset, 0, "must reuse cooled slot 0");
+        assert_eq!(delta.vertex_writes[0].dst_offset, 0, "must reuse cooled vertex slot 0");
+        assert_eq!(compiler.vertex_alloc.high_water(), hw_before, "reusing free hole must not grow high_water");
+        assert_eq!(compiler.pool_epoch, epoch_before);
     }
 
     #[test]
@@ -2315,13 +2647,13 @@ mod tests {
         let frame2 =
             compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], Some(recycled));
         let delta2 = frame2.pool_delta.as_ref().expect("merged delta A+B");
-        assert_eq!(delta2.cluster_base, 0);
-        assert_eq!(delta2.vertex_base, 0);
-        assert_eq!(delta2.index_base, 0);
+        assert_eq!(delta2.cluster_writes[0].dst_offset, 0);
+        assert_eq!(delta2.vertex_writes[0].dst_offset, 0);
+        assert_eq!(delta2.index_writes[0].dst_offset, 0);
         assert!(delta2.vertices.len() > verts_a);
         assert_eq!(
             u32::try_from(delta2.vertices.len()).unwrap_or(0),
-            compiler.pool_vertices_len
+            compiler.vertex_alloc.high_water()
         );
     }
 }

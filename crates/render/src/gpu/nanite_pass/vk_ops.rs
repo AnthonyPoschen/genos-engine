@@ -185,6 +185,14 @@ pub(super) fn cmd_copy_buffer_to_image(
     unsafe { (gpu.fns.cmd_copy_to_image)(cmd, src_buf, dst_image, 7, 1, from_ref(&region).cast()); }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BufferCopyRegion {
+    pub(super) src_offset: u64,
+    pub(super) dst_offset: u64,
+    pub(super) size: u64,
+}
+
 pub(super) fn cmd_copy_buffer(
     gpu: &Gpu,
     cmd: Handle,
@@ -194,11 +202,24 @@ pub(super) fn cmd_copy_buffer(
     dst_offset: u64,
     size: u64,
 ) {
-    #[repr(C)]
-    struct Region { src_offset: u64, dst_offset: u64, size: u64 }
-    let region = Region { src_offset, dst_offset, size };
+    let region = BufferCopyRegion { src_offset, dst_offset, size };
     // SAFETY: `cmd` is recording and `region` stays within both `src` and `dst`.
     unsafe { (gpu.fns.cmd_copy_buffer)(cmd, src, dst, 1, from_ref(&region).cast()); }
+}
+
+pub(super) fn cmd_copy_buffer_regions(
+    gpu: &Gpu,
+    cmd: Handle,
+    src: Handle,
+    dst: Handle,
+    regions: &[BufferCopyRegion],
+) {
+    let count = u32::try_from(regions.len()).unwrap_or(0);
+    if count == 0 {
+        return;
+    }
+    // SAFETY: `cmd` is recording and every region stays within `src` and `dst` with non-overlapping dst ranges.
+    unsafe { (gpu.fns.cmd_copy_buffer)(cmd, src, dst, count, regions.as_ptr().cast()); }
 }
 
 pub(super) fn read_u32s(gpu: &Gpu, buffer: &Buffer, byte_offset: u64, count: usize) -> Result<Vec<u32>, String> {
