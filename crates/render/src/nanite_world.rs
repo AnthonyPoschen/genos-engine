@@ -33,6 +33,44 @@ const NANITE_INST_FLAG_SKIN_CORRECTIVE: u32 = 8;
 const NANITE_INST_FLAG_STAT_TRACKED: u32 = 16;
 const NANITE_INST_FLAG_VIEWMODEL: u32 = 32;
 
+/// True when a `PackedDraw::Shape` with `(material_flags, cutoff)` routes through Nanite
+/// rather than the legacy `gbuffer.frag` specialty path (`MAT_STRAND`, alpha-test, AO, relief, finish).
+pub(crate) const fn packed_shape_is_nanite_eligible(material_flags: u32, cutoff: f32) -> bool {
+    (material_flags & crate::foliage::MAT_STRAND) == 0
+        && cutoff <= 0.0
+        && (material_flags & (1 << 26)) == 0
+        && (material_flags & crate::world::MAT_DETAIL_HEIGHT) == 0
+        && (material_flags & 128) == 0
+}
+
+/// True when a `World::objects` entry is rendered by Nanite and should skip legacy `gpu_shapes` warmup.
+pub(crate) fn object_is_nanite_eligible(world: &World, object: &Object) -> bool {
+    match &object.kind {
+        DrawKind::Terrain { surface, .. } => {
+            world.surfaces.get(*surface).is_none_or(|s| {
+                s.glass.is_none() && packed_shape_is_nanite_eligible(s.material_flags, s.cutoff)
+            })
+        }
+        DrawKind::Mesh { surface, .. } => {
+            if world.mesh_occlusion(&object.kind).is_some() {
+                return false;
+            }
+            match *surface {
+                None => true,
+                Some(slot) => {
+                    world.plants.contains_key(&slot)
+                        || world.surfaces.get(slot).is_none_or(|s| {
+                            s.glass.is_none()
+                                && packed_shape_is_nanite_eligible(s.material_flags, s.cutoff)
+                        })
+                }
+            }
+        }
+        DrawKind::SkinnedMesh { .. } => true,
+        DrawKind::Fixed(_) | DrawKind::Particles { .. } | DrawKind::Shader { .. } => false,
+    }
+}
+
 /// Near geometry stays in the depth occluder set; distant rigid objects are tracked for Hi-Z stats.
 pub(crate) fn distant_rigid(object: &Object, eye: [f32; 3], flags: u32) -> bool {
     if flags & crate::world::MAT_VIEWMODEL != 0
@@ -420,12 +458,7 @@ impl NaniteWorldCompiler {
         else {
             return false;
         };
-        if (*material_flags & crate::foliage::MAT_STRAND) != 0
-            || *cutoff > 0.0
-            || (*material_flags & (1 << 26)) != 0
-            || (*material_flags & crate::world::MAT_DETAIL_HEIGHT) != 0
-            || (*material_flags & 128) != 0
-        {
+        if !packed_shape_is_nanite_eligible(*material_flags, *cutoff) {
             return false;
         }
         let two_sided = match source {

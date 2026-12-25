@@ -33,16 +33,6 @@ use crate::nanite_vis::{GpuPageRequest, NaniteMaterialDesc};
 use crate::nanite_world::{NaniteFrameUpload, NaniteStaticGeometry};
 use crate::world::{identity_pose, BoneDualQuat, World};
 
-/// Deferred single-view Nanite classify+shade payload executed AFTER `raster_scene_after_nanite`
-/// so legacy `gbuffer.frag` (`MAT_STRAND` grass, skinned meshes) writes into a fresh `~0u` G-buffer
-/// without `atomicMin` color poisoning from occluded Nanite terrain behind it.
-pub(in crate::gpu) struct PendingNaniteShade {
-    width: u32,
-    height: u32,
-    material_count: u32,
-    bin_capacity: u32,
-}
-
 type StagedTextures = (Option<(u64, u32, u32)>, Option<u64>);
 
 struct ViewPass {
@@ -183,7 +173,7 @@ impl Gpu {
         height: u32,
         view_proj: &[f32; 16],
         eye: [f32; 3],
-    ) -> Result<Option<PendingNaniteShade>, String> {
+    ) -> Result<(), String> {
         let frame = self.nanite_frame.take();
         let has_work = frame.as_ref().is_some_and(|f| f.has_work) || !world.nanite_batches.is_empty();
         if !has_work
@@ -195,7 +185,7 @@ impl Gpu {
             || width == 0
             || height == 0
         {
-            return Ok(None);
+            return Ok(());
         }
 
         // Wait on the other flight ONLY when host-visible Nanite buffers, allocations,
@@ -220,44 +210,6 @@ impl Gpu {
         result
     }
 
-    /// Execute Phase B (2-pass tile classify + prefix-sum shade args + indirect 1x1 PBR shade)
-    /// for a single-view frame AFTER `raster_scene_after_nanite` has written legacy foreground
-    /// surfaces (such as `MAT_STRAND` grass and skinned meshes) into `self.lighting.gbuf.buffer`.
-    pub(in crate::gpu) fn record_nanite_deferred_shade(&self, shade: &PendingNaniteShade) {
-        let cmd = self.cmd;
-        let bufs = &self.nanite_pass.bufs;
-        let pipes = &self.nanite_pass.pipes;
-        // Make legacy fragment G-buffer writes (or initial lighting_begin clear) visible to compute shade.
-        cmd_buffer_barriers(
-            self,
-            cmd,
-            TRANSFER_STAGE | FRAGMENT_STAGE,
-            COMPUTE_STAGE,
-            TRANSFER_WRITE | SHADER_WRITE,
-            SHADER_READ | SHADER_WRITE,
-            &[self.lighting.gbuf.buffer],
-        );
-        self.record_classify_and_shade(
-            cmd,
-            pipes,
-            bufs,
-            shade.width,
-            shade.height,
-            shade.material_count,
-            shade.bin_capacity,
-        );
-        // Publish Nanite G-buffer writes to Lighting v3 compute passes and any subsequent raster.
-        cmd_buffer_barriers(
-            self,
-            cmd,
-            COMPUTE_STAGE,
-            COMPUTE_STAGE | FRAGMENT_STAGE,
-            SHADER_WRITE,
-            SHADER_READ | SHADER_WRITE,
-            &[self.lighting.gbuf.buffer],
-        );
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "live Nanite pass requires world, compiled frame payload, viewport, matrix, and eye"
@@ -271,7 +223,7 @@ impl Gpu {
         height: u32,
         view_proj: [f32; 16],
         eye: [f32; 3],
-    ) -> Result<Option<PendingNaniteShade>, String> {
+    ) -> Result<(), String> {
         let geometry_or_instances_changed = match frame.as_ref() {
             Some(f) => {
                 f.geometry.is_some()
@@ -296,7 +248,7 @@ impl Gpu {
         let total_work = pass.bufs.uploaded_candidate_count;
         let voxel_count = pass.bufs.uploaded_voxel_count;
         if total_work == 0 && voxel_count == 0 {
-            return Ok(None);
+            return Ok(());
         }
 
         let instance_count = pass.bufs.uploaded_instance_count;
@@ -511,9 +463,9 @@ impl Gpu {
             upload_normal,
             views,
         };
-        let pending = self.record_live_commands(pass, &dispatch);
+        self.record_live_commands(pass, &dispatch);
         pass.bufs.prev_view_proj = primary_vp;
-        Ok(pending)
+        Ok(())
     }
 
     fn resolve_atlas_binding(
@@ -1110,14 +1062,13 @@ impl Gpu {
         }
     }
 
-    fn record_live_commands(&self, pass: &mut NanitePass, d: &LiveDispatch) -> Option<PendingNaniteShade> {
+    fn record_live_commands(&self, pass: &mut NanitePass, d: &LiveDispatch) {
         let cmd = self.cmd;
         let bufs = &mut pass.bufs;
         let pipes = &pass.pipes;
         let cull_groups = d.total_work.div_ceil(64).max(1);
         let init_queue_cnt: [u32; 8] = [0, 1, 1, 0, 0, d.max_vis_clusters, 0, 0];
         let bin_counts_bytes = u64::from(d.material_count).saturating_mul(4).max(4);
-        let defer_shade = d.views.len() == 1;
 
         // Synchronize host uploads and prior-flight Nanite scratch buffers without
         // imposing a global COMPUTE memory barrier on unrelated passes (e.g. particles).
@@ -1391,25 +1342,15 @@ impl Gpu {
                     record_hiz_build(self, cmd, pipes, bufs, d.width, d.height);
                 }
 
-                if !defer_shade {
-                    self.record_classify_and_shade(
-                        cmd,
-                        pipes,
-                        bufs,
-                        d.width,
-                        d.height,
-                        d.material_count,
-                        d.bin_capacity,
-                    );
-                }
-            }
-            if defer_shade {
-                return Some(PendingNaniteShade {
-                    width: d.width,
-                    height: d.height,
-                    material_count: d.material_count,
-                    bin_capacity: d.bin_capacity,
-                });
+                self.record_classify_and_shade(
+                    cmd,
+                    pipes,
+                    bufs,
+                    d.width,
+                    d.height,
+                    d.material_count,
+                    d.bin_capacity,
+                );
             }
             // Publish Nanite G-buffer writes to Lighting v3 compute passes and any subsequent raster.
             cmd_buffer_barriers(
@@ -1422,7 +1363,6 @@ impl Gpu {
                 &[self.lighting.gbuf.buffer],
             );
         }
-        None
     }
 }
 

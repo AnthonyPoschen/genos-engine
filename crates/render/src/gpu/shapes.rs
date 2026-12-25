@@ -121,6 +121,7 @@ impl Renderer {
         eye: [f32; 3],
         radius: f32,
         matrix: &[f32; 16],
+        nanite_rigid: bool,
     ) {
         if self.shapes.preview || radius <= 0. || world.objects.is_empty() {
             return;
@@ -163,6 +164,7 @@ impl Renderer {
             };
             let Some(object) = world.objects.get(index) else { continue };
             if object.hidden || self.shape_keys[index].is_some_and(|key| self.shapes.contains(key)) { continue; }
+            if nanite_rigid && crate::nanite_world::object_is_nanite_eligible(world, object) { continue; }
             let b = object.bounds;
             if (0..3).any(|i| (b.center[i] - eye[i]).abs() > radius + b.half[i]) { continue; }
             let bytes = match &object.kind {

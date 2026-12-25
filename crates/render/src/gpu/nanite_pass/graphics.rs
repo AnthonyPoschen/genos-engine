@@ -426,6 +426,36 @@ fn create_render_pass_depth_only(gpu: &Gpu) -> Result<Handle, String> {
         preserve_count: 0,
         preserve: null(),
     };
+    #[repr(C)]
+    struct Dep {
+        src_subpass: u32,
+        dst_subpass: u32,
+        src_stage: u32,
+        dst_stage: u32,
+        src_access: u32,
+        dst_access: u32,
+        flags: u32,
+    }
+    let deps = [
+        Dep {
+            src_subpass: u32::MAX,
+            dst_subpass: 0,
+            src_stage: EARLY_FRAG_STAGE | LATE_FRAG_STAGE,
+            dst_stage: EARLY_FRAG_STAGE | LATE_FRAG_STAGE,
+            src_access: DEPTH_WRITE,
+            dst_access: DEPTH_READ | DEPTH_WRITE,
+            flags: 0,
+        },
+        Dep {
+            src_subpass: 0,
+            dst_subpass: u32::MAX,
+            src_stage: EARLY_FRAG_STAGE | LATE_FRAG_STAGE,
+            dst_stage: EARLY_FRAG_STAGE | LATE_FRAG_STAGE,
+            src_access: DEPTH_WRITE,
+            dst_access: DEPTH_READ | DEPTH_WRITE,
+            flags: 0,
+        },
+    ];
     let info = Info {
         s_type: 38,
         next: null(),
@@ -434,8 +464,8 @@ fn create_render_pass_depth_only(gpu: &Gpu) -> Result<Handle, String> {
         atts: from_ref(&att),
         sub_count: 1,
         subs: from_ref(&sub),
-        dep_count: 0,
-        deps: null(),
+        dep_count: 2,
+        deps: deps.as_ptr().cast(),
     };
     let mut rp = null_mut();
     // SAFETY: `info` is a valid depth-only `VkRenderPassCreateInfo`.

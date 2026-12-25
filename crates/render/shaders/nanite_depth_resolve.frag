@@ -15,10 +15,11 @@ layout(std430, binding = 0) readonly buffer VisibilityBuffer {
 void main() {
     uvec2 px = uvec2(gl_FragCoord.xy);
     if (px.x >= pc.dims.x || px.y >= pc.dims.y) {
-        gl_FragDepth = 0.0;
-        return;
+        discard;
     }
     uint64_t packed = vis_buffer[px.y * pc.dims.x + px.x];
-    float d = (packed != 0ul) ? uintBitsToFloat(uint(packed >> 32ul)) : 0.0;
-    gl_FragDepth = d;
+    if (packed == 0ul) {
+        discard;
+    }
+    gl_FragDepth = uintBitsToFloat(uint(packed >> 32ul));
 }

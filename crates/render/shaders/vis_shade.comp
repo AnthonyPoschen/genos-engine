@@ -599,9 +599,7 @@ void main() {
         gbuf.words[base + 1u] = lighting_pack_normal(normal);
         gbuf.words[base + 2u] = packUnorm4x8(vec4(albedo, 1.0 / 255.0));
         uint v_emitted = lighting_pack_rgb9e5(emission);
-        if (v_emitted != 0u) {
-            gbuf.words[base + 3u] = v_emitted;
-        }
+        gbuf.words[base + 3u] = (v_emitted != 0u) ? v_emitted : ~0u;
         gbuf.words[base + 4u] = packUnorm4x8(vec4(
             clamp(roughness, 0.0, 1.0),
             clamp(metallic, 0.0, 1.0),
@@ -834,12 +832,8 @@ void main() {
     gbuf.words[base + 0u] = floatBitsToUint(distance_m);
     gbuf.words[base + 1u] = lighting_pack_normal(shading_normal);
     gbuf.words[base + 2u] = packUnorm4x8(vec4(stored_albedo, two_sided ? (1.0 / 255.0) : 0.0));
-    if (!inside_out) {
-        uint emitted = lighting_pack_rgb9e5(emission);
-        if (emitted != 0u) {
-            gbuf.words[base + 3u] = emitted;
-        }
-    }
+    uint emitted = (!inside_out) ? lighting_pack_rgb9e5(emission) : 0u;
+    gbuf.words[base + 3u] = (emitted != 0u) ? emitted : ~0u;
     gbuf.words[base + 4u] = packUnorm4x8(vec4(
         clamp(roughness, 0.0, 1.0),
         clamp(metallic, 0.0, 1.0),

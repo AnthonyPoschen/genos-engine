@@ -151,6 +151,7 @@ impl super::Renderer {
         &mut self,
         world: &'a crate::World,
         draws: &[crate::pack::PackedDraw],
+        nanite_rigid: bool,
     ) -> Visible<'a> {
         use crate::pack::{PackedDraw, ShapeSource};
         let mut batch = Visible {
@@ -164,6 +165,8 @@ impl super::Renderer {
         for draw in draws {
             let PackedDraw::Shape {
                 key,
+                cutoff,
+                material_flags,
                 source:
                     ShapeSource::MeshRef {
                         object_index,
@@ -174,6 +177,11 @@ impl super::Renderer {
             else {
                 continue;
             };
+            if nanite_rigid
+                && crate::nanite_world::packed_shape_is_nanite_eligible(*material_flags, *cutoff)
+            {
+                continue;
+            }
             let Some(object) = world.objects.get(*object_index) else {
                 continue;
             };

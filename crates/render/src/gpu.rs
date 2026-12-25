@@ -1351,12 +1351,12 @@ impl Renderer {
         let mut misses = 0;
         let mut build_us = 0;
         let mut largest = (0, 0);
-        let mut ready = self.prepare_visible(world, &pack.draws);
-        checkpoint("prepare");
         let nanite_rigid = self.gpu.lighting_active()
             && !wireframe
             && self.gpu.nanite_caps.atomic_int64_buffer
             && (world.projectors.is_empty() || !crate::gate::guard(crate::gate::PROJECTORS));
+        let mut ready = self.prepare_visible(world, &pack.draws, nanite_rigid && single_view);
+        checkpoint("prepare");
         self.nanite_world.begin_frame();
         let mut nanite_skip_instance = Vec::new();
         let mut nanite_plant_candidates = 0_usize;
@@ -1520,7 +1520,7 @@ impl Renderer {
         checkpoint("retain");
         let visible_vertices = self.shapes.pending().len();
         if !readback && world.terrain_horizon_m > 0. {
-            self.warm_scenery(world, eye, radius, &matrix);
+            self.warm_scenery(world, eye, radius, &matrix, nanite_rigid && single_view);
         }
         checkpoint("prefetch");
         if profile_geometry {
@@ -4860,14 +4860,6 @@ impl Gpu {
                 self.record_skin_cache();
                 if self.has_nanite_work(world) {
                     self.clear_scene_targets(self.framebuffer, self.extent_w, self.extent_h);
-                    self.diagnostics.pass(self.cmd, "nanite");
-                    let pending_shade = self.record_nanite_vis_and_depth(
-                        world,
-                        self.extent_w,
-                        self.extent_h,
-                        matrix,
-                        eye,
-                    )?;
                     self.diagnostics.pass(self.cmd, "raster");
                     self.raster_scene_after_nanite(
                         self.framebuffer,
@@ -4876,10 +4868,14 @@ impl Gpu {
                         matrix,
                         !filtering && !lighting && self.glass_span.1 == 0,
                     );
-                    if let Some(shade) = pending_shade {
-                        self.diagnostics.pass(self.cmd, "nanite_shade");
-                        self.record_nanite_deferred_shade(&shade);
-                    }
+                    self.diagnostics.pass(self.cmd, "nanite");
+                    self.record_nanite_vis_and_depth(
+                        world,
+                        self.extent_w,
+                        self.extent_h,
+                        matrix,
+                        eye,
+                    )?;
                 } else {
                     self.diagnostics.pass(self.cmd, "raster");
                     self.raster_scene(
