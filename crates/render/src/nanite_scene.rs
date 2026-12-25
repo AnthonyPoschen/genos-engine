@@ -2,7 +2,41 @@
 //! [`genos_load::ClusterStreamPool`] residency/feedback bridging.
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::size_of;
+
+#[derive(Default)]
+struct FastVertexHasher(u64);
+
+impl Hasher for FastVertexHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for chunk in bytes.chunks_exact(4) {
+            let w = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            h = (h.rotate_left(5) ^ u64::from(w)).wrapping_mul(0x517C_C1B7_2722_0A95);
+        }
+        for &b in bytes.chunks_exact(4).remainder() {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517C_C1B7_2722_0A95);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+}
+
+#[inline]
+fn f32_weld_bits(v: f32) -> u32 {
+    if v == 0.0 { 0 } else { v.to_bits() }
+}
 
 use genos_load::{ClusterStreamPool, PageKey, PageRequest};
 use genos_math::floor_i32;
@@ -262,6 +296,39 @@ pub fn build_runtime_clusters(
         colors,
         &[],
         &[],
+        &[],
+        indices,
+        material_id,
+        page_id,
+    );
+    (clusters, vertices, out_indices)
+}
+
+/// Fast `O(T log T)` runtime cluster builder carrying per-vertex baked ambient-occlusion
+/// UV bit pairs (`[u.to_bits(), v.to_bits()]`) packed into `NaniteClusterVertex::color_skin[1..3]`.
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "occlusion runtime cluster builder takes mesh attributes plus per-vertex AO UV bits"
+)]
+pub fn build_runtime_clusters_with_occ(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    colors: &[[f32; 3]],
+    occ_uv_bits: &[[u32; 2]],
+    indices: &[u32],
+    material_id: u32,
+    page_id: u32,
+) -> (Vec<GpuClusterRecord>, Vec<NaniteClusterVertex>, Vec<u32>) {
+    let (clusters, vertices, out_indices, _) = build_runtime_clusters_inner(
+        positions,
+        normals,
+        uvs,
+        colors,
+        &[],
+        &[],
+        occ_uv_bits,
         indices,
         material_id,
         page_id,
@@ -301,6 +368,7 @@ pub fn build_runtime_clusters_skinned(
         colors,
         joints,
         weights_u16,
+        &[],
         indices,
         material_id,
         page_id,
@@ -309,7 +377,7 @@ pub fn build_runtime_clusters_skinned(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "shared runtime cluster builder takes mesh attributes plus optional skinning slices"
+    reason = "shared runtime cluster builder takes mesh attributes plus optional skinning or occlusion slices"
 )]
 fn build_runtime_clusters_inner(
     positions: &[[f32; 3]],
@@ -318,6 +386,7 @@ fn build_runtime_clusters_inner(
     colors: &[[f32; 3]],
     joints: &[[u16; 4]],
     weights_u16: &[[u16; 4]],
+    occ_uv_bits: &[[u32; 2]],
     indices: &[u32],
     material_id: u32,
     page_id: u32,
@@ -332,14 +401,70 @@ fn build_runtime_clusters_inner(
     }
 
     let pos_len = positions.len();
-    let mut tris: Vec<[u32; 3]> = if indices.is_empty() {
+    let collect_skin = !joints.is_empty() && !weights_u16.is_empty();
+    let has_occ = !occ_uv_bits.is_empty();
+
+    // Derive smooth fallback normals if caller passed an empty normal slice.
+    let raw_tris: Vec<[u32; 3]> = if indices.is_empty() {
         let count = pos_len / 3;
-        (0..count)
-            .map(|t| {
-                let b = u32::try_from(t * 3).unwrap_or(0);
-                [b, b + 1, b + 2]
-            })
-            .collect()
+        if count >= 2 {
+            // Fast O(V) deterministic vertex welding on unindexed triangle soup:
+            // restores full 128-triangle cluster density (~3x fewer clusters & ~4x fewer vertices).
+            let mut weld_map: HashMap<[u32; 12], u32, BuildHasherDefault<FastVertexHasher>> =
+                HashMap::with_capacity_and_hasher(pos_len / 2, BuildHasherDefault::default());
+            let mut out = Vec::with_capacity(count);
+            for t in 0..count {
+                let mut tri = [0_u32; 3];
+                for corner in 0..3 {
+                    let i = t * 3 + corner;
+                    let p = positions[i];
+                    let n = normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+                    let uv = uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                    let rgba = colors.get(i).map_or(0xFFFF_FFFF, |&rgb| pack_rgb_u8(rgb));
+                    let (e0, e1, e2) = if collect_skin {
+                        let j = joints.get(i).copied().unwrap_or([0; 4]);
+                        let w = weights_u16.get(i).copied().unwrap_or([65_535, 0, 0, 0]);
+                        (
+                            u32::from(j[0]) | (u32::from(j[1]) << 16),
+                            u32::from(j[2]) | (u32::from(j[3]) << 16),
+                            quantize_unorm16_to_unorm4x8(w),
+                        )
+                    } else if has_occ {
+                        let o = occ_uv_bits.get(i).copied().unwrap_or([0, 0]);
+                        (o[0], o[1], 0)
+                    } else {
+                        (0, 0, 0)
+                    };
+                    let key = [
+                        f32_weld_bits(p[0]),
+                        f32_weld_bits(p[1]),
+                        f32_weld_bits(p[2]),
+                        f32_weld_bits(n[0]),
+                        f32_weld_bits(n[1]),
+                        f32_weld_bits(n[2]),
+                        f32_weld_bits(uv[0]),
+                        f32_weld_bits(uv[1]),
+                        rgba,
+                        e0,
+                        e1,
+                        e2,
+                    ];
+                    let gi = *weld_map
+                        .entry(key)
+                        .or_insert_with(|| u32::try_from(i).unwrap_or(0));
+                    tri[corner] = gi;
+                }
+                out.push(tri);
+            }
+            out
+        } else {
+            (0..count)
+                .map(|t| {
+                    let b = u32::try_from(t * 3).unwrap_or(0);
+                    [b, b + 1, b + 2]
+                })
+                .collect()
+        }
     } else {
         indices
             .as_chunks::<3>()
@@ -353,12 +478,12 @@ fn build_runtime_clusters_inner(
             })
             .collect()
     };
+    let mut tris = raw_tris;
 
     if tris.is_empty() {
         return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
 
-    // Derive smooth fallback normals if caller passed an empty normal slice.
     let fallback_normals: Vec<[f32; 3]> = if normals.is_empty() {
         let mut acc = vec![[0.0_f32; 3]; pos_len];
         for &[i0, i1, i2] in &tris {
@@ -429,9 +554,9 @@ fn build_runtime_clusters_inner(
     let mut out_vertices = Vec::new();
     let mut out_indices = Vec::new();
     let mut out_skin_bounds = Vec::new();
-    let collect_skin = !joints.is_empty() && !weights_u16.is_empty();
 
-    let mut local_map: HashMap<u32, u32> = HashMap::with_capacity(MAX_CLUSTER_VERTS);
+    let mut local_map: HashMap<u32, u32, BuildHasherDefault<FastVertexHasher>> =
+        HashMap::with_capacity_and_hasher(MAX_CLUSTER_VERTS, BuildHasherDefault::default());
     let mut local_verts: Vec<u32> = Vec::with_capacity(MAX_CLUSTER_VERTS);
     let mut local_tris: Vec<[u32; 3]> = Vec::with_capacity(MAX_CLUSTER_TRIS);
 
@@ -459,6 +584,7 @@ fn build_runtime_clusters_inner(
                 colors,
                 joints,
                 weights_u16,
+                occ_uv_bits,
                 collect_skin,
                 material_id,
                 page_id,
@@ -494,6 +620,7 @@ fn build_runtime_clusters_inner(
             colors,
             joints,
             weights_u16,
+            occ_uv_bits,
             collect_skin,
             material_id,
             page_id,
@@ -525,6 +652,7 @@ fn flush_runtime_cluster(
     colors: &[[f32; 3]],
     joints: &[[u16; 4]],
     weights_u16: &[[u16; 4]],
+    occ_uv_bits: &[[u32; 2]],
     collect_skin: bool,
     material_id: u32,
     page_id: u32,
@@ -570,6 +698,8 @@ fn flush_runtime_cluster(
                 u32::from(j[2]) | (u32::from(j[3]) << 16),
                 quantize_unorm16_to_unorm4x8(w),
             )
+        } else if let Some(&[ou, ov]) = occ_uv_bits.get(idx) {
+            (ou, ov, 0)
         } else {
             (0, 0, 0)
         };
@@ -900,6 +1030,28 @@ mod tests {
             total_tris = total_tris.saturating_add(tc);
         }
         assert_eq!(usize::try_from(total_tris).unwrap_or(0), expected_tris);
+    }
+
+    #[test]
+    fn runtime_clusters_weld_unindexed_soup_to_full_density() {
+        // Unindexed 16x16 quad grid = 512 tris = 1536 unwelded corners.
+        // Without welding, 128v/3 = 42 tris/cluster -> 13 clusters & 1536 verts.
+        // With welding, shared corners reuse indices -> <= 5 clusters & <= 420 verts.
+        let (pos, nrm, uvs, idx) = make_grid(16, 16);
+        let mut soup_pos = Vec::with_capacity(idx.len());
+        let mut soup_nrm = Vec::with_capacity(idx.len());
+        let mut soup_uvs = Vec::with_capacity(idx.len());
+        for &i in &idx {
+            let u = usize::try_from(i).unwrap_or(0);
+            soup_pos.push(pos[u]);
+            soup_nrm.push(nrm[u]);
+            soup_uvs.push(uvs[u]);
+        }
+        let (clusters, verts, out_idx) =
+            build_runtime_clusters(&soup_pos, &soup_nrm, &soup_uvs, &[], &[], 0, 0);
+        assert!(clusters.len() <= 5, "expected welded <= 5 clusters, got {}", clusters.len());
+        assert!(verts.len() <= 420, "expected welded <= 420 verts, got {}", verts.len());
+        assert_eq!(out_idx.len(), idx.len());
     }
 
     #[test]

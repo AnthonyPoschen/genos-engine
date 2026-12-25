@@ -10,8 +10,11 @@
 // depth and visibility ID into the shared 64-bit Visibility Buffer via 64-bit atomicMax.
 
 #include "nanite_common.glsl"
+#include "nanite_atlas.glsl"
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+const uint MAT_TERRAIN = 1u << 24u;
 
 layout(std140, binding = 0) uniform SwRasterUniforms {
     mat4 view_proj;
@@ -74,23 +77,35 @@ layout(std140, binding = 11) uniform ShadeUniforms {
     vec4 scope_portal_c;
 } shade_u;
 
+layout(std430, binding = 12) readonly buffer Materials {
+    NaniteMaterialDesc materials[];
+};
+
+layout(binding = 13) uniform sampler2D material_color;
+
 #include "nanite_skin_dqs.glsl"
 
 shared GpuInstanceTransform s_inst;
 shared bool s_mirrored;
 shared uint s_is_viewmodel;
+shared bool s_is_terrain;
+shared bool s_is_masked;
+shared float s_mat_cutoff;
+shared vec4 s_mat_color_rect;
+shared uint s_far_exceeded;
 shared vec4 s_clip_pos[128];
 shared vec3 s_world_pos[128];
 shared vec2 s_screen_pos[128];
+shared vec2 s_uv[128];
 shared float s_depth[128];
 
 float edge_fn(vec2 a, vec2 b, vec2 p) {
     return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
 
-bool is_top_left(vec2 a, vec2 b) {
-    vec2 e = b - a;
-    return (e.y < 0.0) || (e.y == 0.0 && e.x > 0.0);
+bool is_top_left_i(ivec2 a, ivec2 b) {
+    ivec2 e = b - a;
+    return (e.y < 0) || (e.y == 0 && e.x > 0);
 }
 
 void main() {
@@ -124,6 +139,20 @@ void main() {
         s_inst = instances[inst_idx];
         s_mirrored = (dot(s_inst.col0.xyz, cross(s_inst.col1.xyz, s_inst.col2.xyz)) < 0.0);
         s_is_viewmodel = ((nanite_inst_flags(s_inst) & NANITE_INST_FLAG_VIEWMODEL) != 0u) ? 1u : 0u;
+        s_far_exceeded = 0u;
+        s_is_terrain = false;
+        s_is_masked = false;
+        s_mat_cutoff = 0.0;
+        s_mat_color_rect = vec4(0.0);
+        uint mat_len = uint(materials.length());
+        if (mat_len > 0u) {
+            uint mat_id = nanite_resolve_material_id(s_inst, rec);
+            NaniteMaterialDesc mat = materials[min(mat_id, mat_len - 1u)];
+            s_is_terrain = (mat.extra_flags.x & MAT_TERRAIN) != 0u;
+            s_mat_cutoff = mat.base_color_factor.a;
+            s_mat_color_rect = mat.color_atlas_rect;
+            s_is_masked = (s_mat_cutoff > 0.0) && (s_mat_color_rect.z > 0.5);
+        }
     }
     barrier();
 
@@ -154,6 +183,18 @@ void main() {
         }
         vec3 world_pos = nanite_transform_point(s_inst, local_pos);
         s_world_pos[lane] = world_pos;
+        if (s_is_masked) {
+            s_uv[lane] = vec2(vert.pos_u.w, vert.normal_v.w);
+        }
+        if (shade_u.cam_pos_and_pad.w > 0.0) {
+            vec3 from_eye = world_pos - shade_u.cam_pos_and_pad.xyz;
+            float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
+                ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
+                : length(from_eye);
+            if (dist_m > shade_u.cam_pos_and_pad.w) {
+                atomicOr(s_far_exceeded, 1u);
+            }
+        }
         vec4 clip = u.view_proj * vec4(world_pos, 1.0);
         s_clip_pos[lane] = clip;
         if (clip.w > 1e-6) {
@@ -192,7 +233,10 @@ void main() {
         if (abs(area) <= 1e-8) {
             continue;
         }
-        if (cull_backface && (s_mirrored ? (area > 0.0) : (area < 0.0))) {
+        if (s_is_terrain && area > 0.0) {
+            continue;
+        }
+        if (cull_backface && (s_mirrored ? (area < 0.0) : (area > 0.0))) {
             continue;
         }
 
@@ -206,84 +250,138 @@ void main() {
         vec3 wp0 = s_world_pos[li0];
         vec3 wp1 = (area > 0.0) ? s_world_pos[li1] : s_world_pos[li2];
         vec3 wp2 = (area > 0.0) ? s_world_pos[li2] : s_world_pos[li1];
+        vec2 uv0 = s_is_masked ? s_uv[li0] : vec2(0.0);
+        vec2 uv1 = s_is_masked ? ((area > 0.0) ? s_uv[li1] : s_uv[li2]) : vec2(0.0);
+        vec2 uv2 = s_is_masked ? ((area > 0.0) ? s_uv[li2] : s_uv[li1]) : vec2(0.0);
         float iw0 = 1.0 / c0.w;
         float iw1 = 1.0 / ((area > 0.0) ? c1.w : c2.w);
         float iw2 = 1.0 / ((area > 0.0) ? c2.w : c1.w);
         bool need_portal = (s_is_viewmodel != 0u) && (u.circle_mask.w == 0.0) && (shade_u.scope_portal_a.w > 0.0);
-        bool need_far_clip = shade_u.cam_pos_and_pad.w > 0.0;
-        float inv_area = 1.0 / abs(area);
+        bool need_far_clip = (s_far_exceeded != 0u);
+        bool need_persp = need_portal || need_far_clip || s_is_masked;
+        // Snap screen coordinates to 28.4 fixed-point (1/16 px subpixel) for
+        // watertight hardware-matching top-left rasterization with zero diagonal cracks.
+        ivec2 iv0 = ivec2(floor(v0 * 16.0 + 0.5));
+        ivec2 iv1 = ivec2(floor(v1 * 16.0 + 0.5));
+        ivec2 iv2 = ivec2(floor(v2 * 16.0 + 0.5));
+        int64_t i_area = int64_t(iv1.x - iv0.x) * int64_t(iv2.y - iv0.y)
+            - int64_t(iv1.y - iv0.y) * int64_t(iv2.x - iv0.x);
+        if (i_area <= 0l) {
+            continue;
+        }
+        float inv_area = 1.0 / float(i_area);
 
         // Sub-pixel, off-screen, and scissor bounding-box culling.
-        vec2 bb_min = min(v0, min(v1, v2));
-        vec2 bb_max = max(v0, max(v1, v2));
-        int x_lo = max(int(ceil(bb_min.x - 0.5)), sc_x0);
-        int x_hi = min(int(floor(bb_max.x - 0.5)), sc_x1);
-        int y_lo = max(int(ceil(bb_min.y - 0.5)), sc_y0);
-        int y_hi = min(int(floor(bb_max.y - 0.5)), sc_y1);
+        ivec2 bb_min = min(iv0, min(iv1, iv2));
+        ivec2 bb_max = max(iv0, max(iv1, iv2));
+        int x_lo = max(int(ceil((float(bb_min.x) - 8.0) * (1.0 / 16.0))), sc_x0);
+        int x_hi = min(int(floor((float(bb_max.x) - 8.0) * (1.0 / 16.0))), sc_x1);
+        int y_lo = max(int(ceil((float(bb_min.y) - 8.0) * (1.0 / 16.0))), sc_y0);
+        int y_hi = min(int(floor((float(bb_max.y) - 8.0) * (1.0 / 16.0))), sc_y1);
         if (x_lo > x_hi || y_lo > y_hi) {
             continue;
         }
 
-        bool tl0 = is_top_left(v1, v2);
-        bool tl1 = is_top_left(v2, v0);
-        bool tl2 = is_top_left(v0, v1);
+        int64_t bias0 = is_top_left_i(iv1, iv2) ? 0l : -1l;
+        int64_t bias1 = is_top_left_i(iv2, iv0) ? 0l : -1l;
+        int64_t bias2 = is_top_left_i(iv0, iv1) ? 0l : -1l;
+
+        int64_t dx0 = int64_t(iv2.x - iv1.x);
+        int64_t dy0 = int64_t(iv2.y - iv1.y);
+        int64_t dx1 = int64_t(iv0.x - iv2.x);
+        int64_t dy1 = int64_t(iv0.y - iv2.y);
+        int64_t dx2 = int64_t(iv1.x - iv0.x);
+        int64_t dy2 = int64_t(iv1.y - iv0.y);
+
+        int64_t step_x0 = -dy0 * 16l;
+        int64_t step_x1 = -dy1 * 16l;
+        int64_t step_x2 = -dy2 * 16l;
+        int64_t step_y0 = dx0 * 16l;
+        int64_t step_y1 = dx1 * 16l;
+        int64_t step_y2 = dx2 * 16l;
+
+        int64_t start_px = int64_t(x_lo) * 16l + 8l;
+        int64_t start_py = int64_t(y_lo) * 16l + 8l;
+        int64_t e0_row = dx0 * (start_py - int64_t(iv1.y)) - dy0 * (start_px - int64_t(iv1.x)) + bias0;
+        int64_t e1_row = dx1 * (start_py - int64_t(iv2.y)) - dy1 * (start_px - int64_t(iv2.x)) + bias1;
+        int64_t e2_row = dx2 * (start_py - int64_t(iv0.y)) - dy2 * (start_px - int64_t(iv0.x)) + bias2;
 
         uint vis_id = (vis_slot << 8u) | (tri & 0x7Fu);
 
         for (int py = y_lo; py <= y_hi; ++py) {
+            int64_t e0 = e0_row;
+            int64_t e1 = e1_row;
+            int64_t e2 = e2_row;
             for (int px = x_lo; px <= x_hi; ++px) {
-                vec2 p = vec2(float(px) + 0.5, float(py) + 0.5);
-                if (nanite_scope_reject(p, u.circle_mask)) {
-                    continue;
-                }
-                float e0 = edge_fn(v1, v2, p);
-                float e1 = edge_fn(v2, v0, p);
-                float e2 = edge_fn(v0, v1, p);
-
-                bool in0 = tl0 ? (e0 >= 0.0) : (e0 > 0.0);
-                bool in1 = tl1 ? (e1 >= 0.0) : (e1 > 0.0);
-                bool in2 = tl2 ? (e2 >= 0.0) : (e2 > 0.0);
-                if (!in0 || !in1 || !in2) {
-                    continue;
-                }
-
-                float w0 = e0 * inv_area;
-                float w1 = e1 * inv_area;
-                float w2 = 1.0 - w0 - w1;
-                if (need_portal || need_far_clip) {
-                    float pw0 = w0 * iw0;
-                    float pw1 = w1 * iw1;
-                    float pw2 = w2 * iw2;
-                    vec3 wp = (wp0 * pw0 + wp1 * pw1 + wp2 * pw2) / max(pw0 + pw1 + pw2, 1e-12);
-                    if (need_portal && nanite_scope_portal_cuts(
-                        wp + shade_u.world_origin_and_pad.xyz,
-                        s_is_viewmodel,
-                        u.circle_mask,
-                        shade_u.scope_portal_a,
-                        shade_u.scope_portal_b,
-                        shade_u.scope_portal_c
-                    )) {
-                        continue;
-                    }
-                    if (need_far_clip) {
-                        vec3 from_eye = wp - shade_u.cam_pos_and_pad.xyz;
-                        float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
-                            ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
-                            : length(from_eye);
-                        if (dist_m > shade_u.cam_pos_and_pad.w) {
-                            continue;
+                if ((e0 | e1 | e2) >= 0l) {
+                    vec2 p = vec2(float(px) + 0.5, float(py) + 0.5);
+                    if (!nanite_scope_reject(p, u.circle_mask)) {
+                        float w0 = float(e0 - bias0) * inv_area;
+                        float w1 = float(e1 - bias1) * inv_area;
+                        float w2 = 1.0 - w0 - w1;
+                        float z = w0 * z0 + w1 * z1 + w2 * z2;
+                        if (z > 0.0 && z <= 1.0) {
+                            uint64_t packed = (uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(vis_id);
+                            uint pixel_idx = uint(py) * width + uint(px);
+                            if (packed > vis_buffer[pixel_idx]) {
+                                bool keep = true;
+                                if (need_persp) {
+                                    float pw0 = w0 * iw0;
+                                    float pw1 = w1 * iw1;
+                                    float pw2 = w2 * iw2;
+                                    float inv_pw = 1.0 / max(pw0 + pw1 + pw2, 1e-12);
+                                    if (need_portal || need_far_clip) {
+                                        vec3 wp = (wp0 * pw0 + wp1 * pw1 + wp2 * pw2) * inv_pw;
+                                        if (need_portal && nanite_scope_portal_cuts(
+                                            wp + shade_u.world_origin_and_pad.xyz,
+                                            s_is_viewmodel,
+                                            u.circle_mask,
+                                            shade_u.scope_portal_a,
+                                            shade_u.scope_portal_b,
+                                            shade_u.scope_portal_c
+                                        )) {
+                                            keep = false;
+                                        }
+                                        if (keep && need_far_clip) {
+                                            vec3 from_eye = wp - shade_u.cam_pos_and_pad.xyz;
+                                            float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
+                                                ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
+                                                : length(from_eye);
+                                            if (dist_m > shade_u.cam_pos_and_pad.w) {
+                                                keep = false;
+                                            }
+                                        }
+                                    }
+                                    if (keep && s_is_masked) {
+                                        vec2 uv = (uv0 * pw0 + uv1 * pw1 + uv2 * pw2) * inv_pw;
+                                        if (nanite_alpha_clipped(
+                                            material_color,
+                                            shade_u.atlas_grids.xy,
+                                            shade_u.mesh_and_atlas.z,
+                                            shade_u.atlas_bases.x,
+                                            shade_u.atlas_bases.z,
+                                            s_mat_color_rect,
+                                            s_mat_cutoff,
+                                            uv
+                                        )) {
+                                            keep = false;
+                                        }
+                                    }
+                                }
+                                if (keep) {
+                                    atomicMax(vis_buffer[pixel_idx], packed);
+                                }
+                            }
                         }
                     }
                 }
-                float z = w0 * z0 + w1 * z1 + w2 * z2;
-                if (z <= 0.0 || z > 1.0) {
-                    continue;
-                }
-
-                uint64_t packed = (uint64_t(floatBitsToUint(z)) << 32ul) | uint64_t(vis_id);
-                uint pixel_idx = uint(py) * width + uint(px);
-                atomicMax(vis_buffer[pixel_idx], packed);
+                e0 += step_x0;
+                e1 += step_x1;
+                e2 += step_x2;
             }
+            e0_row += step_y0;
+            e1_row += step_y1;
+            e2_row += step_y2;
         }
     }
 }

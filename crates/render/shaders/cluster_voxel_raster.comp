@@ -152,7 +152,9 @@ void main() {
     for (int py = y_lo; py <= y_hi; ++py) {
         for (int px = x_lo; px <= x_hi; ++px) {
             uint pixel_idx = uint(py) * width + uint(px);
-            atomicMax(vis_buffer[pixel_idx], packed);
+            if (packed > vis_buffer[pixel_idx]) {
+                atomicMax(vis_buffer[pixel_idx], packed);
+            }
         }
     }
 }

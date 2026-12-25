@@ -269,6 +269,8 @@ fn nanite_meshes_render_through_live_lighting_v3_and_present() {
         ],
         color_atlas_rect: [0.0, 0.0, 64.0, 64.0],
         normal_atlas_rect: [0.0; 4],
+        occlusion_atlas_rect: [0.0; 4],
+        extra_flags: [genos_render::MAT_BASE | genos_render::MAT_PBR, 0, 0, 0],
     }];
     let instances = build_sphere_instances();
     world.add_nanite_dag(&dag, instances, materials, Some((atlas_rgba, atlas_w, atlas_h)));
@@ -385,6 +387,8 @@ fn nanite_multi_batch_hybrid_hw_sw_and_hiz_present() {
         ],
         color_atlas_rect: [0.0, 0.0, 64.0, 64.0],
         normal_atlas_rect: [0.0; 4],
+        occlusion_atlas_rect: [0.0; 4],
+        extra_flags: [genos_render::MAT_BASE | genos_render::MAT_PBR, 0, 0, 0],
     }];
     let sphere_instances = vec![GpuInstanceRecord::new(
         [0, 0],
@@ -422,6 +426,8 @@ fn nanite_multi_batch_hybrid_hw_sw_and_hiz_present() {
         ],
         color_atlas_rect: [0.0; 4],
         normal_atlas_rect: [0.0; 4],
+        occlusion_atlas_rect: [0.0; 4],
+        extra_flags: [genos_render::MAT_BASE | genos_render::MAT_PBR, 0, 0, 0],
     };
     let pillar_xform = GpuInstanceTransform::from_matrix(
         [

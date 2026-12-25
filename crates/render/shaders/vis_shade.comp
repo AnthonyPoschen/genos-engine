@@ -11,6 +11,7 @@
 
 #include "lighting_pack.glsl"
 #include "nanite_common.glsl"
+#include "nanite_atlas.glsl"
 #include "grass_palette.glsl"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -22,8 +23,9 @@ layout(push_constant) uniform ShadePush {
 const uint GBUF_STRIDE = 6u;
 const uint GBUF_FLAG_BASE = 1u;
 const uint GBUF_FLAG_PBR = 2u;
-const float kTexelCentre = 0.5;
-const float kTexelStep = 1.0;
+const uint MAT_OCCLUSION = 1u << 26u;
+const uint MAT_DETAIL_HEIGHT = 1u << 27u;
+const float NANITE_DETAIL_PLANE = 1.0 / 3.0;
 
 layout(std430, binding = 0) readonly buffer VisibilityBuffer {
     uint64_t vis_buffer[];
@@ -140,75 +142,60 @@ vec3 srgb_to_linear(vec3 c) {
     );
 }
 
-ivec2 nanite_atlas_texel(ivec2 p, ivec2 tile, ivec2 grid) {
-    if (grid.x > 1) {
-        return ivec2(p.x + (p.y / tile.y) * tile.x, p.y % tile.y);
-    }
-    if (grid.y > 1) {
-        return ivec2(p.x % tile.x, p.y + (p.x / tile.x) * tile.y);
-    }
-    return p;
+float nanite_detail_span(uint flags) {
+    const float metres_per_mm = 0.001;
+    uint mm = ((flags >> 16u) & 255u) | (((flags >> 28u) & 3u) << 8u);
+    return float(mm == 0u ? 16u : mm) * metres_per_mm;
 }
 
-struct NaniteMaterialLevel {
-    int lod;
-    ivec2 tile;
-    ivec2 limit;
-    vec2 scale;
-    vec2 lo;
-    vec2 hi;
-};
-
-NaniteMaterialLevel nanite_material_level(sampler2D atlas, ivec2 raw_grid, uint last_lod, vec4 rect, int lod) {
-    ivec2 grid = max(raw_grid, ivec2(1));
-    int max_mip = max(textureQueryLevels(atlas) - 1, 0);
-    int clamped_lod = clamp(lod, 0, max_mip);
-    ivec2 physical = textureSize(atlas, clamped_lod);
-    ivec2 tile = max(physical / grid, ivec2(1));
-    ivec2 size = tile * grid.yx;
-    vec2 scale = vec2(exp2(-float(clamped_lod)));
-    vec2 lo = floor(rect.xy * scale);
-    vec2 hi = max(lo, ceil((rect.xy + rect.zw) * scale) - kTexelStep);
-    if (clamped_lod > 0 && last_lod > 0u) {
-        ivec2 base_phys = max(textureSize(atlas, 0) / grid * grid.yx, ivec2(1));
-        scale = vec2(size) / vec2(base_phys);
-        lo = ceil(rect.xy * scale);
-        hi = max(lo, floor((rect.xy + rect.zw) * scale) - kTexelStep);
+vec3 nanite_detail_ray(vec3 from_eye, vec3 n, uint flags) {
+    const float fade_from = 64.0;
+    const float fade_to = 192.0;
+    const float minimum_cosine = 0.24;
+    float distance_m = length(from_eye);
+    if (distance_m == 0.0 || distance_m >= fade_to) {
+        return vec3(0.0);
     }
-    vec2 edge = vec2(max(size - 1, ivec2(0)));
-    return NaniteMaterialLevel(
-        clamped_lod,
-        tile,
-        max(physical - 1, ivec2(0)),
-        scale,
-        clamp(lo, vec2(0.0), edge),
-        clamp(hi, vec2(0.0), edge)
-    );
+    vec3 eye = (u.view_forward_and_ortho.w > 0.0) ? -u.view_forward_and_ortho.xyz : (-from_eye / distance_m);
+    float cosine = dot(eye, n);
+    if (cosine <= 0.0) {
+        return vec3(0.0);
+    }
+    float fade = 1.0 - smoothstep(fade_from, fade_to, distance_m);
+    return (eye - cosine * n) * (nanite_detail_span(flags) * fade / max(cosine, minimum_cosine));
 }
 
-vec4 nanite_material_tap(sampler2D atlas, ivec2 raw_grid, vec4 rect, vec2 uv, NaniteMaterialLevel mip) {
-    ivec2 grid = max(raw_grid, ivec2(1));
-    vec2 p = (rect.xy + fract(uv) * rect.zw) * mip.scale - kTexelCentre;
-    vec2 f = fract(p);
-    vec2 b = floor(p);
-    ivec2 c00 = ivec2(clamp(b, mip.lo, mip.hi));
-    ivec2 c11 = ivec2(clamp(b + kTexelStep, mip.lo, mip.hi));
-    ivec2 a = nanite_atlas_texel(c00, mip.tile, grid);
-    ivec2 d = nanite_atlas_texel(c11, mip.tile, grid);
-    ivec2 step_x = ivec2(c11.x - c00.x, 0);
-    ivec2 step_y = ivec2(0, c11.y - c00.y);
-    bool vertical = grid.x <= 1 && grid.y > 1;
-    ivec2 right = vertical ? (d - step_y) : (a + step_x);
-    ivec2 down = vertical ? (a + step_y) : (d - step_x);
-    vec4 t00 = texelFetch(atlas, min(a, mip.limit), mip.lod);
-    vec4 t10 = texelFetch(atlas, min(right, mip.limit), mip.lod);
-    vec4 t01 = texelFetch(atlas, min(down, mip.limit), mip.lod);
-    vec4 t11 = texelFetch(atlas, min(d, mip.limit), mip.lod);
-    return mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
+vec2 nanite_detail_uv(vec4 raw_color_rect, vec2 uv, vec2 ray) {
+    const float min_texels = 0.125;
+    const int layers = 8;
+    float span = length(ray * raw_color_rect.zw);
+    if (!(span > min_texels)) {
+        return uv;
+    }
+    float before = 0.0;
+    for (int i = 0; i <= layers; ++i) {
+        float layer = 1.0 - float(i) / float(layers);
+        vec2 at = uv + (layer - NANITE_DETAIL_PLANE) * ray;
+        float gap = layer - nanite_material_fetch(
+            material_color, u.atlas_grids.xy, u.mesh_and_atlas.z, u.atlas_bases.x, u.atlas_bases.z,
+            raw_color_rect, fract(at)
+        ).a;
+        if (gap <= 0.0) {
+            float mix_to_previous = before > 0.0 ? -gap / (before - gap) : 0.0;
+            return at + ray * (mix_to_previous / float(layers));
+        }
+        before = gap;
+    }
+    return uv;
 }
 
-vec4 nanite_material_bilinear(sampler2D atlas, ivec2 grid, uint last_lod, vec4 rect, vec2 uv, int lod) {
-    return nanite_material_tap(atlas, grid, rect, uv, nanite_material_level(atlas, grid, last_lod, rect, lod));
+vec2 nanite_detail_mesh_uv(vec4 raw_color_rect, vec2 base_uv, vec3 ray, vec3 n, vec3 dx, vec3 dy, vec2 du, vec2 dv) {
+    float det = dot(cross(dx, dy), n);
+    if (det == 0.0) {
+        return base_uv;
+    }
+    vec2 delta = (du * dot(cross(ray, dy), n) + dv * dot(cross(dx, ray), n)) / det;
+    return fract(nanite_detail_uv(raw_color_rect, base_uv, delta));
 }
 
 vec4 nanite_filtered_material(
@@ -431,6 +418,7 @@ void nanite_terrain_material(
     vec3 dy,
     vec4 raw_color_rect,
     vec4 color_rect,
+    uint world_flags,
     inout vec3 albedo,
     inout vec3 n
 ) {
@@ -474,6 +462,9 @@ void nanite_terrain_material(
     weight = max(weight - axis_threshold, vec3(0.0));
     weight /= weight.x + weight.y + weight.z;
     vec3 p = (world + vec3(warp, -warp, warp)) / NANITE_NEAR_PERIOD;
+    vec3 ray = ((world_flags & MAT_DETAIL_HEIGHT) != 0u)
+        ? (nanite_detail_ray(from_eye, n, world_flags) / NANITE_NEAR_PERIOD)
+        : vec3(0.0);
     float width = footprint;
     if (u.atlas_bases.z > 0u && footprint > 0.0) {
         width = max(length(cross(dx, dy)) / footprint, footprint / float(max(u.mesh_and_atlas.x, 1u)));
@@ -491,12 +482,13 @@ void nanite_terrain_material(
         }
         float amount = remaining * (1.0 - coarse);
         if (amount > 0.0) {
-            if (weight.x > 0.0) detail += amount * weight.x * nanite_terrain_grain(color_rect, p.zy, dx.zy, dy.zy);
-            if (weight.y > 0.0) detail += amount * weight.y * nanite_terrain_grain(color_rect, p.xz, dx.xz, dy.xz);
-            if (weight.z > 0.0) detail += amount * weight.z * nanite_terrain_grain(color_rect, p.xy, dx.xy, dy.xy);
+            if (weight.x > 0.0) detail += amount * weight.x * nanite_terrain_grain(color_rect, nanite_detail_uv(raw_color_rect, p.zy, ray.zy), dx.zy, dy.zy);
+            if (weight.y > 0.0) detail += amount * weight.y * nanite_terrain_grain(color_rect, nanite_detail_uv(raw_color_rect, p.xz, ray.xz), dx.xz, dy.xz);
+            if (weight.z > 0.0) detail += amount * weight.z * nanite_terrain_grain(color_rect, nanite_detail_uv(raw_color_rect, p.xy, ray.xy), dx.xy, dy.xy);
             remaining -= amount;
         }
         if (remaining == 0.0) break;
+        ray /= band_scale;
         p /= band_scale;
         dx /= band_scale;
         dy /= band_scale;
@@ -708,6 +700,8 @@ void main() {
         inside_out = true;
     }
 
+    uint world_flags = mat.extra_flags.x;
+    float alpha_cutoff = mat.base_color_factor.a;
     vec4 color_rect = mat.color_atlas_rect * exp2(-float(u.atlas_bases.x));
     vec4 normal_rect = mat.normal_atlas_rect * exp2(-float(u.atlas_bases.y));
     vec3 world_abs = world_pos + u.world_origin_and_pad.xyz;
@@ -737,21 +731,45 @@ void main() {
                 ddy_pos,
                 mat.color_atlas_rect,
                 color_rect,
+                world_flags,
                 albedo,
                 shading_normal
             );
         }
     } else if (textured) {
-        vec4 texel = nanite_filtered_material(
-            material_color,
-            u.atlas_grids.xy,
-            u.mesh_and_atlas.z,
-            u.atlas_bases.z,
-            color_rect,
-            uv,
-            ddx_uv,
-            ddy_uv
-        );
+        vec2 sample_uv = uv;
+        if ((world_flags & MAT_DETAIL_HEIGHT) != 0u && alpha_cutoff <= 0.0) {
+            sample_uv = nanite_detail_mesh_uv(
+                mat.color_atlas_rect,
+                uv,
+                nanite_detail_ray(from_eye, vertex_normal, world_flags),
+                vertex_normal,
+                ddx_pos,
+                ddy_pos,
+                ddx_uv,
+                ddy_uv
+            );
+        }
+        vec4 texel = (alpha_cutoff > 0.0)
+            ? nanite_material_fetch(
+                material_color,
+                u.atlas_grids.xy,
+                u.mesh_and_atlas.z,
+                u.atlas_bases.x,
+                u.atlas_bases.z,
+                mat.color_atlas_rect,
+                uv
+            )
+            : nanite_filtered_material(
+                material_color,
+                u.atlas_grids.xy,
+                u.mesh_and_atlas.z,
+                u.atlas_bases.z,
+                color_rect,
+                sample_uv,
+                ddx_uv,
+                ddy_uv
+            );
         vec3 rgb = texel.rgb;
         if (u.mesh_and_atlas.y == 0u) {
             rgb = srgb_to_linear(rgb);
@@ -771,7 +789,7 @@ void main() {
                     u.mesh_and_atlas.w,
                     u.atlas_bases.w,
                     normal_rect,
-                    uv,
+                    sample_uv,
                     ddx_uv,
                     ddy_uv
                 );
@@ -829,7 +847,28 @@ void main() {
 
     gbuf.words[base + 0u] = floatBitsToUint(distance_m);
     gbuf.words[base + 1u] = lighting_pack_normal(shading_normal);
-    gbuf.words[base + 2u] = packUnorm4x8(vec4(stored_albedo, two_sided ? (1.0 / 255.0) : 0.0));
+    uint color_word = packUnorm4x8(vec4(stored_albedo, two_sided ? (1.0 / 255.0) : 0.0));
+    if (mat.occlusion_atlas_rect.z > 0.5 && (world_flags & MAT_OCCLUSION) != 0u) {
+        vec2 occ_uv0 = uintBitsToFloat(v0.color_skin.yz);
+        vec2 occ_uv1 = uintBitsToFloat(v1.color_skin.yz);
+        vec2 occ_uv2 = uintBitsToFloat(v2.color_skin.yz);
+        vec2 occ_uv = occ_uv0 * bary.x + occ_uv1 * bary.y + occ_uv2 * bary.z;
+        ivec2 norm_size = textureSize(material_normal, 0);
+        float visibility = (occ_uv.x >= 0.0 && norm_size.x > 0 && norm_size.y > 0)
+            ? nanite_material_fetch(
+                material_normal,
+                u.atlas_grids.zw,
+                u.mesh_and_atlas.w,
+                u.atlas_bases.y,
+                u.atlas_bases.w,
+                mat.occlusion_atlas_rect,
+                fract(occ_uv)
+            ).r
+            : 0.5;
+        float strength = float((world_flags >> 8u) & 255u) / 255.0;
+        color_word |= uint(round(clamp(strength * (1.0 - visibility), 0.0, 1.0) * 127.0)) << 25u;
+    }
+    gbuf.words[base + 2u] = color_word;
     uint emitted = (!inside_out) ? lighting_pack_rgb9e5(emission) : 0u;
     gbuf.words[base + 3u] = (emitted != 0u) ? emitted : ~0u;
     gbuf.words[base + 4u] = packUnorm4x8(vec4(

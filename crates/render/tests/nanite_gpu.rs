@@ -354,6 +354,8 @@ fn nanite_full_gpu_pipeline_cull_raster_classify_shade_and_stream() {
         ],
         color_atlas_rect: [0.0, 0.0, 64.0, 64.0],
         normal_atlas_rect: [0.0; 4],
+        occlusion_atlas_rect: [0.0; 4],
+        extra_flags: [genos_render::MAT_BASE | genos_render::MAT_PBR, 0, 0, 0],
     }];
 
     let scene = build_256_rotated_scaled_scene();

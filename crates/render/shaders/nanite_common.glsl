@@ -1,8 +1,8 @@
 // Shared Nanite GPU structures and helpers (single source of truth across
 // cluster_cull, cluster_task, cluster_mesh, cluster_sw_raster, vis_hw,
 // vis_classify, and vis_shade). Matches Rust `GpuClusterRecord` (112 bytes),
-// `GpuInstanceTransform` (64 bytes), `ClusterVertex` (48 bytes), and
-// `NaniteMaterialDesc` (64 bytes).
+// `GpuInstanceTransform` (80 bytes), `ClusterVertex` (48 bytes), and
+// `NaniteMaterialDesc` (96 bytes).
 #ifndef NANITE_COMMON_GLSL
 #define NANITE_COMMON_GLSL
 
@@ -184,12 +184,14 @@ bool nanite_scope_portal_cuts(
     return length(crossing - centre) < portal_a.w;
 }
 
-// 64-byte std430 PBR material descriptor matching Genos Engine's material_atlas.glsl.
+// 96-byte std430 PBR material descriptor matching Genos Engine's material_atlas.glsl.
 struct NaniteMaterialDesc {
-    vec4 base_color_factor;  // rgb = linear base colour factor, a = alpha cutoff / flags
-    vec4 emissive_rm;        // rgb = linear emissive, w = packed roughness (low 8) + metallic (bits 8..15) + flags (bits 16..23)
-    vec4 color_atlas_rect;   // xy = origin px, zw = size px (<= 0 means untextured factor)
-    vec4 normal_atlas_rect;  // xy = origin px, zw = size px (<= 0 means flat vertex normal)
+    vec4 base_color_factor;    // rgb = linear base colour factor, a = alpha cutoff (> 0 = masked)
+    vec4 emissive_rm;          // rgb = linear emissive, w = packed roughness/metallic/flags
+    vec4 color_atlas_rect;     // xy = origin px, zw = size px (<= 0 means untextured factor)
+    vec4 normal_atlas_rect;    // xy = origin px, zw = size px (<= 0 means flat vertex normal)
+    vec4 occlusion_atlas_rect; // xy = occlusion atlas origin px, zw = size px (<= 0 means no AO map)
+    uvec4 extra_flags;         // x = full 32-bit world material_flags, yzw = reserved
 };
 
 #endif

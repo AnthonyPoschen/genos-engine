@@ -8,12 +8,15 @@
 
 #include "nanite_common.glsl"
 
-layout(location = 0) in vec3 in_pos;
+layout(location = 0) in vec4 in_pos_u;
 layout(location = 1) in uvec4 in_color_skin;
+layout(location = 2) in float in_uv_v;
 
 layout(location = 0) flat out uint out_cluster_slot;
 layout(location = 1) flat out uint out_is_viewmodel;
 layout(location = 2) out vec3 out_world_pos;
+layout(location = 3) out vec2 out_uv;
+layout(location = 4) flat out uint out_mat_id;
 
 layout(push_constant) uniform VisHwPush {
     mat4 view_proj;
@@ -39,13 +42,19 @@ layout(std430, binding = 5) readonly buffer SkinTransforms {
     NaniteSkinTransform items[];
 } nanite_skin_transforms;
 
+layout(std430, binding = 7) readonly buffer Clusters {
+    GpuClusterRecord clusters[];
+};
+
 #include "nanite_skin_dqs.glsl"
 
 void main() {
     uint vis_slot = uint(gl_InstanceIndex);
-    uint inst_idx = visible_clusters[vis_slot].x;
+    uvec2 vc = visible_clusters[vis_slot];
+    uint inst_idx = vc.x;
+    uint cluster_idx = vc.y;
     GpuInstanceTransform inst = instances[inst_idx];
-    vec3 local_pos = in_pos;
+    vec3 local_pos = in_pos_u.xyz;
     uint flags = nanite_inst_flags(inst);
     uint skin_count = nanite_inst_skin_count(inst);
     if ((flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
@@ -66,4 +75,6 @@ void main() {
     out_cluster_slot = vis_slot;
     out_is_viewmodel = ((flags & NANITE_INST_FLAG_VIEWMODEL) != 0u) ? 1u : 0u;
     out_world_pos = world_pos;
+    out_uv = vec2(in_pos_u.w, in_uv_v);
+    out_mat_id = nanite_resolve_material_id(inst, clusters[cluster_idx]);
 }

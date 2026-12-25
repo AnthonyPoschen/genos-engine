@@ -352,7 +352,7 @@ pub(super) fn ensure_device_pool_buffer(
     if !slot.buffer.is_null() && slot.size >= needed {
         return Ok(None);
     }
-    let cap = grow_capacity(needed, min_cap);
+    let cap = grow_pool_capacity(needed, min_cap);
     let new_buf = gpu.make_buffer(cap, usage | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::Device)?;
     let old_buf = std::mem::replace(slot, new_buf);
     *generation = generation.wrapping_add(1);
@@ -372,6 +372,25 @@ pub(super) fn ensure_device_pool_buffer(
 pub(super) fn grow_capacity(needed: u64, min_cap: u64) -> u64 {
     let target = needed.max(min_cap).max(16);
     target.checked_next_power_of_two().unwrap_or(target)
+}
+
+/// Bounded growth for large geometry pool buffers: power-of-2 up to 64 MiB, then
+/// 1.25x rounded to 16 MiB so multi-hundred-MiB scenes never double into multi-GB OOM spikes.
+pub(super) fn grow_pool_capacity(needed: u64, min_cap: u64) -> u64 {
+    const LINEAR_THRESHOLD: u64 = 64 << 20;
+    const ALIGN_STEP: u64 = 16 << 20;
+    let target = needed.max(min_cap).max(16);
+    if target <= LINEAR_THRESHOLD {
+        target.checked_next_power_of_two().unwrap_or(target)
+    } else {
+        let padded = target.saturating_add(target / 4);
+        let rem = padded % ALIGN_STEP;
+        if rem == 0 {
+            padded
+        } else {
+            padded.saturating_add(ALIGN_STEP - rem)
+        }
+    }
 }
 
 pub(super) fn ensure_buffer(

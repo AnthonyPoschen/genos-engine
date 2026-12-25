@@ -500,34 +500,41 @@ impl GpuInstanceTransform {
     }
 }
 
-/// 64-byte std430 PBR material descriptor matching `nanite_common.glsl` and `material_atlas.glsl`.
+/// 96-byte std430 PBR material descriptor matching `nanite_common.glsl` and `material_atlas.glsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NaniteMaterialDesc {
-    /// `rgb` = linear base colour factor, `a` = alpha cutoff / flags.
+    /// `rgb` = linear base colour factor, `a` = alpha cutoff (`> 0` = masked).
     pub base_color_factor: [f32; 4],
-    /// `rgb` = linear emissive, `w` = bit-packed roughness (low 8) + metallic (bits 8..15) + flags (bits 16..23).
+    /// `rgb` = linear emissive, `w` = bit-packed roughness (low 8) + metallic (bits 8..15) + flags (bits 16..23) + high flags (bits 24..31).
     pub emissive_rm: [f32; 4],
     /// `xy` = origin px, `zw` = size px (`<= 0` means untextured factor).
     pub color_atlas_rect: [f32; 4],
     /// `xy` = origin px, `zw` = size px (`<= 0` means flat vertex normal).
     pub normal_atlas_rect: [f32; 4],
+    /// `xy` = occlusion atlas origin px, `zw` = size px (`<= 0` means no baked AO map).
+    pub occlusion_atlas_rect: [f32; 4],
+    /// `x` = full 32-bit `world_mat_flags` (carries `MAT_OCCLUSION` strength, `MAT_DETAIL_HEIGHT` span mm, `MAT_TERRAIN`), `yzw` = reserved.
+    pub extra_flags: [u32; 4],
 }
 
-const _: () = assert!(size_of::<NaniteMaterialDesc>() == 64);
+const _: () = assert!(size_of::<NaniteMaterialDesc>() == 96);
 
 impl Default for NaniteMaterialDesc {
     fn default() -> Self {
+        let default_flags = crate::world::MAT_BASE | crate::world::MAT_PBR;
         Self {
             base_color_factor: [1.0, 1.0, 1.0, 0.0],
             emissive_rm: [
                 0.0,
                 0.0,
                 0.0,
-                Self::pack_rm_flags(0.5, 0.0, crate::world::MAT_BASE | crate::world::MAT_PBR, false),
+                Self::pack_rm_flags(0.5, 0.0, default_flags, false),
             ],
             color_atlas_rect: [0.0; 4],
             normal_atlas_rect: [0.0; 4],
+            occlusion_atlas_rect: [0.0; 4],
+            extra_flags: [default_flags, 0, 0, 0],
         }
     }
 }
@@ -584,7 +591,16 @@ impl NaniteMaterialDesc {
             ],
             color_atlas_rect: color_rect,
             normal_atlas_rect: normal_rect,
+            occlusion_atlas_rect: [0.0; 4],
+            extra_flags: [world_mat_flags, 0, 0, 0],
         }
+    }
+
+    /// Attach a baked ambient-occlusion atlas rectangle (`xy` = origin px, `zw` = size px).
+    #[must_use]
+    pub const fn with_occlusion_rect(mut self, rect: [f32; 4]) -> Self {
+        self.occlusion_atlas_rect = rect;
+        self
     }
 
     /// Unpack `(roughness, metallic, world_mat_flags, two_sided)` from `emissive_rm[3]`.

@@ -371,6 +371,8 @@ pub(super) fn ensure_full_pipelines(
             binding(9, DESC_STORAGE_BUFFER),
             binding(10, DESC_STORAGE_BUFFER),
             binding(11, DESC_UNIFORM_BUFFER),
+            binding(12, DESC_STORAGE_BUFFER),
+            binding(13, DESC_COMBINED_SAMPLER),
         ];
         let (stage, _) = build_stage_n(gpu, &bindings, 0, CLUSTER_SW_RASTER_SPV, 2, "nanite sw raster")?;
         pipes.sw_raster = stage;
@@ -579,7 +581,7 @@ pub(super) fn update_flight_skin_descriptors(
 ) -> Result<(), String> {
     let flight = slot & 1;
     update_cull_descriptors(gpu, pipes, bufs, flight)?;
-    update_hw_vis_descriptors(gpu, &pipes.hw_vis, bufs, flight, skin_bones, skin_transforms)?;
+    update_hw_vis_descriptors(gpu, &pipes.hw_vis, bufs, atlas, flight, skin_bones, skin_transforms)?;
 
     if !bufs.voxel_ubo.buffer.is_null()
         && !bufs.voxel_bricks[flight].buffer.is_null()
@@ -637,6 +639,15 @@ pub(super) fn update_flight_skin_descriptors(
         ],
     )?;
     write_ubo_binding(gpu, sw_set, 11, bufs.shade_ubo.buffer);
+    write_storage_bindings_from(gpu, sw_set, 12, &[bufs.materials[flight].buffer])?;
+    write_sampler_binding_layout(
+        gpu,
+        sw_set,
+        13,
+        atlas.sampler,
+        atlas.color_view,
+        atlas.color_layout,
+    );
 
     let shade_set = pipes.shade.desc_sets[flight];
     write_storage_bindings_from(gpu, shade_set, 0, &[bufs.vis_buffer.buffer])?;

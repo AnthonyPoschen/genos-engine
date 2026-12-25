@@ -913,7 +913,7 @@ fn cutover_shaders_compile_to_valid_spirv_and_structs_round_trip() {
     }
 
     // Verify NaniteMaterialDesc layout and roughness/metallic/flags + atlas rect packing.
-    assert_eq!(std::mem::size_of::<NaniteMaterialDesc>(), 64);
+    assert_eq!(std::mem::size_of::<NaniteMaterialDesc>(), 96);
     let world_flags = genos_render::MAT_BASE
         | genos_render::MAT_ALPHA_METAL
         | genos_render::MAT_PBR
@@ -929,6 +929,8 @@ fn cutover_shaders_compile_to_valid_spirv_and_structs_round_trip() {
         ],
         color_atlas_rect: [64.0, 128.0, 256.0, 256.0],
         normal_atlas_rect: [320.0, 128.0, 256.0, 256.0],
+        occlusion_atlas_rect: [0.0; 4],
+        extra_flags: [world_flags, 0, 0, 0],
     };
     let (rough, metal, flags, two_sided) = mat.unpack_rm_flags();
     assert!((rough - 0.65).abs() <= 1.0 / 255.0 + 1.0e-5);

@@ -10,12 +10,17 @@
 // and Foliage Voxels, respecting scope-circle masking.
 
 #include "nanite_common.glsl"
+#include "nanite_atlas.glsl"
 
 layout(early_fragment_tests) in;
+
+const uint MAT_TERRAIN = 1u << 24u;
 
 layout(location = 0) flat in uint in_cluster_slot;
 layout(location = 1) flat in uint in_is_viewmodel;
 layout(location = 2) in vec3 in_world_pos;
+layout(location = 3) in vec2 in_uv;
+layout(location = 4) flat in uint in_mat_id;
 
 layout(push_constant) uniform VisHwFragPush {
     layout(offset = 64) uint width;
@@ -42,6 +47,12 @@ layout(std140, binding = 6) uniform ShadeUniforms {
     vec4 scope_portal_b;
     vec4 scope_portal_c;
 } shade_u;
+
+layout(std430, binding = 8) readonly buffer Materials {
+    NaniteMaterialDesc materials[];
+};
+
+layout(binding = 9) uniform sampler2D material_color;
 
 void main() {
     if (nanite_scope_reject(gl_FragCoord.xy, pc.circle_mask)) {
@@ -71,6 +82,29 @@ void main() {
         uint tri_id = uint(gl_PrimitiveID) & 0x7Fu;
         uint in_vis_id = (in_cluster_slot << 8u) | tri_id;
         uint64_t packed = (uint64_t(floatBitsToUint(gl_FragCoord.z)) << 32ul) | uint64_t(in_vis_id);
-        atomicMax(vis_buffer[px.y * pc.width + px.x], packed);
+        uint pixel_idx = px.y * pc.width + px.x;
+        if (packed <= vis_buffer[pixel_idx]) {
+            return;
+        }
+        uint mat_len = uint(materials.length());
+        if (mat_len > 0u) {
+            NaniteMaterialDesc mat = materials[min(in_mat_id, mat_len - 1u)];
+            if ((mat.extra_flags.x & MAT_TERRAIN) != 0u && !gl_FrontFacing) {
+                return;
+            }
+            if (mat.base_color_factor.a > 0.0 && nanite_alpha_clipped(
+                material_color,
+                shade_u.atlas_grids.xy,
+                shade_u.mesh_and_atlas.z,
+                shade_u.atlas_bases.x,
+                shade_u.atlas_bases.z,
+                mat.color_atlas_rect,
+                mat.base_color_factor.a,
+                in_uv
+            )) {
+                return;
+            }
+        }
+        atomicMax(vis_buffer[pixel_idx], packed);
     }
 }

@@ -18,7 +18,8 @@ use crate::foliage::nanite_foliage::{
     WIND_BONES_PER_CHAIN,
 };
 use crate::nanite_scene::{
-    build_runtime_clusters, build_runtime_clusters_skinned, GpuVoxelBrick, NaniteScenePack,
+    build_runtime_clusters, build_runtime_clusters_skinned, build_runtime_clusters_with_occ,
+    GpuVoxelBrick, NaniteScenePack,
 };
 use crate::nanite_skin::SkinnedClusterBounds;
 use crate::nanite_vis::{
@@ -34,12 +35,10 @@ const NANITE_INST_FLAG_STAT_TRACKED: u32 = 16;
 const NANITE_INST_FLAG_VIEWMODEL: u32 = 32;
 
 /// True when a `PackedDraw::Shape` with `(material_flags, cutoff)` routes through Nanite
-/// rather than the legacy `gbuffer.frag` specialty path (`MAT_STRAND`, alpha-test, AO, relief, finish).
-pub(crate) const fn packed_shape_is_nanite_eligible(material_flags: u32, cutoff: f32) -> bool {
+/// rather than the legacy `gbuffer.frag` specialty path (`MAT_STRAND`, foreground `MAT_REFINED` vertex displacement, `apply_finish`).
+pub(crate) const fn packed_shape_is_nanite_eligible(material_flags: u32, _cutoff: f32) -> bool {
     (material_flags & crate::foliage::MAT_STRAND) == 0
-        && cutoff <= 0.0
-        && (material_flags & (1 << 26)) == 0
-        && (material_flags & crate::world::MAT_DETAIL_HEIGHT) == 0
+        && (material_flags & (1 << 30)) == 0
         && (material_flags & 128) == 0
 }
 
@@ -51,21 +50,16 @@ pub(crate) fn object_is_nanite_eligible(world: &World, object: &Object) -> bool 
                 s.glass.is_none() && packed_shape_is_nanite_eligible(s.material_flags, s.cutoff)
             })
         }
-        DrawKind::Mesh { surface, .. } => {
-            if world.mesh_occlusion(&object.kind).is_some() {
-                return false;
+        DrawKind::Mesh { surface, .. } => match *surface {
+            None => true,
+            Some(slot) => {
+                world.plants.contains_key(&slot)
+                    || world.surfaces.get(slot).is_none_or(|s| {
+                        s.glass.is_none()
+                            && packed_shape_is_nanite_eligible(s.material_flags, s.cutoff)
+                    })
             }
-            match *surface {
-                None => true,
-                Some(slot) => {
-                    world.plants.contains_key(&slot)
-                        || world.surfaces.get(slot).is_none_or(|s| {
-                            s.glass.is_none()
-                                && packed_shape_is_nanite_eligible(s.material_flags, s.cutoff)
-                        })
-                }
-            }
-        }
+        },
         DrawKind::SkinnedMesh { .. } => true,
         DrawKind::Fixed(_) | DrawKind::Particles { .. } | DrawKind::Shader { .. } => false,
     }
@@ -212,6 +206,7 @@ pub(crate) struct NaniteRigidInput<'a> {
     pub emission: [f32; 3],
     pub color_rect: [f32; 4],
     pub normal_rect: [f32; 4],
+    pub cutoff: f32,
     pub roughness: f32,
     pub metallic: f32,
     pub material_flags: u32,
@@ -242,6 +237,7 @@ pub(crate) struct NaniteSkinnedInput<'a> {
     pub emission: [f32; 3],
     pub color_rect: [f32; 4],
     pub normal_rect: [f32; 4],
+    pub cutoff: f32,
     pub roughness: f32,
     pub metallic: f32,
     pub material_flags: u32,
@@ -689,6 +685,7 @@ impl NaniteWorldCompiler {
                     emission: *emission,
                     color_rect: *color_rect,
                     normal_rect: *normal_rect,
+                    cutoff: *cutoff,
                     roughness: *roughness,
                     metallic: *metallic,
                     material_flags: *material_flags,
@@ -714,6 +711,7 @@ impl NaniteWorldCompiler {
                 emission: *emission,
                 color_rect: *color_rect,
                 normal_rect: *normal_rect,
+                cutoff: *cutoff,
                 roughness: *roughness,
                 metallic: *metallic,
                 material_flags: *material_flags,
@@ -731,8 +729,13 @@ impl NaniteWorldCompiler {
         true
     }
 
-    /// Push one eligible rigid opaque `PackedDraw::Shape` for the current frame.
+    /// Push one eligible rigid opaque or alpha-masked `PackedDraw::Shape` for the current frame.
     pub(crate) fn push_rigid_shape(&mut self, world: &World, input: &NaniteRigidInput<'_>) {
+        let occlusion_rect = input
+            .obj_index
+            .and_then(|i| world.objects.get(i))
+            .and_then(|o| world.mesh_occlusion(&o.kind))
+            .map_or([0.0; 4], |m| m.rect.map(f32::from));
         let material = NaniteMaterialDesc::from_world_surface(
             input.color,
             input.emission,
@@ -742,8 +745,9 @@ impl NaniteWorldCompiler {
             input.metallic,
             input.material_flags,
             input.two_sided,
-            0.0,
-        );
+            input.cutoff,
+        )
+        .with_occlusion_rect(occlusion_rect);
 
         let viewmodel = (input.material_flags & crate::world::MAT_VIEWMODEL) != 0;
         // Fast path: cooked `.gcook` v3 ClusterDag attached to this object.
@@ -806,11 +810,18 @@ impl NaniteWorldCompiler {
         };
         let untextured_terrain =
             (input.material_flags & MAT_TERRAIN) != 0 && input.color_rect[2] <= 0.5;
+        let has_occlusion = (input.material_flags & (1 << 26)) != 0;
         let pool_key = PoolKey::Shape(cache_key);
         let slice = if let Some(&existing) = self.pool_map.get(&pool_key) {
             existing
         } else {
-            let built = build_cached_shape(world, input.source, terrain_blend, untextured_terrain);
+            let built = build_cached_shape(
+                world,
+                input.source,
+                terrain_blend,
+                untextured_terrain,
+                has_occlusion,
+            );
             let s = self.append_clusters_to_pool(
                 &built.clusters,
                 &built.vertices,
@@ -847,7 +858,7 @@ impl NaniteWorldCompiler {
             input.metallic,
             input.material_flags,
             input.two_sided,
-            0.0,
+            input.cutoff,
         );
         let cache_key = fold_hidden_key(input.key, input.hidden);
         if !self.skin_meta_cache.contains_key(&cache_key) {
@@ -978,7 +989,7 @@ impl NaniteWorldCompiler {
             + self.explicit_cache.as_ref().map_or(0, |e| e.instances.len());
         let mut instances = Vec::with_capacity(cap);
         let mut materials = Vec::with_capacity(32);
-        let mut material_map: HashMap<[u32; 16], u32> = HashMap::with_capacity(32);
+        let mut material_map: HashMap<[u32; 24], u32> = HashMap::with_capacity(32);
         let mut candidates: Vec<[u32; 2]> = Vec::with_capacity(cap.saturating_mul(4));
         let mut voxel_bricks: Vec<GpuVoxelBrick> = Vec::new();
         let mut dyn_spheres: Vec<[f32; 4]> = Vec::new();
@@ -1360,6 +1371,7 @@ fn build_cached_shape(
     source: &ShapeSource,
     terrain_blend: Option<f32>,
     untextured_terrain: bool,
+    has_occlusion: bool,
 ) -> CachedClusters {
     const NORMAL_SCALE_U16: f32 = 2.0 / 65_535.0;
     const INV_U16: f32 = 1.0 / 65_535.0;
@@ -1379,6 +1391,11 @@ fn build_cached_shape(
     let mut normals = Vec::with_capacity(tri_count * 3);
     let mut uvs = Vec::with_capacity(tri_count * 3);
     let mut colors = Vec::with_capacity(tri_count * 3);
+    let mut occ_uv_bits: Vec<[u32; 2]> = if has_occlusion {
+        Vec::with_capacity(tri_count * 3)
+    } else {
+        Vec::new()
+    };
     let blend = terrain_blend.unwrap_or(0.0);
 
     for tri in verts.as_chunks::<3>().0 {
@@ -1433,6 +1450,12 @@ fn build_cached_shape(
             normals.push(normal);
             uvs.push(uv);
             colors.push(albedo);
+            if has_occlusion {
+                occ_uv_bits.push([
+                    u32::from(v.weights[0]) | (u32::from(v.weights[1]) << 16),
+                    u32::from(v.weights[2]) | (u32::from(v.weights[3]) << 16),
+                ]);
+            }
         }
     }
 
@@ -1445,13 +1468,20 @@ fn build_cached_shape(
         };
     }
 
-    let (mut clusters, vertices, indices) =
-        build_runtime_clusters(&positions, &normals, &uvs, &colors, &[], 0, 0);
+    let (mut clusters, vertices, indices) = if has_occlusion {
+        build_runtime_clusters_with_occ(&positions, &normals, &uvs, &colors, &occ_uv_bits, &[], 0, 0)
+    } else {
+        build_runtime_clusters(&positions, &normals, &uvs, &colors, &[], 0, 0)
+    };
     // Genos Engine's legacy G-buffer uses `VK_CULL_MODE_NONE` (some fixed shapes
     // such as floors are CW-wound, and one-sided backfaces must still write depth
-    // and shade black via `inside_out` in `vis_shade.comp`).
-    for rec in &mut clusters {
-        rec.cone_axis_cutoff[3] = 1.0;
+    // and shade black via `inside_out` in `vis_shade.comp`). Heightfield terrain
+    // (`terrain_blend.is_some()`) is strictly front-facing (`terrain_back_face`),
+    // so keep its backface cone culling active.
+    if terrain_blend.is_none() {
+        for rec in &mut clusters {
+            rec.cone_axis_cutoff[3] = 1.0;
+        }
     }
     CachedClusters {
         clusters,
@@ -1682,6 +1712,10 @@ fn compute_instances_hash(
         for v in mat.normal_atlas_rect {
             v.to_bits().hash(&mut hasher);
         }
+        for v in mat.occlusion_atlas_rect {
+            v.to_bits().hash(&mut hasher);
+        }
+        mat.extra_flags.hash(&mut hasher);
     }
     let h = hasher.finish();
     if h == 0 { 1 } else { h }
@@ -1689,7 +1723,7 @@ fn compute_instances_hash(
 
 fn intern_material(
     materials: &mut Vec<NaniteMaterialDesc>,
-    map: &mut HashMap<[u32; 16], u32>,
+    map: &mut HashMap<[u32; 24], u32>,
     mat: NaniteMaterialDesc,
 ) -> u32 {
     let key = [
@@ -1709,6 +1743,14 @@ fn intern_material(
         mat.normal_atlas_rect[1].to_bits(),
         mat.normal_atlas_rect[2].to_bits(),
         mat.normal_atlas_rect[3].to_bits(),
+        mat.occlusion_atlas_rect[0].to_bits(),
+        mat.occlusion_atlas_rect[1].to_bits(),
+        mat.occlusion_atlas_rect[2].to_bits(),
+        mat.occlusion_atlas_rect[3].to_bits(),
+        mat.extra_flags[0],
+        mat.extra_flags[1],
+        mat.extra_flags[2],
+        mat.extra_flags[3],
     ];
     if let Some(&idx) = map.get(&key) {
         return idx;

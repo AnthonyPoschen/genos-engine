@@ -13,11 +13,11 @@ use std::mem::{size_of, size_of_val};
 use super::super::{pod_bytes, pod_slice, tick_delta, Gpu, Handle, Memory};
 use super::buffers::{
     ensure_buffer, ensure_device_pool_buffer, extract_normalized_frustum_planes,
-    extract_view_forward_and_ortho, grow_capacity, stage_nanite_textures, u32_to_f32, u64_to_f64,
-    ClassifyPush, ClusterCullUniforms, LiveProfileMeta, PersistentBuffers, ShadeArgsPush,
-    ShadePush, ShadeUniforms, SwRasterUniforms, VoxelRasterUniforms, DRAW_INDIRECT_BYTES,
-    MAX_PAGE_REQUESTS, USAGE_INDEX, USAGE_INDIRECT, USAGE_STORAGE, USAGE_TRANSFER_DST,
-    USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
+    extract_view_forward_and_ortho, grow_capacity, grow_pool_capacity, stage_nanite_textures,
+    u32_to_f32, u64_to_f64, ClassifyPush, ClusterCullUniforms, LiveProfileMeta, PersistentBuffers,
+    ShadeArgsPush, ShadePush, ShadeUniforms, SwRasterUniforms, VoxelRasterUniforms,
+    DRAW_INDIRECT_BYTES, MAX_PAGE_REQUESTS, USAGE_INDEX, USAGE_INDIRECT, USAGE_STORAGE,
+    USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
 };
 use super::execute::{bind_compute, bind_compute_set};
 use super::graphics::{
@@ -1192,7 +1192,7 @@ impl Gpu {
             let bytes = u64::try_from(size_of_val(delta.vertices.as_slice())).unwrap_or(0);
             let dst_off = u64::from(delta.vertex_base)
                 .saturating_mul(u64::try_from(size_of::<NaniteClusterVertex>()).unwrap_or(48));
-            let cap = grow_capacity(bytes, 262_144);
+            let cap = grow_pool_capacity(bytes, 262_144);
             ensure_buffer(self, &mut bufs.stage_vertices[slot], gen, cap, USAGE_TRANSFER_SRC, Memory::Upload)?;
             self.write_buffer(&bufs.stage_vertices[slot], pod_slice(&delta.vertices))?;
             plan.delta_copies
@@ -1444,7 +1444,7 @@ impl Gpu {
         if let Some((off, w, h)) = d.upload_color {
             cmd_image_layout(self, cmd, bufs.color_image.image, 0, 7, TOP_OF_PIPE_STAGE, TRANSFER_STAGE, 0, TRANSFER_WRITE);
             cmd_copy_buffer_to_image(self, cmd, bufs.tex_staging.buffer, off, bufs.color_image.image, w, h);
-            cmd_image_layout(self, cmd, bufs.color_image.image, 7, 5, TRANSFER_STAGE, COMPUTE_STAGE, TRANSFER_WRITE, SHADER_READ);
+            cmd_image_layout(self, cmd, bufs.color_image.image, 7, 5, TRANSFER_STAGE, FRAGMENT_STAGE | COMPUTE_STAGE, TRANSFER_WRITE, SHADER_READ);
             bufs.color_ready = true;
         }
         if let Some(off) = d.upload_normal {

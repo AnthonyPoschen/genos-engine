@@ -196,7 +196,7 @@ pub(super) fn record_and_submit_full(
     if let Some((off, w, h)) = p.upload_color {
         cmd_image_layout(gpu, cmd, bufs.color_image.image, 0, 7, TOP_OF_PIPE_STAGE, TRANSFER_STAGE, 0, TRANSFER_WRITE);
         cmd_copy_buffer_to_image(gpu, cmd, bufs.tex_staging.buffer, off, bufs.color_image.image, w, h);
-        cmd_image_layout(gpu, cmd, bufs.color_image.image, 7, 5, TRANSFER_STAGE, COMPUTE_STAGE, TRANSFER_WRITE, SHADER_READ);
+        cmd_image_layout(gpu, cmd, bufs.color_image.image, 7, 5, TRANSFER_STAGE, FRAGMENT_STAGE | COMPUTE_STAGE, TRANSFER_WRITE, SHADER_READ);
         bufs.color_ready = true;
     }
     if let Some(off) = p.upload_normal {

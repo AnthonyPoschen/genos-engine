@@ -11,11 +11,11 @@ use super::buffers::{
     u32_to_f32, DepthResolvePush, HizReducePush, PersistentBuffers, VisHwFragPush, VisToHizPush,
 };
 use super::execute::bind_compute;
-use super::pipelines::PersistentPipelines;
+use super::pipelines::{AtlasBinding, PersistentPipelines};
 use super::vk_ops::{
-    cmd_image_layout_range, cmd_memory_barrier, write_sampler_binding, write_storage_image_binding,
-    write_ubo_binding, COMPUTE_STAGE, DEPTH_READ, DEPTH_WRITE, EARLY_FRAG_STAGE, LATE_FRAG_STAGE,
-    SHADER_READ, SHADER_WRITE,
+    cmd_image_layout_range, cmd_memory_barrier, write_sampler_binding, write_sampler_binding_layout,
+    write_storage_image_binding, write_ubo_binding, COMPUTE_STAGE, DEPTH_READ, DEPTH_WRITE,
+    EARLY_FRAG_STAGE, LATE_FRAG_STAGE, SHADER_READ, SHADER_WRITE,
 };
 use crate::nanite_vis::{
     NANITE_DEPTH_RESOLVE_FRAG_SPV, NANITE_DEPTH_RESOLVE_VERT_SPV, VIS_HW_FRAG_SPV, VIS_HW_VERT_SPV,
@@ -24,6 +24,7 @@ use crate::NaniteClusterVertex;
 
 const VERTEX_STAGE_BIT: u32 = 0x1;
 const FRAGMENT_STAGE_BIT: u32 = 0x10;
+const DESC_COMBINED_SAMPLER: u32 = 1;
 const DESC_UNIFORM_BUFFER: u32 = 6;
 const DESC_STORAGE_BUFFER: u32 = 7;
 
@@ -200,18 +201,20 @@ fn create_desc_layout_and_sets(
         count,
         bindings: bindings.as_ptr(),
     };
-    let mut ubo_cnt = 0_u32;
-    let mut ssbo_cnt = 0_u32;
+    let (mut ubo_cnt, mut ssbo_cnt, mut samp_cnt) = (0_u32, 0_u32, 0_u32);
     for b in bindings {
-        if b.kind == DESC_UNIFORM_BUFFER {
-            ubo_cnt = ubo_cnt.saturating_add(1);
-        } else {
-            ssbo_cnt = ssbo_cnt.saturating_add(1);
+        match b.kind {
+            DESC_UNIFORM_BUFFER => ubo_cnt = ubo_cnt.saturating_add(1),
+            DESC_COMBINED_SAMPLER => samp_cnt = samp_cnt.saturating_add(1),
+            _ => ssbo_cnt = ssbo_cnt.saturating_add(1),
         }
     }
-    let mut sizes = Vec::with_capacity(2);
+    let mut sizes = Vec::with_capacity(3);
     if ubo_cnt > 0 {
         sizes.push(PoolSize { kind: DESC_UNIFORM_BUFFER, count: ubo_cnt.saturating_mul(sets_n) });
+    }
+    if samp_cnt > 0 {
+        sizes.push(PoolSize { kind: DESC_COMBINED_SAMPLER, count: samp_cnt.saturating_mul(sets_n) });
     }
     if ssbo_cnt > 0 || sizes.is_empty() {
         sizes.push(PoolSize { kind: DESC_STORAGE_BUFFER, count: ssbo_cnt.max(1).saturating_mul(sets_n) });
@@ -658,8 +661,9 @@ fn create_graphics_pipeline(
     let stride = u32::try_from(size_of::<NaniteClusterVertex>()).unwrap_or(48);
     let vbind = VertBinding { binding: 0, stride, input_rate: 0 };
     let vattrs = [
-        VertAttr { location: 0, binding: 0, format: 106, offset: 0 },  // R32G32B32_SFLOAT
-        VertAttr { location: 1, binding: 0, format: 107, offset: 32 }, // R32G32B32A32_UINT
+        VertAttr { location: 0, binding: 0, format: 109, offset: 0 },  // R32G32B32A32_SFLOAT (pos_u)
+        VertAttr { location: 1, binding: 0, format: 107, offset: 32 }, // R32G32B32A32_UINT (color_skin)
+        VertAttr { location: 2, binding: 0, format: 100, offset: 28 }, // R32_SFLOAT (uv.y)
     ];
     let vert_info = VertInfo {
         s_type: 19,
@@ -667,7 +671,7 @@ fn create_graphics_pipeline(
         flags: 0,
         bind_count: u32::from(with_vertex_pos),
         binds: if with_vertex_pos { from_ref(&vbind) } else { null() },
-        attr_count: if with_vertex_pos { 2 } else { 0 },
+        attr_count: if with_vertex_pos { 3 } else { 0 },
         attrs: if with_vertex_pos { vattrs.as_ptr() } else { null() },
     };
     let ia = Ia { s_type: 20, next: null(), flags: 0, topo: 3, restart: 0 };
@@ -755,6 +759,9 @@ pub(super) fn ensure_hw_vis_pipeline(gpu: &Gpu, hw: &mut HwVisStage) -> Result<(
         BindingDesc { binding: 4, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 5, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 6, kind: DESC_UNIFORM_BUFFER, count: 1, stages: FRAGMENT_STAGE_BIT, samplers: null() },
+        BindingDesc { binding: 7, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
+        BindingDesc { binding: 8, kind: DESC_STORAGE_BUFFER, count: 1, stages: FRAGMENT_STAGE_BIT, samplers: null() },
+        BindingDesc { binding: 9, kind: DESC_COMBINED_SAMPLER, count: 1, stages: FRAGMENT_STAGE_BIT, samplers: null() },
     ];
     let (dl, dp, sets) = create_desc_layout_and_sets(gpu, &bindings, 2, "nanite hw vis desc")?;
     hw.desc_layout = dl;
@@ -803,10 +810,15 @@ pub(super) fn ensure_hw_vis_framebuffer(
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "HW VisBuffer descriptor update binds visibility, instances, clusters, materials, atlas, and skinning buffers"
+)]
 pub(super) fn update_hw_vis_descriptors(
     gpu: &Gpu,
     hw: &HwVisStage,
     bufs: &PersistentBuffers,
+    atlas: &AtlasBinding,
     slot: usize,
     skin_bones: Handle,
     skin_transforms: Handle,
@@ -830,6 +842,20 @@ pub(super) fn update_hw_vis_descriptors(
         ],
     )?;
     write_ubo_binding(gpu, set, 6, bufs.shade_ubo.buffer);
+    write_storage_bindings_from(
+        gpu,
+        set,
+        7,
+        &[bufs.clusters.buffer, bufs.materials[flight].buffer],
+    )?;
+    write_sampler_binding_layout(
+        gpu,
+        set,
+        9,
+        atlas.sampler,
+        atlas.color_view,
+        atlas.color_layout,
+    );
     Ok(())
 }
 
