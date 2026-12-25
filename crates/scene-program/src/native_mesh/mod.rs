@@ -21,7 +21,7 @@ use corrected_skin::CorrectedSkin;
 use geometry::bounds_of;
 pub use geometry::{triangulate_snapshot, Triangulated};
 pub use spawn::{Instance, NativeScene};
-pub use static_mesh::{StaticInstance, StaticMesh};
+pub use static_mesh::{PreparedStaticMesh, ResidentStaticMesh, StaticInstance, StaticMesh};
 
 /// A visible outfit in its current pose. The editor can select diagnostic channels.
 pub struct MeshDraw<'a> {
