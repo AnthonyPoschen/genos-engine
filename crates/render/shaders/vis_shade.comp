@@ -506,10 +506,17 @@ vec3 perturb_normal_cotangent(vec3 n, vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, 
     float lt = length(t);
     float lb = length(b);
     float det = duv1.x * duv2.y - duv1.y * duv2.x;
+#ifdef KNOCKOUT_NORMAL_DISTANCE
+    const float oldCutoff = 1e-6;
+    if (lt < oldCutoff || lb < oldCutoff) {
+#else
     if (det == 0.0 || !(lt > 0.0 && lb > 0.0)) {
+#endif
         return n;
     }
+#ifndef KNOCKOUT_NORMAL_ORIENTATION
     tn.xy *= sign(det);
+#endif
     return normalize((t / lt) * tn.x + (b / lb) * tn.y + n * tn.z);
 }
 

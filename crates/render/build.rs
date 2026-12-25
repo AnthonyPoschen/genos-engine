@@ -32,6 +32,11 @@ fn main() {
             &out.join(format!("{name}.frag.spv")),
             &format!("KNOCKOUT_{name}"),
         );
+        compile_glslc_define(
+            "shaders/vis_shade.comp",
+            &out.join(format!("vis_shade_{name}.comp.spv")),
+            &format!("KNOCKOUT_{name}"),
+        );
     }
     compile("shaders/glass.frag", &out.join("glass.frag.spv"));
     let raster = compile_raster_modules(&out);

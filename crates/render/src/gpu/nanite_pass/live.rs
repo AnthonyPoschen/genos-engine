@@ -1451,8 +1451,10 @@ impl Gpu {
                 TRANSFER_READ | TRANSFER_WRITE,
                 &pre_bufs,
             );
-            for &(old_h, new_h, used) in &d.pool_copies.growth_copies {
-                cmd_copy_buffer(self, cmd, old_h, 0, new_h, 0, used);
+            if crate::gate::guard(crate::gate::SHAPE_GROWTH) {
+                for &(old_h, new_h, used) in &d.pool_copies.growth_copies {
+                    cmd_copy_buffer(self, cmd, old_h, 0, new_h, 0, used);
+                }
             }
             if !d.pool_copies.growth_copies.is_empty() && !d.pool_copies.delta_copies.is_empty() {
                 cmd_buffer_barriers(
@@ -1466,6 +1468,12 @@ impl Gpu {
                 );
             }
             for &(stage_h, dst_h, dst_off, bytes) in &d.pool_copies.delta_copies {
+                if !crate::gate::guard(crate::gate::SHAPE_GROWTH) && dst_off > 0 {
+                    // SAFETY: `cmd` is recording and `[0..dst_off)` is a 4-byte-aligned prefix of `dst_h`.
+                    unsafe {
+                        (self.fns.cmd_fill_buffer)(cmd, dst_h, 0, dst_off, 0);
+                    }
+                }
                 cmd_copy_buffer(self, cmd, stage_h, 0, dst_h, dst_off, bytes);
             }
             if let Some((off, bytes)) = d.pool_copies.residency_fill {

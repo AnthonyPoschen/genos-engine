@@ -904,7 +904,13 @@ impl NaniteWorldCompiler {
                 .obj_index
                 .and_then(|i| world.objects.get(i))
                 .and_then(|o| match o.kind {
-                    DrawKind::Terrain { blend, .. } => Some(blend),
+                    DrawKind::Terrain { blend, .. } => Some(
+                        if crate::gate::guard(crate::gate::TERRAIN_MORPH) {
+                            blend
+                        } else {
+                            0.0
+                        },
+                    ),
                     DrawKind::Fixed(_)
                     | DrawKind::Mesh { .. }
                     | DrawKind::SkinnedMesh { .. }

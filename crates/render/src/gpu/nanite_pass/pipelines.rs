@@ -21,6 +21,22 @@ static NANITE_SHADE_ARGS_SPV: &[u8] =
 static NANITE_POST_ARGS_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/nanite_post_args.comp.spv"));
 
+fn vis_shade_spv() -> &'static [u8] {
+    #[cfg(feature = "knockout")]
+    {
+        if !crate::gate::guard(crate::gate::NORMAL_DISTANCE) {
+            return include_bytes!(concat!(env!("OUT_DIR"), "/vis_shade_NORMAL_DISTANCE.comp.spv"));
+        }
+        if !crate::gate::guard(crate::gate::NORMAL_ORIENTATION) {
+            return include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/vis_shade_NORMAL_ORIENTATION.comp.spv"
+            ));
+        }
+    }
+    VIS_SHADE_SPV
+}
+
 const COMPUTE_SHADER_STAGE: u32 = 0x20;
 const DESC_COMBINED_SAMPLER: u32 = 1;
 const DESC_STORAGE_IMAGE: u32 = 3;
@@ -446,7 +462,7 @@ pub(super) fn ensure_full_pipelines(
             binding(16, DESC_STORAGE_BUFFER),
             binding(17, DESC_STORAGE_BUFFER),
         ];
-        let (stage, _) = build_stage_n(gpu, &bindings, 4, VIS_SHADE_SPV, 2, "nanite vis shade")?;
+        let (stage, _) = build_stage_n(gpu, &bindings, 4, vis_shade_spv(), 2, "nanite vis shade")?;
         pipes.shade = stage;
     }
     if pipes.vis_to_hiz.pipeline.is_null() {
