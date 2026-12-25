@@ -292,7 +292,7 @@ pub struct GpuVisibleCluster {
 
 const _: () = assert!(size_of::<GpuVisibleCluster>() == 8);
 
-/// 64-byte std430 full-affine per-instance transform matching `nanite_common.glsl`.
+/// 80-byte std430 full-affine per-instance transform matching `nanite_common.glsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuInstanceTransform {
@@ -304,9 +304,11 @@ pub struct GpuInstanceTransform {
     pub col2: [f32; 4],
     /// `xyz` = world translation in metres, `w` = conservative max axis scale (`> 0`).
     pub col3: [f32; 4],
+    /// `[material_base, material_max_local, dyn_sphere_base, skin_cluster_base]`.
+    pub meta: [u32; 4],
 }
 
-const _: () = assert!(size_of::<GpuInstanceTransform>() == 64);
+const _: () = assert!(size_of::<GpuInstanceTransform>() == 80);
 
 impl Default for GpuInstanceTransform {
     fn default() -> Self {
@@ -315,12 +317,13 @@ impl Default for GpuInstanceTransform {
             col1: [0.0, 1.0, 0.0, 0.0],
             col2: [0.0, 0.0, 1.0, f32::from_bits(INVALID_GPU_ID)],
             col3: [0.0, 0.0, 0.0, 1.0],
+            meta: [0, INVALID_GPU_ID, INVALID_GPU_ID, 0],
         }
     }
 }
 
 impl GpuInstanceTransform {
-    /// Build a full-affine 64-byte instance transform from a column-major 4x4 matrix.
+    /// Build a full-affine 80-byte instance transform from a column-major 4x4 matrix.
     #[must_use]
     pub fn from_matrix(cols: [f32; 16], object_id: u32, two_sided: bool) -> Self {
         let c0 = [cols[0], cols[1], cols[2]];
@@ -336,10 +339,11 @@ impl GpuInstanceTransform {
             col1: [c1[0], c1[1], c1[2], f32::from_bits(flags << 16)],
             col2: [c2[0], c2[1], c2[2], f32::from_bits(object_id)],
             col3: [cols[12], cols[13], cols[14], max_scale],
+            meta: [0, INVALID_GPU_ID, INVALID_GPU_ID, 0],
         }
     }
 
-    /// Convert a 48-byte [`GpuInstanceRecord`] into its unpacked 64-byte shader transform.
+    /// Convert a 48-byte [`GpuInstanceRecord`] into its unpacked 80-byte shader transform.
     #[must_use]
     pub fn from_instance_record(rec: &GpuInstanceRecord) -> Self {
         let wx =
@@ -379,6 +383,7 @@ impl GpuInstanceTransform {
                 f32::from_bits(INVALID_GPU_ID),
             ],
             col3: [wx, wy, wz, scale.abs().max(1.0e-4)],
+            meta: [0, INVALID_GPU_ID, INVALID_GPU_ID, 0],
         }
     }
 
@@ -390,6 +395,22 @@ impl GpuInstanceTransform {
         let lo = skin_count.to_le_bytes();
         let count_u32 = u32::from_le_bytes([lo[0], lo[1], 0, 0]);
         self.col1[3] = f32::from_bits(flags | count_u32);
+        self
+    }
+
+    /// Attach a per-instance material base and local primitive clamp (`base + min(rec.material_id, max_local)`).
+    #[must_use]
+    pub const fn with_material(mut self, base: u32, max_local: u32) -> Self {
+        self.meta[0] = base;
+        self.meta[1] = max_local;
+        self
+    }
+
+    /// Attach per-frame dynamic cluster bounding spheres for a skinned instance.
+    #[must_use]
+    pub const fn with_dyn_spheres(mut self, sphere_base: u32, cluster_base: u32) -> Self {
+        self.meta[2] = sphere_base;
+        self.meta[3] = cluster_base;
         self
     }
 

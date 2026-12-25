@@ -127,7 +127,7 @@ const _: () = assert!(size_of::<ShadeArgsPush>() == 8);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct ShadePush {
-    pub(super) mat_id: u32,
+    pub(super) material_count: u32,
 }
 const _: () = assert!(size_of::<ShadePush>() == 4);
 
@@ -136,23 +136,32 @@ pub(super) struct PersistentBuffers {
     pub(super) sw_ubo: Buffer,
     pub(super) voxel_ubo: Buffer,
     pub(super) shade_ubo: Buffer,
+    /// Persistent append-only `Memory::Device` geometry pools.
     pub(super) clusters: Buffer,
     pub(super) vertices: Buffer,
     pub(super) indices: Buffer,
-    pub(super) instances: Buffer,
-    pub(super) materials: Buffer,
-    pub(super) voxel_bricks: Buffer,
-    pub(super) bone_matrices: Buffer,
-    pub(super) dummy_skin: Buffer,
-    pub(super) grass_cover: Buffer,
     pub(super) residency: Buffer,
+    /// Per-flight `[2]` `Memory::Upload` staging buffers for incremental pool deltas.
+    pub(super) stage_clusters: [Buffer; 2],
+    pub(super) stage_vertices: [Buffer; 2],
+    pub(super) stage_indices: [Buffer; 2],
+    /// Old `Memory::Device` pool buffers retired after geometric growth copy completes.
+    pub(super) retired_pool: [Vec<Buffer>; 2],
+    /// Per-flight `[2]` `Memory::Upload` dynamic frame buffers (zero cross-flight stalls).
+    pub(super) instances: [Buffer; 2],
+    pub(super) materials: [Buffer; 2],
+    pub(super) candidates: [Buffer; 2],
+    pub(super) voxel_bricks: [Buffer; 2],
+    pub(super) bone_matrices: [Buffer; 2],
+    pub(super) grass_cover: [Buffer; 2],
+    pub(super) dyn_spheres: [Buffer; 2],
+    pub(super) dummy_skin: Buffer,
     pub(super) req_seen: Buffer,
     pub(super) requests: Buffer,
     pub(super) feedback_cnt: Buffer,
     pub(super) hw_indirect: Buffer,
     pub(super) sw_queue: Buffer,
     pub(super) queue_cnt: Buffer,
-    pub(super) candidates: Buffer,
     pub(super) visible_clusters: Buffer,
     pub(super) vis_buffer: Buffer,
     pub(super) bin_counts: Buffer,
@@ -177,11 +186,13 @@ pub(super) struct PersistentBuffers {
     pub(super) normal_image: Image,
     pub(super) normal_ready: bool,
     pub(super) sampler: Handle,
+    pub(super) pool_epoch: u64,
+    pub(super) pool_cluster_bytes: u64,
+    pub(super) pool_vertex_bytes: u64,
+    pub(super) pool_index_bytes: u64,
+    pub(super) pool_residency_filled_bytes: u64,
     pub(super) uploaded_revision: u64,
-    pub(super) uploaded_geometry_hash: u64,
     pub(super) uploaded_instances_hash: u64,
-    pub(super) uploaded_bones_hash: u64,
-    pub(super) uploaded_grass_cover_hash: u64,
     pub(super) uploaded_residency_bytes: u64,
     pub(super) uploaded_group_offset: u32,
     pub(super) uploaded_instance_count: u32,
@@ -204,13 +215,22 @@ impl Default for PersistentBuffers {
         Self {
             cull_ubo: Buffer::empty(), sw_ubo: Buffer::empty(), voxel_ubo: Buffer::empty(),
             shade_ubo: Buffer::empty(), clusters: Buffer::empty(), vertices: Buffer::empty(),
-            indices: Buffer::empty(), instances: Buffer::empty(), materials: Buffer::empty(),
-            voxel_bricks: Buffer::empty(), bone_matrices: Buffer::empty(), dummy_skin: Buffer::empty(),
-            grass_cover: Buffer::empty(),
-            residency: Buffer::empty(),
+            indices: Buffer::empty(), residency: Buffer::empty(),
+            stage_clusters: [Buffer::empty(), Buffer::empty()],
+            stage_vertices: [Buffer::empty(), Buffer::empty()],
+            stage_indices: [Buffer::empty(), Buffer::empty()],
+            retired_pool: [Vec::new(), Vec::new()],
+            instances: [Buffer::empty(), Buffer::empty()],
+            materials: [Buffer::empty(), Buffer::empty()],
+            candidates: [Buffer::empty(), Buffer::empty()],
+            voxel_bricks: [Buffer::empty(), Buffer::empty()],
+            bone_matrices: [Buffer::empty(), Buffer::empty()],
+            grass_cover: [Buffer::empty(), Buffer::empty()],
+            dyn_spheres: [Buffer::empty(), Buffer::empty()],
+            dummy_skin: Buffer::empty(),
             req_seen: Buffer::empty(), requests: Buffer::empty(), feedback_cnt: Buffer::empty(),
             hw_indirect: Buffer::empty(), sw_queue: Buffer::empty(), queue_cnt: Buffer::empty(),
-            candidates: Buffer::empty(), visible_clusters: Buffer::empty(),
+            visible_clusters: Buffer::empty(),
             vis_buffer: Buffer::empty(), bin_counts: Buffer::empty(), bin_offsets: Buffer::empty(),
             bin_cursors: Buffer::empty(), bin_pixels: Buffer::empty(),
             shade_indirect: Buffer::empty(), gbuf: Buffer::empty(), counts_readback: Buffer::empty(),
@@ -219,8 +239,9 @@ impl Default for PersistentBuffers {
             hiz_ready: false, hiz_populated: false, prev_view_proj: None,
             color_image: Image::empty(), color_dims: (0, 0), color_ready: false,
             normal_image: Image::empty(), normal_ready: false, sampler: null_mut(),
-            uploaded_revision: 0, uploaded_geometry_hash: 0, uploaded_instances_hash: 0,
-            uploaded_bones_hash: 0, uploaded_grass_cover_hash: 0,
+            pool_epoch: 0, pool_cluster_bytes: 0, pool_vertex_bytes: 0, pool_index_bytes: 0,
+            pool_residency_filled_bytes: 0,
+            uploaded_revision: 0, uploaded_instances_hash: 0,
             uploaded_residency_bytes: 0, uploaded_group_offset: 0,
             uploaded_instance_count: 0, uploaded_candidate_count: 0, uploaded_material_count: 0,
             uploaded_voxel_count: 0, uploaded_bone_count: 0, uploaded_lod_error_px: 1.0,
@@ -247,13 +268,33 @@ impl PersistentBuffers {
         gpu.destroy_image(&mut self.hiz_image);
         gpu.destroy_image(&mut self.color_image);
         gpu.destroy_image(&mut self.normal_image);
+        for slot in &mut self.retired_pool {
+            for mut buf in slot.drain(..) {
+                gpu.destroy_buffer(&mut buf);
+            }
+        }
+        for pair in [
+            &mut self.stage_clusters,
+            &mut self.stage_vertices,
+            &mut self.stage_indices,
+            &mut self.instances,
+            &mut self.materials,
+            &mut self.candidates,
+            &mut self.voxel_bricks,
+            &mut self.bone_matrices,
+            &mut self.grass_cover,
+            &mut self.dyn_spheres,
+        ] {
+            for buf in pair {
+                gpu.destroy_buffer(buf);
+            }
+        }
         for buf in [
             &mut self.cull_ubo, &mut self.sw_ubo, &mut self.voxel_ubo, &mut self.shade_ubo,
-            &mut self.clusters, &mut self.vertices, &mut self.indices, &mut self.instances,
-            &mut self.materials, &mut self.voxel_bricks, &mut self.bone_matrices,
-            &mut self.dummy_skin, &mut self.grass_cover, &mut self.residency, &mut self.req_seen, &mut self.requests,
+            &mut self.clusters, &mut self.vertices, &mut self.indices, &mut self.residency,
+            &mut self.dummy_skin, &mut self.req_seen, &mut self.requests,
             &mut self.feedback_cnt, &mut self.hw_indirect, &mut self.sw_queue, &mut self.queue_cnt,
-            &mut self.candidates, &mut self.visible_clusters, &mut self.vis_buffer,
+            &mut self.visible_clusters, &mut self.vis_buffer,
             &mut self.bin_counts, &mut self.bin_offsets, &mut self.bin_cursors,
             &mut self.bin_pixels, &mut self.shade_indirect, &mut self.gbuf,
             &mut self.counts_readback, &mut self.gbuf_readback, &mut self.tex_staging,
@@ -261,6 +302,44 @@ impl PersistentBuffers {
             gpu.destroy_buffer(buf);
         }
         *self = Self::default();
+    }
+}
+
+/// Ensure a persistent `Memory::Device` pool buffer can hold `needed` bytes.
+/// When reallocating with live `used_bytes > 0`, returns `(old_handle, new_handle, used_bytes)`
+/// and pushes the old buffer into `retired` so the caller can GPU-copy `old -> new` safely.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "device pool growth requires gpu, slot, generation, retirement queue, sizes, and usage"
+)]
+pub(super) fn ensure_device_pool_buffer(
+    gpu: &Gpu,
+    slot: &mut Buffer,
+    generation: &mut u64,
+    retired: &mut Vec<Buffer>,
+    used_bytes: u64,
+    needed_bytes: u64,
+    min_cap: u64,
+    usage: u32,
+) -> Result<Option<(Handle, Handle, u64)>, String> {
+    let needed = needed_bytes.max(16);
+    if !slot.buffer.is_null() && slot.size >= needed {
+        return Ok(None);
+    }
+    let cap = grow_capacity(needed, min_cap);
+    let new_buf = gpu.make_buffer(cap, usage | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::Device)?;
+    let old_buf = std::mem::replace(slot, new_buf);
+    *generation = generation.wrapping_add(1);
+    if !old_buf.buffer.is_null() && used_bytes > 0 {
+        let copy = (old_buf.buffer, slot.buffer, used_bytes.min(old_buf.size));
+        retired.push(old_buf);
+        Ok(Some(copy))
+    } else {
+        if !old_buf.buffer.is_null() {
+            let mut dead = old_buf;
+            gpu.destroy_buffer(&mut dead);
+        }
+        Ok(None)
     }
 }
 

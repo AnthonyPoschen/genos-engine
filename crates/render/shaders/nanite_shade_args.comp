@@ -58,12 +58,15 @@ void main() {
             uint offset = s_scan[lane];
             bin_offsets[mat_id] = offset;
             bin_cursors[mat_id] = offset;
-            uint groups = (count + 63u) / 64u;
-            uint base = mat_id * 3u;
-            args[base + 0u] = groups;
-            args[base + 1u] = 1u;
-            args[base + 2u] = 1u;
         }
         barrier();
+    }
+
+    if (lane == 0u) {
+        uint total = min(s_running_total, pc.bin_capacity);
+        bin_offsets[pc.material_count] = total;
+        args[0u] = (total + 63u) / 64u;
+        args[1u] = 1u;
+        args[2u] = 1u;
     }
 }

@@ -62,13 +62,18 @@ uint cluster_vert_count(GpuClusterRecord r) {
     return v == 0u ? 64u : v;
 }
 
-// 64-byte std430 full-affine per-instance transform (4 x vec4).
+// 80-byte std430 full-affine per-instance transform (5 x vec4).
 struct GpuInstanceTransform {
-    vec4 col0; // xyz = basis X column, w = uintBitsToFloat(skin_base)
-    vec4 col1; // xyz = basis Y column, w = uintBitsToFloat(skin_count_and_flags) (low 16 = skin_count, high 16 = flags: bit 0 = two_sided)
-    vec4 col2; // xyz = basis Z column, w = uintBitsToFloat(object_id) (NANITE_INVALID_ID means fallback inst_idx + 1u)
-    vec4 col3; // xyz = world translation, w = conservative max axis scale (> 0)
+    vec4 col0;  // xyz = basis X column, w = uintBitsToFloat(skin_base)
+    vec4 col1;  // xyz = basis Y column, w = uintBitsToFloat(skin_count_and_flags) (low 16 = skin_count, high 16 = flags: bit 0 = two_sided)
+    vec4 col2;  // xyz = basis Z column, w = uintBitsToFloat(object_id) (NANITE_INVALID_ID means fallback inst_idx + 1u)
+    vec4 col3;  // xyz = world translation, w = conservative max axis scale (> 0)
+    uvec4 meta; // x = material_base, y = material_max_local, z = dyn_sphere_base (NANITE_INVALID_ID = none), w = skin_cluster_base
 };
+
+uint nanite_resolve_material_id(GpuInstanceTransform t, GpuClusterRecord r) {
+    return t.meta.x + min(r.material_id, t.meta.y);
+}
 
 float nanite_inst_scale(GpuInstanceTransform t) {
     return max(abs(t.col3.w), 1e-4);

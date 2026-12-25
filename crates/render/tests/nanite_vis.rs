@@ -823,8 +823,8 @@ fn cutover_shaders_compile_to_valid_spirv_and_structs_round_trip() {
         assert_eq!(&bytes[..4], &magic, "{name} SPIR-V magic mismatch");
     }
 
-    // Verify 64-byte GpuInstanceTransform and 8-byte GpuVisibleCluster layouts.
-    assert_eq!(std::mem::size_of::<GpuInstanceTransform>(), 64);
+    // Verify 80-byte GpuInstanceTransform and 8-byte GpuVisibleCluster layouts.
+    assert_eq!(std::mem::size_of::<GpuInstanceTransform>(), 80);
     assert_eq!(std::mem::size_of::<GpuVisibleCluster>(), 8);
     assert_eq!(std::mem::size_of::<genos_render::NaniteClusterVertex>(), 48);
 

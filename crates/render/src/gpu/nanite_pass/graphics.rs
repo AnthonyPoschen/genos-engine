@@ -811,7 +811,8 @@ pub(super) fn update_hw_vis_descriptors(
     skin_bones: Handle,
     skin_transforms: Handle,
 ) -> Result<(), String> {
-    let set = hw.desc_sets[slot & 1];
+    let flight = slot & 1;
+    let set = hw.desc_sets[flight];
     if set.is_null() {
         return Ok(());
     }
@@ -821,9 +822,9 @@ pub(super) fn update_hw_vis_descriptors(
         0,
         &[
             bufs.vis_buffer.buffer,
-            bufs.instances.buffer,
+            bufs.instances[flight].buffer,
             bufs.visible_clusters.buffer,
-            bufs.bone_matrices.buffer,
+            bufs.bone_matrices[flight].buffer,
             skin_bones,
             skin_transforms,
         ],

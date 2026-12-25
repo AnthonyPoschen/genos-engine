@@ -321,25 +321,30 @@ impl Gpu {
         let ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(240);
         let req_bytes = u64::from(MAX_PAGE_REQUESTS)
             * u64::try_from(size_of::<GpuPageRequest>()).unwrap_or(16);
-        let residency = vec![1_u32; usize::try_from(residency_count).unwrap_or(1)];
 
+        pass.bufs.pool_epoch = 0;
+        pass.bufs.pool_cluster_bytes = 0;
+        pass.bufs.pool_vertex_bytes = 0;
+        pass.bufs.pool_index_bytes = 0;
+        pass.bufs.pool_residency_filled_bytes = 0;
         let gen = &mut pass.bufs.buf_generation;
-        ensure_buffer(self, &mut pass.bufs.cull_ubo, gen, ubo_bytes, USAGE_UNIFORM, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.cull_ubo, gen, ubo_bytes, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
         self.write_buffer(&pass.bufs.cull_ubo, pod_bytes(&uniforms))?;
-        ensure_buffer(self, &mut pass.bufs.clusters, gen, cluster_bytes, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.clusters, pod_slice(clusters))?;
-        ensure_buffer(self, &mut pass.bufs.residency, gen, residency_bytes, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.residency, pod_slice(&residency))?;
+        ensure_buffer(self, &mut pass.bufs.stage_clusters[0], gen, cluster_bytes, USAGE_TRANSFER_SRC, Memory::Upload)?;
+        self.write_buffer(&pass.bufs.stage_clusters[0], pod_slice(clusters))?;
+        ensure_buffer(self, &mut pass.bufs.clusters, gen, cluster_bytes, USAGE_STORAGE | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.residency, gen, residency_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.req_seen, gen, residency_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.requests, gen, req_bytes, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.feedback_cnt, gen, 16, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.hw_indirect, gen, max_hw_cap * DRAW_INDIRECT_BYTES, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.sw_queue, gen, max_sw_cap * 4, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.queue_cnt, gen, 32, USAGE_STORAGE | USAGE_INDIRECT | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.candidates, gen, 16, USAGE_STORAGE, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.candidates[0], gen, 16, USAGE_STORAGE, Memory::Upload)?;
         ensure_buffer(self, &mut pass.bufs.visible_clusters, gen, max_vis_cap * 8, USAGE_STORAGE, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.instances, gen, instance_bytes, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.instances, pod_slice(inst_transforms))?;
+        ensure_buffer(self, &mut pass.bufs.instances[0], gen, instance_bytes, USAGE_STORAGE, Memory::Upload)?;
+        self.write_buffer(&pass.bufs.instances[0], pod_slice(inst_transforms))?;
+        ensure_buffer(self, &mut pass.bufs.dyn_spheres[0], gen, 16, USAGE_STORAGE, Memory::Upload)?;
         ensure_sampler_and_hiz(self, &mut pass.bufs)?;
 
         Ok((clusters_per_mesh, total_work, residency_bytes, max_hw_u32, max_sw_u32, max_vis_u32))
@@ -353,6 +358,8 @@ impl Gpu {
         dispatches: u32,
         device_name: String,
     ) -> Result<NaniteGpuFrameReport, String> {
+        let cluster_bytes = u64::try_from(size_of_val(input.clusters))
+            .map_err(|_| "nanite cluster buffer size overflow".to_string())?;
         let (_, total_work, residency_bytes, _, _, max_vis_u32) = self.prepare_cull_buffers(
             pass,
             input.clusters,
@@ -373,8 +380,17 @@ impl Gpu {
         )?;
         ensure_cmd_and_cull(self, &mut pass.pipes)?;
         ensure_query_pool(self, &mut pass.pipes, dispatches.saturating_mul(2))?;
-        update_cull_descriptors(self, &pass.pipes, &pass.bufs)?;
-        record_and_submit_cull(self, &pass.pipes, &mut pass.bufs, total_work, max_vis_u32, residency_bytes, dispatches)?;
+        update_cull_descriptors(self, &pass.pipes, &pass.bufs, 0)?;
+        record_and_submit_cull(
+            self,
+            &pass.pipes,
+            &mut pass.bufs,
+            total_work,
+            max_vis_u32,
+            residency_bytes,
+            cluster_bytes,
+            dispatches,
+        )?;
 
         let (cull_gpu_ms, total_gpu_ms) = read_cull_timestamps(self, pass.pipes.query_pool, dispatches);
         let counts = read_u32s(self, &pass.bufs.counts_readback, 0, 8)?;
@@ -420,8 +436,9 @@ impl Gpu {
         let gbuf_words_total = pixel_count.saturating_mul(u64::try_from(GBUF_STRIDE).unwrap_or(6));
         let gbuf_bytes = GBUF_HEADER_BYTES.saturating_add(gbuf_words_total.saturating_mul(4));
         let bin_counts_bytes = u64::from(material_count).saturating_mul(4).max(16);
+        let bin_offsets_bytes = u64::from(material_count.saturating_add(1)).saturating_mul(4).max(16);
         let bin_pixels_bytes = pixel_count.saturating_mul(4).max(16);
-        let shade_indirect_bytes = u64::from(material_count).saturating_mul(12).max(16);
+        let shade_indirect_bytes = 16_u64;
 
         let sw_ubo = SwRasterUniforms {
             view_proj: input.view_proj,
@@ -444,32 +461,35 @@ impl Gpu {
         };
 
         let gen = &mut pass.bufs.buf_generation;
-        ensure_buffer(self, &mut pass.bufs.sw_ubo, gen, 112, USAGE_UNIFORM, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.sw_ubo, gen, 112, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
         self.write_buffer(&pass.bufs.sw_ubo, pod_bytes(&sw_ubo))?;
-        ensure_buffer(self, &mut pass.bufs.shade_ubo, gen, 224, USAGE_UNIFORM, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.shade_ubo, gen, 224, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
         self.write_buffer(&pass.bufs.shade_ubo, pod_bytes(&shade_ubo))?;
+        let cluster_bytes = u64::try_from(size_of_val(input.clusters)).map_err(|_| "cluster size".to_string())?;
         let vert_bytes = u64::try_from(size_of_val(input.vertices)).map_err(|_| "vertex size".to_string())?;
         let idx_bytes = u64::try_from(size_of_val(input.indices)).map_err(|_| "index size".to_string())?;
         let mat_bytes = u64::try_from(size_of_val(mats)).map_err(|_| "material size".to_string())?;
-        ensure_buffer(self, &mut pass.bufs.vertices, gen, vert_bytes, USAGE_STORAGE | USAGE_VERTEX, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.vertices, pod_slice(input.vertices))?;
-        ensure_buffer(self, &mut pass.bufs.indices, gen, idx_bytes, USAGE_STORAGE | USAGE_INDEX, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.indices, pod_slice(input.indices))?;
-        ensure_buffer(self, &mut pass.bufs.materials, gen, mat_bytes, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.materials, pod_slice(mats))?;
+        ensure_buffer(self, &mut pass.bufs.stage_vertices[0], gen, vert_bytes, USAGE_TRANSFER_SRC, Memory::Upload)?;
+        self.write_buffer(&pass.bufs.stage_vertices[0], pod_slice(input.vertices))?;
+        ensure_buffer(self, &mut pass.bufs.vertices, gen, vert_bytes, USAGE_STORAGE | USAGE_VERTEX | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.stage_indices[0], gen, idx_bytes, USAGE_TRANSFER_SRC, Memory::Upload)?;
+        self.write_buffer(&pass.bufs.stage_indices[0], pod_slice(input.indices))?;
+        ensure_buffer(self, &mut pass.bufs.indices, gen, idx_bytes, USAGE_STORAGE | USAGE_INDEX | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.materials[0], gen, mat_bytes, USAGE_STORAGE, Memory::Upload)?;
+        self.write_buffer(&pass.bufs.materials[0], pod_slice(mats))?;
         let default_bone = [crate::world::identity_pose()];
-        ensure_buffer(self, &mut pass.bufs.bone_matrices, gen, 64, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.bone_matrices, pod_slice(&default_bone))?;
+        ensure_buffer(self, &mut pass.bufs.bone_matrices[0], gen, 64, USAGE_STORAGE, Memory::Upload)?;
+        self.write_buffer(&pass.bufs.bone_matrices[0], pod_slice(&default_bone))?;
         let dummy_grass = [crate::world::BoneDualQuat { real: [0.0; 4], dual: [0.0; 4] }];
-        ensure_buffer(self, &mut pass.bufs.grass_cover, gen, 32, USAGE_STORAGE, Memory::Upload)?;
-        self.write_buffer(&pass.bufs.grass_cover, pod_slice(&dummy_grass))?;
+        ensure_buffer(self, &mut pass.bufs.grass_cover[0], gen, 32, USAGE_STORAGE, Memory::Upload)?;
+        self.write_buffer(&pass.bufs.grass_cover[0], pod_slice(&dummy_grass))?;
         let dummy_skin = [crate::world::BoneDualQuat::IDENTITY];
         ensure_buffer(self, &mut pass.bufs.dummy_skin, gen, 32, USAGE_STORAGE, Memory::Upload)?;
         self.write_buffer(&pass.bufs.dummy_skin, pod_slice(&dummy_skin))?;
 
         ensure_buffer(self, &mut pass.bufs.vis_buffer, gen, vis_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.bin_counts, gen, bin_counts_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST | USAGE_TRANSFER_SRC, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.bin_offsets, gen, bin_counts_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
+        ensure_buffer(self, &mut pass.bufs.bin_offsets, gen, bin_offsets_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.bin_cursors, gen, bin_counts_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.bin_pixels, gen, bin_pixels_bytes, USAGE_STORAGE, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.shade_indirect, gen, shade_indirect_bytes, USAGE_STORAGE | USAGE_INDIRECT, Memory::Device)?;
@@ -495,6 +515,9 @@ impl Gpu {
             material_count,
             bin_capacity,
             residency_bytes,
+            cluster_bytes,
+            vertex_bytes: vert_bytes,
+            index_bytes: idx_bytes,
             vis_bytes,
             gbuf_bytes,
             dispatches,

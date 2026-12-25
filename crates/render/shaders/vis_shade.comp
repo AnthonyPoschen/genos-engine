@@ -16,7 +16,7 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform ShadePush {
-    uint mat_id;
+    uint material_count;
 } pc;
 
 const uint GBUF_STRIDE = 6u;
@@ -523,15 +523,12 @@ vec3 perturb_normal_cotangent(vec3 n, vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, 
 
 void main() {
     uint gid = gl_GlobalInvocationID.x;
-    uint mat_id = pc.mat_id;
-    uint count = bin_counts[mat_id];
-    uint offset = bin_offsets[mat_id];
-    uint pixel_slot = offset + gid;
-    if (gid >= count || pixel_slot >= u.viewport_and_bin.w) {
+    uint total = bin_offsets[pc.material_count];
+    if (gid >= total || gid >= u.viewport_and_bin.w) {
         return;
     }
 
-    uint packed_xy = bin_pixels[pixel_slot];
+    uint packed_xy = bin_pixels[gid];
     uint px_x = packed_xy & 0xFFFFu;
     uint px_y = packed_xy >> 16u;
 
@@ -555,6 +552,7 @@ void main() {
     GpuClusterRecord rec = clusters[cluster_idx];
     GpuInstanceTransform inst = instances[inst_idx];
     uint mat_count = uint(materials.length());
+    uint mat_id = nanite_resolve_material_id(inst, rec);
     uint safe_mat = (mat_count > 0u) ? min(mat_id, mat_count - 1u) : 0u;
     NaniteMaterialDesc mat = materials[safe_mat];
 

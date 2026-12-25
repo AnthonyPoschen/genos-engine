@@ -339,8 +339,10 @@ pub(super) fn ensure_cmd_and_cull(
             binding(10, DESC_STORAGE_BUFFER),
             binding(11, DESC_STORAGE_BUFFER),
             binding(12, DESC_STORAGE_BUFFER),
+            binding(13, DESC_STORAGE_BUFFER),
         ];
-        pipes.cull = build_stage(gpu, &bindings, 0, CLUSTER_CULL_SPV, "nanite cluster cull")?;
+        let (stage, _) = build_stage_n(gpu, &bindings, 0, CLUSTER_CULL_SPV, 2, "nanite cluster cull")?;
+        pipes.cull = stage;
     }
     Ok(())
 }
@@ -377,7 +379,8 @@ pub(super) fn ensure_full_pipelines(
             binding(4, DESC_STORAGE_BUFFER),
             binding(5, DESC_STORAGE_BUFFER),
         ];
-        pipes.voxel_raster = build_stage(gpu, &bindings, 0, CLUSTER_VOXEL_RASTER_SPV, "nanite voxel raster")?;
+        let (stage, _) = build_stage_n(gpu, &bindings, 0, CLUSTER_VOXEL_RASTER_SPV, 2, "nanite voxel raster")?;
+        pipes.voxel_raster = stage;
     }
     if pipes.classify.pipeline.is_null() {
         let bindings = [
@@ -387,8 +390,10 @@ pub(super) fn ensure_full_pipelines(
             binding(3, DESC_STORAGE_BUFFER),
             binding(4, DESC_STORAGE_BUFFER),
             binding(5, DESC_STORAGE_BUFFER),
+            binding(6, DESC_STORAGE_BUFFER),
         ];
-        pipes.classify = build_stage(gpu, &bindings, 20, VIS_CLASSIFY_SPV, "nanite vis classify")?;
+        let (stage, _) = build_stage_n(gpu, &bindings, 20, VIS_CLASSIFY_SPV, 2, "nanite vis classify")?;
+        pipes.classify = stage;
     }
     if pipes.shade_args.pipeline.is_null() {
         let bindings = [
@@ -473,11 +478,14 @@ pub(super) fn update_cull_descriptors(
     gpu: &Gpu,
     pipes: &PersistentPipelines,
     bufs: &PersistentBuffers,
+    slot: usize,
 ) -> Result<(), String> {
-    write_ubo_binding(gpu, pipes.cull.desc_set, 0, bufs.cull_ubo.buffer);
+    let flight = slot & 1;
+    let set = pipes.cull.desc_sets[flight];
+    write_ubo_binding(gpu, set, 0, bufs.cull_ubo.buffer);
     write_storage_bindings_from(
         gpu,
-        pipes.cull.desc_set,
+        set,
         1,
         &[
             bufs.clusters.buffer,
@@ -490,12 +498,17 @@ pub(super) fn update_cull_descriptors(
             bufs.queue_cnt.buffer,
         ],
     )?;
-    write_sampler_binding(gpu, pipes.cull.desc_set, 9, bufs.sampler, bufs.hiz_image.view);
+    write_sampler_binding(gpu, set, 9, bufs.sampler, bufs.hiz_image.view);
     write_storage_bindings_from(
         gpu,
-        pipes.cull.desc_set,
+        set,
         10,
-        &[bufs.instances.buffer, bufs.candidates.buffer, bufs.visible_clusters.buffer],
+        &[
+            bufs.instances[flight].buffer,
+            bufs.candidates[flight].buffer,
+            bufs.visible_clusters.buffer,
+            bufs.dyn_spheres[flight].buffer,
+        ],
     )
 }
 
@@ -529,42 +542,8 @@ pub(super) fn update_shared_descriptors(
     pipes: &PersistentPipelines,
     bufs: &PersistentBuffers,
 ) -> Result<(), String> {
-    update_cull_descriptors(gpu, pipes, bufs)?;
     update_depth_resolve_descriptors(gpu, &pipes.depth_resolve, bufs)?;
     update_hiz_descriptors(gpu, pipes, bufs)?;
-
-    if !bufs.voxel_ubo.buffer.is_null()
-        && !bufs.voxel_bricks.buffer.is_null()
-        && !bufs.bone_matrices.buffer.is_null()
-    {
-        write_ubo_binding(gpu, pipes.voxel_raster.desc_set, 0, bufs.voxel_ubo.buffer);
-        write_storage_bindings_from(
-            gpu,
-            pipes.voxel_raster.desc_set,
-            1,
-            &[
-                bufs.voxel_bricks.buffer,
-                bufs.bone_matrices.buffer,
-                bufs.vis_buffer.buffer,
-                bufs.visible_clusters.buffer,
-                bufs.queue_cnt.buffer,
-            ],
-        )?;
-    }
-
-    write_storage_bindings_from(
-        gpu,
-        pipes.classify.desc_set,
-        0,
-        &[
-            bufs.vis_buffer.buffer,
-            bufs.clusters.buffer,
-            bufs.bin_counts.buffer,
-            bufs.bin_pixels.buffer,
-            bufs.visible_clusters.buffer,
-            bufs.bin_cursors.buffer,
-        ],
-    )?;
 
     write_storage_bindings_from(
         gpu,
@@ -581,7 +560,7 @@ pub(super) fn update_shared_descriptors(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "per-flight Nanite skin descriptor update binds G-buffer, atlas, and flight skin buffers"
+    reason = "per-flight Nanite descriptor update binds G-buffer, atlas, and flight buffers"
 )]
 pub(super) fn update_flight_skin_descriptors(
     gpu: &Gpu,
@@ -594,7 +573,44 @@ pub(super) fn update_flight_skin_descriptors(
     skin_transforms: Handle,
 ) -> Result<(), String> {
     let flight = slot & 1;
+    update_cull_descriptors(gpu, pipes, bufs, flight)?;
     update_hw_vis_descriptors(gpu, &pipes.hw_vis, bufs, flight, skin_bones, skin_transforms)?;
+
+    if !bufs.voxel_ubo.buffer.is_null()
+        && !bufs.voxel_bricks[flight].buffer.is_null()
+        && !bufs.bone_matrices[flight].buffer.is_null()
+    {
+        let voxel_set = pipes.voxel_raster.desc_sets[flight];
+        write_ubo_binding(gpu, voxel_set, 0, bufs.voxel_ubo.buffer);
+        write_storage_bindings_from(
+            gpu,
+            voxel_set,
+            1,
+            &[
+                bufs.voxel_bricks[flight].buffer,
+                bufs.bone_matrices[flight].buffer,
+                bufs.vis_buffer.buffer,
+                bufs.visible_clusters.buffer,
+                bufs.queue_cnt.buffer,
+            ],
+        )?;
+    }
+
+    let classify_set = pipes.classify.desc_sets[flight];
+    write_storage_bindings_from(
+        gpu,
+        classify_set,
+        0,
+        &[
+            bufs.vis_buffer.buffer,
+            bufs.clusters.buffer,
+            bufs.bin_counts.buffer,
+            bufs.bin_pixels.buffer,
+            bufs.visible_clusters.buffer,
+            bufs.bin_cursors.buffer,
+            bufs.instances[flight].buffer,
+        ],
+    )?;
 
     let sw_set = pipes.sw_raster.desc_sets[flight];
     write_ubo_binding(gpu, sw_set, 0, bufs.sw_ubo.buffer);
@@ -608,9 +624,9 @@ pub(super) fn update_flight_skin_descriptors(
             bufs.vertices.buffer,
             bufs.indices.buffer,
             bufs.vis_buffer.buffer,
-            bufs.instances.buffer,
+            bufs.instances[flight].buffer,
             bufs.visible_clusters.buffer,
-            bufs.bone_matrices.buffer,
+            bufs.bone_matrices[flight].buffer,
             skin_bones,
             skin_transforms,
         ],
@@ -631,8 +647,8 @@ pub(super) fn update_flight_skin_descriptors(
             bufs.bin_counts.buffer,
             bufs.bin_pixels.buffer,
             gbuf_buffer,
-            bufs.instances.buffer,
-            bufs.materials.buffer,
+            bufs.instances[flight].buffer,
+            bufs.materials[flight].buffer,
         ],
     )?;
     write_sampler_binding_layout(
@@ -657,13 +673,12 @@ pub(super) fn update_flight_skin_descriptors(
         12,
         &[
             bufs.visible_clusters.buffer,
-            bufs.bone_matrices.buffer,
-            bufs.grass_cover.buffer,
+            bufs.bone_matrices[flight].buffer,
+            bufs.grass_cover[flight].buffer,
             bufs.bin_offsets.buffer,
             skin_bones,
             skin_transforms,
         ],
     )?;
-    write_ubo_binding(gpu, sw_set, 11, bufs.shade_ubo.buffer);
     Ok(())
 }

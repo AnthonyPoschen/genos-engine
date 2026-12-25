@@ -91,6 +91,10 @@ layout(std430, binding = 12) writeonly buffer VisibleClusters {
     uvec2 visible_clusters[];
 };
 
+layout(std430, binding = 13) readonly buffer DynSpheres {
+    vec4 dyn_spheres[];
+};
+
 shared uint s_vis_flag[64];
 shared uint s_hw_flag[64];
 shared uint s_sw_flag[64];
@@ -228,8 +232,16 @@ void main() {
 
         GpuClusterRecord rec = clusters[cluster_idx];
         GpuInstanceTransform inst = instances[inst_idx];
+        uint inst_flags = nanite_inst_flags(inst);
+        if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u && inst.meta.z != NANITE_INVALID_ID) {
+            uint dyn_idx = inst.meta.z + (cluster_idx - inst.meta.w);
+            vec4 sp = dyn_spheres[dyn_idx];
+            rec.bounds_center_radius = sp;
+            rec.self_group_bounds_center_radius = sp;
+            rec.parent_bounds_center_radius = sp;
+        }
         bool skip_viewmodel = ((u.inst_and_residency.w & 1u) != 0u)
-            && ((nanite_inst_flags(inst) & NANITE_INST_FLAG_VIEWMODEL) != 0u);
+            && ((inst_flags & NANITE_INST_FLAG_VIEWMODEL) != 0u);
         float global_scale = u.scale_and_capacities.x;
         if (global_scale != 1.0) {
             inst.col0.xyz *= global_scale;

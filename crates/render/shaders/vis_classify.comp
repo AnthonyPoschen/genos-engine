@@ -44,6 +44,10 @@ layout(std430, binding = 5) buffer BinCursors {
     uint bin_cursors[];
 };
 
+layout(std430, binding = 6) readonly buffer InstanceTransforms {
+    GpuInstanceTransform instances[];
+};
+
 shared uint s_mat[64];
 shared uint s_tile_unique_mats[64];
 shared uint s_tile_unique_counts[64];
@@ -62,8 +66,9 @@ void main() {
         if (packed != 0ul) {
             uint vis_id = uint(packed & 0xFFFFFFFFul);
             uint vis_slot = vis_id >> 8u;
-            uint cluster_idx = visible_clusters[vis_slot].y;
-            my_mat = min(clusters[cluster_idx].material_id, max(pc.max_materials, 1u) - 1u);
+            uvec2 vc = visible_clusters[vis_slot];
+            uint resolved = nanite_resolve_material_id(instances[vc.x], clusters[vc.y]);
+            my_mat = min(resolved, max(pc.max_materials, 1u) - 1u);
         }
     }
 

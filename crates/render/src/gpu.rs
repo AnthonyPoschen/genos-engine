@@ -1662,6 +1662,9 @@ impl Renderer {
         self.gpu.nanite_frame = if self.gpu.lighting_active()
             && !wireframe
             && self.gpu.nanite_caps.atomic_int64_buffer
+            && crate::gate::guard(crate::gate::NANITE_VIS_GBUFFER)
+            && self.width > 0
+            && self.height > 0
         {
             Some(self.nanite_world.finish_frame(
                 world,
@@ -1669,7 +1672,6 @@ impl Renderer {
                 pack.relative_z,
                 camera.parallel_half,
                 pack.view_forward,
-                self.gpu.nanite_uploaded_geometry_hash(),
             ))
         } else {
             None
