@@ -12,6 +12,8 @@ layout(location = 0) in vec3 in_pos;
 layout(location = 1) in uvec4 in_color_skin;
 
 layout(location = 0) flat out uint out_cluster_slot;
+layout(location = 1) flat out uint out_is_viewmodel;
+layout(location = 2) out vec3 out_world_pos;
 
 layout(push_constant) uniform VisHwPush {
     mat4 view_proj;
@@ -62,4 +64,6 @@ void main() {
     vec3 world_pos = nanite_transform_point(inst, local_pos);
     gl_Position = pc.view_proj * vec4(world_pos, 1.0);
     out_cluster_slot = vis_slot;
+    out_is_viewmodel = ((flags & NANITE_INST_FLAG_VIEWMODEL) != 0u) ? 1u : 0u;
+    out_world_pos = world_pos;
 }

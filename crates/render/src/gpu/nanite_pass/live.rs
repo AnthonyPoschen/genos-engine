@@ -361,7 +361,7 @@ impl Gpu {
         );
 
         let cull_ubo_bytes = u64::try_from(size_of::<ClusterCullUniforms>()).unwrap_or(240);
-        let shade_ubo_bytes = u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(176);
+        let shade_ubo_bytes = u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(224);
         let gen = &mut pass.bufs.buf_generation;
         ensure_buffer(
             self,
@@ -710,6 +710,26 @@ impl Gpu {
                 extract_view_forward_and_ortho(&raw_vp)
             };
 
+            let max_view_dist = self.lighting.view_quality.far_limit();
+            let scope_portal_a = [
+                f32::from_bits(self.scope_portal[0]),
+                f32::from_bits(self.scope_portal[1]),
+                f32::from_bits(self.scope_portal[2]),
+                f32::from_bits(self.scope_portal[3]),
+            ];
+            let scope_portal_b = [
+                f32::from_bits(self.scope_portal[4]),
+                f32::from_bits(self.scope_portal[5]),
+                f32::from_bits(self.scope_portal[6]),
+                f32::from_bits(self.scope_portal[7]),
+            ];
+            let scope_portal_c = [
+                f32::from_bits(self.scope_portal[8]),
+                f32::from_bits(self.scope_portal[9]),
+                f32::from_bits(self.scope_portal[10]),
+                f32::from_bits(self.scope_portal[11]),
+            ];
+
             let cull_ubo = ClusterCullUniforms {
                 view_proj: raw_vp,
                 frustum_planes: extract_normalized_frustum_planes(raw_vp),
@@ -722,7 +742,7 @@ impl Gpu {
                 ],
                 counts_and_hiz: [0, hiz_w, hiz_h, MAX_PAGE_REQUESTS],
                 scale_and_capacities: [1.0, 1.0, u32_to_f32(max_hw_u32), u32_to_f32(max_sw_u32)],
-                inst_and_residency: [instance_count, total_work, group_residency_offset, 0],
+                inst_and_residency: [instance_count, total_work, group_residency_offset, u32::from(zoomed)],
             };
             let sw_ubo = SwRasterUniforms {
                 view_proj: raw_vp,
@@ -737,13 +757,16 @@ impl Gpu {
             };
             let shade_ubo = ShadeUniforms {
                 view_proj: raw_vp,
-                cam_pos_and_pad: [cam_pos[0], cam_pos[1], cam_pos[2], 0.0],
+                cam_pos_and_pad: [cam_pos[0], cam_pos[1], cam_pos[2], max_view_dist],
                 viewport_and_bin: [width, height, 0, bin_capacity],
                 mesh_and_atlas,
                 atlas_grids,
                 view_forward_and_ortho: vf_ortho,
                 atlas_bases,
                 world_origin_and_pad: [base_origin[0], base_origin[1], base_origin[2], relative_z],
+                scope_portal_a,
+                scope_portal_b,
+                scope_portal_c,
             };
 
             views.push(ViewPass {
@@ -1177,9 +1200,9 @@ impl Gpu {
                     cmd_buffer_barriers(
                         self,
                         cmd,
-                        COMPUTE_STAGE | FRAGMENT_STAGE | LATE_FRAG_STAGE,
+                        TRANSFER_STAGE | COMPUTE_STAGE | FRAGMENT_STAGE | LATE_FRAG_STAGE,
                         TRANSFER_STAGE,
-                        SHADER_READ | SHADER_WRITE,
+                        TRANSFER_READ | SHADER_READ | SHADER_WRITE,
                         TRANSFER_WRITE,
                         &[
                             bufs.cull_ubo.buffer,
@@ -1224,7 +1247,7 @@ impl Gpu {
                     cmd,
                     bufs.shade_ubo.buffer,
                     0,
-                    u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(176),
+                    u64::try_from(size_of::<ShadeUniforms>()).unwrap_or(224),
                     pod_bytes(&view.shade_ubo).as_ptr().cast(),
                 );
 
@@ -1250,7 +1273,7 @@ impl Gpu {
                     self,
                     cmd,
                     TRANSFER_STAGE | COMPUTE_STAGE,
-                    COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_SHADER_STAGE,
+                    COMPUTE_STAGE | DRAW_INDIRECT_STAGE | VERTEX_SHADER_STAGE | FRAGMENT_STAGE,
                     TRANSFER_WRITE | SHADER_WRITE,
                     UNIFORM_READ | SHADER_READ | SHADER_WRITE | INDIRECT_READ,
                     &[

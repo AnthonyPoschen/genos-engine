@@ -60,11 +60,27 @@ layout(std430, binding = 10) readonly buffer SkinTransforms {
     NaniteSkinTransform items[];
 } nanite_skin_transforms;
 
+layout(std140, binding = 11) uniform ShadeUniforms {
+    mat4 view_proj;
+    vec4 cam_pos_and_pad;
+    uvec4 viewport_and_bin;
+    uvec4 mesh_and_atlas;
+    ivec4 atlas_grids;
+    vec4 view_forward_and_ortho;
+    uvec4 atlas_bases;
+    vec4 world_origin_and_pad;
+    vec4 scope_portal_a;
+    vec4 scope_portal_b;
+    vec4 scope_portal_c;
+} shade_u;
+
 #include "nanite_skin_dqs.glsl"
 
 shared GpuInstanceTransform s_inst;
 shared bool s_mirrored;
+shared uint s_is_viewmodel;
 shared vec4 s_clip_pos[128];
+shared vec3 s_world_pos[128];
 shared vec2 s_screen_pos[128];
 shared float s_depth[128];
 
@@ -107,6 +123,7 @@ void main() {
     if (lane == 0u) {
         s_inst = instances[inst_idx];
         s_mirrored = (dot(s_inst.col0.xyz, cross(s_inst.col1.xyz, s_inst.col2.xyz)) < 0.0);
+        s_is_viewmodel = ((nanite_inst_flags(s_inst) & NANITE_INST_FLAG_VIEWMODEL) != 0u) ? 1u : 0u;
     }
     barrier();
 
@@ -136,6 +153,7 @@ void main() {
             nanite_apply_wind_mat4_blend(local_pos, dummy_nrm, vert.color_skin, bone_matrices[idx0], bone_matrices[idx1]);
         }
         vec3 world_pos = nanite_transform_point(s_inst, local_pos);
+        s_world_pos[lane] = world_pos;
         vec4 clip = u.view_proj * vec4(world_pos, 1.0);
         s_clip_pos[lane] = clip;
         if (clip.w > 1e-6) {
@@ -185,6 +203,14 @@ void main() {
         float z0 = s_depth[li0];
         float z1 = (area > 0.0) ? s_depth[li1] : s_depth[li2];
         float z2 = (area > 0.0) ? s_depth[li2] : s_depth[li1];
+        vec3 wp0 = s_world_pos[li0];
+        vec3 wp1 = (area > 0.0) ? s_world_pos[li1] : s_world_pos[li2];
+        vec3 wp2 = (area > 0.0) ? s_world_pos[li2] : s_world_pos[li1];
+        float iw0 = 1.0 / c0.w;
+        float iw1 = 1.0 / ((area > 0.0) ? c1.w : c2.w);
+        float iw2 = 1.0 / ((area > 0.0) ? c2.w : c1.w);
+        bool need_portal = (s_is_viewmodel != 0u) && (u.circle_mask.w == 0.0) && (shade_u.scope_portal_a.w > 0.0);
+        bool need_far_clip = shade_u.cam_pos_and_pad.w > 0.0;
         float inv_area = 1.0 / abs(area);
 
         // Sub-pixel, off-screen, and scissor bounding-box culling.
@@ -224,6 +250,31 @@ void main() {
                 float w0 = e0 * inv_area;
                 float w1 = e1 * inv_area;
                 float w2 = 1.0 - w0 - w1;
+                if (need_portal || need_far_clip) {
+                    float pw0 = w0 * iw0;
+                    float pw1 = w1 * iw1;
+                    float pw2 = w2 * iw2;
+                    vec3 wp = (wp0 * pw0 + wp1 * pw1 + wp2 * pw2) / max(pw0 + pw1 + pw2, 1e-12);
+                    if (need_portal && nanite_scope_portal_cuts(
+                        wp + shade_u.world_origin_and_pad.xyz,
+                        s_is_viewmodel,
+                        u.circle_mask,
+                        shade_u.scope_portal_a,
+                        shade_u.scope_portal_b,
+                        shade_u.scope_portal_c
+                    )) {
+                        continue;
+                    }
+                    if (need_far_clip) {
+                        vec3 from_eye = wp - shade_u.cam_pos_and_pad.xyz;
+                        float dist_m = (shade_u.view_forward_and_ortho.w > 0.0)
+                            ? dot(from_eye, shade_u.view_forward_and_ortho.xyz)
+                            : length(from_eye);
+                        if (dist_m > shade_u.cam_pos_and_pad.w) {
+                            continue;
+                        }
+                    }
+                }
                 float z = w0 * z0 + w1 * z1 + w2 * z2;
                 if (z <= 0.0 || z > 1.0) {
                     continue;

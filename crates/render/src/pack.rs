@@ -537,7 +537,6 @@ pub(crate) struct CopyRanges {
 pub(crate) struct PlantRaster<'a> {
     pub mirrors: &'a [crate::mesh_mirror::MeshMirror],
     pub opaque: bool,
-    pub indirect: bool,
     pub remote: bool,
 }
 
@@ -557,7 +556,7 @@ pub(crate) fn pack_frame_with_lens(
         mask: mask.filter(|_| matches!(world.plant_culling, PlantCulling::HiZ | PlantCulling::Gpu | PlantCulling::Hierarchy | PlantCulling::Mask)),
     };
     let terrain_grid = world.plant_occluder.as_ref().filter(|_| {
-        raster.opaque && !raster.indirect && matches!(world.plant_culling, PlantCulling::HiZ | PlantCulling::Gpu | PlantCulling::Hierarchy)
+        raster.opaque && matches!(world.plant_culling, PlantCulling::HiZ | PlantCulling::Gpu | PlantCulling::Hierarchy)
     });
     let mut visibility = std::collections::HashMap::new();
     let mut ranges = Vec::new();
@@ -663,17 +662,6 @@ pub(crate) fn pack_frame_with_lens(
                 }
                 let mut copies = CopyRanges::default();
                 let skin_range = match world.objects.get(object_index).map(|o| &o.kind) {
-                    Some(DrawKind::Mesh { surface: Some(slot), .. }) if raster.indirect && world.plants.contains_key(slot) => {
-                        // Reserve a range for each branch. Compute fills the palette after
-                        // shape admission. Keep the surface index until then.
-                        let length = world.plants[slot].members.len();
-                        if let Some(branch) = world.plant_branches.get(slot) {
-                            copies.alternate = u32::try_from(length - branch.original_count).unwrap_or_default();
-                            copies.head = branch.head;
-                            copies.tail = branch.tail;
-                        }
-                        (u32::try_from(*slot).unwrap_or_default(), u32::try_from(length).unwrap_or_default())
-                    }
                     Some(DrawKind::Mesh { surface: Some(slot), .. }) if world.plants.contains_key(slot) => {
                         let batch = &world.plants[slot];
                         let branches = world.plant_branches.get(slot);

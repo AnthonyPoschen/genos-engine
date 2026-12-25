@@ -62,8 +62,11 @@ pub(super) struct ShadeUniforms {
     pub(super) view_forward_and_ortho: [f32; 4],
     pub(super) atlas_bases: [u32; 4],
     pub(super) world_origin_and_pad: [f32; 4],
+    pub(super) scope_portal_a: [f32; 4],
+    pub(super) scope_portal_b: [f32; 4],
+    pub(super) scope_portal_c: [f32; 4],
 }
-const _: () = assert!(size_of::<ShadeUniforms>() == 176);
+const _: () = assert!(size_of::<ShadeUniforms>() == 224);
 
 #[repr(C)]
 #[derive(Clone, Copy)]

@@ -38,6 +38,9 @@ layout(std140, binding = 1) uniform ShadeUniforms {
     vec4 view_forward_and_ortho; // xyz = view_forward, w = parallel_half > 0 ? 1.0 : 0.0
     uvec4 atlas_bases;           // x = color_base, y = normal_base, z = color_last_lod, w = normal_last_lod
     vec4 world_origin_and_pad;   // xyz = base_origin (eye when relative_z != 0), w = relative_z
+    vec4 scope_portal_a;
+    vec4 scope_portal_b;
+    vec4 scope_portal_c;
 } u;
 
 layout(std430, binding = 2) readonly buffer Clusters {
@@ -572,6 +575,9 @@ void main() {
         float distance_m = (u.view_forward_and_ortho.w > 0.0)
             ? max(dot(voxel_from_eye, u.view_forward_and_ortho.xyz), 1.0e-6)
             : max(length(voxel_from_eye), 1.0e-6);
+        if (u.cam_pos_and_pad.w > 0.0 && distance_m > u.cam_pos_and_pad.w) {
+            return;
+        }
         uint prev_bits = gbuf.words[base + 0u];
         if (prev_bits != ~0u && uintBitsToFloat(prev_bits) <= distance_m * 1.001) {
             return;
@@ -800,6 +806,9 @@ void main() {
     float distance_m = (u.view_forward_and_ortho.w > 0.0)
         ? max(dot(from_eye, u.view_forward_and_ortho.xyz), 1.0e-6)
         : max(length(from_eye), 1.0e-6);
+    if (u.cam_pos_and_pad.w > 0.0 && distance_m > u.cam_pos_and_pad.w) {
+        return;
+    }
     uint prev_bits = gbuf.words[base + 0u];
     if (prev_bits != ~0u && uintBitsToFloat(prev_bits) <= distance_m * 1.001) {
         return;

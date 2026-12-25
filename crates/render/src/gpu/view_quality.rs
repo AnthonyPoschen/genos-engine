@@ -20,6 +20,13 @@ impl Renderer {
 }
 
 impl ViewQuality {
+    pub(super) const fn far_limit(self) -> f32 {
+        match self.far {
+            Some(far) => far,
+            None => 0.0,
+        }
+    }
+
     pub(super) fn limited_camera(self, camera: &Camera) -> Option<Camera> {
         let far = self.far.filter(|&far| far < camera.far)?;
         let mut limited = camera.clone();

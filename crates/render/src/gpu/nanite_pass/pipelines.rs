@@ -363,6 +363,7 @@ pub(super) fn ensure_full_pipelines(
             binding(8, DESC_STORAGE_BUFFER),
             binding(9, DESC_STORAGE_BUFFER),
             binding(10, DESC_STORAGE_BUFFER),
+            binding(11, DESC_UNIFORM_BUFFER),
         ];
         let (stage, _) = build_stage_n(gpu, &bindings, 0, CLUSTER_SW_RASTER_SPV, 2, "nanite sw raster")?;
         pipes.sw_raster = stage;
@@ -614,6 +615,7 @@ pub(super) fn update_flight_skin_descriptors(
             skin_transforms,
         ],
     )?;
+    write_ubo_binding(gpu, sw_set, 11, bufs.shade_ubo.buffer);
 
     let shade_set = pipes.shade.desc_sets[flight];
     write_storage_bindings_from(gpu, shade_set, 0, &[bufs.vis_buffer.buffer])?;
@@ -662,5 +664,6 @@ pub(super) fn update_flight_skin_descriptors(
             skin_transforms,
         ],
     )?;
+    write_ubo_binding(gpu, sw_set, 11, bufs.shade_ubo.buffer);
     Ok(())
 }

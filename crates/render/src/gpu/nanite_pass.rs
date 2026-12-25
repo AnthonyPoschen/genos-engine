@@ -438,12 +438,15 @@ impl Gpu {
             view_forward_and_ortho: extract_view_forward_and_ortho(&input.view_proj),
             atlas_bases: [0, 0, 0, 0],
             world_origin_and_pad: [0.0; 4],
+            scope_portal_a: [0.0; 4],
+            scope_portal_b: [0.0; 4],
+            scope_portal_c: [0.0; 4],
         };
 
         let gen = &mut pass.bufs.buf_generation;
         ensure_buffer(self, &mut pass.bufs.sw_ubo, gen, 112, USAGE_UNIFORM, Memory::Upload)?;
         self.write_buffer(&pass.bufs.sw_ubo, pod_bytes(&sw_ubo))?;
-        ensure_buffer(self, &mut pass.bufs.shade_ubo, gen, 176, USAGE_UNIFORM, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.shade_ubo, gen, 224, USAGE_UNIFORM, Memory::Upload)?;
         self.write_buffer(&pass.bufs.shade_ubo, pod_bytes(&shade_ubo))?;
         let vert_bytes = u64::try_from(size_of_val(input.vertices)).map_err(|_| "vertex size".to_string())?;
         let idx_bytes = u64::try_from(size_of_val(input.indices)).map_err(|_| "index size".to_string())?;

@@ -254,9 +254,6 @@ impl Renderer {
     #[must_use]
     pub fn plant_raster_counts(&self) -> [[u64; 3]; 2] {
         let mut totals = [[0; 3]; 2];
-        if self.gpu.plants.active && self.plant_stats.indirect_commands == 0 {
-            return totals;
-        }
         for draw in self.gpu.draws.iter().filter(|d| d.plants && d.count > 0) {
             for (row, copies) in totals.iter_mut().zip([draw.copies - draw.lens_only, draw.lens_copies]) {
                 if copies > 0 {

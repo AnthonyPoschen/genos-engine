@@ -13,6 +13,8 @@ const uint NANITE_INST_FLAG_WIND_MAT4 = 2u;
 const uint NANITE_INST_FLAG_SKIN_DQS = 4u;
 const uint NANITE_INST_FLAG_SKIN_CORRECTIVE = 8u;
 const uint NANITE_INST_FLAG_STAT_TRACKED = 16u;
+const uint NANITE_INST_FLAG_VIEWMODEL = 32u;
+const float NANITE_SCOPE_PORTAL_EPS = 1.0e-5;
 
 const float NANITE_SKIN_WEIGHT_EPS = 1e-6;
 const float NANITE_SKIN_NORM_EPS = 1e-12;
@@ -148,6 +150,33 @@ bool nanite_scope_reject(vec2 px_center, vec4 circle_mask) {
         return d2 < circle_mask.z;
     }
     return d2 > circle_mask.z;
+}
+
+bool nanite_scope_portal_cuts(
+    vec3 world_abs,
+    uint is_viewmodel,
+    vec4 circle_mask,
+    vec4 portal_a,
+    vec4 portal_b,
+    vec4 portal_c
+) {
+    if (is_viewmodel == 0u || circle_mask.w != 0.0 || !(portal_a.w > 0.0)) {
+        return false;
+    }
+    vec3 centre = portal_a.xyz;
+    vec3 axis = portal_b.xyz;
+    vec3 eye = portal_c.xyz;
+    float depth = dot(world_abs - centre, axis);
+    if (depth < portal_b.w || depth > portal_c.w) {
+        return false;
+    }
+    float to_lens = dot(centre - eye, axis);
+    float to_point = dot(world_abs - eye, axis);
+    if (to_point <= NANITE_SCOPE_PORTAL_EPS) {
+        return false;
+    }
+    vec3 crossing = eye + (world_abs - eye) * (to_lens / to_point);
+    return length(crossing - centre) < portal_a.w;
 }
 
 // 64-byte std430 PBR material descriptor matching Genos Engine's material_atlas.glsl.

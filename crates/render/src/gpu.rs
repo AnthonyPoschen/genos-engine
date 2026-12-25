@@ -173,16 +173,19 @@ use crate::budget::FrameMemory;
 use crate::pack::{self, GpuVertex, Pack};
 use crate::world::World;
 
-#[allow(
-    dead_code,
-    reason = "build.rs still emits legacy plant SPIR-V constants until final shader cleanup"
-)]
-mod compiled_shaders {
-    include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
-}
-use compiled_shaders::*;
+include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
 mod atlas;
+mod times;
+pub use times::{
+    check_gi_metrics_arg, check_gpu_times_arg, gi_metrics_flag_needs_value,
+    gpu_times_flag_needs_value,
+};
+use times::{
+    gi_metrics_enabled, gpu_times_every, overlap_ms, pass_times, present_name, roll_printed_times,
+    FrameStamp, GpuTimes, FRAME_STAMPS, GI_SAMPLE_CAP, LIGHTING_STAMPS, RESTIR_PREPARE_AT,
+    RESTIR_STAMP_AT,
+};
 mod preview_materials;
 mod exposure;
 mod compute_batch;
@@ -1297,7 +1300,7 @@ impl Renderer {
         let single_view = world.reflectors.is_empty() && mirrors.is_empty();
         let opaque = !wireframe && camera.parallel_half <= 0. && self.gpu.lighting_active() && single_view;
         let mask = native.filter(|_| opaque);
-        let raster = pack::PlantRaster { opaque, indirect: false, remote: monitor.is_some(), mirrors: &mirrors };
+        let raster = pack::PlantRaster { opaque, remote: monitor.is_some(), mirrors: &mirrors };
         checkpoint("setup");
         let (pack, ranges, stats) = pack::pack_frame_with_lens(world, &matrix, eye, &mut self.memory, zoom.as_ref(), mask, raster);
         self.plant_stats = stats;
@@ -2381,11 +2384,6 @@ pub(crate) fn extent_needed(old_w: u32, old_h: u32, new_w: u32, new_h: u32) -> b
     new_w > 0 && new_h > 0 && (new_w != old_w || new_h != old_h)
 }
 
-#[derive(Default)]
-struct LegacyPlantFlag {
-    active: bool,
-}
-
 #[allow(dead_code)]
 struct Gpu {
     diagnostics: diagnostics::Diagnostics,
@@ -2519,7 +2517,6 @@ struct Gpu {
     nanite_pass: nanite_pass::NanitePass,
     nanite_frame: Option<crate::nanite_world::NaniteFrameUpload>,
     nanite_skip_instance: Vec<bool>,
-    plants: LegacyPlantFlag,
     /// The device enabled `textureCompressionBC`.
     bc_textures: bool,
     nanite_caps: crate::nanite_raster::DeviceRasterCaps,
@@ -3557,7 +3554,6 @@ impl Gpu {
                 nanite_pass: nanite_pass::NanitePass::default(),
                 nanite_frame: None,
                 nanite_skip_instance: Vec::new(),
-                plants: LegacyPlantFlag::default(),
                 bc_textures,
                 nanite_caps: nanite_enable.caps(),
                 draw_indirect_count: nanite_enable.draw_indirect_count(),
@@ -7279,10 +7275,7 @@ impl Gpu {
             } else {
                 self.vert_override.unwrap_or(VERT_SPV)
             })?;
-            let plant_depth = depth_only && self.vert_override.is_some();
-            let frag = self.shader(if plant_depth {
-                PLANT_DEPTH_FRAG
-            } else if depth_only {
+            let frag = self.shader(if depth_only {
                 DEPTH_MASK_SPV
             } else if additive {
                 WIRE_FRAG_SPV
@@ -7398,7 +7391,7 @@ impl Gpu {
                 flags: 0,
                 bind_count: 1,
                 binds: &bind,
-                attr_count: if plant_depth { 1 } else { 7 },
+                attr_count: 7,
                 attrs: attrs.as_ptr(),
             };
             #[repr(C)]
@@ -10518,208 +10511,6 @@ include!("cone_gpu.rs");
 include!("reflections_frame.rs");
 include!("vk_platform.rs");
 
-/// `Some(true)` when `arg` is `--gpu-times` and the count is the next argument.
-/// `Some(false)` when the flag already includes its value. `None` otherwise.
-pub fn gpu_times_flag_needs_value(arg: &str) -> Option<bool> {
-    let (name, inline) = gpu_times_dash(arg)?;
-    (name == "gpu-times").then_some(inline.is_none())
-}
-
-/// Reject a bad `--gpu-times` argument. `next` is the following argument when
-/// [`gpu_times_flag_needs_value`] is `Some(true)`.
-pub fn check_gpu_times_arg(arg: &str, next: Option<&str>) -> Result<(), String> {
-    parse_gpu_times_flag(arg, next).map(|_| ())
-}
-
-/// Frames per printed line. `Some` turns the timestamps on. An argument wins.
-/// `GENOS_GPU_TIMES` applies only when `--gpu-times` was omitted. A mirror that
-/// is not a number uses [`GPU_TIMES_FRAMES`].
-fn gpu_times_every(args: &[&str], env: Option<&str>) -> Result<Option<u32>, String> {
-    let mut chosen = None;
-    let mut i = 0;
-    while i < args.len() {
-        let next = args.get(i + 1).copied();
-        match parse_gpu_times_flag(args[i], next)? {
-            None => i += 1,
-            Some(every) => {
-                let extra = gpu_times_flag_needs_value(args[i]).unwrap_or(false);
-                chosen = Some(every);
-                i += 1 + usize::from(extra);
-            }
-        }
-    }
-    if let Some(every) = chosen {
-        return Ok(Some(every.max(1)));
-    }
-    Ok(env.map(|value| value.parse().unwrap_or(GPU_TIMES_FRAMES).max(1)))
-}
-
-fn gpu_times_dash(arg: &str) -> Option<(&str, Option<&str>)> {
-    let rest = arg.strip_prefix("--")?;
-    if rest.is_empty() {
-        return None;
-    }
-    match rest.split_once('=') {
-        Some((name, value)) => Some((name, Some(value))),
-        None => Some((rest, None)),
-    }
-}
-
-fn parse_gpu_times_flag(arg: &str, next: Option<&str>) -> Result<Option<u32>, String> {
-    let Some((name, inline)) = gpu_times_dash(arg) else {
-        return Ok(None);
-    };
-    if name != "gpu-times" {
-        return Ok(None);
-    }
-    let value = match inline {
-        Some(value) => value,
-        None => next.ok_or_else(|| "--gpu-times needs a value".to_string())?,
-    };
-    if value.is_empty() {
-        return Err("--gpu-times needs a value".into());
-    }
-    let every = value
-        .parse::<u32>()
-        .map_err(|_| format!("--gpu-times {value} is not a number"))?;
-    Ok(Some(every))
-}
-
-/// Frame timestamps per flight slot for `GENOS_GPU_TIMES`.
-const FRAME_STAMPS: u32 = 10;
-/// Intervals between [`FRAME_STAMPS`] (one fewer than the stamps).
-const FRAME_SPANS: usize = FRAME_STAMPS as usize - 1;
-/// Frames averaged per `GENOS_GPU_TIMES` line unless it gives a number.
-const GPU_TIMES_FRAMES: u32 = 120;
-
-/// `Some(true)` when `arg` is `--gi-metrics` and the switch is the next argument.
-/// `Some(false)` when the flag already includes its value. `None` otherwise.
-///
-/// A bare `--gi-metrics` is on and takes no value. `--gi-metrics=on` and
-/// `--gi-metrics=off` carry the switch.
-pub fn gi_metrics_flag_needs_value(arg: &str) -> Option<bool> {
-    let (name, _) = gpu_times_dash(arg)?;
-    (name == "gi-metrics").then_some(false)
-}
-
-/// Reject a bad `--gi-metrics` argument.
-pub fn check_gi_metrics_arg(arg: &str, next: Option<&str>) -> Result<(), String> {
-    parse_gi_metrics_flag(arg, next).map(|_| ())
-}
-
-/// `--gi-metrics` wins. `GENOS_GI_METRICS` applies only when the argument was
-/// omitted. `0`, `off`, `false`, and `no` are off. Anything else set is on.
-fn gi_metrics_enabled(args: &[&str], env: Option<&str>) -> Result<bool, String> {
-    let mut chosen = None;
-    for arg in args {
-        if let Some(on) = parse_gi_metrics_flag(arg, None)? {
-            chosen = Some(on);
-        }
-    }
-    if let Some(on) = chosen {
-        return Ok(on);
-    }
-    Ok(env.is_some_and(gi_metrics_env_on))
-}
-
-fn gi_metrics_env_on(value: &str) -> bool {
-    !matches!(value.trim(), "" | "0" | "off" | "false" | "no")
-}
-
-fn parse_gi_metrics_flag(arg: &str, _next: Option<&str>) -> Result<Option<bool>, String> {
-    let Some((name, inline)) = gpu_times_dash(arg) else {
-        return Ok(None);
-    };
-    if name != "gi-metrics" {
-        return Ok(None);
-    }
-    // A bare `--gi-metrics` is on. It does not take the next argument.
-    let Some(value) = inline else {
-        return Ok(Some(true));
-    };
-    if value.is_empty() {
-        return Err("--gi-metrics needs on or off".into());
-    }
-    match value {
-        "1" | "on" | "true" | "yes" => Ok(Some(true)),
-        "0" | "off" | "false" | "no" => Ok(Some(false)),
-        other => Err(format!("--gi-metrics {other} is not on or off")),
-    }
-}
-
-/// Where a frame timestamp sits. Lighting is its own span so `GPU_MS` does not
-/// fold it into the raster.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FrameStamp {
-    Start = 0,
-    /// After the resident updates, the swapchain barrier, and `lighting_begin`.
-    Setup = 1,
-    /// After the depth prepass and the shaded scene raster.
-    Gbuffer = 2,
-    /// After `lighting_passes` (no overlay, no antialias).
-    Lighting = 3,
-    Reflections = 4,
-    Glass = 5,
-    /// After the overlay that runs when lighting is on and antialias is off.
-    EarlyOverlay = 6,
-    /// After the antialias resolve.
-    Resolve = 7,
-    /// After the overlay that runs when antialias is on.
-    Overlay = 8,
-    /// After the swapchain copy and the optional host copy.
-    Copy = 9,
-}
-
-/// `GPU_MS` buckets. `nonlight` is every pass except the lighting span.
-struct PassTimes {
-    setup: f64,
-    gbuffer: f64,
-    aa: f64,
-    reflections: f64,
-    glass: f64,
-    overlay: f64,
-    copy: f64,
-    nonlight: f64,
-    lighting: f64,
-    frame: f64,
-}
-
-fn present_name(mode: i32) -> &'static str {
-    match mode {
-        0 => "immediate",
-        1 => "mailbox",
-        _ => "fifo",
-    }
-}
-
-/// Split one frame's stamp intervals into the `GPU_MS` line.
-///
-/// `span` is setup, gbuffer, lighting, reflections, glass, early overlay, antialias, late overlay, copy.
-fn pass_times(span: &[f64; FRAME_SPANS]) -> PassTimes {
-    let setup = span[0];
-    let gbuffer = span[1];
-    let lighting = span[2];
-    let reflections = span[3];
-    let glass = span[4];
-    let overlay = span[5] + span[7];
-    let aa = span[6];
-    let copy = span[8];
-    let nonlight = setup + gbuffer + reflections + glass + aa + overlay + copy;
-    PassTimes {
-        setup,
-        gbuffer,
-        reflections,
-        glass,
-        aa,
-        overlay,
-        copy,
-        nonlight,
-        lighting,
-        frame: nonlight + lighting,
-    }
-}
-
-/// Running sums for `GENOS_GPU_TIMES`.
 /// Where a buffer lives: GPU-only, written by the CPU and read by the GPU, or read back.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Memory {
@@ -10727,171 +10518,6 @@ pub(crate) enum Memory {
     Upload,
     Staging,
     Readback,
-}
-
-struct GpuTimes {
-    pool: Handle,
-    /// Frames per printed line.
-    every: u32,
-    /// `--gpu-times` asked for the `GPU_MS` line. Metrics-only runs stay quiet.
-    print: bool,
-    /// `--gi-metrics` records one [`GiSample`] per collected lighting frame.
-    record: bool,
-    samples: VecDeque<GiSample>,
-    recorded: u64,
-    /// Async cache-round rays and relit entries not yet folded into a sample.
-    pending_world_rays: u32,
-    pending_world_relit: u32,
-    /// A slot's stamps hold a frame that has not been read yet.
-    written: [bool; 2],
-    frames: u32,
-    /// Setup, gbuffer, lighting, reflections, glass, early overlay, antialias, late overlay, copy.
-    frame: [f64; FRAME_SPANS],
-    /// When this line's first frame was read: frames per second count from there.
-    since: Option<std::time::Instant>,
-    /// The memory placement line has been printed.
-    placed: bool,
-    /// GI pass stamps (2 slots x LIGHTING_STAMPS), whether a slot holds a full frame's
-    /// passes, and the per-pass sums over `lighting_frames`.
-    lighting_pool: Handle,
-    lighting_ids: [Vec<usize>; 2],
-    /// Dispatch width and height beside `lighting_ids`, same slots.
-    lighting_geom: [Vec<(u32, u32)>; 2],
-    // GENOS_GPU_DISPATCH: per-dispatch ms (pass id, summed ms) in dispatch order.
-    lighting_disp: Vec<(usize, f64)>,
-    /// gx, gy for each `lighting_disp` row. Indirect kinds use gy past 1<<30.
-    lighting_shape: Vec<(u32, u32)>,
-    lighting_frames: u32,
-    lighting: [f64; 9],
-    /// Per-bucket sums, including cache rays and hit light. The shadows slot stays
-    /// zero: it would only mirror the direct and hit-light dispatches.
-    lighting_bucket: [f64; 12],
-    /// ReSTIR sums over `restir_frames`: initial, temporal, spatial, prepare, shade.
-    restir: [f64; 5],
-    restir_frames: u32,
-    /// Frames in this line whose prefill scout was due. Printed as a fraction,
-    /// not a millisecond: the scout shares the cache-ray dispatch.
-    prefill_frames: u32,
-    /// Async light cache rounds (GI) and their GPU time.
-    world_runs: u32,
-    world_ms: f64,
-    /// The async round's passes: compact, trace, light, cache (sums over world_runs).
-    world_pass: [f64; 4],
-    /// Absolute GPU spans (ticks) of frames and async light cache rounds since the last
-    /// line, to show how much of that work ran while a frame was on the GPU.
-    frame_spans: Vec<(u64, u64)>,
-    light_spans: Vec<(u64, u64)>,
-    /// Cascade stamp sums over `cascade_frames`: claim and pick, the coarse,
-    /// mid and fine upper bands, then level 0. They sit inside the compose stamp.
-    cascade: [f64; 5],
-    cascade_frames: u32,
-}
-
-/// Stamps per frame for the GI passes, plus two for bloom and the display pass.
-/// One before the passes, one after each dispatch, then the HDR pair when it fits.
-/// ReSTIR uses four pass queries at [`RESTIR_STAMP_AT`] and two prepare
-/// queries at [`RESTIR_PREPARE_AT`], past the pass list.
-const LIGHTING_STAMPS: u32 = 38;
-/// Before initial, after initial, after temporal, after spatial.
-const RESTIR_STAMP_AT: u32 = 32;
-/// Before the prefix upload, and after it. Shade is the direct-pass sum, not a query.
-const RESTIR_PREPARE_AT: u32 = 36;
-
-/// Frames kept for a gate's p50 and p99. One scenario is shorter than this.
-const GI_SAMPLE_CAP: usize = 16_384;
-
-/// Drop the printed sums. The other flight slot's pass list is still unread.
-///
-/// A print every frame used to replace `lighting_ids` with two empty vecs.
-/// The slot that had not been collected yet then had no pass list, the
-/// lighting queries were skipped, and `pass_samples` moved once per run.
-fn roll_printed_times(times: &mut GpuTimes) {
-    let pool = times.pool;
-    let lighting_pool = times.lighting_pool;
-    let written = times.written;
-    let every = times.every;
-    let print = times.print;
-    let record = times.record;
-    let samples = std::mem::take(&mut times.samples);
-    let recorded = times.recorded;
-    let pending_world_rays = times.pending_world_rays;
-    let pending_world_relit = times.pending_world_relit;
-    let lighting_ids = std::mem::take(&mut times.lighting_ids);
-    let lighting_geom = std::mem::take(&mut times.lighting_geom);
-    *times = GpuTimes {
-        pool,
-        lighting_pool,
-        written,
-        every,
-        placed: true,
-        print,
-        record,
-        samples,
-        recorded,
-        pending_world_rays,
-        pending_world_relit,
-        lighting_ids,
-        lighting_geom,
-        ..GpuTimes::default()
-    };
-}
-
-/// Milliseconds of `spans` that fall inside any of `within` (ticks, `period` ns each).
-fn overlap_ms(spans: &[(u64, u64)], within: &[(u64, u64)], period: f64) -> (f64, f64) {
-    let mut total = 0.0;
-    let mut inside = 0.0;
-    for &(a, b) in spans {
-        if b <= a {
-            continue;
-        }
-        total += (b - a) as f64;
-        for &(c, d) in within {
-            let lo = a.max(c);
-            let hi = b.min(d);
-            if hi > lo {
-                inside += (hi - lo) as f64;
-            }
-        }
-    }
-    (total * period / 1.0e6, inside * period / 1.0e6)
-}
-
-impl Default for GpuTimes {
-    fn default() -> Self {
-        Self {
-            pool: std::ptr::null_mut(),
-            every: GPU_TIMES_FRAMES,
-            print: true,
-            record: false,
-            samples: VecDeque::new(),
-            recorded: 0,
-            pending_world_rays: 0,
-            pending_world_relit: 0,
-            written: [false; 2],
-            frames: 0,
-            frame: [0.0; FRAME_SPANS],
-            since: None,
-            placed: false,
-            lighting_pool: std::ptr::null_mut(),
-            lighting_ids: [Vec::new(), Vec::new()],
-            lighting_geom: [Vec::new(), Vec::new()],
-            lighting_disp: Vec::new(),
-            lighting_shape: Vec::new(),
-            world_runs: 0,
-            world_ms: 0.0,
-            world_pass: [0.0; 4],
-            lighting_frames: 0,
-            lighting: [0.0; 9],
-            lighting_bucket: [0.0; 12],
-            restir: [0.0; 5],
-            restir_frames: 0,
-            prefill_frames: 0,
-            frame_spans: Vec::new(),
-            light_spans: Vec::new(),
-            cascade: [0.0; 5],
-            cascade_frames: 0,
-        }
-    }
 }
 
 /// Run one teardown call and print how long it took, so a slow quit names
@@ -10910,126 +10536,6 @@ fn teardown_phase(name: &str, f: impl FnOnce()) {
         "vk_teardown phase={name} ms={:.2}",
         start.elapsed().as_secs_f64() * 1000.0
     );
-}
-
-#[cfg(test)]
-mod pass_time_tests {
-    use super::pass_times;
-
-    #[test]
-    fn nonlight_leaves_out_the_lighting_span() {
-        // setup, gbuffer, lighting, reflections, glass, early overlay, aa, late overlay, copy.
-        let span = [0.20, 1.50, 8.00, 2.00, 0.40, 0.05, 0.30, 0.10, 0.15];
-        let times = pass_times(&span);
-        assert!((times.lighting - 8.0).abs() < 1e-9);
-        assert!((times.reflections - 2.0).abs() < 1e-9);
-        assert!((times.glass - 0.40).abs() < 1e-9);
-        assert!((times.overlay - 0.15).abs() < 1e-9);
-        assert!((times.gbuffer - 1.50).abs() < 1e-9);
-        assert!((times.aa - 0.30).abs() < 1e-9);
-        assert!((times.copy - 0.15).abs() < 1e-9);
-        assert!((times.setup - 0.20).abs() < 1e-9);
-        let nonlight = 0.20 + 1.50 + 2.00 + 0.40 + 0.30 + 0.15 + 0.15;
-        assert!((times.nonlight - nonlight).abs() < 1e-9);
-        assert!((times.frame - (nonlight + 8.0)).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_print_keeps_the_unread_slot_pass_list() {
-        let mut times = super::GpuTimes::default();
-        times.every = 1;
-        times.lighting_ids[1] = vec![3, 9, 7];
-        let _taken = std::mem::take(&mut times.lighting_ids[0]);
-        super::roll_printed_times(&mut times);
-        assert!(
-            times.lighting_ids[0].is_empty(),
-            "the slot just collected stays empty until the next record"
-        );
-        assert_eq!(
-            times.lighting_ids[1],
-            vec![3, 9, 7],
-            "the other slot's pass list is read on the next frame"
-        );
-        assert!(times.placed);
-        assert_eq!(times.every, 1);
-    }
-}
-
-#[cfg(test)]
-mod gpu_times_launch {
-    use super::{check_gpu_times_arg, gpu_times_every, gpu_times_flag_needs_value};
-
-    #[test]
-    fn arguments_win_and_env_is_the_mirror() {
-        assert_eq!(gpu_times_every(&[], None).unwrap(), None);
-        assert_eq!(gpu_times_every(&[], Some("30")).unwrap(), Some(30));
-        assert_eq!(gpu_times_every(&[], Some("nope")).unwrap(), Some(120));
-        assert_eq!(
-            gpu_times_every(&["--gpu-times", "10"], Some("30")).unwrap(),
-            Some(10)
-        );
-        assert_eq!(
-            gpu_times_every(&["--gpu-times=4"], Some("30")).unwrap(),
-            Some(4)
-        );
-        assert_eq!(
-            gpu_times_every(&["--scale", "big"], Some("8")).unwrap(),
-            Some(8)
-        );
-        assert_eq!(
-            gpu_times_every(&["--gpu-times", "0"], None).unwrap(),
-            Some(1)
-        );
-        assert!(gpu_times_flag_needs_value("--gpu-times").unwrap());
-        assert!(gpu_times_flag_needs_value("--gpu-times=3").is_some_and(|needs| !needs));
-        assert!(gpu_times_flag_needs_value("--preset").is_none());
-        assert_eq!(
-            check_gpu_times_arg("--gpu-times", None).unwrap_err(),
-            "--gpu-times needs a value"
-        );
-        assert_eq!(
-            check_gpu_times_arg("--gpu-times", Some("nope")).unwrap_err(),
-            "--gpu-times nope is not a number"
-        );
-        assert_eq!(
-            check_gpu_times_arg("--gpu-times=", None).unwrap_err(),
-            "--gpu-times needs a value"
-        );
-        assert!(check_gpu_times_arg("--gpu-times", Some("30")).is_ok());
-    }
-}
-
-#[cfg(test)]
-mod gi_metrics_launch {
-    use super::{check_gi_metrics_arg, gi_metrics_enabled, gi_metrics_flag_needs_value};
-
-    #[test]
-    fn the_argument_wins_and_the_env_is_the_mirror() {
-        assert!(!gi_metrics_enabled(&[], None).unwrap());
-        assert!(gi_metrics_enabled(&[], Some("1")).unwrap());
-        assert!(gi_metrics_enabled(&[], Some("on")).unwrap());
-        assert!(!gi_metrics_enabled(&[], Some("0")).unwrap());
-        assert!(!gi_metrics_enabled(&[], Some("off")).unwrap());
-        assert!(!gi_metrics_enabled(&[], Some("false")).unwrap());
-        assert!(gi_metrics_enabled(&["--gi-metrics"], Some("0")).unwrap());
-        assert!(!gi_metrics_enabled(&["--gi-metrics=off"], Some("1")).unwrap());
-        assert!(gi_metrics_enabled(&["--gi-metrics=on"], Some("0")).unwrap());
-        assert!(gi_metrics_enabled(&["--preset", "high", "--gi-metrics"], None).unwrap());
-        assert!(!gi_metrics_enabled(&["--preset", "high"], Some("no")).unwrap());
-        assert!(gi_metrics_flag_needs_value("--gi-metrics").is_some_and(|needs| !needs));
-        assert!(gi_metrics_flag_needs_value("--gi-metrics=on").is_some_and(|needs| !needs));
-        assert!(gi_metrics_flag_needs_value("--preset").is_none());
-        assert_eq!(
-            check_gi_metrics_arg("--gi-metrics=maybe", None).unwrap_err(),
-            "--gi-metrics maybe is not on or off"
-        );
-        assert_eq!(
-            check_gi_metrics_arg("--gi-metrics=", None).unwrap_err(),
-            "--gi-metrics needs on or off"
-        );
-        assert!(check_gi_metrics_arg("--gi-metrics", None).is_ok());
-        assert!(check_gi_metrics_arg("--gi-metrics=off", None).is_ok());
-    }
 }
 
 #[cfg(test)]

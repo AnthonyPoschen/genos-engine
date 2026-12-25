@@ -249,19 +249,6 @@ fn write_shader_glue(
     append_hdr_compose(&mut glue_text, out);
     append_restir(&mut glue_text, out);
     append_particles(&mut glue_text, out);
-    for (name, source) in [
-        ("PLANT_DEPTH_VERT", "plant_depth.vert"),
-        ("PLANT_DEPTH_FRAG", "plant_depth.frag"),
-        ("PLANT_GBUFFER_VERT", "gbuffer.vert"),
-        ("PLANT_GBUFFER_FRAG", "gbuffer.frag"),
-    ] {
-        let spv = compile_glslc_define(
-            &format!("shaders/{source}"),
-            &out.join(format!("{name}.spv")),
-            "PLANT_DRAW",
-        );
-        append_shader(&mut glue_text, name, &spv);
-    }
     for (name, source) in [("MIRROR_VERT", "scene.vert"), ("MIRROR_FRAG", "reflections_albedo.frag")] {
         let spv = compile_glslc_define(
             &format!("shaders/{source}"),
@@ -270,19 +257,8 @@ fn write_shader_glue(
         );
         append_shader(&mut glue_text, name, &spv);
     }
-    let batches = compile("shaders/skin_draws.comp", &out.join("skin_draws.comp.spv"));
-    append_shader(&mut glue_text, "SKIN_DRAWS_SPV", &batches);
     let skin = compile("shaders/skin_cache.comp", &out.join("skin_cache.comp.spv"));
     append_shader(&mut glue_text, "SKIN_CACHE_SPV", &skin);
-    let plants = compile("shaders/plant_cull.comp", &out.join("plant_cull.comp.spv"));
-    append_shader(&mut glue_text, "PLANT_CULL_SPV", &plants);
-    let pyramid = compile("shaders/plant_hiz.comp", &out.join("plant_hiz.comp.spv"));
-    let occlusion = compile_glslc_define(
-        "shaders/plant_cull.comp", &out.join("plant_occlusion.spv"), "PLANT_HIZ",
-    );
-    for (name, spv) in [("PLANT_HIZ_SPV", pyramid), ("PLANT_OCCLUSION_SPV", occlusion)] {
-        append_shader(&mut glue_text, name, &spv);
-    }
     let _scene_cull = compile("shaders/scene_cull.comp", &out.join("scene_cull.comp.spv"));
     let _scene_hiz = compile("shaders/scene_hiz.comp", &out.join("scene_hiz.comp.spv"));
     println!("cargo:rerun-if-changed=shaders/nanite_common.glsl");
@@ -472,14 +448,9 @@ fn rerun_shader_pieces() {
         "fxaa.comp",
         "taa.comp",
         "native_aa.comp",
-        "skin_draws.comp",
         "skin_cache.comp",
-        "plant_cull.comp",
-        "plant_hiz.comp",
         "plant_occlusion.glsl",
         "skin_occlusion.glsl",
-        "plant_depth.vert",
-        "plant_depth.frag",
         "plant_skyline.glsl",
         "scene_cull.comp",
         "scene_hiz.comp",

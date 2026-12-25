@@ -400,7 +400,6 @@ void main() {
     uint surface_normal = 0u;
     float rough = v_rough;
     float metal = v_metal;
-#ifndef PLANT_DRAW
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
     if (v_grass_cover != 0u && (v_mat & MAT_TERRAIN) != 0u) {
         grass_cover(v_grass_cover - 1u, world, from_eye, albedo);
@@ -453,7 +452,6 @@ void main() {
             }
         }
     }
-#endif
     bool two_sided = v_shade > 1.15;
     uvec2 p = uvec2(gl_FragCoord.xy);
     if (p.x >= gbuf.header.x || p.y >= gbuf.header.y) {
@@ -488,13 +486,11 @@ void main() {
         stored_albedo = vec3(0.0);
     }
     uint color = packUnorm4x8(vec4(stored_albedo, two_sided ? 1.0 / 255.0 : 0.0));
-#ifndef PLANT_DRAW
     if (v_occlusion_rect.z > 0.0) {
         float visibility = material_normal_fetch(v_occlusion_rect, fract(v_occlusion_uv)).r;
         float strength = float((v_mat >> 8u) & 255u) / GBUF_UNORM_BYTE;
         color |= gbuf_pack_occlusion(strength * (1.0 - visibility));
     }
-#endif
     atomicMin(gbuf.words[i * GBUF_STRIDE + 2u], color);
     const uint gbuf_mat_pbr = 16u;
     uint flags = ((v_mat & 1u) != 0u ? GBUF_FLAG_BASE : 0u) | ((v_mat & gbuf_mat_pbr) != 0u ? GBUF_FLAG_PBR : 0u);

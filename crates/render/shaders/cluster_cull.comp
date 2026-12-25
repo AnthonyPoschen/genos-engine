@@ -228,6 +228,8 @@ void main() {
 
         GpuClusterRecord rec = clusters[cluster_idx];
         GpuInstanceTransform inst = instances[inst_idx];
+        bool skip_viewmodel = ((u.inst_and_residency.w & 1u) != 0u)
+            && ((nanite_inst_flags(inst) & NANITE_INST_FLAG_VIEWMODEL) != 0u);
         float global_scale = u.scale_and_capacities.x;
         if (global_scale != 1.0) {
             inst.col0.xyz *= global_scale;
@@ -252,7 +254,7 @@ void main() {
             inst
         );
 
-        bool in_cut = (self_px <= lod_error_px) && (lod_error_px < parent_px);
+        bool in_cut = !skip_viewmodel && (self_px <= lod_error_px) && (lod_error_px < parent_px);
         bool resident = page_resident[rec.page_id] != 0u;
         bool draw_cluster = false;
 
@@ -262,7 +264,7 @@ void main() {
             } else {
                 emit_page_request(asset_id, rec.page_id, rec.page_id, max(parent_px, self_px), 0u);
             }
-        } else if (self_px > lod_error_px && resident && rec.child_group_id != NANITE_INVALID_ID) {
+        } else if (!skip_viewmodel && self_px > lod_error_px && resident && rec.child_group_id != NANITE_INVALID_ID) {
             // Whole-group residency check: fall back to resident parent if any page
             // in the child group is not yet resident.
             uint group_slot = u.inst_and_residency.z + rec.child_group_id;

@@ -31,6 +31,7 @@ use crate::NaniteClusterVertex;
 const NANITE_INST_FLAG_SKIN_DQS: u32 = 4;
 const NANITE_INST_FLAG_SKIN_CORRECTIVE: u32 = 8;
 const NANITE_INST_FLAG_STAT_TRACKED: u32 = 16;
+const NANITE_INST_FLAG_VIEWMODEL: u32 = 32;
 
 /// Near geometry stays in the depth occluder set; distant rigid objects are tracked for Hi-Z stats.
 pub(crate) fn distant_rigid(object: &Object, eye: [f32; 3], flags: u32) -> bool {
@@ -63,6 +64,7 @@ struct ShapeSubmission {
     object_id: u32,
     two_sided: bool,
     tracked: bool,
+    viewmodel: bool,
     grass_cover: u32,
     material: NaniteMaterialDesc,
 }
@@ -72,6 +74,7 @@ struct SkinnedSubmission {
     model: [f32; 16],
     object_id: u32,
     two_sided: bool,
+    viewmodel: bool,
     skin_base: u32,
     skin_count: u32,
     material: NaniteMaterialDesc,
@@ -84,6 +87,7 @@ struct CookedSubmission {
     model: [f32; 16],
     object_id: u32,
     two_sided: bool,
+    viewmodel: bool,
     materials: Vec<NaniteMaterialDesc>,
 }
 
@@ -421,7 +425,6 @@ impl NaniteWorldCompiler {
             || (*material_flags & (1 << 26)) != 0
             || (*material_flags & crate::world::MAT_DETAIL_HEIGHT) != 0
             || (*material_flags & 128) != 0
-            || (*material_flags & crate::world::MAT_VIEWMODEL) != 0
         {
             return false;
         }
@@ -501,6 +504,7 @@ impl NaniteWorldCompiler {
             0.0,
         );
 
+        let viewmodel = (input.material_flags & crate::world::MAT_VIEWMODEL) != 0;
         // Fast path: cooked `.gcook` v3 ClusterDag attached to this object.
         if let Some(dag) = input.obj_index.and_then(|i| world.cooked_dag(i)) {
             let dag_addr = std::ptr::from_ref(dag.as_ref()).addr();
@@ -509,6 +513,7 @@ impl NaniteWorldCompiler {
                 if let Some(existing) = self.frame_cooked.get_mut(slot) {
                     existing.materials.push(material);
                     existing.two_sided |= input.two_sided;
+                    existing.viewmodel |= viewmodel;
                 }
                 return;
             }
@@ -528,6 +533,7 @@ impl NaniteWorldCompiler {
                 model: input.model,
                 object_id: input.object_id,
                 two_sided: input.two_sided,
+                viewmodel,
                 materials: vec![material],
             });
             self.frame_cooked_map.insert((dag_addr, model_bits), slot);
@@ -564,6 +570,7 @@ impl NaniteWorldCompiler {
             object_id: input.object_id,
             two_sided: input.two_sided,
             tracked: input.tracked,
+            viewmodel,
             grass_cover: input.grass_cover,
             material,
         });
@@ -600,6 +607,7 @@ impl NaniteWorldCompiler {
             model: input.model,
             object_id: input.object_id,
             two_sided: input.two_sided,
+            viewmodel: (input.material_flags & crate::world::MAT_VIEWMODEL) != 0,
             skin_base: input.skin_base,
             skin_count: input.skin_count,
             material,
@@ -703,6 +711,10 @@ impl NaniteWorldCompiler {
                 let prev = xform.col1[3].to_bits();
                 xform.col1[3] = f32::from_bits(prev | (NANITE_INST_FLAG_STAT_TRACKED << 16));
             }
+            if sub.viewmodel {
+                let prev = xform.col1[3].to_bits();
+                xform.col1[3] = f32::from_bits(prev | (NANITE_INST_FLAG_VIEWMODEL << 16));
+            }
             instances.push(xform);
             if let (Some(g), Some(cached)) = (geo.as_mut(), self.shape_cache.get(&sub.cache_key)) {
                 append_cached_clusters(g, cached, inst_idx, mat_idx, 1, &mut page_base, &mut group_base);
@@ -721,6 +733,9 @@ impl NaniteWorldCompiler {
             }
             if (sub.skin_count & 0x4000_0000) != 0 {
                 flags |= NANITE_INST_FLAG_SKIN_CORRECTIVE;
+            }
+            if sub.viewmodel {
+                flags |= NANITE_INST_FLAG_VIEWMODEL;
             }
             let count_lo = u16::try_from(sub.skin_count & 0xFFFF).unwrap_or(0);
             let mut xform = make_instance_transform(
@@ -775,13 +790,18 @@ impl NaniteWorldCompiler {
             let inst_idx = u32::try_from(instances.len()).unwrap_or(0);
             let mat_base = u32::try_from(materials.len()).unwrap_or(0);
             let mat_count = u32::try_from(sub.materials.len()).unwrap_or(1).max(1);
-            instances.push(make_instance_transform(
+            let mut xform = make_instance_transform(
                 sub.model,
                 sub.object_id,
                 sub.two_sided,
                 eye,
                 relative_z,
-            ));
+            );
+            if sub.viewmodel {
+                let prev = xform.col1[3].to_bits();
+                xform.col1[3] = f32::from_bits(prev | (NANITE_INST_FLAG_VIEWMODEL << 16));
+            }
+            instances.push(xform);
             if sub.materials.is_empty() {
                 materials.push(NaniteMaterialDesc::default());
             } else {

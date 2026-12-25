@@ -443,7 +443,6 @@ mod tests {
                 crate::pack::PlantRaster {
                     mirrors: &[],
                     opaque,
-                    indirect: false,
                     remote: false,
                 },
             );

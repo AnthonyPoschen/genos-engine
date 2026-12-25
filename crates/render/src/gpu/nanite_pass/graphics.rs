@@ -14,8 +14,8 @@ use super::execute::bind_compute;
 use super::pipelines::PersistentPipelines;
 use super::vk_ops::{
     cmd_image_layout_range, cmd_memory_barrier, write_sampler_binding, write_storage_image_binding,
-    COMPUTE_STAGE, DEPTH_READ, DEPTH_WRITE, EARLY_FRAG_STAGE, LATE_FRAG_STAGE, SHADER_READ,
-    SHADER_WRITE,
+    write_ubo_binding, COMPUTE_STAGE, DEPTH_READ, DEPTH_WRITE, EARLY_FRAG_STAGE, LATE_FRAG_STAGE,
+    SHADER_READ, SHADER_WRITE,
 };
 use crate::nanite_vis::{
     NANITE_DEPTH_RESOLVE_FRAG_SPV, NANITE_DEPTH_RESOLVE_VERT_SPV, VIS_HW_FRAG_SPV, VIS_HW_VERT_SPV,
@@ -24,6 +24,7 @@ use crate::NaniteClusterVertex;
 
 const VERTEX_STAGE_BIT: u32 = 0x1;
 const FRAGMENT_STAGE_BIT: u32 = 0x10;
+const DESC_UNIFORM_BUFFER: u32 = 6;
 const DESC_STORAGE_BUFFER: u32 = 7;
 
 pub(super) type FnDrawIndexedIndirectCount =
@@ -199,17 +200,29 @@ fn create_desc_layout_and_sets(
         count,
         bindings: bindings.as_ptr(),
     };
-    let size = PoolSize {
-        kind: DESC_STORAGE_BUFFER,
-        count: count.max(1).saturating_mul(sets_n),
-    };
+    let mut ubo_cnt = 0_u32;
+    let mut ssbo_cnt = 0_u32;
+    for b in bindings {
+        if b.kind == DESC_UNIFORM_BUFFER {
+            ubo_cnt = ubo_cnt.saturating_add(1);
+        } else {
+            ssbo_cnt = ssbo_cnt.saturating_add(1);
+        }
+    }
+    let mut sizes = Vec::with_capacity(2);
+    if ubo_cnt > 0 {
+        sizes.push(PoolSize { kind: DESC_UNIFORM_BUFFER, count: ubo_cnt.saturating_mul(sets_n) });
+    }
+    if ssbo_cnt > 0 || sizes.is_empty() {
+        sizes.push(PoolSize { kind: DESC_STORAGE_BUFFER, count: ssbo_cnt.max(1).saturating_mul(sets_n) });
+    }
     let pool_info = PoolInfo {
         s_type: 33,
         next: null(),
         flags: 0,
         max_sets: sets_n,
-        size_count: 1,
-        sizes: from_ref(&size),
+        size_count: u32::try_from(sizes.len()).unwrap_or(1),
+        sizes: sizes.as_ptr(),
     };
     let mut desc_layout = null_mut();
     let mut desc_pool = null_mut();
@@ -711,6 +724,7 @@ pub(super) fn ensure_hw_vis_pipeline(gpu: &Gpu, hw: &mut HwVisStage) -> Result<(
         BindingDesc { binding: 3, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 4, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 5, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
+        BindingDesc { binding: 6, kind: DESC_UNIFORM_BUFFER, count: 1, stages: FRAGMENT_STAGE_BIT, samplers: null() },
     ];
     let (dl, dp, sets) = create_desc_layout_and_sets(gpu, &bindings, 2, "nanite hw vis desc")?;
     hw.desc_layout = dl;
@@ -783,7 +797,9 @@ pub(super) fn update_hw_vis_descriptors(
             skin_bones,
             skin_transforms,
         ],
-    )
+    )?;
+    write_ubo_binding(gpu, set, 6, bufs.shade_ubo.buffer);
+    Ok(())
 }
 
 #[allow(
