@@ -277,6 +277,20 @@ impl NaniteScenePack {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ExtraVertexAttr<'a> {
+    None,
+    Occlusion(&'a [[u32; 2]]),
+    Skinned {
+        joints: &'a [[u16; 4]],
+        weights_u16: &'a [[u16; 4]],
+    },
+    TerrainMorph {
+        joints: &'a [[u16; 4]],
+        weights_u16: &'a [[u16; 4]],
+    },
+}
+
 /// Fast `O(T log T)` runtime cluster builder obeying `LIMITS_128_128` (`<= 128` unique
 /// vertices and `<= 128` triangles per cluster) using 30-bit Morton centroid sorting.
 #[must_use]
@@ -294,9 +308,7 @@ pub fn build_runtime_clusters(
         normals,
         uvs,
         colors,
-        &[],
-        &[],
-        &[],
+        ExtraVertexAttr::None,
         indices,
         material_id,
         page_id,
@@ -326,9 +338,43 @@ pub fn build_runtime_clusters_with_occ(
         normals,
         uvs,
         colors,
-        &[],
-        &[],
-        occ_uv_bits,
+        ExtraVertexAttr::Occlusion(occ_uv_bits),
+        indices,
+        material_id,
+        page_id,
+    );
+    (clusters, vertices, out_indices)
+}
+
+/// Fast `O(T log T)` runtime cluster builder for GPU-morphed terrain patches obeying `LIMITS_128_128`.
+/// Packs coarse normal (`u16x3`) and coarse albedo (`unorm4x8`) into `color_skin[1..4]`, keeps
+/// `uv.y = coarse_height`, and expands cluster bounding spheres and backface cones to stay
+/// conservative across every morph `blend` in `[0.0, 1.0]`.
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "terrain runtime cluster builder takes fine attributes plus coarse normal and albedo slices"
+)]
+pub fn build_runtime_clusters_terrain(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    colors: &[[f32; 3]],
+    coarse_normals_u16: &[[u16; 4]],
+    coarse_colors_u16: &[[u16; 4]],
+    indices: &[u32],
+    material_id: u32,
+    page_id: u32,
+) -> (Vec<GpuClusterRecord>, Vec<NaniteClusterVertex>, Vec<u32>) {
+    let (clusters, vertices, out_indices, _) = build_runtime_clusters_inner(
+        positions,
+        normals,
+        uvs,
+        colors,
+        ExtraVertexAttr::TerrainMorph {
+            joints: coarse_normals_u16,
+            weights_u16: coarse_colors_u16,
+        },
         indices,
         material_id,
         page_id,
@@ -361,14 +407,17 @@ pub fn build_runtime_clusters_skinned(
     Vec<u32>,
     Vec<SkinnedClusterBounds>,
 ) {
+    let extra = if !joints.is_empty() && !weights_u16.is_empty() {
+        ExtraVertexAttr::Skinned { joints, weights_u16 }
+    } else {
+        ExtraVertexAttr::None
+    };
     build_runtime_clusters_inner(
         positions,
         normals,
         uvs,
         colors,
-        joints,
-        weights_u16,
-        &[],
+        extra,
         indices,
         material_id,
         page_id,
@@ -377,16 +426,14 @@ pub fn build_runtime_clusters_skinned(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "shared runtime cluster builder takes mesh attributes plus optional skinning or occlusion slices"
+    reason = "shared runtime cluster builder takes mesh attributes plus optional skinning, terrain morph, or occlusion data"
 )]
 fn build_runtime_clusters_inner(
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
     uvs: &[[f32; 2]],
     colors: &[[f32; 3]],
-    joints: &[[u16; 4]],
-    weights_u16: &[[u16; 4]],
-    occ_uv_bits: &[[u32; 2]],
+    extra: ExtraVertexAttr<'_>,
     indices: &[u32],
     material_id: u32,
     page_id: u32,
@@ -401,8 +448,6 @@ fn build_runtime_clusters_inner(
     }
 
     let pos_len = positions.len();
-    let collect_skin = !joints.is_empty() && !weights_u16.is_empty();
-    let has_occ = !occ_uv_bits.is_empty();
 
     // Derive smooth fallback normals if caller passed an empty normal slice.
     let raw_tris: Vec<[u32; 3]> = if indices.is_empty() {
@@ -421,19 +466,22 @@ fn build_runtime_clusters_inner(
                     let n = normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
                     let uv = uvs.get(i).copied().unwrap_or([0.0, 0.0]);
                     let rgba = colors.get(i).map_or(0xFFFF_FFFF, |&rgb| pack_rgb_u8(rgb));
-                    let (e0, e1, e2) = if collect_skin {
-                        let j = joints.get(i).copied().unwrap_or([0; 4]);
-                        let w = weights_u16.get(i).copied().unwrap_or([65_535, 0, 0, 0]);
-                        (
-                            u32::from(j[0]) | (u32::from(j[1]) << 16),
-                            u32::from(j[2]) | (u32::from(j[3]) << 16),
-                            quantize_unorm16_to_unorm4x8(w),
-                        )
-                    } else if has_occ {
-                        let o = occ_uv_bits.get(i).copied().unwrap_or([0, 0]);
-                        (o[0], o[1], 0)
-                    } else {
-                        (0, 0, 0)
+                    let (e0, e1, e2) = match extra {
+                        ExtraVertexAttr::Skinned { joints, weights_u16 }
+                        | ExtraVertexAttr::TerrainMorph { joints, weights_u16 } => {
+                            let j = joints.get(i).copied().unwrap_or([0; 4]);
+                            let w = weights_u16.get(i).copied().unwrap_or([65_535, 0, 0, 0]);
+                            (
+                                u32::from(j[0]) | (u32::from(j[1]) << 16),
+                                u32::from(j[2]) | (u32::from(j[3]) << 16),
+                                quantize_unorm16_to_unorm4x8(w),
+                            )
+                        }
+                        ExtraVertexAttr::Occlusion(occ_uv_bits) => {
+                            let o = occ_uv_bits.get(i).copied().unwrap_or([0, 0]);
+                            (o[0], o[1], 0)
+                        }
+                        ExtraVertexAttr::None => (0, 0, 0),
                     };
                     let key = [
                         f32_weld_bits(p[0]),
@@ -582,10 +630,7 @@ fn build_runtime_clusters_inner(
                 active_normals,
                 uvs,
                 colors,
-                joints,
-                weights_u16,
-                occ_uv_bits,
-                collect_skin,
+                extra,
                 material_id,
                 page_id,
                 &mut out_clusters,
@@ -618,10 +663,7 @@ fn build_runtime_clusters_inner(
             active_normals,
             uvs,
             colors,
-            joints,
-            weights_u16,
-            occ_uv_bits,
-            collect_skin,
+            extra,
             material_id,
             page_id,
             &mut out_clusters,
@@ -650,10 +692,7 @@ fn flush_runtime_cluster(
     normals: &[[f32; 3]],
     uvs: &[[f32; 2]],
     colors: &[[f32; 3]],
-    joints: &[[u16; 4]],
-    weights_u16: &[[u16; 4]],
-    occ_uv_bits: &[[u32; 2]],
-    collect_skin: bool,
+    extra: ExtraVertexAttr<'_>,
     material_id: u32,
     page_id: u32,
     out_clusters: &mut Vec<GpuClusterRecord>,
@@ -664,6 +703,8 @@ fn flush_runtime_cluster(
     const INV_U16: f32 = 1.0 / 65_535.0;
     let vert_offset = u32::try_from(out_vertices.len()).unwrap_or(0);
     let idx_offset = u32::try_from(out_indices.len()).unwrap_or(0);
+    let collect_skin = matches!(extra, ExtraVertexAttr::Skinned { .. });
+    let is_terrain_morph = matches!(extra, ExtraVertexAttr::TerrainMorph { .. });
 
     let mut bmin = [f32::INFINITY; 3];
     let mut bmax = [f32::NEG_INFINITY; 3];
@@ -673,35 +714,54 @@ fn flush_runtime_cluster(
     for &gi in local_verts {
         let idx = usize::try_from(gi).unwrap_or(0);
         let pos = positions.get(idx).copied().unwrap_or([0.0; 3]);
+        let uv = uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
         for axis in 0..3 {
             bmin[axis] = bmin[axis].min(pos[axis]);
             bmax[axis] = bmax[axis].max(pos[axis]);
         }
+        if is_terrain_morph {
+            bmin[1] = bmin[1].min(uv[1]);
+            bmax[1] = bmax[1].max(uv[1]);
+        }
         let nrm = normals.get(idx).copied().unwrap_or([0.0, 1.0, 0.0]);
-        let uv = uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
         let rgba8 = colors
             .get(idx)
             .map_or(0xFFFF_FFFF, |&rgb| pack_rgb_u8(rgb));
-        let (j01, j23, packed_w) = if collect_skin {
-            let j = joints.get(idx).copied().unwrap_or([0; 4]);
-            let w = weights_u16.get(idx).copied().unwrap_or([65_535, 0, 0, 0]);
-            skin_pos.push(pos);
-            skin_j.push(j);
-            skin_w.push([
-                f32::from(w[0]) * INV_U16,
-                f32::from(w[1]) * INV_U16,
-                f32::from(w[2]) * INV_U16,
-                f32::from(w[3]) * INV_U16,
-            ]);
-            (
-                u32::from(j[0]) | (u32::from(j[1]) << 16),
-                u32::from(j[2]) | (u32::from(j[3]) << 16),
-                quantize_unorm16_to_unorm4x8(w),
-            )
-        } else if let Some(&[ou, ov]) = occ_uv_bits.get(idx) {
-            (ou, ov, 0)
-        } else {
-            (0, 0, 0)
+        let (j01, j23, packed_w) = match extra {
+            ExtraVertexAttr::Skinned { joints, weights_u16 } => {
+                let j = joints.get(idx).copied().unwrap_or([0; 4]);
+                let w = weights_u16.get(idx).copied().unwrap_or([65_535, 0, 0, 0]);
+                skin_pos.push(pos);
+                skin_j.push(j);
+                skin_w.push([
+                    f32::from(w[0]) * INV_U16,
+                    f32::from(w[1]) * INV_U16,
+                    f32::from(w[2]) * INV_U16,
+                    f32::from(w[3]) * INV_U16,
+                ]);
+                (
+                    u32::from(j[0]) | (u32::from(j[1]) << 16),
+                    u32::from(j[2]) | (u32::from(j[3]) << 16),
+                    quantize_unorm16_to_unorm4x8(w),
+                )
+            }
+            ExtraVertexAttr::TerrainMorph { joints, weights_u16 } => {
+                let j = joints.get(idx).copied().unwrap_or([32_768, 65_535, 32_768, 0]);
+                let w = weights_u16.get(idx).copied().unwrap_or([65_535, 65_535, 65_535, 0]);
+                (
+                    u32::from(j[0]) | (u32::from(j[1]) << 16),
+                    u32::from(j[2]) | (u32::from(j[3]) << 16),
+                    quantize_unorm16_to_unorm4x8(w),
+                )
+            }
+            ExtraVertexAttr::Occlusion(occ_uv_bits) => {
+                if let Some(&[ou, ov]) = occ_uv_bits.get(idx) {
+                    (ou, ov, 0)
+                } else {
+                    (0, 0, 0)
+                }
+            }
+            ExtraVertexAttr::None => (0, 0, 0),
         };
         out_vertices.push(NaniteClusterVertex {
             pos_u: [pos[0], pos[1], pos[2], uv[0]],
@@ -726,20 +786,27 @@ fn flush_runtime_cluster(
         let p = positions.get(idx).copied().unwrap_or(center);
         let d = sub3(p, center);
         radius_sq = radius_sq.max(dot3(d, d));
+        if is_terrain_morph {
+            let cy = uvs.get(idx).map_or(p[1], |u| u[1]);
+            let dc = sub3([p[0], cy, p[2]], center);
+            radius_sq = radius_sq.max(dot3(dc, dc));
+        }
     }
     let radius = radius_sq.sqrt().max(1.0e-4);
 
     // Conservative backface cone (meshopt convention).
-    let mut face_normals: Vec<([f32; 3], [f32; 3])> = Vec::with_capacity(local_tris.len());
+    let mut face_normals: Vec<([f32; 3], [f32; 3])> = Vec::with_capacity(
+        local_tris.len().saturating_mul(if is_terrain_morph { 2 } else { 1 }),
+    );
     let mut axis_sum = [0.0_f32; 3];
     for &[li0, li1, li2] in local_tris {
         out_indices.extend_from_slice(&[li0, li1, li2]);
-        let g0 = local_verts[usize::try_from(li0).unwrap_or(0)];
-        let g1 = local_verts[usize::try_from(li1).unwrap_or(0)];
-        let g2 = local_verts[usize::try_from(li2).unwrap_or(0)];
-        let p0 = positions[usize::try_from(g0).unwrap_or(0)];
-        let p1 = positions[usize::try_from(g1).unwrap_or(0)];
-        let p2 = positions[usize::try_from(g2).unwrap_or(0)];
+        let g0 = usize::try_from(local_verts[usize::try_from(li0).unwrap_or(0)]).unwrap_or(0);
+        let g1 = usize::try_from(local_verts[usize::try_from(li1).unwrap_or(0)]).unwrap_or(0);
+        let g2 = usize::try_from(local_verts[usize::try_from(li2).unwrap_or(0)]).unwrap_or(0);
+        let p0 = positions[g0];
+        let p1 = positions[g1];
+        let p2 = positions[g2];
         let raw_n = cross3(sub3(p1, p0), sub3(p2, p0));
         let len = dot3(raw_n, raw_n).sqrt();
         if len > 1.0e-12 {
@@ -748,6 +815,20 @@ fn flush_runtime_cluster(
             axis_sum[1] += n[1];
             axis_sum[2] += n[2];
             face_normals.push((n, p0));
+        }
+        if is_terrain_morph {
+            let c0 = [p0[0], uvs.get(g0).map_or(p0[1], |u| u[1]), p0[2]];
+            let c1 = [p1[0], uvs.get(g1).map_or(p1[1], |u| u[1]), p1[2]];
+            let c2 = [p2[0], uvs.get(g2).map_or(p2[1], |u| u[1]), p2[2]];
+            let raw_c = cross3(sub3(c1, c0), sub3(c2, c0));
+            let clen = dot3(raw_c, raw_c).sqrt();
+            if clen > 1.0e-12 {
+                let nc = [raw_c[0] / clen, raw_c[1] / clen, raw_c[2] / clen];
+                axis_sum[0] += nc[0];
+                axis_sum[1] += nc[1];
+                axis_sum[2] += nc[2];
+                face_normals.push((nc, c0));
+            }
         }
     }
 

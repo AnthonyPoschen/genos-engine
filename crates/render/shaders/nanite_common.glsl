@@ -14,6 +14,7 @@ const uint NANITE_INST_FLAG_SKIN_DQS = 4u;
 const uint NANITE_INST_FLAG_SKIN_CORRECTIVE = 8u;
 const uint NANITE_INST_FLAG_STAT_TRACKED = 16u;
 const uint NANITE_INST_FLAG_VIEWMODEL = 32u;
+const uint NANITE_MAT_TERRAIN = 1u << 24u;
 const float NANITE_SCOPE_PORTAL_EPS = 1.0e-5;
 
 const float NANITE_SKIN_WEIGHT_EPS = 1e-6;
@@ -122,6 +123,26 @@ struct ClusterVertex {
 
 vec3 nanite_vertex_color(ClusterVertex v) {
     return unpackUnorm4x8(v.color_skin.x).rgb;
+}
+
+void nanite_apply_terrain_morph(
+    ClusterVertex v,
+    float blend,
+    inout vec3 local_pos,
+    inout vec3 local_nrm,
+    inout vec3 albedo
+) {
+    const float normal_scale_u16 = 2.0 / 65535.0;
+    float coarse_y = v.normal_v.w;
+    // Keep equal border heights bit-exact even across independent blends.
+    local_pos.y = (blend == 1.0) ? coarse_y : fma(coarse_y - local_pos.y, blend, local_pos.y);
+    uint nx = v.color_skin.y & 0xFFFFu;
+    uint ny = v.color_skin.y >> 16u;
+    uint nz = v.color_skin.z & 0xFFFFu;
+    vec3 coarse_nrm = vec3(float(nx), float(ny), float(nz)) * normal_scale_u16 - 1.0;
+    local_nrm = mix(local_nrm, coarse_nrm, blend);
+    vec3 coarse_albedo = unpackUnorm4x8(v.color_skin.w).rgb;
+    albedo = mix(albedo, coarse_albedo, blend);
 }
 
 void nanite_apply_wind_mat4_blend(

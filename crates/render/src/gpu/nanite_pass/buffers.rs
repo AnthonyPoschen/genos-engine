@@ -167,7 +167,7 @@ pub(super) struct PersistentBuffers {
     pub(super) vertices: Buffer,
     pub(super) indices: Buffer,
     pub(super) residency: Buffer,
-    /// Per-flight `[2]` `Memory::Upload` staging buffers for incremental pool deltas.
+    /// Per-flight `[2]` `Memory::Staging` transfer buffers for incremental pool deltas.
     pub(super) stage_clusters: [Buffer; 2],
     pub(super) stage_vertices: [Buffer; 2],
     pub(super) stage_indices: [Buffer; 2],
@@ -410,6 +410,8 @@ pub(super) fn grow_pool_capacity(needed: u64, min_cap: u64) -> u64 {
     }
 }
 
+pub(super) const MAX_RETAINED_STAGE_BYTES: u64 = 4 << 20;
+
 pub(super) fn ensure_buffer(
     gpu: &Gpu,
     slot: &mut Buffer,
@@ -426,6 +428,61 @@ pub(super) fn ensure_buffer(
     *slot = gpu.make_buffer(size, usage, memory)?;
     *generation = generation.wrapping_add(1);
     Ok(())
+}
+
+/// Ensure a host-RAM `Memory::Staging` transfer-source buffer can hold `needed` bytes,
+/// shrinking oversized buffers once a large burst upload finishes.
+pub(super) fn ensure_staging_buffer(
+    gpu: &Gpu,
+    slot: &mut Buffer,
+    needed: u64,
+) -> Result<(), String> {
+    let size = needed.max(16);
+    if !slot.buffer.is_null()
+        && slot.size >= size
+        && (slot.size <= MAX_RETAINED_STAGE_BYTES || slot.size <= size.saturating_mul(2))
+    {
+        return Ok(());
+    }
+    gpu.destroy_buffer(slot);
+    *slot = gpu.make_buffer(size, USAGE_TRANSFER_SRC, Memory::Staging)?;
+    Ok(())
+}
+
+/// Release large transfer staging buffers for an idle flight slot so burst uploads never pin memory.
+pub(super) fn release_oversized_staging(gpu: &Gpu, bufs: &mut PersistentBuffers, slot: usize) {
+    for buf in [
+        &mut bufs.stage_clusters[slot],
+        &mut bufs.stage_vertices[slot],
+        &mut bufs.stage_indices[slot],
+    ] {
+        if !buf.buffer.is_null() && buf.size > MAX_RETAINED_STAGE_BYTES {
+            gpu.destroy_buffer(buf);
+        }
+    }
+}
+
+/// Free a device geometry pool buffer on a pool-epoch reset before reallocating so world switches
+/// and pool compactions never hold old and new device buffers simultaneously.
+pub(super) fn shrink_device_pool_if_oversized(
+    gpu: &Gpu,
+    slot: &mut Buffer,
+    generation: &mut u64,
+    needed_bytes: u64,
+    min_cap: u64,
+) {
+    const SHRINK_THRESHOLD: u64 = 64 << 20;
+    if slot.buffer.is_null() {
+        return;
+    }
+    let needed = needed_bytes.max(16);
+    let want = grow_pool_capacity(needed, min_cap);
+    let too_small = slot.size < needed;
+    let oversized = slot.size > SHRINK_THRESHOLD && slot.size > want.saturating_add(want / 2);
+    if too_small || oversized {
+        gpu.destroy_buffer(slot);
+        *generation = generation.wrapping_add(1);
+    }
 }
 
 pub(super) fn ensure_sampler_and_hiz(gpu: &Gpu, bufs: &mut PersistentBuffers) -> Result<(), String> {
@@ -532,14 +589,7 @@ pub(super) fn stage_nanite_textures(
         None
     };
     let staged_u64 = u64::try_from(staged.len()).unwrap_or(16);
-    ensure_buffer(
-        gpu,
-        &mut bufs.tex_staging,
-        &mut bufs.buf_generation,
-        staged_u64,
-        USAGE_TRANSFER_SRC,
-        Memory::Upload,
-    )?;
+    ensure_staging_buffer(gpu, &mut bufs.tex_staging, staged_u64)?;
     gpu.write_buffer(&bufs.tex_staging, &staged)?;
     Ok(StagedTextures { color, normal })
 }

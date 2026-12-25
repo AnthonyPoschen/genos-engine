@@ -61,8 +61,8 @@ use crate::foliage::nanite_foliage::{
     WIND_BONES_PER_CHAIN,
 };
 use crate::nanite_scene::{
-    build_runtime_clusters, build_runtime_clusters_skinned, build_runtime_clusters_with_occ,
-    GpuVoxelBrick, NaniteScenePack,
+    build_runtime_clusters, build_runtime_clusters_skinned, build_runtime_clusters_terrain,
+    build_runtime_clusters_with_occ, GpuVoxelBrick, NaniteScenePack,
 };
 use crate::nanite_skin::SkinnedClusterBounds;
 use crate::nanite_vis::{
@@ -124,6 +124,17 @@ pub(crate) fn distant_rigid(object: &Object, eye: [f32; 3], flags: u32) -> bool 
 /// Hybrid HW+SW raster threshold (triangle projected area in square pixels) for rigid world shapes:
 /// large walls/floors/rooms route to HW VisBuffer (`vis_hw`), micro-triangles to SW compute.
 const WORLD_SW_RASTER_TRI_PX: f32 = 32.0;
+const POOL_COMPACT_TRIGGER_BYTES: u64 = 512 << 20;
+const POOL_COMPACT_HARD_CAP_BYTES: u64 = 1536 << 20;
+const POOL_COMPACT_MIN_RECLAIM_BYTES: u64 = 256 << 20;
+const POOL_STALE_FRAMES: u64 = 300;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerrainKind {
+    None,
+    Regional,
+    Morphed,
+}
 
 #[derive(Clone, Debug)]
 struct CachedClusters {
@@ -146,6 +157,13 @@ enum PoolKey {
 struct PoolSlice {
     cluster_base: u32,
     cluster_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PoolEntry {
+    slice: PoolSlice,
+    bytes: u64,
+    last_used_frame: u64,
 }
 
 struct CachedSkinnedMeta {
@@ -351,10 +369,12 @@ impl NaniteFrameUpload {
     }
 }
 
-/// Persistent append-only GPU pool directory and per-frame World -> Nanite scene assembler.
+/// Persistent GPU pool directory (with bounded stale eviction) and per-frame World -> Nanite scene assembler.
 pub(crate) struct NaniteWorldCompiler {
     pool_epoch: u64,
-    pool_map: FastMap<PoolKey, PoolSlice>,
+    frame_seq: u64,
+    pool_compactions: u64,
+    pool_map: FastMap<PoolKey, PoolEntry>,
     skin_meta_cache: FastMap<u64, CachedSkinnedMeta>,
     foliage_meta_cache: FastMap<u64, CachedFoliageMeta>,
     explicit_revision: Option<u64>,
@@ -386,6 +406,8 @@ impl Default for NaniteWorldCompiler {
     fn default() -> Self {
         Self {
             pool_epoch: 1,
+            frame_seq: 0,
+            pool_compactions: 0,
             pool_map: FastMap::default(),
             skin_meta_cache: FastMap::default(),
             foliage_meta_cache: FastMap::default(),
@@ -417,6 +439,87 @@ impl Default for NaniteWorldCompiler {
 }
 
 impl NaniteWorldCompiler {
+    /// Total pooled device geometry bytes across clusters, vertices, and indices.
+    pub(crate) fn pool_total_bytes(&self) -> u64 {
+        u64::from(self.pool_clusters_len)
+            .saturating_mul(112)
+            .saturating_add(u64::from(self.pool_vertices_len).saturating_mul(48))
+            .saturating_add(u64::from(self.pool_indices_len).saturating_mul(4))
+    }
+
+    /// Re-attach an unconsumed `NaniteFrameUpload` (e.g. after a skipped `OUT_OF_DATE` resize
+    /// frame) so its `pool_delta` is never lost before reaching the GPU.
+    pub(crate) fn reclaim_unconsumed_frame(&mut self, mut frame: NaniteFrameUpload) -> NaniteFrameUpload {
+        if let Some(delta) = frame.pool_delta.take() {
+            if frame.pool_epoch == self.pool_epoch {
+                if self.pending_clusters.is_empty()
+                    && self.pending_vertices.is_empty()
+                    && self.pending_indices.is_empty()
+                {
+                    self.pending_cluster_base = delta.cluster_base;
+                    self.pending_vertex_base = delta.vertex_base;
+                    self.pending_index_base = delta.index_base;
+                    self.pending_clusters = delta.clusters;
+                    self.pending_vertices = delta.vertices;
+                    self.pending_indices = delta.indices;
+                } else {
+                    let mut c = delta.clusters;
+                    c.extend_from_slice(&self.pending_clusters);
+                    let mut v = delta.vertices;
+                    v.extend_from_slice(&self.pending_vertices);
+                    let mut i = delta.indices;
+                    i.extend_from_slice(&self.pending_indices);
+                    self.pending_cluster_base = delta.cluster_base;
+                    self.pending_vertex_base = delta.vertex_base;
+                    self.pending_index_base = delta.index_base;
+                    self.pending_clusters = c;
+                    self.pending_vertices = v;
+                    self.pending_indices = i;
+                }
+            }
+        }
+        frame.clear_preserving_capacity();
+        frame
+    }
+
+    /// Compact the GPU geometry pool by bumping `pool_epoch` when streamed-out world geometry
+    /// leaves substantial dead VRAM behind.
+    pub(crate) fn compact_pool_if_needed(
+        &mut self,
+        trigger_bytes: u64,
+        hard_cap_bytes: u64,
+        min_reclaim_bytes: u64,
+        stale_frames: u64,
+    ) -> bool {
+        if !self.pending_clusters.is_empty()
+            || !self.pending_vertices.is_empty()
+            || !self.pending_indices.is_empty()
+            || self.frame_seq < stale_frames
+        {
+            return false;
+        }
+        let total = self.pool_total_bytes();
+        if total < trigger_bytes {
+            return false;
+        }
+        let mut stale_bytes = 0_u64;
+        for entry in self.pool_map.values() {
+            if self.frame_seq.saturating_sub(entry.last_used_frame) >= stale_frames {
+                stale_bytes = stale_bytes.saturating_add(entry.bytes);
+            }
+        }
+        if stale_bytes >= total / 3 || (total >= hard_cap_bytes && stale_bytes >= min_reclaim_bytes) {
+            let entries = self.pool_map.len();
+            self.clear();
+            self.pool_compactions = self.pool_compactions.saturating_add(1);
+            eprintln!(
+                "nanite_pool_compact epoch={} compactions={} before_bytes={} stale_bytes={} entries={}",
+                self.pool_epoch, self.pool_compactions, total, stale_bytes, entries
+            );
+            return true;
+        }
+        false
+    }
     /// Drop all pooled geometry metadata and bump the pool epoch on a world switch.
     pub(crate) fn clear(&mut self) {
         self.pool_epoch = self.pool_epoch.wrapping_add(1).max(1);
@@ -512,8 +615,16 @@ impl NaniteWorldCompiler {
         }
     }
 
-    /// Reset per-frame staging lists while keeping persistent CPU cluster caches warm.
+    /// Reset per-frame staging lists while keeping persistent CPU cluster caches warm,
+    /// compacting the pool first if streamed-out geometry left substantial dead VRAM.
     pub(crate) fn begin_frame(&mut self) {
+        self.frame_seq = self.frame_seq.saturating_add(1);
+        self.compact_pool_if_needed(
+            POOL_COMPACT_TRIGGER_BYTES,
+            POOL_COMPACT_HARD_CAP_BYTES,
+            POOL_COMPACT_MIN_RECLAIM_BYTES,
+            POOL_STALE_FRAMES,
+        );
         self.frame_shapes.clear();
         self.frame_skinned.clear();
         self.frame_cooked.clear();
@@ -672,13 +783,29 @@ impl NaniteWorldCompiler {
             } else {
                 None
             };
-            self.pool_map.insert(PoolKey::FoliageTri(cache_key), tri_slice);
+            let tri_bytes = cluster_payload_bytes(
+                built.clusters.len(),
+                built.vertices.len(),
+                built.indices.len(),
+            );
+            self.pool_map.insert(
+                PoolKey::FoliageTri(cache_key),
+                PoolEntry {
+                    slice: tri_slice,
+                    bytes: tri_bytes,
+                    last_used_frame: self.frame_seq,
+                },
+            );
             if let Some(vidx) = voxel_cluster_idx {
                 self.pool_map.insert(
                     PoolKey::FoliageVoxel(cache_key),
-                    PoolSlice {
-                        cluster_base: vidx,
-                        cluster_count: 1,
+                    PoolEntry {
+                        slice: PoolSlice {
+                            cluster_base: vidx,
+                            cluster_count: 1,
+                        },
+                        bytes: 112,
+                        last_used_frame: self.frame_seq,
                     },
                 );
             }
@@ -691,6 +818,13 @@ impl NaniteWorldCompiler {
                     avg_color: built.avg_color,
                 },
             );
+        } else {
+            if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageTri(cache_key)) {
+                entry.last_used_frame = self.frame_seq;
+            }
+            if let Some(entry) = self.pool_map.get_mut(&PoolKey::FoliageVoxel(cache_key)) {
+                entry.last_used_frame = self.frame_seq;
+            }
         }
         let Some(meta) = self.foliage_meta_cache.get(&cache_key) else {
             return 0;
@@ -869,17 +1003,30 @@ impl NaniteWorldCompiler {
                 return;
             }
             let pool_key = PoolKey::Dag(dag_addr);
-            let slice = if let Some(&existing) = self.pool_map.get(&pool_key) {
-                existing
+            let slice = if let Some(existing) = self.pool_map.get_mut(&pool_key) {
+                existing.last_used_frame = self.frame_seq;
+                existing.slice
             } else {
                 let built = convert_cooked_dag(dag);
+                let bytes = cluster_payload_bytes(
+                    built.clusters.len(),
+                    built.vertices.len(),
+                    built.indices.len(),
+                );
                 let s = self.append_clusters_to_pool(
                     &built.clusters,
                     &built.vertices,
                     &built.indices,
                     true,
                 );
-                self.pool_map.insert(pool_key, s);
+                self.pool_map.insert(
+                    pool_key,
+                    PoolEntry {
+                        slice: s,
+                        bytes,
+                        last_used_frame: self.frame_seq,
+                    },
+                );
                 s
             };
             if slice.cluster_count == 0 {
@@ -899,43 +1046,40 @@ impl NaniteWorldCompiler {
         }
 
         // Runtime-clustered path: Fixed floors/ceilings/walls/solids, un-cooked glTFs, terrain, shaders.
-        let terrain_blend = if (input.material_flags & MAT_TERRAIN) != 0 {
+        // Terrain morphs dynamically on the GPU (`vis_hw.vert`, `cluster_sw_raster.comp`, `vis_shade.comp`)
+        // via `material.normal_atlas_rect.w = -blend`, so each terrain patch is pooled ONCE by `input.key`.
+        let terrain_kind = if (input.material_flags & MAT_TERRAIN) != 0 {
             input
                 .obj_index
                 .and_then(|i| world.objects.get(i))
-                .and_then(|o| match o.kind {
-                    DrawKind::Terrain { blend, .. } => Some(
-                        if crate::gate::guard(crate::gate::TERRAIN_MORPH) {
-                            blend
+                .map_or(TerrainKind::None, |o| match &o.kind {
+                    DrawKind::Terrain { patch, .. } => {
+                        if patch.is_regional() {
+                            TerrainKind::Regional
                         } else {
-                            0.0
-                        },
-                    ),
+                            TerrainKind::Morphed
+                        }
+                    }
                     DrawKind::Fixed(_)
                     | DrawKind::Mesh { .. }
                     | DrawKind::SkinnedMesh { .. }
                     | DrawKind::Shader { .. }
-                    | DrawKind::Particles { .. } => None,
+                    | DrawKind::Particles { .. } => TerrainKind::None,
                 })
         } else {
-            None
+            TerrainKind::None
         };
-        let cache_key = match terrain_blend {
-            Some(blend) => fold_terrain_key(input.key, blend),
-            None => input.key,
-        };
-        let untextured_terrain =
-            (input.material_flags & MAT_TERRAIN) != 0 && input.color_rect[2] <= 0.5;
+        let cache_key = input.key;
         let pool_key = PoolKey::Shape(cache_key);
-        let slice = if let Some(&existing) = self.pool_map.get(&pool_key) {
-            existing
+        let slice = if let Some(existing) = self.pool_map.get_mut(&pool_key) {
+            existing.last_used_frame = self.frame_seq;
+            existing.slice
         } else {
-            let built = build_cached_shape(
-                world,
-                input.source,
-                terrain_blend,
-                untextured_terrain,
-                has_occlusion,
+            let built = build_cached_shape(world, input.source, terrain_kind, has_occlusion);
+            let bytes = cluster_payload_bytes(
+                built.clusters.len(),
+                built.vertices.len(),
+                built.indices.len(),
             );
             let s = self.append_clusters_to_pool(
                 &built.clusters,
@@ -943,7 +1087,14 @@ impl NaniteWorldCompiler {
                 &built.indices,
                 false,
             );
-            self.pool_map.insert(pool_key, s);
+            self.pool_map.insert(
+                pool_key,
+                PoolEntry {
+                    slice: s,
+                    bytes,
+                    last_used_frame: self.frame_seq,
+                },
+            );
             s
         };
         if slice.cluster_count == 0 {
@@ -979,6 +1130,11 @@ impl NaniteWorldCompiler {
         let cache_key = fold_hidden_key(input.key, input.hidden);
         if !self.skin_meta_cache.contains_key(&cache_key) {
             let built = build_cached_skinned_shape(world, input.source, input.hidden);
+            let bytes = cluster_payload_bytes(
+                built.clusters.len(),
+                built.vertices.len(),
+                built.indices.len(),
+            );
             let slice = self.append_clusters_to_pool(
                 &built.clusters,
                 &built.vertices,
@@ -987,7 +1143,14 @@ impl NaniteWorldCompiler {
             );
             let bind_spheres: Vec<[f32; 4]> =
                 built.clusters.iter().map(|c| c.bounds_center_radius).collect();
-            self.pool_map.insert(PoolKey::Skinned(cache_key), slice);
+            self.pool_map.insert(
+                PoolKey::Skinned(cache_key),
+                PoolEntry {
+                    slice,
+                    bytes,
+                    last_used_frame: self.frame_seq,
+                },
+            );
             self.skin_meta_cache.insert(
                 cache_key,
                 CachedSkinnedMeta {
@@ -996,6 +1159,8 @@ impl NaniteWorldCompiler {
                     skin_bounds: built.skin_bounds,
                 },
             );
+        } else if let Some(entry) = self.pool_map.get_mut(&PoolKey::Skinned(cache_key)) {
+            entry.last_used_frame = self.frame_seq;
         }
         let Some(meta) = self.skin_meta_cache.get(&cache_key) else {
             return;
@@ -1435,9 +1600,11 @@ fn make_instance_transform(
 }
 
 #[inline]
-fn fold_terrain_key(key: u64, blend: f32) -> u64 {
-    key.wrapping_mul(0x517c_c1b7_2722_0a95)
-        ^ u64::from(blend.to_bits()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+fn cluster_payload_bytes(clusters: usize, vertices: usize, indices: usize) -> u64 {
+    let c = u64::try_from(clusters).unwrap_or(0).saturating_mul(112);
+    let v = u64::try_from(vertices).unwrap_or(0).saturating_mul(48);
+    let i = u64::try_from(indices).unwrap_or(0).saturating_mul(4);
+    c.saturating_add(v).saturating_add(i)
 }
 
 fn convert_cooked_dag(dag: &ClusterDag) -> CachedClusters {
@@ -1493,12 +1660,68 @@ fn convert_cooked_dag(dag: &ClusterDag) -> CachedClusters {
 fn build_cached_shape(
     world: &World,
     source: &ShapeSource,
-    terrain_blend: Option<f32>,
-    untextured_terrain: bool,
+    terrain_kind: TerrainKind,
     has_occlusion: bool,
 ) -> CachedClusters {
-    const NORMAL_SCALE_U16: f32 = 2.0 / 65_535.0;
-    const INV_U16: f32 = 1.0 / 65_535.0;
+    // Fast indexed path for `DrawKind::Terrain`: read unique vertices + indices directly from
+    // `PackedVertices` without expanding to unindexed triangle soup or re-welding in a HashMap.
+    if terrain_kind != TerrainKind::None {
+        if let ShapeSource::MeshRef { object_index, .. } = source {
+            if let Some(DrawKind::Terrain { patch, .. }) =
+                world.objects.get(*object_index).map(|o| &o.kind)
+            {
+                if let Some((unique, indices)) = patch.vertices.unpacked_indexed() {
+                    if !unique.is_empty()
+                        && !indices.is_empty()
+                        && unique.iter().all(|v| v.shade >= 0.5 && v.shade <= 1.5)
+                    {
+                        let n = unique.len();
+                        let mut positions = Vec::with_capacity(n);
+                        let mut normals = Vec::with_capacity(n);
+                        let mut uvs = Vec::with_capacity(n);
+                        let mut colors = Vec::with_capacity(n);
+                        let mut joints = if terrain_kind == TerrainKind::Morphed {
+                            Vec::with_capacity(n)
+                        } else {
+                            Vec::new()
+                        };
+                        let mut weights = if terrain_kind == TerrainKind::Morphed {
+                            Vec::with_capacity(n)
+                        } else {
+                            Vec::new()
+                        };
+                        for v in unique {
+                            positions.push(v.pos);
+                            normals.push(v.normal);
+                            uvs.push(v.uv);
+                            colors.push(v.albedo);
+                            if terrain_kind == TerrainKind::Morphed {
+                                joints.push(v.joints);
+                                weights.push(v.weights);
+                            }
+                        }
+                        let (clusters, vertices, out_indices) =
+                            if terrain_kind == TerrainKind::Morphed {
+                                build_runtime_clusters_terrain(
+                                    &positions, &normals, &uvs, &colors, &joints, &weights,
+                                    &indices, 0, 0,
+                                )
+                            } else {
+                                build_runtime_clusters(
+                                    &positions, &normals, &uvs, &colors, &indices, 0, 0,
+                                )
+                            };
+                        return CachedClusters {
+                            clusters,
+                            vertices,
+                            indices: out_indices,
+                            skin_bounds: Vec::new(),
+                        };
+                    }
+                }
+            }
+        }
+    }
 
     let verts = build_shape(world, source);
     if verts.is_empty() {
@@ -1515,12 +1738,21 @@ fn build_cached_shape(
     let mut normals = Vec::with_capacity(tri_count * 3);
     let mut uvs = Vec::with_capacity(tri_count * 3);
     let mut colors = Vec::with_capacity(tri_count * 3);
+    let mut joints = if terrain_kind == TerrainKind::Morphed {
+        Vec::with_capacity(tri_count * 3)
+    } else {
+        Vec::new()
+    };
+    let mut weights = if terrain_kind == TerrainKind::Morphed {
+        Vec::with_capacity(tri_count * 3)
+    } else {
+        Vec::new()
+    };
     let mut occ_uv_bits: Vec<[u32; 2]> = if has_occlusion {
         Vec::with_capacity(tri_count * 3)
     } else {
         Vec::new()
     };
-    let blend = terrain_blend.unwrap_or(0.0);
 
     for tri in verts.as_chunks::<3>().0 {
         // Match `gbuffer.frag`: `if (v_shade < 0.5 || v_shade > 1.5) discard;`
@@ -1528,53 +1760,14 @@ fn build_cached_shape(
             continue;
         }
         for v in tri {
-            let mut pos = v.pos;
-            let mut normal = v.normal;
-            let mut albedo = v.albedo;
-            let mut uv = v.uv;
-
-            if blend > 0.0 {
-                // Exact CPU parity with `crates/render/shaders/terrain_morph.glsl`.
-                pos[1] = if (blend - 1.0).abs() <= f32::EPSILON {
-                    uv[1]
-                } else {
-                    (uv[1] - pos[1]).mul_add(blend, pos[1])
-                };
-                let cn = [
-                    f32::from(v.joints[0]) * NORMAL_SCALE_U16 - 1.0,
-                    f32::from(v.joints[1]) * NORMAL_SCALE_U16 - 1.0,
-                    f32::from(v.joints[2]) * NORMAL_SCALE_U16 - 1.0,
-                ];
-                normal = [
-                    normal[0] + (cn[0] - normal[0]) * blend,
-                    normal[1] + (cn[1] - normal[1]) * blend,
-                    normal[2] + (cn[2] - normal[2]) * blend,
-                ];
-                let len2 = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
-                if len2 > 1.0e-12 {
-                    let inv = len2.sqrt().recip();
-                    normal = [normal[0] * inv, normal[1] * inv, normal[2] * inv];
-                }
-                let ca = [
-                    f32::from(v.weights[0]) * INV_U16,
-                    f32::from(v.weights[1]) * INV_U16,
-                    f32::from(v.weights[2]) * INV_U16,
-                ];
-                albedo = [
-                    albedo[0] + (ca[0] - albedo[0]) * blend,
-                    albedo[1] + (ca[1] - albedo[1]) * blend,
-                    albedo[2] + (ca[2] - albedo[2]) * blend,
-                ];
-            }
-            if untextured_terrain {
-                uv = [-1.0, 0.0];
-            }
-
-            positions.push(pos);
-            normals.push(normal);
-            uvs.push(uv);
-            colors.push(albedo);
-            if has_occlusion {
+            positions.push(v.pos);
+            normals.push(v.normal);
+            uvs.push(v.uv);
+            colors.push(v.albedo);
+            if terrain_kind == TerrainKind::Morphed {
+                joints.push(v.joints);
+                weights.push(v.weights);
+            } else if has_occlusion {
                 occ_uv_bits.push([
                     u32::from(v.weights[0]) | (u32::from(v.weights[1]) << 16),
                     u32::from(v.weights[2]) | (u32::from(v.weights[3]) << 16),
@@ -1592,7 +1785,11 @@ fn build_cached_shape(
         };
     }
 
-    let (mut clusters, vertices, indices) = if has_occlusion {
+    let (mut clusters, vertices, indices) = if terrain_kind == TerrainKind::Morphed {
+        build_runtime_clusters_terrain(
+            &positions, &normals, &uvs, &colors, &joints, &weights, &[], 0, 0,
+        )
+    } else if has_occlusion {
         build_runtime_clusters_with_occ(&positions, &normals, &uvs, &colors, &occ_uv_bits, &[], 0, 0)
     } else {
         build_runtime_clusters(&positions, &normals, &uvs, &colors, &[], 0, 0)
@@ -1600,9 +1797,9 @@ fn build_cached_shape(
     // Genos Engine's legacy G-buffer uses `VK_CULL_MODE_NONE` (some fixed shapes
     // such as floors are CW-wound, and one-sided backfaces must still write depth
     // and shade black via `inside_out` in `vis_shade.comp`). Heightfield terrain
-    // (`terrain_blend.is_some()`) is strictly front-facing (`terrain_back_face`),
+    // (`terrain_kind != TerrainKind::None`) is strictly front-facing (`terrain_back_face`),
     // so keep its backface cone culling active.
-    if terrain_blend.is_none() {
+    if terrain_kind == TerrainKind::None {
         for rec in &mut clusters {
             rec.cone_axis_cutoff[3] = 1.0;
         }
@@ -1885,4 +2082,246 @@ fn intern_material(
     materials.push(mat);
     map.insert(key, idx);
     idx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terrain::{TerrainPatch, TerrainSample, TerrainVertex};
+    use crate::world::{identity_pose, Surface};
+    use genos_scene::{Floor, Scene, Vec3};
+
+    fn terrain_world() -> (World, usize, u64) {
+        let mut world = World::from_scene(Scene::empty(Floor {
+            position: Vec3::ZERO,
+            half_x: 4.0,
+            half_z: 4.0,
+            color: [0.5; 3],
+        }));
+        let fine = TerrainSample {
+            height: -2.5,
+            normal: [0.0, 1.0, 0.0],
+            color: [0.0, 1.0, 0.0],
+        };
+        let coarse = TerrainSample {
+            height: -0.8,
+            normal: [0.8, 0.6, 0.0],
+            color: [1.0, 1.0, 1.0],
+        };
+        let corners = [[-2.0, -7.0], [-2.0, -3.0], [2.0, -7.0], [2.0, -3.0]];
+        let verts = [0, 1, 2, 2, 1, 3].map(|i| TerrainVertex::new(corners[i], fine, coarse));
+        let patch = TerrainPatch::new(verts.to_vec());
+        let key = patch.key;
+        let surface = world.surfaces.len();
+        world.surfaces.push(Surface {
+            material_flags: MAT_TERRAIN,
+            ..Surface::default()
+        });
+        let obj_idx = world.objects.len();
+        world.objects.push(Object {
+            hidden: false,
+            affects_light: false,
+            bounds: Bounds {
+                center: [0.0, -1.65, -5.0],
+                half: [2.0, 1.0, 2.0],
+            },
+            kind: DrawKind::Terrain {
+                patch,
+                surface,
+                blend: 0.0,
+            },
+        });
+        (world, obj_idx, key)
+    }
+
+    #[test]
+    fn terrain_morph_reuses_single_pool_entry_across_blends() {
+        let (mut world, obj_idx, key) = terrain_world();
+        let mut compiler = NaniteWorldCompiler::default();
+        let source = ShapeSource::MeshRef {
+            object_index: obj_idx,
+            shade: 1.0,
+        };
+        let mut initial_verts = 0_u32;
+        let mut recycle = None;
+        for step in 0..100_u32 {
+            let blend = f32::from(u16::try_from(step).unwrap_or(0)) / 99.0;
+            if let DrawKind::Terrain { blend: b, .. } = &mut world.objects[obj_idx].kind {
+                *b = blend;
+            }
+            compiler.begin_frame();
+            compiler.push_rigid_shape(
+                &world,
+                &NaniteRigidInput {
+                    key,
+                    model: identity_pose(),
+                    object_id: 1,
+                    color: [1.0; 3],
+                    emission: [0.0; 3],
+                    color_rect: [0.0; 4],
+                    normal_rect: [0.0, 0.0, 0.0, -blend],
+                    cutoff: 0.0,
+                    roughness: 1.0,
+                    metallic: 0.0,
+                    material_flags: MAT_TERRAIN,
+                    two_sided: false,
+                    tracked: false,
+                    grass_cover: 0,
+                    obj_index: Some(obj_idx),
+                    source: &source,
+                },
+            );
+            let frame = compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], recycle);
+            if step == 0 {
+                let delta = frame.pool_delta.as_ref().expect("first frame appends terrain");
+                initial_verts = compiler.pool_vertices_len;
+                assert!(initial_verts > 0);
+                // Bounds must cover both fine (-2.5) and coarse (-0.8) heights.
+                let sphere = delta.clusters[0].bounds_center_radius;
+                assert!(sphere[1] - sphere[3] <= -2.5 + 1.0e-3);
+                assert!(sphere[1] + sphere[3] >= -0.8 - 1.0e-3);
+            } else {
+                assert!(
+                    frame.pool_delta.is_none(),
+                    "blend step {step} must not duplicate terrain geometry"
+                );
+            }
+            assert!((frame.materials[0].normal_atlas_rect[3] + blend).abs() < 1.0e-6);
+            recycle = Some(frame);
+        }
+        assert_eq!(compiler.pool_map.len(), 1);
+        assert_eq!(compiler.pool_vertices_len, initial_verts);
+    }
+
+    #[test]
+    fn pool_compaction_evicts_stale_shapes_and_bumps_epoch() {
+        let (world, _, _) = terrain_world();
+        let mut compiler = NaniteWorldCompiler::default();
+        let box_a = ShapeSource::Box {
+            half: [1.0, 1.0, 1.0],
+            top: true,
+            bottom: true,
+        };
+        let box_b = ShapeSource::Box {
+            half: [2.0, 1.5, 2.0],
+            top: true,
+            bottom: true,
+        };
+        let push = |c: &mut NaniteWorldCompiler, key: u64, src: &ShapeSource| {
+            c.push_rigid_shape(
+                &world,
+                &NaniteRigidInput {
+                    key,
+                    model: identity_pose(),
+                    object_id: 1,
+                    color: [1.0; 3],
+                    emission: [0.0; 3],
+                    color_rect: [0.0; 4],
+                    normal_rect: [0.0; 4],
+                    cutoff: 0.0,
+                    roughness: 1.0,
+                    metallic: 0.0,
+                    material_flags: 0,
+                    two_sided: false,
+                    tracked: false,
+                    grass_cover: 0,
+                    obj_index: None,
+                    source: src,
+                },
+            );
+        };
+
+        compiler.begin_frame();
+        push(&mut compiler, 101, &box_a);
+        push(&mut compiler, 202, &box_b);
+        push(&mut compiler, 203, &box_b);
+        push(&mut compiler, 204, &box_b);
+        let _ = compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], None);
+        let bytes_all = compiler.pool_total_bytes();
+        let epoch_before = compiler.pool_epoch;
+        assert_eq!(compiler.pool_map.len(), 4);
+
+        for _ in 0..10 {
+            compiler.begin_frame();
+            push(&mut compiler, 202, &box_b);
+            push(&mut compiler, 203, &box_b);
+            push(&mut compiler, 204, &box_b);
+            let _ = compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], None);
+        }
+
+        // 1/4 stale (< 1/3) and below `min_reclaim_bytes` must NOT trigger a full pool rebuild.
+        assert!(!compiler.compact_pool_if_needed(1, 1, u64::MAX, 5));
+        assert_eq!(compiler.pool_epoch, epoch_before);
+
+        assert!(compiler.compact_pool_if_needed(1, 1, 1, 5));
+        assert_eq!(compiler.pool_epoch, epoch_before + 1);
+        assert!(compiler.pool_map.is_empty());
+
+        compiler.begin_frame();
+        push(&mut compiler, 202, &box_b);
+        let frame = compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], None);
+        assert!(frame.pool_delta.is_some());
+        assert_eq!(compiler.pool_map.len(), 1);
+        assert!(compiler.pool_total_bytes() < bytes_all);
+    }
+
+    #[test]
+    fn reclaim_unconsumed_frame_preserves_pending_pool_delta() {
+        let (world, _, _) = terrain_world();
+        let mut compiler = NaniteWorldCompiler::default();
+        let box_a = ShapeSource::Box {
+            half: [1.0, 1.0, 1.0],
+            top: true,
+            bottom: true,
+        };
+        let box_b = ShapeSource::Box {
+            half: [2.0, 1.5, 2.0],
+            top: true,
+            bottom: true,
+        };
+        let push = |c: &mut NaniteWorldCompiler, key: u64, src: &ShapeSource| {
+            c.push_rigid_shape(
+                &world,
+                &NaniteRigidInput {
+                    key,
+                    model: identity_pose(),
+                    object_id: 1,
+                    color: [1.0; 3],
+                    emission: [0.0; 3],
+                    color_rect: [0.0; 4],
+                    normal_rect: [0.0; 4],
+                    cutoff: 0.0,
+                    roughness: 1.0,
+                    metallic: 0.0,
+                    material_flags: 0,
+                    two_sided: false,
+                    tracked: false,
+                    grass_cover: 0,
+                    obj_index: None,
+                    source: src,
+                },
+            );
+        };
+
+        compiler.begin_frame();
+        push(&mut compiler, 101, &box_a);
+        let skipped = compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], None);
+        let verts_a = skipped.pool_delta.as_ref().expect("delta A").vertices.len();
+
+        let recycled = compiler.reclaim_unconsumed_frame(skipped);
+        compiler.begin_frame();
+        push(&mut compiler, 101, &box_a);
+        push(&mut compiler, 202, &box_b);
+        let frame2 =
+            compiler.finish_frame(&world, [0.0; 3], 0.0, 0.0, [0.0, 0.0, -1.0], Some(recycled));
+        let delta2 = frame2.pool_delta.as_ref().expect("merged delta A+B");
+        assert_eq!(delta2.cluster_base, 0);
+        assert_eq!(delta2.vertex_base, 0);
+        assert_eq!(delta2.index_base, 0);
+        assert!(delta2.vertices.len() > verts_a);
+        assert_eq!(
+            u32::try_from(delta2.vertices.len()).unwrap_or(0),
+            compiler.pool_vertices_len
+        );
+    }
 }

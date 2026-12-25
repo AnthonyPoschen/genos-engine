@@ -1357,6 +1357,10 @@ impl Renderer {
             && (world.projectors.is_empty() || !crate::gate::guard(crate::gate::PROJECTORS));
         let mut ready = self.prepare_visible(world, &pack.draws, nanite_rigid && single_view);
         checkpoint("prepare");
+        if let Some(unconsumed) = self.gpu.nanite_frame.take() {
+            let recycled = self.nanite_world.reclaim_unconsumed_frame(unconsumed);
+            self.gpu.nanite_frame_recycle = Some(recycled);
+        }
         self.nanite_world.begin_frame();
         let mut nanite_skip_instance = Vec::new();
         let mut nanite_plant_candidates = 0_usize;

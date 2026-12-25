@@ -760,7 +760,7 @@ pub(super) fn ensure_hw_vis_pipeline(gpu: &Gpu, hw: &mut HwVisStage) -> Result<(
         BindingDesc { binding: 5, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 6, kind: DESC_UNIFORM_BUFFER, count: 1, stages: FRAGMENT_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 7, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT, samplers: null() },
-        BindingDesc { binding: 8, kind: DESC_STORAGE_BUFFER, count: 1, stages: FRAGMENT_STAGE_BIT, samplers: null() },
+        BindingDesc { binding: 8, kind: DESC_STORAGE_BUFFER, count: 1, stages: VERTEX_STAGE_BIT | FRAGMENT_STAGE_BIT, samplers: null() },
         BindingDesc { binding: 9, kind: DESC_COMBINED_SAMPLER, count: 1, stages: FRAGMENT_STAGE_BIT, samplers: null() },
     ];
     let (dl, dp, sets) = create_desc_layout_and_sets(gpu, &bindings, 2, "nanite hw vis desc")?;

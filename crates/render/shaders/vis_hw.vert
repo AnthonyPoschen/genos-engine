@@ -46,6 +46,10 @@ layout(std430, binding = 7) readonly buffer Clusters {
     GpuClusterRecord clusters[];
 };
 
+layout(std430, binding = 8) readonly buffer Materials {
+    NaniteMaterialDesc materials[];
+};
+
 #include "nanite_skin_dqs.glsl"
 
 void main() {
@@ -54,6 +58,7 @@ void main() {
     uint inst_idx = vc.x;
     uint cluster_idx = vc.y;
     GpuInstanceTransform inst = instances[inst_idx];
+    uint mat_id = nanite_resolve_material_id(inst, clusters[cluster_idx]);
     vec3 local_pos = in_pos_u.xyz;
     uint flags = nanite_inst_flags(inst);
     uint skin_count = nanite_inst_skin_count(inst);
@@ -69,6 +74,17 @@ void main() {
         uint idx1 = min(skin_base + min(j1, skin_count - 1u), bone_len - 1u);
         vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
         nanite_apply_wind_mat4_blend(local_pos, dummy_nrm, in_color_skin, bone_matrices[idx0], bone_matrices[idx1]);
+    } else {
+        uint mat_len = uint(materials.length());
+        if (mat_len > 0u) {
+            NaniteMaterialDesc mat = materials[min(mat_id, mat_len - 1u)];
+            if ((mat.extra_flags.x & NANITE_MAT_TERRAIN) != 0u) {
+                float blend = -mat.normal_atlas_rect.w;
+                if (blend > 0.0) {
+                    local_pos.y = (blend == 1.0) ? in_uv_v : fma(in_uv_v - local_pos.y, blend, local_pos.y);
+                }
+            }
+        }
     }
     vec3 world_pos = nanite_transform_point(inst, local_pos);
     gl_Position = pc.view_proj * vec4(world_pos, 1.0);
@@ -76,5 +92,5 @@ void main() {
     out_is_viewmodel = ((flags & NANITE_INST_FLAG_VIEWMODEL) != 0u) ? 1u : 0u;
     out_world_pos = world_pos;
     out_uv = vec2(in_pos_u.w, in_uv_v);
-    out_mat_id = nanite_resolve_material_id(inst, clusters[cluster_idx]);
+    out_mat_id = mat_id;
 }

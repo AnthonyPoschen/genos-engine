@@ -89,6 +89,7 @@ shared GpuInstanceTransform s_inst;
 shared bool s_mirrored;
 shared uint s_is_viewmodel;
 shared bool s_is_terrain;
+shared float s_terrain_blend;
 shared bool s_is_masked;
 shared float s_mat_cutoff;
 shared vec4 s_mat_color_rect;
@@ -141,6 +142,7 @@ void main() {
         s_is_viewmodel = ((nanite_inst_flags(s_inst) & NANITE_INST_FLAG_VIEWMODEL) != 0u) ? 1u : 0u;
         s_far_exceeded = 0u;
         s_is_terrain = false;
+        s_terrain_blend = 0.0;
         s_is_masked = false;
         s_mat_cutoff = 0.0;
         s_mat_color_rect = vec4(0.0);
@@ -149,6 +151,7 @@ void main() {
             uint mat_id = nanite_resolve_material_id(s_inst, rec);
             NaniteMaterialDesc mat = materials[min(mat_id, mat_len - 1u)];
             s_is_terrain = (mat.extra_flags.x & MAT_TERRAIN) != 0u;
+            s_terrain_blend = s_is_terrain ? max(-mat.normal_atlas_rect.w, 0.0) : 0.0;
             s_mat_cutoff = mat.base_color_factor.a;
             s_mat_color_rect = mat.color_atlas_rect;
             s_is_masked = (s_mat_cutoff > 0.0) && (s_mat_color_rect.z > 0.5);
@@ -180,6 +183,11 @@ void main() {
             uint idx1 = min(skin_base + min(j1, skin_count - 1u), bone_len - 1u);
             vec3 dummy_nrm = vec3(0.0, 1.0, 0.0);
             nanite_apply_wind_mat4_blend(local_pos, dummy_nrm, vert.color_skin, bone_matrices[idx0], bone_matrices[idx1]);
+        } else if (s_terrain_blend > 0.0) {
+            float coarse_y = vert.normal_v.w;
+            local_pos.y = (s_terrain_blend == 1.0)
+                ? coarse_y
+                : fma(coarse_y - local_pos.y, s_terrain_blend, local_pos.y);
         }
         vec3 world_pos = nanite_transform_point(s_inst, local_pos);
         s_world_pos[lane] = world_pos;

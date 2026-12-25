@@ -113,6 +113,20 @@ impl PackedVertices {
     pub fn corners(&self) -> impl Iterator<Item = GpuVertex> + '_ {
         (0..self.len()).map(|i| self.corner(i))
     }
+
+    /// Borrow the unique vertex slice and unpacked corner indices when this patch is already indexed.
+    pub(crate) fn unpacked_indexed(&self) -> Option<(&[GpuVertex], Vec<u32>)> {
+        let count = usize::try_from(self.indexed_corners?).ok()?;
+        let suffix = count.div_ceil(WORDS as usize);
+        let vert_end = self.records.len().checked_sub(suffix)?;
+        let mut indices = Vec::with_capacity(count);
+        for &record in &self.records[vert_end..] {
+            let words = bits(record);
+            let take = (count - indices.len()).min(WORDS as usize);
+            indices.extend_from_slice(&words[..take]);
+        }
+        Some((&self.records[..vert_end], indices))
+    }
 }
 
 impl MeshPool {

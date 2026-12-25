@@ -618,7 +618,11 @@ void main() {
     vec3 ln0 = v0.normal_v.xyz;
     vec3 ln1 = v1.normal_v.xyz;
     vec3 ln2 = v2.normal_v.xyz;
+    vec3 vc0 = nanite_vertex_color(v0);
+    vec3 vc1 = nanite_vertex_color(v1);
+    vec3 vc2 = nanite_vertex_color(v2);
 
+    bool is_terrain = (high_flags & 1u) != 0u;
     uint inst_flags = nanite_inst_flags(inst);
     uint skin_count = nanite_inst_skin_count(inst);
     if ((inst_flags & NANITE_INST_FLAG_SKIN_DQS) != 0u) {
@@ -649,6 +653,13 @@ void main() {
             bone_matrices[min(skin_base + min(j20, skin_count - 1u), bone_len - 1u)],
             bone_matrices[min(skin_base + min(j21, skin_count - 1u), bone_len - 1u)]
         );
+    } else if (is_terrain) {
+        float terrain_blend = -mat.normal_atlas_rect.w;
+        if (terrain_blend > 0.0) {
+            nanite_apply_terrain_morph(v0, terrain_blend, lp0, ln0, vc0);
+            nanite_apply_terrain_morph(v1, terrain_blend, lp1, ln1, vc1);
+            nanite_apply_terrain_morph(v2, terrain_blend, lp2, ln2, vc2);
+        }
     }
 
     vec3 p0 = nanite_transform_point(inst, lp0);
@@ -688,13 +699,9 @@ void main() {
     vec2 ddx_uv = uv_dx - uv;
     vec2 ddy_uv = uv_dy - uv;
 
-    vec3 vc0 = nanite_vertex_color(v0);
-    vec3 vc1 = nanite_vertex_color(v1);
-    vec3 vc2 = nanite_vertex_color(v2);
     vec3 vertex_color = vc0 * bary.x + vc1 * bary.y + vc2 * bary.z;
 
     bool two_sided = ((low_flags & 128u) != 0u) || ((nanite_inst_flags(inst) & 1u) != 0u);
-    bool is_terrain = (high_flags & 1u) != 0u;
     vec3 from_eye = world_pos - u.cam_pos_and_pad.xyz;
     vec3 to_eye = (u.view_forward_and_ortho.w > 0.0) ? -u.view_forward_and_ortho.xyz : -from_eye;
     vec3 face = cross(p1 - p0, p2 - p0);

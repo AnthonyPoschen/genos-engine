@@ -332,7 +332,7 @@ impl Gpu {
         let gen = &mut pass.bufs.buf_generation;
         ensure_buffer(self, &mut pass.bufs.cull_ubo, gen, ubo_bytes, USAGE_UNIFORM | USAGE_TRANSFER_DST, Memory::Upload)?;
         self.write_buffer(&pass.bufs.cull_ubo, pod_bytes(&uniforms))?;
-        ensure_buffer(self, &mut pass.bufs.stage_clusters[0], gen, cluster_bytes, USAGE_TRANSFER_SRC, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.stage_clusters[0], gen, cluster_bytes, USAGE_TRANSFER_SRC, Memory::Staging)?;
         self.write_buffer(&pass.bufs.stage_clusters[0], pod_slice(clusters))?;
         ensure_buffer(self, &mut pass.bufs.clusters, gen, cluster_bytes, USAGE_STORAGE | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.residency, gen, residency_bytes, USAGE_STORAGE | USAGE_TRANSFER_DST, Memory::Device)?;
@@ -473,10 +473,10 @@ impl Gpu {
         let vert_bytes = u64::try_from(size_of_val(input.vertices)).map_err(|_| "vertex size".to_string())?;
         let idx_bytes = u64::try_from(size_of_val(input.indices)).map_err(|_| "index size".to_string())?;
         let mat_bytes = u64::try_from(size_of_val(mats)).map_err(|_| "material size".to_string())?;
-        ensure_buffer(self, &mut pass.bufs.stage_vertices[0], gen, vert_bytes, USAGE_TRANSFER_SRC, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.stage_vertices[0], gen, vert_bytes, USAGE_TRANSFER_SRC, Memory::Staging)?;
         self.write_buffer(&pass.bufs.stage_vertices[0], pod_slice(input.vertices))?;
         ensure_buffer(self, &mut pass.bufs.vertices, gen, vert_bytes, USAGE_STORAGE | USAGE_VERTEX | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::Device)?;
-        ensure_buffer(self, &mut pass.bufs.stage_indices[0], gen, idx_bytes, USAGE_TRANSFER_SRC, Memory::Upload)?;
+        ensure_buffer(self, &mut pass.bufs.stage_indices[0], gen, idx_bytes, USAGE_TRANSFER_SRC, Memory::Staging)?;
         self.write_buffer(&pass.bufs.stage_indices[0], pod_slice(input.indices))?;
         ensure_buffer(self, &mut pass.bufs.indices, gen, idx_bytes, USAGE_STORAGE | USAGE_INDEX | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, Memory::Device)?;
         ensure_buffer(self, &mut pass.bufs.materials[0], gen, mat_bytes, USAGE_STORAGE, Memory::Upload)?;
