@@ -80,7 +80,9 @@ impl Gpu {
         let location = std::panic::Location::caller();
         let memory_type = index.map_or_else(|| "none".into(), |i| i.to_string());
         let flags = index.map_or(0, |i| self.memory_props.types[i as usize]);
-        eprintln!("gpu_allocation_failed frame={} result={result} requested_bytes={bytes} resource={resource} memory={kind:?} type={memory_type} flags={flags:#x} site={location}", self.presented);
+        let line = format!("gpu_allocation_failed frame={} result={result} requested_bytes={bytes} resource={resource} memory={kind:?} type={memory_type} flags={flags:#x} site={location}", self.presented);
+        eprintln!("{line}");
+        self.allocation_failure.set(Some(line));
         self.log_memory("failure");
         if self.presentation.is_some() {
             super::traffic::log_largest_allocations(self.presented);

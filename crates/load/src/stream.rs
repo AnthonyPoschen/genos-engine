@@ -417,12 +417,26 @@ impl Streamer {
         base_ms: f32,
         frame_budget_ms: f32,
     ) {
+        self.step_with_staging(budget, views, base_ms, frame_budget_ms, false);
+    }
+
+    /// Shared-memory devices need room for the staging copy on the same heap.
+    pub fn step_with_staging(
+        &mut self,
+        budget: &Budget,
+        views: &[TextureView],
+        base_ms: f32,
+        frame_budget_ms: f32,
+        local_staging: bool,
+    ) {
         self.frame = self.frame.saturating_add(1);
         self.complete_uploads();
         self.apply_views(views);
         self.evict_pressure(budget);
         let admit = self.admit(base_ms, frame_budget_ms);
-        self.load(budget, admit);
+        let free = budget.ceiling().saturating_sub(budget.heap_usage);
+        let upload = if local_staging { free / 2 } else { free };
+        self.load(budget, admit, upload);
         self.count_sample_holes();
     }
 
@@ -590,8 +604,8 @@ impl Streamer {
         admit
     }
 
-    fn load(&mut self, budget: &Budget, mut admit: u64) {
-        if !self.transfer_ready && !self.pending.is_empty() {
+    fn load(&mut self, budget: &Budget, mut admit: u64, mut upload: u64) {
+        if !self.transfer_ready {
             return;
         }
         // The starvation floor. `admit` comes from the time a frame leaves
@@ -627,7 +641,7 @@ impl Streamer {
                 }
                 floor = false;
                 admitted = true;
-                if !budget.admits(self.committed, bytes) {
+                if bytes > upload || !budget.admits(self.committed, bytes) {
                     self.refused = self.refused.saturating_add(1);
                     continue;
                 }
@@ -639,6 +653,7 @@ impl Streamer {
                     bytes,
                     submitted: self.frame,
                 });
+                upload -= bytes;
                 admit = admit.saturating_sub(bytes);
                 progress = true;
             }
@@ -1335,6 +1350,40 @@ mod tests {
         assert_eq!(stream.bytes_per_ms(), 1 << 20);
         assert!(stream.holds_memory(0, 0), "the old one-byte rate stranded the new atlas");
         assert!(!stream.is_resident(0, 0), "the upload still needs its fence");
+    }
+
+    #[test]
+    fn uploads_share_the_free_heap_and_recover_when_pressure_lifts() {
+        for (local_staging, bytes) in [(false, 256), (true, 512)] {
+            let mut stream = Streamer::new(0, 0.0, 0);
+            stream.add_texture(8, 8, &[256, 64, 4]);
+            flood(&mut stream);
+            let view = [TextureView {
+                index: 0,
+                distance: 1.0,
+                visible: true,
+                derivatives: Some(near_derivatives(8)),
+            }];
+            let mut budget = byte_budget(2048, 512);
+            budget.heap_usage = budget.ceiling() - bytes;
+            stream.set_transfer_ready(false);
+            stream.step_with_staging(&budget, &view, 1., 16., local_staging);
+            assert!(stream.pending_copies().is_empty());
+            stream.set_transfer_ready(true);
+            stream.step_with_staging(&budget, &view, 1., 16., local_staging);
+            assert_eq!(stream.committed(), 68);
+            budget.heap_usage = budget.ceiling();
+            for _ in 0..=STARVE_FRAMES {
+                stream.step_with_staging(&budget, &view, 40., 16., local_staging);
+                assert!(stream.pending_copies().is_empty());
+                assert_eq!(stream.finest_resident(0), Some(1));
+            }
+            budget.heap_usage = 0;
+            for _ in 0..=STARVE_FRAMES + 1 {
+                stream.step_with_staging(&budget, &view, 1., 16., local_staging);
+            }
+            assert_eq!(stream.finest_resident(0), Some(0));
+        }
     }
 
     #[test]

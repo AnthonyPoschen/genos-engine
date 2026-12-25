@@ -1011,6 +1011,16 @@ impl Renderer {
         self.gpu.device_bytes.get()
     }
 
+    /// Return the latest failed allocation, even if a smaller retry succeeded.
+    pub fn take_allocation_failure(&self) -> Option<String> {
+        self.gpu.allocation_failure.take()
+    }
+
+    /// A change can retire all sampled images before the next frame completes.
+    pub fn materials_changed(&self, world: &World) -> bool {
+        !self.gpu.materials_current(world)
+    }
+
     /// Window allocations grouped by call site. Driver heap usage includes
     /// resources outside the allocation tracker. Field and mip bytes overlap sites.
     #[must_use]
@@ -2453,6 +2463,7 @@ struct Gpu {
     /// Device images that received a real transfer copy.
     stream_pages: Vec<StreamPage>,
     preview_materials: bool,
+    allocation_failure: std::cell::Cell<Option<String>>,
     saved_materials: std::cell::Cell<Option<Box<preview_materials::Saved>>>,
     /// Signalled by a transfer submit the next graphics submit must see.
     transfer_done: Handle,
@@ -3486,6 +3497,7 @@ impl Gpu {
                 stream_sources: Vec::new(),
                 stream_pages: Vec::new(),
                 preview_materials: false,
+                allocation_failure: std::cell::Cell::new(None),
                 saved_materials: std::cell::Cell::new(None),
                 transfer_done: std::ptr::null_mut(),
                 transfer_wait: false,
@@ -5500,11 +5512,11 @@ impl Gpu {
         Ok(Duration::from_nanos(nanos.round() as u64))
     }
 
-    fn idle_device(&self) {
+    fn idle_device(&self) -> VkResult {
         self.presenter.wait();
         let wait = self.fns.device_wait;
         let device = self.device;
-        block(|| unsafe { wait(device) });
+        block(|| unsafe { wait(device) })
     }
 
     /// Wait until `fence` signals. A short wait stays on this thread. A longer
@@ -6730,7 +6742,8 @@ impl Gpu {
             }
             return Ok(());
         }
-        self.idle_device();
+        check(self.idle_device(), "vkDeviceWaitIdle before texture change")?;
+        self.budget_tick = 0;
         self.transfer_busy = false;
         self.transfer_bytes = 0;
         if !preview && self.restore_materials(world) {
@@ -8198,7 +8211,10 @@ impl Gpu {
         self.streamer
             .set_transfer_ready(!self.transfer_busy || ready);
         let budget = self.vram;
-        self.streamer.step(&budget, views, base_ms, FRAME_BUDGET_MS);
+        let local_staging = !(0..self.memory_props.count)
+            .any(|i| self.memory_props.types[i as usize] & 7 == 6);
+        self.streamer
+            .step_with_staging(&budget, views, base_ms, FRAME_BUDGET_MS, local_staging);
         self.reclaim_unheld();
         Ok(())
     }
@@ -8206,7 +8222,7 @@ impl Gpu {
     fn refresh_vram(&mut self, non_texture: u64) {
         self.budget_tick = self.budget_tick.wrapping_add(1);
         if self.heap_override.is_none()
-            && (self.budget_tick == 1 || self.budget_tick.is_multiple_of(4))
+            && (self.transfer_busy || self.budget_tick == 1 || self.budget_tick.is_multiple_of(4))
         {
             self.query_heaps();
         }
@@ -10236,7 +10252,13 @@ fn check(result: VkResult, what: &str) -> Result<(), String> {
     if result == VK_SUCCESS {
         Ok(())
     } else {
-        Err(format!("{what} failed: {result}"))
+        let name = match result {
+            -1 => "VK_ERROR_OUT_OF_HOST_MEMORY",
+            -2 => "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+            -4 => "VK_ERROR_DEVICE_LOST",
+            _ => return Err(format!("{what} failed: {result}")),
+        };
+        Err(format!("{what} failed: {result} ({name})"))
     }
 }
 

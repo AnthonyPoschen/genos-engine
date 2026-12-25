@@ -355,6 +355,29 @@ fn the_frame_streamer_is_read_back() {
 }
 
 #[test]
+fn heap_pressure_defers_refinement_without_losing_the_fallback() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let world = world();
+    let camera = Camera::new(0.0, 4.0, 0.0);
+    renderer.set_heap_budget_override(Some((4 << 30, 4 << 30)));
+    for _ in 0..6 {
+        draw(window, renderer, &world, &camera);
+    }
+    assert_eq!(renderer.material_texel(), [127, 127]);
+    assert!(renderer.material_stats().refused > 0);
+    renderer.set_heap_budget_override(Some((4 << 30, 1 << 30)));
+    for _ in 0..128 {
+        draw(window, renderer, &world, &camera);
+        if renderer.material_texel() == [255, 255] {
+            break;
+        }
+    }
+    assert_eq!(renderer.material_texel(), [255, 255]);
+}
+
+#[test]
 fn an_evicted_mip_can_be_uploaded_again_after_staging_is_cleared() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
@@ -508,6 +531,9 @@ fn an_out_of_device_memory_retry_frees_device_memory() {
     let before = renderer.device_bytes();
     renderer.fail_next_device_allocs(1);
     let retried = renderer.retry_texture_alloc();
+    let event = renderer.take_allocation_failure().expect("the failed request must survive the retry");
+    assert!(event.contains("result=injected") && event.contains("requested_bytes="));
+    assert!(renderer.take_allocation_failure().is_none());
     let after = renderer.device_bytes();
     let pages_after = renderer.material_page_bytes();
     let dropped = before.saturating_sub(after);
