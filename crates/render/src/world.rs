@@ -909,6 +909,9 @@ impl World {
 
     /// Return the pre-cooked `.gcook` v3 [`genos_load::ClusterDag`] for `object_index`, if any.
     pub fn cooked_dag(&self, object_index: usize) -> Option<&std::sync::Arc<genos_load::ClusterDag>> {
+        if self.cooked_dags.is_empty() {
+            return None;
+        }
         self.cooked_dags.get(&object_index)
     }
 

@@ -411,7 +411,7 @@ impl Gpu {
         interleave_legacy: bool,
         draw_overlay: bool,
     ) -> Result<(), String> {
-        let Some(frame) = self.nanite_frame.take() else {
+        let Some(mut frame) = self.nanite_frame.take() else {
             if interleave_legacy {
                 self.raster_scene_after_nanite(self.framebuffer, width, height, view_proj, draw_overlay);
             }
@@ -426,6 +426,8 @@ impl Gpu {
             || width == 0
             || height == 0
         {
+            frame.clear_preserving_capacity();
+            self.nanite_frame_recycle = Some(frame);
             if interleave_legacy {
                 self.raster_scene_after_nanite(self.framebuffer, width, height, view_proj, draw_overlay);
             }
@@ -457,6 +459,8 @@ impl Gpu {
             draw_overlay,
         );
         self.nanite_pass = pass;
+        frame.clear_preserving_capacity();
+        self.nanite_frame_recycle = Some(frame);
         result
     }
 

@@ -7,8 +7,51 @@
 //! `world.nanite_batches` into a frame upload payload with geometry-hash caching.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
+
+#[derive(Default)]
+struct FastFxHasher(u64);
+
+impl Hasher for FastFxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            let word = u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            h = (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        for &b in chunks.remainder() {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        let v = u64::try_from(i).unwrap_or(u64::MAX);
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastFxHasher>>;
+type FastSet<K> = HashSet<K, BuildHasherDefault<FastFxHasher>>;
 
 use genos_load::ClusterDag;
 
@@ -136,11 +179,11 @@ struct ShapeSubmission {
     slice: PoolSlice,
     model: [f32; 16],
     object_id: u32,
+    mat_idx: u32,
     two_sided: bool,
     tracked: bool,
     viewmodel: bool,
     grass_cover: u32,
-    material: NaniteMaterialDesc,
 }
 
 struct SkinnedSubmission {
@@ -148,11 +191,11 @@ struct SkinnedSubmission {
     slice: PoolSlice,
     model: [f32; 16],
     object_id: u32,
+    mat_idx: u32,
     two_sided: bool,
     viewmodel: bool,
     skin_base: u32,
     skin_count: u32,
-    material: NaniteMaterialDesc,
     expanded_spheres: Vec<[f32; 4]>,
     pose_moved: bool,
 }
@@ -261,6 +304,7 @@ pub(crate) struct NanitePoolDelta {
 }
 
 /// Per-frame merged Nanite payload consumed by `Gpu::record_nanite_vis_and_depth`.
+#[derive(Default)]
 pub(crate) struct NaniteFrameUpload {
     pub pool_epoch: u64,
     pub pool_delta: Option<NanitePoolDelta>,
@@ -286,12 +330,33 @@ pub(crate) struct NaniteFrameUpload {
     pub view_forward: [f32; 3],
 }
 
+impl NaniteFrameUpload {
+    /// Reset per-frame slices while retaining heap capacities across frames to avoid
+    /// per-frame `mmap`/`munmap` page faults on large `candidates` / `instances` buffers.
+    pub(crate) fn clear_preserving_capacity(&mut self) {
+        self.pool_delta = None;
+        self.color_atlas_override = None;
+        self.has_color_override = false;
+        self.instances_hash = 0;
+        self.instances.clear();
+        self.materials.clear();
+        self.candidates.clear();
+        self.voxel_bricks.clear();
+        self.bone_matrices.clear();
+        self.grass_cover.clear();
+        self.dyn_spheres.clear();
+        self.has_work = false;
+        self.tracked_candidates = 0;
+        self.tracked_batches = 0;
+    }
+}
+
 /// Persistent append-only GPU pool directory and per-frame World -> Nanite scene assembler.
 pub(crate) struct NaniteWorldCompiler {
     pool_epoch: u64,
-    pool_map: HashMap<PoolKey, PoolSlice>,
-    skin_meta_cache: HashMap<u64, CachedSkinnedMeta>,
-    foliage_meta_cache: HashMap<u64, CachedFoliageMeta>,
+    pool_map: FastMap<PoolKey, PoolSlice>,
+    skin_meta_cache: FastMap<u64, CachedSkinnedMeta>,
+    foliage_meta_cache: FastMap<u64, CachedFoliageMeta>,
     explicit_revision: Option<u64>,
     explicit_cache: Option<CachedExplicit>,
     pool_clusters_len: u32,
@@ -308,18 +373,22 @@ pub(crate) struct NaniteWorldCompiler {
     frame_shapes: Vec<ShapeSubmission>,
     frame_skinned: Vec<SkinnedSubmission>,
     frame_cooked: Vec<CookedSubmission>,
-    frame_cooked_map: HashMap<(usize, [u32; 16]), usize>,
+    frame_cooked_map: FastMap<(usize, [u32; 16]), usize>,
     frame_plants: Vec<PlantBatchSubmission>,
     frame_grass_cover: Vec<BoneDualQuat>,
+    frame_materials: Vec<NaniteMaterialDesc>,
+    frame_material_map: FastMap<[u32; 24], u32>,
+    last_material: Option<([u32; 24], u32)>,
+    frame_tracked_keys: FastSet<u64>,
 }
 
 impl Default for NaniteWorldCompiler {
     fn default() -> Self {
         Self {
             pool_epoch: 1,
-            pool_map: HashMap::new(),
-            skin_meta_cache: HashMap::new(),
-            foliage_meta_cache: HashMap::new(),
+            pool_map: FastMap::default(),
+            skin_meta_cache: FastMap::default(),
+            foliage_meta_cache: FastMap::default(),
             explicit_revision: None,
             explicit_cache: None,
             pool_clusters_len: 0,
@@ -336,9 +405,13 @@ impl Default for NaniteWorldCompiler {
             frame_shapes: Vec::new(),
             frame_skinned: Vec::new(),
             frame_cooked: Vec::new(),
-            frame_cooked_map: HashMap::new(),
+            frame_cooked_map: FastMap::default(),
             frame_plants: Vec::new(),
             frame_grass_cover: Vec::new(),
+            frame_materials: Vec::new(),
+            frame_material_map: FastMap::default(),
+            last_material: None,
+            frame_tracked_keys: FastSet::default(),
         }
     }
 }
@@ -369,6 +442,10 @@ impl NaniteWorldCompiler {
         self.frame_cooked_map.clear();
         self.frame_plants.clear();
         self.frame_grass_cover.clear();
+        self.frame_materials.clear();
+        self.frame_material_map.clear();
+        self.last_material = None;
+        self.frame_tracked_keys.clear();
     }
 
     fn append_clusters_to_pool(
@@ -443,6 +520,30 @@ impl NaniteWorldCompiler {
         self.frame_cooked_map.clear();
         self.frame_plants.clear();
         self.frame_grass_cover.clear();
+        self.frame_materials.clear();
+        self.frame_material_map.clear();
+        self.last_material = None;
+        self.frame_tracked_keys.clear();
+    }
+
+    #[inline]
+    fn intern_frame_material(&mut self, mat: NaniteMaterialDesc) -> u32 {
+        let key = material_key(mat);
+        if let Some((last_key, last_idx)) = self.last_material {
+            if last_key == key {
+                return last_idx;
+            }
+        }
+        let idx = if let Some(&existing) = self.frame_material_map.get(&key) {
+            existing
+        } else {
+            let new_idx = u32::try_from(self.frame_materials.len()).unwrap_or(0);
+            self.frame_materials.push(mat);
+            self.frame_material_map.insert(key, new_idx);
+            new_idx
+        };
+        self.last_material = Some((key, idx));
+        idx
     }
 
     /// True when any terrain shape submitted this frame references a `grass_cover` disc index.
@@ -731,11 +832,16 @@ impl NaniteWorldCompiler {
 
     /// Push one eligible rigid opaque or alpha-masked `PackedDraw::Shape` for the current frame.
     pub(crate) fn push_rigid_shape(&mut self, world: &World, input: &NaniteRigidInput<'_>) {
-        let occlusion_rect = input
-            .obj_index
-            .and_then(|i| world.objects.get(i))
-            .and_then(|o| world.mesh_occlusion(&o.kind))
-            .map_or([0.0; 4], |m| m.rect.map(f32::from));
+        let has_occlusion = (input.material_flags & (1 << 26)) != 0;
+        let occlusion_rect = if has_occlusion {
+            input
+                .obj_index
+                .and_then(|i| world.objects.get(i))
+                .and_then(|o| world.mesh_occlusion(&o.kind))
+                .map_or([0.0; 4], |m| m.rect.map(f32::from))
+        } else {
+            [0.0; 4]
+        };
         let material = NaniteMaterialDesc::from_world_surface(
             input.color,
             input.emission,
@@ -793,24 +899,27 @@ impl NaniteWorldCompiler {
         }
 
         // Runtime-clustered path: Fixed floors/ceilings/walls/solids, un-cooked glTFs, terrain, shaders.
-        let terrain_blend = input
-            .obj_index
-            .and_then(|i| world.objects.get(i))
-            .and_then(|o| match o.kind {
-                DrawKind::Terrain { blend, .. } => Some(blend),
-                DrawKind::Fixed(_)
-                | DrawKind::Mesh { .. }
-                | DrawKind::SkinnedMesh { .. }
-                | DrawKind::Shader { .. }
-                | DrawKind::Particles { .. } => None,
-            });
+        let terrain_blend = if (input.material_flags & MAT_TERRAIN) != 0 {
+            input
+                .obj_index
+                .and_then(|i| world.objects.get(i))
+                .and_then(|o| match o.kind {
+                    DrawKind::Terrain { blend, .. } => Some(blend),
+                    DrawKind::Fixed(_)
+                    | DrawKind::Mesh { .. }
+                    | DrawKind::SkinnedMesh { .. }
+                    | DrawKind::Shader { .. }
+                    | DrawKind::Particles { .. } => None,
+                })
+        } else {
+            None
+        };
         let cache_key = match terrain_blend {
             Some(blend) => fold_terrain_key(input.key, blend),
             None => input.key,
         };
         let untextured_terrain =
             (input.material_flags & MAT_TERRAIN) != 0 && input.color_rect[2] <= 0.5;
-        let has_occlusion = (input.material_flags & (1 << 26)) != 0;
         let pool_key = PoolKey::Shape(cache_key);
         let slice = if let Some(&existing) = self.pool_map.get(&pool_key) {
             existing
@@ -834,16 +943,17 @@ impl NaniteWorldCompiler {
         if slice.cluster_count == 0 {
             return;
         }
+        let mat_idx = self.intern_frame_material(material);
         self.frame_shapes.push(ShapeSubmission {
             cache_key,
             slice,
             model: input.model,
             object_id: input.object_id,
+            mat_idx,
             two_sided: input.two_sided,
             tracked: input.tracked,
             viewmodel,
             grass_cover: input.grass_cover,
-            material,
         });
     }
 
@@ -887,21 +997,23 @@ impl NaniteWorldCompiler {
         if meta.slice.cluster_count == 0 {
             return;
         }
+        let slice = meta.slice;
         let (expanded_spheres, pose_moved) = compute_skinned_spheres(
             meta,
             world.skins.get(input.skin_slot).map(Vec::as_slice),
             world.correctives.get(&input.skin_slot).map(AsRef::as_ref),
         );
+        let mat_idx = self.intern_frame_material(material);
         self.frame_skinned.push(SkinnedSubmission {
             cache_key,
-            slice: meta.slice,
+            slice,
             model: input.model,
             object_id: input.object_id,
+            mat_idx,
             two_sided: input.two_sided,
             viewmodel: (input.material_flags & crate::world::MAT_VIEWMODEL) != 0,
             skin_base: input.skin_base,
             skin_count: input.skin_count,
-            material,
             expanded_spheres,
             pose_moved,
         });
@@ -916,37 +1028,26 @@ impl NaniteWorldCompiler {
         relative_z: f32,
         parallel_half: f32,
         view_forward: [f32; 3],
+        recycle: Option<NaniteFrameUpload>,
     ) -> NaniteFrameUpload {
+        let mut out = recycle.unwrap_or_default();
+        out.clear_preserving_capacity();
+        out.pool_epoch = self.pool_epoch;
+        out.total_pages = self.pool_pages_len;
+        out.total_groups = self.pool_groups_len;
+        out.lod_error_px = 1.0;
+        out.sw_raster_tri_px = WORLD_SW_RASTER_TRI_PX;
+        out.relative_z = relative_z;
+        out.parallel_half = parallel_half;
+        out.view_forward = view_forward;
+
         let has_explicit = !world.nanite_batches.is_empty();
         let has_plants = !self.frame_plants.is_empty();
         let has_skinned = !self.frame_skinned.is_empty();
         let has_rigid =
             !self.frame_shapes.is_empty() || has_skinned || !self.frame_cooked.is_empty() || has_plants;
         if !has_rigid && !has_explicit {
-            return NaniteFrameUpload {
-                pool_epoch: self.pool_epoch,
-                pool_delta: None,
-                total_pages: self.pool_pages_len,
-                total_groups: self.pool_groups_len,
-                color_atlas_override: None,
-                has_color_override: false,
-                lod_error_px: 1.0,
-                sw_raster_tri_px: WORLD_SW_RASTER_TRI_PX,
-                instances_hash: 0,
-                instances: Vec::new(),
-                materials: Vec::new(),
-                candidates: Vec::new(),
-                voxel_bricks: Vec::new(),
-                bone_matrices: Vec::new(),
-                grass_cover: Vec::new(),
-                dyn_spheres: Vec::new(),
-                has_work: false,
-                tracked_candidates: 0,
-                tracked_batches: 0,
-                relative_z,
-                parallel_half,
-                view_forward,
-            };
+            return out;
         }
 
         if has_explicit && self.explicit_revision != Some(world.nanite_revision) {
@@ -987,24 +1088,58 @@ impl NaniteWorldCompiler {
             + self.frame_cooked.len()
             + plant_inst_cap
             + self.explicit_cache.as_ref().map_or(0, |e| e.instances.len());
-        let mut instances = Vec::with_capacity(cap);
-        let mut materials = Vec::with_capacity(32);
-        let mut material_map: HashMap<[u32; 24], u32> = HashMap::with_capacity(32);
-        let mut candidates: Vec<[u32; 2]> = Vec::with_capacity(cap.saturating_mul(4));
-        let mut voxel_bricks: Vec<GpuVoxelBrick> = Vec::new();
-        let mut dyn_spheres: Vec<[f32; 4]> = Vec::new();
-        let mut bone_matrices = if has_plants {
-            build_wind_bone_palettes(world.plant_wind)
-        } else {
-            Vec::new()
-        };
+        let shape_cands: usize = self
+            .frame_shapes
+            .iter()
+            .map(|s| usize::try_from(s.slice.cluster_count).unwrap_or(0))
+            .sum();
+        let skin_cands: usize = self
+            .frame_skinned
+            .iter()
+            .map(|s| usize::try_from(s.slice.cluster_count).unwrap_or(0))
+            .sum();
+        let cooked_cands: usize = self
+            .frame_cooked
+            .iter()
+            .map(|s| usize::try_from(s.slice.cluster_count).unwrap_or(0))
+            .sum();
+        let plant_cands: usize = self
+            .frame_plants
+            .iter()
+            .map(|p| {
+                self.foliage_meta_cache.get(&p.cache_key).map_or(0, |m| {
+                    p.tri_placements
+                        .len()
+                        .saturating_mul(usize::try_from(m.tri_slice.cluster_count).unwrap_or(0))
+                })
+            })
+            .sum();
+        let exp_cands = self.explicit_cache.as_ref().map_or(0, |e| e.candidates.len());
+        let total_cands = shape_cands
+            .saturating_add(skin_cands)
+            .saturating_add(cooked_cands)
+            .saturating_add(plant_cands)
+            .saturating_add(exp_cands);
 
+        out.instances.reserve(cap);
+        out.materials.reserve(self.frame_materials.len().max(32));
+        out.materials.extend_from_slice(&self.frame_materials);
+        out.candidates.reserve(total_cands);
+        if has_plants {
+            out.bone_matrices
+                .extend_from_slice(&build_wind_bone_palettes(world.plant_wind));
+        }
+
+        let instances = &mut out.instances;
+        let materials = &mut out.materials;
+        let candidates = &mut out.candidates;
+        let voxel_bricks = &mut out.voxel_bricks;
+        let dyn_spheres = &mut out.dyn_spheres;
+        let bone_matrices = &mut out.bone_matrices;
         let mut tracked_candidates = 0_usize;
-        let mut tracked_keys: std::collections::HashSet<u64> = std::collections::HashSet::new();
 
         for sub in &self.frame_shapes {
             let inst_idx = u32::try_from(instances.len()).unwrap_or(0);
-            let mat_idx = intern_material(&mut materials, &mut material_map, sub.material);
             let mut xform = make_instance_transform(
                 sub.model,
                 sub.object_id,
@@ -1012,13 +1147,13 @@ impl NaniteWorldCompiler {
                 eye,
                 relative_z,
             )
-            .with_material(mat_idx, 0);
+            .with_material(sub.mat_idx, 0);
             if sub.grass_cover != 0 {
                 xform = xform.with_skin(sub.grass_cover, 0);
             }
             if sub.tracked {
                 tracked_candidates = tracked_candidates.saturating_add(1);
-                tracked_keys.insert(sub.cache_key);
+                self.frame_tracked_keys.insert(sub.cache_key);
                 let prev = xform.col1[3].to_bits();
                 xform.col1[3] = f32::from_bits(prev | (NANITE_INST_FLAG_STAT_TRACKED << 16));
             }
@@ -1027,15 +1162,14 @@ impl NaniteWorldCompiler {
                 xform.col1[3] = f32::from_bits(prev | (NANITE_INST_FLAG_VIEWMODEL << 16));
             }
             instances.push(xform);
-            push_slice_candidates(&mut candidates, inst_idx, sub.slice);
+            push_slice_candidates(candidates, inst_idx, sub.slice);
         }
 
-        let mut dyn_sphere_dedup: HashMap<u64, u32> = HashMap::new();
+        let mut dyn_sphere_dedup: FastMap<u64, u32> = FastMap::default();
         for sub in &self.frame_skinned {
             let inst_idx = u32::try_from(instances.len()).unwrap_or(0);
-            let mat_idx = intern_material(&mut materials, &mut material_map, sub.material);
             tracked_candidates = tracked_candidates.saturating_add(1);
-            tracked_keys.insert(sub.cache_key);
+            self.frame_tracked_keys.insert(sub.cache_key);
             let mut flags = NANITE_INST_FLAG_SKIN_DQS | NANITE_INST_FLAG_STAT_TRACKED;
             if sub.two_sided {
                 flags |= NANITE_INST_FLAG_TWO_SIDED;
@@ -1055,7 +1189,7 @@ impl NaniteWorldCompiler {
                 relative_z,
             )
             .with_skin(sub.skin_base, count_lo)
-            .with_material(mat_idx, 0);
+            .with_material(sub.mat_idx, 0);
             xform.col1[3] = f32::from_bits((flags << 16) | u32::from(count_lo));
             if sub.pose_moved && !sub.expanded_spheres.is_empty() {
                 let sh = hash_spheres(&sub.expanded_spheres);
@@ -1070,7 +1204,7 @@ impl NaniteWorldCompiler {
                 xform = xform.with_dyn_spheres(sphere_base, sub.slice.cluster_base);
             }
             instances.push(xform);
-            push_slice_candidates(&mut candidates, inst_idx, sub.slice);
+            push_slice_candidates(candidates, inst_idx, sub.slice);
         }
 
         for sub in &self.frame_cooked {
@@ -1095,7 +1229,7 @@ impl NaniteWorldCompiler {
             } else {
                 materials.extend_from_slice(&sub.materials);
             }
-            push_slice_candidates(&mut candidates, inst_idx, sub.slice);
+            push_slice_candidates(candidates, inst_idx, sub.slice);
         }
 
         let plant_flags_hi = (NANITE_INST_FLAG_TWO_SIDED | NANITE_INST_FLAG_WIND_MAT4) << 16;
@@ -1104,14 +1238,9 @@ impl NaniteWorldCompiler {
             let Some(meta) = self.foliage_meta_cache.get(&sub.cache_key) else {
                 continue;
             };
-            let mat_idx = intern_material(&mut materials, &mut material_map, sub.material);
+            let mat_idx = intern_material(materials, &mut self.frame_material_map, sub.material);
 
             if !sub.tri_placements.is_empty() && meta.tri_slice.cluster_count > 0 {
-                candidates.reserve(
-                    sub.tri_placements
-                        .len()
-                        .saturating_mul(usize::try_from(meta.tri_slice.cluster_count).unwrap_or(0)),
-                );
                 for p in &sub.tri_placements {
                     let inst_idx = u32::try_from(instances.len()).unwrap_or(0);
                     let model = plant_model_matrix(p.root, p.height, p.cos_yaw, p.sin_yaw);
@@ -1122,7 +1251,7 @@ impl NaniteWorldCompiler {
                     xform.col1[3] =
                         f32::from_bits(plant_flags_hi | (xform.col1[3].to_bits() & 0xFFFF));
                     instances.push(xform);
-                    push_slice_candidates(&mut candidates, inst_idx, meta.tri_slice);
+                    push_slice_candidates(candidates, inst_idx, meta.tri_slice);
                 }
             }
 
@@ -1135,7 +1264,8 @@ impl NaniteWorldCompiler {
                         sub.material.base_color_factor[2] * meta.avg_color[2],
                         0.0,
                     ];
-                    let voxel_mat_idx = intern_material(&mut materials, &mut material_map, voxel_mat);
+                    let voxel_mat_idx =
+                        intern_material(materials, &mut self.frame_material_map, voxel_mat);
                     voxel_bricks.reserve(sub.voxel_placements.len());
                     for p in &sub.voxel_placements {
                         let inst_idx = u32::try_from(instances.len()).unwrap_or(0);
@@ -1257,40 +1387,29 @@ impl NaniteWorldCompiler {
         };
 
         let has_work = has_rigid || has_explicit_work;
-        let instances_hash = compute_instances_hash(&instances, &materials);
-
-        NaniteFrameUpload {
-            pool_epoch: self.pool_epoch,
-            pool_delta,
-            total_pages: self.pool_pages_len,
-            total_groups: self.pool_groups_len,
-            color_atlas_override,
-            has_color_override,
-            lod_error_px,
-            sw_raster_tri_px,
-            instances_hash,
-            instances,
-            materials,
-            candidates,
-            voxel_bricks,
-            bone_matrices,
-            grass_cover: self.frame_grass_cover.clone(),
-            dyn_spheres,
-            has_work,
-            tracked_candidates,
-            tracked_batches: tracked_keys.len(),
-            relative_z,
-            parallel_half,
-            view_forward,
-        }
+        out.instances_hash = compute_instances_hash(&out.instances, &out.materials);
+        out.pool_epoch = self.pool_epoch;
+        out.pool_delta = pool_delta;
+        out.total_pages = self.pool_pages_len;
+        out.total_groups = self.pool_groups_len;
+        out.color_atlas_override = color_atlas_override;
+        out.has_color_override = has_color_override;
+        out.lod_error_px = lod_error_px;
+        out.sw_raster_tri_px = sw_raster_tri_px;
+        out.grass_cover.extend_from_slice(&self.frame_grass_cover);
+        out.has_work = has_work;
+        out.tracked_candidates = tracked_candidates;
+        out.tracked_batches = self.frame_tracked_keys.len();
+        out
     }
 }
 
+#[inline]
 fn push_slice_candidates(out: &mut Vec<[u32; 2]>, inst_idx: u32, slice: PoolSlice) {
-    let count = usize::try_from(slice.cluster_count).unwrap_or(0);
-    out.reserve(count);
-    for lc in 0..slice.cluster_count {
-        out.push([inst_idx, slice.cluster_base.saturating_add(lc)]);
+    let base = slice.cluster_base;
+    let end = base.saturating_add(slice.cluster_count);
+    for cid in base..end {
+        out.push([inst_idx, cid]);
     }
 }
 
@@ -1309,11 +1428,10 @@ fn make_instance_transform(
     GpuInstanceTransform::from_matrix(model, object_id, two_sided)
 }
 
+#[inline]
 fn fold_terrain_key(key: u64, blend: f32) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    key.hash(&mut hasher);
-    blend.to_bits().hash(&mut hasher);
-    hasher.finish()
+    key.wrapping_mul(0x517c_c1b7_2722_0a95)
+        ^ u64::from(blend.to_bits()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
 fn convert_cooked_dag(dag: &ClusterDag) -> CachedClusters {
@@ -1681,52 +1799,46 @@ fn compute_instances_hash(
     instances: &[GpuInstanceTransform],
     materials: &[NaniteMaterialDesc],
 ) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    instances.len().hash(&mut hasher);
+    #[inline]
+    fn mix(h: u64, v: u64) -> u64 {
+        (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95)
+    }
+    #[inline]
+    fn mix_f4(mut h: u64, a: [f32; 4]) -> u64 {
+        let w0 = u64::from(a[0].to_bits()) | (u64::from(a[1].to_bits()) << 32);
+        let w1 = u64::from(a[2].to_bits()) | (u64::from(a[3].to_bits()) << 32);
+        h = mix(h, w0);
+        mix(h, w1)
+    }
+    let mut h = mix(0, u64::try_from(instances.len()).unwrap_or(u64::MAX));
     for inst in instances {
-        for v in inst.col0 {
-            v.to_bits().hash(&mut hasher);
-        }
-        for v in inst.col1 {
-            v.to_bits().hash(&mut hasher);
-        }
-        for v in inst.col2 {
-            v.to_bits().hash(&mut hasher);
-        }
-        for v in inst.col3 {
-            v.to_bits().hash(&mut hasher);
-        }
-        inst.meta.hash(&mut hasher);
+        h = mix_f4(h, inst.col0);
+        h = mix_f4(h, inst.col1);
+        h = mix_f4(h, inst.col2);
+        h = mix_f4(h, inst.col3);
+        let m0 = u64::from(inst.meta[0]) | (u64::from(inst.meta[1]) << 32);
+        let m1 = u64::from(inst.meta[2]) | (u64::from(inst.meta[3]) << 32);
+        h = mix(h, m0);
+        h = mix(h, m1);
     }
-    materials.len().hash(&mut hasher);
+    h = mix(h, u64::try_from(materials.len()).unwrap_or(u64::MAX));
     for mat in materials {
-        for v in mat.base_color_factor {
-            v.to_bits().hash(&mut hasher);
-        }
-        for v in mat.emissive_rm {
-            v.to_bits().hash(&mut hasher);
-        }
-        for v in mat.color_atlas_rect {
-            v.to_bits().hash(&mut hasher);
-        }
-        for v in mat.normal_atlas_rect {
-            v.to_bits().hash(&mut hasher);
-        }
-        for v in mat.occlusion_atlas_rect {
-            v.to_bits().hash(&mut hasher);
-        }
-        mat.extra_flags.hash(&mut hasher);
+        h = mix_f4(h, mat.base_color_factor);
+        h = mix_f4(h, mat.emissive_rm);
+        h = mix_f4(h, mat.color_atlas_rect);
+        h = mix_f4(h, mat.normal_atlas_rect);
+        h = mix_f4(h, mat.occlusion_atlas_rect);
+        let f0 = u64::from(mat.extra_flags[0]) | (u64::from(mat.extra_flags[1]) << 32);
+        let f1 = u64::from(mat.extra_flags[2]) | (u64::from(mat.extra_flags[3]) << 32);
+        h = mix(h, f0);
+        h = mix(h, f1);
     }
-    let h = hasher.finish();
     if h == 0 { 1 } else { h }
 }
 
-fn intern_material(
-    materials: &mut Vec<NaniteMaterialDesc>,
-    map: &mut HashMap<[u32; 24], u32>,
-    mat: NaniteMaterialDesc,
-) -> u32 {
-    let key = [
+#[inline]
+fn material_key(mat: NaniteMaterialDesc) -> [u32; 24] {
+    [
         mat.base_color_factor[0].to_bits(),
         mat.base_color_factor[1].to_bits(),
         mat.base_color_factor[2].to_bits(),
@@ -1751,7 +1863,15 @@ fn intern_material(
         mat.extra_flags[1],
         mat.extra_flags[2],
         mat.extra_flags[3],
-    ];
+    ]
+}
+
+fn intern_material(
+    materials: &mut Vec<NaniteMaterialDesc>,
+    map: &mut FastMap<[u32; 24], u32>,
+    mat: NaniteMaterialDesc,
+) -> u32 {
+    let key = material_key(mat);
     if let Some(&idx) = map.get(&key) {
         return idx;
     }

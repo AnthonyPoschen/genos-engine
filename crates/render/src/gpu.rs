@@ -1689,6 +1689,7 @@ impl Renderer {
                 leg_draws, leg_strand, leg_cut, leg_occ, leg_det, leg_fin, leg_oth,
             );
         }
+        let recycle = self.gpu.nanite_frame_recycle.take();
         self.gpu.nanite_frame = if self.gpu.lighting_active()
             && !wireframe
             && self.gpu.nanite_caps.atomic_int64_buffer
@@ -1702,8 +1703,10 @@ impl Renderer {
                 pack.relative_z,
                 camera.parallel_half,
                 pack.view_forward,
+                recycle,
             ))
         } else {
+            self.gpu.nanite_frame_recycle = recycle;
             None
         };
         self.gpu.note_overlay_count(overlay_count);
@@ -2548,6 +2551,7 @@ struct Gpu {
     atlas_lod: [u32; 2],
     nanite_pass: nanite_pass::NanitePass,
     nanite_frame: Option<crate::nanite_world::NaniteFrameUpload>,
+    nanite_frame_recycle: Option<crate::nanite_world::NaniteFrameUpload>,
     nanite_skip_instance: Vec<bool>,
     /// The device enabled `textureCompressionBC`.
     bc_textures: bool,
@@ -3585,6 +3589,7 @@ impl Gpu {
                 atlas_lod: [0, 0],
                 nanite_pass: nanite_pass::NanitePass::default(),
                 nanite_frame: None,
+                nanite_frame_recycle: None,
                 nanite_skip_instance: Vec::new(),
                 bc_textures,
                 nanite_caps: nanite_enable.caps(),
