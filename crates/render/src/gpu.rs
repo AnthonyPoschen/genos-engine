@@ -1360,6 +1360,9 @@ impl Renderer {
         self.nanite_world.begin_frame();
         let mut nanite_skip_instance = Vec::new();
         let mut nanite_plant_candidates = 0_usize;
+        let track_legacy = self.gpu.gpu_times.as_ref().is_some_and(|t| t.print);
+        let (mut leg_draws, mut leg_strand, mut leg_cut, mut leg_occ, mut leg_det, mut leg_fin, mut leg_oth) =
+            (0_u32, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
         for (draw_i, item) in pack.draws.iter().enumerate() {
             match item {
                 pack::PackedDraw::Shape {
@@ -1484,8 +1487,30 @@ impl Renderer {
                         _ => &[],
                     };
                     let spans = DrawSpan::shape(block, hidden, plants, copies, instance);
+                    let mut span_tris = 0_u64;
                     for span in spans {
+                        if track_legacy && !(nanite_routed || nanite_plant_eligible) {
+                            span_tris = span_tris.saturating_add(
+                                u64::from(span.count / 3).saturating_mul(u64::from(span.copies)),
+                            );
+                        }
                         span.append(&mut draws, ranges.get(draw_i).copied().unwrap_or_default());
+                    }
+                    if track_legacy && !(nanite_routed || nanite_plant_eligible) {
+                        leg_draws = leg_draws.saturating_add(1);
+                        if (*material_flags & crate::foliage::MAT_STRAND) != 0 {
+                            leg_strand = leg_strand.saturating_add(span_tris);
+                        } else if *cutoff > 0.0 {
+                            leg_cut = leg_cut.saturating_add(span_tris);
+                        } else if (*material_flags & (1 << 26)) != 0 {
+                            leg_occ = leg_occ.saturating_add(span_tris);
+                        } else if (*material_flags & crate::world::MAT_DETAIL_HEIGHT) != 0 {
+                            leg_det = leg_det.saturating_add(span_tris);
+                        } else if (*material_flags & 128) != 0 {
+                            leg_fin = leg_fin.saturating_add(span_tris);
+                        } else {
+                            leg_oth = leg_oth.saturating_add(span_tris);
+                        }
                     }
                 }
                 pack::PackedDraw::Dynamic(verts) => {
@@ -1659,6 +1684,11 @@ impl Renderer {
         self.gpu.note_vertex_count(world_dynamic);
         self.gpu.set_draws(draws);
         self.gpu.nanite_skip_instance = nanite_skip_instance;
+        if track_legacy {
+            self.gpu.set_nanite_legacy_breakdown(
+                leg_draws, leg_strand, leg_cut, leg_occ, leg_det, leg_fin, leg_oth,
+            );
+        }
         self.gpu.nanite_frame = if self.gpu.lighting_active()
             && !wireframe
             && self.gpu.nanite_caps.atomic_int64_buffer
@@ -4862,14 +4892,20 @@ impl Gpu {
                 self.record_skin_cache();
                 if self.has_nanite_work(world) {
                     self.clear_scene_targets(self.framebuffer, self.extent_w, self.extent_h);
-                    self.diagnostics.pass(self.cmd, "raster");
-                    self.raster_scene_after_nanite(
-                        self.framebuffer,
-                        self.extent_w,
-                        self.extent_h,
-                        matrix,
-                        !filtering && !lighting && self.glass_span.1 == 0,
-                    );
+                    let draw_overlay = !filtering && !lighting && self.glass_span.1 == 0;
+                    let interleave_legacy = self.monitor.is_none();
+                    if !interleave_legacy {
+                        self.diagnostics.pass(self.cmd, "raster");
+                        self.stamp_nanite_legacy_raster(false)?;
+                        self.raster_scene_after_nanite(
+                            self.framebuffer,
+                            self.extent_w,
+                            self.extent_h,
+                            matrix,
+                            draw_overlay,
+                        );
+                        self.stamp_nanite_legacy_raster(true)?;
+                    }
                     self.diagnostics.pass(self.cmd, "nanite");
                     self.record_nanite_vis_and_depth(
                         world,
@@ -4877,6 +4913,8 @@ impl Gpu {
                         self.extent_h,
                         matrix,
                         eye,
+                        interleave_legacy,
+                        draw_overlay,
                     )?;
                 } else {
                     self.diagnostics.pass(self.cmd, "raster");
@@ -5148,6 +5186,7 @@ impl Gpu {
         } else {
             [0; LIGHTING_STATS_WORDS]
         };
+        let nanite_line = self.collect_nanite_live_times(slot);
         let cascade = if self.gpu_times.as_ref().is_some_and(|times| times.print) {
             self.read_cascade_times();
             Some(self.lighting.cascade_times)
@@ -5394,6 +5433,9 @@ impl Gpu {
             passes.glass,
             n / seconds,
         );
+        if let Some(line) = nanite_line {
+            eprintln!("{line}");
+        }
         if times.lighting_frames > 0 && std::env::var_os("GENOS_GPU_DISPATCH").is_some() {
             let lf = f64::from(times.lighting_frames);
             let parts: Vec<String> = times

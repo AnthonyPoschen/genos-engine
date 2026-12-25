@@ -364,6 +364,61 @@ impl Gpu {
         }
     }
 
+    fn raster_legacy_view(
+        &self,
+        fb: Handle,
+        width: u32,
+        height: u32,
+        matrix: &[f32; 16],
+        pass_idx: usize,
+        overlay: bool,
+    ) {
+        let has_legacy_draws = self.draws.iter().any(|d| !self.is_nanite_skipped(d.instance));
+        let draw_overlay = overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null();
+        if !has_legacy_draws && !draw_overlay {
+            return;
+        }
+        #[repr(C)]
+        struct Offset { x: i32, y: i32 }
+        #[repr(C)]
+        struct Extent { w: u32, h: u32 }
+        #[repr(C)]
+        struct Rect { offset: Offset, extent: Extent }
+        #[repr(C)]
+        struct RpBegin {
+            s_type: i32,
+            next: *const c_void,
+            pass: Handle,
+            fb: Handle,
+            area: Rect,
+            clear_count: u32,
+            clears: *const f32,
+        }
+        let rp = RpBegin {
+            s_type: 43,
+            next: std::ptr::null(),
+            pass: self.keep_pass_store,
+            fb,
+            area: Rect {
+                offset: Offset { x: 0, y: 0 },
+                extent: Extent { w: width, h: height },
+            },
+            clear_count: 0,
+            clears: std::ptr::null(),
+        };
+        // SAFETY: `self.cmd` is recording and `self.keep_pass_store` loads color + Nanite-resolved depth.
+        unsafe {
+            (self.fns.cmd_begin_rp)(self.cmd, std::ptr::from_ref(&rp).cast(), 0);
+            if has_legacy_draws {
+                self.raster_world_passes(width, height, matrix, RasterStage::World, pass_idx..pass_idx + 1);
+            }
+            if draw_overlay {
+                self.draw_overlay_quads(width, height);
+            }
+            (self.fns.cmd_end_rp)(self.cmd);
+        }
+    }
+
     fn raster_scene_after_nanite(&self, fb: Handle, width: u32, height: u32, matrix: &[f32; 16], overlay: bool) {
         let has_legacy_draws = self.draws.iter().any(|d| !self.is_nanite_skipped(d.instance));
         let draw_overlay = overlay && self.overlay_count > 0 && !self.overlay_pipeline.is_null();
@@ -470,6 +525,18 @@ impl Gpu {
     }
 
     fn raster_world(&self, width: u32, height: u32, matrix: &[f32; 16], stage: RasterStage) {
+        let passes = if self.monitor.is_some() { 3 } else if self.scope_mask.is_some() { 2 } else { 1 };
+        self.raster_world_passes(width, height, matrix, stage, 0..passes);
+    }
+
+    fn raster_world_passes(
+        &self,
+        width: u32,
+        height: u32,
+        matrix: &[f32; 16],
+        stage: RasterStage,
+        pass_range: std::ops::Range<usize>,
+    ) {
         unsafe {
             let world_pipe = if self.wire_on {
                 self.wire_pipeline
@@ -484,8 +551,9 @@ impl Gpu {
             self.bind_raster_set();
             let viewport = [0.0f32, 0.0, width as f32, height as f32, 0.0, 1.0];
             (self.fns.cmd_viewport)(self.cmd, 0, 1, viewport.as_ptr());
-            let passes = if self.monitor.is_some() { 3 } else if native.is_some() { 2 } else { 1 };
-            for pass in 0..passes {
+            let total_passes = if self.monitor.is_some() { 3 } else if native.is_some() { 2 } else { 1 };
+            let end = pass_range.end.min(total_passes);
+            for pass in pass_range.start..end {
                 let zoomed = pass != 0;
                 let mut portal = self.scope_portal_words();
                 portal[12..].fill(0);
@@ -549,7 +617,7 @@ impl Gpu {
                     }
                 }
             }
-            if passes > 1 {
+            if total_passes > 1 {
                 (self.fns.cmd_scissor)(self.cmd, 0, 1, full.as_ptr());
             }
         }

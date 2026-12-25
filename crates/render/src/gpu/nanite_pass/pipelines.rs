@@ -96,6 +96,7 @@ pub(super) struct PersistentPipelines {
     pub(super) fence: Handle,
     pub(super) query_pool: Handle,
     pub(super) query_capacity: u32,
+    pub(super) live_query_pool: Handle,
 }
 
 impl Default for PersistentPipelines {
@@ -117,6 +118,7 @@ impl Default for PersistentPipelines {
             fence: null_mut(),
             query_pool: null_mut(),
             query_capacity: 0,
+            live_query_pool: null_mut(),
         }
     }
 }
@@ -127,6 +129,9 @@ impl PersistentPipelines {
         unsafe {
             if !self.query_pool.is_null() {
                 (gpu.fns.destroy_query_pool)(gpu.device, self.query_pool, null());
+            }
+            if !self.live_query_pool.is_null() {
+                (gpu.fns.destroy_query_pool)(gpu.device, self.live_query_pool, null());
             }
             if !self.fence.is_null() {
                 (gpu.fns.destroy_fence)(gpu.device, self.fence, null());

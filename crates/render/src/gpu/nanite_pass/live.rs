@@ -7,16 +7,17 @@
 //! `voxel_bricks`, `bone_matrices`, `grass_cover`, `dyn_spheres`) are double-buffered per
 //! flight `[2]` so steady-state frames and camera turns execute with zero cross-flight stalls.
 
+use std::ffi::c_void;
 use std::mem::{size_of, size_of_val};
 
-use super::super::{pod_bytes, pod_slice, Gpu, Handle, Memory};
+use super::super::{pod_bytes, pod_slice, tick_delta, Gpu, Handle, Memory};
 use super::buffers::{
     ensure_buffer, ensure_device_pool_buffer, extract_normalized_frustum_planes,
-    extract_view_forward_and_ortho, grow_capacity, stage_nanite_textures, u32_to_f32,
-    ClassifyPush, ClusterCullUniforms, PersistentBuffers, ShadeArgsPush, ShadePush, ShadeUniforms,
-    SwRasterUniforms, VoxelRasterUniforms, DRAW_INDIRECT_BYTES, MAX_PAGE_REQUESTS, USAGE_INDEX,
-    USAGE_INDIRECT, USAGE_STORAGE, USAGE_TRANSFER_DST, USAGE_TRANSFER_SRC, USAGE_UNIFORM,
-    USAGE_VERTEX,
+    extract_view_forward_and_ortho, grow_capacity, stage_nanite_textures, u32_to_f32, u64_to_f64,
+    ClassifyPush, ClusterCullUniforms, LiveProfileMeta, PersistentBuffers, ShadeArgsPush,
+    ShadePush, ShadeUniforms, SwRasterUniforms, VoxelRasterUniforms, DRAW_INDIRECT_BYTES,
+    MAX_PAGE_REQUESTS, USAGE_INDEX, USAGE_INDIRECT, USAGE_STORAGE, USAGE_TRANSFER_DST,
+    USAGE_TRANSFER_SRC, USAGE_UNIFORM, USAGE_VERTEX,
 };
 use super::execute::{bind_compute, bind_compute_set};
 use super::graphics::{
@@ -28,10 +29,10 @@ use super::pipelines::{
 };
 use super::vk_ops::{
     cmd_buffer_barriers, cmd_copy_buffer, cmd_copy_buffer_to_image, cmd_image_layout,
-    cmd_image_layout_range, read_u32s, COMPUTE_STAGE, DRAW_INDIRECT_STAGE, FRAGMENT_STAGE,
-    HOST_READ, HOST_STAGE, HOST_WRITE, INDEX_READ, INDIRECT_READ, LATE_FRAG_STAGE, SHADER_READ,
-    SHADER_WRITE, TOP_OF_PIPE_STAGE, TRANSFER_READ, TRANSFER_STAGE, TRANSFER_WRITE, UNIFORM_READ,
-    VERTEX_ATTR_READ, VERTEX_INPUT_STAGE, VERTEX_SHADER_STAGE,
+    cmd_image_layout_range, read_u32s, BOTTOM_OF_PIPE_STAGE, COMPUTE_STAGE, DRAW_INDIRECT_STAGE,
+    FRAGMENT_STAGE, HOST_READ, HOST_STAGE, HOST_WRITE, INDEX_READ, INDIRECT_READ, LATE_FRAG_STAGE,
+    SHADER_READ, SHADER_WRITE, TOP_OF_PIPE_STAGE, TRANSFER_READ, TRANSFER_STAGE, TRANSFER_WRITE,
+    UNIFORM_READ, VERTEX_ATTR_READ, VERTEX_INPUT_STAGE, VERTEX_SHADER_STAGE,
 };
 use super::NanitePass;
 use crate::nanite_vis::{GpuClusterRecord, GpuPageRequest, NaniteMaterialDesc};
@@ -43,6 +44,7 @@ const MIN_POOL_CLUSTERS_BYTES: u64 = 1 << 20;
 const MIN_POOL_VERTICES_BYTES: u64 = 4 << 20;
 const MIN_POOL_INDICES_BYTES: u64 = 1 << 20;
 const MIN_POOL_RESIDENCY_BYTES: u64 = 16 << 10;
+const LIVE_QUERY_STRIDE: u32 = 12;
 
 struct PoolCopyPlan {
     growth_copies: Vec<(Handle, Handle, u64)>,
@@ -85,6 +87,10 @@ struct LiveDispatch {
     skin_bones_buf: Handle,
     skin_transforms_buf: Handle,
     readback_counts: bool,
+    profile_live: bool,
+    interleave_legacy: bool,
+    draw_overlay: bool,
+    matrix: [f32; 16],
     upload_color: Option<(u64, u32, u32)>,
     upload_normal: Option<u64>,
     pool_copies: PoolCopyPlan,
@@ -120,6 +126,135 @@ impl Gpu {
         Ok(())
     }
 
+    /// Collect live Nanite sub-pass GPU timestamps and cluster counters for `slot`
+    /// after its flight fence has completed (active only when `GENOS_GPU_TIMES` prints).
+    pub(in crate::gpu) fn collect_nanite_live_times(&mut self, slot: usize) -> Option<String> {
+        let flight = slot & 1;
+        if !self.nanite_pass.bufs.live_profile_pending[flight] {
+            return None;
+        }
+        self.nanite_pass.bufs.live_profile_pending[flight] = false;
+        let pool = self.nanite_pass.pipes.live_query_pool;
+        if pool.is_null() || self.timestamp_period <= 0.0 {
+            return None;
+        }
+        let qbase = u32::try_from(flight).unwrap_or(0).saturating_mul(LIVE_QUERY_STRIDE);
+        let mut raw = [0_u64; 12];
+        // SAFETY: `flight`'s fence was waited; `raw` holds 12 `u64` timestamps within `pool`.
+        let status = unsafe {
+            (self.fns.get_query_results)(
+                self.device,
+                pool,
+                qbase,
+                12,
+                size_of_val(&raw),
+                raw.as_mut_ptr().cast::<c_void>(),
+                8,
+                0x1,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let period = f64::from(self.timestamp_period);
+        let to_ms = |a: u64, b: u64| -> f64 {
+            let ms = u64_to_f64(tick_delta(a, b, self.timestamp_bits)) * period / 1_000_000.0;
+            if ms.is_finite() && ms >= 0.0 { ms } else { 0.0 }
+        };
+        let counts = read_u32s(self, &self.nanite_pass.bufs.live_counts_readback[flight], 0, 8)
+            .unwrap_or_else(|_| vec![0; 8]);
+        let meta = self.nanite_pass.bufs.live_profile_meta[flight];
+        let legacy_ms = to_ms(raw[10], raw[11]);
+        let cls_start = if self.monitor.is_none() { raw[11] } else { raw[7] };
+        let nan_setup = to_ms(raw[0], raw[1]);
+        let nan_cull = to_ms(raw[1], raw[2]);
+        let nan_hw = to_ms(raw[2], raw[3]);
+        let nan_sw = to_ms(raw[3], raw[4]);
+        let nan_vox = to_ms(raw[4], raw[5]);
+        let nan_dep = to_ms(raw[5], raw[6]);
+        let nan_hiz = to_ms(raw[6], raw[7]);
+        let nan_cls = to_ms(cls_start, raw[8]);
+        let nan_shd = to_ms(raw[8], raw[9]);
+        let nan_tot = nan_setup + nan_cull + nan_hw + nan_sw + nan_vox + nan_dep + nan_hiz + nan_cls + nan_shd;
+        Some(format!(
+            "NANITE_MS total={:.3} legacy={:.3} setup={:.3} cull={:.3} hw={:.3} sw={:.3} vox={:.3} depth={:.3} hiz={:.3} cls={:.3} shade={:.3} | cand={} vis={} hw_cnt={} sw_cnt={} vox_cnt={} inst={} mats={} pool_cl={} hiz_on={} | leg_d={} strand={} cut={} occ={} det={} fin={} oth={}",
+            nan_tot,
+            legacy_ms,
+            nan_setup,
+            nan_cull,
+            nan_hw,
+            nan_sw,
+            nan_vox,
+            nan_dep,
+            nan_hiz,
+            nan_cls,
+            nan_shd,
+            meta.candidates,
+            counts[4],
+            counts[3],
+            counts[0],
+            meta.voxels,
+            meta.instances,
+            meta.materials,
+            meta.pool_clusters,
+            u8::from(meta.hiz_used),
+            meta.legacy_draws,
+            meta.legacy_strand_tris,
+            meta.legacy_cutoff_tris,
+            meta.legacy_occ_tris,
+            meta.legacy_detail_tris,
+            meta.legacy_finish_tris,
+            meta.legacy_other_tris,
+        ))
+    }
+
+    /// Record legacy-specialty draw counts for the active frame when `GENOS_GPU_TIMES` prints.
+    pub(in crate::gpu) fn set_nanite_legacy_breakdown(
+        &mut self,
+        legacy_draws: u32,
+        strand_tris: u64,
+        cutoff_tris: u64,
+        occ_tris: u64,
+        detail_tris: u64,
+        finish_tris: u64,
+        other_tris: u64,
+    ) {
+        self.nanite_pass.bufs.next_legacy_meta = LiveProfileMeta {
+            legacy_draws,
+            legacy_strand_tris: strand_tris,
+            legacy_cutoff_tris: cutoff_tris,
+            legacy_occ_tris: occ_tris,
+            legacy_detail_tris: detail_tris,
+            legacy_finish_tris: finish_tris,
+            legacy_other_tris: other_tris,
+            ..LiveProfileMeta::default()
+        };
+    }
+
+    /// Stamp start (`end = false`) or end (`end = true`) of `raster_scene_after_nanite` in the live Nanite query pool.
+    pub(in crate::gpu) fn stamp_nanite_legacy_raster(&mut self, end: bool) -> Result<(), String> {
+        if !self.gpu_times.as_ref().is_some_and(|t| t.print) || self.timestamp_period <= 0.0 {
+            return Ok(());
+        }
+        if self.nanite_pass.pipes.live_query_pool.is_null() {
+            self.nanite_pass.pipes.live_query_pool =
+                self.make_query_pool_n(LIVE_QUERY_STRIDE.saturating_mul(2))?;
+        }
+        let pool = self.nanite_pass.pipes.live_query_pool;
+        let slot = self.flight & 1;
+        let qbase = u32::try_from(slot).unwrap_or(0).saturating_mul(LIVE_QUERY_STRIDE);
+        // SAFETY: `self.cmd` is recording and `pool` has `2 * LIVE_QUERY_STRIDE` queries.
+        unsafe {
+            if !end {
+                (self.fns.cmd_reset_query)(self.cmd, pool, qbase, LIVE_QUERY_STRIDE);
+                (self.fns.cmd_write_timestamp)(self.cmd, TOP_OF_PIPE_STAGE, pool, qbase + 10);
+            } else {
+                (self.fns.cmd_write_timestamp)(self.cmd, BOTTOM_OF_PIPE_STAGE, pool, qbase + 11);
+            }
+        }
+        Ok(())
+    }
+
     /// True when the current frame has compiled Nanite geometry to render.
     pub(in crate::gpu) fn has_nanite_work(&self, _world: &World) -> bool {
         self.nanite_caps.atomic_int64_buffer
@@ -138,9 +273,12 @@ impl Gpu {
     ) -> bool {
         let bufs = &self.nanite_pass.bufs;
         let pipes = &self.nanite_pass.pipes;
+        let profile_live = self.gpu_times.as_ref().is_some_and(|t| t.print)
+            && self.timestamp_period > 0.0;
         if pipes.cull.pipeline.is_null()
             || pipes.hw_vis.pipeline.is_null()
             || pipes.depth_resolve.pipeline.is_null()
+            || (profile_live && pipes.live_query_pool.is_null())
             || bufs.shared_desc_key == 0
             || bufs.dummy_skin.buffer.is_null()
             || bufs.clusters.buffer.is_null()
@@ -241,8 +379,13 @@ impl Gpu {
         height: u32,
         view_proj: &[f32; 16],
         eye: [f32; 3],
+        interleave_legacy: bool,
+        draw_overlay: bool,
     ) -> Result<(), String> {
         let Some(frame) = self.nanite_frame.take() else {
+            if interleave_legacy {
+                self.raster_scene_after_nanite(self.framebuffer, width, height, view_proj, draw_overlay);
+            }
             return Ok(());
         };
         if !frame.has_work
@@ -254,6 +397,9 @@ impl Gpu {
             || width == 0
             || height == 0
         {
+            if interleave_legacy {
+                self.raster_scene_after_nanite(self.framebuffer, width, height, view_proj, draw_overlay);
+            }
             return Ok(());
         }
 
@@ -265,15 +411,29 @@ impl Gpu {
             self.flight_live[other] = false;
         }
 
+        let profile_live = self.gpu_times.as_ref().is_some_and(|t| t.print)
+            && self.timestamp_period > 0.0;
         let mut pass = std::mem::take(&mut self.nanite_pass);
-        let result = self.record_nanite_scene_live(&mut pass, &frame, width, height, *view_proj, eye);
+        if profile_live && pass.pipes.live_query_pool.is_null() {
+            pass.pipes.live_query_pool = self.make_query_pool_n(LIVE_QUERY_STRIDE.saturating_mul(2))?;
+        }
+        let result = self.record_nanite_scene_live(
+            &mut pass,
+            &frame,
+            width,
+            height,
+            *view_proj,
+            eye,
+            interleave_legacy,
+            draw_overlay,
+        );
         self.nanite_pass = pass;
         result
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "live Nanite pass requires compiled frame payload, viewport, matrix, and eye"
+        reason = "live Nanite pass requires compiled frame payload, viewport, matrix, eye, and legacy interleave flags"
     )]
     fn record_nanite_scene_live(
         &self,
@@ -283,6 +443,8 @@ impl Gpu {
         height: u32,
         view_proj: [f32; 16],
         eye: [f32; 3],
+        interleave_legacy: bool,
+        draw_overlay: bool,
     ) -> Result<(), String> {
         let slot = self.flight & 1;
 
@@ -301,6 +463,9 @@ impl Gpu {
         let total_work = pass.bufs.uploaded_candidate_count;
         let voxel_count = pass.bufs.uploaded_voxel_count;
         if total_work == 0 && voxel_count == 0 {
+            if interleave_legacy {
+                self.raster_scene_after_nanite(self.framebuffer, width, height, &view_proj, draw_overlay);
+            }
             return Ok(());
         }
 
@@ -411,6 +576,19 @@ impl Gpu {
                 Memory::Readback,
             )?;
         }
+        let profile_live = self.gpu_times.as_ref().is_some_and(|t| t.print)
+            && !pass.pipes.live_query_pool.is_null()
+            && self.timestamp_period > 0.0;
+        if profile_live {
+            ensure_buffer(
+                self,
+                &mut pass.bufs.live_counts_readback[slot],
+                gen,
+                32,
+                USAGE_TRANSFER_DST,
+                Memory::Readback,
+            )?;
+        }
 
         ensure_full_pipelines(self, &mut pass.pipes)?;
         ensure_hw_vis_framebuffer(self, &mut pass.pipes.hw_vis, width, height)?;
@@ -462,6 +640,30 @@ impl Gpu {
         let used_hiz = views.first().is_some_and(|v| v.cull_ubo.counts_and_hiz[1] > 0);
         pass.bufs.last_hiz_used = used_hiz;
         pass.bufs.readback_counts_ready = readback_counts;
+        pass.bufs.live_profile_pending[slot] = profile_live;
+        if profile_live {
+            let pool_clusters = u32::try_from(
+                pass.bufs.pool_cluster_bytes
+                    / u64::try_from(size_of::<GpuClusterRecord>()).unwrap_or(112),
+            )
+            .unwrap_or(u32::MAX);
+            let leg = pass.bufs.next_legacy_meta;
+            pass.bufs.live_profile_meta[slot] = LiveProfileMeta {
+                candidates: total_work,
+                instances: instance_count,
+                materials: material_count,
+                voxels: voxel_count,
+                pool_clusters,
+                hiz_used: used_hiz,
+                legacy_draws: leg.legacy_draws,
+                legacy_strand_tris: leg.legacy_strand_tris,
+                legacy_cutoff_tris: leg.legacy_cutoff_tris,
+                legacy_occ_tris: leg.legacy_occ_tris,
+                legacy_detail_tris: leg.legacy_detail_tris,
+                legacy_finish_tris: leg.legacy_finish_tris,
+                legacy_other_tris: leg.legacy_other_tris,
+            };
+        }
         pass.skin_stats = super::SkinDrawStats {
             candidates: frame.tracked_candidates,
             batches: frame.tracked_batches,
@@ -487,6 +689,10 @@ impl Gpu {
             skin_bones_buf,
             skin_transforms_buf,
             readback_counts,
+            profile_live,
+            interleave_legacy,
+            draw_overlay,
+            matrix: view_proj,
             upload_color,
             upload_normal,
             pool_copies,
@@ -1020,6 +1226,9 @@ impl Gpu {
         height: u32,
         material_count: u32,
         bin_capacity: u32,
+        ts_pool: Handle,
+        ts_after_cls: u32,
+        ts_after_shade: u32,
     ) {
         let classify_x = width.div_ceil(8).max(1);
         let classify_y = height.div_ceil(8).max(1);
@@ -1089,11 +1298,17 @@ impl Gpu {
                 SHADER_READ,
                 &[bufs.bin_pixels.buffer],
             );
+            if !ts_pool.is_null() {
+                (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, ts_pool, ts_after_cls);
+            }
 
             // Stage 5: Unified Indirect 1x1 PBR Shade directly into `self.lighting.gbuf.buffer`
             bind_compute_set(self, cmd, &pipes.shade, pipes.shade.desc_sets[slot]);
             (self.fns.cmd_push)(cmd, pipes.shade.pipe_layout, 0x20, 0, 4, pod_bytes(&shade_push).as_ptr().cast());
             (self.fns.cmd_dispatch_indirect)(cmd, bufs.shade_indirect.buffer, 0);
+            if !ts_pool.is_null() {
+                (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, ts_pool, ts_after_shade);
+            }
         }
     }
 
@@ -1105,6 +1320,17 @@ impl Gpu {
         let cull_groups = d.total_work.div_ceil(64).max(1);
         let init_queue_cnt: [u32; 8] = [0, 1, 1, 0, 0, d.max_vis_clusters, 0, 0];
         let bin_counts_bytes = u64::from(d.material_count).saturating_mul(4).max(4);
+        let qpool = if d.profile_live { pipes.live_query_pool } else { std::ptr::null_mut() };
+        let qbase = u32::try_from(slot).unwrap_or(0).saturating_mul(LIVE_QUERY_STRIDE);
+        if !qpool.is_null() {
+            // SAFETY: `cmd` is recording and `[qbase..qbase + LIVE_QUERY_STRIDE)` fits in `qpool`.
+            unsafe {
+                if d.interleave_legacy {
+                    (self.fns.cmd_reset_query)(cmd, qpool, qbase, LIVE_QUERY_STRIDE);
+                }
+                (self.fns.cmd_write_timestamp)(cmd, TOP_OF_PIPE_STAGE, qpool, qbase);
+            }
+        }
 
         // Execute any incremental pool growth / append / residency tail copies on the GPU.
         if !d.pool_copies.is_empty() {
@@ -1232,6 +1458,7 @@ impl Gpu {
         // stay alive across this flight, and `self.lighting.gbuf` is already initialized.
         unsafe {
             for (view_idx, view) in d.views.iter().enumerate() {
+                let vqpool = if view_idx == 0 { qpool } else { std::ptr::null_mut() };
                 if view_idx > 0 {
                     cmd_buffer_barriers(
                         self,
@@ -1255,6 +1482,17 @@ impl Gpu {
                             bufs.queue_cnt.buffer,
                         ],
                     );
+                    if d.interleave_legacy {
+                        cmd_buffer_barriers(
+                            self,
+                            cmd,
+                            COMPUTE_STAGE,
+                            FRAGMENT_STAGE,
+                            SHADER_WRITE,
+                            SHADER_READ | SHADER_WRITE,
+                            &[self.lighting.gbuf.buffer],
+                        );
+                    }
                 }
 
                 // Update per-view UBOs inline on the command buffer.
@@ -1326,6 +1564,10 @@ impl Gpu {
                     ],
                 );
 
+                if !vqpool.is_null() {
+                    (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 1);
+                }
+
                 if d.total_work > 0 {
                     // Stage 1: Cluster Cull (heterogeneous Candidates)
                     bind_compute_set(self, cmd, &pipes.cull, pipes.cull.desc_sets[slot]);
@@ -1346,6 +1588,9 @@ impl Gpu {
                             bufs.feedback_cnt.buffer,
                         ],
                     );
+                    if !vqpool.is_null() {
+                        (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 2);
+                    }
                     if view_idx == 0 && d.readback_counts {
                         cmd_copy_buffer(self, cmd, bufs.queue_cnt.buffer, 0, bufs.counts_readback.buffer, 0, 32);
                         cmd_buffer_barriers(
@@ -1382,10 +1627,20 @@ impl Gpu {
                         SHADER_READ | SHADER_WRITE,
                         &[bufs.vis_buffer.buffer],
                     );
+                    if !vqpool.is_null() {
+                        (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 3);
+                    }
 
                     // Stage 2b: SW Compute Raster (micro-triangles via indirect dispatch)
                     bind_compute_set(self, cmd, &pipes.sw_raster, pipes.sw_raster.desc_sets[slot]);
                     (self.fns.cmd_dispatch_indirect)(cmd, bufs.queue_cnt.buffer, 0);
+                    if !vqpool.is_null() {
+                        (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 4);
+                    }
+                } else if !vqpool.is_null() {
+                    (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 2);
+                    (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 3);
+                    (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 4);
                 }
 
                 // Stage 2c: Voxel Compute Raster (distant porous foliage bricks)
@@ -1408,23 +1663,81 @@ impl Gpu {
                     bind_compute_set(self, cmd, &pipes.voxel_raster, pipes.voxel_raster.desc_sets[slot]);
                     (self.fns.cmd_dispatch)(cmd, d.voxel_count, 1, 1);
                 }
+                if !vqpool.is_null() {
+                    (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 5);
+                }
 
                 cmd_buffer_barriers(
                     self,
                     cmd,
                     COMPUTE_STAGE | FRAGMENT_STAGE,
-                    COMPUTE_STAGE | FRAGMENT_STAGE,
+                    COMPUTE_STAGE | FRAGMENT_STAGE | TRANSFER_STAGE,
                     SHADER_WRITE,
-                    SHADER_READ,
-                    &[bufs.vis_buffer.buffer, bufs.visible_clusters.buffer],
+                    SHADER_READ | TRANSFER_READ,
+                    &[bufs.vis_buffer.buffer, bufs.visible_clusters.buffer, bufs.queue_cnt.buffer],
                 );
+                if !vqpool.is_null() {
+                    cmd_copy_buffer(
+                        self,
+                        cmd,
+                        bufs.queue_cnt.buffer,
+                        0,
+                        bufs.live_counts_readback[slot].buffer,
+                        0,
+                        32,
+                    );
+                    cmd_buffer_barriers(
+                        self,
+                        cmd,
+                        TRANSFER_STAGE,
+                        HOST_STAGE,
+                        TRANSFER_WRITE,
+                        HOST_READ,
+                        &[bufs.live_counts_readback[slot].buffer],
+                    );
+                }
 
                 // Stage 2d: Depth Resolve (`vis_buffer` -> `self.depth` with COMPARE_OP_GREATER)
                 record_depth_resolve_pass(self, cmd, &pipes.depth_resolve, d.depth_fb, d.width, d.height);
+                if !vqpool.is_null() {
+                    (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 6);
+                }
 
                 // Stage 2e: Build Multi-Mip Reversed-Z Hi-Z Pyramid for next frame's occlusion culling
                 if view.build_hiz {
                     record_hiz_build(self, cmd, pipes, bufs, d.width, d.height);
+                }
+                if !vqpool.is_null() {
+                    (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 7);
+                }
+
+                // Stage 2f: Per-view legacy specialty raster AFTER Nanite Depth Resolve so
+                // hardware Early-Z rejects occluded legacy geometry and `gbuf` is still `~0u`.
+                if d.interleave_legacy {
+                    if !vqpool.is_null() {
+                        (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 10);
+                    }
+                    let is_last_view = view_idx + 1 == d.views.len();
+                    self.raster_legacy_view(
+                        self.framebuffer,
+                        d.width,
+                        d.height,
+                        &d.matrix,
+                        view_idx,
+                        is_last_view && d.draw_overlay,
+                    );
+                    cmd_buffer_barriers(
+                        self,
+                        cmd,
+                        FRAGMENT_STAGE | LATE_FRAG_STAGE,
+                        COMPUTE_STAGE,
+                        SHADER_WRITE,
+                        SHADER_READ | SHADER_WRITE,
+                        &[self.lighting.gbuf.buffer],
+                    );
+                    if !vqpool.is_null() {
+                        (self.fns.cmd_write_timestamp)(cmd, BOTTOM_OF_PIPE_STAGE, vqpool, qbase + 11);
+                    }
                 }
 
                 // Stage 3+5: Classify & Unified Indirect PBR Shade into `self.lighting.gbuf.buffer`
@@ -1437,6 +1750,9 @@ impl Gpu {
                     d.height,
                     d.material_count,
                     d.bin_capacity,
+                    vqpool,
+                    qbase + 8,
+                    qbase + 9,
                 );
             }
             // Publish Nanite G-buffer writes to Lighting v3 compute passes and any subsequent raster.

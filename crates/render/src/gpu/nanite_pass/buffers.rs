@@ -131,6 +131,23 @@ pub(super) struct ShadePush {
 }
 const _: () = assert!(size_of::<ShadePush>() == 4);
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct LiveProfileMeta {
+    pub(super) candidates: u32,
+    pub(super) instances: u32,
+    pub(super) materials: u32,
+    pub(super) voxels: u32,
+    pub(super) pool_clusters: u32,
+    pub(super) hiz_used: bool,
+    pub(super) legacy_draws: u32,
+    pub(super) legacy_strand_tris: u64,
+    pub(super) legacy_cutoff_tris: u64,
+    pub(super) legacy_occ_tris: u64,
+    pub(super) legacy_detail_tris: u64,
+    pub(super) legacy_finish_tris: u64,
+    pub(super) legacy_other_tris: u64,
+}
+
 pub(super) struct PersistentBuffers {
     pub(super) cull_ubo: Buffer,
     pub(super) sw_ubo: Buffer,
@@ -171,6 +188,10 @@ pub(super) struct PersistentBuffers {
     pub(super) shade_indirect: Buffer,
     pub(super) gbuf: Buffer,
     pub(super) counts_readback: Buffer,
+    pub(super) live_counts_readback: [Buffer; 2],
+    pub(super) live_profile_pending: [bool; 2],
+    pub(super) live_profile_meta: [LiveProfileMeta; 2],
+    pub(super) next_legacy_meta: LiveProfileMeta,
     pub(super) gbuf_readback: Buffer,
     pub(super) tex_staging: Buffer,
     pub(super) hiz_image: Image,
@@ -234,6 +255,10 @@ impl Default for PersistentBuffers {
             vis_buffer: Buffer::empty(), bin_counts: Buffer::empty(), bin_offsets: Buffer::empty(),
             bin_cursors: Buffer::empty(), bin_pixels: Buffer::empty(),
             shade_indirect: Buffer::empty(), gbuf: Buffer::empty(), counts_readback: Buffer::empty(),
+            live_counts_readback: [Buffer::empty(), Buffer::empty()],
+            live_profile_pending: [false; 2],
+            live_profile_meta: [LiveProfileMeta::default(); 2],
+            next_legacy_meta: LiveProfileMeta::default(),
             gbuf_readback: Buffer::empty(), tex_staging: Buffer::empty(),
             hiz_image: Image::empty(), hiz_mip_views: Vec::new(), hiz_dims: (0, 0), hiz_mips: 0,
             hiz_ready: false, hiz_populated: false, prev_view_proj: None,
@@ -284,6 +309,7 @@ impl PersistentBuffers {
             &mut self.bone_matrices,
             &mut self.grass_cover,
             &mut self.dyn_spheres,
+            &mut self.live_counts_readback,
         ] {
             for buf in pair {
                 gpu.destroy_buffer(buf);
