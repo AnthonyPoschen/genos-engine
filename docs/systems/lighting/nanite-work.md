@@ -25,3 +25,11 @@ Only the rendering client uses these results. There is no replicated state, auth
 ## Progress and evidence
 
 Update this section after each experiment. The next experiment starts from the last accepted change.
+
+### 1. Completed flight profiling
+
+The release game now writes a CONE_MS line next to GPU_MS with the same collected_at and slot. The pass names follow CONE_STAGE_NAMES. A flight recorded before the field was ready contains only startup_direct. The live profile uses the normal fence, while the existing interactive diagnostic can still wait for a single sample.
+
+Native Linux, RTX 4070, 1366 by 768, 360 frames per launch, ae-game --performance-profile --frames 360. Coverage went from zero to 358 rows for 358 GPU samples. There were 190 startup and 168 complete rows and no malformed range. In frames 260 to 360 the GPU lighting median was 6.694 ms before and 5.197 ms after. The camera reached different points in the fly-in, so this does not establish a speedup or isolate overhead. The after run spent median 1.788 ms in shade, 1.377 in resolve, 0.597 in fill and 0.123 in insert. No rendering code changed.
+
+For fixed poses, the local lighting_work example imports the cooked Humvee body as a landscape in a walled scene with one lamp, with and without a sun. High lighting, 1280 by 720, 220 frames per view. Turn away for frames 150–159 and capture frames 149, 160 and 219. Use samples 70–145 and 190–215 for settled timings. Images show the wall, body panels, ground contact and cast shadow. The body fixture has no wheels. Keep the measurements separate from game timings.

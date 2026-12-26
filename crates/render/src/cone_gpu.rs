@@ -489,6 +489,8 @@ struct ConeGpu {
     /// the last recorded frame stamped.
     time_pool: Handle,
     time_flight: Option<usize>,
+    // The field can become ready while the other flight is still running.
+    profile_ready: [Option<bool>; 2],
     /// Current and previous frame view-projection frustum planes (6 normalized
     /// planes as `f32::to_bits`), previous/resident/next clip boxes (3 fine
     /// clip levels × 4 i32 words as u32 bits), scene sun index, and geometry
@@ -583,6 +585,7 @@ impl ConeGpu {
             prev_world_full: false,
             time_pool: std::ptr::null_mut(),
             time_flight: None,
+            profile_ready: [None; 2],
             view_proj: [0.0; 16],
             prev_planes: [0; 24],
             field_clip: [0; 12],
@@ -1355,8 +1358,29 @@ impl Gpu {
             return Vec::new();
         }
         self.idle_device();
+        self.read_cone_times(flight, self.cone.ready)
+    }
+
+    // Called only after this slot's normal fence. No WAIT_BIT or device drain.
+    fn collect_cone_profile(&mut self, slot: usize) {
+        use std::fmt::Write;
+        let Some(ready) = self.cone.profile_ready[slot].take() else { return };
+        let times = self.read_cone_times(slot, ready);
+        if times.is_empty() {
+            return;
+        }
+        if let Some(log) = &mut self.profile {
+            let _ = write!(log, "CONE_MS collected_at={} slot={slot}", self.presented);
+            for (name, ms) in times {
+                let _ = write!(log, " {name}={ms:.4}");
+            }
+            log.push('\n');
+        }
+    }
+
+    fn read_cone_times(&self, flight: usize, ready: bool) -> Vec<(&'static str, f64)> {
         let mut raw = [0u64; CONE_STAGES + 1];
-        let (names, stamps): (&[&str], u32) = if self.cone.ready {
+        let (names, stamps): (&[&str], u32) = if ready {
             (&CONE_STAGE_NAMES, CONE_STAMPS)
         } else {
             (&["startup_direct"], 2)
@@ -1385,6 +1409,12 @@ impl Gpu {
                 (*name, f64::from(ticks) * f64::from(self.timestamp_period) * 1.0e-6)
             })
             .collect()
+    }
+
+    fn mark_cone_profile(&mut self, ready: bool) {
+        if self.profile.is_some() && !self.cone.time_pool.is_null() {
+            self.cone.profile_ready[self.flight] = Some(ready);
+        }
     }
 
     /// The cascades for this frame, before compose: probes, chains, cones,
@@ -1475,6 +1505,7 @@ impl Gpu {
                 self.cone_dispatch(19, push(0), (w.div_ceil(8), h.div_ceil(8)));
                 self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
                 self.cone_stamp(1);
+                self.mark_cone_profile(false);
             } else {
                 self.cone.time_flight = None;
             }
@@ -1836,6 +1867,7 @@ impl Gpu {
             self.cone_dispatch_indirect(18, specular_push, CONE_IND_SPECULAR_AT);
         }
         self.cone_stamp(19);
+        self.mark_cone_profile(true);
         self.cone.prev_eye = Some(self.cone.eye);
         self.cone.prev_planes = cone_frustum_planes(&self.cone.view_proj);
         self.cone.prev_clip = self.cone.field_clip;
@@ -2047,6 +2079,7 @@ impl Gpu {
         if !self.cone.time_pool.is_null() {
             unsafe { (self.fns.destroy_query_pool)(self.device, self.cone.time_pool, std::ptr::null()) };
             self.cone.time_pool = std::ptr::null_mut();
+            self.cone.profile_ready = [None; 2];
             self.cone.time_flight = None;
         }
         self.cone.next_full = false;

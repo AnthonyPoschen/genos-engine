@@ -5294,6 +5294,7 @@ impl Gpu {
         } else {
             [0; LIGHTING_STATS_WORDS]
         };
+        self.collect_cone_profile(slot);
         let nanite_line = self.collect_nanite_live_times(slot);
         if let (Some(profile), Some(line)) = (&mut self.profile, &nanite_line) {
             profile.push_str(line);
