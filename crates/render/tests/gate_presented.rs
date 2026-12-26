@@ -1337,8 +1337,8 @@ fn shape_growth_preserves_the_previous_draw() {
     eprintln!("shape growth (resident, added): {counts:?}");
     assert!(counts[0].0 > 100 && counts[0].1 == 0 && counts[1].1 > 100);
     assert_eq!(counts[0].0, counts[1].0, "lost resident shape (guard {})", genos_render::SHAPE_GROWTH);
-    assert_eq!(counts[1].0, counts[2].0);
-    assert_eq!(counts[1].1, counts[2].1);
+    assert_eq!(counts[1].0, counts[2].0, "lost green shape across pages (guard {})", genos_render::SHAPE_GROWTH);
+    assert_eq!(counts[1].1, counts[2].1, "lost magenta shape across pages (guard {})", genos_render::SHAPE_GROWTH);
     assert!(counts[2].2 > 100);
     assert_eq!(counts[2], counts[3], "cards changed after the retry");
     assert_eq!(counts[3], counts[4], "cards changed across pages");
