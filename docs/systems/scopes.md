@@ -60,6 +60,10 @@ half-width vector to the right and half-height vector up. Both panels use
 the first panel's aspect ratio. Omit folded or covered panels. Facing away
 from all panels skips the feed. A weapon optic takes priority.
 
+While a panel is visible, rigid geometry uses the raster path for both views.
+The main-view Nanite pass alone leaves the camera panel black.
+Check the picture with rigid terrain visible through the sensor.
+
 The native lens path draws the sensor frustum inside each panel's projected
 edges. It shares geometry and lighting with the main picture. Plants and
 objects behind the viewer can still appear on the panels. The project must

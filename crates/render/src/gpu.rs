@@ -1388,6 +1388,7 @@ impl Renderer {
         let mut build_us = 0;
         let mut largest = (0, 0);
         let nanite_rigid = self.gpu.lighting_active()
+            && monitor.is_none()
             && !wireframe
             && self.gpu.nanite_caps.atomic_int64_buffer
             && (world.projectors.is_empty() || !crate::gate::guard(crate::gate::PROJECTORS));
