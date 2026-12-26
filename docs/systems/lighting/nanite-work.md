@@ -652,3 +652,40 @@ See local evidence in `genos-debug/first-turn`. The two controls are `turnLcoldA
 The locked workspace and release editor builds passed. All 339 renderer unit tests passed, including a new cold versus prepared upload comparison for 5,000 clusters. All 26 selected Nanite integration tests passed, including first-frame disocclusion and streamed parent fallback. Strict Clippy still reports existing diagnostics in the renderer. No diagnostic pointed at a changed line.
 
 All 12 landscape and day/night checks passed. The standard release game built with Genos a11cb5fe presented 550 frames in the cooked Assault Element package and exited normally.
+
+## Geometry upload pacing
+
+Start from Genos 1fb2a675 and Assault Element b35db7c3. Reuse the pinned midnight Long Rise turn. The fresh control reproduced 34.60 ms at draw 151 (12.08 ms in preparation, 320 runtime builds) and 32.48 ms at draw 148 (16.08 ms in submission). Distinguish streamed page feedback from visible cluster construction, pool growth and speculative uploads. Record their sizes, whether work drains, and first-turn and repeated-turn tails. Do not skip visible geometry, change LOD thresholds or weaken residency checks. Capture draws 147–155 separately for image comparison as well as the settled views.
+
+The instrumented control spent 7.84 ms preparing visible meshes at draw 151. One uncooked mesh accounted for 94,980 of 140,112 vertices in a diagnostic capture. Prioritize meshes of at least 32,768 vertices in the existing background queue after ready roots. Draw 148 spent 15.68 ms submitting work, including just 0.12 ms staging geometry. Glass first appeared near that spike. Test preparing its pipeline with the other pipelines after the initial clear. An intermediate build with mesh priority and paced pages still reached 35.80 ms at draw 160, including 17.32 ms submitting work.
+
+Aim for 8 MiB per draw across page feedback and background work. Retain the original device ceiling and let the first eligible page exceed the soft target so a large page can progress. Visible misses still upload immediately. Compare both the page payload and all geometry writes to catch work displaced into later frames.
+
+### Measured turn and upload costs
+
+Use the same Linux RTX 4070 Long Rise replay as above. Run control, candidate, control, candidate with identical phase timers, separate fresh pipeline caches and no readback during timed turns. Pool nearest-rank percentiles over two runs per version. Wall time covers the renderer call, including waits. GPU timestamps lag by two draws. The separate 34.60 ms reproduction above has fewer timers and is excluded from the table.
+
+| Renderer wall time or count | Control | Candidate |
+| --- | ---: | ---: |
+| First turn draw 148, ms | 31.65 / 20.67 | 15.95 / 15.50 |
+| First turn draw 151, ms | 30.68 / 32.94 | 22.15 / 22.65 |
+| First turn p99 / max, ms | 27.90 / 32.94 | 25.66 / 31.75 |
+| Repeat and reverse p99 / max, ms | 22.89 / 30.39 | 19.80 / 34.59 |
+| All turns median / p95 / p99, ms | 10.01 / 18.27 / 24.27 | 10.26 / 18.08 / 23.59 |
+| Draws over 16.67 / 25 ms out of 1,440 | 98 / 11 | 120 / 9 |
+| Stationary p99 / max, ms | 14.84 / 22.73 | 15.59 / 16.80 |
+| GPU frame / lighting p99 during turns, ms | 12.94 / 10.36 | 13.10 / 10.52 |
+
+At draw 151 visible preparation excluding feedback fell from 7.95 / 9.34 ms to 0.83 / 0.94 ms. Glass compilation cost 2.5 / 2.4 ms after the first present. Total pipeline startup went from 35.7 / 37.9 ms to 39.8 / 39.0 ms. The first present itself took under 1 ms in each run. The glass timing alone does not explain all submission variance.
+
+Across the turns, peak page bytes fell from 15.98 / 15.99 to 7.98 / 7.99 MiB. Peak feedback processing went from 8.41 / 9.10 to 5.26 / 4.45 ms. The p99 of **all** geometry writes fell from 12.33 / 12.33 to 8.06 / 8.11 MiB. The visible burst at draw 89 still reached 17.00 MiB. Each run streamed 184.4 MiB including both stationary holds. The holds absorbed 35.8 MiB each run, up from 17.1 / 16.8 MiB. Spreading the work reduced peaks but increased the count of frames missing 60 Hz. There is no demonstrated average frame rate or GPU lighting win here.
+
+The new first-turn maximum at draw 173 includes 9.73 ms packing and 9.15 ms building draws, with 0.07 ms servicing pages. Profile those two phases next. The second candidate's 34.59 ms repeat-turn draw 147 includes 16.39 ms between parts and palettes. A similar 16 ms delay occurs in the second control at other headings. Split the skin cache, palette hashing, buffer mapping and copies before attributing it to one operation.
+
+### Check detail during streaming
+
+Use the previous replay instructions with the local files in `genos-debug/upload-pacing`. The isolated harness uses `paceloop` and `diagnostics.patch`. Set `COLD_SHOT=1` for a separate 17-image capture from draw 139 through 155. The original control is `paceImageBaseShot`. The two candidate captures are `paceDShot` and `paceImageShot`. For performance use `node report paceCtrl/turn.log paceCtrl2/turn.log` and repeat with `paceD` and `paceD2`. Run `node extended paceD/run` for page processing and geometry writes, then repeat for each run. The intervals cover renderer frames 691–1410 and 1411–1770.
+
+Normalized RGB RMSE peaked at 0.01369 and 0.00786 against the control during streaming. The two candidate captures differed by up to 0.02085. Across twelve settled headings, maxima were 0.00008 and 0.00547, compared with 0.00711 between controls. Inspect `cold.jpg`, `turn.jpg` and the full-resolution crop in `detail.png`. Shadow edges shift slightly between runs. Tent poles, chairs, the perimeter wall, ground texture and the long cast shadow remain visible. No visible detail loss appeared in these views. This check cannot rule out slower refinement during other camera moves. The release editor also rendered both versions of the cooked Humvee body from the Assault Element root (RMSE 0.000026).
+
+Genos 89689350 and fd013094 passed the locked workspace and release editor builds, 115 loader tests, 339 renderer unit tests, 26 Nanite integration checks, 15 landscape, day/night and glass checks and 9 scope picture checks. The new loader test exercises deferred pages, a page larger than the target and rejection above the device ceiling. The uninstrumented release game presented 550 frames from the cooked package and exited normally. Strict Clippy still reports 12 diagnostics outside changed lines. This replay covers Linux on one GPU.
